@@ -8437,12 +8437,12 @@ private:
         const Ruled mat_rule = ask(gpu_plan::Op::prompt_tile, kPromptTileRows, tile_call(mat_type, proj, nproj, rows, nin, int8, false));
         const bool mat = mat_rule.pick == gpu_plan::Pick::mat_tile;
         // CUDA's byte-plane tiles keep the height the 16-bit tile chose, and the gfx12 matrix tiles its 64-output grid.
-        const bool planes = mat && mat_type == kQ8T && kernels_[kTile16Mma];
+        const bool planes = mat && kPromptTileRows[mat_rule.rule].need_kernels[0] == kTile16Mma + 1;
         const bool tall = (!mat || planes) && tk.tall[int8] != kKernels && kernels_[tk.tall[int8]] && tile_rows_for(dev_.caps, dev_.profile, kTileOut, kTileOut, kTileOutTall, outputs, tiles, nin, tall_from, int8) == kTileOutTall;
         // A call of more than kTileRows rows takes the K-quants' square build, whose 128 rows read each weight half as often; the 64-row build keeps shorter calls from running half-empty blocks.
         const bool square = tall && int8 && tk.square != kKernels && rows > kTileRows;
-        // Q8_0's matrix tile takes 128 outputs a workgroup, and its split stays the 64-output build's too.
-        const size_t per = tall || (mat && tk.tile[0] == kTile16) ? kTileOutTall : kTileOut, trows = square ? kTileRowsTall : kTileRows;
+        // The gfx12 Q8_0 matrix tile takes 128 outputs a workgroup and the byte planes 64 or, tall, 128; the split stays the 64-output build's for each.
+        const size_t per = tall || (mat && !planes && mat_type == kQ8T) ? kTileOutTall : kTileOut, trows = square ? kTileRowsTall : kTileRows;
         const size_t kper = group_kper ? group_kper : own ? own_kper[0] : split_blocks(dev_.profile, dev_.caps, gx64 * tiles, nblk);
         const size_t marked = size_t(std::count_if(proj, proj + nproj, [](const Proj& p) { return p.tile8 != nullptr; }));
         const size_t held = int8 && !tall && tk.tile[1] == kTileQ4K8 && kernels_[kTileQ4KT8] ? marked : 0;

@@ -211,6 +211,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - `llmx serve --tensor-width` starts again when a card is late during the warm-up, instead of ending ([Warm-up](docs/SERVER.md#warm-up)).
 - `llmx serve` short of memory while idle no longer hangs at its end over host memory it could not take ([server](docs/src/server.md)).
 - `llmx serve --tensor-width` ends a request with an error, not wrong text, when a card is late in a sum ([Warm-up](docs/SERVER.md#warm-up)).
+- Short Q8_0 prompts on NVIDIA A100, RTX 30 and newer cards are right again; nightlies since 20 December skipped outputs, 0.3.0 did not ([CUDA](docs/CUDA.md)).
 - `quantize`, `dequantize` and `route-profile` refuse an output that is the model or another file they read, instead of replacing it ([CLI](docs/CLI.md)).
 - `llmx serve` reads a conversation's images again when its kept history cannot be restored, instead of answering without them ([server](docs/src/server.md)).
 - `llmx serve` keeps a request's images when another request's failure undoes a pass they share ([server](docs/src/server.md)).

@@ -10,6 +10,7 @@
 #include <iostream>
 #include <map>
 #include <condition_variable>
+#include <future>
 #include <mutex>
 #include <set>
 
@@ -1158,27 +1159,17 @@ struct SumFaults {
     bool fails = false;
 };
 
-// The CPU's collective whose sums give up as a device's do: the one that gave up throws, and so does the next one behind it, as a second member's fault, unless the group was asked meanwhile whether one gave up (Collective::gave_up).
+// The CPU's collective whose sums give up as a device's do: the call returns with rows that end in NaN, and only gave_up tells.
 // Its later sums are the slow path's and hold, so a collective gives up at most once.
 struct GivingUpSums final : backend::Collective {
     std::unique_ptr<backend::Collective> c;
     SumFaults& plan;
-    int faults = 0;
-    bool fast = true, gave = false;
+    std::atomic<bool> gave{false};
     GivingUpSums(std::unique_ptr<backend::Collective> of, SumFaults& p) : c(std::move(of)), plan(p) {}
     backend::Slice partial(size_t member) override { return c->partial(member); }
     void meet() {
         if (plan.fails) throw std::runtime_error("a planted launch failed");
-        if (fast && plan.gives) {
-            --plan.gives;
-            fast = false;
-            gave = true;
-            faults = 2;
-        }
-        if (faults) {
-            --faults;
-            throw std::runtime_error("a planted sum gave up waiting for its peers");
-        }
+        if (!gave && plan.gives) --plan.gives, gave = true;
     }
     void sum_into(const std::vector<backend::Slice>& residual, size_t rows, size_t width) override {
         meet();
@@ -1188,10 +1179,7 @@ struct GivingUpSums final : backend::Collective {
         meet();
         c->sum_in_place(rows, width);
     }
-    bool gave_up() noexcept override {
-        faults = 0;
-        return std::exchange(gave, false);
-    }
+    bool gave_up() noexcept override { return gave; }
 };
 
 struct GivingUp : backend::CpuBackend {
@@ -1252,6 +1240,388 @@ void warm_after_give_up(const gguf::GGUFModel& weights, uint32_t vocab) {
         same(ref[0], got, what + ", a request after it");
         ++checks;
     }
+}
+
+
+// Which sum of a server's tensor groups gives up, counted from 0 over every group, and on which member of its group.
+struct LateSum {
+    std::atomic<int> at{-1}, met{0};
+    size_t member = 0;
+    int behind = 1;   // that member's submissions until the host sees its word without a wait
+    std::atomic<int> pending{0};
+    std::atomic<const backend::Backend*> late{nullptr};
+    std::atomic<size_t> group{0};
+    std::atomic<bool> gave{false}, seen{false};
+    // For a slice still queued as its request ends: what the first sum of the first group does, whether only the second group's sums count, and whether the planted one is lost or only late.
+    std::function<void()> first;
+    bool second_only = false, lost = true;
+    std::atomic<bool> held{false};         // the late member's work from the planted sum on has not run
+    std::atomic<uint64_t> held_from{0};    // its first ticket
+    std::atomic<int> beside{0};            // the first group's sums met meanwhile, each of a pass formed since
+};
+
+struct LateSums;
+struct LateMember : backend::CpuBackend {
+    LateSum* plan = nullptr;
+    size_t group = 0;
+    std::unique_ptr<backend::Collective> join(const std::vector<backend::Backend*>& members, size_t rows, size_t width, bool conv_reads = false) override;
+    // The host sees the word some submissions of the late member after the sum, as from a device that runs behind it, and at once where it waits for that member or for one of a later group, which runs behind it.
+    // A wait for the late member's peer shows nothing.
+    backend::Ticket submit() override {
+        const backend::Ticket t = CpuBackend::submit();
+        if (plan->late == this && plan->pending && !--plan->pending) plan->seen = true;
+        return t;
+    }
+    bool queued(backend::Ticket t) const noexcept { return plan->held && plan->late == this && (uint64_t)t >= plan->held_from; }
+    void wait(backend::Ticket t) noexcept override {
+        while (queued(t)) std::this_thread::yield();
+        show();
+    }
+    bool done(backend::Ticket t) noexcept override { return !queued(t) && (show(), true); }
+    void sync() noexcept override {
+        CpuBackend::sync();
+        show();
+    }
+    void show() noexcept {
+        if (plan->gave && !plan->held && (plan->late == this || group > plan->group)) plan->seen = true;
+    }
+};
+
+// The CPU's collective with one sum that gives up as a device's kernel does on one member: the call returns, and that member's last row ends in NaN.
+struct LateSums final : backend::Collective {
+    std::unique_ptr<backend::Collective> c;
+    LateSum& plan;
+    std::atomic<bool> gave{false};
+    const std::vector<backend::Backend*> members;
+    LateSums(std::unique_ptr<backend::Collective> of, LateSum& p, const std::vector<backend::Backend*>& m) : c(std::move(of)), plan(p), members(m) {}
+    backend::Slice partial(size_t member) override { return c->partial(member); }
+    static void spoil(backend::Slice s, size_t floats) {
+        float* v = const_cast<float*>((const float*)s.buffer->host_ptr()) + s.offset;
+        for (size_t i = floats - 4; i < floats; ++i) v[i] = std::numeric_limits<float>::quiet_NaN();
+    }
+    bool late() {
+        const bool head = !static_cast<const LateMember*>(members[0])->group;
+        if (head && plan.first) std::exchange(plan.first, nullptr)();
+        if (head) plan.beside += plan.held;
+        return !(head && plan.second_only) && plan.met++ == plan.at;
+    }
+    void give(backend::Slice rows, size_t floats) {
+        if (plan.second_only) {
+            plan.late = members[plan.member];
+            plan.held_from = (uint64_t)members[plan.member]->last_ticket() + 1;
+            plan.held = true;
+        }
+        if (!plan.lost) return;
+        spoil(rows, floats);
+        gave = true;
+        plan.late = members[plan.member];
+        plan.group = static_cast<const LateMember*>(members[plan.member])->group;
+        plan.pending = plan.behind;
+        plan.gave = true;
+    }
+    bool gave_up() noexcept override { return gave && plan.seen; }
+    void sum_into(const std::vector<backend::Slice>& residual, size_t rows, size_t width) override {
+        const bool gives = late();
+        c->sum_into(residual, rows, width);
+        if (gives) give(residual[plan.member], rows * width);
+    }
+    void sum_in_place(size_t rows, size_t width) override {
+        const bool gives = late();
+        c->sum_in_place(rows, width);
+        if (gives) give(partial(plan.member), rows * width);
+    }
+};
+
+std::unique_ptr<backend::Collective> LateMember::join(const std::vector<backend::Backend*>& of, size_t rows, size_t width, bool conv_reads) {
+    return std::make_unique<LateSums>(CpuBackend::join(of, rows, width, conv_reads), *plan, of);
+}
+
+// A model over `groups` tensor groups of two CPUs whose sums give up as `plan` says.
+Make late_groups(const gguf::GGUFModel& weights, LateSum& plan, size_t groups, size_t checkpoints = 0) {
+    return on(weights, [&plan, groups] {
+        std::vector<backend::BackendPtr> v;
+        for (size_t i = 0; i < 2 * groups; ++i) {
+            auto c = std::make_shared<LateMember>();
+            c->set_threads(1);
+            c->plan = &plan;
+            c->group = i / 2;
+            v.push_back(c);
+        }
+        return v;
+    }, 8, checkpoints, 0, 0, false, 2);
+}
+
+// Whichever sum of a tensor group gives up on either member while requests are served, each reply is its reply alone or ends with an error.
+// Those requests asked again, which may take a kept history, get their replies alone.
+void given_up_in_serving(const gguf::GGUFModel& weights, uint32_t vocab) {
+    const bpe::Tokenizer tok(weights);
+    const size_t pool = 32 * kBlock;
+    const std::vector<Req> reqs{{prompt_of(3, 200, vocab), 6}, {prompt_of(4, 5, vocab), 12}, {prompt_of(5, 40, vocab), 6}};
+    const std::vector<Reply> ref = alone(on(weights, [] { return cpus(2); }, 8, 0, 0, 0, false, 2), tok, pool, reqs);
+    std::string first;
+    const auto wrong = [&](server::Request& h, size_t i, const std::string& what, size_t& errors) {
+        const Reply got = collect(h);
+        if (h.finish() == "error") return ++errors, false;
+        try {
+            require(h.finish() == "length", "ended with " + h.finish() + " " + h.error());
+            same(ref[i], got, "");
+        } catch (const std::exception& e) {
+            if (first.empty()) first = what + ", request " + std::to_string(i) + ": " + e.what();
+            return true;
+        }
+        return false;
+    };
+    struct Run {
+        size_t groups, passes, member;
+        int behind;
+    };
+    constexpr int kUnseen = 1 << 20;   // the host sees the word only by a wait
+    size_t all = 0;
+    for (const auto& [groups, passes, member, behind] : {Run{1, 1, 0, 1}, Run{1, 1, 1, 3}, Run{1, 1, 1, kUnseen}, Run{2, 1, 1, 1}, Run{2, 2, 0, kUnseen}, Run{2, 2, 1, 2}, Run{2, 3, 0, 1}, Run{2, 3, 1, kUnseen}}) {
+        const std::string layout = std::to_string(groups) + " groups at P = " + std::to_string(passes) + ", member " + std::to_string(member) + " late, " + std::to_string(behind) + " behind";
+        size_t errors = 0, bad = 0, kept = 0, blamed = 0;
+        const auto serve = [&](int at) {
+            LateSum plan;
+            plan.behind = behind;
+            plan.member = member;
+            auto model = late_groups(weights, plan, groups)(pool, kUbatch);
+            plan.met = 0;
+            plan.at = at;
+            server::Scheduler sched(*model, tok, kSeqs, 64, passes);
+            std::vector<std::shared_ptr<server::Request>> handles;
+            for (const Req& r : reqs) handles.push_back(sched.submit(r.prompt, params_of(r)));
+            std::thread runner([&] { sched.run(); });
+            const std::string what = "sum " + std::to_string(at) + " of " + layout;
+            for (size_t i = 0; i < reqs.size(); ++i) bad += wrong(*handles[i], i, what, errors);
+            const int met = plan.met;
+            // The requests asked again are not to meet the sum where these made fewer passes than the counted ones.
+            plan.at = -1;
+            const bool gave = plan.gave;
+            for (size_t i = 0; i < reqs.size(); ++i) kept += wrong(*sched.submit(reqs[i].prompt, params_of(reqs[i])), i, what + ", asked again", blamed);
+            sched.stop();
+            runner.join();
+            return at < 0 ? met : int(gave);
+        };
+        // How the passes form differs from run to run, so the sums planted are those every one of three runs makes, and a run that made fewer is made again.
+        const int sums = std::min({serve(-1), serve(-1), serve(-1)});
+        for (int at = 0; at < sums; ++at) {
+            int tries = 1;
+            while (!serve(at)) require(++tries <= 20, "sum " + std::to_string(at) + " of " + layout + " was never met");
+        }
+        std::printf("%s: %d sums planted and met, %zu errors, %zu wrong, %zu asked again wrong, %zu asked again end with an error\n", layout.c_str(), sums, errors, bad, kept, blamed);
+        require(sums > 0 && errors > 0, layout + ": no request met a sum that gave up");
+        all += bad + kept + blamed;
+    }
+    require(!all, std::to_string(all) + " requests met a sum that gave up in another reply or in an error after it, first " + first);
+    ++checks;
+}
+
+// A request cancelled in its prompt behind a sum that gave up leaves no history: no row of it was read, and the host has yet to see the word.
+// The same prompt asked again gets its reply alone.
+void given_up_then_cancelled(const gguf::GGUFModel& weights, uint32_t vocab) {
+    const bpe::Tokenizer tok(weights);
+    const size_t pool = 32 * kBlock;
+    const std::vector<Req> reqs{{prompt_of(3, 200, vocab), 6}};
+    const std::vector<Reply> ref = alone(on(weights, [] { return cpus(2); }, 8, 0, 0, 0, false, 2), tok, pool, reqs);
+    for (const size_t groups : {size_t(1), size_t(2)}) {
+        size_t cancelled = 0;
+        for (int at = 0; at < 12; ++at) {
+            LateSum plan;
+            plan.behind = 1 << 20;
+            plan.member = at % 2;
+            auto model = late_groups(weights, plan, groups)(pool, kUbatch);
+            plan.met = 0;
+            plan.at = at;
+            server::Scheduler sched(*model, tok, kSeqs, 64, groups);
+            const auto h = sched.submit(reqs[0].prompt, params_of(reqs[0]));
+            std::thread runner([&] { sched.run(); });
+            while (!plan.gave) std::this_thread::yield();
+            h->cancel();
+            collect(*h);
+            cancelled += h->finish() == "cancel";
+            const auto again = sched.submit(reqs[0].prompt, params_of(reqs[0]));
+            const Reply got = collect(*again);
+            sched.stop();
+            runner.join();
+            require(again->finish() == "length", "a prompt asked again behind a cancelled one ended with " + again->finish() + " " + again->error());
+            same(ref[0], got, "a prompt asked again behind one cancelled with sum " + std::to_string(at) + " of " + std::to_string(groups) + " groups given up");
+        }
+        require(cancelled > 0, "no request was cancelled in its prompt behind a sum that gave up");
+        ++checks;
+    }
+}
+
+// A request cancelled in its prompt ends while its last slice is still queued on the second group, and another request's pass is formed meanwhile (docs/SERVER.md, The round).
+// Its history stays unchecked until that slice is done: where the slice's sum then proves lost, the history is in no reply, its copy in host memory neither, and a stop writes nothing of it to disk.
+void cancelled_while_queued(const gguf::GGUFModel& weights, uint32_t vocab) {
+    const bpe::Tokenizer tok(weights);
+    enum Case { other, same_prompt, copied, stopped };
+    const Req first{prompt_of(3, 200, vocab), 6};
+    const Make whole = on(weights, [] { return cpus(2); }, 8, 0, 0, 0, false, 2);
+    for (const Case c : {other, same_prompt, copied, stopped})
+        for (const bool lost : {true, false}) {
+            const std::string what = std::string(c == other ? "another prompt" : c == same_prompt ? "the same prompt" : c == copied ? "a prompt that takes its room" : "a stop") + " behind a queued slice whose sum " + (lost ? "is lost" : "holds");
+            // Three blocks hold the cancelled history or the long prompt, not both, so that one sends the history to host memory.
+            const size_t pool = (c == copied ? 3 : 32) * kBlock;
+            const Req next = c == other ? Req{prompt_of(4, 5, vocab), 6} : c == same_prompt ? first : Req{prompt_of(6, 300, vocab), 6};
+            const std::vector<Reply> ref = alone(whole, tok, 32 * kBlock, {first, next});
+            const DiskRoot disk("unchecked");
+            server::DiskOptions keeps;
+            if (c == stopped) keeps = disk.options(uint64_t(1) << 30), keeps.keep = true;
+            LateSum plan;
+            plan.member = lost;
+            plan.behind = 1 << 20;
+            plan.second_only = true;
+            auto model = late_groups(weights, plan, 2)(pool, (int)kBlock);
+            plan.lost = lost;
+            std::atomic<bool> over{false}, stuck{false};
+            bool made = !keeps.bytes;
+            std::shared_ptr<server::Request> h, b;
+            size_t reused = 0, to_host = 0, copied_before = 0;
+            Reply got, again;
+            std::string ended;
+            {
+                server::Scheduler sched(*model, tok, kSeqs, 64, 2, false, c >= copied ? size_t(1) << 30 : 0, nullptr, 0, true, keeps);
+                std::thread runner([&] { sched.run(); });
+                // A first request grows the passes' buffers, for which a pass does wait.
+                collect(*sched.submit(prompt_of(8, kBlock + 2, vocab), params_of(first)));
+                // A stop writes nothing before the disk cache is made, which a busy disk holds up.
+                for (const auto until = std::chrono::steady_clock::now() + std::chrono::minutes(5); !made && std::chrono::steady_clock::now() < until;) {
+                    made = sched.stats().disk_ready;
+                    if (!made) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+                std::promise<void> known;
+                plan.met = 0;
+                plan.at = 0;
+                plan.first = [&] { known.get_future().wait(), h->cancel(); };
+                h = sched.submit(first.prompt, params_of(first));
+                known.set_value();
+                // A round that waits for the slice would stand for good, so it goes on by itself in the end.
+                std::thread watch([&] {
+                    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+                    while (!over && std::chrono::steady_clock::now() < end) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    if (!over) stuck = true;
+                    plan.held = false;
+                });
+                collect(*h);
+                if (c == stopped) {
+                    std::thread late([&] {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                        over = true;
+                    });
+                    sched.stop();
+                    runner.join();
+                    late.join();
+                } else {
+                    copied_before = sched.stats().host_bytes_moved;
+                    b = sched.submit(next.prompt, params_of(next));
+                    // Room taken from a history whose slice is queued is waited for, behind its copy to host memory.
+                    if (c == copied) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                    else while (!plan.beside && !stuck) std::this_thread::yield();
+                    over = true;
+                    got = collect(*b);
+                    reused = b->reused();
+                    const auto a = sched.submit(first.prompt, params_of(first));
+                    again = collect(*a);
+                    ended = a->finish() + " " + a->error();
+                    to_host = sched.stats().host_bytes_moved - copied_before;
+                    sched.stop();
+                    runner.join();
+                }
+                over = true;
+                watch.join();
+            }
+            require(made, "the disk cache was not made within five minutes, before " + what);
+            require(!stuck, "no pass was formed before the queued slice was done: " + what);
+            require(h->finish() == "cancel", "the request cancelled in its prompt ended with " + h->finish() + " " + h->error());
+            if (c == stopped) {
+                // The first request's history is one file, and the cancelled one's another where its sum holds.
+                const size_t files = disk.files(".kv").size();
+                require(files == (lost ? 1 : 2), std::to_string(files) + " histories on disk after " + what);
+                ++checks;
+                continue;
+            }
+            require(b->finish() == (lost ? "error" : "length"), "the request behind it ended with " + b->finish() + " " + b->error() + ": " + what);
+            if (!lost) same(ref[1], got, what);
+            require((reused > 0) == (c == same_prompt), "the request behind it reused " + std::to_string(reused) + " tokens: " + what);
+            require(c != copied || to_host > 0, "no copy went to host memory: " + what);
+            require(ended == "length ", "the cancelled prompt asked again ended with " + ended + ": " + what);
+            same(ref[0], again, "the cancelled prompt asked again after " + what);
+            ++checks;
+        }
+}
+
+// A hybrid model's state copied to host memory at a message boundary behind a lost sum is dropped with it, though a kept history holds the boundary's rows, so an edit of that message gets its reply alone.
+void boundary_behind_lost_sum(const gguf::GGUFModel& weights, uint32_t vocab) {
+    const bpe::Tokenizer tok(weights);
+    const size_t start = kBlock + 2, pool = 32 * kBlock;
+    const auto after = [&](uint32_t seed, size_t n) {
+        std::vector<uint32_t> ids = prompt_of(11, start, vocab), more = prompt_of(seed, n, vocab);
+        ids.insert(ids.end(), more.begin(), more.end());
+        return ids;
+    };
+    const Req longer{after(12, 200), 3}, asked{after(13, 60), 3}, edit{after(14, 40), 3};
+    const std::vector<Reply> ref = alone(on(weights, [] { return cpus(2); }, 8, 2, 0, 0, false, 2), tok, pool, {edit});
+    for (const bool lost : {true, false}) {
+        LateSum plan;
+        plan.member = 1;
+        plan.behind = 1 << 20;
+        plan.second_only = true;
+        plan.lost = lost;
+        // Two checkpoint slots, the longer history's and the asked one's own, so the boundary's state goes to host memory as its slice retires.
+        auto model = late_groups(weights, plan, 2, 2)(pool, (int)kBlock);
+        server::Scheduler sched(*model, tok, kSeqs, 64, 2, false, (size_t)1 << 30);
+        std::thread runner([&] { sched.run(); });
+        collect(*sched.submit(longer.prompt, params_of(longer)));
+        plan.met = 0;
+        plan.at = 0;
+        const auto a = sched.submit(asked.prompt, params_of(asked), asked.prompt.size(), start);
+        while (!plan.held) std::this_thread::yield();
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        plan.held = false;
+        collect(*a);
+        const uint64_t kept = sched.stats().boundaries;
+        const auto e = sched.submit(edit.prompt, params_of(edit), edit.prompt.size(), start);
+        const Reply got = collect(*e);
+        const uint64_t hits = sched.stats().boundary_hits;
+        sched.stop();
+        runner.join();
+        const std::string what = std::string("an edit past a boundary whose sum ") + (lost ? "is lost" : "holds");
+        require(a->finish() == (lost ? "error" : "length") && e->finish() == "length", what + " ended with " + e->finish() + ", the request before it with " + a->finish() + " " + a->error());
+        // The run whose sum holds shows that the boundary is made before the edit comes.
+        // Behind a lost sum the count may be read before the drop, which follows the request's end, so the edit itself shows that nothing is taken up.
+        require((lost || kept == 1) && (!lost || !hits), what + ": " + std::to_string(kept) + " boundaries kept and " + std::to_string(hits) + " taken up");
+        same(ref[0], got, what);
+        ++checks;
+    }
+}
+
+// A sum that gave up is told though the context has grown since, its collective replaced by one for more rows.
+void given_up_before_growth(const gguf::GGUFModel& weights, uint32_t vocab) {
+    for (const bool plant : {false, true}) {
+        LateSum plan;
+        plan.behind = 1 << 20;
+        auto model = late_groups(weights, plan, 1)(32 * kBlock, kUbatch);
+        const std::vector<uint32_t> ids = prompt_of(3, 2 + kUbatch, vocab);
+        infer::Sequence s = model->make_sequence();
+        infer::ExecContext ctx;
+        plan.met = 0;
+        plan.at = plant ? 0 : -1;
+        const infer::BatchEntry few{&s, ids.data(), 2, false}, many{&s, ids.data() + 2, (size_t)kUbatch, true};
+        model->forward(ctx, &few, 1);
+        const size_t rows = ctx.collective_rows;
+        std::string error;
+        try {
+            model->forward(ctx, &many, 1);
+            (void)ctx.logits(0);
+        } catch (const std::exception& e) {
+            error = e.what();
+        }
+        require(ctx.collective_rows > rows, "the context did not grow");
+        require(plan.gave == plant && (error.find("gave up") != std::string::npos) == plant, plant ? "a sum given up before the context grew is not told: " + error : "a context that grew threw " + error);
+        model->reset(s);
+    }
+    ++checks;
 }
 
 // A timed scheduler (serve --timing) on the CPU alone and split over two CPUs: stages on the host keep a time from the first pass on, every reply is its reply alone and the timing counts its rounds.
@@ -2544,6 +2914,11 @@ int main() {
         require(S::logits_a_pass(16, 0) == 16 && S::draft_rows(16, 0) == 0 && S::draft_rows(1, 3) == 3 && S::draft_rows(16, 3) == 48 && S::logits_a_pass(16, 3) == 64 &&
                     S::draft_rows(16, 31) == 64 && S::draft_rows(2, 31) == 62 && S::draft_rows(3, 31) == 64 && S::draft_rows(1, 63) == 63,
                 "the logits rows of a pass with and without drafts");
+        given_up_in_serving(served(kSplit), (uint32_t)kSplit.vocab);
+        given_up_then_cancelled(served(kSplit), (uint32_t)kSplit.vocab);
+        cancelled_while_queued(served(kSplit), (uint32_t)kSplit.vocab);
+        boundary_behind_lost_sum(served_hybrid(kHybridEven), (uint32_t)kHybridEven.vocab);
+        given_up_before_growth(served(kSplit), (uint32_t)kSplit.vocab);
         reply_room(served(kSplit), (uint32_t)kSplit.vocab);
         device_ids(served(kSplit), (uint32_t)kSplit.vocab);
         masked_end(served(kSplit), (uint32_t)kSplit.vocab);

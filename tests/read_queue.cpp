@@ -30,6 +30,7 @@ void require(bool ok, const std::string& what) {
     ++checks;
 }
 
+// A check declares its queue after the memory its reads write and what their ends use, so that the queue's threads end first, also where the check throws.
 using Queue = format::ReadQueue;
 constexpr size_t kPiece = 4096, kBytes = 64 * kPiece;
 
@@ -43,9 +44,9 @@ std::vector<uint8_t> make_file(const std::filesystem::path& path, size_t size = 
 
 // Every read lands whole whatever its offset and length, many at once, and the link counts their pieces.
 void reads_land_whole(const format::FileReader& file, const std::vector<uint8_t>& bytes) {
-    Queue q(4, 4, kPiece);
     std::vector<std::vector<uint8_t>> to(12);
     std::atomic<int> ok{0};
+    Queue q(4, 4, kPiece);
     std::vector<Queue::Id> ids;
     for (size_t i = 0; i < to.size(); ++i) {
         const size_t at = i * 4099 + 7, len = 3 * kPiece + 5 + i * 11;
@@ -83,8 +84,8 @@ void reads_go_around(const format::FileReader& file, const std::vector<uint8_t>&
     const bool direct = granule != 0;
     const size_t page = core::page_size(), g = direct ? granule : page;
     require(g % page == 0, "the granule is not whole pages");
-    Queue q(1, 8, 2 * g);
     core::HostPages mem(4 * (8 * g + page));
+    Queue q(1, 8, 2 * g);
     const auto run = [&](uint64_t at, uint8_t* to, size_t len) {
         const Queue::Counts before = q.counts();
         bool good = false;
@@ -137,10 +138,10 @@ void refused_memory_reads_through_the_window(const std::string& path, const std:
         return refused.insert(offset).second ? EFAULT : 0;
 #endif
     };
-    Queue q(1, 8, 2 * granule);
     const size_t len = 6 * granule;
     core::HostPages mem(len);
     bool good = false;
+    Queue q(1, 8, 2 * granule);
     q.wait(q.submit(Queue::Class::demand, file, 2 * granule, mem.data(), len, [&](bool ok) { good = ok; }));
     require(!refused.empty(), "no read went straight into the memory the check refuses");
     require(good, "a direct read into memory the system refuses failed instead of going through the window");
@@ -228,7 +229,6 @@ void pull_never_waits_for_a_guess(const format::FileReader& file) {
 
 // With one thread a class, reads submitted together end by class, a prompt's piece starting only once no waiting pull has one left, and within a class the oldest first.
 void classes_order_pieces(const format::FileReader& file) {
-    Queue q(1, 1, kPiece);
     std::mutex m;
     std::vector<int> order;
     const auto note = [&](int who) {
@@ -239,6 +239,7 @@ void classes_order_pieces(const format::FileReader& file) {
     };
     std::vector<uint8_t> first(kPiece), p(kPiece), a(48 * kPiece), b(8 * kPiece);
     Queue::Id ip = 0, ia = 0, ib = 0;
+    Queue q(1, 1, kPiece);
     // The others are submitted from the end of the first read, which holds the demand class's one thread, so no piece of theirs starts before all are queued but the prompt's, submitted last.
     const Queue::Id start = q.submit(Queue::Class::demand, file, 0, first.data(), first.size(), [&](bool) {
         ia = q.submit(Queue::Class::demand, file, 0, a.data(), a.size(), note(0));
@@ -254,9 +255,9 @@ void classes_order_pieces(const format::FileReader& file) {
 
 // A wait calls what goes on beside it until the read ended or no more is left, without the queue's lock.
 void wait_goes_on(const format::FileReader& file) {
-    Queue q(1, 1, kPiece);
     std::atomic<bool> hold{true};
     std::vector<uint8_t> to(kPiece);
+    Queue q(1, 1, kPiece);
     const auto held = [&] { return q.submit(Queue::Class::demand, file, 0, to.data(), to.size(), [&](bool) { while (hold) std::this_thread::yield(); }); };
     int calls = 0;
     q.wait(held(), [&] {
@@ -277,7 +278,6 @@ void wait_goes_on(const format::FileReader& file) {
 
 // A forecast's read starts no piece beside one a pass waits for, a raised one goes with its new class, and a cancelled one ends unread; each read counts once in the class it began in.
 void forecast_goes_last(const format::FileReader& file) {
-    Queue q(1, 1, kPiece, true, 1);
     std::mutex m;
     std::vector<int> order;
     const auto note = [&](int who) {
@@ -291,6 +291,7 @@ void forecast_goes_last(const format::FileReader& file) {
     uint64_t early = 1;
     bool cut = false, kept = true;
     size_t waited = 0;
+    Queue q(1, 1, kPiece, true, 1);
     // Submitted from the end of the first read with a waiting pull's queued before every other, so no forecast piece starts before all are queued.
     const Queue::Id start = q.submit(Queue::Class::demand, file, 0, first.data(), first.size(), [&](bool) {
         ids[0] = q.submit(Queue::Class::demand, file, 0, d.data(), d.size(), [&](bool ok) {
@@ -325,13 +326,13 @@ void forecast_goes_last(const format::FileReader& file) {
 void brief_forecast_cuts_small(const format::FileReader& file, const std::vector<uint8_t>& bytes, size_t g) {
     const auto pieces = [&](size_t size, bool brief, bool raised) {
         std::atomic<bool> landed{false}, behind{false};
-        Queue q(1, 1, size, true, 4);
         std::vector<uint8_t> first(g), next(g), to(8 * g);
-        Queue::Id id = 0;
+        Queue::Id pull = 0, id = 0;
+        Queue q(1, 1, size, true, 4);
         // Submitted from the end of the first read behind a waiting pull's, so no piece of the forecast's starts before it is raised.
         q.wait(q.submit(Queue::Class::demand, file, 0, first.data(), first.size(), [&](bool) {
             // It ends well after a forecast's that is not raised, as when its thread gets no processor.
-            q.submit(Queue::Class::demand, file, 0, next.data(), next.size(), [&](bool) {
+            pull = q.submit(Queue::Class::demand, file, 0, next.data(), next.size(), [&](bool) {
                 while (!raised && !landed) std::this_thread::yield();
                 if (!raised) std::this_thread::sleep_for(std::chrono::milliseconds(20));
                 behind = true;
@@ -339,7 +340,7 @@ void brief_forecast_cuts_small(const format::FileReader& file, const std::vector
             id = q.submit(Queue::Class::forecast, file, 0, to.data(), to.size(), [&](bool) { landed = true; }, brief);
             if (raised) q.raise(id, Queue::Class::demand);
         }));
-        q.wait(id);
+        q.wait(id), q.wait(pull);
         require(behind, "a read was still under way as the memory it reads into went");
         require(std::equal(to.begin(), to.end(), bytes.begin()), "a brief read did not land its file's bytes");
         return q.link().uses() - 2;
@@ -351,13 +352,13 @@ void brief_forecast_cuts_small(const format::FileReader& file, const std::vector
 
 // Of queued forecasts of known worth the one that saves the most a byte is read next, whatever their age, by its chance and by whether it ends before it is due; one whose saving is gone is not read, and vain names it.
 void most_saving_forecast_first(const format::FileReader& file) {
-    Queue q(1, 1, kPiece, true, 1);
     std::mutex m;
     std::vector<int> order;
     std::vector<uint8_t> to(kPiece);
     const auto at = [&](int64_t t) { return std::make_shared<std::atomic<int64_t>>(t); };
     std::vector<Queue::Id> ids;
     std::vector<size_t> vain;
+    Queue q(1, 1, kPiece, true, 1);
     // Queued from the end of the class's first read, so none starts before all are there.
     const auto run = [&](const std::vector<Queue::Worth>& worth, const std::function<void()>& then) {
         ids.clear(), order.clear(), vain.clear();
@@ -430,8 +431,8 @@ void end_cuts_reads_short(const std::filesystem::path& path, const std::vector<u
 
 // The free clock stands while a pull's read is queued or under way, and each time one comes while none was there counts once.
 void free_clock_stops_for_pulls(const format::FileReader& file) {
+    std::vector<uint8_t> to(kPiece), wide(2 * kBytes);
     Queue q(2, 1, kPiece, true, 1);
-    std::vector<uint8_t> to(kPiece);
     std::promise<void> go;
     const std::shared_future<void> gone = go.get_future().share();
     std::promise<void> held;
@@ -445,9 +446,8 @@ void free_clock_stops_for_pulls(const format::FileReader& file) {
     const int64_t a = q.free_ns();
     std::this_thread::sleep_for(std::chrono::milliseconds(2));
     require(q.free_ns() - a >= 2000000, "the free clock stood with no pull there");
-    std::vector<uint8_t> wide(kBytes);
     std::vector<Queue::Id> ids;
-    for (int i = 0; i < 2; ++i) ids.push_back(q.submit(Queue::Class::demand, file, 0, wide.data(), wide.size(), [](bool) {}));
+    for (int i = 0; i < 2; ++i) ids.push_back(q.submit(Queue::Class::demand, file, 0, wide.data() + size_t(i) * kBytes, kBytes, [](bool) {}));
     for (const Queue::Id id : ids) q.wait(id);
     require(q.pulls() >= 1 && q.pulls() <= 2, "pulls that ran together were not counted by when they came");
 }

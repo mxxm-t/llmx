@@ -5390,10 +5390,13 @@ __device__ LLMX_FLAT void conv_ring_post(const ConvArgs& a, const ConvArgs::Item
     }
 }
 struct ConvSum;
+// The threads that push a block's one summed row, a float4 each, and as many again that take it; the rest of the block runs the head.
+constexpr unsigned kConvRowLanes = kThreads / 4;
 template <class Head> __device__ LLMX_FLAT void conv_ring_take(const ConvArgs& a, const ConvSum& s, float4* row, Head head);
-// One row whose sum the call takes (decode): waves 2-3 copy the ring and sum the taps before the last while waves 0-1 push and take, and the summed row reaches the last tap, which is the last fma, from shared memory.
+// One row whose sum the call takes (decode): the first 2 * kConvRowLanes threads push and take while the others copy the ring and sum the taps before the last.
+// The summed row reaches the last tap, which is the last fma, from shared memory.
 __device__ LLMX_FLAT void conv_ring_row(const ConvArgs::Item& it, const ConvArgs& a, const ConvSum& s, unsigned blk, const ConvView& cv) {
-    __shared__ float4 row[GPU_WAVE];
+    __shared__ float4 row[kConvRowLanes];
     __shared__ float part[kThreads], tap[kThreads];
     const float* const w = it.w;
     const float* const dyn = it.dyn;
@@ -5401,8 +5404,8 @@ __device__ LLMX_FLAT void conv_ring_row(const ConvArgs::Item& it, const ConvArgs
     const unsigned C = it.C, T = it.T, R = it.R, group = it.group, len = cv.len;
     const unsigned long long ring = it.ring, g = cv.row0;
     conv_ring_take(a, s, row, [&] {
-        if (threadIdx.x < 2 * GPU_WAVE) return;
-        for (unsigned lc = threadIdx.x - 2 * GPU_WAVE; lc < kThreads; lc += 2 * GPU_WAVE) {
+        if (threadIdx.x < 2 * kConvRowLanes) return;
+        for (unsigned lc = threadIdx.x - 2 * kConvRowLanes; lc < kThreads; lc += kThreads - 2 * kConvRowLanes) {
             const unsigned c = blk * kThreads + lc;
             if (c >= C) break;
             const float* src = st + cv.src * a.slot + ring + c;
@@ -5588,7 +5591,7 @@ struct ConvSum {
     int members, rank;
 };
 // Each block sums the float4 units of its own channels and view rows into the item's input, pushed to every peer before any lane waits and added in member order as llmx_group_sum adds them; a failed take leaves NaN.
-// With row given (one row, units <= GPU_WAVE) the sum is also left there, and head runs on the threads the push and take leave idle.
+// With row given (one row, units <= kConvRowLanes) the sum is also left there, and head runs on the threads the push and take leave idle.
 template <class Head> __device__ LLMX_FLAT void conv_ring_take(const ConvArgs& a, const ConvSum& s, float4* row, Head head) {
     __shared__ int failed;
     float* const x = (float*)a.item[0].x;
@@ -5604,10 +5607,10 @@ template <class Head> __device__ LLMX_FLAT void conv_ring_take(const ConvArgs& a
     float* mine = p->stage[rank] + s.half_at;
     unsigned long long next;
     bool met = true;
-    if (units <= GPU_WAVE) {
-        __shared__ float4 own_row[GPU_WAVE];
+    if (units <= kConvRowLanes) {
+        __shared__ float4 own_row[kConvRowLanes];
         float4* const own = row ? row : own_row;
-        const unsigned t = threadIdx.x, q = t < GPU_WAVE ? t : t - GPU_WAVE;
+        const unsigned t = threadIdx.x, q = t < kConvRowLanes ? t : t - kConvRowLanes;
         const unsigned long long i = (unsigned long long)(row0 + q / per) * C + c0 + (q % per) * 4;
         float4 f = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
         if (t < units) own[t] = f = *(const float4*)(x + i);
@@ -5617,7 +5620,7 @@ template <class Head> __device__ LLMX_FLAT void conv_ring_take(const ConvArgs& a
             const GroupWord4 w{group_sane(f.x), group_sane(f.y), group_sane(f.z), group_sane(f.w)};
             for (int j = 0; j < members; ++j)
                 if (j != rank) store_vector((GroupWord4*)(p->stage[j] + s.half_at + rank * cap + i), w);
-        } else if (t >= GPU_WAVE && q < units) {
+        } else if (t >= kConvRowLanes && q < units) {
             float4 sum = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
             for (int j = 0; j < members && met; ++j) {
                 float4 g;

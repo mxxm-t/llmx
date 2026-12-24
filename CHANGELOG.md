@@ -236,6 +236,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - ROCm on gfx906 without its kernel set now runs the short and paired Q8_0 MoE expert kernels ([backends-gpu](docs/src/backends-gpu.md#kernel-selection)).
 - A ROCm tensor group's prompt no longer gives up after 30 s when a buffer is freed during a sum ([tensor split](docs/TENSOR-SPLIT.md)).
 - `serve` on ROCm no longer answers requests with an error after a rare refused launch, `hipErrorInvalidValue` ([backends-gpu](docs/src/backends-gpu.md)).
+- Inkling 2 on a tensor group of cards with 32-lane waves (R9700, NVIDIA) no longer replies from a sum it never read ([tensor split](docs/TENSOR-SPLIT.md)).
 
 - On Linux `serve` on two ROCm cards fails far less often at its start while another llmx process forms a group on them ([how](docs/ROCM.md#queue-watches)).
 - A start on several cards no longer ends when one card is late in the timing of their sums; it times them once more ([tensor split](docs/TENSOR-SPLIT.md)).

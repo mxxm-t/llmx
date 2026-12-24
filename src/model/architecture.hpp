@@ -298,6 +298,11 @@ inline size_t draft_call_rows(const ModelPlan& plan) { return std::max<size_t>(p
 
 // Whether an embedded drafter carries the target's last normed row of each sequence from one pass to the next, which its next context row reads (ModelPlan::draft_h).
 inline bool carries_row(const ModelPlan& plan) { return plan.drafter && plan.draft_h; }
+// Whether a held pass can run the drafter's context rows a part at a time (Model::draft_context): it has no drafter, or an MTP block, whose rows are KV read from each row's token and the normed row before it.
+// A block drafter's window, picks and stages read more than that, so its passes hold no rows.
+inline bool drafts_by_parts(const ModelPlan& plan) {
+    return !plan.drafter || (carries_row(plan) && keeps_kv(*plan.drafter) && plan.draft_block <= 1 && !plan.draft_picks && !plan.draft_window);
+}
 
 // Bytes of a sequence's carried record: its row, then its carried picks (ModelPlan::draft_picks).
 inline size_t carry_bytes(const ModelPlan& plan) { return backend::size_mul(backend::size_add(plan.residual, plan.draft_picks), sizeof(float)); }

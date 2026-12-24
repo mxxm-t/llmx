@@ -92,7 +92,7 @@ Phase 4 is what lets them overlap, and it is built (docs/STATUS-2026-10.md, A pr
 - The scheduler forms a prompt's or a read-ahead job's next slice into a free slot once its slice before has committed the first stage (`Scheduler::continues`).
 - A continuation follows a slice formed in an earlier round, so every boundary meets the round's checks; nothing continues while a request could not grow, and a cancelled request does not continue.
 - Beside generated rows the pass in flight beyond the stages takes their next pass, so a reply never waits for a prompt's slice to leave the last stage (docs/SERVER.md, The service rule).
-- A job does not continue while a request waits for its seat or room, and a job already continuing abandons its passes in flight (`Scheduler::recall`) and gives way at once.
+- A job does not continue while a request waits for its seat or room, and a job already continuing abandons its passes in flight (`Scheduler::stop_passes`) and gives way at once.
 - A chunk's rows follow the price table's measure at its depth (docs/SERVER.md, The price table).
 
 A generating request is served beside a prompt on a layer split as on one device, by the service rule (docs/SERVER.md, The service rule): its passes and the prompt's chunks go in passes of their own, a pass in flight per stage and, while both wait, one more, so the prompt's chunks continue beside the replies.

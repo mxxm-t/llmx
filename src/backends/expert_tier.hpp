@@ -16,6 +16,7 @@
 #include <memory>
 #include <mutex>
 #include <new>
+#include <numeric>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -154,6 +155,7 @@ public:
     static constexpr double kTurnover = 32;     // the rows over which the mean of a layer's pulls a row halves
     static constexpr uint32_t kRecent = 8;      // the ended requests that weigh alike in what they left, so the older ones fade
     static constexpr uint32_t kPick = 1024;     // what a reply's row adds to the count of an expert it picks (ExpertSlots::picks)
+    static constexpr size_t kLastRows = 16;     // a prompt's last rows, which add kPick too (ExpertRing::adds_of)
     using Room = std::function<std::optional<size_t>()>;
 
     // The rows of a step of `rows` that its forecast is made from: all, or kAheadRows spread evenly from its first to its last.
@@ -488,6 +490,31 @@ public:
         std::lock_guard<std::mutex> lock(m_);
         const size_t pool = layers_.at(layer).pool, slots = pools_[pool].slots.size();
         return barred(pool, uint32_t(slots - std::min(n, slots)), floor);
+    }
+    // The slots of `layer`'s pool that the running replies do not need, all of them where none runs (docs/src/backends-expert_tier.md, A held pass's rows).
+    // An expert needs its slot where its next pick is expected before the pool's slots turn over once by the replies' misses, those of the experts past the pool's most needed.
+    size_t spare_slots(uint32_t layer) {
+        std::lock_guard<std::mutex> lock(m_);
+        const size_t pool = layers_.at(layer).pool, slots = pools_[pool].slots.size();
+        std::vector<double> need;
+        bool replies = false;
+        for (Layer& L : layers_) {
+            if (L.pool != pool) continue;
+            hear(L);
+            // Only what the running replies pick themselves counts: a prompt is who the slots are lent to, and the next request's chance waits.
+            std::array<double, kTurnRows> sum = L.sum;
+            for (uint32_t r = 0; r < kTurnRows; ++r)
+                if (runs(L, r) && L.replies[r]) replies = true;
+                else sum[r] = 0;
+            need.resize(need.size() + L.score.size());
+            own_shares(L, sum, need.data() + need.size() - L.score.size());
+        }
+        if (!replies || !slots) return slots;
+        std::sort(need.begin(), need.end(), std::greater<>());
+        const size_t held = std::min(slots, need.size());
+        const double missed = std::accumulate(need.begin() + std::ptrdiff_t(held), need.end(), 0.0);
+        const auto needed = std::partition_point(need.begin(), need.begin() + std::ptrdiff_t(held), [&](double n) { return n > 0 && n * double(slots) >= missed; });
+        return slots - size_t(needed - need.begin());
     }
     // The pass that has the room of `layer`'s pool, or none.
     std::optional<uint64_t> room_of(uint32_t layer) const {
@@ -2396,15 +2423,20 @@ private:
             if (rows_[r].live && L.replies[r]) all += requests(r);
         return std::max(all, 1.0);
     }
-    void weigh(const Layer& L, const std::array<double, kTurnRows>& sum, std::vector<double>& need) const {
-        const size_t n = need.size();
-        std::fill(need.begin(), need.end(), 0.0);
+    // Adds to `need` what each request's next row picks of the experts if it goes on as it has, by its picks in all, `sum`; one whose sum is 0 adds nothing.
+    void own_shares(const Layer& L, const std::array<double, kTurnRows>& sum, double* need) const {
+        const size_t n = L.score.size();
         for (uint32_t r = 0; r < kTurnRows; ++r) {
             if (!runs(L, r) || !(sum[r] > 0)) continue;
             const double share = L.width * requests(r) / sum[r];
             const float* const made = L.made.data() + r * n;
             for (size_t e = 0; e < n; ++e) need[e] += share * made[e];
         }
+    }
+    void weigh(const Layer& L, const std::array<double, kTurnRows>& sum, std::vector<double>& need) const {
+        const size_t n = need.size();
+        std::fill(need.begin(), need.end(), 0.0);
+        own_shares(L, sum, need.data());
         // The mean is floored and not each distance, since requests that end together leave no row between them.
         const double next = replying(L) / std::max({L.between, L.replied - L.end_at, 1.0});
         // By then one of the running requests has ended, any as likely, so `seen` counts here as that end will leave it (leave).

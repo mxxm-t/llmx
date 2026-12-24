@@ -1116,6 +1116,7 @@ struct LoadShape {
     size_t decode_rows = 0;   // sequences decoding at once, a server's or a batched bench's; 0 for the command's one
     size_t draft_rows = 0;    // draft rows a pass carries beside them (PlacementRequest::draft_rows)
     size_t slots = 0;         // passes kept in flight; with any and no KV budget or history given, the budget is fitted to the devices
+    bool cached_slots = false;   // PlacementRequest::cached_slots
     int checkpoints = 0;      // checkpoint slots, or -1 for one a decoding sequence, fitted to the room
     size_t mark_rows = 0;     // rows of a verify a mark saves, 0 without drafts
     size_t mark_slots = 1;    // marks where there are mark rows; past the first fitted to the room when sequences decode at once
@@ -1131,6 +1132,7 @@ inline std::unique_ptr<LoadedModel> load_shaped(const std::string& path, std::ve
                                                 const LoadShape& shape, const LoadReport& report = {}, LoadMode mode = LoadMode{}) {
     request.decode_rows = shape.decode_rows;
     request.slots = shape.slots;
+    request.cached_slots = shape.cached_slots;
     request.logit_rows = shape.logit_rows;
     request.draft_rows = shape.draft_rows;
     request.kv_auto = shape.slots > 0 && !options.kv_tokens && !shape.history;

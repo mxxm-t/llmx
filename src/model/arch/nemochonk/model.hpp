@@ -266,6 +266,8 @@ public:
         p.draft_first = 1;
         p.draft_h = draft_hidden;
         p.draft_x = draft_x;
+        // A held pass runs the block's rows a part at a time and keeps only the final hidden rows between two parts.
+        p.mixer_slots = {draft_pair, draft_side, draft_x};
         p.slots.insert(p.slots.end(), {p.residual, 2 * size_t(E), 2 * size_t(E), size_t(E)});
         p.drafter = std::move(d);
     }

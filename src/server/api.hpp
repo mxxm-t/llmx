@@ -36,12 +36,13 @@
 
 namespace server {
 
-// The load a server of `max_seqs` requests on `devices` listed devices asks for, with a device cache of experts or none, `passes` in flight or the most the Scheduler's constructor keeps and shrinks from (docs/src/server.md).
+// The load a server of `max_seqs` requests on `devices` devices asks for, `passes` in flight or the most the Scheduler's constructor keeps (docs/src/server.md); a device caches the `cpu_moe` layers' experts unless `expert_cache` is 0.
 // A drafting server's passes carry its verifies' draft rows, a logits row a request and a draft, and its marks hold a verify of `mark_rows` rows for as many requests as draft in one pass (draft_marks).
-inline infer::LoadShape load_shape(size_t max_seqs, size_t passes, size_t devices, size_t mark_rows, bool expert_cache) {
+inline infer::LoadShape load_shape(size_t max_seqs, size_t passes, size_t devices, size_t mark_rows, int cpu_moe, std::optional<uint64_t> expert_cache) {
     infer::LoadShape shape;
     shape.decode_rows = max_seqs;
-    shape.slots = passes ? passes : devices > 1 || expert_cache ? devices + 1 : 1;
+    shape.cached_slots = !passes && devices == 1 && cpu_moe && expert_cache.value_or(1);
+    shape.slots = passes ? passes : devices > 1 || shape.cached_slots ? devices + 1 : 1;
     const size_t kept = !passes && shape.slots == 1 ? 2 : shape.slots;
     const size_t drafts = mark_rows ? mark_rows - 1 : 0;
     shape.logit_rows = logit_rows(kept, Scheduler::logits_a_pass(max_seqs, drafts)).size;
@@ -502,7 +503,7 @@ private:
                   ",\"drafting\":{\"sources\":[" + sources + "],\"since_start\":{\"drafted\":" + n(drafted) + ",\"kept\":" + n(kept) + ",\"failed\":" + n(s.draft_failures) + ",\"by_position\":[" + positions + "]" + ",\"by_source\":[" + by_source + "]" +
                   ",\"own_history\":{\"drafted\":" + n(own_drafted) + ",\"kept\":" + n(own_kept) + "}}}" +
                   ",\"passes\":{\"limit\":" + n(s.passes) + ",\"in_flight\":" + n(s.in_flight) + ",\"sampling_threads\":" + n(s.samplers) + ",\"since_start\":{\"prompt\":" + n(s.prompt_passes) + ",\"continued\":" + n(s.continued) + ",\"rule_replies\":" + n(s.rule_replies) + ",\"rule_chunks\":" + n(s.rule_chunks) + ",\"rule_mixed\":" + n(s.rule_mixed) + ",\"rule_jobs\":" + n(s.rule_jobs) + ",\"holds\":" + n(s.holds) + ",\"stage_waits\":" + n(s.stage_waits) + ",\"lookups_kept\":" + n(reads.kept) + ",\"lookups_restarted\":" + n(reads.restarted) +
-                  ",\"lookups_late\":" + n(reads.late) + ",\"paces\":" + n(s.paces) + ",\"idle_paces\":" + n(s.idle_paces) + ",\"queued_groups\":{\"mean\":" + jmini::number(s.queued_mean) + ",\"max\":" + n(s.queued_max) + "},\"urgent_taken\":" + n(s.urgent_taken) + ",\"urgent_refused\":" + n(s.urgent_refused) +
+                  ",\"job_stops\":" + n(s.job_stops) + ",\"job_stop_rows\":" + n(s.job_stop_rows) + ",\"prompt_stops\":" + n(s.prompt_stops) + ",\"prompt_stop_rows\":" + n(s.prompt_stop_rows) + ",\"lookups_late\":" + n(reads.late) + ",\"paces\":" + n(s.paces) + ",\"idle_paces\":" + n(s.idle_paces) + ",\"queued_groups\":{\"mean\":" + jmini::number(s.queued_mean) + ",\"max\":" + n(s.queued_max) + "},\"urgent_taken\":" + n(s.urgent_taken) + ",\"urgent_refused\":" + n(s.urgent_refused) +
                   ",\"argmax_rows\":" + n(s.argmax_rows) + ",\"argmax_ids\":" + n(s.argmax_ids) + ",\"argmax_reads\":" + n(s.argmax_reads) + ",\"fed\":" + n(s.fed) + "}}" +
                   ",\"service\":" + service_json(s.service) +
                   (s.timed ? ",\"timing\":" + timing_json(s.timing) : std::string()) + "}");
@@ -519,7 +520,7 @@ private:
         const auto work = [&](const PassWork& w) {
             std::vector<std::string> chunks;
             for (const PassWork::Chunk& c : w.chunks) chunks.push_back("{\"class\":" + n(c.cls) + ",\"band\":" + n(c.band) + ",\"rows\":" + n(c.rows) + "}");
-            return ",\"decode_rows\":" + n(w.decode_rows) + ",\"decode_band\":" + n(w.decode_band) + (w.verifies ? ",\"verify\":true" : "") + ",\"chunks\":" + list(chunks);
+            return ",\"decode_rows\":" + n(w.decode_rows) + ",\"decode_band\":" + n(w.decode_band) + (w.verifies ? ",\"verify\":true" : "") + (w.beside ? ",\"beside\":true" : "") + ",\"chunks\":" + list(chunks);
         };
         // A run of cells of one key, their rows, mean, last measure and count as arrays.
         struct Run {
@@ -549,7 +550,7 @@ private:
                 if (key.first != band) {
                     flush(decode);
                     band = key.first;
-                    run.head = "\"band\":" + n(band % kVerifyBands) + (band < kVerifyBands ? "" : ",\"verify\":true");
+                    run.head = "\"band\":" + n(band % kVerifyBands) + (band & kVerifyBands ? ",\"verify\":true" : "") + (band & kBesideBands ? ",\"beside\":true" : "");
                 }
                 run.rows.push_back(n(key.second));
                 run.mean.push_back(ms(cell.ms));
@@ -585,7 +586,8 @@ private:
                ",\"prompt\":" + n(v.rows.prompt) + ",\"reread\":" + n(v.rows.reread) + ",\"prompt_by_band\":" + list(bands) + "}},\"requests\":{\"queue_wait_ms\":" + summary(v.queue_wait) +
                ",\"first_token_ms\":" + summary(v.first_token) + ",\"inter_token_ms\":" + summary(v.inter_token) + "},\"objective\":{\"reply_tokens_per_s\":" + jmini::number(kReplyTokensPerSecond) +
                ",\"max_step_gap_ms\":" + jmini::number(kMaxStepGapMs) + ",\"gap_ms\":" + ms(v.objective.gap_ms) + ",\"since_start\":{\"met\":" + n(v.objective.met) + ",\"unmet\":" + n(v.objective.unmet) +
-               ",\"capped\":" + n(v.objective.capped) + "}}}";
+               ",\"capped\":" + n(v.objective.capped) + "}},\"reply_share\":{\"last\":" + jmini::number(v.shares.last) + ",\"since_start\":{\"stages\":" + n(v.shares.stages) +
+               ",\"priced\":" + n(v.shares.priced) + ",\"bounded\":" + n(v.shares.bounded) + "}}}";
     }
     // Where a routed model's experts are and what was done with them (docs/SERVER.md, Protocol), null without routed layers.
     static std::string experts_json(const std::optional<infer::Model::Experts>& experts, const infer::DtypePlan& dtype) {
@@ -1593,7 +1595,10 @@ private:
     void generate(http::Connection& c, const http::Request& req, Route route, const std::function<void()>& admitted) {
         // The time to first token counts from here, so the render, the tokenizer and a cut are in it.
         const Request::Clock::time_point received = Request::Clock::now();
+        std::optional<Scheduler::Coming> coming(std::in_place, sched_, received);
         jmini::Value body = body_of(req);
+        // A pass with an image's rows holds none, so no other request waits for this one while its images are decoded.
+        if (!image_urls(body).empty()) coming.reset();
         if (compat(route)) refuse_unsupported(body, route);
         chat::Prompt prompt = prompt_of(body, route);
         const SampleParams params = params_of(body, route);
@@ -1633,6 +1638,7 @@ private:
         catch (const TooLong& e) { throw BadRequest(413, e.what()); }
         catch (const QueueFull& e) { throw BadRequest(503, e.what()); }
         catch (const std::exception& e) { throw BadRequest(400, e.what()); }
+        coming.reset();
         admitted();
         // The first part, whose prompt, reuse and id the reply reports, the part's first token in the reply, and the parts after it.
         const std::shared_ptr<Request> first_part = r;

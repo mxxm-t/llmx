@@ -838,7 +838,8 @@ public:
         // Reuse dead PLE saved slots (ple_normed/ple_gated) and HC scratch during MTP; only fused eh_proj appends one 2*R concat slot.
         p.draft_h = ple_normed;
         p.draft_x = ple_gated;
-        if (!split) p.slots.push_back(2 * size_t(R));
+        // A held pass runs the block's rows a part at a time, so the concat slot holds a part's.
+        if (!split) p.mixer_slots = {p.slots.size()}, p.slots.push_back(2 * size_t(R));
         p.index_width = std::max(p.index_width, size_t(c.hc_count));
         // The projection takes a row for every residual stream of a pass row (draft_input).
         p.widths.draft_products = size_t(c.hc_count);

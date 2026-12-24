@@ -56,20 +56,27 @@ public:
         Adds a;
         const RowRun whole{rows, rows};
         const size_t n = runs.n ? runs.n : 1;
-        bool first = true;
-        for (size_t i = 0, from = 0; i < n; ++i) {
+        size_t from = 0;
+        const auto add = [&](size_t end, uint32_t pick, uint32_t word) {
+            if (end == from) return;
+            if (!from) a.word = word;
+            if (word != a.word && a.rows.empty()) a.rows.assign(from, a.word), a.rows.reserve(rows);
+            if (word != a.word || !a.rows.empty()) a.rows.resize(end, word);
+            a.all += uint64_t(end - from) * pick;
+            from = end;
+        };
+        for (size_t i = 0; i < n; ++i) {
             const RowRun& r = runs.n ? runs.runs[i] : whole;
             const size_t own = r.end - from;
             if (!own) continue;
             if (r.turn > kExpertTurns) throw std::logic_error("expert ring: rows of a request past those counted");
-            const uint32_t pick = r.reply ? ExpertTier::kPick : ExpertTier::prompt_pick(r.prompt ? r.prompt : own), word = pick | (r.reply ? Adds::kReplyBit : 0) | r.turn << Adds::kTurnAt;
-            if (first) a.word = word, first = false;
-            if (word != a.word && a.rows.empty()) a.rows.assign(from, a.word), a.rows.reserve(rows);
-            if (word != a.word || !a.rows.empty()) a.rows.resize(r.end, word);
-            a.turns |= uint64_t(1) << r.turn, a.all += uint64_t(own) * pick;
+            const uint32_t pick = r.reply ? ExpertTier::kPick : ExpertTier::prompt_pick(r.prompt ? r.prompt : own), marks = (r.reply ? Adds::kReplyBit : 0) | r.turn << Adds::kTurnAt;
+            // A prompt's last rows weigh as its reply's will, since the reply picks first what they picked (docs/src/backends-expert_ring.md).
+            if (r.ends && !r.reply) add(r.end - std::min(own, ExpertTier::kLastRows), pick, pick | marks), add(r.end, ExpertTier::kPick, ExpertTier::kPick | marks);
+            else add(r.end, pick, pick | marks);
+            a.turns |= uint64_t(1) << r.turn;
             a.reply = a.reply || r.reply, a.ends = a.ends || r.ends;
             if (ExpertNet::asks(r)) a.asks.push_back(r.turn);
-            from = r.end;
         }
         return a;
     }

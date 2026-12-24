@@ -303,6 +303,8 @@ public:
     }
     // The slot handed to the checkpoint or the mark side (SlotPool::keep_live, SlotPool::mark_live), so this hold ends without returning it.
     void forget() noexcept { pool_ = nullptr; }
+    // This hold on `slot` in place of its own, which the caller holds from now on (MarkHold::trade).
+    size_t exchange(size_t slot) noexcept { return std::exchange(slot_, slot); }
     // A mark's slot taken back as this live hold (SlotPool::unmark).
     void adopt(SlotPool& pool, size_t slot) noexcept {
         release();
@@ -346,6 +348,8 @@ public:
     bool held() const { return pool_ != nullptr; }
     bool owns() const { return owns_; }
     size_t buffer() const { return buffer_; }
+    // The mark's slot for the live one of `s`, each side keeping its count: the state there becomes the mark's, and the slot the mark had is written next (Model::mark).
+    void trade(StateSlot& s) noexcept { slot_ = s.exchange(slot_); }
     // The slot handed back as a live slot (StateSlot::adopt), so only the buffer is left to return.
     size_t give_slot() noexcept {
         owns_ = false;

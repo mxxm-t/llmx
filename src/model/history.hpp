@@ -94,17 +94,26 @@ inline size_t Model::retract(Sequence& s, size_t length, const Defer& defer) {
 inline bool Model::can_draft(const Sequence& s) const { return s.length() && (!keeps_state() || s.state_.held()); }
 
 // Keep the sequence's state at its current length while one pass runs past it, so a retract into that pass reaches any of its rows exactly (docs/SPECULATIVE.md, section 1): a verify of drafts marks its history first.
-// On a model that keeps a state the live slot becomes the mark's and the pass writes a fresh one, or the live slot in place where every slot layer keeps entries (docs/src/model-history.md, mark); false when no mark is free.
+// Where a state is kept the live slot becomes the mark's and the pass writes another, or the live slot in place where every slot layer keeps entries (docs/src/model-history.md, mark); false when no mark is free, and it waits for nothing.
 inline bool Model::mark(Sequence& s) {
-    settle(s, "a mark");
+    if (s.owner_ != this) throw std::runtime_error("inference: sequence of another model");
+    if (s.flights_) throw std::logic_error("inference: a mark of a sequence in flight");
     if (s.mark_.held()) throw std::logic_error("inference: a second mark");
     if (!state_layers_) return true;
     // Everything that may throw first, then the holds, which do not.
     const bool live = s.state_.held();
     const bool in_place = carry_undo_ && live && entries_headroom_ >= std::max<size_t>(1, options_.mark_rows) && !token_width_ && std::all_of(s.from_.begin(), s.from_.end(), [](size_t f) { return f == Sequence::kLive; });
     std::vector<size_t> from = in_place ? s.from_ : live ? std::vector<size_t>(stages_.size(), s.state_.slot()) : s.from_;
-    if (!s.mark_.hold.take(slots_, live && !in_place, live ? s.state_.slot() : 0)) return false;
-    if (live && !in_place) s.state_.forget();
+    // A retract's parts still to run on the stages' threads run there before the pass past this mark, so this mark takes over the hold they read: that pass writes the slot and the buffer behind them.
+    MarkHold* read = s.deferred_ && s.deferred_->hold.held() ? &s.deferred_->hold : nullptr;
+    if (read && live && !in_place && read->owns()) {
+        s.mark_.hold = std::move(*read);
+        s.mark_.hold.trade(s.state_);
+    } else {
+        if (read && !read->owns()) read->release();
+        if (!s.mark_.hold.take(slots_, live && !in_place, live ? s.state_.slot() : 0)) return false;
+        if (live && !in_place) s.state_.forget();
+    }
     s.mark_.ran = false;
     s.mark_.in_place = in_place;
     s.mark_.pos = s.length();
@@ -1210,12 +1219,16 @@ inline size_t Model::rewind(Sequence& s, size_t length, const Defer* defer) noex
     return to;
 }
 
+// Whether `rows` from `length` can be undone by lengths alone (rewind_by_length).
+inline bool Model::undone_by_length(const Sequence& s, size_t length, size_t rows) const noexcept {
+    return entries_headroom_ && rows <= entries_headroom_ && length && !(carries_row(plan_) && !carry_undo_) && !s.mark_.held() && s.state_.held() &&
+           std::all_of(s.from_.begin(), s.from_.end(), [](size_t f) { return f == Sequence::kLive; });
+}
+
 // A failed pass's `rows` from `length` undone by lengths alone, its state and the token tail it found (`tail`) kept, where docs/DEEPSEEK4.md, section 4.3 allows it; false leaves the history to rewind.
 // A drafter's carried record the pass wrote (`carried`) is put back from the record it held before.
 inline bool Model::rewind_by_length(Sequence& s, size_t length, size_t rows, const uint32_t* tail, bool carried) noexcept {
-    if (!entries_headroom_ || rows > entries_headroom_ || !length || (carries_row(plan_) && !carry_undo_) || s.mark_.held() || !s.state_.held() ||
-        std::any_of(s.from_.begin(), s.from_.end(), [](size_t f) { return f != Sequence::kLive; }))
-        return false;
+    if (!undone_by_length(s, length, rows)) return false;
     if (carried && carry_undo_) {
         const size_t row = carry_bytes(plan_), at = s.state_.slot() * row;
         try {
@@ -1330,7 +1343,8 @@ inline void Model::rerun(Sequence& s, size_t rows, const Defer& defer) {
             for (size_t dev = 0; dev < devices_.size(); ++dev)
                 if (reruns_on(dev)) {
                     rerun_on(dev, a);
-                    s.last_[dev] = devices_[dev]->b->submit();
+                    // A growth of the context waits for it, as the mark after it does not.
+                    ctx_.tickets[dev] = s.last_[dev] = devices_[dev]->b->submit();
                 }
         } catch (...) {
             // A failure inside a phase leaves its device recording without barriers; the mode is set before any barrier is recorded, so it is off even where recording that barrier fails.
@@ -1360,6 +1374,8 @@ inline void Model::rerun(Sequence& s, size_t rows, const Defer& defer) {
                         const Recording held(*this, dev, 1);
                         rerun_on(dev, a);
                         t = d.b->submit();
+                        // A growth of the context waits for this part, since a mark after it does not.
+                        ctx_.tickets[dev] = std::max(ctx_.tickets[dev], t);
                     }
                     std::lock_guard<std::mutex> lk(p->m);
                     p->last[dev] = t;

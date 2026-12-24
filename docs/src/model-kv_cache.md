@@ -64,7 +64,8 @@ state), whose slots live in a `backend::StateStorage`.
   as its live slot. `MarkHold` is a sequence's hold on a mark, a buffer and,
   where the mark took the live slot, that slot on the mark side (`take`,
   which takes nothing where either has no room), each returned once by
-  `release`, a move over it or its destruction; `give_slot` hands the slot
+  `release`, a move over it or its destruction; `trade` swaps its slot with a
+  live one, each side keeping its count; `give_slot` hands the slot
   back as a live slot, leaving the buffer to return. `Checkpoint` is one reference
   to a checkpoint's slot with its position (`slot`, `pos`), copied by
   taking another and returning the slot with the last; neither `StateSlot`

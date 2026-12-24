@@ -1770,8 +1770,21 @@ public:
         return tokens / bt * bt;
     }
     size_t n_vocab() const { return plan_.vocab; }
+    // Physical prompt microbatch size, used to bound matrix width and scratch storage.
+    int ubatch() const { return ubatch_; }
     // The most rows a prompt slice takes: the ubatch, or the rows a pass holds where a cached layer's slots hold fewer experts than it has (held_rows).
     size_t prefill_batch() const { return std::max((size_t)ubatch_, held_rows()); }
+    // The most rows a prompt's next pass takes (prefill_batch): beside running replies whole ubatches whose rows lie in expert slots the replies do not need, one ubatch where they need every slot.
+    size_t pass_rows() const {
+        size_t rows = prefill_batch();
+        for (size_t d = 0; d < devices_.size(); ++d) {
+            const Room& r = devices_[d]->room;
+            if (!r.lends || !tier_ || rows <= (size_t)ubatch_) continue;
+            const size_t spare = tier_->spare_slots(caches_[r.layer].slots.tier_layer);
+            while (rows > (size_t)ubatch_ && row_layout(d, rows).slots > spare) rows = (rows - 1) / (size_t)ubatch_ * (size_t)ubatch_;
+        }
+        return rows;
+    }
     // The host's count wherever it sits among the devices; a device backend reports 0.
     int threads_available() const {
         int n = 0;
@@ -1981,6 +1994,11 @@ public:
         std::function<size_t()> waiting;  // the slot of a pass that may be recorded now (pass_interleaves), SIZE_MAX for none
         std::function<void()> run;        // records its stage on the calling thread
         double share;                     // of the device's time, what such passes take at most within the stage while one always waits
+        std::function<bool()> stop = {};  // whether the stage ends here with PassStopped, asked before each call's layers
+    };
+    // A stage ended between two layers because its caller asked: nothing failed, and abort_pass undoes the pass, whose sequences may run again.
+    struct PassStopped : std::runtime_error {
+        PassStopped() : std::runtime_error("inference: a pass stopped between two layers") {}
     };
     // With `between` a held pass's feed-forward steps let the waiting pass in between two waves of experts, too.
     bool record_pass_stage(ExecContext& ctx, size_t slot, size_t s, size_t layers = 0, const Between* between = nullptr);
@@ -2003,7 +2021,17 @@ public:
         return p.in_flight && holds_rows() && !p.scratch && !p.decodes;
     }
     size_t apart_rows(const ExecContext& ctx) const { return ctx.reply_rows; }
+    // The share of a routed layer's experts `rows` rows are expected to pick where each expert is as likely; 0 for a model that routes none.
+    double experts_picked(size_t rows) const {
+        const double n = double(experts_.experts_per_layer);
+        return n > 0 ? 1 - std::pow(1 - std::min(1.0, double(experts_.picks_per_token) / n), double(rows)) : 0;
+    }
     bool pass_interleaves(ExecContext& ctx, size_t slot) const;
+    // The layers of the stage open in `slot` still to be recorded, the one it stands in between two steps included.
+    size_t open_layers(ExecContext& ctx, size_t slot) const {
+        const Pass& p = in_flight(ctx, slot);
+        return size_t(std::max(1, stages_.at(p.ran).end - p.layer));
+    }
     size_t stage_layers(size_t s) const { return (size_t)std::max(1, stages_.at(s).end - stages_.at(s).first); }
     // That submission, its device's backend and the device's last ticket before the stage, which a caller timing the stage reads (docs/SERVER.md, The price table).
     struct StageSent {
@@ -2043,6 +2071,7 @@ public:
     uint32_t pass_argmax_id(ExecContext& ctx, size_t slot, size_t i);
     void end_pass(ExecContext& ctx, size_t slot);
     std::vector<size_t> abort_pass(ExecContext& ctx, size_t slot);
+    bool undoes_whole(ExecContext& ctx, size_t slot) const;
 
     // Defined in model/history.hpp, the owner of a sequence's history (docs/SPECULATIVE.md, section 1).
     void reset(Sequence& s);
@@ -3359,8 +3388,6 @@ private:
         return r.lends ? lay_rows(plan_, rows, (size_t)ubatch_, r.stride, r.slots, r.lendable) : RowLayout{};
     }
 
-    // Physical prompt microbatch size, used to bound matrix width and scratch storage.
-    int ubatch() const { return ubatch_; }
     // The prompt rows a pass holds (Placement::held_rows) where some cached layer's slots hold fewer experts than it has, else 0.
     size_t held_rows() const { return partial_cache_ && width_ == 1 ? place_.held_rows : 0; }
     // The rows a held pass's feed-forward step takes: the placement's, or the ubatch where it names none.
@@ -3371,6 +3398,7 @@ private:
                                  " needs " + backend::op_name(u.op) + ", which the backend of its device does not implement");
     }
 
+    bool undone_by_length(const Sequence& s, size_t length, size_t rows) const noexcept;
     // The history a pass continues: the first stage's committed length, which a pipelined prompt's chunk commits first; outside a prompt every stage agrees.
     size_t history(const Sequence& s) const { return s.stage_length(0); }
 
@@ -3438,6 +3466,7 @@ private:
     static constexpr size_t kRoutedWholeRows = 384;
     size_t cut_row(ExecContext& ctx, const Pass& p) const;
     void cut_parts(ExecContext& ctx, const Pass& p, size_t g, const std::vector<size_t>& bases, std::vector<PassPart>& parts) const;
+    static std::vector<FedRun> fed_runs(const Pass& p, size_t base, size_t rows);
     Step narrow(const Pass& p, Step s, PassPart& q, size_t m, int l) const;
     void cut_record(ExecContext& ctx, Pass& p, size_t s, size_t cut, int end);
     template <class Weights>

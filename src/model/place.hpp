@@ -442,6 +442,7 @@ struct PlacementRequest {
     size_t decode_rows = 0;           // generated tokens a pass may carry beside a prompt's: a server's decoding requests
     size_t draft_rows = 0;            // draft rows a pass may carry beside a prompt's and the generated tokens': a server's verifies
     size_t slots = 0;                 // passes the caller keeps in flight (Model::reserve_passes), each with a handoff buffer on every stage but the last, two at least, which a split's fit counts
+    bool cached_slots = false;        // `slots` of one device counts a pass beside a prompt read whole through its expert slots, so a plan without those keeps one (without_cache)
     size_t crossing_bytes = kCrossingBytes;   // a handoff buffer where a held pass crosses a buffer at a time (crossing_rows); tests set less, for tiny models
     size_t logit_rows = 0;            // rows of logits the caller keeps (Model::reserve_passes), which a split's fit counts; 0 for one per row of a pass
     // Histories the caller holds at once and the tokens each reaches, when it knows them, as bench does its sequences and generate its prompt and reply; zero leaves the options' budget as it is.
@@ -883,9 +884,10 @@ inline size_t join_bytes(const ModelPlan& plan, const LayerSplit::Stage& stage, 
     return backend::size_add(backend::size_add(wide > fitted ? wide - fitted : 0, aside(std::max(rows, replies)) - aside(replies)), held_lookups(stage, device, std::max(rows, replies), replies));
 }
 
-// Whether a placement's prompt passes may hold their rows (Model::begin): not a group's stages, nor passes with a drafter, a server's verifies or images.
+// Whether a placement's prompt passes may hold their rows (Model::begin): not a group's stages, nor passes with images or a drafter that reads its context rows over the whole pass (drafts_by_parts).
+// A server's pass that verifies drafts stays within a ubatch (Scheduler::form), so its prompts are held in passes of their own.
 inline bool passes_hold(const ModelPlan& plan, const PlacementRequest& request) {
-    return request.width == 1 && !plan.drafter && !request.draft_rows && request.encoder.widths.empty();
+    return request.width == 1 && drafts_by_parts(plan) && request.encoder.widths.empty();
 }
 
 // The slots a cached layer an automatic KV budget keeps for `most` of them to stay once held rows take their share (kHeldShare) of the room beyond a slot a layer.
@@ -1674,6 +1676,13 @@ inline bool whole_caches(const PlannedModel& planned, const ModelWeights& weight
     return true;
 }
 
+// `request` with its experts on the host and no device slots for them.
+inline PlacementRequest without_cache(PlacementRequest request) {
+    request.expert_auto = false;
+    if (request.cached_slots) request.slots = 1;
+    return request;
+}
+
 // `planned` with its experts line saying why the experts on the CPU took no device slots by default (default_slots_refusal, or the fit's choice in plan_placement).
 // A route head of the `request` is refused there with the same reason, since it forecasts for slots.
 inline PlannedModel without_slots(PlannedModel planned, const PlacementRequest& request, const std::string& why) {
@@ -1695,12 +1704,12 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
     if (!quiet) quiet = &first_quiet;
     const std::optional<std::string> no_slots = default_slots_refusal(weights, backends, request);
     if (no_slots && !no_slots->empty()) {
-        request.expert_auto = false;
+        request = without_cache(std::move(request));
         return without_slots(plan_placement(weights, std::move(backends), request, options, candidates, experts_mapped, host_room, commit_room, quiet), request, *no_slots);
     }
     if (no_slots) {
         PlacementRequest slots = request, whole = request;
-        slots.expert_cache = SIZE_MAX, slots.expert_leftover = true, whole.expert_auto = false;
+        slots.expert_cache = SIZE_MAX, slots.expert_leftover = true, whole = without_cache(std::move(whole));
         // The slots take only what the KV budget leaves, so where it is short of what was asked, or of the context for an automatic one, a plan without them that holds more is taken.
         // Where the host does not hold the experts, the slots read them from the file.
         const auto pool = [](const PlannedModel& p) { return kv_tokens(p.architecture, p.options); };

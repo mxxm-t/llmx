@@ -13,6 +13,7 @@
 #include <optional>
 #include <string>
 #include <tuple>
+#include <numeric>
 #include <utility>
 #include <vector>
 #include "backends/backend.hpp"
@@ -449,6 +450,8 @@ using infer::kBandTokens;
 // A pass's work at a stage as the price table keys it: its rows of extent 1 (decode entries, verifies and a resume's recomputed tokens) with the band of the deepest, and each prompt slice by its row class, band and rows.
 // A pass that verifies drafts costs what no plain pass of as many rows does, so it is priced in bands of its own, this far past its depth's (PassWork::decode_key).
 inline constexpr size_t kVerifyBands = 64;
+// Beside a held prompt pass the same rows pull more experts, so those passes have bands of their own too, for plain and for verifying ones.
+inline constexpr size_t kBesideBands = 2 * kVerifyBands;
 
 struct PassWork {
     struct Chunk {
@@ -456,13 +459,17 @@ struct PassWork {
     };
     size_t decode_rows = 0, decode_band = 0;
     bool verifies = false;   // some decode entry carries drafts
+    bool beside = false;     // let in beside a held prompt pass
     std::vector<Chunk> chunks;
     void decode(size_t rows, size_t depth) {
         decode_rows += rows;
         decode_band = std::max(decode_band, depth_band(depth));
     }
-    size_t decode_key() const { return decode_band + (verifies ? kVerifyBands : 0); }
+    size_t decode_key() const { return decode_band + (verifies ? kVerifyBands : 0) + (beside ? kBesideBands : 0); }
     void chunk(size_t cls, size_t rows, size_t depth) { chunks.push_back({cls, depth_band(depth), rows}); }
+    size_t chunk_rows() const {
+        return std::accumulate(chunks.begin(), chunks.end(), size_t(0), [](size_t n, const Chunk& c) { return n + c.rows; });
+    }
 };
 
 // The decode passes of a band a decode cell stays fresh for after its last measure, spec::kForget's horizon (docs/SERVER.md, The price table).
@@ -488,6 +495,7 @@ struct PriceTable {
     std::map<std::pair<size_t, size_t>, Cell> decode;              // by (band, rows)
     std::map<size_t, uint64_t> decode_passes;                      // by depth band, the decode passes it measured of either kind, so a plain width ages while every pass verifies
     std::map<std::tuple<size_t, size_t, size_t>, Cell> chunks;     // by (class, band, rows in steps)
+    std::map<size_t, Cell> prompts;                                // by rows in steps, the passes of prompt rows alone that no other pass was let into, their slices together
     static size_t step_of(size_t rows) { return (rows + kPieceStep - 1) / kPieceStep * kPieceStep; }
 
     // A measured stage time: a pass of decode rows alone prices its decode cell and one slice alone its slice's; a pass of several parts prices nothing, which says so.
@@ -526,12 +534,18 @@ struct PriceTable {
         return true;
     }
     // Decode rows' price: their cell, else the nearest priced rows above in their band, else below; 0 where none is.
-    // A band not yet priced takes the nearest band below, so a reply crossing into a deeper band is still priced, and a kind of pass not yet priced takes the other's, so replies that verify in every pass still price the chunks beside them.
+    // A band not yet priced takes the nearest band below, so a reply crossing into a deeper band is still priced, and a kind of pass not yet priced takes another's, so replies that verify in every pass still price the chunks beside them.
     double decode_ms(size_t band, size_t rows) const {
-        const double own = kind_ms(band, rows);
-        return own > 0 ? own : kind_ms(band < kVerifyBands ? band + kVerifyBands : band - kVerifyBands, rows);
+        for (const size_t kind : {band, band ^ kBesideBands, band ^ kVerifyBands, band ^ kBesideBands ^ kVerifyBands})
+            if (const double ms = kind_ms(kind, rows); ms > 0) return ms;
+        return 0;
     }
-    // decode_ms among the bands of one kind of pass, plain or verifying.
+    // The price of that cell alone, 0 where it has none.
+    double cell_ms(size_t band, size_t rows) const {
+        const auto it = decode.find({band, rows});
+        return it != decode.end() ? it->second.ms : 0;
+    }
+    // decode_ms among the bands of one kind of pass: plain or verifying, alone or beside a held one.
     double kind_ms(size_t band, size_t rows) const {
         for (size_t b = band + 1, least = band / kVerifyBands * kVerifyBands; b-- > least;) {
             const auto first = decode.lower_bound({b, 0}), end = decode.lower_bound({b + 1, 0});
@@ -639,6 +653,23 @@ struct PriceTable {
         }
         return ms;
     }
+    void observe_prompts(size_t rows, double ms) {
+        if (!(ms > 0)) return;
+        Cell& c = prompts[step_of(rows)];
+        c.ms = forget(c.ms, ms);
+        c.last_ms = ms;
+        ++c.samples;
+    }
+    // The cost line of a pass of prompt rows alone, with the least fixed cost any size measured leaves at the fitted cost a row; none before one size is twice another, whose times would differ by noise.
+    std::optional<infer::StageLine> prompts_line() const {
+        if (prompts.empty() || prompts.rbegin()->first < 2 * prompts.begin()->first) return std::nullopt;
+        std::vector<infer::LinePoint> points;
+        for (const auto& [rows, c] : prompts) points.push_back({(double)rows, c.ms, (double)c.samples});
+        auto line = infer::fit_line(points);
+        if (!line) return std::nullopt;
+        for (const auto& p : points) line->fixed_ms = std::min(line->fixed_ms, p.ms - line->row_ms * p.rows);
+        return line->fixed_ms > 0 ? line : std::nullopt;
+    }
     // The cost line of class `cls`'s slices in band `band`, the least-squares line through its measured cells weighted by their measures (infer::fit_line), else the nearest band below's; none before two sizes are measured.
     std::optional<infer::StageLine> chunk_line(size_t cls, size_t band) const {
         for (size_t b = band + 1; b-- > 0;) {
@@ -716,6 +747,12 @@ inline StepGap step_gap(double fewest_tokens_per_step, double rate = kReplyToken
 }
 // The gap that leaves the replies kReplyShare of their own rate, from the lap of theirs that a prompt stretches: it follows the measured price however slow the machine is.
 inline double share_gap(double replies_ms) { return replies_ms / kReplyShare; }
+// The share of a stage's device with which replies of `pass_ms` a pass there and `lap_ms` a lap take a step every `gap_ms`, at most kReplyShare.
+inline double gap_share(double gap_ms, double lap_ms, double pass_ms) { return pass_ms > 0 && gap_ms > lap_ms ? std::min(kReplyShare, pass_ms / (gap_ms - lap_ms + pass_ms)) : kReplyShare; }
+// The least share of a stage's device a held prompt pass keeps from the replies let in, however many they are or slow beside it.
+inline constexpr double kPromptShare = 0.25;
+// The share of a stage's device that gives replies kReplyShare of their own rate beside a held pass, from a pass's price alone and beside it; kReplyShare of the device while either has none.
+inline double rate_share(double alone_ms, double beside_ms) { return alone_ms > 0 && beside_ms > alone_ms ? std::min(1 - kPromptShare, kReplyShare * beside_ms / alone_ms) : kReplyShare; }
 // The time the replies are owed alone for chunks that leave them less than their gap allows, `owes` ms for each ms of a chunk (Layout::owes; docs/SERVER.md, The service rule).
 // A chunk owes by its own price and each replies' pass, the one it rode and those after it, pays its own, so a short chunk is not followed by a long one's passes and a verify pays for the plain passes it is as long as.
 class ReplyDebt {
@@ -756,6 +793,77 @@ inline size_t packed_passes(size_t decoders, size_t columns, size_t slots) {
 }
 // The passes a prompt that joins a held one takes at most (Scheduler::joins).
 inline constexpr size_t kJoinPasses = 2;
+// The share of a pass's fixed cost its prompts may have lost to stops for one more to be chosen (enter).
+inline constexpr double kStopLoss = 1;
+// A held prompts' pass and the prompts that came since and wait behind it, for enter.
+struct EnterAsk {
+    size_t ahead = 0, ahead_rows = 0;     // the requests whose prompts end in the pass, and the rows its members had to read as it formed
+    size_t more = 0;                      // those it reads a slice of, whose first tokens it holds back as much; no job, since nobody waits for one
+    std::vector<size_t> behind;           // the rows of each prompt that waits, fewest first
+    double lost_ms = 0;                   // the pass's age and the most a member lost to passes stopped before
+    double now = 1, then = 1;             // how much longer than alone a prompts' pass takes beside the replies running now, and beside those and the pass's own once it has ended
+    size_t running = 0, replying = 0;     // those replies running now, and the pass's own
+    size_t rows = 0;                      // the pass's rows
+    std::vector<double> left;             // the share of each stage's layers it has yet to record
+    double left_rows = 0;                 // its rows by the share of the whole model's layers it has yet to record
+    size_t room = 0;                      // the rows of a pass that joins it, 0 where none may
+    double share = kReplyShare;           // of the device, what the passes let in get (Scheduler::beside_share)
+    std::function<double(size_t)> picked; // the share of a layer's experts that many rows pick
+    bool ends = false;                    // whether it may end for them: the only pass in flight, at its first stage, and the next one holds all the rows
+};
+// What the prompts that wait do: the pass ends and all are read in one, or the first `joins` of them join it and the others wait.
+// With it what each choice costs (enter_cost, both ends in sum), infinite where it is not allowed.
+struct Enter {
+    bool stop = false;
+    size_t joins = 0;
+    double wait_cost = 0, join_cost = std::numeric_limits<double>::infinity(), stop_cost = std::numeric_limits<double>::infinity();
+};
+// The rows `rows` rows count for in passes of a.room that join: each pass pulls its experts anew, so it counts as a full one by the share of a layer's experts it picks, and its own rows at least.
+inline double joined_rows(const EnterAsk& a, size_t rows) {
+    double own = 0;
+    for (size_t n = 0; rows; rows -= n) n = std::min(rows, a.room), own += std::max(double(n), double(a.room) * a.picked(n));
+    return own;
+}
+// What all those requests wait for in sum by each stage's cost line, in ms, or in rows where no pass is priced (docs/SERVER.md, The service rule).
+// Replies that `outlast` the prompts that wait each lose the device's time in them.
+inline double enter_cost(const EnterAsk& a, const std::vector<infer::StageLine>& stages, bool stop, size_t joins, bool outlast) {
+    double fixed = 0, row = stages.empty() ? 1 : 0, first = stages.empty() ? a.left_rows : 0, later = 0;   // `first` and `later` are what the pass still takes at the first stage, where the others start, and after it
+    for (size_t s = 0; s < stages.size(); ++s) {
+        fixed += stages[s].fixed_ms, row += stages[s].row_ms;
+        (s ? later : first) += a.left[s] * (stages[s].fixed_ms + stages[s].row_ms * double(a.rows));
+    }
+    const double slow = outlast ? a.then : a.now, ahead = double(a.ahead + a.more), running = outlast ? double(a.running) : 0, replies = outlast ? double(a.running + a.replying) : 0;
+    size_t rest = std::accumulate(a.behind.begin(), a.behind.end(), size_t(0));
+    if (stop) return (ahead + double(a.behind.size())) * a.now * (fixed + row * double(a.ahead_rows + rest)) + running * (a.lost_ms / a.now + row * double(rest));
+    // The rows that join share their passes, so each prompt ends with those before it; with no reply running they hold back all that the pass does.
+    double joined = 0, sum = 0;
+    for (size_t i = 0, rows = 0; i < joins; ++i) {
+        rows += a.behind[i], rest -= a.behind[i];
+        joined = fixed * double((rows + a.room - 1) / a.room) + row * joined_rows(a, rows);
+        sum += std::min(joined / a.share, a.now * (first + later) + slow * joined);
+    }
+    const double held = a.running ? 0 : joined, others = double(a.behind.size() - joins), own = others > 0 ? fixed + row * double(rest) : 0;
+    return ahead * (a.now * (first + later) + held) + sum + others * (a.now * first + held + slow * own) + running * joined + replies * own;
+}
+// The choice that costs least, on a tie to wait, then to join, then to stop; both ends count alike, since how long a reply will be is not known.
+// A prompt joins only where it ends before the pass does, and a pass ends only while its prompts have lost less than its fixed cost (kStopLoss), so prompts that keep coming hold one back for no longer than that and a layer.
+inline Enter enter(const EnterAsk& a, const std::vector<infer::StageLine>& stages) {
+    const auto cost = [&](bool stop, size_t joins) { return enter_cost(a, stages, stop, joins, true) + enter_cost(a, stages, stop, joins, false); };
+    Enter e;
+    double least = e.wait_cost = cost(false, 0);
+    for (size_t n = 1; n <= a.behind.size() && a.room && a.behind[n - 1] <= kJoinPasses * a.room && a.left_rows > joined_rows(a, a.behind[n - 1]) / a.share; ++n) {
+        const double joined = cost(false, n);
+        e.join_cost = std::min(e.join_cost, joined);
+        if (joined >= least) break;
+        least = joined, e.joins = n;
+    }
+    if (!a.ends || !a.ahead || a.behind.empty() || stages.empty() || a.lost_ms >= kStopLoss * stages.front().fixed_ms) return e;
+    e.stop_cost = cost(true, 0);
+    if (e.stop_cost < least) e.stop = true, e.joins = 0;
+    return e;
+}
+// How many times a reply's own prompt another may be for the reply to wait as long for both read together (Scheduler::beside_share).
+inline constexpr size_t kTogetherPrompts = 2;
 // The replies each of those passes takes.
 inline size_t packed_share(size_t decoders, size_t passes) { return passes ? (decoders + passes - 1) / passes : decoders; }
 

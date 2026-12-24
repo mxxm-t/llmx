@@ -563,6 +563,8 @@ public:
         p.role_ids = nextn_shared_head_norm + 1;
         p.draft_h = p.slots.size();
         p.draft_x = p.draft_h + 3;
+        // A held pass runs the block's rows a part at a time and keeps only the normed rows between two parts.
+        p.mixer_slots = {p.draft_h + 1, p.draft_h + 2, p.draft_h + 3};
         p.slots.insert(p.slots.end(), {(size_t)E, 2 * (size_t)E, 2 * (size_t)E, (size_t)E});
         p.drafter = std::move(d);
     }

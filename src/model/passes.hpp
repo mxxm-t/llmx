@@ -245,6 +245,7 @@ inline void Model::record_stage(ExecContext& ctx, Pass& p, size_t s, size_t laye
     const auto start = std::chrono::steady_clock::now();
     take_scratch(&p, p.scratch, stages_[s].device, width_, p.turn);
     try {
+        if (between && between->stop && between->stop()) throw PassStopped();
         if (!p.open)
             for (size_t d : st.touches) take_back(d);
         if (!p.open && !p.scratch) open_room(ctx, p, st.device);
@@ -411,6 +412,18 @@ inline std::vector<size_t> Model::abort_pass(ExecContext& ctx, size_t slot) {
     return later;
 }
 
+// Whether abort_pass leaves every history of the pass in `slot` at the row the pass found it at, and none at an earlier kept state, whose rows since would be read again.
+inline bool Model::undoes_whole(ExecContext& ctx, size_t slot) const {
+    const Pass& p = in_flight(ctx, slot);
+    for (size_t e = 0; e < p.entries.size(); ++e) {
+        const Sequence& s = *p.entries[e].seq;
+        const size_t at = p.start[e];
+        if (!state_layers_ || !at || undone_by_length(s, at, p.entries[e].n)) continue;
+        if (s.mark_.held() || !s.kept_.held() || s.kept_.pos() != at) return false;
+    }
+    return true;
+}
+
 inline void Model::fed_pass(ExecContext& ctx, size_t from_slot, size_t to_slot, BatchEntry* entries, size_t n, size_t base, bool replies) {
     if (!feeds()) throw std::logic_error("inference: a fed pass on a model that takes no fed passes");
     for (size_t i = 0; i < n; ++i) {
@@ -543,8 +556,8 @@ inline void Model::begin(ExecContext& ctx, Pass& p, const BatchEntry* entries, s
     // Images' device rows whose last reading submission has retired are freed.
     retiring_.erase(std::remove_if(retiring_.begin(), retiring_.end(), [&](const Retiring& r) { return devices_[r.device]->b->done(r.ticket); }), retiring_.end());
     // A pass of more rows than the ubatch on one device a stage holds its rows: each layer's mixer runs over them in parts of the ubatch and its feed-forward step once over all, so its slots pull each expert once.
-    // Not in a context reserved without held rows, nor with images, marks or a drafter, whose parts read rows a part would not hold.
-    bool held = (!ctx.slots || held_rows()) && width_ == 1 && rows > (size_t)ubatch_ && !image_rows && !plan_.drafter;
+    // Not in a context reserved without held rows, nor with images, marks or a drafter that reads more than a part's rows (drafts_by_parts).
+    bool held = (!ctx.slots || held_rows()) && width_ == 1 && rows > (size_t)ubatch_ && !image_rows && drafts_by_parts(plan_);
     for (size_t e = 0; held && e < n_entries; ++e) held = !entries[e].seq->mark_.held();
     if (ctx.slots && holds(rows) && !held) throw std::logic_error("inference: a pass past the ubatch that cannot hold its rows, in a context reserved for held passes");
     if (!ctx.slots) ensure(ctx, rows, want, handoffs(1), 0, held ? (size_t)ubatch_ : 0, held ? step_rows() : 0);
@@ -1247,13 +1260,9 @@ inline void Model::single_record(ExecContext& ctx, Pass& p, size_t s, size_t lay
         if (s == 0) {
             p.cur = (size_t)place_.embed_device;
             placed(part(ctx, p, p.cur, pass_.data(), 0, 0, p.rows, all), [&](Step step, size_t base) {
-                std::vector<FedRun> fed;
                 step.fed = p.fed.data(), step.n_fed = p.fed.size();
                 if (step.rows == p.rows) return arch_->embed(step, p.ids.data());
-                for (const FedRun& f : p.fed) {
-                    const size_t from = std::max(f.row, base), to = std::min(f.row + f.count, base + step.rows);
-                    if (from < to) fed.push_back({from - base, to - from, {f.ids.buffer, f.ids.offset + (from - f.row)}});
-                }
+                const std::vector<FedRun> fed = fed_runs(p, base, step.rows);
                 step.fed = fed.data();
                 step.n_fed = fed.size();
                 arch_->embed(step, p.ids.data() + base);
@@ -1384,8 +1393,9 @@ inline void Model::single_record(ExecContext& ctx, Pass& p, size_t s, size_t lay
             }
         }
     }
-    // A pass whose rows stay keeps its room until the next stage has taken them (take_chunks).
-    if (!p.scratch && !p.stays) close_room(ctx, p, st.device);
+    // A pass whose rows stay keeps its room until the next stage has taken them (take_chunks), and one whose drafter reads them until its context rows are recorded.
+    const bool context = s + 1 == stages_.size() && plan_.drafter && std::any_of(p.entries.begin(), p.entries.end(), [](const BatchEntry& e) { return e.context; });
+    if (!p.scratch && !p.stays && !context) close_room(ctx, p, st.device);
     stage_submit(ctx, p, s, cur);
     if (s + 1 == stages_.size() && plan_.drafter) draft_context(ctx, p, s);
 }
@@ -1805,6 +1815,16 @@ inline void Model::place_part(PassPart& q, size_t m, const ExecContext::Scratch&
             q.at[m][i].offset += (row_slot(plan_, i) ? q.first : q.base) * plan_.slots[i];
 }
 
+// The pass's fed rows among the `rows` from `base` on, by their row there.
+inline std::vector<FedRun> Model::fed_runs(const Pass& p, size_t base, size_t rows) {
+    std::vector<FedRun> fed;
+    for (const FedRun& f : p.fed) {
+        const size_t from = std::max(f.row, base), to = std::min(f.row + f.count, base + rows);
+        if (from < to) fed.push_back({from - base, to - from, {f.ids.buffer, f.ids.offset + (from - f.row)}});
+    }
+    return fed;
+}
+
 // Step `s` over every row of a cut pass narrowed to part q on member m: its residual, slots, rows, positions, pooled groups' positions, scratch indices, cache views, lookup ids and tokens those of the part's rows.
 inline Step Model::narrow(const Pass& p, Step s, PassPart& q, size_t m, int l) const {
     s.pass_at = q.whole[m];
@@ -1985,7 +2005,7 @@ inline void Model::stage_commit(Pass& p, size_t s) {
 }
 
 // An embedded drafter's context rows of the pass (Architecture::draft_rows), recorded behind the last stage's submission so the head waits for none of them; their submissions are the pass's draft tickets (docs/SPECULATIVE.md, section 9).
-// Where it carries a row (carries_row), each entry's first row reads its sequence's carried row or a zero row, its last normed row is carried into the slot its state is written to, and a marked entry's rows are saved (save_h).
+// A held pass's run a part at a time; the rows carried between passes and parts are in docs/src/model-passes.md.
 inline void Model::draft_context(ExecContext& ctx, Pass& p, size_t s) {
     const size_t E = plan_.residual, K = plan_.draft_picks, n = p.entries.size(), o = (size_t)place_.output_device;
     const bool carries = carries_row(plan_);
@@ -2002,26 +2022,36 @@ inline void Model::draft_context(ExecContext& ctx, Pass& p, size_t s) {
             ctx.tickets[m] = std::max(ctx.tickets[m], p.draft_tickets[m]);
         }
     };
-    // Part `phase` on member m of the group at device d.
-    const auto call = [&](size_t d, size_t m, int phase) {
+    // Part `phase` on member m of the group at device d, over the pass's rows or a held pass's part `q` of them.
+    const auto call = [&](size_t d, size_t m, int phase, PassPart* q = nullptr) {
         Device& dev = *devices_[d + m];
-        DraftRowsStep step{part(ctx, p, d + m, drafter_row(m), plan_.drafter->kind, 0, p.rows, all), p.ids.data(), carries ? ctx.carry.data() : nullptr};
-        step.fed = p.fed.data();
-        step.n_fed = p.fed.size();
+        const Step whole = part(ctx, p, d + m, drafter_row(m), plan_.drafter->kind, 0, p.rows, all);
+        DraftRowsStep step{q ? narrow(p, whole, *q, m, 0) : whole, p.ids.data(), carries ? ctx.carry.data() : nullptr};
+        std::vector<FedRun> fed;
+        if (q) {
+            // The part's first entry is the first that ends past its start.
+            const size_t e = size_t(std::find_if(p.runs.begin(), p.runs.end(), [&](const backend::RowRun& r) { return r.end > q->base; }) - p.runs.begin());
+            step.ids += q->base, step.carry += e;
+            fed = fed_runs(p, q->base, q->rows);
+        }
+        step.fed = q ? fed.data() : p.fed.data();
+        step.n_fed = q ? fed.size() : p.fed.size();
         step.width = draft_members();
         step.n_views = n;
         step.phase = phase;
+        step.pos = p.pos.data() + (q ? q->base * (p.image_rows && !plan_.image_streams.empty() ? 3 : 1) : 0);
         if (keeps_kv(*plan_.drafter)) {
             step.views = p.views[(size_t)dev.storage_index * width_ + m].data();
+            if (q) step.views = q->views[m].data(), step.n_views = q->runs.size();
             if (plan_.draft_first) {
-                ctx.draft_views.assign(step.views, step.views + n);
+                ctx.draft_views.assign(step.views, step.views + step.n_views);
                 for (backend::KVView& v : ctx.draft_views) v.first = plan_.draft_first;
                 step.views = ctx.draft_views.data();
             }
             step.kv_layer = drafter_kv_;
         }
         if (keeps_slot(*plan_.drafter) && drafter_state_[d] != SIZE_MAX) {
-            step.states = p.states[o + m].data();
+            step.states = q ? q->states[m].data() : p.states[o + m].data();
             if (d != o) {
                 ctx.draft_states.assign(p.states[o + m].begin(), p.states[o + m].end());
                 for (backend::StateView& v : ctx.draft_states) v.storage = dev.states.get();
@@ -2029,11 +2059,11 @@ inline void Model::draft_context(ExecContext& ctx, Pass& p, size_t s) {
             }
             step.state_layer = drafter_state_[d];
         }
-        step.pos = p.pos.data();
         const std::vector<uint8_t>& turned = plan_.draft_image_streams.empty() ? plan_.image_streams : plan_.draft_image_streams;
         if (p.image_rows && !turned.empty()) step.streams = backend::RopeStreams{3, turned.data()};
-        for (const auto& [key, gp] : p.group_pos)
-            if (key == std::pair<size_t, size_t>{plan_.drafter->kv_pool, plan_.draft_first}) step.group_pos = backend::GroupPositions{gp.data(), {3, plan_.image_streams.data()}};
+        for (size_t i = 0; i < p.group_pos.size(); ++i)
+            if (p.group_pos[i].first == std::pair<size_t, size_t>{plan_.drafter->kv_pool, plan_.draft_first})
+                step.group_pos = backend::GroupPositions{p.group_pos[i].second.data() + (q ? q->groups[i] * 3 : 0), {3, plan_.image_streams.data()}};
         arch_->draft_rows(step);
     };
     // A paired drafter's stages read the target layers themselves, so its context rows stay on the head (ModelPlan::draft_pairs).
@@ -2055,6 +2085,7 @@ inline void Model::draft_context(ExecContext& ctx, Pass& p, size_t s) {
                 }
             if (recorded) submit(d, draft_members());
         }
+        if (!p.scratch) close_room(ctx, p, o);
         return;
     }
     for (size_t m = 0; m < draft_members(); ++m) {
@@ -2064,19 +2095,33 @@ inline void Model::draft_context(ExecContext& ctx, Pass& p, size_t s) {
             const size_t src = q.from_[s] == Sequence::kLive ? q.state_.slot() : q.from_[s];
             ctx.carry[e] = q.stage_length(s) ? backend::CSlice{d.carry.get(), src * (E + K)} : backend::CSlice{d.zero.get(), 0};
         }
-        call(o, m, -1);
+        // The normed row `row` of a held pass, in the part it lies in.
+        const auto normed = [&](size_t row) {
+            const PassPart& q = *std::find_if(p.parts.begin(), p.parts.end(), [&](const PassPart& h) { return row < h.base + h.rows; });
+            const backend::Slice at = q.at[m][plan_.draft_h];
+            return backend::Slice{at.buffer, at.offset + (row - q.base) * E};
+        };
+        if (!p.part_rows) call(o, m, -1);
+        for (size_t h = 0; p.part_rows && h < p.parts.size(); ++h) {
+            PassPart& q = p.parts[h];
+            for (size_t e = 0, start = 0; h && e < n; start = p.runs[e++].end)
+                if (start < q.base && q.base < p.runs[e].end) ctx.carry[e] = normed(q.base - 1);
+            call(o, m, -1, &q);
+        }
         if (!carries) continue;
         const backend::Slice hn = slot(ctx, p, o + m, plan_.draft_h), pk = K ? slot(ctx, p, o + m, plan_.draft_picks_slot) : backend::Slice{};
         for (size_t e = 0; e < n; ++e) {
             const Sequence& q = *p.entries[e].seq;
             const size_t dst = p.kept[e].held() ? p.kept[e].slot() : q.state_.slot(), last = p.runs[e].end - 1, at = dst * carry_bytes(plan_);
             if (d.carry_before) d.b->copy(*d.carry_before, at, *d.carry, at, carry_bytes(plan_));
-            d.b->copy(*d.carry, at, *hn.buffer, (hn.offset + last * E) * sizeof(float), E * sizeof(float));
+            const backend::Slice row = p.part_rows ? normed(last) : backend::Slice{hn.buffer, hn.offset + last * E};
+            d.b->copy(*d.carry, at, *row.buffer, row.offset * sizeof(float), E * sizeof(float));
             if (K) d.b->copy(*d.carry, at + E * sizeof(float), *pk.buffer, (pk.offset + last * K) * sizeof(float), K * sizeof(float));
         }
         p.carried = p.carried || d.carry_before;
     }
     if (carries) save_h(ctx, p);
+    if (!p.scratch) close_room(ctx, p, o);
     p.draft_tickets.assign(devices_.size(), 0);
     submit(o, carries ? width_ : draft_members());
 }

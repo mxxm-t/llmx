@@ -29,6 +29,9 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - A short prompt sent while a long held prompt is read goes between its steps instead of waiting for its end ([server](docs/SERVER.md)).
 - Replies keep running beside a long held prompt read in several slices, and its slices follow each other without a pause ([server](docs/SERVER.md)).
 - With `--expert-cache`, a prompt beside running replies is read whole in much less time, the replies at about half speed until then ([server](docs/SERVER.md)).
+- With `--expert-cache`, prompts that wait together share a pass that loads each expert once, also where replies draft ([server](docs/SERVER.md)).
+- With `--expert-cache`, a request no longer waits for or runs beside the server's idle re-reading of the last chat ([server](docs/SERVER.md)).
+- With `--expert-cache`, a prompt just begun is read again with prompts sent right behind it where all start sooner ([server](docs/SERVER.md)).
 - A reply that joins a long held prompt waits for one feed-forward step, not for all of a layer's steps ([server](docs/SERVER.md)).
 - On ROCm on Linux host memory keeps no second copy of an expert a card holds once another expert needs the room ([MoE offload](docs/MOE-OFFLOAD.md)).
 - On ROCm on Linux a missing expert in host memory is copied to the card while the card computes ([MoE offload](docs/MOE-OFFLOAD.md)).
@@ -358,6 +361,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 - `serve` and `generate` share the model's one `SlicePeriods` record for pipelined prompt slicing ([slicing](docs/src/model-slicing.md)).
 - Long prompts beside replies are read in larger pieces after one slow first piece ([server](docs/SERVER.md#the-service-rule)).
+- With `--expert-cache` on a GPU, replies after a long held prompt could change, as some experts' outputs were lost ([MoE offload](docs/MOE-OFFLOAD.md)).
 
 ## [0.3.0] - 2026-12-10
 

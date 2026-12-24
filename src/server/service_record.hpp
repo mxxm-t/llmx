@@ -79,6 +79,7 @@ struct StageRun {
     std::vector<std::pair<backend::Ticket, backend::Ticket>> spans{};   // a stage recorded in layer groups: each group's ticket before it and its submission, whose busy times sum to the stage's with the passes recorded between its groups left out
     std::shared_ptr<SliceRun> slice_run{};
     size_t slice_index = 0;
+    bool alone = true;   // no other pass was let into its recording, whose time would count as its own
 };
 
 // What a stage's passes measured since start: passes, those predicted and the predictions' total and absolute error, those over their prediction, those fed in pieces, the longest stage time, the last kRecentPasses passes and the prices.
@@ -139,6 +140,11 @@ public:
         std::lock_guard<std::mutex> lk(m_);
         return stages_[s].prices.decode_ms(band, rows);
     }
+    // Stage s's own cell of `rows` decode rows at band `band` (PriceTable::cell_ms).
+    double cell_ms(size_t s, size_t band, size_t rows) const {
+        std::lock_guard<std::mutex> lk(m_);
+        return stages_[s].prices.cell_ms(band, rows);
+    }
     // A pass's decode prices at band `band` for 0 to `most` rows with `passes` replies' passes in rotation (combine), 0 at a width some stage does not price.
     std::vector<double> decode_curve(size_t band, size_t most, size_t passes) const {
         std::lock_guard<std::mutex> lk(m_);
@@ -198,6 +204,17 @@ public:
         std::lock_guard<std::mutex> lk(m_);
         return stages_[s].prices.chunk_line(cls, band);
     }
+    // Each stage's cost line of a pass of prompt rows alone (PriceTable::prompts_line), empty while some stage has none.
+    std::vector<infer::StageLine> prompts_lines() const {
+        std::lock_guard<std::mutex> lk(m_);
+        std::vector<infer::StageLine> out;
+        for (const auto& st : stages_) {
+            const auto line = st.prices.prompts_line();
+            if (!line) return {};
+            out.push_back(*line);
+        }
+        return out;
+    }
     // Marks a prompt's SliceRun complete (or aborted on failure) and observes it once every posted slice's stages are measured.
     void finish_slice_run(const std::shared_ptr<SliceRun>& run, bool abort, bool keep_calibration = true) {
         if (!run) return;
@@ -252,6 +269,18 @@ public:
         ++(met ? objective_.met : objective_.unmet);
         objective_.capped += capped;
     }
+    // The replies' share of the device at the stages of held passes posted beside them (Scheduler::beside_share): the last, the stages, the ones the prices gave, and of these the ones kPromptShare bounds.
+    struct Shares {
+        double last = 0;
+        uint64_t stages = 0, priced = 0, bounded = 0;
+    };
+    void share(double share, bool priced) {
+        std::lock_guard<std::mutex> lk(m_);
+        shares_.last = share;
+        ++shares_.stages;
+        shares_.priced += priced;
+        shares_.bounded += priced && share >= 1 - kPromptShare;
+    }
     void first_token(double queued_ms, double first_ms) {
         std::lock_guard<std::mutex> lk(m_);
         queue_waits_.add(queued_ms);
@@ -272,6 +301,7 @@ public:
         upstream_.clear();
         rows_ = RowKinds{};
         objective_ = Objective{};
+        shares_ = Shares{};
         queue_waits_ = first_tokens_ = inter_tokens_ = Recent{};
     }
 
@@ -281,10 +311,11 @@ public:
         std::vector<size_t> extents;   // by row class, its least extent seen
         Recent::Summary queue_wait, first_token, inter_token;
         Objective objective;
+        Shares shares;
     };
     Snapshot snapshot() const {
         std::lock_guard<std::mutex> lk(m_);
-        return {stages_, rows_, extents_, queue_waits_.summary(), first_tokens_.summary(), inter_tokens_.summary(), objective_};
+        return {stages_, rows_, extents_, queue_waits_.summary(), first_tokens_.summary(), inter_tokens_.summary(), objective_, shares_};
     }
 
 private:
@@ -357,6 +388,7 @@ private:
             st.over += ms > r.predicted_ms;
         }
         st.prices.observe(r.work, price_ms);
+        if (r.alone && !r.work.decode_rows && !r.work.chunks.empty()) st.prices.observe_prompts(r.work.chunk_rows(), price_ms);
         st.recent.push_back({r.pass, ms, r.predicted_ms, r.work});
         if (st.recent.size() > StageRecord::kRecentPasses) st.recent.pop_front();
         if (r.slice_run) {
@@ -409,6 +441,7 @@ private:
     std::map<uint64_t, std::pair<size_t, Clock::time_point>> upstream_;   // under m_, by pass, its last stage seen and when it ended
     RowKinds rows_;
     Objective objective_;
+    Shares shares_;
     std::vector<size_t> extents_;
     Recent queue_waits_, first_tokens_, inter_tokens_;
     bool stop_ = false;

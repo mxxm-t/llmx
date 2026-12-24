@@ -1074,7 +1074,7 @@ void serve_loaded(const std::string& model_path, const server::Config& cfg, cons
     open.watch = [&](const infer::LoadStep& step) { startup.step(step); };
     open.mmproj = images.mmproj;
     open.image_max_tokens = images.max_tokens;
-    infer::LoadShape shape = server::load_shape(cfg.max_seqs, cfg.passes, listed, drafts.mark_rows(), exec.expert_cache > 0);
+    infer::LoadShape shape = server::load_shape(cfg.max_seqs, cfg.passes, listed, drafts.mark_rows(), exec.cpu_moe, exec.expert_cache);
     shape.checkpoints = cfg.state_checkpoints;
     shape.drafter = drafts.embedded;
     shape.drafter_file = drafts.file;

@@ -288,7 +288,10 @@ delegated to a `backend::Backend`.
     `place_model`; `ubatch()` is the private getter the passes use, and
     `prefill_batch()` the most rows a prompt slice takes, the ubatch or the
     held rows where the placement holds them (`held_rows()`), which
-    `prefill` and the server's scheduler slice prompts at. llmx has no
+    `prefill` and the server's scheduler slice prompts at, and
+    `pass_rows()` the most the next one takes: beside running replies whole
+    ubatches whose rows lie in expert slots the replies do not need
+    (`ExpertTier::spare_slots`), at least one ubatch. llmx has no
     logical batch; see `docs/CLI.md`.
   - `reset()`: the default sequence's history returns to the pool while
     allocated KV capacity is retained.

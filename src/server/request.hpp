@@ -302,6 +302,9 @@ private:
     std::shared_ptr<SliceRun> slice_run_;                 // pure-prompt slice busy times collected for Model::observe_slices
     size_t keep_at_ = 0;           // on a model that keeps a state, where the slice that reaches it keeps the state as a checkpoint, again where the prompt is read again; 0 for none
     Clock::time_point rows_at_{};  // when a pass last took or gave back its prompt rows, from which the share rule counts its wait for rows
+    double lost_ms_ = 0;           // the time its passes had run as they were stopped (Scheduler::take_back), which the next choice counts (server::enter)
+    uint64_t joins_ = 0;           // the held pass it joins, by its place in formation order, as this round's choice has it (Scheduler::enters); 0 for none
+    Clock::time_point read_at_{};  // when its last pass with prompt rows formed, which a prompt waiting by then had no room in (Scheduler::beside_share)
     bool finished_ = false;        // it has left the active set for good
     uint64_t parked_ = 0;          // the donor it left as it finished
     // The proof of another build's files on its history's path (Scheduler::prove): its id, where the slice that reaches it ends for the next comparison and whether that one takes the state there.

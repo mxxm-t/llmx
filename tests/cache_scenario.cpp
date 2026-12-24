@@ -698,6 +698,11 @@ void shared_system_prompt(const Make& make, const bpe::Tokenizer& tok, uint32_t 
     runner.join();
 }
 
+// Waits until `sched`'s disk tier is made: a server stopped before that keeps nothing for the next one, whatever it served.
+void disk_made(server::Scheduler& sched, const std::string& what) {
+    within(std::chrono::minutes(10), [&] { return sched.stats().disk_ready; }, what + ": the first server's disk tier made", "within ten minutes");
+}
+
 // A restore from disk the turn then reuses (production, 2026-10-16 17:56): a conversation kept across a restart is read back into a host tier of one copy while a conversation that came back holds the devices.
 // Promoting it evicts that donor, whose copy wants the host tier's one room: it must not take the copy being promoted, or the read is lost and the turn computes all its rows.
 void restore_beside_donor(const Make& make, const bpe::Tokenizer& tok, uint32_t v) {
@@ -718,6 +723,7 @@ void restore_beside_donor(const Make& make, const bpe::Tokenizer& tok, uint32_t 
         std::thread runner([&] { sched.run(); });
         try {
             if (!restarted) {
+                disk_made(sched, "restore beside a donor");
                 for (uint32_t id : ids_of(drain(*sched.submit(first.prompt, params_of(first))))) next.push_back(id);
                 const std::vector<uint32_t> user = prompt_of(30, kUser, v);
                 next.insert(next.end(), user.begin(), user.end());
@@ -947,6 +953,7 @@ void pool_past_context(const Make& make, const bpe::Tokenizer& tok, uint32_t v) 
         std::thread runner([&] { sched.run(); });
         try {
             if (pool == kPool) {
+                disk_made(sched, "a pool past the context");
                 for (uint32_t id : ids_of(drain(*sched.submit(first.prompt, params_of(first))))) next.push_back(id);
                 const std::vector<uint32_t> user = prompt_of(30, kUser, v);
                 next.insert(next.end(), user.begin(), user.end());
@@ -1049,6 +1056,7 @@ void restart(const Make& make, const bpe::Tokenizer& tok, uint32_t v, bool leave
     std::vector<uint32_t> ids_one, ids_two;
     {
         Run before(make(2 * kPool, 64), tok, 4, (size_t)1 << 30, options);
+        disk_made(*before.sched, "the restart leg");
         size_t jobs = 0;
         for (const auto& c : {std::pair<const Req*, std::vector<uint32_t>*>{&one, &ids_one}, {&two, &ids_two}}) {
             const Handle h = before.sched->submit(c.first->prompt, params_of(*c.first));
@@ -1386,6 +1394,7 @@ void jobs_passed_over(const gguf::GGUFModel& weights, const Make& make, const bp
         std::vector<uint32_t> ids_one;
         {
             Run before(make(2 * kPool, 64), tok, 4, (size_t)1 << 30, options);
+            disk_made(*before.sched, what);
             const Handle h = before.sched->submit(one.prompt, params_of(one));
             ids_one = joined(joined(one.prompt, ids_of(drain(*h))), prompt_of(25, 200, v));
             before.sched->follow(h, ids_one, true);

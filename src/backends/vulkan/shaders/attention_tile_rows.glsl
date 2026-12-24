@@ -111,20 +111,17 @@ void TILE_ROWS(uint v, uint base, uint h, uint nq, uint part) {
         subgroupBarrier();
         if (t0 < sub_end) {
             // Phase two: the weighted sum of the tile's values.
-#if ROWS > 1
-            // Values past the 32-row tile's last token of the part read as the zeros a workgroup of that tile alone would have staged.
-            if (t0 + TK > sub_end) {
+            // Where the 32-row tile's first row ends in this tile or before it, each row adds the tokens before its end alone, since its weight of 0 on a cached inf or NaN would be NaN.
+            if (t0 + TK > hist + base + sub * TQ + 1u) {
                 for (uint t = 0u; t < TK; ++t) {
                     float w[ROWS];
                     for (uint j = 0u; j < ROWS; ++j) w[j] = ps[r[j] * TK + t];
-                    bool in_tile = t0 + t < sub_end;
                     for (uint k = 0u; k < RUNS; ++k) {
-                        vec4 vv = in_tile ? vs[t * (DIM / 4u) + 8u * k + lane] : vec4(0.0);
-                        for (uint j = 0u; j < ROWS; ++j) acc[j][k] += w[j] * vv;
+                        vec4 vv = vs[t * (DIM / 4u) + 8u * k + lane];
+                        for (uint j = 0u; j < ROWS; ++j) if (t0 + t < my_end[j]) acc[j][k] += w[j] * vv;
                     }
                 }
             } else
-#endif
             for (uint t = 0u; t < TK; ++t) {
                 float w[ROWS];
                 for (uint j = 0u; j < ROWS; ++j) w[j] = ps[r[j] * TK + t];

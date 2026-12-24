@@ -17,7 +17,7 @@ op | moe_route | MoE step: router scores and the shared expert's gate | rows=inp
 op | moe_up | MoE step: the experts' gate and up products | rows=input rows, nin=input width, nout=feed-forward width, cols=experts picked per row
 op | moe_down | MoE step: the experts' down product and the weighted sum | rows=input rows, nin=feed-forward width, nout=output width, cols=experts picked a row
 op | moe_grouped | MoE step of several rows, grouped by expert | rows=input rows, nin=input width, nout=feed-forward width
-op | attention_tile | Prompt attention | nin=head width
+op | attention_tile | Prompt attention | rows=blocks of 16 rows to 10 of 32, nin=head width, nout=blocks of 32 rows to 10 of 64, cols=blocks of 16 rows a compute unit
 op | hyper_mix | Hyper-connection mix around a block | rows=streams, nin=model width, nout=low rank, cols=input rows in one launch
 op | hyper_join | Hyper-connection mix that also adds the block before it | rows=streams, nin=model width, nout=low rank, cols=input rows in one launch
 op | hyper_step | Hyper-connection step between two sublayers | rows=streams, nin=model width, nout=mixes, cols=input rows in one launch
@@ -138,6 +138,8 @@ pick | mix_in_tile | one F32 prompt tile launch an item sums both products in on
 pick | select_wide | five passes over slices of a long history
 pick | kv_scores_tile | scores 32 rows by 32 key groups a block
 pick | tile_halves | stages an f16 cache's keys and values as halves
+pick | tile_halves_few | the same with 16 rows a block, for calls of few rows or of many short parts of prompts
+pick | tile_halves_mid | the same with 32 rows a block, for calls between those of few rows and full passes or of many prompts of up to 32 rows
 pick | tile256_halves | stages an f16 cache's keys and values as halves, 256-wide heads
 pick | sparse_tile32 | tiles of 256 kept rows for up to 32 heads
 pick | sparse_few16x2 | the values of 16 heads, two columns a lane

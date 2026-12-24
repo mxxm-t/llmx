@@ -9,7 +9,12 @@
 #error "wave64.gpu is built for the GPU_WAVE64_TILE targets alone (kernels/port.h)"
 #endif
 // The 128-wide HALVES tile of f32.gpu's wave32 HIP build, 64 rows a block of 128 threads, its 8-lane groups inside a 64-lane wave and its dots' keys in pairs.
-LLMX_ATTENTION_TILE(llmx_attention_tile_h, 128, __launch_bounds__(gpu_shape::attention_tile_threads(true, GPU_WAVE)), true, false, true)
+constexpr int kTileThreads = gpu_shape::attention_tile_threads(true, GPU_WAVE), kTileRows = gpu_shape::attention_tile_queries(128, true, GPU_WAVE);
+LLMX_ATTENTION_TILE_OF(llmx_attention_tile_h, 128, __launch_bounds__(kTileThreads), true, false, kTileThreads, kTileRows, true)
+// The same tile for calls of few rows (gpu_shape::kAttentionFew32): 16 rows a block, all four pairs at once and two tiles loaded ahead, so a wave has work while its sums and loads are under way.
+LLMX_ATTENTION_TILE_OF(llmx_attention_tile_h_few, 128, __launch_bounds__(kTileThreads), true, false, kTileThreads, gpu_shape::kAttentionFewRows, true, 1, 4, 2)
+// The full tile's sums with 32 rows a block, for the calls between (gpu_shape::kAttentionMid32).
+LLMX_ATTENTION_TILE_OF(llmx_attention_tile_h_mid, 128, __launch_bounds__(kTileThreads), true, false, kTileThreads, gpu_shape::kAttentionMidRows, true)
 
 // Prompt attention of 128-wide heads over f16 K and V on the matrix unit, a wave a tile of 16 query rows by 16 keys: S^T = K Q^T and O^T = V^T P^T, so the weights stay in the lanes that made them (docs/src/backends-gpu.md).
 // The unit takes f16 operands and sums in F32: Q and the weights go in as a high f16 part and the f16 of 2^12 times the rest, each part on sums of its own, and K and V are exact.
@@ -20,20 +25,26 @@ __device__ __forceinline__ float row_sum(float x) { x += lane_x16(x); return x +
 constexpr float kLowUp = 4096.0f, kLowDown = 1.0f / kLowUp;   // the low part's scale, 2^12
 template <bool P> struct Past { static constexpr bool value = P; };
 
-extern "C" __global__ void __launch_bounds__(gpu_shape::kAttentionMmaThreads) llmx_attention_tile_mma(const float* Q, float* O, const void* kc, const void* vc, const int* table, const int* views, int nviews, int n_head, int heads_kv, int bt, int, int, float scale) {
-    constexpr int DIM = 128, NC = DIM / 16, TQ = gpu_shape::kAttentionMmaRows;
+// Returns whether an output of the wave's is NaN, which every inf or NaN the plain pass takes wrongly leaves; GUARD weighs infinite scores and holds unseen tokens out, which the kernel asks for only then.
+template <bool GUARD>
+__device__ __forceinline__ bool attention_mma_pass(const float* Q, float* O, const void* kc, const void* vc, const int* table, const int* views, int nviews, int n_head, int heads_kv, int bt, float scale, [[maybe_unused]] int part = 0) {
+    constexpr int DIM = 128, NC = DIM / 16, NO = GUARD ? NC / 2 : NC, TQ = gpu_shape::kAttentionMmaRows;
     const mat_f4 zero = {0.0f, 0.0f, 0.0f, 0.0f};
+    // The second pass computes its block and rows again, as attention_tile's does.
+    // It writes one half of a row's outputs a call, `part`, so it takes no more registers than the plain pass; more would leave that one fewer waves a unit.
+    const int block = GUARD ? again_block(blockIdx.x) : blockIdx.x, lid = GUARD ? again(threadIdx.x) : threadIdx.x;
+    if constexpr (GUARD) nviews = again_block(nviews);
     int vw = 0;
     for (int i = 1; i < nviews; ++i)
-        if ((int)blockIdx.x >= views[5 * i + 4] * n_head) vw = i;
+        if (block >= views[5 * i + 4] * n_head) vw = i;
     const int row0 = views[5 * vw], nq = views[5 * vw + 1], hist = views[5 * vw + 2];
     const int* blocks = table + views[5 * vw + 3];
-    const int local = blockIdx.x - views[5 * vw + 4] * n_head;
+    const int local = block - views[5 * vw + 4] * n_head;
     // The longest tiles first, as attention_tile takes them.
     const int tile = (nq + TQ - 1) / TQ - 1 - local / n_head, h = local % n_head, kvh = h / (n_head / heads_kv);
-    const int lane = threadIdx.x & 63, n = lane & 15, first = 4 * mat_group(lane);
-    const int r0 = tile * TQ + (threadIdx.x >> 6) * 16, b = r0 + n;
-    if (r0 >= nq) return;
+    const int lane = lid & 63, n = lane & 15, first = 4 * mat_group(lane);
+    const int r0 = tile * TQ + (lid >> 6) * 16, b = r0 + n;
+    if (r0 >= nq) return false;
     const unsigned long long qbase = ((unsigned long long)(row0 + min(b, nq - 1)) * n_head + h) * DIM;
     // Every loop over the head's chunks is unrolled, so its state stays in registers of fixed number.
     float qv[NC][4], top = 0.0f;
@@ -50,7 +61,7 @@ extern "C" __global__ void __launch_bounds__(gpu_shape::kAttentionMmaThreads) ll
     // Two scores of a row differ by 0 or by 2^-60 to 2^40 in its scale, so past 2^76 every weight but the maximum's is 0 either way and the exponent stays finite.
     const float fine = fminf(down, 0x1p76f), e_hi = 1.44269502162933349609375f * fine, e_lo = 1.925963033500011079013347625732421875e-08f * fine;
     mat_h4 qh[NC], ql[NC];
-    mat_f4 oh[NC], ol[NC];
+    mat_f4 oh[NO], ol[NO];
     LLMX_UNROLL
     for (int c = 0; c < NC; ++c) {
         for (int v = 0; v < 4; ++v) {
@@ -58,8 +69,9 @@ extern "C" __global__ void __launch_bounds__(gpu_shape::kAttentionMmaThreads) ll
             qh[c][v] = (_Float16)x;
             ql[c][v] = (_Float16)((x - (float)qh[c][v]) * kLowUp);
         }
-        oh[c] = ol[c] = zero;
     }
+    LLMX_UNROLL
+    for (int c = 0; c < NO; ++c) oh[c] = ol[c] = zero;
     float m = -INFINITY, l = 0.0f;
     const int view_end = hist + nq, tile_end = min(hist + r0 + 16, view_end), row_end = min(hist + b + 1, view_end), bshift = __ffs(bt) - 1;
     for (int t0 = 0; t0 < tile_end; t0 += 16) {
@@ -76,7 +88,8 @@ extern "C" __global__ void __launch_bounds__(gpu_shape::kAttentionMmaThreads) ll
         const bool ends = t0 + 16 > hist + r0 + 1;
         float s[4], mn = -INFINITY;
         for (int v = 0; v < 4; ++v) {
-            s[v] = fmaf(sl[v], kLowDown, sh[v]);
+            // GUARD takes a score whose high part is inf or NaN as that part, since the low part's product, of a 0 or the other sign, may be NaN.
+            s[v] = GUARD && value_open(sh[v]) ? sh[v] : fmaf(sl[v], kLowDown, sh[v]);
             if (ends && t0 + first + v >= row_end) s[v] = -INFINITY;
             mn = fmaxf(mn, s[v]);
         }
@@ -87,41 +100,67 @@ extern "C" __global__ void __launch_bounds__(gpu_shape::kAttentionMmaThreads) ll
         for (int v = 0; v < 4; ++v) {
             const float d = s[v] - mn, p = d * e_hi, rest = fmaf(d, e_lo, fmaf(d, e_hi, -p));
             float w = exp2_unit(p) * fmaf(rest, 0.693147180559945f * 16384.0f, 16384.0f);
-            if (ends && t0 + first + v >= row_end) w = 0.0f;
+            // A score of -inf weighs 0 under GUARD rather than the NaN of inf - inf.
+            if ((ends && t0 + first + v >= row_end) || (GUARD && s[v] == -INFINITY)) w = 0.0f;
             ph[v] = (_Float16)w;
             pl[v] = (_Float16)((w - (float)ph[v]) * kLowUp);
             sum += fmaf((float)pl[v], kLowDown, (float)ph[v]);
         }
         sum = row_sum(sum);
         if (!__all(mn == m)) {
-            const float corr = expf((m - mn) * down);
+            // A row that has seen only scores of -inf keeps its sums where another row of the wave has a maximum.
+            const float corr = GUARD && mn == -INFINITY ? 1.0f : expf((m - mn) * down);
             l *= corr;
             LLMX_UNROLL
-            for (int c = 0; c < NC; ++c) oh[c] *= corr, ol[c] *= corr;
+            for (int c = 0; c < NO; ++c) oh[c] *= corr, ol[c] *= corr;
             m = mn;
         }
         l += sum;
         // The transposed load gives lane 8 j + q of a half row q of an 8 by 8 block, so V^T needs no exchange; past the view V is unwritten and reads as 0.
-        const _Float16* vr = (const _Float16*)vc + base + (8 * (lane >> 4 & 1) + (lane & 7)) * DIM + 8 * (lane >> 3 & 1);
+        const _Float16* vr = (const _Float16*)vc + base + (8 * (lane >> 4 & 1) + (lane & 7)) * DIM + 8 * (lane >> 3 & 1) + (GUARD ? part * NO * 16 : 0);
         const auto values = [&](auto past) {
             LLMX_UNROLL
-            for (int c = 0; c < NC; ++c) {
+            for (int c = 0; c < NO; ++c) {
                 mat_h4 a = load_transposed_h4(vr + c * 16);
+                [[maybe_unused]] mat_h4 open = {}, sign = {};
                 if constexpr (decltype(past)::value)
                     for (int v = 0; v < 4; ++v)
                         if (t0 + first + v >= view_end) a[v] = (_Float16)0.0f;
+                if (GUARD && ends) {
+                    for (int v = 0; v < 4; ++v)
+                        if (value_open((float)a[v])) open[v] = (_Float16)1.0f, sign[v] = (_Float16)(a[v] > (_Float16)0.0f ? 1.0f : a[v] < (_Float16)0.0f ? -1.0f : 0.0f), a[v] = (_Float16)0.0f;
+                }
                 // Each 16-key sum starts from zero and joins the output by an IEEE add: the unit cuts what lies below the value it adds to, so a chained output would lose more with every step of a long history (docs/PRECISION.md).
                 oh[c] += mat_f16(a, ph, zero);
                 ol[c] += mat_f16(a, pl, zero);
+                // Under GUARD an inf or NaN is taken as 0, whose product changes no row, and joins the rows that see its token as the plain step's two products do: inf where both parts of every such weight are above 0 and the signs agree, else NaN.
+                if (GUARD && ends) {
+                    mat_h4 seen = {}, both = {};
+                    for (int v = 0; v < 4; ++v) {
+                        if (t0 + first + v < row_end) seen[v] = (_Float16)1.0f;
+                        if (ph[v] > (_Float16)0.0f && pl[v] > (_Float16)0.0f) both[v] = (_Float16)1.0f;
+                    }
+                    const mat_f4 count = mat_f16(open, seen, zero), signs = mat_f16(sign, both, zero);
+                    for (int v = 0; v < 4; ++v)
+                        if (count[v] > 0.0f) oh[c][v] += signs[v] == count[v] ? INFINITY : signs[v] == -count[v] ? -INFINITY : NAN;
+                }
             }
         };
         if (t0 + 16 > view_end) values(Past<true>{});
         else values(Past<false>{});
     }
-    if (b >= nq) return;
-    LLMX_UNROLL
-    for (int c = 0; c < NC; ++c) {
-        const mat_f4 o = oh[c] + ol[c] * kLowDown;
-        *(float4*)(O + qbase + c * 16 + first) = make_float4(o[0] / l, o[1] / l, o[2] / l, o[3] / l);
-    }
+    bool lost = false;
+    if (b < nq)
+        LLMX_UNROLL
+        for (int c = 0; c < NO; ++c) {
+            const mat_f4 o = oh[c] + ol[c] * kLowDown;
+            const float4 y = make_float4(o[0] / l, o[1] / l, o[2] / l, o[3] / l);
+            *(float4*)(O + qbase + (GUARD ? part * NO * 16 : 0) + c * 16 + first) = y;
+            lost |= y.x != y.x || y.y != y.y || y.z != y.z || y.w != y.w;
+        }
+    return !wave_all(!lost);
+}
+extern "C" __global__ void __launch_bounds__(gpu_shape::kAttentionMmaThreads) llmx_attention_tile_mma(const float* Q, float* O, const void* kc, const void* vc, const int* table, const int* views, int nviews, int n_head, int heads_kv, int bt, int, int, float scale) {
+    if (attention_mma_pass<false>(Q, O, kc, vc, table, views, nviews, n_head, heads_kv, bt, scale))
+        for (int part = 0; part < 2; ++part) attention_mma_pass<true>(Q, O, kc, vc, table, views, nviews, n_head, heads_kv, bt, scale, part);
 }

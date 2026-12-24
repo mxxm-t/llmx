@@ -381,6 +381,11 @@ constexpr gpu_plan::Row kMoeStepRows[] = {
 constexpr gpu_plan::Row kAttentionRows[] = {
     {gpu_plan::Pick::coop_attention, {kAnyT, kAnyT, kAnyT}, {kAttentionTileMma + 1}, gpu_plan::kMatrixAttention, 0, 0, {}, {128, 128}, {}, {}, {}, {}, gpu_plan::Tier::order, nullptr, 0, gpu_plan::Budget::by_hand},
     {gpu_plan::Pick::attention_tile256_gfx906, {kAnyT, kAnyT, kAnyT}, {kAttentionTile256Gfx906 + 1}, gpu_plan::kTileModule, 0, 0, {}, {256, 256}},
+    {gpu_plan::Pick::tile_halves_few, {kAnyT, kAnyT, kAnyT}, {kAttentionTileHalvesFew + 1}, gpu_plan::kWave64, 0, 0, {}, {128, 128}, {}, {1, gpu_shape::kAttentionFew64}},
+    {gpu_plan::Pick::tile_halves_few, {kAnyT, kAnyT, kAnyT}, {kAttentionTileHalvesFew + 1}, gpu_plan::kWave32, 0, 0, {}, {128, 128}, {}, {1, gpu_shape::kAttentionFew32}},
+    {gpu_plan::Pick::tile_halves_few, {kAnyT, kAnyT, kAnyT}, {kAttentionTileHalvesFew + 1}, 0, 0, 0, {1, gpu_shape::kAttentionFewShare}, {128, 128}},
+    {gpu_plan::Pick::tile_halves_mid, {kAnyT, kAnyT, kAnyT}, {kAttentionTileHalvesMid + 1}, gpu_plan::kWave32, 0, 0, {}, {128, 128}, {}, {1, gpu_shape::kAttentionMid32}},
+    {gpu_plan::Pick::tile_halves_mid, {kAnyT, kAnyT, kAnyT}, {kAttentionTileHalvesMid + 1}, gpu_plan::kWave32, 0, 0, {}, {128, 128}, {1, gpu_shape::kAttentionMidShare}},
     {gpu_plan::Pick::tile_halves, {kAnyT, kAnyT, kAnyT}, {kAttentionTileHalves + 1}, 0, 0, 0, {}, {128, 128}},
     {gpu_plan::Pick::tile256_halves, {kAnyT, kAnyT, kAnyT}, {kAttentionTile256Halves + 1}, 0, 0, 0, {}, {256, 256}},
 };

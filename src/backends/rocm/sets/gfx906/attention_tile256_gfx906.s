@@ -9,6 +9,103 @@
 // SGPR: kernargs 8-24, the view 26-31, tile, head and KV head 32-34, tile end, token and block offset 35-37, block pointer 38-39, K and V bases 40-43.
 // SGPR: entry exec 44-45, live rows 46-47, lane masks 48-53, constants 54-58, remaining rows to view pointer 59-65, last row 66, scratch 0-3, 7 and 68-69.
 // LDS: two buffers 8 KiB apart, each 4 KiB of keys then 4 KiB of values, and 1 KiB of weights at 16 KiB.
+// The online softmax of the row over its eight lanes, once for a tile whose tokens every row sees and once at .Lheld_22, so the plain tile takes one branch.
+.macro row_softmax
+	v_max_f32 v88, s54, v64
+	ds_bpermute_b32 v89, v116, v88
+	s_waitcnt lgkmcnt(0)
+	v_max_f32 v88, v88, v89
+	ds_bpermute_b32 v89, v117, v88
+	s_waitcnt lgkmcnt(0)
+	v_max_f32 v88, v88, v89
+	ds_bpermute_b32 v89, v118, v88
+	s_waitcnt lgkmcnt(0)
+	v_max_f32 v88, v88, v89
+	v_max_f32 v90, v119, v88
+	v_sub_f32 v91, v64, v90
+	v_sub_f32 v92, v119, v90
+	v_mul_f32 v94, s56, v91
+	v_fma_f32 v95, v91, s56, -v94
+	v_rndne_f32 v96, v94
+	v_fmac_f32 v95, 0x32a5705f, v91
+	v_sub_f32 v94, v94, v96
+	v_add_f32 v94, v94, v95
+	v_exp_f32 v93, v94
+	v_cvt_i32_f32 v96, v96
+	v_ldexp_f32 v93, v93, v96
+	v_cmp_ngt_f32 vcc, s57, v91
+	v_cndmask_b32 v93, 0, v93, vcc
+	v_cmp_nlt_f32 vcc, s58, v91
+	v_mov_b32 v96, s55
+	v_cndmask_b32 v93, v96, v93, vcc
+	v_cmp_neq_f32 vcc, s54, v64
+	v_cndmask_b32 v93, 0, v93, vcc
+	ds_write_b32 v125, v93 offset:16384
+	ds_bpermute_b32 v94, v116, v93
+	v_mul_f32 v98, s56, v92
+	v_fma_f32 v99, v92, s56, -v98
+	v_rndne_f32 v100, v98
+	v_fmac_f32 v99, 0x32a5705f, v92
+	v_sub_f32 v98, v98, v100
+	v_add_f32 v98, v98, v99
+	v_exp_f32 v97, v98
+	v_cvt_i32_f32 v100, v100
+	v_ldexp_f32 v97, v97, v100
+	v_cmp_ngt_f32 vcc, s57, v92
+	v_cndmask_b32 v97, 0, v97, vcc
+	v_cmp_nlt_f32 vcc, s58, v92
+	v_mov_b32 v100, s55
+	v_cndmask_b32 v97, v100, v97, vcc
+	v_cmp_eq_f32 vcc, s54, v90
+	v_cndmask_b32_e64 v97, v97, 1.0, vcc
+	s_waitcnt lgkmcnt(0)
+	v_add_f32 v93, v93, v94
+	ds_bpermute_b32 v94, v117, v93
+	s_waitcnt lgkmcnt(0)
+	v_add_f32 v93, v93, v94
+	ds_bpermute_b32 v94, v118, v93
+	s_waitcnt lgkmcnt(0)
+	v_add_f32 v93, v93, v94
+	ds_read_b128 v[64:67], v126 offset:16384
+	ds_read_b128 v[68:71], v126 offset:16400
+	v_fma_f32 v120, v120, v97, v93
+	v_mov_b32 v119, v90
+	v_cmp_neq_f32 vcc, 1.0, v97
+	s_cbranch_vccz .Lnocorr\@
+	v_mul_f32 v32, v32, v97
+	v_mul_f32 v33, v33, v97
+	v_mul_f32 v34, v34, v97
+	v_mul_f32 v35, v35, v97
+	v_mul_f32 v36, v36, v97
+	v_mul_f32 v37, v37, v97
+	v_mul_f32 v38, v38, v97
+	v_mul_f32 v39, v39, v97
+	v_mul_f32 v40, v40, v97
+	v_mul_f32 v41, v41, v97
+	v_mul_f32 v42, v42, v97
+	v_mul_f32 v43, v43, v97
+	v_mul_f32 v44, v44, v97
+	v_mul_f32 v45, v45, v97
+	v_mul_f32 v46, v46, v97
+	v_mul_f32 v47, v47, v97
+	v_mul_f32 v48, v48, v97
+	v_mul_f32 v49, v49, v97
+	v_mul_f32 v50, v50, v97
+	v_mul_f32 v51, v51, v97
+	v_mul_f32 v52, v52, v97
+	v_mul_f32 v53, v53, v97
+	v_mul_f32 v54, v54, v97
+	v_mul_f32 v55, v55, v97
+	v_mul_f32 v56, v56, v97
+	v_mul_f32 v57, v57, v97
+	v_mul_f32 v58, v58, v97
+	v_mul_f32 v59, v59, v97
+	v_mul_f32 v60, v60, v97
+	v_mul_f32 v61, v61, v97
+	v_mul_f32 v62, v62, v97
+	v_mul_f32 v63, v63, v97
+.Lnocorr\@:
+.endm
 	.amdgcn_target "amdgcn-amd-amdhsa--gfx906:xnack-"
 	.amdhsa_code_object_version 6
 	.text
@@ -733,106 +830,9 @@ llmx_attention_tile256_gfx906:
 	s_waitcnt lgkmcnt(0)
 	v_add_f32 v64, v64, v88
 	s_sub_i32 s59, s63, s36
-	s_cmp_gt_i32 s59, 7
-	s_cbranch_scc1 .Lallvalid_20
-	v_mov_b32 v88, s54
-	v_cmp_gt_i32 vcc, s59, v124
-	v_cndmask_b32 v64, v88, v64, vcc
-.Lallvalid_20:
-	v_max_f32 v88, s54, v64
-	ds_bpermute_b32 v89, v116, v88
-	s_waitcnt lgkmcnt(0)
-	v_max_f32 v88, v88, v89
-	ds_bpermute_b32 v89, v117, v88
-	s_waitcnt lgkmcnt(0)
-	v_max_f32 v88, v88, v89
-	ds_bpermute_b32 v89, v118, v88
-	s_waitcnt lgkmcnt(0)
-	v_max_f32 v88, v88, v89
-	v_max_f32 v90, v119, v88
-	v_sub_f32 v91, v64, v90
-	v_sub_f32 v92, v119, v90
-	v_mul_f32 v94, s56, v91
-	v_fma_f32 v95, v91, s56, -v94
-	v_rndne_f32 v96, v94
-	v_fmac_f32 v95, 0x32a5705f, v91
-	v_sub_f32 v94, v94, v96
-	v_add_f32 v94, v94, v95
-	v_exp_f32 v93, v94
-	v_cvt_i32_f32 v96, v96
-	v_ldexp_f32 v93, v93, v96
-	v_cmp_ngt_f32 vcc, s57, v91
-	v_cndmask_b32 v93, 0, v93, vcc
-	v_cmp_nlt_f32 vcc, s58, v91
-	v_mov_b32 v96, s55
-	v_cndmask_b32 v93, v96, v93, vcc
-	v_cmp_neq_f32 vcc, s54, v64
-	v_cndmask_b32 v93, 0, v93, vcc
-	ds_write_b32 v125, v93 offset:16384
-	ds_bpermute_b32 v94, v116, v93
-	v_mul_f32 v98, s56, v92
-	v_fma_f32 v99, v92, s56, -v98
-	v_rndne_f32 v100, v98
-	v_fmac_f32 v99, 0x32a5705f, v92
-	v_sub_f32 v98, v98, v100
-	v_add_f32 v98, v98, v99
-	v_exp_f32 v97, v98
-	v_cvt_i32_f32 v100, v100
-	v_ldexp_f32 v97, v97, v100
-	v_cmp_ngt_f32 vcc, s57, v92
-	v_cndmask_b32 v97, 0, v97, vcc
-	v_cmp_nlt_f32 vcc, s58, v92
-	v_mov_b32 v100, s55
-	v_cndmask_b32 v97, v100, v97, vcc
-	v_cmp_eq_f32 vcc, s54, v90
-	v_cndmask_b32_e64 v97, v97, 1.0, vcc
-	s_waitcnt lgkmcnt(0)
-	v_add_f32 v93, v93, v94
-	ds_bpermute_b32 v94, v117, v93
-	s_waitcnt lgkmcnt(0)
-	v_add_f32 v93, v93, v94
-	ds_bpermute_b32 v94, v118, v93
-	s_waitcnt lgkmcnt(0)
-	v_add_f32 v93, v93, v94
-	ds_read_b128 v[64:67], v126 offset:16384
-	ds_read_b128 v[68:71], v126 offset:16400
-	v_fma_f32 v120, v120, v97, v93
-	v_mov_b32 v119, v90
-	v_cmp_neq_f32 vcc, 1.0, v97
-	s_cbranch_vccz .Lnocorr_21
-	v_mul_f32 v32, v32, v97
-	v_mul_f32 v33, v33, v97
-	v_mul_f32 v34, v34, v97
-	v_mul_f32 v35, v35, v97
-	v_mul_f32 v36, v36, v97
-	v_mul_f32 v37, v37, v97
-	v_mul_f32 v38, v38, v97
-	v_mul_f32 v39, v39, v97
-	v_mul_f32 v40, v40, v97
-	v_mul_f32 v41, v41, v97
-	v_mul_f32 v42, v42, v97
-	v_mul_f32 v43, v43, v97
-	v_mul_f32 v44, v44, v97
-	v_mul_f32 v45, v45, v97
-	v_mul_f32 v46, v46, v97
-	v_mul_f32 v47, v47, v97
-	v_mul_f32 v48, v48, v97
-	v_mul_f32 v49, v49, v97
-	v_mul_f32 v50, v50, v97
-	v_mul_f32 v51, v51, v97
-	v_mul_f32 v52, v52, v97
-	v_mul_f32 v53, v53, v97
-	v_mul_f32 v54, v54, v97
-	v_mul_f32 v55, v55, v97
-	v_mul_f32 v56, v56, v97
-	v_mul_f32 v57, v57, v97
-	v_mul_f32 v58, v58, v97
-	v_mul_f32 v59, v59, v97
-	v_mul_f32 v60, v60, v97
-	v_mul_f32 v61, v61, v97
-	v_mul_f32 v62, v62, v97
-	v_mul_f32 v63, v63, v97
-.Lnocorr_21:
+	s_cmp_lt_i32 s59, 8
+	s_cbranch_scc1 .Lheld_22
+	row_softmax
 // The weighted sum of the values.
 	ds_read_b128 v[88:91], v112 offset:4608
 	ds_read_b128 v[92:95], v112 offset:4736
@@ -1150,6 +1150,7 @@ llmx_attention_tile256_gfx906:
 	v_fma_mix_f32 v61, v71, v102, v61 op_sel:[0,1,0] op_sel_hi:[0,1,0]
 	v_fma_mix_f32 v62, v71, v103, v62 op_sel_hi:[0,1,0]
 	v_fma_mix_f32 v63, v71, v103, v63 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+.Lsummed_23:
 	s_cmp_lt_i32 s61, s35
 	s_cbranch_scc0 .Llast_15
 // The fetched halves into the staging buffer, then the other buffer is addressed.
@@ -1532,6 +1533,447 @@ llmx_attention_tile256_gfx906:
 	global_store_dwordx4 v[67:68], v[100:103], off offset:896
 	s_mov_b64 exec, s[44:45]
 	s_endpgm
+// The same sums where some rows do not see a token: each row adds the tokens it sees, so the inf or NaN of a later one does not reach it, and then the others' zeros where they count.
+.Lheld_22:
+	v_mov_b32 v88, s54
+	v_cmp_gt_i32 vcc, s59, v124
+	v_cndmask_b32 v64, v88, v64, vcc
+	row_softmax
+	v_mbcnt_lo_u32_b32 v88, -1, 0
+	v_mbcnt_hi_u32_b32 v88, -1, v88
+	v_and_b32 v88, 7, v88
+	v_sub_u32 v88, v124, v88
+	ds_read_b128 v[72:75], v112 offset:4096
+	ds_read_b128 v[76:79], v112 offset:4224
+	ds_read_b128 v[80:83], v112 offset:4352
+	ds_read_b128 v[84:87], v112 offset:4480
+	s_mov_b32 s3, s59
+	v_cmp_gt_i32 vcc, s3, v88
+	s_waitcnt lgkmcnt(0)
+	s_and_b64 exec, s[44:45], vcc
+	v_fma_mix_f32 v32, v64, v72, v32 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v33, v64, v72, v33 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v34, v64, v73, v34 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v35, v64, v73, v35 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v36, v64, v74, v36 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v37, v64, v74, v37 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v38, v64, v75, v38 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v39, v64, v75, v39 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v40, v64, v76, v40 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v41, v64, v76, v41 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v42, v64, v77, v42 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v43, v64, v77, v43 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v44, v64, v78, v44 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v45, v64, v78, v45 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v46, v64, v79, v46 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v47, v64, v79, v47 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v48, v64, v80, v48 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v49, v64, v80, v49 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v50, v64, v81, v50 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v51, v64, v81, v51 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v52, v64, v82, v52 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v53, v64, v82, v53 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v54, v64, v83, v54 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v55, v64, v83, v55 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v56, v64, v84, v56 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v57, v64, v84, v57 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v58, v64, v85, v58 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v59, v64, v85, v59 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v60, v64, v86, v60 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v61, v64, v86, v61 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v62, v64, v87, v62 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v63, v64, v87, v63 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	s_mov_b64 exec, s[44:45]
+	ds_read_b128 v[72:75], v112 offset:4608
+	ds_read_b128 v[76:79], v112 offset:4736
+	ds_read_b128 v[80:83], v112 offset:4864
+	ds_read_b128 v[84:87], v112 offset:4992
+	s_sub_i32 s3, s59, 1
+	v_cmp_gt_i32 vcc, s3, v88
+	s_waitcnt lgkmcnt(0)
+	s_and_b64 exec, s[44:45], vcc
+	v_fma_mix_f32 v32, v65, v72, v32 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v33, v65, v72, v33 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v34, v65, v73, v34 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v35, v65, v73, v35 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v36, v65, v74, v36 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v37, v65, v74, v37 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v38, v65, v75, v38 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v39, v65, v75, v39 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v40, v65, v76, v40 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v41, v65, v76, v41 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v42, v65, v77, v42 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v43, v65, v77, v43 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v44, v65, v78, v44 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v45, v65, v78, v45 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v46, v65, v79, v46 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v47, v65, v79, v47 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v48, v65, v80, v48 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v49, v65, v80, v49 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v50, v65, v81, v50 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v51, v65, v81, v51 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v52, v65, v82, v52 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v53, v65, v82, v53 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v54, v65, v83, v54 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v55, v65, v83, v55 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v56, v65, v84, v56 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v57, v65, v84, v57 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v58, v65, v85, v58 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v59, v65, v85, v59 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v60, v65, v86, v60 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v61, v65, v86, v61 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v62, v65, v87, v62 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v63, v65, v87, v63 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	s_mov_b64 exec, s[44:45]
+	ds_read_b128 v[72:75], v112 offset:5120
+	ds_read_b128 v[76:79], v112 offset:5248
+	ds_read_b128 v[80:83], v112 offset:5376
+	ds_read_b128 v[84:87], v112 offset:5504
+	s_sub_i32 s3, s59, 2
+	v_cmp_gt_i32 vcc, s3, v88
+	s_waitcnt lgkmcnt(0)
+	s_and_b64 exec, s[44:45], vcc
+	v_fma_mix_f32 v32, v66, v72, v32 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v33, v66, v72, v33 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v34, v66, v73, v34 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v35, v66, v73, v35 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v36, v66, v74, v36 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v37, v66, v74, v37 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v38, v66, v75, v38 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v39, v66, v75, v39 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v40, v66, v76, v40 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v41, v66, v76, v41 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v42, v66, v77, v42 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v43, v66, v77, v43 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v44, v66, v78, v44 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v45, v66, v78, v45 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v46, v66, v79, v46 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v47, v66, v79, v47 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v48, v66, v80, v48 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v49, v66, v80, v49 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v50, v66, v81, v50 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v51, v66, v81, v51 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v52, v66, v82, v52 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v53, v66, v82, v53 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v54, v66, v83, v54 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v55, v66, v83, v55 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v56, v66, v84, v56 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v57, v66, v84, v57 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v58, v66, v85, v58 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v59, v66, v85, v59 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v60, v66, v86, v60 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v61, v66, v86, v61 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v62, v66, v87, v62 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v63, v66, v87, v63 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	s_mov_b64 exec, s[44:45]
+	ds_read_b128 v[72:75], v112 offset:5632
+	ds_read_b128 v[76:79], v112 offset:5760
+	ds_read_b128 v[80:83], v112 offset:5888
+	ds_read_b128 v[84:87], v112 offset:6016
+	s_sub_i32 s3, s59, 3
+	v_cmp_gt_i32 vcc, s3, v88
+	s_waitcnt lgkmcnt(0)
+	s_and_b64 exec, s[44:45], vcc
+	v_fma_mix_f32 v32, v67, v72, v32 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v33, v67, v72, v33 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v34, v67, v73, v34 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v35, v67, v73, v35 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v36, v67, v74, v36 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v37, v67, v74, v37 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v38, v67, v75, v38 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v39, v67, v75, v39 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v40, v67, v76, v40 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v41, v67, v76, v41 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v42, v67, v77, v42 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v43, v67, v77, v43 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v44, v67, v78, v44 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v45, v67, v78, v45 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v46, v67, v79, v46 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v47, v67, v79, v47 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v48, v67, v80, v48 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v49, v67, v80, v49 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v50, v67, v81, v50 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v51, v67, v81, v51 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v52, v67, v82, v52 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v53, v67, v82, v53 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v54, v67, v83, v54 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v55, v67, v83, v55 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v56, v67, v84, v56 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v57, v67, v84, v57 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v58, v67, v85, v58 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v59, v67, v85, v59 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v60, v67, v86, v60 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v61, v67, v86, v61 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v62, v67, v87, v62 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v63, v67, v87, v63 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	s_mov_b64 exec, s[44:45]
+	ds_read_b128 v[72:75], v112 offset:6144
+	ds_read_b128 v[76:79], v112 offset:6272
+	ds_read_b128 v[80:83], v112 offset:6400
+	ds_read_b128 v[84:87], v112 offset:6528
+	s_sub_i32 s3, s59, 4
+	v_cmp_gt_i32 vcc, s3, v88
+	s_waitcnt lgkmcnt(0)
+	s_and_b64 exec, s[44:45], vcc
+	v_fma_mix_f32 v32, v68, v72, v32 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v33, v68, v72, v33 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v34, v68, v73, v34 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v35, v68, v73, v35 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v36, v68, v74, v36 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v37, v68, v74, v37 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v38, v68, v75, v38 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v39, v68, v75, v39 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v40, v68, v76, v40 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v41, v68, v76, v41 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v42, v68, v77, v42 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v43, v68, v77, v43 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v44, v68, v78, v44 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v45, v68, v78, v45 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v46, v68, v79, v46 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v47, v68, v79, v47 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v48, v68, v80, v48 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v49, v68, v80, v49 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v50, v68, v81, v50 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v51, v68, v81, v51 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v52, v68, v82, v52 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v53, v68, v82, v53 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v54, v68, v83, v54 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v55, v68, v83, v55 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v56, v68, v84, v56 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v57, v68, v84, v57 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v58, v68, v85, v58 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v59, v68, v85, v59 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v60, v68, v86, v60 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v61, v68, v86, v61 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v62, v68, v87, v62 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v63, v68, v87, v63 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	s_mov_b64 exec, s[44:45]
+	ds_read_b128 v[72:75], v112 offset:6656
+	ds_read_b128 v[76:79], v112 offset:6784
+	ds_read_b128 v[80:83], v112 offset:6912
+	ds_read_b128 v[84:87], v112 offset:7040
+	s_sub_i32 s3, s59, 5
+	v_cmp_gt_i32 vcc, s3, v88
+	s_waitcnt lgkmcnt(0)
+	s_and_b64 exec, s[44:45], vcc
+	v_fma_mix_f32 v32, v69, v72, v32 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v33, v69, v72, v33 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v34, v69, v73, v34 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v35, v69, v73, v35 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v36, v69, v74, v36 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v37, v69, v74, v37 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v38, v69, v75, v38 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v39, v69, v75, v39 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v40, v69, v76, v40 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v41, v69, v76, v41 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v42, v69, v77, v42 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v43, v69, v77, v43 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v44, v69, v78, v44 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v45, v69, v78, v45 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v46, v69, v79, v46 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v47, v69, v79, v47 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v48, v69, v80, v48 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v49, v69, v80, v49 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v50, v69, v81, v50 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v51, v69, v81, v51 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v52, v69, v82, v52 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v53, v69, v82, v53 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v54, v69, v83, v54 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v55, v69, v83, v55 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v56, v69, v84, v56 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v57, v69, v84, v57 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v58, v69, v85, v58 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v59, v69, v85, v59 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v60, v69, v86, v60 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v61, v69, v86, v61 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v62, v69, v87, v62 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v63, v69, v87, v63 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	s_mov_b64 exec, s[44:45]
+	ds_read_b128 v[72:75], v112 offset:7168
+	ds_read_b128 v[76:79], v112 offset:7296
+	ds_read_b128 v[80:83], v112 offset:7424
+	ds_read_b128 v[84:87], v112 offset:7552
+	s_sub_i32 s3, s59, 6
+	v_cmp_gt_i32 vcc, s3, v88
+	s_waitcnt lgkmcnt(0)
+	s_and_b64 exec, s[44:45], vcc
+	v_fma_mix_f32 v32, v70, v72, v32 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v33, v70, v72, v33 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v34, v70, v73, v34 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v35, v70, v73, v35 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v36, v70, v74, v36 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v37, v70, v74, v37 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v38, v70, v75, v38 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v39, v70, v75, v39 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v40, v70, v76, v40 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v41, v70, v76, v41 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v42, v70, v77, v42 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v43, v70, v77, v43 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v44, v70, v78, v44 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v45, v70, v78, v45 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v46, v70, v79, v46 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v47, v70, v79, v47 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v48, v70, v80, v48 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v49, v70, v80, v49 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v50, v70, v81, v50 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v51, v70, v81, v51 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v52, v70, v82, v52 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v53, v70, v82, v53 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v54, v70, v83, v54 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v55, v70, v83, v55 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v56, v70, v84, v56 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v57, v70, v84, v57 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v58, v70, v85, v58 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v59, v70, v85, v59 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v60, v70, v86, v60 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v61, v70, v86, v61 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v62, v70, v87, v62 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v63, v70, v87, v63 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	s_mov_b64 exec, s[44:45]
+	ds_read_b128 v[72:75], v112 offset:7680
+	ds_read_b128 v[76:79], v112 offset:7808
+	ds_read_b128 v[80:83], v112 offset:7936
+	ds_read_b128 v[84:87], v112 offset:8064
+	s_sub_i32 s3, s59, 7
+	v_cmp_gt_i32 vcc, s3, v88
+	s_waitcnt lgkmcnt(0)
+	s_and_b64 exec, s[44:45], vcc
+	v_fma_mix_f32 v32, v71, v72, v32 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v33, v71, v72, v33 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v34, v71, v73, v34 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v35, v71, v73, v35 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v36, v71, v74, v36 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v37, v71, v74, v37 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v38, v71, v75, v38 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v39, v71, v75, v39 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v40, v71, v76, v40 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v41, v71, v76, v41 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v42, v71, v77, v42 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v43, v71, v77, v43 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v44, v71, v78, v44 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v45, v71, v78, v45 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v46, v71, v79, v46 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v47, v71, v79, v47 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v48, v71, v80, v48 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v49, v71, v80, v49 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v50, v71, v81, v50 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v51, v71, v81, v51 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v52, v71, v82, v52 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v53, v71, v82, v53 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v54, v71, v83, v54 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v55, v71, v83, v55 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v56, v71, v84, v56 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v57, v71, v84, v57 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v58, v71, v85, v58 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v59, v71, v85, v59 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v60, v71, v86, v60 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v61, v71, v86, v61 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v62, v71, v87, v62 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v63, v71, v87, v63 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	s_mov_b64 exec, s[44:45]
+// A skipped token's zero can change a sum of exactly -0 alone, whose bits are the least integer; without one the sums are the twin's.
+	v_min3_i32 v72, v32, v33, v34
+	v_min3_i32 v72, v72, v35, v36
+	v_min3_i32 v72, v72, v37, v38
+	v_min3_i32 v72, v72, v39, v40
+	v_min3_i32 v72, v72, v41, v42
+	v_min3_i32 v72, v72, v43, v44
+	v_min3_i32 v72, v72, v45, v46
+	v_min3_i32 v72, v72, v47, v48
+	v_min3_i32 v72, v72, v49, v50
+	v_min3_i32 v72, v72, v51, v52
+	v_min3_i32 v72, v72, v53, v54
+	v_min3_i32 v72, v72, v55, v56
+	v_min3_i32 v72, v72, v57, v58
+	v_min3_i32 v72, v72, v59, v60
+	v_min3_i32 v72, v72, v61, v62
+	v_min_i32 v72, v72, v63
+	v_cmp_eq_u32 vcc, 0x80000000, v72
+	s_cbranch_vccz .Lsummed_23
+// The products of the tokens a row does not see and its weight of 0, in order: a word keeps its halves' signs, and an inf or NaN counts as -0.
+	s_mov_b32 s0, 0x4000400
+	s_mov_b32 s1, 0x80008000
+	s_mov_b32 s2, 0
+	v_mov_b32 v89, v112
+.Lzeros_24:
+	ds_read_b128 v[72:75], v89 offset:4096
+	ds_read_b128 v[76:79], v89 offset:4224
+	ds_read_b128 v[80:83], v89 offset:4352
+	ds_read_b128 v[84:87], v89 offset:4480
+	s_sub_i32 s3, s59, s2
+	v_cmp_le_i32 vcc, s3, v88
+	s_waitcnt lgkmcnt(0)
+	s_and_b64 exec, s[44:45], vcc
+	v_pk_add_u16 v72, v72, s0 clamp
+	v_and_b32 v72, s1, v72
+	v_pk_add_u16 v73, v73, s0 clamp
+	v_and_b32 v73, s1, v73
+	v_pk_add_u16 v74, v74, s0 clamp
+	v_and_b32 v74, s1, v74
+	v_pk_add_u16 v75, v75, s0 clamp
+	v_and_b32 v75, s1, v75
+	v_pk_add_u16 v76, v76, s0 clamp
+	v_and_b32 v76, s1, v76
+	v_pk_add_u16 v77, v77, s0 clamp
+	v_and_b32 v77, s1, v77
+	v_pk_add_u16 v78, v78, s0 clamp
+	v_and_b32 v78, s1, v78
+	v_pk_add_u16 v79, v79, s0 clamp
+	v_and_b32 v79, s1, v79
+	v_pk_add_u16 v80, v80, s0 clamp
+	v_and_b32 v80, s1, v80
+	v_pk_add_u16 v81, v81, s0 clamp
+	v_and_b32 v81, s1, v81
+	v_pk_add_u16 v82, v82, s0 clamp
+	v_and_b32 v82, s1, v82
+	v_pk_add_u16 v83, v83, s0 clamp
+	v_and_b32 v83, s1, v83
+	v_pk_add_u16 v84, v84, s0 clamp
+	v_and_b32 v84, s1, v84
+	v_pk_add_u16 v85, v85, s0 clamp
+	v_and_b32 v85, s1, v85
+	v_pk_add_u16 v86, v86, s0 clamp
+	v_and_b32 v86, s1, v86
+	v_pk_add_u16 v87, v87, s0 clamp
+	v_and_b32 v87, s1, v87
+	v_fma_mix_f32 v32, 0, v72, v32 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v33, 0, v72, v33 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v34, 0, v73, v34 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v35, 0, v73, v35 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v36, 0, v74, v36 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v37, 0, v74, v37 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v38, 0, v75, v38 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v39, 0, v75, v39 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v40, 0, v76, v40 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v41, 0, v76, v41 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v42, 0, v77, v42 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v43, 0, v77, v43 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v44, 0, v78, v44 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v45, 0, v78, v45 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v46, 0, v79, v46 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v47, 0, v79, v47 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v48, 0, v80, v48 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v49, 0, v80, v49 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v50, 0, v81, v50 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v51, 0, v81, v51 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v52, 0, v82, v52 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v53, 0, v82, v53 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v54, 0, v83, v54 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v55, 0, v83, v55 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v56, 0, v84, v56 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v57, 0, v84, v57 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v58, 0, v85, v58 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v59, 0, v85, v59 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v60, 0, v86, v60 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v61, 0, v86, v61 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v62, 0, v87, v62 op_sel_hi:[0,1,0]
+	v_fma_mix_f32 v63, 0, v87, v63 op_sel:[0,1,0] op_sel_hi:[0,1,0]
+	s_mov_b64 exec, s[44:45]
+	v_add_u32 v89, 0x200, v89
+	s_add_i32 s2, s2, 1
+	s_cmp_lt_i32 s2, 8
+	s_cbranch_scc1 .Lzeros_24
+	s_branch .Lsummed_23
 .Llast_15:
 // The fold into the output row, with the denominator as two floats.
 	v_max_f32 v64, v121, v119

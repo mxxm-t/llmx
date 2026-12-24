@@ -13,6 +13,7 @@ IDS = "src/backends/gpu/kernel_ids.hpp"
 PLAN = "src/backends/kernel_plan.hpp"
 VULKAN = "src/backends/vulkan/vulkan_backend.cpp"
 DEVICE_DIR = "src/backends/gpu/kernels/"
+WAVE64 = DEVICE_DIR + "wave64.gpu"
 OPS = "tests/data/kernel_ops.txt"
 KERNEL = re.compile(r"__global__\s+void\b(?:[^;{}()]|\((?:[^()]|\([^()]*\))*\))*?\b(llmx_\w+)\s*\(")
 # A row of kKernelRows: id, name, home module and flags.
@@ -253,10 +254,10 @@ def read_ops(texts):
 
 
 def with_fragments(path, read):
-    """Kernel source `path` as the compiler reads it, the fragments of its own name it includes (int16.gpu's int16_*.h) in place; read(path) gives a file's text."""
+    """Kernel source `path` as the compiler reads it, the fragments of its own name it includes (int16.gpu's int16_*.h), and f32.gpu's in wave64.gpu, in place; read(path) gives a file's text."""
     name = os.path.basename(path)
     where = path[: len(path) - len(name)]
-    pattern = r'^#include "backends/gpu/kernels/(%s_\w+\.h)"$' % re.escape(name.split(".")[0])
+    pattern = r'^#include "backends/gpu/kernels/(%s_\w+\.h)"$' % ("f32" if path == WAVE64 else re.escape(name.split(".")[0]))
     return re.sub(pattern, lambda m: read(where + m.group(1)), read(path), flags=re.M)
 
 
@@ -274,6 +275,11 @@ def wave64_sources(texts):
     return [DEVICE_DIR + s for s in re.findall(r"\$\{wave64_flags\}[^)]*?-c \$\{LLMX_GPU_KERNEL_DIR\}/(\w+\.gpu)", texts["CMakeLists.txt"])]
 
 
+def wave64_kernels(texts):
+    """{kernel: file} over those sources."""
+    return {k: p for p in wave64_sources(texts) for k in defined_kernels(common.cpp_code(with_fragments(p, texts.__getitem__)))}
+
+
 def all_defined(texts):
     """{kernel: (file, the conditions it is compiled under)} over every device source, an assembled kernel's being its one target; a kernel the 64-lane sources alone define is theirs."""
     out = {}
@@ -282,9 +288,8 @@ def all_defined(texts):
             out.update((k, (p, ("assembled",))) for k in ASSEMBLED.findall(source(texts, p)))
         else:
             out.update((k, (p, cond)) for k, cond in defined_kernels(common.cpp_code(with_fragments(p, texts.__getitem__))).items())
-    for p in wave64_sources(texts):
-        for k in defined_kernels(common.cpp_code(texts[p])):
-            out.setdefault(k, (p, ("wave64",)))
+    for k, p in wave64_kernels(texts).items():
+        out.setdefault(k, (p, ("wave64",)))
     return out
 
 
@@ -314,6 +319,7 @@ class Kernels:
     def __init__(self, texts):
         self.tables = t = Tables(texts)
         self.defined = all_defined(texts)
+        self.wave64 = wave64_kernels(texts)
         self.ops = read_ops(texts)
         self.row_owned = {t.name[k] for r in t.rows for k in r["needs"] + r["built"] if k in t.name}
         self.family_owned = {t.name[k] for k in t.families}

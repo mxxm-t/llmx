@@ -142,6 +142,8 @@ template <int W, typename T> __device__ __forceinline__ T group_xor(T v, int m) 
 
 // v of the first active lane, the same in every lane, so the compiler may keep it in a scalar register.
 template <typename T> __device__ __forceinline__ auto first_lane(T v) { return __builtin_amdgcn_readfirstlane(v); }
+// The lane's place in its wave of either width, whose upper half counts nothing in a wave of 32.
+__device__ __forceinline__ unsigned lane_index() { return __builtin_amdgcn_mbcnt_hi(~0u, __builtin_amdgcn_mbcnt_lo(~0u, 0u)); }
 // v of lane l, l the same in every lane (v_readlane_b32).
 __device__ __forceinline__ unsigned lane_at(unsigned v, unsigned l) { return (unsigned)__builtin_amdgcn_readlane((int)v, (int)l); }
 // The largest v over the wave: xor 1 and 2 by quad DPP, the half-row and row mirrors (0x141, 0x140), then each row of 16 lanes by readlane.
@@ -205,6 +207,15 @@ __device__ __forceinline__ void schedule_barrier() { __builtin_amdgcn_sched_barr
 __device__ __forceinline__ void spin_pause() { __builtin_amdgcn_s_sleep(1); }
 // Two values the compiler keeps in scalar registers from here on, by an empty asm that ties them to the s constraint.
 __device__ __forceinline__ void pin_scalar(unsigned& a, unsigned& b) { asm volatile("" : "+s"(a), "+s"(b)); }
+// A copy of v the compiler cannot see through, so what is computed from it again is not held in registers since its first use; `again_block` is for a value every lane shares.
+__device__ __forceinline__ unsigned again(unsigned v) {
+    asm volatile("" : "+v"(v));
+    return v;
+}
+__device__ __forceinline__ unsigned again_block(unsigned v) {
+    asm volatile("" : "+s"(v));
+    return v;
+}
 // The scalar data cache invalidated (s_dcache_inv), and no memory access the compiler moves across the call.
 __device__ __forceinline__ void scalar_cache_inv() {
     __builtin_amdgcn_s_dcache_inv();
@@ -699,6 +710,7 @@ __device__ __forceinline__ unsigned again(unsigned v) {
     asm volatile("" : "+r"(v));
     return v;
 }
+__device__ __forceinline__ unsigned again_block(unsigned v) { return again(v); }
 
 // tanh as (1 - e) / (1 + e) of e = expf(-2|x|) with an IEEE divide, since CUDA's tanhf flushes subnormals in its reciprocal and the kernels keep them (tests/cuda_sass.py).
 __device__ __forceinline__ float gpu_tanhf(float x) {

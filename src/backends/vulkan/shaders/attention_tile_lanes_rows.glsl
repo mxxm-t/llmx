@@ -40,29 +40,18 @@
     } \
 }
 
-#define ATTN_PHASE2_TAIL_G(G, WS) { \
-    [[dont_unroll]] for (uint t = 0u; t < 8u; ++t) { \
-        uint tok = 8u * (G) + t; \
-        float w[ROWS]; \
-        [[unroll]] for (uint j = 0u; j < ROWS; ++j) w[j] = subgroupShuffle(WS[j], sg_base + t); \
-        bool in_tile = t0 + tok < sub_end; \
-        [[unroll]] for (uint k = 0u; k < RUNS; ++k) { \
-            vec4 vv = in_tile ? v_read4(tok * (DIM / 4u) + 8u * k + lane) : vec4(0.0); \
-            [[unroll]] for (uint j = 0u; j < ROWS; ++j) acc[j][k] = FMA_FORMS != 0u ? fma(vec4(w[j]), vv, acc[j][k]) : acc[j][k] + w[j] * vv; \
-        } \
-    } \
-}
-
-#define ATTN_QUAD_STEP(G, H4, Q) { \
+// EDGE marks a tile some of whose tokens some rows do not see: each row then adds the tokens before its end alone, since its weight of 0 on a cached inf or NaN would be NaN.
+#define ATTN_QUAD_STEP(G, H4, Q, EDGE) { \
     uint tok = 8u * (G) + 4u * (H4) + (Q); \
     float w[ROWS]; \
-    [[unroll]] for (uint j = 0u; j < ROWS; ++j) w[j] = subgroupQuadBroadcast(w4[j], (Q)); \
+    bool adds[ROWS]; \
+    [[unroll]] for (uint j = 0u; j < ROWS; ++j) { w[j] = subgroupQuadBroadcast(w4[j], (Q)); adds[j] = !(EDGE) || t0 + tok < my_end0 + j * PER; } \
     [[unroll]] for (uint k = 0u; k < RUNS; ++k) { \
         vec4 vv = v_read4(tok * (DIM / 4u) + 8u * k + lane); \
-        [[unroll]] for (uint j = 0u; j < ROWS; ++j) acc[j][k] = FMA_FORMS != 0u ? fma(vec4(w[j]), vv, acc[j][k]) : acc[j][k] + w[j] * vv; \
+        [[unroll]] for (uint j = 0u; j < ROWS; ++j) [[dont_flatten]] if (adds[j]) acc[j][k] = FMA_FORMS != 0u ? fma(vec4(w[j]), vv, acc[j][k]) : acc[j][k] + w[j] * vv; \
     } \
 }
-#define ATTN_PHASE2_MAIN_G(G, WS) { \
+#define ATTN_PHASE2_G(G, WS, EDGE) { \
     float wlo[ROWS], whi[ROWS]; \
     bool upper4 = (lane & 4u) != 0u; \
     [[unroll]] for (uint j = 0u; j < ROWS; ++j) { \
@@ -73,10 +62,10 @@
     [[dont_unroll]] for (uint half4 = 0u; half4 < 2u; ++half4) { \
         float w4[ROWS]; \
         [[unroll]] for (uint j = 0u; j < ROWS; ++j) w4[j] = half4 == 0u ? wlo[j] : whi[j]; \
-        ATTN_QUAD_STEP(G, half4, 0u) \
-        ATTN_QUAD_STEP(G, half4, 1u) \
-        ATTN_QUAD_STEP(G, half4, 2u) \
-        ATTN_QUAD_STEP(G, half4, 3u) \
+        ATTN_QUAD_STEP(G, half4, 0u, EDGE) \
+        ATTN_QUAD_STEP(G, half4, 1u, EDGE) \
+        ATTN_QUAD_STEP(G, half4, 2u, EDGE) \
+        ATTN_QUAD_STEP(G, half4, 3u, EDGE) \
     } \
 }
 
@@ -160,18 +149,16 @@ void TILE_ROWS(uint v, uint base, uint h, uint nq, uint part) {
                 m[j] = mn;
                 [[unroll]] for (uint k = 0u; k < RUNS; ++k) acc[j][k] *= corr;
             }
-#if SUBS > 1
-            if (t0 + TK > sub_end) {
-                ATTN_PHASE2_TAIL_G(0u, ws0)
+            // The 32-row tile's first row ends in this tile or before it, the same answer for all its lanes.
+            if (t0 + TK > hist + base + sub * TQ + 1u) {
+                ATTN_PHASE2_G(0u, ws0, true)
 #if OWN_COUNT == 2
-                ATTN_PHASE2_TAIL_G(1u, ws1)
+                ATTN_PHASE2_G(1u, ws1, true)
 #endif
-            } else
-#endif
-            {
-                ATTN_PHASE2_MAIN_G(0u, ws0)
+            } else {
+                ATTN_PHASE2_G(0u, ws0, false)
 #if OWN_COUNT == 2
-                ATTN_PHASE2_MAIN_G(1u, ws1)
+                ATTN_PHASE2_G(1u, ws1, false)
 #endif
             }
         }
@@ -225,6 +212,5 @@ void TILE_ROWS(uint v, uint base, uint h, uint nq, uint part) {
     }
 }
 #undef ATTN_PHASE1_G
-#undef ATTN_PHASE2_TAIL_G
 #undef ATTN_QUAD_STEP
-#undef ATTN_PHASE2_MAIN_G
+#undef ATTN_PHASE2_G

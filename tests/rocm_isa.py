@@ -118,13 +118,14 @@ END_SLACK = 64
 SHARES = "llmx_group_shares"
 FLUSHES = 2
 # The kernel that holds its whole state in registers, on the read targets that build it.
-HELD = ["llmx_attention_tile256_h", "llmx_gated_delta_rule", "llmx_gated_delta_rule_short", "llmx_expert_look", "llmx_expert_seated", "llmx_route_step_bf16", "llmx_expert_guess_bf16"]
+HELD = ["llmx_attention_tile", "llmx_attention_tile64", "llmx_attention_tile_h", "llmx_attention_tile_h_few", "llmx_attention_tile256_h", "llmx_gated_delta_rule", "llmx_gated_delta_rule_short", "llmx_expert_look", "llmx_expert_seated", "llmx_route_step_bf16", "llmx_expert_guess_bf16"]
 # On those targets the delta product builds park the state write-back's scalar address in VGPR lanes across the stage loop, so only they may spill SGPRs there.
 HELD_LANES = ["llmx_gated_delta_product", "llmx_gated_delta_product_short"]
 HELD_TARGETS = ["gfx906", "gfx908", "gfx90a", "gfx942", "gfx950"]
-WAVE32_HELD = ["llmx_gated_delta_rule", "llmx_gated_delta_rule_short", "llmx_gated_delta_product", "llmx_gated_delta_product_short", "llmx_expert_look", "llmx_attention_tile_h"]
+WAVE32_HELD = ["llmx_gated_delta_rule", "llmx_gated_delta_rule_short", "llmx_gated_delta_product", "llmx_gated_delta_product_short", "llmx_expert_look", "llmx_attention_tile", "llmx_attention_tile64", "llmx_attention_tile_h"]
 # The 64-lane module's kernels, built for the gfx12 targets alone in place of their f32 module's 32-lane builds (kernels/wave64.gpu).
-WAVE64_MODULE, WAVE64_KERNELS = "wave64.hipfb", ["llmx_attention_tile_h", "llmx_attention_tile_mma"]
+# Each with the 64-lane waves a SIMD must have the registers for: a gfx12 SIMD holds 768 of them a lane, given out by 12.
+WAVE64_MODULE, WAVE64_KERNELS = "wave64.hipfb", {"llmx_attention_tile_h": 3, "llmx_attention_tile_h_few": 4, "llmx_attention_tile_h_mid": 4, "llmx_attention_tile_mma": 4}
 
 
 def wave64_target(t):
@@ -154,7 +155,7 @@ PHASED = ["llmx_sparse_attention_vec256" + g + "_phased" for g in ["", "_g2", "_
 # The gfx906 set's 256-wide tile in assembly (rocm/sets/gfx906), in a bundle of its own for xnack- alone: its metadata and its instructions as written.
 TILE, TILE_TARGET = "llmx_attention_tile256_gfx906", "hipv4-amdgcn-amd-amdhsa--gfx906:xnack-"
 TILE_META = {".vgpr_count": "127", ".sgpr_count": "72", ".group_segment_fixed_size": "17408", ".kernarg_segment_size": "76", ".max_flat_workgroup_size": "256"}
-TILE_CODE = {"v_fma_mix_f32": 800, "ds_read_b128": 102, "s_and_b64 exec,": 11, "v_min3_i32": 15, "v_pk_add_u16": 16, "ds_bpermute_b32": 13, "s_waitcnt": 93, "s_barrier": 2, "scratch_": 0, "buffer_": 0, "s_endpgm": 1}
+TILE_CODE = {"v_fma_mix_f32": 800, "ds_read_b128": 104, "s_and_b64 exec,": 11, "v_min3_i32": 15, "v_pk_add_u16": 16, "ds_bpermute_b32": 19, "s_waitcnt": 99, "s_barrier": 2, "scratch_": 0, "buffer_": 0, "s_endpgm": 1}
 # The gfx906 set's Q4_K tile (rocm/sets/gfx906), compiled HIP kept as assembly in a bundle of its own for xnack- alone, held the same way.
 SET_TILE = "llmx_q4_k_tile8_gfx906"
 SET_META = {".vgpr_count": "74", ".sgpr_count": "103", ".group_segment_fixed_size": "0", ".kernarg_segment_size": "68", ".max_flat_workgroup_size": "1024"}
@@ -433,6 +434,15 @@ def flush_finding(dis):
     if found != FLUSHES:
         return "%d flushes, want %d" % (found, FLUSHES)
     return None
+
+
+def waves_finding(notes, kernel, want):
+    """None when a gfx12 SIMD holds `want` 64-lane waves of the kernel's registers, else what is wrong."""
+    count = int((metadata(notes, kernel) or {}).get(".vgpr_count", "0"))
+    if not count:
+        return "no register count"
+    waves = 768 // (-(-count // 12) * 12)
+    return None if waves >= want else "%d registers leave %d waves a SIMD, for %d" % (count, waves, want)
 
 
 def metadata(notes, kernel):
@@ -967,6 +977,9 @@ def planted():
     for name, (text, fails) in spills.items():
         if (spill_finding(text, "k") is not None) != fails:
             bad.append(name)
+    for count, fails in ((192, False), (193, True), (0, True)):
+        if (waves_finding(note() + "    .vgpr_count: %d\n" % count, "k", 4) is not None) != fails:
+            bad.append("%d registers for 4 waves" % count)
     wnote = lambda w, name="k": note(name=name) + "    .max_flat_workgroup_size: %d\n" % w
     widths = {
         "width": (wnote(512), False),
@@ -1721,11 +1734,11 @@ def wave64_check(gen, bin_dir, tool, tmp, t, f32_sym):
     notes = subprocess.run([tool("llvm-readelf"), "--notes", co], capture_output=True, text=True, check=True).stdout
     fails = read_entries(sym, t + " " + WAVE64_MODULE)
     f32_funcs = {f[-1] for f in (l.split() for l in f32_sym.splitlines()) if len(f) >= 8 and f[3] == "FUNC"}
-    for k in WAVE64_KERNELS:
+    for k, waves in WAVE64_KERNELS.items():
         keys = metadata(notes, k)
         lanes = "no metadata" if keys is None else None if keys.get(".wavefront_size") == "64" else "built for %s-lane waves" % keys.get(".wavefront_size", "absent")
-        why = lanes or spill_finding(notes, k) or ("f32.hipfb builds it too, where the loader reads the 64-lane module's" if k in f32_funcs else None)
-        print("%s %s %s %s %s" % ("FAIL" if why else "PASS", t, WAVE64_MODULE, k, why or "in 64-lane waves with no scratch and no spill, and not in f32.hipfb"))
+        why = lanes or spill_finding(notes, k) or waves_finding(notes, k, waves) or ("f32.hipfb builds it too, where the loader reads the 64-lane module's" if k in f32_funcs else None)
+        print("%s %s %s %s %s" % ("FAIL" if why else "PASS", t, WAVE64_MODULE, k, why or "in 64-lane waves, %d a SIMD, with no scratch and no spill, and not in f32.hipfb" % waves))
         fails += why is not None
     return fails
 

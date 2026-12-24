@@ -352,6 +352,12 @@ def planted():
     fault("narrower load", measure(dis("s_barrier", "ds_read2_b64", *body[1:], *tail), note), "has ds128 0, want 1")
     fault("work beside the loop only", measure(dis("s_barrier", *body, "s_endpgm"), note), "0 loop regions")
     fault("missing kernel", measure("", note), MISSING)
+    # A loop of two instructions the first branch enters at its head, or past it.
+    entered = lambda skip: "".join("\t%s %s // %012X: 0\n" % (n, o, 4 * i) for i, (n, o) in enumerate(
+        [("s_cbranch_scc0", str(skip)), ("s_nop", "0"), ("v_fma_f32", "v0"), ("s_waitcnt", "0"), ("s_cbranch_scc1", "65533"), ("s_endpgm", "")]))
+    once = annotation(src.replace("dot4 4, fma 1, ds128 1", "fma 1"), "llmx_x")
+    want("a loop entered at its head", isinstance(measure(entered(1), once), tuple))
+    fault("a loop entered past its head", measure(entered(2), once), "more than one entry")
     fault("no annotation", annotation(src.split("\n")[1], "llmx_x"), "no `// loop:`")
     fault("no scratch item", annotation(src.replace("scratch 0, ", ""), "llmx_x"), "needs scratch")
     fault("unknown class", annotation(src.replace("fma 1", "fmaa 1"), "llmx_x"), "'fmaa 1'")

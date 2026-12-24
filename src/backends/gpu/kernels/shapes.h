@@ -44,6 +44,12 @@ constexpr unsigned rel_lane_keys(unsigned n, unsigned T) {
 constexpr unsigned rel_lane_parts(unsigned n, unsigned T) { return n ? (n + rel_lane_keys(n, T) - 1) / rel_lane_keys(n, T) : 1; }
 // The attention tile's query rows a block (kernels/f32.gpu, attention_tile): 64 for 64-wide heads, whose lane groups hold two rows each, and for the 128-wide HALVES tile on a 32-lane wave, else 32.
 constexpr unsigned attention_tile_queries(unsigned dim, bool halves, unsigned wave) { return dim == 64 || (halves && wave == 32 && dim == 128) ? 64 : 32; }
+// The rows a block of the HALVES tile's builds for calls of few rows, whose bits are the other build's.
+constexpr unsigned kAttentionFewRows = 16, kAttentionMidRows = 32;
+// The most blocks of kAttentionFewRows rows a compute unit, as the runtime counts them, in a call the builds of 16 and of 32 rows take; a unit of a 32-lane AMD device is two cores (docs/DEVICE-TUNING.md).
+constexpr unsigned kAttentionFew64 = 3, kAttentionFew32 = 6, kAttentionMid32 = 12;
+// Past them a call fills the units and takes the smaller build where its blocks are at most this many to 10 of twice the rows: what a block costs on a full device, against one of half the rows (docs/DEVICE-TUNING.md).
+constexpr unsigned kAttentionFewShare = 14, kAttentionMidShare = 16;
 // Its threads a block: kThreads, or 128 for the HALVES tile on a 32-lane wave, whose 16 lane groups then hold four rows each (docs/DEVICE-TUNING.md, R9700 prompt attention).
 constexpr unsigned attention_tile_threads(bool halves, unsigned wave) { return halves && wave == 32 ? 128 : 256; }
 // The matrix prompt tile's query rows and threads a block (kernels/wave64.gpu, llmx_attention_tile_mma), 16 rows to a 64-lane wave.

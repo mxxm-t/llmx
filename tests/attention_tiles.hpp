@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <memory>
 #include <numeric>
@@ -91,9 +92,9 @@ inline std::vector<float> run(Backend& g, const std::vector<float>& q, const std
     return run(g, q, k, v, hist, rows, n_head, n_head_kv, dim, alone, kt, kt, causal);
 }
 
-// One prompt of a call over several sequences: its history and its rows.
+// One prompt of a call over several sequences: its history, its rows and, where they are a part of a longer prompt, that prompt's rows (KVView::extent).
 struct Prompt {
-    size_t hist, rows;
+    size_t hist, rows, extent = 0;
 };
 
 // Attention of several prompts in one call, each a sequence of one f16 cache whose blocks are taken in a shuffled order.
@@ -115,7 +116,7 @@ inline std::vector<float> run_views(Backend& g, const std::vector<float>& q, con
     for (const Prompt& p : prompts) {
         const size_t n = backend::blocks_for(p.hist + p.rows, bt);
         put.push_back({st.get(), ids.data() + first, n, 0, p.hist + p.rows});
-        ask.push_back({st.get(), ids.data() + first, n, p.hist, p.rows, p.rows});
+        ask.push_back({st.get(), ids.data() + first, n, p.hist, p.rows, std::max(p.rows, p.extent)});
         first += n;
     }
     g.kv_write(0, put.data(), put.size(), {kb.get(), 0}, {vb.get(), 0});
@@ -125,7 +126,8 @@ inline std::vector<float> run_views(Backend& g, const std::vector<float>& q, con
 
 // Heads 128 and 256 wide, 40, 45, 63, 72 and 109 rows, whose 32-row part tile ends in a lane group's first, second or fourth row, 72 and 109 a full 64-row tile and part of another, after histories over the key steps and the cache's blocks.
 // Four heads over two KV heads, so two query heads read each KV head; heads 128 wide also after 4133 tokens.
-inline void check(Backend& g, const Launches& launches, const Require& require, bool halves, const std::string& halves256 = "llmx_attention_tile256_h") {
+inline void check(Backend& g, const Launches& launches, const Require& require, bool halves, const std::string& halves256 = "llmx_attention_tile256_h",
+                  const std::function<std::string(size_t)>& halves128 = [](size_t) { return "llmx_attention_tile_h"; }) {
     const int n_head = 4;
     for (const int dim : {128, 256})
         for (const size_t rows : {size_t(40), size_t(45), size_t(63), size_t(72), size_t(109)})
@@ -141,7 +143,7 @@ inline void check(Backend& g, const Launches& launches, const Require& require, 
                 const std::vector<float> q = row_classes::values(rows * n_head * dim, 63, 4.0f);
                 const std::string at = std::to_string(dim) + " wide, " + std::to_string(rows) + " rows after " + std::to_string(hist) + " tokens";
                 // Where `halves`, the f16 cache takes the tile that stages halves, and an f32 cache of the same values the f32 staging, with the same bits.
-                const std::string plain = dim == 256 ? "llmx_attention_tile256" : "llmx_attention_tile", build = !halves ? plain : dim == 256 ? halves256 : plain + "_h";
+                const std::string plain = dim == 256 ? "llmx_attention_tile256" : "llmx_attention_tile", build = !halves ? plain : dim == 256 ? halves256 : halves128(rows);
                 launches(g);
                 const std::vector<float> got = run(g, q, k, v, hist, rows, n_head, 2, dim, false);
                 require(launches(g).count(build) == 1, "a prompt of heads " + at + " takes " + build);
@@ -161,9 +163,9 @@ inline void check(Backend& g, const Launches& launches, const Require& require, 
 }
 
 // A token's inf or NaN reaches the rows that see it and no earlier one, on `build` with heads `dim` wide over a cache of `kt` (docs/TESTS.md).
-inline void later_rows(Backend& g, const Launches& launches, const Require& require, const std::string& build, int dim = 128, KVType kt = KVType::f16) {
+inline void later_rows(Backend& g, const Launches& launches, const Require& require, const std::string& build, int dim = 128, KVType kt = KVType::f16, size_t rows = 40) {
     const int n_head = 4;
-    const size_t rows = 40, kvw = 2 * (size_t)dim, qw = (size_t)n_head * dim;
+    const size_t kvw = 2 * (size_t)dim, qw = (size_t)n_head * dim;
     for (const size_t hist : {size_t(37), size_t(300)}) {
         const std::vector<float> q = row_classes::values(rows * qw, 63, 4.0f), k = row_classes::values((hist + rows) * kvw, 61), v = row_classes::values((hist + rows) * kvw, 62);
         const std::vector<float> clean = run(g, q, k, v, hist, rows, n_head, 2, dim, false, kt);
@@ -404,10 +406,10 @@ inline MatrixError matrix_error(const std::vector<float>& got, const MatrixRefer
     }
     return e;
 }
-// Heads 128 wide over an f16 cache under --numerics relaxed: llmx_attention_tile_mma where the device has it (`matrix`), else the default tile; without the flag the default tile in every case.
+// Heads 128 wide over an f16 cache under --numerics relaxed: llmx_attention_tile_mma where the device has it (`matrix`), else the default tile, the one `tile` names for a call's rows and heads; without the flag the default tile in every case.
 // Cases whose weights are 0 or tied take the default tile's bits, the rest a bound from their own inputs (docs/TESTS.md, backend-rocm).
-inline void check_matrix(Backend& g, const Launches& launches, const Require& require, bool matrix) {
-    const std::string mma = "llmx_attention_tile_mma", exact = "llmx_attention_tile_h";
+inline void check_matrix(Backend& g, const Launches& launches, const Require& require, bool matrix, const std::function<std::string(size_t, int)>& tile) {
+    const std::string mma = "llmx_attention_tile_mma";
     const float unit = 11.3137085f;   // sqrt(128), so a score is the element of K
     const auto noise = [](size_t seed, size_t i) {
         uint32_t x = (uint32_t)(i * 2654435761u) ^ (uint32_t)(seed * 40503u + 977u);
@@ -415,6 +417,7 @@ inline void check_matrix(Backend& g, const Launches& launches, const Require& re
         return (float)((double)x / 2147483648.0 - 1.0);
     };
     const auto both = [&](const MatrixCase& c, std::vector<float>& plain) {
+        const std::string exact = tile(c.rows, c.heads);
         launches(g);
         plain = run(g, c);
         const std::map<std::string, size_t> base = launches(g);

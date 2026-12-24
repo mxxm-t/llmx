@@ -53,8 +53,8 @@ constexpr size_t kGridY = 65535;          // a launch's grid height: HIP refuses
 constexpr unsigned kGridTimeoutMs = 30000;  // how long a grid barrier waits before it opens and fails the backend (kernels/port.h, grid_check), the sums' timeout
 constexpr size_t kSparsePhasedFill = 2;   // blocks a compute unit a phased sparse launch keeps before more heads share a block, twice that for 8 (docs/DEVICE-TUNING.md)
 constexpr size_t kBlockTokens = 64;        // tokens a KV block holds
-// kernels/f32.gpu, attention_tile: its 256-wide HALVES tile reads its 8 tokens from one block.
-static_assert(kBlockTokens % 8 == 0, "a prompt tile reads one KV block");
+// kernels/f32_attention_tile.h reads a tile's tokens, 2048 / DIM and so 32 for a head 64 wide, from one block.
+static_assert(kBlockTokens % 32 == 0, "a prompt tile reads one KV block");
 constexpr size_t kRawIndexRows = 16, kRawIndexThreads = 256;   // llmx_raw_index_scores' rows a block and its threads (kernels/f32.gpu)
 constexpr size_t kIndexTileRows = 16, kIndexTilePositions = 32, kIndexTileThreads = 128, kIndexTileFixed = 16 * 32 * 4;   // llmx_indexer_scores_tile's tile and its static shared bytes (kernels/f32.gpu)
 // The few-row sparse pair's tile width and its heads a block, 16 at most and 2 at least: 2 heads of 16 lanes keep a block a wave of the narrowest devices (kernels/f32.gpu, LLMX_SPARSE_FEW).
@@ -4669,10 +4669,9 @@ public:
         if (!s.holds(layer, (size_t)n_head_kv, (size_t)head_dim)) throw std::runtime_error(Api::prefix + "attention outside the KV view");
         // Views whose extent reaches attention_tile_rows, causal of 128- or 256-wide heads or non-causal of 64-wide, take the tile kernel, the rest the chunk kernel, by the view's extent and never by the call's rows.
         const size_t tile_rows = dev_.profile.attention_tile_rows;
-        const AttentionTileShape pt = attention_tile_shape(head_dim, s);
         std::vector<int32_t> table, firsts, ends, wide, starts, narrow_rows;
         std::vector<RowRun> runs;   // the views as the rows' runs, for the layout of the twin written beside the output
-        int32_t row0 = 0, tiles = 0;
+        int32_t row0 = 0;
         bool windowed = false;
         for (size_t vi = 0; vi < n_views; ++vi) {
             const KVView& view = views[vi];
@@ -4682,10 +4681,7 @@ public:
             table.insert(table.end(), view.blocks, view.blocks + used);
             const size_t extent = view.extent ? view.extent : view.nq;
             const bool tiled = !terms && !view.window && !view.first && extent >= tile_rows && (view.causal ? head_dim == 128 || head_dim == 256 : head_dim == 64) && view.nq;
-            if (tiled) {
-                wide.insert(wide.end(), {row0, (int32_t)view.nq, (int32_t)view.length, first, tiles});
-                tiles += (int32_t)((view.nq + pt.rows - 1) / pt.rows);
-            }
+            if (tiled) wide.insert(wide.end(), {row0, (int32_t)view.nq, (int32_t)view.length, first, 0});
             // A windowed row's end is its span, the positions from its start, the later of its window's start and the view's first held position, through its own or a non-causal view's last (CpuBackend::attention).
             for (size_t b = 0; b < view.nq; ++b) {
                 if (!tiled) narrow_rows.push_back((int32_t)firsts.size());
@@ -4700,6 +4696,7 @@ public:
         }
         const size_t rows = firsts.size(), nr = narrow_rows.size();
         if (!rows) return false;
+        const AttentionTileShape pt = attention_tile_shape(head_dim, n_head, s, wide);
         const bool narrow = nr != 0;
         const size_t floats = size_mul(size_mul(rows, (size_t)n_head), (size_t)head_dim);
         span(*Q.buffer, Q.offset * sizeof(float), size_mul(floats, sizeof(float)));
@@ -4727,7 +4724,7 @@ public:
             attend_terms(*terms, views, n_views, ends, out, q, o, kc, vc, tp, fp, ep, windowed ? sp : nullptr, rows, n_head, n_head_kv, head_dim, kh, vh, scale, gate);
             return true;
         }
-        if (!wide.empty()) attention_tiles(pt, q, o, kc, vc, tp, ep + rows, (int)(wide.size() / 5), tiles, n_head, n_head_kv, kh, vh, scale);
+        if (!wide.empty()) attention_tiles(pt, q, o, kc, vc, tp, ep + rows, (int)(wide.size() / 5), n_head, n_head_kv, kh, vh, scale);
         // Rows of the tile kernel's views were answered above: the per-row kernel and its merge launch over the other rows alone (np), the chunk kernel skips them by their end of 0.
         // Heads 128 and 256 wide take the per-row kernel, its splits chunks of each row's length, as many as the longest row needs (a shorter row's extra splits are empty), within the profile's limit for the width.
         if (narrow && (head_dim == 128 || head_dim == 256)) {
@@ -4786,29 +4783,42 @@ public:
         return false;
     }
 
-    // The prompt tile a call of heads head_dim wide over storage s takes, its rows a block and its threads, asked before the call counts its tiles and counted once it launches (attention_tiles).
+    // The prompt tile a call of heads head_dim wide over storage s takes, its rows a block, its threads and the call's tiles, counted once it launches (attention_tiles).
     struct AttentionTileShape {
         Ruled rule;
         Kernel k;
         unsigned rows, threads;
+        int tiles;
     };
-    AttentionTileShape attention_tile_shape(int head_dim, const GpuKVStorage<Api>& s) const {
+    // Chooses the tile for the views in `wide`, five numbers each as attention_tiles takes them, and writes each view's first tile there.
+    AttentionTileShape attention_tile_shape(int head_dim, int n_head, const GpuKVStorage<Api>& s, std::vector<int32_t>& wide) const {
         // An f16 cache asks attention_tile's rows: the gfx906 assembly, which stages whole tiles of 8 tokens and so needs blocks of a multiple of 8, then the tiles that stage halves, each with the f32 staging's bits (kernels/f32.gpu).
         static_assert(kBlockTokens % 8 == 0 && kThreads == 256, "llmx_attention_tile256_gfx906 stages 8 tokens a tile in groups of 256 threads");
         const bool halves = s.k_type() == KVType::f16 && s.v_type() == KVType::f16;
-        const Ruled rule = halves ? ask(gpu_plan::Op::attention_tile, kAttentionRows, {{kAnyT, kAnyT, kAnyT}, 1, (unsigned long long)head_dim}) : Ruled{};
+        const auto tiles_of = [&](unsigned rows) {
+            int n = 0;
+            for (size_t i = 0; i < wide.size(); i += 5) wide[i + 4] = n, n += (int)((wide[i + 1] + rows - 1) / rows);
+            return n;
+        };
+        // The rows' columns are the call's blocks of 16 rows a compute unit, rounded up; its rows are those blocks and its outputs the ones of 32, each to 10 blocks of twice the rows, so many short views show as 10 where one long view shows 20.
+        const int tiles16 = tiles_of(gpu_shape::kAttentionFewRows), tiles32 = tiles_of(gpu_shape::kAttentionMidRows), tiles64 = tiles_of(2 * gpu_shape::kAttentionMidRows);
+        const auto tenths = [](int small, int large) { return (unsigned long long)((small * 10ll + large - 1) / std::max(1, large)); };
+        const unsigned long long few_blocks = (unsigned long long)tiles16 * n_head, units = std::max(1u, dev_.caps.compute_units);
+        const Ruled rule = halves ? ask(gpu_plan::Op::attention_tile, kAttentionRows, {{kAnyT, kAnyT, kAnyT}, tenths(tiles16, tiles32), (unsigned long long)head_dim, tenths(tiles32, tiles64), (few_blocks + units - 1) / units}) : Ruled{};
         const Kernel plain = head_dim == 256 ? kAttentionTile256 : head_dim == 64 ? kAttentionTile64 : kAttentionTile;
         const Kernel k = rule.pick == gpu_plan::Pick::attention_tile256_gfx906 ? kAttentionTile256Gfx906 : rule.pick == gpu_plan::Pick::tile256_halves ? kAttentionTile256Halves :
+                         rule.pick == gpu_plan::Pick::tile_halves_few ? kAttentionTileHalvesFew : rule.pick == gpu_plan::Pick::tile_halves_mid ? kAttentionTileHalvesMid :
                          rule.pick == gpu_plan::Pick::tile_halves ? kAttentionTileHalves : plain;
-        if (rule.pick == gpu_plan::Pick::coop_attention) return {rule, kAttentionTileMma, gpu_shape::kAttentionMmaRows, gpu_shape::kAttentionMmaThreads};
-        const bool staged = k == kAttentionTileHalves || k == kAttentionTile256Halves;
-        return {rule, k, gpu_shape::attention_tile_queries((unsigned)head_dim, staged, dev_.caps.subgroup_size), gpu_shape::attention_tile_threads(staged, dev_.caps.subgroup_size)};
+        if (rule.pick == gpu_plan::Pick::coop_attention) return {rule, kAttentionTileMma, gpu_shape::kAttentionMmaRows, gpu_shape::kAttentionMmaThreads, tiles_of(gpu_shape::kAttentionMmaRows)};
+        const bool few = k == kAttentionTileHalvesFew, mid = k == kAttentionTileHalvesMid, staged = few || mid || k == kAttentionTileHalves || k == kAttentionTile256Halves;
+        const unsigned wave = dev_.caps.subgroup_size, rows = few ? gpu_shape::kAttentionFewRows : mid ? gpu_shape::kAttentionMidRows : gpu_shape::attention_tile_queries((unsigned)head_dim, staged, wave);
+        return {rule, k, rows, gpu_shape::attention_tile_threads(staged, wave), tiles_of(rows)};
     }
-    // The prompt tile over `nviews` descriptors {row0, nq, length, table offset, first tile}, `tiles` tiles of pt.rows rows in all, causal or, at 64-wide heads, non-causal; attention and the dense rows of sparse attention share it.
-    void attention_tiles(const AttentionTileShape& pt, const float* q, float* o, const void* kc, const void* vc, const int* tp, const int* wv, int nviews, int tiles, int n_head, int n_head_kv, int kh,
+    // The prompt tile over `nviews` descriptors {row0, nq, length, table offset, first tile}, pt.tiles tiles of pt.rows rows in all, causal or, at 64-wide heads, non-causal; attention and the dense rows of sparse attention share it.
+    void attention_tiles(const AttentionTileShape& pt, const float* q, float* o, const void* kc, const void* vc, const int* tp, const int* wv, int nviews, int n_head, int n_head_kv, int kh,
                          int vh, float scale) {
         const Args args(q, o, kc, vc, tp, wv, nviews, n_head, n_head_kv, (int)kBlockTokens, kh, vh, scale);
-        launch(took(pt.rule), pt.k, (unsigned)(tiles * n_head), 1, args, 1, pt.threads);
+        launch(took(pt.rule), pt.k, (unsigned)(pt.tiles * n_head), 1, args, 1, pt.threads);
     }
 
     // Attention with terms: every row on attention_terms (kernels/f32.gpu), heads 128 wide three query heads a block where a KV head's group divides by three, else one, and heads 256 wide one.
@@ -4886,8 +4896,7 @@ public:
         // A prompt's rows that see at most `dense` positions take attention's causal tile, as attention would choose it by the view's extent; their end of 0 skips them below.
         std::vector<int32_t> table, firsts, ends, wide, starts;
         bool has_first = false;
-        int32_t row0 = 0, tiles = 0;
-        const AttentionTileShape pt = attention_tile_shape(head_dim, s);
+        int32_t row0 = 0;
         for (size_t vi = 0; vi < n_views; ++vi) {
             const KVView& view = views[vi];
             if (!view.nq) throw std::runtime_error(Api::prefix + "invalid sparse attention dimensions");
@@ -4898,10 +4907,7 @@ public:
             const size_t extent = view.extent ? view.extent : view.nq;
             const bool tiled = dense > view.length && !view.first && extent >= dev_.profile.attention_tile_rows && (head_dim == 128 || head_dim == 256);
             const size_t taken = tiled ? std::min(view.nq, dense - view.length) : 0;
-            if (taken) {
-                wide.insert(wide.end(), {row0, (int32_t)taken, (int32_t)view.length, first, tiles});
-                tiles += (int32_t)((taken + pt.rows - 1) / pt.rows);
-            }
+            if (taken) wide.insert(wide.end(), {row0, (int32_t)taken, (int32_t)view.length, first, 0});
             has_first = has_first || view.first != 0;
             for (size_t b = 0; b < view.nq; ++b) {
                 firsts.push_back(first);
@@ -4924,6 +4930,7 @@ public:
         const unsigned* idp = (const unsigned*)f32(ids);
         const void* kc = as_gpu<Api>(*s.k_buffer(layer)).data();
         const void* vc = as_gpu<Api>(*s.v_buffer(layer)).data();
+        const AttentionTileShape pt = attention_tile_shape(head_dim, n_head, s, wide);
         // Firsts, ends, tile views and optional starts before the table, so their places stay as it grows a block (runs).
         std::vector<int32_t> set(firsts.begin(), firsts.end());
         set.insert(set.end(), ends.begin(), ends.end());
@@ -4988,7 +4995,7 @@ public:
                     launch(head_dim == 256 ? kSparseVecMerge256 : kSparseVecMerge, (unsigned)(left * n_head), 1, margs);
                 }
             }
-            if (!wide.empty()) attention_tiles(pt, q, o, kc, vc, tp, ep + rows, (int)(wide.size() / 5), tiles, n_head, n_head_kv, kh, vh, scale);
+            if (!wide.empty()) attention_tiles(pt, q, o, kc, vc, tp, ep + rows, (int)(wide.size() / 5), n_head, n_head_kv, kh, vh, scale);
             return false;
         }
         const size_t need = attention_parts_bytes(rows, (size_t)n_head, kChunks, (size_t)head_dim);

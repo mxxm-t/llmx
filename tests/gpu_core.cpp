@@ -3917,20 +3917,20 @@ int main(int argc, char** argv) {
                 auto core_p = make_core();
                 GpuBackend<FakeApi>& core = *core_p;
                 Backend& b = core;
-                auto tile = [&](int dim, KVType kt, KVType vt, int heads_kv) {
-                    const size_t rows = 40;
-                    const int n_head = 4;
-                    const int32_t block[1] = {0};
-                    std::unique_ptr<KVStorage> kv = b.kv_alloc(1, 2, dim, kBlockTokens, kt, vt, {}, {}, {});
-                    BufferPtr q = b.alloc(rows * n_head * dim * sizeof(float), Memory::device), o = b.alloc(rows * n_head * dim * sizeof(float), Memory::device);
-                    const KVView view = {kv.get(), block, 1, 0, rows, rows};
+                auto tile = [&](int dim, KVType kt, KVType vt, int heads_kv, int n_head = 4, size_t views = 1, size_t rows = 40) {
+                    const int32_t block[2] = {0, 1};
+                    std::unique_ptr<KVStorage> kv = b.kv_alloc(1, 2, dim, 2 * kBlockTokens, kt, vt, {}, {}, {});
+                    BufferPtr q = b.alloc(views * rows * n_head * dim * sizeof(float), Memory::device), o = b.alloc(views * rows * n_head * dim * sizeof(float), Memory::device);
+                    // The extent of a prompt read in parts, which takes the tile whatever rows a part has.
+                    const KVView view = {kv.get(), block, (rows + kBlockTokens - 1) / kBlockTokens, 0, rows, std::max<size_t>(rows, 40)};
+                    const std::vector<KVView> all(views, view);
                     b.kv_write(0, &view, 1, {q.get(), 0}, {q.get(), 0}, {});
                     b.wait(b.submit());
                     fake.watched.clear();
                     fake.watching = true;
                     std::string threw;
                     try {
-                        b.attention({q.get(), 0}, 0, &view, 1, {o.get(), 0}, n_head, heads_kv, dim);
+                        b.attention({q.get(), 0}, 0, all.data(), views, {o.get(), 0}, n_head, heads_kv, dim);
                     } catch (const std::exception& e) {
                         threw = e.what();
                     }
@@ -3943,14 +3943,31 @@ int main(int argc, char** argv) {
                 const std::string at = (refused ? " where its module does not load" : " where its module loads") + std::string(wave == 32 ? " on 32-lane waves" : " on 64-lane waves");
                 auto takes = [&](const std::string& got, const std::string& want) { require(got == want, "a prompt takes " + want + at + ": " + got); };
                 takes(tile(256, KVType::f16, KVType::f16, 2), refused ? "llmx_attention_tile256_h " : "llmx_attention_tile256_gfx906 ");
-                takes(tile(128, KVType::f16, KVType::f16, 2), "llmx_attention_tile_h ");
-                // A 32-lane wave's halves tile holds 64 rows a block of 128 threads and a 64-lane wave's 32 of 256, so 40 rows of 4 heads are 4 blocks or 8.
-                const unsigned want_blocks = wave == 32 ? 4 : 8, want_threads = wave == 32 ? 128 : 256;
-                require(fake.watched.size() == 1 && fake.watched[0].blocks == want_blocks && fake.watched[0].threads == want_threads,
-                        "a 128-wide f16 prompt of 40 rows and 4 heads launches " + std::to_string(want_blocks) + " blocks of " + std::to_string(want_threads) + " threads" + at);
+                // 40 rows of 4 heads are 12 blocks of 16 rows, the most the build of 16 rows takes on 4 units of 64 lanes or 2 of 32 and that of 32 rows on 1 of 32; past them come the 32 rows a block of 64-lane waves and the 64 of 32-lane ones.
+                struct Want { unsigned units; int heads; const char* build; unsigned blocks; };
+                const std::vector<Want> wants = wave == 32 ? std::vector<Want>{{2, 4, "llmx_attention_tile_h_few ", 12}, {1, 4, "llmx_attention_tile_h_mid ", 8}, {1, 8, "llmx_attention_tile_h ", 8}}
+                                                           : std::vector<Want>{{4, 4, "llmx_attention_tile_h_few ", 12}, {3, 4, "llmx_attention_tile_h ", 8}};
+                const unsigned want_threads = wave == 32 ? 128 : 256;
+                for (const Want& w : wants) {
+                    core.caps().compute_units = w.units;
+                    takes(tile(128, KVType::f16, KVType::f16, 2, w.heads), w.build);
+                    require(fake.watched.size() == 1 && fake.watched[0].blocks == w.blocks && fake.watched[0].threads == want_threads,
+                            "a 128-wide f16 prompt of 40 rows and " + std::to_string(w.heads) + " heads on " + std::to_string(w.units) + " units launches " + std::to_string(w.blocks) + " blocks of " + std::to_string(want_threads) + " threads" + at);
+                }
+                // Many views fill one unit, so there the smaller build runs where it makes hardly more blocks: 16 views of 16 rows make as many of any size, of 32 rows as many of 32 as of 64, and of 48 half again as many of 16 as of 32.
+                struct Views { size_t views, rows; const char* on32; unsigned blocks32; const char* on64; unsigned blocks64; };
+                for (const Views& v : {Views{16, 16, "llmx_attention_tile_h_few ", 64, "llmx_attention_tile_h_few ", 64}, Views{16, 32, "llmx_attention_tile_h_mid ", 64, "llmx_attention_tile_h ", 64},
+                                       Views{16, 48, "llmx_attention_tile_h ", 64, "llmx_attention_tile_h ", 128}, Views{4, 96, "llmx_attention_tile_h_mid ", 48, "llmx_attention_tile_h ", 48}}) {
+                    core.caps().compute_units = 1;
+                    takes(tile(128, KVType::f16, KVType::f16, 2, 4, v.views, v.rows), wave == 32 ? v.on32 : v.on64);
+                    require(fake.watched.size() == 1 && fake.watched[0].blocks == (wave == 32 ? v.blocks32 : v.blocks64), std::to_string(v.views) + " views of " + std::to_string(v.rows) + " rows launch " + std::to_string(wave == 32 ? v.blocks32 : v.blocks64) + " blocks" + at);
+                }
+                core.caps().compute_units = fake.units;
+                // At the device's own 4 units the 12 blocks of 40 rows are within both limits, so either wave runs the build of 16 rows.
+                const char* const exact = "llmx_attention_tile_h_few ";
                 // The matrix tile needs the profile's switch and --numerics relaxed together, and holds 64 rows a block of 256 threads.
                 b.relaxed_numerics(true);
-                takes(tile(128, KVType::f16, KVType::f16, 2), "llmx_attention_tile_h ");
+                takes(tile(128, KVType::f16, KVType::f16, 2), exact);
                 b.relaxed_numerics(false);
                 core.profile().attention_matrix = true;
                 b.relaxed_numerics(true);
@@ -3958,7 +3975,7 @@ int main(int argc, char** argv) {
                 require(fake.watched.size() == 1 && fake.watched[0].blocks == 4 && fake.watched[0].threads == 256, "the matrix tile takes 40 rows of 4 heads in 4 blocks of 256 threads" + at);
                 takes(tile(128, KVType::f32, KVType::f16, 2), "llmx_attention_tile ");
                 b.relaxed_numerics(false);
-                takes(tile(128, KVType::f16, KVType::f16, 2), "llmx_attention_tile_h ");
+                takes(tile(128, KVType::f16, KVType::f16, 2), exact);
                 takes(tile(256, KVType::f32, KVType::f32, 2), "llmx_attention_tile256 ");
                 takes(tile(256, KVType::f16, KVType::f32, 2), "llmx_attention_tile256 ");
                 takes(tile(256, KVType::f32, KVType::f16, 2), "llmx_attention_tile256 ");

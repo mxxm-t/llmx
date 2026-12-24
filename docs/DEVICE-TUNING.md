@@ -4365,6 +4365,156 @@ At 16080 tokens Qwen3-8B reads 2.6% faster than the 64-lane build, 3.1% faster t
 At 1963 tokens the change is 0.5% above the 64-lane build, inside the rounds' spread, and the A3B model, whose 256-wide heads keep `llmx_attention_tile256`, and decode are level.
 The 128 greedy tokens of each cell are equal in all 36 runs, and backend-rocm's tiles and the whole test pass on card 0700 with the change's build.
 
+## Prompt attention for calls of few rows (2026-12-23, perf/attention-few-rows-2 on main 1de993eb0, issue 2256)
+
+A block of the prompt tile reads the whole history once for all its rows, so a full pass wants many rows a block.
+A new turn of 16 to 192 rows behind a long chat makes fewer blocks than the card has places for: units stand idle while each block works through its 32 or 64 rows.
+`llmx_attention_tile_h_few` (16 rows a block, gfx9 and gfx12) and `llmx_attention_tile_h_mid` (32 rows, gfx12) spread such a call over more units; the sums keep their order, so the bits are the full tile's.
+
+**Where they cross** (measured on 2026-12-24: one attention call at Qwen3-8B's shape, 32 heads over 8, f16 cache, us, the median of the rounds in rotated order, every output bit equal; R9700 with ROCm under Windows with main ab8498dff's own kernel file as the first arm, "-" where a second run without main filled the cell; the MI50 table is of 2026-12-23, one run a cell, 260 cells with no differing bit).
+
+| R9700: history, rows | main, 64 rows a block | full, 64 | mid, 32 | few, 16 |
+|---|---|---|---|---|
+| 0, 16 | 6.6 | 6.6 | 5.7 | 5.3 |
+| 0, 40 | 12.7 | 12.8 | 9.9 | 8.7 |
+| 0, 64 | 16.8 | 15.8 | 11.1 | 9.3 |
+| 0, 96 | - | 57.8 | 18.3 | 15.8 |
+| 0, 160 | - | 33.7 | 26.3 | 27.0 |
+| 0, 192 | - | 41.0 | 31.8 | 34.1 |
+| 0, 224 | - | 49.5 | 40.2 | 45.5 |
+| 0, 256 | - | 59.2 | 51.3 | 58.3 |
+| 0, 512 | 152 | 142 | 156 | 225 |
+| 0, 2048 | 1961 | 1852 | 2191 | 3140 |
+| 2000, 16 | 353 | 319 | 220 | 132 |
+| 2000, 40 | 371 | 336 | 237 | 243 |
+| 2000, 64 | 378 | 343 | 238 | 220 |
+| 2000, 96 | - | 364 | 343 | 351 |
+| 2000, 128 | 400 | 353 | 350 | 362 |
+| 2000, 160 | - | 519 | 454 | 617 |
+| 2000, 192 | - | 522 | 476 | 739 |
+| 2000, 224 | - | 571 | 598 | 775 |
+| 2000, 256 | 593 | 555 | 624 | 844 |
+| 2000, 512 | 1160 | 1088 | 1225 | 1794 |
+| 2000, 2048 | 5665 | 5304 | 6261 | 9246 |
+| 16000, 16 | 2815 | 2519 | 1727 | 1040 |
+| 16000, 40 | 2996 | 2636 | 1864 | 1525 |
+| 16000, 64 | 2988 | 2639 | 1855 | 1811 |
+| 16000, 96 | - | 2819 | 2484 | 2568 |
+| 16000, 128 | - | 2765 | 2682 | 3414 |
+| 16000, 160 | - | 3765 | 3426 | 4720 |
+| 16000, 192 | - | 3781 | 3617 | 5387 |
+| 16000, 224 | - | 4088 | 4447 | 5871 |
+| 16000, 256 | 4283 | 4030 | 4551 | 6446 |
+| 16000, 512 | 8280 | 7728 | 8754 | 12997 |
+| 16000, 2048 | 31637 | 29492 | 35207 | 52735 |
+
+The full tile is 5.9 to 12.0% faster than main's behind 2000 and 16000 tokens (main's own two arms differ by up to 2.4%), as it carries the KV block a tile starts at in place of a signed division a tile.
+128 rows with no history are left out, since the two runs disagree there by other work on the PC.
+
+| MI50: history, rows | full, 32 rows a block | few, 16, each row over two lane groups |
+|---|---|---|
+| 2000, 16 / 48 / 64 | 465 / 620 / 621 | 323 / 450 / 605 |
+| 16000, 16 / 48 / 64 / 96 | 3620 / 4832 / 4836 / 4862 | 2503 / 3536 / 4688 / 6862 |
+
+| MI50 at 3 blocks of 16 rows a unit: heads, rows | history 0: main / full / few | 2000: main / full / few | 16000: main / full / few |
+|---|---|---|---|
+| 32, 64 | 20.9 / 22.9 / 18.9 | 624 / 593 / 591 | 4893 / 4597 / 4601 |
+| 32, 80 | 27.8 / 28.7 / 24.6 | 638 / 603 / 598 | 4925 / 4621 / 4621 |
+| 24, 96 | 28.4 / 28.7 / 24.5 | 628 / 595 / 595 | 4902 / 4603 / 4630 |
+| 24, 112 | 33.0 / 32.7 / 29.4 | 639 / 606 / 603 | 4926 / 4627 / 4632 |
+| 16, 160 | 43.9 / 43.4 / 38.7 | 641 / 607 / 609 | 4915 / 4620 / 4634 |
+| 16, 176 | 48.1 / 46.5 / 43.3 | 651 / 617 / 616 | 4932 / 4639 / 4650 |
+| 8, 352 | 90.4 / 87.2 / 79.4 | 671 / 636 / 643 | 4941 / 4655 / 4677 |
+| 32, 96 (4 a unit, left to the full tile) | 29.8 / 32.2 / 29.7 | 639 / 605 / 763 | 4930 / 4627 / 5911 |
+
+Measured on 2026-12-24 on one MI50, 9 rounds in rotated order, main 4ebd2e063's own kernel file as main, us at the median, every output bit equal.
+At 3 a unit `_few` takes 7 to 17% less than the full tile without a history and is level behind one, -0.8 to +1.1%.
+The full tile itself costs 5 to 8% more than main's at 128 and 256 rows without a history (41.2 to 43.1 us, 96.5 to 104.1) and 3 to 6% less behind one.
+Its code has about doubled, since the second run of issue 2266's repair is a second body in every tile: on gfx906 `llmx_attention_tile_h` has 2661 instructions against main's 1388 and `llmx_attention_tile256_h` 3985 against 1816, and on gfx1201 `llmx_attention_tile_mma` has 4314 against 1671.
+The loop a finite prompt runs did not grow (read from both code objects on gfx906): 872 instructions against 871, with the same 519 multiply-adds, 81 shared memory accesses and 2 barriers, no spill in either, and 74 VGPRs against 80.
+So what the two short calls lose lies outside that loop; it is about 0.1% of a prompt of Qwen3-8B (calculated).
+
+**The rule.** The crossing follows the blocks a call gives each compute unit, not the row count: blocks of 16 rows times heads over the units the runtime reports.
+On the R9700 (32 units reported, each two cores) `_few` wins to 6 a unit, 96 rows of 32 heads, and `_mid` to 12, 192 rows; on the MI50 (60 units) `_few` wins or is level to 3, 80 rows of 32 heads; at 96 rows, 3.2 a unit, it is 26 to 28% slower behind a history.
+So a card with fewer or more units, or a model with another head count, crosses at its own row count: `gpu-core` checks the choice on fake devices of 1 to 4 units, and `backend-rocm`'s twin cells size their rows by the units of the card they run on.
+Other gfx9 and gfx12 cards take these limits without a measurement of their own; a wrong limit costs time on short turns, never bits.
+
+**Model** (measured in the night to 2026-12-25: Qwen3-8B Q8_0 at f16 on one R9700 with ROCm under Windows, `--ubatch 2048`, main 4ebd2e063 against 58c8a36aa, whose rows and limits for this card are this change's, prompt tok/s at the median of three rounds in alternating order, lowest to highest in brackets, `bench --depth D -p N -n 2 -r 3`).
+
+| new rows, history D | main | change | |
+|---|---|---|---|
+| 16, 16000 | 110.5 (101.6-110.8) | 244.4 (243.9-244.5) | +121.1% |
+| 64, 16000 | 434.8 (434.3-435.6) | 687.6 (686.4-690.5) | +58.1% |
+| 96, 16000 | 587.0 (586.4-587.4) | 717.1 (714.7-721.6) | +22.2% |
+| 128, 16000 | 774.9 (773.6-778.2) | 904.1 (903.8-908.3) | +16.7% |
+| 192, 16000 | 872.1 (871.6-874.0) | 984.7 (983.8-996.7) | +12.9% |
+| 512, 16000 | 1100.7 (1099.7-1101.6) | 1164.0 (1160.5-1164.9) | +5.8% |
+| 2048, 16000 | 1155.9 (1143.4-1156.5) | 1203.9 (1200.3-1205.0) | +4.1% |
+| 16, none | 567.4 (567.0-568.9) | 563.2 (563.2-564.2) | -0.7% |
+| 64, none | 1973.7 (1966.6-1975.5) | 2052.0 (2042.8-2059.6) | +4.0% |
+| 512, none | 3584.4 (3584.3-3593.3) | 3573.2 (3404.4-3588.0) | -0.3% |
+| 2048, none | 3508.5 (3505.7-3511.2) | 3532.8 (3532.5-3533.5) | +0.7% |
+
+| prompt, `generate -n 128`, prompt / reply | main | change | main, `--numerics relaxed` | change, `--numerics relaxed` |
+|---|---|---|---|---|
+| 57 tokens | 1641.9 / 68.2 | 1710.1 / 68.3 | 1689.7 / 68.2 | 1708.6 / 68.2 |
+| 506 tokens | 2692.8 / 67.4 | 2662.0 / 67.6 | 2763.9 / 67.4 | 2760.7 / 67.5 |
+| 1963 tokens | 2809.4 / 65.2 | 2822.2 / 65.2 | 3033.9 / 65.0 | 3025.8 / 65.1 |
+| 16080 tokens | 1848.2 / 52.6 | 1898.8 / 52.5 | 2813.2 / 52.5 | 2821.1 / 52.5 |
+
+The 128 greedy tokens of each prompt are equal in all six runs of a setting.
+Behind a history every round of the change is above every round of main.
+With no history 16 rows are 0.7% slower in each of the three rounds, which the tile alone does not explain, as it takes 5.3 us there against main's 6.6 (above), and the medians of 512 rows and of the 506-token prompt lie 0.3 and 1.1% lower with overlapping rounds.
+An earlier run (main 1de993eb0, three rounds) gave 110.1 to 212.8 tok/s at 16 new rows, 431.7 to 632.0 at 64 and 850.9 to 906.5 at 192.
+
+**Model on one MI50** (measured on 2026-12-24 with ROCm at f16, `--ubatch 2048`: main 4ebd2e063 against the change while `_few` still ended at 2 blocks a unit, prompt tok/s at the median of main's one or two runs and the change's one, greedy ids equal in every `generate` cell).
+
+| cell | main | change | |
+|---|---|---|---|
+| Qwen3-8B Q8_0, 16 new rows after 16000 | 68.0 | 83.5 | +22.7% |
+| 48 new rows after 16000 | 171.4 | 211.1 | +23.1% |
+| 512 new rows after 16000 | 397.8 | 407.7 | +2.5% |
+| 64 / 256 / 512 rows, no history | 835.2 / 875.8 / 885.1 | 836.5 / 878.5 / 884.3 | +0.2 / +0.3 / -0.1% |
+| `generate`, 506 tokens, prompt / reply | 881.1 / 74.6 | 880.5 / 74.5 | -0.1 / -0.1% |
+| `generate`, 1963 tokens, prompt / reply | 858.6 / 66.2 | 859.7 / 67.0 | +0.1 / +1.1% |
+| `generate`, 16080 tokens, prompt / reply | 579.0 / 31.3 | 586.9 / 31.0 | +1.4 / -0.8% |
+| Qwen3.6-35B-A3B Q4_K_M, 64 / 256 rows, no history | 631.4 / 1345.4 | 632.5 / 1344.9 | +0.2 / 0.0% |
+| `generate`, 2005 tokens, prompt / reply | 1970.1 / 114.9 | 1968.8 / 113.8 | -0.1 / -1.0% |
+
+The 128 greedy tokens of each prompt are equal in every run; the 16080-token prompts of one arm spread by 3.5%, so the 1.4% of that row is inside the spread.
+
+**The same with `_few` to 3 blocks a unit** (measured on 2026-12-24 on two MI50s, the `bench` rows on one and the `generate` rows on the other, with ROCm at f16, `--ubatch 2048`: main 4ebd2e063 against 589646aa1, whose kernels and limits are this change's, tok/s at the median; `bench` prompts are 5 runs of main, two copies of one program, and 3 of the change, 2 of it behind 2000 tokens; the replies are 5 rounds in alternating order).
+
+| cell | main | change | |
+|---|---|---|---|
+| Qwen3-8B Q8_0, 40 / 80 new rows after 2000 | 321.1 / 431.9 | 338.7 / 435.1 | +5.5 / +0.8% |
+| 64 / 128 / 256 rows, no history | 833.0 / 829.6 / 879.0 | 836.0 / 828.6 / 877.8 | +0.4 / -0.1 / -0.1% |
+| `generate`, 16080 tokens and a reply of 512, prompt / reply | 588.8 / 33.56 | 599.4 / 33.60 | +1.8 / +0.1% |
+| Qwen3.6-35B-A3B Q4_K_M, 64 / 256 rows, no history | 632.1 / 1349.4 | 631.3 / 1347.0 | -0.1 / -0.2% |
+| `generate`, 2005 tokens and a reply of 512, prompt / reply | 2006.0 / 114.2 | 2008.2 / 113.4 | +0.1 / -0.7% |
+
+The 512 greedy tokens are equal in all ten runs of each model.
+Without a history the change reads 128 and 256 tokens 0.1 to 0.2% slower, more than main's two copies differ (under 0.1%); at 256 rows the kernel times above explain 0.1% on the 8B (calculated).
+The mixture model's reply is below main in each of the five rounds, and one more of its runs read 90.9 with the card itself busy for the longer time.
+No kernel a reply launches has changed: read from both programs' gfx906 code objects, only the prompt tiles differ in their instructions, and the rest of their module moved to other addresses.
+So its 0.7% is code placement or spread, which this run cannot tell apart.
+
+**One RTX 3090** (measured on 2026-12-24 with CUDA, `--ubatch 2048`, `bench`, prompt tok/s: main 4ebd2e063, one run, against 58c8a36aa, one run or the mean of two).
+
+| cell | main | change | |
+|---|---|---|---|
+| Qwen3-8B Q8_0, 64 / 256 / 512 / 2048 rows, no history | 2499.7 / 2356.8 / 2388.7 / 2174.3 | 2468.9 / 2345.5 / 2378.1 / 2173.2 | -1.2 / -0.5 / -0.4 / -0.1% |
+| 40 / 512 new rows after 16000 | 251.8 / 516.8 | 251.9 / 517.8 | 0.0 / +0.2% |
+| Qwen3.5-0.8B Q4_K_M, 64 / 256 / 512 / 2048 rows, no history | 10909 / 16026 / 17679 / 17170 | 10875 / 15954 / 17686 / 17205 | -0.3 / -0.4 / 0.0 / +0.2% |
+| 40 / 512 new rows after 16000 | 851.2 / 4697.5 | 865.3 / 4753.9 | +1.7 / +1.2% |
+
+The repeats inside a run spread by 1.8% at 64 rows and 0.5% at 256 on the 8B; main ran once, so how far two of its runs differ is not known.
+
+**What failed.**
+- 16 or 32 rows a block for every call: 11 to 15% off the 16080-token prompt, since a pass of 2048 rows reads the cache twice or four times as often; a bench that stopped at 256 rows did not show it.
+- At 64 rows a block, summing four key pairs at once is -2 to +2%, and loading a second tile ahead 14 to 45% slower.
+- The tile loop's body as a lambda for the two-ahead load: 11% more instructions in the unchanged full tile on gfx1201; a loop over the slot under a plain `#pragma unroll` gives main's code back. `LLMX_UNROLL` is empty on wave32 targets, `wave64.gpu` included, and left the staged words in scratch.
+
 ## R9700 prompt attention on the matrix unit under ROCm (2026-12-21, perf/r9700-rocm-attention-mma)
 
 Under `--numerics relaxed` the R9700's ROCm prompts of 128-wide heads over an f16 cache take `llmx_attention_tile_mma` (`kernels/wave64.gpu`): a 64-lane wave multiplies 16 query rows by 16 keys on the matrix unit, Q and the weights as two f16 parts each, and each 16-key value sum joins the output by an IEEE add (docs/PRECISION.md, Split-f16 prompt attention on the ROCm matrix unit).
@@ -4405,6 +4555,20 @@ The default ran again at the two shorter lengths beside main taken twice, the sa
 At the median it reads 1963 tokens at 3291.2 tok/s, between main's 3304.6 and 3292.5, and 506 tokens at 3508.2 against main's 3536.1 and 3547.7.
 Paired round by round against the mean of both main arms the default is 0.12% (standard error 0.29) faster at 1963 tokens and 0.07% (0.46) slower at 506, where the two main arms differ by 0.11% (0.62) and 0.35% (1.00), so the default is level with main.
 Replies are level too, 65.17 tok/s against 65.16 and 65.01, and 68.33 against 68.29 and 68.34.
+
+**Registers of the second run** (2026-12-24, issue 2266, PR 2280, measured on one R9700 with ROCm: one call of 32 heads over 8 at f16, us at the median of 15 rounds in rotated order, every output bit equal).
+A wave whose outputs hold a NaN runs its rows again, and the first form of that second run cost 4 to 10% of every call without one.
+
+| arm | registers | waves a SIMD | 2048 rows after 16000 | 512 after 16000 | 2048 after 0 | 512 after 0 |
+|---|---|---|---|---|---|---|
+| main | 191 | 4 | 12252 | 3004 | 798 | 65.7 |
+| main and the look at its outputs alone | 191 | 4 | 12254 | 3004 | 798 | 65.4 |
+| main's code with 211 registers asked for | 211 | 3 | 12942 | 3238 | 825 | 67.0 |
+| the second run writes whole rows | 211 | 3 | 12860 | 3199 | 818 | 69.2 |
+| the second run writes half a row's outputs a call (taken) | 192 | 4 | 12267 | 2988 | 798 | 65.0 |
+
+So the look costs nothing and the registers cost all of it, though no wave ran the second run: a kernel holds its largest count from its first instruction.
+Up to 192 registers leave four 64-lane waves a SIMD of gfx12, and `rocm-isa` holds each kernel of the 64-lane module to its waves (docs/TESTS.md).
 
 **Null results on the exact tile** (its gfx1201 build with the key pairs, 54c827e99; every arm keeps the tile's bits, and all 15 runs of each cell gave the same 128 greedy tokens).
 The kernel column is the experiment's `attnx` bench at 2048 rows after 14336; the model columns are Qwen3-8B Q8_0 at f16 on one R9700 under Windows, three rotated rounds, prompt tok/s at the median against a layout control with the base's bits (1842.7 at 16080 tokens, 3404.9 at 1963; the base itself 1825.5 and 3398.2).

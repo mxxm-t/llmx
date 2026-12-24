@@ -99,6 +99,8 @@ enum class Pick : uint8_t {
     select_wide,
     kv_scores_tile,
     tile_halves,
+    tile_halves_few,
+    tile_halves_mid,
     tile256_halves,
     sparse_tile32,
     sparse_few16x2,

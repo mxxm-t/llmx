@@ -87,6 +87,8 @@ void main() {
         for (uint j = 0u; j < TKEYS; ++j) {
             const float w = exp(s[j] - now);
             total += w;
+            // A token the row does not see adds nothing, since its weight of 0 on a cached inf or NaN would be NaN.
+            if (k0 + j > pos || k0 + j < lo) continue;
             for (uint x = 0u; x < 8u; ++x) acc[x] = fma(vec4(w), tv[j * 32u + quarter * 8u + x], acc[x]);
         }
         top = now;

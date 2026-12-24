@@ -87,7 +87,9 @@ class Guide:
         """The narrowest set of cards among the kernels a row needs and its backend properties, and for a repack the widest among the rows that read its layout.
         A repack row is live only where a live row of another table reads its layout (repack_layout in backends/gpu/backend_core.hpp)."""
         t, order = self.kernels.tables, ("gfx906", "gfx1200, gfx1201", "NVIDIA from sm_80", "NVIDIA", "gfx906, NVIDIA", "AMD gfx9", "AMD", "AMD gfx9, NVIDIA", "all")
-        have = {self.cards([t.name[k]]) for k in row["needs"]} | ({"gfx906"} if re.search(r"k(Dot|Tile|Set)Module|kCoopSelect", row["properties"]) else set())
+        # On 32-lane devices the 64-lane module's kernels run on gfx12 alone.
+        wave64 = self.kernels.wave64 if "kWave32" in row["properties"] else ()
+        have = {kernel_tables.CARDS["wave64"] if t.name[k] in wave64 else self.cards([t.name[k]]) for k in row["needs"]} | ({"gfx906"} if re.search(r"k(Dot|Tile|Set)Module|kCoopSelect", row["properties"]) else set())
         have |= {"AMD gfx9"} if "kWave64" in row["properties"] else set()
         readers = [self.row_cards(r) for r in t.rows if row["op"] == "repack" and r["op"] != "repack" and r["layout"] == row["layout"]]
         have |= {max(readers, key=order.index)} if readers else set()
@@ -123,10 +125,11 @@ class Guide:
             for pick, kernels in picks:
                 mine = [r for r in rows if (r["pick"], shown(r)) == (pick, kernels)]
                 boxes = [self.when(r) for r in mine]
+                cards = [self.row_cards(r) for r in mine]
                 relaxed = mine[0]["tier"] != "bits"
                 out.append("| %s | %s | %s | %s | %s |" % (
                     "<br>".join("`%s`" % t.name[k] for k in kernels), self.words("pick", pick)[0],
-                    "<br>or ".join(b for b in boxes) if any(boxes) else "every call that reaches it", "relaxed, `--numerics relaxed` alone" if relaxed else "exact", self.row_cards(mine[0])))
+                    "<br>or ".join(b for b in boxes) if any(boxes) else "every call that reaches it", "relaxed, `--numerics relaxed` alone" if relaxed else "exact", "<br>or ".join(cards) if len(set(cards)) > 1 else cards[0]))
             out.append("")
         return out
 

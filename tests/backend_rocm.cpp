@@ -6799,17 +6799,53 @@ bool matrix_attention(Backend& g) {
     return has;
 }
 
-// The causal prompt tiles against a double softmax, and each of their builds with a token that is not finite after some of its rows.
-void causal_tiles(Backend& g) {
-    attention_tiles::check(g, gpu_take_launches, require, true, tile256_halves(g));
-    attention_tiles::later_rows(g, gpu_take_launches, require, "llmx_attention_tile_h"), attention_tiles::seen_factors(g, gpu_take_launches, require, "llmx_attention_tile_h"), attention_tiles::held_zero_signs(g, gpu_take_launches, require, "llmx_attention_tile_h");
+// Whether the device has the prompt tile's builds of fewer rows a block.
+bool short_tiles(Backend& g) { return g.identity().find(" gfx12") != std::string::npos || g.identity().find(" gfx9") != std::string::npos; }
+
+// The 128-wide f16 build a prompt call of `rows` rows and `heads` heads takes on the units the device reports.
+std::string prompt_tile(Backend& g, size_t rows, int heads) {
+    const bool few = short_tiles(g), wave32 = gpu_caps(g).subgroup_size == 32;
+    const size_t units = std::max(1u, gpu_caps(g).compute_units), blocks = (rows + 15) / 16 * heads, of32 = (rows + 31) / 32 * heads, of64 = (rows + 63) / 64 * heads;
+    if (few && (blocks <= units * (wave32 ? gpu_shape::kAttentionFew32 : gpu_shape::kAttentionFew64) || blocks * 10 <= of32 * gpu_shape::kAttentionFewShare)) return "llmx_attention_tile_h_few";
+    return few && wave32 && (blocks <= units * gpu_shape::kAttentionMid32 || of32 * 10 <= of64 * gpu_shape::kAttentionMidShare) ? "llmx_attention_tile_h_mid" : "llmx_attention_tile_h";
+}
+
+// The prompt tile's checks at every 128-wide build a device has: on many units a call takes the build of 16 rows a block, on one unit a smaller build where it makes hardly more blocks.
+void halves_tiles(Backend& g) {
+    uint32_t& units = gpu_caps(g).compute_units;
+    const uint32_t own = units;
+    const bool few = short_tiles(g), wave32 = gpu_caps(g).subgroup_size == 32;
+    const auto build = [&](size_t rows) { return prompt_tile(g, rows, 4); };
+    for (const uint32_t u : {1024u, 1u}) {
+        units = u;
+        attention_tiles::check(g, gpu_take_launches, require, true, tile256_halves(g), build);
+        for (const size_t rows : {size_t(40), size_t(72), size_t(104)}) attention_tiles::later_rows(g, gpu_take_launches, require, build(rows), 128, KVType::f16, rows), attention_tiles::seen_factors(g, gpu_take_launches, require, build(rows), 128, KVType::f16, rows), attention_tiles::held_zero_signs(g, gpu_take_launches, require, build(rows + 8), 128, KVType::f16, rows + 8);
+    }
     attention_tiles::later_rows(g, gpu_take_launches, require, tile256_halves(g), 256), attention_tiles::seen_factors(g, gpu_take_launches, require, tile256_halves(g), 256), attention_tiles::held_zero_signs(g, gpu_take_launches, require, tile256_halves(g), 256);
     attention_tiles::later_rows(g, gpu_take_launches, require, "llmx_attention_tile", 128, KVType::f32), attention_tiles::seen_factors(g, gpu_take_launches, require, "llmx_attention_tile", 128, KVType::f32), attention_tiles::held_zero_signs(g, gpu_take_launches, require, "llmx_attention_tile", 128, KVType::f32);
     attention_tiles::later_rows(g, gpu_take_launches, require, "llmx_attention_tile256", 256, KVType::f32), attention_tiles::seen_factors(g, gpu_take_launches, require, "llmx_attention_tile256", 256, KVType::f32), attention_tiles::held_zero_signs(g, gpu_take_launches, require, "llmx_attention_tile256", 256, KVType::f32);
-    if (!matrix_attention(g)) return;
-    g.relaxed_numerics(true);
-    attention_tiles::later_rows(g, gpu_take_launches, require, "llmx_attention_tile_mma"), attention_tiles::seen_factors(g, gpu_take_launches, require, "llmx_attention_tile_mma", 128, KVType::f16, 40, true);
-    g.relaxed_numerics(false);
+    // Where 12 blocks are the most the build of 16 rows takes, 4 heads leave it past 48 rows and on gfx12 the build of 32 rows past 96; every count from 33 to 98 has the bits of the same rows in a prompt of 98 on the full build.
+    if (few) {
+        const size_t hist = 300, most = 98, qw = 4 * 128, kvw = 2 * 128;
+        const std::vector<float> q = row_classes::values(most * qw, 63, 4.0f), k = row_classes::values((hist + most) * kvw, 61), v = row_classes::values((hist + most) * kvw, 62);
+        const auto first = [](const std::vector<float>& x, size_t n) { return std::vector<float>(x.begin(), x.begin() + n); };
+        const std::vector<float> whole = attention_tiles::run(g, q, k, v, hist, most, 4, 2, 128, false);
+        units = 12 / (wave32 ? gpu_shape::kAttentionFew32 : gpu_shape::kAttentionFew64);
+        for (size_t rows = 33; rows <= most; ++rows) {
+            gpu_take_launches(g);
+            const std::vector<float> got = attention_tiles::run(g, first(q, rows * qw), first(k, (hist + rows) * kvw), first(v, (hist + rows) * kvw), hist, rows, 4, 2, 128, false);
+            const std::string want = rows <= 48 ? "llmx_attention_tile_h_few" : wave32 && rows <= 96 ? "llmx_attention_tile_h_mid" : "llmx_attention_tile_h";
+            require(gpu_take_launches(g).count(want) == 1, "a prompt of " + std::to_string(rows) + " rows of 4 heads on " + std::to_string(units) + " units takes " + want);
+            require(std::memcmp(got.data(), whole.data(), got.size() * 4) == 0, "a prompt of " + std::to_string(rows) + " rows has the bits its rows have in one of 98 on the full build");
+        }
+    }
+    units = own;
+    std::printf("backend-rocm: %u compute units of %u-lane waves, %u bytes of shared memory each\n", own, gpu_caps(g).subgroup_size, gpu_caps(g).shared_bytes);
+    if (matrix_attention(g)) {
+        g.relaxed_numerics(true);
+        attention_tiles::later_rows(g, gpu_take_launches, require, "llmx_attention_tile_mma"), attention_tiles::seen_factors(g, gpu_take_launches, require, "llmx_attention_tile_mma", 128, KVType::f16, 40, true);
+        g.relaxed_numerics(false);
+    }
 }
 
 // Every row of the plan that keeps the generic path's bits, from the plan's own tables: each row live on the device runs with each kernel it launches, and no other row's kernels launch.
@@ -7152,8 +7188,8 @@ void tile_twin(Backend& g) {
         const std::vector<float> ref = attention_tiles::run(*twin, q, k, v, cs.hist, cs.rows, cs.n_head, cs.n_head_kv, dim, false);
         require(gpu_take_launches(g).count("llmx_attention_tile256_gfx906") == 1, "a prompt of " + at + " takes llmx_attention_tile256_gfx906");
         const auto ran = gpu_take_launches(*twin);
-        require(twin->take_kernel_paths().took.count("attention_tile:3") == 1, "a prompt of " + at + " is attention_tile:3's where the tile module is refused");
-        // attention_tile:3's twin, which row 1 shadows on the first backend: the generic switch takes llmx_attention_tile256 with the same bits.
+        require(twin->take_kernel_paths().took.count("attention_tile:8") == 1, "a prompt of " + at + " is attention_tile:8's where the tile module is refused");
+        // attention_tile:8's twin, which row 1 shadows on the first backend: the generic switch takes llmx_attention_tile256 with the same bits.
         twin->generic_kernels(true);
         const std::vector<float> plain = attention_tiles::run(*twin, q, k, v, cs.hist, cs.rows, cs.n_head, cs.n_head_kv, dim, false);
         const auto ran_plain = gpu_take_launches(*twin);
@@ -7161,8 +7197,8 @@ void tile_twin(Backend& g) {
         require(ran_plain.count("llmx_attention_tile256") == 1 && !ran_plain.count("llmx_attention_tile256_h"), "the generic switch takes llmx_attention_tile256 at " + at);
         size_t off = 0;
         for (size_t i = 0; i < ref.size(); ++i) off += !(std::isnan(ref[i]) && std::isnan(plain[i])) && std::memcmp(&ref[i], &plain[i], 4) != 0;
-        std::printf("backend-rocm: attention_tile:3 twin, %s: %zu of %zu differ from llmx_attention_tile256\n", at.c_str(), off, ref.size());
-        require(plain.size() == ref.size() && off == 0, "attention_tile:3 has the generic path's bits at " + at);
+        std::printf("backend-rocm: attention_tile:8 twin, %s: %zu of %zu differ from llmx_attention_tile256\n", at.c_str(), off, ref.size());
+        require(plain.size() == ref.size() && off == 0, "attention_tile:8 has the generic path's bits at " + at);
         require(ran.count("llmx_attention_tile256_h") == 1 && !ran.count("llmx_attention_tile256_gfx906"), "a prompt of " + at + " takes llmx_attention_tile256_h where the tile module is refused");
         size_t differ = 0, nans = 0;
         for (size_t i = 0; i < hand.size(); ++i) {
@@ -7316,7 +7352,7 @@ void sparse_dense_route(Backend& g) {
                 if (name.rfind("llmx_attention_tile", 0) == 0) tile += n;
                 if (name.rfind("llmx_sparse_attention_vec", 0) == 0) vec += n;
             }
-            require(tile == 1 && ran.count(head_dim == 256 ? "llmx_attention_tile256_gfx906" : "llmx_attention_tile_h") + (head_dim == 256 ? ran.count(tile256_stages_halves(g) ? "llmx_attention_tile256_h" : "llmx_attention_tile256") : 0) == 1,
+            require(tile == 1 && ran.count(head_dim == 256 ? "llmx_attention_tile256_gfx906" : "llmx_attention_tile_h") + (head_dim == 256 ? ran.count(tile256_stages_halves(g) ? "llmx_attention_tile256_h" : "llmx_attention_tile256") : ran.count("llmx_attention_tile_h_few") + ran.count("llmx_attention_tile_h_mid")) == 1,
                     at + "the rows under the dense limit run one launch of the f16 causal tile");
             require((taken_all == rows) == (vec == 0), at + "the sparse kernels run exactly where a row sees more than the dense limit");
             g.sparse_attention({qb.get(), 0}, 0, views.data(), views.size(), {ib.get(), 0}, stride, {sb.get(), 0}, n_head, n_head_kv, head_dim, 1, 1, 0);
@@ -12442,9 +12478,9 @@ int main(int argc, char** argv) {
         if (argc > 1 && std::string(argv[1]) == "tiles") {
             sparse_dense_route(*g);
             sparse_dense_mixed(*g);
-            causal_tiles(*g);
+            halves_tiles(*g);
             attention_tiles::check_long(*g, gpu_take_launches, require, true, tile256_halves(*g)); attention_tiles::check_full(*g, gpu_take_launches, require);
-            attention_tiles::check_matrix(*g, gpu_take_launches, require, matrix_attention(*g));
+            attention_tiles::check_matrix(*g, gpu_take_launches, require, matrix_attention(*g), [&](size_t rows, int heads) { return prompt_tile(*g, rows, heads); });
             tile_twin(*g);
             std::cout << (failures ? "backend-rocm tiles: FAIL\n" : "backend-rocm tiles: PASS\n");
             return failures ? 1 : 0;
@@ -12472,9 +12508,9 @@ int main(int argc, char** argv) {
             sparse_dense_mixed(*g);
             fused_norm_rope_kv_aux(*g);
             gated_sparse_attention_bits(*g);
-            causal_tiles(*g);
+            halves_tiles(*g);
             attention_tiles::check_long(*g, gpu_take_launches, require, true, tile256_halves(*g)); attention_tiles::check_full(*g, gpu_take_launches, require);
-            attention_tiles::check_matrix(*g, gpu_take_launches, require, matrix_attention(*g));
+            attention_tiles::check_matrix(*g, gpu_take_launches, require, matrix_attention(*g), [&](size_t rows, int heads) { return prompt_tile(*g, rows, heads); });
             tile_twin(*g);
             dspine_checks::window(*g, *c, gpu_take_launches, require);
             dspine_checks::window_noncausal(*g, *c, gpu_take_launches, require);
@@ -12676,9 +12712,9 @@ int main(int argc, char** argv) {
         attention_chunks(*g);
         sparse_dense_route(*g);
         sparse_dense_mixed(*g);
-        causal_tiles(*g);
+        halves_tiles(*g);
         attention_tiles::check_long(*g, gpu_take_launches, require, true, tile256_halves(*g)); attention_tiles::check_full(*g, gpu_take_launches, require);
-        attention_tiles::check_matrix(*g, gpu_take_launches, require, matrix_attention(*g));
+        attention_tiles::check_matrix(*g, gpu_take_launches, require, matrix_attention(*g), [&](size_t rows, int heads) { return prompt_tile(*g, rows, heads); });
         tile_twin(*g);
         dspine_checks::window(*g, *c, gpu_take_launches, require);
         dspine_checks::window_noncausal(*g, *c, gpu_take_launches, require);

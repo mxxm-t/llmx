@@ -531,6 +531,27 @@ def check_generate_budget(directory):
     return allocated
 
 
+def check_cut_context(directory):
+    """A chat without --kv-tokens says how much of the model's context it holds where the host's memory holds only a part, and says nothing where the context fits or a budget is given.
+    The long context passes any host's memory at 16 KiB a token; its cache is only reserved, since a chat without a line of input writes none of it, and Windows, which commits what it reserves, leaves that case out."""
+    config = dict(f32.CONFIG, block_count=1, embedding_length=8, feed_forward_length=8, **{"attention.head_count": 512, "attention.head_count_kv": 512, "attention.key_length": 8, "attention.value_length": 8})
+    weights = f32.tensors(False, config=config)
+    long = 1 << 30
+    cases = [(512, [], False), (512, ["--kv-tokens", "128"], False), (long, ["--kv-tokens", "128"], False)]
+    if os.name != "nt":
+        cases.append((long, [], True))
+    for context, flags, cut in cases:
+        model = f32.write_model(os.path.join(directory, "context-%d.gguf" % context), weights, config=dict(config, context_length=context),
+                                chat_template="{% for m in messages %}{{ m['content'] }}{% endfor %}")
+        p = common.run_process(["chat", model, "--device", "cpu", "--threads", "1", "--cache-type-k", "f16", "--cache-type-v", "f16"] + flags, input="", text=True, timeout=120)
+        lines = [line for line in p.stderr.splitlines() if line.startswith("KV cache: ")]
+        assert p.returncode == 0 and len(lines) == int(cut), (context, flags, p.returncode, p.stderr)
+        if cut:
+            found = re.fullmatch(r"KV cache: (\d+) of the model's %d tokens, as many as fit on the devices beside what else the load keeps there \(--kv-tokens\)" % context, lines[0])
+            assert found and 0 < int(found.group(1)) < context, lines
+    return len(cases)
+
+
 def check_console(model):
     if os.name == "nt":
         print("cli console: POSIX pseudo-terminal unavailable [skip]")
@@ -717,6 +738,7 @@ def run():
         check_known_storage(directory)
         check_alias_values(directory, model)
         budget = check_generate_budget(directory)
+        contexts = check_cut_context(directory)
         check_console(model)
         live = check_kernel_record(model)
     check_usage_errors()
@@ -724,10 +746,11 @@ def run():
     print("cli: a Vulkan and a ROCm device refused without the backend or without the device, experts on the CPU refused on a model without routed layers "
           "on %d device(s) by the flag's name, CPU thread counts %s on a placement without the CPU, Vulkan's kernel and numerics flags %s, info's architecture, layers and tensors, known unsupported storage metadata and execution refusals, "
           "generate's KV budget of its prompt and reply (%d and %d bytes for -n 1 and 200), "
+          "the part of the context a chat holds without --kv-tokens printed only where it is cut (%d cases%s), "
           "the kernel plan's record in matrix-paths (%d live rows by default, none under --kernels generic), "
           "usage errors exiting 2 with the command's page, and every help page shown without a model, "
           "with %d lines of the flags it lists taken, %d of them giving a switch twice, %d of the flags it does not list refused and %d repeated settings refused  [ok]"
-          % (devices, "noted" if noted else "not reached", "noted" if vulkan_noted else "not reached", budget[0], budget[1], live, taken, switches, refused, twice))
+          % (devices, "noted" if noted else "not reached", "noted" if vulkan_noted else "not reached", budget[0], budget[1], contexts, "" if contexts == 4 else ", the cut one left out on Windows", live, taken, switches, refused, twice))
     return True
 
 

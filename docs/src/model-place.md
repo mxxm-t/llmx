@@ -117,11 +117,12 @@ backends its caller made. It reads the plan
   and the checkpoints are fitted without drafting: the plan without its
   embedded drafter (`plan_model` without one) and no mark slot; the
   drafter and a mark, or every mark asked for without `fit_marks`, must
-  then fit beside that budget, which stays as it is: automatic checkpoint
-  slots (`fit_checkpoints`) give way, the most of them that still fit, and
-  checkpoints asked for by number do not, so it refuses, naming the
-  budget and the checkpoints that left no room (docs/SPECULATIVE.md,
-  section 3). With `kv_auto` (serve without `--kv-tokens`) over devices none of whose free memory is the host's (`Backend::memory_is_host`), the budget is searched up to `kv_search_bound` over the settled reading with the drafter and its first mark in the fit from the start, so the checkpoint rule applies to that budget and the drafter always has its room (docs/CACHE-PLAN.md, section 7); its reading always waits for the free memory to stay level, since it asks for more than the devices hold; where a device's memory is the host's or unknown, or the model keeps no KV that grows, it keeps the context and `kept_context` says why. With
+  then fit beside that budget: automatic checkpoint slots
+  (`fit_checkpoints`) give way, the most of them that still fit, and
+  checkpoints asked for by number do not. Where that is not enough, a
+  budget nobody gave is cut to the most whole blocks that fit with them,
+  of which the checkpoints take their share as of any other budget, and one given by number is refused, naming the budget and the
+  checkpoints that left no room (docs/SPECULATIVE.md, section 3). With `kv_auto` (serve without `--kv-tokens`) over devices none of whose free memory is the host's (`Backend::memory_is_host`), the budget is searched up to `kv_search_bound` over the settled reading with the drafter and its first mark in the fit from the start, so the checkpoint rule applies to that budget and the drafter always has its room (docs/CACHE-PLAN.md, section 7); its reading always waits for the free memory to stay level, since it asks for more than the devices hold; where a device's memory is the host's or unknown, or the model keeps no KV that grows, it keeps the context and `kept_context` says why. With
   `fit_marks`, on a model that keeps a state, it then takes as mark slots
   the most, up to the options', at which that budget and those
   checkpoints still fit, so marks past the first take only the room left

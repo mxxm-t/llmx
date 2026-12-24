@@ -1289,7 +1289,7 @@ inline size_t kv_search_bound(size_t context, std::optional<size_t> free, size_t
 }
 
 // The options with the KV budget fitted, as every placement fits it: the most whole blocks of the largest size, at most the options' budget, at which the fit of model/layer_split.hpp places the model, refused when not one block fits.
-// Drafting never lowers a budget the devices hold whole: the drafter, the marks (fit_marks) and the checkpoint slots (fit_checkpoints, `given_up`, `read`) go beside it, and a cut budget is cut with them (docs/SPECULATIVE.md, section 3).
+// Drafting never lowers a given budget the devices hold whole: the drafter, the marks (fit_marks) and the checkpoint slots (fit_checkpoints, `given_up`, `read`) go beside it, and a cut budget is cut with them (docs/SPECULATIVE.md, section 3).
 inline ModelOptions fitted_kv(const ModelWeights& weights, const ModelPlan& plan, const std::vector<backend::BackendPtr>& backends,
                               const PlacementRequest& request, ModelOptions options, size_t* given_up = nullptr,
                               std::vector<DeviceBudget>* read = nullptr, std::string* kept_context = nullptr,
@@ -1466,8 +1466,10 @@ inline ModelOptions fitted_kv(const ModelWeights& weights, const ModelPlan& plan
         if (held_rows) tokens = most();
     }
     // Then the checkpoint slots, by bisection, since each more slot only adds to what a device holds: the most at which the placement holds three quarters of the blocks it holds without them, none where even one does not fit.
-    const size_t bare = tokens;
-    if (choose && tokens) {
+    size_t bare = 0;
+    const auto share_checkpoints = [&] {
+        bare = tokens;
+        if (!choose || !tokens) return;
         const size_t blocks = tokens / block, target = std::max<size_t>(1, blocks - blocks / 4) * block;
         size_t lo = 0, hi = most_kept;
         while (lo < hi) {
@@ -1477,8 +1479,9 @@ inline ModelOptions fitted_kv(const ModelWeights& weights, const ModelPlan& plan
         }
         kept = lo;
         if (kept) tokens = most();
-    }
-    // Then the drafter and a mark (or every mark asked for where marks are not fitted) beside that budget, which stays as it is: automatic checkpoint slots give way, checkpoints asked for by number do not, else a refusal names what took the room.
+    };
+    share_checkpoints();
+    // Then the drafter and a mark (or every mark asked for where marks are not fitted) beside that budget: automatic checkpoint slots give way, then a budget nobody gave is cut, and a given one is refused with what took the room.
     if (tokens && (drafter || most_marks)) {
         fitting = &held;
         options.mark_slots = marks ? 1 : most_marks;
@@ -1496,8 +1499,12 @@ inline ModelOptions fitted_kv(const ModelWeights& weights, const ModelPlan& plan
             if (!fits(block))
                 throw std::runtime_error("placement: drafting does not fit beside the model and " + std::to_string(kept) + " state checkpoints even at one KV block of " +
                                          std::to_string(block) + " tokens (" + why + ")");
-            throw std::runtime_error("placement: drafting needs room beyond the KV budget of " + std::to_string(tokens) + " tokens and " + std::to_string(kept) +
-                                     " state checkpoints, which leave none for it (" + why + "); a smaller budget (--kv-tokens) or fewer checkpoints leaves the room");
+            if (options.kv_tokens)
+                throw std::runtime_error("placement: drafting needs room beyond the KV budget of " + std::to_string(tokens) + " tokens and " + std::to_string(kept) +
+                                         " state checkpoints, which leave none for it (" + why + "); a smaller budget (--kv-tokens) or fewer checkpoints leaves the room");
+            // The checkpoints given up saved nothing then, so they take their share of the cut budget as of any other.
+            tokens = most();
+            share_checkpoints();
         }
     }
     if (given_up) *given_up = bare - tokens;

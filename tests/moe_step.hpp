@@ -275,7 +275,7 @@ inline size_t check_row_classes(backend::Backend& b, const Matrix& matrix) {
     return pairs;
 }
 
-// A cached step of a layer whose slots lie scattered on both sides of gpu_shape::kGroupExperts in a pool, a prompt's open too (Backend::expert_lend), gives the bits of a pool of its own and of every expert on the device.
+// A cached step of a layer whose slots lie scattered on both sides of gpu_shape::kGroupExperts in a pool, open or closed too (Backend::expert_lend), gives the bits of a pool of its own and of every expert on the device.
 // `kernels` gives the names of the matrix kernels that ran since its last call.
 inline size_t check_pool_steps(backend::Backend& g, const Matrix& matrix, const std::function<std::set<std::string>()>& kernels, const std::function<void(bool, const std::string&)>& require) {
     if (!g.caches_experts()) return 0;
@@ -292,8 +292,11 @@ inline size_t check_pool_steps(backend::Backend& g, const Matrix& matrix, const 
     std::uniform_real_distribution<float> uniform(-1.0f, 1.0f);
     for (float& v : scores_w) v = uniform(rng);
     auto hb = g.adopt(h.data(), h.size() * 4), rb = g.adopt(scores_w.data(), scores_w.size() * 4);
+    // The held prompt's rows are others, so that an entry a later step loses does not keep the right values from it.
+    const std::vector<float> before = inputs(most, nin, 196);
+    auto pb = g.adopt(before.data(), before.size() * 4);
     size_t values = 0;
-    enum Home { device, own, shared, lent };
+    enum Home { device, own, shared, lent, closed };
     for (const uint32_t type : {quant::GGML_TYPE_MXFP4, quant::GGML_TYPE_Q8_0}) {
         const size_t stride[3] = {quant::row_bytes(type, nin, ff), quant::row_bytes(type, nin, ff), quant::row_bytes(type, ff, nin)};
         const std::vector<uint8_t> host[3] = {matrix(type, nin, ne * ff, 193), matrix(type, nin, ne * ff, 194), matrix(type, ff, ne * nin, 195)};
@@ -302,12 +305,13 @@ inline size_t check_pool_steps(backend::Backend& g, const Matrix& matrix, const 
             for (const backend::RowRun run : {backend::RowRun{1, 1}, backend::RowRun{3, 1}, backend::RowRun{16, 1}, backend::RowRun{most, most}}) {
                 const size_t rows = run.end;
                 std::vector<float> want;
-                std::set<std::string> ran[4];
-                for (const Home home : {device, own, shared, lent}) {
+                std::set<std::string> ran[5];
+                for (const Home home : {device, own, shared, lent, closed}) {
                     if (home == lent && run.extent == 1) continue;   // reply rows run no open layer
                     const size_t slots_n = home == device ? ne : home == own ? view : pool;
-                    backend::BufferPtr at[3], scores = g.alloc(rows * ne * 4), ids = g.alloc(rows * k * 4), weights = g.alloc(rows * k * 4), gate = g.alloc(rows * k * ff * 4), up = g.alloc(rows * k * ff * 4),
-                                      act = g.alloc(rows * k * ff * 4), y = g.alloc(rows * nin * 4);
+                    const size_t held = home == closed ? most : rows;   // a closed layer ran a prompt while it was open
+                    backend::BufferPtr at[3], scores = g.alloc(held * ne * 4), ids = g.alloc(held * k * 4), weights = g.alloc(held * k * 4), gate = g.alloc(held * k * ff * 4), up = g.alloc(held * k * ff * 4),
+                                      act = g.alloc(held * k * ff * 4), y = g.alloc(held * nin * 4);
                     backend::ExpertSlots slots;
                     slots.slots = slots_n, slots.view = view, slots.n_expert = ne, slots.tag = 1, slots.pool_at = backend::ExpertSlots::layer_words(ne);
                     for (int i = 0; i < 3; ++i) {
@@ -323,8 +327,8 @@ inline size_t check_pool_steps(backend::Backend& g, const Matrix& matrix, const 
                     const backend::BufferPtr state = g.alloc(empty.size() * 4);
                     g.write(*state, 0, empty.data(), empty.size() * 4);
                     slots.state = {state.get(), first}, slots.state_owner = state;
-                    if (home == lent) {
-                        backend::ExpertLend lend;
+                    backend::ExpertLend lend;
+                    if (home >= lent) {
                         for (uint32_t s = 5; lend.slots.size() < open - view; s += 67) lend.slots.push_back(s);
                         std::vector<uint32_t> list(scattered, scattered + view);
                         list.insert(list.end(), lend.slots.begin(), lend.slots.end());
@@ -334,11 +338,24 @@ inline size_t check_pool_steps(backend::Backend& g, const Matrix& matrix, const 
                         g.expert_lend(slots, lend);
                     }
                     std::vector<backend::RowRun> scratch;
-                    const std::vector<float> zero(rows * nin, 0.0f);
+                    const std::vector<float> zero(held * nin, 0.0f);
                     g.write(*y, 0, zero.data(), zero.size() * 4);
                     const backend::MoeStep m{backend::Projection{{quant::GGML_TYPE_F32, {rb.get(), 0}}, {scores.get(), 0}, ne}, k, backend::RouteRule::softmax(true), {ids.get(), 0}, {weights.get(), 0},
                                              backend::Projection{{type, {at[0].get(), 0}}, {gate.get(), 0}, ff}, backend::Projection{{type, {at[1].get(), 0}}, {up.get(), 0}, ff}, {type, {at[2].get(), 0}},
                                              {act.get(), 0}, nullptr, nullptr, &scratch, {}, nullptr, home == device ? nullptr : &slots};
+                    if (home == closed) {
+                        // The held prompt's last step, then its close as Model::lend_layer records it: the list is short again and the experts in the slots given back stay in the layer's map.
+                        const backend::RowRun prompt{most, most};
+                        g.moe_step(m, {pb.get(), 0}, {y.get(), 0}, nin, most, {&prompt, 1}, dtype);
+                        lend.lists[0].slots.assign(scattered, scattered + view);
+                        lend.need.assign(ne, 0);
+                        slots.view = view;
+                        g.expert_lend(slots, lend);
+                        g.write(*y, 0, zero.data(), zero.size() * 4);   // a step adds to y
+                        std::vector<uint32_t> map(ne);
+                        g.read(*state, (first + 1) * 4, map.data(), map.size() * 4);
+                        require(size_t(ne - std::count(map.begin(), map.end(), 0u)) > view, "a closed layer keeps more experts on the card than its list has slots");
+                    }
                     (void)kernels();
                     g.moe_step(m, {hb.get(), 0}, {y.get(), 0}, nin, rows, {&run, 1}, dtype);
                     std::vector<float> got(rows * nin);
@@ -347,7 +364,7 @@ inline size_t check_pool_steps(backend::Backend& g, const Matrix& matrix, const 
                     g.read(*ids, 0, picks.data(), picks.size() * 4);
                     ran[home] = kernels();
                     const std::string what = std::string(quant::storage_type(type)->name) + " " + backend::dtype_name(dtype) + ", " + std::to_string(rows) + (run.extent > 1 ? " prompt" : " reply") + " rows" +
-                                             (home == device ? ", every expert on the device" : home == own ? ", a pool of the layer's own" : ", a pool of " + std::to_string(pool) + " slots" + (home == lent ? ", the layer open" : ""));
+                                             (home == device ? ", every expert on the device" : home == own ? ", a pool of the layer's own" : ", a pool of " + std::to_string(pool) + " slots" + (home == lent ? ", the layer open" : home == closed ? ", the layer closed after a prompt" : ""));
                     if (home == device) {
                         want = got;
                         if (rows == most) require(std::set<uint32_t>(picks.begin(), picks.end()).size() > view, what + ": the rows pick more experts than the view holds, so a round reuses slots");
@@ -366,7 +383,7 @@ inline size_t check_pool_steps(backend::Backend& g, const Matrix& matrix, const 
                     if (home == shared) same_kernels(own);
                     // A prompt's rounds may take tiles of another width than one call over every expert, but tiles.
                     const auto tiles = [&](Home at) { return std::any_of(ran[at].begin(), ran[at].end(), [](const std::string& name) { return name.find("tile") != std::string::npos; }); };
-                    if ((home == own || home == lent) && run.extent > 1) require(tiles(home) && tiles(device), what + ": a prompt runs no tile kernel");
+                    if (home != shared && home != device && run.extent > 1) require(tiles(home) && tiles(device), what + ": a prompt runs no tile kernel");
                     g.sync();
                 }
             }

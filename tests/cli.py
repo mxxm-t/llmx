@@ -532,23 +532,23 @@ def check_generate_budget(directory):
 
 
 def check_cut_context(directory):
-    """A chat without --kv-tokens says how much of the model's context it holds where the host's memory holds only a part, and says nothing where the context fits or a budget is given.
+    """A chat without --kv-tokens says how much of the model's context it holds where the host's memory holds only a part, one with a budget the memory does not hold says how much of that it holds, and nothing is said where all of it fits.
     The long context passes any host's memory at 16 KiB a token; its cache is only reserved, since a chat without a line of input writes none of it, and Windows, which commits what it reserves, leaves that case out."""
     config = dict(f32.CONFIG, block_count=1, embedding_length=8, feed_forward_length=8, **{"attention.head_count": 512, "attention.head_count_kv": 512, "attention.key_length": 8, "attention.value_length": 8})
     weights = f32.tensors(False, config=config)
     long = 1 << 30
     cases = [(512, [], False), (512, ["--kv-tokens", "128"], False), (long, ["--kv-tokens", "128"], False)]
     if os.name != "nt":
-        cases.append((long, [], True))
+        cases += [(long, [], "model's %d tokens" % long), (long, ["--kv-tokens", str(long // 2)], "%d tokens --kv-tokens asks for" % (long // 2))]
     for context, flags, cut in cases:
         model = f32.write_model(os.path.join(directory, "context-%d.gguf" % context), weights, config=dict(config, context_length=context),
                                 chat_template="{% for m in messages %}{{ m['content'] }}{% endfor %}")
         p = common.run_process(["chat", model, "--device", "cpu", "--threads", "1", "--cache-type-k", "f16", "--cache-type-v", "f16"] + flags, input="", text=True, timeout=120)
         lines = [line for line in p.stderr.splitlines() if line.startswith("KV cache: ")]
-        assert p.returncode == 0 and len(lines) == int(cut), (context, flags, p.returncode, p.stderr)
+        assert p.returncode == 0 and len(lines) == int(bool(cut)), (context, flags, p.returncode, p.stderr)
         if cut:
-            found = re.fullmatch(r"KV cache: (\d+) of the model's %d tokens, as many as fit on the devices beside what else the load keeps there \(--kv-tokens\)" % context, lines[0])
-            assert found and 0 < int(found.group(1)) < context, lines
+            found = re.fullmatch(r"KV cache: (\d+) of the %s, as many as fit on the devices beside what else the load keeps there( \(--kv-tokens\))?" % re.escape(cut), lines[0])
+            assert found and 0 < int(found.group(1)) < (int(flags[1]) if flags else context), lines
     return len(cases)
 
 

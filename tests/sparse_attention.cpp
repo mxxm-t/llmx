@@ -217,19 +217,25 @@ std::vector<double> oracle_row(const Data& data, size_t seq, size_t row,
     return out;
 }
 
+using gpu_core_hooks::launches;
+
+// With ran, on the GPU-core device name, the kernels the attention call alone launched: the uploads before it, which may run as copy kernels, have ended by then.
 std::vector<float> run_batch(Backend& device, const Data& data,
                              const std::vector<uint32_t>& ids, size_t id_stride,
-                             const std::string& label, size_t groups = 1, size_t block_size = 1) {
+                             const std::string& label, size_t groups = 1, size_t block_size = 1,
+                             const std::string& name = {}, std::map<std::string, size_t>* ran = nullptr) {
     const size_t rows = 2 * kNq, width = kQHeads * data.dim;
     BufferPtr q = upload(device, data.queries), idsbuf = upload(device, ids);
     BufferPtr out = device.alloc((rows * width + 2) * sizeof(float), backend::Memory::device);
     const float guard = -719.125f;
     std::vector<float> init(rows * width + 2, guard);
     device.write(*out, 0, init.data(), init.size() * sizeof(float));
+    if (ran) device.sync(), launches(device, name);
     device.sparse_attention({q.get(), 0}, 0, data.views.data(), data.views.size(),
                             {idsbuf.get(), 0}, id_stride, {out.get(), 1},
                             int(kQHeads), int(kKVHeads), int(data.dim), groups, block_size);
     device.sync();
+    if (ran) *ran = launches(device, name);
     const auto guarded = read<float>(device, *out, 0, init.size());
     require(guarded.front() == guard && guarded.back() == guard, label + " changed output guards");
     return read<float>(device, *out, sizeof(float), rows * width);
@@ -456,8 +462,6 @@ std::vector<uint32_t> spread_ids(const Data& data, size_t stride) {
     return out;
 }
 
-using gpu_core_hooks::launches;
-
 void run_case(Backend& device, const std::string& name, size_t dim, backend::KVType k_type, backend::KVType v_type) {
     Data data = make_data(device, dim, k_type, v_type);
     const std::string label = "d" + std::to_string(dim) + "/K" + backend::kv_type_name(k_type) +
@@ -468,17 +472,18 @@ void run_case(Backend& device, const std::string& name, size_t dim, backend::KVT
     for (const size_t stride : {size_t(2051), size_t(65537)}) {
         const std::vector<uint32_t> spread = spread_ids(data, stride);
         const std::string at = label + " at stride " + std::to_string(stride);
-        launches(device, name);
-        const auto wide = run_batch(device, data, spread, stride, at);
+        std::map<std::string, size_t> ran;
+        const auto wide = run_batch(device, data, spread, stride, at, 1, 1, name, &ran);
         check_against_oracle(data, spread, wide, at, stride);
         // On the GPU core heads 128 and 256 wide take the per-row body's sparse build and its split merge, other widths the chunk body's.
-        const auto ran = launches(device, name);
         if (gpu_core_hooks::on(name)) {
             // A 256-wide split of 256 ids takes a phased build, whose heads a block follow the device's units (tests/deepseek4_checks.hpp, sparse_phased); the wider splits of 65537 slots keep the one-head build.
             const std::string one = "llmx_sparse_attention_vec256";
             const std::string body = dim == 256 ? (stride > 65536 ? one : ran.count(one + "_phased") ? one + "_phased" : one + "_g2_phased") : dim == 128 ? "llmx_sparse_attention_vec" : "llmx_sparse_attention_chunk";
             const std::string merge = dim == 256 ? "llmx_sparse_attention_vec_merge256" : dim == 128 ? "llmx_sparse_attention_vec_merge" : "llmx_sparse_attention_merge";
-            require(ran.size() == 2 && ran.count(body) && ran.count(merge), at + " ran other kernels than " + body + " and " + merge + " on " + name);
+            std::string got;
+            for (const auto& [kernel, n] : ran) got += " " + kernel + "x" + std::to_string(n);
+            require(ran.size() == 2 && ran.count(body) && ran.count(merge), at + " ran" + got + " in place of " + body + " and " + merge + " on " + name);
         }
         check_per_row(device, data, spread, stride, wide, at);
     }

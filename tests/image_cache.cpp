@@ -905,6 +905,7 @@ struct RoundThrows : Wide {
     bool alone;   // where the verify has the pass to itself instead
     size_t rows = 0;
     bool broken = false;
+    std::atomic<bool> thrown{false};   // whether a round has failed here
     bool is_cpu() const override { return false; }
     RoundThrows(std::shared_ptr<std::atomic<bool>> a, Fault f, bool alone = false) : armed(std::move(a)), fault(f), alone(alone) {}
     void embed(backend::Slice dst, backend::WeightView weight, size_t nin, size_t nrows, const uint32_t* ids, size_t count) override {
@@ -916,6 +917,7 @@ struct RoundThrows : Wide {
         if (count > 1 && (alone ? !rows : rows > count + 1) && *armed) {
             *armed = fault != Fault::once;
             broken = fault == Fault::passes;
+            thrown = true;
             throw std::runtime_error("injected round failure");
         }
         CpuBackend::embed_ids(dst, weight, nin, nrows, ids, count);
@@ -926,18 +928,11 @@ struct RoundThrows : Wide {
     }
 };
 
-// A draft round that fails in its first stage beside the slice of `beside`'s prompt that starts at `at`: the pass is undone, and both requests go on to their replies on a fresh model (Scheduler::form).
-// So they do where every such round fails; where the pass formed anew fails too, both end with the error.
-void round_lost(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, const Req& beside, size_t at, const std::string& kind, Fault fault = Fault::once) {
-    const std::string what = "a draft round that fails beside " + kind;
-    const Req drafting{prompt_of(1, 40, kVocab), 80};
-    std::vector<Reply> alone;
-    for (const Req& r : {drafting, beside}) {
-        auto model = on(weights, [] { return cpus(1); }, 3, 0)(1024, 32);
-        alone.push_back(serve(*model, tok, 2, {{r}})[0]);
-    }
+// One run of round_lost: false where no draft round ran beside the slice, so none failed.
+bool round_lost_beside(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, const Req& drafting, const Req& beside, size_t at, const std::string& what, Fault fault, const std::vector<Reply>& alone) {
     const auto armed = std::make_shared<std::atomic<bool>>(false);
-    auto model = on(weights, [&] { return std::vector<backend::BackendPtr>{std::make_shared<RoundThrows>(armed, fault)}; }, 3, 0, 3, 9, true)(1024, 32);
+    const auto device = std::make_shared<RoundThrows>(armed, fault);
+    auto model = on(weights, [&] { return std::vector<backend::BackendPtr>{device}; }, 3, 0, 3, 9, true)(1024, 32);
     infer::spec::Embedded proposer(*model);
     server::Scheduler sched(*model, tok, 2, 64, 0, false, 0, &proposer, 8, false);
     std::shared_ptr<server::Request> b;
@@ -960,7 +955,7 @@ void round_lost(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, const
         got.push_back(collect(*a));
         within_a_minute([&] { return sent.load(); }, what + ": the prompt beside it sent");
         got.push_back(collect(*b));
-        const std::string end = fault == Fault::passes ? "error" : "length";
+        const std::string end = fault == Fault::passes && device->thrown ? "error" : "length";
         require(a->finish() == end && b->finish() == end, what + ": the requests ended with " + a->finish() + " " + a->error() + " and " + b->finish() + " " + b->error());
     } catch (...) {
         sched.stop();
@@ -969,11 +964,28 @@ void round_lost(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, const
     }
     sched.stop();
     runner.join();
+    if (!device->thrown) return false;
     const size_t failed = sched.stats().draft_failures;
     require(failed == 1 || (fault == Fault::rounds && failed == 2), what + ": " + std::to_string(failed) + " rounds failed");
-    if (fault == Fault::passes) return;
+    if (fault == Fault::passes) return true;
     same(alone[1], got[1], what + ": the prompt");
     same(alone[0], got[0], what + ": the request that drafts");
+    return true;
+}
+
+// A draft round that fails in its first stage beside the slice of `beside`'s prompt that starts at `at`: the pass is undone, and both requests go on to their replies on a fresh model (Scheduler::form).
+// So they do where every such round fails; where the pass formed anew fails too, both end with the error.
+void round_lost(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, const Req& beside, size_t at, const std::string& kind, Fault fault = Fault::once) {
+    const std::string what = "a draft round that fails beside " + kind;
+    const Req drafting{prompt_of(1, 40, kVocab), 80};
+    std::vector<Reply> alone;
+    for (const Req& r : {drafting, beside}) {
+        auto model = on(weights, [] { return cpus(1); }, 3, 0)(1024, 32);
+        alone.push_back(serve(*model, tok, 2, {{r}})[0]);
+    }
+    // A stalled first slice owes the replies so many passes of their own that the drafting request rests before the slice at `at`; no round then runs beside it, and the case starts again.
+    for (size_t tries = 1; !round_lost_beside(weights, tok, drafting, beside, at, what, fault, alone); ++tries)
+        require(tries < 20, what + ": no draft round ran beside it in " + std::to_string(tries) + " tries");
 }
 
 // The hybrid model and its embedded drafter with layers that keep entries of no use and mix nothing, so a verify is marked in place and an undone one takes its history to row 0 (docs/src/model-history.md, mark).

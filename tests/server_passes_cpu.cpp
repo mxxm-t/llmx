@@ -1188,7 +1188,7 @@ struct GivingUpSums final : backend::Collective {
         meet();
         c->sum_in_place(rows, width);
     }
-    virtual bool gave_up() noexcept {
+    bool gave_up() noexcept override {
         faults = 0;
         return std::exchange(gave, false);
     }

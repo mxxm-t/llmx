@@ -1008,6 +1008,9 @@ public:
     }
     // Every member done with what the last sum submitted on it (`back` 0), or the sum before it (1); nothing to wait for where the members compute as they are called.
     virtual void wait(size_t back) noexcept { (void)back; }
+    // With none of its sums in flight, whether one gave up waiting for a member since the last call; no later call then throws that, so the caller asks once nobody holds the rows the sum left wrong.
+    // A sum that a member's failed launch or device ended is none.
+    virtual bool gave_up() noexcept { return false; }
 };
 
 // A crossing's order between the sender of a host-visible buffer and the readers copying from it on their queues, kept on the devices with no host wait (docs/MULTI-DEVICE.md, Execution structure); one a buffer, from Backend::handoff.

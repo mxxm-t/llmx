@@ -10734,6 +10734,7 @@ void collective() {
         bool poisoned = true;
         for (float v : read(*e[0], *c->partial(0).buffer, 97)) poisoned = poisoned && std::isnan(v);
         require(poisoned, "a group sum that gave up left values other than NaN");
+        require(!c->gave_up(), "a group sum cancelled for a refused launch counts as one that gave up waiting");
         sum_calls(*c, 2, false);
         group_sums::check(raw(e, 2), *c, 97, {1, 64}, seed, print);
         seed += 100;
@@ -10757,6 +10758,31 @@ void collective() {
             seed += 100;
         }
         std::cout << "backend-rocm: a launch that failed while join timed the forms left the group conservative and exact\n";
+    }
+    {
+        // A serving sum whose peer comes late gives up: asked for, it is told once and no later call throws it, the sums after it are conservative and exact, and the members joined again sum fast (Model::sums_gave_up).
+        std::vector<BackendPtr> e = rocm_devices(2);
+        std::unique_ptr<Collective> c = e[0]->join(raw(e, 2), 64, 97);
+        require(!c->gave_up(), "a group with no late member gave up a sum");
+        sum_calls(*c, 2, true);
+        late_sums = {1};
+        f.hipModuleLaunchKernel = late_sum_launch;
+        const bool threw = throws([&] { summed_out(*c, e, 2); });
+        c->wait(0);
+        f.hipModuleLaunchKernel = real_launch;
+        require(!threw && late_sums.planted == 1, "a sum with a late member threw as it was issued, or met " + std::to_string(late_sums.planted) + " late members");
+        require(c->gave_up() && !c->gave_up(), "a sum that gave up on a late member was not told once");
+        for (BackendPtr& b : e) require(!throws([&] { b->raise(0); }), "a sum that gave up and was asked for left a fault that a later call throws");
+        sum_calls(*c, 2, false);
+        group_sums::check(raw(e, 2), *c, 97, {1, 64}, seed, print);
+        seed += 100;
+        c.reset();
+        c = e[0]->join(raw(e, 2), 64, 97);
+        require(!c->gave_up(), "a group joined again tells the give-up of the one before");
+        sum_calls(*c, 2, true);
+        group_sums::check(raw(e, 2), *c, 97, {1, 64}, seed, print);
+        seed += 100;
+        std::cout << "backend-rocm: a sum that gave up on a late member was told once; its group summed by pulls, and fast when joined again\n";
     }
     for (const int sums : {1, 2}) {
         // A sum that gives up while join times the forms, its peer late: the group is timed once more and stays fast, a second one leaves it on pulls, and neither throws past join or changes a later sum.

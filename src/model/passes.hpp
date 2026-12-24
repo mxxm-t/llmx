@@ -2226,8 +2226,22 @@ inline void Model::ensure(ExecContext& ctx, size_t rows, size_t want, size_t buf
     }
     if (width_ == 1) return;
     // A tensor group's collective for the rows the arenas now hold, and each member of the head's group its slice of the logits rows.
-    ctx.collectives.resize(devices_.size());
+    join_groups(ctx, rows);
     ctx.member_logits.resize(devices_.size());
+    const size_t o = (size_t)place_.output_device;
+    // A member's own rows are device memory: the head writes them at device speed, and the copy into the imported host rows is a device-to-host transfer, not a kernel reading and writing host memory.
+    for (size_t m = 0; want && m < width_; ++m) {
+        backend::BufferPtr& b = ctx.member_logits[o + m];
+        const size_t bytes = mul(mul(want, head_rows(m)), sizeof(float));
+        if (b && b->size() >= bytes) continue;
+        devices_[o + m]->b->wait(ctx.tickets[o + m]);
+        b = devices_[o + m]->b->alloc(bytes);
+    }
+}
+
+// The collective of each tensor group that has none for `rows` rows, its members drained of the context's work first.
+inline void Model::join_groups(ExecContext& ctx, size_t rows) {
+    ctx.collectives.resize(devices_.size());
     ctx.zeros.resize(devices_.size());
     const bool clears = std::any_of(plan_.layers.begin(), plan_.layers.end(), has_experts) || (plan_.drafter && has_experts(*plan_.drafter));
     const bool rings = std::any_of(plan_.layers.begin(), plan_.layers.end(), has_ring_convs) || (plan_.drafter && has_ring_convs(*plan_.drafter));
@@ -2244,18 +2258,24 @@ inline void Model::ensure(ExecContext& ctx, size_t rows, size_t want, size_t buf
         if (!ctx.collectives[g]) throw std::runtime_error("inference: the backends of a tensor group have no cross-device sum");
         // An allocation is zero-filled, and nothing writes this row.
         for (size_t m = g; clears && m < g + width_; ++m)
-            if (!ctx.zeros[m]) ctx.zeros[m] = devices_[m]->b->alloc(mul(sum_width(plan_), sizeof(float)));
+            if (!ctx.zeros[m]) ctx.zeros[m] = devices_[m]->b->alloc(backend::size_mul(sum_width(plan_), sizeof(float)));
     }
     ctx.collective_rows = std::max(ctx.collective_rows, rows);
-    const size_t o = (size_t)place_.output_device;
-    // A member's own rows are device memory: the head writes them at device speed, and the copy into the imported host rows is a device-to-host transfer, not a kernel reading and writing host memory.
-    for (size_t m = 0; want && m < width_; ++m) {
-        backend::BufferPtr& b = ctx.member_logits[o + m];
-        const size_t bytes = mul(mul(want, head_rows(m)), sizeof(float));
-        if (b && b->size() >= bytes) continue;
-        devices_[o + m]->b->wait(ctx.tickets[o + m]);
-        b = devices_[o + m]->b->alloc(bytes);
+}
+
+inline bool Model::sums_gave_up(ExecContext& ctx, bool anew) {
+    bool any = false;
+    for (ExecContext* c : {&ctx, &ctx_, &ahead_ctx_}) {
+        bool gave = false;
+        for (auto& sum : c->collectives) {
+            if (!sum || !sum->gave_up()) continue;
+            gave = true;
+            if (anew) sum.reset();
+        }
+        if (gave && anew) join_groups(*c, c->collective_rows);
+        any = any || gave;
     }
+    return any;
 }
 
 // The residual and each carried slot move between devices through host memory, `rows` rows from `base`, a region of handoff_rows rows a slot, a slot written only past layer `before` staying (docs/src/model-passes.md).

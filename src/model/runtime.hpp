@@ -1835,6 +1835,9 @@ public:
         return paths;
     }
 
+    // With nothing in flight, whether a tensor group's sum gave up since the last call, its fault then forgotten (Collective::gave_up); with `anew` such a group joins its members again, so its sums are fast once more.
+    bool sums_gave_up(ExecContext& ctx, bool anew);
+    void join_groups(ExecContext& ctx, size_t rows);
     // Each tensor group's count of sums by route (Collective::report), for --verbose.
     std::vector<std::string> sum_reports() const {
         std::vector<std::string> r;

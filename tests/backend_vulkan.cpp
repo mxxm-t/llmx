@@ -5684,6 +5684,13 @@ size_t check_collective(const backend::BackendPtr& first, int base = g_device, b
         sums(members, *gate, width, {1, 7, 64});
         in_place(members, *gate, width, {1, 7, 64});
         require(gate->report() == "tagged 4, fenced 6", "the sums after an aborted tagged batch did not go by fences");
+        // One asked for is told once, and no later sum throws it.
+        require(gate->gave_up() && !gate->gave_up(), "an aborted tagged batch was not told once");
+        gate = first->join(members, reserved, width);
+        require(!gate->gave_up() && backend::vulkan_abort_tagged(*gate), "a collective joined again gave up a sum or took no abort");
+        gate->sum_in_place(1, width);
+        require(gate->gave_up() && !gate->gave_up(), "an aborted tagged batch nobody waited for was not told once");
+        sums(members, *gate, width, {1, 7, 64});
         // The first collective's gate is its own, so its sums stay tagged.
         const std::string before = sum->report();
         in_place(members, *sum, width, {7});

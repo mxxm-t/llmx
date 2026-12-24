@@ -236,6 +236,13 @@ public:
         if (received_) received();
     }
 
+    bool gave_up() noexcept override {
+        wait(0);
+        if (!gave_up_.exchange(false)) return false;
+        aborted_ = false;
+        return true;
+    }
+
     // A test's abort of the next batch of tagged sums, as a receiver's timeout stores it: member 0 then stores nothing, so its peers' receivers spin to the bound.
     // False where the receivers do not run in the members' streams or a batch is open.
     bool abort_tagged() {
@@ -583,7 +590,7 @@ private:
             si.value = value;
             d.fn.vkSignalSemaphore(d.device, &si);
         }
-        aborted_ = true;
+        aborted_ = gave_up_ = true;
         tagged_limit_ = 0;
     }
 
@@ -652,7 +659,7 @@ private:
             const uint32_t word = wait_received(t, received_) ? static_cast<const uint32_t*>((inline_ ? ctl_ : report_)[t]->mapped())[0] : UINT32_MAX;
             if (word > reported_) {
                 reported_ = word;
-                aborted_ = true;
+                aborted_ = gave_up_ = true;
                 tagged_limit_ = 0;
             }
         }
@@ -1064,7 +1071,7 @@ private:
     bool inline_ = false;            // with a host exchange: each member's receiver runs in its main stream after the push, with no receive queue and no fence
     uint32_t epoch_ = 8, gen_ = 1;   // the last epoch recorded, which only grows; the open batch's generation
     uint32_t reported_ = 0;          // the latest aborted generation a wait read
-    std::atomic<bool> aborted_{false};
+    std::atomic<bool> aborted_{false}, gave_up_{false};   // a batch aborted: not yet thrown by a sum, and not yet asked for (gave_up)
     size_t tagged_sums_ = 0, fenced_sums_ = 0;   // sums recorded by each route, for report()
     std::vector<Run> runs_;          // the open batch's receiver runs, empty with no batch open
     uint64_t received_ = 0;          // batches closed, the value each member's receive timeline reaches once that batch's receivers finish

@@ -915,8 +915,22 @@ public:
     ~Scheduler() { model_.on_stage_wait({}); }
 
     // Runs greedy and sampled requests through run() and a reply's passes before the server serves, and where a stage builds kernels on first use a whole ubatch's prompt and every decode width to max_seqs (docs/SERVER.md, Warm-up).
-    // What those passes make on first use, such as a device's kernel builds, is then paid by the start rather than by the first client; once they retire, run() forgets what they counted (forget_warm_up).
+    // Where a tensor group's sum gave up in it, it runs again, once on the group joined anew and after a second one on the slow path the sums keep.
     void warm() {
+        for (;;) {
+            const std::string error = warm_requests();
+            std::unique_lock<std::mutex> lk(m_);
+            warm_ended_ = true;
+            cv_.notify_all();
+            cv_.wait(lk, [&] { return !warm_ended_ || stopping_; });
+            if (!error.empty() && (!warm_gave_up_ || stopping_)) throw std::runtime_error("server: the warm-up request failed: " + error);
+            if (!warm_error_.empty()) throw std::runtime_error("server: the state before the warm-up was not restored: " + warm_error_);
+            if (error.empty()) return;
+            std::fprintf(stderr, "server: the warm-up runs once more, a tensor group's sum having given up in it (%s)\n", error.c_str());
+        }
+    }
+    // The warm-up's requests, each run to its end; the first error of one, or empty.
+    std::string warm_requests() {
         bool builds = false;
         for (size_t s = 0; s < model_.stage_count(); ++s) builds = builds || model_.stage_builds_on_first_use(s);
         // Half the smallest pool, in whole blocks, so the warm-up never waits for room.
@@ -939,7 +953,7 @@ public:
             size_t n = std::min(want, limit_ > reply ? limit_ - reply : 0);
             if (builds) n = std::min(n, room + 1 > reply + block ? room + 1 - reply - block : 0);
             if (!n) {
-                if (warming.empty()) return;
+                if (warming.empty()) return {};
                 break;
             }
             if (builds) room -= (n + reply + block - 1) / block * block;
@@ -954,15 +968,12 @@ public:
         }
         cv_.notify_all();
         Request::Token t;
+        std::string error;
         for (const auto& r : warming) {
             while (r->next(t, Request::Clock::now() + std::chrono::hours(1)) != Request::Next::end) {}
-            if (r->finish() == "error") throw std::runtime_error("server: the warm-up request failed: " + r->error());
+            if (r->finish() == "error" && error.empty()) error = r->error();
         }
-        std::unique_lock<std::mutex> lk(m_);
-        warm_ended_ = true;
-        cv_.notify_all();
-        cv_.wait(lk, [&] { return !warm_ended_ || stopping_; });
-        if (!warm_error_.empty()) throw std::runtime_error("server: the expert slots the warm-up changed were not restored: " + warm_error_);
+        return error;
     }
 
     void stop() {
@@ -1016,6 +1027,7 @@ private:
     // Under the lock, with nothing active or in flight once the warm-up ended: the expert caches take back the load's slots, and the record, the model and the scheduler forget what they counted (docs/SERVER.md, Warm-up).
     void forget_warm_up() {
         try {
+            warm_gave_up_ = model_.sums_gave_up(ctx_, !warm_gave_up_);
             model_.restore_homes([this](infer::Model::StageItem it) { run_on(it.stage, it.run); });
         } catch (const std::exception& e) {
             warm_error_ = e.what();
@@ -3555,7 +3567,8 @@ private:
     std::atomic<uint64_t> continued_{0};                                         // Stats::continued
     uint64_t lines_ = 0;        // the numbers of Request::line_, under the lock
     bool warm_ended_ = false;   // under the lock, the warm-up's requests ended and what they counted not yet forgotten (forget_warm_up)
-    std::string warm_error_;    // under the lock, why forget_warm_up could not restore the expert slots, which ends the start
+    bool warm_gave_up_ = false;   // under the lock, a tensor group's sum gave up in the last warm-up (forget_warm_up)
+    std::string warm_error_;    // under the lock, why forget_warm_up could not restore the expert slots or join a group anew, which ends the start
     // What a change of turn at the pool's edge takes (Growth::change over the last two timed, changed_ms_ the last), each from the yield (turned_) to the first pass retired that carries the request the turn went to.
     // That request is held by its first admission's number (turn_to_), given once and to no later request: met, it is set to 0; never met, its client gone before its pass, it is left and overwritten by the next yield.
     double swap_ms_ = 0, changed_ms_ = 0;

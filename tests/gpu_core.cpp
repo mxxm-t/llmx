@@ -2929,6 +2929,15 @@ int main(int argc, char** argv) {
         }
         require(threw, what + "a live member's backend throws at its next check");
         fake.dead = nullptr;
+        // A sum the host cancelled is none that gave up; one that did is told once, and no member's fault is left to throw.
+        require(c.gave_up() == !host_error && !c.gave_up(), what + "the collective says once whether a sum gave up waiting");
+        bool left = false;
+        try {
+            for (size_t m = 0; !host_error && m < W; ++m) g.members[m]->raise(0);
+        } catch (const std::exception&) {
+            left = true;
+        }
+        require(!left, what + "a give-up asked for throws on no member afterwards");
     }
     {
         // A mixed round, decode rows on both sides of a prompt the tile kernel answers: the per-row kernel and its merge launch over the decode rows alone, named by the row list they read.

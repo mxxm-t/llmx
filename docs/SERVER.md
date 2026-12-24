@@ -765,7 +765,8 @@ The warm-up is no request: it takes no id, keeps no prefix and writes no request
 Once its passes retire, the scheduler thread forgets what they counted (`Scheduler::forget_warm_up`): the service record forgets its passes, prices and request times (`ServiceRecord::forget`), the model its expert, pacing and lookup counts (`Model::forget_counts`), and the scheduler its own counts and live list, so every `since_start` count of `/v1/health` starts at the first request served.
 A device's expert cache takes back what the load gave it (`Model::restore_homes`): a slot the warm-up gave another expert takes its home's bytes again, and the slots' state the load's, so the first request finds the slots a fresh load gives.
 The `serving` line, or `Ready for requests` on a terminal, follows the forget, so a client that waits for that line is served at once.
-A warm-up that fails ends the start with its error.
+A warm-up that fails ends the start with its error, but for one a tensor group's sum gave up in, as beside another program on the same devices: no request holds its rows, so it runs once more, said on stderr.
+The group is joined anew for that run (`Model::sums_gave_up`), so its sums stay fast; where one gives up again, the warm-up runs a third time and the group keeps the slow path.
 RADV keeps the pipelines it compiles in its shader cache under the user's `~/.cache`, so a container that mounts a volume there, `-v llmx-cache:/root/.cache` for the release images, builds them once rather than at every start.
 A prompt longer than a ubatch, and a prompt pass of a row count the warm-up did not take, may still build kernels on first use.
 

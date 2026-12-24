@@ -265,6 +265,13 @@ public:
         settle();
     }
 
+    bool gave_up() noexcept override {
+        wait(0);
+        if (!std::exchange(gave_up_, false)) return false;
+        forget_faults();
+        return true;
+    }
+
     void sum_into(const std::vector<Slice>& residual, size_t rows, size_t width) override {
         if (residual.size() != members_.size() || rows > rows_ || width != width_)
             throw std::logic_error("backend: a sum of other members, rows or width than its collective was made for");
@@ -462,8 +469,8 @@ public:
             ~Faults() {
                 c.force_ = kept;
                 if (c.fast_) return;
-                c.wait(0);
-                for (GpuBackend<Api>* b : c.members_) (void)host_exchange(b->fault_, 0u);
+                (void)c.gave_up();
+                c.forget_faults();
             }
         } faults{*this, force_};
         std::vector<Slice> own;
@@ -1015,9 +1022,14 @@ private:
 
     // Whether a member's failed launch or device ended a fast sum (cancel, or the flush of a held sum), rather than a member that waited too long.
     bool refused() const { return host_load(&status_[members_.size()]) != 0; }
+    // The members' faults of sums whose values nobody holds.
+    void forget_faults() noexcept {
+        for (GpuBackend<Api>* b : members_) (void)host_exchange(b->fault_, 0u);
+    }
     void turn_conservative() noexcept {
         fast_ = false;
         if (refused()) return core::note("%sa tensor group's sum was cancelled since a member's launch or device failed; the group's later sums take the conservative path", Api::prefix.c_str());
+        gave_up_ = true;
         std::string late;
         for (size_t m = 0; m < members_.size(); ++m)
             if (host_load(&status_[m])) late += (late.empty() ? "" : ", ") + members_[m]->ordinal();
@@ -1117,6 +1129,7 @@ private:
     size_t one_shot_blocks_ = SIZE_MAX;   // the one-shot's most blocks, set at construction
     size_t rows_, width_, cap_;   // cap_: a staging slot's floats, the reserved rows rounded up to 256 bytes so every slot starts on a run
     bool fast_;
+    bool gave_up_ = false;   // a sum gave up since gave_up() was last asked
     const bool copies_;   // copies are staged and timed under host writes
     const bool probe_;   // a probe at group formation, whose sums launch as they come rather than held under graph runs
     std::optional<GpuSumPick> force_;   // the pick every fast sum takes, else by size from forms_

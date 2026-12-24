@@ -238,7 +238,7 @@ public:
         (void)gave_up();
     }
 
-    // Each member's abort word, read behind the receivers of the newest batch its own stream is past, since their report lands after the batch's ticket (docs/src/backends-vulkan.md).
+    // Each member's abort word, read behind the receivers of the newest batch its own stream is known to be past, since their report lands after the batch's ticket (docs/src/backends-vulkan.md).
     bool gave_up() noexcept override {
         for (size_t t = 0; !gave_up_ && t < members_.size(); ++t)
             if (abort_word(t)) lost();
@@ -246,10 +246,11 @@ public:
     }
 
     // A test's abort of the next batch of tagged sums, as a receiver's timeout stores it: member 0 then stores nothing, so its peers' receivers spin to the bound.
-    // False where the receivers do not run in the members' streams or a batch is open.
+    // False where the sums go by fences or a batch is open.
     bool abort_tagged() {
-        if (!inline_ || !tagged_limit_ || !runs_.empty()) return false;
-        *static_cast<volatile uint32_t*>(ctl_[0]->mapped()) = gen_;
+        if (!tagged_limit_ || !runs_.empty()) return false;
+        if (inline_) *static_cast<volatile uint32_t*>(ctl_[0]->mapped()) = gen_;
+        else members_[0]->write(*ctl_[0], 0, &gen_, sizeof(gen_));
         return true;
     }
 
@@ -656,16 +657,22 @@ private:
     }
 
     // Member t's control word 0, the generation of its last aborted batch, 0 where none aborted; a lost device reads as aborted.
-    // The receivers of a batch as old as the ring were waited for when its slot was taken again, so only the ring's batches are looked through.
+    // The receivers of a batch as old as the ring were waited for when its slot was taken again, so only the ring's batches are looked through, and none at or before one already read whole.
     uint32_t abort_word(size_t t) noexcept {
         if (pools_.empty() && !inline_) return 0;
         uint64_t value = 0;
         if (!inline_) {
             std::lock_guard<std::mutex> lk(closed_mu_);
-            for (value = received_; value && value + kReceivers > received_ && !members_[t]->done(closed_[value % kReceivers][t]);) --value;
+            for (value = received_; value > whole_[t] && value + kReceivers > received_ && !members_[t]->settled(closed_[value % kReceivers][t]);) --value;
+            if (value <= whole_[t]) return 0;
         }
         if (!wait_received(t, value)) return UINT32_MAX;
-        return static_cast<const volatile uint32_t*>((inline_ ? ctl_ : report_)[t]->mapped())[0];
+        const uint32_t word = static_cast<const volatile uint32_t*>((inline_ ? ctl_ : report_)[t]->mapped())[0];
+        if (!inline_ && !word) {
+            std::lock_guard<std::mutex> lk(closed_mu_);
+            whole_[t] = std::max(whole_[t], value);
+        }
+        return word;
     }
     // A sum that fails part way drains the members and makes the semaphores again, so the collective is as new and the passes beside the failed one go on.
     void summed(const std::vector<Slice>& residual, size_t n, bool replace) {
@@ -1076,6 +1083,7 @@ private:
     std::atomic<bool> gave_up_{false};   // a batch aborted, for good
     std::mutex closed_mu_;           // over received_'s writes and closed_, which a read on another thread looks through (abort_word)
     std::vector<Ticket> closed_[kReceivers];   // the last batches' tickets, a member each
+    uint64_t whole_[kMaxTensorWidth] = {};   // under closed_mu_, per member the newest batch whose receivers ended with no abort told
     size_t tagged_sums_ = 0, fenced_sums_ = 0;   // sums recorded by each route, for report()
     std::vector<Run> runs_;          // the open batch's receiver runs, empty with no batch open
     uint64_t received_ = 0;          // batches closed, the value each member's receive timeline reaches once that batch's receivers finish

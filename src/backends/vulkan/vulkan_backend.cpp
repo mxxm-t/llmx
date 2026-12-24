@@ -1065,6 +1065,9 @@ public:
         return r != VK_TIMEOUT;
     }
 
+    // Whether a wait or a poll has found it done, asking the driver nothing.
+    bool settled(Ticket t) const noexcept { return tickets_.settled(t); }
+
     // noexcept by contract: a device that cannot report its work finished has been lost, and nothing here can act on that.
     void wait_for(Ticket t) noexcept {
         if (tickets_.settled(t)) return;

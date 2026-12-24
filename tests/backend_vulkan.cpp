@@ -5664,13 +5664,15 @@ size_t check_collective(const backend::BackendPtr& first, int base = g_device, b
         const char* seen = gated ? "each member's tagged sum one flag_recv and no sum_rows, each fenced sum a sum_rows and no add" : "each member's sum one sum_rows and no add, in one shot and in two";
         std::cout << "backend-vulkan: " << (timed ? seen : "the devices time no dispatches, so the sum's kernels are not witnessed") << "\n";
     }
-    // A tagged batch member 0 gives up: member 1's receiver spins to its bound, the collective tells the abort from then on, no sum throws it, and the sums after it are exact by fences.
-    if (gated) {
+    // A tagged batch member 0 gives up, by a host exchange's gate or by the receive queues: member 1's receiver spins to its bound, the collective tells the abort from then on, no sum throws it, and the sums after it are exact by fences.
+    if (routes.rfind("tagged 12, fenced 0", 0) == 0) {
+        const std::string how = gated ? "" : ", no gate";
         std::unique_ptr<backend::Collective> gate = first->join(members, reserved, width);
         in_place(members, *gate, width, {1, 7});
         sums(members, *gate, width, {7});
-        require(gate->report() == "tagged 3, fenced 0", "a second collective's sums did not go by the tagged gate");
-        require(backend::vulkan_abort_tagged(*gate), "a collective with a tagged gate took no abort");
+        require(gate->report() == "tagged 3, fenced 0" + how, "a second collective's sums did not go by the tagged route");
+        require(!gate->gave_up() && !gate->gave_up(), "a collective whose batches were whole gave up a sum");
+        require(backend::vulkan_abort_tagged(*gate), "a collective with a tagged route took no abort");
         const auto begun = std::chrono::steady_clock::now();
         gate->sum_in_place(1, width);
         for (backend::Backend* m : members) m->submit();
@@ -5678,12 +5680,13 @@ size_t check_collective(const backend::BackendPtr& first, int base = g_device, b
         const double spun = std::chrono::duration<double>(std::chrono::steady_clock::now() - begun).count();
         require(spun >= 0.25, "an aborted tagged batch ended before its receiver reached its bound");
         require(gate->gave_up() && gate->gave_up(), "an aborted tagged batch is not told each time it is asked");
-        require(!backend::vulkan_abort_tagged(*gate), "a collective whose tagged gate is off took an abort");
+        require(!backend::vulkan_abort_tagged(*gate), "a collective whose tagged route is off took an abort");
         sums(members, *gate, width, {1, 7, 64});
         in_place(members, *gate, width, {1, 7, 64});
-        require(gate->report() == "tagged 4, fenced 6", "the sums after an aborted tagged batch did not go by fences");
+        require(gate->report() == "tagged 4, fenced 6" + how, "the sums after an aborted tagged batch did not go by fences");
         require(gate->gave_up(), "an aborted tagged batch is forgotten after later sums");
         gate = first->join(members, reserved, width);
+        in_place(members, *gate, width, {1});
         require(!gate->gave_up() && backend::vulkan_abort_tagged(*gate), "a collective joined again gave up a sum or took no abort");
         // Read behind the members' tickets alone, as a pass's rows are, with a later batch in flight.
         gate->sum_in_place(1, width);

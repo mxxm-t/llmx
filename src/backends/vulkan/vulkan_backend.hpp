@@ -48,7 +48,7 @@ const gpu_plan::Row* vulkan_row_at(gpu_plan::Op op, uint8_t rule);
 const char* vulkan_kernel_name(uint16_t kernel);
 
 // Has a test's collective abort its next batch of tagged sums as a member's timeout does, so the peers' receivers spin to their bound and the sums go by fences from then on.
-// False for a collective whose receivers do not run in its members' streams, as without a host exchange, and while a batch is open.
+// False for a collective whose sums go by fences, and while a batch is open.
 bool vulkan_abort_tagged(Collective& sum);
 
 // Whether the device may flush a subnormal F32 result of a matrix module to zero, having no guaranteed 32-bit denormal preservation; false for another backend.

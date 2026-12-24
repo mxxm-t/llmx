@@ -168,6 +168,7 @@ inline gguf::GGUFModel read_directory(const std::string& dir) {
     gguf::GGUFModel m;
     size_t base = 0;
     for (auto& file : detail::read_files(std::filesystem::u8path(dir))) {
+        m.files.push_back(file.path);
         if (file.entries.empty()) continue;
         const size_t first = m.tensors.size();
         for (auto& e : file.entries) {

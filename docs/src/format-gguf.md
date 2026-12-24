@@ -68,6 +68,7 @@ check their own type support; unknown and retired storage IDs are refused.
   `data(i)`, so a tool writes a subset of a mapped file's tensors
   (`llmx-drafter-pack`).
   Writing uses `format::OutputFile` ([output_file](format-output_file.md)): checked writes and close precede replacement, so a preparation failure preserves the destination.
+  The model's `files`, the paths of every file it was made from, are the output's sources, which it refuses to replace; `read_gguf` fills them with every shard, one of metadata alone included, and `append` adds the other model's.
   - `read_gguf` reads the headers alone: it parses and checks them and lays
     out the segments, and maps nothing, so `info`, `tokenize` and
     `detokenize`, which need the metadata alone, neither read the payload

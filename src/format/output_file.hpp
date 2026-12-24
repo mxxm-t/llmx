@@ -6,15 +6,27 @@
 #include <string>
 #include <system_error>
 #include <utility>
+#include <vector>
 
 namespace format {
+
+// Refuses an output that would replace one of `sources`, the files it is made from, by whatever path or link it names one.
+inline void spare_sources(const std::filesystem::path& destination, const std::vector<std::string>& sources) {
+    if (!std::filesystem::exists(destination)) return;
+    for (const std::string& source : sources) {
+        const auto file = std::filesystem::u8path(source);
+        if (std::filesystem::exists(file) && std::filesystem::equivalent(destination, file))
+            throw std::runtime_error("destination is " + source + ", which the output is made from");
+    }
+}
 
 // A conversion output prepared beside its destination and renamed only after checked close.
 // Destruction removes only this object's temporary file/directory, never the destination.
 class OutputFile {
 public:
-    explicit OutputFile(const std::string& path, std::ios::openmode mode = std::ios::binary)
-        : name_(path), destination_(std::filesystem::u8path(path)) {
+    // `sources` are the files the output is made from, none of which it may replace (spare_sources).
+    explicit OutputFile(const std::string& path, std::ios::openmode mode = std::ios::binary, std::vector<std::string> sources = {})
+        : name_(path), destination_(std::filesystem::u8path(path)), sources_(std::move(sources)) {
         try {
             check_destination();
             auto parent = destination_.parent_path();
@@ -79,6 +91,7 @@ private:
             throw std::system_error(ec);
         if (std::filesystem::exists(status) && !std::filesystem::is_regular_file(status))
             throw std::runtime_error("destination is not a regular file");
+        spare_sources(destination_, sources_);
     }
 
     void cleanup() noexcept {
@@ -92,6 +105,7 @@ private:
 
     std::string name_;
     std::filesystem::path destination_, directory_, temporary_;
+    std::vector<std::string> sources_;
     std::ofstream stream_;
     bool complete_ = false;
 };

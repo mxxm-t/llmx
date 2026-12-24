@@ -3,6 +3,7 @@
 A model as raw F32 tensors is two files: `model.json` names the model and each
 tensor with its shape, and `model.bin` holds their floats in that order. This
 is what `llmx quantize` reads and `llmx dequantize` writes. Namespace `format`.
+Neither writes over a file it reads ([output_file](format-output_file.md)).
 It sits in the format layer because it reads and writes files; the blocks
 themselves are the quant layer's, reached through `quant::Registry`.
 

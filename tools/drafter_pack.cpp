@@ -20,6 +20,7 @@ void split(const std::string& in, const std::string& model_out, const std::strin
     const size_t layers = size_t(blocks - nextn);
     gguf::map_payload(m);
     gguf::GGUFModel model, drafter;
+    model.files = drafter.files = m.files;
     std::vector<size_t> model_of, drafter_of;   // each written tensor's index in `in`
     drafter.kv = m.kv;
     for (const auto& kv : m.kv) {

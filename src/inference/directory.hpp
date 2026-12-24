@@ -33,17 +33,8 @@ inline std::vector<std::string> directory_metadata_files(const std::string& dir)
     return files;
 }
 
-// Every file whose bytes the weights of the model at `path`, read as `read`, are: the path, or a directory's metadata files, and each file the reader found tensors in.
-// A first shard of metadata alone is the same bytes for models whose tensors differ, so a disk tier's identity takes them all (server::DiskTier).
-inline std::vector<std::string> model_files(const std::string& path, const gguf::GGUFModel& read) {
-    std::vector<std::string> files = is_model_directory(path) ? directory_metadata_files(path) : std::vector<std::string>{path};
-    for (const auto& segment : read.segments)
-        if (std::find(files.begin(), files.end(), segment.path) == files.end()) files.push_back(segment.path);
-    return files;
-}
-
-// `files`, where given, takes the directory's model_files before hf_quant and join_parts drop any tensor.
-inline gguf::GGUFModel read_directory(const std::string& dir, std::vector<std::string>* files = nullptr) {
+// A Hugging Face directory's model, its `files` the metadata files and then the weight files.
+inline gguf::GGUFModel read_directory(const std::string& dir) {
     const std::filesystem::path config_path = std::filesystem::u8path(dir) / "config.json";
     jmini::Value config = jmini::parse_file(config_path);
     const jmini::Value* type = config.isObject() ? config.get("model_type") : nullptr;
@@ -51,7 +42,8 @@ inline gguf::GGUFModel read_directory(const std::string& dir, std::vector<std::s
     const std::string model_type = type->str;
     const ArchEntry& entry = hf_architecture(model_type);
     gguf::GGUFModel m = safetensors::read_directory(dir);
-    if (files) *files = model_files(dir, m);
+    const std::vector<std::string> metadata = directory_metadata_files(dir);
+    m.files.insert(m.files.begin(), metadata.begin(), metadata.end());
     // Parts stored apart are one tensor before any rule reads them; hf_quant owns quantization_config, which goes before the architecture's table reads the rest.
     hf::join_parts(entry.hf_table(), m);
     const auto quantization = std::find_if(config.obj.begin(), config.obj.end(), [](const auto& item) { return item.first == "quantization_config"; });
@@ -66,11 +58,9 @@ inline gguf::GGUFModel read_directory(const std::string& dir, std::vector<std::s
 }
 
 // The model at `path`: a GGUF file, the first of a shard set, or a Hugging Face directory, each F8_E4M3 weight with its scale grid (format/weight_scales.hpp).
-// `files`, where given, takes the files whose bytes its weights are (model_files), read before any tensor is dropped.
-inline gguf::GGUFModel read_model(const std::string& path, std::vector<std::string>* files = nullptr) {
-    if (is_model_directory(path)) return read_directory(path, files);
+inline gguf::GGUFModel read_model(const std::string& path) {
+    if (is_model_directory(path)) return read_directory(path);
     gguf::GGUFModel m = gguf::read_gguf(path);
-    if (files) *files = model_files(path, m);
     gguf::fp8_grids(m);
     return m;
 }

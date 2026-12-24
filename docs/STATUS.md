@@ -36,6 +36,7 @@ The records, each change's block as it landed or was measured and each landing s
 | Native server wave submission synchronization | Done |
 | Server consistency tool: fresh phases and matched cache selection | Done (main `83b943a`, seven hosted jobs passed) |
 | Perf `bench` command                     | Done     |
+| Written files never replace the files they are made from (`format::OutputFile`) | Done; `quantize`, `dequantize`, `route-profile` and `llmx-drafter-pack` refuse such an output by file identity |
 | CPU backend optimization                 | Done     |
 | Early backend weight-type refusal and per-layer stream fallback | Done (main `737e082`, six hosted jobs passed) |
 | CPU tiny-activation range repair | Done; measured CLI Q5 decode cost retained in its record in [STATUS-2026-09](STATUS-2026-09.md) |

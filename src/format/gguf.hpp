@@ -111,6 +111,7 @@ struct GGUFModel {
         size_t first = 0;   // the index of the first tensor it holds; a file's tensors follow one another in the table
     };
     std::vector<Segment> segments;
+    std::vector<std::string> files;   // the paths of every file it was made from, a shard of metadata alone included, which write_gguf does not write over
     std::vector<size_t> offsets;
     // A tensor made at load from parts of the payload (format/hf_quant.hpp), which has no bytes of its own: tensor_data is null for it and span refuses it.
     // It keeps the index and offset of its first part, so the tensor table stays in file order.
@@ -406,7 +407,7 @@ inline void write_gguf(const GGUFModel& m, const std::string& path, const std::f
     // Refused before the output is opened, so a refusal leaves whatever is at `path` as it was.
     for (size_t i = 0; i < m.tensors.size(); i++)
         if (!bytes_of(i) && m.tensor_bytes(i)) throw std::runtime_error("GGUF tensor is not mapped: " + m.tensors[i].name);
-    format::OutputFile output(path);
+    format::OutputFile output(path, std::ios::binary, m.files);
     output.write([&](std::ostream& os) {
         uint32_t magic = MAGIC;
         uint32_t ver   = VERSION;
@@ -615,6 +616,7 @@ inline GGUFModel read_gguf(const std::string& path) {
     size_t base = 0;
     m.offsets.reserve(m.tensors.size());
     for (const auto& file : files) {
+        m.files.push_back(file.path);
         if (file.begin == file.end) continue;
         const size_t size = size_t(file.size - file.data_start);
         for (size_t i = file.begin; i < file.end; ++i) {
@@ -645,6 +647,7 @@ inline void append(GGUFModel& m, GGUFModel&& other) {
         s.first += first;
         m.segments.push_back(std::move(s));
     }
+    m.files.insert(m.files.end(), other.files.begin(), other.files.end());
 }
 
 // The block a tensor named as GGUF names a block's tensors ("blk.N.") belongs to, or nothing for a tensor of no block.

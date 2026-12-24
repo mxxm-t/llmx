@@ -85,6 +85,7 @@ inline size_t quantize_raw(const std::string& json_path, const std::string& bin_
     jss << jf.rdbuf();
     jmini::Value root = jmini::parse(jss.str());
     gguf::GGUFModel m;
+    m.files = {json_path, bin_path};
     m.tensors = raw_tensors(root, type);
     uint64_t need = 0;
     uint64_t output_size = 0;
@@ -210,7 +211,7 @@ inline void dequantize_to_raw(const std::string& in_path, const std::string& out
         std::memcpy(out.data() + (out.size() - n * 4), f.data(), n * 4);
     }
 
-    OutputFile json(out_json, std::ios::out), bin(out_bin);
+    OutputFile json(out_json, std::ios::out, m.files), bin(out_bin, std::ios::binary, m.files);
     json.write([&](std::ostream& os) { os << js.str(); });
     bin.write([&](std::ostream& os) {
         if (!out.empty()) os.write((const char*)out.data(), (std::streamsize)out.size());

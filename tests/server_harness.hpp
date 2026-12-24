@@ -575,7 +575,7 @@ struct DiskRoot {
         o.bytes = bytes;
         o.dir = root.u8string();
         o.floor = 0;
-        (void)infer::read_model(model, &o.files);
+        o.files = infer::read_model(model).files;
         o.pace = pace;
         return o;
     }

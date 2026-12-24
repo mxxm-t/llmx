@@ -1,9 +1,11 @@
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <iterator>
 #include <stdexcept>
 #include <string>
+#include <vector>
 #include "format/file_writer.hpp"
 #include "format/output_file.hpp"
 
@@ -99,6 +101,26 @@ void check(const std::filesystem::path& dir) {
 #else
         require(read(first) == "line\n", "text output changed line endings");
 #endif
+    }
+    {
+        // A source is spared before anything is written, and again at the rename where the destination became it meanwhile.
+        const std::vector<std::string> sources = {(dir / "gone").u8string(), first.u8string()};
+        const std::string kept = read(first);
+        const auto spared = [&](const std::function<void()>& run) {
+            bool caught = false;
+            try { run(); } catch (const std::runtime_error& e) { caught = std::string(e.what()).find("which the output is made from") != std::string::npos; }
+            require(caught && read(first) == kept, "an output replaced its source");
+        };
+        spared([&] { format::OutputFile output((dir / "." / "first").u8string(), std::ios::binary, sources); });
+        const auto late = dir / "late";
+        format::OutputFile output(late.u8string(), std::ios::binary, sources);
+        output.write([](std::ostream& os) { os << "new"; });
+        std::filesystem::create_hard_link(first, late);
+        spared([&] { output.publish(); });
+        std::filesystem::remove(late);
+        output.publish();
+        require(read(late) == "new", "an output beside its source was not published");
+        std::filesystem::remove(late);
     }
     size_t entries = 0;
     for (const auto& entry : std::filesystem::directory_iterator(dir)) {

@@ -1265,7 +1265,8 @@ int cmd_perplexity(const std::string& model_path, const std::string& text,
 }
 
 // route-profile: the text's picks counted through the batched passes a prompt takes, written beside the model or where --out says.
-int cmd_route_profile(const std::string& model_path, const std::string& text, ExecOptions exec, int context_size, const std::string& out) {
+// `text_file` is the file the text came from, or empty.
+int cmd_route_profile(const std::string& model_path, const std::string& text, const std::string& text_file, ExecOptions exec, int context_size, const std::string& out) {
     infer::RouteCounter counter;
     exec.routes = counter.hook();
     cli::Console console(std::cout, cli::terminal_columns(stdout));
@@ -1276,6 +1277,12 @@ int cmd_route_profile(const std::string& model_path, const std::string& text, Ex
     open.threads = exec.threads_batch > 0 ? exec.threads_batch : exec.threads;
     open.show_plan = exec.verbose;
     const auto loaded = open_model(model_path, exec, open, {});
+    const std::string path = out.empty() ? model_path + ".routes" : out;
+    std::vector<std::string> sources = loaded->files;
+    for (const std::string& file : {text_file, exec.route_head})
+        if (!file.empty()) sources.push_back(file);
+    // Refused before the passes, which can take hours, and again as the file is written.
+    format::spare_sources(std::filesystem::u8path(path), sources);
     const std::vector<uint32_t> ids = loaded->tok->encode(text);
     if (ids.empty()) throw std::runtime_error("route-profile: the text has no tokens");
     const size_t window = std::min<size_t>(context_size > 0 ? (size_t)context_size : infer::kRouteWindow, (size_t)loaded->model->context_length());
@@ -1283,8 +1290,7 @@ int cmd_route_profile(const std::string& model_path, const std::string& text, Ex
     core::Sha digest(true);
     digest.update(text.data(), text.size());
     const infer::RouteProfile profile = counter.profile(loaded->routes, digest.hex());
-    const std::string path = out.empty() ? model_path + ".routes" : out;
-    infer::write_route_profile(path, profile);
+    infer::write_route_profile(path, profile, sources);
     if (console) {
         console.section("Routing profile");
         console.field("Output", path);
@@ -2716,7 +2722,7 @@ int main(int argc, char** argv) {
                 else throw UsageError("unknown flag: " + a);
                 given.take(a, f, i > at);
             }
-            return cmd_route_profile(argv[2], first == 5 ? read_text_file(argv[4], cmd) : argv[3], exec, context_size, out);
+            return cmd_route_profile(argv[2], first == 5 ? read_text_file(argv[4], cmd) : argv[3], first == 5 ? argv[4] : "", exec, context_size, out);
         }
 
         if (cmd == "perplexity") {

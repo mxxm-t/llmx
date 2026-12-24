@@ -124,9 +124,9 @@ private:
     std::map<int, Layer> layers_;   // by model layer
 };
 
-// The profile as its file: one line of JSON, then each routed layer's counts as little-endian u32, published whole.
-inline void write_route_profile(const std::string& path, const RouteProfile& p) {
-    format::OutputFile out(path);
+// The profile as its file: one line of JSON, then each routed layer's counts as little-endian u32, published whole and never over one of `sources`, the files it was counted from.
+inline void write_route_profile(const std::string& path, const RouteProfile& p, const std::vector<std::string>& sources) {
+    format::OutputFile out(path, std::ios::binary, sources);
     out.write([&](std::ostream& s) {
         s << "{\"version\":" << RouteProfile::kVersion << ",\"routers\":" << jmini::quote(p.routers) << ",\"layers\":" << p.counts.size() << ",\"experts\":" << p.experts
           << ",\"picks\":" << p.picks << ",\"tokens\":" << p.tokens << ",\"text\":" << jmini::quote(p.text) << "}\n";

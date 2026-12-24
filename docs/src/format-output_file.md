@@ -19,6 +19,8 @@ Destinations must be absent or regular files. Directories, symbolic links and
 devices are refused. Replacement needs write access to the parent directory and
 space for the new file alongside an existing one. It replaces file contents via
 a new file, rather than preserving the old file's permissions or hard links.
+`sources` are the files the output is made from: a destination that is one of them, by its own path, another path, a hard link or a linked folder, is refused before anything is written and again before the rename.
+`spare_sources(destination, sources)` is that check, which `route-profile` also makes before its passes.
 There is no fsync or power-loss durability guarantee.
 A process killed before cleanup can leave a hidden `.llmx-output-*` directory
 beside the destination. After confirming that conversion has stopped, its
@@ -32,6 +34,6 @@ failure as a failed conversion, even when a complete first file exists.
 
 `format-output` checks serialization and stream failures, refusal of premature
 publication, replacement, a second publication refused after the first succeeds,
-and cleanup. `tests/roundtrip.py` drives actual CLI writes with child-only file
+cleanup, and a source spared at preparation and at publication. `tests/roundtrip.py` drives actual CLI writes with child-only file
 size limits on POSIX, including zero limits that reach buffered completion,
 and checks an inaccessible second output and aliased raw output paths.

@@ -331,6 +331,7 @@ Convert a raw float32 model into a quantized GGUF file.
 - The output is a GGUF v3 file with all tensors quantized to the chosen type.
   Writes and close must succeed before it replaces the destination; failures name the path and preserve an existing destination during preparation.
   Output paths must be absent or regular files, not symbolic links or devices.
+  An output that is `model.json` or `model.bin`, by its own path, another path or a hard link, is refused, and the file stays as it was.
   Replacement needs space beside an existing file and write access to its parent directory.
 
 `model.json` schema:
@@ -359,6 +360,7 @@ llmx dequantize <in.gguf> <out.json> <out.bin>
 
 Read a GGUF containing F32 or types with an implemented decoder and write the tensors as raw float32.
 Produces tensor descriptions in `out.json` plus the concatenated float32 data in `out.bin`.
+An output that is the model or one of its shards, by whatever path or link, is refused, and the model stays as it was.
 JSON output escapes path and tensor-name quotes, backslashes and control characters, preserving UTF-8 tensor names.
 Reusing this output with `quantize` requires the shape rules above: GGUF can also hold scalar, zero-sized or F32 tensors whose rows do not contain whole quantization blocks.
 
@@ -590,6 +592,7 @@ llmx route-profile <model.gguf> --file <path> [--out PATH] [--ctx-size N] [optio
 Counts how often each expert of each routed layer is picked over a text and writes the counts as the model's routing profile, `<model>.routes` beside it or the file `--out` names.
 The text is read in windows of `--ctx-size` tokens (default 4096, at most the model's context), each from an empty history, through the batched passes a prompt takes, on the devices the shared execution options name.
 The file holds one line of JSON (the version, the SHA-256 of the model's router tensors, the routed layers, the experts a layer, the picks a token, the tokens counted and the text's SHA-256) and then each routed layer's counts as little-endian u32; it holds no text and no token ids.
+An output that is one of the model's files, the text's file or the `--route-head` file, by whatever path or link, is refused before the text is read through the model.
 `--verbose` shows the worker count and a split's plan.
 A load reads it for Expert homes, below, and [MOE-OFFLOAD](MOE-OFFLOAD.md) describes the format and its checks.
 

@@ -318,6 +318,8 @@ void directory_checks(const std::string& path) {
     const gguf::GGUFModel read = infer::read_model(dir.u8string());
     require(read.tensors.size() == twin.tensors.size() && read.find("tokenizer.ggml.merges") && read.find("qwen3.attention.value_length"),
             "a directory did not read as its GGUF file's tensors and keys");
+    require(read.files.size() > read.segments.size() && read.files.front() == (dir / "config.json").u8string() && read.files.back() == read.segments.back().path,
+            "a directory's files are not its metadata files and then its weight files");
     for (const infer::LoadMode mode : load_modes(path)) {
         for (const int arm : {0, 1, 2}) {
             const auto copier = std::make_shared<CopyingBackend>();

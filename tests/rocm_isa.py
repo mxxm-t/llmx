@@ -1222,19 +1222,30 @@ def seen_findings(text):
         b = bodies.get(name, "")
         return "*" in b or any(t in bodies and t not in seen and holds(t, seen + (name,)) for t in re.findall(r"\b([A-Z]\w*)\s+\w+\s*[\[;]", b))
 
-    flat = text.replace("\\\n", "\n")
+    flat = common.cpp_code(text.replace("\\\n", " "))
     found = []
-    for m in re.finditer(r"__global__\s+void\s+(?:__launch_bounds__\([^)]*\)\s+)?(\w+)\s*\(", flat):
-        i, depth = m.end(), 1
-        while depth:
-            depth += {"(": 1, ")": -1}.get(flat[i], 0)
-            i += 1
-        params = re.sub(r"/\*.*?\*/", "", flat[m.end():i - 1])
-        slots = "LLMX_SEEN" in params
-        types = [p.replace("LLMX_GRID_CONST", "").replace("const ", "").split() for p in params.replace("LLMX_SEEN", "").split(",") if "*" not in p and "&" not in p]
+    # The last name and argument list belong to the kernel. Earlier ones are launch attributes.
+    token = re.compile(r"\s*([\w#]+)\s*(\()?")
+    for m in re.finditer(r"\b__global__\s+void\b", flat):
+        at = m.end()
+        while item := token.match(flat, at):
+            at = item.end()
+            if item[2]:
+                args, at = kernel_tables.call_args(flat, at - 1)
+                if not token.match(flat, at):
+                    break
+        else:
+            found.append("unreadable kernel declaration: " + flat[m.end():m.end() + 80].strip())
+            continue
+        name = item[1]
+        if name.startswith("__") or name.isupper():
+            found.append("expected a kernel name after " + name)
+            continue
+        slots = any("LLMX_SEEN" in arg for arg in args)
+        types = [arg.replace("LLMX_GRID_CONST", "").replace("const ", "").replace("LLMX_SEEN", "").split() for arg in args if "*" not in arg and "&" not in arg]
         named = any(w and holds(w[0]) for w in types)
         if slots != named:
-            found.append("%s %s" % (m.group(1), "takes the seen slots and no struct of device pointers" if slots else "takes a struct of device pointers without the seen slots"))
+            found.append("%s %s" % (name, "takes the seen slots and no struct of device pointers" if slots else "takes a struct of device pointers without the seen slots"))
     return found
 
 

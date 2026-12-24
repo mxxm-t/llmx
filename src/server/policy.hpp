@@ -856,6 +856,33 @@ inline size_t next_prompt(const std::vector<ReadyPrompt>& p, double wait_ms) {
     return best;
 }
 
+// A ready prompt's rows left, with the row class and depth band their price is for.
+struct RemainingRows {
+    size_t rows = 0, cls = 0, band = 0;
+};
+// Each prompt's ReadyPrompt::remaining_ms, `row_ms` giving a row's price at a class and band, 0 before one is measured, which leaves the rows themselves.
+template <class RowMs>
+std::vector<double> remaining_work(const std::vector<RemainingRows>& p, const RowMs& row_ms) {
+    std::vector<double> work;
+    for (const RemainingRows& q : p) {
+        const double ms = row_ms(q.cls, q.band);
+        work.push_back((double)q.rows * (ms > 0 ? ms : 1.0));
+    }
+    return work;
+}
+// What the quick rule (quick_prompt) knows of a ready prompt's rows left: their price, 0 where a stage cannot price them yet, and the rows it would read, all of them once priced, else the step that learns the price.
+struct QuickPrice {
+    double ms = 0;
+    size_t step = 0;
+};
+// Each prompt's QuickPrice, `price` giving it for rows left at their class and band.
+template <class Price>
+std::vector<QuickPrice> quick_prices(const std::vector<RemainingRows>& p, const Price& price) {
+    std::vector<QuickPrice> out;
+    for (const RemainingRows& q : p) out.push_back(price(q));
+    return out;
+}
+
 // The logits rows of a context reserved for passes, a region of `per_pass` rows a pass slot, so a pass's rows are its slot's however the passes in flight retire.
 struct LogitRows {
     size_t size = 0, per_pass = 0;

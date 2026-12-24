@@ -1147,28 +1147,18 @@ private:
         const size_t band = depth_band(deepest);
         const Clock::time_point now = Clock::now();
         std::vector<ReadyPrompt> views;
-        // Each prompt's remaining rows at a pass's price (pass_price) for the quick rule, 0 where a stage cannot price it yet, and the step that would learn it.
-        std::vector<double> cost;
-        std::vector<size_t> steps;
         const size_t room = join_rows();
+        std::vector<RemainingRows> remaining;
         for (const auto& r : prompts) {
-            const size_t at = r->seq_.length(), left = history_tokens(*r) - std::min(history_tokens(*r), at);
-            const size_t cls = class_id(class_at(r->classes_, at).extent), band = depth_band(at);
-            const double row = record_.row_ms(0, cls, band, ubatch_);
-            double price = 0;
-            bool measured = true;
-            size_t step = SIZE_MAX;
-            for (size_t s = 0; s < S; ++s) {
-                size_t learn = kPieceStep;
-                const double ms = record_.slice_ms(s, cls, band, std::max<size_t>(left, 1), learn);
-                measured = measured && ms > 0;
-                price = pass_price(price, ms);
-                if (ms <= 0) step = std::min(step, learn);
-            }
-            cost.push_back(measured ? price : 0.0);
-            steps.push_back(measured ? left : std::min(left, step == SIZE_MAX ? kPieceStep : step));
+            const size_t at = r->seq_.length();
+            remaining.push_back({history_tokens(*r) - std::min(history_tokens(*r), at), class_id(class_at(r->classes_, at).extent), depth_band(at)});
+        }
+        const std::vector<double> work = remaining_work(remaining, [&](size_t cls, size_t band) { return record_.row_ms(0, cls, band, ubatch_); });
+        std::vector<QuickPrice> cost = quick_prices(remaining, [&](const RemainingRows& q) { return quick_price(q); });
+        for (size_t i = 0; i < prompts.size(); ++i) {
+            const auto& r = prompts[i];
             const Clock::time_point since = std::max(r->rows_at_, r->admitted_);
-            views.push_back({(double)left * (row > 0 ? row : 1.0), r->seq_.in_flight() ? 0.0 : std::chrono::duration<double, std::milli>(now - since).count(), left});
+            views.push_back({work[i], r->seq_.in_flight() ? 0.0 : std::chrono::duration<double, std::milli>(now - since).count(), remaining[i].rows});
         }
         // The chunks a reply's pass meets: one at every stage, and on one pass in flight the one that rides it.
         const size_t met_chunks = passes_ == 1 ? 1 : S;
@@ -1203,11 +1193,11 @@ private:
             const size_t i = next_prompt(views, kPromptWaitMs);
             // With the objective unmet a prompt takes a chunk only once the wait bound makes it due, but the shortest quick prompt rides the replies' pass: whole, or the learning step while its price is not yet known.
             // A prompt longer than a pass cannot run whole, so it is never quick, nor is one too long to join a held pass, which no replies' pass beside that one carries (form).
-            const bool quick = !p.met && !prompts[i]->seq_.in_flight() && views[i].remaining_rows <= ubatch_ && (!room || joins(*prompts[i], room)) && (cost[i] == 0 || quick_prompt(cost[i], p.replies_ms)) &&
+            const bool quick = !p.met && !prompts[i]->seq_.in_flight() && views[i].remaining_rows <= ubatch_ && (!room || joins(*prompts[i], room)) && (cost[i].ms == 0 || quick_prompt(cost[i].ms, p.replies_ms)) &&
                                (!p.quick || views[i].remaining_rows < history_tokens(*p.quick) - std::min(history_tokens(*p.quick), p.quick->seq_.length()));
             if (quick) {
                 p.quick = prompts[i];
-                p.quick_rows = steps[i];
+                p.quick_rows = cost[i].step;
             }
             if (p.met || p.reading || views[i].idle_ms >= kPromptWaitMs) {
                 p.order.push_back(prompts[i]);
@@ -1215,7 +1205,6 @@ private:
             prompts.erase(prompts.begin() + (std::ptrdiff_t)i);
             views.erase(views.begin() + (std::ptrdiff_t)i);
             cost.erase(cost.begin() + (std::ptrdiff_t)i);
-            steps.erase(steps.begin() + (std::ptrdiff_t)i);
         }
         if (p.quick) p.order.erase(std::remove(p.order.begin(), p.order.end(), p.quick), p.order.end());
         return p;
@@ -1254,6 +1243,18 @@ private:
     }
     // A pass's price with a stage of `ms` more: its slowest stage's, and on one pass in flight, where no stage works beside another, the stages' added.
     double pass_price(double pass_ms, double ms) const { return passes_ == 1 ? pass_ms + ms : std::max(pass_ms, ms); }
+    // The rows left of a ready prompt at a pass's price (pass_price) for the quick rule.
+    QuickPrice quick_price(const RemainingRows& q) const {
+        double ms = 0;
+        size_t step = SIZE_MAX;
+        for (size_t s = 0; s < model_.stage_count(); ++s) {
+            size_t learn = kPieceStep;
+            const double at = record_.slice_ms(s, q.cls, q.band, std::max<size_t>(q.rows, 1), learn);
+            ms = pass_price(ms, at);
+            if (at <= 0) step = std::min(step, learn);
+        }
+        return step == SIZE_MAX ? QuickPrice{ms, q.rows} : QuickPrice{0.0, std::min(q.rows, step)};
+    }
     // The price of a replies' pass of `rows` at depth band `band` (pass_price), 0 before it is measured.
     double replies_price(size_t band, size_t rows) const {
         double ms = 0;

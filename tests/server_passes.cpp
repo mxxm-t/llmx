@@ -2427,6 +2427,19 @@ void service_by_hand() {
     p[0].idle_ms = 10000;
     require(pick(aged) == 0, "a prompt idle for the bound did not go first");
     require(server::next_prompt(p, 10000) == 0 && server::next_prompt(p, 10001) == 1, "the server's rule did not put a prompt idle for the bound first, or the least remaining first below it");
+    // The price record may take a new measure while the prompts are priced, so two equal prompts tie only where one reading serves both, and the oldest of them goes first.
+    double reading = 2.0;
+    const std::vector<double> work = server::remaining_work({{600, 1, 2}, {600, 1, 2}, {600, 1, 3}, {600, 2, 2}}, [&](size_t, size_t) { return reading -= 0.25; });
+    require(work == std::vector<double>{1050, 1050, 900, 750}, "the prompts' work left was not priced by one reading for each row class and depth band");
+    require(server::next_prompt({{work[0], 0, 600}, {work[1], 0, 600}}, 10000) == 0, "the newer of two equal prompts went first");
+    require(server::remaining_work({{600, 0, 0}}, [](size_t, size_t) { return 0.0; }) == std::vector<double>{600}, "a prompt without a price was not weighed by its rows");
+    // The quick rule's price by the same reading: a measure taken between two equal prompts once let the newer be quick where the older was not.
+    double slice = 600;
+    const std::vector<server::QuickPrice> quick = server::quick_prices({{80, 1, 2}, {80, 1, 2}, {80, 1, 3}, {80, 2, 2}, {90, 1, 2}, {80, 1, 2}}, [&](const server::RemainingRows& q) { return server::QuickPrice{slice -= 100, q.rows}; });
+    std::vector<double> quick_ms;
+    for (const server::QuickPrice& q : quick) quick_ms.push_back(q.ms);
+    require(quick_ms == std::vector<double>{500, 500, 400, 300, 200, 500}, "the prompts were not priced for the quick rule by one reading for each row class, depth band and rows left");
+    require(quick[1].step == 80 && quick[4].step == 90, "a prompt's quick price lost the rows it reads");
     p[0].idle_ms = p[2].idle_ms = 0;
     require(next_prompt({R::least_attained}, p, {}, attained) == 1, "least attained did not take the first that had none, the oldest of equals");
     // A rule that divides gives each its part over many chunks of equal time, a chunk at a time.

@@ -553,7 +553,8 @@ inline backend::KVType cache_side(int type) { return type == int(quant::GGML_TYP
 // Eight query heads over two kv heads of `dim` values, 300 prompt rows after 200 tokens of an f16 cache.
 // A call that names its cache sides, Vulkan's rows, runs at --dtype int8 exactly where it wants kInt8, and one that wants kFills with 32 query heads over 8 kv heads, whose paired workgroups fill every device.
 inline Floats attention(Backend& g, const Call& c) {
-    const size_t hist = 200, rows = 300, dim = c.nin;
+    // An untyped 128-wide call within the units (no kPastUnits) is of 40 rows, whose 24 blocks of 16 leave each block a SIMD; the rest are of 300.
+    const size_t hist = 200, dim = c.nin, rows = c.types[0] == gpu_plan::kAnyType && dim == 128 && !(c.flags & gpu_plan::kPastUnits) ? 40 : 300;
     const bool typed = c.types[0] != gpu_plan::kAnyType, fills = c.flags & gpu_plan::kFills;
     const int heads = fills ? 32 : 8, kv = heads / 4;
     if (typed && !(c.flags & gpu_plan::kInt8)) g.set_run_dtype(Dtype::f16, true);
@@ -790,8 +791,8 @@ inline Floats tile_mixes(Backend& g, size_t rows, size_t R, size_t E, size_t n) 
     return all;
 }
 // The relative prompt tile at `ratio` query heads a kv head, two kv heads 128 wide with 16 relative values and a sink: 300 rows, 45 after them whose last tile is short, a 64-row window, and 16384 positions.
-// `shift` floats move the output off its buffer's start, which an output off 16 bytes needs.
-inline Floats rel_tiles(Backend& g, size_t ratio, size_t shift = 0) {
+// `shift` floats move the output off its buffer's start, which an output off 16 bytes needs, and with `bad` the first three cases alone run, token `at` holding it in its keys and values.
+inline Floats rel_tiles(Backend& g, size_t ratio, size_t shift = 0, size_t at = 0, float bad = 0.0f) {
     if (!ratio) return {};
     const size_t D = 128, R = 16, kv = 2, heads = kv * ratio, QD = heads * D, KD = kv * D, ring = 16384;
     const std::unique_ptr<backend::StateStorage> store = g.state_alloc(1, 1, StateShape{}, {ring * 2 * KD});
@@ -804,7 +805,11 @@ inline Floats rel_tiles(Backend& g, size_t ratio, size_t shift = 0) {
     Floats all;
     for (const Case& c : {Case{0, 300, 0, 200}, Case{300, 45, 0, 1024}, Case{0, 200, 64, 64}, Case{0, 16384, 0, 1024}}) {
         const size_t all_rows = c.hist + c.n;
-        const BufferPtr q = held(g, row_classes::values(all_rows * QD, 650)), k = held(g, row_classes::values(all_rows * KD, 651)), v = held(g, row_classes::values(all_rows * KD, 652));
+        if (bad != 0.0f && all_rows == ring) continue;
+        Floats keys = row_classes::values(all_rows * KD, 651), vals = row_classes::values(all_rows * KD, 652);
+        if (!std::isfinite(bad) && at < all_rows)
+            for (size_t e = 0; e < KD; ++e) keys[at * KD + e] = vals[at * KD + e] = e & 1 ? -bad : bad;
+        const BufferPtr q = held(g, row_classes::values(all_rows * QD, 650)), k = held(g, keys), v = held(g, vals);
         const BufferPtr rel = held(g, row_classes::values(all_rows * heads * R, 653)), table = held(g, row_classes::values(R * c.extent, 654, 0.1f)),
                         sink = held(g, row_classes::values(all_rows * heads, 655));
         const BufferPtr out = g.alloc((all_rows * QD + shift) * 4);
@@ -823,6 +828,26 @@ inline Floats rel_tiles(Backend& g, size_t ratio, size_t shift = 0) {
         append(all, read(g, *out, (c.hist + c.n) * QD + shift));
     }
     return all;
+}
+// What an inf or NaN token breaks of the relative tile's rows that do not see it: rows before it, and rows a 64-row window has left it behind; empty where it breaks none and reaches its own row.
+inline std::string rel_unseen(Backend& g, size_t ratio) {
+    const size_t QD = 2 * ratio * 128;
+    const Floats clean = rel_tiles(g, ratio, 0, 0, 1.0f);
+    for (const size_t at : {size_t(37), size_t(150), size_t(320)})
+        for (const float bad : {INFINITY, std::nanf("")}) {
+            const Floats got = rel_tiles(g, ratio, 0, at, bad);
+            size_t row = 0;
+            for (const auto& [rows, window] : {std::pair<size_t, size_t>{300, 0}, {345, 0}, {200, 64}}) {
+                bool own = at >= rows;
+                for (size_t r = 0; r < rows; ++r, ++row) {
+                    const bool sees = r >= at && (!window || r < at + window);
+                    if (!sees && std::memcmp(&got[row * QD], &clean[row * QD], QD * 4)) return "row " + std::to_string(r) + " of " + std::to_string(rows) + " changes with token " + std::to_string(at) + " that it does not see";
+                    if (r == at) own = std::any_of(&got[row * QD], &got[row * QD] + QD, [](float x) { return !std::isfinite(x); });
+                }
+                if (!own) return "token " + std::to_string(at) + " does not reach its own row of " + std::to_string(rows);
+            }
+        }
+    return "";
 }
 // The gated delta rule over `views` views of nq rows each at 8 V heads of dv values over 4 K heads of 128, from a held state: the outputs, then the state, and a 3-step delta product where the backend supports it.
 inline Floats rules(Backend& g, size_t views, size_t nq, size_t dv) {

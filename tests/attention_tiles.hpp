@@ -160,6 +160,156 @@ inline void check(Backend& g, const Launches& launches, const Require& require, 
             }
 }
 
+// A token's inf or NaN reaches the rows that see it and no earlier one, on `build` with heads `dim` wide over a cache of `kt` (docs/TESTS.md).
+inline void later_rows(Backend& g, const Launches& launches, const Require& require, const std::string& build, int dim = 128, KVType kt = KVType::f16) {
+    const int n_head = 4;
+    const size_t rows = 40, kvw = 2 * (size_t)dim, qw = (size_t)n_head * dim;
+    for (const size_t hist : {size_t(37), size_t(300)}) {
+        const std::vector<float> q = row_classes::values(rows * qw, 63, 4.0f), k = row_classes::values((hist + rows) * kvw, 61), v = row_classes::values((hist + rows) * kvw, 62);
+        const std::vector<float> clean = run(g, q, k, v, hist, rows, n_head, 2, dim, false, kt);
+        require(std::all_of(clean.begin(), clean.end(), [](float x) { return std::isfinite(x); }), "a prompt of finite tokens after " + std::to_string(hist) + " has finite rows on " + build);
+        for (const size_t at : {size_t(1), size_t(16), size_t(22), size_t(39)})
+            for (const int what : {0, 1, 2}) {
+                std::vector<float> bk = k, bv = v;
+                const float bad = what == 2 ? std::nanf("") : INFINITY;
+                std::vector<float>& side = what == 0 ? bk : bv;
+                for (size_t e = 0; e < kvw; ++e) side[(hist + at) * kvw + e] = e & 1 ? -bad : bad;
+                launches(g);
+                const std::vector<float> got = run(g, q, bk, bv, hist, rows, n_head, 2, dim, false, kt);
+                require(launches(g).count(build) == 1, "a prompt with a token that is not finite takes " + build);
+                const std::string name = std::string(what == 0 ? "infinite keys" : what == 1 ? "infinite values" : "NaN values") + " at row " + std::to_string(at) + " after " + std::to_string(hist) + " tokens on " + build;
+                require(std::memcmp(got.data(), clean.data(), at * qw * 4) == 0, name + " leave the earlier rows' bits");
+                require(what == 0 || std::any_of(got.begin() + at * qw, got.begin() + (at + 1) * qw, [](float x) { return !std::isfinite(x); }), name + " reach their own row");
+            }
+    }
+}
+
+// A token whose values are inf, before or at row `at` of a prompt, and the scores that give it a weight or a rescale of 0, or neither (docs/TESTS.md).
+struct SeenInf {
+    const char* what;
+    size_t at;                                      // the token of the row looked at
+    std::vector<std::pair<size_t, float>> bad;      // tokens with values of inf, and its sign at a head's even dimensions
+    std::vector<std::pair<size_t, float>> scores;   // every other token's score is 0
+    float want;                                     // the row's even dimensions: inf, or NaN where a factor on the inf is 0
+    float query = 16.0f;                            // each head's one query value that is not 0
+    bool turned = false;                            // every other row has the query's negative, so its scores have the other sign
+    bool all = false;                               // the row's odd dimensions are NaN too
+};
+
+// The cases for a tile that reads `step` tokens at once from token 0 and starts its sums anew at token 256 where it folds.
+inline std::vector<SeenInf> seen_infs(size_t step) {
+    const size_t deep = 256 + 4 * step - 1, past = 256 + 2 * step - 1;
+    const float nan = std::nanf("");
+    std::vector<SeenInf> cases = {
+        {"a weight that underflows", 1, {{1, 1.0f}}, {{1, -200.0f}}, nan},
+        {"two equal weights", 1, {{1, 1.0f}}, {}, INFINITY},
+        {"a weight that underflows late in a prompt", deep, {{deep - 1, 1.0f}}, {{deep - 1, -200.0f}}, nan},
+        {"a weight above 0", deep, {{deep - 1, -1.0f}}, {}, -INFINITY},
+        {"a later rescale by 0", deep, {{deep - step - 4, 1.0f}}, {{deep, 200.0f}}, nan},
+        {"two rescales whose product alone underflows", deep, {{deep - 2 * step - 4, 1.0f}}, {{deep - step - 4, 60.0f}, {deep, 120.0f}}, INFINITY},
+        {"a fold that scales the sums before it by 0", past, {{past - 20, 1.0f}}, {{past, 200.0f}}, nan},
+        {"a fold that scales the sums before it above 0", past, {{past - 20, 1.0f}}, {{past, 50.0f}}, INFINITY},
+        {"both signs", deep, {{deep - 1, 1.0f}, {deep - step - 4, -1.0f}}, {}, nan},
+        {"a score of -inf", deep, {{deep - 1, 1.0f}}, {{deep - 1, -INFINITY}}, nan},
+        // Queries whose scaled value a half holds, or rounds up to, leave a matrix tile's low part 0 or below 0.
+        {"a score of -inf from a query of one half", deep, {{deep - 1, 1.0f}}, {{deep - 1, -INFINITY}}, nan, std::sqrt(2048.0f / step) * 1.25f},
+        {"a score of -inf from a query below its half", deep, {{deep - 1, 1.0f}}, {{deep - 1, -INFINITY}}, nan, std::sqrt(2048.0f / step) * 1.4149f},
+    };
+    for (const float score : {-0.5f, -1.0f, -1.5f, -2.0f, -2.5f, -3.0f}) cases.push_back({"a weight between 0 and 1", deep, {{deep - 1, 1.0f}}, {{deep - 1, score}}, INFINITY});
+    SeenInf last{"a fold whose own sums scale to 0", past, {{past - 1, 1.0f}}, {}, nan};
+    for (size_t t = 256; t <= past + 128; ++t) last.scores.push_back({t, -200.0f});
+    cases.push_back(last);
+    // The rows between see scores of +inf in the first step where `turned`, and none of their NaN may reach the row looked at.
+    for (const bool turned : {false, true}) {
+        SeenInf masked{turned ? "a first step of scores of -inf beside rows of +inf" : "a first step of scores of -inf", deep, {{3, 1.0f}}, {}, nan, 16.0f, turned};
+        for (size_t t = 0; t < step; ++t) masked.scores.push_back({t, -INFINITY});
+        cases.push_back(masked);
+    }
+    cases.push_back({"a score of +inf", deep, {{deep - 1, 1.0f}}, {{deep - 1, INFINITY}}, nan, 16.0f, false, true});
+    return cases;
+}
+
+// Each case of seen_infs in prompts of `rows` rows that start 0 to 63 tokens before the row looked at: its value as the products give it, and the bits of every row whatever rows share its block.
+// A matrix tile weighs a value in two parts, whose products with an inf may be NaN where a weight above 0 has a part that is not, so `parts` asks only that such a row is not finite.
+inline void seen_factors(Backend& g, const Launches& launches, const Require& require, const std::string& build, int dim = 128, KVType kt = KVType::f16, size_t rows = 40, bool parts = false) {
+    const int n_head = 4;
+    const size_t kvw = 2 * (size_t)dim, qw = (size_t)n_head * dim;
+    const auto same = [](float a, float b) { return std::isnan(a) ? std::isnan(b) : std::memcmp(&a, &b, 4) == 0; };
+    for (const SeenInf& c : seen_infs(2048 / dim)) {
+        std::vector<float> first;
+        size_t first_hist = 0;
+        for (const size_t before : {size_t(0), size_t(1), size_t(5), size_t(15), size_t(31), size_t(63)}) {
+            if (before > c.at || before >= rows) continue;
+            const size_t hist = c.at - before, tokens = hist + rows;
+            std::vector<float> q(rows * qw, 0.0f), k(tokens * kvw, 0.0f), v(tokens * kvw, 1.0f);
+            for (size_t e = 0; e < q.size(); e += dim) q[e] = c.turned && (hist + e / qw + c.at) % 2 ? -c.query : c.query;
+            for (const auto& [t, score] : c.scores)
+                for (size_t e = 0; t < tokens && e < kvw; e += dim) k[t * kvw + e] = score * std::sqrt((float)dim) / c.query;
+            size_t open = tokens;
+            for (const auto& [t, sign] : c.bad) {
+                open = std::min(open, t);
+                for (size_t e = 0; e < kvw; e += 2) v[t * kvw + e] = sign * INFINITY;
+            }
+            launches(g);
+            const std::vector<float> got = run(g, q, k, v, hist, rows, n_head, 2, dim, false, kt);
+            const std::string name = std::string(c.what) + ", row " + std::to_string(before) + " after " + std::to_string(hist) + " tokens on " + build;
+            require(launches(g).count(build) == 1, name + " takes the build");
+            size_t wrong = 0, unseen = 0, differ = 0;
+            for (size_t e = 0; e < qw; ++e) wrong += e & 1 ? std::isnan(got[before * qw + e]) != c.all || std::isinf(got[before * qw + e]) : parts && !std::isnan(c.want) ? std::isfinite(got[before * qw + e]) : !same(got[before * qw + e], c.want);
+            for (size_t i = 0; i < rows * qw && hist + i / qw < open; ++i) unseen += !std::isfinite(got[i]);
+            require(wrong == 0, name + ": " + std::to_string(wrong) + " of the row's values are not what its products give");
+            require(unseen == 0, name + ": " + std::to_string(unseen) + " values of the rows before the inf are not finite");
+            if (first.empty()) first = got, first_hist = hist;
+            for (size_t i = (first_hist - hist) * qw; i < got.size(); ++i) differ += !same(got[i], first[i - (first_hist - hist) * qw]);
+            require(differ == 0, name + ": " + std::to_string(differ) + " values differ from the same rows' after " + std::to_string(first_hist) + " tokens");
+        }
+    }
+}
+
+// Inputs after `hist` tokens, 304 or 300, whose rows sum to exactly -0 up to row `from`, from which on every token holds 1 and -1, and one inf a head at its first where `inf` says so.
+struct ZeroSums {
+    std::vector<float> q, k, v;
+    ZeroSums(size_t hist, size_t rows, int n_head, int dim, size_t from, bool inf = false) : q(rows * n_head * dim, 16.0f), k((hist + rows) * 2 * dim, 2.0f), v((hist + rows) * 2 * dim, -0.0f) {
+        // The first `low` tokens leave the smallest negative half in a sum, which the later tokens' far higher score scales to -0 and their values of -0 keep there.
+        const size_t low = 272, kvw = 2 * (size_t)dim;
+        std::fill(k.begin(), k.begin() + low * kvw, 0.0f);
+        std::fill(v.begin(), v.begin() + low * kvw, -f16_to_f32(1));
+        for (size_t e = (hist + from) * kvw; e < v.size(); ++e) v[e] = e & 1 ? -1.0f : 1.0f;
+        for (size_t e = 0; inf && e < kvw; e += dim) v[(hist + from) * kvw + e] = INFINITY;
+    }
+};
+
+// Sums of exactly -0 before a token whose values are inf, on `build` with heads `dim` wide over a cache of `kt`: the earlier rows keep the bits they have without it, the sign of zero included (docs/TESTS.md).
+inline void held_zero_signs(Backend& g, const Launches& launches, const Require& require, const std::string& build, int dim = 128, KVType kt = KVType::f16, size_t rows = 48) {
+    const int n_head = 4;
+    const size_t kvw = 2 * (size_t)dim, qw = (size_t)n_head * dim;
+    for (const size_t hist : {size_t(304), size_t(300)}) {
+        const std::string after = " after " + std::to_string(hist) + " tokens on " + build;
+        const auto attend = [&](const ZeroSums& in) {
+            launches(g);
+            std::vector<float> o = run(g, in.q, in.k, in.v, hist, rows, n_head, 2, dim, false, kt);
+            require(launches(g).count(build) == 1, "a prompt of sums of -0 takes " + build);
+            return o;
+        };
+        const std::vector<float> zeros = attend(ZeroSums(hist, rows, n_head, dim, rows));
+        // Empty places past the prompt's last token count as +0, so the sums are -0 only where it ends on a whole step.
+        const bool whole = (hist + rows) % 16 == 0;
+        require(std::all_of(zeros.begin(), zeros.end(), [&](float x) { return x == 0.0f && (std::signbit(x) || !whole); }), "sums that underflow below zero are -0" + after);
+        for (const size_t at : {size_t(1), size_t(16), size_t(22), size_t(39), rows - 2}) {
+            const std::string row = " at row " + std::to_string(at);
+            const auto same = [&](const std::vector<float>& x, const std::vector<float>& y) { return std::memcmp(x.data(), y.data(), at * qw * 4) == 0; };
+            ZeroSums bad(hist, rows, n_head, dim, rows);
+            for (size_t e = 0; e < kvw; ++e) bad.v[(hist + at) * kvw + e] = e & 1 ? -INFINITY : INFINITY;
+            require(same(attend(bad), zeros), "infinite values" + row + " leave the earlier rows' sums at -0" + after);
+            // A row's weight of 0 on a finite token is a product like any other, whether or not a value beside it, or one an earlier launch left in shared memory, is inf.
+            const std::vector<float> finite = attend(ZeroSums(hist, rows, n_head, dim, at));
+            require(at % 16 == 0 || !std::signbit(finite[(at - 1) * qw + 2]), "finite values" + row + " take part in the earlier rows' signs of zero" + after);
+            require(same(attend(ZeroSums(hist, rows, n_head, dim, at, true)), finite), "one infinite value a head" + row + " leaves the earlier rows' bits" + after);
+            require(same(attend(ZeroSums(hist, rows, n_head, dim, at)), finite), "finite values" + row + " give the same bits after a launch that held an infinite one" + after);
+        }
+    }
+}
+
 // One prompt's K, V and Q for the matrix tile, `past` tokens of K and V beyond the view with them, one KV head per `heads / kv` query heads.
 struct MatrixCase {
     std::string name;

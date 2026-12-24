@@ -6799,6 +6799,19 @@ bool matrix_attention(Backend& g) {
     return has;
 }
 
+// The causal prompt tiles against a double softmax, and each of their builds with a token that is not finite after some of its rows.
+void causal_tiles(Backend& g) {
+    attention_tiles::check(g, gpu_take_launches, require, true, tile256_halves(g));
+    attention_tiles::later_rows(g, gpu_take_launches, require, "llmx_attention_tile_h"), attention_tiles::seen_factors(g, gpu_take_launches, require, "llmx_attention_tile_h"), attention_tiles::held_zero_signs(g, gpu_take_launches, require, "llmx_attention_tile_h");
+    attention_tiles::later_rows(g, gpu_take_launches, require, tile256_halves(g), 256), attention_tiles::seen_factors(g, gpu_take_launches, require, tile256_halves(g), 256), attention_tiles::held_zero_signs(g, gpu_take_launches, require, tile256_halves(g), 256);
+    attention_tiles::later_rows(g, gpu_take_launches, require, "llmx_attention_tile", 128, KVType::f32), attention_tiles::seen_factors(g, gpu_take_launches, require, "llmx_attention_tile", 128, KVType::f32), attention_tiles::held_zero_signs(g, gpu_take_launches, require, "llmx_attention_tile", 128, KVType::f32);
+    attention_tiles::later_rows(g, gpu_take_launches, require, "llmx_attention_tile256", 256, KVType::f32), attention_tiles::seen_factors(g, gpu_take_launches, require, "llmx_attention_tile256", 256, KVType::f32), attention_tiles::held_zero_signs(g, gpu_take_launches, require, "llmx_attention_tile256", 256, KVType::f32);
+    if (!matrix_attention(g)) return;
+    g.relaxed_numerics(true);
+    attention_tiles::later_rows(g, gpu_take_launches, require, "llmx_attention_tile_mma"), attention_tiles::seen_factors(g, gpu_take_launches, require, "llmx_attention_tile_mma", 128, KVType::f16, 40, true);
+    g.relaxed_numerics(false);
+}
+
 // Every row of the plan that keeps the generic path's bits, from the plan's own tables: each row live on the device runs with each kernel it launches, and no other row's kernels launch.
 void plan_twin_rows(Backend& g) { plan_twins::check(g, {row_at, kernel_name, gpu_take_launches, gpu_caps(g), gpu_profile(g)}, require); }
 
@@ -7160,6 +7173,17 @@ void tile_twin(Backend& g) {
         std::printf("backend-rocm: tile twin, %s: %zu of %zu differ, %zu both NaN\n", at.c_str(), differ, hand.size(), nans);
         require(differ == 0 && (cs.wild ? nans != 0 : nans == 0), "llmx_attention_tile256_gfx906 has its twin's bits at " + at);
     }
+    // Rows whose sums are exactly -0 before tokens they do not see, whose zeros the twin adds: finite ones, and an inf among them, which it leaves out.
+    for (const size_t hist : {size_t(304), size_t(300)})
+        for (const size_t from : {size_t(1), size_t(22), size_t(39), size_t(46), size_t(48)})
+            for (const bool inf : {false, true}) {
+                if (inf && from == 48) continue;
+                const attention_tiles::ZeroSums in(hist, 48, 4, 256, from, inf);
+                const std::vector<float> hand = attention_tiles::run(g, in.q, in.k, in.v, hist, 48, 4, 2, 256, false), ref = attention_tiles::run(*twin, in.q, in.k, in.v, hist, 48, 4, 2, 256, false);
+                size_t differ = 0;
+                for (size_t i = 0; i < hand.size(); ++i) differ += !(std::isnan(hand[i]) && std::isnan(ref[i])) && std::memcmp(&hand[i], &ref[i], 4) != 0;
+                require(differ == 0, "llmx_attention_tile256_gfx906 has its twin's signs of zero before tokens of 1 and -1" + std::string(inf ? " and inf" : "") + " from row " + std::to_string(from) + " after " + std::to_string(hist) + " tokens: " + std::to_string(differ) + " differ");
+            }
     // Several prompts in one call over blocks out of order: the kernel's view loop, tiles and rows that do not start at 0, and keys that end at a fold of 256 and 1 to 8 past it.
     struct Call { int n_head, n_head_kv; std::vector<attention_tiles::Prompt> prompts; };
     std::vector<attention_tiles::Prompt> fold1, fold4;
@@ -11240,6 +11264,13 @@ void inkling2(Backend& g) {
         g.generic_kernels(false);
         require(tiles[0].size() == tiles[1].size() && std::memcmp(tiles[0].data(), tiles[1].data(), tiles[0].size() * sizeof(float)) == 0,
                 "the relative tile at three query heads a kv head gives the one-head tile's bits");
+        // A token that is not finite changes neither tile's rows before it, nor those whose window has left it.
+        for (const bool generic : {false, true}) {
+            g.generic_kernels(generic);
+            const std::string why = plan_twins::rel_unseen(g, 3);
+            g.generic_kernels(false);
+            require(why.empty(), std::string(generic ? "llmx_attention_rel_tile" : "llmx_attention_rel_tile_g3") + ": " + why);
+        }
         // Both tiles read and write the output in 16-byte words, so an output off 16 bytes is refused before either launches.
         for (const bool generic : {false, true}) {
             g.generic_kernels(generic);
@@ -12411,7 +12442,7 @@ int main(int argc, char** argv) {
         if (argc > 1 && std::string(argv[1]) == "tiles") {
             sparse_dense_route(*g);
             sparse_dense_mixed(*g);
-            attention_tiles::check(*g, gpu_take_launches, require, true, tile256_halves(*g));
+            causal_tiles(*g);
             attention_tiles::check_long(*g, gpu_take_launches, require, true, tile256_halves(*g)); attention_tiles::check_full(*g, gpu_take_launches, require);
             attention_tiles::check_matrix(*g, gpu_take_launches, require, matrix_attention(*g));
             tile_twin(*g);
@@ -12441,7 +12472,7 @@ int main(int argc, char** argv) {
             sparse_dense_mixed(*g);
             fused_norm_rope_kv_aux(*g);
             gated_sparse_attention_bits(*g);
-            attention_tiles::check(*g, gpu_take_launches, require, true, tile256_halves(*g));
+            causal_tiles(*g);
             attention_tiles::check_long(*g, gpu_take_launches, require, true, tile256_halves(*g)); attention_tiles::check_full(*g, gpu_take_launches, require);
             attention_tiles::check_matrix(*g, gpu_take_launches, require, matrix_attention(*g));
             tile_twin(*g);
@@ -12645,7 +12676,7 @@ int main(int argc, char** argv) {
         attention_chunks(*g);
         sparse_dense_route(*g);
         sparse_dense_mixed(*g);
-        attention_tiles::check(*g, gpu_take_launches, require, true, tile256_halves(*g));
+        causal_tiles(*g);
         attention_tiles::check_long(*g, gpu_take_launches, require, true, tile256_halves(*g)); attention_tiles::check_full(*g, gpu_take_launches, require);
         attention_tiles::check_matrix(*g, gpu_take_launches, require, matrix_attention(*g));
         tile_twin(*g);

@@ -2675,6 +2675,7 @@ struct OrderCalls {
 };
 
 // The split tiled attention cut over whole tiles under the smallest scratch cap gives the bytes of the uncut call, output and twin, with one, two and four rows a lane, over f32 and f16 K and V, the latter staged unpacked and packed.
+// In each of those builds a token with infinite keys and values that are not finite leaves the rows before it their bytes and reaches its own.
 int tile_split_cap_checks(int device = 0) {
     auto base = backend::make_vulkan_backend(device);
     auto& b = dynamic_cast<backend::VulkanBackend&>(*base);
@@ -2692,6 +2693,14 @@ int tile_split_cap_checks(int device = 0) {
     for (size_t i = 0; i < w8.size(); ++i) w8[i] = uint8_t(i * 131 + 7);
     for (size_t blk = 0; blk < 32 * (qw / 32); ++blk) { w8[blk * quant::Q8_0_TYPESIZE] = 0x00; w8[blk * quant::Q8_0_TYPESIZE + 1] = 0x20; }
     auto w = b.adopt(w8.data(), w8.size());
+    const size_t unseen = 45;   // the row, in the second 32-row tile, whose token is not finite
+    auto spoiled = [&](const backend::Buffer& from, bool nan) {
+        std::vector<float> v((hist + nq) * kvw);
+        b.read(from, 0, v.data(), v.size() * sizeof(float));
+        for (size_t e = 0; e < kvw; ++e) v[(hist + unseen) * kvw + e] = nan && e % 3 == 0 ? std::nanf("") : e & 1 ? -INFINITY : INFINITY;
+        return b.adopt(v.data(), v.size() * sizeof(float));
+    };
+    auto bad_K = spoiled(*K, false), bad_V = spoiled(*V, true);
     const std::vector<backend::RowRun> run{{nq, nq}};
     const auto dev = backend::VulkanLifetimeTest::device(b);
     const uint32_t units = dev->caps.compute_units;
@@ -2703,25 +2712,28 @@ int tile_split_cap_checks(int device = 0) {
     const backend::KernelId ids[] = {backend::K_ATTENTION_TILE, backend::K_ATTENTION_TILE_KV16, backend::K_ATTENTION_TILE_KV16_PACKED};
     int failed = 0;
     for (const backend::KVType t : {backend::KVType::f32, backend::KVType::f16}) {
-        auto kv = b.kv_alloc(1, size_t(n_head_kv), size_t(head_dim), hist + nq + 128, t, t);
+        auto kv = b.kv_alloc(1, size_t(n_head_kv), size_t(head_dim), hist + nq + 128, t, t), bad_kv = b.kv_alloc(1, size_t(n_head_kv), size_t(head_dim), hist + nq + 128, t, t);
         infer::BlockPool pool;
         pool.configure(kv->max_blocks());
         infer::KVSequence s(&pool, b.kv_layout().block_tokens);
         s.prepare(hist + nq);
         {
-            const backend::KVView h = s.view(kv.get());
+            const backend::KVView h = s.view(kv.get()), bad = s.view(bad_kv.get());
             b.kv_write(0, &h, 1, {K.get(), 0}, {V.get(), 0});
+            b.kv_write(0, &bad, 1, {bad_K.get(), 0}, {bad_V.get(), 0});
         }
         s.commit();
-        backend::KVView v = s.view(kv.get());
-        v.length -= nq;
-        v.nq = nq;
-        v.extent = nq;
+        backend::KVView v = s.view(kv.get()), bad_v = s.view(bad_kv.get());
+        for (backend::KVView* view : {&v, &bad_v}) {
+            view->length -= nq;
+            view->nq = nq;
+            view->extent = nq;
+        }
         // The output, then a Q8_0 projection of it, which reads the output's twin where the call wrote one.
-        auto once = [&](uint32_t attention_units) {
+        auto once = [&](const backend::KVView& view, uint32_t attention_units) {
             auto y = b.alloc(nq * qw * sizeof(float), backend::Memory::device), p = b.alloc(nq * 32 * sizeof(float), backend::Memory::device);
             dev->caps.compute_units = attention_units;
-            b.attention({q.get(), 0}, 0, &v, 1, {y.get(), 0}, n_head, n_head_kv, head_dim);
+            b.attention({q.get(), 0}, 0, &view, 1, {y.get(), 0}, n_head, n_head_kv, head_dim);
             // Keep the projection's tile and reduction geometry fixed while varying attention pairing.
             dev->caps.compute_units = units;
             b.matmul({quant::GGML_TYPE_Q8_0, {w.get(), 0}}, {y.get(), 0}, {p.get(), 0}, qw, 32, nq, backend::RowRuns{run.data(), run.size()});
@@ -2731,7 +2743,7 @@ int tile_split_cap_checks(int device = 0) {
             return out;
         };
         // Rows a lane are a specialization constant, so each setting drops the tile's pipelines and the run builds them again; the build that ran is the one that holds a pipeline.
-        std::vector<std::vector<float>> runs;
+        std::vector<std::vector<float>> runs, bad_runs;
         bool reached = true;
         for (const bool lanes : lanes_arms) for (bool packed : {false, true}) {
             if (packed && (t != backend::KVType::f16 || !dev->profile.exact_forms)) continue;   // packed staging keeps the unpacked bits only under exact forms (packed_tile_staging)
@@ -2742,9 +2754,9 @@ int tile_split_cap_checks(int device = 0) {
                 const uint32_t u = per == 1 ? (uint32_t(1) << 30) : uint32_t(1);
                 dev->profile.attention_tile_per_thread = per == 4 ? 4 : 2;
                 for (const backend::KernelId id : ids) backend::VulkanLifetimeTest::drop_kernel(b, id);
-                runs.push_back(once(u));
+                runs.push_back(once(v, u)), bad_runs.push_back(once(bad_v, u));
                 backend::VulkanLifetimeTest::attention_scratch_cap(b, 1);
-                runs.push_back(once(u));
+                runs.push_back(once(v, u)), bad_runs.push_back(once(bad_v, u));
                 backend::VulkanLifetimeTest::attention_scratch_cap(b, cap);
                 const backend::KernelId want = packed && per != 1 ? backend::K_ATTENTION_TILE_KV16_PACKED : t == backend::KVType::f16 ? backend::K_ATTENTION_TILE_KV16 : backend::K_ATTENTION_TILE;
                 for (const backend::KernelId id : ids) reached = reached && backend::VulkanLifetimeTest::built(b, id, per != 1) == (id == want);
@@ -2757,6 +2769,14 @@ int tile_split_cap_checks(int device = 0) {
                   << (lanes_arms.size() > 1 ? ", both tile modules: " : ": ")
                   << (same ? "same bytes" : "differs") << (reached ? ", each build reached " : ", a build not reached ") << (same && reached ? "PASS\n" : "FAIL\n");
         failed += same && reached ? 0 : 1;
+        size_t changed = 0, missed = 0;   // builds in which the token changes a row before it, and those in which it misses its own
+        for (const auto& r : bad_runs) {
+            changed += std::memcmp(r.data(), runs[0].data(), unseen * qw * sizeof(float)) != 0 || std::memcmp(r.data() + nq * qw, runs[0].data() + nq * qw, unseen * 32 * sizeof(float)) != 0;
+            missed += std::all_of(r.begin() + unseen * qw, r.begin() + (unseen + 1) * qw, [](float x) { return std::isfinite(x); });
+        }
+        std::cout << "tiled attention over " << (t == backend::KVType::f16 ? "f16" : "f32") << " K and V with a token at row " << unseen << " that is not finite, of " << bad_runs.size() << " runs " << changed
+                  << " change a row before it and " << missed << " leave its own row finite " << (changed + missed ? "FAIL\n" : "PASS\n");
+        failed += changed + missed ? 1 : 0;
     }
     dev->profile.attention_tile_per_thread = had_rows;
     dev->profile.attention_tile_packed_lds = had_packed;

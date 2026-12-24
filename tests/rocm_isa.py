@@ -154,7 +154,7 @@ PHASED = ["llmx_sparse_attention_vec256" + g + "_phased" for g in ["", "_g2", "_
 # The gfx906 set's 256-wide tile in assembly (rocm/sets/gfx906), in a bundle of its own for xnack- alone: its metadata and its instructions as written.
 TILE, TILE_TARGET = "llmx_attention_tile256_gfx906", "hipv4-amdgcn-amd-amdhsa--gfx906:xnack-"
 TILE_META = {".vgpr_count": "127", ".sgpr_count": "72", ".group_segment_fixed_size": "17408", ".kernarg_segment_size": "76", ".max_flat_workgroup_size": "256"}
-TILE_CODE = {"v_fma_mix_f32": 512, "ds_read_b128": 66, "ds_bpermute_b32": 13, "s_waitcnt": 84, "s_barrier": 2, "scratch_": 0, "buffer_": 0, "s_endpgm": 1}
+TILE_CODE = {"v_fma_mix_f32": 800, "ds_read_b128": 102, "s_and_b64 exec,": 11, "v_min3_i32": 15, "v_pk_add_u16": 16, "ds_bpermute_b32": 13, "s_waitcnt": 93, "s_barrier": 2, "scratch_": 0, "buffer_": 0, "s_endpgm": 1}
 # The gfx906 set's Q4_K tile (rocm/sets/gfx906), compiled HIP kept as assembly in a bundle of its own for xnack- alone, held the same way.
 SET_TILE = "llmx_q4_k_tile8_gfx906"
 SET_META = {".vgpr_count": "74", ".sgpr_count": "103", ".group_segment_fixed_size": "0", ".kernarg_segment_size": "68", ".max_flat_workgroup_size": "1024"}

@@ -7070,6 +7070,37 @@ void check_plan(backend::Backend& vk) {
     plan_twins::check(vk, {backend::vulkan_row_at, backend::vulkan_kernel_name, backend::vulkan_take_launches, backend::vulkan_device_caps(vk), profile, &vulkan_fast_paths()}, req);
 }
 
+// A token that is not finite changes no prompt row that does not see it and reaches its own, on every causal and relative prompt tile of the default numerics (docs/TESTS.md).
+void check_unseen_values(backend::Backend& vk) {
+    // later_rows counts one build by name, so each run's launches of `kernel` are given under the case's own.
+    const auto launches = [](const std::string& kernel, const std::string& name) {
+        return [kernel, name](backend::Backend& g) {
+            const size_t n = builds_of(backend::vulkan_take_launches(g), kernel, {});
+            return n ? std::map<std::string, size_t>{{name, n}} : std::map<std::string, size_t>{};
+        };
+    };
+    // Every case runs, so a failure names each tile it reaches.
+    size_t failed = 0;
+    const auto held = [&](bool ok, const std::string& what) {
+        if (!ok) ++failed, std::cout << "FAIL " << what << "\n";
+    };
+    for (const bool generic : {false, true}) {
+        vk.generic_kernels(generic);
+        for (const int dim : {128, 256})
+            for (const backend::KVType t : {backend::KVType::f16, backend::KVType::f32}) {
+                const std::string name = "attention_tile, " + std::to_string(dim) + " wide, " + backend::kv_type_name(t) + (generic ? ", generic" : "");
+                attention_tiles::later_rows(vk, launches("attention_tile", name), held, name, dim, t), attention_tiles::seen_factors(vk, launches("attention_tile", name), held, name, dim, t);
+            }
+    }
+    vk.generic_kernels(false);
+    (void)backend::vulkan_take_launches(vk);
+    const std::string why = plan_twins::rel_unseen(vk, 3);
+    held(why.empty(), "attention_rel_sink_tile: " + why);
+    held(builds_of(backend::vulkan_take_launches(vk), "attention_rel_sink_tile", {}) != 0, "the relative prompt attention takes attention_rel_sink_tile");
+    require(failed == 0, "a token that is not finite changes no prompt row that does not see it");
+    std::cout << "backend-vulkan: a token that is not finite changes no prompt row that does not see it\n";
+}
+
 int main(int argc, char** argv) {
     // --device N before any of them runs it on device N, not device 0.
     if (argc >= 3 && std::string(argv[1]) == "--device") {
@@ -7087,10 +7118,10 @@ int main(int argc, char** argv) {
     const std::string mode = argc >= 2 ? argv[1] : "", arg = argc >= 3 ? argv[2] : "";
     const std::string isa_dir = argc == 3 && mode == "--isa" ? arg : "";
     const bool columns_only = mode == "--decode-columns", rates_only = mode == "--decode-rates", routed_only = mode == "--routed" && argc == 2;
-    const bool deepseek_only = mode == "--deepseek4" && argc == 2, inkling_only = mode == "--inkling2" && argc == 2, dspine_only = mode == "--dspine" && argc == 2, nemochonk_only = mode == "--nemochonk" && argc == 2;
+    const bool deepseek_only = mode == "--deepseek4" && argc == 2, inkling_only = mode == "--inkling2" && argc == 2, dspine_only = mode == "--dspine" && argc == 2, nemochonk_only = mode == "--nemochonk" && argc == 2, unseen_only = mode == "--unseen-values" && argc == 2;
     const bool routing_only = mode == "--routing" && argc == 2, collective_only = mode == "--collective" && argc == 3;
-    if (argc > 3 || (argc >= 2 && isa_dir.empty() && !columns_only && !rates_only && !routed_only && !deepseek_only && !inkling_only && !dspine_only && !nemochonk_only && !routing_only && !collective_only)) {
-        std::cerr << "usage: llmx-backend-vulkan-test [--device N] [--isa DIR | --decode-columns [TYPES] | --decode-rates [TYPES] | --routed | --routing | --deepseek4 | --inkling2 | --dspine | --nemochonk | --collective FIRST]\n";
+    if (argc > 3 || (argc >= 2 && isa_dir.empty() && !columns_only && !rates_only && !routed_only && !deepseek_only && !inkling_only && !dspine_only && !nemochonk_only && !unseen_only && !routing_only && !collective_only)) {
+        std::cerr << "usage: llmx-backend-vulkan-test [--device N] [--isa DIR | --decode-columns [TYPES] | --decode-rates [TYPES] | --routed | --routing | --deepseek4 | --inkling2 | --dspine | --nemochonk | --unseen-values | --collective FIRST]\n";
         return 2;
     }
     backend::BackendPtr b;
@@ -7110,6 +7141,10 @@ int main(int argc, char** argv) {
             ink2::device_ops(*b);
             ink2::device_state_ops(*b);
             std::cout << "backend-vulkan: " << ink2::checked << " inkling2 device checks passed\n";
+            return 0;
+        }
+        if (unseen_only) {
+            check_unseen_values(*backend::make_vulkan_backend(g_device, true));
             return 0;
         }
         if (collective_only) {
@@ -7402,6 +7437,7 @@ int main(int argc, char** argv) {
         const auto native = b->native_dtypes();
         if (std::find(native.begin(), native.end(), backend::Dtype::int8) != native.end())
             std::cout << "backend-vulkan: " << check_decode_columns(*b, backend::Dtype::int8, cells) << " int8 decode columns equal to the same columns alone\n";
+        check_unseen_values(*backend::make_vulkan_backend(g_device, true));
         std::cout << "backend-vulkan: " << check_matrix_attention(*backend::make_vulkan_backend(g_device, true)) << " values of the default f16 prompt attention, equal to the generic split tile's\n";
         // The Q8_0 decode kernel on a backend taking the integer dot, which a device whose profile does not prefer it reaches only here.
         backend::BackendPtr q8b = backend::make_vulkan_backend(g_device, true);

@@ -1152,6 +1152,108 @@ void timed_groups(const gguf::GGUFModel& weights, uint32_t vocab) {
     ++checks;
 }
 
+// What the sums of a group of GivingUp backends still meet: how many give up waiting for a member, each counted once its collective was made anew, and whether a sum fails for another reason.
+struct SumFaults {
+    int gives = 0, joined = 0;
+    bool fails = false;
+};
+
+// The CPU's collective whose sums give up as a device's do: the one that gave up throws, and so does the next one behind it, as a second member's fault, unless the group was asked meanwhile whether one gave up (Collective::gave_up).
+// Its later sums are the slow path's and hold, so a collective gives up at most once.
+struct GivingUpSums final : backend::Collective {
+    std::unique_ptr<backend::Collective> c;
+    SumFaults& plan;
+    int faults = 0;
+    bool fast = true, gave = false;
+    GivingUpSums(std::unique_ptr<backend::Collective> of, SumFaults& p) : c(std::move(of)), plan(p) {}
+    backend::Slice partial(size_t member) override { return c->partial(member); }
+    void meet() {
+        if (plan.fails) throw std::runtime_error("a planted launch failed");
+        if (fast && plan.gives) {
+            --plan.gives;
+            fast = false;
+            gave = true;
+            faults = 2;
+        }
+        if (faults) {
+            --faults;
+            throw std::runtime_error("a planted sum gave up waiting for its peers");
+        }
+    }
+    void sum_into(const std::vector<backend::Slice>& residual, size_t rows, size_t width) override {
+        meet();
+        c->sum_into(residual, rows, width);
+    }
+    void sum_in_place(size_t rows, size_t width) override {
+        meet();
+        c->sum_in_place(rows, width);
+    }
+    virtual bool gave_up() noexcept {
+        faults = 0;
+        return std::exchange(gave, false);
+    }
+};
+
+struct GivingUp : backend::CpuBackend {
+    SumFaults* plan = nullptr;
+    std::unique_ptr<backend::Collective> join(const std::vector<backend::Backend*>& members, size_t rows, size_t width, bool conv_reads = false) override {
+        ++plan->joined;
+        return std::make_unique<GivingUpSums>(CpuBackend::join(members, rows, width, conv_reads), *plan);
+    }
+};
+
+// A server's start whose warm-up meets a tensor group's sum that gave up (issue 2351): the warm-up runs once more on a group joined anew, and after a second give-up once more on that group's slow path.
+// The start then ends well and a request's reply is its reply alone, while a warm-up that fails for any other reason still ends the start with that error, after one try.
+void warm_after_give_up(const gguf::GGUFModel& weights, uint32_t vocab) {
+    const bpe::Tokenizer tok(weights);
+    const size_t pool = 32 * kBlock;
+    const std::vector<Req> reqs{{prompt_of(3, 40, vocab), 12}};
+    const std::vector<Reply> ref = alone(on(weights, [] { return cpus(2); }, 8, 0, 0, 0, false, 2), tok, pool, reqs);
+    int plain = 0;
+    for (const int gives : {0, 1, 2, -1}) {
+        const std::string what = gives < 0 ? "a warm-up whose launch fails" : "a warm-up whose sums gave up " + std::to_string(gives) + " times";
+        SumFaults plan;
+        const Make make = on(weights, [&plan] {
+            std::vector<backend::BackendPtr> v;
+            for (size_t i = 0; i < 2; ++i) {
+                auto c = std::make_shared<GivingUp>();
+                c->set_threads(1);
+                c->plan = &plan;
+                v.push_back(c);
+            }
+            return v;
+        }, 8, 0, 0, 0, false, 2);
+        auto model = make(pool, kUbatch);
+        server::Scheduler sched(*model, tok, kSeqs, 64, 1);
+        const int joined = plan.joined;
+        plan.gives = std::max(gives, 0);
+        plan.fails = gives < 0;
+        std::thread runner([&] { sched.run(); });
+        std::string error;
+        Reply got;
+        try {
+            sched.warm();
+        } catch (const std::exception& e) {
+            error = e.what();
+        }
+        if (error.empty()) got = drain(*sched.submit(reqs[0].prompt, params_of(reqs[0])));
+        sched.stop();
+        runner.join();
+        if (gives < 0) {
+            require(error.find("warm-up request failed: a planted launch failed") != std::string::npos, what + " ended the start with \"" + error + "\"");
+            require(plan.joined == joined, what + " joined its group anew");
+            continue;
+        }
+        require(error.empty(), what + " ended the start: " + error);
+        require(!plan.gives, what + ": " + std::to_string(plan.gives) + " of them were not met");
+        // A group joined anew once gives up the second time as well, and then stays as it is.
+        if (!gives) plain = plan.joined - joined;
+        require(plan.joined - joined == plain + (gives ? 1 : 0), what + " joined its group " + std::to_string(plan.joined - joined) + " times, " + std::to_string(plain) + " without one");
+        same(ref[0], got, what + ", a request after it");
+        ++checks;
+    }
+}
+
 // A timed scheduler (serve --timing) on the CPU alone and split over two CPUs: stages on the host keep a time from the first pass on, every reply is its reply alone and the timing counts its rounds.
 void timed_cpu(const gguf::GGUFModel& weights, uint32_t vocab) {
     const bpe::Tokenizer tok(weights);
@@ -2453,6 +2555,7 @@ int main() {
         drafted_groups(served_hybrid(kHybridEven), (uint32_t)kHybridEven.vocab);
         chained_groups(served_hybrid(kHybridEven, true), (uint32_t)kHybridEven.vocab);
         timed_groups(served(kSplit), (uint32_t)kSplit.vocab);
+        warm_after_give_up(served(kSplit), (uint32_t)kSplit.vocab);
         timed_cpu(served(kSplit), (uint32_t)kSplit.vocab);
         recorded_stages(served(kSplit), (uint32_t)kSplit.vocab);
         made_and_destroyed(served(kSplit));

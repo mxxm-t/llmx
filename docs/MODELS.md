@@ -85,7 +85,7 @@ When a model does not fit, use a smaller type, add GPUs to `--device` ([Several 
 - **SenseNova-Loop-9B:** the GGUF files of `sensenova/SenseNova-Loop-9B-GGUF` run on the CPU; its safetensors directory does not load.
 - **Mistral 5 Nano and Flash (Preview):** ggml-org's MXFP4 files run: Nano's one file (`ggml-org/NemoChonk-Nano-95B-A7B-Preview-GGUF`) on the CPU and ROCm, and Flash's three shards (`ggml-org/NemoChonk-Flash-422B-A24B-Preview-GGUF`) on the CPU.
   Nano's file carries an MTP block, which drafts under `--drafter embedded` ([Faster replies](FASTER-REPLIES.md)).
-  A Vulkan device refuses the model at load: its layers need `delta_product`, which the Vulkan backend does not implement.
+  On Vulkan, Nano's file runs over four MI50s with the same greedy text as on ROCm, but far slower, and it is not yet held to its reference there.
 
 ## Weight types
 

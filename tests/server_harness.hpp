@@ -507,12 +507,17 @@ struct FailingCopies : backend::CpuBackend {
     }
 };
 
-// A CPU backend that runs `hook` whenever the model submits its work, which under the scheduler happens only inside a pass's stages, so a case acts in the scheduler's own thread while that pass is in flight.
-// As a `device` it says it is no CPU, as a backend of a split over devices does.
+// A CPU backend that runs `hook` whenever the model submits its work, which under the scheduler happens only inside a pass's stages, so a case acts while that pass is in flight.
+// It runs in the scheduler's own thread, or in the thread of a stage that has one, and only there may it wait for the scheduler.
 struct Hooked : backend::CpuBackend {
     std::function<void()> hook;
-    bool device = false;
+    bool device = false;   // it says it is no CPU, as a backend of a split over devices does
+    std::atomic<bool> computed{false};   // rows were normed since the hook last took it back, so the submit is a pass's and no copy's
     bool is_cpu() const override { return !device; }
+    void rms_norm_rows(backend::Slice dst, backend::CSlice src, backend::CSlice w, size_t rows, size_t n, size_t stride, float eps, backend::RowRuns runs = {}) override {
+        computed = true;
+        CpuBackend::rms_norm_rows(dst, src, w, rows, n, stride, eps, runs);
+    }
     backend::Ticket submit() override {
         if (hook) hook();
         return CpuBackend::submit();

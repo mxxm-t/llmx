@@ -798,6 +798,8 @@ void job_recalled(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, con
     options.keep = true;
     options.idle = std::chrono::hours(1);
     options.read_wait = std::chrono::seconds(60);
+    // A minute for the file of what the job read, where the server waits 15 s (kWaitBound): past it the other request takes that history's room and its rows are gone.
+    options.wait = std::chrono::seconds(60);
     options.fault = [gate](const char* step) {
         std::unique_lock<std::mutex> lk(gate->m);
         if (std::string(step) == "write") gate->cv.wait(lk, [&] { return !gate->held; });
@@ -810,20 +812,48 @@ void job_recalled(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, con
     auto model = make(1024, 16);
     server::Scheduler sched(*model, tok, 2, 64, 2, false, infer::Model::host_slab_bytes() - 1, nullptr, 0, true, options);
     std::atomic<bool> job{false}, sent{false};
-    std::atomic<size_t> encodes{0}, submits{0}, retired{0}, abandoned{0};
+    std::atomic<size_t> encodes{0}, formed{0}, last{0}, behind{0}, holds{0}, retired{0}, abandoned{0};
     std::shared_ptr<server::Request> b;
-    // The other request comes as the job's second slice is submitted, in flight behind the first; the work before the image's encode is the copy the job starts from.
+    // The first stage runs on the scheduler's thread, so nothing here may wait: it counts the job's slices.
     devices[0]->hook = [&] {
-        if (!job || !encodes || ++submits != 2) return;
-        b = sched.submit(other.prompt, params_of(other));
-        sent = true;
+        if (devices[0]->computed.exchange(false) && job) ++formed;
+    };
+    // Ends once `done`, once the scheduler holds the stages past `since`, by `until`, or with the case.
+    const auto stay = [&](size_t since, server::Request::Clock::time_point until, const std::function<bool()>& done) {
+        while (!done() && sched.stats().holds == since && server::Request::Clock::now() < until) {
+            std::unique_lock<std::mutex> lk(gate->m);
+            if (gate->cv.wait_for(lk, std::chrono::milliseconds(1), [&] { return !gate->held; })) return;
+        }
+    };
+    std::thread::id main_loop;
+    // The last stage has a thread of its own while two slices are in flight, and there the oldest, with another behind it, sends the other request, so the scheduler meets it as that slice retires.
+    // A slice stays up to a second to be that one, and the one behind it until the scheduler holds the stages to call the job back.
+    devices[1]->hook = [&] {
+        if (!devices[1]->computed.exchange(false) || !job) return;
+        const size_t slice = ++last;
+        if (std::this_thread::get_id() == main_loop) return;
+        const auto now = server::Request::Clock::now();
+        if (!sent) {
+            const auto oldest = [&] { return retired + 1 == slice && formed > slice; };
+            stay(sched.stats().holds, now + std::chrono::seconds(1), oldest);
+            if (!oldest()) return;
+            holds = sched.stats().holds;
+            behind = slice + 1;
+            b = sched.submit(other.prompt, params_of(other));
+            sent = true;
+        } else if (slice == behind) {
+            stay(holds, now + std::chrono::minutes(2), [] { return false; });
+        }
     };
     sched.on_retire = [&](const server::Scheduler::Retired& t) {
         if (!job) return;
         ++retired;
-        if (t.from[0] + t.rows[0] == 6 * kBlock) abandoned = submits - retired;
+        if (t.from[0] + t.rows[0] == 6 * kBlock) abandoned = formed - retired;
     };
-    std::thread runner([&] { sched.run(); });
+    std::thread runner([&] {
+        main_loop = std::this_thread::get_id();
+        sched.run();
+    });
     const auto count = [&](server::Move k) { return sched.stats().moves[(size_t)k]; };
     std::vector<Reply> got;
     Req next = turn;
@@ -839,6 +869,7 @@ void job_recalled(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, con
         job = true;
         sched.follow(h, next.prompt, true);
         within_a_minute([&] { return sent.load(); }, what + ": the other request sent");
+        within_a_minute([&] { return sched.stats().holds > holds; }, what + ": the job called back");
         within_a_minute([&] { return count(server::Move::job_done) + count(server::Move::job_gave_way) >= 1; }, what + ": the job ended or gave way");
         job = false;
         let_go();
@@ -862,7 +893,8 @@ void job_recalled(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, con
     // A state goes back to the block the job started from, so the image is encoded again; without one the history keeps the first slice, and the image that began there keeps its rows.
     const size_t encoded = lost ? 2 : 1;
     require(reused == 6 * kBlock && abandoned == 1 && encodes == encoded, what + ": the next turn reused " + std::to_string(reused) + " tokens, " + std::to_string(abandoned.load()) + " slices were called back and the job's image was encoded " +
-                                                                              std::to_string(encodes.load()) + " times, against " + std::to_string(6 * kBlock) + ", 1 and " + std::to_string(encoded));
+                                                                              std::to_string(encodes.load()) + " times, against " + std::to_string(6 * kBlock) + ", 1 and " + std::to_string(encoded) +
+                                                                              "; " + std::to_string(count(server::Move::job_done)) + " jobs ended and " + std::to_string(count(server::Move::job_gave_way)) + " gave way");
 }
 
 enum class Fault { once, rounds, passes };

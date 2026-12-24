@@ -90,10 +90,19 @@ struct Tier : backend::ExpertTier {
 constexpr size_t kExperts = 16;
 constexpr size_t kStride[3] = {4096, 4096, 8192};
 
+// Writes a check's file and refuses one that is not whole, as on a full disk, where a read past what was written would fail in its place.
+void write_file(const std::filesystem::path& path, const std::vector<uint8_t>& bytes) {
+    std::ofstream out(path, std::ios::binary);
+    out.write((const char*)bytes.data(), (std::streamsize)bytes.size());
+    out.close();
+    if (!out) throw std::runtime_error("cannot write the whole of " + path.u8string());
+}
+
 // The file: two regions of three stacks of kExperts experts each, the second holding other bytes, so a pull whose source points at it shows whether the file was read.
 struct Fixture {
     std::filesystem::path path;
     std::vector<uint8_t> bytes;
+    std::shared_ptr<const format::FileReader> file;   // open for as long as any tier may still read ahead from it
     uint64_t at(int region, int i) const {
         uint64_t a = uint64_t(region) * kExperts * (kStride[0] + kStride[1] + kStride[2]);
         for (int j = 0; j < i; ++j) a += kExperts * kStride[j];
@@ -108,7 +117,8 @@ Fixture make_file(const std::filesystem::path& dir) {
     f.bytes.resize(2 * kExperts * (kStride[0] + kStride[1] + kStride[2]));
     uint32_t x = 20261217;
     for (uint8_t& b : f.bytes) x = x * 1664525u + 1013904223u, b = uint8_t(x >> 24);
-    std::ofstream(f.path, std::ios::binary).write((const char*)f.bytes.data(), (std::streamsize)f.bytes.size());
+    write_file(f.path, f.bytes);
+    f.file = std::make_shared<const format::FileReader>(f.path.u8string());
     return f;
 }
 
@@ -128,7 +138,7 @@ bool place(Tier& tier, backend::Backend& dev) {
 
 struct Reader {
     const Fixture& f;
-    format::FileReader file;
+    const format::FileReader& file;
     Tier* tier;
     backend::Backend* back = nullptr;  // the device whose pull reads pinned frames in place, or none
     size_t base = 0;                   // the ring entry of a wave's first pull
@@ -139,7 +149,7 @@ struct Reader {
     Ring::Paths paths;
     uint64_t pulls = 0;             // pulls of the waves that succeeded
     std::vector<uint32_t> words;    // the last wave's entry words
-    Reader(const Fixture& fx, Tier* t) : f(fx), file(fx.path.u8string()), tier(t) {
+    Reader(const Fixture& fx, Tier* t) : f(fx), file(*fx.file), tier(t) {
         for (int i = 0; i < 3; ++i) ring[i].assign((Ring::kMaxHalf + 8) * kStride[i], 0);
     }
     Ring::Source source(int region, bool one_row, uint32_t layer = 0, uint64_t pass = 0, bool last = false) {
@@ -3868,7 +3878,7 @@ void landing_joins_part_of_a_guess(const std::filesystem::path& dir, bool flying
     uint32_t x = 7;
     for (uint8_t& b : bytes) x = x * 1664525u + 1013904223u, b = uint8_t(x >> 24);
     const std::filesystem::path path = dir / "wide.bin";
-    std::ofstream(path, std::ios::binary).write((const char*)bytes.data(), (std::streamsize)bytes.size());
+    write_file(path, bytes);
     const uint64_t at[3] = {0, 2 * kWide[0], 2 * (kWide[0] + kWide[1])};
     LandBackend dev;
     format::FileReader file(path.u8string());
@@ -3964,7 +3974,7 @@ void joined_read_lands_by_stack(const std::filesystem::path& dir, bool fails) {
     uint32_t x = 11;
     for (uint8_t& b : bytes) x = x * 1664525u + 1013904223u, b = uint8_t(x >> 24);
     const std::filesystem::path path = dir / "joined.bin";
-    std::ofstream(path, std::ios::binary).write((const char*)bytes.data(), (std::streamsize)bytes.size());
+    write_file(path, bytes);
     const uint64_t at[3] = {0, 3 * kWide, 6 * kWide}, ahead[3] = {0, 3 * kWide, (fails ? 9 : 6) * kWide};
     size_t by_stack = 0;
     for (int run = 0; run < 200 && !by_stack; ++run) {
@@ -4025,7 +4035,8 @@ void joined_read_lands_by_stack(const std::filesystem::path& dir, bool fails) {
             if (counts.land_early > 3 && !dev.waits) fault = "a frame was given up while copies of it were under way";
             if (dev.waits && !dev.idle() && tier.warm(0, 0)) fault = "a frame was free while copies of it were under way";
         }
-        while (GuessRing::ticket(w) != seq)
+        // A failed wave ends too, with a ticket above its own.
+        while (GuessRing::ticket(w) < seq)
             if (!dev.idle()) dev.arrive();
         ring->drain();
         require(fault.empty(), fault);
@@ -5008,7 +5019,7 @@ struct Overlap {
     LandDevice dev;
     format::ReadQueue q;
     Tier tier;
-    format::FileReader file;
+    const format::FileReader& file;
     backend::ExpertSlots::RingCounts counts;
     backend::ExpertSlots slots;
     backend::BufferPtr dst[3];
@@ -5019,7 +5030,7 @@ struct Overlap {
     std::condition_variable cv;
     bool holding[format::ReadQueue::kClasses] = {}, held[format::ReadQueue::kClasses] = {};
     std::vector<std::pair<format::ReadQueue::Id, std::vector<uint8_t>>> holds;   // each held read with its bytes
-    Overlap(const Fixture& fx, size_t n_slots, size_t frames, size_t half, size_t demand = 1, size_t prompt = 1) : f(fx), q(demand, prompt, format::ReadQueue::kPiece, true, 1), tier(kStride[0] + kStride[1] + kStride[2], 2 * kExperts, 0, [frames] { return std::optional<size_t>(frames * frame()); }, q), file(fx.path.u8string()), ring(dev, half, kStride), x((uint32_t*)const_cast<void*>(ring.exchange_buffer().host_ptr())) {
+    Overlap(const Fixture& fx, size_t n_slots, size_t frames, size_t half, size_t demand = 1, size_t prompt = 1) : f(fx), q(demand, prompt, format::ReadQueue::kPiece, true, 1), tier(kStride[0] + kStride[1] + kStride[2], 2 * kExperts, 0, [frames] { return std::optional<size_t>(frames * frame()); }, q), file(*fx.file), ring(dev, half, kStride), x((uint32_t*)const_cast<void*>(ring.exchange_buffer().host_ptr())) {
         dev.words = true;
         tier.add_layer(kExperts, n_slots, kStride, {}, {});
         slots.slots = n_slots, slots.n_expert = kExperts;

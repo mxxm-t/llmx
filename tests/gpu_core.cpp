@@ -1579,6 +1579,17 @@ void land_checks(Require require) {
         fake.shared_engine = false;
         require(fake.engines_held == held, "a backend kept its engine past its end");
     }
+    // A piece may read the buffer its call's word stands in, which no registration covers, and nothing past that buffer or in another one.
+    {
+        Rig r(frame, kBytes);
+        const BufferPtr other = r.core->alloc(64, Memory::host_coherent);
+        uint8_t* const own = (uint8_t*)const_cast<void*>(r.words->host_ptr());
+        for (size_t i = 16; i < 64; ++i) own[i] = uint8_t(3 * i);
+        const auto read = [&](const void* from, size_t n) { return Backend::Piece{from, r.stage.get(), 32, n, r.words}; };
+        require(r.land({r.piece(frame, 0, 16), read(own + 20, 44)}, 1) && pump_until([&] { return r.word() == 1; }), "a piece that reads the buffer of its call's word does not land");
+        require(!std::memcmp(r.staged(), frame, 16) && !std::memcmp(r.staged() + 32, own + 20, 44), "a piece from the buffer of its call's word left other bytes");
+        require(!r.land({read(own + 20, 48)}, 2) && !r.land({read(other->host_ptr(), 16)}, 2) && r.word() == 1, "a piece past the buffer of its call's word, or in another pinned one, was taken");
+    }
     // A word comes by a copy, never a kernel; past a block of calls under way another block of slots is made, and where the host refuses one the call is refused as room.
     {
         Rig r(frame, kBytes);

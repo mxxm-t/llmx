@@ -4597,7 +4597,9 @@ void landing_joins_part_of_a_guess(const std::filesystem::path& dir, bool flying
     size_t landed = 0;
     if (!refuse) {
         std::lock_guard<std::mutex> lock(dev.m);
-        for (const auto& p : dev.flying.back().pieces) landed += p.bytes;
+        // The words, read from the exchange, are none of the expert's bytes.
+        const uint8_t* const own = (const uint8_t*)ring->exchange_buffer().host_ptr();
+        for (const auto& p : dev.flying.back().pieces) landed += (const uint8_t*)p.from >= own && (const uint8_t*)p.from < own + ring->exchange_buffer().size() ? 0 : p.bytes;
     }
     require(refuse || ticket() != seq, "a wave's ticket came before its landing");
     while (!dev.idle()) dev.arrive();
@@ -5442,14 +5444,21 @@ struct LandDevice final : backend::CpuBackend {
         lock.unlock();
         return (answer && answer()) || more;
     }
-    size_t bytes = 0;   // of land()'s pieces
+    size_t bytes = 0;   // of land()'s pieces, without the words' below
+    // The pieces that copied a wave's words, each read from the buffer its call's ticket stands in, and the last one.
+    size_t tolds = 0;
+    Piece told{};
     bool land(const Piece* p, size_t n, backend::Ticket, backend::Buffer& to, size_t at, uint64_t value) override {
         ++calls;
         if (look) look();
         if (refuse) return false;
-        for (size_t i = 0; i < n; ++i) bytes += p[i].bytes;
-        for (size_t i = 0; i < n; ++i, ++landed)
+        const uint8_t* const own = (const uint8_t*)to.host_ptr();
+        for (size_t i = 0; i < n; ++i) {
             if (!p[i].hold) throw std::runtime_error("a landing names a frame without its registration");
+            if ((const uint8_t*)p[i].from < own || (const uint8_t*)p[i].from >= own + to.size()) bytes += p[i].bytes, ++landed;
+            else if (i + 1 != n) throw std::runtime_error("a wave's words are copied before the last of its pieces");
+            else told = p[i], ++tolds;
+        }
         std::atomic<uint64_t>* const word = reinterpret_cast<std::atomic<uint64_t>*>((uint8_t*)const_cast<void*>(to.host_ptr()) + at);
         const auto copy = [this, pieces = std::vector<Piece>(p, p + n), word, value] {
             if (slow.count()) std::this_thread::sleep_for(slow);
@@ -5516,11 +5525,13 @@ void ring_lands_frames(const Fixture& f) {
         return true;
     };
     bool whole = true;  // every landed pull's bytes were in its slot as its wave's ticket came
+    bool worded = true;  // and its half's words in device memory, which no other wave's copy touches
     // With `pull` the pulls landing left are copied as the device's kernel would; a wave that `fails` has its ticket marked (Backend::kLandFailed).
     const auto wave = [&](std::initializer_list<std::pair<uint32_t, uint32_t>> pulls, bool land, bool pull = false, bool fails = false) -> uint32_t* {
         const uint64_t seq = ring.next();
         uint32_t* const w = x + ring.half_at(seq);
         size_t n = 0;
+        const size_t tolds = dev.tolds;
         for (const auto& [slot, e] : pulls) w[Ring::kPairs + 2 * n] = slot << 16 | e, w[Ring::kPairs + 2 * n++ + 1] = 1;
         w[Ring::kPulls] = uint32_t(n), w[Ring::kTag] = uint32_t(seq);
         tier.tick(Tier::kPick);
@@ -5529,6 +5540,11 @@ void ring_lands_frames(const Fixture& f) {
         while (reinterpret_cast<const std::atomic<uint64_t>*>(w)->load(std::memory_order_acquire) != (seq | (fails ? backend::Backend::kLandFailed : 0)))
             if (std::chrono::steady_clock::now() > until) throw std::runtime_error("the ring's reader did not fill a wave");
         for (size_t p = 0; p < n; ++p) whole = whole && (w[Ring::kPairs + 2 * p + 1] != Ring::kLanded || in_slot(w[Ring::kPairs + 2 * p] >> 16, w[Ring::kPairs + 2 * p] & 0xffff));
+        bool landed = false;
+        for (size_t p = 0; p < n; ++p) landed = landed || w[Ring::kPairs + 2 * p + 1] == Ring::kLanded;
+        const size_t words = (Ring::staged(ring.half()) + 1 - Ring::kPulls) * sizeof(uint32_t);
+        worded = worded && dev.tolds == tolds + landed && (!landed || (dev.told.bytes == words && dev.told.dst_off == (ring.half_at(seq) + Ring::kPulls) * sizeof(uint32_t) &&
+                                                                       !std::memcmp((const uint8_t*)dev.told.dst->host_ptr() + dev.told.dst_off, w + Ring::kPulls, words)));
         for (size_t p = 0; p < n && pull; ++p) {
             const uint32_t at = w[Ring::kPairs + 2 * p + 1], slot = w[Ring::kPairs + 2 * p] >> 16;
             for (int i = 0; i < 3 && at != Ring::kLanded; ++i)
@@ -5548,6 +5564,7 @@ void ring_lands_frames(const Fixture& f) {
     const uint32_t* w = wave({{4, 3}, {5, 5}}, true);
     require(told == 2, "a wave's ticket could come before its counts");
     require(dev.calls == 1 && dev.landed == 6 && counts.landed == 2 && in_slot(4, 3) && in_slot(5, 5), "a wave's registered frames were not landed whole in their slots");
+    require(dev.tolds == 1 && worded, "a landed wave's words were not in device memory as its ticket came");
     require(w[Ring::kPairs + 1] == Ring::kLanded && w[Ring::kPairs + 3] == Ring::kLanded && counts.in_frame == early, "a landed pull was left to the device's pull too, or counted on two paths");
     // A pull with no registered frame beside one that has: its ring entry is whole before the landing's word can let the pull go.
     dev.pins.pins.refuse = true;
@@ -5591,13 +5608,14 @@ void ring_lands_frames(const Fixture& f) {
     wave({{4, 12}}, true, true);
     require(counts.landed == 5 && in_slot(4, 12), "an expert copied back before a landing over its slot came back with other bytes");
     require(whole, "a landed pull's bytes were not in its slot as the ticket came");
+    require(worded, "a landed wave's words were not in device memory as its ticket came, or a wave left to the pull copied its own");
     // The ring starts over from seq 1 with its words zeroed, and the first wave of each half lands again.
     s.back = nullptr;
     ring.reset();
     for (const uint32_t slot : {6u, 7u}) {
         const uint64_t had = counts.landed;
         wave({{slot, 12}}, true, true);
-        require(counts.landed == had + 1 && in_slot(slot, 12), "a wave after the ring started over was not landed");
+        require(counts.landed == had + 1 && in_slot(slot, 12) && worded, "a wave after the ring started over was not landed, or its words were not");
     }
 #if !defined(_WIN32)
     // A wave whose file is cut short under its reader fails while a frame in memory is landing: it gives the frame back, and then its ticket, only once that copy has ended.
@@ -5904,9 +5922,9 @@ void next_wave_lands_beside_a_read(const Fixture& f) {
             o.ring.drain();
             require(o.in_slot(4, 1) && o.in_slot(2, 3) && o.in_slot(3, 4), "queued copies left other bytes in their slots");
             require(!o.dev.sends(), "a wave ended with a copy that still sends");
-            // The wave that read lands its one expert; one whose queued copies took all lands a stack again, for its ticket's word.
+            // The wave that read lands its one expert, and the other only what its queued copies had not sent.
             const size_t rest = o.dev.bytes - before - both / 2, left = both - o.dev.sent;
-            require(left ? rest == left : rest <= kStride[0], "bytes a queued copy had sent landed again, or some never did");
+            require(rest == left, "bytes a queued copy had sent landed again, or some never did");
         }
 }
 

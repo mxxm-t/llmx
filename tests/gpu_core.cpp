@@ -43,7 +43,7 @@ struct GroupLaunch {
     unsigned blocks = 0;
     int* stream = nullptr;
     std::vector<uint8_t> args;
-    unsigned threads = 0;
+    unsigned threads = 0, rows = 0;   // its block's threads and its blocks down, a prompt tile's blocks of rows
 };
 
 // What the fake has handed out and not yet taken back, each kind counted, and calls a test makes fail.
@@ -286,6 +286,13 @@ struct FakeApi {
     // A set with the tile's code object alone, so a test can refuse it.
     struct KernelSet : NoKernelSet {
         static constexpr const unsigned char* tile_module = tile_image;
+        // A prompt tile's call as its launch's arguments hold it: each projection's outputs and first block, and the rows.
+        template <class B>
+        static auto tile_call(const std::vector<uint8_t>& args) {
+            typename B::TileCall c{};
+            if (args.size() >= sizeof(c)) std::memcpy(&c, args.data(), sizeof(c));
+            return c;
+        }
     };
 
     static Device device(int index) {
@@ -599,12 +606,16 @@ struct FakeApi {
         return kSuccess;
     }
     static inline const char* missing = nullptr;
+    // Set by the check that plays one kind of module whole: whether it lacks a kernel, in place of the rules below, and the kernels its last backend found.
+    static inline bool (*lacks)(const std::string&) = nullptr;
+    static inline std::set<std::string> found;
     // Its modules lack the K-quants' tall tensor-core tiles, as HIP's do (GPU_IMMA8 in kernels/port.h).
     // A function is its name's copy for its module's device, and as under HIP only a thread whose current device is that one may launch it or build a run of it.
     static Error module_function(Function* f, Module m, const char* name) {
         if (missing && !std::strcmp(missing, name)) return kNoBinary;
         if (!fake.q51_stream && !std::strcmp(name, "llmx_q5_1_routed_stream16")) return kRefused;
-        if (std::strstr(name, "_k_tile8_tall") || std::strstr(name, "_k_tile8_square")) return kRefused;
+        if (lacks ? lacks(name) : std::strstr(name, "_k_tile8_tall") || std::strstr(name, "_k_tile8_square")) return kRefused;
+        if (lacks) found.insert(name);
         std::lock_guard<std::mutex> lock(fake.functions_m);
         *f = fake.functions[*m].insert(name).first->c_str();
         return kSuccess;
@@ -625,7 +636,7 @@ struct FakeApi {
         *blocks = 4;
         return kSuccess;
     }
-    static Error launch(Function f, unsigned gx, unsigned, unsigned, unsigned threads, unsigned, Stream s, void* args, size_t size) {
+    static Error launch(Function f, unsigned gx, unsigned gy, unsigned, unsigned threads, unsigned, Stream s, void* args, size_t size) {
         if (fake.refuse_launch || (fake.refuse_lend && std::string(f) == "llmx_expert_lend") || elsewhere(f)) return kRefused;
         ++fake.launches;
         // The copy kernel moves its bytes in the stream's order, from device-reachable memory only (Args: destination, source, bytes).
@@ -696,7 +707,7 @@ struct FakeApi {
             host_store(p->fault, 1u);
             --fake.sums_lost;
         }
-        if (fake.watching) fake.watched.push_back({name, gx, s, std::vector<uint8_t>((uint8_t*)args, (uint8_t*)args + size), threads});
+        if (fake.watching) fake.watched.push_back({name, gx, s, std::vector<uint8_t>((uint8_t*)args, (uint8_t*)args + size), threads, gy});
         if (fake.sum_width && (name == "llmx_group_sum" || name == "llmx_group_shares" || name == "llmx_group_chain" || name == "llmx_group_take")) ++fake.sum_parts;
         return kSuccess;
     }
@@ -4039,6 +4050,147 @@ int main(int argc, char** argv) {
         takes("three int8 calls of 2048 of a group", 3, Dtype::int8, "rows_pair:2", "llmx_q8_0_half8_1h2_list", "llmx_q8_0_half8_1");
         takes("four int8 calls of 2048 of a group", 4, Dtype::int8, "rows_pair:2", "llmx_q8_0_half8_1h2_list", "llmx_q8_0_half8_1");
         takes("two 16-bit calls of 2048 of a group", 2, Dtype::f16, "rows_pair:4", "llmx_q8_0_rows16_1_pair", "llmx_q8_0_rows16_1");
+    }
+    {
+        // The 16-bit Q8_0 prompt tile's workgroups hold every output of every projection whichever build runs: 64 outputs each on the byte planes' and the generic tile, 128 on the tall builds and the gfx12 matrix tile.
+        // The module lacks the matrix unit's build, as CUDA's do, or the byte planes' and with them their plan row, as HIP's do.
+        const size_t nin = 512, rows = 40, outs[3] = {1024, 192, 40};
+        const auto ran = [&](const char* lacks, unsigned units, size_t nproj, bool generic) {
+            fake.wave = 32, fake.units = units;
+            FakeApi::missing = lacks;
+            auto core = make_core();
+            FakeApi::missing = nullptr;
+            fake.units = 4;
+            Backend& b = *core;
+            b.generic_kernels(generic);
+            const BufferPtr w = b.alloc(quant::row_bytes(quant::GGML_TYPE_Q8_0, nin, outs[0]), Memory::device), x = b.alloc(rows * nin * sizeof(float), Memory::device);
+            std::vector<BufferPtr> y;
+            std::vector<Projection> p;
+            for (size_t i = 0; i < 3; ++i) {
+                y.push_back(b.alloc(rows * outs[i] * sizeof(float), Memory::device));
+                p.push_back(Projection{{quant::GGML_TYPE_Q8_0, {w.get(), 0}}, {y[i].get(), 0}, outs[i]});
+            }
+            const RowRun run{rows, rows};
+            b.wait(b.submit());
+            fake.watched.clear();
+            fake.watching = true;
+            if (nproj == 1) b.matmul_group({p[0]}, {x.get(), 0}, nin, rows, {&run, 1}, Dtype::f16);
+            else b.matmul_group({p[0], p[1], p[2]}, {x.get(), 0}, nin, rows, {&run, 1}, Dtype::f16);
+            b.wait(b.submit());
+            fake.watching = false;
+            std::string got;
+            for (const GroupLaunch& l : fake.watched)
+                if (l.name.find("_tile16") != std::string::npos) got += l.name + " x " + std::to_string(l.blocks) + " ";
+            return got;
+        };
+        const auto takes = [&](const std::string& what, const char* lacks, unsigned units, bool generic, const std::string& kernel, size_t per) {
+            for (const size_t nproj : {size_t(1), size_t(3)}) {
+                size_t groups = 0;
+                for (size_t i = 0; i < nproj; ++i) groups += (outs[i] + per - 1) / per;
+                const std::string got = ran(lacks, units, nproj, generic), want = kernel + " x " + std::to_string(groups) + " ";
+                require(got == want, what + " of " + std::to_string(nproj) + " projections launches " + want + "for its outputs, not " + got);
+            }
+        };
+        const char* const cuda = "llmx_q8_0_tile16_mat";
+        const char* const hip = "llmx_q8_0_tile16_mma";
+        takes("a 16-bit Q8_0 prompt on byte planes under the tall fill", cuda, 82, false, "llmx_q8_0_tile16_mma", 64);
+        takes("a 16-bit Q8_0 prompt on byte planes past the tall fill", cuda, 4, false, "llmx_q8_0_tile16_mma_tall", 128);
+        takes("a 16-bit Q8_0 prompt on the matrix unit", hip, 82, false, "llmx_q8_0_tile16_mat", 128);
+        takes("a 16-bit Q8_0 prompt in a module of both", nullptr, 82, false, "llmx_q8_0_tile16_mat", 128);
+        takes("a 16-bit Q8_0 prompt under --kernels generic below the tall fill", cuda, 82, true, "llmx_q8_0_tile16", 64);
+        takes("a 16-bit Q8_0 prompt under --kernels generic past the tall fill", cuda, 4, true, "llmx_q8_0_tile16_tall", 128);
+    }
+    {
+        // Every prompt tile's launch holds each output and row its call names, for every weight type, class and module, at the outputs and rows a block of that kernel writes (kernels/int16.gpu).
+        // The grids stand here beside the kernels' own, the longest name first, so a launch counted for another build's block fails, and so does a prompt tile of the module that no call launched; the gfx906 set's tiles are in none of these.
+        struct Grid { const char* ends; size_t outs, rows; };
+        static constexpr Grid grids[] = {{"_tile16_mma_tall", 128, 64}, {"q8_0_tile16_mat", 128, 64}, {"q4_k_tile16_mat", 64, 64}, {"_tile16_mma", 64, 64}, {"_tile8_square", 128, 128}, {"_tile16_tall", 128, 64},
+                        {"_tile8_tall", 128, 64}, {"_f16_tile_tall", 128, 64}, {"_tile16", 64, 64}, {"_tile8", 64, 64}, {"_bf16_tile_bf16", 64, 64}, {"_bf16_tile_wide", 64, 64}, {"_tile", 64, 64}};
+        const auto grid_of = [&](const std::string& n) -> const Grid* {
+            for (const Grid& g : grids)
+                if (const size_t l = std::strlen(g.ends); n.size() > l && !n.compare(n.size() - l, l, g.ends)) return &g;
+            return nullptr;
+        };
+        const size_t shapes[3][3] = {{40, 0, 0}, {1000, 0, 0}, {1024, 192, 40}};
+        size_t tiles = 0;
+        const auto has = [](const std::string& n, const char* part) { return n.find(part) != std::string::npos; };
+        struct Kind { const char* name; bool (*lacks)(const std::string&); };
+        static constexpr auto tensor = [](const std::string& n) { return n.find("_tile16_mma") != std::string::npos || n.find("_k_tile8_tall") != std::string::npos || n.find("_k_tile8_square") != std::string::npos || n == "llmx_bf16_tile" || n == "llmx_bf16_tile_bf16"; };
+        static constexpr auto matrix = [](const std::string& n) { return n.find("_tile16_mat") != std::string::npos; };
+        const Kind kinds[] = {{"CUDA", [](const std::string& n) { return matrix(n); }}, {"HIP", [](const std::string& n) { return tensor(n) || matrix(n); }}, {"gfx12", [](const std::string& n) { return tensor(n); }}};
+        for (const Kind& kind : kinds) {
+            std::set<std::string> ran;
+            FakeApi::found.clear();
+            for (const unsigned units : {4u, 82u}) {
+                fake.wave = 32, fake.units = units;
+                FakeApi::lacks = kind.lacks;
+                auto core = make_core();
+                FakeApi::lacks = nullptr;
+                Backend& b = *core;
+                for (uint32_t type = 0; type < 64; ++type) {
+                    if (!b.supports_type(type)) continue;
+                    for (const Dtype dtype : {Dtype::f16, Dtype::bf16, Dtype::int8})
+                        for (const size_t nin : {size_t(512), size_t(4096)})
+                            for (const auto& outs : shapes)
+                                for (const size_t rows : {size_t(33), size_t(200)})
+                                    for (const int mode : {0, 1, 2}) {   // the default, --kernels generic and --numerics relaxed
+                                        b.generic_kernels(mode == 1), b.relaxed_numerics(mode == 2);
+                                        const BufferPtr w = b.alloc(quant::row_bytes(type, nin) * 1024, Memory::device), x = b.alloc(rows * nin * sizeof(float), Memory::device);
+                                        const BufferPtr f = b.alloc(1024 * nin / 128 * sizeof(float), Memory::device);
+                                        std::vector<BufferPtr> y;
+                                        std::vector<Projection> p;
+                                        size_t asked = 0;
+                                        for (const size_t n : outs) {
+                                            if (!n) continue;
+                                            y.push_back(b.alloc(rows * n * sizeof(float), Memory::device));
+                                            WeightView v{type, {w.get(), 0}};
+                                            if (type == quant::GGML_TYPE_NVFP4) v.scales = {f.get(), 0}, v.scale_count = 1;
+                                            if (type == quant::GGML_TYPE_F8_E4M3) v.scales = {f.get(), 0}, v.scale_count = n * nin / 128;
+                                            v.wide = true;
+                                            p.push_back(Projection{v, {y.back().get(), 0}, n});
+                                            asked += n;
+                                        }
+                                        const RowRun run{rows, rows};
+                                        b.wait(b.submit());
+                                        fake.watched.clear();
+                                        fake.watching = true;
+                                        if (p.size() == 1) b.matmul_group({p[0]}, {x.get(), 0}, nin, rows, {&run, 1}, dtype);
+                                        else b.matmul_group({p[0], p[1], p[2]}, {x.get(), 0}, nin, rows, {&run, 1}, dtype);
+                                        b.wait(b.submit());
+                                        fake.watching = false;
+                                        size_t held = 0;
+                                        for (const GroupLaunch& l : fake.watched) {
+                                            const Grid* g = l.name.find("_tile") == std::string::npos || l.name.find("_tile_reduce") != std::string::npos ? nullptr : grid_of(l.name);
+                                            if (!g) {
+                                                require(l.name.find("_tile") == std::string::npos || l.name.find("_tile_reduce") != std::string::npos, "the prompt tile " + l.name + " has no grid here");
+                                                continue;
+                                            }
+                                            const auto c = FakeApi::KernelSet::tile_call<GpuBackend<FakeApi>>(l.args);
+                                            size_t blocks = 0;
+                                            bool starts = c.nproj > 0 && c.nproj <= p.size();
+                                            for (unsigned i = 0; starts && i < c.nproj; ++i) starts = c.start[i] == blocks, blocks += (size_t(c.nout[i]) + g->outs - 1) / g->outs;
+                                            for (unsigned i = 0; i < c.nproj && i < p.size(); ++i) held += size_t(c.nout[i]);
+                                            require(starts && l.blocks == blocks && c.nrows == rows && l.rows == (rows + g->rows - 1) / g->rows,
+                                                    l.name + " of " + std::to_string(c.nproj) + " projections, " + std::to_string(outs[0]) + " outputs first, and " + std::to_string(rows) + " rows launches " + std::to_string(blocks) + " blocks by " +
+                                                        std::to_string((rows + g->rows - 1) / g->rows) + ", not " + std::to_string(l.blocks) + " by " + std::to_string(l.rows));
+                                            ran.insert(l.name);
+                                            ++tiles;
+                                        }
+                                        require(!held || held == asked, "the prompt tiles of type " + std::to_string(type) + " hold " + std::to_string(held) + " of the call's " + std::to_string(asked) + " outputs");
+                                    }
+                }
+            }
+            // Not a plain prompt product's: the routed tiles, other ops' and packs, the lt8 tile, which only a repacked matrix takes, and BF16's stand-in beside the BF16 tile it stands in for.
+            const auto other = [&](const std::string& k) {
+                for (const char* part : {"_routed_", "_attention_", "_scores_", "_sparse_", "_pack_", "_q4_kt_"})
+                    if (has(k, part)) return true;
+                return has(k, "_bf16_tile_wide") && FakeApi::found.count("llmx_bf16_tile");
+            };
+            for (const std::string& k : FakeApi::found)
+                if (grid_of(k) && !other(k)) require(ran.count(k) != 0, "a call launches the " + std::string(kind.name) + " module's prompt tile " + k);
+        }
+        fake.units = 4;
+        std::printf("prompt tile grids: %zu launches\n", tiles);
     }
     {
         // In a group the profile's held builds push, a one-shot sum of the rows a held int8 Q8_0 launch wrote last is its walking build under rows_push:0 on every member.

@@ -1290,6 +1290,13 @@ inline void delta_step_row_bits(Backend& g, const DeviceCaps& caps, const Launch
 inline void delta_step_bits(Backend& g, const DeviceCaps& caps, const Launches& launches, const Require& require) {
     using namespace backend;
     const auto same = [](const std::vector<float>& a, const std::vector<float>& b) { return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0; };
+    // Requires the base's bits, and where they differ says at which value first, the step's against the base's.
+    const auto equal = [&](const std::vector<float>& base, const std::vector<float>& step, const std::string& what) {
+        size_t n = 0;
+        while (n < std::min(base.size(), step.size()) && std::memcmp(&base[n], &step[n], sizeof(float)) == 0) ++n;
+        const bool ok = same(base, step);
+        require(ok, ok ? what : what + "; value " + std::to_string(n) + " of " + std::to_string(base.size()) + " differs first, " + std::to_string(step[n]) + " against " + std::to_string(base[n]));
+    };
     const auto throws = [](const std::function<void()>& f) {
         try {
             f();
@@ -1400,12 +1407,12 @@ inline void delta_step_bits(Backend& g, const DeviceCaps& caps, const Launches& 
                         std::string(holds && row ? "one-row views at 128 wide heads take llmx_delta_step_row, or llmx_delta_step_row_occ2 where their heads pass the compute units, " : "a step outside the row kernel's shape does not launch it, ") + at);
                 require(fused.count("llmx_delta_step_split") == (holds && split ? 1u : 0u), std::string(holds && split ? "multi-row steps under half the compute units at vd >= 64 take llmx_delta_step_split, " : "a step outside the split kernel's shape does not launch it, ") + at);
                 if (holds) require(!fused.count("llmx_gated_delta_rule_short") && !fused.count("llmx_causal_conv_silu") && !fused.count("llmx_gated_rms_norm"), "the fused step runs no chain op, " + at);
-                require(same(read(g, *arm[0].raw, rows * C), read(g, *arm[1].raw, rows * C)), "the qkv rows are the base's, " + at);
-                require(same(read(g, *arm[0].gate, rows * V), read(g, *arm[1].gate, rows * V)), "the gate rows are the base's, " + at);
-                require(same(read(g, *arm[0].ab, 2 * rows * sp.hv), read(g, *arm[1].ab, 2 * rows * sp.hv)), "alpha and beta are the base's, " + at);
-                require(same(read(g, *arm[0].out, rows * V), read(g, *arm[1].out, rows * V)), "the output is the base's, " + at);
-                require(same(read(g, *arm[0].y, rows * 64), read(g, *arm[1].y, rows * 64)), "the product of the output is the base's, " + at);
-                require(same(read(g, arm[0].st->layer(0), state.size()), read(g, arm[1].st->layer(0), state.size())), "every state slot is the base's, " + at);
+                equal(read(g, *arm[0].raw, rows * C), read(g, *arm[1].raw, rows * C), "the qkv rows are the base's, " + at);
+                equal(read(g, *arm[0].gate, rows * V), read(g, *arm[1].gate, rows * V), "the gate rows are the base's, " + at);
+                equal(read(g, *arm[0].ab, 2 * rows * sp.hv), read(g, *arm[1].ab, 2 * rows * sp.hv), "alpha and beta are the base's, " + at);
+                equal(read(g, *arm[0].out, rows * V), read(g, *arm[1].out, rows * V), "the output is the base's, " + at);
+                equal(read(g, *arm[0].y, rows * 64), read(g, *arm[1].y, rows * 64), "the product of the output is the base's, " + at);
+                equal(read(g, arm[0].st->layer(0), state.size()), read(g, arm[1].st->layer(0), state.size()), "every state slot is the base's, " + at);
             }
         // A step of 65 views runs the base's ops.
         if (!width) continue;

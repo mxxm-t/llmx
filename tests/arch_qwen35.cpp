@@ -1653,7 +1653,7 @@ gguf::GGUFModel tiny_mtp(const std::function<void(gguf::GGUFModel&)>& edit = {})
     });
 }
 
-// Drafting never lowers a budget the devices hold whole (docs/SPECULATIVE.md, section 3): the embedded drafter and a mark are refused by their text where the budget holds nothing more, and taken where it holds them beside the 512 tokens.
+// Drafting never lowers a given budget the devices hold whole (docs/SPECULATIVE.md, section 3): it is refused by its text beside one that leaves no room, and a budget nobody gave is cut for it instead.
 // An automatic checkpoint slot gives way to the drafter and a mark a byte short of the budget, and a checkpoint asked for by number does not, so that placement is refused; over two devices roomy ones give the fit without drafts.
 void drafting_fit() {
     const gguf::GGUFModel m = tiny_mtp();
@@ -1697,8 +1697,33 @@ void drafting_fit() {
             [&] { infer::place_model(w, alone(bare), request, options); });
     infer::PlacementRequest lookup = request;
     lookup.drafter = false;
+    infer::ModelOptions given = options;
+    given.kv_tokens = 512;
     refuses("a mark beside a budget that fills the device", "drafting needs room beyond the KV budget of 512 tokens",
-            [&] { infer::place_model(w, alone(bare), lookup, options); });
+            [&] { infer::place_model(w, alone(bare), lookup, given); });
+    const infer::PlacedModel marked = infer::place_model(w, alone(bare), lookup, options);
+    require(marked.model->kv_tokens_total() == 384 && marked.model->mark_slots() >= 1,
+            "beside a mark the default budget was " + std::to_string(marked.model->kv_tokens_total()) + " KV tokens with " + std::to_string(marked.model->mark_slots()) + " marks");
+    // One byte short of the context beside the drafter and a mark, the default gives up one block of 128 tokens, and the same 512 given by number are refused.
+    const size_t tight = least(true, 1) - 1;
+    refuses("the drafter one byte short of a given budget", "drafting needs room beyond the KV budget of 512 tokens", [&] { infer::place_model(w, alone(tight), request, given); });
+    const infer::PlacedModel shorter = infer::place_model(w, alone(tight), request, options);
+    require(shorter.model->kv_tokens_total() == 384 && shorter.model->mark_slots() >= 1 && !shorter.checkpoint_kv_tokens,
+            "the default budget one byte short of the drafter's room was " + std::to_string(shorter.model->kv_tokens_total()) + " KV tokens, " + std::to_string(shorter.checkpoint_kv_tokens) +
+                " of them counted as the checkpoints'");
+    // Automatic checkpoints that gave way without saving the context take their share of the cut budget.
+    infer::PlacementRequest keeping = request;
+    keeping.fit_checkpoints = true;
+    infer::ModelOptions keeps = options;
+    keeps.checkpoint_slots = 1;
+    const infer::PlacedModel held = infer::place_model(w, alone(tight), keeping, keeps);
+    require(held.model->kv_tokens_total() == 384 && held.model->checkpoint_slots() == 1 && held.model->mark_slots() >= 1,
+            "the default budget cut for the drafter held " + std::to_string(held.model->kv_tokens_total()) + " KV tokens and " + std::to_string(held.model->checkpoint_slots()) + " checkpoints");
+    // Histories the request names are held whole, so the budget they set is not cut.
+    infer::PlacementRequest whole = request;
+    whole.histories = 1;
+    whole.history_tokens = 512;
+    refuses("the drafter one byte short of a history the request names", "drafting needs room beyond the KV budget of 512 tokens", [&] { infer::place_model(w, alone(tight), whole, options); });
     const infer::PlacedModel placed = infer::place_model(w, alone(least(true, 1)), request, options);
     require(placed.model->kv_tokens_total() == 512 && placed.model->mark_slots() == 1,
             "with room for the drafter and a mark beside the budget the fit took " + std::to_string(placed.model->kv_tokens_total()) + " KV tokens and " +
@@ -1708,6 +1733,8 @@ void drafting_fit() {
     automatic.fit_checkpoints = true;
     infer::ModelOptions one = options;
     one.checkpoint_slots = 1;
+    infer::ModelOptions one_given = one;
+    one_given.kv_tokens = 512;
     const size_t short_of = least(true, 1, 1) - 1;
     infer::PlacementRequest plain = automatic;
     plain.drafter = false;
@@ -1720,7 +1747,7 @@ void drafting_fit() {
             "the automatic checkpoint did not give way to the drafter: " + std::to_string(gave.model->kv_tokens_total()) + " KV tokens, " +
                 std::to_string(gave.model->checkpoint_slots()) + " checkpoints, " + std::to_string(gave.model->mark_slots()) + " marks");
     refuses("a checkpoint asked for by number beside the drafter", "drafting needs room beyond the KV budget of 512 tokens and 1 state checkpoints",
-            [&] { infer::place_model(w, alone(short_of), request, one); });
+            [&] { infer::place_model(w, alone(short_of), request, one_given); });
 
     infer::PlacementRequest split = automatic;
     split.names = {"device 0", "device 1"};

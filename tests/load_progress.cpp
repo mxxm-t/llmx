@@ -1049,8 +1049,6 @@ void experts_checks(const std::string& path) {
         if (source.tensors[i].name.find("blk.0.") == 0 && source.tensors[i].name.find("_exps.") != std::string::npos) layer_expert += source.tensor_bytes(i) / 2;
     const std::vector<std::vector<uint32_t>> picks = {{1, 5}, {5, 1}};
     // Where the host's tier has room for them all, the experts no slot holds are read by the same stream into its frames; a host budget of all its memory leaves them in the file.
-    // A host that states no free memory, as macOS, which has neither /proc/meminfo nor available pages from sysconf, has no room (backend::ExpertTier).
-    const bool stated = core::host_memory_available().has_value();
     for (const auto& [slots, room] : {std::pair<size_t, bool>{2, true}, {1, false}, {1, true}}) {
         size_t at_mode = 0;
         for (const infer::LoadMode mode : load_modes(path)) {
@@ -1060,7 +1058,7 @@ void experts_checks(const std::string& path) {
             request.expert_cache = slots == 2 ? SIZE_MAX : 2 * layer_expert;
             request.expert_picks = picks;
             if (!room) request.host_budget = SIZE_MAX / 4;
-            const bool kept = slots == 1 && room && stated;
+            const bool kept = slots == 1 && room;
             auto device = std::make_shared<CachingBackend>();
             const auto loaded = infer::load_model(path, {device}, request, {}, {}, mode);
             size_t stacks = 0, homes = 0, runs = 0;
@@ -1105,10 +1103,7 @@ void experts_checks(const std::string& path) {
         }
     }
     // A fit with the host alone that falls short of the whole request takes its first reading, since host memory comes back at once and no device memory has to settle (settle, model/place.hpp).
-    // A host that reports no available memory has no limit to fall short of, so the case is skipped there.
-    if (!core::host_memory_available()) {
-        std::cout << "load-progress: skipped the host-only fit that falls short, since this host reports no available memory\n";
-    } else {
+    {
         infer::PlacementRequest request;
         request.names = {"cpu"};
         infer::ModelOptions options;

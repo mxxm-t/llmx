@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <charconv>
 #include <cstddef>
 #include <cstdint>
@@ -24,6 +25,10 @@
 #else
 #include <sys/mman.h>
 #include <unistd.h>
+#if defined(__APPLE__)
+#include <mach/mach.h>
+#include <mach/vm_page_size.h>
+#endif
 #endif
 
 // What memory this process can still take, as its operating system and its memory limits give it now, the page its memory comes in, and pages the process owns (docs/src/core-host_memory.md).
@@ -47,13 +52,21 @@ inline size_t page_size() {
     return page;
 }
 
-// Bytes of physical memory the whole host has available without swapping: what Windows reports as available, what Linux reports as MemAvailable (free memory plus reclaimable page cache); nothing when neither can be read.
+// Bytes of physical memory the whole host has available without swapping: Windows' available memory, Linux's MemAvailable (free memory plus reclaimable page cache), the same from macOS's page counts; nothing when it cannot be read.
 inline std::optional<size_t> system_memory_available() {
 #if defined(_WIN32)
     MEMORYSTATUSEX s{};
     s.dwLength = sizeof(s);
     if (GlobalMemoryStatusEx(&s)) return (size_t)s.ullAvailPhys;
     return std::nullopt;
+#elif defined(__APPLE__)
+    static const mach_port_t host = mach_host_self();
+    vm_statistics64_data_t s{};
+    mach_msg_type_number_t n = HOST_VM_INFO64_COUNT;
+    if (host_statistics64(host, HOST_VM_INFO64, (host_info64_t)&s, &n) != KERN_SUCCESS) return std::nullopt;
+    // Pages read ahead of use count as free and as the file cache's, so they are taken off once.
+    const uint64_t pages = uint64_t(s.free_count) + s.external_page_count + s.purgeable_count;
+    return size_t(pages - std::min<uint64_t>(pages, s.speculative_count)) * vm_kernel_page_size;
 #else
     std::FILE* f = std::fopen("/proc/meminfo", "r");
     if (f) {

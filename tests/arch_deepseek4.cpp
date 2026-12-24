@@ -1812,7 +1812,7 @@ void held_lend(const std::string& path) {
         infer::ModelOptions options;
         options.dtype = backend::Dtype::f32;
         options.kv_tokens = 1024;
-        // The host states this much free memory on every machine, macOS too, which states none, so the tier holds what `host` allows.
+        // The host states this much free memory on every machine, so the tier holds what `host` allows.
         options.host_memory = [] { return std::optional<size_t>(size_t(64) << 30); };
         infer::PlacementRequest request;
         request.names = {"device"};

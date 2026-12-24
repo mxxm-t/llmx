@@ -203,6 +203,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - Exact Vulkan tiled prompt attention reads prompts 2.1x faster on the R9700 at 16k depth ([tuning](docs/DEVICE-TUNING.md)).
 
 ### Fixed
+- On macOS a context and host memory for experts are fitted to the memory that is free, which was unknown there ([host memory](docs/src/core-host_memory.md)).
 - `quantize`, `dequantize` and `route-profile` refuse an output that is the model or another file they read, instead of replacing it ([CLI](docs/CLI.md)).
 - `llmx serve` reads a conversation's images again when its kept history cannot be restored, instead of answering without them ([server](docs/src/server.md)).
 - `llmx serve` keeps a request's images when another request's failure undoes a pass they share ([server](docs/src/server.md)).

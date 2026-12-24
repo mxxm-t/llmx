@@ -2226,7 +2226,7 @@ void product_copies_fitted() {
         request.names = {"device"};
         request.ubatch = 2;
         request.lookup_storage = infer::LookupStorage::file;
-        // The rows' budget is given, since a host that reports no free memory (macOS) gives the table none.
+        // The rows' budget is given, so the table holds the same rows whatever memory the host has free.
         request.host_budget = 4 * weights.tensors[tensor].bytes;
         infer::ModelOptions options;
         options.copies = copies;

@@ -10758,23 +10758,25 @@ constexpr unsigned kExpertLanded = 0xffffffffu;
 constexpr unsigned kExpertInStage = 0x20000000u;
 
 // A wave's copies from the ring into slots once the reader has filled them: block (x, y) copies chunk x % chunks of stack y for pull x / chunks.
-// The ticket is read here: one below `seq` (a wait whose bound ended) or marked failed (Backend::kLandFailed) copies nothing and sets the fault word the host reads.
-extern "C" __global__ void llmx_expert_pull(const unsigned* xchg, unsigned* fault, ExpertStacks st, unsigned chunks, unsigned long long chunk, unsigned long long seq, const unsigned* pulls LLMX_SEEN) {
+// A ticket below `seq` (a wait whose bound ended) or marked failed (Backend::kLandFailed) copies nothing and sets the host's fault word; `told` may hold the wave's words in device memory (docs/src/backends-expert_ring.md).
+extern "C" __global__ void llmx_expert_pull(const unsigned* xchg, unsigned* fault, ExpertStacks st, unsigned chunks, unsigned long long chunk, unsigned long long seq, const unsigned* pulls, const unsigned* told LLMX_SEEN) {
     __shared__ unsigned word_s, entry_s, go_s, staged_s;
     const unsigned p = blockIdx.x / chunks;
     // A block past the wave's pulls, which the wave left in device memory, ends without reading the exchange, which is host memory (docs/src/backends-expert_ring.md).
     if (p >= *pulls) return;
     if (threadIdx.x == 0) {
         go_s = 0;
-        if (p < atomic_load_acquire_system(xchg + 2)) {
+        const bool first = blockIdx.x == 0 && blockIdx.y == 0, near_by = told && told[3] == (unsigned)seq;
+        const auto word_at = [&](unsigned long long i) { return near_by ? told[i] : atomic_load_acquire_system(xchg + i); };
+        if (p < word_at(2) && (first || !near_by || told[5 + 2 * p] != kExpertLanded)) {
             const unsigned long long ticket = atomic_load_acquire_system((const unsigned long long*)xchg);
             if (ticket < seq || (ticket >> 62)) {
-                if (p == 0 && blockIdx.x % chunks == 0 && blockIdx.y == 0) atomic_store_relaxed_system(fault, 1u);
+                if (first) atomic_store_relaxed_system(fault, 1u);
             } else {
-                word_s = atomic_load_acquire_system(xchg + 4 + 2 * p);
-                entry_s = atomic_load_acquire_system(xchg + 5 + 2 * p);
+                word_s = word_at(4 + 2 * p);
+                entry_s = word_at(5 + 2 * p);
                 go_s = entry_s != kExpertLanded;
-                staged_s = go_s && (entry_s & kExpertInStage) ? atomic_load_acquire_system(xchg + st.staged) : 0u;
+                staged_s = go_s && (entry_s & kExpertInStage) ? word_at(st.staged) : 0u;
             }
         }
     }

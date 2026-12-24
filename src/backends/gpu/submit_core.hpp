@@ -464,7 +464,7 @@ inline bool GpuBackend<Api>::land(const Piece* pieces, size_t n, Ticket after, B
 }
 
 template <class Api>
-inline typename GpuBackend<Api>::Land GpuBackend<Api>::parts_of(const Piece* pieces, size_t n, Ticket after, std::vector<Behind::Part>& parts, std::vector<std::shared_ptr<const void>>& on) {
+inline typename GpuBackend<Api>::Land GpuBackend<Api>::parts_of(const Piece* pieces, size_t n, Ticket after, const GpuBuffer<Api>* words, std::vector<Behind::Part>& parts, std::vector<std::shared_ptr<const void>>& on) {
     if (Api::set_device(dev_.index) != Api::kSuccess) return Land::closed;
     // The bytes a kernel left in the device's cache can be written back over a copy's until its submission is done.
     if (after > tickets_.last() || !done(after)) return Land::after;
@@ -473,8 +473,9 @@ inline typename GpuBackend<Api>::Land GpuBackend<Api>::parts_of(const Piece* pie
         const Piece& p = pieces[i];
         const auto* const d = dynamic_cast<const GpuBuffer<Api>*>(p.dst);
         if (!d || !d->of(graves_) || !p.hold || !d->bare() || !p.bytes || p.dst_off > d->size() || p.bytes > d->size() - p.dst_off) return Land::piece;
-        // A copy reads a registration at the address the device sees it by.
-        void* const at = host_address<Api>(p.from, p.bytes, true);
+        // A copy reads a registration, or `words`, at the address the device sees it by.
+        const size_t in = words ? size_t((uintptr_t)p.from - (uintptr_t)words->data()) : 0;
+        void* const at = words && in <= words->size() && p.bytes <= words->size() - in ? (uint8_t*)words->device_ptr() + in : host_address<Api>(p.from, p.bytes, true);
         std::shared_ptr<const void> held = d->weak_from_this().lock();
         if (!at || !held) return Land::piece;
         parts.push_back({(uint8_t*)d->data() + p.dst_off, at, p.bytes});
@@ -500,7 +501,7 @@ inline bool GpuBackend<Api>::land_on(const Piece* pieces, size_t n, Ticket after
     if (!l.words) return no(Land::call);
     std::vector<Behind::Part> parts;
     std::vector<std::shared_ptr<const void>> on;
-    if (const Land why = parts_of(pieces, n, after, parts, on); why != Land::landed) return no(why);
+    if (const Land why = parts_of(pieces, n, after, w, parts, on); why != Land::landed) return no(why);
     l.on.assign(on.begin(), on.end());
     std::vector<Landing> gone;
     std::unique_lock<std::mutex> lock(land_.m);
@@ -594,7 +595,7 @@ inline Backend::BehindPtr GpuBackend<Api>::copy_behind(const Piece* pieces, size
         if (!land_.ring) return no(Land::unsupported);
         if (!n) return no(Land::call);
         auto b = std::make_shared<Behind>();
-        if (const Land why = parts_of(pieces, n, after, b->parts, b->on); why != Land::landed) return no(why);
+        if (const Land why = parts_of(pieces, n, after, nullptr, b->parts, b->on); why != Land::landed) return no(why);
         for (const auto& p : b->parts) b->bytes += p.bytes;
         b->needed = needed;
         bool taken = false;

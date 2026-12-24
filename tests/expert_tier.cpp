@@ -2293,6 +2293,40 @@ void fault_between_pools(const Fixture&) {
     for (int l = 0; l < 2; ++l) require(!w[l][1] && !w[l][c[l].owner_at() + 1], "the ring served a step over a state its recovery had not emptied");
 }
 
+// A ring's fault whose recovery fails as it clears the device's copy of the exchange: the ring stays faulted and serves no step until a later try has emptied the layer's slots.
+void fault_at_told(const Fixture&) {
+    struct Lands final : backend::CpuBackend {
+        const backend::Buffer* told = nullptr;   // the buffer whose next write throws
+        bool lands() const override { return true; }
+        void write(backend::Buffer& dst, size_t off, const void* src, size_t bytes) override {
+            if (&dst == told) told = nullptr, throw std::runtime_error("test: write of the exchange's copy failed");
+            backend::CpuBackend::write(dst, off, src, bytes);
+        }
+    } dev;
+    backend::ExpertSlots c;
+    c.n_expert = kExperts, c.slots = 2;
+    for (int i = 0; i < 3; ++i) c.stack[i].stride = kStride[i];
+    const backend::BufferPtr state = dev.alloc(c.words() * sizeof(uint32_t), backend::Memory::host_coherent);
+    c.state = {state.get(), 0}, c.state_owner = state;
+    uint32_t* const w = (uint32_t*)const_cast<void*>(state->host_ptr());
+    std::memset(w, 0, state->size());
+    // Expert 0 is mapped to slot 1, which names it.
+    w[1] = 2, w[c.owner_at() + 1] = 1;
+    std::unique_ptr<Ring> ring;
+    Ring::of(ring, dev, c, "");
+    const backend::Buffer* const told = ring->reads_landed(1).told;
+    require(told != nullptr, "a ring of a backend that lands has no copy of the exchange");
+    ((uint32_t*)const_cast<void*>(ring->exchange_buffer().host_ptr()))[Ring::kFault] = 1;
+    dev.told = told;
+    bool threw = false;
+    try { Ring::raise(ring, dev, ""); } catch (const std::runtime_error&) { threw = true; }
+    require(threw && !dev.told && w[1] == 2, "the recovery did not stop at the write of the exchange's copy");
+    require(ring->faulted(), "a recovery that failed at the exchange's copy forgot the fault, with slots still naming experts that never came");
+    // The next step may report the fault again; no step may be served over the map the recovery left.
+    try { Ring::of(ring, dev, c, ""); } catch (const std::runtime_error&) { Ring::of(ring, dev, c, ""); }
+    require(!w[1] && !w[c.owner_at() + 1] && !ring->faulted(), "the ring served a step over a state its recovery had not emptied");
+}
+
 // A fault before a pool's second layer has run empties that layer's map and record too, so an expert its first wave then pulls shares no slot with one the load gave it.
 void fault_empties_unserved_layer(const Fixture&) {
     GateBackend dev;
@@ -6331,6 +6365,7 @@ int main(int argc, char** argv) {
         uneven_layers_lend_room(f);
         fault_keeps_lent_lists(f);
         fault_forgets_returned_slot(f);
+        fault_at_told(f);
         fault_empties_unserved_layer(f);
         fault_empties_lent_room(f);
         fault_during_reset(f);

@@ -101,6 +101,7 @@ public:
         if (!half || half > kMaxHalf) throw std::runtime_error("expert ring: a wave of " + std::to_string(half) + " experts, outside 1 to 64");
         xchg_ = b.alloc(words(half) * sizeof(uint32_t), Memory::host_coherent);
         exchange_ = (uint32_t*)const_cast<void*>(xchg_->host_ptr());
+        if (b.lands()) told_ = b.alloc(words(half) * sizeof(uint32_t), Memory::device);
         early_ = b.alloc(2 * Landing::kWords * sizeof(uint64_t), Memory::host_coherent);
         // A wave holds at most its pulls' frames and as many copied back, so Copy's pushes after its copies are queued never allocate.
         for (Held& h : held_) h.frames.reserve(2 * kMaxHalf);
@@ -230,9 +231,9 @@ public:
             if (s_.counts && queued) s_.counts->land_queued.fetch_add(queued, std::memory_order_relaxed), s_.counts->land_ahead.fetch_add(issued, std::memory_order_relaxed);
         }
         // Once no read of the wave runs: what no early call took of its `n` pulls read from frames (kInFrame), then the ticket at byte `ticket` of `xchg`; false leaves them all to the device's pull in place, counted by its reason.
-        // `count` adds the wave's counts from `paths` before the ticket can let the step's results out, and a refusal takes the landed ones back.
+        // `told`, the half's words for the device's copy of them, goes last, so the ticket always follows a copy; `count` adds the wave's counts from `paths` before the ticket can let the step's results out, and a refusal takes the landed ones back.
         template <class Count>
-        bool finish(uint32_t* pairs, size_t n, Buffer& xchg, size_t ticket, Paths& paths, Count&& count) {
+        bool finish(uint32_t* pairs, size_t n, Buffer& xchg, size_t ticket, const Backend::Piece& told, Paths& paths, Count&& count) {
             if (stage_word_) *stage_word_ = uint32_t(there_ / 16), pairs[2 * stage_p_ + 1] |= there_ >= 16 ? kInStage : 0;
             if (!paths.in_frame || !s_.place) return false;
             ExpertSlots::RingCounts* const c = s_.counts;
@@ -249,7 +250,6 @@ public:
             bool issued = false;
             try {
                 std::vector<Backend::Piece> rest;
-                Backend::Piece any{};
                 for (size_t p = 0; p < n; ++p) {
                     if (!(entry[p] & kInFrame)) continue;
                     const uint8_t* const frame = s_.tier->at(entry[p] & ~(kInFrame | kInStage));
@@ -257,7 +257,6 @@ public:
                     for (size_t i = 0; i < s_.shape.stacks; ++i) {
                         if (!s_.shape.stride[i]) continue;
                         const size_t stride = s_.shape.stride[i];
-                        any = {frame + s_.shape.at[i], s_.slots->stack[i].dst, (pairs[2 * p] >> 16) * stride, std::min(stride, kAgain), s_.tier->registration(frame)};
                         if (landed_[p] >> i & 1) continue;
                         // What the stage has is left to the pull, in the pull's own chunks (kernels/f32.gpu, llmx_expert_pull), and what a queued copy issued has gone.
                         const size_t in = s_.shape.at[i] - s_.shape.at[0];
@@ -268,8 +267,7 @@ public:
                 }
                 // With every byte in the stage already nothing is left to copy, so the pull needs no landing.
                 if (stage_word_ && rest.empty() && !calls_ && sent_ == there_) return false;
-                // The ticket needs a copy to follow; where the calls before took them all, the start of one goes again with the same bytes.
-                if (rest.empty()) rest.push_back(any);
+                rest.push_back(told);
                 for (size_t p = 0; p < n; ++p)
                     if (entry[p] & kInFrame) pairs[2 * p + 1] = stage_word_ && p == stage_p_ && sent_ >= 16 ? (entry[p] & ~kInFrame) | kInStage : kLanded;
                 if (stage_word_) *stage_word_ = uint32_t(sent_ / 16);
@@ -299,7 +297,6 @@ public:
         }
 
     private:
-        static constexpr size_t kAgain = 4096;
         // Pull p's stack i from its byte `from`.
         Backend::Piece one(size_t p, size_t i, const uint8_t* frame, size_t from) const {
             const size_t stride = s_.shape.stride[i];
@@ -891,9 +888,11 @@ public:
         }
         cv_.notify_one();
     }
-    // Whether wave `seq`'s pull and the work behind it may read bytes Backend::land brought or will bring, wherever a landing puts them, until the half's next wave is requested; the recording thread's.
+    // What a pull asks of its half's landings; `told` is the device's copy of the exchange, which a landed wave's copies end with, or null where the backend does not land.
+    struct Landed { bool read; const Buffer* told; };
+    // `read`: whether wave `seq`'s pull and the work behind it may read bytes Backend::land brought or will bring, wherever a landing puts them, until the half's next wave is requested; the recording thread's.
     // Every stream that waits for such bytes asks this and the backend whether its copies need a fence behind the wait; a copy that belongs to no wave's pull is not in the answer, and a wait for one takes hold_landed itself.
-    bool reads_landed(uint64_t seq) const { return reads_landed_[seq & 1]; }
+    Landed reads_landed(uint64_t seq) const { return {reads_landed_[seq & 1], told_.get()}; }
     // Whether a wave failed, a pull found its ticket unfilled or a last round left a picked expert outside a slot, read from the host's copy of the header, or a write of raise() failed before every slot was empty.
     bool faulted() const { return emptying_ || load(exchange_ + kFault) || load(exchange_ + kUnplaced); }
     // Once the device has retired every requested wave: the reader idle, so it touches no layer's counts or host stacks after their model goes.
@@ -915,6 +914,11 @@ public:
         drain();
         // The backend may still look at the words of landings that came, which would read as not there once zeroed.
         b_.wait_landings();
+        // The seqs start over, so a tag from before would name a wave to come; the fault's words go behind this write, which may throw.
+        if (told_) {
+            const std::vector<uint32_t> none(words(half_), 0);
+            b_.write(*told_, 0, none.data(), none.size() * sizeof(uint32_t));
+        }
         std::memset(exchange_, 0, words(half_) * sizeof(uint32_t));
         std::memset(const_cast<void*>(early_->host_ptr()), 0, early_->size());
         std::atomic_thread_fence(std::memory_order_seq_cst);
@@ -923,6 +927,11 @@ public:
     }
 
 private:
+    // Wave `seq`'s half behind its ticket, from the exchange into the device's copy.
+    Backend::Piece told_piece(uint64_t seq) const {
+        const size_t at = (half_at(seq) + kPulls) * sizeof(uint32_t);
+        return {(const uint8_t*)exchange_ + at, told_.get(), at, (staged(half_) + 1 - kPulls) * sizeof(uint32_t), xchg_};
+    }
     // Whether a wave whose slots are free once it retired (`free`) may have its pulls' bytes landed in them.
     bool lands_for(const Source& s, bool free) const { return free && s.place && b_.lands(); }
     struct Request {
@@ -1222,7 +1231,7 @@ private:
         if (!o.failed) {
             try {
                 o.host = o.copy->end(o.paths);
-                const auto last = [&] { landed = o.landing->finish(w + kPairs, o.n, *xchg_, (half_at(r.seq) + kTicket) * sizeof(uint32_t), o.paths, count); };
+                const auto last = [&] { landed = o.landing->finish(w + kPairs, o.n, *xchg_, (half_at(r.seq) + kTicket) * sizeof(uint32_t), told_piece(r.seq), o.paths, count); };
                 bool finished = false;
                 if (guessed)
                     stage_->meet(*r.s.tier, r.s.tier_layer, r.s.pass, r.s.counts, [&](const uint8_t* frame, size_t there, size_t sent) -> size_t {
@@ -1263,7 +1272,7 @@ private:
 
     Backend& b_;
     const size_t half_;
-    BufferPtr xchg_, early_, mem_[3];  // early_: the words of a half's early landings, two halves of Landing::kWords
+    BufferPtr xchg_, told_, early_, mem_[3];  // early_: the words of a half's early landings, two halves of Landing::kWords
     size_t entry_[3];
     uint32_t* exchange_;
     uint8_t* ring_[3];

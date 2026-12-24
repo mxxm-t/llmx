@@ -5263,17 +5263,20 @@ public:
         return r;
     }
     // A wave's pull behind its half's ticket, with the card's cache dropped where the wave may have `landed` bytes: `chunks` blocks an expert's stack for each of the half's `pairs`.
-    void launch_pull(unsigned* xchg, uint32_t* half, size_t pairs, unsigned chunks, const ExpertStacks& st, uint64_t seq, const unsigned* pulls, bool landed = false) {
+    // `told` is the ring's copy of the exchange in device memory, or null (ExpertRing::Landed).
+    void launch_pull(unsigned* xchg, uint32_t* half, size_t pairs, unsigned chunks, const ExpertStacks& st, uint64_t seq, const unsigned* pulls, const Buffer* told, bool landed = false) {
         if (landed) hold_landed((uint64_t*)half, seq);
         else hold_wait((uint64_t*)half, seq);
-        launch(kExpertPull, u32(pairs * chunks), 3, Args((const unsigned*)half, xchg + ExpertRing::kFault, st, chunks, (unsigned long long)(ExpertRing::kChunk / 16), (unsigned long long)seq, pulls));
+        const unsigned* const near_half = told ? (const unsigned*)as_gpu<Api>(*told).data() + ((unsigned*)half - xchg) : nullptr;
+        launch(kExpertPull, u32(pairs * chunks), 3, Args((const unsigned*)half, xchg + ExpertRing::kFault, st, chunks, (unsigned long long)(ExpertRing::kChunk / 16), (unsigned long long)seq, pulls, near_half));
     }
     // Wave `seq`'s pull, which reads a guessed expert's landed bytes from the half's staging buffer where the ring has one.
     void ring_pull(ExpertRing& ring, const ExpertSlots& c, const RingSlots& r, uint64_t seq) {
         const Buffer* const stage = ring.stage(seq);
+        const ExpertRing::Landed landed = ring.reads_landed(seq);
         ExpertStacks st = r.st;
         st.stage = stage ? as_gpu<Api>(*stage).data() : nullptr, st.staged = ExpertRing::staged(ring.half());
-        launch_pull((unsigned*)r.xchg, r.xchg + ring.half_at(seq), ring.half(), u32(r.chunks), st, seq, (const unsigned*)f32(c.state) + c.counts_at() + 2 + (seq & 1), stage || ring.reads_landed(seq));
+        launch_pull((unsigned*)r.xchg, r.xchg + ring.half_at(seq), ring.half(), u32(r.chunks), st, seq, (const unsigned*)f32(c.state) + c.counts_at() + 2 + (seq & 1), landed.told, stage || landed.read);
         if (stage) ring.pulled(submit());
     }
     // A closing layer's most needed experts move from the slots it gives back into its own, before the lend that returns those (ExpertLend::need, whose words are in the state).
@@ -5992,14 +5995,15 @@ public:
     // One pull over an exchange and stacks a test laid out (GpuExpertPull).
     void pull_experts(const GpuExpertPull& p) {
         ExpertStacks st{};
+        const size_t half = p.half ? p.half : ExpertRing::kHalf;
         size_t longest = 0, at = p.lead;
         for (int i = 0; i < 3; at += p.stride[i], ++i) {
             st.ring[i] = as_gpu<Api>(*p.ring[i]).device_ptr(), st.dst[i] = as_gpu<Api>(*p.dst[i]).data(), st.stride[i] = p.stride[i] / 16, st.off[i] = at / 16;
             longest = std::max(longest, p.stride[i]);
         }
-        st.frames = p.frames, st.frame = p.frame / 16, st.stage = as_gpu<Api>(*p.stage).data(), st.staged = ExpertRing::staged(ExpertRing::kHalf);
+        st.frames = p.frames, st.frame = p.frame / 16, st.stage = as_gpu<Api>(*p.stage).data(), st.staged = ExpertRing::staged(half);
         unsigned* const xchg = (unsigned*)as_gpu<Api>(*p.exchange).device_ptr();
-        launch_pull(xchg, xchg + ExpertRing::kAlign, ExpertRing::kHalf, u32((longest + ExpertRing::kChunk - 1) / ExpertRing::kChunk), st, p.seq, (const unsigned*)as_gpu<Api>(*p.pulls).data());
+        launch_pull(xchg, xchg + ExpertRing::kAlign, half, u32((longest + ExpertRing::kChunk - 1) / ExpertRing::kChunk), st, p.seq, (const unsigned*)as_gpu<Api>(*p.pulls).data(), p.told, p.told);
     }
     std::map<std::string, size_t> take_launches() override {
         std::map<std::string, size_t> m;
@@ -8748,7 +8752,7 @@ private:
     // land() past the Api's own refusal.
     bool land_on(const Piece* pieces, size_t n, Ticket after, Buffer& words, size_t word_off, uint64_t value);
     // Why the pieces cannot be copied beside the work, or Land::landed with where each lies as the device sees it and what its copy touches, two of `on` a piece.
-    Land parts_of(const Piece* pieces, size_t n, Ticket after, std::vector<Behind::Part>& parts, std::vector<std::shared_ptr<const void>>& on);
+    Land parts_of(const Piece* pieces, size_t n, Ticket after, const GpuBuffer<Api>* words, std::vector<Behind::Part>& parts, std::vector<std::shared_ptr<const void>>& on);
     // With land_.m held: the room in `stranded` for all that `more` things and the calls and copies there touch.
     void room_to_strand(size_t more);
     // With land_.m held: issues the pieces of queued copies that have room.

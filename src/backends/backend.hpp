@@ -1920,7 +1920,7 @@ public:
     virtual bool runs_again() const { return false; }
     // Whether land() copies beside the device's other work, fixed for the backend's life.
     virtual bool lands() const { return false; }
-    // Copies the pieces beside the device's other work, behind the calls made before, then stores `value` in the word at word_off of `words` (docs/src/backends-backend.md, Copies beside the work).
+    // Copies the pieces beside the device's other work, behind the calls made before, then stores `value` in the word at word_off of `words`, which a piece may also read (docs/src/backends-backend.md, Copies beside the work).
     // `after` is the last submission on a destination, which must be done; false issued nothing, and a later failure gives the word with kLandFailed.
     virtual bool land(const Piece* /*pieces*/, size_t /*n*/, Ticket /*after*/, Buffer& /*words*/, size_t /*word_off*/, uint64_t /*value*/) { return false; }
     // A host wait until every land() call made before has ended and the backend looks at none of their words again, which their owner may then set back.

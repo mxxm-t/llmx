@@ -5351,6 +5351,70 @@ void pull_from_stage(Backend& g) {
     }
     require(came, "a frame did not land while the stream waited for its ticket");
     require(wrong == 0, "a pull read a staging buffer's bytes from before they were landed anew");
+    // A half's words landed into device memory, other pairs and counts each time over the same addresses, in a half of the ring's own size and in one of 32, whose words take several cache lines.
+    // The exchange's own pairs say landed once the copy came, so a pull that read them, or an old line, would copy nothing or the wrong expert.
+    for (const size_t wide : {ExpertRing::kHalf, size_t(32)}) {
+        const BufferPtr own = g.alloc(ExpertRing::words(wide) * 4, Memory::host_coherent), told = g.alloc(own->size()), some = g.alloc(4);
+        uint32_t* const head = (uint32_t*)const_cast<void*>(own->host_ptr());
+        uint32_t* const to = head + ExpertRing::kAlign;
+        BufferPtr slots[3];
+        std::vector<uint8_t> want[3];
+        for (int i = 0; i < 3; ++i) {
+            want[i].resize(wide * stride[i]), slots[i] = g.alloc(want[i].size());
+            g.write(*slots[i], 0, want[i].data(), want[i].size());
+        }
+        const size_t at = (ExpertRing::kAlign + ExpertRing::kPulls) * 4, mark = ExpertRing::kStageWord * 4;
+        const Backend::Piece piece{(const uint8_t*)head + at, told.get(), at, (ExpertRing::staged(wide) + 1 - ExpertRing::kPulls) * 4, own};
+        Ticket last = 0;
+        uint64_t wave = 0;
+        // One pull of n experts, the entries turned by r: its words land where `lands`, and its ticket then comes with `flags`.
+        const auto pull = [&](uint32_t r, uint32_t n, bool lands, uint64_t flags = 0) {
+            wave += 2;
+            g.write(*some, 0, &n, 4);
+            to[ExpertRing::kPulls] = n, to[ExpertRing::kTag] = uint32_t(wave);
+            for (uint32_t p = 0; p < n; ++p) {
+                const uint32_t slot = (r + p) % uint32_t(wide), entry = (r / 3 + 5 * p) % uint32_t(ExpertRing::kHalf);
+                to[ExpertRing::kPairs + 2 * p] = slot << 16 | p, to[ExpertRing::kPairs + 2 * p + 1] = entry;
+                if (flags && lands && !p) to[ExpertRing::kPairs + 1] = ExpertRing::kLanded;
+                for (int i = 0; i < 3 && !flags; ++i) std::memcpy(want[i].data() + slot * stride[i], entries[i].data() + entry * stride[i], stride[i]);
+            }
+            GpuExpertPull call{own.get(), {ring[0].get(), ring[1].get(), ring[2].get()}, stage.get(), some.get(), {slots[0].get(), slots[1].get(), slots[2].get()}, {stride[0], stride[1], stride[2]}, frames, frame, lead, wave, told.get(), wide};
+            rocm_pull_experts(g, call);
+            const Ticket t = g.submit();
+            if (lands) {
+                const auto* const word = reinterpret_cast<const std::atomic<uint64_t>*>((const uint8_t*)own->host_ptr() + mark);
+                const auto t0 = std::chrono::steady_clock::now();
+                came = came && g.land(&piece, 1, last, *own, mark, wave);
+                while (came && word->load(std::memory_order_acquire) != wave) came = std::chrono::steady_clock::now() - t0 < std::chrono::seconds(5);
+                for (uint32_t q = 0; q < n && came; ++q) to[ExpertRing::kPairs + 2 * q + 1] = ExpertRing::kLanded;
+            }
+            reinterpret_cast<std::atomic<uint64_t>*>(to)->store(wave | flags, std::memory_order_release);
+            g.wait(t);
+            last = t;
+        };
+        const auto whole = [&] {
+            for (int i = 0; i < 3; ++i) {
+                std::vector<uint8_t> got(want[i].size());
+                g.read(*slots[i], 0, got.data(), got.size());
+                if (got != want[i]) return false;
+            }
+            return true;
+        };
+        const std::string size = " in a half of " + std::to_string(wide);
+        bool same = true;
+        for (uint32_t r = 0; r < 200 && same && came; ++r) pull(r, 1 + 7 * r % uint32_t(wide), true), same = whole();
+        require(came, "a half's words did not land in device memory" + size);
+        require(same && head[ExpertRing::kFault] == 0, "a pull read a half's words from before they were landed anew, or in the exchange" + size);
+        // Words that never landed leave the last wave's in device memory, whose tag sends the pull to the exchange.
+        for (uint32_t r = 200; r < 210 && same; ++r) pull(r, uint32_t(wide), false), same = whole();
+        require(same && head[ExpertRing::kFault] == 0, "a pull whose words did not land did not read them in the exchange" + size);
+        // A pull behind a failed ticket faults and copies nothing, whether its words landed, the first pull with them, or not.
+        pull(210, uint32_t(wide), false, Backend::kLandFailed);
+        require(head[ExpertRing::kFault] == 1 && whole(), "a pull behind a failed ticket did not fault, or copied" + size);
+        head[ExpertRing::kFault] = 0;
+        pull(211, uint32_t(wide), true, Backend::kLandFailed);
+        require(came && head[ExpertRing::kFault] == 1 && whole(), "a pull whose words landed did not fault at a failed ticket, or copied behind it" + size);
+    }
 }
 // A decode moe_step of one row of 256 experts 2048 wide whose F32 router and row gate a load marked (repack_matrix) takes llmx_moe_step_route_j4_bf16 once their packs are done, every value BF16-exact.
 // Its picks, weights, scores, row gate and output are the bits of the F32 route (llmx_moe_step_route_j4); one inexact value in either matrix keeps the F32 route, as does a device without the fused step.

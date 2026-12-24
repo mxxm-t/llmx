@@ -284,6 +284,15 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** the card: `call` in every build against the rule, which goes if `call` is not slower; bits, the kernels at 1 to 16 columns, Q3_K at 1024 inputs (one block step) and Q6_K, where `call` costs a wave, then serving 1, 2, 4 and 8 users on Qwen3.6-35B-A3B Q4_K_M; the CTests and suites of the head that lands; the two arms not taken yet.
 - **Gotchas:** only the gfx906 dot module changes. Q8_0 runs none of these builds, so its serving is a control.
 
+### A landed wave's words in device memory (perf/expert-pull-near, issue 2453)
+
+- **Goal:** `llmx_expert_pull` reads no host memory for the experts the copy engine has landed.
+- **Done:** `ExpertRing::Landed`, `Landing::finish`'s last piece, the pull's parameter `told`, and `Backend::land` taking a piece from the buffer its word stands in; a reset whose write of that copy throws leaves the ring faulted (`fault_at_told`).
+- **Speed (2026-12-24, on main c2bd01709):** Qwen3.6-35B-A3B Q4_K_M at f16 with 8 GB of slots, ROCm, one MI50: 1, 2, 4 and 8 replies at once 55.0, 60.6, 70.9 and 73.2 -> 57.5, 64.6, 74.2 and 74.0 tok/s, a prompt of 15811 tokens 1152 -> 1155 tok/s, texts equal ([figures](DEVICE-TUNING.md#a-landed-waves-words-in-device-memory-2026-12-24-perfexpert-pull-near-on-c2bd01709)).
+- **Checked:** on main bbef1d333 `expert-tier`, `placement` and `gpu-core` pass in a ROCm build; with perf/expert-one-wave on top the ROCm and the Vulkan build pass every test that needs no card and the moe component, and one MI50 under Vulkan passes moe and `backend-vulkan`. On main c2bd01709 two MI50s under ROCm pass `backend-rocm`, `expert-frames` and moe.
+- **Left:** the ROCm device tests and the speed cells on main bbef1d333, with a prompt of 2166 tokens on a quiet server, whose two runs an arm lay up to 14% apart.
+- **Gotchas:** a block that copies must read the ticket in the exchange before its pair, or a failed ticket beside fresh words copies; `land` refuses a piece in any pinned allocation other than its word's, since only registered memory is in the table it asks.
+
 ### DeepSeek offload: what the tree has left (2026-12-22, on main with the tree)
 
 - **Goal:** DeepSeek-V4.1-Flash and other mixtures larger than their cards run fast from host memory and disk on any machine, prompt and reply alike ([MoE offload](MOE-OFFLOAD.md)).

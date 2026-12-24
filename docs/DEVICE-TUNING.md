@@ -4876,6 +4876,31 @@ The bench times the pull's launch over 1, 2 and 8 experts of 3 stacks of 6.25 MB
 - The kernel's read stays 10 to 13% under the driver's DMA copy, and a copy inside card memory is 7 to 11 times faster than either, so an expert copied ahead of its wave goes by DMA into card memory and the wave pulls it from there (issue 1977).
 - The compiled `llmx_expert_pull` chooses its source once before its loop: 154 to 173 instructions on gfx906 and 148 to 167 on gfx942, the copy loop's instructions unchanged on both and on gfx1201, 10 VGPRs, no spill and no scratch on any of the 13 targets built.
 
+## A landed wave's words in device memory (2026-12-24, perf/expert-pull-near on c2bd01709)
+
+A wave whose experts the copy engine has landed still launches `llmx_expert_pull`, and each of its blocks read the ticket, the count, its word and its entry in host memory, though it copies nothing.
+The last piece of the landing now copies the half's words into device memory, and the pull reads them there (`ExpertRing::Landed`).
+The kernel alone, one MI50:
+
+| Pull | us before | us after |
+|---|---:|---:|
+| 4 experts landed | 68.9 | 4.75 |
+| 8 experts landed | 117.4 | 4.8 |
+| 8 experts copied by the kernel | 1326 | 1237 |
+
+Qwen3.6-35B-A3B Q4_K_M at f16 through `serve`, ROCm, one MI50, 8 GB of slots, 256 tokens a reply, mean of two servers an arm, texts equal:
+
+| Cell | tok/s before | tok/s after |
+|---|---:|---:|
+| 1 reply | 55.0 | 57.5 |
+| 2 replies | 60.6 | 64.6 |
+| 4 replies | 70.9 | 74.2 |
+| 8 replies | 73.2 | 74.0 |
+| prompt of 2166 tokens, both runs | 632.6, 722.1 | 650.5, 657.2 |
+| prompt of 15811 tokens | 1152.5 | 1155.1 |
+
+The compiled `llmx_expert_pull` grows from 233 to 324 instructions on gfx906, with 10 VGPRs, no spill and no scratch as before, and no other kernel changes on any of the 13 ROCm targets.
+
 ## F16 products of few rows on one MI50 (2026-12-22, bench at wip/rdtrain27-f16 69ea75bc3)
 
 An F16 matrix's prompt rows run `llmx_f16_tile`, 64 outputs by 64 rows a workgroup, whose every thread walks all inputs in series.

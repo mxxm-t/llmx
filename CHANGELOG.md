@@ -84,6 +84,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - DeepSeek-V4.1-Flash with experts on disk keeps 157 more on four MI50s, so a request reads 2.2 to 4.9% fewer bytes ([figures](docs/STATUS.md)).
 - `--tensor-width` starts faster and with less host memory: one short request on four MI50s took 29 s in all, not 188 ([Several GPUs](docs/SEVERAL-GPUS.md)).
 - Vulkan says which capability a card lacks when a tensor group sums by fences ([Vulkan](docs/src/backends-vulkan.md)).
+- On ROCm on Linux `--expert-cache` spends less time on experts already copied to the card ([expert ring](docs/src/backends-expert_ring.md)).
 - On Linux with ROCm cards a reply no longer keeps a processor core busy in the ROCm runtime ([how](docs/ROCM.md#queue-watches)).
 - Several prompts that wait beside replies are no longer read in needlessly small pieces ([server](docs/SERVER.md#prompt-shares)).
 - A nearly full context is served to its end instead of refused with 413 ([server](docs/SERVER.md#context-overflow---context-overflow)).

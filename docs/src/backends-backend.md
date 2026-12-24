@@ -446,6 +446,7 @@ microbatches without putting platform details in the model layer.
   The calls of one backend end in the order they were made, so a word says the calls before it have ended too.
 - A piece is `bytes` at `from`, which may start inside a registration of this process but must lie wholly in it, to `dst` at `dst_off`: device memory of this backend that is no weight and has no twin or repack.
   Its `hold` is the handle `pin_frame` gave for that registration, which also keeps the memory under it.
+  `from` may instead lie wholly in the call's own `words`, whose handle is then the `hold`; no other pinned buffer of the backend is taken.
 - `after` is the ticket of the last submission that read or wrote a destination, 0 where none did, and the call is refused while it is not `done`.
   A word a kernel stored does not say the destination is free, since the bytes it left in the device's cache can be written back over the copy's (219 of 18000 waves on an MI50 behind such a word, none behind a ticket).
 - The word is 8-byte aligned in `Memory::host_coherent` memory of this backend, and its owner may put a later value there once the call's has come; a call that names a word whose call is under way, or a value not above the one the word holds, is refused.

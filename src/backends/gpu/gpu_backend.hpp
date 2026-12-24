@@ -32,6 +32,8 @@ struct GpuExpertPull {
     const void* frames;
     size_t frame, lead;
     uint64_t seq;
+    const Buffer* told = nullptr;  // the device's copy of the exchange, landed (ExpertRing::told)
+    size_t half = 0;               // the pulls a wave holds, the ring's own size where 0
 };
 
 // How a tensor group's members reach each other's rows (docs/src/backends-gpu.md, the collective): stores into each other's device memory, stores into pinned host memory every member maps, or copies the host orders behind events.

@@ -726,7 +726,27 @@ def check_kernel_record(model):
     return live
 
 
+def check_verbose_frame():
+    """`common.generate_text` finds a reply between every line `generate --verbose` can print after it, in the order the CLI prints them, and the lines named here are those its source prints."""
+    lines = ["kv: allocated 8 bytes, peak 8 bytes, used 8 bytes, recurrent state 4 bytes f32", "lookup storage: layer 0=host", "lookup reads: kept 9, restarted 0, late 0",
+             "group sums: tagged 36, fenced 0, no gate", "group sums: tagged 36, fenced 0", "ahead: 0 passes recorded ahead, 0 abandoned", "ids: 22,17", "drafts kept: 1/2", "own drafts kept: 1/1",
+             "verifies fed on the device: 1"]
+    with open(os.path.join(common.ROOT, "src", "cli", "main.cpp"), encoding="utf-8") as f:
+        source = f.read()
+    printed = set()
+    for name in ("void show_lookup_storage(", "void show_reply("):
+        body = source[source.index(name):]
+        printed |= set(re.findall(r'"(?:%s)?([a-z][a-z ]*):', body[:body.index("\n}\n")]))
+    assert printed == {line.split(":")[0] for line in lines}, sorted(printed)
+    text = b"two\nlines"
+    framed = b"prompt tokens: 6\npp: 6 tok, 79 ms, 76.39 tok/s\n" + text + b"\ntg: 2 tok, 17 ms, 537.68 tok/s\n"
+    drafts = lines.index("ids: 22,17") + 1
+    for kept in (lines, lines[:drafts], [lines[0]] + lines[5:drafts], lines[:drafts + 1]):
+        assert common.generate_text(framed + "".join(line + "\n" for line in kept).encode()) == text, kept
+
+
 def run():
+    check_verbose_frame()
     with tempfile.TemporaryDirectory(prefix="llmx_cli_") as directory:
         model = f32.write_model(os.path.join(directory, "tiny-f32.gguf"), f32.tensors(False))
         check_device(model)
@@ -743,7 +763,7 @@ def run():
         live = check_kernel_record(model)
     check_usage_errors()
     taken, switches, refused, twice = check_help()
-    print("cli: a Vulkan and a ROCm device refused without the backend or without the device, experts on the CPU refused on a model without routed layers "
+    print("cli: the lines generate --verbose prints after a reply told from it, a Vulkan and a ROCm device refused without the backend or without the device, experts on the CPU refused on a model without routed layers "
           "on %d device(s) by the flag's name, CPU thread counts %s on a placement without the CPU, Vulkan's kernel and numerics flags %s, info's architecture, layers and tensors, known unsupported storage metadata and execution refusals, "
           "generate's KV budget of its prompt and reply (%d and %d bytes for -n 1 and 200), "
           "the part of the context a chat holds without --kv-tokens printed only where it is cut (%d cases%s), "

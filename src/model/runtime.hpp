@@ -406,6 +406,7 @@ struct Pass {
     mutable double lookup_ms = 0, sum_ms = 0;          // the last stage recorded: the host's waits for its lookup rows and in its tensor-group sums
     double receive_ms = 0, write_ms = 0;               // the last stage recorded: the host's wait for the residual's sending submission and its write of the rows into this stage's device
     std::vector<backend::Ticket> sent_members;         // on a tensor split, after the last stage each member of the head's group's, whose copies of its logits rows the pass's logits wait for
+    bool sums_met = false;                             // on a tensor split, every ticket of it has retired with no sum lost (Model::retired_pass)
     bool in_flight = false;                            // a slot's pass between begin_pass and end_pass or abort_pass
     std::vector<backend::Ticket> tickets;              // per device, its stage's submission there, which its histories take as their last
     bool carried = false;                              // whether the pass wrote its entries' carried rows (Model::draft_context)
@@ -479,7 +480,7 @@ struct ExecContext {
     size_t width = 0;
     backend::Ticket ticket = 0;
     backend::Backend* backend = nullptr;
-    std::vector<std::pair<backend::Backend*, backend::Ticket>> member_waits;   // on a tensor split, the head group's other members' submissions the logits also wait for
+    std::vector<std::pair<backend::Backend*, backend::Ticket>> member_waits;   // on a tensor split, the pass's submissions on every other device, behind which its rows are read and its sums asked for
     bool pending = false;
     // An argmax pass's logits rows on the output device and their ids in host-visible memory, argmax_rows of each.
     // Refused once the device could not hold them, after which every pass keeps its rows on the host.

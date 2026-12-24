@@ -249,14 +249,20 @@ inline void Model::commit_pass_stage(ExecContext& ctx, size_t slot) {
 
 // The pass's wanting row i once its last stage has run and its head's submissions have retired; this waits on the pass's own tickets, never on a later pass's.
 inline const Pass& Model::retired_pass(ExecContext& ctx, size_t slot, size_t i) {
-    const Pass& p = in_flight(ctx, slot);
+    Pass& p = in_flight(ctx, slot);
     if (p.ran < stages_.size()) throw std::logic_error("inference: the logits of a pass before its last stage");
     if (i >= p.want) throw std::out_of_range("inference: no such logits row");
     devices_[(size_t)place_.output_device]->b->wait(p.sent);
     for (size_t m = 1; m < p.sent_members.size(); ++m) devices_[(size_t)place_.output_device + m]->b->wait(p.sent_members[m]);
     devices_[(size_t)place_.output_device]->b->raise(p.sent);
     for (size_t m = 1; m < p.sent_members.size(); ++m) devices_[(size_t)place_.output_device + m]->b->raise(p.sent_members[m]);
-    if (width_ > 1 && sums_lost(ctx)) throw std::runtime_error("inference: a tensor group's sum gave up waiting for its peers, so no row of the passes in flight is read");
+    // Asked once a pass, behind every member of every group: the stages follow an earlier group through one member (receive), and a sum's word stands once each member's ticket has retired.
+    // Rows found whole then stay whole, whatever a later pass loses.
+    if (width_ > 1 && !p.sums_met) {
+        for (size_t d = 0; d < p.tickets.size(); ++d) devices_[d]->b->wait(p.tickets[d]);
+        if (sums_lost(ctx)) throw std::runtime_error("inference: a tensor group's sum gave up waiting for its peers, so no row of the passes in flight is read");
+        p.sums_met = true;
+    }
     return p;
 }
 
@@ -472,6 +478,7 @@ inline void Model::begin(ExecContext& ctx, Pass& p, const BatchEntry* entries, s
     p.start.resize(n_entries);
     p.rows = rows;
     p.want = want;
+    p.sums_met = false;
     p.part_rows = held ? (size_t)ubatch_ : 0;
     p.step_rows = held && step_rows() < rows ? step_rows() : 0;
     // A pass whose wanting entries all read only their argmax keeps its logits rows on the output device, where that device can hold them.
@@ -1970,7 +1977,8 @@ inline void Model::finish(ExecContext& ctx, const Pass& p) {
     ctx.backend = devices_[(size_t)place_.output_device]->b.get();
     ctx.ticket = p.sent;
     ctx.member_waits.clear();
-    for (size_t m = 1; m < p.sent_members.size(); ++m) ctx.member_waits.push_back({devices_[(size_t)place_.output_device + m]->b.get(), p.sent_members[m]});
+    for (size_t d = 0; width_ > 1 && d < p.tickets.size(); ++d)
+        if (d != (size_t)place_.output_device) ctx.member_waits.push_back({devices_[d]->b.get(), p.tickets[d]});
     ctx.pending = p.want > 0;
 }
 

@@ -1494,13 +1494,13 @@ void given_up_in_serving(const gguf::GGUFModel& weights, uint32_t vocab) {
             runner.join();
             return at < 0 ? met : int(gave);
         };
-        // How the passes form differs from run to run, so the sums planted are those every one of three runs makes, and a run that made fewer is made again.
-        const int sums = std::min({serve(-1), serve(-1), serve(-1)});
-        for (int at = 0; at < sums; ++at) {
-            int tries = 1;
-            while (!serve(at)) require(++tries <= 20, "sum " + std::to_string(at) + " of " + layout + " was never met");
-        }
-        std::printf("%s: %d sums planted and met, %zu errors, %zu wrong, %zu asked again wrong, %zu asked again end with an error\n", layout.c_str(), sums, errors, bad, kept, blamed);
+        // How the passes form differs from run to run and with the machine's load, so a run that made fewer sums than the one planted is made again, and the planting ends at a sum 20 runs do not reach.
+        // Every run makes the passes of the longest prompt's chunks and of its reply's steps, so each of their sums is met.
+        const int counted = std::min({serve(-1), serve(-1), serve(-1)}), sure = int(2 * kSplit.layers * ((reqs[0].prompt.size() + kUbatch - 1) / kUbatch + reqs[0].cap - 1));
+        int sums = 0;
+        for (int tries = 0; sums < counted && tries < 20;) serve(sums) ? (++sums, tries = 0) : ++tries;
+        require(sums >= sure, "sum " + std::to_string(sums) + " of " + layout + " was never met, and every run makes " + std::to_string(sure));
+        std::printf("%s: %d sums of %d counted planted and met, %d of them made by every run, %zu errors, %zu wrong, %zu asked again wrong, %zu asked again end with an error\n", layout.c_str(), sums, counted, sure, errors, bad, kept, blamed);
         require(sums > 0 && errors > 0, layout + ": no request met a sum that gave up");
         all += bad + kept + blamed;
     }

@@ -297,6 +297,14 @@ def generate_text(stdout):
     return frame[1]
 
 
+def check_stages(name, text, stages):
+    """Holds a load's placement text, a line a device or tensor group (LayerSplit::describe), to `stages` stages that each hold layers, since one that holds none leaves nothing to hand over; a load on one stage may print none."""
+    if stages < 2:
+        return
+    lines = re.findall(r"^\S+: (?:no layers|layers \d).*$", text, re.M)
+    assert len(lines) == stages and not any(line.endswith(": no layers") for line in lines), "%s: not %d stages that each hold layers: %s" % (name, stages, "; ".join(lines) or text[-800:])
+
+
 def check_drafts(name, model, prompt="ababab", n=9, chat=False, drafter="lookup", device_fed=False, flags=(), chained=False):
     """Speculative decoding leaves output as it was (docs/SPECULATIVE.md, section 3): generate, greedy and seeded, with `--drafter lookup`, or the `drafter` given, at `--draft-max` 1, 4, 8 and 16 prints the bytes and the ids generate prints with drafts off, and feeds drafts with any drafter but lookup, and with `chat` so does a chat of two turns; `n` tokens after `prompt` fit the model's context.
     With `device_fed`, an embedded drafter on one device, some verify takes its drafts on the device (docs/SPECULATIVE.md, section 7); `flags`, such as a component's own devices, go to every generate.

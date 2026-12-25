@@ -124,6 +124,7 @@ def capture(tool, model, ids, prefix, devices, width, vocab=VOCAB):
     cmd = [tool, model, ids, prefix, devices, "f32", "3", "0", "-", str(width)]
     result = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", timeout=600)
     assert result.returncode == 0, "tensor-split: capture failed: %s\n%s" % (" ".join(cmd), result.stderr)
+    common.check_stages("tensor-split capture", result.stderr, (devices.count(",") + 1) // width)
     meta = json.loads(result.stdout)
     rows = {phase: [list(r) for r in check_device.captured_rows(prefix, phase, 64 if phase == "greedy" else len(meta["tokens"]), vocab)]
             for phase in ("batched", "decode", "greedy")}
@@ -164,6 +165,7 @@ def drafts(tool, model, directory, devices, width, sidecar=None, count=2, prompt
             fixture["drafter_file"] = sidecar
         p = decode_probe.probe(tool, model, directory, fixture, devices, width)
         assert p.returncode == 0, "tensor-split: llmx-decode-probe failed on %s at width %d: %s%s" % (devices, width, p.stdout, p.stderr)
+        common.check_stages("tensor-split drafts", p.stderr, (devices.count(",") + 1) // width)
         pick = re.search(r"^draft pick (\d+), (\d+) drafts$", p.stdout, re.M)
         rows = re.findall(r"^draft (\d+) (\d+):((?: \S+)+)$", p.stdout, re.M)
         assert pick and len(rows) == count, "tensor-split: no drafts on %s at width %d: %s" % (devices, width, p.stdout)

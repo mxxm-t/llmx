@@ -67,6 +67,7 @@ static int capture(int argc, const char* const* argv) {
         options.kv_k = options.kv_v = cache == "f16" ? backend::KVType::f16 : backend::KVType::f32;
         options.kv_tokens = ids.size() + 64;
         const auto loaded = infer::load_model(argv[1], backend::make_backends(request.names), request, options);
+        std::cerr << loaded->plan;
         auto& model = *loaded->model;
         model.set_threads(6);
         const size_t vocab = model.n_vocab();

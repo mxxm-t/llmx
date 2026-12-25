@@ -89,6 +89,7 @@ def run_tool(tool, model, text, split, steps, ubatch, cache, tokens, single="cpu
         assert [int(index) for index, _ in paths] == list(range(devices)), "split: missing execution paths: " + p.stdout
         effective = record.split(" -> ", 1)[1].split()[0]
         common.hf_bounds(effective, [values.split() for _, values in paths])
+    common.check_stages("split", p.stdout, len(split.split(",")) // width)
     if rounds:
         layers = re.findall(r"^\S+: layers (\d+-\d+(?:,\d+-\d+)*)", p.stdout, re.MULTILINE)
         assert layers and all(len(runs.split(",")) == rounds for runs in layers), "split: not %d runs of layers a device: %s" % (rounds, p.stdout)

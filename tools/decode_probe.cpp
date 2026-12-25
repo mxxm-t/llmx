@@ -67,6 +67,7 @@ int main(int argc, char** argv) {
         }
         const auto loaded = infer::load_model(argv[1], backend::make_backends(request.names), request, options, {}, infer::LoadMode{},
                                               drafter_file ? drafter_file->asString() : std::string());
+        std::fputs(loaded->plan.c_str(), stderr);
         infer::Model& model = *loaded->model;
         const size_t vocab = model.n_vocab();
         std::vector<uint32_t> forced;

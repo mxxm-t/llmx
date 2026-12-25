@@ -6217,3 +6217,62 @@ MEASURED on one MI50 (2026-12-26, badd21ac6), median us a step of 15 rounds of 1
 - Both win past 60 blocks: 6.8 us at 96 blocks and 12.5 to 13.6 at 192.
   They hold at most 128 VGPRs, so two blocks share a compute unit, which fits the step but was not isolated.
   Nano has 6 heads a member at tensor width 4, so 8 views are 48 blocks and never reach it; at width 2 they are 96.
+
+## The slow start of one R9700 under Windows, and holds that do or do not lift it (2026-12-24, the hold between submissions a null result)
+
+Two R9700s in one PC, driver 26.12.1, Windows; board 0300 is `rocm:2`, board 0700 `rocm:0`.
+MEASURED with ADL samples of each board's clock, voltage and busy share every 50 ms, prompt times without the lookup wait.
+
+- **The state.** The first heavy work of a fresh process runs board 0300 at some 1700 MHz and 705 mV for about 0.4 s, then its clock and voltage climb for some 0.5 s to 2900 MHz. Board 0700 has no such state. Vulkan meets it on the same board: Qwen3-8B Q8_0 alone, 1963 tokens, 814 ms against 646 on board 0700.
+- **After idling in a live process** the plateau does not come back, but a start at some 1800 MHz can. Qwen4-35B-A3B Q8_0, f16, tensor width 2, 2048 tokens: 658 to 660 ms after 2 s; 659, 710, 730 and 695 after 10 s; 733, 659, 733 and 733 after 30 s; 732 to 735 after 60 s; and 654 to 655 after 60 s and a hold of 600 ms.
+- **What lifts it: a wait on the device without gaps, for some 0.6 s.** Qwen3-8B Q8_0 on board 0300 alone, the first 2048-token prompt of a fresh process behind a polling launch, 3 processes a row:
+
+| Launches ahead of the prompt | Board busy | Prompt ms | Clock in its first 0.3 s, MHz |
+|---|---|---|---|
+| none | | 718, 726, 726 | 1719, 1651, 1652 |
+| one of 200 ms | | 667, 668, 671 | 1721, 1661, 1689 |
+| one of 400 ms | | 613, 609, 612 | 2312, 2395, 2397 |
+| one of 400 ms, 256 groups | | 617, 617, 611 | 2300, 2215, 2414 |
+| one of 700 ms | 100% | 584, 589, 590 | 2532, 2474, 2472 |
+| one of 1000 ms | 100% | 584, 587, 590 | 2538, 2471, 2479 |
+| one of 1000 ms, then 1 s of nothing | | 589, 588, 592 | 2440, 2422, 2454 |
+| 10 ms on and 2 ms off for 1000 ms | 84 to 85% | 712, 716, 731 | 1756, 1754, 1644 |
+
+- **Null result: a hold between submissions on ROCm** (wip/r97duo18-hold 43e72a2eb9: a launch behind each submission polls a host word, 100 ms at most). It gained only where the model file came from the disk, since a load of 6 s under the hold left the board 93% busy and lifted it: 866 to 646 ms for 2005 tokens at tensor width 2. With the file in memory the load takes 2.9 s, the hold leaves the board 84% busy between the copies, and the prompt takes 856 ms against 862.
+- Serving Qwen4-35B-A3B Q8_0 at tensor width 2, two sets a round, the hold's 2 rounds against the head's 3: one user's prompt 1837 to 2207 tok/s against 1698 to 2184, its reply 111.3 to 114.0 against 113.7 to 115.0; four users' replies 136.3 to 138.7 in all against 135.5 to 138.2.
+- Vulkan's hold leaves the boards 95 to 98% busy through the same 2.9 s load and lifts board 0300, so its first 2005-token prompt takes 718 to 721 ms where ROCm's takes 857 to 874: part of that lead is the clock at the load's end, not the kernels.
+- **Holds back to back on a stream of their own through the load** (a probe, wip/r97duo20-hold-probe) lift it beside the copies. 3 rounds, 2005 tokens for the 35B and 1963 for the 8B, both Q8_0 at f16, 64 greedy tokens equal in every arm, no hold between submissions; prompt ms without the lookup wait, medians of prompt and reply tok/s with it:
+
+| Model and devices | No hold | One hold of 1 s at the load's start | Holds through the load |
+|---|---|---|---|
+| Qwen4-35B-A3B, tensor width 2 | 858, 862, 859; 1928 and 112.4 tok/s | 858, 864, 860; 1942 and 112.0 | 649, 652, 652; 2489 and 114.5 |
+| Qwen4-35B-A3B, layer split | 744, 751, 722; 2132 and 85.6 | 763, 706, 774; 2099 and 86.0 | 644, 639, 451; 2229 and 84.4 |
+| Qwen3-8B, tensor width 2 | 501, 493, 492; 3978 and 109.0 | 363, 367, 366; 5367 and 112.9 | 363, 383, 365; 5376 and 112.5 |
+| Qwen3-8B, board 0300 alone | 699, 698, 699; 2810 and 65.6 | 560, 562, 564; 3494 and 65.8 | 560, 563, 565; 3489 and 65.6 |
+
+- **What the holds cost the layer split, and the cure.** The probe ended its holds only at the first pass, so unregistering the memory the load copied from, which waits for every stream, waited for the last hold: the ring's views were gone 328 to 452 ms after the last copy, against 24 to 88 ms with the holds ended at the load's end and 25 to 72 ms without holds. Ended there, the layer split's reply runs at 82.2 to 88.4 tok/s, against 84.1 to 84.3 without holds and 85.2 to 86.2 with the late end (list a, 3 rounds).
+- **An idle card falls back within some 0.3 s.** Behind holds ended at the load's end, board 0300 stays at 2.9 GHz where the first pass waits up to some 235 ms for its lookup rows, and mostly starts at 1.7 to 2.2 GHz where it waits some 285 ms or more. The first pass of Qwen4-35B-A3B on the layer split waits 190 to 280 ms for rows read from the file, in a prompt of 886 to 1118 ms.
+- **Null result: a last hold that runs on after the load.** Holds from the first weight copy to the last, then nothing more, one launch of 500 ms, or one of 1000 ms, against none; 3 rounds, 2005 tokens for the 35B and 1963 for the 8B, prompt ms with the lookup wait, medians (list b):
+
+| Model and devices | No hold | Ended at the load's end | A last hold of 500 ms | A last hold of 1000 ms |
+|---|---|---|---|---|
+| Qwen4-35B-A3B, tensor width 2 | 1047 | 833 | 924 | 1131 |
+| Qwen4-35B-A3B, layer split | 1100 | 919 | 1046 | 1195 |
+| Qwen3-8B, tensor width 2 | 498 | 419 | 500 | 502 |
+| Qwen3-8B, board 0300 alone | 699 | 574 | 637 | 908 |
+
+- One cell favours the last hold: Qwen4-35B-A3B Q4_K_M on board 0300 alone, 651 ms with 500 ms of it against 689 ended at the load's end and 747 without holds (list c, 3 rounds).
+- **How long the gain lasts.** The first prompt an idle time after the load, holds ended at the load's end against none, prompt ms less the idle time and the lookup wait, 2 runs each (list j, CALCULATED from the runs' lines):
+
+| Model and devices | Holds | After 2 s | After 10 s | After 60 s |
+|---|---|---|---|---|
+| Qwen4-35B-A3B, tensor width 2 | none | 742, 741 | 746, 745 | 744, 752 |
+| Qwen4-35B-A3B, tensor width 2 | ended at the load's end | 666, 653 | 668, 654 | 745, 746 |
+| Qwen3-8B, board 0300 alone | none | 612, 602 | 601, 611 | 583, 611 |
+| Qwen3-8B, board 0300 alone | ended at the load's end | 575, 561 | 580, 605 | 603, 607 |
+
+  A server so gains some 80 ms on the 35B where its first request comes within 10 s of the load, and nothing after 60 s; `generate`, whose prompt follows the load at once, gains most.
+  Why an idle time of 2 or 10 s keeps the clock where a wait of some 0.3 s often loses it is not known.
+
+One hold at the start does not serve a long load: the board falls back while the reads go on.
+Compare first prompts only between runs whose board 0300 starts at the same clock.

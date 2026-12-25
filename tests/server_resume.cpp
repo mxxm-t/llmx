@@ -1015,10 +1015,7 @@ void message_boundaries(const Make& make, const bpe::Tokenizer& tok, uint32_t vo
         std::thread runner([&] { sched.run(); });
         try {
             // The disk tier writes nothing until the model file's digest is known and its store made, which a slow runner reaches only after the turns would have ended.
-            for (const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(60); disk.bytes && !sched.stats().disk_ready;) {
-                require(std::chrono::steady_clock::now() < until, what + ": the disk tier was not made in 60 seconds");
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
-            }
+            if (disk.bytes) within_disk_wait([&] { return sched.stats().disk_ready; }, what + ": the disk tier made");
             std::vector<uint32_t> prompt = prompt_of(5, 300, vocab);
             for (size_t turn = 1; turn <= 6; ++turn) {
                 prompts.push_back(prompt);
@@ -1029,16 +1026,9 @@ void message_boundaries(const Make& make, const bpe::Tokenizer& tok, uint32_t vo
                 next.push_back(2);
                 nexts.push_back(next);
                 sched.follow(h, next, true);
-                const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(60);
-                while (sched.stats().reprefills < turn) {
-                    require(std::chrono::steady_clock::now() < until, what + ": a reply was not read again in 60 seconds");
-                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
-                }
+                within_a_minute([&] { return sched.stats().reprefills >= turn; }, what + ": reply " + std::to_string(turn) + " read again");
                 // Under a disk tier each turn's writes end before the next turn, so what reaches the disk does not hang on how fast the turns come.
-                while (disk.bytes && sched.stats().disk_in_flight) {
-                    require(std::chrono::steady_clock::now() < until, what + ": the disk tier's writes did not end in 60 seconds");
-                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
-                }
+                if (disk.bytes) within_disk_wait([&] { return !sched.stats().disk_in_flight; }, what + ": turn " + std::to_string(turn) + "'s writes ended");
                 prompt = next;
                 const std::vector<uint32_t> tail = prompt_of(10 + (int)turn, 50, vocab);
                 prompt.insert(prompt.end(), tail.begin(), tail.end());
@@ -1046,10 +1036,7 @@ void message_boundaries(const Make& make, const bpe::Tokenizer& tok, uint32_t vo
             after_turns = sched.stats();
             const std::vector<uint32_t> long_prompt = prompt_of(9, 2000, vocab);
             drain(*sched.submit(long_prompt, params_of(Req{long_prompt, 40})));
-            for (const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(60); disk.bytes && sched.stats().disk_in_flight;) {
-                require(std::chrono::steady_clock::now() < until, what + ": the disk tier's writes did not end in 60 seconds");
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
-            }
+            if (disk.bytes) within_disk_wait([&] { return !sched.stats().disk_in_flight; }, what + ": the disk tier's writes ended");
             after_long = sched.stats();
             edit = nexts[0];
             const std::vector<uint32_t> other = prompt_of(30, 50, vocab);
@@ -2133,7 +2120,7 @@ void arrival_beside_idle_write(const gguf::GGUFModel& weights, const bpe::Tokeni
     Reply got;
     server::Scheduler::Stats stats;
     try {
-        within_a_minute([&] { return sched.stats().disk_ready; }, what + ": the disk tier made");
+        within_disk_wait([&] { return sched.stats().disk_ready; }, what + ": the disk tier made");
         drain(*sched.submit(a.prompt, params_of(a)));
         // The idle write of the first request's donor begins as it ends, and its copy retires half a second later.
         got = drain(*sched.submit(b.prompt, params_of(b)));
@@ -2200,16 +2187,16 @@ void owed_write_in_flight(const gguf::GGUFModel& weights, const bpe::Tokenizer& 
     std::thread runner([&] { sched.run(); });
     server::Scheduler::Stats before, held, quiet, later;
     try {
-        within_a_minute([&] { return sched.stats().disk_ready; }, what + ": the disk tier made");
+        within_disk_wait([&] { return sched.stats().disk_ready; }, what + ": the disk tier made");
         drain(*sched.submit(a.prompt, params_of(a)));
-        within_a_minute([&] { return !sched.stats().disk_in_flight; }, what + ": the first donor's writes");
+        within_disk_wait([&] { return !sched.stats().disk_in_flight; }, what + ": the first donor's writes");
         // The second request takes the first donor's room, which writes it back to host memory.
         before = sched.stats();
         copies.hold(true);
         drain(*sched.submit(b.prompt, params_of(b)));
         held = copies.rounds_held(sched, what);
         copies.hold(false);
-        within_a_minute([&] { return !sched.stats().disk_in_flight; }, what + ": the host entry's write");
+        within_disk_wait([&] { return !sched.stats().disk_in_flight; }, what + ": the host entry's write");
         quiet = sched.stats();
     } catch (...) {
         copies.hold(false);
@@ -2244,7 +2231,7 @@ void owed_write_first(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok,
     std::thread runner([&] { sched.run(); });
     server::Scheduler::Stats one, owed, quiet;
     try {
-        within_a_minute([&] { return sched.stats().disk_ready; }, what + ": the disk tier made");
+        within_disk_wait([&] { return sched.stats().disk_ready; }, what + ": the disk tier made");
         drain(*sched.submit(b.prompt, params_of(b)));
         // The first conversation's donor goes to host memory as the second's is kept, its copy landing before the next request.
         const Reply first = drain(*sched.submit(a.prompt, params_of(a)));
@@ -2259,7 +2246,7 @@ void owed_write_first(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok,
         drain(*sched.submit(again.prompt, params_of(again)));
         owed = copies.rounds_held(sched, what);
         copies.hold(false);
-        within_a_minute([&] { return !sched.stats().disk_in_flight; }, what + ": the host entry's write");
+        within_disk_wait([&] { return !sched.stats().disk_in_flight; }, what + ": the host entry's write");
         quiet = sched.stats();
     } catch (...) {
         copies.hold(false);
@@ -2997,10 +2984,9 @@ struct WriteHold {
         };
         return h;
     }
-    // Whether a write reached the store within a minute.
-    bool reached() {
-        std::unique_lock<std::mutex> lk(m);
-        return cv.wait_for(lk, std::chrono::minutes(1), [&] { return entered > 0; });
+    // Waits until a write has reached the store.
+    void reached(const std::string& what) {
+        within_disk_wait([&] { std::lock_guard<std::mutex> lk(m); return entered > 0; }, what);
     }
     void let_go() {
         {
@@ -3019,7 +3005,7 @@ void trim_stops_write(const Make& make, const bpe::Tokenizer& tok, uint32_t voca
         DiskRoot disk(in_flight ? "trim-write" : "trim-written");
         server::DiskOptions options = disk.options(uint64_t(1) << 30);
         // The job waits for the whole file's read of its 512 rows however slowly the runner reads, so it forks them rather than reading them again beside the read's donor.
-        options.read_wait = std::chrono::seconds(60);
+        options.read_wait = kDiskWait;
         const auto hold = WriteHold::on(options, in_flight);
         const auto let_go = [hold] { hold->let_go(); };
         const Req first{prompt_of(5, 600, vocab), 200};
@@ -3027,13 +3013,13 @@ void trim_stops_write(const Make& make, const bpe::Tokenizer& tok, uint32_t voca
         server::Scheduler sched(*model, tok, 2, 64, 0, false, model->host_bytes(kBlock) - 1, nullptr, 0, true, options);
         std::thread runner([&] { sched.run(); });
         try {
-            within_a_minute([&] { return sched.stats().disk_ready; }, what + ": the disk tier made");
+            within_disk_wait([&] { return sched.stats().disk_ready; }, what + ": the disk tier made");
             const auto h = sched.submit(first.prompt, params_of(first));
             drain(*h);
             if (in_flight) {
-                require(hold->reached(), what + ": the donor's write did not reach the store");
+                hold->reached(what + ": the donor's write at the store");
             } else {
-                within_a_minute([&] { return sched.stats().moves[(size_t)server::Move::write_whole] >= 1; }, what + ": the donor's file whole");
+                within_disk_wait([&] { return sched.stats().moves[(size_t)server::Move::write_whole] >= 1; }, what + ": the donor's file whole");
             }
             sched.follow(h, first.prompt, true);
             // The job its next turn starts reads the prompt's 512 rows in a job's class and keeps them beside the trimmed donor: four blocks each, where the untrimmed donor would make eleven.
@@ -3043,7 +3029,7 @@ void trim_stops_write(const Make& make, const bpe::Tokenizer& tok, uint32_t voca
             let_go();
             // In flight, the write stops and a second writes the prefix with the job's donor, which supersedes the trimmed one; whole before the trim, the file stays and holds the prefix too.
             const size_t want = in_flight ? 2 : 1;
-            within_a_minute([&] {
+            within_disk_wait([&] {
                 const auto st = sched.stats();
                 return st.moves[(size_t)server::Move::write_whole] == 1 && st.moves[(size_t)server::Move::write_started] == want;
             }, what + ": " + std::to_string(want) + " writes started and one file whole");
@@ -3085,12 +3071,12 @@ void count_keeps_writing(const Make& make, const bpe::Tokenizer& tok, uint32_t v
         server::Scheduler sched(*model, tok, 1, 64, 0, false, infer::Model::host_slab_bytes() - 1, nullptr, 0, false, options);
         std::thread runner([&] { sched.run(); });
         try {
-            within_a_minute([&] { return sched.stats().disk_ready; }, what + ": the disk tier made");
+            within_disk_wait([&] { return sched.stats().disk_ready; }, what + ": the disk tier made");
             got.push_back(drain(*sched.submit(a.prompt, params_of(a))));
-            require(hold->reached(), what + ": A's write not started within a minute");
+            hold->reached(what + ": A's write started");
             got.push_back(drain(*sched.submit(b.prompt, params_of(b))));
             release();
-            within_a_minute([&] { return !sched.stats().disk_in_flight; }, what + ": A's write ended");
+            within_disk_wait([&] { return !sched.stats().disk_in_flight; }, what + ": A's write ended");
             const auto h = sched.submit(again.prompt, params_of(again));
             got.push_back(drain(*h));
             reused = h->reused();
@@ -3233,7 +3219,7 @@ void disk_demotion(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab, 
                 for (size_t k = 0; k < reqs.size(); ++k) {
                     replies.push_back(drain(*sched.submit(reqs[k].prompt, params_of(reqs[k]))));
                     const size_t written = k >= 4 ? k - 3 : 0, kept = small ? std::min<size_t>(written, 2) : written;
-                    within_a_minute([&] { const auto st = sched.stats(); return st.disk_entries == kept && (!entry_bytes || st.disk_bytes_written == written * entry_bytes); },
+                    within_disk_wait([&] { const auto st = sched.stats(); return st.disk_entries == kept && (!entry_bytes || st.disk_bytes_written == written * entry_bytes); },
                                     what + ": " + std::to_string(kept) + " entries on disk after turn " + std::to_string(k));
                     if (!entry_bytes && written) {
                         entry_bytes = sched.stats().disk_bytes;
@@ -3298,7 +3284,7 @@ void disk_superseded(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab
             const std::vector<uint32_t> next = read_again(sched.submit(a.prompt, params_of(a)), a, 1);
             drain(*sched.submit(b.prompt, params_of(b)));
             drain(*sched.submit(c.prompt, params_of(c)));
-            within_a_minute([&] { return sched.stats().disk_entries == 1; }, what + ": the first job's donor on disk");
+            within_disk_wait([&] { return sched.stats().disk_entries == 1; }, what + ": the first job's donor on disk");
             a2.prompt = next;
             const std::vector<uint32_t> tail = prompt_of(6, 30, vocab);
             a2.prompt.insert(a2.prompt.end(), tail.begin(), tail.end());
@@ -3349,16 +3335,16 @@ void disk_never_blocks(const Make& make, const bpe::Tokenizer& tok, uint32_t voc
         std::thread runner([&] { sched.run(); });
         try {
             // The store is made before the turns: made after them, on a slow runner, its write probe's temporary file was taken for the entry's, and no write was in flight when the last turn came.
-            within_a_minute([&] { return sched.stats().disk_ready; }, what + ": the disk tier made");
+            within_disk_wait([&] { return sched.stats().disk_ready; }, what + ": the disk tier made");
             for (size_t k = 0; k <= copies; ++k) replies.push_back(drain(*sched.submit(reqs[k].prompt, params_of(reqs[k]))));
             std::vector<fs::path> writing;
-            within_a_minute([&] { return !(writing = disk.files(".tmp")).empty(); }, what + ": the oldest copy's write in flight");
+            within_disk_wait([&] { return !(writing = disk.files(".tmp")).empty(); }, what + ": the oldest copy's write in flight");
             const fs::path first = writing[0];
             require(first.filename().u8string().rfind("entry-", 0) == 0, what + ": the file in flight is " + first.filename().u8string() + ", not an entry's");
             const auto start = std::chrono::steady_clock::now();
             replies.push_back(drain(*sched.submit(reqs[copies + 1].prompt, params_of(reqs[copies + 1]))));
             last_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
-            if (copies == 1) within_a_minute([&] { return !present(first); }, what + ": the cancelled write's temporary file removed");
+            if (copies == 1) within_disk_wait([&] { return !present(first); }, what + ": the cancelled write's temporary file removed");
             first_tmp_left = present(first);
             first_kv = present(fs::path(first).replace_extension(".kv"));
             stats = sched.stats();
@@ -3398,7 +3384,7 @@ Demoted demote(server::Scheduler& sched, uint32_t vocab, const std::string& what
     for (size_t k = 0; k < d.turns.size(); ++k) {
         d.replies.push_back(drain(*sched.submit(d.turns[k].prompt, params_of(d.turns[k]))));
         const size_t written = (k >= 4 ? k - 3 : 0) * files;
-        within_a_minute([&] { return sched.stats().disk_entries == written; }, what + ": " + std::to_string(written) + " entries on disk after turn " + std::to_string(k));
+        within_disk_wait([&] { return sched.stats().disk_entries == written; }, what + ": " + std::to_string(written) + " entries on disk after turn " + std::to_string(k));
     }
     d.follow.prompt = d.turns[0].prompt;
     for (uint32_t id : ids_of(d.replies[0])) d.follow.prompt.push_back(id);
@@ -3476,8 +3462,10 @@ struct Recording {
         go = false;
     }
     bool wait_parked() {
+        const WaitEnd end(std::chrono::seconds(60));
         std::unique_lock<std::mutex> lk(m);
-        return cv.wait_for(lk, std::chrono::seconds(60), [&] { return parked; });
+        while (!parked && !end.passed()) cv.wait_until(lk, end.at());
+        return parked;
     }
     void release() {
         {
@@ -3597,12 +3585,14 @@ void recorder_rule(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, ui
     Step first_read;
     server::DiskOptions options = disk.options(uint64_t(1) << 30);
     options.keep = true;
+    // No idle writes: a flush longer than their delay would give the donors on the devices files, and another conversation would leave for host memory than the one step 2 promotes.
+    options.idle = std::chrono::hours(1);
     // No pass retires while a step's requests are queued, so the first cannot run to its end before the second is in.
     std::mutex submitting;
     // One step: a request beside parks a recording, the trigger is submitted and given the hold, and the recording is let go.
     const auto hold = [&](server::Scheduler& sched, Step& s) {
         // The step before it has its copies written, so which tier holds a conversation does not turn on a write's timing.
-        within_a_minute([&] { return !sched.stats().disk_in_flight; }, what + ": the writes before " + s.name);
+        within_disk_wait([&] { return !sched.stats().disk_in_flight; }, what + ": the writes before " + s.name);
         s.before = sched.stats();
         rule.arm();
         // On the layer split a second request decodes beside the first, each in a pass of its own, both under one block, which leaves no donor.
@@ -3614,7 +3604,7 @@ void recorder_rule(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, ui
         }
         if (!rule.wait_parked()) {
             const auto st = sched.stats();
-            require(false, what + ", " + s.name + ": no recording parked within a minute; active " + std::to_string(st.active) + ", queued " + std::to_string(st.queued) + ", passes " + std::to_string(st.passes) + ", in flight " + std::to_string(st.in_flight) + ", disk in flight " + std::to_string(st.disk_in_flight));
+            require(false, what + ", " + s.name + ": no recording parked within a minute and five minutes of the last flush; active " + std::to_string(st.active) + ", queued " + std::to_string(st.queued) + ", passes " + std::to_string(st.passes) + ", in flight " + std::to_string(st.in_flight) + ", disk in flight " + std::to_string(st.disk_in_flight));
         }
         const size_t own0 = rule.count(&Recording::own);
         {
@@ -3652,12 +3642,12 @@ void recorder_rule(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, ui
             sched.run();
         });
         try {
-            within_a_minute([&] { return sched.stats().disk_ready; }, what + ": the disk tier made");
+            within_disk_wait([&] { return sched.stats().disk_ready; }, what + ": the disk tier made");
             // Conversations in turn, each turn's writes waited for, until the oldest copy has left host memory for disk.
             for (uint32_t k = 0; k < (width > 1 ? 6u : 7u); ++k) {
                 turns.push_back(Req{prompt_of(30 + k, 300, vocab), 20});
                 replies.push_back(drain(*sched.submit(turns[k].prompt, params_of(turns[k]))));
-                within_a_minute([&] { return !sched.stats().disk_in_flight; }, what + ": the writes after turn " + std::to_string(k));
+                within_disk_wait([&] { return !sched.stats().disk_in_flight; }, what + ": the writes after turn " + std::to_string(k));
             }
             require(sched.stats().disk_entries >= 2 && sched.stats().host_donors == 2, what + ": " + std::to_string(sched.stats().disk_entries) + " entries on disk and " + std::to_string(sched.stats().host_donors) + " copies in host memory after " + std::to_string(turns.size()) + " conversations");
             steps[0].name = "a follow-up whose room sends a donor to host memory";
@@ -3699,7 +3689,7 @@ void recorder_rule(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, ui
             sched.run();
         });
         try {
-            within_a_minute([&] { return sched.stats().disk_entries >= 2; }, what + ": the entries adopted after a restart");
+            within_disk_wait([&] { return sched.stats().disk_entries >= 2; }, what + ": the entries adopted after a restart");
             first_read.name = "a conversation streamed back to the devices";
             first_read.trigger = follow(1, 53);
             company(first_read, 9);
@@ -3973,7 +3963,7 @@ void stop_keeps_job(const gguf::GGUFModel& weights, uint32_t vocab, bool lone) {
     DiskRoot disk(lone ? "stop-job-lone" : "stop-job");
     server::DiskOptions options = disk.options(uint64_t(1) << 30);
     options.keep = true;
-    options.read_wait = std::chrono::seconds(60);
+    options.read_wait = kDiskWait;
     {
         auto gate = std::make_shared<HeldAttention>();
         gate->set_threads(1);
@@ -3981,7 +3971,7 @@ void stop_keeps_job(const gguf::GGUFModel& weights, uint32_t vocab, bool lone) {
         server::Scheduler sched(*model, tok, 3, 64, 0, false, (size_t)1 << 30, nullptr, 0, false, options);
         std::thread runner([&] { sched.run(); });
         try {
-            within_a_minute([&] { return sched.stats().disk_ready; }, what + ": the disk tier made");
+            within_disk_wait([&] { return sched.stats().disk_ready; }, what + ": the disk tier made");
             const auto h = sched.submit(a.prompt, params_of(a));
             drain(*h);
             gate->arm(0);
@@ -4016,7 +4006,7 @@ void stop_keeps_job(const gguf::GGUFModel& weights, uint32_t vocab, bool lone) {
     size_t reused = 0;
     Reply got;
     try {
-        within_a_minute([&] { return sched.stats().disk_ready; }, what + ": the second disk tier made");
+        within_disk_wait([&] { return sched.stats().disk_ready; }, what + ": the second disk tier made");
         const auto f = sched.submit(follow.prompt, params_of(follow));
         got = drain(*f);
         reused = f->reused();
@@ -4054,7 +4044,7 @@ void stop_keeps_request(const gguf::GGUFModel& weights, uint32_t vocab, bool lon
     DiskRoot disk(lone ? "stop-request-lone" : "stop-request");
     server::DiskOptions options = disk.options(uint64_t(1) << 30);
     options.keep = true;
-    options.read_wait = std::chrono::seconds(60);
+    options.read_wait = kDiskWait;
     {
         auto gate = std::make_shared<HeldAttention>();
         gate->set_threads(1);
@@ -4062,7 +4052,7 @@ void stop_keeps_request(const gguf::GGUFModel& weights, uint32_t vocab, bool lon
         server::Scheduler sched(*model, tok, 3, 64, 0, false, (size_t)1 << 30, nullptr, 0, false, options);
         std::thread runner([&] { sched.run(); });
         try {
-            within_a_minute([&] { return sched.stats().disk_ready; }, what + ": the disk tier made");
+            within_disk_wait([&] { return sched.stats().disk_ready; }, what + ": the disk tier made");
             drain(*sched.submit(a.prompt, params_of(a)));
             gate->arm(lone ? 0 : 40);
             const auto h = sched.submit(b.prompt, params_of(b));
@@ -4096,7 +4086,7 @@ void stop_keeps_request(const gguf::GGUFModel& weights, uint32_t vocab, bool lon
     size_t reused = 0;
     Reply got;
     try {
-        within_a_minute([&] { return sched.stats().disk_ready; }, what + ": the second disk tier made");
+        within_disk_wait([&] { return sched.stats().disk_ready; }, what + ": the second disk tier made");
         const auto f = sched.submit(c.prompt, params_of(c));
         got = drain(*f);
         reused = f->reused();
@@ -4155,7 +4145,7 @@ void stream_end_seen(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, 
         std::thread runner([&] { sched.run(); });
         try {
             reply = drain(*sched.submit(first.prompt, params_of(first)));
-            within_a_minute([&] { const auto st = sched.stats(); return st.disk_entries >= 1 && !st.disk_in_flight; }, what + ": the conversation written while idle");
+            within_disk_wait([&] { const auto st = sched.stats(); return st.disk_entries >= 1 && !st.disk_in_flight; }, what + ": the conversation written while idle");
         } catch (...) {
             sched.stop();
             runner.join();
@@ -4180,7 +4170,7 @@ void stream_end_seen(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, 
         server::Scheduler sched(*model, tok, 1, 64, 0, false, (size_t)1 << 16, nullptr, 0, false, options);
         std::thread runner([&] { sched.run(); });
         try {
-            within_a_minute([&] { return sched.stats().disk_entries >= 1; }, what + ": the kept entry adopted");
+            within_disk_wait([&] { return sched.stats().disk_entries >= 1; }, what + ": the kept entry adopted");
             {
                 std::lock_guard<std::mutex> lk(held->m);
                 held->loop = runner.get_id();
@@ -4239,7 +4229,7 @@ void job_read_gives_room(const gguf::GGUFModel& weights, const bpe::Tokenizer& t
         std::thread runner([&] { sched.run(); });
         try {
             reply = drain(*sched.submit(first.prompt, params_of(first)));
-            within_a_minute([&] { const auto st = sched.stats(); return st.disk_entries >= 1 && !st.disk_in_flight; }, what + ": the conversation written while idle");
+            within_disk_wait([&] { const auto st = sched.stats(); return st.disk_entries >= 1 && !st.disk_in_flight; }, what + ": the conversation written while idle");
         } catch (...) {
             sched.stop();
             runner.join();
@@ -4324,7 +4314,7 @@ void job_read_gives_room(const gguf::GGUFModel& weights, const bpe::Tokenizer& t
         };
         std::thread runner([&] { sched.run(); });
         try {
-            within_a_minute([&] { return sched.stats().disk_entries >= 1; }, what + ": the kept entry adopted");
+            within_disk_wait([&] { return sched.stats().disk_entries >= 1; }, what + ": the kept entry adopted");
             if (arm == JobRead::paced || held) {
                 // A donor of 13 blocks leaves three free, the job's whole room, of which its read takes two.
                 h = sched.submit(donor.prompt, params_of(donor));
@@ -4333,7 +4323,7 @@ void job_read_gives_room(const gguf::GGUFModel& weights, const bpe::Tokenizer& t
                 sched.follow(h, ids, true);
                 within_a_minute([&] { return moves(server::Move::read_started) >= 1; }, what + ": the job's read started");
                 // Nothing but the read submits while the copies are held, so the request arrives with copies in flight.
-                if (held) within_a_minute([&] { return count(&HeldDone::submitted) >= width; }, what + ": the read's first copies submitted");
+                if (held) within_disk_wait([&] { return count(&HeldDone::submitted) >= width; }, what + ": the read's first copies submitted");
                 const size_t before = asked();
                 const auto b = sched.submit(big.prompt, params_of(big));
                 watched.store(b.get());
@@ -4368,7 +4358,7 @@ void job_read_gives_room(const gguf::GGUFModel& weights, const bpe::Tokenizer& t
                 drain(*sched.submit(a.prompt, params_of(a)));
                 require(passes.load() >= 40 && sent.load(), what + ": the first request ran " + std::to_string(passes.load()) + " passes, against 40");
                 drain(*second);
-                within_a_minute([&] { return moves(server::Move::read_done) >= 1; }, what + ": the job's read done");
+                within_disk_wait([&] { return moves(server::Move::read_done) >= 1; }, what + ": the job's read done");
                 gave_way = moves(server::Move::job_gave_way);
                 started = moves(server::Move::read_started);
             } else {
@@ -4441,7 +4431,7 @@ void read_gives_growth_room(const gguf::GGUFModel& weights, const bpe::Tokenizer
         std::thread runner([&] { sched.run(); });
         try {
             reply = drain(*sched.submit(first.prompt, params_of(first)));
-            within_a_minute([&] { const auto st = sched.stats(); return st.disk_entries >= 1 && !st.disk_in_flight; }, what + ": the conversation written while idle");
+            within_disk_wait([&] { const auto st = sched.stats(); return st.disk_entries >= 1 && !st.disk_in_flight; }, what + ": the conversation written while idle");
         } catch (...) {
             sched.stop();
             runner.join();
@@ -4487,7 +4477,7 @@ void read_gives_growth_room(const gguf::GGUFModel& weights, const bpe::Tokenizer
         };
         std::thread runner([&] { sched.run(); });
         try {
-            within_a_minute([&] { return sched.stats().disk_entries >= 1; }, what + ": the kept entry adopted");
+            within_disk_wait([&] { return sched.stats().disk_entries >= 1; }, what + ": the kept entry adopted");
             std::shared_ptr<server::Request> waits;
             if (queued) {
                 waits = sched.submit(next.prompt, params_of(next));
@@ -4753,7 +4743,7 @@ void restart_without_host_memory(const gguf::GGUFModel& weights, const bpe::Toke
     DiskRoot disk("streamed");
     server::DiskOptions options = disk.options(uint64_t(1) << 30);
     options.keep = true;
-    options.read_wait = std::chrono::seconds(60);
+    options.read_wait = kDiskWait;
     // A file longer than the turn's use of it: the conversation keeps 384 rows, of which the turn shares 256, so the stream reads the rest of the file and sends none of it.
     const Req first{prompt_of(10, fault == Streamed::partial ? 400 : 300, vocab), 20};
     Reply reply;
@@ -4766,7 +4756,7 @@ void restart_without_host_memory(const gguf::GGUFModel& weights, const bpe::Toke
         std::thread runner([&] { sched.run(); });
         try {
             reply = drain(*sched.submit(first.prompt, params_of(first)));
-            within_a_minute([&] { const auto st = sched.stats(); return st.disk_entries >= 1 && !st.disk_in_flight; }, what + ": the conversation written while idle");
+            within_disk_wait([&] { const auto st = sched.stats(); return st.disk_entries >= 1 && !st.disk_in_flight; }, what + ": the conversation written while idle");
         } catch (...) {
             sched.stop();
             runner.join();
@@ -4811,7 +4801,7 @@ void restart_without_host_memory(const gguf::GGUFModel& weights, const bpe::Toke
         server::Scheduler sched(*model, tok, fault == Streamed::shared ? 2 : 1, 64, 0, false, (size_t)1 << 16, nullptr, 0, false, options);
         std::thread runner([&] { sched.run(); });
         try {
-            within_a_minute([&] { return sched.stats().disk_entries >= 1; }, what + ": the kept entry adopted");
+            within_disk_wait([&] { return sched.stats().disk_entries >= 1; }, what + ": the kept entry adopted");
             {
                 std::lock_guard<std::mutex> lk(failing->m);
                 failing->armed = true;
@@ -4824,7 +4814,7 @@ void restart_without_host_memory(const gguf::GGUFModel& weights, const bpe::Toke
                 const std::vector<uint32_t> tail = prompt_of(51, more.size(), vocab);
                 std::copy(tail.begin(), tail.end(), second.prompt.end() - (std::ptrdiff_t)tail.size());
                 const auto h2 = sched.submit(second.prompt, params_of(second));
-                within_a_minute([&] { return sched.stats().disk_waits >= 2; }, what + ": both turns waiting for the read");
+                within_disk_wait([&] { return sched.stats().disk_waits >= 2; }, what + ": both turns waiting for the read");
                 h->cancel();
                 collect(*h);
                 require(h->finish() == "cancel", what + ": the cancelled turn ended with " + h->finish());
@@ -4832,7 +4822,7 @@ void restart_without_host_memory(const gguf::GGUFModel& weights, const bpe::Toke
                 next = second;
             }
             if (fault == Streamed::cancelled || fault == Streamed::stopped) {
-                within_a_minute([&] { return sched.stats().disk_waits >= 1; }, what + ": the turn waiting for its read");
+                within_disk_wait([&] { return sched.stats().disk_waits >= 1; }, what + ": the turn waiting for its read");
                 if (fault == Streamed::stopped) {
                     sched.stop();
                     runner.join();
@@ -4853,7 +4843,7 @@ void restart_without_host_memory(const gguf::GGUFModel& weights, const bpe::Toke
             reused = h->reused();
             record = h->restore();
             // A stream that failed as it was set up leaves no read in flight behind it, its files' pin given back.
-            if (fault == Streamed::setup_fails) within_a_minute([&] { return !sched.stats().disk_in_flight; }, what + ": nothing left in flight");
+            if (fault == Streamed::setup_fails) within_disk_wait([&] { return !sched.stats().disk_in_flight; }, what + ": nothing left in flight");
             // The job a turn leaves behind may still run once its reply is drained; the ledger holds once it has ended too.
             within_a_minute([&] { const auto now = sched.stats(); return !now.active && !now.jobs; }, what + ": every request and job ended");
             st = sched.stats();
@@ -4922,11 +4912,11 @@ void disk_flush(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab) {
             server::Scheduler sched(*model, tok, 1, 64, 0, false, 4 * ((size_t)64 << 20), nullptr, 0, false, options);
             std::thread runner([&] { sched.run(); });
             try {
-                within_a_minute([&] { return sched.stats().disk_ready; }, what + ": the disk tier made");
+                within_disk_wait([&] { return sched.stats().disk_ready; }, what + ": the disk tier made");
                 for (uint32_t k = 0; k < (form == 0 || form == 3 ? 3u : form == 2 ? 2u : 1u); ++k) {
                     const Req r{prompt_of(40 + k, 300, vocab), 20};
                     drain(*sched.submit(r.prompt, params_of(r)));
-                    if (form == 2) within_a_minute([&] { return sched.stats().disk_entries == k + 1 && !sched.stats().disk_in_flight; }, what + ": conversation " + std::to_string(k) + " written while idle");
+                    if (form == 2) within_disk_wait([&] { return sched.stats().disk_entries == k + 1 && !sched.stats().disk_in_flight; }, what + ": conversation " + std::to_string(k) + " written while idle");
                 }
             } catch (...) {
                 sched.stop();
@@ -5027,7 +5017,7 @@ void disk_stop_twice(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab
                 http::Listener listener("127.0.0.1", 0);
                 server::Scheduler sched(*model, tok, 1, 64, 0, false, 4 * ((size_t)64 << 20), nullptr, 0, false, options);
                 std::thread runner([&] { sched.run(); });
-                within_a_minute([&] { return sched.stats().disk_ready; }, what + ": the disk tier made");
+                within_disk_wait([&] { return sched.stats().disk_ready; }, what + ": the disk tier made");
                 for (uint32_t k = 0; k < 2; ++k) {
                     const Req r{prompt_of(40 + k, 300, vocab), 20};
                     drain(*sched.submit(r.prompt, params_of(r)));
@@ -5047,8 +5037,9 @@ void disk_stop_twice(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab
         ::close(told[1]);
         // The process tells in turn that it takes signals, that the first closed its listener and that its second file is held.
         std::string heard;
+        // The child's flushes are not counted in this process, so the wait is the whole of kDiskWait from its start.
         const auto hear = [&](const std::string& all) {
-            const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+            const auto until = std::chrono::steady_clock::now() + kDiskWait;
             while (std::any_of(all.begin(), all.end(), [&](char c) { return heard.find(c) == std::string::npos; })) {
                 pollfd p{told[0], POLLIN, 0};
                 char c = 0;
@@ -5076,7 +5067,7 @@ void disk_stop_twice(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab
         std::thread runner([&] { next.run(); });
         std::string failed;
         try {
-            within_a_minute([&] { return next.stats().disk_ready && next.stats().disk_entries == 1; }, what + ": the whole entry adopted by the next server");
+            within_disk_wait([&] { return next.stats().disk_ready && next.stats().disk_entries == 1; }, what + ": the whole entry adopted by the next server");
         } catch (const std::exception& e) {
             failed = e.what();
         }
@@ -5136,7 +5127,7 @@ void disk_increment(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab,
         server::Scheduler sched(*model, tok, 3, 64, 0, false, 4 * ((size_t)64 << 20), nullptr, 0, false, options);
         std::thread runner([&] { sched.run(); });
         try {
-            within_a_minute([&] { return sched.stats().disk_ready; }, what + ": the disk tier made");
+            within_disk_wait([&] { return sched.stats().disk_ready; }, what + ": the disk tier made");
             const size_t more[4] = {0, 50, 600, 40};
             for (size_t turn = 0; turn < 4; ++turn) {
                 if (more[turn]) {
@@ -5154,7 +5145,7 @@ void disk_increment(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab,
                 // The idle writes begin a second after the turn and end when nothing more is written for two.
                 uint64_t seen = 0;
                 auto still = std::chrono::steady_clock::now();
-                within_a_minute([&] {
+                within_disk_wait([&] {
                     const auto stats = sched.stats();
                     if (stats.disk_bytes_written != seen || stats.disk_in_flight) {
                         seen = stats.disk_bytes_written;
@@ -5192,7 +5183,7 @@ void disk_increment(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab,
         server::Scheduler sched(*model, tok, 3, 64, 0, false, 4 * ((size_t)64 << 20), nullptr, 0, false, options);
         std::thread runner([&] { sched.run(); });
         try {
-            within_a_minute([&] { return sched.stats().disk_entries > 0; }, what + ": the files adopted");
+            within_disk_wait([&] { return sched.stats().disk_entries > 0; }, what + ": the files adopted");
             const auto e = sched.submit(edit.prompt, params_of(edit));
             edit_got = drain(*e);
             edit_reused = e->reused();
@@ -5260,7 +5251,7 @@ void disk_faults(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab, co
         server::Scheduler sched(*model, tok, 3, 64, 0, false, 4 * ((size_t)64 << 20), nullptr, 0, false, options_of(kept));
         std::thread runner([&] { sched.run(); });
         try {
-            within_a_minute([&] { return sched.stats().disk_ready; }, what + ": the disk tier made");
+            within_disk_wait([&] { return sched.stats().disk_ready; }, what + ": the disk tier made");
             const size_t more[3] = {0, 200, 500};
             for (size_t turn = 0; turn < 3; ++turn) {
                 if (more[turn]) {
@@ -5276,7 +5267,7 @@ void disk_faults(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab, co
                 within_a_minute([&] { return sched.stats().reprefills == turn + 1; }, what + ": reply " + std::to_string(turn + 1) + " read again");
                 uint64_t seen = 0;
                 auto still = std::chrono::steady_clock::now();
-                within_a_minute([&] {
+                within_disk_wait([&] {
                     const auto stats = sched.stats();
                     if (stats.disk_bytes_written != seen || stats.disk_in_flight) {
                         seen = stats.disk_bytes_written;
@@ -5347,7 +5338,7 @@ void disk_faults(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab, co
         size_t reused = 0;
         server::Scheduler::Stats after;
         try {
-            within_a_minute([&] { return sched.stats().disk_ready; }, at + ": the disk tier made");
+            within_disk_wait([&] { return sched.stats().disk_ready; }, at + ": the disk tier made");
             const auto f = sched.submit(follow.prompt, params_of(follow));
             got = drain(*f);
             reused = f->reused();
@@ -5404,7 +5395,7 @@ void disk_cap_base(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab) 
         server::Scheduler sched(*model, tok, 3, 64, 0, false, 4 * ((size_t)64 << 20), nullptr, 0, false, options);
         std::thread runner([&] { sched.run(); });
         try {
-            within_a_minute([&] { return sched.stats().disk_ready; }, what + ": the disk tier made");
+            within_disk_wait([&] { return sched.stats().disk_ready; }, what + ": the disk tier made");
             for (size_t turn = 0; turn < 2; ++turn) {
                 if (turn) {
                     const std::vector<uint32_t> tail = prompt_of(46, 200, vocab);
@@ -5416,7 +5407,7 @@ void disk_cap_base(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab) 
                 prompt.push_back(2);
                 sched.follow(h, prompt, true);
                 within_a_minute([&] { return sched.stats().reprefills == turn + 1; }, what + ": reply " + std::to_string(turn + 1) + " read again");
-                if (!turn) within_a_minute([&] { return sched.stats().disk_entries == 2 && !sched.stats().disk_in_flight; }, what + ": the first turn's two segments written while idle");
+                if (!turn) within_disk_wait([&] { return sched.stats().disk_entries == 2 && !sched.stats().disk_in_flight; }, what + ": the first turn's two segments written while idle");
                 else std::this_thread::sleep_for(std::chrono::seconds(4));
                 const auto stats = sched.stats();
                 require(stats.disk_entries == 2 && stats.disk_capped == 0 && stats.disk_errors == 0 && stats.disk_writing,
@@ -5443,7 +5434,7 @@ void disk_cap_base(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab) 
         server::Scheduler sched(*model, tok, 3, 64, 0, false, 4 * ((size_t)64 << 20), nullptr, 0, false, options);
         std::thread runner([&] { sched.run(); });
         try {
-            within_a_minute([&] { return sched.stats().disk_ready; }, what + ": the second disk tier made");
+            within_disk_wait([&] { return sched.stats().disk_ready; }, what + ": the second disk tier made");
             const auto f = sched.submit(follow.prompt, params_of(follow));
             got = drain(*f);
             reused = f->reused();
@@ -5467,7 +5458,7 @@ void disk_kept(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab, size
     server::DiskOptions options = disk.options(uint64_t(1) << 30);
     options.keep = true;
     // Its reads are waited for whatever this runner computes a row in: a read beyond the host tier streams to the devices, slower on the tiny model than computing its rows.
-    options.read_wait = std::chrono::seconds(60);
+    options.read_wait = kDiskWait;
     // Beyond the host tier each conversation is written as its turn ends, but one the donor count gives up for the next before its write is whole is not waited for (it did not come back), so at least the last is kept.
     const size_t kept = beyond ? 1 : 3;
     std::vector<Req> turns;
@@ -5481,7 +5472,7 @@ void disk_kept(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab, size
         try {
             for (const Req& r : turns) replies.push_back(drain(*sched.submit(r.prompt, params_of(r))));
             // Beyond the host tier a conversation may be written as more than one segment, each a file.
-            within_a_minute([&] { const auto st = sched.stats(); return (beyond ? st.disk_entries >= kept : st.disk_entries == kept) && !st.disk_in_flight; }, what + ": the idle server's entries written");
+            within_disk_wait([&] { const auto st = sched.stats(); return (beyond ? st.disk_entries >= kept : st.disk_entries == kept) && !st.disk_in_flight; }, what + ": the idle server's entries written");
             first = sched.stats();
         } catch (...) {
             sched.stop();
@@ -5515,14 +5506,14 @@ void disk_kept(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab, size
         server::Scheduler sched(*model, tok, 1, 64, 0, false, restart_host, nullptr, 0, false, options);
         std::thread runner([&] { sched.run(); });
         try {
-            within_a_minute([&] { return sched.stats().disk_entries == 3; }, what + ": three entries adopted");
+            within_disk_wait([&] { return sched.stats().disk_entries == 3; }, what + ": three entries adopted");
             for (const Req& f : follows) {
                 const auto h = sched.submit(f.prompt, params_of(f));
                 got.push_back(drain(*h));
                 reused.push_back(h->reused());
             }
             // The job that reads the first follow-up's history back, once room is spare, has run.
-            within_a_minute([&] { return !sched.stats().jobs && !sched.stats().disk_in_flight; }, what + ": no job left");
+            within_disk_wait([&] { return !sched.stats().jobs && !sched.stats().disk_in_flight; }, what + ": no job left");
             second = sched.stats();
             ledger(second, *model, what);
         } catch (...) {
@@ -5559,8 +5550,8 @@ void disk_kept(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab, size
         std::thread runner([&] { sched.run(); });
         size_t adopted = 0;
         try {
-            within_a_minute([&] { return sched.stats().disk_ready; }, what + ": the third disk tier made");
-            within_a_minute([&] { return sched.stats().disk_entries + 1 == files.size(); }, what + ": all but the old entry adopted");
+            within_disk_wait([&] { return sched.stats().disk_ready; }, what + ": the third disk tier made");
+            within_disk_wait([&] { return sched.stats().disk_entries + 1 == files.size(); }, what + ": all but the old entry adopted");
             adopted = sched.stats().disk_entries;
         } catch (...) {
             sched.stop();
@@ -5591,7 +5582,7 @@ void disk_age(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab) {
             const std::vector<fs::path> left = disk.files(".kv");
             require(!left.empty(), what + ": no entry file after six turns");
             const auto remaining = [&] { return (size_t)std::count_if(left.begin(), left.end(), present); };
-            within_a_minute([&] { return remaining() == 0; }, what + ": the entries deleted");
+            within_disk_wait([&] { return remaining() == 0; }, what + ": the entries deleted");
             files = remaining();
             stats = sched.stats();
             ledger(stats, *model, what);
@@ -5629,11 +5620,11 @@ void disk_age_restart(const Make& make, const bpe::Tokenizer& tok, uint32_t voca
         std::thread runner([&] { sched.run(); });
         try {
             Reply reply = drain(*sched.submit(turns[0].prompt, params_of(turns[0])));
-            within_a_minute([&] { return sched.stats().disk_entries > 0 && !sched.stats().disk_in_flight; }, what + ": the first turn's files written");
+            within_disk_wait([&] { return sched.stats().disk_entries > 0 && !sched.stats().disk_in_flight; }, what + ": the first turn's files written");
             first = disk.files(".kv");
             turns.push_back(follow(turns[0], reply, 22));
             reply = drain(*sched.submit(turns[1].prompt, params_of(turns[1])));
-            within_a_minute([&] { return disk.files(".kv").size() > first.size() && !sched.stats().disk_in_flight; }, what + ": the second turn's files written");
+            within_disk_wait([&] { return disk.files(".kv").size() > first.size() && !sched.stats().disk_in_flight; }, what + ": the second turn's files written");
             turns.push_back(follow(turns[1], reply, 23));
         } catch (...) {
             sched.stop();
@@ -5662,10 +5653,9 @@ void disk_age_restart(const Make& make, const bpe::Tokenizer& tok, uint32_t voca
         server::Scheduler sched(*model, tok, 1, 64, 0, false, 4 * ((size_t)64 << 20), nullptr, 0, false, options);
         std::thread runner([&] { sched.run(); });
         try {
-            within_a_minute([&] { return sched.stats().disk_ready; }, what + ": the disk tier made");
+            within_disk_wait([&] { return sched.stats().disk_ready; }, what + ": the disk tier made");
             // The entries are entered in the round after the tier is made; ten seconds for them, and what is there then is what was adopted.
-            const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-            while (sched.stats().disk_entries < kept && std::chrono::steady_clock::now() < until) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            for (const WaitEnd end(std::chrono::seconds(10)); sched.stats().disk_entries < kept && !end.passed();) std::this_thread::sleep_for(std::chrono::milliseconds(20));
             adopted = sched.stats().disk_entries;
             const auto h = sched.submit(turns[2].prompt, params_of(turns[2]));
             got = drain(*h);
@@ -5700,10 +5690,10 @@ void disk_idle_past(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab)
     uint64_t before = 0, after = 0;
     try {
         // The tier is made first, so its own wake is behind the turn and not after it.
-        within_a_minute([&] { return sched.stats().disk_ready; }, what + ": the disk tier made");
+        within_disk_wait([&] { return sched.stats().disk_ready; }, what + ": the disk tier made");
         const Req turn{prompt_of(21, 300, vocab), 20};
         drain(*sched.submit(turn.prompt, params_of(turn)));
-        within_a_minute([&] { return sched.stats().disk_entries > 0 && !sched.stats().disk_in_flight; }, what + ": the turn's entry written by the idle server");
+        within_disk_wait([&] { return sched.stats().disk_entries > 0 && !sched.stats().disk_in_flight; }, what + ": the turn's entry written by the idle server");
         // A loop that spins on the past moment runs hundreds of thousands of rounds in a fifth of a second, and a write's end reported late is one honest round, so fewer than a hundred pass.
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
         before = sched.stats().timing.rounds;
@@ -5773,7 +5763,7 @@ void disk_adopt_proved(const Make& make, const bpe::Tokenizer& tok, uint32_t voc
             for (size_t t = 0; t < turns; ++t) {
                 const size_t before = disk.files(".kv").size();
                 const Reply reply = drain(*sched.submit(next.prompt, params_of(next)));
-                within_a_minute([&] { return disk.files(".kv").size() > before && !sched.stats().disk_in_flight; }, what + ": a turn's files written");
+                within_disk_wait([&] { return disk.files(".kv").size() > before && !sched.stats().disk_in_flight; }, what + ": a turn's files written");
                 for (uint32_t id : ids_of(reply)) next.prompt.push_back(id);
                 const std::vector<uint32_t> added = prompt_of(32 + (uint32_t)t, more, vocab);
                 next.prompt.insert(next.prompt.end(), added.begin(), added.end());
@@ -5839,7 +5829,7 @@ void disk_adopt_proved(const Make& make, const bpe::Tokenizer& tok, uint32_t voc
         };
         std::thread runner([&] { sched.run(); });
         try {
-            within_a_minute([&] { return sched.stats().disk_unproved == files.size(); }, what + ": the other build's files adopted unproved");
+            within_disk_wait([&] { return sched.stats().disk_unproved == files.size(); }, what + ": the other build's files adopted unproved");
             adopted = sched.stats();
             if (plant == Plant::cancel) {
                 const auto gone = sched.submit(next.prompt, params_of(next));
@@ -5865,7 +5855,7 @@ void disk_adopt_proved(const Make& make, const bpe::Tokenizer& tok, uint32_t voc
             paced.store(false);
             reused = h->reused();
             if (replying) beside_got = drain(*replying);
-            within_a_minute([&] { return !sched.stats().disk_in_flight; }, what + ": the claims ended");
+            within_disk_wait([&] { return !sched.stats().disk_in_flight; }, what + ": the claims ended");
             after = sched.stats();
             // The turn after a proved one finds what that one left, as after any turn, and so does the job that reads its reply again.
             if (plant == Plant::none && (!state || fork) && !proving) {
@@ -5881,7 +5871,7 @@ void disk_adopt_proved(const Make& make, const bpe::Tokenizer& tok, uint32_t voc
                 later_reused = l->reused();
             }
             // A path left unproved goes once this build's own entry for it is written.
-            if (state && (!fork || proving)) within_a_minute([&] { return !sched.stats().disk_unproved; }, what + ": the unproved files dropped for this build's own");
+            if (state && (!fork || proving)) within_disk_wait([&] { return !sched.stats().disk_unproved; }, what + ": the unproved files dropped for this build's own");
         } catch (...) {
             sched.stop();
             runner.join();
@@ -6372,7 +6362,7 @@ void host_pool_pressure(const gguf::GGUFModel& weights, const bpe::Tokenizer& to
         std::thread runner([&] { sched.run(); });
         try {
             drain(*sched.submit(a.prompt, params_of(a)));
-            within_a_minute([&] { return sched.stats().disk_entries > 0 && !sched.stats().disk_in_flight; }, what + ": the turn's files written");
+            within_disk_wait([&] { return sched.stats().disk_entries > 0 && !sched.stats().disk_in_flight; }, what + ": the turn's files written");
         } catch (...) {
             sched.stop();
             runner.join();
@@ -6392,7 +6382,7 @@ void host_pool_pressure(const gguf::GGUFModel& weights, const bpe::Tokenizer& to
         server::Scheduler sched(*model, tok, 3, 64, 0, false, 6 * slab, nullptr, 0, false, options);
         std::thread runner([&] { sched.run(); });
         try {
-            within_a_minute([&] { return sched.stats().disk_entries > 0; }, what + ": the kept files adopted");
+            within_disk_wait([&] { return sched.stats().disk_entries > 0; }, what + ": the kept files adopted");
             const auto h = sched.submit(turns[2].prompt, params_of(turns[2]));
             same(alone[2], drain(*h), what + ", a follow-up whose read was refused");
             reused = h->reused();
@@ -6515,6 +6505,9 @@ void boundary_is_not_a_history(const gguf::GGUFModel& mixed, Behind arm) {
     DiskRoot disk("behind-boundary");
     server::DiskOptions options = disk.options(uint64_t(1) << 30);
     options.keep = true;
+    options.read_wait = kDiskWait;
+    // The other request and the follow-up count on a write, which the server waits 15 s for (kWaitBound).
+    options.wait = kDiskWait;
     options.idle = std::chrono::seconds(1);
     // At once, the turn's write is held at the store until the other request has asked for its room, so that request waits for it however fast the write would be.
     const auto hold = arm == Behind::at_once ? WriteHold::on(options) : nullptr;
@@ -6540,9 +6533,9 @@ void boundary_is_not_a_history(const gguf::GGUFModel& mixed, Behind arm) {
                 // The job reads the reply again and keeps the boundary, and the idle server writes the history, its state last.
                 sched.follow(h1, t2.prompt, true);
                 within_a_minute([&] { return sched.stats().reprefills == 1 && sched.stats().boundaries == 1; }, what + ": the reply read again and its boundary kept");
-                within_a_minute([&] { return sched.stats().disk_states >= 1 && !sched.stats().disk_in_flight; }, what + ": the history written while idle");
+                within_disk_wait([&] { return sched.stats().disk_states >= 1 && !sched.stats().disk_in_flight; }, what + ": the history written while idle");
             }
-            if (hold) require(hold->reached(), what + ": the turn's write did not reach the store");
+            if (hold) hold->reached(what + ": the turn's write at the store");
             written = sched.stats();
             const auto hs = sched.submit(small.prompt, params_of(small));
             if (hold) {
@@ -6758,7 +6751,7 @@ void state_read_keeps_its_rows(const gguf::GGUFModel& mixed, bool spare) {
         std::thread runner([&] { sched.run(); });
         try {
             drain(*sched.submit(t1.prompt, params_of(t1), std::numeric_limits<size_t>::max(), 256));
-            within_a_minute([&] { return sched.stats().disk_states >= 2 && !sched.stats().disk_in_flight; }, what + ": the conversation and its boundary written while idle");
+            within_disk_wait([&] { return sched.stats().disk_states >= 2 && !sched.stats().disk_in_flight; }, what + ": the conversation and its boundary written while idle");
             written = sched.stats();
             // Another conversation takes the devices, so the first leaves for host memory, where its boundary, on disk, makes room for it unless there is room for both.
             drain(*sched.submit(small.prompt, params_of(small)));

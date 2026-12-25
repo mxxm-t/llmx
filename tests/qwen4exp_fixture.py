@@ -1058,8 +1058,8 @@ class Qwen4ExpFixtureTests(unittest.TestCase):
                      "ignore_eos": True, "logprobs": True, "top_logprobs": 5})
                 self._check_server_hf_reply(prefix_reply, case["prefix_logits"],
                                             "disk prefix", prefix_tokens)
-                srv.wait(lambda health: health["reuse"]["disk"]["now"]["writing"],
-                         "Qwen4Exp disk tier did not become writable", 60)
+                srv.wait(lambda health: health["reuse"]["disk"]["now"]["ready"] and health["reuse"]["disk"]["now"]["writing"],
+                         "Qwen4Exp disk tier did not become writable", server_test.DISK_WAIT)
                 self.assertEqual(server_test.terminate(srv), 0)
                 srv = None
 
@@ -1070,7 +1070,7 @@ class Qwen4ExpFixtureTests(unittest.TestCase):
                 srv = server_test.Server(str(model), *flags)
                 health = srv.wait(
                     lambda value: value["reuse"]["disk"]["now"]["entries"] >= 1,
-                    "Qwen4Exp disk entries were not adopted", 60)
+                    "Qwen4Exp disk entries were not adopted", server_test.DISK_WAIT)
                 disk_now = health["reuse"]["disk"]["now"]
                 self.assertGreaterEqual(disk_now["segments"], 1, health)
                 self.assertGreaterEqual(disk_now["states"], 1, health)
@@ -1117,7 +1117,8 @@ class Qwen4ExpFixtureTests(unittest.TestCase):
                             now["states"] >= 1 and now["in_flight"] == 0)
 
                 health = srv.wait(published,
-                                  "fresh Qwen4Exp cache did not publish complete segment/state entries", 60)
+                                  "fresh Qwen4Exp cache did not publish complete segment/state entries",
+                                  server_test.DISK_WAIT)
                 disk_now = health["reuse"]["disk"]["now"]
                 self.assertGreater(disk_now["bytes"], 0, health)
                 self.assertEqual(disk_now["segments"] + disk_now["states"], disk_now["entries"], health)
@@ -1125,7 +1126,8 @@ class Qwen4ExpFixtureTests(unittest.TestCase):
 
                 child = srv.proc
                 child.send_signal(signal.SIGKILL)
-                killed_status = child.wait(timeout=60)
+                # A killed process is gone only once the flush it was in has ended.
+                killed_status = child.wait(timeout=server_test.DISK_WAIT)
                 srv.log.close()
                 srv = None
                 self.assertEqual(killed_status, -signal.SIGKILL)
@@ -1133,7 +1135,7 @@ class Qwen4ExpFixtureTests(unittest.TestCase):
                 srv = server_test.Server(str(model), *crash_flags)
                 health = srv.wait(
                     lambda value: published(value),
-                    "published Qwen4Exp entries were not adopted after SIGKILL", 60)
+                    "published Qwen4Exp entries were not adopted after SIGKILL", server_test.DISK_WAIT)
                 disk_now = health["reuse"]["disk"]["now"]
                 self.assertEqual(disk_now["segments"] + disk_now["states"], disk_now["entries"], health)
                 self.assertEqual(health["reuse"]["disk"]["since_start"]["errors"], 0, health)

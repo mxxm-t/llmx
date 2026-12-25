@@ -3102,7 +3102,11 @@ def servers_in(root):
     return sorted(d for d in os.listdir(root) if d.startswith("server-"))
 
 
-def terminate(srv, seconds=60):
+# How long a check waits for what stands behind a flush of the disk tier's files, as `kDiskWait` in tests/waits.hpp: a busy pool took 14 to 40 s for each.
+DISK_WAIT = 300
+
+
+def terminate(srv, seconds=DISK_WAIT):
     """SIGTERM, then the exit status once the server has exited cleanly within `seconds`."""
     srv.proc.send_signal(signal.SIGTERM)
     status = srv.proc.wait(timeout=seconds)
@@ -3114,7 +3118,7 @@ def disk_identity_text(model, cache, *flags):
     """The identity text a server of `model` with a disk tier in `cache` writes beside its entries."""
     srv = Server(model, *(disk_flags(cache) + flags))
     try:
-        deadline = time.time() + 60
+        deadline = time.time() + DISK_WAIT
         found = []
         while not found and time.time() < deadline:
             found = [os.path.join(cache, d, "identity") for d in (servers_in(cache) if os.path.isdir(cache) else [])
@@ -3311,30 +3315,30 @@ def check_disk_exit(model):
         return False
     with tempfile.TemporaryDirectory(prefix="llmx_disk_") as root:
         srv = Server(model, *disk_flags(root))
-        health = srv.wait(lambda h: h["reuse"]["disk"]["now"]["ready"] and h["reuse"]["disk"]["now"]["adopt"]["state"] == "done" and len(servers_in(root)) == 1, "a disk tier made", 60)
+        health = srv.wait(lambda h: h["reuse"]["disk"]["now"]["ready"] and h["reuse"]["disk"]["now"]["adopt"]["state"] == "done" and len(servers_in(root)) == 1, "a disk tier made", DISK_WAIT)
         # The tier's start: every file of the model read for its digest the first time, from the cache beside the entries the next.
         digest, adopt = health["reuse"]["disk"]["now"]["digest"], health["reuse"]["disk"]["now"]["adopt"]
         assert digest["state"] == "done" and digest["bytes_done"] == digest["bytes_total"] == os.path.getsize(model) and adopt["state"] == "done", (digest, adopt)
         assert terminate(srv) == 0 and not servers_in(root), servers_in(root)
         again = Server(model, *disk_flags(root))
-        health = again.wait(lambda h: h["reuse"]["disk"]["now"]["ready"], "a disk tier made", 60)
+        health = again.wait(lambda h: h["reuse"]["disk"]["now"]["ready"], "a disk tier made", DISK_WAIT)
         assert health["reuse"]["disk"]["now"]["digest"]["state"] == "cached", health["reuse"]["disk"]["now"]["digest"]
         assert terminate(again) == 0
         killed = Server(model, *disk_flags(root))
-        killed.wait(lambda h: len(servers_in(root)) == 1, "a disk tier made", 60)
+        killed.wait(lambda h: len(servers_in(root)) == 1, "a disk tier made", DISK_WAIT)
         left = servers_in(root)
         killed.close()
         assert servers_in(root) == left, servers_in(root)
         srv = Server(model, *disk_flags(root))
-        srv.wait(lambda h: len(servers_in(root)) == 1 and servers_in(root) != left, "the killed server's directory swept", 60)
+        srv.wait(lambda h: len(servers_in(root)) == 1 and servers_in(root) != left, "the killed server's directory swept", DISK_WAIT)
         assert terminate(srv) == 0 and not servers_in(root), servers_in(root)
         srv = Server(model, *disk_flags(root, "--disk-cache-keep"))
-        srv.wait(lambda h: len(servers_in(root)) == 1, "a disk tier made", 60)
+        srv.wait(lambda h: len(servers_in(root)) == 1, "a disk tier made", DISK_WAIT)
         assert terminate(srv) == 0, srv
         kept = servers_in(root)
         assert len(kept) == 1 and os.path.exists(os.path.join(root, kept[0], "kept")), kept
         srv = Server(model, *disk_flags(root, "--disk-cache-keep"))
-        srv.wait(lambda h: len(servers_in(root)) == 1 and servers_in(root) != kept, "the kept directory adopted", 60)
+        srv.wait(lambda h: len(servers_in(root)) == 1 and servers_in(root) != kept, "the kept directory adopted", DISK_WAIT)
         srv.close()
         for flags, reason in ((disk_flags(root)[:2] + ("--disk-cache-bytes", str(1 << 62), "--disk-cache-dir", root), "free in"),
                               (("--host-cache-bytes", "0", "--disk-cache-bytes", str(256 << 20), "--disk-cache-dir", root), "host cache holds none")):
@@ -3363,7 +3367,7 @@ def check_disk_keep(model):
                 # 449 is a measured edge, not a derived one: where an MI50's profile gives this fixture's matrices one split (`split_blocks` in the Vulkan backend), so another profile or fixture moves it.
                 assert reply["prompt_tokens"] >= 449, (part[:40], reply["prompt_tokens"])
                 first.append(part + reply["text"])
-            srv.wait(lambda h: h["reuse"]["disk"]["now"]["writing"], "a disk tier made", 60)
+            srv.wait(lambda h: h["reuse"]["disk"]["now"]["ready"] and h["reuse"]["disk"]["now"]["writing"], "a disk tier made", DISK_WAIT)
         except BaseException:
             srv.close()
             raise
@@ -3371,7 +3375,7 @@ def check_disk_keep(model):
         srv = Server(model, *flags)
         total = 0
         try:
-            health = srv.wait(lambda h: h["reuse"]["disk"]["now"]["entries"] >= 3, "three entries adopted", 60)
+            health = srv.wait(lambda h: h["reuse"]["disk"]["now"]["entries"] >= 3, "three entries adopted", DISK_WAIT)
             now = health["reuse"]["disk"]["now"]
             assert now["segments"] >= 3 and now["segments"] + now["states"] == now["entries"], health
             for k, more in enumerate((text[2300:2700], text[6300:6700], text[10300:10700])):
@@ -3389,7 +3393,7 @@ def check_disk_keep(model):
         srv.close()
         srv = Server(model, *flags)
         try:
-            health = srv.wait(lambda h: h["reuse"]["disk"]["now"]["writing"], "a disk tier made", 60)
+            health = srv.wait(lambda h: h["reuse"]["disk"]["now"]["ready"] and h["reuse"]["disk"]["now"]["writing"], "a disk tier made", DISK_WAIT)
             assert health["reuse"]["disk"]["since_start"]["errors"] == 0, health
         finally:
             srv.close()

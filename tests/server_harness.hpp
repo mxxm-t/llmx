@@ -24,6 +24,7 @@
 #include "model/arch/registry.hpp"
 #include "quant/quant.hpp"
 #include "server/scheduler.hpp"
+#include "waits.hpp"
 
 inline std::atomic<size_t> checks{0};   // the backends of a test check on the stages' threads too
 
@@ -265,16 +266,19 @@ inline server::SampleParams params_of(const Req& r) {
     return p;
 }
 
+// Waits for a request's next token, false where its channel has ended; the request may stand behind a history's write.
+inline bool next_token(server::Request& r, server::Request::Token& t) {
+    for (const WaitEnd end(std::chrono::seconds(120));;) {
+        const auto got = r.next(t, end.at());
+        if (got != server::Request::Next::timeout) return got == server::Request::Next::id;
+        require(!end.passed(), "a channel gave nothing for 120 seconds and five minutes of the last flush");
+    }
+}
 // Every token a request's channel gives until it ends; a request that ended with an error is refused, unless the case plants the error (`may_fail`) and reads the end itself.
 inline Reply collect(server::Request& r, bool may_fail = false) {
     Reply out;
     server::Request::Token t;
-    for (;;) {
-        const auto got = r.next(t, server::Request::Clock::now() + std::chrono::seconds(120));
-        if (got == server::Request::Next::end) break;
-        require(got == server::Request::Next::id, "a channel gave nothing for 120 seconds");
-        out.push_back(t);
-    }
+    while (next_token(r, t)) out.push_back(t);
     require(may_fail || r.finish() != "error", "a request failed after " + std::to_string(out.size()) + " tokens: " + r.error());
     return out;
 }
@@ -546,17 +550,6 @@ inline std::vector<std::shared_ptr<Hooked>> hooked(size_t n, bool device = false
 
 // The CPU's 128-token blocks, of which a case's pool holds a given number.
 inline constexpr size_t kBlock = 128;
-
-// Polls `done` for up to `limit`, a bound only a hang should reach, said as `in` where it is.
-inline void within(std::chrono::seconds limit, const std::function<bool()>& done, const std::string& what, const std::string& in) {
-    const auto until = std::chrono::steady_clock::now() + limit;
-    while (!done()) {
-        require(std::chrono::steady_clock::now() < until, what + " " + in);
-        std::this_thread::sleep_for(std::chrono::milliseconds(2));
-    }
-}
-// Polls `done` for up to a minute.
-inline void within_a_minute(const std::function<bool()>& done, const std::string& what) { within(std::chrono::seconds(60), done, what, "within a minute"); }
 
 // Whether file `f` is there while a server may be deleting it: Windows refuses the question for a file whose deletion is pending, which is then still there.
 inline bool present(const std::filesystem::path& f) {

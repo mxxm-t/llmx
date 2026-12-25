@@ -12,6 +12,7 @@ import urllib.request
 import cli
 import common
 import threads
+from server import DISK_WAIT
 
 COMMANDS = ("generate", "chat", "logits", "perplexity", "bench", "serve")
 PROMPT = "abcabcabcab"
@@ -338,7 +339,7 @@ def run_cli(command, model, args, files):
 def get(url, body=None):
     request = urllib.request.Request(url, data=json.dumps(body).encode() if body is not None else None, headers={"Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(request, timeout=120) as r:
+        with urllib.request.urlopen(request, timeout=DISK_WAIT) as r:
             return r.status, r.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
         return e.code, e.read().decode("utf-8", "replace")

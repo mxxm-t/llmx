@@ -790,7 +790,7 @@ void flash_disk() {
         server::Scheduler sched(*loaded->model, *loaded->tok, 4, 64, 0, false, size_t(1) << 30, &proposer, kDraftMax, false, options);
         std::thread runner([&] { sched.run(); });
         try {
-            within_a_minute([&] { return sched.stats().disk_ready; }, what + ": the disk tier made");
+            within_disk_wait([&] { return sched.stats().disk_ready; }, what + ": the disk tier made");
             std::vector<std::vector<uint32_t>> prompts{prompt_of(1, 140, flash_mtp::V), prompt_of(3, 130, flash_mtp::V)};
             const int lengths[2] = {6, 40};
             for (size_t turn = 0; turn < 3; ++turn) {
@@ -808,7 +808,7 @@ void flash_disk() {
                     prompts[c].insert(prompts[c].end(), tail.begin(), tail.end());
                 }
             }
-            within_a_minute([&] { return !sched.stats().disk_in_flight; }, what + ": the disk tier's writes ended");
+            within_disk_wait([&] { return !sched.stats().disk_in_flight; }, what + ": the disk tier's writes ended");
             stats = sched.stats();
         } catch (...) {
             sched.stop();

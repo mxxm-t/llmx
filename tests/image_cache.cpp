@@ -153,7 +153,7 @@ void disk_tier(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok) {
             for (size_t k = 0; k < turns.size(); ++k) {
                 replies.push_back(drain(*submit(turns[k])));
                 const size_t written = (k >= 4 ? k - 3 : 0) * 2;
-                within_a_minute([&] { return sched.stats().disk_entries == written; }, "images on disk: " + std::to_string(written) + " entries after turn " + std::to_string(k));
+                within_disk_wait([&] { return sched.stats().disk_entries == written; }, "images on disk: " + std::to_string(written) + " entries after turn " + std::to_string(k));
             }
             again = turns[0];
             for (const auto& t : replies[0]) again.prompt.push_back(t.id);
@@ -257,7 +257,7 @@ void lost_proof(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, Lost 
         for (const uint32_t seed : {32u, 33u}) {
             const size_t before = disk.files(".kv").size();
             go_on(turn, drain(*ask(turn)), seed);
-            within_a_minute([&] { return disk.files(".kv").size() > before && !sched.stats().disk_in_flight; }, what + ": a turn's files written");
+            within_disk_wait([&] { return disk.files(".kv").size() > before && !sched.stats().disk_in_flight; }, what + ": a turn's files written");
             if (first.empty()) first = disk.files(".kv");
         }
     });
@@ -270,7 +270,7 @@ void lost_proof(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, Lost 
     Req next = turn;
     std::vector<Reply> got;
     with_server([&](server::Scheduler& sched, const Ask& ask) {
-        within_a_minute([&] { return sched.stats().disk_unproved == files.size(); }, what + ": the other build's files adopted unproved");
+        within_disk_wait([&] { return sched.stats().disk_unproved == files.size(); }, what + ": the other build's files adopted unproved");
         failing->fail_write = lost == Lost::copy;
         const auto h = ask(turn);
         got.push_back(drain(*h));
@@ -797,9 +797,9 @@ void job_recalled(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, con
     server::DiskOptions options = disk.options(uint64_t(1) << 30);
     options.keep = true;
     options.idle = std::chrono::hours(1);
-    options.read_wait = std::chrono::seconds(60);
-    // A minute for the file of what the job read, where the server waits 15 s (kWaitBound): past it the other request takes that history's room and its rows are gone.
-    options.wait = std::chrono::seconds(60);
+    options.read_wait = kDiskWait;
+    // `kDiskWait` for the file of what the job read, where the server waits 15 s (kWaitBound): past it the other request takes that history's room and its rows are gone.
+    options.wait = kDiskWait;
     options.fault = [gate](const char* step) {
         std::unique_lock<std::mutex> lk(gate->m);
         if (std::string(step) == "write") gate->cv.wait(lk, [&] { return !gate->held; });
@@ -842,7 +842,7 @@ void job_recalled(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, con
             b = sched.submit(other.prompt, params_of(other));
             sent = true;
         } else if (slice == behind) {
-            stay(holds, now + std::chrono::minutes(2), [] { return false; });
+            stay(holds, now + kDiskWait, [] { return false; });
         }
     };
     sched.on_retire = [&](const server::Scheduler::Retired& t) {
@@ -859,7 +859,7 @@ void job_recalled(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, con
     Req next = turn;
     size_t reused = 0;
     try {
-        within_a_minute([&] { return sched.stats().disk_ready; }, what + ": the disk tier made");
+        within_disk_wait([&] { return sched.stats().disk_ready; }, what + ": the disk tier made");
         server::Scheduler::Images images = images_of(turn);
         images.encode = [&encodes, whole = images.encode](size_t i) { return ++encodes, whole(i); };
         const auto h = sched.submit(turn.prompt, params_of(turn), std::numeric_limits<size_t>::max(), 0, server::Request::Clock::now(), {}, std::move(images));

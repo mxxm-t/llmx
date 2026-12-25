@@ -19,6 +19,7 @@
 #include "core/file_sync.hpp"
 #include "server/disk_store.hpp"
 #include "server/disk_tier.hpp"
+#include "waits.hpp"
 
 namespace {
 
@@ -77,7 +78,7 @@ struct Outcome {
     bool ok = false;
     std::string error;
 };
-// A store call's answer, waited for at most a minute, so a call that never ends fails the test instead of hanging it; the promise outlives the wait, as a late answer still sets it.
+// A store call's answer, waited for as long as a disk may take (`within_disk_wait`), so a call that never ends fails the test instead of hanging it; the promise outlives the wait, as a late answer still sets it.
 struct Call {
     std::shared_ptr<std::promise<Outcome>> p = std::make_shared<std::promise<Outcome>>();
     std::future<Outcome> f = p->get_future();
@@ -86,7 +87,7 @@ struct Call {
         return [q](bool ok, const std::string& e) { q->set_value({ok, e}); };
     }
     Outcome wait() {
-        if (f.wait_for(std::chrono::seconds(60)) != std::future_status::ready) throw std::runtime_error("a store call did not end in 60 seconds");
+        within_disk_wait([&] { return f.wait_for(std::chrono::milliseconds(20)) == std::future_status::ready; }, "a store call ended");
         return f.get();
     }
 };
@@ -121,7 +122,7 @@ void age(const fs::path& file, int hours) {
 } // namespace
 
 int main(int argc, char** argv) {
-    // As a child of the test: hold directory argv[2]'s lock until a file named stop appears in it, or two minutes pass, so a test that failed before writing stop leaves no process behind.
+    // As a child of the test: hold directory argv[2]'s lock until a file named stop appears in it, or `kDiskWait` has passed, so a test that failed before writing stop leaves no process behind.
     // The directory's name is written whole and then renamed into place, so the test never reads it half written.
     if (argc == 3 && std::string(argv[1]) == "hold") {
         const fs::path dir = fs::u8path(argv[2]);
@@ -130,7 +131,7 @@ int main(int argc, char** argv) {
         server::DiskStore held(o, identity(9));
         std::ofstream(dir / "held.tmp") << held.directory().u8string();
         fs::rename(dir / "held.tmp", dir / "held");
-        const auto until = std::chrono::steady_clock::now() + std::chrono::minutes(2);
+        const auto until = std::chrono::steady_clock::now() + kDiskWait;
         while (!fs::exists(dir / "stop") && std::chrono::steady_clock::now() < until) std::this_thread::sleep_for(std::chrono::milliseconds(20));
         return 0;
     }
@@ -559,15 +560,15 @@ int main(int argc, char** argv) {
                 ~Stop() { std::ofstream(file) << "\n"; }
             } stop{root / "stop"};
             require(std::system(command.c_str()) == 0, "the child holding a lock did not start");
-            const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(30);
             // The name is read until it opens whole, since a scanner may hold the renamed file a moment on Windows and an empty name reads as a removed directory.
             std::string held;
-            while (held.empty()) {
-                require(std::chrono::steady_clock::now() < until, "the child did not lock its directory in 30 seconds");
-                std::ifstream in(root / "held");
-                if (in) std::getline(in, held);
-                if (held.empty()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
-            }
+            within_disk_wait(
+                [&] {
+                    std::ifstream in(root / "held");
+                    if (in) std::getline(in, held);
+                    return !held.empty();
+                },
+                "the child locked its directory");
             require(fs::exists(fs::u8path(held)), "the child's directory " + held + " is not there before a store starts beside it");
             {
                 server::DiskStore::Options o;
@@ -576,11 +577,7 @@ int main(int argc, char** argv) {
                 require(fs::exists(fs::u8path(held)), "a store's sweep removed a live server's directory " + held);
             }
             std::ofstream(root / "stop") << "\n";
-            const auto gone = std::chrono::steady_clock::now() + std::chrono::seconds(30);
-            while (fs::exists(fs::u8path(held))) {
-                require(std::chrono::steady_clock::now() < gone, "the child did not end in 30 seconds");
-                std::this_thread::sleep_for(std::chrono::milliseconds(20));
-            }
+            within_a_minute([&] { return !fs::exists(fs::u8path(held)); }, "the child ended");
         }
 
         // The free-space floor stops a write, which leaves nothing.

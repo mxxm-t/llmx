@@ -25,6 +25,7 @@
 #include "moe_step.hpp"
 #include "tiny_qwen.hpp"
 #include "device_absent.hpp"
+#include "waits.hpp"
 
 namespace {
 using Vec = std::vector<double>;
@@ -502,14 +503,14 @@ void streamed_host_history(const std::string& device, const std::vector<std::str
         auto answer = written->get_future();
         file.key = store.put("Flash restore regression", std::move(runs), infer::Model::host_slab_bytes(),
                              [written](bool ok, const std::string& error) { written->set_value(ok ? "" : error); }, file.layout);
-        require(answer.wait_for(std::chrono::seconds(30)) == std::future_status::ready, "Flash image write finishes within its bound");
+        within_disk_wait([&] { return answer.wait_for(std::chrono::milliseconds(20)) == std::future_status::ready; }, "Flash image write finished");
         require(answer.get().empty(), "Flash image written to disk");
         auto disk_into = loaded.restore_into(length);
         server::StreamedRead reader(store, {file}, disk_into, [] {});
         try {
-            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+            const WaitEnd end(kDiskWait);
             auto state = reader.poll();
-            while (state == server::StreamedRead::State::running && std::chrono::steady_clock::now() < deadline) {
+            while (state == server::StreamedRead::State::running && !end.passed()) {
                 if (reader.ready()) reader.send();
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
                 state = reader.poll();

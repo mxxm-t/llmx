@@ -2737,6 +2737,7 @@ void server_losses(const std::string& fork) {
     for (const int planted : {0, 1, 2}) {
         DiskRoot disk("picks");
         server::DiskOptions options = disk.options(uint64_t(1) << 30);
+        options.read_wait = kDiskWait;
         options.keep = true;
         options.idle = std::chrono::seconds(1);
         options.build = server::build_facts();
@@ -2748,7 +2749,7 @@ void server_losses(const std::string& fork) {
             for (const uint32_t turn : {25u, 26u}) {
                 const size_t before = disk.files(".kv").size();
                 a = join(join(a, s.ask(a, SIZE_MAX)), text(turn, turn == 25 ? 85 : 60));
-                within_a_minute([&] { return disk.files(".kv").size() > before && !s.sched->stats().disk_in_flight; }, "arch-deepseek4: a turn's files written");
+                within_disk_wait([&] { return disk.files(".kv").size() > before && !s.sched->stats().disk_in_flight; }, "arch-deepseek4: a turn's files written");
                 if (first.empty()) first = disk.files(".kv");
             }
         }
@@ -2759,10 +2760,10 @@ void server_losses(const std::string& fork) {
         options.build->numerics = std::string(64, 'b');
         options.adopt_proved = true;
         TierServer s(file.path, tok, true, 2048, cache, 1, host, options);
-        within_a_minute([&] { return s.sched->stats().disk_unproved == files.size(); }, "arch-deepseek4: the other build's files adopted unproved");
+        within_disk_wait([&] { return s.sched->stats().disk_unproved == files.size(); }, "arch-deepseek4: the other build's files adopted unproved");
         const auto r = s.send(a, SIZE_MAX);
         drain(*r);
-        within_a_minute([&] { return !s.sched->stats().disk_in_flight; }, "arch-deepseek4: the claims ended");
+        within_disk_wait([&] { return !s.sched->stats().disk_in_flight; }, "arch-deepseek4: the claims ended");
         const auto stats = s.sched->stats();
         require(planted ? (planted == 2 || stats.disk_disproved) && !stats.disk_proved && !r->reused() && stats.recomputed : stats.disk_proved && r->reused(), planted ? "a planted byte left the proof of another build's files whole" : "another build's files were not proved over their fork");
         one_each(s, 1, 0, planted ? "a disk proof that fails" : "a disk proof that starts over from its fork");

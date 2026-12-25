@@ -1610,7 +1610,7 @@ void cancelled_while_queued(const gguf::GGUFModel& weights, uint32_t vocab) {
                 // A first request grows the passes' buffers, for which a pass does wait.
                 collect(*sched.submit(prompt_of(8, kBlock + 2, vocab), params_of(first)));
                 // A stop writes nothing before the disk cache is made, which a busy disk holds up.
-                for (const auto until = std::chrono::steady_clock::now() + std::chrono::minutes(5); !made && std::chrono::steady_clock::now() < until;) {
+                for (const WaitEnd end(kDiskWait); !made && !end.passed();) {
                     made = sched.stats().disk_ready;
                     if (!made) std::this_thread::sleep_for(std::chrono::milliseconds(1));
                 }
@@ -1622,8 +1622,7 @@ void cancelled_while_queued(const gguf::GGUFModel& weights, uint32_t vocab) {
                 known.set_value();
                 // A round that waits for the slice would stand for good, so it goes on by itself in the end.
                 std::thread watch([&] {
-                    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(20);
-                    while (!over && std::chrono::steady_clock::now() < end) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    for (const WaitEnd end(std::chrono::seconds(20)); !over && !end.passed();) std::this_thread::sleep_for(std::chrono::milliseconds(1));
                     if (!over) stuck = true;
                     plan.held = false;
                 });

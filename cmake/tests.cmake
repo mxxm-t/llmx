@@ -61,7 +61,7 @@ llmx_test(context-cut tests/context_cut.cpp)
 
 llmx_test(disk-index tests/disk_index.cpp PROPERTIES TIMEOUT 30)
 # It reads the build's own facts, so it compiles the generated config and not the fallback.
-llmx_test(disk-store tests/disk_store.cpp ARGS ${CMAKE_CURRENT_BINARY_DIR}/disk-store-fixtures PROPERTIES TIMEOUT 120)
+llmx_test(disk-store tests/disk_store.cpp ARGS ${CMAKE_CURRENT_BINARY_DIR}/disk-store-fixtures PROPERTIES TIMEOUT 1800)
 add_dependencies(llmx-disk-store-test llmx-build-info)
 llmx_test(generation-stream tests/generation_stream.cpp PROPERTIES TIMEOUT 30)
 llmx_test(backend-group tests/backend_group.cpp PROPERTIES TIMEOUT 60)
@@ -111,17 +111,19 @@ llmx_test(sampler tests/sampler.cpp PROPERTIES TIMEOUT 30)
 llmx_test(logprobs tests/logprobs.cpp PROPERTIES TIMEOUT 60)
 # Reads the build's config.hpp first, so a build with Vulkan also runs its device case on device 0 when there is one.
 # The CPU half runs as two groups of about equal time, and the device half apart; without an argument the binary runs all three.
-llmx_test(server-resume tests/server_resume.cpp LINK llmx-backends ARGS cpu-resume PROPERTIES TIMEOUT 900)
+# Both halves write histories to disk one after another, 40 syncs in the first, which a busy disk holds up.
+llmx_test(server-resume tests/server_resume.cpp LINK llmx-backends ARGS cpu-resume PROPERTIES TIMEOUT 1800)
 add_test(NAME server-resume-cache COMMAND llmx-server-resume-test cpu-cache)
-set_tests_properties(server-resume-cache PROPERTIES TIMEOUT 900)
+set_tests_properties(server-resume-cache PROPERTIES TIMEOUT 1800)
 add_test(NAME server-resume-device COMMAND llmx-server-resume-test device)
-set_tests_properties(server-resume-device PROPERTIES TIMEOUT 300 SKIP_RETURN_CODE 77)
+# One of its waits for the disk may take five minutes (kDiskWait), so the test has as long as the other two.
+set_tests_properties(server-resume-device PROPERTIES TIMEOUT 1800 SKIP_RETURN_CODE 77)
 
-llmx_test(image-cache tests/image_cache.cpp LINK llmx-backends PROPERTIES TIMEOUT 300)
+llmx_test(image-cache tests/image_cache.cpp LINK llmx-backends PROPERTIES TIMEOUT 1800)
 # The scripted conversation and the production-shaped script are two CTests of about equal time; without an argument the binary runs both.
-llmx_test(cache-scenario tests/cache_scenario.cpp LINK llmx-backends ARGS legs PROPERTIES TIMEOUT 420)
+llmx_test(cache-scenario tests/cache_scenario.cpp LINK llmx-backends ARGS legs PROPERTIES TIMEOUT 1800)
 add_test(NAME cache-scenario-production COMMAND llmx-cache-scenario-test production)
-set_tests_properties(cache-scenario-production PROPERTIES TIMEOUT 300)
+set_tests_properties(cache-scenario-production PROPERTIES TIMEOUT 1800)
 llmx_test(server-spec tests/server_spec.cpp LINK llmx-backends PROPERTIES TIMEOUT 900)
 llmx_test(server-passes tests/server_passes.cpp PROPERTIES TIMEOUT 300)
 llmx_test(job-threads tests/job_threads.cpp PROPERTIES TIMEOUT 60)
@@ -285,7 +287,7 @@ llmx_test(arch-nemochonk tests/arch_nemochonk.cpp)
 llmx_test(nemochonk-ops tests/nemochonk_ops.cpp)
 llmx_test(arch-sensenova-loop tests/arch_sensenova_loop.cpp)
 
-llmx_test(arch-deepseek4 tests/arch_deepseek4.cpp LINK llmx-backends ARGS ${CMAKE_CURRENT_SOURCE_DIR}/tests/data/deepseek41_reference.json PROPERTIES TIMEOUT 180)
+llmx_test(arch-deepseek4 tests/arch_deepseek4.cpp LINK llmx-backends ARGS ${CMAKE_CURRENT_SOURCE_DIR}/tests/data/deepseek41_reference.json PROPERTIES TIMEOUT 1800)
 
 llmx_test(arch-minimax-m3 tests/arch_minimax_m3.cpp PROPERTIES TIMEOUT 30)
 
@@ -295,7 +297,8 @@ llmx_test(inkling2-ops tests/inkling2_ops.cpp PROPERTIES TIMEOUT 30)
 
 llmx_test(deepseek4-ops tests/deepseek4_ops.cpp ARGS ${CMAKE_CURRENT_SOURCE_DIR}/tests/data/deepseek4_codecs.txt PROPERTIES TIMEOUT 60)
 
-llmx_test(qwen4exp-mtp tests/qwen4exp_mtp.cpp LINK llmx-backends PROPERTIES TIMEOUT 60)
+# It writes a history to disk and reads it back, which a busy disk holds up.
+llmx_test(qwen4exp-mtp tests/qwen4exp_mtp.cpp LINK llmx-backends PROPERTIES TIMEOUT 900)
 
 llmx_test(qwen4exp-dfly2 tests/qwen4exp_dfly2.cpp LINK llmx-backends ARGS ${CMAKE_CURRENT_SOURCE_DIR}/tests/data/qwen4exp_dfly2.txt PROPERTIES TIMEOUT 60)
 
@@ -454,6 +457,8 @@ if(LLMX_HAS_BACKEND_VULKAN)
     add_test(NAME server-spec-vulkan COMMAND llmx-server-spec-test --flash-only --device vulkan:0)
     set_tests_properties(kv-selection-vulkan sparse-attention-vulkan stream-ops-vulkan dilated-conv-vulkan kv-auxiliary-vulkan qwen4exp-mtp-vulkan qwen4exp-graph-vulkan server-spec-vulkan
         PROPERTIES TIMEOUT 300 SKIP_RETURN_CODE 77 RESOURCE_LOCK llmx-vulkan)
+    # These write to a disk store, whose waits last five minutes (tests/waits.hpp).
+    set_tests_properties(qwen4exp-mtp-vulkan server-spec-vulkan PROPERTIES TIMEOUT 900)
 endif()
 if(LLMX_HAS_BACKEND_ROCM)
     # device_absent.hpp tells a missing device by the runtime's own error, whose header reads HIP's.
@@ -470,6 +475,8 @@ if(LLMX_HAS_BACKEND_ROCM)
     add_test(NAME qwen4exp-graph-rocm COMMAND llmx-qwen4exp-graph-test --reference ${CMAKE_CURRENT_SOURCE_DIR}/tests/data/qwen4exp_reference.json --device rocm:0)
     set_tests_properties(kv-selection-rocm sparse-attention-rocm stream-ops-rocm dilated-conv-rocm kv-auxiliary-rocm qwen4exp-mtp-rocm qwen4exp-graph-rocm
         PROPERTIES TIMEOUT 300 SKIP_RETURN_CODE 77 RESOURCE_LOCK llmx-rocm)
+    # These write to a disk store, whose waits last five minutes (tests/waits.hpp).
+    set_tests_properties(qwen4exp-mtp-rocm PROPERTIES TIMEOUT 900)
 endif()
 
 # What a job that runs one part of the tests builds (docs/CI.md): `llmx-ctests` is every program CTest runs in a CPU build, whose names end in -test, and `llmx-suite` the binary and the programs the Python suite runs beside it.

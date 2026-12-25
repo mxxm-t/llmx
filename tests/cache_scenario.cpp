@@ -475,9 +475,9 @@ void production(const Make& make, const bpe::Tokenizer& tok, uint32_t v, const s
     options.keep = true;
     options.idle = std::chrono::hours(1);
     // A read is waited for whatever this runner computes a row in, so a slow runner computes no row a read gives; the bound itself is disk_read_bound's case in server-resume.
-    options.read_wait = std::chrono::seconds(60);
+    options.read_wait = kDiskWait;
     // So is a write, for a time only one that never ends reaches: a loaded disk held one past the constant's 15 s (issue 2131), and the constant's bound is slow_write_wait's case.
-    options.wait = std::chrono::minutes(3);
+    options.wait = kDiskWait;
     auto model = make(kPool, 64);
     const bool state = model->keeps_state();
     // A host tier a byte short of the copy of any history, which host memory takes in whole slabs: the disk is every donor's only save, as it is a long chat's on production.
@@ -508,7 +508,7 @@ void production(const Make& make, const bpe::Tokenizer& tok, uint32_t v, const s
         write_waits_past += s.room_wait_timeouts;
     };
     try {
-        within_a_minute([&] { return sched->stats().disk_ready; }, "production: the disk tier made");
+        within_disk_wait([&] { return sched->stats().disk_ready; }, "production: the disk tier made");
         // The first turn's user message takes the chat to 1256 rows, past half the pool, its reply crossing a block's end as every later turn's, each adding a block.
         Req r{chat.history, (int)kReply};
         const std::vector<uint32_t> first = prompt_of(chat.seed++ % v, 856, v);
@@ -706,7 +706,7 @@ void restore_beside_donor(const Make& make, const bpe::Tokenizer& tok, uint32_t 
     options.keep = true;
     options.idle = std::chrono::hours(1);
     // A read is waited for whatever this runner computes a row in, so a slow runner computes no row a read gives; the bound itself is disk_read_bound's case in server-resume.
-    options.read_wait = std::chrono::seconds(60);
+    options.read_wait = kDiskWait;
     const Req first{prompt_of(5, 1100, v), (int)kReply}, other{prompt_of(9, 900, v), (int)kOtherReply};
     std::vector<uint32_t> next = first.prompt;
     size_t reused = 0;
@@ -723,7 +723,7 @@ void restore_beside_donor(const Make& make, const bpe::Tokenizer& tok, uint32_t 
                 const std::vector<uint32_t> user = prompt_of(30, kUser, v);
                 next.insert(next.end(), user.begin(), user.end());
             } else {
-                within_a_minute([&] { return sched.stats().disk_ready && sched.stats().disk_entries > 0; }, "restore beside a donor: the kept files adopted");
+                within_disk_wait([&] { return sched.stats().disk_ready && sched.stats().disk_entries > 0; }, "restore beside a donor: the kept files adopted");
                 // The other conversation comes back, so its donor is one the host tier keeps first.
                 std::vector<uint32_t> again = other.prompt;
                 for (uint32_t id : ids_of(drain(*sched.submit(other.prompt, params_of(other))))) again.push_back(id);
@@ -755,7 +755,7 @@ void slow_write_wait(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, 
     DiskRoot disk(capped ? "slow-write-capped" : "slow-write");
     server::DiskOptions options = disk.options(uint64_t(1) << 30, capped ? std::chrono::milliseconds(std::chrono::minutes(5)) : std::chrono::milliseconds(5000));
     options.idle = std::chrono::hours(1);
-    options.read_wait = std::chrono::seconds(60);
+    options.read_wait = kDiskWait;
     options.wait = std::chrono::milliseconds(100);
     // The cap by recomputing is the test's, so this runner's speed cannot reach it, or reaches it at once.
     options.recompute_row_ms = capped ? 0.001 : 50.0;
@@ -811,7 +811,7 @@ void first_write_wait(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok,
     const Req first{prompt_of(5, 1100, v), 4}, other{prompt_of(9, 1000, v), 4};
     server::DiskOptions options = disk.options(uint64_t(1) << 30, std::chrono::milliseconds(3000));
     options.idle = std::chrono::hours(1);
-    options.read_wait = std::chrono::seconds(60);
+    options.read_wait = kDiskWait;
     options.wait = std::chrono::milliseconds(1500);
     options.recompute_row_ms = 50.0;
     options.fault = [](const char* step) { return std::string(step) == "probe"; };
@@ -863,7 +863,7 @@ void other_write_wait(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok,
     DiskRoot disk(cheap ? "other-write-cheap" : "other-write");
     server::DiskOptions options = disk.options(uint64_t(1) << 30);
     options.idle = std::chrono::hours(1);
-    options.read_wait = std::chrono::seconds(60);
+    options.read_wait = kDiskWait;
     options.wait = std::chrono::milliseconds(100);
     options.recompute_row_ms = cheap ? 0.001 : 500.0;
     std::promise<void> go;
@@ -918,7 +918,7 @@ void other_write_wait(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok,
     same(serve(*fresh, tok, 4, {{Req{next, 4}}})[0], got, what + ", the next turn's reply");
 }
 
-// A request that needs a donor's room waits only for a write that comes (issue 2201), its bound here a minute, which no slow disk reaches with files this small.
+// A request that needs a donor's room waits only for a write that comes (issue 2201), its bound here `kDiskWait`, which no slow disk reaches with files this small.
 // `refused`: the disk's cap takes no file; otherwise it holds one history, and the second's file put the first's out (docs/TESTS.md).
 void unwritten_donor(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, uint32_t v, bool refused) {
     const std::string what = refused ? "a donor the disk refused" : "a donor whose file left the disk";
@@ -929,16 +929,16 @@ void unwritten_donor(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, 
     // The third takes both others' room. A history this small takes a file of 2 MiB, one of header and one of blocks (DiskStore::file_bytes).
     server::DiskOptions options = disk.options(uint64_t(refused ? 1 : 3) << 20);
     options.idle = std::chrono::hours(1);
-    options.wait = std::chrono::seconds(60);
+    options.wait = kDiskWait;
     server::Scheduler sched(*model, tok, 4, 64, 0, false, model->host_bytes(kBlock) - 1, nullptr, 0, true, options);
     std::thread runner([&] { sched.run(); });
     const auto written = [](const Stats& s) { return s.moves[(size_t)server::Move::write_whole]; };
     const auto whole = [&](size_t n) {
-        within(std::chrono::minutes(2), [&] { const Stats s = sched.stats(); return written(s) >= n && !s.disk_in_flight; }, what + ": " + std::to_string(n) + " files whole", "within two minutes");
+        within_disk_wait([&] { const Stats s = sched.stats(); return written(s) >= n && !s.disk_in_flight; }, what + ": " + std::to_string(n) + " files whole");
     };
     Stats before, after;
     try {
-        within(std::chrono::minutes(2), [&] { return sched.stats().disk_ready; }, what + ": the disk tier made", "within two minutes");
+        within_disk_wait([&] { return sched.stats().disk_ready; }, what + ": the disk tier made");
         drain(*sched.submit(first.prompt, params_of(first)));
         if (!refused) whole(1);
         drain(*sched.submit(second.prompt, params_of(second)));
@@ -1000,7 +1000,7 @@ void pool_past_context(const Make& make, const bpe::Tokenizer& tok, uint32_t v) 
     options.keep = true;
     options.idle = std::chrono::hours(1);
     // A read is waited for whatever this runner computes a row in, so a slow runner computes no row a read gives; the bound itself is disk_read_bound's case in server-resume.
-    options.read_wait = std::chrono::seconds(60);
+    options.read_wait = kDiskWait;
     const Req first{prompt_of(5, 1100, v), (int)kReply};
     std::vector<uint32_t> next = first.prompt;
     size_t reused = 0;
@@ -1016,7 +1016,7 @@ void pool_past_context(const Make& make, const bpe::Tokenizer& tok, uint32_t v) 
                 const std::vector<uint32_t> user = prompt_of(30, kUser, v);
                 next.insert(next.end(), user.begin(), user.end());
             } else {
-                within_a_minute([&] { return sched.stats().disk_ready && sched.stats().disk_entries > 0; }, "a pool past the context: the kept files adopted");
+                within_disk_wait([&] { return sched.stats().disk_ready && sched.stats().disk_entries > 0; }, "a pool past the context: the kept files adopted");
                 const auto h = sched.submit(next, params_of(Req{next, (int)kReply}));
                 got = drain(*h);
                 reused = h->reused();
@@ -1109,7 +1109,7 @@ void restart(const Make& make, const bpe::Tokenizer& tok, uint32_t v, bool leave
         hold->cv.notify_all();
     };
     // A read is waited for whatever this runner computes a row in, so the leg counts reads and not a race with the bound.
-    options.read_wait = std::chrono::seconds(60);
+    options.read_wait = kDiskWait;
     const Req one{prompt_of(21, 600, v), (int)kReply}, two{prompt_of(31, 600, v), (int)kReply};
     std::vector<uint32_t> ids_one, ids_two;
     {
@@ -1125,7 +1125,7 @@ void restart(const Make& make, const bpe::Tokenizer& tok, uint32_t v, bool leave
         }
     }
     Run after(make(2 * kPool, 64), tok, 4, (size_t)1 << 30, options);
-    within_a_minute([&] { return after.sched->stats().disk_ready; }, "the restart leg: the kept files adopted");
+    within_disk_wait([&] { return after.sched->stats().disk_ready; }, "the restart leg: the kept files adopted");
     const size_t point = ids_one.size() / kBlock * kBlock;
     // Two followers of the first history, which is on disk alone.
     const Req next{joined(ids_one, prompt_of(23, 60, v)), (int)kReply};
@@ -1189,7 +1189,8 @@ void beyond_the_host_tier(const Make& make, const bpe::Tokenizer& tok, uint32_t 
     server::DiskOptions options = disk.options(uint64_t(1) << 30);
     options.keep = true;
     options.idle = written ? std::chrono::milliseconds(0) : std::chrono::milliseconds(std::chrono::hours(1));
-    options.read_wait = std::chrono::seconds(60);
+    options.read_wait = kDiskWait;
+    options.wait = kDiskWait;
     const Req turn{prompt_of(41, 700, v), 20}, other{prompt_of(42, 500, v), 20};
     auto model = make(1024, 64);
     // The tier is a byte short of one slab, the least a copy takes, so no history has a place in it.
@@ -1198,7 +1199,7 @@ void beyond_the_host_tier(const Make& make, const bpe::Tokenizer& tok, uint32_t 
     Run run(std::move(model), tok, 2, cap, options);
     const Handle h = run.sched->submit(turn.prompt, params_of(turn));
     const Req next{joined(joined(turn.prompt, ids_of(drain(*h))), prompt_of(43, 60, v)), 20};
-    if (written) within_a_minute([&] { return run.count(server::Move::write_whole) >= 1 && !run.sched->stats().disk_in_flight; }, "the leg beyond the host tier: its files whole on disk");
+    if (written) within_disk_wait([&] { return run.count(server::Move::write_whole) >= 1 && !run.sched->stats().disk_in_flight; }, "the leg beyond the host tier: its files whole on disk");
     const size_t since = run.lost();
     drain(*run.sched->submit(other.prompt, params_of(other)));
     const Handle f = run.sched->submit(next.prompt, params_of(next));
@@ -1311,13 +1312,13 @@ void last_block(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, uint3
     };
     // Waits until a pass waits to retire, with none let through since.
     const auto at_retire = [&](const std::string& what) {
-        std::unique_lock<std::mutex> lk(gate->m);
-        require(gate->cv.wait_for(lk, std::chrono::minutes(1), [&] { return gate->waiting && !gate->retires; }), "cache-scenario" + on_what + ": " + what);
+        within_a_minute([&] { std::lock_guard<std::mutex> lk(gate->m); return gate->waiting && !gate->retires; }, "cache-scenario" + on_what + ": " + what);
     };
     server::DiskOptions options = disk.options(uint64_t(1) << 30);
     options.keep = true;
     options.idle = std::chrono::hours(1);
-    options.read_wait = std::chrono::seconds(60);
+    options.read_wait = kDiskWait;
+    options.wait = kDiskWait;
     options.fault = [gate](const char* step) {
         std::unique_lock<std::mutex> lk(gate->m);
         if (std::string(step) == "write") gate->cv.wait(lk, [&] { return !gate->writes; });
@@ -1361,12 +1362,12 @@ void last_block(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, uint3
     Reply rb, rc;
     Req next;
     try {
-        within_a_minute([&] { return sched.stats().disk_ready; }, "the last-block leg: the disk tier made");
+        within_disk_wait([&] { return sched.stats().disk_ready; }, "the last-block leg: the disk tier made");
         const Handle h = sched.submit(turn.prompt, params_of(turn));
         // The job forks the turn's 640 prompt rows and reads to 768, one block, its ids the turn, its reply and 52 more.
         const std::vector<uint32_t> ids = joined(joined(turn.prompt, ids_of(drain(*h))), prompt_of(46, 52, v));
         slowed->store(held);
-        if (mode == LastBlock::whole) within_a_minute([&] { return count(server::Move::write_whole) >= 1; }, "the last-block leg: the turn's files whole on disk");
+        if (mode == LastBlock::whole) within_disk_wait([&] { return count(server::Move::write_whole) >= 1; }, "the last-block leg: the turn's files whole on disk");
         set(mode != LastBlock::whole, held ? std::numeric_limits<size_t>::max() : 0);
         armed->store(held);
         sched.follow(h, ids, true);
@@ -1383,10 +1384,7 @@ void last_block(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, uint3
             require(!count(server::Move::job_gave_way), "cache-scenario" + on_what + ": the job gave way while the write was held");
             set(false, 0);
             // The store's report, not the file: a file renamed into place is not yet a write the tier has seen end.
-            {
-                std::unique_lock<std::mutex> lk(gate->m);
-                require(gate->cv.wait_for(lk, std::chrono::minutes(1), [&] { return gate->ended; }), "cache-scenario" + on_what + ": the turn's write never ended");
-            }
+            within_disk_wait([&] { std::lock_guard<std::mutex> lk(gate->m); return gate->ended; }, "cache-scenario" + on_what + ": the turn's write ended");
             require(!disk.files(".kv").empty(), "cache-scenario" + on_what + ": the turn's write ended without its file");
         }
         set(held, std::numeric_limits<size_t>::max());
@@ -1429,7 +1427,7 @@ void jobs_passed_over(const gguf::GGUFModel& weights, const Make& make, const bp
         DiskRoot disk("scenario-pass-read");
         server::DiskOptions options = disk.options(uint64_t(1) << 30);
         options.keep = true;
-        options.read_wait = std::chrono::seconds(60);
+        options.read_wait = kDiskWait;
         struct Hold {
             std::mutex m;
             std::condition_variable cv;
@@ -1459,7 +1457,7 @@ void jobs_passed_over(const gguf::GGUFModel& weights, const Make& make, const bp
             within_a_minute([&] { return before.sched->stats().reprefills == 1; }, what + ": the job before the stop done");
         }
         Run after(make(2 * kPool, 64), tok, 4, (size_t)1 << 30, options);
-        within_a_minute([&] { return after.sched->stats().disk_ready; }, what + ": the kept files adopted");
+        within_disk_wait([&] { return after.sched->stats().disk_ready; }, what + ": the kept files adopted");
         const Handle q1 = after.sched->submit(one.prompt, params_of(one));
         drain(*q1);
         const Handle q2 = after.sched->submit(two.prompt, params_of(two));
@@ -1545,7 +1543,7 @@ void write_cadence(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, ui
         };
         std::thread runner([&] { sched.run(); });
         try {
-            within_a_minute([&] { return sched.stats().disk_ready; }, what + ": the disk tier made");
+            within_disk_wait([&] { return sched.stats().disk_ready; }, what + ": the disk tier made");
             if (beside) {
                 const Req a{prompt_of(52, 1000, v), 30}, b{prompt_of(53, 60, v), 200};
                 const Handle ha = sched.submit(a.prompt, params_of(a)), hb = sched.submit(b.prompt, params_of(b));
@@ -1556,7 +1554,7 @@ void write_cadence(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, ui
             } else {
                 const Req c{prompt_of(54, 900, v), 20};
                 drain(*sched.submit(c.prompt, params_of(c)));
-                within_a_minute([&] { return sched.stats().moves[(size_t)server::Move::write_whole] >= 1; }, what + ": the lone donor written");
+                within_disk_wait([&] { return sched.stats().moves[(size_t)server::Move::write_whole] >= 1; }, what + ": the lone donor written");
                 lone = started();
             }
         } catch (...) {

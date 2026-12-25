@@ -1558,9 +1558,10 @@ void histories_fit_the_pool() {
 struct SizedDevice : HostMemoryDevice {
     size_t room = 0, early = 1;
     std::optional<size_t> kept, whole;   // the memory it keeps free, and the memory it states in all
-    bool copying = false, unknown = false;
+    bool copying = false, unknown = false, counts_others = true;
     mutable int rise_after = 0, reads = 0;
     bool memory_is_host() const override { return false; }
+    bool memory_counts_others() const { return counts_others; }
     std::optional<size_t> memory_available() const override {
         if (unknown) return std::nullopt;
         ++reads;
@@ -1591,6 +1592,29 @@ void settles_once() {
     require(reads() < infer::kSettleQuiet, "a second fit waited again for settled memory");
     device->room = 1100;
     require(reads() >= infer::kSettleQuiet, "memory given back between two fits was read without a wait");
+    ++checked;
+}
+
+// A device whose free memory leaves other processes out (Backend::memory_counts_others) shows none of what an ended one gives back, so no fit waits on it alone, and one beside a device that counts them waits as before.
+void blind_readings_do_not_wait() {
+    const auto reads = [](bool first, bool second, bool level) {
+        auto a = std::make_shared<SizedDevice>(), b = std::make_shared<SizedDevice>();
+        a->room = b->room = 1000;
+        a->counts_others = first, b->counts_others = second;
+        const std::vector<backend::BackendPtr> on{a, b};
+        const std::vector<std::string> names{"d0", "d1"};
+        std::vector<infer::DeviceBudget> budgets = infer::budgets_for(on, names);
+        infer::PlacementRequest request;
+        a->reads = 0;
+        bool asked = false;
+        infer::settle(budgets, on, names, [&] { return asked = true, false; }, level && infer::level_first(on, request));
+        require(asked, "a fit was not asked of its reading");
+        return a->reads;
+    };
+    for (const bool level : {true, false}) {
+        require(reads(false, false, level) < infer::kSettleQuiet, "a fit waited for memory its devices' readings cannot show coming back");
+        require(reads(true, false, level) >= infer::kSettleQuiet, "a fit over a device that counts other processes' memory did not wait for it to settle");
+    }
     ++checked;
 }
 
@@ -7944,7 +7968,7 @@ int main() {
         std::vector<std::future<void>> waiting;
         split_parts_priced();
         mxfp4_widths();
-        for (void (*settling)() : {kv_fitted, preferred_chunk_fitted, group_chunk_fitted, widest_chunk_fitted, cached_chunk_fitted, kv_refused, lookup_storage_keeps_budget, shared_memory_named, kv_auto_fitted, kv_auto_commit, slots_commit, kv_commit_kept, kv_auto_pool_by_need, kv_auto_overstated, kv_auto_allocation_limit, encoder_charged, fit_cut_first_pass, settles_once, fit_cut_server_passes, experts_beside_split, replies_arena_fitted, lookup_storage_planned, lookup_storage_auto_host, lookup_storage_auto_driver_kept, lookup_keeps_pace, product_copies_fitted, repack_never_shrinks_pass_or_cache, repacked_matrices_priced, product_copies_priced, layer_split_fits, rounded_buffers_fit, slots_without_a_size, slots_cut_when_short, slots_cut_on_the_short_device, slots_by_default_keep_a_tokens_picks, slots_cut_without_kv})
+        for (void (*settling)() : {kv_fitted, preferred_chunk_fitted, group_chunk_fitted, widest_chunk_fitted, cached_chunk_fitted, kv_refused, lookup_storage_keeps_budget, shared_memory_named, kv_auto_fitted, kv_auto_commit, slots_commit, kv_commit_kept, kv_auto_pool_by_need, kv_auto_overstated, kv_auto_allocation_limit, encoder_charged, fit_cut_first_pass, settles_once, blind_readings_do_not_wait, fit_cut_server_passes, experts_beside_split, replies_arena_fitted, lookup_storage_planned, lookup_storage_auto_host, lookup_storage_auto_driver_kept, lookup_keeps_pace, product_copies_fitted, repack_never_shrinks_pass_or_cache, repacked_matrices_priced, product_copies_priced, layer_split_fits, rounded_buffers_fit, slots_without_a_size, slots_cut_when_short, slots_cut_on_the_short_device, slots_by_default_keep_a_tokens_picks, slots_cut_without_kv})
             waiting.push_back(std::async(std::launch::async, settling));
         tensor_widths();
         expert_host_default();

@@ -72,7 +72,7 @@ struct GroupLaunch {
 struct FakeState {
     std::atomic<long> memory{0}, mallocs{0}, host{0}, streams{0}, events{0}, modules{0}, launches{0}, runs{0};
     std::atomic<long> event_queries{0}, event_syncs{0}, not_ready_left{0};
-    std::atomic<bool> refuse_malloc{false}, refuse_elapsed{false}, refuse_launch{false}, no_binary{false}, no_tile{false};
+    std::atomic<bool> refuse_malloc{false}, full{false}, refuse_elapsed{false}, refuse_launch{false}, no_binary{false}, no_tile{false};
     std::atomic<const char*> refuse_kernel{nullptr};   // the launches of this kernel are refused
     // Pinned blocks of one ring's slot size placed end to end in one arena, as a driver may place them, and a copy refused if it spans two, as CUDA refuses it.
     bool pinned_end_to_end = false;
@@ -378,6 +378,7 @@ struct FakeApi {
     static constexpr bool dot4_everywhere = false;
     static constexpr bool partial_expert_caches = true;
     static constexpr bool batched_events = false;
+    static inline bool counts_others = true;   // cleared by the check that plays HIP on Windows, whose free memory leaves other processes out
     static inline bool early_stamps = false;   // set by the check that plays HIP on Windows
     static inline bool crossing_words = true;   // cleared by the check that plays HIP's Windows handoff
     static inline bool build_runs_first = false;   // set by the check that plays CUDA's group flush
@@ -461,6 +462,7 @@ struct FakeApi {
     static constexpr size_t kPaged = size_t(1) << 20;   // a large block, whose pages clear() gives back
     static Error malloc(void** p, size_t bytes) {
         if (fake.refuse_malloc) return kRefused;
+        if (fake.full) return kOutOfMemory;
         // The large, shape-only stack in the pack selection check never runs a payload.
         if (address_only) bytes = 4;
         if (fake.slow_malloc.exchange(false)) std::this_thread::sleep_for(std::chrono::milliseconds(200));
@@ -3659,6 +3661,23 @@ int main(int argc, char** argv) {
         }
         fake.refuse_malloc = false;
         require(named, "a refused allocation throws with the backend's prefix and the driver's reason");
+        // One refused for want of memory also gives its size and the device's reading, and says where that reading leaves out what other programs hold.
+        for (const bool counts : {true, false}) {
+            FakeApi::counts_others = counts;
+            fake.full = true;
+            std::string said;
+            try {
+                BufferPtr big = b.alloc(size_t(64) << 20, Memory::device);
+            } catch (const std::bad_alloc& e) {
+                said = e.what();
+            }
+            fake.full = false;
+            std::printf("  full: %s\n", said.c_str());
+            require(said.find("fake: ") == 0 && said.find("67108864 bytes") != std::string::npos && said.find("1073741824 of 2147483648 bytes free") != std::string::npos,
+                    "an allocation a full device refuses names its size and the device's free memory");
+            require((said.find("other programs") != std::string::npos) == !counts, "and says so only where the reading leaves out what other programs hold");
+        }
+        FakeApi::counts_others = true;
         b.add({buf.get(), 0}, {buf.get(), 0}, 1024);
         require(b.kernel_times().kernels.empty(), "a backend made without diagnostics times nothing");
     }
@@ -4765,7 +4784,7 @@ int main(int argc, char** argv) {
             } catch (const std::bad_alloc&) {
                 refused = true;
             }
-            require(refused && fake.readings == asked, "an allocation refused with nothing dropped before it throws at once");
+            require(refused && fake.readings == asked + 1, "an allocation refused with nothing dropped before it throws after the one reading its message states, without a wait for the driver");
             fake.used -= rest + kBytes, fake.late = 0;
         }
         fake.counts = false, fake.used = 0, fake.sizes.clear(), fake.uncounted.clear();

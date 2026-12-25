@@ -163,6 +163,8 @@ Yandex Images is asked on its international site, yandex.com, in English: `lang=
 Chat shows candidate source links and their provider or explains why the search returned no candidates.
 The service accepts one search every 20 seconds and allows up to 14 seconds for Google Lens, Bing Visual Search or TinEye, 2 more for the browser to close its tab, and 9 for Yandex Images, and the whole search ends within 25 seconds, or 26 when a stuck attempt has to be ended 1 second after its tab grace, before Chat's 30-second tool timeout, so a photo never reaches Yandex Images after Chat gave up on the call.
 It pauses a provider for two hours if it refuses the request or requests a CAPTCHA, and a search of a paused provider reports that without sending the photo.
+Both limits hold for the whole stack, not for each account: one member's search makes the others wait out the 20 seconds, and a photo a provider refuses pauses that provider for everyone.
+Every account's photos reach a provider from the same internet address.
 
 The operator diagnostic, run in the stack's photo service, sends a generated no-entry sign to Yandex Images and reports HTTP status, paths and the number of candidates:
 

@@ -5738,6 +5738,121 @@ void disk_age_memory(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab
     std::cout << "server-resume: " << what << ": fresh copies and donors stay, nothing past the limit is written or waited for" << std::endl;
 }
 
+// A copy in host memory takes the last use of the donor that leaves a device beside it, not the time it leaves (issue 2820): both past the age limit, no write starts for the copy.
+// Two seats and a host tier of one copy: the first turn's goes there, its promotion for a turn sharing 256 of its tokens leaves a donor beside it, and two turns after the limit put that donor and its fork out.
+void disk_age_copy(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab) {
+    const std::string what = "a host copy past the age limit whose donor leaves";
+    DiskRoot disk("age-copy");
+    server::DiskOptions options = disk.options(uint64_t(1) << 30);
+    options.max_age = 6;
+    auto model = make(2048, 16);
+    size_t before = 0, after = 0;
+    server::Scheduler::Stats stats;
+    {
+        server::Scheduler sched(*model, tok, 2, 64, 0, false, (size_t)64 << 20, nullptr, 0, false, options);
+        std::thread runner([&] { sched.run(); });
+        const auto turn = [&](const std::vector<uint32_t>& prompt) {
+            const Req r{prompt, 20};
+            drain(*sched.submit(r.prompt, params_of(r)));
+        };
+        const auto writes = [&] { return sched.stats().moves[(size_t)server::Move::write_started]; };
+        try {
+            within_disk_wait([&] { return sched.stats().disk_ready; }, what + ": the disk tier made");
+            for (uint32_t k = 0; k < 3; ++k) turn(prompt_of(40 + k, 300, vocab));
+            std::vector<uint32_t> other = prompt_of(40, 300, vocab);
+            const std::vector<uint32_t> tail = prompt_of(45, 50, vocab);
+            other.resize(256);
+            other.insert(other.end(), tail.begin(), tail.end());
+            turn(other);
+            stats = sched.stats();
+            require(stats.host_hits == 1 && stats.disk_hits == 0, what + ": " + std::to_string(stats.host_hits) + " promotions and " + std::to_string(stats.disk_hits) + " reads from disk for the turn that shares the first one's start");
+            std::this_thread::sleep_for(std::chrono::seconds(options.max_age + 2));
+            within_disk_wait([&] { return !sched.stats().disk_in_flight && disk.files(".kv").empty(); }, what + ": the files deleted and no write in flight");
+            before = writes();
+            // The donors these two leave on the devices are fresh and stay there, so nothing is due for the disk.
+            for (uint32_t k = 0; k < 2; ++k) turn(prompt_of(50 + k, 300, vocab));
+            std::this_thread::sleep_for(std::chrono::seconds(2));
+            after = writes();
+            ledger(sched.stats(), *model, what);
+        } catch (...) {
+            sched.stop();
+            runner.join();
+            throw;
+        }
+        sched.stop();
+        runner.join();
+    }
+    require(after == before, what + ": " + std::to_string(after - before) + " writes started for histories past the limit");
+    std::cout << "server-resume: " << what << ": it keeps its last use and is not written again" << std::endl;
+}
+
+// The file on disk keeps the donor's last use too when the donor leaves the devices (issue 2820), where the leaving makes the host copy and where the copy is there already; each finding is a line of its own.
+// One seat, a host tier of one copy and idle writes: a history is on disk before it leaves, so its copy is made with the file whole, and a turn that forks the copy leaves a donor that leaves beside it.
+void disk_age_files(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab) {
+    using Time = fs::file_time_type;
+    const std::string what = "the file of a history whose donor leaves";
+    DiskRoot disk("age-files");
+    server::DiskOptions options = disk.options(uint64_t(1) << 30);
+    options.keep = true;
+    options.idle = std::chrono::milliseconds(100);
+    auto model = make(2048, 16);
+    std::string found;
+    {
+        server::Scheduler sched(*model, tok, 1, 64, 0, false, (size_t)64 << 20, nullptr, 0, false, options);
+        std::thread runner([&] { sched.run(); });
+        const auto turn = [&](const std::vector<uint32_t>& prompt) {
+            const Req r{prompt, 20};
+            const auto parked = [&] { return sched.stats().moves[(size_t)server::Move::parked]; };
+            const size_t before = parked();
+            drain(*sched.submit(r.prompt, params_of(r)));
+            // The turn's own donor takes the seat, and the one before it leaves, under one hold of the lock.
+            within_disk_wait([&] { return parked() > before; }, what + ": a turn's donor kept");
+        };
+        const auto copies = [&] { return sched.stats().moves[(size_t)server::Move::to_host]; };
+        // A time later than every use so far and earlier than every one to come.
+        const auto between = [] {
+            std::this_thread::sleep_for(std::chrono::seconds(1));
+            const Time t = Time::clock::now();
+            std::this_thread::sleep_for(std::chrono::seconds(1));
+            return t;
+        };
+        try {
+            within_disk_wait([&] { return sched.stats().disk_ready; }, what + ": the disk tier made");
+            const std::vector<uint32_t> first = prompt_of(40, 300, vocab);
+            turn(first);
+            within_disk_wait([&] { return disk.files(".kv").size() == 1 && !sched.stats().disk_in_flight; }, what + ": the idle write of the first turn");
+            const fs::path file = disk.files(".kv")[0];
+            require(copies() == 0, what + ": a host copy before the donor left");
+            const Time made = between();
+            turn(prompt_of(41, 300, vocab));
+            require(copies() == 1, what + ": " + std::to_string(copies()) + " host copies made as the donor left, against 1");
+            if (fs::last_write_time(file) > made) found += "\n  the copy made as the donor left renewed the file";
+
+            std::vector<uint32_t> fork(first.begin(), first.begin() + 256);
+            const std::vector<uint32_t> tail = prompt_of(42, 50, vocab);
+            fork.insert(fork.end(), tail.begin(), tail.end());
+            turn(fork);
+            const server::Scheduler::Stats stats = sched.stats();
+            require(stats.host_hits == 1 && stats.disk_hits == 0, what + ": " + std::to_string(stats.host_hits) + " promotions and " + std::to_string(stats.disk_hits) + " reads from disk for the turn that forks the copy");
+            const Time there = between();
+            turn(prompt_of(43, 300, vocab));
+            require(copies() == 1, what + ": " + std::to_string(copies()) + " host copies made, against the first alone");
+            const Time last = fs::last_write_time(file);
+            if (last > there) found += "\n  the donor that left beside its copy renewed the file";
+            if (last < made) found += "\n  the file did not take the use of the turn that forked its history";
+            ledger(sched.stats(), *model, what);
+        } catch (...) {
+            sched.stop();
+            runner.join();
+            throw;
+        }
+        sched.stop();
+        runner.join();
+    }
+    require(found.empty(), what + ":" + found);
+    std::cout << "server-resume: " << what << ": it keeps the donor's last use, with the copy made then and with the copy there" << std::endl;
+}
+
 // The age limit at a restart follows a conversation, not a file (docs/design/DISK-TIER.md, Age): a first turn's files made two days old below a second turn's left fresh.
 // A second scheduler under a limit of a day adopts them all, and the third turn forks the whole of the second.
 void disk_age_restart(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab) {
@@ -7092,6 +7207,8 @@ int main(int argc, char** argv) {
             disk_kept(one, tok, vocab, 4 * ((size_t)64 << 20), (size_t)1 << 16);
             disk_age(one, tok, vocab);
             disk_age_memory(one, tok, vocab);
+            disk_age_copy(one, tok, vocab);
+            disk_age_files(one, tok, vocab);
             disk_age_restart(one, tok, vocab);
             disk_idle_past(one, tok, vocab);
             host_growth(weights, tok, vocab);

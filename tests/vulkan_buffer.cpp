@@ -10,6 +10,7 @@
 #include <chrono>
 #include <filesystem>
 #include <map>
+#include <set>
 #include <fstream>
 #include <functional>
 #include <future>
@@ -3295,6 +3296,44 @@ size_t no_contraction_misses(const uint32_t* words, size_t count, size_t& held, 
     return misses;
 }
 
+// The float differences whose subtrahend is a sum of two products, fused or not, and in `loose` how many of them a driver may contract (docs/VULKAN.md, Kernel notes).
+// Held needs NoContraction on the difference, the sums and products under it and a sum that adds one more product to it.
+size_t block_terms(const uint32_t* words, size_t count, size_t& loose) {
+    struct Node { uint32_t op, a, b; };
+    std::set<uint32_t> held;
+    std::map<uint32_t, Node> made;
+    for (size_t at = 5; at < count && words[at] >> 16; at += words[at] >> 16) {
+        const uint32_t op = words[at] & 0xffffu;
+        if (op == 71 && words[at] >> 16 == 3 && words[at + 2] == 42) held.insert(words[at + 1]);
+        if (op == 129 || op == 131 || op == 133) made[words[at + 2]] = {op, words[at + 3], words[at + 4]};
+        if (op == 169) made[words[at + 2]] = {op, words[at + 4], words[at + 5]};
+        // GLSL.std.450's Fma, whose one rounding is written out: only its addend can hold a product a driver may fuse.
+        if (op == 12 && words[at] >> 16 == 8 && words[at + 4] == 50) made[words[at + 2]] = {op, words[at + 7], words[at + 7]};
+        // A branch that joins two values made above it is a select too; a loop's join names a value made below it.
+        if (op == 245 && words[at] >> 16 == 7 && made.count(words[at + 3]) && made.count(words[at + 5])) made[words[at + 2]] = {169, words[at + 3], words[at + 5]};
+    }
+    const auto is = [&](uint32_t id, uint32_t op) { const auto it = made.find(id); return it != made.end() && it->second.op == op; };
+    const auto closed = [&](const auto& self, uint32_t id) -> bool {
+        const auto it = made.find(id);
+        return it == made.end() || ((it->second.op == 169 || it->second.op == 12 || held.count(id)) && (it->second.op == 133 || (self(self, it->second.a) && self(self, it->second.b))));
+    };
+    // A select between a term and another value is that term, as a lane that leaves the mins out writes it.
+    const auto term = [&](uint32_t id) {
+        if (is(id, 169)) id = is(made.at(id).a, 131) ? made.at(id).a : made.at(id).b;
+        if (!is(id, 131)) return false;
+        const uint32_t mins = made.at(id).b;
+        return (is(mins, 129) && is(made.at(mins).a, 133) && is(made.at(mins).b, 133)) || (is(mins, 12) && is(made.at(mins).a, 133));
+    };
+    size_t terms = 0;
+    for (const auto& [id, node] : made) {
+        const bool joined = (node.op == 129 || node.op == 131) && ((term(node.a) && is(node.b, 133)) || (term(node.b) && is(node.a, 133)));
+        if (node.op == 169 || (!term(id) && !joined)) continue;
+        ++terms;
+        loose += !closed(closed, id);
+    }
+    return terms;
+}
+
 int float_control_checks(const char* output_dir = nullptr) {
     constexpr uint32_t supported = backend::kMxfp4Controls | backend::kF16InputControls;
     const backend::KernelId ids[] = {backend::K_MATMUL_ROW_MXFP4, backend::K_MATMUL_ROW_MXFP4_DOT,
@@ -3326,7 +3365,7 @@ int float_control_checks(const char* output_dir = nullptr) {
         }
         if (!half || !single || wide) ++failures;
     }
-    size_t checked = 0, refusals = 0, contracted = 0, integral = 0;
+    size_t checked = 0, refusals = 0, contracted = 0, integral = 0, terms = 0;
     for (int id = 0; id < backend::K_COUNT; ++id) {
         const auto& source = backend::kKernels[id];
         for (const bool preserve : {false, true}) {
@@ -3342,6 +3381,15 @@ int float_control_checks(const char* output_dir = nullptr) {
                 out.write(reinterpret_cast<const char*>(info.pCode), std::streamsize(info.codeSize));
                 out.close();
                 if (!out) throw std::runtime_error("float controls: cannot write prepared module");
+            }
+            // Q2_K's term (k23_term) has the same shape and is still free (issue 2558).
+            if (const std::string kernel = backend::kKernelNames[id]; kernel.find("_q2") == std::string::npos) {
+                size_t loose = 0;
+                terms += block_terms(info.pCode, info.codeSize / sizeof(uint32_t), loose);
+                if (loose) {
+                    std::cout << kernel << (preserve ? " preserved" : "") << ": a driver may contract " << loose << " block terms\n";
+                    ++failures;
+                }
             }
             ++checked;
             if (!preserve || !source.preserved_words) {
@@ -3366,7 +3414,7 @@ int float_control_checks(const char* output_dir = nullptr) {
         }
     }
     // A bound that proves nothing would leave every exact sum decorated and the row kernels slow, so none found fails.
-    if (!integral) ++failures;
+    if (!integral || !terms) ++failures;
     for (unsigned mask = 0; mask <= supported; ++mask) {
         VkPhysicalDeviceFloatControlsProperties p{};
         p.shaderDenormPreserveFloat32 = mask & 1 ? VK_TRUE : VK_FALSE;
@@ -3379,7 +3427,7 @@ int float_control_checks(const char* output_dir = nullptr) {
         if (backend::float_control_support(p) != mask) ++failures;
     }
     std::cout << "float controls: " << checked << " prepared modules, " << refusals
-              << " missing-property refusals, " << contracted << " float results NoContraction and " << integral << " exact integers undecorated under exact forms, " << failures << " failures\n";
+              << " missing-property refusals, " << contracted << " float results NoContraction and " << integral << " exact integers undecorated under exact forms, " << terms << " block terms, " << failures << " failures\n";
     return failures;
 }
 

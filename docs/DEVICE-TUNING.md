@@ -4888,16 +4888,22 @@ The kernel alone, one MI50:
 | 8 experts landed | 117.4 | 4.8 |
 | 8 experts copied by the kernel | 1326 | 1237 |
 
-Qwen3.6-35B-A3B Q4_K_M at f16 through `serve`, ROCm, one MI50, 8 GB of slots, 256 tokens a reply, mean of two servers an arm, texts equal:
+Qwen3.6-35B-A3B Q4_K_M at f16 through `serve`, ROCm, one MI50, 8 GB of slots, 256 tokens a reply, main bbef1d333 with two servers against three with this change, medians, texts equal:
 
-| Cell | tok/s before | tok/s after |
+| Cell (2026-12-25) | tok/s before | tok/s after |
 |---|---:|---:|
-| 1 reply | 55.0 | 57.5 |
-| 2 replies | 60.6 | 64.6 |
-| 4 replies | 70.9 | 74.2 |
-| 8 replies | 73.2 | 74.0 |
-| prompt of 2166 tokens, both runs | 632.6, 722.1 | 650.5, 657.2 |
-| prompt of 15811 tokens | 1152.5 | 1155.1 |
+| 1 reply | 56.4 | 56.3 |
+| 2 replies | 62.0 | 63.4 |
+| 4 replies | 71.6 | 73.7 |
+| 8 replies | 72.1 | 73.3 |
+| six prompts of 2089 to 2300 tokens on a quiet server | 720.5 to 848.7 | 719.7 to 849.0 |
+| prompt of 2254 tokens right behind 8 replies | 700.9 | 689.5 |
+| prompt of 15811 tokens | 1176.1 | 1179.6 |
+| prompt of 2219 tokens beside 4 replies | 52.2 | 47.9 |
+| those 4 replies beside it | 44.0 | 47.6 |
+
+Main's two runs behind 8 replies gave 713.9 and 688.0.
+The prompt beside 4 replies is slower because the scheduler pays the replies' half of the time at a price that leaves out about half of such a pass (issue 2910): the price fell from 28 to 24 ms, the step from 56 to 54 ms, so the replies took more passes between two chunks, whose own time stayed at 18 s.
 
 The compiled `llmx_expert_pull` grows from 233 to 324 instructions on gfx906, with 10 VGPRs, no spill and no scratch as before, and no other kernel changes on any of the 13 ROCm targets.
 

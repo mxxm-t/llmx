@@ -1,8 +1,10 @@
 // backend::ExpertTier through ExpertRing::Copy: a later pull of a kept expert reads no file bytes, a hot expert outranks a newer cold one, and a device that pins frames reads them in place.
 // A shrink frees only frames nothing holds, the load's warm frames serve a first pull, and the load warms the routing profile's most picked, the cards' own only with room past every other.
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -21,6 +23,7 @@
 #include <numeric>
 #include <new>
 #include <optional>
+#include <random>
 #include <sstream>
 #include <stdexcept>
 #include <set>
@@ -137,10 +140,10 @@ struct Fixture {
     uint8_t byte(int region, int i, size_t e, size_t k) const { return bytes[at(region, i) + e * kStride[i] + k]; }
 };
 
-Fixture make_file(const std::filesystem::path& dir) {
+Fixture make_file(const std::filesystem::path& dir, const char* name = "experts.bin", int regions = 2) {
     Fixture f;
-    f.path = dir / "experts.bin";
-    f.bytes.resize(2 * kExperts * (kStride[0] + kStride[1] + kStride[2]));
+    f.path = dir / name;
+    f.bytes.resize(size_t(regions) * kExperts * (kStride[0] + kStride[1] + kStride[2]));
     uint32_t x = 20261217;
     for (uint8_t& b : f.bytes) x = x * 1664525u + 1013904223u, b = uint8_t(x >> 24);
     write_file(f.path, f.bytes);
@@ -2063,6 +2066,18 @@ void close_leaves_experts(const Fixture&) {
         require(t.seated(p->A, 8) && t.seated(p->B, 9), "a pull into the slot the kept expert had left took it off the card");
     }
     {
+        // The close moves expert 8 out of slot 4 once a pass's rows were given that slot, and the device refuses the rows: the slot does not name 8 again.
+        const auto p = opened();
+        Tier& t = p->t;
+        const uint64_t before = t.serial(p->A);
+        t.give_back(1, p->A, false, true);
+        require(t.lend_room(2, p->A, 2, 1).size() == 2, "the room did not take the pool's last slots");
+        p->take(p->A, {0u << 16 | 8, Tier::kInSlot | 4}, before);
+        t.undo_lend(2, p->A, true);
+        p->take(p->B, {4u << 16 | 9, 1}, t.serial(p->B));
+        require(t.seated(p->A, 8) && t.seated(p->B, 9), "a room taken back named the kept expert in the slot it had left, so a pull there took it off the card");
+    }
+    {
         // The first layer closes while another opens: an empty slot, which has no expert's layer, still goes before a slot with an expert.
         Tier t(kStride[0] + kStride[1] + kStride[2], 4 * kExperts, 0, none, reads());
         const uint32_t first = t.add_layer(kExperts, 1, kStride, {0}, a, 0, {0}), open = t.add_layer(kExperts, 1, kStride, {1}, a, 0, {1});
@@ -3539,6 +3554,617 @@ void ring_holds_frames_a_half(const Fixture& f) {
     require(shrunk() == 1, "the new ring did not hold its wave's frame");
     ring->drain();
     require(shrunk() == 0, "a drained ring kept frames");
+}
+
+// A card whose slots are host memory, for the randomized check: a copy back runs with the pull behind it, or as it is waited for, and reads the slot as it is then.
+struct TwinDevice final : backend::CpuBackend {
+    static constexpr size_t kBytes = kStride[0] + kStride[1] + kStride[2];
+    struct Back {
+        const uint8_t* from;
+        uint8_t* to;
+        size_t bytes;
+    };
+    std::vector<uint8_t> slots;  // by slot an expert's stacks one after another
+    std::vector<Back> backs;
+    bool refuse = false;         // the copies back asked for are not queued
+    uint8_t* at(size_t slot, int i) { return slots.data() + slot * kBytes + (i > 0 ? kStride[0] : 0) + (i > 1 ? kStride[1] : 0); }
+    std::shared_ptr<void> pin_frame(void* memory, size_t) override { return std::shared_ptr<void>(memory, [](void*) {}); }
+    bool queue_expert_slots(const backend::ExpertSlots&, const uint32_t* from, uint8_t* const* dst, const backend::ExpertShape* const* shapes, size_t n, backend::Ticket) override {
+        for (size_t p = 0; !refuse && p < n; ++p)
+            for (int i = 0; i < 3; ++i) backs.push_back({at(from[p], i), dst[p] + shapes[p]->at[i], kStride[i]});
+        return !refuse;
+    }
+    void wait_expert_slots() override {
+        for (const Back& b : backs) std::memcpy(b.to, b.from, b.bytes);
+        backs.clear();
+    }
+};
+
+// What the randomized check's sequences came to, so that a list of seeds that never reaches a case fails.
+struct Reached {
+    uint64_t waves = 0, crossed = 0, wiped = 0, moved = 0, backs = 0, lost = 0, joined = 0, cancelled = 0, faults = 0, undone = 0, restored = 0, rooms = 0, orphans = 0, shrunk = 0, twos = 0, in_frame = 0;
+};
+
+// The queue the randomized check reads through, which takes the file it is given, where the check slows and fails the reads.
+format::ReadQueue& through_file() {
+    static format::ReadQueue q(format::ReadQueue::kDemand, format::ReadQueue::kPrompt, format::ReadQueue::kPiece, false);
+    return q;
+}
+
+// One tier under a random sequence of steps, moves of slots, refusals, cancelled passes, failed and slow reads and a changing host budget, drawn from `seed`.
+// The host records steps, lends, returns and rows ahead of the card, which runs them in that order, so waves recorded before a slot moved are taken after it (`expert-tier-random` in docs/TESTS.md).
+class Twin {
+public:
+    static constexpr uint32_t kLayers = 3;
+
+private:
+    static constexpr uint32_t kSlots = 9, kNone = ~uint32_t(0);
+    static constexpr uint64_t kNoRead = ~uint64_t(0);
+    struct Op {
+        enum Kind { step, moves, lend, rows } kind;
+        uint32_t layer = 0;
+        uint64_t serial = 0, pass = 0;
+        bool last = false, empties = false;
+        std::vector<uint32_t> slots = {};          // those a lend or return moves, a close's pulls leave or a pass's rows overwrite
+        std::vector<std::vector<uint32_t>> lists = {};  // every layer's slots behind a lend or return
+    };
+    struct Pass {
+        uint64_t id;
+        std::shared_ptr<const void> follow;
+        uint32_t layer = 0, steps = 0;
+        bool come = false, open = false;
+        std::vector<uint32_t> room = {};
+    };
+    struct Holder {
+        uint32_t layer = kNone, expert = kNone;
+        bool mapped = false;   // the card's map of the layer finds the expert there
+        bool crossed = false;  // the pull that filled the slot was recorded before the slot last moved, so the tier does not name it
+    };
+
+    // The file, whose reads wait while the disk is slow and fail for one expert.
+    Fixture f;
+    std::mutex disk_;
+    std::condition_variable turn_;
+    bool slow_ = false;
+    size_t waiting_ = 0;           // the reads a slow disk holds
+    uint64_t bad_ = kNoRead;  // the failing expert, by its layer and number
+
+    std::mt19937_64 rng_;
+    Reached& got_;
+    TwinDevice dev_;
+    size_t frames_, others_ = 0;                  // the host's room in frames, and what other uses take of it
+    std::atomic<const Tier*> live_{nullptr};
+    std::unique_ptr<Tier> t;
+    const bool pins_;                             // the card reads registered frames in place and copies slots back
+    std::array<backend::ExpertShape, kLayers> shape_;
+    std::array<Holder, kSlots> card_;
+    std::vector<std::vector<uint32_t>> lists_;    // by layer its slots as the card has them
+    std::set<uint32_t> room_;                     // the slots out of every list, by the host's record
+    std::deque<Op> ops_;
+    std::vector<Pass> passes_;
+    uint64_t last_pass_ = 0, pulls_ = 0, joined_ = 0;
+    core::JobThreads pool_{2};
+    std::vector<uint8_t> ring_[3];
+    Ring::Held held_[2];
+    std::ostringstream trace_;
+
+    uint32_t below(size_t n) { return uint32_t(rng_() % n); }
+    bool one_in(uint32_t n) { return below(n) == 0; }
+    template <class V>
+    void shuffle(V& v) {
+        for (size_t i = v.size(); i > 1; --i) std::swap(v[i - 1], v[below(i)]);
+    }
+    template <class... A>
+    void say(const A&... a) {
+        ((trace_ << a), ...);
+        trace_ << "\n";
+    }
+    static void hold(bool ok, const std::string& what) {
+        if (!ok) throw std::logic_error(what);
+    }
+    static std::string name(uint32_t layer, uint32_t e) { return "expert " + std::to_string(e) + " of layer " + std::to_string(layer); }
+
+    // Whether `at(i)` gives the stacks of the layer's expert `e` as the file has them.
+    template <class At>
+    bool whole(uint32_t layer, uint32_t e, const At& at) const {
+        for (int i = 0; i < 3; ++i)
+            if (std::memcmp(at(i), f.bytes.data() + f.at(int(layer), i) + e * kStride[i], kStride[i])) return false;
+        return true;
+    }
+    std::vector<std::vector<uint32_t>> lists() const {
+        std::vector<std::vector<uint32_t>> out;
+        for (uint32_t l = 0; l < kLayers; ++l) out.push_back(t->list(l));
+        return out;
+    }
+    static std::vector<uint32_t> slots_of(const std::vector<Tier::Lend>& moved) {
+        std::vector<uint32_t> out;
+        for (const Tier::Lend& d : moved) out.push_back(d.slot);
+        return out;
+    }
+
+    void disk(bool slow, uint64_t bad) {
+        std::lock_guard<std::mutex> lock(disk_);
+        slow_ = slow, bad_ = bad;
+        turn_.notify_all();
+    }
+    // Waits until nothing moves by itself: the registrations and the frames given back are done, and every read ahead has ended or, with a slow disk, as many wait there as the queue begins.
+    void quiet() {
+        const auto still = [&] {
+            const Tier::Counts n = t->counts();
+            if (n.asking || n.leaving) return false;
+            if (!slow_) return !n.streaming;
+            size_t parts = 0;
+            const auto [slots, frames, spare] = t->snapshot(0);
+            for (const auto& F : frames) parts += F.parts;
+            std::lock_guard<std::mutex> lock(disk_);
+            return waiting_ == std::min(parts, format::ReadQueue::kForecast);
+        };
+        for (int i = 0;; ++i) {
+            if (still()) return;
+            hold(i < 20000, "a read ahead, a registration or a frame given back did not end in 20 s");
+            if (i < 200) std::this_thread::yield();
+            else std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
+
+    void record_lend(const std::vector<uint32_t>& slots, bool empties) {
+        Op op{Op::lend};
+        op.slots = slots, op.empties = empties, op.lists = lists();
+        ops_.push_back(std::move(op));
+    }
+    void record_step(uint32_t layer, uint64_t pass, bool last) {
+        Op op{Op::step};
+        op.layer = layer, op.pass = pass, op.last = last, op.serial = t->serial(layer);
+        if (pass) t->wave_queued(pass);
+        ops_.push_back(std::move(op));
+        say("record step of layer ", layer, " pass ", pass, last ? " last" : "", " serial ", ops_.back().serial);
+    }
+    void record_rows(const std::vector<uint32_t>& slots) {
+        Op op{Op::rows};
+        op.slots = slots;
+        ops_.push_back(std::move(op));
+    }
+    // A lend the device takes, or refuses, which undoes it, at times once the card ran a step meanwhile.
+    std::vector<uint32_t> lend(uint64_t pass, uint32_t layer, bool room, size_t n) {
+        const std::vector<uint32_t> slots = slots_of(room ? t->lend_room(pass, layer, n, 1) : t->lend_to(pass, layer, n, 1));
+        if (slots.empty()) return slots;
+        say(room ? "room" : "lend", " to pass ", pass, " layer ", layer, " slots ", join(slots));
+        if (one_in(6)) {
+            if (one_in(2)) run_one(false);
+            t->undo_lend(pass, layer, room);
+            ++got_.undone, say("undone");
+            return {};
+        }
+        if (room) room_.insert(slots.begin(), slots.end()), ++got_.rooms;
+        record_lend(slots, true);
+        return slots;
+    }
+    // Pass `pass` leaves the layer or gives its room back; a return the device refuses is restored and asked for again.
+    void give(uint64_t pass, uint32_t layer, bool room, bool stay) {
+        const uint64_t serial = t->serial(layer);
+        std::vector<Tier::Lend> back = t->give_back(pass, layer, room, stay);
+        if (back.empty()) return;
+        if (one_in(6)) {
+            if (one_in(2)) run_one(false);
+            t->restore(pass, layer, std::move(back), room);
+            ++got_.restored, say("return restored");
+            back = t->give_back(pass, layer, room, stay);
+            hold(!back.empty(), "a restored return had no slots to give back");
+        }
+        const std::vector<uint32_t> slots = slots_of(back);
+        say(room ? "room" : "layer", " ", layer, " back from pass ", pass, stay ? " staying" : "", " slots ", join(slots));
+        if (room)
+            for (const uint32_t s : slots) room_.erase(s);
+        if (stay) {
+            Op op{Op::moves};
+            op.layer = layer, op.serial = serial, op.slots = slots;
+            t->move_queued(layer);
+            ops_.push_back(std::move(op));
+        }
+        record_lend(slots, !stay);
+    }
+    static std::string join(const std::vector<uint32_t>& v) {
+        std::string s;
+        for (const uint32_t x : v) s += (s.empty() ? "" : ",") + std::to_string(x);
+        return s;
+    }
+
+    // The slots pulls may take and the experts they may bring, as the card chooses them.
+    using Pairs = std::vector<uint32_t>;
+    Pairs draw(uint32_t layer, std::vector<uint32_t>& slots, std::vector<uint32_t>& experts, size_t most, bool reply) {
+        Pairs pairs;
+        for (size_t n = std::min({size_t(1 + below(most)), slots.size(), experts.size()}); n > 0; --n) {
+            pairs.push_back(slots.back() << 16 | experts.back()), pairs.push_back(reply || one_in(3) ? 1u : 0u);
+            slots.pop_back(), experts.pop_back();
+        }
+        say("  pulls of layer ", layer, ": ", spell(pairs));
+        return pairs;
+    }
+    static std::string spell(const Pairs& p) {
+        std::string s;
+        for (size_t i = 0; i < p.size(); i += 2) s += " " + std::to_string(p[i] & 0xffff) + (p[i + 1] & Tier::kInSlot ? " from slot " + std::to_string(p[i + 1] & 0xffff) : "") + " to slot " + std::to_string(p[i] >> 16);
+        return s;
+    }
+    Ring::Source source(const Op& op) {
+        Ring::Source s{};
+        s.shape = shape_[op.layer];
+        for (int i = 0; i < 3; ++i) s.file[i] = f.file.get(), s.file_at[i] = f.at(int(op.layer), i);
+        s.tier = t.get(), s.tier_layer = op.layer, s.pass = op.pass, s.held = op.pass != 0, s.close = op.last, s.one_row = s.reply = !op.pass && op.kind == Op::step;
+        s.place = pins_ && place(*t, dev_), s.back = pins_ ? &dev_ : nullptr, s.slots = &none_, s.serial = op.serial, s.moves = op.kind == Op::moves;
+        return s;
+    }
+    // What a wave about to be taken joins, and what it finds of the slots it takes.
+    void look(const Op& op, const Pairs& pairs) {
+        const auto [slots, frames, spare] = t->snapshot(op.layer);
+        for (size_t p = 0; p < pairs.size(); p += 2) {
+            const uint32_t e = pairs[p] & 0xffff, s = pairs[p] >> 16;
+            if (!(pairs[p + 1] & Tier::kInSlot)) {
+                ++pulls_;
+                for (const auto& F : frames) joined_ += F.used && F.layer == op.layer && F.expert == e && F.parts;
+            }
+            card_[s].crossed = slots[s].moved > op.serial;
+            got_.crossed += card_[s].crossed, got_.wiped += slots[s].wiped > op.serial;
+        }
+    }
+    // The card's pulls of a wave whose reader is done: each expert's bytes from where its word says, into its slot.
+    void pull(const Op& op, const Pairs& asked, const Pairs& words) {
+        dev_.wait_expert_slots();
+        for (size_t p = 0; p < asked.size(); p += 2) {
+            const uint32_t e = asked[p] & 0xffff, s = asked[p] >> 16, w = words[p + 1];
+            const bool moves = asked[p + 1] & Tier::kInSlot;
+            for (int i = 0; i < 3; ++i) {
+                const uint8_t* const from = moves ? dev_.at(w & ~Tier::kInSlot, i) : w & Ring::kInFrame ? t->at(w & ~Ring::kInFrame) + shape_[op.layer].at[i] : ring_[i].data() + w * kStride[i];
+                std::memcpy(dev_.at(s, i), from, kStride[i]);
+            }
+            got_.in_frame += !moves && (w & Ring::kInFrame), got_.moved += moves;
+            if (moves) card_[w & ~Tier::kInSlot] = {};
+            card_[s] = {op.layer, e, true, card_[s].crossed};
+            hold(whole(op.layer, e, [&](int i) { return dev_.at(s, i); }), "a pull brought other bytes than the file's for " + name(op.layer, e) + " into slot " + std::to_string(s));
+        }
+    }
+    // The waves of one step, the second begun while the first still reads; false where a read failed, which ends both.
+    bool waves(const Op& op, std::vector<Pairs> asked) {
+        for (Ring::Held& h : held_) drop(h);
+        const Ring::Source s = source(op);
+        std::vector<Pairs> words = asked;
+        uint8_t* const to[3] = {ring_[0].data(), ring_[1].data(), ring_[2].data()};
+        Ring::Links links;
+        Ring::Paths paths;
+        const uint64_t bad = bad_;
+        // No read ends while the waves begin, so what each joins is told beforehand.
+        disk(true, bad);
+        try {
+            std::deque<Ring::Copy> copies;
+            for (size_t w = 0; w < asked.size(); ++w) {
+                ++got_.waves, look(op, asked[w]);
+                t->tick(Tier::kPick);
+                if (op.kind == Op::step) t->pick(op.layer, asked[w].data(), asked[w].size() / 2);
+                copies.emplace_back(s, words[w].data(), words[w].size() / 2, to, w * kSlots, pool_, held_[w], links, nullptr);
+                copies.back().begin(w > 0);
+            }
+            if (copies.size() > 1) copies[0].beside(copies[1]), ++got_.twos;
+            disk(false, bad);
+            for (size_t w = 0; w < asked.size(); ++w) copies[w].rest(), copies[w].end(paths), pull(op, asked[w], words[w]);
+        } catch (const std::runtime_error&) {
+            hold(bad != kNoRead, "a wave failed with no failing read");
+            return false;
+        }
+        return true;
+    }
+    void drop(Ring::Held& h) {
+        dev_.wait_expert_slots();
+        h.release();
+    }
+
+    // Runs the oldest thing the card has still to do; without `fails` no read fails in it.
+    void run_one(bool fails = true) {
+        if (ops_.empty()) return;
+        const Op op = std::move(ops_.front());
+        ops_.pop_front();
+        if (op.kind == Op::lend) {
+            for (const uint32_t s : op.slots)
+                if (op.empties) card_[s].mapped = false;
+            lists_ = op.lists;
+            return;
+        }
+        if (op.kind == Op::rows) {
+            for (const uint32_t s : op.slots) {
+                card_[s] = {};
+                for (size_t k = 0; k < TwinDevice::kBytes; k += 64) dev_.slots[s * TwinDevice::kBytes + k] ^= uint8_t(1 + below(255));
+            }
+            return;
+        }
+        quiet();
+        const bool slow = slow_;
+        disk(slow, fails && one_in(12) ? uint64_t(op.layer) << 32 | below(kExperts) : kNoRead);
+        dev_.refuse = one_in(8);
+        std::vector<Pairs> asked;
+        std::vector<uint32_t> slots = lists_[op.layer];
+        say("run ", op.kind == Op::moves ? "a close's moves" : "a step", " of layer ", op.layer, " pass ", op.pass, " serial ", op.serial, slow ? " slow" : "", bad_ != kNoRead ? " a read fails" : "", dev_.refuse ? " copies back refused" : "");
+        if (op.kind == Op::moves) {
+            // Experts of the layer in the slots it returns move over those it keeps.
+            Pairs pairs;
+            const auto returned = [&](uint32_t s) { return std::find(op.slots.begin(), op.slots.end(), s) != op.slots.end(); };
+            slots.erase(std::remove_if(slots.begin(), slots.end(), returned), slots.end());
+            shuffle(slots);
+            for (const uint32_t s : op.slots)
+                if (card_[s].mapped && card_[s].layer == op.layer && !slots.empty() && !one_in(3)) pairs.push_back(slots.back() << 16 | card_[s].expert), pairs.push_back(Tier::kInSlot | s), slots.pop_back();
+            if (!pairs.empty()) asked.push_back(std::move(pairs)), say("  moves", spell(asked.back()));
+        } else {
+            std::vector<uint32_t> absent;
+            for (uint32_t e = 0; e < kExperts; ++e)
+                if (std::none_of(card_.begin(), card_.end(), [&](const Holder& h) { return h.mapped && h.layer == op.layer && h.expert == e; })) absent.push_back(e);
+            shuffle(slots), shuffle(absent);
+            if (!one_in(10)) asked.push_back(draw(op.layer, slots, absent, 4, !op.pass));
+            if (!asked.empty() && !slots.empty() && one_in(3)) asked.push_back(draw(op.layer, slots, absent, 4, !op.pass));
+        }
+        const bool ran = asked.empty() || waves(op, asked);
+        if (asked.empty() && op.pass) t->come(op.pass, op.layer);
+        if (op.kind == Op::moves) t->move_filled(op.layer);
+        if (op.pass) t->wave_filled(op.pass, op.layer);
+        if (ran && op.pass && op.last) t->close(op.pass, op.layer);
+        disk(false, kNoRead);
+        if (!ran) fault();
+        quiet();
+        disk(slow, kNoRead);
+        if (one_in(2))
+            for (Ring::Held& h : held_) drop(h);
+    }
+    // A failed read empties the pool: the passes under way end, no wave still recorded runs, and every slot starts over with no expert.
+    void fault() {
+        ++got_.faults, say("fault");
+        for (Ring::Held& h : held_) drop(h);
+        while (!passes_.empty()) cancel(passes_.size() - 1);
+        for (const Op& op : ops_) {
+            if (op.kind == Op::lend) lists_ = op.lists;
+            if (op.kind == Op::moves) t->move_filled(op.layer);
+            if (op.pass) t->wave_filled(op.pass, op.layer);
+        }
+        ops_.clear();
+        t->empty_pool(0);
+        card_ = {};
+        for (uint8_t& b : dev_.slots) b ^= 0x5a;
+    }
+
+    void cancel(size_t p) {
+        Pass gone = std::move(passes_[p]);
+        passes_.erase(passes_.begin() + std::ptrdiff_t(p));
+        got_.cancelled += t->counts().streaming != 0;
+        t->end_holds(gone.id), t->disown(gone.id);
+        got_.orphans += t->owed();
+        say("cancel pass ", gone.id);
+    }
+    // What ended passes had lent comes back with the next work recorded.
+    void take_back() {
+        for (const uint32_t l : t->opened(Tier::kEnded)) give(Tier::kEnded, l, false, false);
+        if (t->room_of(0) == std::optional<uint64_t>(Tier::kEnded)) give(Tier::kEnded, 0, true, false);
+        hold(!t->owed(), "an ended pass's lends are still out once they were given back");
+    }
+    // A held pass goes on by one step of its path: into a layer, a step there, or out of it and to the next.
+    void advance(size_t at) {
+        const uint64_t id = passes_[at].id;
+        Pass& p = passes_[at];
+        if (!p.come) {
+            p.come = true, p.steps = 1 + below(3), p.open = !one_in(3);
+            if (p.open) {
+                const uint32_t layer = p.layer;
+                lend(id, layer, false, 1 + below(5));
+                // An open that borrowed nothing or was undone may have left the pass a holder or not; the tier knows.
+                const std::vector<uint32_t> open = t->opened(id);
+                p.open = std::find(open.begin(), open.end(), layer) != open.end();
+            }
+            return;
+        }
+        if (p.steps) {
+            if (!p.room.empty()) record_rows(p.room);
+            record_step(p.layer, id, --p.steps == 0);
+            return;
+        }
+        if (p.open) give(id, p.layer, false, !one_in(3));
+        p.open = p.come = false;
+        if (++p.layer < kLayers) return;
+        if (!p.room.empty()) give(id, 0, true, false);
+        t->end_pass(id);
+        say("end pass ", id);
+        passes_.erase(passes_.begin() + std::ptrdiff_t(at));
+    }
+    void begin() {
+        Pass p{++last_pass_, t->begin_pass(last_pass_, true)};
+        say("begin pass ", p.id);
+        if (one_in(2)) {
+            p.room = lend(p.id, 0, true, 1 + below(3));
+            if (!p.room.empty()) record_rows(p.room);
+        }
+        passes_.push_back(std::move(p));
+    }
+
+    void step() {
+        const uint32_t what = below(100);
+        if (what < 22) record_step(below(kLayers), 0, false);
+        else if (what < 29 && passes_.size() < 2) begin();
+        else if (what < 54 && !passes_.empty()) advance(below(passes_.size()));
+        else if (what < 57 && !passes_.empty()) cancel(below(passes_.size()));
+        else if (what < 61) take_back();
+        else if (what < 64) {
+            others_ = one_in(2) ? 0 : below(frames_ + 1), t->refresh(true);
+            say("other uses take ", others_, " frames");
+            quiet();
+            const Tier::Counts n = t->counts();
+            const auto [slots, frames, spare] = t->snapshot(0);
+            hold(n.held * n.frame <= n.budget || std::none_of(frames.begin(), frames.end(), [](const auto& F) { return F.used && !F.pins && !F.filling; }), "after a shrink the tier holds more than its budget and a frame it could give back");
+            ++got_.shrunk;
+        } else if (what < 71) {
+            quiet();
+            disk(!slow_, kNoRead);
+            say(slow_ ? "the disk is slow" : "the disk is fast");
+        } else if (what < 74) {
+            for (Ring::Held& h : held_) drop(h);
+        } else if (what < 77) {
+            while (!ops_.empty()) run_one();
+        } else run_one();
+        while (ops_.size() > 8) run_one();
+    }
+
+    // Holds the tier's record against itself, the card's slots, the frames and the file.
+    void check() {
+        quiet();
+        const auto [slots, frames, spare] = t->snapshot(0);
+        // Every slot is in one list or in the room.
+        std::vector<int> owners(kSlots, 0);
+        for (const uint32_t s : room_) ++owners[s];
+        const std::vector<std::vector<uint32_t>> own = lists();
+        for (const std::vector<uint32_t>& l : own) {
+            hold(std::is_sorted(l.begin(), l.end()), "a layer's list is not ascending");
+            for (const uint32_t s : l) ++owners.at(s);
+        }
+        for (uint32_t s = 0; s < kSlots; ++s) hold(owners[s] == 1, "slot " + std::to_string(s) + " has " + std::to_string(owners[s]) + " owners");
+        // A slot whose record names an expert holds its bytes, and no expert has two.
+        std::set<std::pair<uint32_t, uint32_t>> seated;
+        for (uint32_t s = 0; s < kSlots; ++s) {
+            const auto& S = slots[s];
+            hold(!S.seated || S.expert != Tier::kNoExpert, "slot " + std::to_string(s) + " is seated and names nothing");
+            if (S.expert == Tier::kNoExpert) continue;
+            hold(whole(S.layer, S.expert, [&](int i) { return dev_.at(s, i); }), "slot " + std::to_string(s) + " does not hold the bytes of the expert its record names, " + name(S.layer, S.expert));
+            if (S.seated) hold(seated.insert({S.layer, S.expert}).second, name(S.layer, S.expert) + " is seated in two slots");
+        }
+        for (uint32_t l = 0; l < kLayers; ++l)
+            for (uint32_t e = 0; e < kExperts; ++e) hold(t->seated(l, e).has_value() == (seated.count({l, e}) != 0), "the layer's record and the slots' differ over whether a slot holds " + name(l, e));
+        // With nothing left for the card to run, its lists and maps are the tier's.
+        if (ops_.empty()) {
+            hold(lists_ == own, "the card's lists are not the tier's");
+            for (uint32_t s = 0; s < kSlots; ++s) {
+                const auto& S = slots[s];
+                const Holder& h = card_[s];
+                hold(!S.seated || (h.mapped && h.layer == S.layer && h.expert == S.expert), "the tier finds " + name(S.layer, S.expert) + " in slot " + std::to_string(s) + ", where the card does not");
+                hold(!h.mapped || S.seated || h.crossed, "the card finds " + name(h.layer, h.expert) + " in slot " + std::to_string(s) + ", which the tier does not know");
+            }
+        }
+        // Every frame is used or free, once, and pinned as often as a wave the card reads from holds it.
+        const Tier::Counts n = t->counts();
+        std::vector<int> pins(frames.size(), 0);
+        for (const Ring::Held& h : held_)
+            for (const uint8_t* p : h.frames) ++pins.at(t->index(p));
+        std::set<std::pair<uint32_t, uint32_t>> kept;
+        size_t used = 0;
+        for (size_t g = 0; g < frames.size(); ++g) {
+            const auto& F = frames[g];
+            const bool free = std::count(spare.begin(), spare.end(), g) != 0;
+            hold(std::count(spare.begin(), spare.end(), g) <= 1 && !(F.used && free), "frame " + std::to_string(g) + " is free twice, or free and used");
+            if (!F.used) continue;
+            ++used;
+            hold(int(F.pins) == pins[g], "frame " + std::to_string(g) + " has " + std::to_string(F.pins) + " pins where the card's waves hold " + std::to_string(pins[g]));
+            hold(kept.insert({F.layer, F.expert}).second, name(F.layer, F.expert) + " has two frames");
+            hold(F.filling == (F.parts || F.back), "frame " + std::to_string(g) + " is filling with nothing under way, or the other way round");
+            const uint8_t* const at = t->holds(F.layer, F.expert);
+            hold(at == (F.filling ? nullptr : t->at(g)), "the layer's record names another frame for " + name(F.layer, F.expert));
+            if (at) hold(whole(F.layer, F.expert, [&](int i) { return at + shape_[F.layer].at[i]; }), "frame " + std::to_string(g) + " does not hold the bytes of " + name(F.layer, F.expert));
+        }
+        for (uint32_t l = 0; l < kLayers; ++l)
+            for (uint32_t e = 0; e < kExperts; ++e) hold(!t->holds(l, e) || kept.count({l, e}), name(l, e) + " is found in a frame that is not its own");
+        hold(n.used == used && n.held == used + spare.size(), "the tier counts " + std::to_string(n.held) + " frames held and " + std::to_string(n.used) + " used where it has " + std::to_string(used + spare.size()) + " and " + std::to_string(used));
+        hold(n.filled <= n.held, "more frames have their bytes than the tier holds");
+        hold(n.hits + n.fills + n.passed + n.met_filling + joined_ == pulls_, "of " + std::to_string(pulls_) + " pulls " + std::to_string(n.hits) + " were hits, " + std::to_string(n.fills) + " fills, " + std::to_string(n.passed) + " passed, " + std::to_string(n.met_filling) + " met a fill and " + std::to_string(joined_) + " joined a read");
+    }
+
+    // Ends every pass, gives everything back and holds that nothing is left held, lent or counted open.
+    void finish() {
+        disk(false, kNoRead);
+        while (!passes_.empty()) cancel(passes_.size() - 1);
+        take_back();
+        while (!ops_.empty()) run_one(false);
+        for (Ring::Held& h : held_) drop(h);
+        check();
+        const Tier::Counts n = t->counts();
+        hold(!n.flights && !n.streaming, "passes that ended are still in flight, or their reads");
+        hold(n.lent + n.room_slots == n.returned, std::to_string(n.lent + n.room_slots) + " slots were lent and " + std::to_string(n.returned) + " returned");
+        const auto [slots, frames, spare] = t->snapshot(0);
+        for (const auto& F : frames) hold(!F.used || (!F.pins && !F.filling && !F.kept), "a frame is still held once every pass has ended");
+        got_.backs += n.kept, got_.lost += n.lost, got_.joined += joined_;
+    }
+
+    const backend::ExpertSlots none_;
+
+public:
+    Twin(const Fixture& whole, uint64_t seed, Reached& got) : f(whole), rng_(seed), got_(got), frames_(6 + seed % 5 * 6), pins_(seed % 4 != 0) {
+        auto file = std::make_shared<format::FileReader>(f.path.u8string());
+        file->fault = [this](uint64_t offset, size_t bytes) -> unsigned long {
+            std::unique_lock<std::mutex> lock(disk_);
+            ++waiting_;
+            turn_.wait(lock, [this] { return !slow_; });
+            --waiting_;
+            for (int i = 0; bad_ != kNoRead && i < 3; ++i)
+                if (const uint64_t at = f.at(int(bad_ >> 32), i) + (bad_ & 0xffff) * kStride[i]; offset < at + kStride[i] && at < offset + bytes) return 5;
+            return 0;
+        };
+        f.file = file;
+        for (int i = 0; i < 3; ++i) ring_[i].resize(2 * kSlots * kStride[i]);
+        // The second layer's file lays its stacks at another phase, so its frames start elsewhere.
+        const size_t any = backend::ExpertShape::kAny;
+        shape_ = {backend::ExpertShape(kStride), backend::ExpertShape(kStride, {}, 64, {any, any, any}), backend::ExpertShape(kStride)};
+        const size_t frame = Tier::whole_pages(shape_[1].end);
+        // A shrink takes up to the reserve at a time.
+        const auto room = [this, frame]() -> std::optional<size_t> {
+            const Tier* const tier = live_;
+            const size_t taken = others_ + (tier ? tier->counts().filled : 0), all = frames_ + 3;
+            return (all - std::min(all, taken)) * frame;
+        };
+        t = std::make_unique<Tier>(shape_[1].end, size_t(kLayers) * kExperts, 3 * frame, room, through_file());
+        live_ = t.get();
+        dev_.slots.resize(kSlots * TwinDevice::kBytes);
+        for (uint32_t l = 0; l < kLayers; ++l) {
+            t->add_layer(kExperts, 3, shape_[l], {0, 1, 2}, {}, 0, {l, l + 3, l + 6});
+            const format::FileReader* files[backend::ExpertShape::kMost]{};
+            uint64_t at[backend::ExpertShape::kMost]{};
+            for (int i = 0; i < 3; ++i) files[i] = f.file.get(), at[i] = f.at(int(l), i);
+            t->source(l, files, at);
+            for (uint32_t e = 0; e < 3; ++e) {
+                card_[l + 3 * e] = {l, e, true, false};
+                for (int i = 0; i < 3; ++i) std::memcpy(dev_.at(l + 3 * e, i), f.bytes.data() + f.at(int(l), i) + e * kStride[i], kStride[i]);
+            }
+        }
+        lists_ = lists();
+    }
+    ~Twin() { disk(false, kNoRead); }
+    // Runs `steps` steps, the record held after each; a breach is told with its step and the steps before it.
+    void run(size_t steps) {
+        size_t at = 0;
+        try {
+            check();
+            for (; at < steps; ++at) step(), check();
+            finish();
+        } catch (const std::exception& e) {
+            std::string last = trace_.str();
+            if (last.size() > 3000) last = last.substr(last.find('\n', last.size() - 3000) + 1);
+            throw std::runtime_error("at step " + std::to_string(at) + ": " + e.what() + "\nThe last steps:\n" + last);
+        }
+        ++checks;
+    }
+};
+
+// Runs a sequence of `steps` steps for each seed; `every`: together they must reach every case.
+void random_sequences(const std::filesystem::path& dir, const std::vector<uint64_t>& seeds, size_t steps, bool every) {
+    const Fixture f = make_file(dir, "random.bin", int(Twin::kLayers));
+    Reached got;
+    for (const uint64_t seed : seeds) {
+        try {
+            Twin(f, seed, got).run(steps);
+        } catch (const std::exception& e) {
+            throw std::runtime_error("random sequence of seed " + std::to_string(seed) + " " + e.what() + "Run it again with: llmx-expert-tier-test DIRECTORY random " + std::to_string(seed) + " 1 " + std::to_string(steps));
+        }
+    }
+    const std::pair<const char*, uint64_t> cases[] = {{"waves", got.waves}, {"waves begun beside another", got.twos}, {"pulls into slots moved since their wave was recorded", got.crossed}, {"pulls into slots given to rows since", got.wiped}, {"moves of a close", got.moved}, {"pulls that read a frame in place", got.in_frame},
+        {"copies back kept", got.backs}, {"copies back lost", got.lost}, {"joined reads", got.joined}, {"passes cancelled over their reads", got.cancelled}, {"faults", got.faults}, {"lends undone", got.undone}, {"returns restored", got.restored}, {"rooms", got.rooms}, {"passes ended with slots out", got.orphans}, {"budgets", got.shrunk}};
+    std::cout << "expert tier: " << seeds.size() << " random sequences of " << steps << " steps:";
+    for (const auto& [what, n] : cases) std::cout << " " << n << " " << what << ";";
+    std::cout << "\n";
+    for (const auto& [what, n] : cases) require(!every || n, std::string("the random sequences reached no case of: ") + what);
+}
+// The seeds a build runs: the first ones, and those that found a fault.
+std::vector<uint64_t> kept_seeds() {
+    std::vector<uint64_t> seeds(60);
+    std::iota(seeds.begin(), seeds.end(), uint64_t(1));
+    seeds.insert(seeds.end(), {364, 581});
+    return seeds;
 }
 
 }  // namespace
@@ -6505,9 +7131,16 @@ void disk_wait_goes_on(const Fixture& f) {
 
 int main(int argc, char** argv) {
     try {
-        if (argc != 2) throw std::runtime_error("usage: llmx-expert-tier-test DIRECTORY");
+        const bool random = argc > 2 && std::string(argv[2]) == "random";
+        if (argc != 2 && !(random && (argc == 3 || argc == 6))) throw std::runtime_error("usage: llmx-expert-tier-test DIRECTORY [random [FIRST_SEED SEEDS STEPS]]");
         const std::filesystem::path dir = std::filesystem::u8path(argv[1]);
         std::filesystem::create_directories(dir);
+        if (random) {
+            std::vector<uint64_t> seeds = kept_seeds();
+            if (argc == 6) seeds.resize(std::stoull(argv[4])), std::iota(seeds.begin(), seeds.end(), std::stoull(argv[3]));
+            random_sequences(dir, seeds, argc == 6 ? std::stoull(argv[5]) : 400, argc == 3);
+            return 0;
+        }
         const Fixture f = make_file(dir);
         shares_cover_an_expert();
         random_slots_hold_the_file(dir);

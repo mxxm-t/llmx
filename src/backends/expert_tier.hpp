@@ -1594,6 +1594,11 @@ public:
             for (const Layer& L : layers_) c.moved_by_layer.push_back(L.moved_pulls);
         return c;
     }
+    // The records of `layer`'s pool's slots, those of every frame, and the frames that hold memory and no expert, copied as they stand for a check against the card's and the file's bytes.
+    auto snapshot(uint32_t layer) const {
+        std::lock_guard<std::mutex> lock(m_);
+        return std::tuple(pools_[layers_.at(layer).pool].slots, slot_, free_);
+    }
     // Bytes of the frames that lie in large pages, read from the system now for a report; nothing where it does not tell.
     std::optional<size_t> large_page_bytes() const { return core::large_page_bytes(data(), size()); }
     // Where `layer`'s expert `e` has its bytes in the tier, or null.

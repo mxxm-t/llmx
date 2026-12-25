@@ -57,6 +57,9 @@ llmx_test(notes tests/notes.cpp PROPERTIES TIMEOUT 180)
 llmx_test(load-progress tests/load_progress.cpp INCLUDE ${CMAKE_CURRENT_SOURCE_DIR}/tools ARGS ${CMAKE_CURRENT_BINARY_DIR}/load-progress-fixture.gguf PROPERTIES TIMEOUT 30)
 llmx_test(file-reader tests/file_reader.cpp ARGS ${CMAKE_CURRENT_BINARY_DIR}/file-reader-fixtures PROPERTIES TIMEOUT 180)
 llmx_test(expert-tier tests/expert_tier.cpp ARGS ${CMAKE_CURRENT_BINARY_DIR}/expert-tier-fixtures PROPERTIES TIMEOUT 60)
+# Its random sequences alone, over a fixed list of seeds (docs/TESTS.md).
+add_test(NAME expert-tier-random COMMAND llmx-expert-tier-test ${CMAKE_CURRENT_BINARY_DIR}/expert-tier-random-fixtures random)
+set_tests_properties(expert-tier-random PROPERTIES TIMEOUT 120)
 llmx_test(read-queue tests/read_queue.cpp ARGS ${CMAKE_CURRENT_BINARY_DIR}/read-queue-fixtures PROPERTIES TIMEOUT 60)
 llmx_test(context-cut tests/context_cut.cpp)
 

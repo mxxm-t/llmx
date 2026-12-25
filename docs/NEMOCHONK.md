@@ -128,10 +128,26 @@ New:
 
 ## 8. Converter and published files
 
-llmx writes its own GGUF files of this model, in the `nemochonk` convention, from the consolidated checkpoint:
-- the converter maps names, reorders the expert nibbles into ggml's MXFP4 blocks (scale byte unchanged), and derives the stream weights; its MXFP4 output is checked tensor for tensor against the MXFP4 file on the Hub;
-- files: MXFP4 (lossless, about 59.9 GB), the Q8_0 trunk with the MXFP4 experts (about 55.0 GB), and `mmproj` BF16 (lossless, 3.38 GB); a smaller expert type for one 32 GB card is measured before it is proposed;
-- a file is published only after llmx matches the reference on that file.
+llmx writes its own GGUF files of both models, in the `nemochonk` convention, from the consolidated checkpoint:
+
+```
+python -X utf8 tools/nemochonk_convert.py convert CHECKPOINT OUT.gguf --chat-template FILE --name NAME --mmproj OUT-mmproj.gguf --base-model ORG/NAME --shard-gb 50
+python -X utf8 tools/nemochonk_convert.py compare OURS.gguf THEIRS.gguf
+```
+
+- It needs Python with numpy and, from the repository, only `tests/spec_decode.py`, and it reads the layer pattern itself, since the test's fixture reads the same pattern on its own.
+- The converter maps names, reorders the expert nibbles into ggml's MXFP4 blocks (scale byte unchanged), puts the Householder steps' rows step first, widens vectors, the router and the convolutions to F32, and derives the stream weights and the decay from their logits.
+  Everything but those derived vectors is the checkpoint's value; Nano's `qscale_weight` tables (section 1) are not written.
+- The derived vectors (`hc_*` and `ssm_a`) are computed in F64 and rounded once, so they have the same bits on every machine.
+  On Nano 922 of the 1075 text tensors and all 277 `mmproj` tensors are byte-identical with ggml-org's files, and the 153 that differ are derived vectors, each within 1 ulp: that file's values follow the F32 `exp` of the machine it was made on.
+  That is ggml-org's file of 2026-12-18 (sha256 `52fdf74c...`); its repositories have since replaced it with smaller files whose other matrices are Q8_0 and whose MTP block is a file of its own.
+- `--trunk q8_0` rounds the trunk to Q8_0, a lossy file of about 55.0 GB for Nano; the default keeps BF16, 59.9 GB for Nano and 255.1 GB for Flash.
+- `--shard-gb N` writes the text file as `OUT-00001-of-0000N.gguf` and so on, whole tensors in order and no file above N GB (10^9 bytes), its header counted; the first shard holds the metadata and is the one llmx opens. Without it the text is one file.
+- The licence, languages and tags of the checkpoint's `README.md` and the repository `--base-model` names go into the `general.*` keys of the text file and the `mmproj`.
+- The suite's `nemochonk-convert` component runs it on a tiny checkpoint ([TESTS](TESTS.md)).
+- A file is published only after llmx matches the reference on that file.
+  Nano's own file (59.90 GB, sha256 `b8c86a67...`) passes the five rows of section 7 on the CPU at F32: every top-1 agrees at 709 positions, and the largest window NLL error is 3.3e-7 against 0.02 (docs/STATUS.md, Mistral 5 converter test and docs).
+  Flash's own six shards hold the 1374 text tensors of the one-file conversion that passed those rows (section 9) byte for byte, and their metadata differs in the `general.*` licence, language, tag and source keys and the `split.*` keys alone, so the rows were not run again on the shards.
 
 ### The vision tower
 

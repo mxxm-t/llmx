@@ -1,9 +1,11 @@
 """Mistral 5's consolidated checkpoint (params.json, tekken.json, consolidated*.safetensors) written as a nemochonk GGUF file and its mmproj.
 
-    python -X utf8 tools/nemochonk_convert.py convert CHECKPOINT OUT.gguf --chat-template FILE [--trunk bf16|q8_0] [--mmproj OUT-mmproj.gguf]
+    python -X utf8 tools/nemochonk_convert.py convert CHECKPOINT OUT.gguf --chat-template FILE [--trunk bf16|q8_0] [--mmproj OUT-mmproj.gguf] [--shard-gb N] [--base-model ORG/NAME]
     python -X utf8 tools/nemochonk_convert.py compare OURS.gguf THEIRS.gguf
 
 The convention is the one the files on the Hub keep (docs/NEMOCHONK.md, 5 and 8): the trunk's matrices as stored, its vectors widened to F32, the stream weights derived from their logits, the Householder rows update-major and the routed experts' MXFP4 blocks in ggml's nibble order with the scale byte unchanged.
+With --shard-gb the text file is written as OUT-00001-of-0000N.gguf and so on, none above N GB (10^9 bytes); llmx and other GGUF readers open the first.
+The licence, languages and tags of the checkpoint's README.md go into the files' general.* keys.
 compare reads two files tensor by tensor and prints, for each name, whether its shape, type and bytes match, with the largest difference of the decoded values where the bytes differ.
 """
 
@@ -15,6 +17,7 @@ import hashlib
 import json
 import math
 from pathlib import Path
+import re
 import struct
 import sys
 
@@ -27,9 +30,8 @@ import numpy as np  # noqa: E402
 TOOLS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TOOLS.parent / "tests"))
 import spec_decode as sd  # noqa: E402
-from fixture_nemochonk import blocks  # noqa: E402
 
-U32, I32, F32V, BOOL = 4, 5, 6, 7
+U16, U32, I32, F32V, BOOL = 2, 4, 5, 6, 7
 F32, BF16, Q8_0, MXFP4 = 0, 30, 8, 39
 TOKEN_NORMAL, TOKEN_CONTROL = 1, 3
 FILE_TYPE = {"bf16": 32, "q8_0": 7}
@@ -207,9 +209,17 @@ def moe(w, b, s, p):
     w.experts(b + "ffn_down_exps.weight", s + "experts", "w2", count)
 
 
+def pattern_blocks(pattern):
+    """The pattern's blocks: a mixer, M or *, with the feed-forward part after it, - or E, where it has one."""
+    kinds = re.findall("[M*][-E]?", pattern)
+    if "".join(kinds) != pattern:
+        raise ValueError("hybrid_layer_pattern %r has a feed-forward part without a mixer or an unknown sublayer" % pattern)
+    return kinds
+
+
 def text_tensors(w, p):
     """Every tensor of the text file: the blocks of the pattern from its sublayers, then the MTP blocks, the embedding and the head."""
-    kinds = blocks({"pattern": p["hybrid_layer_pattern"]})[:-1]
+    kinds = pattern_blocks(p["hybrid_layer_pattern"])
     w.matrix("token_embd.weight", "tok_embeddings.weight")
     sub = 0
     for n, kind in enumerate(kinds):
@@ -296,6 +306,40 @@ def tokenizer(tekken):
         "tokenizer.ggml.add_bos_token": (BOOL, True),
         "tokenizer.ggml.add_eos_token": (BOOL, False),
     }
+
+
+def card_metadata(root, base_model):
+    """The general.* keys of the checkpoint's README.md front matter (licence, languages, tags) and the repository it comes from.
+    It reads plain values, on the key's line or as `- ` items below it, and refuses the other forms YAML has for them."""
+    meta, path, fields, key = {}, root / "README.md", {}, None
+    lines = path.read_text(encoding="utf-8").split("\n") if path.exists() else []
+    if lines and lines[0].strip() == "---":
+        for line in lines[1:lines.index("---", 1)]:
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
+            if line.lstrip().startswith("- ") and key:
+                fields.setdefault(key, []).append(line.split("- ", 1)[1].strip())
+            else:
+                key, _, value = (x.strip() for x in line.partition(":"))
+                if value:
+                    fields[key] = [value]
+    for key in ("license", "license_name", "license_link", "language", "tags"):
+        for value in fields.get(key, []):
+            if value[:1] in "\"'[{|>&*!%@`#" or " #" in value or ": " in value:
+                raise ValueError("README.md's %s is %r: only plain values are read" % (key, value))
+    for source, target in (("license", "license"), ("license_name", "license.name"), ("license_link", "license.link")):
+        if source in fields:
+            if len(fields[source]) != 1:
+                raise ValueError("README.md's %s holds %d values" % (source, len(fields[source])))
+            meta["general." + target] = (sd.STRING, fields[source][0])
+    for source, target in (("language", "languages"), ("tags", "tags")):
+        if source in fields:
+            meta["general." + target] = (sd.ARRAY, (sd.STRING, fields[source]))
+    if base_model:
+        organization, _, name = base_model.partition("/")
+        meta.update({"general.base_model.count": (U32, 1), "general.base_model.0.name": (sd.STRING, name),
+                     "general.base_model.0.organization": (sd.STRING, organization), "general.base_model.0.repo_url": (sd.STRING, "https://huggingface.co/" + base_model)})
+    return meta
 
 
 def text_metadata(p, kinds, name, trunk):
@@ -401,6 +445,31 @@ def mmproj(ckpt, p, name, tekken):
     return meta, w.tensors
 
 
+def write_shards(output, meta, tensors, limit):
+    """The tensors in order over files of at most `limit` bytes each, header and padding counted; the first file holds the metadata, every file the split keys."""
+    keys = lambda i, count: {"split.no": (U16, i), "split.count": (U16, count), "split.tensors.count": (I32, len(tensors))}
+    empty = len(sd.gguf_layout({}, [])[0])
+    # A file without tensors, with the most its header's padding can take.
+    base = lambda first: len(sd.gguf_layout(dict(meta if first else {}, **keys(0, 0)), [])[0]) + 31
+    parts, size, later = [[]], base(True), base(False)
+    for t in tensors:
+        head, data = sd.gguf_layout({}, [t])
+        n = len(head) - empty + data
+        if parts[-1] and size + n > limit:
+            parts.append([])
+            size = later
+        if size + n > limit:
+            raise ValueError("%s needs a file of %d bytes, above the limit of %d" % (t[0], size + n, limit))
+        parts[-1].append(t)
+        size += n
+    stem, paths = str(output).removesuffix(".gguf"), []
+    for i, part in enumerate(parts):
+        split = keys(i, len(parts))
+        paths.append("%s-%05d-of-%05d.gguf" % (stem, i + 1, len(parts)))
+        sd.write_gguf(paths[-1], dict({} if i else meta, **split), part)
+    return paths
+
+
 def convert(args):
     root = Path(args.checkpoint)
     p = json.loads((root / "params.json").read_text())
@@ -411,10 +480,17 @@ def convert(args):
     meta = text_metadata(p, kinds, name, args.trunk)
     meta.update(tokenizer(root / "tekken.json"))
     meta["tokenizer.chat_template"] = (sd.STRING, Path(args.chat_template).read_text(encoding="utf-8"))
-    sd.write_gguf(args.output, meta, w.tensors)
-    print("wrote %s: %d tensors" % (args.output, len(w.tensors)))
+    card = card_metadata(root, args.base_model)
+    meta.update(card)
+    if args.shard_gb is not None:
+        for path in write_shards(args.output, meta, w.tensors, int(args.shard_gb * 1e9)):
+            print("wrote %s" % path)
+    else:
+        sd.write_gguf(args.output, meta, w.tensors)
+        print("wrote %s: %d tensors" % (args.output, len(w.tensors)))
     if args.mmproj:
-        sd.write_gguf(args.mmproj, *mmproj(ckpt, p, name, root / "tekken.json"))
+        vision, tensors = mmproj(ckpt, p, name, root / "tekken.json")
+        sd.write_gguf(args.mmproj, dict(vision, **card), tensors)
         print("wrote %s" % args.mmproj)
 
 
@@ -456,10 +532,14 @@ def main(argv=None):
     c.add_argument("--trunk", choices=sorted(FILE_TYPE), default="bf16")
     c.add_argument("--mmproj")
     c.add_argument("--name")
+    c.add_argument("--shard-gb", type=float)
+    c.add_argument("--base-model")
     k = sub.add_parser("compare")
     k.add_argument("ours")
     k.add_argument("theirs")
     args = ap.parse_args(argv)
+    if args.cmd == "convert" and args.shard_gb is not None and not 0 < args.shard_gb < math.inf:
+        ap.error("--shard-gb takes a size above 0")
     return convert(args) if args.cmd == "convert" else compare(args)
 
 

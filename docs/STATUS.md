@@ -466,6 +466,26 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   The change touches no device code and no CPU kernel, so no device gate or timing round runs; the Flash file's HF gate is the table above.
   The change lands by fast-forward.
 
+### Mistral 5 converter test and docs (2026-12-24, branch test/nemochonk-convert on main e0b9b4593)
+
+- **Goal:** a hosted check of `tools/nemochonk_convert.py`, whose files llmx's own GGUF repositories of Mistral 5 Nano and Flash are to be made from.
+- **Done:** component `nemochonk-convert` ([TESTS](TESTS.md)) converts a tiny checkpoint of each fixture and holds 163 and 162 tensors to the checkpoint's values; swapped expert nibbles, Householder rows left head first and an F32 sigmoid each fail it. [NEMOCHONK](NEMOCHONK.md), section 8, gives the commands, what the file changes and why the derived vectors differ from ggml-org's by 1 ulp.
+  `--shard-gb` writes the text file over shards and `--base-model` with the checkpoint's `README.md` fills the licence and source keys; the component converts each fixture both ways and llmx's logits from the shards equal the single file's.
+  The converter reads the layer pattern itself and needs only `tests/spec_decode.py` beside it; it took the pattern reader from the test's fixture before, so a copy without the fixtures failed at import and the test shared that code with what it checks.
+  Nano's own file (`NemoChonk-Nano-95B-A7B-Preview-MXFP4_BF16.gguf`, 59,897,384,000 bytes, sha256 `b8c86a67183bf3a334c9403bc3a84ba41fb255dcd762325b946823549bab9692`) is held to the file reference on the CPU, 2026-12-25: llmx-route-probe of a build of f90b149ce (`llmx 0.3.0+gf90b149ced4e numerics 109689192e24bdca`, sha256 `01b46ec509533eff4a588cba62a538ee030461717c4730d6c8e6e543c707d2e2`; route probe `61c3917aaf7b0c8ffe9a4ad431d8dc933006c0a30328f78fec44fb99016f2da1`), the reference following its picks at the frozen `MARGIN_ULPS` of 304, on the ids and at the bounds of the rows on ggml-org's file (block "Mistral 5 Nano" below):
+
+  | row | positions | max logit error | max target NLL error | window NLL error / bound / headroom | mean NLL, reference / llmx | top-1 | picks followed / beyond | largest router score deviation |
+  |---|---|---|---|---|---|---|---|---|
+  | raw-capital | [0, 13) | 1.39e-5 | 2.11e-6 | 3.31e-7 / 0.02 / 60500x | 2.520977 / 2.520977 | 13 of 13 | 0 / 0 | 80 ulps |
+  | raw-digits | [0, 27) | 3.36e-5 | 3.64e-6 | 7.69e-8 / 0.02 / 260000x | 3.836980 / 3.836980 | 27 of 27 | 0 / 0 | 212 ulps |
+  | chat-math | [0, 29) | 2.48e-5 | 7.71e-6 | 3.64e-10 / 0.02 / 55000000x | 6.968482 / 6.968482 | 29 of 29 | 0 / 0 | 192 ulps |
+  | wiki-128 | [0, 128) | 1.55e-5 | 4.67e-6 | 1.64e-7 / 0.02 / 122000x | 2.307694 / 2.307694 | 128 of 128 | 0 / 0 | 260 ulps |
+  | wiki-2304 | [1792, 2304) | 8.96e-5 | 9.72e-6 | 5.01e-8 / 0.02 / 399000x | 1.827504 / 1.827504 | 512 of 512 | 1 / 0 | 3.15e-4 (17896 ulps) |
+
+  Every row passes with top-5 overlap 5 at every position; `wiki-2304` follows one pick, first at position 890, and its largest deviation comes after it and changed no other pick, as on ggml-org's file.
+  Not run on these files: any device and the 16k rows (issue 2041); images wait for the text model to take image rows, which it refuses today.
+- **Left:** the suite and the hosted run at the head that lands.
+
 ### Mistral 5 Nano (2026-12-18, branch feat/mistral5-nano on main f2a961323)
 
 - **Goal:** run Mistral 5 Nano (Preview) (`nemochonk`, the GGUF files converted from `mistralai/NemoChonk-Nano-95B-A7B-Preview`) on the CPU, Vulkan and ROCm, held to a reference written from the publisher's math; then its MTP drafter and its vision tower; and write llmx's own GGUF files of it. Design in [NEMOCHONK](NEMOCHONK.md).

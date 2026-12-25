@@ -1695,10 +1695,8 @@ def pack_value(vtype, value):
     raise ValueError("unknown GGUF metadata type %d" % vtype)
 
 
-def write_gguf(path, metadata, tensors):
-    """Write a GGUF v3 file: `metadata` as GGUF.metadata holds it, and `tensors` as (name, shape, type, data) with data padded to general.alignment (32 when absent).
-    A tensor of a type this file decodes must hold that type's payload; another type's bytes are written as given, as a storage refusal test needs.
-    `data` may be a function that returns the payload when it is written, so a converter holds one tensor at a time; its size is then the type's payload."""
+def gguf_layout(metadata, tensors):
+    """The header write_gguf writes, before its padding, and the bytes of the padded tensor data after it."""
     alignment = metadata.get("general.alignment", (4, 32))[1]
     header = [struct.pack("<IIQQ", GGUF_MAGIC, 3, len(tensors), len(metadata))]
     for key, (vtype, value) in metadata.items():
@@ -1711,8 +1709,16 @@ def write_gguf(path, metadata, tensors):
         header.append(pack_string(name) + struct.pack("<I", len(shape)) + struct.pack("<%dQ" % len(shape), *shape)
                       + struct.pack("<IQ", type_id, offset))
         offset += size + -size % alignment
+    return b"".join(header), offset
+
+
+def write_gguf(path, metadata, tensors):
+    """Write a GGUF v3 file: `metadata` as GGUF.metadata holds it, and `tensors` as (name, shape, type, data) with data padded to general.alignment (32 when absent).
+    A tensor of a type this file decodes must hold that type's payload; another type's bytes are written as given, as a storage refusal test needs.
+    `data` may be a function that returns the payload when it is written, so a converter holds one tensor at a time; its size is then the type's payload."""
+    alignment = metadata.get("general.alignment", (4, 32))[1]
+    head, _ = gguf_layout(metadata, tensors)
     with open(path, "wb") as f:
-        head = b"".join(header)
         f.write(head + b"\0" * (-len(head) % alignment))
         for name, shape, type_id, data in tensors:
             if callable(data):

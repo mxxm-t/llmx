@@ -68,6 +68,7 @@ import vision
 import image
 import skips
 import common
+import convert_nemochonk
 
 
 class Stopped(KeyboardInterrupt):
@@ -207,6 +208,7 @@ def main():
                   ("minimax", lambda: minimax.run(require=args.require_tools)),
                   ("sensenova-loop", sensenova_loop.run),
                   ("nemochonk", lambda: nemochonk.run(require=args.require_tools)),
+                  ("nemochonk-convert", lambda: convert_nemochonk.run(require=args.require_tools)),
                   ("inkling2", lambda: inkling2.run(require=args.require_tools)),
                   ("vision", lambda: vision.run(require=args.require_tools)),
                   ("image", image.run),

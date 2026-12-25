@@ -4906,6 +4906,17 @@ void expert_copy_back(Backend& g, Step&& run, const std::vector<float>& picked_w
     std::cout << "backend-rocm: copy back: " << c.left << " experts left their slots, " << c.kept << " kept by copy back, " << c.busy << " whose frames waves held, " << c.outranked << " needed less than every frame's\n";
 }
 
+// The host tier's need by reply rows, with a step's copy back where the device registers frames, which no Windows build does.
+void reply_need(Backend& g) {
+#if defined(_WIN32)
+    const bool copies_back = false;
+    if (g.caches_experts()) std::cout << "backend-rocm: reply need's copy back skipped, no frame is registered on Windows\n";
+#else
+    const bool copies_back = true;
+#endif
+    moe::check_reply_need(g, [](uint32_t, size_t nin, size_t rows, uint32_t seed) { return q8_matrix(nin, rows, seed); }, require, "backend-rocm", copies_back);
+}
+
 // A cached step from the host's tier, some experts warm: each pull reads its frame in place, with the bits of every expert on the device and of the generic ring, and with `first` a second card reads the frames `first` registered.
 // Shrinks forced while the waves run let frames go and keep the bits, every pull counted on one path and every step under a time limit; a Windows module's pull is told its allocations, so it reads every frame through the ring.
 void expert_frames(Backend& g, int warm = 20, Backend* first = nullptr) {
@@ -12282,7 +12293,7 @@ int main(int argc, char** argv) {
             expert_look_checks(*g);
             expert_guess_ids(*g);
             expert_pool_steps(*g);
-            moe::check_reply_need(*g, [](uint32_t, size_t nin, size_t rows, uint32_t seed) { return q8_matrix(nin, rows, seed); }, require, "backend-rocm", true);
+            reply_need(*g);
             end_net(*g);
             moe::check_pool_fault(*g, [](uint32_t, size_t nin, size_t rows, uint32_t seed) { return q8_matrix(nin, rows, seed); }, require, "backend-rocm");
             expert_frames(*g);
@@ -12371,7 +12382,7 @@ int main(int argc, char** argv) {
             expert_look_checks(*g);
             expert_guess_ids(*g);
             expert_pool_steps(*g);
-            moe::check_reply_need(*g, [](uint32_t, size_t nin, size_t rows, uint32_t seed) { return q8_matrix(nin, rows, seed); }, require, "backend-rocm", true);
+            reply_need(*g);
             end_net(*g);
             moe::check_pool_fault(*g, [](uint32_t, size_t nin, size_t rows, uint32_t seed) { return q8_matrix(nin, rows, seed); }, require, "backend-rocm");
             expert_frames(*g);

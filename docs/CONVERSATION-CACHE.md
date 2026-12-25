@@ -94,11 +94,12 @@ The disk is written only when RAM gives a conversation up, and each piece once.
 With `--disk-cache-keep`, stopping the server (Ctrl+C, `SIGTERM`, `docker stop`) first writes what is still only in memory:
 
 ```text
-server: writing 704.0 MiB to disk for the next server, within 20 s
+server: writing 704.0 MiB to disk for the next server, about 1 s at the disk's measured rate; a second signal ends it, keeping the entries whole by then
 server: 2 entries kept on disk for the next server, 0.0 MiB not written
 ```
 
-These two lines are from an earlier run of the same commands that day and build, stopped 15 s after its reply; the run above wrote its 156 MiB while idle before the stop, so its stop wrote 0.0 MiB.
+The figures of these two lines are from an earlier run of the same commands that day, stopped 15 s after its reply, but for the time, which stands for what your disk gives; the run above wrote its 156 MiB while idle before the stop, so its stop had nothing to write.
+The writes go on for as long as the disk takes them, and the server gives up only after 20 seconds with no write running; a kill meanwhile keeps every entry whole by then.
 
 The next server with the same model, build and settings picks it up:
 
@@ -109,7 +110,7 @@ server: a history of 1408 tokens read from disk, 154.0 MiB
 ```
 
 - Give the stop enough time.
-  The server prints its time limit as it starts writing (20 s, more for a large cache); a stop that kills it sooner loses what was not yet written.
+  As it starts writing, the server prints about how long that takes at the disk's measured rate; a disk that has slowed since takes longer, and a stop that kills the server sooner loses what was not yet written.
   For Docker, use `docker stop -t 120` or more, since Docker waits only 10 s by default.
 - While the server sits idle for 5 s, it already writes ahead, so a stop usually finds little left.
 - A new llmx version usually computes slightly different bits, so by default it starts with an empty cache.

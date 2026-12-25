@@ -2766,19 +2766,28 @@ inline void Cache::settle_disk(const Lines& lines) {
     sync_disk();
 }
 
-// At a clean exit under --disk-cache-keep, what memory holds goes to disk for the next server within a stated bound, the most valuable first (the reverse of the order room takes entries in), device donors copied to host memory first.
-// A write still running at the limit is cancelled, so only whole entries stay, each keeping its last use; on the scheduler thread, without the lock.
+// At a clean exit under --disk-cache-keep, what memory holds goes to disk for the next server for as long as writes get on, the most valuable first (the reverse of the order room takes entries in), device donors copied to host memory first.
+// With the disk's thread idle or paused for kDiskFlush the write is cancelled, so only whole entries stay, each keeping its last use; on the scheduler thread, without the lock.
 inline void Cache::flush_disk(const Lines& lines, std::condition_variable& cv) {
     std::unique_lock<std::mutex> lk(m_);
     settle_disk(lines);
+    // Once the digest is read the stop waits for the store, since the exit joins the thread that makes it.
+    while (disk_->being_made()) {
+        cv.wait_for(lk, std::chrono::seconds(1), [&] { return disk_wake_; });
+        disk_wake_ = false;
+    }
+    disk_->adopt();
     // A store not made yet, its model's digest still being read, takes nothing, so the stop does not wait for it.
     const bool made = disk_->readable();
-    // The bound is stated before the first write: kDiskFlush, or half as long again as what is left would take at the store's measured rate, plus five seconds for the copies off the devices.
+    // No bound on the whole: the store's measured rate says nothing of a disk that has slowed since, and a kill meanwhile keeps every whole file, as after a crash.
     const uint64_t bytes = unwritten_bytes();
     const double rate = disk_->write_rate();
-    const auto bound = std::max<std::chrono::steady_clock::duration>(kDiskFlush, rate > 0 ? std::chrono::seconds((long long)(1.5 * (double)bytes / rate) + 5) : kDiskFlush);
-    const auto until = std::chrono::steady_clock::now() + bound;
-    if (made) std::fprintf(stderr, "server: writing %.1f MiB to disk for the next server, within %lld s\n", (double)bytes / (1 << 20), (long long)std::chrono::duration_cast<std::chrono::seconds>(bound).count());
+    if (made && bytes) {
+        std::fprintf(stderr, "server: writing %.1f MiB to disk for the next server", (double)bytes / (1 << 20));
+        if (rate > 0) std::fprintf(stderr, ", about %.0f s at the disk's measured rate", std::ceil((double)bytes / rate));
+        std::fprintf(stderr, "; a second signal ends it, keeping the entries whole by then\n");
+    }
+    auto since = std::chrono::steady_clock::now();
     std::vector<uint64_t> tried;
     const char* why = made ? "" : ", the disk cache not made yet";
     while (made) {
@@ -2789,8 +2798,13 @@ inline void Cache::flush_disk(const Lines& lines, std::condition_variable& cv) {
         // A host entry's write waiting for its copy is asked again a millisecond on, as nothing wakes the stop for it.
         const bool soon = copy_waits_;
         copy_waits_ = false;
-        const auto wake = soon ? std::min(until, std::chrono::steady_clock::now() + std::chrono::milliseconds(1)) : until;
-        if (!cv.wait_until(lk, wake, [&] { return disk_wake_; }) && std::chrono::steady_clock::now() >= until) { why = ", the bound reached"; break; }
+        const auto [moved_at, working] = disk_->write_moved();
+        since = std::max(since, moved_at);
+        const auto now = std::chrono::steady_clock::now(), until = since + kDiskFlush;
+        // A call to the disk is waited for however long it takes, looked at each second: no cancel ends it, and the exit joins the thread it runs on.
+        if (now >= until && !working) { why = ", nothing having reached the disk for 20 s"; break; }
+        const auto wake = soon ? now + std::chrono::milliseconds(1) : now >= until ? now + std::chrono::seconds(1) : until;
+        if (cv.wait_until(lk, wake, [&] { return disk_wake_; })) since = std::chrono::steady_clock::now();
         disk_wake_ = false;
     }
     disk_->cancel_write();

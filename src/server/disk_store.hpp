@@ -55,7 +55,7 @@ public:
         uint64_t max_age = 0;        // seconds after an entry's last use when sweeps and adoption delete it, 0 for never (--disk-cache-max-age)
         std::chrono::milliseconds pace{0};   // a pause after each chunk written or read, a write's cut short by a cancel, which tests hold a call in flight with
         // For tests: a step of a claim or an adoption fails where this says so (claim-sync, provenance, repair), the start's probe (probe) or a chunk of a write (write) or a read (read).
-        // It is also told once a write's end has reached its caller (write-ended), its answer ignored.
+        // It is also told as a write's file goes into its last flush (sync) and once a write's end has reached its caller (write-ended), its answers ignored.
         std::function<bool(const char* step)> fault;
     };
     // What a finished call reports: whether it succeeded, and if not, why.
@@ -136,6 +136,7 @@ public:
         j->slab = slab;
         j->done = std::move(done);
         std::lock_guard<std::mutex> lk(m_);
+        moved_ = std::chrono::steady_clock::now();
         j->key = ++keys_;
         jobs_.push_back(j);
         cv_.notify_all();
@@ -220,6 +221,12 @@ public:
         if (!began) return {0, 0.0};
         const auto since = std::chrono::steady_clock::now().time_since_epoch() - std::chrono::steady_clock::duration(began);
         return {put_bytes_.load(), std::chrono::duration<double>(since).count()};
+    }
+
+    // When a write was last queued or the I/O thread last had nothing in hand, and whether it is at work now, in calls to the disk that no cancel cuts short.
+    std::pair<std::chrono::steady_clock::time_point, bool> write_moved() const {
+        std::lock_guard<std::mutex> lk(m_);
+        return {moved_, working_};
     }
 
     // What the file system has free for this process.
@@ -645,6 +652,12 @@ private:
         if (taken && *taken > 0) rate_.store((double)bytes / *taken);
     }
 
+    // The I/O thread has nothing in hand from now on; under the lock.
+    void rest() {
+        moved_ = std::chrono::steady_clock::now();
+        working_ = false;
+    }
+
     // The I/O thread: reads first, then writes, each in the order queued; once a ten-minute wait passes with nothing queued, a sweep.
     void run() {
         auto last_sweep = std::chrono::steady_clock::now();
@@ -656,9 +669,12 @@ private:
                 if (jobs_.empty()) {
                     if (stopping_) return;
                     if (std::chrono::steady_clock::now() - last_sweep >= std::chrono::minutes(10)) {
+                        working_ = true;
                         lk.unlock();
                         sweep();
                         last_sweep = std::chrono::steady_clock::now();
+                        lk.lock();
+                        rest();
                     }
                     continue;
                 }
@@ -667,6 +683,7 @@ private:
                 j = *it;
                 jobs_.erase(it);
                 running_ = j;
+                working_ = true;
             }
             std::string error;
             bool ok = false;
@@ -678,6 +695,7 @@ private:
             {
                 std::lock_guard<std::mutex> lk(m_);
                 running_.reset();
+                rest();
             }
             if (j->done) j->done(ok, error);
             if (j->put && options_.fault) options_.fault("write-ended");
@@ -759,7 +777,9 @@ private:
                 serve_reads();
                 if (options_.pace.count()) {
                     std::unique_lock<std::mutex> lk(m_);
+                    rest();
                     cv_.wait_for(lk, options_.pace, [&] { return j.cancelled.load() || stopping_; });
+                    working_ = true;
                 }
             }
             core::HostPages h(head);
@@ -783,6 +803,7 @@ private:
             const uint32_t crc = core::crc32c(0, p, end);
             std::memcpy(p + end, &crc, 4);
             w.write(0, p, head);
+            if (options_.fault) options_.fault("sync");
             w.sync();
             w.close();
             if (j.cancelled) throw std::runtime_error("cancelled");
@@ -958,6 +979,8 @@ private:
     std::atomic<double> rate_{0};
     std::atomic<uint64_t> put_bytes_{0};   // the write in flight's payload bytes handed to its file (write_progress)
     std::atomic<int64_t> put_began_{0};    // when it began, in steady clock ticks; 0 with none
+    std::chrono::steady_clock::time_point moved_{};   // when a write was last queued or the I/O thread last had nothing in hand (write_moved); under m_, as the next
+    bool working_ = false;                 // whether the I/O thread has a job or a sweep in hand, not between them or in a pause
     std::array<uint8_t, 32> identity_;
     std::filesystem::path dir_;
     Lock lock_;

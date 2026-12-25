@@ -254,6 +254,13 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   In the ROCm build's full CTest eight tests of the disk store, the server and MTP failed or ran out of time on a busy machine; the same programs pass when run again, and none of them includes the changed source.
 - **Left:** the card run against main, Qwen4-35B-A3B Q4_K_M on one MI50 nearly full: matrices repacked, largest memory, load seconds, equal text; the suite on a device and the hosted run.
 
+### A stop's flush follows the writes, not a rate measured earlier
+
+- **Goal:** a server stopped under `--disk-cache-keep` on a disk that slowed down after the store's probe keeps its conversations.
+- **Done:** `Cache::flush_disk` gives up only once the store's thread has had nothing in hand for `kDiskFlush` (20 s, `DiskStore::write_moved`), so it waits any call to the disk out, and a store being made, its digest read, is waited for (`DiskTier::being_made`); its first line says how long the rest takes at the measured rate and that a second signal ends it, and either of SIGTERM and SIGINT ends the server after the other. `server-resume` holds three files of 9 s each, one last flush and one chunk of 25 s each, a stop while the store is made, and SIGTERM followed by SIGINT and the other way round while a write is held.
+- **Left:** the hosted run, and the suite's `server` component on an MI50. Windows' second console event is read, not run.
+- **Gotchas:** a request's 15 s wait for a donor's write (`kWaitBound`) stays: it holds a reply back, and the history it gives up is computed again.
+
 ### DeepSeek offload: what the tree has left (2026-12-22, on main with the tree)
 
 - **Goal:** DeepSeek-V4.1-Flash and other mixtures larger than their cards run fast from host memory and disk on any machine, prompt and reply alike ([MoE offload](MOE-OFFLOAD.md)).

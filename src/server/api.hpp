@@ -1892,6 +1892,9 @@ inline BOOL WINAPI on_console(DWORD) {
 }
 #else
 inline void on_signal(int) {
+    // Either signal ends the process from here on, whichever came first.
+    ::signal(SIGTERM, SIG_DFL);
+    ::signal(SIGINT, SIG_DFL);
     if (http::Listener* l = signalled_listener().load()) l->request_close();
 }
 #endif
@@ -1905,7 +1908,6 @@ struct StopOnSignal {
         struct sigaction sa {};
         sa.sa_handler = on_signal;
         sigemptyset(&sa.sa_mask);
-        sa.sa_flags = SA_RESETHAND;
         sigaction(SIGTERM, &sa, &term_);
         sigaction(SIGINT, &sa, &int_);
 #endif

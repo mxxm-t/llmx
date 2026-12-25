@@ -106,7 +106,7 @@ inline void check_disk_cache(DiskOptions& o, size_t host_cap) {
                                  std::to_string(space.available) + " bytes free in " + root.u8string());
 }
 
-// How long a clean exit under --disk-cache-keep spends writing what memory holds to disk (docs/design/DISK-TIER.md, Keeping entries across a restart).
+// How long a clean exit under --disk-cache-keep goes on writing what memory holds with nothing reaching the disk (docs/design/DISK-TIER.md, Keeping entries across a restart).
 constexpr std::chrono::seconds kDiskFlush{20};
 
 // A history read from disk straight into its device storage through the read ring, with no whole copy in host memory, stepped by the scheduler (docs/design/DISK-TIER.md, Restore).
@@ -613,6 +613,12 @@ public:
         const auto [wrote, seconds] = store_->write_progress();
         return {pending_.bytes, wrote, seconds};
     }
+    // The store's write_moved: when its I/O thread last had nothing in hand, and whether it is at work now.
+    std::pair<std::chrono::steady_clock::time_point, bool> write_moved() const {
+        std::lock_guard<std::mutex> lk(m_);
+        return store_ ? store_->write_moved() : std::pair<std::chrono::steady_clock::time_point, bool>{};
+    }
+
     // The write in flight, if it is a file of history `d` in blocks of `block` tokens: its payload bytes written and the seconds since it began; zeros otherwise.
     // The file's last block must be the history's too, the digests being a chain: histories that share a start, from the root below a file at row 0 up, share digests below the file's end.
     std::pair<uint64_t, double> writing_of(const std::vector<std::string>& d, size_t block) const {
@@ -627,6 +633,15 @@ public:
     bool settled() const {
         std::lock_guard<std::mutex> lk(m_);
         return adopted_taken_ || (ready_ && !store_);
+    }
+    // Whether the model's digest is read and the store not made or refused yet.
+    bool being_made() const {
+        {
+            std::lock_guard<std::mutex> lk(m_);
+            if (ready_) return false;
+        }
+        const std::string digest = start().digest;
+        return digest == "done" || digest == "cached";
     }
     // Whether reads may start: the store made.
     bool readable() const {

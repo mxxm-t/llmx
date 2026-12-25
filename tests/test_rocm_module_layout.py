@@ -13,10 +13,13 @@ import rocm_module_layout as layout  # noqa: E402
 
 TEXT, RODATA = 0x2000, 0x1000
 GETPC, ADD_LITERAL, END = 0xBE801C00, 0x8000FF00, 0xBF810000
+# How a kernel of each target takes the program counter in s0 and s1 before it adds a distance to s0, as the compiler writes it.
+TAKES_PC = {"gfx906": [(GETPC,)], "gfx942": [(GETPC,)], "gfx1030": [(0xBE801F00,)], "gfx1102": [(0xBE804700,)], "gfx1150": [(0xBE804700,)],
+            "gfx1201": [(0xBE804700, 0xBE810F01), (0xBE804700, 0xBF88FFFE, 0xBE810F01)]}
 
 
-def program(b_code, second=b"b", added=b""):
-    """A program's bytes: kernels a (256 bytes), `second`, one letter, and with `added` code also x, in one gfx906 module, 1000 bytes of padding after them."""
+def program(b_code, second=b"b", added=b"", arch="gfx906"):
+    """A program's bytes: kernels a (256 bytes), `second`, one letter, and with `added` code also x, in one module of target `arch`, 1000 bytes of padding after them."""
     kernels, text, places = [(b"a", struct.pack("<I", 0x7E000280) * 63 + struct.pack("<I", END)), (second, b_code)], b"", []
     if added:
         kernels.append((b"x", added))
@@ -44,7 +47,7 @@ def program(b_code, second=b"b", added=b""):
     struct.pack_into("<QQ", body, 32, 64, len(body))
     struct.pack_into("<HHHH", body, 56, 2, 64, len(heads), len(heads) - 1)
     body += b"".join(heads)
-    target = b"hipv4-amdgcn-amd-amdhsa--gfx906"
+    target = b"hipv4-amdgcn-amd-amdhsa--" + arch.encode()
     head = layout.MAGIC + struct.pack("<QQQQ", 1, 4096, len(body), len(target)) + target
     return b"host" + head.ljust(4096, b"\0") + bytes(body)
 
@@ -145,6 +148,41 @@ class Layout(unittest.TestCase):
         self.assertIn("1 kernels differ", r.stdout)
         r = self.run_tool("compare", self.path("plain"), self.path("reads"), "a", "y")
         self.assertEqual((r.returncode, r.stderr.strip()), (1, "no module has y"))
+
+    def test_distances_are_known_on_every_target(self):
+        def code(take, by, add=ADD_LITERAL, move=0x7E000280):
+            words = (*take, add, by & 0xFFFFFFFF, move)
+            return struct.pack(f"<{len(words)}I", *words) + struct.pack("<I", END) * (64 - len(words))
+
+        moved = "0 kernels differ, 1 more only in their distances to constants"
+        other = "1 kernels differ, 0 more only in their distances to constants"
+        for arch, takes in TAKES_PC.items():
+            for take in takes:
+                first = program(code(take, -4096), arch=arch)
+                for name, second, last in (("distance", code(take, -4096 + 64), moved), ("instruction", code(take, -4096, move=0x7E000281), other),
+                                           ("distance and instruction", code(take, -4096 + 64, move=0x7E000281), other),
+                                           ("distance inside the kernel", code(take, 128), other)):
+                    with self.subTest(arch=arch, take=[hex(w) for w in take], name=name):
+                        Path(self.path("first")).write_bytes(first)
+                        Path(self.path("second")).write_bytes(program(second, arch=arch))
+                        r = self.run_tool("compare", self.path("first"), self.path("second"), "--arch", arch)
+                        self.assertEqual((r.returncode, r.stdout.splitlines()[-1:]), (0, [last]))
+                with self.subTest(arch=arch, take=[hex(w) for w in take], name="another register's sum"):
+                    for path, by in (("first", 4096), ("second", 4160)):
+                        Path(self.path(path)).write_bytes(program(code(take, by, ADD_LITERAL | 4), arch=arch))
+                    r = self.run_tool("compare", self.path("first"), self.path("second"), "--arch", arch)
+                    self.assertEqual((r.returncode, r.stdout.splitlines()[-1:]), (0, [other]))
+                with self.subTest(arch=arch, take=[hex(w) for w in take], name="place"):
+                    Path(self.path("first")).write_bytes(first)
+                    r = self.run_tool("place", self.path("first"), self.path("out"), f"0:b@{TEXT + 512:x}", "--arch", arch)
+                    self.assertNotEqual(r.returncode, 0)
+                    self.assertIn("constants", r.stderr)
+
+    def test_a_program_counter_of_another_target_is_no_distance(self):
+        for path, by in (("first", -4096), ("second", -4032)):
+            Path(self.path(path)).write_bytes(program(struct.pack("<IIi", GETPC, ADD_LITERAL, by) + struct.pack("<I", END) * 61, arch="gfx1030"))
+        r = self.run_tool("compare", self.path("first"), self.path("second"), "--arch", "gfx1030")
+        self.assertEqual((r.returncode, r.stdout.splitlines()[-1:]), (0, ["1 kernels differ, 0 more only in their distances to constants"]))
 
     def test_compare_names_a_kernel_of_one_program(self):
         Path(self.path("other")).write_bytes(program(struct.pack("<I", END) * 64, b"c"))

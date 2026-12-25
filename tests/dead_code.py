@@ -918,6 +918,20 @@ def python_findings(texts):
                     elif m:
                         imports[mod][a.asname or a.name] = ("name", m, a.name)
 
+    # The modules whose TestCases all run: named for discovery, ended by unittest.main() or loaded whole by a suite.
+    whole = {mod for mod in modules if mod[1].startswith("test")}
+    for mod, (_, tree) in modules.items():
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+                if node.func.attr == "main" and isinstance(node.func.value, ast.Name) and node.func.value.id == "unittest":
+                    whole.add(mod)
+                elif node.func.attr == "loadTestsFromModule" and node.args:
+                    loaded = imports[mod].get(node.args[0].id) if isinstance(node.args[0], ast.Name) else None
+                    if loaded and loaded[0] == "module":
+                        whole.add(loaded[1])
+                    elif "__name__" in ast.unparse(node.args[0]):
+                        whole.add(mod)
+
     defs, by_name, top_defs, node_def = {}, collections.defaultdict(set), collections.defaultdict(dict), {}
     edges, roots = collections.defaultdict(set), set()
 
@@ -946,8 +960,8 @@ def python_findings(texts):
                 i = add(mod, "class", node, prefix + node.name)
                 if not prefix:
                     top_defs[mod][node.name] = i
-                # unittest finds a TestCase by its base.
-                if any((b.id if isinstance(b, ast.Name) else getattr(b, "attr", "")) == "TestCase" for b in node.bases):
+                # unittest finds a TestCase by its base where the whole module is loaded; elsewhere a suite has to name it.
+                if mod in whole and any((b.id if isinstance(b, ast.Name) else getattr(b, "attr", "")) == "TestCase" for b in node.bases):
                     roots.add(i)
                 collect(mod, node.body, prefix + node.name + ".", node.name)
             elif isinstance(node, (ast.If, ast.For, ast.While, ast.With, ast.Try)):
@@ -1597,7 +1611,8 @@ def self_test(texts, found, listed):
     flags = plant(plant(texts, MAIN, flag_line, 'else if (a == "--planted-flag") exec.planted_knob = true;\n                '
                         'else if (a == "--planted-noop") flag_value(argc, argv, i, a);\n                '),
                   MAIN, '<< "  --depth N', "<< defaults.planted_knob\n            ")
-    python = plant(plant(texts, "tests/version.py", None, "\n\ndef planted_helper():\n    return 3\n"),
+    python = plant(plant(plant(texts, "tests/version.py", None, "\n\ndef planted_helper():\n    return 3\n"),
+                         "tests/skips.py", None, "\n\nclass PlantedCase(unittest.TestCase):\n    def test_planted(self):\n        pass\n"),
                    "tools/fetch_test_models.py", "    args = parser.parse_args(argv)", '    parser.add_argument("--model", help="planted")\n')
     ids = kernel_tables.source(texts, kernel_tables.IDS)
     rows_end = ids.index("\n};", ids.index("kKernelRows[kKernels] = {"))
@@ -1684,6 +1699,7 @@ def self_test(texts, found, listed):
             ("a flag parsed and dropped", ("flag", MAIN, "--planted-noop"))]),
         (python_findings, python, [
             ("an unreached Python function", ("python", "tests/version.py", "planted_helper")),
+            ("a TestCase its module's suite does not name", ("python", "tests/skips.py", "PlantedCase")),
             ("an option only another module's namespace reads", ("python", "tools/fetch_test_models.py", "--model"))]),
         (include_findings, plant(plant(dict(texts, **{"src/planted/planted.hpp": "#pragma once\n"}), "src/quant/types.hpp", None, '\n#include "format/gguf.hpp"\n'),
                                  "src/server/policy.hpp", None, '\n#include "hub/manifest.hpp"\n'), [

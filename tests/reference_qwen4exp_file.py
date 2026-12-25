@@ -1,12 +1,17 @@
 """Independent sharded storage checks and optional pinned-HF proof of bounded Qwen4Exp adapters."""
 
 import contextlib
+import hashlib
 import importlib
 import io
+import itertools
 import json
 import math
 from pathlib import Path
+import random
+import re
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -126,6 +131,38 @@ class ShardStorage(unittest.TestCase):
                 runner._shape("t%d" % kind, [512])
                 if spec_decode.np is not None:
                     self.assertEqual(runner.source.read("t%d" % kind, 256, 256).tolist(), spec_decode.decode(kind, payloads["t%d" % kind], 512)[256:])
+
+
+# Runs the 16k record's arm as its command line does, noting under it each product's weight, by its sorted values since the reference reorders heads, and whether its input holds binary16 values alone, and the same of K and V.
+ARM_PROBE = """
+import atexit, hashlib, json, runpy, sys
+out, script = sys.argv[1], sys.argv[2]
+sys.path.insert(0, sys.argv[3])
+import torch, qwen4exp_file_reference as tool
+seen, kv = {}, []
+half = lambda x: bool(torch.equal(x, x.to(torch.float16).to(x.dtype)))
+plain, first = torch.nn.functional.linear, tool.FileReference.__init__
+def linear(x, weight, bias=None):
+    key = hashlib.sha256((weight.flatten() + 0.0).sort().values.numpy().tobytes()).hexdigest()
+    seen.setdefault(key, [list(weight.shape), []])[1].append(half(x))
+    return plain(x, weight, bias)
+def init(self, *args, **kwargs):
+    first(self, *args, **kwargs)
+    repeat = self.modeling.repeat_kv
+    self.modeling.repeat_kv = lambda x, n: (kv.append(half(x)), repeat(x, n))[1]
+torch.nn.functional.linear, tool.FileReference.__init__ = linear, init
+atexit.register(lambda: json.dump({"products": seen, "kv": kv}, open(out, "w")))
+sys.argv = [script] + sys.argv[4:]
+runpy.run_path(script, run_name="__main__")
+"""
+
+
+def arm_blocks(kind, count, rng):
+    """`count` blocks of random codes under a small scale, of a type whose layout is written out here."""
+    scale = struct.pack("<e", 0.001 if kind == spec_decode.Q8_0 else 0.0001)
+    body = {spec_decode.Q8_0: 32, spec_decode.Q4_K: 140, spec_decode.Q6_K: 208}[kind]
+    lead = {spec_decode.Q8_0: scale, spec_decode.Q4_K: scale * 2, spec_decode.Q6_K: b""}[kind]
+    return b"".join(lead + rng.randbytes(body) + (b"" if lead else scale) for _ in range(count))
 
 
 def check_image_rows(test, kind):
@@ -714,6 +751,64 @@ class PinnedHFQwen4(unittest.TestCase):
     def test_image_rows_through_hf_tower_on_mmproj_weights(self):
         self.torch = file_reference.environment("qwen4moe")[0]
         check_image_rows(self, "qwen4moe")
+
+    def test_tile_rounding_arm(self):
+        """The 16k record's `tile` arm rounds to binary16 the inputs of the dense Q8_0 and Q4_K products, K and V, and nothing else: not the routed experts', nor another type's."""
+        torch, _ = file_reference.environment("qwen4moe")
+        family, rng, root = qwen4exp_reference.FAMILIES["qwen4moe"], random.Random(2505), Path(__file__).resolve().parents[1]
+        document = json.loads((root / "tests" / "data" / family["files"][0]).read_text(encoding="utf-8"))
+        wide = dict(hidden_size=256, head_dim=128, moe_intermediate_size=256, shared_expert_intermediate_size=256, hc_lowrank=32, num_hidden_layers=4,
+                    layer_types=document["config"]["layer_types"] * 2, indexer_head_dim=64,
+                    rope_parameters=dict(document["config"]["rope_parameters"], mrope_section=[11, 11, 10]))
+        config = dict(document["config"], **wide)
+        module = "transformers.models.%s." % family["module"]
+        hf_config = getattr(importlib.import_module(module + "configuration_" + family["module"]), family["config_class"])(**dict(document["constructor_config"], **wide))
+        torch.manual_seed(2505)
+        model = getattr(importlib.import_module(module + "modeling_" + family["module"]), family["model_class"])(hf_config).eval().requires_grad_(False)
+        metadata, tensors = qwen4exp.map_qwen4exp(config, {name: (tuple(value.shape), value.reshape(-1).tolist()) for name, value in model.state_dict().items()})
+        products = re.compile(r"(blk\.\d+\.(attn_(qkv|gate|q|k|v|output)|ssm_out|hc_(attn|ffn)_(down|up)|ffn_(gate|up|down)(_exps|_shexp))|output|output_hc_(down|up))\.weight")
+        cycles = {True: itertools.cycle((spec_decode.Q8_0, spec_decode.Q4_K, spec_decode.Q6_K, spec_decode.F32)), False: itertools.cycle((spec_decode.Q8_0, spec_decode.F32))}
+        expected, stored = {}, []
+        for name, shape, kind, data in tensors:
+            if products.fullmatch(name) and shape[0] % 32 == 0:
+                kind = next(cycles[shape[0] % 256 == 0])
+                if kind != spec_decode.F32:
+                    data = arm_blocks(kind, math.prod(shape) // (32 if kind == spec_decode.Q8_0 else 256), rng)
+            stored.append((name, shape, kind, data))
+        with tempfile.TemporaryDirectory(prefix="qwen4exp_tile_arm_") as directory:
+            path, setup, got = (Path(directory) / name for name in ("arm.gguf", "config.json", "probe.json"))
+            spec_decode.write_gguf(path, metadata, stored)
+            setup.write_text(json.dumps(config), encoding="utf-8")
+            source = file_reference.Shards([path], 1 << 30)
+            digest = lambda *parts: hashlib.sha256(torch.cat([torch.from_numpy(part.copy()).float() for part in parts]).add(0.0).sort().values.numpy().tobytes()).hexdigest()
+            for name, shape, kind, _ in stored:
+                if not name.endswith(".weight") or "ffn_up_exps" in name or "indexer.k_proj" in name:
+                    continue
+                values = [source.read(name)]
+                if "_exps." in name:
+                    if "ffn_gate" in name:
+                        values.append(source.read(name.replace("gate", "up")))
+                    count = shape[0] * shape[1]
+                    expected.update((digest(*(v[e * count:(e + 1) * count] for v in values)), (name, False)) for e in range(shape[2]))
+                else:
+                    if "indexer.q_proj" in name:
+                        values.append(source.read(name.replace("q_proj", "k_proj")))
+                    expected[digest(*values)] = (name, kind in (spec_decode.Q8_0, spec_decode.Q4_K))
+            arm = root / "docs" / "benchmarks" / "qwen4-35b-a3b-16k-depth-20261211" / "cal16_round.py"
+            for order in ("canon", "seq"):
+                command = [sys.executable, "-c", ARM_PROBE, got, arm, root / "tools", order + ":tile", "8", "--config", setup, "--gguf", path, "--input-ids",
+                           json.dumps([i * 7 % 32 for i in range(24)]), "--indexer-ties", "record", "--top", "4", "--output", Path(directory) / (order + ".json")]
+                run = subprocess.run(list(map(str, command)), capture_output=True, text=True, timeout=600)
+                self.assertEqual(run.returncode, 0, run.stderr[-3000:])
+                probe, kinds = json.loads(got.read_text(encoding="utf-8")), {True: set(), False: set()}
+                for key, (shape, halves) in probe["products"].items():
+                    self.assertTrue(key in expected, "%s: a weight of shape %s is no tensor of the file" % (order, shape))
+                    name, tiled = expected[key]
+                    self.assertEqual(set(halves), {tiled}, "%s %s" % (order, name))
+                    kinds[tiled].add(name)
+                routed = sum("_exps." in name for name in kinds[False])
+                self.assertTrue(probe["kv"] and all(probe["kv"]) and routed and len(kinds[True]) >= 8, (order, kinds))
+                print("%s:tile rounds the inputs of %d weights and keeps %d, %d of them routed" % (order, len(kinds[True]), len(kinds[False]), routed))
 
     def test_refusals(self):
         qwen4 = json.loads((Path(__file__).resolve().parent / "data" / "qwen4_reference.json").read_text(encoding="utf-8"))

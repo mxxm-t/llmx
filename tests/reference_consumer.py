@@ -163,7 +163,7 @@ class ChatDepthConsumer(unittest.TestCase):
 class DepthGateConsumer(unittest.TestCase):
     """tools/depth_gate.py on the committed 16k records, whose limits it derives again, and on a tiny record of four rows over a vocabulary of three."""
 
-    RECORDS = ("qwen4-35b-a3b-16k-depth-20261211",)
+    RECORDS = ("qwen4-35b-a3b-16k-depth-20261211", "qwen4-35b-a3b-16k-chat-depth-20261225")
 
     def setUp(self):
         with patch.object(sys, "path", [str(Path(common.ROOT) / "tools"), *sys.path]):
@@ -180,19 +180,37 @@ class DepthGateConsumer(unittest.TestCase):
                 ids = [int(i) for i in (base / entry["file"]).read_text(encoding="utf-8").split()]
                 self.assertEqual((hashlib.sha256(json.dumps(ids).encode()).hexdigest(), len(ids)), (entry["sha256"], entry["tokens"]))
             first = next(iter(record["inputs"]))
-            means = json.loads((base / record["mean_arms"]).read_text(encoding="utf-8"))
             for file, entry in record["files"].items():
                 arms = json.loads((base / entry["arms"]).read_text(encoding="utf-8"))
                 reference = arms["canonical"]
                 self.assertEqual(reference["first_row"] + len(reference["top_ids"]), len(ids))
                 for path in entry["paths"].values():
-                    self.assertEqual(self.tool.limits([(reference, arms[a]) for a in path["arms"]]), {**path["limits"], **path.get("superseded", {})})
-                # The mean over every target is judged on the default path alone, and on the first input never above the limit it replaces.
-                path = entry["paths"]["default"]
-                self.assertEqual(list(path["mean"]), list(record["inputs"]))
-                for name, held in path["mean"].items():
-                    derived = self.tool.mean_limit(means[file][name], record["inputs"][name]["tokens"] - 1)["limit"]
-                    self.assertEqual(min(derived, path["superseded"]["abs_mean_e"]) if name == first else derived, held["limit"])
+                    derived = self.tool.limits([(reference, arms[a]) for a in path["arms"]])
+                    self.assertEqual(derived, {**path["limits"], **path.get("superseded", {}), **path.get("not_judged", {})})
+                    if "mean" not in path:
+                        continue
+                    # The mean over every target is never judged above the limit it replaces, which only the first input has.
+                    self.assertEqual(list(path["mean"]), list(record["inputs"]))
+                    means = json.loads((base / path.get("mean_arms", record.get("mean_arms"))).read_text(encoding="utf-8"))
+                    for name, held in path["mean"].items():
+                        derived = self.tool.mean_limit(means[file][name], record["inputs"][name]["tokens"] - 1)["limit"]
+                        cap = path.get("superseded", {}).get("abs_mean_e", derived) if name == first else derived
+                        self.assertEqual(min(derived, cap), held["limit"])
+
+    def test_tile_path_has_limits_of_its_own(self):
+        base = Path(common.ROOT) / "docs/benchmarks" / self.RECORDS[0]
+        record = json.loads((base / "record.json").read_text(encoding="utf-8"))
+        for name, entry in record["files"].items():
+            paths = entry["paths"]
+            witness = lambda *devices: "matrix-paths: " + json.dumps({"dtype": "f16", "devices": [list(d) for d in devices]}) + "\n"
+            tile = ("f32", "f16-mma")
+            for devices in ((tile,), (tile, tile)):
+                self.assertEqual(self.tool.choose(record, name, witness(*devices)), ("f16-mma", paths["f16-mma"]))
+            self.assertEqual(self.tool.choose(record, name, witness(("f32", "block-int16")))[0], "default")
+            # A device without the tile and one with a further path are held by no limit of the tile's.
+            for devices in ((tile, ("f32",)), (tile + ("block-int16",),)):
+                with self.assertRaisesRegex(SystemExit, "no limits hold"):
+                    self.tool.choose(record, name, witness(*devices))
 
     def test_committed_image_limits_follow_their_arms(self):
         base = Path(common.ROOT) / "docs/benchmarks/qwen4-35b-a3b-image-f16-budget-20261218"

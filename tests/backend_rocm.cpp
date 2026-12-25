@@ -5368,6 +5368,7 @@ void pull_from_stage(Backend& g) {
         // The zeros of the words' copy (alloc) retire before the first landing, or they could go over it.
         Ticket last = g.submit();
         g.wait(last);
+        settle_drops(g);   // the last half's buffers, whose free would stand against a pull that holds the stream
         uint64_t wave = 0;
         // One pull of n experts, the entries turned by r: its words land where `lands`, and its ticket then comes with `flags`.
         const auto pull = [&](uint32_t r, uint32_t n, bool lands, uint64_t flags = 0) {

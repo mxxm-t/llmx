@@ -208,7 +208,7 @@ inline void Model::record_stage(ExecContext& ctx, Pass& p, size_t s, size_t laye
     p.before.resize(devices_.size(), 0);
     const bool direct = s > 0 && served(p.at, stages_[s].device);
     const auto start = std::chrono::steady_clock::now();
-    take_turn(&p, p.scratch, stages_[s].device, width_, p.turn);
+    take_scratch(&p, p.scratch, stages_[s].device, width_, p.turn);
     try {
         if (!p.open)
             for (size_t d : st.touches) take_back(d);
@@ -229,8 +229,8 @@ inline void Model::record_stage(ExecContext& ctx, Pass& p, size_t s, size_t laye
     }
     if (!p.open) {
         // A pass whose rows stay for the next stage keeps its scratch set here until that stage has taken them.
-        if (p.stays) keep_turn(&p, p.scratch, st.device);
-        else give_turn(&p);
+        if (p.stays) keep_scratch(&p, p.scratch, st.device);
+        else give_scratch(&p);
         p.turn = SIZE_MAX;
     }
     if (p.scratch && p.decodes && !layers) {
@@ -649,7 +649,7 @@ inline std::vector<std::chrono::steady_clock::time_point> Model::run_chunks(Exec
     size_t stamped = 0;
     std::vector<size_t> next(S, 0), committed(S, 0);
     std::vector<char> busy(S, 0);
-    // Where a device runs several stages it takes them oldest chunk first: a step dispatches its later stages first and each device's turns follow that order (take_turn).
+    // Where a device runs several stages it takes them oldest chunk first: a step dispatches its later stages first and each device's turns follow that order (take_scratch).
     const bool oldest = stages_.size() > stage_devices_;
     for (const auto& dev : devices_) {
         std::lock_guard<std::mutex> lk(dev->turns);
@@ -1998,7 +1998,7 @@ inline void Model::finish(ExecContext& ctx, const Pass& p) {
 // It records nothing, so the thread its stage failed on calls it whatever records elsewhere.
 inline void Model::end_lends(Pass& p) noexcept {
     if (p.tier_pass && tier_) tier_->end_holds(p.tier_pass), tier_->disown(p.tier_pass);
-    give_turn(&p);
+    give_scratch(&p);
     give_wide(p);
     p.stays = false;
 }
@@ -2414,7 +2414,7 @@ inline void Model::take_chunks(ExecContext& ctx, Pass& p, size_t s) {
     }
     p.stays = false;
     p.at = to;
-    give_turn(&p, from);
+    give_scratch(&p, from);
     if (ctx.freed) ctx.freed();
 }
 

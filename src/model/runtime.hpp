@@ -2631,7 +2631,7 @@ private:
         // Under `turns` and never `recording`, which a step holds while it waits for its experts, so a round or another stage reading them does not wait for the step.
         std::mutex turns;
         std::array<const void*, 2> holder{};
-        std::array<bool, 2> kept{};              // per scratch set, its holder keeps it past its stage until the next stage has taken its rows (Model::keep_turn)
+        std::array<bool, 2> kept{};              // per scratch set, its holder keeps it past its stage until the next stage has taken its rows (Model::keep_scratch)
         std::condition_variable turn;
         // A prefill's order on it, oldest chunk first (Model::run_chunks): the turns given out, those taken and given back, and the pass holding the current one.
         size_t queued = 0, turned = 0;
@@ -2924,9 +2924,9 @@ private:
     // While stages sit apart from the head or a device runs several stages, the recording locks of `n` devices from `first`, in device order: the threads that record on a device take turns there.
     // Taken after context_m_ where both are, around a span that records and submits, and held across no wait for another thread.
     bool locks_recording() const { return draft_apart_ || chunked() || stages_.size() > stage_devices_; }
-    // Scratch set `set` of the `n` devices from `d` taken for `who` (a pass whose stage records in groups) until give_turn, so another stage of those devices does not record into it meanwhile.
+    // Scratch set `set` of the `n` devices from `d` taken for `who` (a pass whose stage records in groups) until give_scratch, so another stage of those devices does not record into it meanwhile.
     // A prefill chunk's stage with a `turn` also waits for its turn on device d, so a device running several stages takes its oldest chunk first (Model::run_chunks).
-    void take_turn(const void* who, size_t set, size_t d, size_t n, size_t turn = SIZE_MAX) const {
+    void take_scratch(const void* who, size_t set, size_t d, size_t n, size_t turn = SIZE_MAX) const {
         for (size_t m = d; m < d + n; ++m) {
             Device& dev = *devices_[m];
             if (dev.rounds < 2 && !chunked()) continue;
@@ -2937,8 +2937,8 @@ private:
             if (ordered) dev.turn_holder = who;
         }
     }
-    // Every turn `who` holds given back, or the one on device `only`.
-    void give_turn(const void* who, size_t only = SIZE_MAX) const noexcept {
+    // Every scratch set and turn `who` holds given back, or those on device `only`.
+    void give_scratch(const void* who, size_t only = SIZE_MAX) const noexcept {
         for (size_t d = 0; d < devices_.size(); ++d) {
             const auto& dev = devices_[d];
             if ((dev->rounds < 2 && !chunked()) || (only != SIZE_MAX && only != d)) continue;
@@ -2952,13 +2952,13 @@ private:
         }
     }
     // `who` keeps scratch set `set` of device d past its stage, until its next stage has taken the rows (take_chunks).
-    void keep_turn(const void* who, size_t set, size_t d) const {
+    void keep_scratch(const void* who, size_t set, size_t d) const {
         Device& dev = *devices_[d];
         std::lock_guard<std::mutex> lk(dev.turns);
         if (dev.holder[set] != who) throw std::logic_error("inference: a pass keeps a scratch set it does not hold");
         dev.kept[set] = true;
     }
-    // Whether another pass than `who` keeps scratch set `set` of stage s's device past its stage there (keep_turn).
+    // Whether another pass than `who` keeps scratch set `set` of stage s's device past its stage there (keep_scratch).
     bool set_kept(size_t set, size_t s, const void* who) const {
         Device& dev = *devices_[stages_.at(s).device];
         std::lock_guard<std::mutex> lk(dev.turns);

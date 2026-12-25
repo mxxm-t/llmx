@@ -11650,6 +11650,60 @@ void short_norms(Backend& g) {
     if (failures == before) std::cout << "backend-rocm: norms of short rows equal the 256-thread blocks bit for bit\n";
 }
 
+// Three streams' expansion in llmx_hc_expand3 and a prompt's collapse and norm in llmx_hc_collapse_norm against the generic kernels, bit for bit: weights a row or shared, both orders, in place, and the products that read the norm's twin.
+void stream_rows(Backend& g) {
+    const int before = failures;
+    const size_t hc = 3, nout = 32;
+    const uint32_t q8 = quant::GGML_TYPE_Q8_0;
+    for (const size_t dim : {size_t(1), size_t(255), size_t(256), size_t(3072), size_t(3840), size_t(4096)})
+        for (const size_t rows : {size_t(1), size_t(7), size_t(8), size_t(65)})
+            for (const auto weights : {backend::HcWeights::per_row, backend::HcWeights::shared}) {
+                const bool own = weights == backend::HcWeights::per_row;
+                const size_t n = rows * dim, each = own ? rows : 1;
+                const unsigned seed = 2600 + unsigned(dim + rows);
+                const std::vector<float> x = row_classes::values(n * hc, seed), f = row_classes::values(n, seed + 1), pre = row_classes::values(each * hc, seed + 2), comb = row_classes::values(each * hc * hc, seed + 3),
+                                         w = row_classes::values(dim, seed + 4);
+                const BufferPtr xb = g.adopt(x.data(), x.size() * 4), fb = g.adopt(f.data(), n * 4), pb = g.adopt(pre.data(), pre.size() * 4), cb = g.adopt(comb.data(), comb.size() * 4), wb = g.adopt(w.data(), dim * 4);
+                const std::string at = " of " + std::to_string(rows) + " rows " + std::to_string(dim) + " wide" + (own ? "" : " with shared weights");
+                std::vector<float> got[2];
+                for (const bool generic : {true, false}) {
+                    const auto keep = [&](Buffer& b, size_t count) {
+                        const std::vector<float> v = read(g, b, count);
+                        got[generic].insert(got[generic].end(), v.begin(), v.end());
+                    };
+                    g.generic_kernels(generic);
+                    (void)gpu_take_launches(g);
+                    for (const auto order : {backend::CombOrder::source_dest, backend::CombOrder::dest_source}) {
+                        const BufferPtr d = g.alloc(n * hc * 4), s = g.alloc(n * hc * 4);
+                        g.write(*s, 0, x.data(), n * hc * 4);
+                        g.hc_expand({d.get(), 0}, {fb.get(), 0}, {xb.get(), 0}, {pb.get(), 0}, {cb.get(), 0}, rows, hc, dim, order, weights);
+                        g.hc_expand({s.get(), 0}, {fb.get(), 0}, {s.get(), 0}, {pb.get(), 0}, {cb.get(), 0}, rows, hc, dim, order, weights);
+                        keep(*d, n * hc), keep(*s, n * hc);
+                    }
+                    const BufferPtr o = g.alloc(n * 4), y = g.alloc(rows * nout * 4);
+                    g.hc_collapse_norm({o.get(), 0}, {xb.get(), 0}, {pb.get(), 0}, {wb.get(), 0}, rows, hc, dim, 1e-6f, weights);
+                    keep(*o, n);
+                    if (dim % 32 == 0) {
+                        const std::vector<uint8_t> m = q8_matrix(dim, nout, seed + 5);
+                        const BufferPtr mb = g.adopt(m.data(), m.size());
+                        for (const Dtype dt : {Dtype::f16, Dtype::int8}) {
+                            g.matmul({q8, {mb.get(), 0}}, {fb.get(), 0}, {y.get(), 0}, dim, nout, 1, {}, dt);
+                            g.hc_collapse_norm({o.get(), 0}, {xb.get(), 0}, {pb.get(), 0}, {wb.get(), 0}, rows, hc, dim, 1e-6f, weights);
+                            g.matmul({q8, {mb.get(), 0}}, {o.get(), 0}, {y.get(), 0}, dim, nout, rows, {}, dt);
+                            keep(*o, n), keep(*y, rows * nout);
+                        }
+                    }
+                    const std::map<std::string, size_t> ran = gpu_take_launches(g);
+                    g.generic_kernels(false);
+                    const bool norms = !generic && rows >= 8 && dim <= 3840;
+                    require(ran.count("llmx_hc_expand3") == !generic && ran.count("llmx_hc_expand") == generic, (generic ? "generic kernels expand streams" : "three streams expand in their own kernel, an expansion") + at);
+                    require(ran.count("llmx_hc_collapse_norm") == norms && ran.count("llmx_hc_coeffs_collapse") == !norms, "the kernel of a collapse and norm" + at);
+                }
+                require(got[0].size() == got[1].size() && std::memcmp(got[0].data(), got[1].data(), got[0].size() * 4) == 0, "the streams' own kernels give the generic kernels' bits, an expansion and a norm" + at);
+            }
+    if (failures == before) std::cout << "backend-rocm: three streams' expansion and prompt rows' collapse equal the generic kernels bit for bit\n";
+}
+
 // The nemochonk layers' ops against the CPU (nemochonk_checks.hpp), each build they add proven to run.
 void nemochonk(Backend& g) {
     q35::Pair p(g);
@@ -12783,6 +12837,7 @@ int main(int argc, char** argv) {
         if (argc > 1 && std::string(argv[1]) == "nemochonk") {
             planar_experts(*g);
             short_norms(*g);
+            stream_rows(*g);
             nemochonk(*g);
             std::cout << (failures ? "backend-rocm nemochonk: FAIL\n" : "backend-rocm nemochonk: PASS\n");
             return failures ? 1 : 0;
@@ -13175,6 +13230,7 @@ int main(int argc, char** argv) {
         std::cout << "backend-rocm: " << op_refusals::check(*g, {"rocm: "}) << " bad calls refused\n";
         planar_experts(*g);
         short_norms(*g);
+        stream_rows(*g);
         nemochonk(*g);
         vision_ops(*g);
         inkling2(*g);

@@ -32913,7 +32913,7 @@
         }
       ],
       "split_turns": true,
-      "tool_format": "none",
+      "tool_format": "bracket",
       "reference_keeps": "split",
       "first": {
         "expected": "[SYSTEM_PROMPT][/SYSTEM_PROMPT][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]a[/INST]"
@@ -32939,6 +32939,99 @@
         },
         {
           "expected": "[SYSTEM_PROMPT][/SYSTEM_PROMPT][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]a[/INST][THINK]qr[/THINK]o<|im_end|>[INST]b[/INST]"
+        }
+      ],
+      "turn_texts": [
+        "Plain reply.",
+        "[THINK]plan[/THINK]reply",
+        "[THINK]plan[/THINK]reply",
+        "[THINK]a[/THINK]c",
+        "[THINK]r[/THINK]  reply",
+        "[THINK]r[/THINK]\treply",
+        "[THINK]qr[/THINK]o"
+      ],
+      "replies": [
+        {
+          "name": "plain",
+          "reply": "Plain reply.",
+          "before": [
+            {
+              "role": "user",
+              "content": "Weather in Paris?"
+            }
+          ],
+          "after": [
+            {
+              "role": "user",
+              "content": "b"
+            }
+          ],
+          "expected": "[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Weather in Paris?[/INST]Plain reply.<|im_end|>[INST]b[/INST]"
+        },
+        {
+          "name": "reasoning",
+          "reply": "[THINK]The user wants a color kept.[/THINK]Violet it is.",
+          "before": [
+            {
+              "role": "user",
+              "content": "Weather in Paris?"
+            }
+          ],
+          "after": [
+            {
+              "role": "user",
+              "content": "What color?"
+            }
+          ],
+          "expected": "[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Weather in Paris?[/INST][THINK]The user wants a color kept.[/THINK]Violet it is.<|im_end|>[INST]What color?[/INST]"
+        },
+        {
+          "name": "call",
+          "reply": "[TOOL_CALLS]get_weather[ARGS]{\"city\": \"Paris\", \"days\": 3}",
+          "before": [
+            {
+              "role": "user",
+              "content": "Weather in Paris?"
+            }
+          ],
+          "after": [
+            {
+              "role": "tool",
+              "content": "21",
+              "tool_call_id": "call_1",
+              "name": "get_weather"
+            }
+          ],
+          "expected": "[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Weather in Paris?[/INST][TOOL_CALLS]get_weather[ARGS]{\"city\": \"Paris\", \"days\": 3}<|im_end|>[TOOL_RESULTS]21[/TOOL_RESULTS]"
+        },
+        {
+          "name": "reasoning-text-calls",
+          "reply": "[THINK]Two tools.[/THINK]Let me check.[TOOL_CALLS]get_weather[ARGS]{\"city\": \"Z\u00fcrich\"}[TOOL_CALLS]noop[ARGS]{}",
+          "before": [
+            {
+              "role": "user",
+              "content": "Weather in Paris?"
+            }
+          ],
+          "after": [
+            {
+              "role": "tool",
+              "content": "sunny",
+              "tool_call_id": "call_1",
+              "name": "get_weather"
+            },
+            {
+              "role": "tool",
+              "content": "ok",
+              "tool_call_id": "call_2",
+              "name": "noop"
+            },
+            {
+              "role": "user",
+              "content": "Thanks."
+            }
+          ],
+          "expected": "[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Weather in Paris?[/INST][THINK]Two tools.[/THINK]Let me check.[TOOL_CALLS]get_weather[ARGS]{\"city\": \"Z\u00fcrich\"}[TOOL_CALLS]noop[ARGS]{}<|im_end|>[TOOL_RESULTS]sunny[/TOOL_RESULTS][TOOL_RESULTS]ok[/TOOL_RESULTS][INST]Thanks.[/INST]"
         }
       ]
     }

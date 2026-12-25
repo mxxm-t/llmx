@@ -188,7 +188,10 @@ int main(int argc, char** argv) {
         require(model.kv.size() == 3, "split bookkeeping survived assembly");
         gguf::write_gguf(model, plain.string());
         // A loaded model maps its shards, and Windows keeps a mapped file from being rewritten or removed.
+        const format::FileSpan place = model.span(2);
         model.release_payload();
+        const format::FileSpan kept = model.span(2);
+        require(!model.tensor_data(2) && kept.file == place.file && kept.offset == place.offset && kept.bytes == place.bytes, "a released model lost where a tensor lies in its file");
         require(accepted(plain, {quant, scalar, empty}).kv.size() == 3, "single-file roundtrip changed metadata");
         const auto read = gguf::read_gguf(first.string());
         const gguf::MetaValue* architecture = read.find("general.architecture");

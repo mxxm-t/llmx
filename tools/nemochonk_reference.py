@@ -3,6 +3,7 @@
 No transformers implementation of the architecture exists, so this is the reference (docs/NEMOCHONK.md, 7. Precision and references).
 The model reads tensors in the convention of the GGUF files (`tests/fixture_nemochonk.py`), with every activation and sum in F32 on one CPU thread.
 Each fixture is run whole, in chunks and token by token through its caches, and the MTP block over the whole sequence.
+With `--images` it writes the prompts with images instead: the tiny pixtral tower's rows (tools/pixtral_vision_reference.py) in place of the marked tokens' embeddings.
 """
 
 from __future__ import annotations
@@ -36,6 +37,11 @@ GREEDY_TOKENS = 16
 MARGIN_FLOOR = 2e-5
 EQUAL_BOUND = 1e-5
 CLAMP_SCALE = 16.0
+IMAGE_OUTPUT_NAME = "nemochonk_image_reference.json"
+IMAGE_SEEDS_TRIED = 1024
+IMAGE_GREEDY_TOKENS = 8
+# A logit's bound on a prompt with images: the F32 bound, and this multiple of what the float64 tower's rows move the logits by, as deepseek41's vision golden takes it.
+TOWER_MULTIPLE = 2.0
 
 
 def sequence(config, length):
@@ -213,8 +219,8 @@ class Model:
         return (mix[:, :, None, None] * streams[None]).sum(1) + weights[:, None, None] * update[None]
 
     def embed(self, ids):
-        """The three streams of `ids`, each the token embedding."""
-        x = self.w["token_embd.weight"][self.torch.tensor(ids)]
+        """The three streams of `ids`, each the token embedding; a tensor in place of ids is the rows themselves, as a prompt with images gives them."""
+        x = ids if self.torch.is_tensor(ids) else self.w["token_embd.weight"][self.torch.tensor(ids)]
         return x[None].repeat(self.c["streams"], 1, 1)
 
     def block(self, b, streams, cache, trace, sparse=True):
@@ -364,10 +370,112 @@ def generate(output_dir):
     print("wrote", path)
 
 
+def _image_rows(torch, mmproj, name, dtype):
+    """An image's patch rows, token by token, and its grid in tokens, from the tower at `dtype` on mistral_common's pixels."""
+    import fixture_pixtral as fp
+    import pixtral_vision_reference as pixtral
+    g, w = pixtral.tensors(mmproj, dtype)
+    pixels = pixtral.preprocess(str(TOOLS.parent / "tests" / "data" / "images" / name), fp.CONFIG["image_size"], fp.CONFIG["patch"] * fp.CONFIG["merge"], fp.MEAN, fp.STD)
+    with torch.no_grad():
+        rows, h, wide = pixtral.tower(g, w, pixels, dtype)
+    return rows.to(torch.float32), h, wide
+
+
+def _image_prompt(torch, table, parts, images):
+    """The publisher's ids of a prompt (mistral_common's ImageEncoder: [IMG] a token, [IMG_BREAK] after a row and [IMG_END] after the last), the rows with each image's at its [IMG] ids, and the images' first rows and row counts."""
+    ids, at, runs = [], [], []
+    for part in parts:
+        if isinstance(part, tuple):
+            _, h, wide = images[part[0]]
+            marks = ([fixture.IMG] * wide + [fixture.IMG_BREAK]) * h
+            marks[-1] = fixture.IMG_END
+            at += [(len(ids) + i, part[0]) for i, m in enumerate(marks) if m == fixture.IMG]
+            runs.append([len(ids), len(marks)])
+            ids += marks
+        else:
+            ids += part
+    rows = table[torch.tensor(ids)].clone()
+    taken = {}
+    for position, name in at:
+        rows[position] = images[name][0][taken.get(name, 0)]
+        taken[name] = taken.get(name, 0) + 1
+    return ids, rows, runs
+
+
+def _image_cases(torch, config, seed, towers):
+    """Every image case on the seed's weights, or None where a selection or a greedy pick sits within the floor of a tie or the rows read in chunks part."""
+    model = Model(torch, config, load_state(torch, fixture.make_state(config, seed)))
+    table, out = model.w["token_embd.weight"], {}
+    for name, case in fixture.IMAGE_CASES.items():
+        with torch.no_grad():
+            ids, rows, runs = _image_prompt(torch, table, fixture.image_parts(case), towers[torch.float32])
+            whole, _, trace = _run(model, rows, len(ids))
+            if min(trace.margins.values()) < MARGIN_FLOOR:
+                return None
+            chunked = _run(model, rows, CHUNK)[0]
+            exact = _run(model, _image_prompt(torch, table, fixture.image_parts(case), towers[torch.float64])[1], len(ids))[0]
+            pads = table[torch.tensor([fixture.IMG if any(first <= i < first + n for first, n in runs) else t for i, t in enumerate(ids)])]
+            unread = _run(model, pads, len(ids))[0]
+            breaks = rows.clone()
+            for i, t in enumerate(ids):
+                if t in (fixture.IMG_BREAK, fixture.IMG_END):
+                    breaks[i] = table[fixture.IMG]
+            unbroken = _run(model, breaks, len(ids))[0]
+            caches, greedy_trace, greedy = model.cache(), Trace(), []
+            logits = model.forward(rows, caches, greedy_trace)[0][-1]
+            for _ in range(IMAGE_GREEDY_TOKENS):
+                top = logits.double().topk(2)
+                if float(top.values[0] - top.values[1]) < MARGIN_FLOOR:
+                    return None
+                greedy.append(int(top.indices[0]))
+                logits = model.forward(greedy[-1:], caches, greedy_trace)[0][-1]
+            if min(greedy_trace.margins.values()) < MARGIN_FLOOR:
+                return None
+        # A seed whose own F32 sums move the rows by more than the text golden allows, read in chunks, is no reference either.
+        cached = float((chunked - whole).abs().max())
+        if cached > EQUAL_BOUND / 2:
+            return None
+        moved = float((exact - whole).abs().max())
+        out[name] = {"ids": ids, "runs": runs, "logits": [[_short(v) for v in row] for row in whole.tolist()], "greedy": greedy, "margins": trace.margins, "cached_max_abs_diff": cached,
+                     "float64_tower_difference": moved, "logit_bound": MARGIN_FLOOR + TOWER_MULTIPLE * moved,
+                     # What the images' rows, and the break and end rows alone, move the prompt's last row by, so a reader that drops either fails.
+                     "without_images": float((unread - whole)[-1].abs().max()), "without_breaks": float((unbroken - whole)[-1].abs().max())}
+    return out
+
+
+def generate_images(output_dir):
+    torch = pinned_torch()
+    config = fixture.config_of("nano")
+    names = sorted({p[0] for case in fixture.IMAGE_CASES.values() for p in fixture.image_parts(case) if isinstance(p, tuple)})
+    with tempfile.TemporaryDirectory() as directory:
+        model, mmproj = str(Path(directory) / "model.gguf"), str(Path(directory) / "mmproj.gguf")
+        fixture.write_image_files(model, mmproj, config, fixture.make_state(config, BASE_SEED), BASE_SEED)
+        towers = {dtype: {n: _image_rows(torch, mmproj, n, dtype) for n in names} for dtype in (torch.float32, torch.float64)}
+        for seed in range(BASE_SEED, BASE_SEED + IMAGE_SEEDS_TRIED):
+            cases = _image_cases(torch, config, seed, towers)
+            if cases:
+                break
+        else:
+            raise RuntimeError("no seed of %d tried clears the margins" % IMAGE_SEEDS_TRIED)
+        state = fixture.make_state(config, seed)
+        fixture.write_image_files(model, mmproj, config, state, seed)
+        digests = {key: hashlib.sha256(Path(path).read_bytes()).hexdigest() for key, path in (("model", model), ("mmproj", mmproj))}
+    document = {"_comment": "Generated by tools/nemochonk_reference.py --images (docs/NEMOCHONK.md, The vision tower).", "config": config, "seed": seed, "margin_floor": MARGIN_FLOOR,
+                "state_sha256": fixture.state_sha256(state), "gguf_sha256": digests, "cases": cases}
+    path = Path(output_dir) / IMAGE_OUTPUT_NAME
+    path.write_text(json.dumps(document, separators=(",", ":")) + "\n", encoding="utf-8")
+    for name, c in cases.items():
+        print("%s: seed %d, %d ids, runs %s, greedy %s, cached %.3g, float64 tower %.3g, bound %.3g, without images %.3g, without breaks %.3g, margins %s"
+              % (name, seed, len(c["ids"]), c["runs"], c["greedy"], c["cached_max_abs_diff"], c["float64_tower_difference"], c["logit_bound"], c["without_images"], c["without_breaks"], c["margins"]))
+    print("wrote", path)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--output-dir", default=str(TOOLS.parent / "tests" / "data"))
-    generate(parser.parse_args(argv).output_dir)
+    parser.add_argument("--images", action="store_true", help="write the prompts with images; needs cv2 and Pillow")
+    args = parser.parse_args(argv)
+    (generate_images if args.images else generate)(args.output_dir)
 
 
 if __name__ == "__main__":

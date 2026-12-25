@@ -837,7 +837,9 @@ void loader_checks(const std::string& path) {
             if (copying && streams)
                 require(arm == 1 ? copier->copies > 0 && copier->copies == copier->writes : copier->copies == 0,
                         "a streamed load wrote where the backend reads the ring in place, or copied where it does not");
-            require(copying ? loaded->file.payload_size() == 0 && loaded->host.empty() : loaded->file.payload_size() != 0,
+            const auto& segments = loaded->file.segments;
+            const bool mapped = std::any_of(segments.begin(), segments.end(), [](const auto& s) { return s.file != nullptr; });
+            require(copying ? !mapped && loaded->file.blob.empty() && loaded->host.empty() : loaded->file.payload_size() != 0,
                     copying ? "a model no host reads kept the host copy" : "a model the CPU reads lost its payload");
             // auto streams a copying backend's weights through the cache; direct reads every file around it, into its own copy where the CPU reads in place.
             const bool direct = mode == infer::LoadMode::direct;

@@ -8,10 +8,12 @@ tools/nemochonk_reference.py runs the same state; the routed experts are exact M
 import struct
 
 try:
+    from . import fixture_pixtral
     from .spec_decode import ARRAY, F32, MXFP4, STRING, write_gguf
     from .fixture_deepseek4 import E2M1, _linear_amp, _mxfp4_rows, _stream, _uniform, state_sha256
     from .fixture_minimax import _byte_char
 except ImportError:
+    import fixture_pixtral
     from spec_decode import ARRAY, F32, MXFP4, STRING, write_gguf
     from fixture_deepseek4 import E2M1, _linear_amp, _mxfp4_rows, _stream, _uniform, state_sha256
     from fixture_minimax import _byte_char
@@ -228,5 +230,38 @@ def write_nemochonk(path, config, state, seed, mtp=True):
     write_gguf(path, *map_nemochonk(config, state, mtp, seed))
 
 
-__all__ = ["BASE", "VARIANTS", "BOS", "EOS", "blocks", "config_of", "make_state", "map_nemochonk", "parameter_shapes", "state_sha256", "tokens",
-           "write_nemochonk"]
+# The image cases (tools/nemochonk_reference.py --images): a question about an image that is not square, an image in an earlier turn, and two images in raw text, the second ending the prompt.
+IMG, IMG_BREAK, IMG_END, INST, INST_END = 10, 12, 13, 3, 4
+IMAGE_TEMPLATE = ("{{ bos_token }}{% for m in messages %}{% if m.role == 'user' %}[CONTROL_3]{% if m.content is string %}{{ m.content }}{% else %}{% for p in m.content %}"
+                  "{% if p.type == 'text' %}{{ p.text }}{% else %}[IMG]{% endif %}{% endfor %}{% endif %}[CONTROL_4]{% else %}{{ m.content }}{{ eos_token }}{% endif %}{% endfor %}")
+IMAGE_CASES = {
+    "question": {"messages": [("user", ["pixtral-30x40.png"], "What is it?")]},
+    "earlier": {"messages": [("user", ["pixtral-7x10.png"], "Big?"), ("assistant", [], "No."), ("user", [], "Why not?")]},
+    "several": {"parts": ["ab", ("pixtral-8x12.png",), "cde", ("pixtral-alpha-9x9.png",)]},
+}
+
+
+def image_parts(case):
+    """A case's prompt as its ids in runs, each image's file name as a one-entry tuple between them; the messages as IMAGE_TEMPLATE renders them."""
+    text = lambda s: [CONTROL_TOKENS + b for b in s.encode("utf-8")]
+    if "parts" in case:
+        return [[BOS]] + [p if isinstance(p, tuple) else text(p) for p in case["parts"]]
+    out = [[BOS]]
+    for role, images, words in case["messages"]:
+        if role == "user":
+            out += [[INST]] + [(name,) for name in images] + [text(words) + [INST_END]]
+        else:
+            out.append(text(words) + [EOS])
+    return out
+
+
+def write_image_files(model, mmproj, config, state, seed):
+    """The fixture's file with IMAGE_TEMPLATE as its chat template, and a tiny pixtral mmproj whose rows are as wide as the model's embedding."""
+    meta, tensors = map_nemochonk(config, state, True, seed)
+    write_gguf(model, dict(meta, **{"tokenizer.chat_template": (STRING, IMAGE_TEMPLATE)}), tensors)
+    width = config["dim"]
+    fixture_pixtral.write_mmproj(mmproj, break_row=state["token_embd.weight"][1][IMG_BREAK * width:(IMG_BREAK + 1) * width])
+
+
+__all__ = ["BASE", "VARIANTS", "BOS", "EOS", "IMAGE_CASES", "IMG", "blocks", "config_of", "image_parts", "make_state", "map_nemochonk", "parameter_shapes", "state_sha256", "tokens",
+           "write_image_files", "write_nemochonk"]

@@ -909,11 +909,10 @@ TOOL_REPLIES = {
     "DeepSeek-V4.1-Flash-1214": ["Check.</th", "ink>\n\n<" + DSML + " cal", "ls>\n<" + DSML + " invoke name=\"get_", "weather\">\n<" + DSML + " parameter name=\"ci",
                                  "ty\" string=\"true\">Par", "is</" + DSML + " parameter>\n<" + DSML + " parameter name=\"days\" string=\"fal", "se\">3</" + DSML + " param",
                                  "eter>\n</" + DSML + " invoke>\n</" + DSML, " calls>"],
+    "Mistral 5 Nano (ggml-org GGUF)": ["[THINK]", "Ch", "eck.", "[/THINK]", "[TOOL_CALLS]", "get_", "weather", "[ARGS]", "{\"ci", "ty\": \"Par", "is\", \"days\": 3", "}"],
 }
-# The pinned templates that write no tool-call format the server reads, whose requests with tools are refused (docs/SERVER.md, Tool calls).
-NO_TOOL_FORMAT = {"Mistral 5 Nano (ggml-org GGUF)"}
-# The last byte of the prompt each reply follows: the line feed ending the generation prompt, or the user message's own end under Inkling-2-Mini, which has none.
-PROMPT_ENDS = {"Inkling-2-Mini (unsloth GGUF)": ">", "DeepSeek-V4.1-Flash-1214": ">"}
+# The last byte of the prompt each reply follows: the line feed ending the generation prompt, or the user message's own end under Inkling-2-Mini and Mistral 5, which have none.
+PROMPT_ENDS = {"Inkling-2-Mini (unsloth GGUF)": ">", "DeepSeek-V4.1-Flash-1214": ">", "Mistral 5 Nano (ggml-org GGUF)": "]"}
 WEATHER_ARGUMENTS = "{\"city\": \"Paris\", \"days\": 3}"
 # A reply of two calls under the Qwen3 template, the token that closes the first also opening the second.
 TWO_CALLS = ["<think>\n\n</think>\n\n<tool_call>\n{\"name\": \"get_", "weather\", \"arguments\": {\"city\": \"Par", "is\"}}\n</tool_",
@@ -922,6 +921,10 @@ TWO_CALLS = ["<think>\n\n</think>\n\n<tool_call>\n{\"name\": \"get_", "weather\"
 DSML_TWO = ["Check.</think>\n\n<" + DSML + " calls>\n<" + DSML + " invoke name=\"get_weather\">\n<" + DSML + " parameter name=\"city\" string=\"true\">Par",
             "is</" + DSML + " parameter>\n</" + DSML + " invoke>\n<" + DSML + " invoke name=\"get_", "weather\">\n<" + DSML + " parameter name=\"city\" string=\"true\">Tok",
             "yo</" + DSML + " parameter>\n</" + DSML + " invoke>\n</" + DSML + " calls>"]
+# Two calls under Mistral 5's template, their tags tokens of their own, and a reply that only spells reasoning and a call, in tokens that are no tag.
+BRACKET_TWO = ["[THINK]", "Check [TOOL_CALLS].", "[/THINK]", "Two:\n", "[TOOL_CALLS]", "get_weather", "[ARGS]", "{\"city\": \"Par", "is\"}",
+               "[TOOL_CALLS]", "get_", "weather", "[ARGS]", "{\"city\": \"}[TOOL_CALLS]x[ARGS]", "\"}"]
+BRACKET_SPELLED = ["[THI", "NK]no[/THINK] [TOOL_", "CALLS]get_weather[ARGS]", "{\"city\": \"Paris\"}"]
 # A function call under the Qwen 3.8 template whose one parameter is a list of objects, as a task checklist tool takes it.
 TASK_VALUE = "[{\"content\": \"Plan\", \"status\": \"pending\"}, {\"content\": \"Build\"}]"
 TASK_REPLY = ["\n</think>\n\n<tool_call>\n<function=create_tasks>\n<parameter=tasks>\n", TASK_VALUE[:20], TASK_VALUE[20:], "\n</parameter>\n</function>\n</tool_call>"]
@@ -952,9 +955,10 @@ def check_tool_calls(directory):
     """Tool calls on the chat routes (docs/SERVER.md, Tool calls), on a model whose reply under a pinned template is a call to a weather tool in that template's format, cut into tokens that split its tags.
     /v1/chat/completions gives the call in the compatible shape, whole and streamed, with finish_reason tool_calls and a null content; /v1/chat gives the text whole; tool_choice "none" is the request without tools.
     The loop's second request, the call sent back as the reply gave it with the tool's result, reuses the first request's history past its reply, which the server read again as the client sends it back.
-    The tools of the chat fixture render through /v1/tokenize as the reference renders them under every pinned template that writes a tool-call format the server reads, are refused under the others, and what the server cannot honour is refused with its reason.
+    The tools of the chat fixture render through /v1/tokenize as the reference renders them under every pinned template, are refused under a template that writes no tool-call format, and what the server cannot honour is refused with its reason.
     parallel_tool_calls false ends a reply of two calls at the first call's close, the compatible reply holding one call and /v1/chat's text ending with the token that closes it.
     Under DeepSeek-V4.1-Flash-1214's template, two DSML calls in one block are two calls whole and streamed, their results render alike in either order, and parallel_tool_calls false keeps the first.
+    Under Mistral 5's template, whose tags are tokens, two calls after reasoning and text are read whole and streamed, one with parallel_tool_calls false ends at its last brace, and a reply that only spells the tags is all content.
     A function call's list of objects is that list, whole and streamed, under a schema declaring it an array, through anyOf, through $ref, by its items, with no type and for a tool the request leaves out, and a string under one declaring a string."""
     with open(os.path.join(os.path.dirname(__file__), "data", "baseline_chat_template.json"), encoding="utf-8") as f:
         fixture = json.load(f)
@@ -962,7 +966,8 @@ def check_tool_calls(directory):
     model = os.path.join(directory, "tools.gguf")
     config = dict(REASONING_CONFIG, context_length=4096)
     byte = build_byte_vocab()
-    ask = [{"role": "user", "content": "Weather in Paris?"}]
+    # Long enough under every template that the reply's next turn passes the extent from which a device reads it again (Scheduler::follow).
+    ask = [{"role": "user", "content": "Weather in Paris?" + " It is for a walk along the river." * 10}]
     rendered = 0
     for name, pieces in TOOL_REPLIES.items():
         vocab = byte + ["".join(byte[b] for b in p.encode()) for p in pieces] + ["<|endoftext|>"]
@@ -1036,7 +1041,6 @@ def check_tool_calls(directory):
             # The fixture's conversations with tools, through /v1/tokenize, as the reference renders them under every pinned template.
         finally:
             srv.close()
-    refused = set()
     for t in fixture["templates"]:
         f32.write_model(model, reasoning_tensors(), t["template"], f32.VOCAB - 1, config=config, tokens=byte + [fixture["eos_token"]])
         srv = Server(model)
@@ -1048,10 +1052,6 @@ def check_tool_calls(directory):
                 if "vars" in case:
                     body["chat_template_kwargs"] = case["vars"]
                 status, got = srv.post("/v1/tokenize", body)
-                if t["name"] in NO_TOOL_FORMAT:
-                    assert status == 400 and got["error"].startswith("tools are not supported by this model's chat template"), (t["name"], case["name"], status, got)
-                    refused.add(t["name"])
-                    continue
                 if "expected" not in case:
                     assert status == 400, (t["name"], case["name"], got)
                     continue
@@ -1060,7 +1060,51 @@ def check_tool_calls(directory):
                 rendered += 1
         finally:
             srv.close()
-    assert refused == NO_TOOL_FORMAT, (refused, NO_TOOL_FORMAT)
+    f32.write_model(model, reasoning_tensors(), PLAIN_TEMPLATE, f32.VOCAB - 1, config=config, tokens=byte + [fixture["eos_token"]])
+    srv = Server(model)
+    try:
+        status, got = srv.post("/v1/tokenize", {"messages": ask, "tools": WEATHER_TOOLS})
+        assert status == 400 and got["error"].startswith("tools are not supported by this model's chat template"), (status, got)
+    finally:
+        srv.close()
+    # Tags that are tokens, under Mistral 5's template: two calls, one with parallel_tool_calls false, and tags only spelled.
+    for reply in (BRACKET_TWO, BRACKET_SPELLED):
+        vocab = byte + ["".join(byte[b] for b in p.encode()) for p in reply] + ["<|endoftext|>"]
+        eos = len(vocab) - 1
+        f32.write_model(model, chain_tensors([ord("]")] + list(range(256, eos)) + [eos], len(vocab), config), templates["Mistral 5 Nano (ggml-org GGUF)"]["template"], eos,
+                        config=config, tokens=vocab)
+        srv = Server(model)
+        try:
+            body = {"messages": ask, "tools": WEATHER_TOOLS, "temperature": 0, "max_tokens": 64}
+            for parallel in (True, False):
+                asked = dict(body, parallel_tool_calls=parallel)
+                status, got = srv.post("/v1/chat/completions", asked)
+                assert status == 200, got
+                message, finish = got["choices"][0]["message"], got["choices"][0]["finish_reason"]
+                events = srv.stream("/v1/chat/completions", dict(asked, stream=True))
+                deltas = [e["choices"][0]["delta"] for e in events if e and e.get("choices")]
+                joined = {key: "".join(d.get(key) or "" for d in deltas) for key in ("content", "reasoning_content")}
+                streamed = {}
+                for t in (t for d in deltas for t in d.get("tool_calls", [])):
+                    call = streamed.setdefault(t["index"], {"name": "", "arguments": ""})
+                    for key in call:
+                        call[key] += t["function"].get(key) or ""
+                status, native = srv.post("/v1/chat", asked)
+                assert status == 200 and events[-2]["choices"][0]["finish_reason"] == finish, (native, events[-2])
+                if reply is BRACKET_SPELLED:
+                    assert message == {"role": "assistant", "content": "".join(reply)} and finish == "stop" and not streamed, (message, finish, streamed)
+                    assert joined == {"content": "".join(reply), "reasoning_content": ""} and native["text"] == "".join(reply), (joined, native)
+                    continue
+                want = [{"name": "get_weather", "arguments": a} for a in ("{\"city\": \"Paris\"}", "{\"city\": \"}[TOOL_CALLS]x[ARGS]\"}")][:2 if parallel else 1]
+                assert [c["function"] for c in message["tool_calls"]] == want == [streamed[k] for k in sorted(streamed)] and finish == "tool_calls", (message, streamed, finish)
+                assert (message["content"], message["reasoning_content"]) == ("Two:\n", "Check [TOOL_CALLS].") == (joined["content"], joined["reasoning_content"]), (message, joined)
+                kept = reply if parallel else reply[:9]
+                assert native["text"] == "".join(kept) and native["tokens"] == got["usage"]["completion_tokens"] == len(kept), (native, got["usage"])
+            # A stop text cuts the reply where it stands, and with thinking and tools left out of a stop no mark of a tag reaches the client.
+            status, got = srv.post("/v1/chat/completions", dict(body, stop=["[ARGS]"]))
+            assert status == 200 and got["choices"][0]["message"].get("tool_calls") is None and got["choices"][0]["message"]["content"].isascii(), got
+        finally:
+            srv.close()
     # parallel_tool_calls false ends a reply of two calls at the first call's close: one call whole and streamed, the text on /v1/chat ending with the token that closes it.
     vocab = byte + ["".join(byte[b] for b in p.encode()) for p in TWO_CALLS] + ["<|endoftext|>"]
     eos = len(vocab) - 1

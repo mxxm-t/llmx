@@ -43,10 +43,14 @@ def text_rows(seed=SEED):
     return _bf16_values(_uniform(seed, "token_embd", c["out"] * len(VOCAB), 0.5))
 
 
-def mmproj_tensors(seed=SEED):
-    """(name, shape, values) of every mmproj tensor; shapes list the fastest axis first, as GGUF does."""
+def mmproj_tensors(seed=SEED, break_row=None):
+    """(name, shape, values) of every mmproj tensor; shapes list the fastest axis first, as GGUF does.
+    `break_row` is another text model's [IMG_BREAK] row, whose width the adapter then gives, in place of this module's text file's."""
     c = CONFIG
-    D, F, P, O = c["width"], c["mlp"], c["patch"], c["out"]
+    if break_row is None:
+        brk = VOCAB.index("[IMG_BREAK]") * c["out"]
+        break_row = text_rows(seed)[brk:brk + c["out"]]
+    D, F, P, O = c["width"], c["mlp"], c["patch"], len(break_row)
     t = [("v.patch_embd.weight", [P, P, 3, D], 0.25), ("v.pre_ln.weight", [D], None)]
     for i in range(c["blocks"]):
         b = "v.blk.%d." % i
@@ -62,14 +66,13 @@ def mmproj_tensors(seed=SEED):
         # A norm's weight is near one, as a trained one is.
         values = _uniform(seed, name, n, 0.25, 1.0) if amp is None else _uniform(seed, name, n, amp)
         out.append((name, shape, values))
-    rows = text_rows(seed)
-    brk = VOCAB.index("[IMG_BREAK]")
-    out.append(("v.token_embd.img_break", [O], rows[brk * O:(brk + 1) * O]))
+    out.append(("v.token_embd.img_break", [O], break_row))
     return out
 
 
-def write_mmproj(path, seed=SEED):
+def write_mmproj(path, seed=SEED, break_row=None):
     c = CONFIG
+    tensors = mmproj_tensors(seed, break_row)
     meta = {
         "general.architecture": (STRING, "clip"),
         "clip.projector_type": (STRING, "pixtral"),
@@ -82,14 +85,14 @@ def write_mmproj(path, seed=SEED):
         "clip.vision.attention.layer_norm_epsilon": (FLOAT32, c["eps"]),
         "clip.vision.patch_size": (UINT32, c["patch"]),
         "clip.vision.spatial_merge_size": (UINT32, c["merge"]),
-        "clip.vision.projection_dim": (UINT32, c["out"]),
+        "clip.vision.projection_dim": (UINT32, tensors[-1][1][0]),
         "clip.vision.image_size": (UINT32, c["image_size"]),
         "clip.vision.preproc_image_size": (UINT32, c["image_size"]),
         "clip.vision.image_mean": (ARRAY, (FLOAT32, list(MEAN))),
         "clip.vision.image_std": (ARRAY, (FLOAT32, list(STD))),
         "clip.rope.freq_base": (FLOAT32, c["theta"]),
     }
-    write_gguf(path, meta, [(n, s, F32, _pack_f32(v)) for n, s, v in mmproj_tensors(seed)])
+    write_gguf(path, meta, [(n, s, F32, _pack_f32(v)) for n, s, v in tensors])
     return path
 
 

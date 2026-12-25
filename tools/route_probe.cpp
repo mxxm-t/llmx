@@ -30,12 +30,12 @@ static size_t count(const char* value, const char* name) {
 static int probe(int all_argc, const char* const* all_argv) {
     // The options follow the positional arguments; --mmproj and --image take what `llmx logits --chat` takes, the ids then marking each image with one pad id.
     std::vector<const char*> positional;
-    std::string mmproj, image_list;
+    std::string mmproj, image_list, layer_shares;
     size_t kv_tokens = 0;
     infer::LookupStorage lookup_storage = infer::LookupStorage::automatic;
     for (int i = 0; i < all_argc; ++i) {
         const std::string a(all_argv[i]);
-        const bool option = a == "--mmproj" || a == "--image" || a == "--kv-tokens" || a == "--lookup-storage";
+        const bool option = a == "--mmproj" || a == "--image" || a == "--kv-tokens" || a == "--lookup-storage" || a == "--layer-shares";
         if (!option) {
             positional.push_back(all_argv[i]);
             continue;
@@ -47,6 +47,7 @@ static int probe(int all_argc, const char* const* all_argv) {
         const char* value = all_argv[++i];
         if (a == "--mmproj") mmproj = value;
         else if (a == "--image") image_list = value;
+        else if (a == "--layer-shares") layer_shares = value;
         else if (a == "--kv-tokens") kv_tokens = count(value, "--kv-tokens");
         else {
             try {
@@ -60,7 +61,7 @@ static int probe(int all_argc, const char* const* all_argv) {
     const int argc = (int)positional.size();
     const char* const* argv = positional.data();
     if (argc < 6 || argc > 9 || mmproj.empty() != image_list.empty()) {
-        std::fprintf(stderr, "usage: llmx-route-probe MODEL IDS OUTPUT_PREFIX LAST UBATCH [DEVICES [TENSOR_WIDTH [STREAM_LAYERS]]] [--mmproj PATH --image FILES] [--kv-tokens N] [--lookup-storage S]\n"
+        std::fprintf(stderr, "usage: llmx-route-probe MODEL IDS OUTPUT_PREFIX LAST UBATCH [DEVICES [TENSOR_WIDTH [STREAM_LAYERS]]] [--mmproj PATH --image FILES] [--kv-tokens N] [--lookup-storage S] [--layer-shares S]\n"
                              "  writes OUTPUT_PREFIX.txt, the logits rows of the last LAST positions, and OUTPUT_PREFIX.routes, every routed step's picks and router scores\n"
                              "  with STREAM_LAYERS, layers separated by commas, OUTPUT_PREFIX.streams, the residual entering each of those layers\n"
                              "  with --mmproj and --image, the comma-separated images encoded at f32 into the runs of pad ids IDS marks one id each\n");
@@ -70,10 +71,13 @@ static int probe(int all_argc, const char* const* all_argv) {
         const std::string prefix(argv[3]);
         const size_t last = count(argv[4], "LAST");
         infer::PlacementRequest request;
-        request.names = backend::device_specs(argc > 6 ? argv[6] : "cpu");
+        // Each entry is a backend of its own, without the CLI's listed-once rule (backend::device_specs), so `cpu,cpu` runs over two CPU backends.
+        for (const auto& d : core::comma_list(argc > 6 ? argv[6] : "cpu")) request.names.push_back(backend::canonical_device(d));
         request.ubatch = (int)count(argv[5], "UBATCH");
         // On a tensor group the routes are its first member's, whose router every member runs whole.
         request.width = argc > 7 ? count(argv[7], "TENSOR_WIDTH") : 1;
+        if (!layer_shares.empty())
+            for (const auto& share : core::comma_list(layer_shares)) request.shares.push_back((int)count(share.c_str(), "--layer-shares"));
         request.logit_rows = (size_t)request.ubatch;
         request.lookup_storage = lookup_storage;
         request.dtype = backend::Dtype::f32;
@@ -117,6 +121,7 @@ static int probe(int all_argc, const char* const* all_argv) {
             routes.write(reinterpret_cast<const char*>(scores), (std::streamsize)(rows * n_expert * sizeof(float)));
         };
         const auto loaded = infer::load_model(argv[1], backend::make_backends(request.names), request, options, {}, infer::LoadMode::mapped);
+        std::fputs(loaded->plan.c_str(), stderr);
         infer::Model& model = *loaded->model;
         const size_t vocab = model.n_vocab();
         for (uint32_t id : ids)

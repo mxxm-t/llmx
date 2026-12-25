@@ -86,6 +86,8 @@ public:
         ModelPlan p;
         p.role_ids = role_count;
         p.vocab = embedding.shape[1];
+        // The publisher's encoder reads every text of a request as plain text, the assistant's own included.
+        p.literal_text.emplace();
         p.pass = {{token_embd, Part::embed, RoleKind::gather, "token_embd.weight", "", E, p.vocab},
                   {output, Part::head, RoleKind::matrix, "output.weight", "", E, p.vocab},
                   {output_norm, Part::head, RoleKind::norm, "output_norm.weight", "", E},
@@ -183,6 +185,7 @@ public:
         p.partial = size_t(E) + (first_moe >= 0 ? size_t(L) : 0);
         p.residual = size_t(S * E);
         p.embed_copies = size_t(S);
+        p.text_position_images = c.image_id;
         const size_t k = size_t(c.n_expert_used), q = size_t(NH * HD);
         p.slots.assign(slot_count, 0);
         p.slots[0] = size_t(S * E);

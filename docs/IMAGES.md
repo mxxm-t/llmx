@@ -6,7 +6,7 @@ This page shows how, in the terminal and through the server, and what is refused
 
 ## Which models
 
-Image input works with the Qwen 3.5, 3.6 and 3.8 files, Qwen3.8-Flash-Next and Qwen4-35B-A3B (`qwen35`, `qwen35moe` and `qwen4exp`) and with Inkling-2-Mini on the CPU, Vulkan and ROCm, and with DeepSeek-V4.1-Flash's `-vl` files on Vulkan and ROCm ([Models](MODELS.md)).
+Image input works with the Qwen 3.5, 3.6 and 3.8 files, Qwen3.8-Flash-Next and Qwen4-35B-A3B (`qwen35`, `qwen35moe` and `qwen4exp`) and with Inkling-2-Mini on the CPU, Vulkan and ROCm, with Mistral 5 Nano and Flash (Preview, `nemochonk`) on the devices that run their text ([Models](MODELS.md); the check on the published Nano file is on the CPU), and with DeepSeek-V4.1-Flash's `-vl` files on Vulkan and ROCm ([Models](MODELS.md)).
 Download the encoder from the same repository as the text file: it is a GGUF with `mmproj` in its name, such as `mmproj-BF16.gguf`, and it must be the one made for that model.
 Images are PNG or JPEG files.
 
@@ -144,6 +144,21 @@ server: an image of grid 14x20, 70 rows: decoded in 2.7 ms, resized in 2.0 ms, h
 server: an image of 70 rows encoded in 38 pieces, 37.4 ms from its first piece to its rows
 request: 91 prompt tokens (0 reused), 13 generated, 10 ms preparing, 0 ms queued, 83 ms to first token, 233.0 tok/s, 14 steps, 0 verifies, 0 drafted, 0 kept, 3.96 ms a pass, eos
 ```
+
+A picture above about 95 KB is too long for one argument of a Linux command, so give curl the request on its standard input.
+Mistral 5's thinking has no off switch; its template takes `reasoning_effort` `low`, `high` or `max` instead.
+This is Mistral 5 Nano, from `llmx serve NemoChonk-Nano-95B-A7B-Preview-MXFP4_BF16.gguf --mmproj mmproj-NemoChonk-Nano-95B-A7B-Preview-BF16.gguf --device cpu --ctx-size 8192 --no-auth`:
+
+```sh
+base64 -w0 photo-300x200.png | jq -R '{messages: [{role: "user", content: [{type: "image_url", image_url: {url: ("data:image/png;base64," + .)}}, {type: "text", text: "Describe this image in one sentence."}]}], reasoning_effort: "low", max_tokens: 512, temperature: 0}' |
+  curl -s http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/json' -d @- | jq -r '.choices[0].message.content'
+```
+
+```text
+A vibrant checkerboard pattern with a smooth rainbow gradient shifting from magenta and purple through blue and green to yellow.
+```
+
+Run on 2026-12-25 on the CPU, 12 threads of a shared machine: 22 s to the first token of 118 prompt tokens, 96 of them the image's rows, then about 1.5 tokens a second.
 
 A follow-up turn about the same image reuses the conversation past it, as any chat does ([conversation cache](CONVERSATION-CACHE.md)).
 An image URL the server does not fetch is refused:

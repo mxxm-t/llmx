@@ -244,6 +244,7 @@ void plans_fixtures() {
         const std::vector<infer::TensorView> views = views_of(shapes);
         const infer::TensorIndex index(views);
         const infer::ModelPlan p = arch.plan(index);
+    require(p.literal_text && p.literal_text->empty(), "a request's control-token text reads as plain text, none kept");
         require(p.layers.size() == 6 && p.vocab == 272 && p.residual == 3 * 48 && p.state.steps == 3, name + ": the plan's layers, vocabulary, residual or steps are not the file's");
         // A pass picks top_k of at least as many scores a row, so the scores' slot keeps that many where the pool covers fewer positions.
         for (const size_t positions : {1, 4, 5, 6, 64}) {
@@ -352,6 +353,23 @@ void plan_refusals() {
 
 } // namespace
 
+// The plan takes image rows at text positions under the vocabulary's [IMG], and none where the vocabulary has no such token.
+void plans_images() {
+    for (const bool marked : {false, true}) {
+        const Shapes shapes = fixture_tensors(true);
+        gguf::GGUFModel m = model_of(false, shapes);
+        gguf::MetaValue tokens;
+        tokens.vtype = gguf::V_ARRAY;
+        for (const char* t : {"<unk>", "<s>", marked ? "[IMG]" : "[INST]"}) tokens.arr.push_back(text(t));
+        m.kv.push_back({"tokenizer.ggml.tokens", tokens});
+        const infer::nemochonk::Nemochonk arch(infer::nemochonk::read_config(m), 3, {});
+        const std::vector<infer::TensorView> views = views_of(shapes);
+        const infer::ModelPlan p = arch.plan(infer::TensorIndex(views));
+        require(p.text_position_images == (marked ? std::optional<uint32_t>(2) : std::nullopt) && p.image_streams.empty() && !p.parts_join,
+                marked ? "the plan marks image rows with the id of [IMG]" : "a vocabulary without [IMG] plans image rows");
+    }
+}
+
 int main() {
     reads_fixtures();
     every_key_required();
@@ -360,6 +378,7 @@ int main() {
         plans_fixtures();
         plans_drafter();
         plan_refusals();
+        plans_images();
         gguf::GGUFModel m = file(fixture_keys(false));
         m.kv.push_back({"general.architecture", text("nemochonk")});
         require(std::string(infer::architecture_of(m).name) == "nemochonk", "the registry names nemochonk");
@@ -371,6 +390,6 @@ int main() {
         std::cerr << failures << " failures\n";
         return 1;
     }
-    std::cout << "arch-nemochonk: the nano and flash fixtures' keys read, every key required, the assumed values refused, both planned with their steps, drafters and refusals  [ok]\n";
+    std::cout << "arch-nemochonk: the nano and flash fixtures' keys read, every key required, the assumed values refused, both planned with their steps, drafters, image rows and refusals  [ok]\n";
     return 0;
 }

@@ -108,7 +108,7 @@ New:
 - the shortcut read: the MoE reads the streams before the mixer, so the mixer part writes the shortcut row into a slot the feed-forward part reads; when the feed-forward part runs on another device (experts on the host), that row crosses with the residual, which is runtime machinery added in a commit of its own;
 - the `tekken-num3` split: tiktoken-style pieces with digits grouped in threes from the right and no contraction branch, whole pieces before BPE, no NFC, 1000 control tokens;
 - the Pixtral vision tower: 2D rope over patch rows and columns, RMSNorm, SwiGLU, a 2x2 patch merge, `[IMG_BREAK]` after each row and `[IMG_END]`, and the processor's resize;
-- reading a reply's `[TOOL_CALLS]name[ARGS]` calls and `[THINK]` reasoning back; the template itself, its reasoning-effort setting included, renders with the existing renderer as transformers renders it.
+- a reply's `[TOOL_CALLS]name[ARGS]` calls and `[THINK]` reasoning, read by their tokens as mistral_common 1.13.1 reads them (docs/SERVER.md, Tool calls), and control-token text in a request read as plain text, as its encoder does; the template itself, its reasoning-effort setting included, renders with the existing renderer as transformers renders it.
 
 ## 7. Precision and references
 
@@ -154,6 +154,9 @@ python -X utf8 tools/nemochonk_convert.py compare OURS.gguf THEIRS.gguf
 
 The `mmproj` file (projector `pixtral`, BF16) holds a ViT of patch 14, 2048 wide, 30 blocks of 16 heads of 128, RMSNorm (eps 1e-5, weight only), q, k, v and output products without bias, a SwiGLU feed-forward of 6144 and a 2D rope of base 10000 on adjacent pairs, rows on the even frequencies and columns on the odd ones; then the merger's RMSNorm over every patch, `mm.patch_merger` over each token's 2x2 patches (8192 to 2048), and the adapter's `mm.1` (2048 to 3072), the GELU and `mm.2` (3072 to 3072).
 An image of h by w tokens takes h (w + 1) rows, each token row followed by `[IMG_BREAK]` and the last by `[IMG_END]`, both rows of the text model's `token_embd`, at plain text positions; llmx reads them from the text file (`docs/src/model-arch-pixtral_vision.md`).
+The text model takes them at the ids of `[IMG]`, and nothing in it depends on whether a row is an image's ([VISION](VISION.md), section 14).
+An image stays in its own turn, and several images follow one another with nothing between them, as mistral_common 1.13.1 encodes them (tokenizer version 15, special ids 10, 12 and 13).
+Where a message is exactly one text and then one image, mistral_common puts the image first; the file's chat template, which llmx renders, keeps the order given, so such a request sends its image first to get the publisher's prompt, as the CLI's `--image` does.
 
 Preprocessing is mistral_common 1.13.1's `ImageEncoder`: the longest side brought within 1540 pixels, each side ceiled to whole 28-pixel cells, an image Pillow does not open in mode RGB composited onto white, cv2's float32 `INTER_CUBIC` resize and the CLIP mean and std in three F32 steps (`docs/src/image-image.md`).
 An RGB PNG with a tRNS key stays in mode RGB, so mistral_common, and llmx with it, leaves its keyed pixels as they are, where a palette or gray tRNS and an alpha channel are matted.

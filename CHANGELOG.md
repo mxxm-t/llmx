@@ -10,6 +10,8 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 ### Added
 
+- Mistral 5 Nano and Flash read images, with `--mmproj` and their vision encoder file ([Images](docs/IMAGES.md)).
+- `serve` reads Mistral 5's tool calls, and gives its reasoning apart from the reply ([server](docs/SERVER.md#tool-calls)).
 - DeepSeek-V4.1-Flash with most experts on disk replies 1.6 to 1.8 times as fast on a 40 GB host with four MI50s ([figures](docs/STATUS.md)).
 - Qwen3.6-35B-A3B with its experts in host memory (`--cpu-moe --expert-cache 6G`) reads and replies 1.4 times as fast on one MI50 ([figures](docs/STATUS.md)).
 - A long prompt under `--expert-cache` borrows expert slots only while it runs, so replies keep more experts on the card ([MoE offload](docs/MOE-OFFLOAD.md)).

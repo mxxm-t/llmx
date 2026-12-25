@@ -410,6 +410,24 @@ The calls are read in the format the template writes; a block that does not open
 Refused with 400: `tool_choice` `"required"` or one naming a function (they need constrained decoding), or any value but `"auto"` and `"none"`; `parallel_tool_calls` that is not a boolean; tools not in the form above; `function.strict` true; tools for a template that writes no tool calls.
 The formats read are a JSON object or a function with its parameters in `<tool_call>` (the Qwen2.5 and Qwen3 templates, and the Qwen3-Coder and Qwen 3.5 to 3.8 ones), Inkling-2-Mini's JSON object in a call segment after `<|content_invoke_tool_json|>`, whose reasoning segments are the reasoning, and DeepSeek-V4.1-Flash-1214's DSML calls block, one block of invokes with a parameter per argument.
 
+Mistral 5's calls, `[TOOL_CALLS]NAME[ARGS]{...}`, are read too, and its text between `[THINK]` and `[/THINK]` is the reasoning.
+
+One call with Mistral 5 Nano, from `llmx serve NemoChonk-Nano-95B-A7B-Preview-MXFP4_BF16.gguf --device cpu --ctx-size 8192 --no-auth` (`reasoning_effort` is its template's own setting):
+
+```sh
+tools='[{"type":"function","function":{"name":"get_weather","description":"The weather in a city.","parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}}]'
+curl -s http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/json' -d '{"messages":[{"role":"user","content":"What is the weather in Oslo right now? Use the tool."}],"tools":'"$tools"',"reasoning_effort":"low","temperature":0,"max_tokens":512}' | jq -c '.choices[0]'
+```
+
+```json
+{"index":0,"message":{"role":"assistant","reasoning_content":"I should respond to user asking weather Oslo right now use tool. I'll call get_weather city Oslo. Then respond based result. I have tool.","content":null,"tool_calls":[{"id":"call_1798180224_1221411601-475237218-1568268672-2729064773-1_0","type":"function","function":{"name":"get_weather","arguments":"{\"city\": \"Oslo\"}"}}]},"finish_reason":"tool_calls"}
+```
+
+Your program runs the tool, then sends the conversation again with that message and the result, `{"role":"tool","tool_call_id":"call_...","content":"{\"temperature_c\": -4, \"sky\": \"snow\"}"}`, and the same `tools`.
+The reply to that ends with `finish_reason` `stop` and gives -4 degrees C with snow in Oslo; 128 of its 149 prompt tokens were reused.
+
+Run on 2026-12-25, the server started with its `--mmproj` file too, on the CPU, 12 threads of a shared machine, where Nano writes about one token a second; use GPUs for real work ([Models](MODELS.md)).
+
 ## Images
 
 A server started with `--mmproj` reads images in the content parts of messages on `/v1/chat` and `/v1/chat/completions`, and counts them in `/v1/tokenize` (the design is in [VISION](VISION.md)).

@@ -51,7 +51,7 @@ Each type must be one the device runs (Weight types, below).
 
 CUDA is in development for the first four families, `deepseek41` and Mistral 5 Nano ([CUDA](CUDA.md)).
 Every family serves follow-up turns from the [conversation cache](CONVERSATION-CACHE.md).
-Image input (`--mmproj`) works with `qwen35`, `qwen35moe`, `qwen4exp` and Inkling-2-Mini on the CPU, Vulkan and ROCm, and with DeepSeek-V4.1-Flash's `-vl` files on Vulkan and ROCm ([Images](IMAGES.md)).
+Image input (`--mmproj`) works with `qwen35`, `qwen35moe`, `qwen4exp` and Inkling-2-Mini on the CPU, Vulkan and ROCm, with Mistral 5 Nano and Flash where their text runs, the published Nano file measured on the CPU alone so far and a tiny test model on the CPU and through Vulkan on a Radeon VII, and with DeepSeek-V4.1-Flash's `-vl` files on Vulkan and ROCm ([Images](IMAGES.md)).
 
 ## Which file to download
 
@@ -84,6 +84,7 @@ When a model does not fit, use a smaller type, add GPUs to `--device` ([Several 
 - **MiniMax-M3.1-Flash:** Unsloth's files run as published; it has no tensor split (`--tensor-width` above 1 is refused) and no image input.
 - **SenseNova-Loop-9B:** the GGUF files of `sensenova/SenseNova-Loop-9B-GGUF` run on the CPU; its safetensors directory does not load.
 - **Mistral 5 Nano and Flash (Preview):** ggml-org's MXFP4 files run: Nano's one file (`ggml-org/NemoChonk-Nano-95B-A7B-Preview-GGUF`) on the CPU and ROCm, and Flash's three shards (`ggml-org/NemoChonk-Flash-422B-A24B-Preview-GGUF`) on the CPU.
+  `serve` reads their tool calls and their reasoning ([SERVER](SERVER.md), Tool calls).
   Nano's file carries an MTP block, which drafts under `--drafter embedded` ([Faster replies](FASTER-REPLIES.md)).
   On Vulkan, Nano's file runs over four MI50s with the same greedy text as on ROCm, but far slower, and it is not yet held to its reference there.
 

@@ -1010,7 +1010,7 @@ int cmd_chat(const std::string& model_path, const std::string& system, const inf
         const size_t fed = (size_t)model.n_tokens() - cached_ids.size();
         cached_ids.insert(cached_ids.end(), reply.begin(), reply.begin() + fed);
 
-        messages.push_back(format.assistant(tok.decode(reply)));
+        messages.push_back(format.assistant(tok, reply));
     }
     return 0;
 }

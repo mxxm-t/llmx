@@ -1,6 +1,6 @@
 """The file-exact nemochonk reference: tools/nemochonk_reference.py's F32 model on a GGUF's stored weights, one block's weights in memory at a time.
 
-    python -X utf8 tools/nemochonk_file_reference.py run --gguf FILE.gguf --ids IDS.json --output-dir OUT [--routes DIR] [--threads N]
+    python -X utf8 tools/nemochonk_file_reference.py run --gguf FILE.gguf --ids IDS.json --output-dir OUT [--routes DIR] [--threads N] [--image-rows ROW=FILE]
     python -X utf8 tools/nemochonk_file_reference.py margin --gguf FILE.gguf --ids IDS.json --routes DIR [--threads N]
     python -X utf8 tools/nemochonk_file_reference.py compare --output-dir OUT --name NAME --llmx LOGITS.txt
     python -X utf8 tools/nemochonk_file_reference.py selftest
@@ -8,6 +8,7 @@
 The released model does not fit a host at F32, so each block's tensors are decoded by tests/spec_decode.py just before every row runs through it, and a routed expert only when a token picks it.
 IDS.json maps row names to token ids; run writes OUT/NAME.json for each row: per position the top 20 logits, the log-sum-exp, the next id's NLL and the SHA-256 of the F32 row.
 OUT/hf-NAME.npy holds the F32 logits of its last WINDOW positions.
+--image-rows gives a row whose ids hold images, the publisher's ids with [IMG_BREAK] and [IMG_END], the F32 rows of tools/pixtral_vision_reference.py in their place.
 With --routes, run reads DIR/NAME.routes from llmx-route-probe and takes llmx's pick wherever the reference's own scores cannot order the experts the two picks differ in, within MARGIN_ULPS of the file's bias space (tools/minimax_file_reference.py, RouteFollower).
 margin follows every llmx pick and prints the router's largest score deviation from llmx's in ulps, the measurement MARGIN_ULPS is frozen from; compare holds llmx-route-probe's rows to the run's at the file-exact bounds.
 selftest writes the tiny fixture's file and holds the layered run to the whole forward on the same tensors, bit for bit.
@@ -23,6 +24,8 @@ from pathlib import Path
 import sys
 import tempfile
 import time
+
+import numpy as np
 
 TOOLS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TOOLS.parent / "tests"))
@@ -122,9 +125,19 @@ def witness_sparse(model):
     model.mqa = mqa
 
 
-def layered(model, rows, followers=None):
-    """Each row's logits and final hidden rows, every row through a block before the next block is read; `followers` gives a row's RouteFollower."""
-    streams = {name: model.embed(ids) for name, ids in rows.items()}
+def with_images(model, ids, encoded):
+    """The embeddings of a prompt whose images' ids are the publisher's, `encoded` holding their rows in order, the break and end rows too (tools/pixtral_vision_reference.py's output)."""
+    at = [i for i, t in enumerate(ids) if t in (fixture.IMG, fixture.IMG_BREAK, fixture.IMG_END)]
+    if len(at) != len(encoded):
+        raise SystemExit("the ids mark %d image rows and %d were given" % (len(at), len(encoded)))
+    out = model.w["token_embd.weight"][model.torch.tensor(ids)].clone()
+    out[at] = encoded
+    return out
+
+
+def layered(model, rows, followers=None, images=None):
+    """Each row's logits and final hidden rows, every row through a block before the next block is read; `followers` gives a row's RouteFollower and `images` its images' rows."""
+    streams = {name: model.embed(with_images(model, ids, images[name]) if name in (images or {}) else ids) for name, ids in rows.items()}
     traces = {name: reference.Trace() for name in rows}
     for trace in traces.values():
         trace.sparse = {"rows": 0, "dense_move": 0.0}
@@ -166,8 +179,11 @@ def followed_run(args, margin_ulps=None):
         space = config["router_bias_space"]
         margin_ulps = MARGIN_ULPS[space] if margin_ulps is None else margin_ulps
         followers = {name: RouteFollower(torch, read_routes(Path(args.routes) / (name + ".routes")), margin_ulps, ROUTE_EPS, model.scale, space) for name in rows}
+    images = {name: torch.from_numpy(np.fromfile(path, np.float32).reshape(-1, config["dim"])) for name, path in (item.split("=", 1) for item in args.image_rows or [])}
+    if set(images) - set(rows):
+        raise SystemExit("--image-rows names no row of --ids: %s" % sorted(set(images) - set(rows)))
     with torch.no_grad():
-        outputs, traces = layered(model, rows, followers)
+        outputs, traces = layered(model, rows, followers, images)
     return torch, rows, outputs, traces, followers or {}
 
 
@@ -192,7 +208,6 @@ def run(args):
 def npy_bytes(tensor):
     """`tensor`'s F32 rows as a .npy file, which compare reads."""
     import io
-    import numpy as np
     buffer = io.BytesIO()
     np.save(buffer, tensor.contiguous().numpy().astype(np.float32, copy=False))
     return buffer.getvalue()
@@ -284,11 +299,13 @@ def main(argv=None):
     make.add_argument("--output-dir", required=True)
     make.add_argument("--routes", help="directory of llmx-route-probe's NAME.routes")
     make.add_argument("--threads", type=int, default=8)
+    make.add_argument("--image-rows", action="append", metavar="ROW=FILE", help="the F32 rows of a row's images as tools/pixtral_vision_reference.py writes them, for every [IMG], [IMG_BREAK] and [IMG_END] of its ids")
     size = sub.add_parser("margin")
     size.add_argument("--gguf", required=True)
     size.add_argument("--ids", required=True, help="JSON object of row names to token ids")
     size.add_argument("--routes", required=True, help="directory of llmx-route-probe's NAME.routes")
     size.add_argument("--threads", type=int, default=8)
+    size.add_argument("--image-rows", action="append", metavar="ROW=FILE", help=argparse.SUPPRESS)
     check = sub.add_parser("compare")
     check.add_argument("--output-dir", required=True)
     check.add_argument("--name", required=True)

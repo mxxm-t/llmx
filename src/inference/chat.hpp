@@ -1,5 +1,6 @@
 #pragma once
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <map>
@@ -86,26 +87,41 @@ inline const Segments& tagged_segments() {
     return s;
 }
 
+// The byte ChatFormat::tag has written before the text of a reply's tag token; UTF-8 has no such byte, so text merely spelled like a tag carries none.
+inline constexpr char kTagToken = '\xff';
+
+// The tags, tokens of their own, that set off a reply's reasoning, between `think` and `think_end`, and a call, as `call`, its name, `args` and its arguments (docs/src/inference-chat.md).
+struct Brackets {
+    std::string think, think_end, call, args;
+    std::array<const std::string*, 4> all() const { return { &think, &think_end, &call, &args }; }
+};
+inline const Brackets& bracket_tags() {
+    static const std::string token(1, kTagToken);
+    static const Brackets b{ token + "[THINK]", token + "[/THINK]", token + "[TOOL_CALLS]", token + "[ARGS]" };
+    return b;
+}
+
 // A reply split into reasoning and content as it arrives in pieces: the reasoning is the text inside <think> up to the first </think>, the content the rest, newlines around the reasoning dropped as assistant_turn drops them.
-// The <think> is open from the start when the template opened it (`opened`, see opens_reasoning) or when the reply begins with it, any other reply all content; under `segments` it splits by segment instead (docs/src/inference-chat.md).
+// The <think> is open from the start when the template opened it (`opened`, see opens_reasoning) or when the reply begins with it, any other reply all content; `segments` or `brackets` split it by their tags instead.
 class ReplySplit {
 public:
     struct Parts {
         std::string reasoning, content;
     };
-    ReplySplit(bool opened, const Segments* segments)
-        : segments_(segments), state_(segments ? State::between : opened ? State::reasoning : State::start) {}
+    ReplySplit(bool opened, const Segments* segments, const Brackets* brackets = nullptr)
+        : segments_(segments), brackets_(brackets), state_(segments || brackets ? State::between : opened ? State::reasoning : State::start) {}
 
     Parts feed(const std::string& piece) {
         Parts out;
         if (segments_) segment(out, piece, false);
+        else if (brackets_) bracket(out, piece, false);
         else take(out, piece);
         return out;
     }
     Parts finish() {
         Parts out;
-        if (segments_) {
-            segment(out, std::string(), true);
+        if (segments_ || brackets_) {
+            segments_ ? segment(out, std::string(), true) : bracket(out, std::string(), true);
             return out;
         }
         if (state_ == State::start) out.content += held_;
@@ -113,15 +129,16 @@ public:
         held_.clear();
         return out;
     }
-    // Whether the reply has reasoning: the template opened it, the reply opened it itself, or it wrote a reasoning segment.
-    bool reasoned() const { return segments_ ? segment_reasoned_ : state_ == State::reasoning || state_ == State::reply; }
+    // Whether the reply has reasoning: the template opened it, the reply opened it itself, or it wrote reasoning in its segments or brackets.
+    bool reasoned() const { return segments_ || brackets_ ? tag_reasoned_ : state_ == State::reasoning || state_ == State::reply; }
 
 private:
     enum class State { start, reasoning, reply, plain, between, head, call };
     const Segments* segments_;
+    const Brackets* brackets_;
     State state_;
     std::string held_;
-    bool reasoning_started_ = false, reply_started_ = false, segment_reasoned_ = false;
+    bool reasoning_started_ = false, reply_started_ = false, tag_reasoned_ = false, called_ = false;
 
     // Segments: `between` outside one, `head` after its open tag until its content tag, then `reasoning`, `reply` or `call` up to its close.
     void segment(Parts& out, const std::string& piece, bool last) {
@@ -151,7 +168,7 @@ private:
                     continue;
                 }
                 if (tag == &s.call) out.content += s.open + held_.substr(0, at + tag->size());
-                segment_reasoned_ |= tag == &s.reasoning;
+                tag_reasoned_ |= tag == &s.reasoning;
                 state_ = tag == &s.reasoning ? State::reasoning : tag == &s.text ? State::reply : State::call;
                 held_.erase(0, at + tag->size());
                 continue;
@@ -163,6 +180,37 @@ private:
             held_.erase(0, at != std::string::npos ? at + s.close.size() : cut);
             if (at == std::string::npos) return;
             state_ = State::between;
+        }
+    }
+
+    // Brackets: `reasoning` from a think token to its closing one or a call's, `between` elsewhere, where a call's tokens stay for ToolCallSplit; a tag token out of place is its text.
+    // From the first call on a think token is dropped, as the publisher's reader has it, so one inside a call's arguments does not cut them.
+    void bracket(Parts& out, const std::string& piece, bool last) {
+        held_ += piece;
+        for (;;) {
+            const size_t at = std::min(held_.find(kTagToken), held_.size());
+            (state_ == State::reasoning ? out.reasoning : out.content) += held_.substr(0, at);
+            held_.erase(0, at);
+            if (held_.empty()) return;
+            const std::string* tag = nullptr;
+            for (const std::string* t : brackets_->all()) {
+                if (!last && held_.size() < t->size() && t->compare(0, held_.size(), held_) == 0) return;
+                if (held_.compare(0, t->size(), *t) == 0) tag = t;
+            }
+            if (tag == &brackets_->call || (tag == &brackets_->args && state_ == State::between)) {
+                out.content += *tag;
+                held_.erase(0, tag->size());
+                state_ = State::between;
+                called_ |= tag == &brackets_->call;
+            } else if (called_ && (tag == &brackets_->think || tag == &brackets_->think_end)) {
+                held_.erase(0, tag->size());
+            } else if (tag == (state_ == State::reasoning ? &brackets_->think_end : &brackets_->think)) {
+                held_.erase(0, tag->size());
+                state_ = state_ == State::reasoning ? State::between : State::reasoning;
+                tag_reasoned_ = true;
+            } else {
+                held_.erase(0, 1);
+            }
         }
     }
 
@@ -210,7 +258,7 @@ private:
             held_.erase(0, cut);
             return;
         }
-        default:  // the segment states, which segment() alone reaches
+        default:  // the states segment() and bracket() alone reach
             return;
         }
     }
@@ -231,8 +279,8 @@ private:
     }
 };
 
-// The tool-call format a chat template writes, read from its text: a JSON object or a function in <tool_call>, a JSON object in a call segment (Segments), a DSML calls block (Dsml), or none (docs/SERVER.md, Tool calls).
-enum class ToolFormat { none, json, xml, segment, dsml };
+// The tool-call format a chat template writes, read from its text: JSON or a function in <tool_call>, a call segment (Segments), a DSML calls block (Dsml), a bracket call (Brackets), or none (docs/SERVER.md, Tool calls).
+enum class ToolFormat { none, json, xml, segment, dsml, bracket };
 
 // DeepSeek-V4.1's DSML tags, each "<" or "</" with the marker U+FF5C DSML U+FF5C and a spaced name, as its encoding.py writes them: one calls block holding an invoke per call and a parameter per argument.
 struct Dsml {
@@ -330,8 +378,8 @@ public:
     // With `single`, one call a reply (parallel_tool_calls false): the reply ends at the first call's close, and nothing after it is read.
     ToolCallSplit(ToolFormat format, ToolTypes typed, bool single)
         : format_(format), typed_(std::move(typed)), single_(single),
-          open_tag_(format == ToolFormat::segment ? tagged_segments().open : format == ToolFormat::dsml ? dsml_tags().calls : "<tool_call>"),
-          close_tag_(format == ToolFormat::segment ? tagged_segments().close : format == ToolFormat::dsml ? dsml_tags().calls_end : "</tool_call>") {}
+          open_tag_(format == ToolFormat::segment ? tagged_segments().open : format == ToolFormat::dsml ? dsml_tags().calls : format == ToolFormat::bracket ? bracket_tags().call : "<tool_call>"),
+          close_tag_(format == ToolFormat::segment ? tagged_segments().close : format == ToolFormat::dsml ? dsml_tags().calls_end : format == ToolFormat::bracket ? bracket_tags().call : "</tool_call>") {}
 
     Parts feed(const std::string& piece) {
         Parts out;
@@ -352,7 +400,7 @@ public:
     bool done() const { return state_ == State::done; }
 
 private:
-    enum class State { text, head, json_args, xml_params, xml_close, dsml_calls, dsml_params, done };
+    enum class State { text, head, json_args, xml_params, xml_close, dsml_calls, dsml_params, bracket_args, done };
     ToolFormat format_;
     ToolTypes typed_;
     bool single_;
@@ -361,6 +409,9 @@ private:
     std::string buf_, space_, name_;
     size_t calls_ = 0, params_ = 0;
     bool after_call_ = false;
+    // Where a bracket call's arguments stand in their JSON: the objects and arrays open, and whether inside a string and after its backslash.
+    size_t depth_ = 0;
+    bool quoted_ = false, escaped_ = false;
 
     static bool space(char c) { return c == ' ' || c == '\n' || c == '\r' || c == '\t'; }
     static bool starts(const std::string& s, const std::string& with) { return s.compare(0, with.size(), with) == 0; }
@@ -375,6 +426,7 @@ private:
             s.erase(0, i);
             after_call_ = s.empty();
         }
+        if (format_ == ToolFormat::bracket) s.erase(std::remove(s.begin(), s.end(), kTagToken), s.end());
         out.content += s;
     }
     void arguments(Parts& out, const std::string& s) {
@@ -387,6 +439,8 @@ private:
         out.calls.push_back({calls_++, std::move(name), std::string()});
         space_.clear();
         params_ = 0;
+        depth_ = 0;
+        quoted_ = escaped_ = false;
     }
     void end() {
         state_ = single_ ? State::done : State::text;
@@ -445,6 +499,18 @@ private:
         used = quote + 2;
         return 1;
     }
+    // Takes the next byte of a bracket call's arguments; returns whether it closes the object or array they are.
+    bool closes(char c) {
+        if (quoted_) {
+            if (escaped_) escaped_ = false;
+            else if (c == '\\') escaped_ = true;
+            else quoted_ = c != '"';
+            return false;
+        }
+        if (c == '"') quoted_ = true;
+        if (c == '{' || c == '[') ++depth_;
+        return (c == '}' || c == ']') && depth_ > 0 && --depth_ == 0;
+    }
     // A parameter's value as JSON, as its ToolValue gives it.
     std::string value(const std::string& key, const std::string& v) const {
         ToolValue kind = ToolValue::structured;
@@ -480,7 +546,7 @@ private:
                 if (at != std::string::npos) {
                     std::string before = buf_.substr(0, at);
                     const size_t kept = before.size();
-                    trim_end(before);
+                    if (format_ != ToolFormat::bracket) trim_end(before);
                     space_ = buf_.substr(before.size(), kept - before.size());
                     text(out, before);
                     buf_.erase(0, at + open_tag.size());
@@ -488,7 +554,7 @@ private:
                     continue;
                 }
                 size_t cut = last ? buf_.size() : buf_.size() - partial_tag(buf_, open_tag);
-                if (!last)
+                if (!last && format_ != ToolFormat::bracket)
                     while (cut > 0 && space(buf_[cut - 1])) --cut;
                 text(out, buf_.substr(0, cut));
                 buf_.erase(0, cut);
@@ -509,6 +575,21 @@ private:
                     else if (buf_.compare(lt, n, tag, 0, n) != 0) r = -1;
                     else if (n < tag.size()) r = 0;
                     else if ((r = json_head(buf_.substr(lt + n), "\"args\"", name, used)) == 1) used += lt + n;
+                } else if (format_ == ToolFormat::bracket) {
+                    // The name runs to the arguments' token, the first tag after the call's.
+                    const std::string& tag = bracket_tags().args;
+                    const size_t at = buf_.find(kTagToken);
+                    const size_t n = at == std::string::npos ? 0 : std::min(tag.size(), buf_.size() - at);
+                    if (n == 0) r = 0;
+                    else if (buf_.compare(at, n, tag, 0, n) == 0) r = n < tag.size() ? 0 : 1;
+                    if (r == 1) {
+                        size_t b = 0;
+                        while (b < at && space(buf_[b])) ++b;
+                        name = buf_.substr(b, at - b);
+                        trim_end(name);
+                        used = at + n;
+                        if (name.empty()) r = -1;
+                    }
                 } else if (format_ == ToolFormat::dsml) {
                     size_t i = 0;
                     while (i < buf_.size() && space(buf_[i])) ++i;
@@ -533,7 +614,7 @@ private:
                 if (r == 0) return;
                 start(out, name);
                 buf_.erase(0, used);
-                state_ = format_ == ToolFormat::xml ? State::xml_params : format_ == ToolFormat::dsml ? State::dsml_params : State::json_args;
+                state_ = format_ == ToolFormat::xml ? State::xml_params : format_ == ToolFormat::dsml ? State::dsml_params : format_ == ToolFormat::bracket ? State::bracket_args : State::json_args;
                 continue;
             }
             if (state_ == State::dsml_calls || state_ == State::dsml_params) {
@@ -591,6 +672,18 @@ private:
                 // Text the format has no place for inside the block is passed over, up to the next tag.
                 const size_t next = buf_.find('<', 1);
                 buf_.erase(0, next == std::string::npos ? buf_.size() : next);
+                continue;
+            }
+            if (state_ == State::bracket_args) {
+                // The arguments end where their object closes or the next call begins.
+                size_t n = 0;
+                bool closed = false;
+                while (n < buf_.size() && buf_[n] != kTagToken && !closed) closed = closes(buf_[n++]);
+                arguments(out, buf_.substr(0, n));
+                buf_.erase(0, n);
+                if (closed || starts(buf_, close_tag) || (last && buf_.empty())) { end(); continue; }
+                if (!last && close_tag.compare(0, buf_.size(), buf_) == 0) return;
+                buf_.erase(0, 1);
                 continue;
             }
             if (state_ == State::json_args) {
@@ -853,7 +946,7 @@ struct ChatFormat {
     std::string bos, eos;
     // Whether an assistant turn is kept split at </think>: the template reads `reasoning_content` and does not split a reply at </think> itself.
     bool split_turns = false;
-    // The tool-call format the template writes: function where its text holds `<function=`, JSON where it holds `<tool_call>`, DSML where it holds its calls and invoke tags, segment where it writes segments and their call tag.
+    // The tool-call format the template writes: function where its text holds `<function=`, JSON where it holds `<tool_call>`, else DSML, segment or bracket by their tags (docs/src/inference-chat.md).
     ToolFormat tool_format = ToolFormat::none;
     // Whether the template reads a variable `reasoning_effort`, as some templates choose their reasoning's length by it.
     bool reasoning_effort = false;
@@ -863,37 +956,75 @@ struct ChatFormat {
     std::shared_ptr<const LiteralText> literal;
     // The segment grammar the replies are written in, where the template writes one; null for replies of text and <think>.
     const Segments* segments = nullptr;
+    // The tag tokens the replies set their reasoning and calls off with, where the template writes them; null for replies of text and <think>.
+    const Brackets* brackets = nullptr;
 
-    // Raw segment replies carry reasoning, text and calls. A compatible client's segment content is already decoded and stays literal.
-    Message assistant(const std::string& text, bool raw_segments = true) const {
-        if (segments) {
-            if (!raw_segments) return Message{ "assistant", text, std::nullopt };
-            ReplySplit split(false, segments);
-            const ReplySplit::Parts a = split.feed(text), b = split.finish();
-            Message m{ "assistant", a.content + b.content, std::nullopt };
-            if (split.reasoned()) m.reasoning_content = a.reasoning + b.reasoning;
-            if (tool_format != ToolFormat::segment) return m;
-            ToolCallSplit calls(tool_format, {}, false);
-            const ToolCallSplit::Parts c = calls.feed(m.content), d = calls.finish();
-            std::vector<ToolCall> found;
-            gather_calls(found, c.calls);
-            gather_calls(found, d.calls);
+    // The split of a reply after a prompt that leaves it inside open reasoning, or not (`opened`).
+    ReplySplit split(bool opened) const { return ReplySplit(opened, segments, brackets); }
+    // Whether a reply's token is a tag under `brackets`, a call's only with `calls`; its text then takes kTagToken before it on its way to a split.
+    bool tag(const bpe::Tokenizer& tok, uint32_t id, bool calls) const {
+        if (!brackets) return false;
+        const std::string& text = tok.vocab.at(id);
+        for (const std::string* t : brackets->all())
+            if (t->compare(1, std::string::npos, text) == 0) return (calls && tool_format == ToolFormat::bracket) || t == &brackets->think || t == &brackets->think_end;
+        return false;
+    }
+    // A reply's text from a client, which has lost its tokens, with every tag it spells taken as the token.
+    std::string tagged(const std::string& text) const {
+        if (!brackets) return text;
+        std::string out;
+        for (size_t i = 0; i < text.size(); ++i) {
+            for (const std::string* t : brackets->all())
+                if (text.compare(i, t->size() - 1, *t, 1, std::string::npos) == 0 && (tool_format == ToolFormat::bracket || t == &brackets->think || t == &brackets->think_end)) out += kTagToken;
+            out += text[i];
+        }
+        return out;
+    }
+
+    // The turn a reply's own ids make.
+    Message assistant(const bpe::Tokenizer& tok, const std::vector<uint32_t>& reply) const {
+        if (!brackets) return assistant(tok.decode(reply));
+        std::string text;
+        for (uint32_t id : reply) text += (tag(tok, id, true) ? std::string(1, kTagToken) : std::string()) + tok.decode({ id });
+        return tagged_turn(text);
+    }
+    // Raw replies under segments or brackets carry reasoning, text and calls. A compatible client's content is already decoded and stays literal.
+    Message assistant(const std::string& text, bool raw = true) const {
+        if (segments || brackets) return raw ? tagged_turn(tagged(text)) : Message{ "assistant", text, std::nullopt };
+        if (split_turns) return assistant_turn(text);
+        return Message{ "assistant", text, std::nullopt };
+    }
+    // The turn of a reply written under segments, or under brackets with its tags' tokens marked.
+    Message tagged_turn(const std::string& text) const {
+        ReplySplit split = this->split(false);
+        const ReplySplit::Parts a = split.feed(text), b = split.finish();
+        Message m{ "assistant", a.content + b.content, std::nullopt };
+        if (split.reasoned()) m.reasoning_content = a.reasoning + b.reasoning;
+        if (tool_format != ToolFormat::segment && tool_format != ToolFormat::bracket) return m;
+        ToolCallSplit calls(tool_format, {}, false);
+        const ToolCallSplit::Parts c = calls.feed(m.content), d = calls.finish();
+        std::vector<ToolCall> found;
+        gather_calls(found, c.calls);
+        gather_calls(found, d.calls);
+        // A call segment whose arguments are no object stays text; a bracket template writes any arguments back as they are.
+        if (!brackets)
             for (const ToolCall& call : found) {
                 try { if (!jmini::parse(call.arguments.str).isObject()) return m; }
                 catch (const std::runtime_error&) { return m; }
             }
-            m.content = c.content + d.content;
-            m.tool_calls = std::move(found);
-            return m;
-        }
-        if (split_turns) return assistant_turn(text);
-        return Message{ "assistant", text, std::nullopt };
+        m.content = c.content + d.content;
+        m.tool_calls = std::move(found);
+        return m;
     }
-    // Whether a prompt leaves the reply inside open reasoning (opens_reasoning); never under segments, where the reply opens its own.
-    bool opens_reasoning(const std::string& prompt) const { return !segments && chat::opens_reasoning(prompt); }
+    // Whether a prompt leaves the reply inside open reasoning (opens_reasoning); never under segments or brackets, where the reply opens its own.
+    bool opens_reasoning(const std::string& prompt) const { return !segments && !brackets && chat::opens_reasoning(prompt); }
     // Whether a reply still being written may yet change how its turn renders before more of it settles, so a next turn is not predicted from it.
-    // Inside an open <think>; under segments, anywhere but an open text segment, since a closed one may be followed by any other.
+    // Inside an open <think>; under segments, anywhere but an open text segment, since any other may follow a closed one; under brackets, before any text and in open reasoning.
     bool reply_unsettled(bool opened, const std::string& text) const {
+        if (brackets) {
+            const size_t think = text.rfind(brackets->think);
+            return text.empty() || (think != std::string::npos && text.find(brackets->think_end, think) == std::string::npos && text.find(brackets->call, think) == std::string::npos);
+        }
         if (!segments) return (opened || text.find("<think>") != std::string::npos) && text.find("</think>") == std::string::npos;
         const size_t at = text.rfind(segments->open);
         if (at == std::string::npos) return true;
@@ -944,6 +1075,12 @@ inline ChatFormat chat_format(const std::string& source, std::string bos, std::s
     if (f.program && f.program->writes(s.open) && f.program->writes(s.reasoning)) {
         f.segments = &s;
         if (f.tool_format == ToolFormat::none && f.program->writes(s.call)) f.tool_format = ToolFormat::segment;
+    }
+    const Brackets& b = bracket_tags();
+    const auto writes = [&](const std::string& tag) { return f.program->writes(tag.substr(1)); };
+    if (f.program && !f.segments && f.tool_format == ToolFormat::none) {
+        if (writes(b.call) && writes(b.args) && !f.program->writes("[CALL_ID]")) f.tool_format = ToolFormat::bracket;
+        if (f.tool_format == ToolFormat::bracket || (writes(b.think) && writes(b.think_end))) f.brackets = &b;
     }
     f.reasoning_effort = f.program && f.program->reads_variable("reasoning_effort");
     f.bos = std::move(bos);
@@ -1007,10 +1144,10 @@ inline bool reasoning_sent_back(const std::vector<Message>& messages) {
 }
 
 // The turn a compatible client sends back for a reply `text`: its content, its reasoning where `reasoning` says it comes back, and with a tool format its calls, one at most with `single`.
-// `open`, where given, is set when the text ends inside a call, whose arguments are not yet whole.
+// `open`, where given, is set when the text ends inside a call, whose arguments are not yet whole; under brackets the text's tags are marked (ChatFormat::tag).
 inline Message reply_message(const ChatFormat& format, bool opened, ToolFormat tools, const ToolTypes& typed, bool single, const std::string& text, bool reasoning,
                              bool* open = nullptr) {
-    ReplySplit split(opened, format.segments);
+    ReplySplit split = format.split(opened);
     const ReplySplit::Parts parts = split.feed(text), last = split.finish();
     // The reasoning goes back as a client sends it, in reasoning_content, which only a template that reads that field renders.
     const bool kept = reasoning && split.reasoned() && format.program && format.program->reads("reasoning_content");

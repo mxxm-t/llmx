@@ -126,10 +126,10 @@ struct GGUFModel {
     std::map<size_t, Composite> composites;
 
     // Drop the tensor bytes, keeping the metadata and the tensor table, for a caller whose model no longer reads them in place, which is any model whose every weight a copying backend took.
-    // tensor_data is invalid afterwards.
+    // A file's tensors keep their place in it (span), as before map_payload; tensor_data of a model built in memory is invalid afterwards.
     void release_payload() {
         std::vector<uint8_t>().swap(blob);
-        segments.clear();
+        for (Segment& s : segments) s.file.reset();
     }
 
     // The extent `offsets` address, whichever holds the tensor bytes.

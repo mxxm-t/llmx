@@ -322,6 +322,32 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** the four rows, for which no fault of llmx is found and no bound is changed; the project owner's decision whether a rounding-only op's reference error is its worst over a fixed list of F32 orders; the commands in docs/TESTS.md once the reference tool's calibration, scorer and op replay land.
 - **Gotchas:** a flip found by pushing an input by 1e-5 relative is within reach of almost every attention row over its bound, so a row is excused only when the op meets its bound with llmx's own codes forced; a compiler change alone moves llmx's largest logit error from 4.89 to 3.28.
 
+### Mistral 5 reads images (2026-12-25, branch nemotools/stack on the landing stack, issue 2519)
+
+- **Goal:** the `nemochonk` text model takes the Pixtral tower's rows, held to the reference over whole prompts with images.
+- **Done:** `ModelPlan::text_position_images` under the vocabulary's `[IMG]` ([VISION](VISION.md), section 14); the reference's prompts with images (`tools/nemochonk_reference.py --images`), whose ids equal mistral_common 1.13.1's; the `nemochonk` component's image checks; `--image-rows` in the file reference.
+  The server finds each image's run by its rows (`Api::render_starts`), so two images side by side stay two for reuse and for a cut to the context; before, a follow-up of such a turn reused nothing.
+  The component also runs the image prompts over two CPU backends as a layer split, as a tensor group of two and as two stages of groups, held to the same bounds.
+  On the published Nano file on the CPU at f32, one question about `photo-300x200.png` (122 positions) is within 3.35e-3 of the file reference's logits, its top-1 at 122 of 122, and the reply's first 48 tokens, still reasoning, describe the picture rightly.
+  A model on device backends alone had dropped where its tensors lie in the file, so the encoder's break rows could not be read and every Mistral 5 image was refused on a card; `GGUFModel::release_payload` now keeps the places (found on a Radeon VII through Vulkan, CTest `gguf-shards`).
+  On the Radeon VII through Vulkan the `nemochonk` (its image checks included), `image`, `vision` and `chat` components pass on the tiny files; the Nano file has not run on a card.
+  The CPU suite passes on Linux (57 components, `baseline` skipped without its model).
+  The published Nano file describes the same photo rightly through `serve` on the CPU ([IMAGES](IMAGES.md), Through the server).
+- **Left:** int8 and f16 on MI50s, the same question with its error against the reference; the drafter's acceptance after an image.
+- **Gotchas:** the MTP block reads `[IMG]`'s embedding at every image row, and the file's template keeps a text before its image where mistral_common puts the image first ([NEMOCHONK](NEMOCHONK.md), The vision tower).
+  A plan with `text_position_images` never feeds picked ids on the device (`passes.hpp`, `history.hpp`), so a later `embeds_fed` for Nano would be off for every file; the condition should then ask whether the sequence holds images.
+
+### Mistral 5 tool calls and reasoning in serve (2026-12-25, branch nemotools/stack on the landing stack, issue 2520)
+
+- **Goal:** `serve` takes tools for Mistral 5, reads its calls, and gives its reasoning apart from the reply.
+- **Done:** `ToolFormat::bracket` and `chat::Brackets` in `src/inference/chat.hpp`, chosen from the template's text; tags are read by token, and a request's control-token text is plain (`ModelPlan::literal_text`), both as mistral_common 1.13.1 does. The template's renders equal its encoder's text on the ten conversations compared.
+  A think token after a reply's first call is dropped, as mistral_common drops it, and a template that splits a message at `[/THINK]` answers 400 to a request holding that text (docs/SERVER.md).
+  Beside a picture, an `[IMG]` typed in the question, in a call and in its result reads as text (component `nemochonk`).
+  The whole `server` component passes on the Radeon VII through Vulkan, its three checks that send signals skipped on Windows.
+  The published Nano file calls a tool through `serve` on the CPU and answers from its result ([API](API.md), Tool calls).
+- **Left:** the same tool call and the server component on MI50s.
+- **Gotchas:** on `/v1/chat` a client's text has lost its tokens, so a tag it spells is read as the tag; mistral_common asks for call ids of nine letters or digits, which the template does not render, so llmx keeps its own ids.
+
 ### Mistral 5 (nemochonk) on Vulkan (2026-12-19, branch feat/mistral5-vulkan on main 7ca86c23b)
 
 - **Goal:** run the four `nemochonk` ops (`Op::delta_product`, `Op::norm_gate_first`, `Op::clamped_relu_sq`, `Op::logit_bias_routing`) and `KVView::first` masking in `indexer_scores` and `sparse_attention` on the Vulkan backend while keeping all 449 existing `main` SPIR-V modules byte-identical and recording the Qwen4 QSA MTP (`draft_first = 1`) move onto the `_first` sparse builds (issue 1839, [NEMOCHONK](NEMOCHONK.md)).
@@ -491,7 +517,6 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   1. The real file: llmx's CPU F32 path against the layered reference on the MXFP4 file is done (step 6 above); left are a second opinion from another runtime and the MTP drafter's acceptance on the file.
   2. Devices, ROCm first and then Vulkan: the new ops, device identity against the CPU and speed, and the drafter's start at position 1 in the device `indexer_scores` and `sparse_attention`; the device skip in `tests/data/expected_skips.txt` goes with it.
   3. The template's tool calls (`[TOOL_CALLS]name[ARGS]{...}`, tool format `none` today) and its reasoning (`[THINK]...[/THINK]`) read back from a reply, with the server's reasoning split; and the BOS: the file sets `tokenizer.ggml.add_bos_token`, which llmx does not read, so a raw prompt starts without `<s>` while the template writes it.
-  The Pixtral tower's image rows on the text model.
 - **Gates:** the landing commit on main f2a961323 differs from the gated build 6f38b904d in tests, docs and one CPU change: `tools/gen_baseline.py` writes the nemochonk tokenizer golden, `common.arch_fixtures` gives the `flags` component a nemochonk fixture, and the `server` checks render the pinned templates on a model whose end of text is the fixture's `eos_token` and hold tools refused under the Nano template (`NO_TOOL_FORMAT`); and the CPU `gated_delta_rule` runs one step with no floor as `delta_rows<false>` and `delta_rule_head<false>`, with the step count a compile-time 1.
   That CPU change is for speed alone: in 6f38b904d qwen35's rule ran the steps loop, with a division a token in each column block, the decay select and the conditional store, 460 instructions against main's 409; in a build of 536fe956f `delta_rule_head<false>` has main's instructions and jump offsets but one compare that loads its operand first, and at Qwen3.5-0.8B's shape (16 heads of 128 by 128) the rule's output and state bits equal main's, at one thread 3915 against main's 3859 ns a head and token at 1 token and 4038 against 4099 at 512, level with 6f38b904d's 3864 and 4115, over 40 interleaved rounds on a loaded CPU build machine.
   On a CPU build machine, with a build of 536fe956f, which differs from the landing commit in one comment and this record: CTest `ctest-cpu` and every CPU suite component but `docs` pass, `docs` failing only on that comment; greedy ids and the last 16 logits equal main's in 20 of 20 CPU cells (Qwen3-0.6B Q8_0 and Qwen3.5-0.8B Q4_K_M, 600- and 2000-token and short prompts, 4 and 3 threads, f32); and `docs` and `dead-code` pass on the landing commit.

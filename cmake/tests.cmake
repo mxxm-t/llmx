@@ -77,7 +77,7 @@ if(WIN32)
     llmx_test(prefill-placement tests/prefill_placement.cpp PROPERTIES TIMEOUT 60)
 endif()
 llmx_test(chat-template tests/chat_template.cpp
-    ARGS ${CMAKE_CURRENT_SOURCE_DIR}/tests/data/baseline_chat_template.json ${CMAKE_CURRENT_SOURCE_DIR}/tests/data/qwen35-0.8b/baseline_chat.json ${CMAKE_CURRENT_SOURCE_DIR}/tests/data/qwen35-4b/baseline_chat.json ${CMAKE_CURRENT_SOURCE_DIR}/tests/data/deepseek41-1214 ${CMAKE_CURRENT_SOURCE_DIR}/tests/data/deepseek41_control_text.json
+    ARGS ${CMAKE_CURRENT_SOURCE_DIR}/tests/data/baseline_chat_template.json ${CMAKE_CURRENT_SOURCE_DIR}/tests/data/qwen35-0.8b/baseline_chat.json ${CMAKE_CURRENT_SOURCE_DIR}/tests/data/qwen35-4b/baseline_chat.json ${CMAKE_CURRENT_SOURCE_DIR}/tests/data/deepseek41-1214 ${CMAKE_CURRENT_SOURCE_DIR}/tests/data/deepseek41_control_text.json ${CMAKE_CURRENT_SOURCE_DIR}/tests/data/nemochonk_control_text.json
     PROPERTIES TIMEOUT 30)
 llmx_test(arch-qwen3vl-vision tests/arch_qwen3vl_vision.cpp PROPERTIES TIMEOUT 60)
 llmx_test(vision-ops tests/vision_ops.cpp PROPERTIES TIMEOUT 120)

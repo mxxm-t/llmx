@@ -191,7 +191,7 @@ inline std::string compat_number(float logprob) {
 }
 
 // The assistant turn a client sends back for a chat reply `text`, which the reply is read again as (Api::next_turn).
-// On the compatible route chat::reply_message gives it, with the reasoning where `before` shows the client sends that back (chat::reasoning_sent_back); on the native route it is the text whole.
+// On the compatible route, its text's tags marked, chat::reply_message gives it, with the reasoning where `before` shows the client sends that back (chat::reasoning_sent_back); on the native route it is the text whole.
 inline chat::Message reply_sent_back(const chat::ChatFormat& format, bool compatible, bool opened, const std::string& text, chat::ToolFormat tools,
                                      const chat::ToolTypes& typed, bool single, const std::vector<chat::Message>& before, bool* open) {
     if (!compatible) return format.assistant(text);
@@ -907,25 +907,23 @@ private:
         }
         return out;
     }
-    // `ids` with each image's pad run made one pad, as the template renders it.
-    std::vector<uint32_t> one_pad(const std::vector<uint32_t>& ids) const {
-        std::vector<uint32_t> out;
-        for (size_t i = 0; i < ids.size(); ++i)
-            if (!is_pad(ids[i]) || !i || ids[i - 1] != ids[i]) out.push_back(ids[i]);
-        return out;
+    // Where each id a render gives begins in `ids`, which hold the runs of images of `rows`: a render has one pad an image, and two images side by side are one stretch of pads.
+    // A pad past the images, as a reply may write one, stands for itself.
+    std::vector<size_t> render_starts(const std::vector<uint32_t>& ids, const std::vector<size_t>& rows) const {
+        std::vector<size_t> starts;
+        size_t next = 0;
+        for (size_t i = 0; i < ids.size(); i += is_pad(ids[i]) && next < rows.size() ? rows[next++] : 1) starts.push_back(i);
+        return starts;
     }
-    // How many of `ids`, which hold their images' pad runs, the first `n` ids of one_pad(ids) cover, an image's run whole.
-    size_t through_runs(const std::vector<uint32_t>& ids, size_t n) const {
-        size_t i = 0;
-        for (size_t k = 0; k < n && i < ids.size(); ++k)
-            for (const uint32_t id = ids[i++]; is_pad(id) && i < ids.size() && ids[i] == id;) ++i;
-        return i;
-    }
-    // Where each id of `ids` ends in its text, an image's pad run taking the bytes of its one pad, so a render with one pad an image places them.
-    std::vector<size_t> text_ends(const std::vector<uint32_t>& ids) const {
+    // Where each id of `ids` ends in its text, an image's run of `rows` taking the bytes of its one pad, so a render with one pad an image places them.
+    std::vector<size_t> text_ends(const std::vector<uint32_t>& ids, const std::vector<size_t>& rows) const {
         std::vector<size_t> ends;
         size_t at = 0;
-        for (size_t i = 0; i < ids.size(); ++i) ends.push_back(at += is_pad(ids[i]) && i && ids[i - 1] == ids[i] ? 0 : tok_.decode({ids[i]}).size());
+        for (size_t start : render_starts(ids, rows)) {
+            ends.resize(start, at);
+            ends.push_back(at += tok_.decode({ids[start]}).size());
+        }
+        ends.resize(ids.size(), at);
         return ends;
     }
 
@@ -1071,15 +1069,19 @@ private:
     }
 
     // How much of a request's prompt a follow-up turn begins with, where the model keeps a state to fork or its requests' expert picks (chat::stable_prefix for a chat route, a text's whole prompt); another does not render again.
-    // The render holds one pad an image, so the prompt is compared with its runs made one pad and the count taken back through them.
-    size_t stable_of(const jmini::Value& body, Route route, const std::vector<uint32_t>& prompt) const {
+    // The render holds one pad an image, so the prompt is compared with its images' runs of `rows` made one pad and the count taken back through them.
+    size_t stable_of(const jmini::Value& body, Route route, const std::vector<uint32_t>& prompt, const std::vector<size_t>& rows) const {
         if ((!model_.checkpoint_slots() && !model_.keeps_turns()) || (route != Route::chat && route != Route::chat_completions)) return prompt.size();
-        return through_runs(prompt, chat::stable_prefix(format_, tok_, messages_of(body, route), one_pad(prompt), template_vars(body)));
+        const std::vector<size_t> starts = render_starts(prompt, rows);
+        std::vector<uint32_t> rendered;
+        for (size_t start : starts) rendered.push_back(prompt[start]);
+        const size_t stable = chat::stable_prefix(format_, tok_, messages_of(body, route), rendered, template_vars(body));
+        return stable < starts.size() ? starts[stable] : prompt.size();
     }
 
     // Where a chat request's last user message starts, for a model that keeps a state: the text two renders with different last user messages share, counted in the prompt's `ids` lying wholly within it.
     // It is 0 where the message before it is not a reply, a tool's result among them, or the template refuses the render.
-    size_t message_start_of(const jmini::Value& body, Route route, const std::string& text, const std::vector<uint32_t>& ids) const {
+    size_t message_start_of(const jmini::Value& body, Route route, const std::string& text, const std::vector<uint32_t>& ids, const std::vector<size_t>& rows) const {
         if (!model_.checkpoint_slots() || (route != Route::chat && route != Route::chat_completions)) return 0;
         std::vector<chat::Message> messages = messages_of(body, route);
         size_t last = messages.size();
@@ -1099,7 +1101,7 @@ private:
         }
         size_t shared = 0;
         while (shared < with[0].size() && shared < with[1].size() && shared < text.size() && with[0][shared] == with[1][shared] && with[0][shared] == text[shared]) ++shared;
-        const std::vector<size_t> ends = text_ends(ids);
+        const std::vector<size_t> ends = text_ends(ids, rows);
         return (size_t)(std::upper_bound(ends.begin(), ends.end(), shared) - ends.begin());
     }
 
@@ -1108,7 +1110,7 @@ private:
     std::vector<uint32_t> next_turn(const jmini::Value& body, Route route, const std::string& prompt, const std::string& text, bool writing,
                                     const std::vector<size_t>& rows) const {
         const bool opened = format_.opens_reasoning(prompt);
-        if (writing && format_.reply_unsettled(opened, text)) return {};
+        if (writing && format_.reply_unsettled(opened, route == Route::chat_completions ? text : format_.tagged(text))) return {};
         std::vector<chat::Message> messages = messages_of(body, route);
         const Tools tools = tools_of(body);
         bool open = false;
@@ -1437,16 +1439,16 @@ private:
 
     // Where each message of a conversation ends in the prompt's `ids`: the end tokens, where they number the messages and the template's own, else each part asked about rendered as text.
     // A rendered part takes the ids whose text lies within it, and one the template refuses is placed by the end tokens (MessageEnds, docs/SERVER.md, A prompt larger than the context).
-    MessageEnds message_ends(const std::vector<chat::Message>& messages, const std::vector<chat::TemplateVar>& vars, const std::vector<uint32_t>& ids) const {
+    MessageEnds message_ends(const std::vector<chat::Message>& messages, const std::vector<chat::TemplateVar>& vars, const std::vector<uint32_t>& ids, const std::vector<size_t>& rows) const {
         std::vector<size_t> points = cut_points(ids.data(), ids.size(), [this](uint32_t id) { return tok_.is_eos(id); });
         const size_t own = chat::own_end_tokens(format_, tok_, messages, vars);
         if (points.size() == messages.size() + own) return MessageEnds(std::vector<size_t>(points.begin() + (std::ptrdiff_t)own, points.end()));
         auto bytes = std::make_shared<std::vector<size_t>>();
-        return MessageEnds(messages.size(), ids.size(), std::move(points), [this, &messages, &vars, &ids, bytes](size_t k) -> std::optional<size_t> {
+        return MessageEnds(messages.size(), ids.size(), std::move(points), [this, &messages, &vars, &ids, rows, bytes](size_t k) -> std::optional<size_t> {
             std::string text;
             try { text = format_.render(std::vector<chat::Message>(messages.begin(), messages.begin() + (std::ptrdiff_t)k), false, vars); }
             catch (const chat::TemplateError&) { return std::nullopt; }
-            if (bytes->empty()) *bytes = text_ends(ids);
+            if (bytes->empty()) *bytes = text_ends(ids, rows);
             // A part ends with its last text, as its end token ends it, not with the whitespace a template writes after the token.
             size_t len = text.size();
             while (len > 0 && (text[len - 1] == '\n' || text[len - 1] == ' ')) --len;
@@ -1493,7 +1495,7 @@ private:
         if (route == Route::chat || route == Route::chat_completions) {
             const std::vector<chat::Message> messages = messages_of(body, route);
             const std::vector<chat::TemplateVar> vars = template_vars(body);
-            MessageEnds ends = message_ends(messages, vars, ids);
+            MessageEnds ends = message_ends(messages, vars, ids, image_rows_of(body, images));
             std::vector<char> starts;
             for (const chat::Message& m : messages) starts.push_back(m.role == "user");
             const size_t lead = messages[0].role == "system" ? 1 : 0, k = first_kept(ends, starts, lead, n, room, step);
@@ -1611,8 +1613,9 @@ private:
         };
         const auto parts_of = [&](const std::vector<uint32_t>& history) {
             Parts p;
-            p.stable = stable_of(body, route, history);
-            p.start = message_start_of(body, route, prompt.text, history);
+            const std::vector<size_t> rows = image_rows_of(body, images);
+            p.stable = stable_of(body, route, history, rows);
+            p.start = message_start_of(body, route, prompt.text, history, rows);
             p.given = images_given(body, prompt, images);
             if (route == Route::chat || route == Route::chat_completions) {
                 const std::vector<chat::Message> messages = messages_of(body, route);
@@ -1638,13 +1641,13 @@ private:
         const std::string id = request_id(r->id());
         // A chat reply gives its reasoning as reasoning_content, apart from its content, as clients show a reasoning model's: inside the <think> its template opened or it opened itself, or in its reasoning segments.
         const bool split = route == Route::chat_completions;
-        chat::ReplySplit splitter(format_.opens_reasoning(prompt.text), format_.segments);
+        chat::ReplySplit splitter = format_.split(format_.opens_reasoning(prompt.text));
         // With tools, its content's tool calls apart from its text, as calls in the compatible shape.
         const Tools tools = route == Route::chat || split ? tools_of(body) : Tools{};
         chat::ToolCallSplit caller(split && tools.on ? format_.tool_format : chat::ToolFormat::none, tools.typed, tools.single);
         // With one call a reply, on either chat route, the request is cancelled at the first call's close and what it draws after is left out.
         const bool single = tools.on && tools.single;
-        chat::ReplySplit watch_reasoning(format_.opens_reasoning(prompt.text), format_.segments);
+        chat::ReplySplit watch_reasoning = splitter;
         chat::ToolCallSplit watch(single ? format_.tool_format : chat::ToolFormat::none, tools.typed, true);
         bool cut = false;
 
@@ -1718,9 +1721,12 @@ private:
                 const size_t whole = utf8_complete(pending);
                 const std::string piece = utf8_sanitize(pending.substr(0, whole));
                 pending.erase(0, whole);
-                const std::string out = trims ? trim.feed(piece) : piece;
+                // A tag token's text, whole and last in its piece, is marked for the splits; the native route's text stays as decoded.
+                std::string read = piece;
+                if ((split || single) && format_.tag(tok_, gen.back(), tools.on)) read.insert(read.size() - bytes.size(), 1, chat::kTagToken);
+                const std::string out = trims ? trim.feed(read) : split ? read : piece;
                 text += out;
-                if (single && (watch.feed(watch_reasoning.feed(out).content), watch.done())) {
+                if (single && (watch.feed(watch_reasoning.feed(split ? out : read).content), watch.done())) {
                     r->cancel();
                     cut = true;
                 }

@@ -34,8 +34,9 @@ check their own type support; unknown and retired storage IDs are refused.
   address a tensor in whichever holds it, `tensor_data(i)` is null while its
   file is not mapped, and a mapped model's bytes are read-only.
   `span(i)` is where tensor i's bytes lie in its file, a `format::FileSpan`,
-  mapped or not; it throws for a model built in memory, which has no file,
-  and after `release_payload()`, which clears the segments. `release_payload()` drops the mappings or
+  mapped or not, and after `release_payload()` too, so an encoder opened beside a
+  loaded model still reads the text model's rows it needs; it throws for a model
+  built in memory, which has no file. `release_payload()` drops the mappings or
   frees the blob once a model on device backends alone has copied every
   weight into device memory, which the loader tells from the backends that
   took each weight ([load](inference-load.md)), so the host does not

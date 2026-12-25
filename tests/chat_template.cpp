@@ -308,30 +308,32 @@ void check_turns(const std::string& name, const chat::ChatFormat& format, const 
     }
 }
 
-// Under a template whose replies are segments, each reply its model writes, of reasoning, text and calls, read back by ChatFormat::assistant and continued, renders as the reference renders the turn it was cut from and what follows.
-// The replies are read whole and through the compatible route's reply_message, its reasoning dropped as a client drops it; a template without segments records none.
+// Under a template of segments or bracket calls, each reply its model writes, of reasoning, text and calls, read back by ChatFormat::assistant and continued, renders as the reference renders the turn it was cut from and what follows.
+// The replies are read whole and through the compatible route's reply_message, its reasoning dropped as a client drops it; any other template records none.
 void check_segment_replies(const std::string& name, const chat::ChatFormat& format, const jmini::Value& t, Tally& tally) {
     ++tally.cases;
     const auto* replies = t.get("replies");
-    if (!replies != !format.segments) return tally.fail(name + ": reads its replies " + (format.segments ? "as" : "not as") + " segments where the fixture records otherwise");
+    const bool tagged = format.segments || format.brackets;
+    if (!replies == tagged) return tally.fail(name + ": reads its replies " + (tagged ? "by" : "without") + " tags where the fixture records otherwise");
     if (!replies) return;
     for (const auto& c : replies->arr) {
         const std::vector<chat::Message> before = client_messages(format, field(c, "before")), after = client_messages(format, field(c, "after"));
         const std::string& reply = field(c, "reply").str;
+        const std::string read = format.tagged(reply);
         std::vector<chat::Message> messages = before;
         messages.push_back(format.assistant(reply));
         messages.insert(messages.end(), after.begin(), after.end());
         check_render(name + " / reply " + field(c, "name").str, [&] { return format.render(messages, true); }, c, tally);
         ++tally.cases;
-        messages[before.size()] = chat::reply_message(format, false, format.tool_format, {}, false, reply, true);
+        messages[before.size()] = chat::reply_message(format, false, format.tool_format, {}, false, read, true);
         check_render(name + " / compatible reply " + field(c, "name").str, [&] { return format.render(messages, true); }, c, tally);
         if (field(c, "name").str == "call") {
             ++tally.cases;
             const chat::Message literal = chat::reply_message(format, false, chat::ToolFormat::none, {}, false, reply, true);
             if (literal.content != reply || !literal.tool_calls.empty()) tally.fail(name + ": tools disabled must keep the literal call in history");
         }
-        const chat::Message whole = format.assistant(reply), sent = chat::reply_message(format, false, format.tool_format, {}, false, reply, false);
-        const chat::Message kept = chat::reply_message(format, false, format.tool_format, {}, false, reply, true);
+        const chat::Message whole = format.assistant(reply), sent = chat::reply_message(format, false, format.tool_format, {}, false, read, false);
+        const chat::Message kept = chat::reply_message(format, false, format.tool_format, {}, false, read, true);
         const std::string where = name + " / reply " + field(c, "name").str + ": the compatible route reads ";
         if (sent.content != whole.content || sent.reasoning_content || sent.tool_calls.size() != whole.tool_calls.size())
             tally.fail(where + "content \"" + sent.content + "\" and " + std::to_string(sent.tool_calls.size()) + " calls where the turn holds \"" + whole.content + "\" and " + std::to_string(whole.tool_calls.size()));
@@ -415,9 +417,9 @@ void check_flat_parts(Tally& tally) {
 
 // A reply split into its reasoning and content, inside a <think> the template opened (`opened`) or the reply opens, or as `segments`: the whole text and every cut at a byte or a pair of bytes give the same parts.
 void check_reply_split(const std::string& what, bool opened, const std::string& text, const std::string& reasoning, const std::string& content, Tally& tally,
-                       const chat::Segments* segments = nullptr) {
-    auto split = [opened, segments](const std::vector<std::string>& pieces) {
-        chat::ReplySplit splitter(opened, segments);
+                       const chat::Segments* segments = nullptr, const chat::Brackets* brackets = nullptr) {
+    auto split = [=](const std::vector<std::string>& pieces) {
+        chat::ReplySplit splitter(opened, segments, brackets);
         chat::ReplySplit::Parts all;
         for (const std::string& piece : pieces) {
             const chat::ReplySplit::Parts p = splitter.feed(piece);
@@ -628,6 +630,22 @@ void check_tool_splits(Tally& tally) {
                      { { "f", "{\"a\": 1}" } }, tally);
     check_tool_split("text inside a DSML block", ToolFormat::dsml, typed, block(invoke("f", "junk\n" + param("a", false, "1")) + "\nmore\n" + dnoop), "",
                      { { "f", "{\"a\": 1}" }, noop_call }, tally);
+    // Bracket calls, their tags' tokens marked as ChatFormat::tag has them.
+    const chat::Brackets& b = chat::bracket_tags();
+    const std::string bweather = b.call + "get_weather" + b.args + "{\"city\": \"Paris\", \"days\": 3}", bnoop = b.call + "noop" + b.args + "{}";
+    const std::string spelled = "[TOOL_CALLS]noop[ARGS]{}";
+    check_tool_split("a bracket call", ToolFormat::bracket, typed, bweather, "", { paris_call }, tally);
+    check_tool_split("text and two bracket calls", ToolFormat::bracket, typed, "Let me check.\n" + bweather + bnoop, "Let me check.\n", { paris_call, noop_call }, tally);
+    check_tool_split("a bracket call spelled as text", ToolFormat::bracket, typed, "Write " + spelled + ".", "Write " + spelled + ".", {}, tally);
+    check_tool_split("tags and brackets inside a bracket call's strings", ToolFormat::bracket, typed, b.call + "f" + b.args + "{\"a\": \"}\\\"]" + spelled + "\", \"b\": [{}, \"\\\\\"]}" + bnoop, "",
+                     { { "f", "{\"a\": \"}\\\"]" + spelled + "\", \"b\": [{}, \"\\\\\"]}" }, noop_call }, tally);
+    check_tool_split("text after a bracket call", ToolFormat::bracket, typed, bnoop + "\nDone.", "Done.", { noop_call }, tally);
+    check_tool_split("a bracket call cut inside its arguments", ToolFormat::bracket, typed, b.call + "f" + b.args + "{\"a\": \"x", "", { { "f", "{\"a\": \"x" } }, tally);
+    check_tool_split("a bracket call cut inside its name", ToolFormat::bracket, typed, "x " + b.call + "get_w", "x [TOOL_CALLS]get_w", {}, tally);
+    check_tool_split("a bracket call without its arguments' tag", ToolFormat::bracket, typed, b.call + "[{\"name\": \"f\"}]" + bnoop, "[TOOL_CALLS][{\"name\": \"f\"}]", { noop_call }, tally);
+    check_tool_split("a bracket call without a name", ToolFormat::bracket, typed, b.call + b.args + "{}", "[TOOL_CALLS][ARGS]{}", {}, tally);
+    check_tool_split("bracket arguments that are no object", ToolFormat::bracket, typed, b.call + "f" + b.args + "none" + bnoop, "", { { "f", "none" }, noop_call }, tally);
+    check_tool_split("two bracket calls, one a reply", ToolFormat::bracket, typed, bweather + bnoop, "", { paris_call }, tally, true);
     check_tool_split("two DSML calls, one a reply", ToolFormat::dsml, typed, block(weather + "\n" + dnoop) + "\nDone.", "", { paris_call }, tally, true);
 }
 
@@ -662,7 +680,7 @@ bpe::Tokenizer qwen_byte_tokenizer() {
 // Under a pinned template: chat_format reads the tool-call format Jinja's parse gives, a turn of calls read back as a reply and sent back renders the same bytes, and the next turn begins a tool result's ids.
 // The end tokens place each message's end where its render ends, trailing whitespace aside, wherever that render begins the prompt.
 void check_tool_template(const std::string& name, const chat::ChatFormat& format, const jmini::Value& t, const bpe::Tokenizer& tok, Tally& tally) {
-    static const char* const names[] = { "none", "json", "xml", "segment", "dsml" };
+    static const char* const names[] = { "none", "json", "xml", "segment", "dsml", "bracket" };
     ++tally.cases;
     if (names[(int)format.tool_format] != field(t, "tool_format").str)
         tally.fail(name + ": reads the tool-call format " + names[(int)format.tool_format] + " where the fixture records " + field(t, "tool_format").str);
@@ -689,7 +707,7 @@ void check_tool_template(const std::string& name, const chat::ChatFormat& format
                     continue;
                 }
                 bool open = true;
-                const chat::Message back = chat::reply_message(format, chat::opens_reasoning(prompt), format.tool_format, typed, false, whole.substr(prompt.size(), end - prompt.size()), true, &open);
+                const chat::Message back = chat::reply_message(format, format.opens_reasoning(prompt), format.tool_format, typed, false, format.tagged(whole.substr(prompt.size(), end - prompt.size())), true, &open);
                 const std::string again = format.render({ ask[0], back }, false);
                 if (open || back.tool_calls.size() != 2 || again != whole)
                     tally.fail(where + ": read back as " + std::to_string(back.tool_calls.size()) + " calls and content \"" + back.content + "\", it renders\n" + again + "\nwhere the turn renders\n" + whole);
@@ -955,7 +973,7 @@ bpe::Tokenizer fixture_tokenizer(const jmini::Value& fixture) {
     gguf::MetaValue model, pre;
     model.vtype = pre.vtype = gguf::V_STRING;
     model.s = "gpt2";
-    pre.s = "joyai-llm";
+    pre.s = fixture.get("pre") ? field(fixture, "pre").str : "joyai-llm";
     m.kv.push_back({ "tokenizer.ggml.model", model });
     m.kv.push_back({ "tokenizer.ggml.pre", pre });
     m.kv.push_back({ "tokenizer.ggml.tokens", tokens });
@@ -969,7 +987,59 @@ size_t control_ids(const jmini::Value& fixture, const std::vector<uint32_t>& ids
     return (size_t)std::count_if(ids.begin(), ids.end(), [&](uint32_t id) { return field(fixture, "token_types").get(std::to_string(id)) != nullptr; });
 }
 
-// encoding.py's ids, and HF's for the whole string, for conversations whose request text holds control-token text (tests/data/deepseek41_control_text.json, tools/gen_baseline.py control-text-deepseek41).
+// The ids of replies as the model's reference reads them, its tags as tokens or only spelled: fed token by token as the server feeds them, and kept as chat keeps them.
+void check_reply_ids(const std::string& where, const chat::ChatFormat& format, const bpe::Tokenizer& tok, const jmini::Value& replies, Tally& tally) {
+    for (const auto& c : replies.arr) {
+        std::vector<uint32_t> ids;
+        for (const auto& id : field(c, "ids").arr) ids.push_back(uint32_t(id.num));
+        const auto& reasoning = field(c, "reasoning_content");
+        std::vector<Call> calls;
+        for (const auto& call : field(c, "calls").arr) calls.push_back({ field(call, "name").str, field(call, "arguments").str });
+        const auto same = [&](const std::string& how, const chat::Message& m) {
+            ++tally.cases;
+            std::vector<Call> found;
+            for (const chat::ToolCall& call : m.tool_calls) found.push_back({ call.name, call.arguments.str });
+            if (m.content != field(c, "content").str || !(found == calls) || m.reasoning_content.value_or("(none)") != (reasoning.isString() ? reasoning.str : "(none)"))
+                tally.fail(where + " / reply " + field(c, "name").str + ", " + how + ": content \"" + m.content + "\", reasoning \"" + m.reasoning_content.value_or("(none)") + "\" and calls " + calls_text(found));
+        };
+        same("kept", format.assistant(tok, ids));
+        for (const bool tools : { true, false }) {
+            chat::ReplySplit split = format.split(false);
+            chat::ToolCallSplit caller(tools ? format.tool_format : chat::ToolFormat::none, {}, false);
+            chat::Message m{ "assistant", "", std::nullopt };
+            std::string thought, text;
+            bool called = false, late = false;   // late: a think token after a call's, which is reasoning only where the call is text
+            const auto take = [&](const chat::ReplySplit::Parts& parts, bool last) {
+                thought += parts.reasoning;
+                if (!tools) { m.content += parts.content; return; }
+                chat::ToolCallSplit::Parts t = caller.feed(parts.content);
+                m.content += t.content;
+                chat::gather_calls(m.tool_calls, t.calls);
+                if (!last) return;
+                t = caller.finish();
+                m.content += t.content;
+                chat::gather_calls(m.tool_calls, t.calls);
+            };
+            for (uint32_t id : ids) {
+                const std::string piece = tok.decode({ id });
+                late |= called && format.tag(tok, id, false);
+                called |= piece == "[TOOL_CALLS]";
+                text += piece;
+                take(split.feed(format.tag(tok, id, tools) ? chat::kTagToken + piece : piece), false);
+            }
+            take(split.finish(), true);
+            if (split.reasoned()) m.reasoning_content = thought;
+            if (tools) { same("streamed", m); continue; }
+            // Without tools a call's tags are the text the model wrote, and no mark is left in it.
+            if (late) continue;
+            ++tally.cases;
+            if (!m.tool_calls.empty() || text.size() < m.content.size() || text.compare(text.size() - m.content.size(), std::string::npos, m.content) != 0)
+                tally.fail(where + " / reply " + field(c, "name").str + ", without tools: content \"" + m.content + "\"");
+        }
+    }
+}
+
+// The reference encoder's ids, and HF's for the whole string where given, for conversations whose request text holds control-token text (tests/data/deepseek41_control_text.json, tools/gen_baseline.py control-text-deepseek41).
 // Each renders under the fixture's template as encoding.py writes it and gives encoding.py's ids with the fixture's kept texts as the loader's LiteralText, and HF's without them.
 void check_control_text(const std::string& where, const jmini::Value& fixture, Tally& tally) {
     const bpe::Tokenizer tok = fixture_tokenizer(fixture);
@@ -986,24 +1056,26 @@ void check_control_text(const std::string& where, const jmini::Value& fixture, T
     };
     for (const auto& c : field(fixture, "cases").arr) {
         const std::string name = where + " / " + field(c, "name").str;
-        const std::vector<uint32_t> ids = want(field(c, "ids")), whole = want(field(c, "whole_string_ids"));
+        const std::vector<uint32_t> ids = want(field(c, "ids"));
         tally.cases += 2;
         try {
             const std::vector<chat::Message> messages = client_messages(format, field(c, "messages"));
             const chat::Prompt prompt = format.prompt(messages, true);
             const std::string& text = prompt.text;
-            if (text != field(c, "text").str) { tally.fail(name + ": renders\n" + text + "\nwhere encoding.py writes\n" + field(c, "text").str); continue; }
+            if (text != field(c, "text").str) { tally.fail(name + ": renders\n" + text + "\nwhere the reference writes\n" + field(c, "text").str); continue; }
             ++tally.cases;
             if (whole_string.render(messages, true) != text) tally.fail(name + ": the render's text differs without LiteralText");
             const std::vector<uint32_t> got = format.encode(tok, messages, true);
             if (got != ids)
-                tally.fail(name + ": " + std::to_string(got.size()) + " ids, " + std::to_string(control_ids(fixture, got)) + " of them control, where encoding.py gives " +
+                tally.fail(name + ": " + std::to_string(got.size()) + " ids, " + std::to_string(control_ids(fixture, got)) + " of them control, where the reference gives " +
                            std::to_string(ids.size()) + ", " + std::to_string(control_ids(fixture, ids)) + " control");
-            if (tok.encode(text) != whole) tally.fail(name + ": the whole string's ids are not HF's");
+            if (const auto* whole = c.get("whole_string_ids"); whole && tok.encode(text) != want(*whole)) tally.fail(name + ": the whole string's ids are not HF's");
         } catch (const std::exception& e) {
             tally.fail(name + ": " + e.what());
         }
     }
+    if (const auto* replies = fixture.get("replies")) check_reply_ids(where, format, tok, *replies, tally);
+    if (literal.kept.empty()) return;
     // A variable's control text is plain, a kept one too; the assistant's own text keeps it, and a request text holding a marker is refused.
     chat::ChatFormat probe = chat::chat_format("{{ x }}|{{ messages[0].content }}", "", "");
     probe.literal = format.literal;
@@ -1182,6 +1254,29 @@ int main(int argc, char** argv) {
         check_reply_split("segments cut off while reasoning", true, think + "still <|end_mes", "still <|end_mes", "", tally, seg);
         check_reply_split("a head without a content tag", false, "<|message_model|>junk" + end + "x", "", "<|message_model|>junk" + end + "x", tally, seg);
         check_reply_split("text outside a segment", false, "plain <|message_mo", "", "plain <|message_mo", tally, seg);
+        // Brackets: reasoning between its tag tokens wherever they stand, whole; a call's tokens pass on to ToolCallSplit and end open reasoning, and text spelled like a tag is text.
+        const chat::Brackets& b = chat::bracket_tags();
+        const std::string bcall = b.call + "f" + b.args + "{}";
+        check_reply_split("bracket reasoning and text", false, b.think + "Plan it.\n" + b.think_end + "\nHello!", "Plan it.\n", "\nHello!", tally, nullptr, &b);
+        check_reply_split("text without bracket tokens", true, "a [THINK]b[/THINK] </think>", "", "a [THINK]b[/THINK] </think>", tally, nullptr, &b);
+        check_reply_split("bracket reasoning twice and a call", false, b.think + "a" + b.think_end + "t" + b.think + "b" + b.think_end + bcall, "ab", "t" + bcall, tally, nullptr, &b);
+        check_reply_split("a call inside open bracket reasoning", false, b.think + "a" + bcall, "a", bcall, tally, nullptr, &b);
+        check_reply_split("a think token inside a bracket call's arguments", false, b.call + "f" + b.args + "{\"a\": " + b.think + "1" + b.think_end + "}", "", b.call + "f" + b.args + "{\"a\": 1}", tally, nullptr, &b);
+        check_reply_split("bracket reasoning cut off", false, b.think + "a [/THIN", "a [/THIN", "", tally, nullptr, &b);
+        check_reply_split("bracket tokens out of place", false, b.think_end + b.think + "a" + b.think + b.args, "a[THINK][ARGS]", "[/THINK]", tally, nullptr, &b);
+        {
+            const std::string calls = "{{ '[TOOL_CALLS]' + name + '[ARGS]' }}", thinks = "{{ '[THINK]' + r + '[/THINK]' }}";
+            const chat::ChatFormat both = chat::chat_format(thinks + calls, "", ""), only = chat::chat_format(thinks, "", ""), ids = chat::chat_format("{{ '[TOOL_CALLS]f[CALL_ID]i[ARGS]' }}", "", "");
+            tally.cases += 2;
+            if (both.tool_format != chat::ToolFormat::bracket || !both.brackets || both.opens_reasoning("<think>\n[THINK]")) tally.fail("a template writing bracket calls and reasoning");
+            if (only.tool_format != chat::ToolFormat::none || !only.brackets || only.assistant("[THINK]a[/THINK][ARGS]").content != "[ARGS]") tally.fail("a template writing bracket reasoning alone");
+            if (ids.tool_format != chat::ToolFormat::none || ids.brackets) tally.fail("a template writing call ids between a call's tags");
+            const std::vector<std::pair<std::string, bool>> unsettled = { { "", true }, { b.think + "a", true }, { b.think + "a" + b.think_end, false }, { "a [THINK]", false }, { bcall, false } };
+            for (const auto& [text, want] : unsettled) {
+                ++tally.cases;
+                if (both.reply_unsettled(false, text) != want) tally.fail("reply_unsettled of \"" + text + "\" under brackets");
+            }
+        }
         {
             // A segment template opens no reasoning in its prompt, and a reply being written settles only inside an open text segment.
             const chat::ChatFormat f = chat::chat_format("{{ '<|message_model|><|content_thinking|>' }}", "", "");

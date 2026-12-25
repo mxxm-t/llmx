@@ -40,6 +40,8 @@ struct Config {
     BiasSpace bias_space = BiasSpace::score;
     // The lower bound of a GDP head's log decay (Flash); none leaves it unbounded (Nano).
     std::optional<float> decay_min;
+    // The id every row of an image holds, its break and end rows too, where the vocabulary has it (docs/VISION.md, section 14).
+    std::optional<uint32_t> image_id;
 };
 
 // The keys under `nemochonk.`, every one the model reads required; values the model assumes are refused when they differ.
@@ -120,6 +122,7 @@ inline Config read_config(const gguf::GGUFModel& m) {
         supported(v->vtype == gguf::V_FLOAT32 && std::isfinite(d) && d < 0, "ssm.decay_min");
         c.decay_min = d;
     }
+    c.image_id = metadata::token_id(m, "[IMG]");
     return c;
 }
 

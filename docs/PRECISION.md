@@ -248,6 +248,67 @@ The IQ1_S raw reciprocal controls support this diagnosis: Vulkan-only F32 KV giv
 
 **TQ existing-main baseline exception (2026-10-25, user approved).** The user explicitly approved "Approve scoped baseline exception (Recommended)". For only the two released file hashes pinned in [the decision](benchmarks/tq-existing-main-exception-proposal-20261025.md), the current frozen default Vulkan chat captures may record position 16479 separately as one baseline exception: chosen token 21360 matches the exact-decoded Q4_0 control on main `eaea90857`, while HF first/second tokens remain 104223/21360 with gap 0.1220388412475586. Preserve the original 506 exact / 5 accepted ties / 1 miss result; the exception is neither exact nor an accepted tie. All other 511 positions must meet the existing rule, with no additional miss. The generic 0.1 margin and reference are unchanged. This approval applies only to these pinned files and frozen captures, with no automatic inheritance by later revisions, files or failures. Raw, CPU, F32, tiny/short rankings and NLL, split, range, identity and performance gates remain unchanged. The existing-main control supports this scoped disposition without proving every numerical cause. Approval does not itself merge the feature.
 
+### The chat input of the 16k check (2026-12-24)
+
+A chat input judges a model only where the model is meant to predict the text.
+Wiki text inside one user message is not that: on Mistral 5 Nano the reference reads it at a mean NLL of 4.73 over the last 512 targets against 1.40 on the raw input, and there its own float32 runs miss each other on up to 19 of 512 rows.
+
+- **Prompt.** `tools/chat_depth_input.py` makes it for every model: English threads of OpenAssistant's oasst2, taken in the order of the SHA-256 of their ids and rendered as one conversation through the file's own chat template, cut at the last assistant header, at most id 15,743. There are two prompts, `--candidate` 0 and 1, which share no text, and no third.
+- **Reply.** The canonical reference writes the last reply, never llmx: float32, the file's exact weights, temperature 1, no top-k or top-p, and the stop token is never suppressed. `tools/chat_depth_reply.py` does it for the Nemochonk files.
+- **Unfit replies.** Seeds 0 to 7 are tried in order and the first fit one is taken. A reply is unfit, judged by its ids alone, if it ends before id 16,383, if it holds a control token other than those the template writes inside a reply, or if it loops or copies: an id is repeated where the 8 ids ending at it already stood together earlier in the input, and more than half of the 512 scored ids or more than 96 of any 128 consecutive reply ids may not be. In four inputs of people's text at most 0.29 of any 512 consecutive ids and 0.69 of any 128 are repeated (every start, 2026-12-24), so a reply that quotes a long passage can fail the second limit, which costs a seed. Its topic, language, quality and score make no reply unfit, and the verdict is recorded before any score of the reply is read.
+- **Scored rows.** Prediction rows and NLL targets 15,872 to 16,383, all inside that reply.
+- **Fit.** The canonical reference's mean NLL over the 512 targets is 0.5 to 2 times its own on the raw input, decided before llmx reads the ids. It judges the input and not the seed: an input outside the band, or a prompt with no fit seed, gives way to the other prompt once. If both fail, the model's chat input stays "not qualified" and the band goes to the project owner with both scores; the band does not move after a result.
+- **Arms.** Three float32 orders of the reference beside the canonical one, on another machine or library: plain, two halves, reversed sums. Two orders on one CPU can agree by luck.
+- **Limits.** Per input and per file: twice the largest arm in misses, RMS(e) and the absolute mean of e. There is no floor: where no arm misses, the limit is 0 misses. The chat input's are frozen before llmx reads its ids.
+- **Raw.** The raw input's limits follow the same rule from reference arms alone, but they are made after the fact: llmx has read that input on Mistral 5 Nano since 2026-12-21. Its record says so, and the scores below say whether that older run passes them.
+- **Runs.** Each path is held for itself. Limits from float32 arms hold float32 paths alone, on the raw input as on the chat input. The default f16 path, the one users run, is held only by limits from arms rounded as the cards round, and a run on it is not scored before they exist.
+- **Probe.** A run over a limit is replayed by the reference in float64 on the run's own expert and key picks. The router's score error and the count and p99 gap of the indexer's turned rows are held per layer to twice the larger of two or more reference arms, each replayed on its own picks; repeated keys and planted faults must fail. A cell whose probe is clean stays not passed and goes to the project owner with the probe's table.
+
+### Mistral 5 Nano 16k depth limits (frozen 2026-12-24 and 2026-12-25)
+
+They hold NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf on two inputs of 16,384 ids, over the 512 rows the section above names, and are twice the largest of three reference arms, with no floor.
+The record [nemochonk-nano-16k-depth-20261224](benchmarks/nemochonk-nano-16k-depth-20261224/record-chatS0.json) keeps both inputs' ids, the arms' rows and the limits; `reference-consumer` computes the limits from the arms again.
+
+| input | path | misses | RMS(e) | abs mean(e) | arms (misses / RMS / mean) |
+|---|---|---|---|---|---|
+| raw16k | f32 | 0 | 0.03587 | 0.003000 | 0 / 0.01650 / -0.00150, 0 / 0.01652 / -0.00115, 0 / 0.01793 / -0.00137 |
+| raw16k | default (f16) | 0 | 0.03056 | 0.001093 | 0 / 0.01528 / -0.00055, 0 / 0.01364 / -0.00014, 0 / 0.01417 / -0.00054 |
+| chatS0 | f32 | 0 | 0.02333 | 0.001716 | 0 / 0.01166 / -0.00086, 0 / 0.00245 / +0.00003, 0 / 0.00355 / -0.00012 |
+| chatS0 | default (f16) | 4 | 0.05652 | 0.002000 | 1 / 0.02441 / +0.00003, 2 / 0.02826 / +0.00092, 0 / 0.02497 / +0.00100 |
+
+- **chatS0** is prompt 0 with the reference's reply of seed 0. The reference reads its last 512 targets at a mean NLL of 0.982 against 1.398 on the raw input, inside the band of 0.699 to 2.795. Its limits were frozen before llmx read its ids.
+- **raw16k** was read by llmx since 2026-12-21, before its limits were made from the reference arms alone.
+- **The default path's arms** are one draw of the rounding in three orders: `rounded_arms.py` beside the record rounds the input of the experts' products, the file's only quantized weights, as the kernels do, and K and V to binary16; every other product and all sums stay float32. K and V stay at 25.6 at most, far inside binary16.
+- **First arms set aside.** The first rounded arms gave NaN, and no limit was made from them: the script divided 32767 by the block's largest value, which is infinite below 9.6e-35 and is reached behind the squared ReLU's dead neurons. The script now shifts tiny and huge blocks as the kernels do and stops at a value that is not finite (md5 a4a943dd). A second change before any arm ran makes both of its divisions round once (md5 74a06e72, the file kept).
+- **Seen early.** The project's coordinator saw the sampling figures of seed 0 by mistake before its fit was recorded, passed none on and took no part in that verdict or in the limits of chatS0.
+- The rounding script of the Qwen4-35B-A3B record below, `cal16_round.py`, has the same gap for such tiny blocks; its arms hold no NaN, and its limits stay.
+
+### Mistral 5 Nano 16k depth scores (2026-12-25)
+
+llmx passes every limit of the section above, on both inputs, at the default path and at float32, as a layer split and at tensor width 4 over four MI50s on ROCm.
+The program is a build of 1288ecf92782, whose `src/` differs from main f4275474b in `src/backends/vulkan/vulkan_collective.hpp` alone.
+The limits were committed before any of these runs was scored, and `runs-raw16k.json` and `runs-chatS0.json` beside the record keep the command, the 512 rows, the witness and the scores of each; `reference-consumer` computes the scores from the rows again.
+
+| input | path | split | misses / limit | RMS(e) / limit | abs mean(e) / limit | accepted ties |
+|---|---|---|---|---|---|---|
+| raw16k | default (f16) | layer | 0 / 0 | 0.01354 / 0.03056 | 0.000597 / 0.001093 | 0 |
+| raw16k | default (f16) | width 4 | 0 / 0 | 0.01327 / 0.03056 | 0.000196 / 0.001093 | 0 |
+| raw16k | f32 | layer | 0 / 0 | 0.01827 / 0.03587 | 0.000915 / 0.003000 | 1 |
+| raw16k | f32 | width 4 | 0 / 0 | 0.01826 / 0.03587 | 0.000906 / 0.003000 | 1 |
+| chatS0 | default (f16) | layer | 1 / 4 | 0.02470 / 0.05652 | 0.000645 / 0.002000 | 3 |
+| chatS0 | default (f16) | width 4 | 0 / 4 | 0.02495 / 0.05652 | 0.000655 / 0.002000 | 3 |
+| chatS0 | f32 | layer | 0 / 0 | 0.00362 / 0.02333 | 0.000162 / 0.001716 | 0 |
+| chatS0 | f32 | width 4 | 0 / 0 | 0.01416 / 0.02333 | 0.000669 / 0.001716 | 1 |
+
+- **The one miss** is a near tie: the reference's first two tokens lie 0.108 apart there, against the 0.1 that an accepted tie allows. Width 4 gives the reference's token at that row.
+- **Width 4 on chatS0 at f32** is 3.9 times the layer split's RMS(e), and two rows (0.255 and 0.151 in NLL) carry most of it. It lies above the largest reference arm, 0.01166, and inside twice it.
+- **Kernels that ran.** Every run's `matrix-paths` line gives the record's witness on all four devices, `f32` and `block-int16` at the default and `f32` alone at float32, with no fallback. That line does not name the experts' kernels.
+  A profile of the default path at the layer split names them: `llmx_mxfp4_routed_tile16`, `mid16`, `narrow16` and `thin16` in the prompt and `llmx_mxfp4_routed16` in the reply. It ran on synthetic ids and timed the first 2,298 to 2,442 of 16,384 tokens on each card.
+- **Cards.** The six runs at the default path or as a layer split used one set of four cards, the two at width 4 and float32 another. Every card passed a check of exact products before and after its set's runs.
+  The first set holds renderD131, and so does one part of the rounded reference run of chatS0. That card had computed wrong results in int8 kernels before the host's restart; its checks here passed, but the check has not been shown to catch that fault.
+- **Older runs.** The runs of 2026-12-21 on raw16k at float32 are inside today's limits: 0 misses, RMS(e) 0.0168 and abs mean(e) 0.00047 as a layer split, 0 misses, 0.0182 and 0.00125 at width 4. They used renderD133, a card since found to compute wrong results, so they are a record only and decide nothing.
+- **Not covered:** the processor, Vulkan and CUDA on this file at this length, tensor width 2, `--numerics relaxed` and `--dtype int8`, reply steps of one token after 16k, since all scored rows are read as a prompt, several requests at once, the MTP drafter, images, and Mistral 5 Flash. The width-4 runs have no profile naming their experts' kernels, and the probe's planted faults are not written, since no run needed the probe (issue 2748).
+
 ### Qwen4-35B-A3B 16k depth limits (frozen 2026-12-11 and 2026-12-12)
 
 The released Q8_0 and Q4_K_M files each have limits of their own for raw 16,384-token inputs, held by `tools/depth_gate.py` on the record [qwen4-35b-a3b-16k-depth-20261211](benchmarks/qwen4-35b-a3b-16k-depth-20261211/record.json), which keeps the input ids, both files' hashes, the HF arms' rows and the limits.
@@ -280,7 +341,7 @@ An earlier form rounded the inputs to binary16 rather than as the cards do; its 
 **Scope of the default limits.** They hold a run only where its `matrix-paths` line gives exactly `f32` and `block-int16` on every device, which `tools/depth_gate.py` requires: ROCm, and Vulkan where the device prefers the integer dot.
 The CPU rounds ties to even, CUDA from sm_80 reads the BF16 indexer projections' prompts in binary16, and a Vulkan device without the integer dot takes another path, so those need arms of their own.
 The limits are measured from the unrounded canonical arm, unlike the operation-matched gate above, because the rounded orders part from each other at the near-tied cuts as far as from it.
-A sampled chat-template input is still to be added; a greedy reply as the chat input was rejected, since HF's mean NLL on its scored rows is 0.12 and 0.18 against 2.41 and 2.43 on the raw input.
+A chat-template input is still to be added to these limits, made as the section before this one says (The chat input of the 16k check, above); a greedy reply as the chat input was rejected, since HF's mean NLL on its scored rows is 0.12 and 0.18 against 2.41 and 2.43 on the raw input.
 
 **Limit on the mean over every target (default path).** A shift of the loss is judged over all 16,383 targets of an input:
 

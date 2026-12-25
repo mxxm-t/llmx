@@ -2396,7 +2396,9 @@ With the Q8_0 fixture on a pool of 2048 tokens, so that a kept window is past th
   `--dtype auto|f16|bf16|f32|int8` applies the same request to prompt sizing, both fresh generations and both backends' scoring passes; `reference-consumer` checks its forwarding through the CLI and server routes. This backend comparison retains its own margin and is not the independent HF gate.
   Independent HF depth uses `common.hf_depth_top1` and its separate `HF_DEPTH_TOP1_MARGIN`, as agreed in `docs/PRECISION.md`: exact, accepted-tie and miss counts stay separate, with every position and HF gap retained. `reference-consumer` holds the boundary, top-two membership and malformed-row refusals; short-fixture and NLL bounds stay unchanged.
   `reference-consumer`'s `IndexerProbeConsumer` holds `tools/indexer_probe.py` (docs/ASSETS.md) to a tiny record with one cut within the floor at position 12: an llmx miss before it is unexplained and one after it explained, a second HF arm that kept the same block there explains no miss and one that kept the other explains a miss and an NLL difference over `--nll-limit`, a cut only that arm lists is `open`, and a reference not in record mode, a record without query positions, other input ids, a missing row and a row without its target under `--nll-limit` are refused.
+  `reference-consumer`'s `ChatDepthConsumer` holds the two steps that make a 16k chat input: the prompt ends at the last assistant header, a reply is unfit at each clause's edge, the first fit seed is taken, a seed gives the same ids again and alone, and a reply already on disk is judged without being written anew.
   `reference-consumer`'s `DepthGateConsumer` derives the committed 16k limits again from their recorded HF arms, the limits on the mean over every target included, and holds `tools/depth_gate.py` on tiny records to its three metrics, accepted ties, a run on other matrix paths, a missing prediction row, a row without the whole vocabulary, and a mean over every target held to its own input's limit, with a run of another target count or path refused.
+  Its Mistral 5 Nano tests derive that model's limits from three arms a path, and hold the eight committed llmx runs to them: every input, path and split once, the record's witness on every device with no fallback, and the scores computed from the rows again.
   `PinnedHFQwen4`'s record-mode test, run by hand in the Qwen4 reference environment, requires each recorded cut to name its query's position and two distinct blocks, at every query with more complete blocks than the budget keeps.
   `--cli` sends the message through two fresh `llmx generate --chat --file`
   runs instead, whose `--verbose` output gives the prompt's token count and
@@ -2685,6 +2687,18 @@ done
 The first run is held to the limits on misses and RMS(e) over the last 512 rows of `raw`, and its rows take about 2 GB; the four others to each input's limit on the mean over all 16,383 targets.
 A run's `matrix-paths` line chooses the limits, those of the default path or of `--dtype f32 --cache-type-k f32 --cache-type-v f32`, and a run on any other path is refused, as is the mean over every target on the F32 path, which has no such limit; the exit status is 1 when a metric is over its limit.
 `python -X utf8 tools/indexer_probe.py` then says which rows an indexer cut can explain (docs/ASSETS.md).
+
+A model's chat input for this check is made in two steps ([PRECISION](PRECISION.md), The chat input of the 16k check), each needing the model file:
+
+```
+python -X utf8 tools/chat_depth_input.py --trees TREES --gguf MODEL --exe build/llmx --output prompt.ids
+python -X utf8 tools/chat_depth_reply.py --gguf MODEL --prompt prompt.ids --output-dir reply --threads 22
+```
+
+The first writes the prompt alone, up to the last assistant header.
+TREES is `2023-11-05_oasst2_ready.trees.jsonl.gz` of the Hub's `OpenAssistant/oasst2`, whose digest the tool checks; it needs jinja2, reads the model file's header only and runs on Linux, since the whole text goes to the tokenizer as one argument.
+The second has the file-exact Nemochonk reference write the reply, so it takes a Mistral 5 file, the pinned torch and hours of processor time; it keeps the prompt's caches and every reply tried, which a second run reads again.
+`chat.ids` in its directory is the finished input, and the exit status is 1 where no seed is fit.
 
 The released Q8_0 with `mmproj-BF16.gguf` is held on image chat at the default path to its frozen limits against file-exact HF ([PRECISION](PRECISION.md), Qwen4-35B-A3B image F16 budget), one run per input of the record:
 

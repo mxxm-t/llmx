@@ -124,6 +124,7 @@ New:
   At that margin llmx's CPU F32 path passes Nano's five rows on Flash's file: the window NLL error is at most 9.5e-7 against 0.02, every top-1 agrees, and the sparse row follows two picks, each 2 ulps from the k-th key, and none beyond it (docs/STATUS.md).
 - The indexer keeps 2048 keys, so a raw row of 2304 tokens is the gate's sparse row; the reference records how far keeping every key would move each sparse position's attention output.
   An indexer score is a weighted sum of relu terms, so many keys score exactly 0, and on that row 158 of layer 22's 256 sparse positions cut inside a run of up to 703 such keys; there the reference keeps the lower keys, llmx's order (docs/DEEPSEEK4.md, section 4.2), where torch's topk leaves the choice unspecified.
+- At 16,384 tokens the Nano MXFP4 file is held on ROCm over four MI50s to limits of its own on a raw and a chat input, and passes them at the default path and at float32, as a layer split and at tensor width 4 (docs/PRECISION.md, Mistral 5 Nano 16k depth scores, which also lists what those runs do not cover).
 - KV per token at f16: 8 layers x 512 values, about 8 KiB, so 1M positions take about 8.6 GB; the GDP state is about 25 MB a sequence.
 
 ## 8. Converter and published files

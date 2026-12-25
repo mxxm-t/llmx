@@ -1,0 +1,56 @@
+{
+ "rows_per_input": true,
+ "limits_made": "frozen before llmx read this input",
+ "inputs": {
+  "chatS0": {
+   "file": "chatS0.ids",
+   "sha256": "242c79caaf2142a0b4ffc5a320a887ce51acb386c62f80bc04ab619ecc5caaac",
+   "tokens": 16384
+  }
+ },
+ "files": {
+  "mxfp4": {
+   "arms": "arms-chatS0.json",
+   "paths": {
+    "f32": {
+     "witness": [
+      "f32"
+     ],
+     "arms": [
+      "g32",
+      "h32",
+      "r32"
+     ],
+     "limits": {
+      "misses": 0,
+      "rms_e": 0.023328069648164588,
+      "abs_mean_e": 0.0017155663636200871
+     }
+    },
+    "f16": {
+     "witness": [
+      "f32",
+      "block-int16"
+     ],
+     "arms": [
+      "ig32",
+      "ih32",
+      "ir32"
+     ],
+     "limits": {
+      "misses": 4,
+      "rms_e": 0.05652358128647524,
+      "abs_mean_e": 0.0020000826558012955
+     }
+    }
+   }
+  }
+ },
+ "canonical_mean_nll": 0.9819422296619796,
+ "raw_mean_nll": 1.3976142697532934,
+ "sha256": {
+  "chatS0.json": "9ce5dac8c04029301d8c750d53ee666ceca7692b763556beec36be114012150d",
+  "s0.npz": "3e0895ce029d95928abeb0a255a4f9498a08447e0c3ebf87f937a826c6b64144",
+  "i1.npz": "dacbc70973eadaeadff5bf70202ce533984598fb2613e32fc7773b2158937162"
+ }
+}

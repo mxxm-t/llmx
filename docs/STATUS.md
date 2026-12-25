@@ -66,7 +66,7 @@ The records, each change's block as it landed or was measured and each landing s
 | Qwen3.8-Flash-Next (`qwen4exp`) | Done (first support), decode speed gate open (record of 2026-10-19 in [STATUS-2026-10](STATUS-2026-10.md)); on ROCm checked against HF on the UD-Q4_K_XL at f32 over four MI50s, as a layer split and as two groups of two ([ROCM](ROCM.md), Scope on main, 2026-11-05) |
 | MiniMax-M3.1 (`minimax-m3`) | In progress (CPU math held to HF on tiny fixtures; block "MiniMax-M3.1" in [STATUS-2026-11](STATUS-2026-11.md)) |
 | Mistral 5 Flash Preview on the Mistral 5 module | In progress: runs on the CPU, held at F32 to the file reference on its MXFP4 file; devices left (block below) |
-| Mistral 5 Nano (`nemochonk`) | In progress: the trunk and its MTP drafter run on the CPU, held to the tiny goldens and, on the CPU at F32, to the file reference on the Nano MXFP4 file ([NEMOCHONK](NEMOCHONK.md)); the drafter on the real file and devices next (block "Mistral 5 Nano" above); on tensor groups and staged groups too ([TENSOR-SPLIT](TENSOR-SPLIT.md)), with the chat-template 16k row against the canonical file-exact reference open (issue 2041) |
+| Mistral 5 Nano (`nemochonk`) | In progress: the trunk and its MTP drafter run on the CPU, held to the tiny goldens and, on the CPU at F32, to the file reference on the Nano MXFP4 file ([NEMOCHONK](NEMOCHONK.md)); the drafter on the real file and devices next (block "Mistral 5 Nano" above); on tensor groups and staged groups too ([TENSOR-SPLIT](TENSOR-SPLIT.md)), held at 16,384 tokens on ROCm to the file reference on a raw and a chat input ([PRECISION](PRECISION.md), Mistral 5 Nano 16k depth scores) |
 | Architecture modules: one runtime, a module per architecture, one registry | Done: merged at `3e73ffb` (record in [STATUS-2026-09](STATUS-2026-09.md)); the CPU timing on a quiet host follows |
 | More formats (safetensors, ...)          | In progress: safetensors directories, branch formats/safetensors; AWQ, branch formats/quant-awq; GPTQ, branch formats/quant-gptq; compressed-tensors int, branch formats/quant-compressed; FP8 E4M3 on the CPU, branch formats/quant-fp8 (blocks in [STATUS-2026-11](STATUS-2026-11.md)) |
 | JSON syntax and Unicode validation      | Done |
@@ -502,6 +502,16 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Gates:** on a CPU build machine, with a build of a8656e858 (`llmx 0.3.0+ga8656e858a8d`), which differs from the landing commit in this record and in `tools/nemochonk_convert.py` and `tools/pixtral_vision_reference.py` printing their help before they import numpy and torch: CTest `ctest-cpu` passes 103 of 103 and every CPU suite component passes; greedy ids and the last 16 logits equal main 17a123622's in 20 of 20 CPU cells (Qwen3-0.6B Q8_0 and Qwen3.5-0.8B Q4_K_M, 600- and 2000-token and short prompts, 4 and 3 threads, f32); and `docs` and `dead-code` pass.
   The change touches no device code and no CPU kernel, so no device gate or timing round runs; the Flash file's HF gate is the table above.
   The change lands by fast-forward.
+
+### Mistral 5 Nano's 16k chat check (2026-12-24, branch feat/chat-depth-input on main f4275474b, issue 2041)
+
+- **Goal:** hold llmx on Mistral 5 Nano at 16k tokens to limits made from a text the model is meant to predict, in place of the old chat input, which its own reference reads at a mean NLL of 4.73.
+- **Done:** the rules ([PRECISION](PRECISION.md), The chat input of the 16k check), `tools/chat_depth_input.py` for the prompt, `tools/chat_depth_reply.py` for the reply with the rule for unfit ones, and `reference-consumer`'s `ChatDepthConsumer`.
+  The limits of the raw and the chat input at float32 and at the default path are frozen from three reference arms each, and `reference-consumer` computes them again.
+- **Measured (2026-12-25, four MI50s on ROCm):** all eight runs pass, two inputs at the default path and at float32, as a layer split and at tensor width 4. The default path misses 1 of 512 top-1 rows on the chat input at the layer split and 0 at width 4 (4 allowed), and 0 on the raw input (0 allowed); float32 misses none ([PRECISION](PRECISION.md), Mistral 5 Nano 16k depth scores).
+- **Checks:** the change touches tests, tools and docs alone, so `docs`, `dead-code` and `reference-consumer` are its gate; the model runs are a hand check, since no hosted runner has the file or the cards.
+- **Left:** issue 2748: the processor path at 16k, a profile naming the experts' kernels at tensor width 4, reply steps after 16k, and the probe's planted faults. The change lands by fast-forward.
+- **Gotchas:** the raw input's limits were made after llmx had read it, and the default path's limits hold only a run whose `matrix-paths` line gives `f32` and `block-int16` on every device.
 
 ### Mistral 5 Nano (2026-12-18, branch feat/mistral5-nano on main f2a961323)
 

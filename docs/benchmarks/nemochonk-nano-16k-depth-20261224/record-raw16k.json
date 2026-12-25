@@ -1,0 +1,56 @@
+{
+ "rows_per_input": true,
+ "limits_made": "made after llmx had read this input on 2026-12-21, from reference arms alone",
+ "inputs": {
+  "raw16k": {
+   "file": "raw16k.ids",
+   "sha256": "4924870e7e7e8fc31f398532704c821e4405dffc8b2e96e3230b20a55baf371c",
+   "tokens": 16384
+  }
+ },
+ "files": {
+  "mxfp4": {
+   "arms": "arms-raw16k.json",
+   "paths": {
+    "f32": {
+     "witness": [
+      "f32"
+     ],
+     "arms": [
+      "g32",
+      "h32",
+      "r32"
+     ],
+     "limits": {
+      "misses": 0,
+      "rms_e": 0.035869733999992943,
+      "abs_mean_e": 0.002999659192648975
+     }
+    },
+    "f16": {
+     "witness": [
+      "f32",
+      "block-int16"
+     ],
+     "arms": [
+      "ig32",
+      "ih32",
+      "ir32"
+     ],
+     "limits": {
+      "misses": 0,
+      "rms_e": 0.03056290692674099,
+      "abs_mean_e": 0.0010934899176772914
+     }
+    }
+   }
+  }
+ },
+ "canonical_mean_nll": 1.3976142697532934,
+ "raw_mean_nll": 1.3976142697532934,
+ "sha256": {
+  "raw16k.json": "c459b0e09fe964646448070a031cfa391e11fc3e49a496f88546cda3453665b8",
+  "c0.npz": "a6bad70a43619192172aeb7ba4cd57ac97e7568266f42c908a7879b145b616f2",
+  "i0.npz": "ebe15e45aedaa812a01db648a9c02958e069815c7ae5e638f9a7c55bdb3d83c6"
+ }
+}

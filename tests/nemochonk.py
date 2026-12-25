@@ -504,6 +504,26 @@ def _router_launch(path):
     assert launches == {"llmx_route_step_f32"}, "nemochonk: a decoded token's router is not one launch: %s" % sorted(launches)
 
 
+def _delta_launch(golden, directory):
+    """On a ROCm device of 64-lane waves a decoded token's conv, delta product and gated norm run in one launch at Nano's head widths, 128 by 64, and --kernels generic takes no row of the plan; both give the same logits, whole and token by token."""
+    name, config = "nemochonk delta launch", dict(golden["config"], gdp_qk_dim=128, gdp_v_dim=64)
+    path = os.path.join(directory, "tiny-nemochonk-wide-heads.gguf")
+    fixture_nemochonk.write_nemochonk(path, config, fixture_nemochonk.make_state(config, golden["seed"]), golden["seed"])
+    record, generic = _plan_record(path), _plan_record(path, ["--kernels", "generic"])
+    # The rows of delta_step:0 need 64-lane waves as this launch does, and are live on every device that has them.
+    if any("delta_step:0" not in device["live"] for device in record):
+        print("%s: SKIP - the device has no 64-lane waves" % name)
+        return
+    launches = _launches(record, "delta_product_step:0")
+    assert launches == {"llmx_delta_product_step"}, "%s: a decoded token's delta product is not one launch: %s" % (name, sorted(launches))
+    ran = [device for device in generic if device["live"] or device["took"] or device["launches"]]
+    assert not ran, "%s: --kernels generic took a row of the plan: %s" % (name, ran)
+    for flags in ([], ["--per-token"]):
+        rows = [common.sequence_rows(name, path, directory, golden["sequence"], config["vocab_size"], flags + more, F32) for more in ([], ["--kernels", "generic"])]
+        assert rows[0] == rows[1], "%s: %s: the logits are not the generic kernels'" % (name, " ".join(flags) or "whole")
+    print("%s: one launch by default, no plan row under --kernels generic, and the same logits at %d positions, whole and token by token" % (name, len(golden["sequence"])))
+
+
 def run(require=False):
     if (common.tensor_width() > 2 and common.tensor_width_skip("nemochonk")) or common.f32_cache_skip("nemochonk"):
         return common.SKIPPED
@@ -523,6 +543,7 @@ def run(require=False):
                 return common.SKIPPED
             if all(d.startswith("rocm") for d in os.environ["LLMX_DEVICE"].split(",")):
                 _router_launch(path)
+                _delta_launch(golden, directory)
         for variant in sorted(fixture_nemochonk.VARIANTS):
             _fixture(variant, document["fixtures"][variant], document["margin_floor"], directory, require)
         _overrun_lengths(document["fixtures"]["nano"], directory)

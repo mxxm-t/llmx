@@ -851,7 +851,7 @@ public:
         graves_->stream = stream_;
         graves_->flush = [this]() noexcept { flush_quiet(); };
         graves_->await = [this](Ticket t) noexcept { wait(t); };
-        Api::check(Api::host_malloc((void**)&fault_, 2 * sizeof(unsigned) + 2 * sizeof(uint64_t), true), "host_malloc");
+        Api::check(Api::host_malloc((void**)&fault_, 2 * sizeof(unsigned) + 4 * sizeof(uint64_t), true), "host_malloc");
         fault_[0] = fault_[1] = 0;
         timeouts_ = reinterpret_cast<uint64_t*>(fault_ + 2);
         timeouts_[0] = timeouts_[1] = 0;
@@ -5951,12 +5951,12 @@ public:
         Api::check(Api::wall_clock_khz(&khz, dev_.index), "wall_clock_khz");
         khz_ = (uint64_t)khz;
         timeouts_[0] = khz_ * kGridTimeoutMs;
-        const Guard g{fault_ + 1, 0};
+        const Guard* const first = new (timeouts_ + 2) Guard{fault_ + 1, 0};
         for (const typename Api::Module m : {module_, int16_module_, dot_module_}) {
             void* at = nullptr;
             size_t bytes = 0;
-            if (m && Api::module_global(&at, &bytes, m, "llmx_grid_guard") == Api::kSuccess && bytes == sizeof g) {
-                Api::check(Api::copy_async(at, &g, sizeof g, Api::kToDevice, stream_), "copy_async");
+            if (m && Api::module_global(&at, &bytes, m, "llmx_grid_guard") == Api::kSuccess && bytes == sizeof(Guard)) {
+                guard_copy(at, first, sizeof(Guard), HostEnd::src);
                 guards_.push_back(static_cast<char*>(at) + offsetof(Guard, timeout));
             }
         }
@@ -5965,7 +5965,7 @@ public:
     // Copies the armed or the zero timeout into every guard on the stream, in order with the work around it; the host slots are not rewritten while a copy may read them.
     // A grid barrier already waiting when sharing starts keeps the timeout it read.
     void arm(bool on, bool say) {
-        for (char* at : guards_) Api::check(Api::copy_async(at, &timeouts_[on ? 0 : 1], sizeof(uint64_t), Api::kToDevice, stream_), "copy_async");
+        for (char* at : guards_) guard_copy(at, &timeouts_[on ? 0 : 1], sizeof(uint64_t), HostEnd::src);
         armed_ = on;
         if (say)
             core::note(on ? "%s%s is shared with another process: grid barriers end at a %u s deadline" : "%s%s is no longer shared: grid barriers wait without a deadline",
@@ -5995,10 +5995,9 @@ public:
         flush();
         Api::check(Api::set_device(dev_.index), "set_device");
         follow_share();
-        uint64_t got = 0;
-        if (!guards_.empty()) Api::check(Api::copy_async(&got, guards_[0], sizeof got, Api::kToHost, stream_), "copy_async");
+        if (!guards_.empty()) guard_copy(&timeouts_[2], guards_[0], sizeof(uint64_t), HostEnd::dst);
         Api::check(Api::stream_sync(stream_), "stream_sync");
-        return got;
+        return guards_.empty() ? 0 : timeouts_[2];
     }
     // The last held row launch as its walk of a group of `members`, whose slots, signals and tile counters are the caller's (rocm_walk_alone); false where no walk serves it.
     bool walk_alone(const Buffer& peers, const Buffer& tiles, Slice rows, size_t n, int members, int rank, unsigned tile) {
@@ -8336,6 +8335,10 @@ private:
     void hold_copy(void* dst, const void* src, size_t bytes, typename Api::CopyKind dir, const char* name, HostEnd end = HostEnd::none) {
         hold({Held::copy, nullptr, unsigned(end), 0, 0, 0, name, 0, 0, dst, src, bytes, dir});
     }
+    // A copy between a grid guard and the words behind fault_, in the stream's order and never held, since arm runs inside a flush.
+    void guard_copy(void* dst, const void* src, size_t bytes, HostEnd end) {
+        launch_copy({Held::copy, nullptr, unsigned(end), 0, 0, 0, "grid_guard", 0, 0, dst, src, bytes, end == HostEnd::src ? Api::kToDevice : Api::kToHost}, stream_);
+    }
     void hold_fill(void* dst, size_t bytes) { hold({Held::fill, nullptr, 0, 0, 0, 0, "zero_async", 0, 0, dst, nullptr, bytes, Api::kAnyCopy}); }
     // The stream waits until *word is at least `value`, or writes `value` there once the work before it is done.
     void hold_wait(uint64_t* word, uint64_t value) { hold({Held::wait_word, nullptr, 0, 0, 0, 0, "wait_word", 0, 0, word, nullptr, value, Api::kAnyCopy}); }
@@ -8656,7 +8659,7 @@ private:
     std::mutex failed_mu_;
     std::string failed_;
     unsigned* fault_ = nullptr;   // host words: [0] a group sum's kernel sets where it gave up waiting (kernels/f32.gpu, llmx_group_sum), [1] a grid barrier past its deadline
-    uint64_t* timeouts_ = nullptr;   // after fault_ in its allocation: [0] the armed grid barrier timeout in wall-clock ticks, [1] zero, the sources of arm's copies
+    uint64_t* timeouts_ = nullptr;   // after fault_ in its allocation: [0] the armed grid barrier timeout in wall-clock ticks, [1] zero, the sources of arm's copies, [2] and [3] a guard's first value and then grid_timeout's reading
     uint64_t khz_ = 0;   // the device's wall clock
     std::vector<char*> guards_;   // each module's llmx_grid_guard timeout on the device
     static constexpr int kShareInjected = 2;   // share_'s bit for a test's answer, which the watch leaves alone

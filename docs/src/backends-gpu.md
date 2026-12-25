@@ -366,6 +366,7 @@ The host decides by the same property: `Args::put` marks a call `named` when it 
 A kernel follows only pointers among its argument words or derived from them on the device, such as sparse attention's kept rows into the KV cache; the one table of pointers in device memory, a tensor group's `GroupPeers`, is never built on Windows, which refuses tensor groups (docs/ROCM.md, Windows).
 A word that only looks like a pointer names one more allocation, which costs an ordering and nothing else, and a call naming more than 24 allocations throws rather than leave one unseen.
 The grid guards, module globals the kernels read, are written at load before a stream synchronise; the one later copy, arming their deadline, can at worst leave a barrier already queued without it.
+Every copy of a guard goes through `guard_copy`, which hands it to `launch_copy` at once, so on Windows a kernel makes it behind the work ahead of it and elsewhere the runtime does, as for every copy of its size.
 
 Slots holding a fixed set of allocation bases could not cover the hidden pointers, since every weight tensor, scratch buffer and caller's buffer is an allocation of its own: one Qwen4-35B-A3B Q4_K_M run on an R9700 held up to 1133 live spans, and its launches named at most 11 of them each.
 A pointer list per struct would give about 30 structs a list each and each kernel its own count of trailing parameters, which a new pointer field could silently miss; reading the argument words against the live spans covers every field of every struct with one owner and one macro.

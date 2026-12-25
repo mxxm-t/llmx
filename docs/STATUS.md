@@ -297,7 +297,7 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   `gpu-core host-ring` fails without the repair and passes with it.
   The CUDA build with `cuda-driver` and `cuda-sass` passes at 1209a82e3, the same change on main 1d5f25340.
 - **Left:** on the R9700: `backend-rocm` whole beside main, `plain_copies`, `handoffs` and a layer split's text on two cards, the same chats, and the cost in reply speed and put-back time, also of a reply beside a chat that comes back; the hosted run.
-- **Gotchas:** the three copies `collective_core.hpp` hands to HIP itself are safe on Windows only while tensor groups are refused there. The three copies of the grid guards in `backend_core.hpp` go to HIP itself too: the first is waited for at once, `grid_timeout` only reads one back, and the one of `arm` may land before the work ahead of it, which moves only the time limit of a grid barrier. CUDA on Windows is read, not measured.
+- **Gotchas:** the three copies `collective_core.hpp` hands to HIP itself are safe on Windows only while tensor groups are refused there. The three copies of the grid guards go through `launch_copy` too (`guard_copy`, issue 2507); only the first, at load before the groups are known, is HIP's own, and it is waited for at once. CUDA on Windows is read, not measured.
 
 ### DeepSeek offload: what the tree has left (2026-12-22, on main with the tree)
 

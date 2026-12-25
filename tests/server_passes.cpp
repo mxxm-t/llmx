@@ -1755,6 +1755,47 @@ void service_by_hand() {
     const server::Layout skipped = server::pipeline_layout(1, 3, 2, layers(2), 125, flat(2, 8.6), stale, 64), untried = server::pipeline_layout(1, 3, 2, layers(2), 125, flat(2, 8.6), measured, 512);
     require(skipped.met && skipped.rows == 64 && skipped.budget_ms == 65, "a slice priced over the budget capped the candidates below it");
     require(untried.met && untried.rows == 128 && std::abs(untried.budget_ms - 646.8) < 1e-6, "a slice not yet priced within twice the largest priced was not tried at the budget");
+    // A size's first pass is slow, 1.4 times the later ones at 150 ms and 3.6 a row, so 64 and 80 rows pass the 477 ms the replies' pass leaves of the gap once and fit after: the rounds must come to 80 rows, the most that fit.
+    {
+        server::PriceTable prices;
+        std::map<size_t, size_t> read;
+        size_t rows = 0, over = 0;
+        for (size_t round = 0; round < 200; ++round) {
+            const server::Layout l = server::pipeline_layout(1, 1, 1, layers(1), 500, flat(1, 23), [&](size_t n) { return prices.layout_ms({0, 0, n}); }, 256);
+            rows = l.rows;
+            const double ms = (150 + 3.6 * double(rows)) * (read[rows]++ ? 1 : 1.4);
+            over += ms > 477;
+            server::PassWork w;
+            w.chunks = {{0, 0, rows}};
+            prices.observe(w, ms);
+        }
+        require(rows == 80, "a slice whose first pass was slow was not tried again: the rounds read " + std::to_string(rows) + " rows where 80 fit");
+        require(over <= 6, std::to_string(over) + " rounds of 200 passed the gap to learn the slices' prices");
+        // A size that never fits is given up after its third pass.
+        server::PriceTable steep;
+        size_t wide = 0;
+        for (size_t round = 0; round < 200; ++round) {
+            const server::Layout l = server::pipeline_layout(1, 1, 1, layers(1), 500, flat(1, 23), [&](size_t n) { return steep.layout_ms({0, 0, n}); }, 256);
+            wide += l.rows > 48;
+            server::PassWork w;
+            w.chunks = {{0, 0, l.rows}};
+            steep.observe(w, l.rows > 48 ? 900 : 5 * double(l.rows));
+        }
+        require(wide && wide <= 9, "slices past the gap were read in " + std::to_string(wide) + " rounds of 200");
+        // The quick rule reads the same prices: a cold first step past the cap keeps a short prompt off the replies' pass only until the step is read again.
+        server::PriceTable cold;
+        server::PassWork step;
+        step.chunk(0, server::kPieceStep, 0);
+        size_t learn = 0;
+        double least = 0;
+        const auto rides = [&](double ms) {
+            cold.observe(step, ms);
+            cold.slice_ms({0, 0, 85}, learn, least);
+            return server::QuickPrice{0, learn, least}.rides(120);
+        };
+        require(!rides(600), "a short prompt rode the replies' pass where its first step costs more than the cap");
+        require(rides(100), "a cold first step kept a short prompt off the replies' passes after a fast one, at " + std::to_string(least) + " ms");
+    }
     // Sixteen replies over ten stages at 4.6 ms and 1.7 ms a row a stage, slices of 20 ms and 2.5 ms a step: at 100 ms the replies' passes alone pass the gap however packed, so the shortest lap, four passes of four beside seven smallest slices.
     // At 500 ms one pass of sixteen leaves 19.9 ms of wait a stage, 238.8 ms of chunk, and ten chunk passes of 592 rows at 112.5 ms score highest.
     const auto rising = [](size_t w) { return std::vector<double>(10, 4.6 + 1.7 * (double)(w - 1)); };

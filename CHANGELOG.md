@@ -221,6 +221,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - `llmx serve --tensor-width` ends a request with an error, not wrong text, when a card is late in a sum ([Warm-up](docs/SERVER.md#warm-up)).
 - Short Q8_0 prompts on NVIDIA A100, RTX 30 and newer cards are right again; nightlies since 20 December skipped outputs, 0.3.0 did not ([CUDA](docs/CUDA.md)).
 - `quantize`, `dequantize` and `route-profile` refuse an output that is the model or another file they read, instead of replacing it ([CLI](docs/CLI.md)).
+- On Windows with ROCm `llmx serve` no longer answers with garbage once a chat is back from host memory ([GPU](docs/src/backends-gpu.md#copies-behind-work)).
 - `llmx serve` reads a conversation's images again when its kept history cannot be restored, instead of answering without them ([server](docs/src/server.md)).
 - `llmx serve` keeps a request's images when another request's failure undoes a pass they share ([server](docs/src/server.md)).
 - `llmx serve` no longer answers a prompt wrongly when a draft beside it fails; that draft's reply goes on undrafted ([drafts](docs/SPECULATIVE.md)).

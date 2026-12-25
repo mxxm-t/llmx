@@ -11110,14 +11110,19 @@ extern "C" __global__ void __launch_bounds__(kThreads) llmx_indexer_scores_int_r
 }
 #endif
 
-// copy_bytes between host and device memory behind work of its stream, in the few blocks of one wave GpuBackend::launch_copy gives.
-// Between aligned ends a block copies `steps` words a lane in one piece before it moves on, since a link takes writes of neighbouring addresses faster (docs/DEVICE-TUNING.md, Host copies behind work).
-extern "C" __global__ void llmx_copy_host(unsigned char* dst, const unsigned char* src, unsigned long long n, unsigned steps) {
+// copy_bytes between host and device memory in the few blocks of one wave GpuBackend::launch_copy gives, `steps` words a lane in one piece between aligned ends (docs/DEVICE-TUNING.md, Host copies behind work).
+// `fenced` reads the host's latest bytes and hands its own to the host, for a runtime whose own packets do neither (docs/src/backends-gpu.md, Copies behind work).
+extern "C" __global__ void llmx_copy_host(unsigned char* dst, const unsigned char* src, unsigned long long n, unsigned steps, unsigned fenced) {
     constexpr int kLanes = gpu_shape::kCopyWaveThreads;
-    if (((unsigned long long)dst | (unsigned long long)src) & 15) return copy_bytes<kLanes>(dst, src, n);
-    const unsigned long long words = n / 16, piece = (unsigned long long)steps * kLanes;
-    for (unsigned long long at = blockIdx.x * piece; at < words; at += gridDim.x * piece)
-        for (unsigned long long i = at + threadIdx.x; i < at + piece && i < words; i += kLanes) ((uint4*)dst)[i] = ((const uint4*)src)[i];
-    const unsigned long long i = words * 16 + (unsigned long long)blockIdx.x * kLanes + threadIdx.x;
-    if (i < n) dst[i] = src[i];
+    if (fenced) fence_acquire_system();
+    if (((unsigned long long)dst | (unsigned long long)src) & 15) {
+        copy_bytes<kLanes>(dst, src, n);
+    } else {
+        const unsigned long long words = n / 16, piece = (unsigned long long)steps * kLanes;
+        for (unsigned long long at = blockIdx.x * piece; at < words; at += gridDim.x * piece)
+            for (unsigned long long i = at + threadIdx.x; i < at + piece && i < words; i += kLanes) ((uint4*)dst)[i] = ((const uint4*)src)[i];
+        const unsigned long long i = words * 16 + (unsigned long long)blockIdx.x * kLanes + threadIdx.x;
+        if (i < n) dst[i] = src[i];
+    }
+    if (fenced) fence_release_system();
 }

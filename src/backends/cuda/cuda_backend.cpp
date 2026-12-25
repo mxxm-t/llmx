@@ -119,6 +119,7 @@ struct CudaApi {
     static Error host_unregister(void* p) { return cu().cuMemHostUnregister(p); }
     static Error mem_info(size_t* free, size_t* total) { return cu().cuMemGetInfo(free, total); }
     static constexpr size_t kKernelCopy = 0;
+    static constexpr bool early_copies = false;
     static constexpr bool holds_copies(const Device&) { return false; }   // the driver's queue orders every copy
     static constexpr uint32_t link_rate(const Device&) { return 0; }
     static Error copy_async(void* dst, const void* src, size_t bytes, CopyKind, Stream s) { return cu().cuMemcpyAsync(dptr(dst), dptr(src), bytes, s); }

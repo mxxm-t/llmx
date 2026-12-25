@@ -1485,7 +1485,7 @@ public:
     // Ops enqueue on one stream; submit() flushes and returns a monotonic ticket, and wait(t) retires that submission and everything before it.
     // Results require wait(), sync() or read(); CPU ops complete eagerly (docs/DEVICE-EXECUTION.md).
     virtual Ticket submit() = 0;
-    // The copy() calls enqueued between begin_beside and submit_beside run beside the device's other work, after what is already enqueued (docs/src/backends-backend.md).
+    // The copy() calls enqueued between begin_beside and submit_beside run beside the device's other work, after what is already enqueued but for a write() to a plain buffer they read, which needs a sync() first (docs/src/backends-backend.md).
     // Later work does not wait for them, so a caller releases nothing they touch until the ticket is done; write() and read() stay outside, since their staging is freed in submit() order.
     virtual void begin_beside() {}
     virtual Ticket submit_beside() { return submit(); }

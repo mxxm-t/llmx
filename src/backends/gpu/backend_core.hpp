@@ -897,7 +897,7 @@ public:
         }
         if constexpr (Api::lands)
             if (!land_.ring) (void)land_.ring.open(dev_, false, kernels_[kCopyBeside]);
-        if (Api::holds_copies(dev_))
+        if (Api::early_copies || Api::holds_copies(dev_))
             for (const bool to_host : {false, true}) copy_groups_[to_host] = CopyRing<Api>::copy_waves(Api::link_rate(dev_), to_host);
         host_ring_ = std::make_unique<HostRing<Api>>(graves_);
         beside_ring_ = std::make_unique<HostRing<Api>>(graves_);
@@ -1388,8 +1388,9 @@ public:
             std::memcpy(st, (const uint8_t*)src + done, n);
             // HIP copies from the stage into host memory on the host once the stream has drained, as copy() notes, and behind a timing backend's closed gate never.
             if (dst.host_ptr()) {
-                const unsigned long long m = n;
-                launch(kCopy, (unsigned)std::min<size_t>(1024, (n + 16 * kThreads - 1) / (16 * kThreads)), 1, Args((uint8_t*)dst.device_ptr() + off + done, (const uint8_t*)st, m));
+                uint8_t* const to = (uint8_t*)dst.device_ptr() + off + done;
+                if (Api::early_copies) hold_copy(to, st, n, Api::kToDevice, "upload", HostEnd::src);
+                else launch(kCopy, copy_blocks(n), 1, Args(to, (const uint8_t*)st, (unsigned long long)n));
             } else {
                 hold_copy((uint8_t*)dst.data() + off + done, st, n, Api::kToDevice, "upload", HostEnd::src);
             }
@@ -1416,9 +1417,9 @@ public:
         if (both_host || (both_dev && !beside_open_ && runs_on() && !ops_.empty() && ops_.back().kind == Held::kernel && !overlap)) {
             uint8_t* d = (uint8_t*)(both_host ? dst.device_ptr() : dst.data()) + dst_off;
             const uint8_t* s = (const uint8_t*)(both_host ? src.device_ptr() : src.data()) + src_off;
-            unsigned long long n = bytes;
-            const Args args(d, s, n);
-            return launch_writing({{written, floats}}, kCopy, (unsigned)std::min<size_t>(1024, (bytes + 16 * kThreads - 1) / (16 * kThreads)), 1, args);
+            if (!Api::early_copies || !both_host) return launch_writing({{written, floats}}, kCopy, copy_blocks(bytes), 1, Args(d, s, (unsigned long long)bytes));
+            hold_copy(d, s, bytes, Api::kAnyCopy, "copy", HostEnd::src);
+            return forget_written(written, floats);
         }
         // A copy with one end in host memory may run as a kernel (launch_copy), which reaches that end at its device address.
         const HostEnd end = dst.host_ptr() ? HostEnd::dst : src.host_ptr() ? HostEnd::src : HostEnd::none;
@@ -8331,6 +8332,7 @@ private:
     // A copy named by what kernel_times calls it: an upload from host memory, a readback to it, or a copy on the device.
     // `end` is its end in pinned host memory, by which launch_copy may make it a kernel's.
     enum class HostEnd : unsigned { none, src, dst };
+    static unsigned copy_blocks(size_t bytes) { return (unsigned)std::min<size_t>(1024, (bytes + 16 * kThreads - 1) / (16 * kThreads)); }   // of llmx_copy
     void hold_copy(void* dst, const void* src, size_t bytes, typename Api::CopyKind dir, const char* name, HostEnd end = HostEnd::none) {
         hold({Held::copy, nullptr, unsigned(end), 0, 0, 0, name, 0, 0, dst, src, bytes, dir});
     }

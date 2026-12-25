@@ -1094,13 +1094,28 @@ inline void GpuBackend<Api>::launch_copy(const Held& op, typename Api::Stream st
     // Behind unfinished work the runtime holds a copy back on the host and polls until that work ends, so a kernel makes it in the queue's order (docs/src/backends-gpu.md, Copies behind work).
     // The runtime itself makes small copies by a kernel of its own, and a copy on the stream beside stays the engine's, since a kernel there shares the device with the main stream's.
     const bool to_host = HostEnd(op.gx) == HostEnd::dst;
-    const unsigned groups = op.gx && op.bytes > Api::kKernelCopy ? copy_groups_[to_host] : 0;
-    if (groups && !beside_open_ && behind_work()) {
+    // Where the runtime starts its own copies ahead of the stream's waits, kernels make every copy, on either stream and at every size.
+    if (Api::early_copies && !op.gx) {
+        // Ends that overlap go in pieces as long as they lie apart, from the side the bytes move to, so no piece writes what a later one reads.
+        const uint8_t* const from = (const uint8_t*)op.src;
+        uint8_t* const to = (uint8_t*)op.dst;
+        const bool up = to > from;
+        const size_t apart = up ? to - from : from - to, piece = apart < op.bytes ? apart : op.bytes;
+        for (size_t done = 0; piece && done < op.bytes; done += piece) {
+            const size_t n = std::min(piece, op.bytes - done), at = up ? op.bytes - done - n : done;
+            ++launched_[kCopy];
+            const Args args(to + at, from + at, (unsigned long long)n);
+            launch_check(Api::launch(kernels_[kCopy], copy_blocks(n), 1, 1, kThreads, 0, stream, (void*)args.bytes, args.size), op.name);
+        }
+        return;
+    }
+    const unsigned groups = op.gx && (Api::early_copies || op.bytes > Api::kKernelCopy) ? copy_groups_[to_host] : 0;
+    if (groups && (Api::early_copies || (!beside_open_ && behind_work()))) {
         ++launched_[kCopyHost];
         // To the host a block takes its share in pieces, from it the blocks take turns a word a lane.
         const size_t turn = size_t(groups) * gpu_shape::kCopyWaveThreads * 16;
         const unsigned steps = to_host ? unsigned(std::min<size_t>((op.bytes + turn - 1) / turn, gpu_shape::kCopyHostSteps)) : 1;
-        const Args args((unsigned char*)op.dst, (const unsigned char*)op.src, (unsigned long long)op.bytes, steps);
+        const Args args((unsigned char*)op.dst, (const unsigned char*)op.src, (unsigned long long)op.bytes, steps, unsigned(Api::early_copies));
         return launch_check(Api::launch(kernels_[kCopyHost], groups, 1, 1, gpu_shape::kCopyWaveThreads, 0, stream, (void*)args.bytes, args.size), op.name);
     }
     launch_check(Api::copy_async(op.dst, op.src, op.bytes, op.dir, stream), "copy_async");

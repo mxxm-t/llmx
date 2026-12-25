@@ -72,7 +72,7 @@ struct HipApi {
     static constexpr bool batched_events = true;   // an event of the Windows runtime may read not ready until work recorded behind it ends, so the expert ring's reader goes by the wave's tag (docs/ROCM.md, Windows)
     static constexpr bool early_stamps = true;   // HIP on Windows may give an event recorded while earlier work runs a time before the work between them (docs/src/backends-gpu.md, Device times)
     static constexpr bool partial_expert_caches = false;   // a partial cache decodes 10-17x slower than --expert-cache 0 on the R9700, cause unknown (issue 2129); lifted once its misses are measured faster
-    static uint32_t link_rate(const Device&) { return 0; }   // the runtime queues every copy itself (holds_copies)
+    static uint32_t link_rate(const Device&) { return 0; }   // the copy kernel's groups follow CopyRing::copy_waves' default
 #else
     static constexpr bool seen_args = false;
     static constexpr bool lands = true;   // copies of registered host memory run on a stream of their own beside the kernels (GpuBackend::land), read behind a fence (hold_landed)
@@ -239,6 +239,12 @@ struct HipApi {
     static Error mem_info(size_t* free, size_t* total) { return hip().hipMemGetInfo(free, total); }
     // HIP itself copies up to this size with a kernel, which its queue orders.
     static constexpr size_t kKernelCopy = 16 << 10;
+    // Whether the runtime may start its own copy before the waits for a word ahead of it on the stream are met, as Windows' HIP does, so kernels make every copy (docs/src/backends-gpu.md, Copies behind work).
+#if defined(_WIN32)
+    static constexpr bool early_copies = true;
+#else
+    static constexpr bool early_copies = false;
+#endif
     // Whether the runtime hands a copy behind unfinished work to the engine only once the work ended, its event thread polling until then, as the Linux one does on gfx90x but gfx90a (amd_blit_sdma.cpp, SubmitCommand).
     static bool holds_copies(const Device& d) {
 #if defined(_WIN32)

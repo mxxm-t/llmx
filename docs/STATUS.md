@@ -285,6 +285,20 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   On a shared build machine at 6 jobs the check took 831 s and 3818 CPU seconds without a cache, 888 s and 3832 with an empty one and 310 s and 716 with that one filled, one run each, with the same 33 listed findings.
 - **Left:** nothing. A change to a header most sources include still compiles them all.
 
+### Host copies on Windows with ROCm (2026-12-24, branch wincopy1/host-copies on main c2bd01709, issue 2417)
+
+- **Goal:** a conversation that comes back from host memory on Windows with ROCm answers as it would have on the card.
+- **Done:** on Windows kernels make every copy the backend holds, in both directions, since HIP there starts its own copy before the stream's wait for the host ring's word is met ([GPU backends](src/backends-gpu.md#copies-behind-work)).
+- **Measured (2026-12-24, one Radeon AI PRO R9700, `serve`, five chats in a pool of 4096 tokens, 25 greedy answers, one run each):** texts equal to those of a pool that holds every chat were 16 of 25 on main and 25 of 25 at 010d19931 for Qwen3-0.6B Q8_0, and 13 and 25 of 25 for Qwen3-8B Q8_0.
+  The kernel's release at its end and the pieces of an overlapping copy came after that run.
+- **Measured (2026-12-24, one MI50 on Linux, `serve`, Qwen3-8B Q8_0, f16 cache, five chats in a pool of 12288 tokens, 25 greedy answers, 3 rounds alternated, main 762c95821 beside 54d1ce41f):** every text equal to main's first round, 25 of 25 in each round of both, with 57 put-backs an arm; replies 62.0 -> 62.0 tok/s, a put-back chat's first token 622 -> 622 ms and a new chat's 4451 -> 4468 ms at the median.
+- **Checked:** at 54d1ce41f `backend-rocm` passes whole on one MI50, and the suite there passes every component it runs but `docs`, whose one finding, a long changelog line, is repaired.
+  The head differs from 54d1ce41f in one comment of `backend.hpp`, in how `gpu-core host-ring` counts its two streams, and in what main brought: files an output may not replace, which touch no copy, kernel or placement.
+  `gpu-core host-ring` fails without the repair and passes with it.
+  The CUDA build with `cuda-driver` and `cuda-sass` passes at 1209a82e3, the same change on main 1d5f25340.
+- **Left:** on the R9700: `backend-rocm` whole beside main, `plain_copies`, `handoffs` and a layer split's text on two cards, the same chats, and the cost in reply speed and put-back time, also of a reply beside a chat that comes back; the hosted run.
+- **Gotchas:** the three copies `collective_core.hpp` hands to HIP itself are safe on Windows only while tensor groups are refused there. The three copies of the grid guards in `backend_core.hpp` go to HIP itself too: the first is waited for at once, `grid_timeout` only reads one back, and the one of `arm` may land before the work ahead of it, which moves only the time limit of a grid barrier. CUDA on Windows is read, not measured.
+
 ### DeepSeek offload: what the tree has left (2026-12-22, on main with the tree)
 
 - **Goal:** DeepSeek-V4.1-Flash and other mixtures larger than their cards run fast from host memory and disk on any machine, prompt and reply alike ([MoE offload](MOE-OFFLOAD.md)).

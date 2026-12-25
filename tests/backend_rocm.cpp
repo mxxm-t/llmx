@@ -1570,7 +1570,7 @@ void norm_row64_choice(Backend& g) {
             for (const bool inplace : {false, true}) {
                 const RowRun prompt[1] = {{64, 64}}, run[1] = {{c.rows, c.rows}};
                 g.matmul(wv, {sx.get(), 0}, {sy.get(), 0}, seed, nout, 64, {prompt, 1}, dt);
-                rocm_take_launches(g);
+                (void)ended_launches(g);   // the product's own uploads
                 g.rms_norm_rows({y.get(), 0}, {inplace ? y.get() : x.get(), 0}, {w.get(), 0}, c.rows, c.n, c.stride, 1e-6f, c.mapped ? RowRuns{run, 1} : RowRuns{});
                 const std::string want = std::string(c.row64 ? "llmx_rms_norm_row64" : c.n > 4096 ? "llmx_rms_norm_32" : "llmx_rms_norm_16") +
                                          (!c.twin ? "" : dt == Dtype::int8 ? "_twin8" : "_twin16") + (c.mapped ? "_major" : "");
@@ -6407,6 +6407,7 @@ void hyper_mix_bits(Backend& g, Backend* other = nullptr) {
             const std::vector<float> x = row_classes::values(rows * width, 154), w = row_classes::values(width, 155), inj = row_classes::values(sh.streams * width, 156);
             auto db = g.adopt(down.data(), down.size()), ub = g.adopt(up.data(), up.size()), hb = g.adopt(head.data(), head.size());
             auto xb = g.adopt(x.data(), x.size() * 4), wb = g.adopt(w.data(), w.size() * 4), ib = g.adopt(inj.data(), inj.size() * 4);
+            (void)ended_launches(g);   // the inputs' uploads
             const WeightView hv{quant::GGML_TYPE_Q8_0, {hb.get(), 0}};
             struct Slots {
                 BufferPtr out, normed, low, gates, injg, y;

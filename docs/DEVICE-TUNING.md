@@ -5350,6 +5350,22 @@ MEASURED outside llmx on one MI50 (renderD132) under ROCm 7.2.1, a copy behind a
 - So the rule has no upper size: only behind work that never reads memory is the kernel slower, by 2% at 18 MB, and llmx's work ahead reads weights. A read through the 16 MB stage or a prompt's logits can pass 4 MB, and both follow a pass (READ). The engine's slowest copies are the steadier ones from 4 MB on.
 - 8 groups moved at most 8.5 GB/s behind computing work, about 1 GB/s a group, and 16 filled this card's link, PCIe 4.0 at 8 lanes behind the card's own switch. CALCULATED from that: a group a GB/s of the slowest hop, as `CopyRing::copy_waves` gives, takes 4 groups on PCIe 3.0 x4, 8 on 3.0 x8, 16 on 3.0 x16 or 4.0 x8 and 32 on 4.0 x16. Only the 16 GB/s link is measured, so the counts for other links are open.
 - COMPILED CODE of e5acf0945 against its base 1e5f672dd on the 18 default targets: `llmx_copy_host` is the only new kernel of the f32 module and `llmx_copy` and `llmx_copy_beside` the only changed ones, none with scratch or a spill. On gfx906 it has 994 instructions, 18 VGPRs and 30 SGPRs, and its 16-byte loops hold one load and one store, as long a loop as the base's `llmx_copy`. The kernel moved to the end of its file since; on gfx906 its module was compared again (above).
+- COMPILED CODE of 9a6f4f871 against its base e0b9b4593 (2026-12-25, `f32.gpu` alone, ROCm's clang of the build image; `fenced` is new and 0 on Linux, where gfx906 runs the kernel for copies above 16 KB behind unfinished work). Lengths of `llmx_copy_host`'s path between ends aligned to 16 bytes, base -> change:
+
+| | gfx906 | gfx1201 |
+|---|---:|---:|
+| instructions a word of 16 bytes, inner loop | 13 -> 13 | 17 -> 17 |
+| bytes of the inner loop | 72 -> 72 | 116 -> 116 |
+| instructions a turn of the outer loop beside its words | 27 -> 27 | 30 -> 30 |
+| so a word from the host, one a turn | 40 -> 40 | 47 -> 47 |
+| so a word to the host, 16 a turn | 14.7 -> 14.7 | 18.9 -> 18.9 |
+| loads and stores issued together | 1 and 1 -> 1 and 1 | 1 and 1 -> 1 and 1 |
+| instructions a launch outside the loops | 71 -> 78 | not counted |
+| whole kernel, instructions | 256 -> 264 | 400 -> 396 |
+| VGPRs, SGPRs | 18, 30 -> 18, 32 | 15, 25 -> 15, 26 |
+| spills, scratch | 0 -> 0 | 0 -> 0 |
+
+- No other kernel of the module moved or changed an instruction. On gfx906 seven kernels hold another address of the grid guard, each such word 40 bytes on, since the longer argument list moves the data behind the code; on gfx1201 the files differ in `llmx_copy_host` alone, and with Windows' argument slots the constant tables lie 64 bytes on. The base compiled twice gives the same code.
 - WHERE A NEW KERNEL STANDS IN ITS FILE moves the others: each kernel of a gfx906 module starts on a 4 KB page, so `llmx_copy_host` beside `llmx_copy` put 381 of the f32 module's 386 kernels 4 KB further on, with equal instructions.
   MEASURED on one MI50, Qwen3-0.6B Q8_0 at f16, a 5-token greedy prompt and 255 tokens of reply, 3 runs an arm, tok/s: the base 1208.9 and 484.7 (484 to 485), the kernel in the middle 1149.4 and 479.5 (470 to 480), the same kernel at the end of the file 1256.6 and 484.6 (484 to 485).
   With the kernel last every kernel of the base keeps its address, only `llmx_copy` and `llmx_copy_beside` differ in instructions, and the int16 modules are the base's bytes in all three. So a kernel a short reply never runs cost it 1.1% by its place alone; the kernel stands last.

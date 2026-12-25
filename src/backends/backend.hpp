@@ -1444,6 +1444,8 @@ public:
     // Bytes this backend can still allocate for weights, caches and activations, as the device or the operating system reports them now; nothing when it cannot tell.
     // A placement across several devices is fitted against it (docs/MULTI-DEVICE.md).
     virtual std::optional<size_t> memory_available() const { return std::nullopt; }
+    // The most memory_available() can come to, the device's whole memory; nothing where it states none.
+    virtual std::optional<size_t> memory_total() const { return std::nullopt; }
 
     // What adopting a matrix of this quant type and shape keeps resident on this backend: its bytes, and any copy the backend makes of it, so a fit counts it.
     // `repack` is a product matrix its role lets a load repack in place into a kernel's record layout (Role::repack), priced at that layout's bytes, or at its rows and the copy a load keeps beside them.

@@ -344,6 +344,11 @@ public:
         if (Api::set_device(dev_.index) != Api::kSuccess || Api::mem_info(&free, &total) != Api::kSuccess) return std::nullopt;
         return free;
     }
+    std::optional<size_t> memory_total() const override {
+        size_t free = 0, total = 0;
+        if (Api::set_device(dev_.index) != Api::kSuccess || Api::mem_info(&free, &total) != Api::kSuccess) return std::nullopt;
+        return total;
+    }
     // Each buffer as hipMalloc takes it (alloc_bytes), so a weight's fit counts its pages, a matrix a load repacks at its layout's bytes (repack_matrix).
     size_t resident_bytes(uint32_t type, size_t nin, size_t rows, size_t bytes, bool repack, MatrixReader reader = MatrixReader::product) const override {
         const uint8_t id = repack ? layout_of(repack_layout(type, nin, rows, reader)) : 0;

@@ -1611,6 +1611,8 @@ void lookup_storage_planned() {
     const std::vector<infer::LookupCandidate> candidates{{tensor, source}};
     struct PlanningDevice : SizedDevice {
         size_t allocations = 0, adoptions = 0;
+        std::optional<size_t> whole;   // the memory it states in all
+        std::optional<size_t> memory_total() const override { return whole; }
         size_t memory_kept(size_t) const override { return 0; }
         backend::BufferPtr alloc(size_t bytes, backend::Memory where = backend::Memory::device) override {
             ++allocations;
@@ -1709,24 +1711,60 @@ void lookup_storage_planned() {
             "automatic lookup storage cut KV rather than reading a table that does not fit from its file");
     // Over two devices the table's storage is chosen at the first reading where devices with all their memory free give the same choice and split, and the memory is waited for only where they do not.
     {
-        const auto over_two = [&](size_t early, size_t room, int& reads) {
+        const auto over_two = [&](size_t early, size_t room, std::optional<size_t> whole, int& reads, infer::CommitRoom commit = infer::CommitRoom(std::nullopt), size_t early_last = 0) {
             std::vector<backend::BackendPtr> two;
             for (int i = 0; i < 2; ++i) {
                 auto d = std::make_shared<PlanningDevice>();
-                d->room = room, d->early = early, d->rise_after = early ? 2 : 0, d->copying = true;
+                d->room = room, d->early = i && early_last ? early_last : early, d->rise_after = early ? 2 : 0, d->whole = whole, d->copying = true;
                 d->set_threads(1);
                 two.push_back(d);
             }
             infer::PlacementRequest split = request;
             split.names = {"device 0", "device 1"};
-            const auto placed = infer::plan_placement(weights, two, split, options, candidates, false, kShortHost);
+            const auto placed = infer::plan_placement(weights, two, split, options, candidates, false, kShortHost, commit);
             reads = static_cast<const PlanningDevice&>(*two[0]).reads;
             return placed;
         };
-        int idle_reads = 0;
-        const auto idle = over_two(0, size_t(64) << 20, idle_reads);
+        const size_t roomy = size_t(64) << 20, small = size_t(8) << 20;
+        int idle_reads = 0, full_reads = 0, late_reads = 0, silent_reads = 0;
+        const auto idle = over_two(0, roomy, roomy, idle_reads);
         require(idle.lookups[0] == infer::LookupStorage::device, "two roomy devices did not hold the lookup table");
         require(idle_reads < infer::kSettleQuiet, ("two idle devices were read " + std::to_string(idle_reads) + " times before a lookup table was placed, as if their memory had to settle").c_str());
+        const auto full = over_two(0, small, small, full_reads);
+        require(full.lookups[0] == infer::LookupStorage::file && full_reads < infer::kSettleQuiet, "two idle devices too small for the lookup table were waited for, or held it");
+        const auto late = over_two(small, roomy, roomy, late_reads);
+        require(late.lookups[0] == infer::LookupStorage::device && late_reads > infer::kSettleQuiet, "a lookup table went to its file without a wait for the memory an ended process gives back");
+        const auto silent = over_two(0, small, std::nullopt, silent_reads);
+        require(silent.lookups[0] == infer::LookupStorage::file && silent_reads > infer::kSettleQuiet, "devices that state no memory in all were taken for idle");
+        // A commit room that refuses the table is no reason to wait on idle devices, and is one where the split it refused may still change.
+        int refused_reads = 0, moving_reads = 0;
+        const std::optional<size_t> commit = weights.tensors[tensor].bytes;
+        const auto refused = over_two(0, roomy, roomy, refused_reads, commit);
+        require(refused.lookups[0] == infer::LookupStorage::file && refused_reads < infer::kSettleQuiet, "two idle devices were waited for over a lookup table the system cannot commit");
+        const auto moving = over_two(small, roomy, roomy, moving_reads, commit, roomy);
+        require(moving.lookups[0] == infer::LookupStorage::file && moving_reads > infer::kSettleQuiet,
+                ("a split the commit room refused at the first reading was taken for the one it refuses once an ended process's memory is back, after " + std::to_string(moving_reads) + " reads").c_str());
+        // Where the system grows that room when asked, the deferred choice asks for no more than the split with the table takes, and nothing is waited for.
+        const std::string mark = "the split takes ";
+        const size_t said = refused.lookup_why[0].rfind(mark);
+        require(said != std::string::npos, "the refused table's line does not give the commit its split takes");
+        const size_t ask = core::commit_for(size_t(std::stoull(refused.lookup_why[0].substr(said + mark.size()))));
+        std::vector<size_t> asks;
+        int grown_reads = 0, again_reads = 0, refusals = 0;
+        const auto grown = over_two(0, roomy, roomy, grown_reads, infer::CommitRoom(commit, [&](size_t bytes) { return asks.push_back(bytes), bytes; }));
+        require(grown.lookups[0] == infer::LookupStorage::device && grown_reads < infer::kSettleQuiet,
+                ("a commit room that grows as asked did not put the lookup table on two idle devices without a wait: " + std::string(infer::lookup_storage_name(grown.lookups[0])) + " after " +
+                 std::to_string(grown_reads) + " reads").c_str());
+        const size_t most = asks.empty() ? 0 : *std::max_element(asks.begin(), asks.end());
+        require(most == ask, ("the deferred choice asked the system for " + std::to_string(most) + " bytes of commit where the split it takes needs a room of " + std::to_string(ask)).c_str());
+        require(grown.commit_devices >= *commit, ("the hold kept for the devices, " + std::to_string(grown.commit_devices) + " bytes, leaves out the lookup table on them").c_str());
+        // A system that refuses the table's first ask and grants the next makes the two choices differ, so the memory is waited for and the same split taken.
+        const auto again = over_two(0, roomy, roomy, again_reads, infer::CommitRoom(commit, [&](size_t bytes) { return bytes == ask && !refusals++ ? size_t(0) : bytes; }));
+        require(refusals > 1 && again.lookups[0] == infer::LookupStorage::device && again_reads > infer::kSettleQuiet,
+                ("a lookup table whose first ask for commit was refused and the next granted was not placed on the devices after a wait: " + std::string(infer::lookup_storage_name(again.lookups[0])) +
+                 " after " + std::to_string(again_reads) + " reads").c_str());
+        require(again.placement.mixer_device == grown.placement.mixer_device && again.placement.ffn_device == grown.placement.ffn_device && again.commit_devices == grown.commit_devices,
+                "a refused first ask for commit changed the split");
     }
     // A tensor group whose members cannot each hold the table but can each hold a share keeps it on the devices, split by rows (Model::group_lookup).
     {

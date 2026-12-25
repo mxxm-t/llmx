@@ -312,6 +312,21 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Checks on the wave of 27 Dec** (d722a6cd48, on af5ce6fc06): CTest and the CPU suite pass, with the device tests and `baseline` skipped there; what came after is docs alone.
 - **Left:** the card suites and the hosted run of the wave this lands in.
 
+### A split beside lookup tables starts without the wait for settled memory (issue 2535, branch wip/r97duo23-settle, on fix/commit-cap)
+- **Goal:** a model with lookup tables over several idle devices starts without the five seconds a fit waits for an ended process's memory.
+- **Done:** `plan_placement` makes the tables' storage and the split at the first reading and again at devices whose whole memory is free (`Backend::memory_total`), and waits only where the two differ ([place](src/model-place.md)); `placement` reads two idle devices fewer than `kSettleQuiet` times, 23 on main, and still waits where a card gives memory back, states no total, or where the commit room refused another split at the first reading. Beside the commit room of issue 2956 `placement` holds two joint cases: a room that grows as asked gives the table to the devices without a wait and asks for no more than their split takes, and a first ask refused with the next granted waits and gives the same split. Product copies that fit in part are sized by the settled memory; before this change a plain split over several devices sized them by its first reading, so a restart beside an ending process kept fewer of them.
+- **Measured (probe builds on main d5bc91430 with the early rows of issue 2420 and the Windows tensor groups of PR 2401 in both arms, this change in one; two R9700s, Windows, ROCm, Qwen4-35B-A3B Q8_0, 2005-token prompt, median of 3 from the program's start, every run's text equal):**
+
+  | layout | first token before | after | the plan alone |
+  |---|---|---|---|
+  | layer split | 14.68 s (14.60 to 14.72) | 9.68 s (9.65 to 9.74) | 5093 ms -> 5 |
+  | tensor width 2, probe only | 19.06 s (18.82 to 19.40) | 13.95 s (13.92 to 14.05) | 9236 ms -> 4112, the sums' timing |
+
+  Prompt 1042 and 1045 ms, 885 and 880; reply 84.1 and 84.5 tok/s, 110.5 and 112.3. A list with the first form of the rule started 5.1 s sooner as a layer split (10.82 to 5.71 s), and an 8B without tables was level.
+- **Measured on two MI50s (Linux, ROCm, Qwen4-35B-A3B Q8_0, d600191cc4 against main 23ded9fa34, 1901-token prompt, 64 greedy tokens, 3 rounds, one text a layout):** from the program's start to the first token, medians, 35.02 -> 30.30 s as a layer split and 40.31 -> 34.87 s at tensor width 2. Prompt 1498.7 -> 1500.5 and 2560.9 -> 2559.2 tok/s, reply 81.7 -> 83.1 and 103.2 -> 103.1 tok/s.
+- **Left:** the suite on a device, the landing gates. A server's automatic KV budget follows the free memory to the byte and still waits.
+- **Gotchas:** experts on the host keep the wait. PR 2560, still open, would drop the wait on ROCm under Windows, whose reading never shows another process's memory, so there this change would save nothing more; Linux ROCm, CUDA and Vulkan get it from here.
+
 ### The held checks of `arch-deepseek4` count the scheduler's decisions (issue 2272)
 
 - **Goal:** the four checks of the replies' share beside a held prompt go red for a fault of the scheduler alone, and not on a machine with too few free processors.

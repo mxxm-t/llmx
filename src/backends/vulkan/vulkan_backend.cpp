@@ -472,6 +472,7 @@ public:
     int threads_available() const override { return 0; }
 
     std::optional<size_t> memory_available() const override;
+    std::optional<size_t> memory_total() const override;
     bool memory_is_host() const override;
     // Each pipeline is built on its kernel's first dispatch (VulkanBackend::kernel).
     bool builds_on_first_use() const override { return true; }

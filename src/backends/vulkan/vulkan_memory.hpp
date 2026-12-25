@@ -33,6 +33,17 @@ inline std::optional<size_t> VulkanBackend::memory_available() const {
     return free;
 }
 
+// The largest device-local heap, the one memory_available() reads, whatever its budget says now.
+inline std::optional<size_t> VulkanBackend::memory_total() const {
+    VkPhysicalDeviceMemoryProperties2 mp{};
+    mp.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2;
+    dev_->fn.vkGetPhysicalDeviceMemoryProperties2(dev_->physical, &mp);
+    VkDeviceSize most = 0;
+    for (uint32_t h = 0; h < mp.memoryProperties.memoryHeapCount; ++h)
+        if (mp.memoryProperties.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) most = std::max(most, mp.memoryProperties.memoryHeaps[h].size);
+    return most ? std::optional<size_t>((size_t)most) : std::nullopt;
+}
+
 inline bool VulkanBackend::memory_is_host() const { return host_memory_device(dev_->props.deviceType); }
 
 // The upload staging and each ring slot's argument arena, host-visible memory held for the backend's life.

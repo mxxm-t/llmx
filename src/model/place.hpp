@@ -80,6 +80,32 @@ inline void settle(std::vector<DeviceBudget>& budgets, const std::vector<backend
     if (level) settled();
 }
 
+// `at` with every device's whole memory free (Backend::memory_total), the most a wait could find; a device that states no total has no bound, and the host keeps its reading, since its memory comes back at once.
+inline std::vector<DeviceBudget> emptied(std::vector<DeviceBudget> at, const std::vector<backend::BackendPtr>& backends) {
+    for (size_t d = 0; d < at.size(); ++d) {
+        if (!backends[d] || backends[d]->is_cpu()) continue;
+        const std::optional<size_t> total = backends[d]->memory_total();
+        at[d].bytes = total && at[d].bytes ? std::optional<size_t>(std::max(*total, *at[d].bytes)) : std::nullopt;
+    }
+    return at;
+}
+
+// What `choose` gives at the reading `budgets` without the level wait, where devices with all their memory free give the same: memory coming back only adds options that fit, so no later reading changes it.
+// Otherwise at the reading the wait ends at, which `budgets` then holds; `choose` gives an empty optional where nothing fits.
+template <class Choose>
+inline auto choose_deferred(std::vector<DeviceBudget>& budgets, const std::vector<backend::BackendPtr>& backends, const std::vector<std::string>& names, std::vector<DeviceBudget>* quiet,
+                            Choose choose) {
+    std::vector<DeviceBudget> level = budgets;
+    const auto open = choose(emptied(level, backends));
+    auto now = choose(level);
+    if (!open || !now || !(*open == *now)) {
+        settle(level, backends, names, [] { return true; }, true, quiet);
+        now = choose(level);
+    }
+    budgets = std::move(level);
+    return now;
+}
+
 // The automatic budget's search bound (PlacementRequest::kv_auto): the larger of the context and the whole blocks `free` bytes hold at `per_token` bytes a token, as many as an int32 id names at most.
 // The context alone where the free memory is unknown or a token costs no KV bytes (a plan of states alone); never a number whose product with a layer's bytes a position passes what free memory states.
 inline size_t kv_search_bound(size_t context, std::optional<size_t> free, size_t per_token, size_t block) {
@@ -264,7 +290,7 @@ inline ModelOptions fitted_kv(const ModelWeights& weights, const ModelPlan& plan
             if (whole_at(rows_at(narrow))) return true;
         return default_rows < chunk_rows && whole_at(default_rows);
     };
-    // With `deferred` the caller checks its split against unbounded memory (place_model), so a reading that holds the whole request at the preferred chunk is taken without the level wait: more memory leaves that budget as it is.
+    // With `deferred` plan_placement checks its split against devices whose whole memory is free, so a reading that holds the whole request at the preferred chunk is taken without the level wait: more memory leaves that budget as it is.
     const bool level = level_first(backends, request), defer = deferred && level && !fills && whole_at(chunk_rows);
     if (deferred) *deferred = defer;
     if (!defer) settle(budgets, backends, names, whole, level, quiet);
@@ -772,8 +798,8 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
     // The fitted budget's reading of the devices is the one the split places its layers by, so both see the same settled memory.
     std::vector<DeviceBudget> budgets;
     const size_t asked = kv_tokens(plan, options);
-    // A plain split defers the fit's wait for level memory to its own check below; lookup choices and experts on the host keep the wait.
-    bool deferred = candidates.empty() && !adds_host_for_experts(backends, request);
+    // A split defers the fit's wait for level memory to its own check below, made with the lookup tables' storage where it has any; experts on the host keep the wait.
+    bool deferred = !adds_host_for_experts(backends, request);
     const bool defers = deferred;
     const int unfitted_chunk = preferred;
     const ModelOptions unfitted = options;
@@ -840,6 +866,12 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
             fitted->copies = false;
             placed.checkpoint_kv_tokens = bare_checkpoint, budgets = bare_budgets, placed.kv_kept_context = bare_context, commit = bare_commit;
             preferred = bare_chunk, deferred = bare_deferred, tables_first = bare_tables;
+            // The copies take what the split leaves free, to the byte, so this fit stands on settled memory too, read again since `bare_budgets` came before the wait of the fit above.
+            if (deferred) {
+                budgets = budgets_for(backends, names);
+                settle(budgets, backends, names, [] { return true; }, true, quiet);
+                deferred = false;
+            }
             hold_tables();
             partial_copies = true;
         }
@@ -940,6 +972,7 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
         };
         // Where the system states a commit room (Windows), every allocation of the fitted split takes it, a GPU device's too (docs/CLI.md, Bounded lookup tables), beside the host budget.
         // A table goes to host memory or the devices only where that room holds the split with it; its file takes none.
+        std::vector<LayerSplit> refused_splits;   // the splits it refused
         const auto commits = [&] {
             if (!commit_room.now || !selected) return true;
             const size_t need = split_commit(*selected, group_budgets(budgets, request.width, sum_width(plan)), request);
@@ -947,6 +980,7 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
             if (need > core::commit_usable(room) && commit_room.grow) room = std::max(room, commit_room.grow(core::commit_for(need)));
             if (need <= core::commit_usable(room)) return true;
             why = "the split takes " + std::to_string(need) + " bytes of system commit, a device's memory included, and the system can commit " + std::to_string(room);
+            refused_splits.push_back(*selected);
             return false;
         };
         // Why host memory did not hold the last table `in_host` tried.
@@ -1030,78 +1064,123 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
             }
             return without_rows();
         };
-        initial_fit();
-        if (!selected)
-            throw std::runtime_error("placement: lookup storage " + std::string(lookup_storage_name(request.lookup_storage)) +
-                                     " does not fit beside the KV budget of " + std::to_string(kv_tokens(plan, options)) + " tokens (" + why + ")");
-        // `automatic` takes host memory first where a device has memory of its own, leaving the devices their memory (docs/CLI.md, Bounded lookup tables), then the devices, then the file.
-        // Where every device's memory is the host's, a table on them is already in host memory and read in place, so the devices come first and host memory second.
-        const bool host_first = std::any_of(backends.begin(), backends.end(), [](const backend::BackendPtr& b) { return b && !b->is_cpu() && !b->memory_is_host(); });
-        if (request.lookup_storage == LookupStorage::automatic) {
-            placed.lookup_why.assign(candidates.size(), {});
-            const std::string in_host_why = "the host's free memory less a host budget of " + std::to_string(request.host_budget.value_or(0)) + " bytes holds it";
-            for (size_t i = 0; i < candidates.size(); ++i) {
-                split_rows(i, false);
-                if (host_first && in_host(i)) {
-                    placed.lookup_why[i] = in_host_why;
-                    continue;
-                }
-                const std::string not_host = host_first ? "host memory does not hold it: " + host_short + "; " : "";
-                placed.lookups[i] = LookupStorage::device;
-                if (on_devices(i) && commits()) {
-                    if (from_file(i)) placed.lookup_why[i] = not_host + placed.lookup_why[i];
-                    else if (host_first) placed.lookup_why[i] = "host memory does not hold it: " + host_short;
-                    continue;
-                }
-                // A preferred chunk gives way to each narrower one and then the default before a table goes to its file, since the device read outruns the larger chunk.
-                if (prefers && request.ubatch > int(kDefaultUbatch)) {
-                    const int preferred_chunk = request.ubatch;
-                    const std::string at_preferred = why;
-                    std::vector<int> steps = narrower;
-                    steps.push_back(0);
-                    bool held = false;
-                    for (size_t at = 0; at < steps.size() && !held; ++at) {
-                        if (steps[at] >= preferred_chunk) continue;
-                        request.ubatch = steps[at];
-                        held = on_devices(i) && commits();
-                    }
-                    if (held) {
-                        placed.ubatch = request.ubatch;
-                        placed.lookup_why[i] = not_host + (request.ubatch ? "at a chunk of " + std::to_string(request.ubatch) : "at the default chunk of " + std::to_string(kDefaultUbatch)) + " rows, not " +
-                                               std::to_string(preferred_chunk) + ": " + at_preferred;
-                        continue;
-                    }
-                    request.ubatch = preferred_chunk;
-                }
-                const std::string short_of = "no device holds it " + std::string(tables_first ? "beside the automatic KV floor" : "beside the KV budget") + " of " +
-                                             std::to_string(kv_tokens(plan, options)) + " tokens: " + why;
-                split_rows(i, false);
-                if (!host_first && in_host(i)) {
-                    placed.lookup_why[i] = in_host_why + ", and " + short_of;
-                    continue;
-                }
-                placed.lookup_why[i] = not_host + short_of;
-                placed.lookups[i] = LookupStorage::file;
-                if (!fits()) throw std::logic_error("placement: an unchanged bounded lookup fit failed");
-            }
-        } else {
-            placed.lookups.assign(candidates.size(), request.lookup_storage);
-            bool held_all = true;
-            if (request.lookup_storage == LookupStorage::device)
-                for (size_t i = 0; i < candidates.size(); ++i) held_all = on_devices(i) && held_all;
-            if (!held_all || (!fits() && !without_rows()))
+        const auto choose = [&] {
+            initial_fit();
+            if (!selected)
                 throw std::runtime_error("placement: lookup storage " + std::string(lookup_storage_name(request.lookup_storage)) +
                                          " does not fit beside the KV budget of " + std::to_string(kv_tokens(plan, options)) + " tokens (" + why + ")");
-        }
-        // A table on the devices reads nothing from its file, so it holds no rows in host memory; one in host memory holds them all.
-        // Neither a host nor a file table is split by rows over a tensor group: each member copies its rows through the table's WeightRows.
-        for (size_t i = 0; i < candidates.size(); ++i) {
-            if (placed.lookups[i] == LookupStorage::device) {
-                candidates[i].file->hold(0);
-                continue;
+            // `automatic` takes host memory first where a device has memory of its own, leaving the devices their memory (docs/CLI.md, Bounded lookup tables), then the devices, then the file.
+            // Where every device's memory is the host's, a table on them is already in host memory and read in place, so the devices come first and host memory second.
+            const bool host_first = std::any_of(backends.begin(), backends.end(), [](const backend::BackendPtr& b) { return b && !b->is_cpu() && !b->memory_is_host(); });
+            if (request.lookup_storage == LookupStorage::automatic) {
+                placed.lookup_why.assign(candidates.size(), {});
+                const std::string in_host_why = "the host's free memory less a host budget of " + std::to_string(request.host_budget.value_or(0)) + " bytes holds it";
+                for (size_t i = 0; i < candidates.size(); ++i) {
+                    split_rows(i, false);
+                    if (host_first && in_host(i)) {
+                        placed.lookup_why[i] = in_host_why;
+                        continue;
+                    }
+                    const std::string not_host = host_first ? "host memory does not hold it: " + host_short + "; " : "";
+                    placed.lookups[i] = LookupStorage::device;
+                    if (on_devices(i) && commits()) {
+                        if (from_file(i)) placed.lookup_why[i] = not_host + placed.lookup_why[i];
+                        else if (host_first) placed.lookup_why[i] = "host memory does not hold it: " + host_short;
+                        continue;
+                    }
+                    // A preferred chunk gives way to each narrower one and then the default before a table goes to its file, since the device read outruns the larger chunk.
+                    if (prefers && request.ubatch > int(kDefaultUbatch)) {
+                        const int preferred_chunk = request.ubatch;
+                        const std::string at_preferred = why;
+                        std::vector<int> steps = narrower;
+                        steps.push_back(0);
+                        bool held = false;
+                        for (size_t at = 0; at < steps.size() && !held; ++at) {
+                            if (steps[at] >= preferred_chunk) continue;
+                            request.ubatch = steps[at];
+                            held = on_devices(i) && commits();
+                        }
+                        if (held) {
+                            placed.ubatch = request.ubatch;
+                            placed.lookup_why[i] = not_host + (request.ubatch ? "at a chunk of " + std::to_string(request.ubatch) : "at the default chunk of " + std::to_string(kDefaultUbatch)) + " rows, not " +
+                                                   std::to_string(preferred_chunk) + ": " + at_preferred;
+                            continue;
+                        }
+                        request.ubatch = preferred_chunk;
+                    }
+                    const std::string short_of = "no device holds it " + std::string(tables_first ? "beside the automatic KV floor" : "beside the KV budget") + " of " +
+                                                 std::to_string(kv_tokens(plan, options)) + " tokens: " + why;
+                    split_rows(i, false);
+                    if (!host_first && in_host(i)) {
+                        placed.lookup_why[i] = in_host_why + ", and " + short_of;
+                        continue;
+                    }
+                    placed.lookup_why[i] = not_host + short_of;
+                    placed.lookups[i] = LookupStorage::file;
+                    if (!fits()) throw std::logic_error("placement: an unchanged bounded lookup fit failed");
+                }
+            } else {
+                placed.lookups.assign(candidates.size(), request.lookup_storage);
+                bool held_all = true;
+                if (request.lookup_storage == LookupStorage::device)
+                    for (size_t i = 0; i < candidates.size(); ++i) held_all = on_devices(i) && held_all;
+                if (!held_all || (!fits() && !without_rows()))
+                    throw std::runtime_error("placement: lookup storage " + std::string(lookup_storage_name(request.lookup_storage)) +
+                                             " does not fit beside the KV budget of " + std::to_string(kv_tokens(plan, options)) + " tokens (" + why + ")");
             }
-            if (placed.lookups[i] == LookupStorage::host) candidates[i].file->hold_all();
-            split_rows(i, false);
+            // A table on the devices reads nothing from its file, so it holds no rows in host memory; one in host memory holds them all.
+            // Neither a host nor a file table is split by rows over a tensor group: each member copies its rows through the table's WeightRows.
+            for (size_t i = 0; i < candidates.size(); ++i) {
+                if (placed.lookups[i] == LookupStorage::device) {
+                    candidates[i].file->hold(0);
+                    continue;
+                }
+                if (placed.lookups[i] == LookupStorage::host) candidates[i].file->hold_all();
+                split_rows(i, false);
+            }
+        };
+        if (!deferred) {
+            choose();
+        } else {
+            // What a split commits follows its layers, so an option the commit room refused has to be refused at the same split.
+            const ModelPlan plan_before = plan, held_before = held, architecture_before = placed.architecture;
+            const std::vector<LookupStorage> lookups_before = placed.lookups;
+            const std::vector<std::string> why_before = placed.lookup_why;
+            const int ubatch_before = request.ubatch, placed_ubatch_before = placed.ubatch;
+            const auto choose_at = [&](const std::vector<DeviceBudget>& at) {
+                budgets = at, plan = plan_before, held = held_before, placed.architecture = architecture_before;
+                placed.lookups = lookups_before, placed.lookup_why = why_before, request.ubatch = ubatch_before, placed.ubatch = placed_ubatch_before;
+                hold_tables();
+                refused_splits.clear();
+                choose();
+            };
+            struct Choice {
+                std::vector<LookupStorage> lookups;
+                std::vector<Axis> axes;
+                std::vector<size_t> held;
+                int ubatch;
+                LayerSplit split;
+                std::vector<LayerSplit> refused_splits;
+                bool operator==(const Choice& o) const { return lookups == o.lookups && axes == o.axes && held == o.held && ubatch == o.ubatch && split == o.split && refused_splits == o.refused_splits; }
+            };
+            std::exception_ptr refused;
+            const auto chosen_at = [&](const std::vector<DeviceBudget>& at) -> std::optional<Choice> {
+                try {
+                    choose_at(at);
+                } catch (const std::runtime_error&) {
+                    refused = std::current_exception();
+                    return std::nullopt;
+                }
+                Choice c{placed.lookups, {}, {}, request.ubatch, *selected, refused_splits};
+                for (const LayerPlan& layer : plan.layers)
+                    for (const Role& role : layer.roles)
+                        if (layer.lookup && role.id == layer.lookup->role) c.axes.push_back(role.shard.axis);
+                for (const LookupCandidate& l : candidates) c.held.push_back(l.file->store_bytes());
+                return c;
+            };
+            std::vector<DeviceBudget> level = budgets;
+            if (!choose_deferred(level, backends, names, quiet, chosen_at)) std::rethrow_exception(refused);
+            deferred = false;
         }
         // The automatic budget then fills what the chosen tables leave; the floor stands where it cannot be fitted again.
         const auto fill = [&] {
@@ -1174,37 +1253,22 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
         fp.host_state = backend::size_add(fp.host_state, host_experts);
         std::optional<LayerSplit> split;
         std::exception_ptr refused;
-        // The split at a reading, or with `unbounded` at devices that each hold whatever is asked of them.
-        const auto split_at = [&](bool unbounded) {
-            std::vector<DeviceBudget> at = group_budgets(budgets, request.width, sum_width(plan));
-            if (unbounded)
-                for (DeviceBudget& b : at) b.bytes.reset();
+        const auto split_at = [&](const std::vector<DeviceBudget>& reading) {
+            const std::vector<DeviceBudget> at = group_budgets(reading, request.width, sum_width(plan));
             return split_layers(fp, at, rows, request.shares, split_room(), request.slots, request.logit_rows ? std::optional<size_t>(request.logit_rows) : std::nullopt,
                                 reply_rows(request), request.rounds, one_sequence(request));
         };
-        auto fit = [&] {
+        const auto fit = [&](const std::vector<DeviceBudget>& reading) -> std::optional<LayerSplit> {
             try {
-                split = split_at(false);
+                return split_at(reading);
             } catch (const std::runtime_error&) {
-                split.reset();
                 refused = std::current_exception();
+                return std::nullopt;
             }
         };
+        // A split chosen with the lookup tables stands; the KV budget a deferred one was given already holds the whole request.
         if (selected) split = selected;
-        else fit();
-        // A reading taken without the level wait stands where its plan is the one unbounded memory gives: the split keeps the first best plan that fits, and memory coming back only adds plans that fit, so no later reading changes it.
-        // Otherwise the split waits for the devices' memory to stay level, as the fit would have, and fits again; the KV budget it was given already holds the whole request.
-        if (deferred) {
-            std::optional<LayerSplit> open;
-            try {
-                open = split_at(true);
-            } catch (const std::runtime_error&) {
-            }
-            if (!split || !open || !(*split == *open)) {
-                settle(budgets, backends, names, [] { return true; }, true, quiet);
-                fit();
-            }
-        }
+        else split = deferred ? choose_deferred(budgets, backends, names, quiet, fit) : fit(budgets);
         if (!split) std::rethrow_exception(refused);
         selected = split;
         placed.placement = placement_for(*split, request.width);

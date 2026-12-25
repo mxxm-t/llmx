@@ -16,6 +16,7 @@
 #include "core/json.hpp"
 #include "core/list.hpp"
 #include "inference/load.hpp"
+#include "slot_check.hpp"
 
 static int integer(const char* value, int minimum, const char* name) {
     const std::string s(value);
@@ -27,8 +28,8 @@ static int integer(const char* value, int minimum, const char* name) {
 }
 
 static int capture(int argc, const char* const* argv) {
-    if (argc < 8 || argc > 11) {
-        std::cerr << "usage: llmx-model-logits MODEL IDS OUTPUT_PREFIX DEVICE CACHE UBATCH CPU_EXPERTS [SHARES [TENSOR_WIDTH [DTYPE]]]\n"
+    if (argc < 8 || argc > 12) {
+        std::cerr << "usage: llmx-model-logits MODEL IDS OUTPUT_PREFIX DEVICE CACHE UBATCH CPU_EXPERTS [SHARES [TENSOR_WIDTH [DTYPE [SLOTS]]]]\n"
                   << "  CACHE: f16 or f32; UBATCH: positive; CPU_EXPERTS: -1 for all, otherwise a count; six CPU threads\n"
                   << "  SHARES: comma-separated whole-number layer proportions, one per device or group; omitted or - uses automatic placement\n"
                   << "  TENSOR_WIDTH: devices each layer is split across, 1 by default; above 1 a device may be listed more than once\n"
@@ -109,6 +110,8 @@ static int capture(int argc, const char* const* argv) {
         }
         greedy.close();
         const auto greedy_paths = model.take_matrix_paths();
+        slot_check::Counts slots;
+        if (argc > 11) slots = slot_check::run(model, loaded->file.files, argv[11], std::cerr);
         const auto* arch = loaded->file.find("general.architecture");
         std::cout << "{\"version\":" << jmini::quote(LLMX_VERSION_STRING) << ",\"architecture\":" << jmini::quote(arch ? arch->s : "") << ",\"vocab\":" << vocab << ",\"tokens\":[";
         for (size_t i = 0; i < ids.size(); ++i) std::cout << (i ? "," : "") << ids[i];
@@ -132,7 +135,11 @@ static int capture(int argc, const char* const* argv) {
         paths("batched", batched_paths); std::cout << ",";
         paths("decode", decode_paths); std::cout << ",";
         paths("greedy", greedy_paths);
-        std::cout << "}}\n";
+        std::cout << "}";
+        if (argc > 11) std::cout << ",\"slots\":{\"compared\":" << slots.compared() << ",\"loaded\":" << slots.loaded << ",\"landed\":" << slots.landed << ",\"wrong\":" << slots.wrong << "}";
+        std::cout << "}\n";
+        if (slots.wrong) throw std::runtime_error("an expert in a device slot differs from the file");
+        if (argc > 11 && !slots.compared()) throw std::runtime_error("no expert slot to compare");
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "model-logits: " << error.what() << '\n';

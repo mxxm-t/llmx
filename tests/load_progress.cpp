@@ -8,11 +8,13 @@
 #include <iostream>
 #include <numeric>
 #include <optional>
+#include <sstream>
 #include <thread>
 #include <tuple>
 #include "format/gguf.hpp"
 #include "inference/load.hpp"
 #include "loading_backend.hpp"
+#include "slot_check.hpp"
 #include "tiny_qwen.hpp"
 
 void require(bool value, const char* message) {
@@ -1183,6 +1185,30 @@ void made_experts_checks(const std::string& path) {
             require(loaded->plan.find("held rows: ") != std::string::npos, ("a load beside an expert cache holds no rows:\n" + loaded->plan).c_str());
             require(lends == !made, ((made ? "experts made at the load are lent for:\n" : "experts read from their file lend no slots:\n") + loaded->plan).c_str());
             // The automatic load may stream every stored expert, so only the mapped one must leave some to their offsets.
+            const std::string table = path + ".slots";
+            std::filesystem::remove(std::filesystem::u8path(table));
+            std::ostringstream said;
+            const slot_check::Counts first = slot_check::run(*loaded->model, loaded->file.files, table, said);
+            require(!first.wrong && !first.landed && (first.loaded != 0) == !made, ("a load's slots do not all hold their experts, or slots of experts made at the load are compared:\n" + said.str()).c_str());
+            if (!made) {
+                infer::Model::SlotStack at{};
+                for (size_t d = 0; d < loaded->model->slot_devices(); ++d)
+                    loaded->model->each_slot_stack(d, [&](const infer::Model::SlotStack& s) { if (s.stack == 1) at = s; });
+                require(at.device, "no device of a load with an expert cache has a slot to change");
+                uint8_t byte = 0;
+                at.device->read(*at.buffer, at.offset + 5, &byte, 1);
+                const uint8_t other = byte ^ 1;
+                at.device->write(*at.buffer, at.offset + 5, &other, 1);
+                const slot_check::Counts changed = slot_check::run(*loaded->model, loaded->file.files, table, said);
+                require(changed.wrong == 1 && changed.compared() == first.compared() && said.str().find("slot " + std::to_string(at.slot) + " expert " + std::to_string(at.expert) + " stack 1 (loaded): 1 of ") != std::string::npos,
+                        ("one changed byte in a slot is not found and named:\n" + said.str()).c_str());
+                at.device->write(*at.buffer, at.offset + 5, &byte, 1);
+                std::filesystem::last_write_time(std::filesystem::u8path(path), std::filesystem::last_write_time(std::filesystem::u8path(path)) + std::chrono::seconds(2));
+                bool refused = false;
+                try { slot_check::run(*loaded->model, loaded->file.files, table, said); } catch (const std::runtime_error&) { refused = true; }
+                require(refused, "a slot table of an older file is taken");
+            }
+            std::filesystem::remove(std::filesystem::u8path(table));
             require(made ? loaded->times.read_at == 0 : mode == infer::LoadMode::automatic || loaded->times.read_at != 0, "a load read made experts at their offsets, or a mapped one no stored expert");
             require(loaded->made.size() == stacks && stacks == (made ? layers * 3 : 0), "a load did not make each expert stack on the host, or made a stored one");
             for (const auto& [i, bytes] : loaded->made)

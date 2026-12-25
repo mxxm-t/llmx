@@ -1858,6 +1858,37 @@ public:
         return t;
     }
 
+    // One stack of an expert in a device slot, for a check of its bytes against the model's file; `landed` where the load gave the slot another expert or none.
+    struct SlotStack {
+        backend::Backend* device;
+        backend::Buffer* buffer;
+        size_t offset, bytes, layer, slot, expert, stack;
+        bool landed;
+        std::function<void(uint8_t*)> from_file;   // reads the same bytes from the file
+    };
+    size_t slot_devices() const { return devices_.size(); }
+    // Calls `each` for every stack in the slots of device `d` whose experts are read from the file, with no pass under way; a layer with a slot for every expert is left out.
+    template <class F> void each_slot_stack(size_t d, F&& each) const {
+        backend::Backend& b = *devices_[d]->b;
+        for (size_t l = 0; l < caches_.size(); ++l) {
+            const backend::ExpertSlots& c = caches_[l].slots;
+            if (caches_[l].row.empty() || caches_[l].whole || (size_t)stream_device_[l] != d || !c.from_file()) continue;
+            b.sync();
+            std::vector<uint32_t> owner(c.slots);
+            b.read(*c.state.buffer, (c.state.offset + c.owner_at()) * sizeof(uint32_t), owner.data(), owner.size() * sizeof(uint32_t));
+            const std::vector<uint32_t> home = home_words(l);
+            const backend::ExpertRing::Source source = backend::ExpertRing::layer(c);
+            for (size_t s = 0; s < c.slots; ++s) {
+                if (!(owner[s] & 0xffffu) || owner[s] >> 16 != c.tag) continue;
+                const size_t e = (owner[s] & 0xffffu) - 1;
+                for (size_t i = 0; i < source.shape.stacks; ++i) {
+                    const size_t n = source.shape.stride[i];
+                    each(SlotStack{&b, c.stack[i].dst, s * n, n, l, s, e, i, owner[s] != home[c.owner_at() + s], [&source, i, e, n](uint8_t* to) { backend::ExpertRing::copy_expert(source, i, e, 0, to, n); }});
+                }
+            }
+        }
+    }
+
     // Consume this model's completed matrix-path evidence, expert hosts included, in placement order.
     std::vector<std::vector<std::string>> take_matrix_paths() {
         std::vector<std::vector<std::string>> paths;

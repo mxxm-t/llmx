@@ -5377,3 +5377,20 @@ MEASURED outside llmx on one MI50 (renderD132) under ROCm 7.2.1, a copy behind a
 - On an idle stream beside another stream's work the engine burns nothing and is faster below 1 MB (71 against 167 us at 517 KB to the host), so it keeps those copies.
 - Behind an event wait for 4 ms of another stream's work, the copy a stream beside makes, the engine and the kernel both keep 0.87 to 0.99 of a processor busy (renderD132, 40 rounds, twice). From the work's end the copy to the host ends 31.7 us later by the engine and 21.1 by the kernel at 32 KB, 102.6 and 99.2 at 1 MB, 617.6 and 634.6 at 8 MB; from the host 31.7 and 22.2, 102.1 and 92.2, 612.6 and 601.8.
 - Engine copies between words our own kernels write and wait on, and waits on a second stream ahead of the copy, spin the same.
+
+## The end of a DeepSeek reply token (2026-12-24, no gain in a model, not landed)
+
+Branch steptime22/token-end 69805be8e, PR 2275, takes three pieces of a reply token outside the disk reads.
+The inverse rope in place writes the integer twin the grouped product after it reads, so that launch goes; the read of the host's free memory runs beside the expert ring's reader; and `generate` takes a plain greedy step as a verify of no drafts, so the card picks the id.
+On one MI50 the rope, gather and product together take 2.7% less at one row and 1.1% less at 744.
+In a model none of it shows, on ROCm with equal text in every run:
+
+| Model, MI50s, layout | prompt tok/s | reply tok/s |
+|---|---:|---:|
+| DeepSeek-V4.1-Flash-1214 MXFP4, 4, layers, 1858 + 128 tokens | 17.65 -> 17.77 | 5.71 -> 5.72 |
+| Qwen3.8-27B Q8_0, 2, layers, 1901 + 256 tokens | 450.34 -> 450.33 | 22.07 -> 22.49 |
+| Qwen3.8-27B Q8_0, 2, tensor width 2, 1901 + 256 tokens | 534.75 -> 532.79 | 40.30 -> 39.95 |
+
+DeepSeek is the median of two runs an arm at int8, through `serve`, with PR 2303 in the second arm too; the 27B rows are the median of three at the default activation dtype, through `generate`, against a joined version that holds more than these pieces.
+The rope's part is about 0.06 ms of a 175 ms token (calculated), and `serve` already picked the id on the card.
+It is worth another look where a token is short, as a DeepSeek model whole on the cards would be, which was not measured.

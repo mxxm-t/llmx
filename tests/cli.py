@@ -770,7 +770,7 @@ def run():
           "the kernel plan's record in matrix-paths (%d live rows by default, none under --kernels generic), "
           "usage errors exiting 2 with the command's page, and every help page shown without a model, "
           "with %d lines of the flags it lists taken, %d of them giving a switch twice, %d of the flags it does not list refused and %d repeated settings refused  [ok]"
-          % (devices, "noted" if noted else "not reached", "noted" if vulkan_noted else "not reached", budget[0], budget[1], contexts, "" if contexts == 4 else ", the cut one left out on Windows", live, taken, switches, refused, twice))
+          % (devices, "noted" if noted else "not reached", "noted" if vulkan_noted else "not reached", budget[0], budget[1], contexts, ", the cut ones left out on Windows" if os.name == "nt" else "", live, taken, switches, refused, twice))
     return True
 
 

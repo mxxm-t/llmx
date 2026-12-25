@@ -285,9 +285,9 @@ constexpr gpu_plan::Row kRouteStepRows[] = {
     {gpu_plan::Pick::route_fused, {kF32T, kAnyT, kAnyT}, {kRouteStepF32 + 1}, 0, 0, 0, {1, 1}, {}, {1, kRouteStepExperts}, {1, 256}},
     {gpu_plan::Pick::route_fused, {(int)quant::GGML_TYPE_BF16, kAnyT, kAnyT}, {kRouteStepBF16 + 1}, 0, 0, 0, {1, 1}, {}, {1, kRouteStepExperts}, {1, 256}},
 };
-// An int8 expert cache's step that expects its picks in slots (lookup_step) looks them up in one launch and gives a step with a pick outside them back to the cache's step.
+// An expert cache's step that expects its picks in slots (lookup_step) looks them up in one launch and gives a step with a pick outside them back to the cache's step.
 constexpr gpu_plan::Row kSlotRows[] = {
-    {gpu_plan::Pick::expert_look, {kAnyT, kAnyT, kAnyT}, {kExpertLook + 1}, gpu_plan::kWave64, gpu_plan::kInt8 | gpu_plan::kSlotsCover, gpu_plan::kInt8 | gpu_plan::kSlotsCover},
+    {gpu_plan::Pick::expert_look, {kAnyT, kAnyT, kAnyT}, {kExpertLook + 1}, gpu_plan::kWave64, gpu_plan::kSlotsCover, gpu_plan::kSlotsCover},
 };
 // One decode row: Q4_K's in-place 8-bit rows by the matrix's weights, then 16-bit Q8_0's walk of four rows a wave at a short input, its wave a row at a long one, and its walk builds of 2, 3 or 5 passes between.
 // Last, MXFP4's 8-bit rows at 16 lanes over two rows where quad_rows holds their width, with k_rows' bits (kernels/int16.gpu, mxfp4_quad_rows).
@@ -366,6 +366,10 @@ constexpr gpu_plan::Row kStepDownRows[] = {
     {gpu_plan::Pick::moe_down_q51_640, {(int)quant::GGML_TYPE_Q5_1, kQ8T, kAnyT}, {kMoeStepDownQ51640 + 1}, gpu_plan::kWave64,
      gpu_plan::kInt8 | gpu_plan::kTypedShared, gpu_plan::kInt8, {}, {640, 640}, {2560, 2560}, {10, 10}},
     {gpu_plan::Pick::moe_down_mxfp4, {kMXFP4T, kQ8T, kAnyT}, {kMoeStepDownMXFP4 + 1}, gpu_plan::kWave64, gpu_plan::kInt8, gpu_plan::kInt8, {1, 1}, {0, gpu_shape::kStepMxFf}, {}, {1, gpu_shape::kStepMxPicks}},
+    {gpu_plan::Pick::moe_down_rows1, {kQ4KT, kAnyT, kAnyT}, {kMoeStepDown1Q4K16 + 1}, gpu_plan::kWave64 | gpu_plan::kDotModule, gpu_plan::kInt8 | gpu_plan::kTypedShared, gpu_plan::kTypedShared, {}, {256, 256}, {}, {}, {}, {}, gpu_plan::Tier::bits, gpu_plan::down_blocks},
+    {gpu_plan::Pick::moe_down_rows1, {(int)quant::GGML_TYPE_Q5_K, kAnyT, kAnyT}, {kMoeStepDown1Q5K16 + 1}, gpu_plan::kWave64 | gpu_plan::kDotModule, gpu_plan::kInt8 | gpu_plan::kTypedShared, gpu_plan::kTypedShared, {}, {256, 256}, {}, {}, {}, {}, gpu_plan::Tier::bits, gpu_plan::down_blocks},
+    {gpu_plan::Pick::moe_down_q6_512, {kQ6KT, kQ6KT, kAnyT}, {kMoeStepDownQ6K16512 + 1}, gpu_plan::kWave64 | gpu_plan::kDotModule,
+     gpu_plan::kInt8 | gpu_plan::kTypedShared, gpu_plan::kTypedShared, {}, {512, 512}, {}, {1, kStepPicks}},
 };
 // The expert-grouped step of several rows by the experts', the shared expert's and the route's types, its outputs being the feed-forward width.
 constexpr gpu_plan::Row kStepGroupRows[] = {
@@ -374,7 +378,7 @@ constexpr gpu_plan::Row kStepGroupRows[] = {
 // A decode step fused_step holds takes the fused step, whose twin is the base's ops (Backend::moe_step): its types the experts', their down's and the shared gate's, its outputs the feed-forward width and its columns the picks.
 // Its kernels are the builds the plan twin's steps launch under it; the second row is the step without a row gate, behind the router's own launch (ungated_step).
 constexpr gpu_plan::Row kMoeStepRows[] = {
-    {gpu_plan::Pick::step_fused, {kAnyT, kAnyT, kAnyT}, {kMoeStepRoute + 1, kMoeStepDownQ8 + 1, kMoeStepDownQ6KC2 + 1}, gpu_plan::kWave64, gpu_plan::kInt8, gpu_plan::kInt8, {1, ~0ull}, {256, kStepIn}, {32, kStepFf}, {1, kStepPicks}, {}, {}, gpu_plan::Tier::bits, gpu_plan::step_blocks},
+    {gpu_plan::Pick::step_fused, {kAnyT, kAnyT, kAnyT}, {kMoeStepRoute + 1, kMoeStepDownQ8 + 1, kMoeStepDownQ6KC2 + 1}, gpu_plan::kWave64, 0, 0, {1, ~0ull}, {256, kStepIn}, {32, kStepFf}, {1, kStepPicks}, {}, {}, gpu_plan::Tier::bits, gpu_plan::step_blocks},
     {gpu_plan::Pick::step_ungated, {kMXFP4T, kMXFP4T, kQ8T}, {kMoeStepUpMXFP4 + 1, kMoeStepDownMXFP4 + 1}, gpu_plan::kWave64, gpu_plan::kInt8, gpu_plan::kInt8, {1, 1}, {kStepIn + 1, gpu_shape::kStepMxIn}, {512, gpu_shape::kStepMxFf}, {1, gpu_shape::kStepMxPicks}},
 };
 // Prompt attention over an f16 cache, a call's width being its head's: the matrix tile, whose sums are of another order (docs/PRECISION.md, 9b), the gfx906 assembly tile for 256-wide heads, then the tiles that stage halves.

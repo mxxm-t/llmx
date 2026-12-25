@@ -3587,8 +3587,10 @@ void moe_step_bits(Backend& g) {
                             gpu_take_launches(g);
                             g.Backend::moe_step(st[0], {hb.get(), 0}, {o[0].y.get(), 0}, nin, 1, {decode, 1}, dtype);
                             const auto base = gpu_take_launches(g);
+                            (void)g.take_kernel_paths();
                             g.moe_step(st[1], {hb.get(), 0}, {o[1].y.get(), 0}, nin, 1, {decode, 1}, dtype);
                             const auto step = one_chain(gpu_take_launches(g));
+                            const bool refused = g.take_kernel_paths().fallbacks.count("fused_step");
                             // A write forgets every kept twin, so the route launch makes h's.
                             g.write(*hb, 0, h.data(), nin * 4);
                             gpu_take_launches(g);
@@ -3604,8 +3606,8 @@ void moe_step_bits(Backend& g) {
                             for (const auto& [name, n] : unkept) twins += name.rfind("llmx_twin", 0) == 0 ? n : 0;
                             require(base_steps == 0, "the base's moe_step launches no fused kernel, " + at);
                             // The f16 class's builds carry the int16 twin's suffix.
-                            // A Q4_K or Q6_K down of one-block rows (ff 256) with a typed shared expert at int8 takes the thread-a-row build, llmx_moe_step_down1_<type>.
-                            const bool rows1 = dtype == Dtype::int8 && typed_shared && ff == 256 && k <= 8 && (dt == quant::GGML_TYPE_Q4_K || dt == quant::GGML_TYPE_Q6_K);
+                            // A Q4_K or Q6_K down of one-block rows (ff 256) with a typed shared expert at int8 takes the thread-a-row build, llmx_moe_step_down1_<type>, and a Q4_K or Q5_K one at f16 the 8-lane team build of the same name and suffix.
+                            const bool rows1 = typed_shared && ff == 256 && (dtype == Dtype::int8 ? k <= 8 && (dt == quant::GGML_TYPE_Q4_K || dt == quant::GGML_TYPE_Q6_K) : dt == quant::GGML_TYPE_Q4_K || dt == quant::GGML_TYPE_Q5_K);
                             // A Q8_0 down of at most 8 blocks and 8 picks with a Q8_0 shared expert at int8 takes the 16-lane build, llmx_moe_step_down_q8_0_p16, with the base's bits checked below.
                             const bool q51 = dtype == Dtype::int8 && !typed_shared && dt == quant::GGML_TYPE_Q5_1 && ff == 640 && nin == 2560 && k == 10;
                             const bool q8_down = dtype == Dtype::int8 && !typed_shared && dt == quant::GGML_TYPE_Q8_0;
@@ -3615,12 +3617,14 @@ void moe_step_bits(Backend& g) {
                             const bool q8n = dtype == Dtype::int8 && !typed_shared && gt == quant::GGML_TYPE_Q8_0 && nin == 2048;
                             const bool q4 = dtype == Dtype::int8 && !typed_shared && gt == quant::GGML_TYPE_Q4_K && nin == 2560 && ff == 640 && k == 10;
                             const std::string up = q4 ? "llmx_moe_step_up_q4_k_640" : q8n ? step_name("up", gt) + "_n" : step_name("up", gt) + (dtype == Dtype::f16 ? "16" : ""),
-                                              down = q51 ? "llmx_moe_step_down_q5_1_640" : rows1 ? step_name("down1", dt) : step_name("down", dt) + (p16 ? "_p16" : four ? "_640" : dtype == Dtype::f16 ? "16" : "");
-                            // An odd block count runs the base's ops under a routed Q8_0 down, and so does every step at f16, which keeps main's ops until its builds match them.
-                            if (fused && (ff / 32 % 2 == 0 || dt != quant::GGML_TYPE_Q8_0) && dtype == Dtype::int8) {
+                                              down = q51 ? "llmx_moe_step_down_q5_1_640" : rows1 ? step_name("down1", dt) + (dtype == Dtype::f16 ? "16" : "") : step_name("down", dt) + (p16 ? "_p16" : four ? "_640" : dtype != Dtype::f16 ? "" : dt == quant::GGML_TYPE_Q6_K && ff == 512 ? "16_512" : "16");
+                            // An odd block count runs the base's ops under a routed Q8_0 down, and so does a step at f16 with a Q8_0 shared expert, whose half-block rows have no int16 form.
+                            if (fused && (ff / 32 % 2 == 0 || dt != quant::GGML_TYPE_Q8_0) && (dtype == Dtype::int8 || typed_shared)) {
                                 require(step.size() == 3 && step.count(route) && (step.count(up) || (!q8n && step.count(up + "_w"))) && step.count(down), "moe_step is the three fused launches, " + at);
                                 require(unkept.size() == 3 && unkept.count(route) && twins == 0, "with h's twin not kept the route launch makes it, " + at);
+                                require(!refused, "a step the fused kernels take counts no refusal, " + at);
                             } else {
+                                require(refused == fused, "a step the fused kernels refuse is counted, " + at);
                                 require(!routes(step) && !routes(unkept), "a step the fused kernels do not hold runs the base's ops, " + at);
                             }
                             require(!routes(host), "a step of h in host memory runs the base's ops, " + at);
@@ -3912,16 +3916,17 @@ void expert_guess_resident(Backend& g) {
 }
 
 // A step of one or several generated rows of an expert cache whose picks are all in slots: one llmx_expert_look, the fused up and down and no wave, with the bits of the experts all on the device (docs/TESTS.md, the `step` selector).
-// `mx` gives it MXFP4 experts with a Q8_0 shared expert, no row gate and a clamp of each act's own.
+// `mx` gives it MXFP4 experts with a Q8_0 shared expert, no row gate and a clamp of each act's own, and the other precisions Qwen3.6-35B-A3B's shape in Q4_K, the shared expert too, held to the base's ops.
 struct MxStep {
     size_t nin, ff, k;
 };
-void expert_look_bits(Backend& g, size_t rows, size_t k, const MxStep* mx = nullptr) {
+void expert_look_bits(Backend& g, size_t rows, size_t k, const MxStep* mx = nullptr, Dtype dtype = Dtype::int8) {
     if (!(rocm_device(used[0]).arch.rfind("gfx906", 0) == 0 && rocm_device(used[0]).caps.subgroup_size == 64)) return;
     // Each stack's expert is 255 whole pages of 4 KiB, so the tier case's files can set every stack a page phase of its own; nin stays 2560, off the 2048 of llmx_moe_step_up_q8_0_n.
-    const size_t nin = mx ? mx->nin : 2560, ne = mx ? 32 : 512, ff = mx ? mx->ff : 384, few = mx ? 12 : 24;
-    const uint32_t q8 = quant::GGML_TYPE_Q8_0, et = mx ? (uint32_t)quant::GGML_TYPE_MXFP4 : q8;
-    const std::string up_name = mx ? "llmx_moe_step_up_mxfp4" : "llmx_moe_step_up_q8_0";
+    const bool typed = dtype != Dtype::int8, twins = !typed || dtype == Dtype::f16;
+    const size_t nin = mx ? mx->nin : typed ? 2048 : 2560, ne = mx ? 32 : typed ? 256 : 512, ff = mx ? mx->ff : typed ? 512 : 384, few = mx ? 12 : 24;
+    const uint32_t q8 = quant::GGML_TYPE_Q8_0, et = mx ? (uint32_t)quant::GGML_TYPE_MXFP4 : typed ? (uint32_t)quant::GGML_TYPE_Q4_K : q8, st = typed ? et : q8;
+    const std::string up_name = mx ? "llmx_moe_step_up_mxfp4" : typed ? "llmx_moe_step_up_q4_k16" : "llmx_moe_step_up_q8_0";
     std::vector<float> h = row_classes::values(rows * nin, 171);
     const std::vector<float> rgw = row_classes::values(nin, 172, 0.01f), zero(nin, 0.0f);
     // Up to 4096 wide h is the second of two gate mixes one launch norms, which leaves one kept twin of both.
@@ -3963,13 +3968,14 @@ void expert_look_bits(Backend& g, size_t rows, size_t k, const MxStep* mx = null
     BufferPtr whole[3];
     for (int i = 0; i < 3; ++i) {
         const size_t width = i < 2 ? nin : ff, outputs = 2 * few * (i < 2 ? ff : nin);
-        const std::vector<uint8_t> m = mx ? typed_matrix(et, width, outputs, 173 + (uint32_t)i) : q8_matrix(width, outputs, 173 + (uint32_t)i);
+        const std::vector<uint8_t> m = mx || typed ? typed_matrix(et, width, outputs, 173 + (uint32_t)i) : q8_matrix(width, outputs, 173 + (uint32_t)i);
         host[i].assign(ne * stride[i], 0);
         std::memcpy(host[i].data(), m.data(), m.size());
         whole[i] = g.alloc(host[i].size());
         g.write(*whole[i], 0, host[i].data(), host[i].size());
     }
-    const std::vector<uint8_t> sg = q8_matrix(nin, ff, 176), su = q8_matrix(nin, ff, 177), sd = q8_matrix(ff, nin, 178);
+    const auto shared = [&](size_t width, size_t outputs, uint32_t seed) { return typed ? typed_matrix(st, width, outputs, seed) : q8_matrix(width, outputs, seed); };
+    const std::vector<uint8_t> sg = shared(nin, ff, 176), su = shared(nin, ff, 177), sd = shared(ff, nin, 178);
     auto sgb = g.adopt(sg.data(), sg.size()), sub = g.adopt(su.data(), su.size()), sdb = g.adopt(sd.data(), sd.size());
     struct Out {
         BufferPtr scores, ids, weights, gate, up, act, sgate, sup, sact, rg, y;
@@ -3983,7 +3989,7 @@ void expert_look_bits(Backend& g, size_t rows, size_t k, const MxStep* mx = null
     const BufferPtr bb = g.adopt(bias.data(), ne * 4);
     float limit[2] = {};   // the routed act's clamp, then the shared one's
     const auto step = [&](Out& o, MoeShared& sh, const BufferPtr w[3]) {
-        sh = MoeShared{Projection{{q8, {sgb.get(), 0}}, {o.sgate.get(), 0}, ff}, Projection{{q8, {sub.get(), 0}}, {o.sup.get(), 0}, ff}, {q8, {sdb.get(), 0}}, {o.sact.get(), 0},
+        sh = MoeShared{Projection{{st, {sgb.get(), 0}}, {o.sgate.get(), 0}, ff}, Projection{{st, {sub.get(), 0}}, {o.sup.get(), 0}, ff}, {st, {sdb.get(), 0}}, {o.sact.get(), 0},
                        mx ? Projection{} : Projection{{quant::GGML_TYPE_F32, {gb.get(), 0}}, {o.rg.get(), 0}, 1}};
         sh.glu.limit = limit[1];
         MoeStep m{Projection{{quant::GGML_TYPE_F32, {rb.get(), 0}}, {o.scores.get(), 0}, ne}, k, mx ? backend::RouteRule::sqrt_softplus({bb.get(), 0}, 1.5f, true) : backend::RouteRule::softmax(true), {o.ids.get(), 0}, {o.weights.get(), 0},
@@ -3999,7 +4005,7 @@ void expert_look_bits(Backend& g, size_t rows, size_t k, const MxStep* mx = null
     MoeShared ref_sh;
     if (mx) {
         // The clamps are the middle sizes of the products they cut, so each acts on about half of its values and neither act passes with the other's.
-        g.Backend::moe_step(step(ref, ref_sh, whole), {hb.get(), 0}, {ref.y.get(), 0}, nin, rows, {decode, 1}, Dtype::int8);
+        g.Backend::moe_step(step(ref, ref_sh, whole), {hb.get(), 0}, {ref.y.get(), 0}, nin, rows, {decode, 1}, dtype);
         const Buffer* products[2] = {ref.up.get(), ref.sup.get()};
         for (int i = 0; i < 2; ++i) {
             std::vector<float> v = read(g, *products[i], ff);
@@ -4010,8 +4016,8 @@ void expert_look_bits(Backend& g, size_t rows, size_t k, const MxStep* mx = null
         require(limit[0] > 0.0f && limit[1] > 0.0f && limit[0] != limit[1], "the two acts of an ungated step take clamps of their own");
     }
     const MoeStep ref_step = step(ref, ref_sh, whole);
-    if (mx) g.Backend::moe_step(ref_step, {hb.get(), 0}, {ref.y.get(), 0}, nin, rows, {decode, 1}, Dtype::int8);
-    else g.moe_step(ref_step, {hb.get(), 0}, {ref.y.get(), 0}, nin, rows, {decode, 1}, Dtype::int8);
+    if (mx || typed) g.Backend::moe_step(ref_step, {hb.get(), 0}, {ref.y.get(), 0}, nin, rows, {decode, 1}, dtype);
+    else g.moe_step(ref_step, {hb.get(), 0}, {ref.y.get(), 0}, nin, rows, {decode, 1}, dtype);
     // With h's twin kept, forgotten by a write, and kept as the second row of a longer one, the fused step gives every output of the base's ops.
     for (const char* kept : {"kept", "not kept", "the second of a kept pair"}) {
         const bool second = kept[0] == 't';
@@ -4019,12 +4025,14 @@ void expert_look_bits(Backend& g, size_t rows, size_t k, const MxStep* mx = null
         // An allocation forgets the kept twins, so the outputs come first and a step of its own leaves h's twin, which the write of the second case must drop.
         Out o = outs(), before = outs();
         MoeShared sh, before_sh;
-        if (!second) g.moe_step(step(before, before_sh, whole), {hb.get(), 0}, {before.y.get(), 0}, nin, rows, {decode, 1}, Dtype::int8);
+        if (!second) g.moe_step(step(before, before_sh, whole), {hb.get(), 0}, {before.y.get(), 0}, nin, rows, {decode, 1}, dtype);
         if (kept[0] == 'n') g.write(*hb, 0, h.data(), h.size() * 4);
         if (second) mix_pair();
         gpu_take_launches(g);
-        g.moe_step(step(o, sh, whole), second ? Slice{pair.get(), nin} : Slice{hb.get(), 0}, {o.y.get(), 0}, nin, rows, {decode, 1}, Dtype::int8);
+        (void)g.take_kernel_paths();
+        g.moe_step(step(o, sh, whole), second ? Slice{pair.get(), nin} : Slice{hb.get(), 0}, {o.y.get(), 0}, nin, rows, {decode, 1}, dtype);
         const auto ran = gpu_take_launches(g);
+        require(!g.take_kernel_paths().fallbacks.count("fused_step"), "a step of MXFP4 experts the fused kernels take counts no refusal");
         const std::string at = "a step of " + std::to_string(k) + " MXFP4 experts " + std::to_string(nin) + " wide, ff " + std::to_string(ff) + ", without a row gate, h's twin " + kept;
         std::string names;
         for (const auto& [name, n] : ran) names += " " + name + ":" + std::to_string(n);
@@ -4036,6 +4044,37 @@ void expert_look_bits(Backend& g, size_t rows, size_t k, const MxStep* mx = null
         for (const auto& [what, x, y, n] : parts) require(same(read(g, *x, n), read(g, *y, n)), at + ": the base's " + what);
     }
     const std::vector<float> want = read(g, *ref.y, rows * nin);
+    if (mx) {
+        // The fused kernels read h on the device, so a step whose h lies in host memory is the base's and is counted; a prompt's row is the base's by rule and is not.
+        BufferPtr host = g.alloc(nin * 4, Memory::host_visible);
+        g.write(*host, 0, h.data(), nin * 4);
+        const RowRun prompt[1] = {{1, 2, true}};
+        for (const bool generated : {true, false}) {
+            Out o = outs();
+            MoeShared sh;
+            gpu_take_launches(g);
+            (void)g.take_kernel_paths();
+            g.moe_step(step(o, sh, whole), {host.get(), 0}, {o.y.get(), 0}, nin, rows, {generated ? decode : prompt, 1}, dtype);
+            const std::string at = std::string("a ") + (generated ? "generated" : "prompt's") + " row of MXFP4 experts, ff " + std::to_string(ff) + ", with h in host memory";
+            require(!gpu_take_launches(g).count(up_name), at + ": the base's kernels run");
+            require(g.take_kernel_paths().fallbacks.count("fused_step") == (generated ? 1u : 0u), at + ": counted as refused only where no rule leaves it to the base");
+            if (generated) require(same(read(g, *o.y, nin), want), at + ": the base's output");
+        }
+        // No fused kernel gates the shared expert's row beside MXFP4 experts, so that step is the base's and is counted.
+        Out gated = outs(), o = outs();
+        MoeShared gated_sh, sh;
+        MoeStep base = step(gated, gated_sh, whole), m = step(o, sh, whole);
+        gated_sh.row_gate = Projection{{quant::GGML_TYPE_F32, {gb.get(), 0}}, {gated.rg.get(), 0}, 1};
+        sh.row_gate = Projection{{quant::GGML_TYPE_F32, {gb.get(), 0}}, {o.rg.get(), 0}, 1};
+        g.Backend::moe_step(base, {hb.get(), 0}, {gated.y.get(), 0}, nin, rows, {decode, 1}, dtype);
+        gpu_take_launches(g);
+        (void)g.take_kernel_paths();
+        g.moe_step(m, {hb.get(), 0}, {o.y.get(), 0}, nin, rows, {decode, 1}, dtype);
+        const std::string at = "a generated row of MXFP4 experts, ff " + std::to_string(ff) + ", with a row gate";
+        require(!gpu_take_launches(g).count(up_name), at + ": the base's kernels run");
+        require(g.take_kernel_paths().fallbacks.count("fused_step") == 1, at + ": counted as refused");
+        require(same(read(g, *o.rg, 1), read(g, *gated.rg, 1)) && same(read(g, *o.y, nin), read(g, *gated.y, nin)), at + ": the base's gate and output");
+    }
     struct Case {
         const char* what;
         size_t loaded;   // the experts in slots before the step, expert first + e in the e-th of its slots from the last
@@ -4047,7 +4086,7 @@ void expert_look_bits(Backend& g, size_t rows, size_t k, const MxStep* mx = null
         size_t slots = 0;    // the slots its picks may take, 0 for `few`
     };
     std::vector<uint32_t> looked;   // the cache's clock, hits and ages after the lookup's step
-    for (const Case& c : {Case{"every pick in a slot", few, 1.0, true, false}, Case{"picks outside the slots", few / 2, 1.0, true, true}, Case{"a cache expected to miss", few, 0.9, false, true},
+    for (Case c : {Case{"every pick in a slot", few, 1.0, true, false}, Case{"picks outside the slots", few / 2, 1.0, true, true}, Case{"a cache expected to miss", few, 0.9, false, true},
                           Case{"every slot another expert's, under a host tier", few, 1.0, true, true, few, true},
                           Case{"a cache expected to miss, every slot another expert's, under a host tier", few, 0.9, false, true, few, true},
                           Case{"picks outside the slots of the second layer of a pool", few / 2, 1.0, true, true, 0, false, true},
@@ -4055,6 +4094,8 @@ void expert_look_bits(Backend& g, size_t rows, size_t k, const MxStep* mx = null
                           Case{"fewer slots than picks", 0, 0.9, false, true, 0, false, false, k - 2},
                           Case{"fewer slots of a pool dealt to the layer than picks", 0, 0.9, false, true, 0, false, true, k - 2}}) {
         if (c.tier && rows != 1) continue;
+        // At f32 and bf16 no fused kernel serves the step, so the cache's own runs whatever it expects of its slots.
+        if (!twins) c.look = false, c.wave = true;
         const size_t room = c.slots ? c.slots : few;
         backend::ExpertSlots slots;
         backend::ExpertSlots::RingCounts counts;
@@ -4147,12 +4188,12 @@ void expert_look_bits(Backend& g, size_t rows, size_t k, const MxStep* mx = null
         m.slots = &slots;
         if (c.tier) m.residual = {hb.get(), 0}, m.pass = 1;
         gpu_take_launches(g);
-        g.moe_step(m, {hb.get(), 0}, {o.y.get(), 0}, nin, rows, {asks.data(), asks.size()}, Dtype::int8);
+        g.moe_step(m, {hb.get(), 0}, {o.y.get(), 0}, nin, rows, {asks.data(), asks.size()}, dtype);
         const std::vector<float> got = read(g, *o.y, rows * nin);
-        const auto ran = gpu_take_launches(g);
-        const std::string at = "an expert cache's step of " + std::to_string(rows) + " generated rows" + (mx ? " of MXFP4 experts, ff " + std::to_string(ff) : "") + ", " + c.what;
+        const auto ran = one_chain(gpu_take_launches(g));
+        const std::string at = "an expert cache's step of " + std::to_string(rows) + " generated rows" + (mx ? " of MXFP4 experts, ff " + std::to_string(ff) : typed ? std::string(" of Q4_K experts at ") + dtype_name(dtype) : "") + ", " + c.what;
         // One row takes the fused kernels behind its waves too, unless its picks need several rounds; several rows without the lookup keep the base's products.
-        const bool fused = c.look || (rows == 1 && room >= k);
+        const bool fused = twins && (c.look || (rows == 1 && room >= k));
         require(ran.count("llmx_expert_look") == (c.look ? 1u : 0u), at + ": the lookup " + (c.look ? "runs" : "does not run"));
         require(ran.count(up_name) + ran.count(up_name + "_w") == (fused ? 1u : 0u), at + ": the fused kernels " + (fused ? "run" : "do not run"));
         require(ran.count("llmx_expert_wave") == (c.wave ? 1u : 0u), at + ": the cache's waves " + (c.wave ? "run" : "do not run"));
@@ -4219,6 +4260,7 @@ void expert_look_bits(Backend& g, size_t rows, size_t k, const MxStep* mx = null
     std::vector<float> all_w = read(g, *ref.weights, k);
     std::vector<uint32_t> picks(k);
     g.read(*ref.ids, 0, picks.data(), k * 4);
+    const std::string what = std::string("a second run's step") + (mx ? " of MXFP4 experts" : typed ? std::string(" of Q4_K experts at ") + dtype_name(dtype) : "");
     for (const size_t loaded : {few, few / 2, size_t(0)}) {
         backend::ExpertSlots slots;
         slots.slots = few, slots.n_expert = ne, slots.cover = 0.9;
@@ -4261,13 +4303,14 @@ void expert_look_bits(Backend& g, size_t rows, size_t k, const MxStep* mx = null
             m.slots = &slots, m.again = line.get(), m.pass = pass;
             g.generic_kernels(twin);
             gpu_take_launches(g);
-            g.moe_step(m, {hb.get(), 0}, {o.y.get(), 0}, nin, rows, {decode, 1}, Dtype::int8);
+            g.moe_step(m, {hb.get(), 0}, {o.y.get(), 0}, nin, rows, {decode, 1}, dtype);
             g.generic_kernels(false);
             out[twin] = read(g, *o.y, nin);
-            const auto ran = gpu_take_launches(g);
-            const std::string at = std::string("a second run's step") + (mx ? " of MXFP4 experts" : "") + " with " + std::to_string(loaded) + " experts in slots" + (twin ? ", in the base's ops" : "");
+            const auto ran = one_chain(gpu_take_launches(g));
+            const bool fused = twins && !twin;
+            const std::string at = what + " with " + std::to_string(loaded) + " experts in slots" + (twin ? ", in the base's ops" : "");
             require(ran.count("llmx_expert_seated") == 1 && !ran.count("llmx_expert_wave") && !ran.count("llmx_expert_look") && !ran.count("llmx_expert_mark"), at + ": one launch reads the slots, with no lookup, mark or wave");
-            require(ran.count(up_name) + ran.count(up_name + "_w") == (twin ? 0u : 1u), at + ": the fused kernels " + (twin ? "do not run" : "run"));
+            require(ran.count(up_name) + ran.count(up_name + "_w") == (fused ? 1u : 0u), at + ": the fused kernels " + (fused ? "run" : "do not run"));
             require(same(read(g, *o.weights, k), weights), at + ": the weights of the entries in slots, raised to the sum of all, and 0 for the others");
             std::vector<uint32_t> after(words.size());
             g.read(*state, 0, after.data(), after.size() * 4);
@@ -4283,14 +4326,16 @@ void expert_look_bits(Backend& g, size_t rows, size_t k, const MxStep* mx = null
             require(named, at + ": the record names the row's picks in their order");
             tier.end_pass(pass);
         }
-        require(same(out[0], out[1]), "a second run's step with " + std::to_string(loaded) + " experts in slots: the twin's bits");
-        if (loaded == few) require(std::memcmp(out[0].data(), want.data(), nin * 4) == 0, "a second run's step with every pick in a slot has the bits of the experts all on the device");
+        require(same(out[0], out[1]), what + " with " + std::to_string(loaded) + " experts in slots: the twin's bits");
+        if (loaded == few) require(std::memcmp(out[0].data(), want.data(), nin * 4) == 0, what + " with every pick in a slot has the bits of the experts all on the device");
         g.sync();
     }
 }
 
 void expert_look_checks(Backend& g) {
     for (const auto& [rows, k] : {std::pair<size_t, size_t>{1, 10}, {3, 10}, {1, 8}}) expert_look_bits(g, rows, k);
+    for (const auto& [rows, k] : {std::pair<size_t, size_t>{1, 8}, {3, 8}}) expert_look_bits(g, rows, k, nullptr, Dtype::f16);
+    for (const Dtype dtype : {Dtype::f32, Dtype::bf16}) expert_look_bits(g, 1, 8, nullptr, dtype);
     // DeepSeek-V4.1's layer whole and as a member of two, and a narrower one of whole quad rows; each stack's expert is whole pages of 4 KiB here too.
     for (const MxStep& mx : {MxStep{5120, 2304, 6}, MxStep{5120, 1152, 6}, MxStep{3072, 640, 3}}) expert_look_bits(g, 1, mx.k, &mx);
 }
@@ -5739,13 +5784,12 @@ void delta_rates(Backend& g) {
     }
 }
 
-// moe_step of several generated rows in the int8 class against the base's ops (Backend::moe_step) bit for bit, with the launches that show which ran.
-// The fused step takes the rows while the base's routed products would not group their entries, rows * k below the gate type's int8 break-even of 1.25 entries an expert (kernel_table.hpp, kQ4KTwins and kQ5KTwins).
+// moe_step of several generated rows against the base's ops (Backend::moe_step) bit for bit, with the launches that show which ran: at int8, and with a typed shared expert at f16, f32 and bf16 too, the last two always the base's.
+// The fused step takes the rows while the base's routed products would not group their entries, rows * k below the gate type's break-even of entries an expert (kernel_table.hpp, kQ4KTwins to kQ6KTwins).
 void moe_rows_bits(Backend& g) {
     const auto live = g.take_kernel_paths().live;
     const bool down640 = std::find(live.begin(), live.end(), "moe_down:3") != live.end();
-    const size_t nin = 2560, few = 24;
-    const double grouped_from = 1.25;
+    const size_t few = 24;
     const bool fused = rocm_device(used[0]).arch.rfind("gfx906", 0) == 0 && rocm_device(used[0]).caps.subgroup_size == 64;
     size_t wide_runs = 0, lean_runs = 0;
     std::set<std::string> routes_run;
@@ -5755,6 +5799,7 @@ void moe_rows_bits(Backend& g) {
         uint32_t gt, dt;
         uint32_t ft = quant::GGML_TYPE_F32;   // the router's float type, F16 and BF16 fused at one row alone
         uint32_t rt = quant::GGML_TYPE_F32;   // the row gate's float type, the same rule
+        bool typed = false;                   // a shared expert of the routed types, Qwen3.6-35B-A3B's, at 2048 inputs and both classes
     };
     // Every pair of router and row gate types the route builds take, the mixed ones at the cheapest shape.
     // The F32 pair also at 64 and 384 experts, one and six keys a lane, which no other shape reaches.
@@ -5768,12 +5813,18 @@ void moe_rows_bits(Backend& g) {
                             {256, 8, 512, quant::GGML_TYPE_Q4_K, quant::GGML_TYPE_Q5_K, BF16, BF16}, {256, 8, 512, quant::GGML_TYPE_Q4_K, quant::GGML_TYPE_Q5_K, F16, F16},
                             {128, 6, 320, quant::GGML_TYPE_Q5_K, quant::GGML_TYPE_Q5_1, F32, F16}, {128, 6, 320, quant::GGML_TYPE_Q5_K, quant::GGML_TYPE_Q5_1, F32, BF16},
                             {128, 6, 320, quant::GGML_TYPE_Q5_K, quant::GGML_TYPE_Q5_1, F16, F32}, {128, 6, 320, quant::GGML_TYPE_Q5_K, quant::GGML_TYPE_Q5_1, F16, BF16},
-                            {128, 6, 320, quant::GGML_TYPE_Q5_K, quant::GGML_TYPE_Q5_1, BF16, F32}, {128, 6, 320, quant::GGML_TYPE_Q5_K, quant::GGML_TYPE_Q5_1, BF16, F16}};
+                            {128, 6, 320, quant::GGML_TYPE_Q5_K, quant::GGML_TYPE_Q5_1, BF16, F32}, {128, 6, 320, quant::GGML_TYPE_Q5_K, quant::GGML_TYPE_Q5_1, BF16, F16},
+                            // Qwen3.6-35B-A3B's layers, on one card and as a member of two, and every other pair of K types.
+                            {256, 8, 512, quant::GGML_TYPE_Q4_K, quant::GGML_TYPE_Q4_K, F32, F32, true}, {256, 8, 512, quant::GGML_TYPE_Q4_K, quant::GGML_TYPE_Q6_K, F32, F32, true},
+                            {256, 8, 256, quant::GGML_TYPE_Q4_K, quant::GGML_TYPE_Q4_K, F32, F32, true}, {256, 8, 256, quant::GGML_TYPE_Q4_K, quant::GGML_TYPE_Q6_K, F32, F32, true},
+                            {256, 8, 512, quant::GGML_TYPE_Q4_K, quant::GGML_TYPE_Q5_K, F32, F32, true}, {256, 8, 512, quant::GGML_TYPE_Q5_K, quant::GGML_TYPE_Q6_K, F32, F32, true},
+                            {256, 8, 512, quant::GGML_TYPE_Q6_K, quant::GGML_TYPE_Q6_K, F32, F32, true}};
     const auto float_name = [](uint32_t t) { return std::string(t == quant::GGML_TYPE_F32 ? "f32" : t == quant::GGML_TYPE_F16 ? "f16" : "bf16"); };
     for (const Shape& sh : shapes) {
-        const size_t ne = sh.ne, k = sh.k, ff = sh.ff;
+        const size_t ne = sh.ne, k = sh.k, ff = sh.ff, nin = sh.typed ? 2048 : 2560;
         // The last row count the fused step takes, and one more, which the base takes.
-        const size_t last = (size_t)std::ceil(grouped_from * double(ne) / double(k)) - 1, max_rows = last + 1;
+        const auto last_of = [&](Dtype dtype) { return (size_t)std::ceil((dtype == Dtype::f16 && sh.gt != quant::GGML_TYPE_Q6_K ? 2.5 : 1.25) * double(ne) / double(k)) - 1; };
+        const size_t max_rows = last_of(sh.typed ? Dtype::f16 : Dtype::int8) + 1;
         // The rows share most of h, so each routes among `few` filled experts, and the router's own part of those reorders the picks a row.
         // Filled expert e sits at id e / 2 + (e % 2) * (ne - 64), two to a lane at its first and last key, so keys past a lane's first decide picks.
         const auto spot = [&](size_t e) { return ne == 64 ? e : e / 2 + (e % 2) * (ne - 64); };
@@ -5816,90 +5867,114 @@ void moe_rows_bits(Backend& g) {
             return b;
         };
         const BufferPtr wg = stack(sh.gt, nin, ff, 185), wu = stack(sh.gt, nin, ff, 186), wd = stack(sh.dt, ff, nin, 187);
-        const std::vector<uint8_t> sg = q8_matrix(nin, ff, 188), su = q8_matrix(nin, ff, 189), sd = q8_matrix(ff, nin, 190);
+        const uint32_t sgt = sh.typed ? sh.gt : quant::GGML_TYPE_Q8_0, sdt = sh.typed ? sh.dt : quant::GGML_TYPE_Q8_0;
+        const auto shared = [&](uint32_t type, size_t width, size_t rows, uint32_t seed) { return sh.typed ? typed_matrix(type, width, rows, seed) : q8_matrix(width, rows, seed); };
+        const std::vector<uint8_t> sg = shared(sgt, nin, ff, 188), su = shared(sgt, nin, ff, 189), sd = shared(sdt, ff, nin, 190);
         auto sgb = g.adopt(sg.data(), sg.size()), sub = g.adopt(su.data(), su.size()), sdb = g.adopt(sd.data(), sd.size());
         const bool q4 = sh.gt == quant::GGML_TYPE_Q4_K && ff == 640 && k == 10;
-        const std::string up = q4 ? "llmx_moe_step_up_q4_k_640" : step_name("up", sh.gt);
-        for (const size_t rows : {size_t(1), size_t(2), size_t(3), size_t(4), last - 1, last, last + 1}) {
-            const std::string at = std::to_string(rows) + " rows, " + std::to_string(k) + " of " + std::to_string(ne) + " experts, " + quant::storage_type(sh.gt)->name +
-                                   " gate and up, " + quant::storage_type(sh.dt)->name + " down, ff " + std::to_string(ff) + ", " + quant::storage_type(sh.ft)->name + " router, " +
-                                   quant::storage_type(sh.rt)->name + " row gate";
-            const size_t entries = rows * k;
-            struct Out {
-                BufferPtr scores, ids, weights, gate, up, act, sgate, sup, sact, rg, y;
-                std::vector<RowRun> scratch;
-            };
-            const auto outs = [&] {
-                return Out{g.alloc(rows * ne * 4), g.alloc(entries * 4), g.alloc(entries * 4), g.alloc(entries * ff * 4), g.alloc(entries * ff * 4), g.alloc(entries * ff * 4),
-                           g.alloc(rows * ff * 4), g.alloc(rows * ff * 4), g.alloc(rows * ff * 4), g.alloc(rows * 4), g.alloc(rows * nin * 4), {}};
-            };
-            // The base's outputs, then the step's with h's twin kept and, at one row and at the last, with it not kept.
-            Out o[3] = {outs(), outs(), outs()};
-            MoeShared shr[3];
-            MoeStep st[3];
-            for (int a = 0; a < 3; ++a) {
-                shr[a] = MoeShared{Projection{{quant::GGML_TYPE_Q8_0, {sgb.get(), 0}}, {o[a].sgate.get(), 0}, ff},
-                                   Projection{{quant::GGML_TYPE_Q8_0, {sub.get(), 0}}, {o[a].sup.get(), 0}, ff}, {quant::GGML_TYPE_Q8_0, {sdb.get(), 0}}, {o[a].sact.get(), 0},
-                                   Projection{{sh.rt, {gb.get(), 0}}, {o[a].rg.get(), 0}, 1}};
-                st[a] = MoeStep{Projection{{sh.ft, {rb.get(), 0}}, {o[a].scores.get(), 0}, ne}, k, backend::RouteRule::softmax(true), {o[a].ids.get(), 0},
-                                {o[a].weights.get(), 0}, Projection{{sh.gt, {wg.get(), 0}}, {o[a].gate.get(), 0}, ff}, Projection{{sh.gt, {wu.get(), 0}}, {o[a].up.get(), 0}, ff},
-                                {sh.dt, {wd.get(), 0}}, {o[a].act.get(), 0}, &shr[a], zb.get(), &o[a].scratch};
-            }
-            const RowRun generated[1] = {{rows, 1}};
-            gpu_take_launches(g);
-            g.Backend::moe_step(st[0], {hb.get(), 0}, {o[0].y.get(), 0}, nin, rows, {generated, 1}, Dtype::int8);
-            const auto base = gpu_take_launches(g);
-            g.moe_step(st[1], {hb.get(), 0}, {o[1].y.get(), 0}, nin, rows, {generated, 1}, Dtype::int8);
-            const auto step = one_chain(gpu_take_launches(g));
-            // A write forgets every kept twin, so the route launch makes h's over all the rows, through its strided twin loop.
-            const bool unkept_arm = rows == 1 || rows == last;
-            std::map<std::string, size_t> unkept;
-            if (unkept_arm) {
-                g.write(*hb, 0, h.data(), rows * nin * 4);
+        for (const Dtype dtype : {Dtype::int8, Dtype::f16, Dtype::f32, Dtype::bf16}) {
+            if (dtype != Dtype::int8 && !sh.typed) continue;
+            // The precisions above the integer twins', which the fused step has no kernel for, once a down type at whole width.
+            const bool twins = dtype == Dtype::int8 || dtype == Dtype::f16;
+            if (!twins && (sh.gt != quant::GGML_TYPE_Q4_K || ff != 512)) continue;
+            const std::string half = dtype == Dtype::f16 ? "16" : "", up = q4 ? "llmx_moe_step_up_q4_k_640" : step_name("up", sh.gt) + half;
+            const size_t last = last_of(dtype);
+            std::vector<size_t> counts{1, 2, 3, 4, last - 1, last, last + 1};
+            if (sh.typed) counts.insert(counts.begin() + 4, {5, 6, 7, 8});
+            if (!twins) counts = {1, 2};
+            for (const size_t rows : counts) {
+                const std::string at = std::to_string(rows) + " rows, " + std::to_string(k) + " of " + std::to_string(ne) + " experts, " + quant::storage_type(sh.gt)->name +
+                                       " gate and up, " + quant::storage_type(sh.dt)->name + " down, ff " + std::to_string(ff) + ", " + quant::storage_type(sh.ft)->name + " router, " +
+                                       quant::storage_type(sh.rt)->name + " row gate" + (sh.typed ? ", shared of the routed types, " : ", ") + dtype_name(dtype);
+                const size_t entries = rows * k;
+                struct Out {
+                    BufferPtr scores, ids, weights, gate, up, act, sgate, sup, sact, rg, y;
+                    std::vector<RowRun> scratch;
+                };
+                const auto outs = [&] {
+                    return Out{g.alloc(rows * ne * 4), g.alloc(entries * 4), g.alloc(entries * 4), g.alloc(entries * ff * 4), g.alloc(entries * ff * 4), g.alloc(entries * ff * 4),
+                               g.alloc(rows * ff * 4), g.alloc(rows * ff * 4), g.alloc(rows * ff * 4), g.alloc(rows * 4), g.alloc(rows * nin * 4), {}};
+                };
+                // The base's outputs, then the step's with h's twin kept and, at one row and at the last, with it not kept.
+                Out o[3] = {outs(), outs(), outs()};
+                MoeShared shr[3];
+                MoeStep st[3];
+                for (int a = 0; a < 3; ++a) {
+                    shr[a] = MoeShared{Projection{{sgt, {sgb.get(), 0}}, {o[a].sgate.get(), 0}, ff},
+                                       Projection{{sgt, {sub.get(), 0}}, {o[a].sup.get(), 0}, ff}, {sdt, {sdb.get(), 0}}, {o[a].sact.get(), 0},
+                                       Projection{{sh.rt, {gb.get(), 0}}, {o[a].rg.get(), 0}, 1}};
+                    st[a] = MoeStep{Projection{{sh.ft, {rb.get(), 0}}, {o[a].scores.get(), 0}, ne}, k, backend::RouteRule::softmax(true), {o[a].ids.get(), 0},
+                                    {o[a].weights.get(), 0}, Projection{{sh.gt, {wg.get(), 0}}, {o[a].gate.get(), 0}, ff}, Projection{{sh.gt, {wu.get(), 0}}, {o[a].up.get(), 0}, ff},
+                                    {sh.dt, {wd.get(), 0}}, {o[a].act.get(), 0}, &shr[a], zb.get(), &o[a].scratch};
+                }
+                const RowRun generated[1] = {{rows, 1}};
                 gpu_take_launches(g);
-                g.moe_step(st[2], {hb.get(), 0}, {o[2].y.get(), 0}, nin, rows, {generated, 1}, Dtype::int8);
-                unkept = gpu_take_launches(g);
-            }
-            size_t base_steps = 0, step_twins = 0, unkept_twins = 0;
-            for (const auto& [name, n] : base) base_steps += name.rfind("llmx_moe_step", 0) == 0 ? n : 0;
-            for (const auto& [name, n] : step) step_twins += name.rfind("llmx_twin", 0) == 0 ? n : 0;
-            for (const auto& [name, n] : unkept) unkept_twins += name.rfind("llmx_twin", 0) == 0 ? n : 0;
-            require(base_steps == 0, "the base's moe_step launches no fused kernel, " + at);
-            const bool p16 = sh.dt == quant::GGML_TYPE_Q8_0 && ff <= 256 && k <= 8;
-            const bool four = sh.dt == quant::GGML_TYPE_Q8_0 && down640 && ff == 640 && k == 10;
-            const bool q51 = sh.dt == quant::GGML_TYPE_Q5_1 && ff == 640 && k == 10;
-            const std::string down = q51 ? "llmx_moe_step_down_q5_1_640" : step_name("down", sh.dt) + (p16 ? "_p16" : four ? "_640" : "");
-            const size_t wide = step.count(up + "_w") ? step.at(up + "_w") : 0, lean = step.count(up) ? step.at(up) : 0;
-            // The router and row gate take the route build of their two decoders, the F32 pair the plain name.
-            const bool f32_pair = sh.ft == quant::GGML_TYPE_F32 && sh.rt == quant::GGML_TYPE_F32;
-            // One row of 256 experts of the F32 pair takes the one-row build, llmx_moe_step_route_j4.
-            const std::string route = f32_pair && ne == 256 && rows == 1 ? std::string("llmx_moe_step_route_j4") : "llmx_moe_step_route" + (f32_pair ? std::string() : "_" + float_name(sh.ft) + "_" + float_name(sh.rt));
-            const auto routes = [](const auto& l) {
-                size_t n = 0;
-                for (const auto& [name, count] : l)
-                    if (name.rfind("llmx_moe_step_route", 0) == 0) n += count;
-                return n;
-            };
-            if (fused && rows <= last && (f32_pair || rows == 1)) {
-                require(step.size() == 3 && step.count(route) && step.at(route) == 1 && wide + lean == 1 && step.count(down) && step.at(down) == 1,
-                        "moe_step is the three fused launches below the grouped break-even, " + at);
-                routes_run.insert(route);
-                require(step_twins == 0, "with h's twin kept the fused step launches no twin, " + at);
-                if (unkept_arm) require(unkept.size() == 3 && unkept.count(route) && unkept_twins == 0, "with h's twin not kept the route launch makes it, " + at);
-                wide_runs += wide, lean_runs += lean;
-            } else {
-                require(!routes(step) && wide + lean == 0, "moe_step from the grouped break-even on, or of several rows of a half-precision router, runs the base's ops, " + at);
-                if (unkept_arm) require(!routes(unkept), "a step the fused kernels do not take runs the base's ops, " + at);
-            }
-            for (int a = 1; a < (unkept_arm ? 3 : 2); ++a) {
-                const std::string of = std::string(a == 2 ? "h's twin not kept, " : "") + at;
-                require(same(read(g, *o[0].ids, entries), read(g, *o[a].ids, entries)), "the step's picks are the base's, " + of);
-                require(same(read(g, *o[0].weights, entries), read(g, *o[a].weights, entries)), "the step's weights are the base's, " + of);
-                require(same(read(g, *o[0].scores, rows * ne), read(g, *o[a].scores, rows * ne)), "the step's router scores are the base's, " + of);
-                require(same(read(g, *o[0].rg, rows), read(g, *o[a].rg, rows)), "the step's row gates are the base's, " + of);
-                require(same(read(g, *o[0].act, entries * ff), read(g, *o[a].act, entries * ff)), "the step's routed act is the base's, " + of);
-                require(same(read(g, *o[0].sact, rows * ff), read(g, *o[a].sact, rows * ff)), "the step's shared act is the base's, " + of);
-                require(same(read(g, *o[0].y, rows * nin), read(g, *o[a].y, rows * nin)), "the step's output is the base's, " + of);
+                g.Backend::moe_step(st[0], {hb.get(), 0}, {o[0].y.get(), 0}, nin, rows, {generated, 1}, dtype);
+                const auto base = gpu_take_launches(g);
+                (void)g.take_kernel_paths();
+                MatrixPaths paths;
+                g.swap_matrix_paths(paths);
+                g.moe_step(st[1], {hb.get(), 0}, {o[1].y.get(), 0}, nin, rows, {generated, 1}, dtype);
+                g.swap_matrix_paths(paths);
+                const auto step = one_chain(gpu_take_launches(g));
+                // Rows past the break-even and the precisions without twins are the base's by rule, so only a router the step's rows cannot read is a refusal.
+                const auto fallbacks = g.take_kernel_paths().fallbacks;
+                const bool half_router = rows > 1 && (sh.ft != quant::GGML_TYPE_F32 || sh.rt != quant::GGML_TYPE_F32);
+                require(fallbacks.count("fused_step") == (fused && half_router && rows <= last ? 1u : 0u), "a step the fused kernels refuse is counted, and one a rule leaves to the base is not, " + at);
+                if (!twins)
+                    for (const std::string& path : paths.take()) require(path.rfind("block-int", 0) != 0, "no product of the step runs in " + path + ", " + at);
+                // A write forgets every kept twin, so the route launch makes h's over all the rows, through its strided twin loop.
+                const bool unkept_arm = rows == 1 || rows == last;
+                std::map<std::string, size_t> unkept;
+                if (unkept_arm) {
+                    g.write(*hb, 0, h.data(), rows * nin * 4);
+                    gpu_take_launches(g);
+                    g.moe_step(st[2], {hb.get(), 0}, {o[2].y.get(), 0}, nin, rows, {generated, 1}, dtype);
+                    unkept = gpu_take_launches(g);
+                }
+                size_t base_steps = 0, step_twins = 0, unkept_twins = 0;
+                for (const auto& [name, n] : base) base_steps += name.rfind("llmx_moe_step", 0) == 0 ? n : 0;
+                for (const auto& [name, n] : step) step_twins += name.rfind("llmx_twin", 0) == 0 ? n : 0;
+                for (const auto& [name, n] : unkept) unkept_twins += name.rfind("llmx_twin", 0) == 0 ? n : 0;
+                require(base_steps == 0, "the base's moe_step launches no fused kernel, " + at);
+                const bool p16 = sh.dt == quant::GGML_TYPE_Q8_0 && ff <= 256 && k <= 8;
+                const bool four = sh.dt == quant::GGML_TYPE_Q8_0 && down640 && ff == 640 && k == 10;
+                const bool q51 = sh.dt == quant::GGML_TYPE_Q5_1 && ff == 640 && k == 10;
+                // A one-block K down with a typed shared expert takes the thread-a-row build at int8 and, where a block has 8 lane units, the 8-lane team build at f16.
+                const bool rows1 = sh.typed && ff == 256 && (dtype == Dtype::int8 || sh.dt == quant::GGML_TYPE_Q4_K || sh.dt == quant::GGML_TYPE_Q5_K);
+                const std::string down = q51 ? "llmx_moe_step_down_q5_1_640" : rows1 ? step_name("down1", sh.dt) + half : step_name("down", sh.dt) + (p16 ? "_p16" : four ? "_640" : dtype == Dtype::f16 && sh.dt == quant::GGML_TYPE_Q6_K && ff == 512 ? "16_512" : half);
+                const size_t wide = step.count(up + "_w") ? step.at(up + "_w") : 0, lean = step.count(up) ? step.at(up) : 0;
+                // The router and row gate take the route build of their two decoders, the F32 pair the plain name.
+                const bool f32_pair = sh.ft == quant::GGML_TYPE_F32 && sh.rt == quant::GGML_TYPE_F32;
+                // One row of 256 experts of the F32 pair takes the one-row build, llmx_moe_step_route_j4.
+                const std::string route = f32_pair && ne == 256 && rows == 1 ? std::string("llmx_moe_step_route_j4") : "llmx_moe_step_route" + (f32_pair ? std::string() : "_" + float_name(sh.ft) + "_" + float_name(sh.rt));
+                const auto routes = [](const auto& l) {
+                    size_t n = 0;
+                    for (const auto& [name, count] : l)
+                        if (name.rfind("llmx_moe_step_route", 0) == 0) n += count;
+                    return n;
+                };
+                if (fused && twins && rows <= last && (f32_pair || rows == 1)) {
+                    require(step.size() == 3 && step.count(route) && step.at(route) == 1 && wide + lean == 1 && step.count(down) && step.at(down) == 1,
+                            "moe_step is the three fused launches below the grouped break-even, " + at);
+                    routes_run.insert(route);
+                    require(step_twins == 0, "with h's twin kept the fused step launches no twin, " + at);
+                    if (unkept_arm) require(unkept.size() == 3 && unkept.count(route) && unkept_twins == 0, "with h's twin not kept the route launch makes it, " + at);
+                    wide_runs += wide, lean_runs += lean;
+                } else {
+                    require(!routes(step) && wide + lean == 0, "moe_step from the grouped break-even on, of several rows of a half-precision router, or at f32 or bf16, runs the base's ops, " + at);
+                    if (unkept_arm) require(!routes(unkept), "a step the fused kernels do not take runs the base's ops, " + at);
+                }
+                for (int a = 1; a < (unkept_arm ? 3 : 2); ++a) {
+                    const std::string of = std::string(a == 2 ? "h's twin not kept, " : "") + at;
+                    require(same(read(g, *o[0].ids, entries), read(g, *o[a].ids, entries)), "the step's picks are the base's, " + of);
+                    require(same(read(g, *o[0].weights, entries), read(g, *o[a].weights, entries)), "the step's weights are the base's, " + of);
+                    require(same(read(g, *o[0].scores, rows * ne), read(g, *o[a].scores, rows * ne)), "the step's router scores are the base's, " + of);
+                    require(same(read(g, *o[0].rg, rows), read(g, *o[a].rg, rows)), "the step's row gates are the base's, " + of);
+                    require(same(read(g, *o[0].act, entries * ff), read(g, *o[a].act, entries * ff)), "the step's routed act is the base's, " + of);
+                    require(same(read(g, *o[0].sact, rows * ff), read(g, *o[a].sact, rows * ff)), "the step's shared act is the base's, " + of);
+                    require(same(read(g, *o[0].y, rows * nin), read(g, *o[a].y, rows * nin)), "the step's output is the base's, " + of);
+                }
             }
         }
     }

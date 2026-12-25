@@ -83,6 +83,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 - DeepSeek-V4.1's DSpark drafter runs the output head only for the drafts asked for, so short drafts take less time ([DeepSeek-V4.1](docs/DEEPSEEK4.md)).
 - An expert cache fault now says what caused it, such as the error of the read that failed ([ring](docs/src/backends-expert_ring.md)).
+- One MI50, ROCm, f16, Q4_K_M: Qwen3.6-35B-A3B replies at 142.9 tok/s, was 118.6, Qwen4-35B-A3B at 90.2, was 79.7 ([tuning](docs/DEVICE-TUNING.md)).
 - DeepSeek-V4.1-Flash with experts on disk keeps 157 more on four MI50s, so a request reads 2.2 to 4.9% fewer bytes ([figures](docs/STATUS.md)).
 - `--tensor-width` starts faster and with less host memory: one short request on four MI50s took 29 s in all, not 188 ([Several GPUs](docs/SEVERAL-GPUS.md)).
 - Vulkan says which capability a card lacks when a tensor group sums by fences ([Vulkan](docs/src/backends-vulkan.md)).

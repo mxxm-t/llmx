@@ -139,6 +139,9 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 | `llmx_exp20_down` | four outputs a block with ten picks | Q8_0 weights, at --dtype int8, not a shared expert using the routed low-bit kernels, feed-forward width 640, output width 2560, experts picked a row 10, expert down weights in the exp20 layout | exact | gfx906 |
 | `llmx_moe_step_down_q5_1_640` | ten Q5_1 experts with 640 values a row | Q5_1 and Q8_0 weights, at --dtype int8, not a shared expert using the routed low-bit kernels, feed-forward width 640, output width 2560, experts picked a row 10 | exact | gfx906 |
 | `llmx_moe_step_down_mxfp4` | the down of MXFP4 experts, 16 lanes over two rows, with the combine and the Q8_0 shared down | MXFP4 and Q8_0 weights, at --dtype int8, input rows 1, feed-forward width up to 2304, experts picked a row 1 to 6 | exact | gfx906 |
+| `llmx_moe_step_down1_q4_k16` | one lane group a row | Q4_K weights, not at --dtype int8, a shared expert using the routed low-bit kernels, feed-forward width 256, outputs in whole blocks of 64 | exact | gfx906 |
+| `llmx_moe_step_down1_q5_k16` | one lane group a row | Q5_K weights, not at --dtype int8, a shared expert using the routed low-bit kernels, feed-forward width 256, outputs in whole blocks of 64 | exact | gfx906 |
+| `llmx_moe_step_down_q6_k16_512` | two Q6_K blocks a row with a Q6_K shared expert | Q6_K weights, not at --dtype int8, a shared expert using the routed low-bit kernels, feed-forward width 512, experts picked a row 1 to 10 | exact | gfx906 |
 
 ### MoE step of several rows, grouped by expert (`moe_grouped`)
 
@@ -349,7 +352,7 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 
 | Kernel | What it does | When it is chosen | Result | Cards |
 |---|---|---|---|---|
-| `llmx_expert_look` | the picks' slots looked up in one launch, without the marks and rounds | at --dtype int8, every pick expected in a slot at least three times in four (kLookCover) | exact | AMD gfx9 |
+| `llmx_expert_look` | the picks' slots looked up in one launch, without the marks and rounds | every pick expected in a slot at least three times in four (kLookCover) | exact | AMD gfx9 |
 
 ### RMS norm that also writes the integer twin (`norm_rows`)
 
@@ -478,7 +481,7 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 
 | Kernel | What it does | When it is chosen | Result | Cards |
 |---|---|---|---|---|
-| `llmx_moe_step_route`<br>`llmx_moe_step_down_q8_0`<br>`llmx_moe_step_down_q6_k_c2` | the fused step: the route, gate and up with their GLU, and down with the combine, or the expert-grouped kernels | at --dtype int8, input rows from 1, input width 256 to 2560, feed-forward width 32 to 640, experts picked a row 1 to 10, a width in whole blocks of 256 and a feed-forward width in whole blocks of 32 | exact | gfx906 |
+| `llmx_moe_step_route`<br>`llmx_moe_step_down_q8_0`<br>`llmx_moe_step_down_q6_k_c2` | the fused step: the route, gate and up with their GLU, and down with the combine, or the expert-grouped kernels | input rows from 1, input width 256 to 2560, feed-forward width 32 to 640, experts picked a row 1 to 10, a width in whole blocks of 256 and a feed-forward width in whole blocks of 32 | exact | gfx906 |
 | `llmx_moe_step_up_mxfp4`<br>`llmx_moe_step_down_mxfp4` | the fused step of a layer without a row gate: gate and up with their GLU, and down with the combine, behind the router's launch | MXFP4 and Q8_0 weights, at --dtype int8, input rows 1, input width 2561 to 5120, feed-forward width 512 to 2304, experts picked a row 1 to 6 | exact | gfx906 |
 
 ### A tensor group's one-shot sum of exactly the rows a held Q8_0 row launch wrote last (`rows_push`)

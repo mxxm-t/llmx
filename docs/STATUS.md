@@ -234,6 +234,54 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** the cause.
 - **Gotchas:** a read the system cuts short has already written what it withholds, so a test that only clips the count passes without the retry.
 
+### The fused MoE step at f16 (2026-12-25, branch fused6/f16-step, PR 2570, issue 2443)
+
+- **Goal:** a decode step of Qwen3.6-35B-A3B at the default f16 runs as the fused step's three launches on ROCm gfx906, with the bits of the base's ops, and replies faster.
+- **Done:** `fused_step` takes f16 with a shared expert of the routed types, an expert cache's lookup with it, and asks `integer` for every matrix, so f32 and bf16 keep the base's products.
+  The fused step's limit on rows, until now asked at int8 alone, holds at f16 too: the base takes a step whose rows times picks reach the gate type's grouped break-even times the experts, 2.5 at f16 and 1.25 at int8, so from 80 rows on for this model at f16, and its bits are the same on either side.
+  A decode step it refuses counts the fallback `fused_step` with its reason; a 64-lane card without the dot module has no build of the f16 kernels and says so.
+  At f16 a one-block Q4_K or Q5_K down, the 256 values a card holds of this model at tensor width 2, takes `llmx_moe_step_down1_q4_k16` or `_q5_k16`, a team of 8 lanes a row (`docs/DEVICE-TUNING.md`, The fused MoE step at f16).
+  At f16 a Q6_K down of 512 inputs with a Q6_K shared expert, two blocks a row, takes `llmx_moe_step_down_q6_k16_512`, the same reader with its width fixed at compile time (PR 2571, `docs/DEVICE-TUNING.md`, Two Q6_K blocks in the down projection).
+- **Measured:** Qwen3.6-35B-A3B Q4_K_M, `serve`, ROCm, f16, base -> change, medians in tok/s, the arms in turn, replies equal in every cell.
+  One MI50 at aaff718f9 against 6e3ab9a24, five servers an arm; its row of 2 users, and two MI50s, at 973a0546e, the same kernels, against 1288ecf92, three servers an arm.
+
+  | users | one MI50, prompt | one MI50, reply | two MI50s at width 2, prompt | two MI50s at width 2, reply |
+  |---|---|---|---|---|
+  | 1 | 1401.5 -> 1393.3 | 118.6 -> 142.9 | 1958.9 -> 1957.2 | 141.1 -> 174.9 |
+  | 2 | 1229.5 -> 1228.2 | 167.1 -> 199.0 | 1731.6 -> 1727.9 | 214.7 -> 254.2 |
+  | 4 | 934.9 -> 930.9 | 224.5 -> 257.7 | 1336.4 -> 1318.0 | 309.0 -> 357.9 |
+  | 8 | 775.3 -> 768.9 | 243.6 -> 274.4 | 1061.7 -> 1060.5 | 375.7 -> 405.6 |
+  | 1, a 16k prompt | 1195.3 -> 1190.5 | 111.2 -> 132.0 | 1785.2 -> 1784.4 | 134.0 -> 161.9 |
+
+  Every reply cell's arms lie apart. The prompts of 4 and 8 users on one card read 0.4% and 0.8% slower at the median of 15 runs an arm, where 6 runs had shown 1.4%.
+  Most of the spread is arrival: a 4-user text reads at about 840 or about 1000 tok/s in either arm, as the first pass takes one prompt (first token at 640 ms) or two (960 ms).
+  Between runs that start alike the change is 0.7 to 1.3% slower: the last of 8 users gets its first token about 70 ms later, 5.52 s in place of 5.45 s for one text, while the others get 16% more reply tokens.
+  On two cards one of the change's six 4-user runs read at 1166 tok/s in place of about 1355, which moves that median; its first tokens were not recorded.
+  One prompt alone is 0.4 to 0.6% slower on one card and level on two; its kernels are the base's but for their distances to constants, and the cause was not looked for.
+- **Checked** at aaff718f9, the same source on 6e3ab9a24: the ROCm build with CTest, `backend-rocm step` and `plan` on one MI50, the plan's `moe_down:7`, `8` and `9` against their twins among them, and on Qwen3.6-35B-A3B Q4_K_M on one MI50 at f16 the logits, equal to the base's bit for bit batched, per token and greedy (mean NLL error against HF 0.040 of 0.13).
+  At f16 one card launches `moe_step:0` with `moe_down:9`, with no fallback, and two cards at tensor width 2 launched it with `moe_down:7` at 973a0546e; int8 launches what the base does, with its ids.
+  The whole `backend-rocm` passes on two MI50s at aaff718f9; one earlier run threw in the expert tier's case because its container's `/tmp` held 1 GiB, as the base does there (issue 2857).
+- **Qwen4-35B-A3B Q4_K_M takes the step too.** With two new f16 paths on at once its logits on two cards once differed from main's by up to 5.6e-4 after 15 prompt tokens (`docs/STATUS-2026-12.md`), and the cause was never found; the other path, the hyper-connection f16 builds, has left the source.
+  Now its logits equal the base's bit for bit at aaff718f9, batched, per token and over 64 greedy tokens: on one MI50 after 243 prompt tokens, and on two at width 2 after 15, the case the difference was seen in.
+  The programs of 973a0546e gave the same on one card after 15 and on two after 243.
+  Every decode step took `moe_step:0`, with no `fused_step` refusal: 1880 of 1880 on each of two cards, with `moe_down:7`, and 10200 of 10200 on one, with `moe_down:9`.
+- **Qwen4-35B-A3B Q4_K_M replies faster too:** one MI50, `serve`, f16, one user, 568 prompt and 256 reply tokens, aaff718f9 against 6e3ab9a24, six servers an arm in turn, 7 requests each, medians and ranges in tok/s, every text equal (measured).
+
+  | requests | an arm | prompt | reply |
+  |---|---|---|---|
+  | all | 42 | not one figure: new and repeated texts | 79.66 (78.07 to 79.96) -> 90.16 (86.88 to 90.46) |
+  | new texts | 18 | 1239.4 (1232.6 to 1244.5) -> 1237.8 (1236.5 to 1242.2) | 79.14 (78.07 to 79.96) -> 89.62 (86.88 to 90.37) |
+  | waits for lookup rows of at most 2 ms | 19 | all but one a repeated text, 512 tokens reused | 79.83 (78.23 to 79.91) -> 90.31 (89.47 to 90.46) |
+
+  By round, over the three new texts, the reply gains 13.9, 13.0, 12.8, 13.8, 13.3 and 11.8%.
+  The lookup table was read from the model's file in both arms, and three of the four slowest replies of each arm had waited 42 to 89 ms for its rows.
+  Other jobs ran on the host all the time, which was 24 to 60% busy during the replies in both arms; the card ran at its default clocks, which were not recorded.
+  An earlier run of two replies an arm on another MI50 had read 77.83 and 79.69 tok/s for main and 68.08 and 89.28 for the change; its log shows the same launches, no fallback and equal ids for both replies of the change, so the slow one did not miss the fused step, and its cause was not found.
+- **Compiled code:** against 6e3ab9a24 gfx906 gains three kernels of 773 to 843 instructions and no other kernel of any of the 13 targets changes but in its distances to constants; `rocm_rows.tsv` holds the three and their plan rows.
+- **Left:** the cause of the prompt loss above (issue 2829); 16-bit builds for Q8_0 experts, which the step refuses at f16 (issue 2869).
+- **Gotchas:** the row limit reads the gate type's break-even alone, so from 40 rows at 8 of 256 experts the base groups a Q6_K down while the fused step still runs.
+  The two-block Q6_K down keeps two chains and the row's cluster of 32; the 256-input Q6_K down and the int8 calls take their existing builds.
+
 ### Expert places while replies run (2026-12-24, landed with land-20261225, PR 2474)
 
 - **Goal:** the memory a wide prompt pass needs holds experts while no such pass runs, so replies read fewer experts from disk.

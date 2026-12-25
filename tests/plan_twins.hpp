@@ -1000,7 +1000,8 @@ inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
         case Op::moe_down:
             if (t == quant::GGML_TYPE_Q5_1) return step(g, quant::GGML_TYPE_Q4_K, t, uint32_t(c.types[1]), rows, nout, nin, c.cols, 64, false);
             if (t == quant::GGML_TYPE_MXFP4) return step(g, t, t, uint32_t(c.types[1]), rows, nout, nin, c.cols, 32, false);
-            return step(g, t, t, t, rows, nout, nin, c.cols, 64, false);
+            // Keep the entries below the expert count or the grouped products bypass the fused down.
+            return step(g, t, t, t, rows, nout, nin, c.cols, rows * c.cols < 64 ? 64 : 512, false, c.flags & gpu_plan::kInt8 ? Dtype::int8 : Dtype::f16);
         case Op::moe_grouped: {
             // The route's build over the BF16 copies of a marked router of 256 experts and its row gate runs too.
             Floats all = step(g, t, t, uint32_t(c.types[1]), rows, nin, nout, 8, 64, false);
@@ -1090,7 +1091,7 @@ inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
         case Op::bf16_columns: return g.emulates_dtype(Dtype::bf16) ? bf16_cols(g, rows, nin, nout, c.cols, compute_units) : Floats{};
         case Op::delta_rule: return rules(g, rows, nout, nin);
         // The CPU's decode step, its types the experts', their down's and the shared expert's.
-        case Op::moe_step: return step(g, t, uint32_t(c.types[1]), uint32_t(c.types[2]), rows, nin, nout, c.cols, t == quant::GGML_TYPE_MXFP4 ? 32 : 64, false, h.decode);
+        case Op::moe_step: return step(g, t, uint32_t(c.types[1]), uint32_t(c.types[2]), rows, nin, nout, c.cols, t == quant::GGML_TYPE_MXFP4 ? 32 : 64, false, c.flags & gpu_plan::kInt8 ? h.decode : Dtype::f16);
         // A step that fills the device by its V split (kFills) runs one view at a quarter of the compute units' V heads, whose whole heads fill less than half of them; any other runs 16 heads a view.
         // Its views' blocks pass the compute units where the call says kPastUnits and stay within them where it does not.
         case Op::delta_step: {

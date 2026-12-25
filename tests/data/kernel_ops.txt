@@ -91,6 +91,7 @@ pick | moe_down_rows1 | one lane group a row
 pick | moe_down_q8p16 | 16 lanes a picked expert
 pick | moe_down_q8_640 | four outputs a block with ten picks
 pick | moe_down_q51_640 | ten Q5_1 experts with 640 values a row
+pick | moe_down_q6_512 | two Q6_K blocks a row with a Q6_K shared expert
 pick | moe_grouped_q8 | reads each expert's weights once for all rows that picked it
 pick | attention_tile256_gfx906 | handwritten gfx906 assembly for 256-wide heads
 pick | hc_mix_q8 | one launch for the whole mix of one row

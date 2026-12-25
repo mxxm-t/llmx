@@ -6807,10 +6807,10 @@ const std::vector<twin_checks::FastPath>& vulkan_fast_paths() {
     const auto c = [](unsigned long long rows, unsigned long long nin, uint16_t flags = 0) { return gpu_plan::Call{{gpu_plan::kAnyType, gpu_plan::kAnyType, gpu_plan::kAnyType}, rows, nin, 1, 1, flags}; };
     // A delta rule call's rows are its views, its width the V head's and its outputs the most rows a view holds, as backend_core's list (twin_checks::fast_paths).
     const auto d = [](unsigned long long views, unsigned long long dv, unsigned long long most) { return gpu_plan::Call{{gpu_plan::kAnyType, gpu_plan::kAnyType, gpu_plan::kAnyType}, views, dv, most}; };
-    // A routed step's types are its experts', their downs' and its shared expert's, its outputs the feed-forward width and its columns the picks a row.
+    // A routed step's types are its experts', their downs' and its shared expert's, its outputs the feed-forward width and its columns the picks a row, and it runs at int8, whose builds the row names.
     constexpr int Q8 = int(quant::GGML_TYPE_Q8_0), Q4K = int(quant::GGML_TYPE_Q4_K), Q6K = int(quant::GGML_TYPE_Q6_K);
     const auto s = [](int up, unsigned long long rows, unsigned long long nin, unsigned long long ff, unsigned long long k, int down, int shared) {
-        return gpu_plan::Call{{up, down, shared}, rows, nin, ff, k};
+        return gpu_plan::Call{{up, down, shared}, rows, nin, ff, k, gpu_plan::kInt8};
     };
     const auto q8 = [](unsigned long long nin, unsigned long long cols, uint16_t flags = 0) { return gpu_plan::Call{{int(quant::GGML_TYPE_Q8_0), gpu_plan::kAnyType, gpu_plan::kAnyType}, 1, nin, 256, cols, flags}; };
     // An attention call's types are its cache's K and V sides, its width the head's and its columns the query heads a workgroup; the sides in the order of the builds, K16 being K f16 and V16 V f16.

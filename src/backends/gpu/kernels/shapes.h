@@ -14,6 +14,8 @@ constexpr unsigned long long kQuadValues = 8192;
 constexpr bool quad_rows(unsigned cluster, unsigned long long blocks) { return cluster == 32 && blocks >= 16 && blocks % 4 == 0 && blocks * 32 <= kQuadValues; }
 // The fused step of MXFP4 experts (kernels/int16_moe_step.h, llmx_moe_step_up_mxfp4 and _down_mxfp4): the widest h its gate and up stage, and the picks and feed-forward values its down stages, whose block leaves room for four a compute unit.
 constexpr unsigned kStepMxIn = 5120, kStepMxPicks = 6, kStepMxFf = 2304, kStepMxDownRows = 16;
+// The output rows a block of the fused step's f16 down takes of a one-block row (int16_moe_step.h, LLMX_STEP_DOWN1).
+constexpr unsigned kStepDown1Rows = 16;
 // The passes of 64 lanes, eight values a lane, of the one-column 16-bit Q8_0 walk builds (kernels/int16.gpu, q8_0_walk): 2, 3 or 5 for a row whose width reaches the build's last pass, else 0.
 // The builds hold gfx9's dot4 path, and gfx9 is where waves have 64 lanes.
 constexpr unsigned walk_passes(unsigned wave, unsigned long long nin) {

@@ -5848,3 +5848,51 @@ What a prompt pays when a row is past the range, same card and shape, main -> re
 - So each matrix product that meets such rows adds 2.3 ms for one row, up to 41 to 47 ms where all 512 are past the range.
 - With rows past the range main's time buys infinite sums, so those rows are the price of a right answer and not a loss against main.
 - An array indexed at run time after the loop (`acc[i][j]` in a store loop left rolled, a table of four pointers) puts the whole array on the stack on CUDA. Unrolled store loops and a pointer picked by selects take the frame away.
+
+## The fused MoE step at f16 (2026-12-24, issue 2443)
+
+One layer's decode step of Qwen3.6-35B-A3B's shape on one MI50, f16, 8 of 256 experts, a Q4_K gate and up, F32 router and row gate, cold picks over 4 layers of whole banks: the base's ops against the fused step's three launches, us, median of 3 rounds an arm (MEASURED).
+
+| Rows | ff 512, Q4_K down | ff 512, Q6_K down | ff 256, Q4_K down | ff 256, Q6_K down |
+|---|---|---|---|---|
+| 1 | 93.5 to 63.8 | 112.4 to 74.8 | 76.5 to 57.5 | 88.5 to 56.2 |
+| 8 | 355.9 to 307.2 | 438.6 to 370.4 | 219.6 to 229.0 | 258.0 to 226.8 |
+| 40 | 1719.5 to 1521.9 | 1949.0 to 1728.4 | 951.1 to 1047.0 | 1121.0 to 1024.6 |
+| 79 | 3281.3 to 3050.8 | 3764.7 to 3341.8 | 1714.7 to 2029.9 | 2122.7 to 1982.2 |
+
+- At 512 values the fused step wins at every count below the break-even, so the row limit of the int8 step stays and holds at f16 with that dtype's break-even, 80 rows here.
+- At 256 values a Q4_K down lost from 8 rows on. READ: a block of 256 Q4_K values has 8 lane units, and `down` gave each row a team of 16 lanes, so half of them ran idle, while a Q6_K block fills 16.
+- `llmx_moe_step_down1_q4_k16` and `_q5_k16` are `down` with teams of 8 lanes and 16 output rows a block. Changing the team alone left 12172 bytes of code at 83 VGPRs; fixing the width, the one trip a lane and the typed shared row at compile time left 4316 bytes at 63 for Q4_K and 4628 at 67 for Q5_K, no spill or scratch (READ from the gfx906 object).
+- With them the step wins at 256 values too. The 8-lane down at f0df8afac3 against the base's ops in the same run, one MI50, us (MEASURED):
+
+  | Rows | Q4_K down | ratio | Q5_K down | ratio |
+  |---|---|---|---|---|
+  | 1 | 71.2 to 49.3 | 0.69 | 78.6 to 49.8 | 0.63 |
+  | 8 | 219.7 to 162.4 | 0.74 | 242.3 to 174.6 | 0.72 |
+  | 40 | 940.3 to 722.5 | 0.77 | 1002.6 to 779.5 | 0.78 |
+  | 79 | 1707.9 to 1418.0 | 0.83 | 1791.5 to 1528.4 | 0.85 |
+
+- In the model, Qwen3.6-35B-A3B Q4_K_M behind `serve` on one MI50 at f16, aaff718f9 against 6e3ab9a24, one user replies at 142.9 tok/s in place of 118.6, 8 users at 274.4 in place of 243.6, and one after a 16k prompt at 132.0 in place of 111.2 (MEASURED).
+  On two MI50s at tensor width 2, 973a0546e against 1288ecf92, one user replies at 174.9 in place of 141.1, 8 users at 405.6 in place of 375.7, and one after a 16k prompt at 161.9 in place of 134.0 (MEASURED).
+  Qwen4-35B-A3B Q4_K_M on one MI50, one user, 568 prompt and 256 reply tokens, aaff718f9 against 6e3ab9a24, six servers of 7 requests an arm in turn: 90.16 tok/s (86.88 to 90.46) in place of 79.66 (78.07 to 79.96) (MEASURED).
+- A layer's step in the model saves about 36 us of the reply's time a token: 36.3 on Qwen4-35B-A3B, 12.527 to 11.073 ms a token over 40 layers in the 19 replies an arm that waited at most 2 ms for lookup rows, and 35.9 on Qwen3.6-35B-A3B, 8.432 to 6.998 ms (CALCULATED from the measured rates).
+  The table above gives 29.7 us with a Q4_K down and 37.6 with a Q6_K one, 33.7 for the half and half of Qwen4's file, so the kernels alone explain most of it (CALCULATED).
+- No other kernel changes (MEASURED, `tools/rocm_module_layout.py compare` as PR 2579 has it, against 1288ecf92): gfx906 gains the two 8-lane downs and the Q6_K one below, 200 of its kernels differ only in their distances to constants, and the other 12 targets have no difference.
+
+### Two Q6_K blocks in the down projection (issue 2443)
+
+- On one MI50 the block-int16 down reads the routed and the shared expert at 512 inputs in two chains.
+- Fixing the width and the two clusters at compile time keeps the same reader and needs no copy of the weights.
+- Widening the team from 16 to 32 lanes lost to this version in every case.
+
+Median us of the down alone, 8 picks, Qwen3.6-35B-A3B Q4_K_M's layer 0 with synthetic activations, spread / shared routes; the control is the dynamic kernel at 6786308ad5 (MEASURED).
+
+| Rows | Dynamic | Fixed | Fixed, wider team |
+| ---: | ---: | ---: | ---: |
+| 1 | 32.62 / 32.64 | 24.10 / 24.10 | 27.12 / 27.12 |
+| 2 | 53.66 / 51.13 | 36.56 / 34.04 | 40.84 / 39.44 |
+| 4 | 98.92 / 92.74 | 61.82 / 55.76 | 69.82 / 66.14 |
+| 8 | 188.45 / 169.57 | 117.46 / 101.16 | 134.83 / 122.95 |
+
+All 96 output checks matched, and a scalar replay matched the first spread case.
+The fixed version won 640 of 640 pairs, with CPU activity flagged on all of them, disk on 83 and clocks on 31; all are included.

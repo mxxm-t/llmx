@@ -52,6 +52,7 @@ enum class Pick : uint8_t {
     moe_down_q8p16,
     moe_down_q8_640,
     moe_down_q51_640,
+    moe_down_q6_512,
     moe_grouped_q8,
     attention_tile256_gfx906,
     hc_mix_q8,

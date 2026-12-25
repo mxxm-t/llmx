@@ -243,19 +243,29 @@ __device__ inline void down_sum(const MfDown& a, unsigned xr, unsigned o0, float
     }
 }
 
-template <typename KT, int CN, typename QT, bool Sums = false>
+// lane_row on a team of TL lanes, a team of 8 with the bits of a team of 16, whose 8 idle lanes add +0 to a row of 8 units on a cluster of 16.
+// The host gives a team of 8 a cluster of 8 or more (backend_core.hpp moe_step), so its row is one trip a lane.
+template <typename KT, int CN, typename QT, int TL>
+__device__ inline float team_row(const unsigned char* w, unsigned units, unsigned cl, unsigned p, const int4* lq, const float* ld) {
+    const float s = lane_row<KT, CN, QT, typename KRaw<KT>::Lane, TL>(w, units, TL < 16 ? unsigned(TL) : cl, p, lq, ld);
+    if constexpr (TL < 16) return cl >= 16 ? s + 0.0f : s;
+    return s;
+}
+
+// TL is the lanes a team takes a row on and RB a block's output rows; a team of 8 holds a one-block row of 8 lane units with a typed shared expert, so its staging is as short.
+template <typename KT, int CN, typename QT, bool Sums = false, int TL = 16, unsigned RB = 8>
 __device__ inline void down(const MfDown& a, int* xs = nullptr) {
     // KM and FFM are kernel_table.hpp's kStepPicks and kStepFf, k entries of ff values staged in shared memory, QB bytes a value.
-    constexpr unsigned KM = 10, FFM = 640, RB = 8, QB = sizeof(QT);
-    constexpr bool Q8 = __is_same(KT, rq::Q8_0);
-    __shared__ int4 lq[KM * FFM * QB / 16];
-    __shared__ float ld[KM * FFM / 32];
+    constexpr unsigned KM = 10, FFM = 640, QB = sizeof(QT), VM = TL < 16 ? (KM + 1) * KT::values : KM * FFM, TEAMS = 256 / TL;
+    constexpr bool Q8 = __is_same(KT, rq::Q8_0), ONE = TL < 16;
+    __shared__ int4 lq[VM * QB / 16];
+    __shared__ float ld[VM / 32];
     __shared__ float part[RB * KM];
     __shared__ float shv[RB];
     __shared__ unsigned sid[KM];
     __shared__ float swt[KM];
-    const unsigned nin = (unsigned)a.nin, k = a.k, nb = nin / 32, row_bytes = KT::values == 32 ? nb * KT::bytes : nin / KT::values * KT::bytes;
-    const unsigned lane = threadIdx.x % 64, p = lane & 15, cl = threadIdx.x / 16;
+    const unsigned nin = ONE ? KT::values : (unsigned)a.nin, k = a.k, nb = nin / 32, row_bytes = KT::values == 32 ? nb * KT::bytes : nin / KT::values * KT::bytes;
+    const unsigned lane = threadIdx.x % 64, p = lane & (TL - 1), cl = threadIdx.x / TL;
     // The rows of h are the grid's fast dimension, so the blocks of one output slice run together and an expert picked by several rows is read from DRAM once (docs/DEVICE-TUNING.md).
     const unsigned o0 = blockIdx.y * RB, xr = blockIdx.x;
     // Row xr's k entries, its shared act and its y: a block row a row of h.
@@ -285,7 +295,7 @@ __device__ inline void down(const MfDown& a, int* xs = nullptr) {
         }
         for (unsigned i = threadIdx.x; i < k * nb; i += 256) ld[i] = gd[i];
         // A shared act of the routed type after the k entries: the host holds (k + 1) * ff within the staging (fused_step).
-        if (!Q8 && a.typed) {
+        if (!Q8 && (ONE || a.typed)) {
             for (unsigned i = threadIdx.x; i < nin * QB / 16; i += 256) lq[k * nin * QB / 16 + i] = ((const int4*)sq)[i];
             for (unsigned i = threadIdx.x; i < nb; i += 256) ld[k * nb + i] = sdx[i];
         }
@@ -314,9 +324,9 @@ __device__ inline void down(const MfDown& a, int* xs = nullptr) {
             if (sl == 0) part[rr * KM + j] = s;
         }
     } else {
-        // A 16-lane team a task, the row on the routed product's cluster of its type and width (lane_row).
+        // A team a task, the row on the routed product's cluster of its type and width (lane_row).
         const unsigned units = nin / KT::values * KRaw<KT>::Lane::lanes, rcl = a.rc.c.cluster;
-        for (unsigned task = cl; task < RB * k; task += 16) {
+        for (unsigned task = cl; task < RB * k; task += TEAMS) {
             const unsigned j = task / RB, rr = task % RB;
             const unsigned id = sid[j];
             if (id >= a.rc.n_expert) continue;
@@ -336,18 +346,18 @@ __device__ inline void down(const MfDown& a, int* xs = nullptr) {
                 lane_unit<KT, QT, Lane, true>(two, tail, 0, x, scale, hi, unused, xs + j * 40);
                 s = wave_sum(lo + (p < 4 ? hi : 0.0f), 8);
             } else {
-                s = lane_row<KT, CN, QT>(w, units, rcl, p, lq + j * (nin * QB / 16), ld + j * nb);
+                s = team_row<KT, CN, QT, TL>(w, units, rcl, p, lq + j * (nin * QB / 16), ld + j * nb);
             }
             if (p == 0) part[rr * KM + j] = s;
         }
     }
-    if (a.typed) {
-        // The shared rows of the routed type, a 16-lane team a row on the dense row's cluster, which is the routed one at the same type and width (row_cluster); the host never sets typed for Q8_0.
+    if (ONE || a.typed) {
+        // The shared rows of the routed type, a team a row on the dense row's cluster, which is the routed one at the same type and width (row_cluster); the host never sets typed for Q8_0.
         if constexpr (!Q8) {
             const unsigned units = nin / KT::values * KRaw<KT>::Lane::lanes;
-            for (unsigned rr = cl; rr < RB; rr += 16) {
+            for (unsigned rr = cl; rr < RB; rr += TEAMS) {
                 const Row r = row_of(a.sc, o0 + rr, row_bytes);
-                const float s = lane_row<KT, CN, QT>(r.w, units, a.sc.cluster, p, lq + k * (nin * QB / 16), ld + k * nb);
+                const float s = team_row<KT, CN, QT, TL>(r.w, units, a.sc.cluster, p, lq + k * (nin * QB / 16), ld + k * nb);
                 if (p == 0) shv[rr] = s;
             }
         }
@@ -1499,4 +1509,24 @@ GPU_CODE_STOP(llmx_moe_step_down_q8_0_g_stop)
 LLMX_STEP(q4_k16, rq::Q4_K, short)
 LLMX_STEP(q5_k16, rq::Q5_K, short)
 LLMX_STEP(q6_k16, rq::Q6_K, short)
+// Two Q6_K blocks give 32 lane units to both products. Keep the two chains of the ordinary build and its strides.
+extern "C" __global__ void __launch_bounds__(256) llmx_moe_step_down_q6_k16_512(MfDown a LLMX_SEEN) {
+    LLMX_STEP_CODE(llmx_moe_step_down_q6_k16_512_stop);
+    a.nin = 512;
+    a.typed = 1;
+    a.rc.c.cluster = a.sc.cluster = 32;
+    down<rq::Q6_K, 2, short>(a);
+    code_keep(pf);
+}
+GPU_CODE_STOP(llmx_moe_step_down_q6_k16_512_stop)
+// The down of a one-block row of 8 lane units, a team of 8 lanes a row and kStepDown1Rows output rows a block, with down's bits.
+#define LLMX_STEP_DOWN1(name, KT)                                                                          \
+    extern "C" __global__ void __launch_bounds__(256) llmx_moe_step_down1_##name(MfDown a LLMX_SEEN) {    \
+        LLMX_STEP_CODE(llmx_moe_step_down1_##name##_stop);                                                \
+        down<KT, 1, short, false, 8, gpu_shape::kStepDown1Rows>(a);                                       \
+        code_keep(pf);                                                                                    \
+    }                                                                                                     \
+    GPU_CODE_STOP(llmx_moe_step_down1_##name##_stop)
+LLMX_STEP_DOWN1(q4_k16, rq::Q4_K)
+LLMX_STEP_DOWN1(q5_k16, rq::Q5_K)
 #endif

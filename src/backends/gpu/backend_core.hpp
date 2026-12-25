@@ -5673,19 +5673,24 @@ public:
         const bool fits = look.pick == gpu_plan::Pick::expert_look && (rows == 1 || step_grouped(m, *m.shared, rows, nin, m.gate.rows, dtype == Dtype::int8).pick != gpu_plan::Pick::moe_grouped_q8);
         return fits ? look : Ruled{};
     }
-    // The fused step's row (kMoeStepRows) where it is live and fused_step holds the step, asked and not yet counted.
-    Ruled fused_row(const MoeStep& m, CSlice h, size_t nin, size_t rows, RowRuns runs, Dtype dtype) const {
+    // The fused step's row (kMoeStepRows) where it is live and fused_step or ungated_step holds the step, asked and not yet counted; `refused` takes their reason where they do not.
+    Ruled fused_row(const MoeStep& m, CSlice h, size_t nin, size_t rows, RowRuns runs, Dtype dtype, const char*& refused) const {
         if (!m.shared) return {};
         const uint32_t flags = dtype == Dtype::int8 ? gpu_plan::kInt8 : 0;
         const Ruled r = ask(gpu_plan::Op::moe_step, kMoeStepRows, {{(int)m.gate.weight.type, (int)m.down.type, (int)m.shared->gate.weight.type}, rows, nin, m.gate.rows, m.k, flags});
-        return r.id && (r.pick == gpu_plan::Pick::step_ungated ? ungated_step(m, h, nin, runs) : fused_step(m, h, nin, rows, runs, dtype)) ? r : Ruled{};
+        if (!r.id) return r;
+        const bool ungated = r.pick == gpu_plan::Pick::step_ungated;
+        if (const char* const why = ungated ? ungated_step(m, h, nin, runs) : fused_step(m, h, nin, rows, runs, dtype)) return refused = why, Ruled{};
+        return r;
     }
     // Where the fused step's row takes a step, it is three launches (docs/src/backends-gpu.md): route with row gate and twin of h, every gate and up with their SiLU, the down with combine and shared down.
     // Each output keeps the bits of the base's ops (Backend::moe_step), which run every other step and every step under --kernels generic.
     void moe_step(const MoeStep& m, Slice h, Slice y, size_t nin, size_t rows, RowRuns runs = {}, Dtype dtype = Dtype::f16) override {
         const bool cached = m.slots != nullptr;
-        const Ruled fused = fused_row(m, h, nin, rows, runs, dtype);
+        const char* refused = "";
+        const Ruled fused = fused_row(m, h, nin, rows, runs, dtype, refused);
         const bool again = cached && m.again;
+        if (*refused && !again) fell_back(Fallback::fused_step, [&] { return std::string("a decode MoE step of ") + quant::storage_type(m.gate.weight.type)->name + " experts runs the generic kernels: " + refused; });
         if (again && !fused.id) return again_step(m, h, y, nin, rows, runs, dtype);
         const Ruled look = cached && !again ? lookup_step(m, fused, nin, rows, runs, dtype) : Ruled{};
         const ExpertRing::Adds adds = look.id ? ExpertRing::adds_of(rows, runs) : ExpertRing::Adds{};
@@ -5839,9 +5844,10 @@ public:
         const RowCall dsc = row_call(&sdn, 1, 0, typed ? *dk.twin : row_form(kQ8Twins, ff, true), ff);
         const float* y0 = m.zero ? (const float*)as_gpu<Api>(*m.zero).data() : f32(y);
         const StepDown d{dc, aq, ad, ff, f32(m.weights), f32(y), (unsigned)k, typed ? 1u : 0u, dsc, sq, sd, ff, y0, m.zero ? 0 : nin};
-        // Q4_K's and Q6_K's one-block rows with a typed shared expert take a thread a row, k + 1 waves a block of 64 output rows (kernels/int16_moe_step.h, down_rows1): a thread holds the block's 8 or 16 lanes, so the cluster is at least those.
+        // At int8, Q4_K's and Q6_K's one-block rows with a typed shared expert take a thread a row (kernels/int16_moe_step.h, down_rows1), which holds the block's 8 or 16 lanes, so the cluster is at least those.
+        // At f16, Q4_K's and Q5_K's take a team of 8 lanes a row, which their 8 lane units fill (LLMX_STEP_DOWN1).
         const bool q6 = m.down.type == quant::GGML_TYPE_Q6_K;
-        const Kernel down1 = q6 ? kMoeStepDown1Q6K : kMoeStepDown1Q4K;
+        const Kernel down1 = !int8 ? m.down.type == quant::GGML_TYPE_Q5_K ? kMoeStepDown1Q5K16 : kMoeStepDown1Q4K16 : q6 ? kMoeStepDown1Q6K : kMoeStepDown1Q4K;
         const Ruled down = ask(gpu_plan::Op::moe_down, kStepDownRows, {{(int)m.down.type, (int)s.down.type, kAnyT}, rows, ff, nin, (unsigned long long)k, step_flags, (uint8_t)(striped ? kLayoutExp20 : 0)});
         if (striped && down.pick != gpu_plan::Pick::moe_down_q8_640) throw std::logic_error("missing packed step down reader");
         // The row holds whole blocks of 64 outputs (down_blocks); where the type's cluster at the row's width is another, the family runs and the row is not counted.
@@ -5851,12 +5857,15 @@ public:
         const bool q8_640 = down.pick == gpu_plan::Pick::moe_down_q8_640;
         // The fixed build assumes consecutive Q5_1 expert matrices. A view with a longer stride keeps the ordinary two-chain build.
         const bool q51 = down.pick == gpu_plan::Pick::moe_down_q51_640 && dc.c.cluster == 32 && !dc.first && dc.stride[0] == 2560 * (640 / 32) * 24;
-        if (rows1 || q8p16 || q8_640 || q51 || ungated) took(down);
+        const bool q6_512 = down.pick == gpu_plan::Pick::moe_down_q6_512 && dc.c.cluster == 32 && dsc.cluster == 32;
+        if (rows1 || q8p16 || q8_640 || q51 || q6_512 || ungated) took(down);
         if (ungated) launch_step(down, kMoeStepDownMXFP4, (unsigned)rows, (unsigned)(nin / gpu_shape::kStepMxDownRows), Args(d));
+        else if (rows1 && !int8) launch_step(down, down1, (unsigned)rows, (unsigned)(nin / gpu_shape::kStepDown1Rows), Args(d));
         else if (rows1) launch_step(down, down1, (unsigned)rows, (unsigned)(nin / 64), Args(d), (unsigned)(k + 1) * 64);
         else if (q8p16) launch_step(down, kMoeStepDownQ8P16, (unsigned)rows, (unsigned)(nin / 8), Args(d), 320);
         else if (q8_640) launch_step(down, striped ? kExp20Down : kMoeStepDownQ8640, (unsigned)rows, (unsigned)(nin / 4), Args(d));
         else if (q51) launch_step(down, kMoeStepDownQ51640, (unsigned)rows, (unsigned)(nin / 8), Args(d));
+        else if (q6_512) launch_step(down, kMoeStepDownQ6K16512, (unsigned)rows, (unsigned)(nin / 8), Args(d));
         else launch_step(fused, step_build(int8 ? dk.twin->step_down : dk.twin->step_down16, step_chains(*dk.twin, ff)), (unsigned)rows, (unsigned)(nin / 8), Args(d));
         record_matrix_path(int8 ? MatrixPath::block_int8 : MatrixPath::block_int16);
         const std::pair<const float*, size_t> written[] = {{f32(m.router.out), rows * ne}, {rg, rows}, {(const float*)ids, entries}, {f32(m.weights), entries},
@@ -5917,78 +5926,87 @@ public:
         if (held) keep(tw, hd, nin);
     }
 
-    // Whether one generated row's step of the step_ungated row's types and bounds has the shape llmx_moe_step_up_mxfp4 and its down hold, every operand in device memory; the router keeps its own launch, so its rule is free.
-    bool ungated_step(const MoeStep& m, CSlice h, size_t nin, RowRuns runs) const {
+    // The reasons a fused step gives for a step it has no kernel for (Fallback::fused_step).
+    static constexpr const char *kWhyLayout = "a repacked matrix", *kWhyRule = "its routing rule or activation", *kWhyShape = "its shape", *kWhyRouter = "its router's or row gate's type", *kWhyTypes = "its experts' types",
+                                *kWhyShared = "its shared expert's types at this dtype", *kWhyBuild = "a kernel this device has no build of", *kWhyHost = "an operand in host memory";
+    // Why llmx_moe_step_up_mxfp4 and its down do not take one generated row's step of the step_ungated row's types and bounds, as fused_step says it; the router keeps its own launch, so its rule is free.
+    const char* ungated_step(const MoeStep& m, CSlice h, size_t nin, RowRuns runs) const {
         for (size_t i = 0; i < runs.n; ++i)
-            if (runs.runs[i].extent != 1) return false;
+            if (runs.runs[i].extent != 1) return "";
         const MoeShared& s = *m.shared;
         const size_t ff = m.gate.rows;
-        if (s.row_gate.weight.data.buffer || m.up.weight.type != quant::GGML_TYPE_MXFP4 || s.up.weight.type != quant::GGML_TYPE_Q8_0 || s.down.type != quant::GGML_TYPE_Q8_0) return false;
-        if (!file_rows({m.gate.weight.data, m.up.weight.data, m.down.data, s.gate.weight.data, s.up.weight.data, s.down.data})) return false;
+        if (s.row_gate.weight.data.buffer) return kWhyRouter;
+        if (m.up.weight.type != quant::GGML_TYPE_MXFP4) return kWhyTypes;
+        if (s.up.weight.type != quant::GGML_TYPE_Q8_0 || s.down.type != quant::GGML_TYPE_Q8_0) return kWhyShared;
+        if (!file_rows({m.gate.weight.data, m.up.weight.data, m.down.data, s.gate.weight.data, s.up.weight.data, s.down.data})) return kWhyLayout;
         // Rows the quad rows hold, whole pairs of Q8_0 blocks, more than 16 of them in the shared down, and output blocks of the down's 16 rows.
         const TwinKernels& tk = *type_kernels(quant::GGML_TYPE_MXFP4)->twin;
         for (const size_t n : {nin, ff})
-            if (n % 64 || !gpu_shape::quad_rows(row_cluster(tk, n), n / 32)) return false;
-        if (ff <= 512 || m.up.rows != ff || s.gate.rows != ff || s.up.rows != ff || !m.router.rows || m.k > m.router.rows) return false;
+            if (n % 64 || !gpu_shape::quad_rows(row_cluster(tk, n), n / 32)) return kWhyShape;
+        if (ff <= 512 || m.up.rows != ff || s.gate.rows != ff || s.up.rows != ff || !m.router.rows || m.k > m.router.rows) return kWhyShape;
         for (const Buffer* b : {h.buffer, (const Buffer*)m.gate.out.buffer, (const Buffer*)m.up.out.buffer, (const Buffer*)m.act.buffer, (const Buffer*)m.ids.buffer, (const Buffer*)m.weights.buffer,
                                 (const Buffer*)s.gate.out.buffer, (const Buffer*)s.up.out.buffer, (const Buffer*)s.act.buffer})
-            if (as_gpu<Api>(*b).host_ptr()) return false;
-        return true;
+            if (as_gpu<Api>(*b).host_ptr()) return kWhyHost;
+        return nullptr;
     }
-    bool fused_step(const MoeStep& m, CSlice h, size_t nin, size_t rows, RowRuns runs, Dtype dtype) const {
-        if (!rows) return false;
+    // Why the fused step does not take a decode step its row holds, null where it takes it, and empty where a rule and not a missing kernel leaves the step to the base's products.
+    const char* fused_step(const MoeStep& m, CSlice h, size_t nin, size_t rows, RowRuns runs, Dtype dtype) const {
+        if (!rows) return "";
         // A prompt's rows, a one-row tail among them, take the base's products, whose tiles the step does not give.
         for (size_t i = 0; i < runs.n; ++i)
-            if (runs.runs[i].extent != 1) return false;
-        // The int8 class alone; the f16 class keeps the base's ops until its step_up16 builds match them bit for bit (docs/src/backends-gpu.md).
+            if (runs.runs[i].extent != 1) return "";
         const bool int8 = dtype == Dtype::int8;
-        if (!int8 || dev_.caps.subgroup_size != 64 || !m.shared || !m.shared->row_gate.weight.data.buffer) return false;
+        if (dev_.caps.subgroup_size != 64 || !m.shared || !m.shared->row_gate.weight.data.buffer) return "";
         const MoeShared& s = *m.shared;
+        // Its kernels read the integer twins, so a step any of whose products the base computes in floats keeps the base's precision.
+        for (const WeightView* w : {&m.gate.weight, &m.up.weight, &m.down, &s.gate.weight, &s.up.weight, &s.down})
+            if (!integer(*w, dtype)) return "";
+        const size_t ff = m.gate.rows, ne = m.router.rows;
+        const uint32_t gt = m.gate.weight.type, dt = m.down.type;
+        const TypeKernels *gk = type_kernels(gt), *dk = type_kernels(dt);
+        // Multi-row Q8_0 steps at width 2048 with a Q8_0 shared expert and F32 router and row gate run expert-grouped fused kernels for any row count >= 2.
+        const bool grouped_q8 = step_grouped(m, s, rows, nin, ff, int8).pick == gpu_plan::Pick::moe_grouped_q8;
+        // Where the base's routed products group the entries and the entries reach the experts, each expert's gate and up rows are read once for several entries, which outweighs the fused step's fewer launches.
+        // The rule comes before every reason, so a step it leaves to the base counts no refusal.
+        if (const size_t entries = size_mul(rows, m.k); !grouped_q8 && gk->twin->groups(entries, ne, int8) && entries >= ne) return "";
         // A repacked matrix takes the base's products, which read its layout (proj_of).
-        if (!file_rows({m.router.weight.data, s.row_gate.weight.data, s.gate.weight.data, s.up.weight.data, s.down.data})) return false;
+        if (!file_rows({m.router.weight.data, s.row_gate.weight.data, s.gate.weight.data, s.up.weight.data, s.down.data})) return kWhyLayout;
         if (!file_rows({m.down.data}) &&
             (!exp20(m.down.data) || nin != 2560 || m.k != 10 || m.router.rows != 512 || m.slots || m.gate.rows != 640 ||
-             !s.down.data.buffer || s.down.data.offset || s.down.type != quant::GGML_TYPE_Q8_0)) return false;
+             !s.down.data.buffer || s.down.data.offset || s.down.type != quant::GGML_TYPE_Q8_0)) return kWhyLayout;
         if (!file_rows({m.gate.weight.data, m.up.weight.data}) &&
             (nin != 2560 || m.k != 10 || m.router.rows != 512 || m.slots || !pair_layout(m.gate.weight.data) || pair_layout(m.gate.weight.data) != pair_layout(m.up.weight.data) ||
-             s.gate.weight.type != quant::GGML_TYPE_Q8_0 || s.up.weight.type != quant::GGML_TYPE_Q8_0)) return false;
-        const size_t ff = m.gate.rows;
-        const uint32_t gt = m.gate.weight.type, dt = m.down.type;
-        if (m.rule.score != RouteRule::Score::softmax || m.rule.bias.buffer || m.rule.scale != 1.0f || m.glu.limit != 0.0f || m.glu.form != GluForm::silu || s.glu.form != GluForm::silu) return false;
-        const size_t ne = m.router.rows;
-        if (!ne || ne % 64 || ne > kStepExperts || !m.k || m.k > kStepPicks || !nin || nin % 256 || nin > kStepIn) return false;
+             s.gate.weight.type != quant::GGML_TYPE_Q8_0 || s.up.weight.type != quant::GGML_TYPE_Q8_0)) return kWhyLayout;
+        if (m.rule.score != RouteRule::Score::softmax || m.rule.bias.buffer || m.rule.scale != 1.0f || m.glu.limit != 0.0f || m.glu.form != GluForm::silu || s.glu.form != GluForm::silu) return kWhyRule;
+        if (!ne || ne % 64 || ne > kStepExperts || !m.k || m.k > kStepPicks || !nin || nin % 256 || nin > kStepIn) return kWhyShape;
         // Whole blocks; a routed Q8_0 down of an odd block count takes the base's quarter layout, which the step's half-block rows do not give, while the shared one takes it in the step (kernels/int16_moe_step.h, q8_quarter_lane).
-        if (!ff || ff % 32 || ff > kStepFf || m.up.rows != ff || s.gate.rows != ff || s.up.rows != ff) return false;
-        if (dt == quant::GGML_TYPE_Q8_0 && ff / 32 % 2) return false;
+        if (!ff || ff % 32 || ff > kStepFf || m.up.rows != ff || s.gate.rows != ff || s.up.rows != ff) return kWhyShape;
+        if (dt == quant::GGML_TYPE_Q8_0 && ff / 32 % 2) return kWhyShape;
         // The router and the row gate in a type with a route decoder (TypeKernels::step_route), each row as the one-row product gives it.
         // Several rows of a type with a half tile take it in the base (product), whose bits exact_row does not give.
         for (const uint32_t t : {m.router.weight.type, s.row_gate.weight.type}) {
             const TypeKernels* tk = type_kernels(t);
-            if (!tk || tk->step_route < 0 || (rows > 1 && tk->half != kKernels)) return false;
+            if (!tk || tk->step_route < 0 || (rows > 1 && tk->half != kKernels)) return kWhyRouter;
         }
-        if (s.row_gate.rows != 1) return false;
-        if (m.up.weight.type != gt) return false;
-        const TypeKernels* gk = type_kernels(gt);
-        const TypeKernels* dk = type_kernels(dt);
-        if (!gk || !gk->twin || !dk || !dk->twin || &row_form(*gk->twin, nin, int8) != gk->twin || &row_form(*dk->twin, ff, int8) != dk->twin) return false;
+        if (s.row_gate.rows != 1) return kWhyShape;
+        if (m.up.weight.type != gt) return kWhyTypes;
+        if (&row_form(*gk->twin, nin, int8) != gk->twin || &row_form(*dk->twin, ff, int8) != dk->twin) return kWhyTypes;
         // The shared expert in Q8_0, or of the routed lane_row types, whose down stages its act after the k entries' (kernels/int16_moe_step.h, down).
         const bool q8_shared = s.gate.weight.type == quant::GGML_TYPE_Q8_0 && s.up.weight.type == quant::GGML_TYPE_Q8_0 && s.down.type == quant::GGML_TYPE_Q8_0;
         const bool typed = s.gate.weight.type == gt && s.up.weight.type == gt && s.down.type == dt && gk->twin->row_lanes && dk->twin->row_lanes && (m.k + 1) * ff <= kStepPicks * kStepFf;
         // A Q8_0 shared expert's half-block rows have no int16 form, so the f16 class takes the typed one alone.
-        if (int8 ? !q8_shared && !typed : !typed) return false;
+        if (int8 ? !q8_shared && !typed : !typed) return kWhyShared;
         const Kernel up = int8 ? gk->twin->step_up : gk->twin->step_up16, down = int8 ? dk->twin->step_down : dk->twin->step_down16;
         // The type's fused builds (TwinKernels step_up, step_down), whose rows take whole blocks on the routed product's cluster, at most the chains a lane of 16 holds (kernels/int16_hc.h, lane_row).
-        if (up == kKernels || !kernels_[step_build(up, step_chains(*gk->twin, nin))] || (gk->twin->row_lanes && !step_lanes(*gk->twin, nin, kStepIn))) return false;
-        if (down == kKernels || !kernels_[step_build(down, step_chains(*dk->twin, ff))] || (dk->twin->row_lanes && !step_lanes(*dk->twin, ff, kStepFf))) return false;
-        // Multi-row Q8_0 steps at width 2048 with a Q8_0 shared expert and F32 router and row gate run expert-grouped fused kernels for any row count >= 2.
-        const bool grouped_q8 = step_grouped(m, s, rows, nin, ff, int8).pick == gpu_plan::Pick::moe_grouped_q8;
-        // Where the base's routed products group the entries and the entries reach the experts, each expert's gate and up rows are read once for several entries, which outweighs the fused step's fewer launches.
-        if (const size_t entries = size_mul(rows, m.k); !grouped_q8 && gk->twin->groups(entries, ne, int8) && entries >= ne) return false;
-        if (as_gpu<Api>(*h.buffer).host_ptr()) return false;
+        if (up == kKernels || down == kKernels) return kWhyTypes;
+        if ((gk->twin->row_lanes && !step_lanes(*gk->twin, nin, kStepIn)) || (dk->twin->row_lanes && !step_lanes(*dk->twin, ff, kStepFf))) return kWhyShape;
+        // The f16 builds are the dot module's, which a 64-lane card may lack.
+        if (!kernels_[step_build(up, step_chains(*gk->twin, nin))] || !kernels_[step_build(down, step_chains(*dk->twin, ff))]) return kWhyBuild;
+        if (as_gpu<Api>(*h.buffer).host_ptr()) return kWhyHost;
         for (const Buffer* b : {m.router.out.buffer, m.gate.out.buffer, m.up.out.buffer, m.act.buffer, m.ids.buffer, m.weights.buffer, s.gate.out.buffer, s.up.out.buffer, s.act.buffer,
                                 s.row_gate.out.buffer})
-            if (as_gpu<Api>(*b).host_ptr()) return false;
-        return true;
+            if (as_gpu<Api>(*b).host_ptr()) return kWhyHost;
+        return nullptr;
     }
 
     // The kernels launched since the last reading, by name, and their counts.
@@ -7888,8 +7906,8 @@ private:
     Ruled took(gpu_plan::Op op, gpu_plan::Choice ch) const { return took(named(op, ch)); }
     // The kinds of fallback no plan row chose, where a set, fused op or graph run that would take a call cannot; each kind's first says its line once, naming the set or op, the tensor type and the reason, and take_kernel_paths counts every one.
     // look_miss, an expert lookup that gives its step back, says no line: its row expects one in four steps at most, and the cache's look_back counts it too.
-    enum class Fallback : uint8_t { set_row_major, set_wide, hc_resident, repack_memory, copy_memory, look_miss, conv_resident, pair_group, row_offset, guess_shape, guess_resident, expert_group, run_build, kKinds };
-    static constexpr const char* kFallbackNames[] = {"set_row_major", "set_wide", "hc_resident", "repack_memory", "copy_memory", "look_miss", "conv_resident", "pair_group", "row_offset", "guess_shape", "guess_resident", "expert_group", "run_build"};
+    enum class Fallback : uint8_t { set_row_major, set_wide, hc_resident, repack_memory, copy_memory, look_miss, conv_resident, pair_group, row_offset, guess_shape, guess_resident, expert_group, run_build, fused_step, kKinds };
+    static constexpr const char* kFallbackNames[] = {"set_row_major", "set_wide", "hc_resident", "repack_memory", "copy_memory", "look_miss", "conv_resident", "pair_group", "row_offset", "guess_shape", "guess_resident", "expert_group", "run_build", "fused_step"};
     static_assert(std::size(kFallbackNames) == (size_t)Fallback::kKinds);
     // `line` gives the kind's line, which is built only the first time; a kind whose line is empty says none.
     template <class Line>

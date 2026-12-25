@@ -571,6 +571,7 @@ struct PlannedModel {
     size_t checkpoint_kv_tokens = 0;
     std::string kv_kept_context;
     bool kv_cut = false;   // the fit cut the options' KV budget to the devices' memory, so a build that runs a device short is built again with fewer tokens (build_fitted)
+    bool kv_given = false;   // the options named the KV budget, which a refused allocation then never cuts (build_fitted)
     size_t expert_cache = 0;   // the request's, or what slots_by_default gave the slots, which the loader and the build read in place of the request's
     bool expert_leftover = false;   // those slots are slots_by_default's, which a build that runs a device short cuts (cut_slots) before it fails or cuts the KV budget
     int ubatch = 0;        // the prompt rows a pass takes, the request's or the backends' preferred chunk where it fits (plan_placement); 0 for kDefaultUbatch
@@ -1634,6 +1635,7 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
                                    ModelOptions options, const std::vector<LookupCandidate>& candidates = {}, bool experts_mapped = false,
                                    std::optional<size_t> host_room = core::host_memory_available(), std::optional<size_t> commit_room = core::commit_room(),
                                    std::vector<DeviceBudget>* quiet = nullptr) {
+    const bool kv_given = options.kv_tokens != 0;
     // Every plan of one load, this one's own fits and those with and without slots, hands on the reading its wait for free memory ended at (settle).
     std::vector<DeviceBudget> first_quiet;
     if (!quiet) quiet = &first_quiet;
@@ -1794,6 +1796,7 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
         if (short_of || !options.kv_tokens) options.kv_tokens = held;
     }
     PlannedModel placed;
+    placed.kv_given = kv_given;
     placed.architecture = plan;
     placed.expert_cache = request.expert_cache;
     placed.expert_leftover = request.expert_leftover;
@@ -2511,8 +2514,12 @@ inline PlacedModel build_fitted(const ModelWeights& weights, PlannedModel planne
     size_t block = 1;
     for (const backend::BackendPtr& b : backends)
         if (b) block = std::max(block, b->kv_layout().block_tokens);
-    const bool recut = request.kv_auto || planned.kv_cut;
-    const std::vector<size_t> per_block = recut || planned.expert_leftover ? kv_block_bytes(weights, planned, block) : std::vector<size_t>{};
+    bool recut = request.kv_auto || planned.kv_cut;
+    // The request's histories take whole blocks each (place_model), and no cut leaves fewer.
+    const size_t asked = request.histories ? history_need(request, planned.architecture.context_length, block) / block : 1;
+    // A budget nobody gave that fits whole by the devices' readings is cut only once an allocation is refused, and only where the request needs less.
+    const bool spare = !recut && !planned.kv_given && kv_tokens(planned.architecture, planned.options) / block > asked;
+    const std::vector<size_t> per_block = recut || spare || planned.expert_leftover ? kv_block_bytes(weights, planned, block) : std::vector<size_t>{};
     // Whether the slots slots_by_default gave can still lose some, and on which devices: a short build cuts them before the KV budget, and one they cannot help is kept as without them.
     const auto slots_above = [&](const std::vector<size_t>& on) {
         if (!planned.expert_leftover) return false;
@@ -2523,8 +2530,10 @@ inline PlacedModel build_fitted(const ModelWeights& weights, PlannedModel planne
     // Only the KV budget's rebuilds are bounded, since each cut of the slots leaves strictly fewer and stops at least_slots.
     for (int rebuilds = 0;;) {
         const bool kv_again = recut && rebuilds < kShortRebuilds, again = kv_again || slots_above({});
+        bool refusal_cuts = false;   // whether a refused allocation starts the cuts of a budget nobody gave: some device holds KV
+        for (size_t d = 0; spare && !recut && d < backends.size(); ++d) refusal_cuts = refusal_cuts || (device(backends[d]) && per_block[d]);
         std::vector<std::optional<size_t>> before(backends.size());
-        for (size_t d = 0; again && d < backends.size(); ++d)
+        for (size_t d = 0; (again || refusal_cuts) && d < backends.size(); ++d)
             if (device(backends[d])) before[d] = backends[d]->memory_available();
         // What each device holding KV or default slots, the two a build can give up, was short by: its arenas and what it keeps free (Backend::memory_kept) beside a built model with its scratch.
         std::vector<size_t> short_by(backends.size(), 0);
@@ -2541,6 +2550,7 @@ inline PlacedModel build_fitted(const ModelWeights& weights, PlannedModel planne
             return false;
         };
         std::exception_ptr failed;
+        std::string refusal;   // what the failed allocation said
         try {
             PlacedModel placed = construct_model(weights, planned, pass_ubatch(request.ubatch), adopt);
             const size_t embed = size_t(planned.placement.embed_device);
@@ -2577,9 +2587,14 @@ inline PlacedModel build_fitted(const ModelWeights& weights, PlannedModel planne
                 if (!request.slots) placed.model->reserve_prompt(fitted_rows(request));
                 return placed;
             }
-        } catch (const std::bad_alloc&) {
-            if (!again) throw;
+        } catch (const std::bad_alloc& e) {
+            // Fewer KV tokens or slots give the host nothing back, so no budget is cut for a refusal of its memory, and one nobody gave only for a refusal that names the device's.
+            const auto* refused = dynamic_cast<const backend::AllocationRefused*>(&e);
+            if (refused && !refused->on_device()) throw;
+            refusal_cuts = refusal_cuts && refused;
+            if (!again && !refusal_cuts) throw;
             failed = std::current_exception();
+            refusal = e.what();
         }
         if (allocating) allocating();
         for (const backend::BackendPtr& b : backends) b->sync();
@@ -2599,11 +2614,10 @@ inline PlacedModel build_fitted(const ModelWeights& weights, PlannedModel planne
             continue;
         }
         // Without a KV budget to cut only a failed allocation comes here, since a build short by its readings that neither the slots nor the budget can help is returned above.
-        if (!kv_again) std::rethrow_exception(failed);
+        if (!kv_again && !refusal_cuts) std::rethrow_exception(failed);
+        recut = true;
         ++rebuilds;
         const size_t tokens = kv_tokens(planned.architecture, planned.options) / block;
-        // The request's histories take whole blocks each (place_model), and no cut leaves fewer.
-        const size_t asked = request.histories ? history_need(request, planned.architecture.context_length, block) / block : 1;
         // A strictly smaller budget: less the blocks the readings name, or half where they name none or all, since a failed allocation takes nothing a reading shows, and then not below the request's least.
         size_t next = cut && cut < tokens ? tokens - cut : tokens / 2;
         if (!(cut && cut < tokens) && next < asked) next = tokens > asked ? asked : 0;
@@ -2613,6 +2627,9 @@ inline PlacedModel build_fitted(const ModelWeights& weights, PlannedModel planne
                                      std::to_string(cut < tokens ? (tokens - cut) * block : 0) + " tokens that fit are fewer than " +
                                      (request.histories ? "the " + std::to_string(asked * block) + " the request needs" : "one block of " + std::to_string(block)));
         }
+        // A device whose reading leaves other programs out shows a card they fill by this refusal alone.
+        if (failed) core::note("KV cache: a build was refused memory, so its %zu tokens go to %zu: %s", tokens * block, next * block, refusal.c_str());
+        else core::note("KV cache: a build ran a device %zu bytes short, so its %zu tokens go to %zu", most, tokens * block, next * block);
         planned.options.kv_tokens = next * block;
     }
 }

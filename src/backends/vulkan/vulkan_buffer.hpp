@@ -75,13 +75,17 @@ private:
     void retire(const BufferPtr& old) override;
 };
 
-class AllocationError final : public std::bad_alloc {
+class AllocationError final : public AllocationRefused {
     char message_[512];
 public:
-    AllocationError(const Device& device, VkResult result, const VkMemoryAllocateInfo& info) noexcept {
-        std::snprintf(message_, sizeof message_, "vulkan: %s: vkAllocateMemory failed with %s for %llu bytes (memory type %u)",
+    AllocationError(const Device& device, VkResult result, const VkMemoryAllocateInfo& info, const std::optional<Device::HeapRoom>& room) noexcept
+        : AllocationRefused(result == VK_ERROR_OUT_OF_DEVICE_MEMORY && (device.memory.memoryTypes[info.memoryTypeIndex].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) {
+        const int n = std::snprintf(message_, sizeof message_, "vulkan: %s: vkAllocateMemory failed with %s for %llu bytes (memory type %u)",
                       device.caps.device.c_str(), vk_result_name(result),
                       static_cast<unsigned long long>(info.allocationSize), info.memoryTypeIndex);
+        if (room && n > 0 && size_t(n) < sizeof message_)
+            std::snprintf(message_ + n, sizeof message_ - size_t(n), ", with %llu bytes in use of the %llu the driver states",
+                          static_cast<unsigned long long>(room->used), static_cast<unsigned long long>(room->budget));
     }
     const char* what() const noexcept override { return message_; }
 };
@@ -126,8 +130,8 @@ public:
             const VkResult r = dev_->fn.vkAllocateMemory(dev_->device, &ai, nullptr, &memory);
             if (r != VK_SUCCESS) {
                 if (r == VK_ERROR_OUT_OF_DEVICE_MEMORY || r == VK_ERROR_OUT_OF_HOST_MEMORY) {
-                    dev_->note_full(dev_->memory.memoryTypes[ai.memoryTypeIndex].heapIndex);
-                    throw AllocationError(*dev_, r, ai);
+                    const std::optional<Device::HeapRoom> room = dev_->note_full(dev_->memory.memoryTypes[ai.memoryTypeIndex].heapIndex);
+                    throw AllocationError(*dev_, r, ai, room);
                 }
                 check(r, "vkAllocateMemory");
             }

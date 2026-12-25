@@ -498,11 +498,11 @@ struct Graves {
     }
 };
 
-// A device allocation refused for want of memory: a bad_alloc, as the fit's recut and the passes' retries catch it, carrying the runtime's reason.
-class DeviceOutOfMemory final : public std::bad_alloc {
+// The refusal (AllocationRefused) with the runtime's reason, as the fit's recut and the passes' retries catch it.
+class DeviceOutOfMemory final : public AllocationRefused {
     std::string what_;
 public:
-    explicit DeviceOutOfMemory(std::string what) : what_(std::move(what)) {}
+    DeviceOutOfMemory(std::string what, bool on_device) : AllocationRefused(on_device), what_(std::move(what)) {}
     const char* what() const noexcept override { return what_.c_str(); }
 };
 
@@ -510,12 +510,12 @@ public:
 // Dropped, HIP's memory goes to the backend's graves, while the caller's is unregistered at once, once the stream's copies naming it retire, since the caller may free it as soon as the view is gone (Backend::wrap_host).
 template <class Api>
 class GpuBuffer final : public Buffer, public std::enable_shared_from_this<GpuBuffer<Api>> {
-    static void taken(typename Api::Error e, const char* what) {
+    static void taken(typename Api::Error e, const char* what, bool on_device) {
         if (e != Api::kOutOfMemory) return Api::check(e, what);
         try {
             Api::check(e, what);
         } catch (const std::runtime_error& r) {
-            throw DeviceOutOfMemory(r.what());
+            throw DeviceOutOfMemory(r.what(), on_device);
         }
     }
 public:
@@ -524,7 +524,7 @@ public:
         if (!bytes) return;
         // Whole words: the prompt tile reads a Q8_0 quarter as aligned words, the last of which may run past a buffer's final block.
         const size_t words = (bytes + 3) & ~size_t(3);
-        taken(host ? Api::host_malloc(&p_, words, coherent) : Api::malloc(&p_, words), host ? "host_malloc" : "malloc");
+        taken(host ? Api::host_malloc(&p_, words, coherent) : Api::malloc(&p_, words), host ? "host_malloc" : "malloc", !host);
         device_ = p_;
         if (host) Api::check(Api::host_device_pointer(&device_, p_), "host_device_pointer");
         if constexpr (Api::seen_args) graves_->seen.add(device_, words);

@@ -246,9 +246,11 @@ struct Device {
     bool memory_budget = false;   // the device reports what is free of each heap (VK_EXT_memory_budget)
     // Per heap, the budget it stated once this process filled it, or 0: under Windows the AMD driver states 95% of the heap until a process nears the room others leave it, and again once it frees (docs/src/backends-vulkan.md, memory_available).
     std::array<std::atomic<VkDeviceSize>, VK_MAX_MEMORY_HEAPS> ceiling{};
-    // Heap `heap`'s budget taken as its ceiling, read where the heap is full; nothing without the budget extension.
-    void note_full(uint32_t heap) {
-        if (!memory_budget || heap >= VK_MAX_MEMORY_HEAPS) return;
+    // A heap's bytes in use and the budget its driver states.
+    struct HeapRoom { VkDeviceSize used = 0, budget = 0; };
+    // Heap `heap`'s budget taken as its ceiling, read where the heap is full, and that reading for the refusal's text; nothing without the budget extension.
+    std::optional<HeapRoom> note_full(uint32_t heap) {
+        if (!memory_budget || heap >= VK_MAX_MEMORY_HEAPS) return std::nullopt;
         VkPhysicalDeviceMemoryBudgetPropertiesEXT budget{};
         budget.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT;
         VkPhysicalDeviceMemoryProperties2 mp{};
@@ -256,6 +258,7 @@ struct Device {
         mp.pNext = &budget;
         fn.vkGetPhysicalDeviceMemoryProperties2(physical, &mp);
         lower_ceiling(heap, budget.heapBudget[heap]);
+        return HeapRoom{budget.heapUsage[heap], budget.heapBudget[heap]};
     }
     void lower_ceiling(uint32_t heap, VkDeviceSize bytes) {
         VkDeviceSize was = ceiling[heap].load();

@@ -211,6 +211,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 ### Fixed
 - On a nearly full AMD card a load repacks every Q4_K matrix that fits, where it left some as they were ([GPU backends](docs/src/backends-gpu.md#q4_k-repack)).
+- Without `--kv-tokens`, a load that a card refuses memory starts again with a shorter context ([placement](docs/src/model-place.md)).
 - `--tensor-width` on Vulkan is no longer silently wrong, as in Linux nightlies since 15 December ([buffers](docs/src/backends-vulkan.md#dropped-buffers)).
 - On macOS a context and host memory for experts are fitted to the memory that is free, which was unknown there ([host memory](docs/src/core-host_memory.md)).
 - `--drafter` without `--kv-tokens` no longer refuses to start where a shorter context leaves room ([drafts](docs/SPECULATIVE.md)).

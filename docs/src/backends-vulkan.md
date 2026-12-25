@@ -139,10 +139,10 @@ The first four come before the class; the others define members the class declar
   backend not opened for diagnostics times nothing.
   `busy_ms` is the exception and runs on every backend whose queue keeps timestamps (`stamp_mask`, the queue's valid timestamp bits): `open` resets its ticket's pair in a 512-query pool (`kBusy`, 256 tickets) and writes the start after the work queued before and the submission's semaphore waits, `prepare` writes the end, and `busy_ms` reads the pairs without waiting, -1 for one not yet written; hold submissions take no ticket and are never counted.
 - Buffers are `VulkanBuffer`, device-local or host-visible, sized in whole
-  32-bit words. Its ordinary allocation constructor throws `AllocationError` on OOM, a `std::bad_alloc`
+  32-bit words. Its ordinary allocation constructor throws `AllocationError` on OOM, a `AllocationRefused` (a `std::bad_alloc`, on the device where a device-local type ran out)
   with the device, Vulkan result, allocation bytes and memory type in a fixed
   message buffer, so reporting it requires no further allocation and existing
-  retry catches still work. Before it throws, an out-of-memory result notes the heap's ceiling (`Device::note_full`, `memory_available` below).
+  retry catches still work. Before it throws, an out-of-memory result notes the heap's ceiling (`Device::note_full`, `memory_available` below), and the error's text ends with the heap's bytes in use and the budget the driver states at that moment, where the device reports one.
   `sync` drops the buffers every retired ring slot kept for its work, rather than when the slot is next opened, so a model given up after a failed build frees its memory before the device is read again. Every op is
   recorded into a ring of 16 command buffers and submitted in chunks of 64
   dispatches, the first after 8 where no submitted dispatch is still running,

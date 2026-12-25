@@ -899,7 +899,7 @@ bool injected(backend::VulkanBackend& d) {
 // A queue-thread failure while a tagged batch is open is kept by a wait and by a group's teardown for the next hand-over, and a member alone after it still works.
 // A sum failing part way closes the group's whole open batch, so a group sharing its member does not wait out the cap behind its pushes.
 size_t check_teardown_faults(const std::vector<std::unique_ptr<backend::VulkanBackend>>& devices) {
-    constexpr size_t limit = 3072, rows = 4096;
+    constexpr size_t asked = 3072, rows = 16384;
     if (devices.size() < 3) {
         std::cout << "vulkan-sum: skip teardown faults of two tagged groups sharing a member, fewer than three devices\n";
         return 0;
@@ -910,7 +910,7 @@ size_t check_teardown_faults(const std::vector<std::unique_ptr<backend::VulkanBa
         auto a = d0->join({d0, d1}, rows, 1);
         auto b = d1->join({d1, d2}, rows, 1);
         require(a && b, "no Vulkan collectives over devices that share memory");
-        if (!backend::VulkanSumTest::tag(*a, limit) || !backend::VulkanSumTest::tag(*b, limit)) {
+        if (!backend::VulkanSumTest::tag(*a, asked) || !backend::VulkanSumTest::tag(*b, asked)) {
             std::cout << "vulkan-sum: skip teardown faults of two tagged groups sharing a member, a member lacking a receive queue, a clock or uncached memory\n";
             return 0;
         }
@@ -934,7 +934,8 @@ size_t check_teardown_faults(const std::vector<std::unique_ptr<backend::VulkanBa
     auto a = d0->join({d0, d1}, rows, 1);
     auto b = d1->join({d1, d2}, rows, 1);
     std::vector<backend::Backend*> ga{d0, d1}, gb{d1, d2};
-    require(a && b && backend::VulkanSumTest::tag(*a, limit) && backend::VulkanSumTest::tag(*b, limit), "no tagged collectives after a queue-thread failure");
+    const size_t limit = a && b ? backend::VulkanSumTest::tag(*a, asked) : 0;
+    require(limit && limit < rows && backend::VulkanSumTest::tag(*b, asked), "no tagged collectives after a queue-thread failure");
     const group_sums::Case ka = group_sums::make(2, rows, 9600u), kb = group_sums::make(2, rows, 9700u);
     std::vector<std::vector<float>> wa = ka.partial, wb = kb.partial;
     for (size_t m = 0; m < 2; ++m) {
@@ -959,8 +960,8 @@ size_t check_teardown_faults(const std::vector<std::unique_ptr<backend::VulkanBa
     }
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
     require(ms < 500.0, "a sum failing part way left its tagged pushes on a shared member to wait out the cap");
-    a->sum_in_place(rows, 1);
-    add(wa, rows);
+    a->sum_in_place(limit + 1, 1);
+    add(wa, limit + 1);
     a->sum_in_place(766, 1);
     add(wa, 766);
     d0->submit();
@@ -969,7 +970,7 @@ size_t check_teardown_faults(const std::vector<std::unique_ptr<backend::VulkanBa
         ga[m]->read(*pa.buffer, pa.offset * sizeof(float), got.data(), rows * sizeof(float));
         require(!std::memcmp(got.data(), wa[m].data(), rows * sizeof(float)), "a tagged group after its failed sum is undone is not the oracle's");
     }
-    require(backend::VulkanSumTest::tagged_sums(*a) == 2 && backend::VulkanSumTest::tagged_sums(*b) == 1, "the tagged route did not take the sums beside a failed one");
+    require(backend::VulkanSumTest::tagged_sums(*a) == 2 && backend::VulkanSumTest::tagged_sums(*b) == 1, "the tagged route did not take the sums beside a failed one, or took the one past its limit");
     return checks + 5;
 }
 

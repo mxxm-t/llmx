@@ -16,6 +16,7 @@ The records, each change's block as it landed or was measured and each landing s
 | CLI/server load path (issue 1347) | Done: steps 1 to 3 landed with land-20261217b (blocks in [STATUS-2026-12](STATUS-2026-12.md)) |
 | CLI names no concrete backend (issue 1354) | Done: landed with land-20261217b (block in [STATUS-2026-12](STATUS-2026-12.md)) |
 | The experts' tier leaves a server's host budget once (issue 2197) | Done: the tier's room adds back what evicted prefixes and lookup rows have taken of `--host-cache-bytes`; `kv-cache` and `weight-rows` check it. No speed measured |
+| A DeepSeek-V4.1 drafter shares the experts' rows with the mixer's as the trunk does (issue 2435) | Done; `arch-deepseek4` holds the drafted plan's arena and its window ids, record in [STATUS-2026-12](STATUS-2026-12.md) |
 | A pass formed beside a held pass on a model with lookup tables (issue 2313) | Done, landed with land-20261223q: the ids a pass starts reading name no arena rows; `arch-deepseek4 --held-room` holds it under ThreadSanitizer |
 | Short Q8_0 prompts on CUDA compute every output (issue 1996) | Done: record in [STATUS-2026-12](STATUS-2026-12.md); `gpu-core` holds the workgroup count on hosted runners, and `backend-cuda` is run by hand on a rented card, since no hosted runner has one |
 | CPU busy-time ring read from another thread (issue 1834) | Done: landed with land-20261219d (block in [STATUS-2026-12](STATUS-2026-12.md)) |

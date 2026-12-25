@@ -48,6 +48,12 @@ inline void DeepSeek41::tap(const Step& s) const {
     s.b.mix_rows(plane, s.x, E, n, s.indices, weights.data(), s.rows, H);
 }
 
+// A drafter writes a block's window ids while the experts before it still run, so they leave the mixer's rows, which share memory with the experts', for the step slots, which do not.
+inline void ids_apart(ModelPlan& p) {
+    p.mixer_slots.erase(std::remove(p.mixer_slots.begin(), p.mixer_slots.end(), size_t(window_ids)), p.mixer_slots.end());
+    p.step_slots.insert(std::upper_bound(p.step_slots.begin(), p.step_slots.end(), size_t(window_ids)), size_t(window_ids));
+}
+
 // The drafter's stages are trunk blocks of the window alone with their own expert counts and clamps, each run where the split puts it, and their window rings are three rings of one state slot.
 inline void DeepSeek41::plan_drafter(const TensorIndex& tensors, ModelPlan& p) const {
     const Config& c = cfg_;
@@ -129,9 +135,9 @@ inline void DeepSeek41::plan_drafter(const TensorIndex& tensors, ModelPlan& p) c
     // A draft's rows each read the window and the block; its experts and the taps' interleave may be wider than the trunk's slots.
     p.slots[window_ids] = size_t(W) + B;
     p.slots[head_x] = std::max(p.slots[head_x], size_t(T * E));
-    // The drafter stages its rows in the head's streams, which then hold every row of a pass, and keeps the experts' rows apart from the mixer's, whose window ids it writes ahead.
+    // The drafter stages its rows in the head's streams, which then hold every row of a pass.
     p.head_slots = {head_norm};
-    p.ffn_slots.clear();
+    ids_apart(p);
     p.slots[scores] = std::max(p.slots[scores], size_t(X));
     for (size_t slot : {picks, pick_weights}) p.slots[slot] = std::max(p.slots[slot], used);
     for (size_t slot : {gates, ups, acts}) p.slots[slot] = std::max(p.slots[slot], (used + 1) * size_t(F));
@@ -285,9 +291,9 @@ inline void DeepSeek41::plan_dfly2(const TensorIndex& tensors, ModelPlan& p, Lay
     // A block's rows each read the window, then their block apart; the correction's rows are the normed hidden and token rows side by side.
     p.slots[window_ids] = W + A + size_t(corrects.places);
     for (size_t slot : {size_t(head_x), size_t(collapsed)}) p.slots[slot] = std::max(p.slots[slot], size_t(2 * E));
-    // The drafter stages its rows in the head's streams, which then hold every row of a pass, and keeps the experts' rows apart from the mixer's, whose window ids it writes ahead.
+    // The drafter stages its rows in the head's streams, which then hold every row of a pass.
     p.head_slots = {head_norm};
-    p.ffn_slots.clear();
+    ids_apart(p);
     p.slots[scores] = std::max(p.slots[scores], size_t(X));
     for (size_t slot : {size_t(picks), size_t(pick_weights)}) p.slots[slot] = std::max(p.slots[slot], used);
     for (size_t slot : {size_t(gates), size_t(ups), size_t(acts)}) p.slots[slot] = std::max({p.slots[slot], (used + 1) * size_t(F), size_t(corrects.ff)});

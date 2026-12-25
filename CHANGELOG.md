@@ -34,6 +34,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - With either file, a chat's next message keeps the experts that chat used, in `chat` and `serve` ([Server](docs/SERVER.md)).
 - A routing profile now holds how many texts picked each expert; older files still load, but `llmx route-profile` makes a better one.
 - A long prompt under a partial expert cache is one pass where its rows fit, so a layer reads an expert from disk once ([MoE offload](docs/MOE-OFFLOAD.md)).
+- A DeepSeek-V4.1 drafter takes less memory on the cards ([DeepSeek-V4.1](docs/src/model-arch-deepseek4.md)).
 - A DeepSeek-V4.1 reply no longer uploads its window's row numbers in every layer ([DeepSeek-V4.1](docs/src/model-arch-deepseek4.md)).
 - On ROCm a DeepSeek-V4.1 reply runs its hyper-connections between two sublayers as one launch in place of three ([GPU backends](docs/src/backends-gpu.md)).
 - On ROCm a DeepSeek-V4.1 MXFP4 reply at `--dtype int8` runs a layer's experts as two launches behind the router's ([GPU backends](docs/src/backends-gpu.md)).

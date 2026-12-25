@@ -1257,6 +1257,57 @@ size_t check_first_chunk(const std::vector<std::unique_ptr<backend::VulkanBacken
     return checks;
 }
 
+// A member without a capability the tagged route needs leaves the group's sums to the fences, and one note names the device and what it lacks, with and without a host exchange (issue 1186).
+size_t check_tag_refusal(const std::vector<std::unique_ptr<backend::VulkanBackend>>& devices) {
+    if (devices.size() < 2) {
+        std::cout << "vulkan-sum: skip the notes of a refused tagged route, fewer than two devices\n";
+        return 0;
+    }
+    backend::VulkanBackend *d0 = devices[0].get(), *d1 = devices[1].get();
+    backend::Device& v = *d1->device();
+    struct Restore {
+        backend::Device& v;
+        VkQueue queue = v.receive_queue;
+        bool clock = v.device_clock, uncached = v.uncached_memory;
+        double period = v.timestamp_ns;
+        std::vector<std::string> notes;
+        core::LiveLine line = core::hold_live_line([this](const std::string& note) { notes.push_back(note); });
+        void capabilities() {
+            v.receive_queue = queue, v.device_clock = clock, v.uncached_memory = uncached, v.timestamp_ns = period;
+        }
+        ~Restore() {
+            capabilities();
+            core::hold_live_line(std::move(line));
+        }
+    } was{v};
+    const auto refused = [&](std::initializer_list<const char*> lacks) {
+        was.notes.clear();
+        const std::unique_ptr<backend::Collective> c = d0->join({d0, d1}, 4096, 1);
+        was.capabilities();
+        require(c != nullptr, "a member without a tagged route's capability joined no collective");
+        c->sum_in_place(4, 1);
+        c->wait(0);
+        require(backend::VulkanSumTest::tagged_sums(*c) == 0, "a sum took the tagged route without what it needs");
+        require(was.notes.size() == 1 && was.notes[0].find(v.caps.device) != std::string::npos, "a refused tagged route is not one note that names the device");
+        for (const char* what : lacks) require(was.notes[0].find(what) != std::string::npos, ("the note of a refused tagged route does not name the " + std::string(what) + ": " + was.notes[0]).c_str());
+    };
+    size_t checks = 4;
+    if (!d0->device()->exchange_host) {
+        v.receive_queue = VK_NULL_HANDLE;
+        refused({"receive queue"});
+        ++checks;
+    }
+    v.device_clock = false;
+    refused({"device clock"});
+    v.uncached_memory = false;
+    refused({"uncached memory"});
+    v.timestamp_ns = 0;
+    refused({"timestamps"});
+    v.device_clock = v.uncached_memory = false;
+    refused({"device clock", "uncached memory"});
+    return checks;
+}
+
 int main() {
     // A lost device aborts, so each check's line is written as it finishes.
     std::cout << std::unitbuf;
@@ -1296,6 +1347,8 @@ int main() {
         std::cout << "vulkan-sum: " << chunked << " checks of a tagged sum at the end of an idle device's first chunk\n";
         const size_t submit = check_submit_faults(devices);
         std::cout << "vulkan-sum: " << submit << " checks of a close's queue calls side by side and failing on one member\n";
+        const size_t refusals = check_tag_refusal(devices);
+        std::cout << "vulkan-sum: " << refusals << " checks of the note a refused tagged route leaves\n";
         return 0;
     } catch (const backend::VulkanUnavailable& e) {
         std::cerr << e.what() << '\n';

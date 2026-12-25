@@ -11,8 +11,8 @@ The records, each change's block as it landed or was measured and each landing s
 | Kernel placement in the ROCm modules (issue 2439) | Done, no remedy built: a control gives main's host code a change's modules (`graft`, `tools/rocm_module_layout.py`; [DEVICE-TUNING](DEVICE-TUNING.md), Telling a small model's loss from its kernels' places); the change that adds kernels for streamed experts has no host cost by it; neither other kernels' code nor the launched descriptors' place and the module's size, alone or together, makes a page slower; the cause is open. `compare` tells a distance to constants from another instruction on every target the ROCm build has (issue 2566) |
 | Kernel plan, F1 to F12 (`docs/src/backends-kernel_plan.md`) | Done; the plan's follow-up issues are open (Kernel plan: follow-ups, below) |
 | Free host memory on macOS (issue 2372) | Done: `core::system_memory_available()` reads the page counts, so a cache and the experts' tier are fitted there as on Linux; CTest `host-memory` and the suite's `cli` hold it in the hosted macOS job. |
-| A start whose warm-up meets a late tensor group sum (issue 2351) | Done: `llmx serve --tensor-width` runs the warm-up again on a group joined anew, and after a second give-up on the slow path. `server-passes-cpu`, `gpu-core`, `backend-rocm` and `backend-vulkan` plant it; greedy text of Qwen3-0.6B Q8_0 equals main's on the CPU, one MI50 and two at width 2. Lands by fast-forward |
-| Host copies of a history whose hand-over a stage refuses (issue 2240) | Done: a part never begun leaves the copy's count, and a refused hand-over pauses the growth of kept copies for 30 s. `arch-qwen35` and `server-resume` plant both; `server-passes-cpu` under ThreadSanitizer reports nothing, and the greedy text equals main's as above. Lands by fast-forward |
+| A start whose warm-up meets a late tensor group sum (issue 2351) | Done: `llmx serve --tensor-width` runs the warm-up again on a group joined anew, and after a second give-up on the slow path. `server-passes-cpu`, `gpu-core`, `backend-rocm` and `backend-vulkan` plant it; greedy text of Qwen3-0.6B Q8_0 equals main's on the CPU, one MI50 and two at width 2. Landed with land-20261225 |
+| Host copies of a history whose hand-over a stage refuses (issue 2240) | Done: a part never begun leaves the copy's count, and a refused hand-over pauses the growth of kept copies for 30 s. `arch-qwen35` and `server-resume` plant both; `server-passes-cpu` under ThreadSanitizer reports nothing, and the greedy text equals main's as above. Landed with land-20261225 |
 | A tensor group's sum that gives up while requests are served (issue 2440) | Step 1 done: the active requests end with an error in place of wrong text, and no history holds rows of the sum; steps 2 to 4 are open (block below) |
 | CLI/server load path (issue 1347) | Done: steps 1 to 3 landed with land-20261217b (blocks in [STATUS-2026-12](STATUS-2026-12.md)) |
 | CLI names no concrete backend (issue 1354) | Done: landed with land-20261217b (block in [STATUS-2026-12](STATUS-2026-12.md)) |
@@ -142,6 +142,8 @@ The records, each change's block as it landed or was measured and each landing s
 | Grid barriers end at a deadline instead of hanging | Gated, lands by fast-forward (block "Grid barriers end at a deadline" in [STATUS-2026-12](STATUS-2026-12.md)) |
 | `moe`'s five-frame check holds in every order of a step's reads (issue 2345) | Done, tests only: main's check failed in 10 of 50 runs on an MI50, as it asked that the forecast's reads came before the step's own. The repaired one passed 100 of 100 there under ROCm, half of them beside 8 busy processes and over the programs of main and of PR 2292. The whole component passed 3 of 3 under ROCm and 3 of 3 under Vulkan with PR 2292's programs, and once on the CPU with a build of this change; `expert-tier`, whose new case forces the three orders, `docs` and `dead-code` pass. The change lands by fast-forward |
 | The server tests' harness refuses a failed request and an empty comparison (issue 2488) | Done, tests only: `collect` returned a failed request's tokens without a look at its end and `same` took two replies without a token as equal, so a prompt that failed in both arms passed; `server-passes-cpu` plants both |
+| Vulkan with several llmx processes on one card at once (issue 2832) | Open, on main: wrong logits on the small NVFP4 test models, in 7 of 291 runs; one process alone is right; the first embedding's token ids can be overwritten before the card reads them (cause found by reading, matched on one saved run), and the repair is a change of its own (record of land-20261227 in [STATUS-2026-12](STATUS-2026-12.md)) |
+| `vulkan-lifetime`, `vulkan-quantization` and `vulkan-sum` on two cards and under Windows (issues 2834 to 2837) | Open, on main: read as faults of the tests; their repair passes on two MI50s and has not run on the R9700s (same record) |
 | `gpu-core`'s prompt tile grids run on operands nobody zeroes (issue 2775) | Done, tests only: in 8 runs in turn with main's on 4 CPUs of a busy build machine the test took 5.1 to 12.9 s against main's 12.6 to 76.6, where CTest's limit is 60; all 63902 lines are equal and a planted wrong grid fails in both |
 | Heavy tests compiled in a group: the pilot | Done: four tests that share the runtime and the server harness compile as `tests/group_drafting.cpp`, 178 to 186 CPU seconds in place of 614 to 665 (record in [STATUS-2026-12](STATUS-2026-12.md)) |
 | `cuda-sass` on four targets side by side | Done: 212 to 248 s in place of 724 s; no hosted job builds the CUDA kernels, so it is run by hand (record in [STATUS-2026-12](STATUS-2026-12.md)) |
@@ -164,32 +166,7 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
 
-### One call registers a native test (2026-12-23, branch refactor/llmx-test-cmake, issue 1360)
-
-- **Goal:** `cmake/tests.cmake` says once how a test program is built and registered.
-- **Done:** `llmx_program` and `llmx_test` stand for the four to five calls each program took, 963 lines to 483, and the four tests compiled as one unit name it with `GROUP`; `cmake_programs` in `tests/common.py` reads them for the `docs` and `dead-code` components.
-  Configured with the ROCm, the CUDA and the Vulkan backend, the old and the new file give the same CTests with the same commands, time limits and skip rules, and the same compile and link lines, but for the header directory `llmx-twin-quotients-test` gains and does not use.
-- **Left:** the CTest and suite run of the head that lands.
-- **Gotchas:** a program a Vulkan build links further says so in a plain `target_link_libraries` after its call.
-
-### The GPU core's test hooks written once for ROCm and CUDA (2026-12-23, branch refactor/gpu-test-hooks, issue 1370)
-
-- **Goal:** the tests read and set a ROCm and a CUDA backend through one set of hooks, not through a `rocm_` and a `cuda_` twin of each.
-- **Done:** `GpuTestHooks` in `src/backends/gpu/gpu_backend.hpp`, which `GpuBackend` implements, with the five functions that reach it from a `Backend`; the tests read the plan's rows and the kernels' names from `kernel_table.hpp`.
-  Sixteen vendor functions and as many lines of `known_findings.txt` go, five come.
-  At 07ec07ae4, the change on 1ebda1f42, the ROCm build passes CTest, `docs` and `dead-code` (job 20261223-212735-STRUCT36-464) and the CUDA build passes `cuda-driver` and `cuda-sass` (20261223-212736-STRUCT36-20228).
-  `backend-rocm` passes on one MI50 there, and the plan rows it names as not run are the ones it named before the change; with one card its checks at tensor width 2 do not run.
-  At d1eb73611, the change on 4c45f715e, `backend-cuda` on two RTX 3090 gives the 137375 passed and 1386 failed checks of its base, the same lines (2026-12-24); 1386 is the count of issue 1996.
-- **Measured (2026-12-23):** Qwen3-0.6B Q8_0 at f16 on one MI50 over ROCm, a text of 251 prompt tokens and a 256 token reply, 15 rounds with the order rotated, other work on the machine, equal text in every run; median tok/s of 1ebda1f42, 07ec07ae4 and a layout control:
-
-  | | base | change | control |
-  |---|---:|---:|---:|
-  | prompt | 9476 | 9478 | 9475 |
-  | reply | 459.6 | 459.3 | 460.2 |
-- **Left:** the builds and tests on the head that lands, `backend-rocm` on two cards among them, and the hosted run.
-- **Gotchas:** a branch that adds a use of an old name merges without a conflict and then does not compile; renaming `rocm_` or `cuda_` to `gpu_` in that use repairs it.
-
-### Expert places while replies run (2026-12-24, branch spark15/overlay on offload part 1, issue 1214)
+### Expert places while replies run (2026-12-24, landed with land-20261225, PR 2474)
 
 - **Goal:** the memory a wide prompt pass needs holds experts while no such pass runs, so replies read fewer experts from disk.
 - **Done:** a layer's lookup rows lie over the rest of its mixer's in the arena (`ModelPlan::lookup_slots`).
@@ -208,68 +185,17 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   One of the 18 cells of the new arm, the reply of 4.25 tok/s after 783 tokens, lies 1.8 percent under the lowest base run, with 7.8 percent of the disks' reads taken by other programs; every other cell is at or above the lowest base run.
   No speed gain is claimed, since the third run shows none and the disk's own rate moved between 1.78 and 1.86 GB/s over the runs.
 - **Gates:** the `deepseek4` component at 873027047, whose sources differ from this commit's in `tests/arch_deepseek4.cpp` and the docs alone, passes on ROCm and Vulkan on one MI50 at int8 and f32, on two at tensor width 2 on ROCm at both and on Vulkan at f32 with the group sums frame of PR 2484.
-  On Vulkan at int8 and tensor width 2 it passed in its second run; the first ended at a tagged sum that gave up, which base 7a18238fe does as well (7 of 40 runs, 5 of 40 here, and main gave 3 wrong results; issue 2487).
+  On Vulkan at int8 and tensor width 2 it passed in its second run; the first ended at a tagged sum that gave up, which base 7a18238fe does as well (7 of 40 runs, 5 of 40 here, and main gave 3 wrong results; issue 2487, repaired in land-20261225).
   On four MI50s (ROCm, int8, layer split, experts read from the file) the logits of the last 8 rows of a 5000-row text, the 200 highest of each row, are those of base 7a18238fe to the 6 decimals printed, and the base repeats itself so.
 - **Not covered:** more than one user, and whether a 4726-token prompt with the automatic host tier fits a 20 GiB container, for the base or for this change (issue 2478).
 - **Left:** the arena below a ubatch (branch spark17/parts) and the scratch in lent slots; the experts of the slots a prompt borrows kept by need.
 - **Gotchas:** a slot belongs in `lookup_slots` only where the mixer writes none of its other slots before the lookup is done.
 
-### The GPU core's tables out of its class (2026-12-23, branch refactor/gpu-kernel-tables on d3d66929e, issue 1359)
-
-- **Goal:** what no vendor changes in `src/backends/gpu/backend_core.hpp` has one place outside the class template: the record layouts of a repack, each weight type's kernels and the plan's rows.
-- **Done:** a move into `src/backends/gpu/kernel_table.hpp` ([page](src/backends-gpu.md)) with no line changed but `static`, `inline` and the indent; the callers name the tables without the class.
-  The device sources change only in comments that name the file.
-  `tests/kernel_tables.py` reads the tables in the new file, and gives the same kernels, rows, families and problems as on the base; the planted faults of `tests/dead_code.py` are all still found.
-  The ROCm build passes with CTest, `docs` and `dead-code`, and its 6 kernel files are the base's byte for byte (job 20261223-163644-STRUCT34-20370); the CPU build passes CTest (20261223-163645-STRUCT34-14363).
-  The CUDA build passes `cuda-driver` and `cuda-sass` (20261223-163645-STRUCT34-13259); its `int16.fatbin` differs from the base's, as nvcc does not repeat its own output, and the kernel sources without their comments are the base's.
-  `backend-rocm` passes on one MI50; with one card its checks at tensor width 2 do not run.
-- **Measured (2026-12-23):** Qwen3-0.6B Q8_0 at f16 on one MI50, a text of 251 prompt tokens and a 256 token reply, 9 rounds with the order rotated, other work on the machine throughout (load 23 to 25), equal text in every run; median tok/s of d3d66929e, the change over it, and a layout control:
-
-  | | base | change | control |
-  |---|---:|---:|---:|
-  | prompt | 9471 | 9461 | 9434 |
-  | reply | 459.0 | 458.5 | 459.1 |
-- **Left:** the hosted run of the head that lands, and its builds and tests where the branch is rebased.
-- **Gotchas:** the tables have internal linkage, so ROCm and CUDA each hold a copy, as each instantiation of the class did.
-
-
-### The bench command and what the model commands share, out of main.cpp (2026-12-23, branch refactor/cli-bench, issue 1359)
-
-- **Goal:** `src/cli/main.cpp` keeps the flags, the help and the dispatch; the bench and the steps every model command shares have files of their own.
-- **Done:** a move with no line changed but `inline`: `src/cli/model_command.hpp` ([page](src/cli-model_command.md)) and `src/cli/bench.hpp` ([page](src/cli-bench.md)).
-  `tests/arch_boundary.py` now reads the CLI's headers too, and the flag check of `tests/dead_code.py` looks for a field's uses in all of `src/cli/`.
-  On 762faa9d8 CTest and the CPU suite pass (57 of 58 components; `baseline` is skipped, as its fixture models were not on the build machine), and 26 commands (generate, tokenize, info, logits, the synthetic and the model bench, usage errors) print what the base prints but for the version, timings and rates left out (job 20261223-161402-STRUCT33-12476).
-- **Measured (2026-12-23):** the compiler gives 95 functions of the binary other code, `CpuBackend::dot_f32_x4x3` and `CpuBackend::query_mix` among them, and the speed does not change.
-  Over 762faa9d8 it gives 107 other code, `CpuBackend::dot_f32_x4x2` new among them, whose hot loop keeps its 13 instructions for 8 multiply-adds.
-  On one thread with a small F32 model the user instructions there are equal for a prompt of 2 tokens and for a reply of 200, and 0.7% fewer for a prompt of 3 (1433.98 to 1424.00 million).
-  Qwen3-0.6B on 4 threads of the test machine's CPU, a text of 251 prompt tokens, 9 rounds with the order rotated, other work on the machine throughout (load 24 to 29), equal text in every run; median tok/s of b70e355d0, the change over it, and a layout control:
-
-  | weights | reply tokens | prompt, base | prompt, change | prompt, control | reply, base | reply, change | reply, control |
-  |---|---:|---:|---:|---:|---:|---:|---:|
-  | Q8_0 | 64 | 121.74 | 122.33 | 121.66 | 36.88 | 37.67 | 36.90 |
-  | F32 | 32 | 130.05 | 130.20 | 130.22 | 13.22 | 13.22 | 13.32 |
-
-  Over 762faa9d8 the F32 model was timed again with 48 reply tokens, in two runs, equal text throughout; the second orders the arms so that each follows every other equally often and times a copy of the base as a fourth arm.
-  Median tok/s, and the median of the rounds' own ratios to the base with its 95% interval:
-
-  | run | arm | prompt | ratio | reply | ratio |
-  |---|---|---:|---|---:|---|
-  | 21 rounds, load 14 to 21 | base | 131.90 | | 13.95 | |
-  | | change | 132.52 | +0.33% (-0.07 to +0.47) | 13.88 | -0.36% (-0.86 to 0.00) |
-  | | layout control | 132.72 | +0.14% (-0.21 to +0.77) | 13.93 | +0.21% (-0.28 to +0.72) |
-  | 36 rounds, load 14 to 31 | base | 127.45 | | 13.46 | |
-  | | copy of the base | 128.88 | +0.43% (-0.85 to +2.46) | 13.55 | +0.52% (-0.14 to +2.37) |
-  | | change | 129.67 | +0.58% (-0.74 to +2.67) | 13.51 | +1.04% (-0.43 to +2.85) |
-  | | layout control | 124.83 | -0.22% (-1.63 to +1.43) | 13.42 | +0.57% (-0.09 to +2.15) |
-
-  The first run's slightly slower reply does not repeat, and the change stays within what the copy of the base and the control show.
-- **Left:** the hosted run of the head that lands, and its builds and CTest where the branch is rebased.
-- **Gotchas:** the bench's defaults (`BenchNumbers`) stay in `main.cpp`, where the parser and the help read them.
 ### The end net: a prompt's picks say which experts its reply needs (2026-12-23, PR 2292)
 - **Goal:** the experts a reply needs stay on the card and in host memory as its prompt ends, chosen by a small net over the prompt's own picks, with a prompt no slower ([MOE-OFFLOAD](MOE-OFFLOAD.md), The end net).
 - **Depends on:** the ranking by running requests (Experts ranked by what the running requests pick, below), whose rows its answers join, and the route head file.
 - **Done:** the file's reader and refusals, `llmx_expert_seen`, `llmx_expert_hidden`, `llmx_expert_answer` and `llmx_expert_expect` with their Vulkan twins, the sets by prompt, docs. The answers have rows of their own beside the picks and leave with their request ([expert_tier](src/backends-expert_tier.md), One need). A later turn's prompt joins the counts of its history's prompts. By replay (calculated, four cards, answer weight 32) of 48 raw code texts cut 8 rows before their end, replies run at 6.03 tok/s against 5.81 without the net and none is over 2% slower, where the net over the new rows alone gave 5.91 and made five slower; on one card one of 48 texts cut at 16 rows is still 2.8% slower under a near twin of the rule. 31 recorded chats of two questions gain nothing by it, 6.28 tok/s with either on four cards and 1.59 on one, against 5.90 and 1.57 without the net. A form before counted them as picks, so forecasts were judged by experts no row picked.
-- **Checked:** expert-tier on the CPU; nine changes to the join each fail a check. On one MI50 the ROCm step, expert-frames and twins tests and the Vulkan routing test pass on 88e93f0f7, which also held two changes that are not in this one (Left). An ask's time on the card is in [DEVICE-TUNING](DEVICE-TUNING.md), The end net's ask.
+- **Checked:** expert-tier on the CPU; nine changes to the join each fail a check. On one MI50 the ROCm step, expert-frames and twins tests and the Vulkan routing test pass on 88e93f0f7, which also held two changes that are not in this one. An ask's time on the card is in [DEVICE-TUNING](DEVICE-TUNING.md), The end net's ask.
   By replay alone (calculated, DeepSeek-V4.1-Flash's recorded picks, 923 experts in host memory, requests one after another), against the ranking of main: 64 new prompts read 2413 experts from disk in place of 2512 and their replies run at 5.89 tok/s in place of 4.49; the ranking by requests without a net gives 2247 and 5.00. 63 texts held out of the training give 2025 in place of 2099 and 6.12 in place of 4.71.
   By replay of 135 texts that no net was trained on and no rule was tuned on (calculated, the 40 GB case, new prompts, main, then the ranking by requests, then that with the net): on four cards replies to text and chats run at 4.63, 5.03 and 5.42 tok/s and to raw code at 5.12, 5.25 and 5.66, on one card at 1.80, 1.79 and 1.86 and at 1.61, 1.61 and 1.65; their prompts read 2369, 1368 and 1368 experts from disk on four cards for text and chats, 2595, 2383 and 2383 for code.
   Follow-up prompts read 332, 240 and 204 experts on four cards for text and chats and 449, 401 and 192 for code, and their replies run at 4.68, 5.07 and 5.30 tok/s and at 5.13, 5.28 and 5.63; on one card at 1.73, 1.78 and 1.83 and at 1.59, 1.62 and 1.64, with as many reads in every version.
@@ -303,25 +229,6 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   After them raw texts, a 16k prompt, four chats and the server with four requests. A recording of 70 new texts, long ones and seven kinds of chats among them, is prepared for the limits frozen on 23 December.
 - **Gotchas:** a tensor group refuses the file at the load. The net reads the rows its history's prompts ran while the request kept its row of picks, so a prefix another request ran is not in its counts, nor are the replies between. A chat's next message takes its counts over where no other request has had their row since; else it has an empty set, and the net reads the rows it runs again and the new ones, as the figures above for new rows alone do. A reply read again after a pause ends its history as a prompt but is not asked again: a request keeps its first answer (`RowRun::answered`), while its picks count again as they do without the net.
 
-### Q4_K repacks on a nearly full card (2026-12-25, branch fix/repack-headroom on main e0b9b4593)
-
-- **Goal:** a load under a repack budget repacks every marked matrix the card has room for, however long the device takes to free the rows earlier packs replaced ([GPU backends](src/backends-gpu.md#q4_k-repack)).
-- **Done:** each pack records the ticket its file rows are freed behind, the peak a pack leaves room for leaves out rows a wait would give back, and a pack waits for them only where the card looks short.
-  On the fake device of `gpu-core` with room for one pack at a time main repacks 2 of 3 matrices and this branch 3; recording the ticket alone also gives 3, but then each pack waits for the one before it, which the test's second round refuses.
-- **How often (calculated from the tensor list, no card run):** main misses a matrix only where two end in the same 16 MiB piece of the file and the card is within about 32 MiB of full.
-  In the Q4_K_M of `mxxm-t/Qwen4-35B-A3B-GGUF` 61 of the 124 repacked matrices end behind another in their piece; with 22 to 32 MiB free beside what passes keep main repacks 23 to 91 of them and this branch 124, from 34 MiB on both repack all, and below 16 MiB they differ by 3 at most.
-  Only qwen4exp marks its matrices, so no other architecture's load changes.
-- **Gates (2026-12-25, commit 49a08fdb0 on main e0b9b4593):** a ROCm build and a CPU and Vulkan build pass `docs`, `dead-code`, gpu-core and placement, and the ROCm one rocm-isa; CTest passes on the CPU and Vulkan build.
-  In the ROCm build's full CTest eight tests of the disk store, the server and MTP failed or ran out of time on a busy machine; the same programs pass when run again, and none of them includes the changed source.
-- **Left:** the card run against main, Qwen4-35B-A3B Q4_K_M on one MI50 nearly full: matrices repacked, largest memory, load seconds, equal text; the suite on a device and the hosted run.
-
-### A stop's flush follows the writes, not a rate measured earlier
-
-- **Goal:** a server stopped under `--disk-cache-keep` on a disk that slowed down after the store's probe keeps its conversations.
-- **Done:** `Cache::flush_disk` gives up only once the store's thread has had nothing in hand for `kDiskFlush` (20 s, `DiskStore::write_moved`), so it waits any call to the disk out, and a store being made, its digest read, is waited for (`DiskTier::being_made`); its first line says how long the rest takes at the measured rate and that a second signal ends it, and either of SIGTERM and SIGINT ends the server after the other. `server-resume` holds three files of 9 s each, one last flush and one chunk of 25 s each, a stop while the store is made, and SIGTERM followed by SIGINT and the other way round while a write is held.
-- **Left:** the hosted run, and the suite's `server` component on an MI50. Windows' second console event is read, not run.
-- **Gotchas:** a request's 15 s wait for a donor's write (`kWaitBound`) stays: it holds a reply back, and the history it gives up is computed again.
-
 ### DeepSeek offload: what the tree has left (2026-12-22, on main with the tree)
 
 - **Goal:** DeepSeek-V4.1-Flash and other mixtures larger than their cards run fast from host memory and disk on any machine, prompt and reply alike ([MoE offload](MOE-OFFLOAD.md)).
@@ -346,7 +253,7 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Gotchas:** a run on fewer experts in memory reads the disk in every step, so two arms compare only in one state of the disk, with equal ids, and with the peak of the whole process beside the speed.
   On Vulkan the system refuses a direct read into the expert ring's mapped memory (`EFAULT`, seen on one MI50 under RADV on ZFS, and again on this tree), and `ReadQueue` takes that piece through its window (issue 2259). `read-queue` holds it through the reader's fault hook; a device test with expert stacks of 544 KB reaches the system's own refusal on that card (the record of land-20261223d), and the suite's smaller stacks do not.
 
-### A tensor group's sum that gives up while requests are served (branch srvfault3/give-ups, issue 2440)
+### A tensor group's sum that gives up while requests are served (issue 2440, step 1 landed with land-20261225)
 
 - **Goal:** no reply and no kept history holds rows of a sum that gave up; first with an error, then by reading again.
 - **Done:** step 1: `Collective::gave_up` is true for good on the CPU's stand-in, ROCm, CUDA and Vulkan, `Model::sums_lost` compares it where rows are read or kept, and the scheduler ends the active requests with an error; a history kept before its last slice is done stays unchecked, with its copies, until that slice is done, and no pass waits for it; `server-passes-cpu`, `gpu-core`, `backend-rocm` and `backend-vulkan` plant it.
@@ -503,16 +410,6 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Gates:** on a CPU build machine, with a build of a8656e858 (`llmx 0.3.0+ga8656e858a8d`), which differs from the landing commit in this record and in `tools/nemochonk_convert.py` and `tools/pixtral_vision_reference.py` printing their help before they import numpy and torch: CTest `ctest-cpu` passes 103 of 103 and every CPU suite component passes; greedy ids and the last 16 logits equal main 17a123622's in 20 of 20 CPU cells (Qwen3-0.6B Q8_0 and Qwen3.5-0.8B Q4_K_M, 600- and 2000-token and short prompts, 4 and 3 threads, f32); and `docs` and `dead-code` pass.
   The change touches no device code and no CPU kernel, so no device gate or timing round runs; the Flash file's HF gate is the table above.
   The change lands by fast-forward.
-
-### Mistral 5 Nano's 16k chat check (2026-12-24, branch feat/chat-depth-input on main f4275474b, issue 2041)
-
-- **Goal:** hold llmx on Mistral 5 Nano at 16k tokens to limits made from a text the model is meant to predict, in place of the old chat input, which its own reference reads at a mean NLL of 4.73.
-- **Done:** the rules ([PRECISION](PRECISION.md), The chat input of the 16k check), `tools/chat_depth_input.py` for the prompt, `tools/chat_depth_reply.py` for the reply with the rule for unfit ones, and `reference-consumer`'s `ChatDepthConsumer`.
-  The limits of the raw and the chat input at float32 and at the default path are frozen from three reference arms each, and `reference-consumer` computes them again.
-- **Measured (2026-12-25, four MI50s on ROCm):** all eight runs pass, two inputs at the default path and at float32, as a layer split and at tensor width 4. The default path misses 1 of 512 top-1 rows on the chat input at the layer split and 0 at width 4 (4 allowed), and 0 on the raw input (0 allowed); float32 misses none ([PRECISION](PRECISION.md), Mistral 5 Nano 16k depth scores).
-- **Checks:** the change touches tests, tools and docs alone, so `docs`, `dead-code` and `reference-consumer` are its gate; the model runs are a hand check, since no hosted runner has the file or the cards.
-- **Left:** issue 2748: the processor path at 16k, a profile naming the experts' kernels at tensor width 4, reply steps after 16k, and the probe's planted faults. The change lands by fast-forward.
-- **Gotchas:** the raw input's limits were made after llmx had read it, and the default path's limits hold only a run whose `matrix-paths` line gives `f32` and `block-int16` on every device.
 
 ### Mistral 5 Nano (2026-12-18, branch feat/mistral5-nano on main f2a961323)
 

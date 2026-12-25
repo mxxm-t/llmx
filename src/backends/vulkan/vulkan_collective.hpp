@@ -373,8 +373,16 @@ private:
         const bool host = members_[0]->device()->exchange_host;
         for (VulkanBackend* m : members_) {
             const Device& d = *m->device();
-            if ((!host && !d.receive_queue) || !d.device_clock || !d.uncached_memory || !(d.timestamp_ns > 0)) {
-                if (host) core::note("vulkan: %s has no device clock or uncached memory, so the tensor group's sums go by fences", d.caps.device.c_str());
+            std::string lacks;
+            const auto need = [&](bool has, const char* what) {
+                if (!has) lacks += (lacks.empty() ? "" : ", ") + std::string(what);
+            };
+            need(host || d.receive_queue, "receive queue");
+            need(d.device_clock, "device clock");
+            need(d.uncached_memory, "uncached memory");
+            need(d.timestamp_ns > 0, "timestamps");
+            if (!lacks.empty()) {
+                core::note("vulkan: %s has no %s, so the tensor group's sums go by fences", d.caps.device.c_str(), lacks.c_str());
                 return;
             }
         }

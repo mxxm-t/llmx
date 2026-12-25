@@ -1707,6 +1707,27 @@ void lookup_storage_planned() {
     const auto hosted = infer::plan_placement(weights, {device}, request, options, candidates, false, kShortHost);
     require(hosted.lookups == std::vector<infer::LookupStorage>{infer::LookupStorage::file} && hosted.options.kv_tokens == resident.architecture.context_length,
             "automatic lookup storage cut KV rather than reading a table that does not fit from its file");
+    // Over two devices the table's storage is chosen at the first reading where devices with all their memory free give the same choice and split, and the memory is waited for only where they do not.
+    {
+        const auto over_two = [&](size_t early, size_t room, int& reads) {
+            std::vector<backend::BackendPtr> two;
+            for (int i = 0; i < 2; ++i) {
+                auto d = std::make_shared<PlanningDevice>();
+                d->room = room, d->early = early, d->rise_after = early ? 2 : 0, d->copying = true;
+                d->set_threads(1);
+                two.push_back(d);
+            }
+            infer::PlacementRequest split = request;
+            split.names = {"device 0", "device 1"};
+            const auto placed = infer::plan_placement(weights, two, split, options, candidates, false, kShortHost);
+            reads = static_cast<const PlanningDevice&>(*two[0]).reads;
+            return placed;
+        };
+        int idle_reads = 0;
+        const auto idle = over_two(0, size_t(64) << 20, idle_reads);
+        require(idle.lookups[0] == infer::LookupStorage::device, "two roomy devices did not hold the lookup table");
+        require(idle_reads < infer::kSettleQuiet, ("two idle devices were read " + std::to_string(idle_reads) + " times before a lookup table was placed, as if their memory had to settle").c_str());
+    }
     // A tensor group whose members cannot each hold the table but can each hold a share keeps it on the devices, split by rows (Model::group_lookup).
     {
         device->room = size_t(14) << 20;
@@ -2313,12 +2334,31 @@ void repack_never_shrinks_pass_or_cache() {
     require(kept.options.kv_tokens == bare.options.kv_tokens, "repack/copy reduced KV below generic fit");
     require(kept.options.copies && !kept.options.repack_budgets.empty() && kept.options.repack_budgets[0] >= per_tensor,
             "leftover fit headroom did not grant per-tensor repack budget");
+    // Over two devices still taking back an ended process's memory the copies get the headroom of the settled memory, as over idle ones.
+    const auto over_two = [&](size_t room, size_t early) {
+        std::vector<backend::BackendPtr> two;
+        for (int i = 0; i < 2; ++i) {
+            auto dev = std::make_shared<RepackChunkDevice>();
+            dev->room = room, dev->early = early, dev->rise_after = early ? 8 : 0, dev->copying = true, dev->copy_bytes = per_tensor;
+            dev->set_threads(1);
+            two.push_back(dev);
+        }
+        infer::PlacementRequest req;
+        req.names = {"device 0", "device 1"};
+        infer::ModelOptions opt;
+        opt.copies = true, opt.kv_tokens = 64;
+        return infer::plan_placement(weights, two, req, opt);
+    };
+    const auto idle = over_two(tight_room + (2 << 20), 0), late = over_two(tight_room + (2 << 20), tight_room);
+    require(idle.options.copies && !idle.options.repack_budgets.empty(), "two devices with headroom for some copies were given none, or room for all");
+    require(late.ubatch == idle.ubatch && late.options.repack_budgets == idle.options.repack_budgets,
+            "the copies were sized by the memory free before an ended process's came back");
     // Auto-KV fit must also keep identical KV tokens and pass rows when repacks exceed spare headroom.
     const auto [bare_auto, da0] = place_at(tight_room, 0, false, true);
     const auto [kept_auto, da1] = place_at(tight_room, size_t(16) << 20, true, true);
     require(kept_auto.options.kv_tokens == bare_auto.options.kv_tokens && kept_auto.ubatch == bare_auto.ubatch,
             "repack/copy reduced automatic KV or pass rows below generic fit");
-    checked += 5;
+    checked += 7;
 }
 
 void two_tables_share() {

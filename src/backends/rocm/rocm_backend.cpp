@@ -83,6 +83,7 @@ struct HipApi {
     static constexpr bool seen_args = true;
     static constexpr bool lands = false;   // no launch names the bytes a copy beside it brought
     static constexpr bool crossing_words = false;   // the Windows runtime's stream word waits do not hold another device's stream, so a handoff orders by events (docs/ROCM.md, Windows)
+    static constexpr bool counts_others = false;   // the Windows runtime's free memory leaves out what other processes hold (docs/ROCM.md, Windows)
     static constexpr bool batched_events = true;   // an event of the Windows runtime may read not ready until work recorded behind it ends, so the expert ring's reader goes by the wave's tag (docs/ROCM.md, Windows)
     static constexpr bool early_stamps = true;   // HIP on Windows may give an event recorded while earlier work runs a time before the work between them (docs/src/backends-gpu.md, Device times)
     static constexpr bool partial_expert_caches = false;   // a partial cache decodes 10-17x slower than --expert-cache 0 on the R9700, cause unknown (issue 2129); lifted once its misses are measured faster
@@ -91,6 +92,7 @@ struct HipApi {
     static constexpr bool seen_args = false;
     static constexpr bool lands = true;   // copies of registered host memory run on a stream of their own beside the kernels (GpuBackend::land), read behind a fence (hold_landed)
     static constexpr bool crossing_words = true;
+    static constexpr bool counts_others = true;
     static constexpr bool batched_events = false;
     static constexpr bool early_stamps = false;
     static constexpr bool partial_expert_caches = true;

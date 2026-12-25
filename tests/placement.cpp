@@ -1561,7 +1561,7 @@ struct SizedDevice : HostMemoryDevice {
     bool copying = false, unknown = false, counts_others = true;
     mutable int rise_after = 0, reads = 0;
     bool memory_is_host() const override { return false; }
-    bool memory_counts_others() const { return counts_others; }
+    bool memory_counts_others() const override { return counts_others; }
     std::optional<size_t> memory_available() const override {
         if (unknown) return std::nullopt;
         ++reads;

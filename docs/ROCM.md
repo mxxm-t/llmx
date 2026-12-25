@@ -320,6 +320,17 @@ On an R9700 a cached step whose experts were all in host memory hung in both tra
 The trait `Api::crossing_words`, false for HIP on Windows, holds that fact: on an R9700 pair a reader's copy behind the sender's stream word ran before the sender's work ended and read the previous round's rows in 5 of 5 runs of `llmx-backend-rocm-test handoffs`, and in a standalone probe the reader's stream waited for the word for more than 5 s.
 A ROCm handoff on Windows orders its crossings by events instead (docs/src/backends-gpu.md, handoffs): a reader's stream waits for the sender's event after each send, and the sender's for each reader's event after each take; on the R9700 pair a stream wait for another device's event kept the reader's copy behind 256 MiB of the sender's work in 40 of 40 rounds and returned to the host in 0.005 ms at the median, where Linux's runtime held the calling thread until the event completed.
 One sequence over the R9700 pair, against host crossings in the same code layout, reads 512-token prompts 15% faster and decodes 1.9 to 4.1% faster after 512 and 4096 tokens, while 4096- and 16384-token prompts read 1.7 to 1.9% slower and decode after 16384 tokens is 0.6% slower, inside the run's noise (issue 1643); a server and a batched bench keep the host crossings.
+The runtime's free device memory (`hipMemGetInfo`) leaves out what other processes hold (`Api::counts_others`): with another process holding 20 GiB on each of two R9700s (driver 26.12.1), a new one read 34050342912 of 34208743424 bytes free on both, the same to the byte as on idle cards.
+A fit therefore does not wait there for an ended process's memory to come back, which the reading would never show ([place](src/model-place.md)).
+It also means that llmx cannot see a card another program has filled, and plans as if the card were its own.
+No check ahead of the load catches that; only an allocation the runtime refuses can show it.
+The refusal names the card, the bytes asked for and the free memory, and says that this leaves out what other programs hold.
+It ends the load where nothing can be cut: a KV budget given by number that the fit kept, with no expert slots of the default's share.
+Otherwise the load goes on smaller: expert slots of the default's share are cut first, with a line that gives the slots alone, then a KV budget that is automatic, that the fit had cut or that nobody gave, with a line that gives both budgets and the refusal's text.
+The KV budget is cut at most twice, to half each time where the readings name no shortage, and the refusal after that, or at the least budget the request needs, ends the load.
+A refused repack or matrix copy ends nothing: the matrix keeps the file's layout.
+So a server that starts with a smaller cache and such a line may share its card with another program; closing that program, a smaller `--kv-tokens` or another `--device` helps.
+Whether the Windows driver refuses such an allocation or grants it and moves memory to the host, which would run slowly without an error, has not been measured.
 
 ## First call
 

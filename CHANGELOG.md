@@ -121,6 +121,8 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - MI50s read short prompts of models with Q4_K and Q5_1 experts up to 9% faster ([device tuning](docs/DEVICE-TUNING.md)).
 - Top-k selection on GPUs takes about half the time, which DeepSeek-V4.1 and drafters use ([GPU backends](docs/src/backends-gpu.md)).
 - [ROCm](docs/DEVICE-TUNING.md) processes several replies faster on MI50 with Q4_K and Q6_K weights.
+- A load over several cards no longer waits 5 s for free memory on ROCm on Windows ([ROCm on Windows](docs/ROCM.md#windows)).
+- An allocation a ROCm or CUDA card refuses names the card, the size and its free memory ([GPU backends](docs/src/backends-gpu.md)).
 - On Linux with ROCm cards a reply no longer keeps a processor core busy in the ROCm runtime ([how](docs/ROCM.md#queue-watches)).
 - Several prompts that wait beside replies are no longer read in needlessly small pieces ([server](docs/SERVER.md#prompt-shares)).
 - A nearly full context is served to its end instead of refused with 413 ([server](docs/SERVER.md#context-overflow---context-overflow)).

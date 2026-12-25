@@ -347,6 +347,15 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
 
+### ROCm on Windows loads without the wait for settled memory (issue 2535, branch wip/r97duo26-blind-reading on the refusal retry of issue 2406)
+- **Goal:** a load does not wait five seconds for an ended process's memory where the device's free-memory reading never shows it.
+- **Done:** `Backend::memory_counts_others`, false for ROCm on Windows, which `reports_device_memory` asks, so no fit over such devices alone waits, a server's automatic KV budget included ([place](src/model-place.md)); every other backend waits as before. A refused device allocation names the card, the bytes and the free memory, and says where that leaves out other programs' memory, which the note of a smaller KV budget repeats ([ROCM](ROCM.md#windows)). `placement` and `gpu-core` hold both.
+- **Measured:** the reading alone, on two R9700s with 20 GiB held by another process ([ROCM](ROCM.md#windows)).
+- **Measured on two R9700s (2026-12-25 and 26, ROCm, Windows, Q8_0, f16, layer split, main e0b9b4593 -> this change at 67076c6a5a, starts in turn, medians of 5):** start to first token with a 2k-token prompt, Qwen4-35B-A3B 14657 -> 9644 ms and Qwen3-8B 2430 -> 2448, which never waited; start of `llmx serve` to ready, 14165 -> 9260 ms and 10526 -> 4918, beside a sixth start of main with Qwen3-8B that ended in the load (issue 2956).
+- **The Qwen4-35B-A3B's reply and prompt (2026-12-26, the same programs, cards and layer split, a 2005-token prompt and 64 tokens, 10 pairs of starts in turned order, median and range):** reply 78.0 (75.8 to 78.6) -> 78.4 tok/s (74.8 to 79.6), this change behind in 4 of 10 pairs, so no loss is shown by the rule set before the runs, which counts one from 8 of 10; the first five starts had 78.0 -> 75.9. Prompt 2083.1 (1994.4 to 2099.2) -> 2053.0 tok/s (1771.3 to 2166.3), behind in 7 of 10, which the rule does not judge and which stays unexplained: the cards are busy equally long at the median (751.1 -> 751.3 ms on the first), and the lowest, 1771.3, is one start in which both cards were busy about 895 ms. Greedy ids, layers a card, KV bytes and the kernels taken are equal in every start.
+- **Left:** whether the Windows driver refuses an allocation on a card another process fills; the landing gates.
+- **Gotchas:** the reading was not measured on a Radeon VII under the older HIP 5.7 runtime, nor Vulkan's on Windows, which keeps the wait.
+
 ### A proved history's room takes no only copy (2026-12-30, branch fix/proved-room-rank, issue 4347)
 
 - **Goal**: `Cache::prove` makes room in the host tier for a history proved from disk only of entries whose going loses nothing, on every platform.

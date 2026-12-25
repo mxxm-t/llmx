@@ -1458,6 +1458,8 @@ public:
     virtual std::optional<size_t> memory_available() const { return std::nullopt; }
     // The most memory_available() can come to, the device's whole memory; nothing where it states none.
     virtual std::optional<size_t> memory_total() const { return std::nullopt; }
+    // Whether memory_available() counts what other processes hold on the device, so that it rises as an ended one gives its memory back, which a fit waits for (model/place.hpp, settle).
+    virtual bool memory_counts_others() const { return true; }
 
     // The other processes computing on the device at this moment; nothing where the system does not say (docs/src/backends-devices.md, check_shared).
     virtual std::optional<DeviceUse> other_use() const { return std::nullopt; }

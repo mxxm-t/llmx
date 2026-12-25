@@ -42,9 +42,10 @@ inline std::chrono::milliseconds settle_wait{250};   // a test whose fake device
 inline constexpr int kSettleQuiet = 20;
 inline constexpr int kSettleReads = 120;
 
-// Whether a backend of the fit is a device that reports its free memory, the memory an ended process gives back over seconds; host memory comes back at once.
+// Whether a backend of the fit is a device that reports its free memory with other processes' counted, the memory an ended process gives back over seconds; host memory comes back at once.
+// A reading that leaves other processes out (Backend::memory_counts_others) never shows theirs coming back, so no fit waits for it.
 inline bool reports_device_memory(const std::vector<backend::BackendPtr>& backends) {
-    return std::any_of(backends.begin(), backends.end(), [](const backend::BackendPtr& b) { return b && !b->is_cpu() && b->memory_available(); });
+    return std::any_of(backends.begin(), backends.end(), [](const backend::BackendPtr& b) { return b && !b->is_cpu() && b->memory_counts_others() && b->memory_available(); });
 }
 
 // Whether a fit of `request` over `backends` waits for their free memory to stay level before reading it: several backends, one reporting free memory, whose layers or automatic KV budget follow it (no shares given, or kv_auto).

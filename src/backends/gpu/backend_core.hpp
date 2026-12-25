@@ -164,6 +164,7 @@ public:
     GpuBackend(int index, bool timing) : dev_(Api::device(index)), timing_(timing) {
         graves_->tickets = &tickets_;
         long_waits.device = held_queues.device = ordinal();
+        graves_->card = ordinal();
         Api::check(Api::set_device(index), "set_device");
         // The streams in the order docs/ROCM.md, Streams gives, so that each takes the hardware queue that order counts on.
         open_stream(stream_);
@@ -372,6 +373,7 @@ public:
         if (Api::set_device(dev_.index) != Api::kSuccess || Api::mem_info(&free, &total) != Api::kSuccess) return std::nullopt;
         return total;
     }
+    bool memory_counts_others() const override { return Api::counts_others; }
     // Each buffer as hipMalloc takes it (alloc_bytes), so a weight's fit counts its pages, a matrix a load repacks at its layout's bytes (repack_matrix).
     size_t resident_bytes(uint32_t type, size_t nin, size_t rows, size_t bytes, bool, bool repack = false, MatrixReader reader = MatrixReader::product) const override {
         const uint8_t id = repack ? layout_of(repack_layout(type, nin, rows, reader)) : 0;

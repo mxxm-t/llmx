@@ -219,6 +219,7 @@ struct Graves {
     std::function<void()> flush;                                    // issues the backend's held stream operations, before a drop waits for its stream
     std::function<void(Ticket)> await;                              // waits for a recorded ticket's work, without waiting for what was issued after it
     std::function<void()> watch;                                    // reads whether another process shares the device and how long its driver stopped the queues, at most once a second
+    std::string card;                                               // the backend's device as its list names it, for a refused allocation's message
     bool stop = false;                                              // set as the backend goes, which frees what is left and ends the thread
     std::thread thread;
     Allocations seen;                                               // the device's live spans, kept where Api::seen_args
@@ -394,12 +395,20 @@ public:
 // Dropped, HIP's memory goes to the backend's graves, while the caller's is unregistered at once, once the stream's copies naming it retire, since the caller may free it as soon as the view is gone (Backend::wrap_host).
 template <class Api>
 class GpuBuffer final : public Buffer, public std::enable_shared_from_this<GpuBuffer<Api>> {
-    static void taken(typename Api::Error e, const char* what, bool on_device) {
+    // `bytes` asked of `card`, or of the host for it; a refusal by the card states its free memory.
+    static void taken(typename Api::Error e, bool host, size_t bytes, const std::string& card) {
+        const char* const what = host ? "host_malloc" : "malloc";
         if (e != Api::kOutOfMemory) return Api::check(e, what);
         try {
             Api::check(e, what);
         } catch (const std::runtime_error& r) {
-            throw DeviceOutOfMemory(r.what(), on_device);
+            std::string why = std::string(r.what()) + ": " + (host ? "the host, for " : "") + card + ", was asked for " + std::to_string(bytes) + " bytes";
+            size_t free = 0, total = 0;
+            if (!host && Api::mem_info(&free, &total) == Api::kSuccess) {
+                why += " with " + std::to_string(free) + " of " + std::to_string(total) + " bytes free";
+                if (!Api::counts_others) why += ", not counting what other programs hold there";
+            }
+            throw DeviceOutOfMemory(why, !host);
         }
     }
 public:
@@ -410,7 +419,7 @@ public:
         const size_t words = (bytes + 3) & ~size_t(3), pages = host ? 0 : graves_->own_pages(words);
         const typename Graves<Api>::Making making(pages ? graves_.get() : nullptr);
         if (!host) core::commit_hold().give(core::device_commit(words));
-        taken(host ? Api::host_malloc(&p_, words, coherent) : Api::malloc(&p_, words), host ? "host_malloc" : "malloc", !host);
+        taken(host ? Api::host_malloc(&p_, words, coherent) : Api::malloc(&p_, words), host, words, graves_->card);
         device_ = p_;
         if (host) Api::check(Api::host_device_pointer(&device_, p_), "host_device_pointer");
         if constexpr (Api::seen_args) graves_->seen.add(device_, words);

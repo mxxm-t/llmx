@@ -87,7 +87,7 @@ inline void host_store(uint64_t* p, uint64_t v) { __atomic_store_n(p, v, __ATOMI
 inline bool host_replace(uint64_t* p, uint64_t& had, uint64_t v) { return __atomic_compare_exchange_n(p, &had, v, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE); }
 #endif
 
-// What a tensor group's first member keeps of the group's probes: the fast transports whose probes passed, why the others failed, and each fast sum's transport and form by its size, timed up to `timed` floats.
+// What a tensor group's first member keeps of the group's probes: the fast transports whose probes passed, why the others failed, and each fast sum's transport and form by its size, timed for passes of up to `timed` floats (timed_rows).
 struct GroupPath {
     std::vector<GroupTransport> transports;   // peer writes before host writes; none for the conservative path
     std::string why;

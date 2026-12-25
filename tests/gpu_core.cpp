@@ -2980,7 +2980,7 @@ int main(int argc, char** argv) {
         fake.sums_met = fake.sums_lost = 0;
         require(!threw, "a sum that gave up in a group's timing after " + std::to_string(met) + " launches threw past it");
     }
-    // One sum that gives up has the group timed once more, which keeps it on its fast sums; a second one ends the timing with an error, which leaves the group on pulls (timing_failed), and no pick of either stays.
+    // One sum that gives up has the group timed once more, which keeps it on its fast sums; a second one ends the timing with an error, which leaves the group on pulls (fall_to_pulls), and no pick of either stays.
     for (const int lost : {2, 4}) {
         FakeGroup g(2);
         GroupPath path;
@@ -3898,6 +3898,11 @@ int main(int argc, char** argv) {
     require(order_times(1.25, 2.5, 8) == "1.250 ms of sums of 8 floats in all against 2.500 as listed", "a timed pick names both times: " + order_times(1.25, 2.5, 8));
     require(order_times(1.25, kUntimed, 8) == "1.250 ms of sums of 8 floats in all against an untimed group as listed", "a listing that was not timed has no time beside the pick's: " + order_times(1.25, kUntimed, 8));
     require(order_times(kUntimed, kUntimed, 8) == "sums of 8 floats not timed", "an order that was not timed names no time: " + order_times(kUntimed, kUntimed, 8));
+    // The rows a group's sums are timed at first: a pass's own up to kTimedCeiling floats, past it their first halving under it, and one row where a row alone is wider.
+    require(timed_rows(512, 5120) == 512 && timed_rows(kTimedCeiling / 4096, 4096) == kTimedCeiling / 4096, "sums up to the ceiling are timed at the pass's rows");
+    require(timed_rows(2048, 5120) == 2048 && timed_rows(2048, 8192) == 2048, "a pass of 2048 rows is timed at its own size up to a width of 8192");
+    require(timed_rows(32768, 5120) == 2048 && timed_rows(32768, 4096) == 4096 && timed_rows(5000, 5120) == 2500, "sums past the ceiling are timed at the first halving of the pass's rows under it");
+    require(timed_rows(8, kTimedCeiling + 1) == 1 && timed_rows(8, 0) == 8 && timed_rows(0, 5120) == 0, "a row wider than the ceiling is timed alone, and rows of no floats stay as they are");
     // The duel that keeps a wrap, pulls or copies: host copies need 0.7 of the best kernel form's median, the wrap 0.9, since a pass also makes host copies wait on host events their timing does not see.
     require(!duel_keeps(GpuSumForm::pulls, 0.8, 1.0) && !duel_keeps(GpuSumForm::pulls, 1.0, 1.0) && !duel_keeps(GpuSumForm::copies, 0.75, 1.0), "pulls and copies that win a duel by less than the host margin are not kept");
     require(duel_keeps(GpuSumForm::pulls, 0.6, 1.0) && duel_keeps(GpuSumForm::copies, 0.7, 1.0), "pulls and copies that win a duel by more than the host margin are kept");

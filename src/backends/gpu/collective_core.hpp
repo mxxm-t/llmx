@@ -47,6 +47,12 @@ constexpr size_t kChainBlocks = 16, kChainUnits = 4096;  // the kernel's chain b
 constexpr unsigned kProbeTimeoutMs = 1000;   // how long a probe sum's member waits for its peers before the probe finds peer writes unseen
 constexpr unsigned kSumTimeoutMs = 30000;    // how long any other sum's member waits for a peer before it takes the peer's card as gone
 constexpr size_t kTimedFloor = 4096, kTimedSums = 3, kTimedRounds = 3;   // the least floats a form is timed at, the sums of each timing and its rounds
+constexpr size_t kTimedCeiling = size_t(1) << 24;   // the most floats a form is timed at; the largest timed size's pick serves every sum above it (docs/src/backends-gpu.md, the pick)
+// The rows of `width` floats that a collective of `rows` rows is timed at first: all of them, or their first halving up to kTimedCeiling floats, so the ceiling moves no size under it.
+inline size_t timed_rows(size_t rows, size_t width) {
+    while (rows > 1 && width > kTimedCeiling / rows) rows /= 2;
+    return rows;
+}
 constexpr double kTimedSpanMs = 0.5;   // a short timing's rounds each span about this long, so a few microseconds of host jitter do not pick the form after a first
 constexpr size_t kDuelRounds = 5;      // interleaved timings of the wrap and the best other pick before the wrap is kept
 constexpr double kWrapMargin = 0.9;    // the wrap's median must be under this fraction of the other pick's
@@ -488,7 +494,7 @@ public:
         return fast_ ? ms : kUntimed;
     }
 
-    // Every pick timed at the reserved rows and halvings of them in whole rows down to one row, and capped kernel forms beside them, until n reaches what was timed before or kTimedFloor; each n's winner goes into `forms`.
+    // Every pick timed at the reserved rows, up to timed_rows, and halvings of them in whole rows down to one row, and capped kernel forms beside them, until n reaches what was timed before or kTimedFloor; each n's winner goes into `forms`.
     // Returns the times as stderr reports them, a transport's forms beside its name and the winner last with its blocks where fewer won, empty where nothing was timed.
     std::string time_forms(std::map<size_t, GpuSumPick>& forms, size_t timed_before) {
         const std::vector<GpuSumPick> all = picks();
@@ -496,7 +502,7 @@ public:
         size_t above = 0;   // the size timed before this one, twice it or so, with its winner and that winner's time
         GpuSumPick above_pick{};
         double above_ms = 0;
-        for (size_t r = rows_, n = size_mul(r, width_); fast_ && r && n > timed_before && n >= kTimedFloor; r /= 2, n = r * width_) {
+        for (size_t r = timed_rows(rows_, width_), n = size_mul(r, width_); fast_ && r && n > timed_before && n >= kTimedFloor; r /= 2, n = r * width_) {
             std::vector<double> ms(all.size());
             size_t won = 0;
             for (size_t p = 0; p < all.size(); ++p) {
@@ -1290,12 +1296,12 @@ void GpuBackend<Api>::timed_group(const std::vector<GpuBackend<Api>*>& group, co
                  forms.c_str(), path.copies ? "copies and " : "", times.c_str());
 }
 
-// A group whose timing threw takes the conservative path for good, reported on stderr.
+// A group whose timing or staging (`what`) threw takes the conservative path for good, reported on stderr.
 template <class Api>
-void timing_failed(GroupPath& path, const std::vector<int>& ids, const std::exception& e) {
+void fall_to_pulls(GroupPath& path, const std::vector<int>& ids, const char* what, const std::exception& e) {
     path.transports.clear();
     path.forms.clear();
-    path.why = std::string("timing its sums failed: ") + e.what();
+    path.why = std::string(what) + " its sums failed: " + e.what();
     core::note("%stensor group of devices %s sums by peer pulls, since %s", Api::prefix.c_str(), device_list(ids).c_str(), path.why.c_str());
 }
 
@@ -1325,7 +1331,9 @@ template <class Api>
 std::vector<size_t> GpuBackend<Api>::member_order(const std::vector<Backend*>& devices, size_t width, size_t rows, size_t summed) {
     refuse_windows_group<Api>(width);
     if (devices.empty() || devices[0] != this) throw std::logic_error("backend: a member order is asked of the listing's first device");
-    const size_t N = devices.size(), W = width, n = size_mul(rows, summed);
+    const size_t N = devices.size(), W = width, asked = size_mul(rows, summed);
+    rows = timed_rows(rows, summed);
+    const size_t n = size_mul(rows, summed);
     std::vector<size_t> perm(N);
     for (size_t d = 0; d < N; ++d) perm[d] = d;
     if (W < 2 || N % W || n < kTimedFloor) return perm;
@@ -1371,7 +1379,8 @@ std::vector<size_t> GpuBackend<Api>::member_order(const std::vector<Backend*>& d
         return set;
     };
     std::vector<double> group_ms(N / W);
-    for (size_t g = 0; g < group_ms.size(); ++g) group_ms[g] = cost(group_at(g));
+    // One group has no other to swap with, so it is not costed.
+    for (size_t g = 0; N > W && g < group_ms.size(); ++g) group_ms[g] = cost(group_at(g));
     double listed_ms = 0;
     for (double ms : group_ms) listed_ms += ms;
     struct Swap {
@@ -1422,7 +1431,7 @@ std::vector<size_t> GpuBackend<Api>::member_order(const std::vector<Backend*>& d
         picked += (d == 0 ? "" : d % W ? "+" : ", ") + id_of(perm[d]);
     }
     const double took = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
-    core::note_detail("%stensor groups %s take devices %s, %s; %zu groups timed in %.0f ms", Api::prefix.c_str(), listed.c_str(), picked.c_str(),
+    if (N > W) core::note_detail("%stensor groups %s take devices %s, %s; %zu groups timed in %.0f ms", Api::prefix.c_str(), listed.c_str(), picked.c_str(),
                  order_times(picked_ms, listed_ms, n).c_str(), costs.size(), took);
     // Each group's forms are timed in place into its path as ordered, so join times nothing twice, and every collective timed is gone before the fit reads free memory.
     for (size_t g = 0; g < N / W; ++g) {
@@ -1442,9 +1451,9 @@ std::vector<size_t> GpuBackend<Api>::member_order(const std::vector<Backend*>& d
         std::string times;
         try {
             (void)timed_collective<Api>(path, ids, [&] { return std::make_unique<GpuCollective<Api>>(group, rows, summed, path.transports, false, std::nullopt, path.copies); }, times);
-            path.timed = n;
+            path.timed = asked;   // a pass the fit then narrows is covered too, whatever its own halving gives
         } catch (const std::exception& e) {
-            timing_failed<Api>(path, ids, e);
+            fall_to_pulls<Api>(path, ids, "timing", e);
         }
         timed_group(group, ids, path, times);
     }
@@ -1459,23 +1468,34 @@ std::unique_ptr<Collective> GpuBackend<Api>::join(const std::vector<Backend*>& m
     const std::vector<GpuBackend<Api>*> group = group_of(members, ids);
     const std::string names = device_list(ids);
     GroupPath& g = group_path(group, ids);
-    const size_t n = size_mul(rows, width);
-    const auto staged = [&] { return std::make_unique<GpuCollective<Api>>(group, rows, width, staged_transports(g, n), false, std::nullopt, g.copies, conv_reads); };
+    const size_t n = size_mul(rows, width), timed = size_mul(timed_rows(rows, width), width);
+    const auto staged = [&] { return std::make_unique<GpuCollective<Api>>(group, rows, width, staged_transports(g, timed), false, std::nullopt, g.copies, conv_reads); };
+    // Peer pulls take no pinned host memory, so a host or a card that refuses the fast staging still loads the model.
+    const auto pulled = [&](const char* what, const std::exception& e) {
+        fall_to_pulls<Api>(g, ids, what, e);
+        timed_group(group, ids, g, {});
+        return std::make_unique<GpuCollective<Api>>(group, rows, width, std::vector<GroupTransport>{GroupTransport::pulls}, false, std::nullopt, false, conv_reads);
+    };
     std::unique_ptr<GpuCollective<Api>> c;
     // The picks are timed on the group's own cards at its first collective past the sizes timed so far, its members idle, so the topology picks them (docs/TENSOR-SPLIT.md, section 4.3).
-    if (!g.transports.empty() && group.size() > 1 && n > g.timed) {
+    if (!g.transports.empty() && group.size() > 1 && timed > g.timed) {
         std::string times;
         try {
             c = timed_collective<Api>(g, ids, staged, times);
         } catch (const std::exception& e) {
-            timing_failed<Api>(g, ids, e);
-            timed_group(group, ids, g, {});
-            return std::make_unique<GpuCollective<Api>>(group, rows, width, std::vector<GroupTransport>{GroupTransport::pulls}, false, std::nullopt, false, conv_reads);
+            return pulled("timing", e);
         }
         g.timed = n;
         timed_group(group, ids, g, times);
     }
-    if (!c) c = staged();
+    if (!c) {
+        try {
+            c = staged();
+        } catch (const std::exception& e) {
+            if (g.transports.empty()) throw;
+            return pulled("staging", e);
+        }
+    }
     // The collective that timed is the one returned, holding only the staging its picks use.
     c->use(g.forms);
     if (c->pinned_bytes())

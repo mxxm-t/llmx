@@ -1635,6 +1635,68 @@ Alignment removes the shift within a page but does not narrow the general layout
 On main 412e7f47b, five rotated rounds a cell (four for 27B), tg median, main against aligned: Qwen3-8B Q8_0 one card 88.09 and 88.56 (+0.53%), Inkling-2-Mini Q8_0 tw2 98.26 and 98.05 (-0.21%), Qwen3.8-27B Q8_0 tw2 49.07 and 49.13 (+0.12%).
 The gfx906 code objects grow from 4.58 to 5.29 MB (f32), 12.54 to 14.10 (int16) and 11.80 to 13.58 (int16dot).
 
+### Telling a small model's loss from its kernels' places (2026-12-24, main e712fd250, issue 2439)
+
+Every kernel starts on a page of its own, yet which page still moves a very small model: Qwen3-0.6B Q8_0, `--dtype int8`, ROCm, one MI50, 1 user, 512-token prompt, 256-token reply, on main with nothing rebuilt and only the f32 module moved by whole pages:
+
+| pages up | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
+|---|---|---|---|---|---|---|---|---|
+| reply tok/s, median of 3 | 466.8 | 450.5 | 451.1 | 468.3 | 457.7 | 452.7 | 452.3 | 465.9 |
+
+The int16dot module moved 1 to 3 pages gives 460.1, 452.0 and 461.6, and prompts stay level.
+Larger models hardly notice: Qwen3-8B Q8_0 86.8 to 87.9 and Qwen3.6-35B-A3B Q4_K_M 149.9 to 150.9 over 0 to 5 pages.
+So a loss of up to 3.5% on Qwen3-0.6B says nothing about a change that adds, removes or resizes a kernel of a ROCm module until main has been read at the change's places:
+
+1. `python tools/rocm_module_layout.py compare MAIN CHANGE KERNEL...` over the kernels the step launches gives the addresses of their code and descriptors in both programs and whether their code is the same.
+   "Same but for distances to constants" says nothing of the constants themselves, which it does not compare: a table the change edits shows only in its source.
+   A kernel whose code differs is a candidate that no control here clears.
+   A run of each with `AMD_LOG_LEVEL=4` prints the launches, whose kernels, grids and packet headers must match too.
+2. `graft MAIN OUT CHANGE MODULE...` gives main's host code with the change's own modules, so every kernel's code and descriptor lies as in the change, and the kernels main lacks are never launched.
+   It names every kernel whose code or descriptor differs from main's: where the run launches one, OUT carries that kernel's change too and is no control.
+   Its greedy text must equal main's.
+3. Main, OUT and the change run in turn in one timing lane, five rounds, with the prediction written down first: OUT against main is what the places cost, and a change behind OUT has a cost in its host code.
+
+`shift` moves main's own module by whole pages and is for sweeps like the table above.
+It is no exact control for a change: a change moves the code by whole pages but the descriptors by the growth of the symbol table before them, 2176 bytes in the case below.
+The place of the launched kernels' descriptors cost nothing, alone or with the module's size (below); what else the two differ by is not measured.
+
+The change that called for this adds kernels for streamed experts, which Qwen3-0.6B never launches, and moved the f32 module's kernels by one page (same setup, median of five; the first column is one run):
+
+| program | reply tok/s | with four small kernels packed |
+|---|---|---|
+| main | 467.2 | 484.0 |
+| main, f32 module one page up | 451.3 | 473.0 |
+| main's host code, the change's f32 module (`graft`) | 451.2 | not run |
+| the change | 451.4 | 472.1 |
+
+The change is level with `graft`, so its host code costs nothing here and the whole loss is its kernels' places; prompts are level in all four (15627 to 15693).
+It also changes four kernels of that module, which `graft` names and this model never launches.
+
+An unused kernel added to the same file gave 452.0 and is a fair control of the band, but it moves the kernels by its own number of pages, two there, so it does not lie where the change does.
+The shifted main here has the change's code addresses and not its descriptors', which moved by 2176 bytes.
+
+**Packing is no control.** The last column has `llmx_rms_norm_16_twin8`, `llmx_norm_rope_kv`, `llmx_attention_vec` and `llmx_silu_mul_twin8` copied to one 16 KB block (`place`) at the same address in every program, and main still loses 11 tok/s when the rest of its module moves by a page.
+
+**No remedy was built.** The four packed gain 3.6% on Qwen3-0.6B where the modules lie as main has them, but 475.9 to 477.6 once the int16dot module moves by 1 to 3 pages, and 0.8 to 1.4% on Qwen3-8B Q8_0 (86.6 to between 87.3 and 87.8).
+The theory behind it, small kernels evicting each other from shared sets of the instruction cache, failed its frozen predictions: a pack made to share 37 sets still gave 479.4 on Qwen3-0.6B where at most 473 was predicted, and both packs made to collide gained on Qwen3-8B as the good ones did.
+Read with rocprofv3 (SQ events 270 to 273, which its table lacks for gfx906 and an extra counter file adds), the norm misses 16 lines a launch in every placement; launches run one at a time there and seem to start with a cold cache, so the counters cannot show one kernel evicting another.
+
+**The other kernels' code has no part in it.** With those four packed, so that their code stands still, a page up of the f32 module still moves every descriptor and the code of the step's few other f32 kernels (`llmx_gather_q8_0`, `llmx_gather`, `llmx_copy_host`), and makes the module a page larger.
+`place` moves that code alone (same setup, median of five, prediction written down first):
+
+| main, four packed | reply tok/s | reply tok/s, fixed ids |
+|---|---|---|
+| as it is | 484.5 | 507.9 |
+| the f32 module one page up | 473.3 | 499.9 |
+| one page up, the other three back at main's addresses | 472.9 | 498.4 |
+| not moved, the other three a page up | 484.2 | 507.5 |
+
+The free reply launches `llmx_argmax_slices` and `llmx_argmax_merge` once a step where the one on fixed ids launches `llmx_copy_host`; the two moved in the third row and not in the fourth, and the fixed ids, which never launch them, show the same.
+`llmx_copy_host` is the module's last kernel and went to another address with the same low 20 bits in the fourth row.
+The loss is 49 us a step, 0.19 us for each of its 253 launches (calculated), so it shows only where a step is about 2 ms long.
+A second run took the page apart (same setup; free reply, median of five): the packed main gave 484.4 and one page up 472.6, with an empty page added behind the module and no address changed 483.7, and with the 14 descriptors of the kernels it launches a page up, the module's size kept, 483.7.
+With both changed together it gave 484.1, in a run where the packed main gave 481.8 and one page up 472.5, so neither costs it, alone or together, and the cause is not known.
+
 ### Contention
 
 tools/ab_runner.py flags a pair when either arm's whole-run CPU exceeds the session median by 25%, never drops it, and advances on mean and median paired ratio at least 0.97 with baseline wins under the binomial 5% threshold.

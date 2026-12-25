@@ -1,0 +1,262 @@
+#!/usr/bin/env python3
+"""Moves kernels of a built ROCm llmx to other addresses without a rebuild, to tell a speed change's code from its placement.
+
+  list EXE [--arch gfx906]                      the program's modules of one target, numbered, with their kernels' count and code
+  compare EXE EXE [KERNEL...]                   each kernel whose code or descriptor differs, and a count of those that differ only in their distances to the module's constants,
+                                                which are not compared themselves;
+                                                with names, each of these kernels with its code and descriptor address in both
+  graft EXE OUT DONOR MODULE...                 EXE with DONOR's modules in place of its own, which every kernel of EXE's must be in, then `compare EXE OUT`:
+                                                a run that launches a kernel it names measures that kernel's change too
+  shift EXE OUT MODULE=PAGES...                 a module's kernels up by whole 4096-byte pages, their order and distances kept
+  place EXE OUT MODULE:KERNEL@HEXADDR...        a kernel's code copied over kernels the run does not launch, and its descriptor pointed there
+
+A module is its number in `list`. `shift` and `place` keep every kernel's instructions, `graft` takes the donor's; greedy text must equal the input's (docs/DEVICE-TUNING.md, Telling a small model's loss from its kernels' places).
+"""
+import argparse
+import os
+import struct
+import sys
+
+PAGE = 4096
+MAGIC = b"__CLANG_OFFLOAD_BUNDLE__"
+PT_LOAD, PT_GNU_STACK = 1, 0x6474E551
+SHT_SYMTAB, SHT_RELA, SHT_DYNAMIC, SHT_NOBITS, SHT_DYNSYM = 2, 4, 6, 8, 11
+ADDRESS_TAGS = (4, 5, 6, 7, 0x6FFFFEF5)  # DT_HASH, DT_STRTAB, DT_SYMTAB, DT_RELA, DT_GNU_HASH
+R_AMDGPU_RELATIVE64 = 13
+ENTRY_OFFSET = 16  # of kernel_code_entry_byte_offset in a kernel descriptor
+
+
+class Module:
+    """One target's code object inside the program's bytes."""
+
+    def __init__(self, data, at, entry):
+        self.data, self.at, self.entry = data, at, entry  # entry: where the bundle holds the object's offset, then its size
+        self.phoff, self.shoff = struct.unpack_from("<QQ", data, at + 32)
+        self.phnum, _, shnum, shstr = struct.unpack_from("<HHHH", data, at + 56)
+        self.sections = [struct.unpack_from("<IIQQQQIIQQ", data, at + self.shoff + 64 * i) for i in range(shnum)]
+        self.names = [self.text(self.sections[shstr][4] + s[0]) for s in self.sections]
+        self.kernels, self.descriptors = {}, {}
+        for s in self.sections:
+            if s[1] != SHT_DYNSYM:
+                continue
+            strings = self.sections[s[6]][4]
+            for i in range(s[5] // 24):
+                name, info, _, _, value, size_ = struct.unpack_from("<IBBHQQ", data, at + s[4] + 24 * i)
+                name = self.text(strings + name)
+                if name.endswith(".kd"):
+                    self.descriptors[name[:-3]] = value
+                elif info & 15 == 2:
+                    self.kernels[name] = (value, size_)
+
+    def text(self, offset):
+        a = self.at + offset
+        return bytes(self.data[a:self.data.index(b"\0", a)]).decode()
+
+    def offset(self, address, size=1):
+        """The program's byte that `size` bytes at a module address start at."""
+        for s in self.sections:
+            if s[2] & 2 and s[1] != SHT_NOBITS and s[3] <= address and address + size <= s[3] + s[5]:
+                return self.at + s[4] + address - s[3]
+        sys.exit(f"{address:#x} to {address + size:#x} is outside the module's sections")
+
+    def code(self, kernel):
+        """The bytes a kernel runs, its descriptor's entry followed, so a placed kernel is read where it went."""
+        kd = self.descriptors[kernel]
+        at = self.offset(kd)
+        entry = kd + struct.unpack_from("<q", self.data, at + ENTRY_OFFSET)[0]
+        size = self.kernels[kernel][1]
+        o = self.offset(entry, size)
+        fixed = bytes(self.data[at:at + ENTRY_OFFSET]) + bytes(self.data[at + ENTRY_OFFSET + 8:at + 64])
+        return entry, bytes(self.data[o:o + size]), fixed
+
+
+def modules(data, arch):
+    found, at = [], -1
+    while (at := data.find(MAGIC, at + 1)) >= 0:
+        count = struct.unpack_from("<Q", data, at + 24)[0]
+        if not 0 < count < 40:
+            continue
+        p = at + 32
+        for _ in range(count):
+            offset, size, length = struct.unpack_from("<QQQ", data, p)
+            target = bytes(data[p + 24:p + 24 + length]).decode(errors="replace")
+            if size and target.split("--")[-1].split(":")[0] == arch:
+                module = Module(data, at + offset, p)
+                if module.descriptors:
+                    found.append(module)
+            p += 24 + length
+    if not found:
+        sys.exit(f"no {arch} module in the program")
+    return found
+
+
+def graft(m, donor):
+    """The donor's code object in m's room, its symbol table read from the loaded one, which leaves room for added kernels."""
+    lost = sorted(m.descriptors.keys() - donor.descriptors.keys())
+    if lost:
+        sys.exit(f"the donor's module has no {lost[0]}")
+    room = struct.unpack_from("<Q", m.data, m.entry + 8)[0]
+    loaded = max(s[4] + s[5] for s in donor.sections if s[2] & 2 and s[1] != SHT_NOBITS)
+    body, heads = bytearray(donor.data[donor.at:donor.at + loaded]), b""
+    dynamic = next(s for s in donor.sections if s[1] == SHT_DYNSYM)
+    for s, name in zip(donor.sections, donor.names):
+        s = list(s)
+        if s[1] == SHT_SYMTAB:  # the runtime finds the kernels here
+            s[4:8] = dynamic[4:8]
+        elif s[1] and not s[2] & 2:
+            text = donor.data[donor.at + s[4]:donor.at + s[4] + s[5]] if name == ".shstrtab" else b""
+            s[4], s[5] = len(body), len(text)
+            body += text
+        heads += struct.pack("<IIQQQQIIQQ", *s)
+    body += bytes(-len(body) % 8)
+    struct.pack_into("<Q", body, 40, len(body))
+    body += heads
+    if len(body) > room:
+        sys.exit(f"the donor's module takes {len(body)} bytes of {room}")
+    m.data[m.at:m.at + room] = body + bytes(room - len(body))
+    struct.pack_into("<Q", m.data, m.entry + 8, len(body))
+
+
+def shift(m, pages):
+    """An empty first segment of `pages` pages, every address of the module moved up by as much."""
+    data, by = m.data, pages * PAGE
+    heads = [list(struct.unpack_from("<IIQQQQQQ", data, m.at + m.phoff + 56 * i)) for i in range(m.phnum)]
+    kept = [h for h in heads if h[0] != PT_GNU_STACK]
+    if len(kept) != len(heads) - 1:
+        sys.exit("the module has no one stack header to take the empty segment's place")
+    for h in kept:
+        h[3] += by
+        h[4] += by
+    kept.insert(next(i for i, h in enumerate(kept) if h[0] == PT_LOAD), [PT_LOAD, 4, 0, 0, 0, 0, by, PAGE])
+    for i, h in enumerate(kept):
+        struct.pack_into("<IIQQQQQQ", data, m.at + m.phoff + 56 * i, *h)
+    for i, s in enumerate(m.sections):
+        body = m.at + s[4]
+        if s[2] & 2:
+            struct.pack_into("<Q", data, m.at + m.shoff + 64 * i + 16, s[3] + by)
+        if s[1] in (SHT_SYMTAB, SHT_DYNSYM):
+            for a in range(body, body + s[5], 24):
+                index, value = struct.unpack_from("<HQ", data, a + 6)
+                if 0 < index < 0xFF00:
+                    struct.pack_into("<Q", data, a + 8, value + by)
+        elif s[1] == SHT_RELA:
+            for a in range(body, body + s[5], 24):
+                where, info, add = struct.unpack_from("<QQq", data, a)
+                if info & 0xFFFFFFFF != R_AMDGPU_RELATIVE64:
+                    sys.exit(f"relocation type {info & 0xFFFFFFFF} is not handled")
+                struct.pack_into("<Q", data, a, where + by)
+                struct.pack_into("<q", data, a + 16, add + by)
+        elif s[1] == SHT_DYNAMIC:
+            for a in range(body, body + s[5], 16):
+                tag, value = struct.unpack_from("<QQ", data, a)
+                if tag in ADDRESS_TAGS:
+                    struct.pack_into("<Q", data, a + 8, value + by)
+
+
+def outside(code):
+    """The words that hold a distance from the program counter to a place outside the kernel: s_getpc_b64, then s_add_u32 of a literal to its low register."""
+    words, found = struct.unpack(f"<{len(code) // 4}I", code[:len(code) // 4 * 4]), []
+    for i in range(len(words) - 2):
+        if words[i] & 0xFF80FFFF == 0xBE801C00 and words[i + 1] >> 23 == 0x100 and {words[i + 1] & 0xFF, words[i + 1] >> 8 & 0xFF} == {0xFF, words[i] >> 16 & 0x7F}:
+            to = 4 * (i + 1) + struct.unpack("<i", struct.pack("<I", words[i + 2]))[0]
+            if not 0 <= to <= len(code) + 256:
+                found.append(i + 2)
+    return found
+
+
+def compare(mods, others, names):
+    if len(others) != len(mods):
+        sys.exit("the programs have different modules")
+    for k in names:
+        if not any(k in m.descriptors for m in mods + others):
+            sys.exit(f"no module has {k}")
+    differ = moved = 0
+    for i, (m, o) in enumerate(zip(mods, others)):
+        for k in names or sorted(m.descriptors | o.descriptors):
+            if k not in m.descriptors or k not in o.descriptors:
+                if k in m.descriptors or k in o.descriptors:
+                    differ += 1
+                    print(f"{i}:{k} is in the {'first' if k in m.descriptors else 'second'} program only")
+                continue
+            (at, a, fixed), (to, b, other) = m.code(k), o.code(k)
+            words = {j for j in range(0, max(len(a), len(b)), 4) if a[j:j + 4] != b[j:j + 4]}
+            far = outside(a)
+            if not words and fixed == other:
+                what = "same"
+            elif len(a) == len(b) and fixed == other and far == outside(b) and words <= {4 * w for w in far}:
+                what, moved = f"same but for {len(words)} distances to constants", moved + 1
+            else:
+                what, differ = f"DIFFERENT: {len(a)} and {len(b)} bytes, {len(words)} words, descriptor {'same' if fixed == other else 'different'}", differ + 1
+            if names or what.startswith("DIFFERENT"):
+                print(f"{i}:{k} {at:#x} {to:#x} descriptor {m.descriptors[k]:#x} {o.descriptors[k]:#x} {what}")
+    print(f"{differ} kernels differ, {moved} more only in their distances to constants")
+
+
+def place(m, source, kernel, address):
+    """`source` is the program before any placement, so one kernel's target may be another's old place."""
+    if address % 256:
+        sys.exit(f"{address:#x} is not on a 256-byte boundary")
+    start, size = m.kernels[kernel]
+    if outside(source[m.offset(start, size):m.offset(start, size) + size]):
+        sys.exit(f"{kernel} reads the module's constants by their distance, which a copy would miss; use shift")
+    old, new = m.offset(start, size), m.offset(address, size)
+    m.data[new:new + size] = source[old:old + size]
+    struct.pack_into("<q", m.data, m.offset(m.descriptors[kernel]) + ENTRY_OFFSET, address - m.descriptors[kernel])
+    over = [k for k, (v, z) in m.kernels.items() if v < address + size and address < v + z and k != kernel]
+    print(f"{kernel} {start:#x} -> {address:#x}, over {' '.join(over) or 'padding'}")
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("command", choices=("list", "compare", "graft", "shift", "place"))
+    p.add_argument("exe")
+    p.add_argument("rest", nargs="*")
+    p.add_argument("--arch", default="gfx906")
+    a = p.parse_args()
+    if len(a.rest) < {"list": 0, "compare": 1, "graft": 3, "shift": 2, "place": 2}[a.command]:
+        p.error(f"{a.command} needs more arguments")
+
+    out = a.rest[0] if a.rest else None
+    if a.command in ("graft", "shift", "place") and any(os.path.exists(out) and os.path.samefile(out, p) for p in [a.exe] + a.rest[1:2] * (a.command == "graft")):
+        sys.exit(f"{out} is an input")
+
+    def load(path):
+        with open(path, "rb") as f:
+            data = bytearray(f.read())
+        return data, modules(data, a.arch)
+
+    data, mods = load(a.exe)
+    if a.command == "list":
+        for i, m in enumerate(mods):
+            text = next(s for s, n in zip(m.sections, m.names) if n == ".text")
+            print(f"{i} {len(m.descriptors)} kernels, code {text[3]:#x} to {text[3] + text[5]:#x}, first {min(m.kernels, key=lambda k: m.kernels[k][0])}")
+        return
+    if a.command == "compare":
+        compare(mods, load(a.rest[0])[1], a.rest[1:])
+        return
+
+    def module(found, index):
+        if not index.isdigit() or int(index) >= len(found):
+            sys.exit(f"no module {index}, the program has {len(found)}")
+        return found[int(index)]
+
+    source = bytes(data)
+    if a.command == "graft":
+        donors = load(a.rest[1])[1]
+        for index in a.rest[2:]:
+            graft(module(mods, index), module(donors, index))
+        compare(modules(source, a.arch), modules(data, a.arch), [])
+    for move in a.rest[1:] if a.command != "graft" else ():
+        if a.command == "shift":
+            index, pages = move.split("=")
+            shift(module(mods, index), int(pages))
+        else:
+            index, kernel = move.split(":")
+            kernel, address = kernel.split("@")
+            place(module(mods, index), source, kernel, int(address, 16))
+    with open(out, "wb") as f:
+        f.write(data)
+
+
+if __name__ == "__main__":
+    main()

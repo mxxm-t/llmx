@@ -1,6 +1,9 @@
 #include <atomic>
 #include <array>
+#include <cerrno>
 #include <chrono>
+#include <csignal>
+#include <ctime>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -322,11 +325,114 @@ static void check_entrants() {
     std::printf("entrants: 4000 rounds of run_entrants then run_parallel, each task once\n");
 }
 
+// Four parts counted by index, and those of the workers that ran on the caller.
+struct Parts {
+    std::atomic<int> seen[4] = {}, by_caller{0};
+    const std::thread::id caller = std::this_thread::get_id();
+    void run(int w) { ++seen[w]; if (w && std::this_thread::get_id() == caller) ++by_caller; }
+    void once(int dispatches) const { for (auto& s : seen) require(s == dispatches, "a part of a dispatch ran other than once"); }
+};
+
+#ifndef _WIN32
+// Keeps workers off their CPU inside a signal handler until they are let go, `limit_ms` at most, as a busy host does.
+namespace held {
+static std::atomic<bool> on{false};
+static std::atomic<int> inside{0}, limit_ms{0};
+static void handler(int) {
+    const int saved = errno;
+    ++inside;
+    for (int i = 0; on && i < limit_ms; ++i) { timespec ms{0, 1000000}; nanosleep(&ms, nullptr); }
+    --inside;
+    errno = saved;
+}
+static void hold(const std::vector<pthread_t>& workers, int ms) {
+    limit_ms = ms;
+    on = true;
+    for (pthread_t t : workers) require(pthread_kill(t, SIGUSR1) == 0, "a worker could not be signalled");
+}
+static void let_go() { on = false; while (inside) std::this_thread::yield(); }
+}
+
+// Workers that do not come hold no dispatch up, not even one whose taken part throws, and once they come they leave the finished jobs alone.
+static void check_held_workers(backend::CpuBackend& cpu) {
+    struct sigaction act = {}, before = {};
+    act.sa_handler = held::handler;
+    act.sa_flags = SA_RESTART;
+    require(sigaction(SIGUSR1, &act, &before) == 0, "no signal handler");
+    std::vector<pthread_t> workers(3);
+    std::atomic<int> entered{0}, named{0};
+    const std::thread::id caller = std::this_thread::get_id();
+    // Every part waits for the others, so each worker runs one.
+    cpu.run_parallel([&](int) {
+        if (std::this_thread::get_id() != caller) workers[size_t(named++)] = pthread_self();
+        ++entered;
+        while (entered != 4) std::this_thread::yield();
+    });
+    bool alone = false;
+    // A worker caught while it holds the pool's mutex does hold the caller up, so a round may be repeated.
+    for (int round = 0; round < 5 && !alone; ++round) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        held::hold(workers, 2000);
+        while (held::inside != 3) std::this_thread::yield();
+        Parts parts, failed;
+        bool threw = false;
+        for (int d = 0; d < 4; ++d) {
+            try { cpu.run_parallel([&, d](int w) { (d == 2 ? failed : parts).run(w); if (d == 2 && w == 2) throw Failure{w}; }); }
+            catch (const Failure& e) { threw = d == 2 && e.worker == 2; }
+        }
+        alone = held::inside == 3 && parts.by_caller == 9;
+        held::let_go();
+        require(threw, "the exception of a part was lost");
+        cpu.run_parallel([&](int w) { parts.run(w); });
+        parts.once(4);
+        for (auto& s : failed.seen) require(s <= 1, "a part of a failed dispatch ran more than once");
+    }
+    require(alone, "a dispatch waited for workers that did not come");
+    // Workers stopped wherever they are, between reading a job and taking its part included, over the dispatches that follow.
+    for (int round = 0; round < 300; ++round) {
+        held::hold({workers[size_t(round) % 3]}, 2);
+        Parts parts;
+        for (int d = 0; d < 3; ++d) cpu.run_parallel([&](int w) { parts.run(w); });
+        held::on = false;
+        parts.once(3);
+    }
+    // Late workers meet the pool's end, and the next pool counts its dispatches from the start.
+    held::hold(workers, 2000);
+    { Parts parts; cpu.run_parallel([&](int w) { parts.run(w); }); parts.once(1); }
+    held::on = false;
+    cpu.set_threads(2);
+    cpu.set_threads(4);
+    { Parts parts; for (int d = 0; d < 3; ++d) cpu.run_parallel([&](int w) { parts.run(w); }); parts.once(3); }
+    require(sigaction(SIGUSR1, &before, nullptr) == 0, "the signal handler stayed");
+    std::printf("held workers: the caller ran their parts of 4 dispatches\n");
+}
+#endif
+
+// The caller of run_parallel runs the parts no worker has begun, each part once.
+static void check_take_over() {
+    backend::CpuBackend cpu;
+    cpu.set_threads(4);
+    int taken = 0;
+    for (int round = 0; round < 300; ++round) {
+        if (round % 3 == 0) std::this_thread::sleep_for(std::chrono::milliseconds(1));   // the workers park
+        Parts parts;
+        cpu.run_parallel([&](int w) { parts.run(w); });
+        parts.once(1);
+        taken += parts.by_caller;
+    }
+#ifndef _WIN32
+    check_held_workers(cpu);
+#endif
+    require(taken > 0, "the caller waited for workers that had not begun");
+    std::printf("take over: the caller ran %d parts of 300 dispatches\n", taken);
+}
+
 int main() {
     try {
         check_startup();
         check_lazy_start();
         check_entrants();
+        check_take_over();
         backend::CpuBackend cpu;
         check_interface(cpu);
         check_contracts(cpu);

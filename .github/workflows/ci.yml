@@ -178,13 +178,14 @@ jobs:
       - name: Configure with thread checks
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=g++-14 "-DCMAKE_CXX_FLAGS=-fsanitize=thread -g"
       - name: Build
-        run: cmake --build build --config Release --parallel 4 --target llmx-http-test llmx-notes-test llmx-server-passes-cpu-test llmx-server-spec-test llmx-arch-deepseek4-test
+        run: cmake --build build --config Release --parallel 4 --target llmx-http-test llmx-notes-test llmx-backend-errors-test llmx-server-passes-cpu-test llmx-server-spec-test llmx-arch-deepseek4-test
       # ThreadSanitizer's memory layout needs address randomization off on the runner's kernel, and a report fails its test with exit status 66.
       # The binaries run without CTest, whose timeouts are set for uninstrumented builds.
       - name: Thread tests
         run: |
           setarch "$(uname -m)" -R build/llmx-http-test
           setarch "$(uname -m)" -R build/llmx-notes-test
+          setarch "$(uname -m)" -R build/llmx-backend-errors-test
           setarch "$(uname -m)" -R build/llmx-server-passes-cpu-test
           setarch "$(uname -m)" -R build/llmx-server-spec-test --flash-only
           python3 -c "import sys, json; sys.path.insert(0, 'tests'); import fixture_deepseek4 as f; f.write_deepseek41('build/fork.gguf', *f.fixture_from_document(json.load(open('tests/data/deepseek41_reference.json'))), 'fork')"

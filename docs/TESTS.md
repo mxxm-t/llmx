@@ -1532,6 +1532,9 @@ before error propagation, and exercises pool reuse and thread reconfiguration.
 It also checks valid empty CPU transfers, rejected offsets/null sources,
 unchanged storage and a zero thread hint preserving the current pool.
 It runs 4000 rounds of `run_entrants`, the dispatch `tasks` uses, each followed by a `run_parallel`: every task runs once, a worker that wakes after the gate closed never joins or recounts the next `run_parallel`, and a task's exception reaches the caller with the pool whole after it.
+It checks that the caller of a `run_parallel` runs the parts no worker has begun, each part once.
+On Linux and macOS it also keeps every worker inside a signal handler: four dispatches then end on the caller alone, one of them with a part that throws, and the workers leave those jobs alone when they come.
+It stops single workers at any point of their loop over 300 rounds as well, and ends and restarts the pool while its workers are late.
 It pins that construction and count changes start no threads, and that the first dispatch at a count starts one pool of that size, which later dispatches reuse.
 A start that fails partway fails its dispatch and keeps the count, and the next dispatch starts the whole pool without a new count.
 It sends the CPU the bad calls every backend refuses (`tests/op_refusals.hpp`, `docs/src/backends-op_checks.md`): operands without storage or outside their allocation, sizes of 0, outputs over their inputs, a sparse attention's tail or gate form without its buffer, both sparse attentions' bad sizes, operands and outputs over an input or the cache, and runs that end before a call's rows; `gpu-core` sends them to its fake device, and `backend-rocm` and `backend-vulkan` to theirs, each held to the texts its backend gives.

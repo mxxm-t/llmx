@@ -1205,6 +1205,7 @@ struct PassWidths {
     size_t product_out = 0;             // the most outputs one product call writes, its projections together
     size_t draft_products = 0, draft_in = 0, draft_out = 0;   // on the head's device, an embedded drafter's widest product: its rows a pass row, their input and its outputs, 0 without one
     size_t float_out = 0;               // the most outputs one product of F32, F16 or BF16 weights writes, 0 without one (float_product_out)
+    bool mxfp4 = false;                 // some product's weights are MXFP4, whose split parts take 8 bytes a value (mxfp4_product)
     bool float_head = false;            // on the head's device, the head's matrix is F32, F16 or BF16, a product of vocab outputs over logit_rows
     size_t streams = 0, mix_width = 0;  // a hyper-connection mix's streams and row, 0 without one
     size_t logit_rows = 0, vocab = 0;   // on the head's device, the logits rows a pass keeps in host memory and their width (a member's share)

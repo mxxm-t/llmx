@@ -3358,6 +3358,64 @@ struct PagedDevice : SizedDevice {
     }
 };
 
+// The scratch a fit prices for split tile calls holds the parts of every integer tile call of one to three projections within its widths, by the height and split rules the call follows (VulkanBackend::matmul_group_impl).
+// On two R9700s Qwen4-35B-A3B's calls of 512 rows by 2048 and 2304 outputs outgrew it in the first pass (issue 2406).
+void split_parts_priced() {
+    enum { block16, block8, matrix, mxfp4 };
+    const char* const kinds[] = {"16-bit", "8-bit", "matrix", "MXFP4"};
+    std::string first;
+    size_t outgrown = 0, calls = 0;
+    for (const char* name : {"R9700", "an untuned device"})
+        for (const int kind : {block16, block8, matrix, mxfp4})
+            for (const size_t projections : {1, 3}) {
+                backend::DeviceCaps caps;
+                caps.device = name, caps.driver = "AMD proprietary", caps.compute_units = 64, caps.subgroup_size = 64, caps.integer_dot = true, caps.matrix_f16 = true;
+                const backend::DeviceProfile p = backend::profile_for(caps);
+                if (kind == matrix && !p.prefer_matrix) continue;
+                for (const size_t rows : {64, 256, 512, 2048})
+                    for (const size_t nin : {1024, 2048, 4096, 8192})
+                        for (size_t nout = 64; nout <= 8192; nout += 64) {
+                            // The matrix tile takes 128 columns a workgroup and has no 32-row height.
+                            const size_t tiles = backend::split_tiles_of(rows), columns = kind == matrix ? (tiles + 1) / 2 : tiles, blocks = nin / 32;
+                            size_t height = backend::tile_rows_for(caps, p, 32, 64, 128, nout, columns, nin, kind == block8 ? p.qtile_tall_from_8bit : p.qtile_tall_from, kind == block8);
+                            if (kind == matrix) height = std::max<size_t>(height, 64);
+                            // Three projections as a query takes half of the outputs and a key and a value a quarter each.
+                            const size_t half = projections == 3 ? nout / 2 : nout, quarter = (nout - half) / 2;
+                            const size_t workgroups = (half + height - 1) / height + 2 * ((quarter + height - 1) / height);
+                            const size_t taken = backend::split_blocks(p, caps, workgroups * columns, blocks), parts = (blocks + taken - 1) / taken;
+                            ++calls;
+                            const size_t bytes = parts > 1 ? parts * rows * nout * (kind == mxfp4 ? sizeof(double) : sizeof(float)) : 0;
+                            const size_t priced = backend::split_scratch_bytes(p, caps, rows, nin, nout, kind == mxfp4);
+                            if (bytes <= priced) continue;
+                            if (!outgrown++)
+                                first = std::string(name) + ", " + kinds[kind] + " tile, " + std::to_string(projections) + " projections, " + std::to_string(rows) + " rows of " + std::to_string(nin) + " by " +
+                                        std::to_string(nout) + " outputs keep " + std::to_string(bytes) + " bytes of parts, " + std::to_string(priced) + " priced";
+                        }
+            }
+    require(!outgrown, (std::to_string(outgrown) + " of " + std::to_string(calls) + " split tile calls outgrow the scratch the fit prices for them, the first: " + first).c_str());
+    ++checked;
+}
+
+// A fit tells its devices of MXFP4 products wherever the model holds one, in a layer, a drafter, an extra head's matrices or the head, and of no other matrix (PassWidths::mxfp4).
+void mxfp4_widths() {
+    const auto widths = [](uint32_t type, bool product, int place) {
+        infer::Footprint fp;
+        const infer::Matrix m{type, 64, 64, 4096, product};
+        if (place == 0) fp.layers = {{m}};
+        if (place == 1) fp.drafter_stages = {{m}};
+        if (place == 2) fp.drafter = {m};
+        if (place == 3) fp.head_aux = {m};
+        if (place == 4) fp.output = m;
+        return infer::pass_widths(fp, 64, 1, true, 0).mxfp4;
+    };
+    for (int place = 0; place < 5; ++place) {
+        require(widths(quant::GGML_TYPE_MXFP4, true, place), "a fit does not price an MXFP4 product's parts at 8 bytes");
+        require(!widths(quant::GGML_TYPE_Q8_0, true, place), "a fit prices a Q8_0 product's parts as an MXFP4 one's");
+        require(!widths(quant::GGML_TYPE_MXFP4, false, place), "a fit takes an MXFP4 table for a product");
+    }
+    ++checked;
+}
+
 // A budget the fit cut to the device's memory runs its first prompt pass from the arena made with the model, rather than failing on memory the fit gave the KV cache.
 // A device that states how it rounds its buffers is fitted right at the first build, and one whose runtime takes memory it never states is built again with fewer KV tokens (build_fitted).
 void fit_cut_first_pass() {
@@ -6630,6 +6688,8 @@ int main() {
         kv_default_refused();
         // The rest runs beside the cases whose fits come out short, each on a thread of its own.
         std::vector<std::future<void>> waiting;
+        split_parts_priced();
+        mxfp4_widths();
         for (void (*settling)() : {kv_fitted, preferred_chunk_fitted, group_chunk_fitted, widest_chunk_fitted, cached_chunk_fitted, kv_refused, kv_auto_fitted, kv_auto_pool_by_need, kv_auto_overstated, kv_auto_allocation_limit, encoder_charged, fit_cut_first_pass, settles_once, fit_cut_server_passes, experts_beside_split, replies_arena_fitted, lookup_storage_planned, lookup_storage_auto_host, lookup_storage_auto_driver_kept, lookup_keeps_pace, product_copies_fitted, repack_never_shrinks_pass_or_cache, repacked_matrices_priced, layer_split_fits, rounded_buffers_fit, slots_without_a_size, slots_cut_when_short, slots_cut_on_the_short_device, slots_cut_without_kv})
             waiting.push_back(std::async(std::launch::async, settling));
         tensor_widths();

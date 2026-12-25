@@ -85,11 +85,11 @@ inline VulkanBackend::ScratchSizes VulkanBackend::scratch_sizes(const PassWidths
         const size_t groups = w.context / w.index_compression;
         if (groups >= prof.select_wide_from) z[1] = size_mul(size_add(kSelectRows * kSelectRowWords, size_mul(size_mul(kSelectRows, (groups + kSelectSlice - 1) / kSelectSlice), 2)), sizeof(uint32_t));
     }
-    // A split tile call's parts, at the 8 bytes an MXFP4 part takes; the float tile's are bounded by kFloatPartBytes within that.
+    // A split tile call's parts (split_scratch_bytes); the float tile's are bounded by kFloatPartBytes within that.
     // The drafter's product runs draft_products rows for each pass row and splits at the pass's own rows.
     const size_t draft_rows = size_mul(R, w.draft_products);
-    z[2] = size_mul(std::max(split_partials_most(prof, dev_->caps, R, w.product_in, w.product_out, kTileRowsSmall),
-                             size_mul(w.draft_products, split_partials_most(prof, dev_->caps, R, w.draft_in, w.draft_out, kTileRowsSmall))), sizeof(double));
+    z[2] = std::max(split_scratch_bytes(prof, dev_->caps, R, w.product_in, w.product_out, w.mxfp4),
+                    size_mul(w.draft_products, split_scratch_bytes(prof, dev_->caps, R, w.draft_in, w.draft_out, w.mxfp4)));
     // The folding wide tile's totals share those partials, for a float product of R columns or a float head's logits rows; the bf16 build keeps none, which a fit cannot know.
     if (w.float_out >= kWideTile && R >= kWideTile) z[2] = std::max(z[2], wide_fold_bytes(w.float_out, R));
     if (w.float_head && w.vocab >= kWideTile && w.logit_rows >= kWideTile) z[2] = std::max(z[2], wide_fold_bytes(w.vocab, w.logit_rows));

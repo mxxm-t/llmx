@@ -64,6 +64,7 @@ struct VulkanLifetimeTest {
     static uint32_t slot(VulkanBackend& b) { return b.ring_index_; }
     static size_t attention_scratch_cap(VulkanBackend& b) { return b.attention_scratch_cap_; }
     static void attention_scratch_cap(VulkanBackend& b, size_t bytes) { b.attention_scratch_cap_ = bytes; }
+    static size_t parts_bytes(VulkanBackend& b) { return b.parts_ ? b.parts_->size() : 0; }
     static VkSemaphore timeline(VulkanBackend& b) { return b.timeline_; }
     static void make_kernel(VulkanBackend& b, int id, int variant) { b.kernel(KernelId(id), variant); }
     // Every build of a kernel dropped once the queue is idle, so the next launch builds it again under the profile as it is then.
@@ -3964,6 +3965,53 @@ int unordered_checks() {
     return failures;
 }
 
+// Four projections of one call, whose own splits agree, keep their parts within the scratch reserved for the call's widths, and each gives the bits of its own matmul.
+// The device plans as an untuned one of 16 compute units, where three such projections in one dispatch would keep 6 MiB.
+int shared_parts_checks(int index) {
+    backend::VulkanBackend b(index);
+    const auto dev = backend::VulkanLifetimeTest::device(b);
+    if (!dev->caps.integer_dot) {
+        std::cout << "shared parts: SKIP - the device has no integer dot product\n";
+        return 0;
+    }
+    const auto units = dev->caps.compute_units;
+    const backend::DeviceProfile profile = dev->profile;
+    dev->caps.compute_units = 16;
+    dev->profile = backend::DeviceProfile{};
+    dev->profile.exact_forms = profile.exact_forms;
+    b.prefer_integer_dot();
+    const size_t nin = 1024, nout = 512, rows = 256, calls = 4, shared = 3 * nout * rows * 4 * sizeof(float);
+    std::vector<float> xs(rows * nin), together(calls * rows * nout), alone(together.size());
+    for (size_t i = 0; i < xs.size(); ++i) xs[i] = float(int((i * 2654435761u + 1) >> 24) % 33 - 16) / 16.0f;
+    std::vector<uint8_t> wq(calls * nout * (nin / 32) * quant::Q8_0_TYPESIZE);
+    for (size_t i = 0; i < wq.size(); ++i) wq[i] = uint8_t(i * 131 + 7);
+    for (size_t at = 0; at < wq.size(); at += quant::Q8_0_TYPESIZE) wq[at] = 0x00, wq[at + 1] = 0x1c;
+    const auto x = b.adopt(xs.data(), xs.size() * sizeof(float));
+    const auto out = b.alloc(together.size() * sizeof(float), backend::Memory::device);
+    std::vector<backend::BufferPtr> weights;
+    for (size_t i = 0; i < calls; ++i) weights.push_back(b.adopt(wq.data() + i * wq.size() / calls, wq.size() / calls));
+    const auto projection = [&](size_t i) { return backend::Projection{{quant::GGML_TYPE_Q8_0, {weights[i].get(), 0}}, {out.get(), i * rows * nout}, nout}; };
+    backend::PassWidths widths;
+    widths.rows = rows, widths.product_in = nin, widths.product_out = calls * nout;
+    b.reserve_scratch(widths);
+    const size_t reserved = backend::VulkanLifetimeTest::parts_bytes(b);
+    const backend::RowRun prompt{rows, rows};
+    b.matmul_group({projection(0), projection(1), projection(2), projection(3)}, {x.get(), 0}, nin, rows, {&prompt, 1}, backend::Dtype::int8);
+    b.read(*out, 0, together.data(), together.size() * sizeof(float));
+    const size_t after = backend::VulkanLifetimeTest::parts_bytes(b);
+    for (size_t i = 0; i < calls; ++i) b.matmul({quant::GGML_TYPE_Q8_0, {weights[i].get(), 0}}, {x.get(), 0}, {out.get(), i * rows * nout}, nin, nout, rows, {&prompt, 1}, backend::Dtype::int8);
+    b.read(*out, 0, alone.data(), alone.size() * sizeof(float));
+    dev->caps.compute_units = units;
+    dev->profile = profile;
+    int failures = 0;
+    const auto check = [&](bool ok, const char* what) { if (!ok) ++failures, std::cout << "shared parts: " << what << " FAIL\n"; };
+    check(reserved && reserved < shared, "three projections' parts would fit the scratch, so the case reaches nothing");
+    check(after == reserved, "a pass grew the scratch reserved for its split parts");
+    check(!std::memcmp(together.data(), alone.data(), alone.size() * sizeof(float)), "a projection of a four-way call differs from its own matmul");
+    std::cout << "shared parts: " << reserved << " bytes reserved, " << after << " after the call, " << shared << " for three projections together\n";
+    return failures;
+}
+
 int main(int argc, char** argv) {
     try {
         if ((argc == 2 || argc == 3) && std::string(argv[1]) == "--float-controls") return float_control_checks(argc == 3 ? argv[2] : nullptr) ? 1 : 0;
@@ -3986,9 +4034,11 @@ int main(int argc, char** argv) {
             const int device = argc == 3 ? std::atoi(argv[2]) : 0;
             return tile_split_cap_checks(device) + tile_split_deep_checks(device) ? 1 : 0;
         }
+        // `--shared-parts [DEVICE]`: the split parts of a call of four projections alone, on Vulkan device DEVICE, 0 when not given.
+        if ((argc == 2 || argc == 3) && std::string(argv[1]) == "--shared-parts") return shared_parts_checks(argc == 3 ? std::atoi(argv[2]) : 0) ? 1 : 0;
         if (argc == 2 && std::string(argv[1]) == "--queue") {
             const int failures = unit_checks(0) + queue_checks() + queue_plan_device_checks() + dictionary_checks() + kernel_checks() + query_checks(false) + query_checks(true) + padded_refresh_checks() +
-                                 loader_weight_checks() + scratch_copy_checks() + hold_checks() + hold_probe_checks(0) + hold_timing_checks(0) + collective_checks() + lent_checks() + wait_beside_recording() + args_slot_checks() + unordered_checks() + tile_split_cap_checks() + tile_split_deep_checks();
+                                 loader_weight_checks() + scratch_copy_checks() + hold_checks() + hold_probe_checks(0) + hold_timing_checks(0) + collective_checks() + lent_checks() + wait_beside_recording() + args_slot_checks() + unordered_checks() + tile_split_cap_checks() + tile_split_deep_checks() + shared_parts_checks(0);
             return failures ? 1 : 0;
         }
         if (argc != 1) return 2;

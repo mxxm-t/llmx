@@ -353,4 +353,10 @@ inline size_t split_partials_most(const DeviceProfile& p, const DeviceCaps& caps
     return most;
 }
 
+// The bytes a Vulkan pass's split tile calls keep their parts in at most, over the same widths, at the 8 bytes an MXFP4 part takes.
+inline size_t split_scratch_bytes(const DeviceProfile& p, const DeviceCaps& caps, size_t rows, size_t nin, size_t nout, bool mxfp4) {
+    (void)mxfp4;
+    return split_partials_most(p, caps, rows, nin, nout, 32) * sizeof(double);
+}
+
 } // namespace backend

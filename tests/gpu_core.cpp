@@ -263,6 +263,7 @@ struct FakeApi {
     static inline bool copies_held = false;   // set by the check that plays the runtime of a gfx906 device under Linux
     static constexpr size_t kKernelCopy = 16 << 10;
     static bool holds_copies(const Device&) { return copies_held; }
+    static inline bool early_copies = false;   // set by the check that plays HIP on Windows, whose copies pass a wait
     static uint32_t link_rate(const Device&) { return 24000; }
     static constexpr bool shared_block_cap = false, frames_in_place = true;
     // A range locked for every device at the host's own address, as HSA gives it.
@@ -414,7 +415,8 @@ struct FakeApi {
         }
         if (fake.deferred) {
             reachable(dst, src, bytes);
-            enqueue(s, [=] { std::memmove(dst, src, bytes); return true; });
+            if (early_copies) std::memmove(dst, src, bytes);
+            else enqueue(s, [=] { std::memmove(dst, src, bytes); return true; });
             return kSuccess;
         }
         std::memmove(dst, src, bytes);
@@ -918,6 +920,48 @@ void host_ring_checks(Require& require) {
     });
     const long host_before = fake.host, memory_before = fake.memory;
     try {
+        // A runtime whose own copies pass the stream's wait for the ring's word: each round's bytes, a small and a large size of them, still reach the card, a second buffer there and plain memory again, on both streams.
+        FakeApi::early_copies = true;
+        for (const size_t bytes : {size_t(4096), size_t(3) << 20}) {
+            auto early = make_core();
+            Backend& b = *early;
+            const int rounds = 12;
+            const size_t much = size_t(16) << 20;
+            BufferPtr busy = b.alloc(much, Memory::host), moved = b.alloc(much, Memory::host), from = b.alloc(bytes, Memory::host), dev = b.alloc(bytes, Memory::device), next = b.alloc(bytes, Memory::device), back = b.alloc(rounds * bytes, Memory::host);
+            for (int beside = 0; beside < 2; ++beside) {
+                int old = 0;
+                for (int r = 0; r < rounds; ++r) {
+                    const std::vector<uint8_t> now = pattern(bytes, 100 * beside + r + 2);
+                    b.write(*from, 0, now.data(), bytes);
+                    // The two rings run apart, so the main ring's write lands before a window whose copy reads it.
+                    if (beside) b.sync(), b.begin_beside();
+                    // Keeps the stream's ring thread from the slot while the device goes on.
+                    b.copy(*moved, 0, *busy, 0, much);
+                    b.copy(*dev, 0, *from, 0, bytes);
+                    b.copy(*next, 0, *dev, 0, bytes);
+                    b.copy(*back, r * bytes, *next, 0, bytes);
+                    b.wait(beside ? b.submit_beside() : b.submit());
+                    old += std::memcmp((const uint8_t*)back->host_ptr() + r * bytes, now.data(), bytes) != 0;
+                }
+                require(old == 0, std::to_string(old) + " of " + std::to_string(rounds) + " copies of " + std::to_string(bytes) + " bytes through the host ring " + (beside ? "beside" : "on the main stream") + " brought old bytes where the runtime's own copies pass a wait");
+            }
+            // Ends that overlap in one device buffer, moved up and down, by a part of the length and by one that does not divide it.
+            for (const size_t shift : {bytes / 4, bytes / 3})
+                for (const bool up : {true, false}) {
+                    std::vector<uint8_t> all = pattern(bytes + shift, 7), got(all.size());
+                    BufferPtr one = b.alloc(all.size(), Memory::device);
+                    b.write(*one, 0, all.data(), all.size());
+                    b.sync();
+                    const long before = fake.launches;
+                    b.copy(*one, up ? shift : 0, *one, up ? 0 : shift, bytes);
+                    b.sync();
+                    const long pieces = fake.launches - before;
+                    b.read(*one, 0, got.data(), got.size());
+                    std::memmove(all.data() + (up ? shift : 0), all.data() + (up ? 0 : shift), bytes);
+                    require(got == all && pieces == long((bytes + shift - 1) / shift), "a copy of " + std::to_string(bytes) + " bytes onto itself " + std::to_string(shift) + (up ? " up" : " down") + " moves them whole in kernels of pieces that do not overlap: " + std::to_string(pieces));
+                }
+        }
+        FakeApi::early_copies = false;
         auto core_p = make_core();
         GpuBackend<FakeApi>& core = *core_p;
         Backend& b = core;

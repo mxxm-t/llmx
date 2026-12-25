@@ -384,6 +384,52 @@ void refusals(Backend& g) {
     }
 }
 
+// Plain host memory copied to the card, on to another buffer there and back, and bytes written on the card saved: each round's bytes arrive, on an idle stream, behind each other and with the ring's thread busy.
+void plain_copies(Backend& g) {
+    g.ready_plain();
+    size_t old = 0;
+    for (const size_t bytes : {size_t(4096), size_t(65536), size_t(496640), size_t(4) << 20, size_t(32) << 20}) {
+        const size_t n = bytes / sizeof(float);
+        const int rounds = bytes > (size_t(4) << 20) ? 6 : 24;
+        auto landed = g.alloc(rounds * bytes, Memory::device), next = g.alloc(rounds * bytes, Memory::device), back = g.alloc(rounds * bytes, Memory::host), made = g.alloc(rounds * bytes, Memory::device), saved = g.alloc(rounds * bytes, Memory::host), busy = g.alloc(size_t(64) << 20, Memory::host);
+        BufferPtr from[2] = {g.alloc(bytes, Memory::host), g.alloc(bytes, Memory::host)};
+        std::vector<float> x(n), all(rounds * n), much((size_t(64) << 20) / sizeof(float), 1.0f);
+        int turn = 0;
+        for (const char* arm : {"idle", "behind", "busy thread"}) {
+            const bool idle = std::string(arm) != "behind", work = std::string(arm) == "busy thread";
+            const auto value = [&](int r, size_t i) { return float((size_t(turn * rounds + r + 1) * 8191 + i) & 0xffffff); };
+            g.sync();
+            for (int r = 0; r < rounds; ++r) {
+                for (size_t i = 0; i < n; ++i) x[i] = value(r, i);
+                if (work) g.write(*busy, 0, much.data(), much.size() * sizeof(float));
+                g.write(*from[r % 2], 0, x.data(), bytes);
+                g.copy(*landed, r * bytes, *from[r % 2], 0, bytes);
+                g.copy(*next, r * bytes, *landed, r * bytes, bytes);
+                g.copy(*back, r * bytes, *next, r * bytes, bytes);
+                g.write(*made, r * bytes, x.data(), bytes);
+                g.copy(*saved, r * bytes, *made, r * bytes, bytes);
+                const backend::Ticket t = g.submit();
+                if (idle) g.wait(t);
+            }
+            g.sync();
+            const std::pair<const char*, Buffer*> ends[] = {{"to the card", landed.get()}, {"on the card", next.get()}, {"back to the host", back.get()}, {"written on the card and saved", saved.get()}};
+            for (const auto& [end, at] : ends) {
+                g.read(*at, 0, all.data(), all.size() * sizeof(float));
+                size_t whole = 0, part = 0;
+                for (int r = 0; r < rounds; ++r) {
+                    size_t wrong = 0;
+                    for (size_t i = 0; i < n; ++i) wrong += all[r * n + i] != value(r, i);
+                    whole += wrong == n, part += wrong && wrong < n;
+                }
+                old += whole + part;
+                std::cout << "  plain copies: " << bytes << " B, " << arm << ", " << end << ": " << whole << " of " << rounds << " whole and " << part << " in part not the bytes written before them" << std::endl;
+            }
+            ++turn;
+        }
+    }
+    require(old == 0, "a copy from plain host memory brought bytes from before the last write");
+}
+
 // A product into pinned host memory, as the logits are, gives the bits of the same product into device memory, both written and added, for a generated row and a prompt's rows.
 // A copy between two host memories, as a tensor group's head copies its member logits into the rows every member wraps: enqueued behind queued work, it returns at once and holds the source's bytes once that work retires.
 void host_copies(Backend& g) {
@@ -12117,6 +12163,12 @@ int main(int argc, char** argv) {
             return failures ? 1 : 0;
         }
 #endif
+        // `plain_copies` runs only the check of copies from plain host memory.
+        if (argc > 1 && std::string(argv[1]) == "plain_copies") {
+            plain_copies(*g);
+            std::cout << (failures ? "backend-rocm plain_copies: FAIL\n" : "backend-rocm plain_copies: PASS\n");
+            return failures ? 1 : 0;
+        }
         // `host_copies` runs only the copies between host and device memory behind queued work.
         if (argc > 1 && std::string(argv[1]) == "host_copies") {
             host_copies(*rocm_backend(0));
@@ -12546,6 +12598,7 @@ int main(int argc, char** argv) {
         gated_attention_layers(*g, *c);
         host_output(*g);
         host_copies(*g);
+        plain_copies(*g);
 #if !defined(_WIN32)
         graph_waits(*g);
 #endif

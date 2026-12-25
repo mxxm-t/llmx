@@ -391,6 +391,32 @@ void cancelled(const gguf::GGUFModel& weights, const Make& one, const bpe::Token
         }
 }
 
+// The harness's own checks: a request whose first pass fails is refused by collect(), and two replies without a token are refused by same().
+void failure_refused(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, uint32_t vocab) {
+    const auto refused = [](const std::function<void()>& check) {
+        try {
+            check();
+        } catch (const std::runtime_error& e) {
+            return std::string(e.what());
+        }
+        return std::string();
+    };
+    const Req lone{prompt_of(11, 20, vocab), 8};
+    const std::vector<std::shared_ptr<Hooked>> devices = hooked(1, false);
+    auto model = on(weights, [&devices] { return std::vector<backend::BackendPtr>(devices.begin(), devices.end()); })(16 * kBlock, kUbatch);
+    server::Scheduler sched(*model, tok, kSeqs, 64, 1, false, 0, nullptr, 0, true, {});
+    const auto r = sched.submit(lone.prompt, params_of(lone));
+    devices.back()->hook = [] { throw std::runtime_error("injected"); };
+    std::thread runner([&] { sched.run(); });
+    const std::string why = refused([&] { collect(*r); });
+    sched.stop();
+    runner.join();
+    devices.back()->hook = nullptr;
+    require(r->finish() == "error" && r->error() == "injected", std::string("the planted request ended with ") + r->finish() + " " + r->error());
+    require(why.find("injected") != std::string::npos, "collect() took a request that failed: " + (why.empty() ? "no refusal" : why));
+    require(!refused([] { same(Reply{}, Reply{}, "two empty replies"); }).empty(), "same() took two replies without a token as equal");
+}
+
 // The last stage's twentieth submission throws, failing the pass it records: that pass's requests end with the error, and with passes in flight beside it the others run to their ends as alone.
 void failed(const gguf::GGUFModel& weights, const Make& one, const bpe::Tokenizer& tok, uint32_t vocab) {
     const size_t pool = 16 * kBlock;
@@ -663,6 +689,7 @@ void cases(const gguf::GGUFModel& weights, uint32_t vocab) {
     const bpe::Tokenizer tok(weights);
     const Make one = on(weights, [] { return cpus(1); });
     const auto split = [&weights](size_t stages) { return on(weights, [stages] { return cpus(stages); }); };
+    failure_refused(weights, tok, vocab);
     live_work(one, split, tok, vocab);
     // Passes in flight need a pipelined split, and one CPU runs one at a time.
     {

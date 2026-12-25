@@ -6507,7 +6507,7 @@ void boundary_is_not_a_history(const gguf::GGUFModel& mixed, Behind arm) {
     options.keep = true;
     options.read_wait = kDiskWait;
     // The other request and the follow-up count on a write, which the server waits 15 s for (kWaitBound).
-    options.wait = kDiskWait;
+    disk.wait_long(options, kDiskWait);
     options.idle = std::chrono::seconds(1);
     // At once, the turn's write is held at the store until the other request has asked for its room, so that request waits for it however fast the write would be.
     const auto hold = arm == Behind::at_once ? WriteHold::on(options) : nullptr;

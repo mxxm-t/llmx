@@ -799,7 +799,7 @@ void job_recalled(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, con
     options.idle = std::chrono::hours(1);
     options.read_wait = kDiskWait;
     // `kDiskWait` for the file of what the job read, where the server waits 15 s (kWaitBound): past it the other request takes that history's room and its rows are gone.
-    options.wait = kDiskWait;
+    disk.wait_long(options, kDiskWait);
     options.fault = [gate](const char* step) {
         std::unique_lock<std::mutex> lk(gate->m);
         if (std::string(step) == "write") gate->cv.wait(lk, [&] { return !gate->held; });

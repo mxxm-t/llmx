@@ -328,8 +328,9 @@ private:
     bool warm_ = false;            // a start's warm-up request (Scheduler::warm), which takes no id and leaves no request line or donor
     bool room_wait_ = false;       // waiting for a donor's write, or for room for a restore, before its admission (waits_for_room), since room_since_
     bool room_timed_out_ = false;  // that wait reached its bound, counted once
-    std::chrono::steady_clock::time_point room_until_{};   // the wait's bound: the scheduler's constant, or a write's remaining time at its measured rate (write_wait_ms), never lowered
+    std::chrono::steady_clock::time_point room_until_{};   // when the wait is looked at again, its end at the latest; worked out anew each round (Cache::waits_for_room)
     std::chrono::steady_clock::time_point room_since_{};
+    AwaitedCost room_cost_;        // the donor whose write it waits for and the most its rows cost to compute again meanwhile
     std::shared_ptr<Request> of_;
     uint64_t source_ = 0;          // the donor a job forked
 };
@@ -3480,7 +3481,7 @@ private:
     const bool timed_;
     const size_t host_cap_;               // the host tier's bytes at most
     const CompletionReport completion_;
-    const Clock::duration wait_bound_;    // the bound of a wait for a restore or a save while nothing better is measured: kWaitBound, or DiskOptions::wait in tests
+    const Clock::duration wait_bound_;    // the constant of a wait for a restore or a save: kWaitBound, or DiskOptions::wait in tests
     const std::optional<std::chrono::milliseconds> read_wait_;   // DiskOptions::read_wait
     const std::optional<double> recompute_row_ms_;   // DiskOptions::recompute_row_ms
     bool jobs_yield_ = false;             // this round a request waits for a job's seat or room, or could not grow, so no job continues (continues)

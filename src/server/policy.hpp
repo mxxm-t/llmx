@@ -398,12 +398,37 @@ inline bool reads_prompt(size_t generated, size_t cached, size_t history) { retu
 // Production read 9.9 GiB back in 10 s; the bound leaves a write of that size its time too.
 inline constexpr std::chrono::seconds kWaitBound{15};
 
-// How long a request waits for a donor's write to disk in all, `elapsed_ms` into its wait, before it takes the donor's room (step 8 of docs/CACHE-PLAN.md): the write's remaining bytes at its measured rate, half as long again and 2 s more.
-// Never longer than computing the rows again (`recompute_ms`); no rate, or no measure of recomputing, gives no bound, the caller keeping kWaitBound.
-inline double write_wait_ms(double remaining_bytes, double bytes_per_s, double elapsed_ms, double recompute_ms) {
-    if (bytes_per_s <= 0 || recompute_ms <= 0) return 0;
-    return std::min(std::max(0.0, elapsed_ms) + 1.5 * 1000.0 * std::max(0.0, remaining_bytes) / bytes_per_s + 2000.0, recompute_ms);
+// How long nothing may reach the disk before a request stops waiting for a donor's write: longer than the pauses of a disk that then goes on, measured up to 3.8 s.
+inline constexpr std::chrono::seconds kStandstill{5};
+// The part of a history's cost to wait on a disk that stands still: worth it where the disk goes on, and the conversation comes back, in more than one case of ten.
+inline constexpr double kStandstillPart = 0.1;
+
+// That time for a history that takes `recompute_ms` to compute again, never longer than that, and 0 where that is not measured (step 8 of docs/CACHE-PLAN.md).
+// At `bytes_per_s`, 0 where unknown, it leaves four chunks of `chunk_bytes` their time, and the last flush of `flush_bytes`, 0 before it, half as long again as writing them.
+inline double standstill_ms(double recompute_ms, double bytes_per_s, double chunk_bytes, double flush_bytes) {
+    if (recompute_ms <= 0) return 0;
+    double ms = std::max(1000.0 * (double)kStandstill.count(), kStandstillPart * recompute_ms);
+    if (bytes_per_s > 0) ms = std::max(ms, 1000.0 * std::max(4.0 * chunk_bytes, 1.5 * flush_bytes) / bytes_per_s);
+    return std::min(ms, recompute_ms);
 }
+
+// When a request's wait for a restore or a save ends, in ms from its begin: at `constant_ms`, and never later than computing the rows again takes where that is measured.
+// For a donor's write the store last moved at `moved_ms`: one in flight has `still_ms` from then, and one not yet begun the longer of that and the constant, from the wait's begin at the least.
+inline double room_wait_ms(double constant_ms, double recompute_ms, bool in_flight = false, double moved_ms = 0, double still_ms = 0) {
+    if (recompute_ms <= 0) return constant_ms;
+    return std::min(in_flight ? moved_ms + still_ms : std::max(0.0, moved_ms) + std::max(constant_ms, still_ms), recompute_ms);
+}
+
+// The most that computing the awaited donor's rows again took while a request waits, which caps the wait: files that land leave less to compute and never lower that cap, and another donor starts anew.
+struct AwaitedCost {
+    uint64_t donor = 0;   // 0 for room alone
+    double ms = 0;
+    double most(uint64_t d, double cost) {
+        ms = d == donor ? std::max(ms, cost) : cost;
+        donor = d;
+        return ms;
+    }
+};
 
 // A write in flight gives its own rate once it has run a second or written 256 MiB, so a server's first write is not left to the start's probe; 0 before that.
 inline double in_flight_rate(uint64_t bytes, double seconds) {

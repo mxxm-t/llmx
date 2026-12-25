@@ -582,6 +582,11 @@ struct DiskRoot {
         o.pace = pace;
         return o;
     }
+    // `o` with a wait of `wait` for a restore or a save that this runner's speed never ends: a tiny model computes its rows again in milliseconds, which caps the wait and how long a disk may stand still.
+    static void wait_long(server::DiskOptions& o, std::chrono::milliseconds wait) {
+        o.wait = wait;
+        o.recompute_row_ms = 10000.0;
+    }
     // The servers' directories under the root.
     std::vector<std::filesystem::path> servers() const {
         std::vector<std::filesystem::path> v;

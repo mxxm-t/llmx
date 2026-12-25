@@ -229,6 +229,13 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   After them raw texts, a 16k prompt, four chats and the server with four requests. A recording of 70 new texts, long ones and seven kinds of chats among them, is prepared for the limits frozen on 23 December.
 - **Gotchas:** a tensor group refuses the file at the load. The net reads the rows its history's prompts ran while the request kept its row of picks, so a prefix another request ran is not in its counts, nor are the replies between. A chat's next message takes its counts over where no other request has had their row since; else it has an empty set, and the net reads the rows it runs again and the new ones, as the figures above for new rows alone do. A reply read again after a pause ends its history as a prompt but is not asked again: a request keeps its first answer (`RowRun::answered`), while its picks count again as they do without the net.
 
+### A request waits for a donor's write no longer than it is worth (issues 2431 and 2432)
+
+- **Goal:** a request that needs the room of a history not yet on disk waits neither longer than computing that history again takes nor for a disk that stands still.
+- **Done:** `Cache::waits_for_room` works its end out anew each round through `room_wait_ms` and `standstill_ms` (step 8 of [CACHE-PLAN](CACHE-PLAN.md)): within the cost of the rows the next turn would compute again, a write is waited for until nothing has reached the disk for the longest of 5 s, a tenth of that cost and four chunks at the measured rate, a last flush 1.5 times its bytes, all from the store's last move. `cache-scenario` has the cheap history, the write and the flush that stand still, and flushes of 6 s that lose nothing; `disk-store` holds that a file's flush that ended counts as a move before its directory's.
+- **Left:** the gates, a timing of the waiting request's first token and of the history's next turn, and the hosted run. Lands after PR 2563, on which it stands, and PR 2511, whose tests give their waits `DiskOptions::wait` and then take `DiskRoot::wait_long`.
+- **Gotchas:** a tiny model's history costs milliseconds, so a test that needs the wait gives `DiskOptions::wait` and `recompute_row_ms` together (`DiskRoot::wait_long`).
+
 ### DeepSeek offload: what the tree has left (2026-12-22, on main with the tree)
 
 - **Goal:** DeepSeek-V4.1-Flash and other mixtures larger than their cards run fast from host memory and disk on any machine, prompt and reply alike ([MoE offload](MOE-OFFLOAD.md)).

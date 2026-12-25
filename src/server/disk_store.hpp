@@ -215,15 +215,18 @@ public:
     // The bytes a second the store has written of late, flushed: the start's probe, then each entry written, half and half; 0 where the probe failed.
     double write_rate() const { return rate_.load(); }
 
-    // The write in flight: the payload bytes it has handed to the file and the seconds since it began; zeros with none.
-    std::pair<uint64_t, double> write_progress() const {
-        const int64_t began = put_began_.load();
-        if (!began) return {0, 0.0};
-        const auto since = std::chrono::steady_clock::now().time_since_epoch() - std::chrono::steady_clock::duration(began);
-        return {put_bytes_.load(), std::chrono::duration<double>(since).count()};
+    // The write in flight: whether it has begun, the payload bytes it has handed to the file, the seconds it took for them, and whether only its header and last flush are left.
+    struct Progress {
+        bool begun = false, flushing = false;
+        uint64_t wrote = 0;
+        double seconds = 0;
+    };
+    Progress write_progress() const {
+        std::lock_guard<std::mutex> lk(m_);
+        return put_;
     }
 
-    // When a write was last queued or the I/O thread last had nothing in hand, and whether it is at work now, in calls to the disk that no cancel cuts short.
+    // When the store last moved, a write queued, a chunk written or read, a file flushed or the I/O thread with nothing in hand, and whether that thread is at work now, in calls to the disk that no cancel cuts short.
     std::pair<std::chrono::steady_clock::time_point, bool> write_moved() const {
         std::lock_guard<std::mutex> lk(m_);
         return {moved_, working_};
@@ -757,12 +760,19 @@ private:
         const auto tmp = path(j.key, ".tmp");
         std::vector<uint32_t> crcs(chunk_count);
         const auto began = std::chrono::steady_clock::now();
-        put_bytes_.store(0);
-        put_began_.store(began.time_since_epoch().count());
+        const auto progress = [&](const Progress& p) {
+            std::lock_guard<std::mutex> lk(m_);
+            put_ = p;
+            moved_ = std::chrono::steady_clock::now();
+        };
+        progress({true, false, 0, 0.0});
         struct Ended {
-            std::atomic<int64_t>& began;
-            ~Ended() { began.store(0); }
-        } ended{put_began_};
+            DiskStore& store;
+            ~Ended() {
+                std::lock_guard<std::mutex> lk(store.m_);
+                store.put_ = {};
+            }
+        } ended{*this};
         try {
             format::FileWriter w(tmp.u8string(), direct_);
             for (uint64_t c = 0; c < chunk_count; ++c) {
@@ -773,7 +783,7 @@ private:
                 std::memset(staging_.data() + n, 0, padded - n);
                 crcs[c] = core::crc32c(0, staging_.data(), n);
                 w.write(head + c * kChunk, staging_.data(), padded);
-                put_bytes_.fetch_add(n);
+                progress({true, false, c * kChunk + n, std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count()});
                 serve_reads();
                 if (options_.pace.count()) {
                     std::unique_lock<std::mutex> lk(m_);
@@ -782,6 +792,7 @@ private:
                     working_ = true;
                 }
             }
+            progress({true, true, payload, write_progress().seconds});
             core::HostPages h(head);
             std::memset(h.data(), 0, head);
             uint8_t* p = h.data();
@@ -805,6 +816,8 @@ private:
             w.write(0, p, head);
             if (options_.fault) options_.fault("sync");
             w.sync();
+            // The disk got on: its directory's flush, the next, is given a time of its own.
+            progress({true, true, payload, write_progress().seconds});
             w.close();
             if (j.cancelled) throw std::runtime_error("cancelled");
             std::filesystem::rename(tmp, path(j.key, ".kv"));
@@ -814,6 +827,7 @@ private:
             error = e.what();
             return false;
         }
+        if (options_.fault) options_.fault("sync-directory");
         core::sync_directory(dir_);
         const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
         if (took > 0 && !options_.pace.count()) rate_.store(rate_.load() > 0 ? 0.5 * rate_.load() + 0.5 * (double)total / took : (double)total / took);
@@ -859,8 +873,9 @@ private:
                     if (r->read(h->size + c * kChunk, staging_.data(), padded) < n) return "an entry shorter than its header says";
                     if (core::crc32c(0, staging_.data(), n) != h->crcs[c]) return "an entry that fails its checksum";
                     stream(j, c * kChunk, staging_.data(), n, true);
+                    std::unique_lock<std::mutex> lk(m_);
+                    moved_ = std::chrono::steady_clock::now();
                     if (options_.pace.count()) {
-                        std::unique_lock<std::mutex> lk(m_);
                         cv_.wait_for(lk, options_.pace, [&] { return stopping_; });
                     }
                 }
@@ -977,9 +992,8 @@ private:
 
     Options options_;
     std::atomic<double> rate_{0};
-    std::atomic<uint64_t> put_bytes_{0};   // the write in flight's payload bytes handed to its file (write_progress)
-    std::atomic<int64_t> put_began_{0};    // when it began, in steady clock ticks; 0 with none
-    std::chrono::steady_clock::time_point moved_{};   // when a write was last queued or the I/O thread last had nothing in hand (write_moved); under m_, as the next
+    Progress put_;                         // the write in flight's (write_progress); under m_, as the next two
+    std::chrono::steady_clock::time_point moved_{};   // when the store last moved (write_moved)
     bool working_ = false;                 // whether the I/O thread has a job or a sweep in hand, not between them or in a pause
     std::array<uint8_t, 32> identity_;
     std::filesystem::path dir_;

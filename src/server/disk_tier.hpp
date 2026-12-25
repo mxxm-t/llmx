@@ -82,7 +82,7 @@ struct DiskOptions {
     std::optional<BuildFacts> build;     // the build's facts in place of build_facts(), for tests
     bool adopt_proved = false;           // adopt another build's entries unproved and prove each at its first use (--disk-cache-adopt proved)
     std::chrono::milliseconds idle{kDiskIdle};   // how long nothing runs before the idle writes start, shorter in tests
-    std::optional<std::chrono::milliseconds> wait;   // the bound of a wait for a restore or a save, kWaitBound where none is given, shorter in tests
+    std::optional<std::chrono::milliseconds> wait;   // for tests, the constant of a wait for a restore or a save in place of kWaitBound; what the rows cost to compute (recompute_row_ms) still caps it
     std::optional<std::chrono::milliseconds> read_wait;   // a read's bound in place of the time its rows take to compute, for tests a slow runner must not time out
     std::optional<double> recompute_row_ms;   // a row's time to compute in place of the measured prompt rate where it caps a wait for a save, for tests
     std::function<bool(const char* step)> fault;   // DiskStore::Options::fault, for tests
@@ -602,31 +602,31 @@ public:
         return store_ ? store_->write_rate() : 0.0;
     }
 
-    // The write in flight, whichever history's: its file's bytes, those written and the seconds since it began; zeros with none. The store takes one write at a time, so any other waits for this one's end.
+    // The write in flight, whichever history's: its file's bytes, 0 with none, how far it is, and when the store last moved, whatever is in flight. The store takes one write at a time, so any other waits for this one's end.
     struct Flight {
-        uint64_t bytes = 0, wrote = 0;
-        double seconds = 0;
+        uint64_t bytes = 0;
+        DiskStore::Progress progress;
+        std::chrono::steady_clock::time_point moved{};
     };
     Flight in_flight() const {
         std::lock_guard<std::mutex> lk(m_);
-        if (!store_ || !key_) return {};
-        const auto [wrote, seconds] = store_->write_progress();
-        return {pending_.bytes, wrote, seconds};
+        if (!store_) return {};
+        return {key_ ? pending_.bytes : 0, key_ ? store_->write_progress() : DiskStore::Progress{}, store_->write_moved().first};
     }
-    // The store's write_moved: when its I/O thread last had nothing in hand, and whether it is at work now.
+    // The store's write_moved: when it last moved, and whether its I/O thread is at work now.
     std::pair<std::chrono::steady_clock::time_point, bool> write_moved() const {
         std::lock_guard<std::mutex> lk(m_);
         return store_ ? store_->write_moved() : std::pair<std::chrono::steady_clock::time_point, bool>{};
     }
 
-    // The write in flight, if it is a file of history `d` in blocks of `block` tokens: its payload bytes written and the seconds since it began; zeros otherwise.
+    // Whether the write in flight has begun and is a file of history `d` in blocks of `block` tokens.
     // The file's last block must be the history's too, the digests being a chain: histories that share a start, from the root below a file at row 0 up, share digests below the file's end.
-    std::pair<uint64_t, double> writing_of(const std::vector<std::string>& d, size_t block) const {
+    bool writing_of(const std::vector<std::string>& d, size_t block) const {
         std::lock_guard<std::mutex> lk(m_);
         const size_t at = pending_.first / block, n = pending_.ends.size();
-        if (!store_ || !key_ || at >= d.size() || d[at] != pending_.below) return {0, 0.0};
-        if (n && (at + n >= d.size() || d[at + n] != pending_.ends.back())) return {0, 0.0};
-        return store_->write_progress();
+        if (!store_ || !key_ || at >= d.size() || d[at] != pending_.below) return false;
+        if (n && (at + n >= d.size() || d[at + n] != pending_.ends.back())) return false;
+        return store_->write_progress().begun;
     }
 
     // Whether what servers before left is in the index (adopt has taken it), or the store's start failed.

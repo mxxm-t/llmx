@@ -1393,14 +1393,23 @@ void rounds_by_hand() {
 // The logits rows by hand: runs follow the newest and wrap to row 0, come back oldest first, and a run given back early waits for the ones before it.
 // A wait for a write by hand, and a request read as a prompt's or a reply's.
 void waits_by_hand() {
-    // A wait for a donor's write (server::write_wait_ms): the time waited, then the remaining bytes at the measured rate, half as long again and 2 s more, never past recomputing, and nothing to go by with no rate.
-    require(server::write_wait_ms(1e9, 0, 0, 1e9) == 0 && server::write_wait_ms(1e9, 1e9, 0, 0) == 0, "a write's wait was bounded with no rate or no measure of recomputing");
-    require(server::write_wait_ms(1e9, 1e9, 0, 1e9) == 3500 && server::write_wait_ms(0, 1e9, 0, 1e9) == 2000 && server::write_wait_ms(-5, 1e9, 0, 1e9) == 2000,
-            "a write's wait was not 1.5 times its remaining time at the rate and 2 s more");
-    require(server::write_wait_ms(1e9, 1e9, 12000, 1e9) == 15500 && server::write_wait_ms(1e9, 1e9, -1, 1e9) == 3500, "a write's wait did not count the time already waited");
-    require(server::write_wait_ms(10e9, 0.5e9, 0, 1e9) == 32000 && server::write_wait_ms(10e9, 0.5e9, 0, 20000) == 20000 && server::write_wait_ms(1e9, 1e9, 0, 60000) == 3500 &&
-                server::write_wait_ms(1e9, 1e9, 19000, 20000) == 20000,
-            "a write's wait was longer than recomputing the rows, or capped below its time");
+    // How long nothing may reach the disk (server::standstill_ms): the longest of 5 s, a tenth of computing the rows again, four chunks at the rate and 1.5 times the last flush's bytes, never past computing them.
+    require(server::standstill_ms(0, 1e9, 4e6, 0) == 0, "a standstill was bounded with no measure of recomputing");
+    require(server::standstill_ms(1000, 0, 4e6, 0) == 1000 && server::standstill_ms(20000, 0, 4e6, 0) == 5000 && server::standstill_ms(80000, 1e9, 4e6, 0) == 8000,
+            "a standstill was not 5 s or a tenth of recomputing the rows, or was longer than recomputing them");
+    require(server::standstill_ms(80000, 1e6, 4e6, 0) == 16000 && server::standstill_ms(10000, 1e6, 4e6, 0) == 10000, "a slow disk's standstill was not four chunks at its rate, or longer than recomputing the rows");
+    require(server::standstill_ms(80000, 1e9, 4e6, 20e9) == 30000 && server::standstill_ms(20000, 1e9, 4e6, 20e9) == 20000 && server::standstill_ms(80000, 0, 4e6, 20e9) == 8000,
+            "a last flush had not half as long again as its bytes take at the rate, or longer than recomputing the rows");
+    // When the wait ends (server::room_wait_ms): at the constant or by the cost for room alone; for a write in flight a standstill after the store last moved, however long ago; for one not begun not before the constant.
+    require(server::room_wait_ms(15000, 0, true, 0, 0) == 15000 && server::room_wait_ms(15000, 1000) == 1000 && server::room_wait_ms(15000, 60000) == 15000, "a wait for room was not the constant, or longer than recomputing the rows");
+    require(server::room_wait_ms(15000, 60000, true, 7000, 6000) == 13000 && server::room_wait_ms(15000, 60000, true, 58000, 6000) == 60000 && server::room_wait_ms(15000, 60000, true, -60000, 6000) == -54000,
+            "a wait for a write in flight did not end a standstill after the store last moved, or outlasted recomputing the rows");
+    require(server::room_wait_ms(15000, 60000, false, -60000, 6000) == 15000 && server::room_wait_ms(15000, 60000, false, 7000, 6000) == 22000 && server::room_wait_ms(15000, 200000, false, 0, 20000) == 20000,
+            "a wait for a write not yet begun did not last the constant from the wait's begin or the store's last move");
+    // The cap of a wait (server::AwaitedCost): the most the awaited donor's rows cost while files of it land, and another donor's cost, higher or lower, from the start.
+    server::AwaitedCost awaited;
+    require(awaited.most(7, 60000) == 60000 && awaited.most(7, 20000) == 60000 && awaited.most(7, 70000) == 70000, "files that landed lowered the cap of a wait for their donor's write");
+    require(awaited.most(8, 1000) == 1000 && awaited.most(7, 20000) == 20000 && awaited.most(0, 30000) == 30000, "a wait for another donor's write kept the cap of the one before");
     // The write in flight's own rate (server::in_flight_rate): none before a second or 256 MiB, then its bytes over its time.
     require(server::in_flight_rate(100 << 20, 0.5) == 0 && server::in_flight_rate(0, 0) == 0 && server::in_flight_rate(uint64_t(512) << 20, 0) == 0 &&
                 server::in_flight_rate(100 << 20, 2.0) == double(50 << 20) && server::in_flight_rate(uint64_t(512) << 20, 0.5) == double(uint64_t(1) << 30) && server::in_flight_rate(0, 3.0) == 0,

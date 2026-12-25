@@ -477,7 +477,7 @@ void production(const Make& make, const bpe::Tokenizer& tok, uint32_t v, const s
     // A read is waited for whatever this runner computes a row in, so a slow runner computes no row a read gives; the bound itself is disk_read_bound's case in server-resume.
     options.read_wait = kDiskWait;
     // So is a write, for a time only one that never ends reaches: a loaded disk held one past the constant's 15 s (issue 2131), and the constant's bound is slow_write_wait's case.
-    options.wait = kDiskWait;
+    disk.wait_long(options, kDiskWait);
     auto model = make(kPool, 64);
     const bool state = model->keeps_state();
     // A host tier a byte short of the copy of any history, which host memory takes in whole slabs: the disk is every donor's only save, as it is a long chat's on production.
@@ -943,7 +943,7 @@ void unwritten_donor(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, 
     // The third takes both others' room. A history this small takes a file of 2 MiB, one of header and one of blocks (DiskStore::file_bytes).
     server::DiskOptions options = disk.options(uint64_t(refused ? 1 : 3) << 20);
     options.idle = std::chrono::hours(1);
-    options.wait = kDiskWait;
+    disk.wait_long(options, kDiskWait);
     server::Scheduler sched(*model, tok, 4, 64, 0, false, model->host_bytes(kBlock) - 1, nullptr, 0, true, options);
     std::thread runner([&] { sched.run(); });
     const auto written = [](const Stats& s) { return s.moves[(size_t)server::Move::write_whole]; };
@@ -1204,7 +1204,7 @@ void beyond_the_host_tier(const Make& make, const bpe::Tokenizer& tok, uint32_t 
     options.keep = true;
     options.idle = written ? std::chrono::milliseconds(0) : std::chrono::milliseconds(std::chrono::hours(1));
     options.read_wait = kDiskWait;
-    options.wait = kDiskWait;
+    disk.wait_long(options, kDiskWait);
     const Req turn{prompt_of(41, 700, v), 20}, other{prompt_of(42, 500, v), 20};
     auto model = make(1024, 64);
     // The tier is a byte short of one slab, the least a copy takes, so no history has a place in it.
@@ -1332,7 +1332,7 @@ void last_block(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, uint3
     options.keep = true;
     options.idle = std::chrono::hours(1);
     options.read_wait = kDiskWait;
-    options.wait = kDiskWait;
+    disk.wait_long(options, kDiskWait);
     options.fault = [gate](const char* step) {
         std::unique_lock<std::mutex> lk(gate->m);
         if (std::string(step) == "write") gate->cv.wait(lk, [&] { return !gate->writes; });

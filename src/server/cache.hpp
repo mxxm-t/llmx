@@ -617,7 +617,7 @@ public:
             bool room = true;
             const uint64_t id = host_[h].id;
             if (promote(active, h, r->job_, &room, r)) return true;
-            if (!room && !r->job_ && waits_for_room(*r, tokens, what)) return std::nullopt;
+            if (!room && !r->job_ && waits_for_room(*r, tokens, tokens, 0, what)) return std::nullopt;
             skip.push_back(id);
             return false;
         };
@@ -705,17 +705,11 @@ public:
         if (g < donors_.size()) {
             const Donor& v = donors_[g];
             const size_t n = copy_length(v);
-            // While a write is in flight: what the donor lacks on disk, less what its own file has written or with what another history's file still lacks, which goes first (issue 2419).
-            // The rate is that write's own once measured, else the store's.
-            const std::vector<std::string> dv = digests(v);
-            // Asked once and first: only this thread starts writes, so an own write that ends in between leaves no write in flight and raises nothing.
-            const bool mine = writing(v);
+            // What its next turn computes again if it goes now: the rows past those the disk gives back, on a model that keeps a state past the last one there.
+            const size_t again = n - std::min(n, disk_->index().path(digests(v), model_.kv_block_tokens(), n, model_.keeps_state()).length);
+            // Whichever history's write is in flight, this one's comes after it (issue 2419), so the wait goes by whether the store gets on.
             const DiskTier::Flight f = disk_->in_flight();
-            const double ahead = mine ? 0 : std::max(0.0, (double)f.bytes - (double)f.wrote);
-            const double lacks = (double)disk_->unwritten(dv, model_.kv_block_tokens(), n, model_.keeps_state(), true) - (mine ? (double)f.wrote : 0);
-            const double remaining = ahead + std::max(0.0, lacks);
-            const double own = in_flight_rate(f.wrote, f.seconds), rate = f.seconds <= 0 ? 0 : own > 0 ? own : disk_->write_rate();
-            if (waits_for_room(*r, n, "a donor's write to disk", remaining, rate)) {
+            if (waits_for_room(*r, n, again, v.id, "a donor's write to disk", &f)) {
                 // The disk round makes the awaited donor's write whole pieces once, not every round, and asks once more for a donor it had done with, whose file may have left the disk since (turn_tried_).
                 if (awaited_ != v.id) {
                     disk_wake_ = true;
@@ -1475,21 +1469,37 @@ private:
     bool flush_one(std::vector<uint64_t>& tried, bool beyond = false);
     void restore_later(const std::vector<uint32_t>& tokens, size_t n);
     // Whether request r waits this round for `what`, a restore or a save of `n` tokens its admission needs, said once and counted; under the lock.
-    // The bound is the scheduler's constant, raised each round for a save of `remaining` bytes (0 or more) being written at `rate` bytes a second to the write's time (write_wait_ms), never lowered.
-    bool waits_for_room(Request& r, size_t n, const char* what, double remaining = -1, double rate = 0) {
-        const auto now = std::chrono::steady_clock::now();
+    // Without it `again` rows are computed again; its end (policy.hpp, room_wait_ms) is worked out anew each round, for a save, donor `donor`'s, from the disk's `write`.
+    bool waits_for_room(Request& r, size_t n, size_t again, uint64_t donor, const char* what, const DiskTier::Flight* write = nullptr) {
+        const auto now = Clock::now();
+        const auto ms = [](Clock::duration d) { return std::chrono::duration<double, std::milli>(d).count(); };
         if (!r.room_wait_) {
             r.room_wait_ = true;
             r.room_since_ = now;
-            r.room_until_ = now + wait_bound_;
+            r.room_cost_ = {};
             std::fprintf(stderr, "server: cache: a request waits for %s of %zu tokens before it is admitted\n", what, n);
         }
-        if (remaining >= 0 && rate > 0) {
-            const double ms = write_wait_ms(remaining, rate, std::chrono::duration<double, std::milli>(now - r.room_since_).count(), recompute_row_ms_.value_or(prompt_ms_row_) * (double)n);
-            r.room_until_ = std::max(r.room_until_, r.room_since_ + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double, std::milli>(ms)));
+        const double cost = recompute_row_ms_.value_or(prompt_ms_row_) * (double)again, constant = ms(wait_bound_), waited = ms(now - r.room_since_);
+        const double most = r.room_cost_.most(donor, cost);
+        double still = 0, end = room_wait_ms(constant, most);
+        if (write) {
+            // The slower of the write's own rate and the store's, flushed: a write through the file cache shows its disk only in the flush.
+            const double own = in_flight_rate(write->progress.wrote, write->progress.seconds), flushed = disk_->write_rate(), rate = own > 0 && flushed > 0 ? std::min(own, flushed) : std::max(own, flushed);
+            // By what is still missing, not the most it was: a disk that stands still is given less time where little is left to lose.
+            still = standstill_ms(cost, rate, (double)DiskStore::kChunk, write->progress.flushing ? (double)write->bytes : 0.0);
+            end = room_wait_ms(constant, most, write->progress.begun, ms(write->moved - r.room_since_), still);
         }
-        if (now < r.room_until_) return true;
-        if (!r.room_timed_out_) ++room_wait_timeouts_;
+        if (waited < end) {
+            // Looked at again within a standstill, as a write that begins and stops meanwhile wakes no round.
+            const double look = still > 0 ? std::min(end, waited + still) : end;
+            r.room_until_ = r.room_since_ + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double, std::milli>(look));
+            return true;
+        }
+        if (!r.room_timed_out_) {
+            ++room_wait_timeouts_;
+            std::fprintf(stderr, "server: cache: a request goes on without %s after %.1f s: %s\n", what, waited / 1000,
+                         cost > 0 && waited >= most ? "computing the rows again takes no longer" : write && write->progress.begun ? "nothing reaches the disk" : "the wait's bound");
+        }
         r.room_timed_out_ = true;
         return false;
     }
@@ -1926,7 +1936,7 @@ private:
     const size_t max_seqs_;               // the requests and jobs active at once at most
     const size_t host_cap_;               // the host tier's bytes at most
     const size_t limit_;                  // the tokens a request may hold (request_limit)
-    const Clock::duration wait_bound_;    // the bound of a wait for a restore or a save while nothing better is measured: kWaitBound, or DiskOptions::wait in tests
+    const Clock::duration wait_bound_;    // the constant of a wait for a restore or a save: kWaitBound, or DiskOptions::wait in tests
     const std::optional<std::chrono::milliseconds> read_wait_;   // DiskOptions::read_wait
     const std::optional<double> recompute_row_ms_;   // DiskOptions::recompute_row_ms
     const Clock::time_point epoch_;       // the server's start, which the scheduler's clocks count from
@@ -2229,7 +2239,7 @@ inline Cache::Rank Cache::rank(const Boundary& b) const {
 }
 
 // Whether donor d's write to disk is in flight, which pins it: the donor count and room take it last (A19).
-inline bool Cache::writing(const Donor& d) const { return disk_ && disk_->writing_of(digests(d), model_.kv_block_tokens()).second > 0; }
+inline bool Cache::writing(const Donor& d) const { return disk_ && disk_->writing_of(digests(d), model_.kv_block_tokens()); }
 
 // donors_ in rank order, least worth first, a donor matched by another waiting request behind idle donors, and one whose write is in flight last; make_room takes its victims in this order.
 inline std::vector<size_t> Cache::ranked() const {

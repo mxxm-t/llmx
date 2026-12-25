@@ -2231,6 +2231,54 @@ std::shared_ptr<backend::Device> fake_device(Failure failure) {
     return dev;
 }
 
+// A buffer whose bind or map fails while a tagged batch's close holds the frees gives its memory back only once the hold ends.
+std::atomic<bool> frees_stand_held{false}, failed_call{false}, freed_in_hold{false};
+VKAPI_ATTR VkResult VKAPI_CALL bind_in_hold(VkDevice d, VkBuffer b, VkDeviceMemory m, VkDeviceSize at) {
+    const VkResult r = bind_memory(d, b, m, at);
+    if (r != VK_SUCCESS) failed_call = true;
+    return r;
+}
+VKAPI_ATTR VkResult VKAPI_CALL map_in_hold(VkDevice d, VkDeviceMemory m, VkDeviceSize at, VkDeviceSize bytes, VkMemoryMapFlags flags, void** out) {
+    const VkResult r = map_memory(d, m, at, bytes, flags, out);
+    if (r != VK_SUCCESS) failed_call = true;
+    return r;
+}
+VKAPI_ATTR void VKAPI_CALL free_in_hold(VkDevice d, VkDeviceMemory m, const VkAllocationCallbacks* a) {
+    if (frees_stand_held) freed_in_hold = true;
+    free_memory(d, m, a);
+}
+int failed_construction_checks() {
+    int failures = 0;
+    for (const Failure failure : {Failure::bind, Failure::map}) {
+        calls = Calls{};
+        calls.failure = failure;
+        auto dev = fake_device(failure);
+        dev->fn.vkBindBufferMemory = bind_in_hold;
+        dev->fn.vkMapMemory = map_in_hold;
+        dev->fn.vkFreeMemory = free_in_hold;
+        failed_call = freed_in_hold = false;
+        frees_stand_held = true;
+        dev->hold_frees(true);
+        bool threw = false;
+        std::thread make([&] {
+            try { backend::VulkanBuffer buffer(dev, 64, true); } catch (const std::exception&) { threw = true; }
+        });
+        // A construction that fails earlier waits for this hold and one that succeeds never fails, so the wait has its own end.
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (!failed_call && std::chrono::steady_clock::now() < until) std::this_thread::yield();
+        const bool reached = failed_call;
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        frees_stand_held = false;
+        dev->hold_frees(false);
+        make.join();
+        const bool ok = reached && threw && !freed_in_hold && !calls.buffers && !calls.memory && !calls.maps && !calls.bad_release;
+        std::cout << "failed_construction=" << int(failure) << " reached=" << reached << " threw=" << threw << " freed_in_hold=" << freed_in_hold
+                  << " live_memory=" << calls.memory << (ok ? " PASS\n" : " FAIL\n");
+        failures += !ok;
+    }
+    return failures;
+}
+
 int allocation_error_checks() {
     int failures = 0;
     for (const Failure failure : {Failure::allocate_device, Failure::allocate_host}) {
@@ -3293,6 +3341,8 @@ int main(int argc, char** argv) {
         }
         ++cases;
         if (calls.buffers || calls.memory || calls.maps || calls.bad_release) ++failures;
+        failures += failed_construction_checks();
+        cases += 2;
         failures += device_need_checks();
         failures += queue_plan_checks();
         cases += 14;

@@ -780,8 +780,11 @@ public:
             Came unkept, *came = &unkept;
             if (e >= L.frame.size()) continue;
             if (std::vector<Slot>& slot = pools_[L.pool].slots; s < slot.size()) {
-                // The slot a close's pull leaves goes empty.
-                if (const uint32_t from = pairs[2 * p + 1] & ~kInSlot; stays && from < slot.size() && slot[from].layer == layer && slot[from].expert == e) unseat(slot[from]), slot[from].expert = kNoExpert;
+                // The slot a close's pull leaves goes empty, also where a pass's rows were given it since, whose undo then does not put the expert back.
+                if (const uint32_t from = pairs[2 * p + 1] & ~kInSlot; stays && from < slot.size()) {
+                    if (slot[from].layer == layer && slot[from].expert == e) unseat(slot[from]), slot[from].expert = kNoExpert;
+                    slot[from].passed |= slot[from].wiped > wave.serial;
+                }
                 Slot& S = slot[s];
                 unseat(S);
                 if (backs && S.expert != kNoExpert) taken_.push_back({p, S.layer, S.expert});
@@ -1745,7 +1748,7 @@ private:
         bool seated = false;
         uint64_t moved = 0;  // the pool's serial at its last lend or return
         uint64_t wiped = 0;  // the pool's serial as it last went to a pass's rows (lend_room), before which no wave's expert is still there
-        bool passed = false;  // such a wave took it since
+        bool passed = false;  // such a wave took it since, or the expert it held
         Came came = Came::load;
     };
     struct Pool {

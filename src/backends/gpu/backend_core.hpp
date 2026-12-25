@@ -387,8 +387,8 @@ struct Graves {
     std::mutex m;
     std::condition_variable wake;
     std::vector<Drop> held;                                         // the ticket that covers the drop, the memory and its tracked device bytes
-    size_t freeing = 0;                                             // graves the thread has taken and not yet freed
-    size_t live_device = 0, peak_device = 0;                        // live and peak non-side-copy device bytes, so repacks preserve dropped pass-arena headroom
+    size_t freeing = 0, freeing_bytes = 0;                          // graves the thread has taken and not yet freed, and their tracked bytes
+    size_t live_device = 0, peak_device = 0;                        // live non-side-copy device bytes and the most needed at once (made), so repacks preserve dropped pass-arena headroom
     const TicketLedger* tickets = nullptr;                          // null once the backend has drained its stream, when a drop frees at once
     typename Api::Stream stream = nullptr;                                   // the backend's stream, null once it is drained
     typename Api::Stream beside = nullptr;                                   // its beside stream once made, whose copies a drop also waits for
@@ -429,6 +429,7 @@ struct Graves {
                 continue;
             }
             freeing = ready.size();
+            for (const Drop& r : ready) freeing_bytes += r.bytes;
             const std::function<void(Ticket)> w = stream ? await : nullptr;
             const typename Api::Stream b = beside;
             const bool defer = tickets && !stop;   // a drained or ending backend waits for the builds instead
@@ -454,9 +455,19 @@ struct Graves {
                 held.push_back(r);
             }
             live_device = live_device > freed ? live_device - freed : 0;
-            freeing = 0;
+            freeing = 0, freeing_bytes = 0;
             wake.notify_all();
         }
+    }
+    // Counts a fresh device allocation. The peak leaves out what settle() would give back, so it does not grow with how long the device takes to free dropped rows.
+    void made(size_t bytes) {
+        std::lock_guard<std::mutex> lock(m);
+        live_device = size_add(live_device, bytes);
+        const Ticket last = tickets ? tickets->last() : ~Ticket(0);
+        size_t back = freeing_bytes;
+        for (const Drop& g : held)
+            if (g.ticket <= last) back += g.bytes;
+        peak_device = std::max(peak_device, live_device > back ? live_device - back : 0);
     }
     // A ticket was recorded: the graves it covers are ready for the thread.
     void recorded() {
@@ -479,9 +490,11 @@ struct Graves {
         const Ticket last = tickets ? tickets->last() : ~Ticket(0);
         return std::any_of(held.begin(), held.end(), [&](const Drop& g) { return g.ticket > last; });
     }
+    // What the peak needs beside the live bytes. Memory just being freed counts as gone, since a reading of the device's free memory may hold it already.
     size_t peak_drop() {
         std::lock_guard<std::mutex> lock(m);
-        return peak_device > live_device ? peak_device - live_device : 0;
+        const size_t live = live_device > freeing_bytes ? live_device - freeing_bytes : 0;
+        return peak_device > live ? peak_device - live : 0;
     }
 };
 
@@ -516,10 +529,8 @@ public:
         if (host) Api::check(Api::host_device_pointer(&device_, p_), "host_device_pointer");
         if constexpr (Api::seen_args) graves_->seen.add(device_, words);
         if (!host && tracked) {
-            std::lock_guard<std::mutex> lock(graves_->m);
             tracked_ = tracked;
-            graves_->live_device = size_add(graves_->live_device, tracked_);
-            graves_->peak_device = std::max(graves_->peak_device, graves_->live_device);
+            graves_->made(tracked_);
         }
     }
     // A view of memory register_host holds a count of.
@@ -1014,6 +1025,10 @@ public:
     // The recorded graves are freed first, so a reading after sync() counts dropped memory as free.
     std::optional<size_t> memory_available() const override {
         graves_->settle();
+        return memory_free();
+    }
+    // The device's free memory as it is, without waiting for dropped memory.
+    std::optional<size_t> memory_free() const {
         size_t free = 0, total = 0;
         if (Api::set_device(dev_.index) != Api::kSuccess || Api::mem_info(&free, &total) != Api::kSuccess) return std::nullopt;
         return free;
@@ -1110,15 +1125,10 @@ public:
             return true;
         }
         const size_t extra = repack_extra_bytes(id, nin, rows, b.size());
-        if (repack_budget_ != SIZE_MAX) {
-            const size_t peak = repack_peak_bytes(id, nin, rows, b.size());
-            const std::optional<size_t> free = memory_available();
-            const size_t keep = size_add(memory_kept(free.value_or(0)), graves_->peak_drop());
-            if (free && *free < size_add(peak, keep)) {
-                repack_used_ = repack_used_ > extra ? repack_used_ - extra : 0;
-                const Fallback fb = (id == kCopyBF16 || id == kCopyQ8T) ? Fallback::copy_memory : Fallback::repack_memory;
-                return fell_back(fb, [&] { return std::to_string(rows) + " x " + std::to_string(nin) + " matrix keeps generic layout: no headroom above reserved pass memory"; }), false;
-            }
+        if (!headroom(repack_peak_bytes(id, nin, rows, b.size()))) {
+            repack_used_ = repack_used_ > extra ? repack_used_ - extra : 0;
+            const Fallback fb = (id == kCopyBF16 || id == kCopyQ8T) ? Fallback::copy_memory : Fallback::repack_memory;
+            return fell_back(fb, [&] { return std::to_string(rows) + " x " + std::to_string(nin) + " matrix keeps generic layout: no headroom above reserved pass memory"; }), false;
         }
         auto refund = [&](bool ok) {
             if (!ok) repack_used_ = repack_used_ > extra ? repack_used_ - extra : 0;
@@ -1140,7 +1150,16 @@ public:
         launch(rule, pack, (unsigned)((n * kblocks + kThreads - 1) / kThreads), 1, Args((const unsigned*)b.data(), (unsigned*)f.data(), n, kblocks));
         b.swap_memory(f);
         b.layout = id;
+        fresh.reset();
+        record();   // the ticket the file's rows are freed behind
         return true;
+    }
+    // Whether the device has `peak` bytes beside what a pass keeps, always so for a load without a repack budget.
+    bool headroom(size_t peak) {
+        if (repack_budget_ == SIZE_MAX) return true;
+        const auto fits = [&](const std::optional<size_t>& free) { return !free || *free >= size_add(peak, size_add(memory_kept(*free), graves_->peak_drop())); };
+        // Dropped rows not freed yet can only make a device look short (Graves::made, peak_drop), so only one that does waits for them.
+        return fits(memory_free()) || fits(memory_available());
     }
     // The BF16 copy of a marked F32 matrix beside its rows, on the stream after their upload, under a ticket of its own that exact_half reads before the flag; no host wait.
     bool copy_q8_tile(GpuBuffer<Api>& b, const Ruled& rule) {

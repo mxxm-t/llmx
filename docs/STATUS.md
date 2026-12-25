@@ -242,6 +242,18 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   After them raw texts, a 16k prompt, four chats and the server with four requests. A recording of 70 new texts, long ones and seven kinds of chats among them, is prepared for the limits frozen on 23 December.
 - **Gotchas:** a tensor group refuses the file at the load. The net reads the rows its history's prompts ran while the request kept its row of picks, so a prefix another request ran is not in its counts, nor are the replies between. A chat's next message takes its counts over where no other request has had their row since; else it has an empty set, and the net reads the rows it runs again and the new ones, as the figures above for new rows alone do. A reply read again after a pause ends its history as a prompt but is not asked again: a request keeps its first answer (`RowRun::answered`), while its picks count again as they do without the net.
 
+### Q4_K repacks on a nearly full card (2026-12-25, branch fix/repack-headroom on main e0b9b4593)
+
+- **Goal:** a load under a repack budget repacks every marked matrix the card has room for, however long the device takes to free the rows earlier packs replaced ([GPU backends](src/backends-gpu.md#q4_k-repack)).
+- **Done:** each pack records the ticket its file rows are freed behind, the peak a pack leaves room for leaves out rows a wait would give back, and a pack waits for them only where the card looks short.
+  On the fake device of `gpu-core` with room for one pack at a time main repacks 2 of 3 matrices and this branch 3; recording the ticket alone also gives 3, but then each pack waits for the one before it, which the test's second round refuses.
+- **How often (calculated from the tensor list, no card run):** main misses a matrix only where two end in the same 16 MiB piece of the file and the card is within about 32 MiB of full.
+  In the Q4_K_M of `mxxm-t/Qwen4-35B-A3B-GGUF` 61 of the 124 repacked matrices end behind another in their piece; with 22 to 32 MiB free beside what passes keep main repacks 23 to 91 of them and this branch 124, from 34 MiB on both repack all, and below 16 MiB they differ by 3 at most.
+  Only qwen4exp marks its matrices, so no other architecture's load changes.
+- **Gates (2026-12-25, commit 49a08fdb0 on main e0b9b4593):** a ROCm build and a CPU and Vulkan build pass `docs`, `dead-code`, gpu-core and placement, and the ROCm one rocm-isa; CTest passes on the CPU and Vulkan build.
+  In the ROCm build's full CTest eight tests of the disk store, the server and MTP failed or ran out of time on a busy machine; the same programs pass when run again, and none of them includes the changed source.
+- **Left:** the card run against main, Qwen4-35B-A3B Q4_K_M on one MI50 nearly full: matrices repacked, largest memory, load seconds, equal text; the suite on a device and the hosted run.
+
 ### DeepSeek offload: what the tree has left (2026-12-22, on main with the tree)
 
 - **Goal:** DeepSeek-V4.1-Flash and other mixtures larger than their cards run fast from host memory and disk on any machine, prompt and reply alike ([MoE offload](MOE-OFFLOAD.md)).

@@ -356,8 +356,11 @@ public:
                                 (unsigned long long)cap_, (int)W, (int)m, (e.gather ? 2 : 0) | (int)s.half << 2, timeout_[m], tick_[m], e.eps);
                 members_[m]->group_sum_norm(blocks, args, e.gather ? Slice{} : e.dst[m], rows, width, e.runs, level, members_[m]->took(rules[m]));
             }
-            if (!held)
+            if (!held) {
+                // The members' launches leave one after another here, so it keeps other threads' frees out as in summed; the twins above may allocate, which can wait for a free.
+                const GroupFlush<Api> fence(members_, true);
                 for (GpuBackend<Api>* b : members_) b->flush();
+            }
             mark(false);
             for (size_t m = 0; held && m < W; ++m)
                 if (members_[m]->chunk_full()) {
@@ -782,8 +785,10 @@ private:
         const GpuSumPick p = !fast_ ? GpuSumPick{sets_[0].transport, GpuSumForm::pulls} : lane >= 0 ? lane_pick(n) : form_of(n);
         // Under graph runs, or where ring convolutions take it whole, a kernel form's sum on the members' streams stays held, and the group's flush issues every member together (GpuBackend::flush).
         // The members are marked before the sum's first launch is held and again after its takes, so any flush in between, a full chunk's or a host wait's, issues every member.
-        bool held = n && lane < 0 && !probe_ && kernel_form(p.form);
-        for (GpuBackend<Api>* b : members_) held = held && !b->timing_;
+        const bool timing = std::any_of(members_.begin(), members_.end(), [](const GpuBackend<Api>* b) { return b->timing_; });
+        // Members that time flush around each sum and hold only a whole one, which leaves with the convolution that takes it once every member's is recorded (GpuBackend::whole_due).
+        const bool whole = replace && fold == Fold::whole && p.form == GpuSumForm::one_shot;
+        const bool held = n && lane < 0 && !probe_ && kernel_form(p.form) && (!timing || whole);
         const auto mark = [&](bool in) { if (held) mark_held(in); };
         if (held) leave_other_groups();
         mark(true);
@@ -812,14 +817,14 @@ private:
         try {
             // Every member's held work goes to its stream before the sum and the sum's launches go together, so no member's sum waits on a peer whose launch the host still holds, and the pulls' events follow what they cover.
             // A flush that throws after a member's product pushed cancels the sum like any failed launch, since the parity half it wrote is not advanced.
-            if (!held)
+            const bool walks = std::any_of(walked.begin(), walked.end(), [](char w) { return w != 0; });
+            // A launch that walks its rows is itself a part of the sum, so those leave with the rest inside the guard below.
+            if ((!held || timing) && !walks)
                 for (GpuBackend<Api>* b : members_) b->flush();
             std::vector<typename GpuBackend<Api>::TakeDesc> takes;
             {
-                // A kernel form's sum not held, a lane's beside or a probe's, launches its members one after another here, so like a group's flush it keeps frees on other threads out; a timing backend's own gate would nest in it.
-                bool timing = false;
-                for (GpuBackend<Api>* b : members_) timing = timing || b->timing_;
-                const GroupFlush<Api> fence(members_, !held && n && fast_ && members_.size() > 1 && !timing && kernel_form(p.form));
+                // A kernel form's sum not held, a lane's beside, a probe's or a timing backend's, launches its members one after another here, so like a group's flush it keeps frees on other threads out.
+                const GroupFlush<Api> fence(members_, !held && n && fast_ && members_.size() > 1 && kernel_form(p.form));
                 if (n) {
                     if (p.form == GpuSumForm::copies) copied(residual, n, replace, areas(p.transport), p, from);
                     else if (p.form != GpuSumForm::pulls) pushed(residual, n, replace, areas(p.transport), p, replace && ((fold == Fold::entry && members_.size() == 2) || fold == Fold::whole) ? &takes : nullptr, walked, from, lane, fold == Fold::whole);

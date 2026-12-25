@@ -34,6 +34,7 @@ The records, each change's block as it landed or was measured and each landing s
 | A refused Vulkan tagged route says why (issue 1186) | Done: one note names the device and each capability it lacks, on the dma-buf route too; `vulkan-sum` holds it, passed by hand on two MI50s, since no hosted runner has a device. |
 | A start whose warm-up meets a late tensor group sum (issue 2351) | Done: `llmx serve --tensor-width` runs the warm-up again on a group joined anew, and after a second give-up on the slow path. `server-passes-cpu`, `gpu-core`, `backend-rocm` and `backend-vulkan` plant it; greedy text of Qwen3-0.6B Q8_0 equals main's on the CPU, one MI50 and two at width 2. Landed with land-20261225 |
 | Host copies of a history whose hand-over a stage refuses (issue 2240) | Done: a part never begun leaves the copy's count, and a refused hand-over pauses the growth of kept copies for 30 s. `arch-qwen35` and `server-resume` plant both; `server-passes-cpu` under ThreadSanitizer reports nothing, and the greedy text equals main's as above. Landed with land-20261225 |
+| A sum of members that time their work keeps other threads' frees out (issue 2916) | Built: `gpu-core` holds it, and `backend-rocm` `timed_sums` on two, three and four devices; at tensor widths 2 and 4 no speed without `--profile` is a loss (block below) |
 | A tensor group's sum that gives up while requests are served (issue 2440) | Step 1 done: the active requests end with an error in place of wrong text, and no history holds rows of the sum; steps 2 to 4 are open (block below) |
 | CLI/server load path (issue 1347) | Done: steps 1 to 3 landed with land-20261217b (blocks in [STATUS-2026-12](STATUS-2026-12.md)) |
 | CLI names no concrete backend (issue 1354) | Done: landed with land-20261217b (block in [STATUS-2026-12](STATUS-2026-12.md)) |
@@ -482,6 +483,36 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   All 8 seeds of prompt 0 end before id 16,383, and the reference reads prompt 1's fit reply at a mean NLL of 1.0066 against 2.4088 on the raw input, 0.418 where the band asks for 0.5 to 2.
 - **Checks:** a change of a tool, its test and docs, so no runtime gate; the test runs on every hosted job that runs the suite with `--require-tools`, which install jinja2 for it; without jinja2 it is skipped, or fails under that flag and under `--gate`, as numpy's checks do.
 - **Left:** the input stays "not qualified"; what follows is decided on issue 2939.
+
+### A sum of members that time their work keeps other threads' frees out (issue 2916, branch fix/timed-sum-fence on PR 3154)
+
+- **Goal:** `bench` and `generate` with `--profile` and `serve --timing` lose no tensor group's sum to a free or a stream's wait of another thread.
+- **Cause:** measured on two MI50s with Qwen3.8-27B Q8_0 at int8 and tensor width 2 on main 4a8049495: 2 of 2 lost starts had a graves thread in `hipFree`, the scheduler's thread waiting in `launch_own` for the gate fence, and the sum's kernel standing on one card alone; 4 of 28 such starts were lost in all, and none of 52 starts without `--profile`, 12 of them with this model and 40 with Qwen3-0.6B.
+- **Done:** `GroupFlush` holds the gate fence once for the whole group where a member times; `summed` and `sum_norm` take it for every sum not held, the walked sums' launches leave inside it, and a whole sum that ring convolutions take is held on timing members too and leaves with the last member's convolution (`whole_due`).
+- **Measured:** `backend-rocm` whole on two MI50s passes with the change, and without it the timed sum with a free behind member 0's part gives up after 30.06 s and is the only check to fail; 0 of 30 starts of the 27B with `--profile` were lost with the change and 0 of 30 without it, so they say nothing about how often a sum was lost.
+- **Measured, four MI50s:** `timed_sums` passes on three and four devices with the change, and on four without it the timed sum with a free behind member 0's part gives up after 30.05 s.
+- **Measured, speed without `--profile`:** two MI50s at tensor width 2, base c5e63b5373 to change 425f96464a, with the base timed again as the noise; medians of 9 rounds in the first row and 6 in the others, and the greedy texts are equal.
+
+  | model, dtype | prompt / reply tokens | prompt tok/s | base again | reply tok/s | base again |
+  |---|---|---|---|---|---|
+  | Qwen3-0.6B Q8_0, int8 | 2048 / 256 | 17536.61 -> 17529.12 | 17525.84 | 423.23 -> 423.02 | 423.12 |
+  | Qwen3-0.6B Q8_0, f16 | 2048 / 256 | 15946.56 -> 15947.92 | 15935.60 | 417.12 -> 417.35 | 417.59 |
+  | Qwen3.8-27B Q8_0, int8 | 1024 / 128 | 801.32 -> 801.22 | 801.33 | 49.13 -> 49.13 | 49.14 |
+
+- **Measured, the same at tensor width 4 on four MI50s:** medians of 6 rotated rounds, and the greedy texts are equal.
+  A change counts as a loss where its median against the base of the same round is below -1.0% and it is slower in at least 5 of 6 rounds, a rule fixed before the run; none of the four figures is one.
+  The 0.6B's reply is the only one that is not level: 1.4% lower at the medians and 0.85% lower round by round, slower in 5 of 6 rounds, where the base timed again is 0.69% lower.
+
+  | model, dtype | prompt / reply tokens | prompt tok/s | base again | reply tok/s | base again |
+  |---|---|---|---|---|---|
+  | Qwen3-0.6B Q8_0, int8 | 512 / 256 | 17653.41 -> 17651.93 | 17654.51 | 364.03 -> 358.80 | 360.85 |
+  | Qwen3.8-27B Q8_0, int8 | 1024 / 128 | 1396.17 -> 1396.24 | 1396.16 | 81.11 -> 81.11 | 81.16 |
+
+- **Measured with `--profile` there, 0.6B, 512 / 64, reported only:** the prompt is level, and the reply scatters between rounds by up to 24% in the base itself, so it says nothing.
+- **Restacked on the server stack and PR 3154, without landing group 5:** both timings were taken on landing group 3 with these lines of `src`, but for the wait of a flush for the one before it on Windows (`early_stamps`), which a member's own flush does outside the gate fence and a group's flush inside it.
+- **Left:** `backend-rocm` with `timed_sums` on two MI50s on this base, and the same on two R9700s once landing group 5 is restacked on it.
+  Tensor groups do not run on Windows before that group; if its flush keeps the wait, every member has to wait before the first one launches, or the first part stands in the sum meanwhile.
+- **Gotchas:** members that do not time take no gate fence, and their sums keep their path; issue 2349, plain `serve` starts beside a second process on the same cards, is another fault and stays open.
 
 ### A tensor group's sum that gives up while requests are served (issue 2440, step 1 landed with land-20261225)
 

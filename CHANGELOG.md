@@ -240,6 +240,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - ROCm without copy engines (`HSA_ENABLE_SDMA=0`): experts copied from host memory no longer stand still ([ROCM](docs/ROCM.md#streams)).
 - A short prompt of a kind the server has not timed yet no longer waits behind a long one ([serving](docs/SERVER.md)).
 - On ROCm and CUDA, int8 prompts over F16, BF16 or FP8 weights stay finite at inputs of 65520 or more ([PRECISION](docs/PRECISION.md)).
+- `--profile` and `serve --timing` on ROCm or CUDA tensor groups no longer risk a sum that stands 30 s and fails ([GPU kernels](docs/src/backends-gpu.md)).
 - DeepSeek-V4.1 with `--expert-cache` on a GPU no longer ends some starts with "size overflows" ([allocation units](docs/src/backends-backend.md)).
 - A model on a Vulkan GPU is fitted the same way at every start; the memory page it counted with used to change ([memory](docs/src/backends-vulkan.md)).
 - On ROCm and CUDA a program taking card memory as llmx starts no longer costs it context or experts on the card ([memory](docs/src/backends-gpu.md)).

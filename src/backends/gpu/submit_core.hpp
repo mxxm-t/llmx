@@ -668,7 +668,7 @@ inline void GpuBackend<Api>::hold(const Held& op) {
     // A whole sum the collective held stays held with the work around it, which the group's flush issues on every member together (held_sums).
     if (flush_held_) {
         flush_held_ = false;
-        if (!sum_held_) return flush();
+        if (whole_due()) return flush();
     }
     // A device with nothing left running starts on the first few, rather than waiting while the host records a whole chunk; it is asked once a submission, at the first few, so a short one asks nothing.
     // Under graph runs every decode submission flushes at the first few, so a pass's runs are cut alike; between the members' launches of one held sum nothing flushes (docs/src/backends-gpu.md, Held sums).
@@ -806,7 +806,7 @@ inline void GpuBackend<Api>::flush() {
     // A slot towards the device closes at every flush, since the device waits for its fill.
     if (host_ring_ && (!keep_slot_ || ring().job.kind == HostJob::from_plain)) close_slot();
     if (!group_ || group_flush_ || !held_sums()) return flush_own();
-    // No free runs until every member's part is on its stream (sum_fence); a timing backend never holds a sum, so its own gate never nests in this one.
+    // No free runs until every member's part is on its stream (sum_fence).
     const GroupFlush<Api> fence(*group_, true);
     // A member whose launch throws leaves its peers' held sums to go out anyway, so they do not wait for a launch the host keeps.
     const bool group_asked = asked_;
@@ -859,6 +859,13 @@ inline bool GpuBackend<Api>::held_sums() const {
     for (const GpuBackend<Api>* b : *group_)
         if (b->sum_held_) return true;
     return false;
+}
+
+template <class Api>
+inline bool GpuBackend<Api>::whole_due() const {
+    if (!sum_held_) return true;
+    if (!timing_ || group_flush_) return false;
+    return std::none_of(group_->begin(), group_->end(), [](const GpuBackend<Api>* b) { return b->pending_ && b->pending_->take && b->pending_->take->whole; });
 }
 
 template <class Api>
@@ -932,7 +939,8 @@ inline void GpuBackend<Api>::launch_own() {
     uint64_t* const gate = timing_ && !first_launch(ops) ? (uint64_t*)as_gpu<Api>(*gate_).data() : nullptr;
     // Where an event recorded behind running work may carry an early time, the flush before this one ends first, so this one's starts are its own; the time the host takes to issue it then shows as idle.
     if (gate && Api::early_stamps && !timed_.empty()) Api::check(Api::event_sync(timed_event(2 * timed_.size() - 1)), "event_sync");
-    if (gate) gate_fence().gate_enter();
+    const bool fenced = gate && !group_flush_;   // a group's flush holds the gate fence for every member (GroupFlush)
+    if (fenced) gate_fence().gate_enter();
     size_t i = 0, next_run = 0;
     try {
         if (Api::build_runs_first && ready_failed_) std::rethrow_exception(std::exchange(ready_failed_, nullptr));
@@ -1007,7 +1015,8 @@ inline void GpuBackend<Api>::launch_own() {
         }
     } catch (...) {
         if (host_ring_) settle_ring(ops, i);
-        if (gate) host_store(gate, gated_), gate_fence().gate_leave();
+        if (gate) host_store(gate, gated_);
+        if (fenced) gate_fence().gate_leave();
         if (take) host_store(take, 1u);
         // A failure at or before the held sum's last launch leaves the sum without this member: its launched peers stop waiting now (the cancel word) and the group turns conservative.
         if (sum && i < sum_end) {
@@ -1016,7 +1025,8 @@ inline void GpuBackend<Api>::launch_own() {
         }
         throw;
     }
-    if (gate) host_store(gate, gated_), gate_fence().gate_leave();
+    if (gate) host_store(gate, gated_);
+    if (fenced) gate_fence().gate_leave();
     // The vectors keep their capacity for the next records.
     ops.clear();
     bytes.clear();

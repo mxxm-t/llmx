@@ -180,18 +180,23 @@ inline GateFence& sum_fence() {
     static GateFence f;
     return f;
 }
-// Held while a group's members launch their parts of one sum one after another: it holds the sum fence and marks the members so their own flushes issue only their own work (group_flush_).
+// Held while a group's members launch their parts of one sum one after another: it marks the members so their own flushes issue only their own work (group_flush_) and holds the sum fence.
+// Where a member times it holds the gate fence too, once for the group, since a call let in between two members' gates waits for the first part and holds the second (docs/src/backends-gpu.md, Held sums).
 template <class Api>
 class GroupFlush {
 public:
     GroupFlush(const std::vector<GpuBackend<Api>*>& members, bool on) : members_(members), on_(on) {
         if (!on_) return;
+        for (const GpuBackend<Api>* b : members_) gates_ |= b->timing_;
+        // The order Fenced takes them in.
         sum_fence().gate_enter();
+        if (gates_) gate_fence().gate_enter();
         for (GpuBackend<Api>* b : members_) b->group_flush_ = true;
     }
     ~GroupFlush() {
         if (!on_) return;
         for (GpuBackend<Api>* b : members_) b->group_flush_ = false;
+        if (gates_) gate_fence().gate_leave();
         sum_fence().gate_leave();
     }
     GroupFlush(const GroupFlush&) = delete;
@@ -199,6 +204,7 @@ public:
 private:
     const std::vector<GpuBackend<Api>*>& members_;
     const bool on_;
+    bool gates_ = false;   // a member times, so its flushes run inside the gate fence
 };
 // Held around a runtime call that may wait on a stream: a synchronise, a free, an unregister or a teardown; all but a synchronise also wait out a group's flush of a held sum (sum_fence).
 struct Fenced {
@@ -3655,7 +3661,7 @@ public:
                 else launch(took(sum_rule), kConvRingSum, u32(blocks), (unsigned)n_views, Args(args, cs));
                 sum.reset();
                 // A convolution whose sum the collective held stays held, and the group's flush issues the members together (GpuCollective::summed); any other goes to its stream as it is recorded, as the sum it replaces did.
-                if (!sum_held_) flush();
+                if (whole_due()) flush();
                 return mixes;
             }
         } catch (...) {
@@ -8626,6 +8632,8 @@ private:
     // flush for the callers that cannot throw: a held sum's launch that failed in it cancels the sum, which its collective tells (Collective::gave_up).
     void flush_quiet() noexcept;
     bool held_sums() const;
+    // Whether a whole sum just held goes to its streams now: where its collective did not hold it, and on a backend that times once no member's is pending, so the members' parts leave together and short.
+    bool whole_due() const;
     // Whether `ops` hold a kernel this backend has not issued before, which notes them all as issued.
     bool first_launch(const std::vector<Held>& ops);
     // Whether this submission launches its kernels in graph runs: a decode submission of a backend that does not time each kernel.

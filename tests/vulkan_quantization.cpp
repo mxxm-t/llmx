@@ -20,7 +20,7 @@ struct VulkanQuantizationTest {
     static bool preserves_float32(VulkanBackend& b) { return b.dev_->preserve_float32; }
     static bool exact_forms(VulkanBackend& b) { return b.dev_->profile.exact_forms; }
     static size_t parts_bytes(const VulkanBackend& b) { return b.parts_ ? b.parts_->size() : 0; }
-    // Refuse optional float modes at module creation, as a device without those capabilities would.
+    // A device without the 32-bit preserve modes: module creation refuses them, and what device creation derives from them, binary16 inputs, the matrix product and MXFP4, is absent too.
     struct WithoutPreservation {
         VulkanBackend& backend;
         inline static PFN_vkCreateShaderModule create = nullptr;
@@ -38,7 +38,9 @@ struct VulkanQuantizationTest {
             return create(device, info, alloc, module);
         }
         explicit WithoutPreservation(VulkanBackend& b) : backend(b) {
-            b.dev_->preserve_float32 = false;
+            b.dev_->preserve_float32 = b.dev_->f16_inputs = b.dev_->mxfp4 = b.dev_->caps.matrix_f16 = false;
+            b.dev_->float_controls &= ~uint32_t(kPreserve32);
+            b.dev_->profile.prefer_matrix = b.dev_->profile.attention_matrix = false;
             create = b.dev_->fn.vkCreateShaderModule;
             modules = 0;
             b.dev_->fn.vkCreateShaderModule = checked_create;

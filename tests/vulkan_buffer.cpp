@@ -142,6 +142,8 @@ struct VulkanLifetimeTest {
     static bool software(VulkanBackend& b) { return b.dev_->props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU; }
     static bool hold_refused(VulkanBackend& b) { return b.hold_.refused; }
     static const char* hold_read(VulkanBackend& b) { return b.hold_.load ? "volatile load" : "atomic"; }
+    // Whether the backend's next submission waits on `s`.
+    static bool waits_on(const VulkanBackend& b, VkSemaphore s) { return std::find(b.waits_.begin(), b.waits_.end(), s) != b.waits_.end(); }
     // Every submission retired, nothing open and no wait left for a next submission.
     static bool idle(VulkanBackend& b) {
         VkSemaphoreWaitInfo wi{};
@@ -444,6 +446,13 @@ int hold_timing_checks(int device) {
     std::vector<double> release, plain;
     // Of the holds released promptly, those their own bound ended all the same: at most one in a hundred, as a thread may stop between a hold's last read and its clock.
     size_t prompt = 0, missed = 0;
+    // The host's pause before a release, spun on the clock: under Windows a sleep of any length lasts to the system clock's next tick, up to 15.6 ms, past what the backend remembers as prompt.
+    std::vector<double> pauses;
+    const auto pause = [&] {
+        const auto t = Clock::now();
+        while (ms_since(t) < 0.5) std::this_thread::yield();
+        pauses.push_back(ms_since(t));
+    };
     const auto count = [&](uint32_t seq) {
         if (!backend::VulkanLifetimeTest::hold_prompt(b, seq)) return;
         ++prompt;
@@ -454,7 +463,7 @@ int hold_timing_checks(int device) {
         const auto tp = Clock::now();
         b.wait(b.submit());
         plain.push_back(ms_since(tp));
-        std::this_thread::sleep_for(std::chrono::microseconds(500));
+        pause();
         const uint64_t held = backend::VulkanLifetimeTest::hold_last(b);
         const uint32_t seq = backend::VulkanLifetimeTest::hold_seq(b);
         const auto t0 = Clock::now();
@@ -465,18 +474,20 @@ int hold_timing_checks(int device) {
     }
     std::sort(release.begin(), release.end());
     std::sort(plain.begin(), plain.end());
+    std::sort(pauses.begin(), pauses.end());
     const double bound = std::min(25.0, std::max(1.0, 4.0 * at(plain, 990)));
     const bool released = release.size() == 1000 && seen(release.size()) && (software || at(release, 990) < bound);
     std::cout << "hold released by the next submission: " << release.size() << " holds, p50 " << at(release, 500) << " ms, p99 " << at(release, 990) << " ms, max "
               << at(release, 999) << " ms, bound " << bound << " ms from a plain submit's p99 " << at(plain, 990) << " ms" << (software ? " not held on a software device" : "")
-              << ", " << missed << " of " << prompt << " released promptly ended at their own bound" << (released ? " PASS\n" : " FAIL\n");
+              << ", released after a pause of " << at(pauses, 500) << " ms at p50, " << missed << " of " << prompt << " released promptly ended at their own bound" << (released ? " PASS\n" : " FAIL\n");
     if (!released) ++failures;
     // The hold given back with no work after it.
     std::vector<double> alone;
     prompt = missed = 0;
+    pauses.clear();
     for (int i = 0; i < 300; ++i) {
         b.wait(b.submit());
-        std::this_thread::sleep_for(std::chrono::microseconds(500));
+        pause();
         const uint64_t held = backend::VulkanLifetimeTest::hold_last(b);
         const uint32_t seq = backend::VulkanLifetimeTest::hold_seq(b);
         const auto t0 = Clock::now();
@@ -487,8 +498,9 @@ int hold_timing_checks(int device) {
         b.hold_between_submissions(true);
     }
     std::sort(alone.begin(), alone.end());
+    std::sort(pauses.begin(), pauses.end());
     const bool given_back = alone.size() == 300 && seen(alone.size()) && (software || at(alone, 296) < bound);
-    std::cout << "hold given back: " << alone.size() << " holds, p50 " << at(alone, 150) << " ms, p99 " << at(alone, 296) << " ms, max " << at(alone, 299) << " ms, " << missed << " of " << prompt
+    std::cout << "hold given back: " << alone.size() << " holds, p50 " << at(alone, 150) << " ms, p99 " << at(alone, 296) << " ms, max " << at(alone, 299) << " ms, released after a pause of " << at(pauses, 150) << " ms at p50, " << missed << " of " << prompt
               << " released promptly ended at their own bound" << (given_back ? " PASS\n" : " FAIL\n");
     if (!given_back) ++failures;
     // Timed from before the submission that queues the hold, and the shortest of three, since a host that stops only adds to one.
@@ -876,7 +888,9 @@ struct CollectiveCalls {
     std::atomic<int> gets{0}, fail_submit{0};   // reached from the members' threads; fail_submit is the member whose next queue call fails, from 1
     std::atomic<int> submit_calls{0};
     std::atomic<int> fail_submit_call{0};
-    bool premature = false;
+    std::atomic<bool> premature{false};   // set on the recording thread by a destroy, on the queue thread by a submit
+    std::vector<std::pair<size_t, VkSemaphore>> submitted_semaphores;   // per member, those a queue call waited on or signalled and that still live
+    std::vector<std::pair<size_t, VkSemaphore>> dropped_semaphores;   // per member, those destroyed whose handle no later semaphore took
     // Trace only shared inbox/gather payloads. These are actual Vulkan calls, not
     // an assumed barrier count: aliases are paired through their exported fd.
     enum class Op { write, barrier, read };
@@ -1092,20 +1106,48 @@ struct CollectiveCalls {
     static VKAPI_ATTR VkResult VKAPI_CALL create(VkDevice d, const VkSemaphoreCreateInfo* info, const VkAllocationCallbacks* alloc, VkSemaphore* out) {
         auto& q = *collective_calls;
         if (q.fail_create && ++q.creates == q.fail_create) return VK_ERROR_OUT_OF_HOST_MEMORY;
-        const VkResult r = q.original[q.index(d)].vkCreateSemaphore(d, info, alloc, out);
-        if (r == VK_SUCCESS) ++q.live;
+        const size_t i = q.index(d);
+        const VkResult r = q.original[i].vkCreateSemaphore(d, info, alloc, out);
+        if (r == VK_SUCCESS) {
+            ++q.live;
+            std::lock_guard<std::mutex> lock(q.trace_mutex);
+            auto& gone = q.dropped_semaphores;
+            gone.erase(std::remove(gone.begin(), gone.end(), std::pair<size_t, VkSemaphore>{i, *out}), gone.end());
+        }
         return r;
     }
     static VKAPI_ATTR void VKAPI_CALL destroy(VkDevice d, VkSemaphore s, const VkAllocationCallbacks* alloc) {
         auto& q = *collective_calls;
+        const std::pair<size_t, VkSemaphore> key{q.index(d), s};
+        bool named = backend::VulkanLifetimeTest::waits_on(*q.members[key.first], s);
+        {
+            std::lock_guard<std::mutex> lock(q.trace_mutex);
+            const auto at = std::find(q.submitted_semaphores.begin(), q.submitted_semaphores.end(), key);
+            if (at != q.submitted_semaphores.end()) { named = true; q.submitted_semaphores.erase(at); }
+            q.dropped_semaphores.push_back(key);
+        }
+        // One no queue call has named may go beside open work, as the join under Windows drops one whose import failed; `submit` catches a later call that names it.
         for (auto* b : q.members)
-            if (!backend::VulkanLifetimeTest::idle(*b)) q.premature = true;
+            if (named && !backend::VulkanLifetimeTest::idle(*b)) q.premature = true;
         --q.live;
-        q.original[q.index(d)].vkDestroySemaphore(d, s, alloc);
+        q.original[key.first].vkDestroySemaphore(d, s, alloc);
     }
     static VKAPI_ATTR VkResult VKAPI_CALL submit(VkQueue queue, uint32_t n, const VkSubmitInfo* info, VkFence fence) {
         auto& q = *collective_calls;
         const size_t i = q.index(queue);
+        {
+            std::lock_guard<std::mutex> lock(q.trace_mutex);
+            const auto name = [&](VkSemaphore s) {
+                const std::pair<size_t, VkSemaphore> key{i, s};
+                // A submission prepared before the destroy and handed to the queue after it.
+                if (std::find(q.dropped_semaphores.begin(), q.dropped_semaphores.end(), key) != q.dropped_semaphores.end()) q.premature = true;
+                if (std::find(q.submitted_semaphores.begin(), q.submitted_semaphores.end(), key) == q.submitted_semaphores.end()) q.submitted_semaphores.push_back(key);
+            };
+            for (uint32_t j = 0; j < n; ++j) {
+                for (uint32_t k = 0; k < info[j].waitSemaphoreCount; ++k) name(info[j].pWaitSemaphores[k]);
+                for (uint32_t k = 0; k < info[j].signalSemaphoreCount; ++k) name(info[j].pSignalSemaphores[k]);
+            }
+        }
         if (++q.submit_calls == q.fail_submit_call) return VK_ERROR_OUT_OF_DEVICE_MEMORY;
         int armed = (int)i + 1;
         if (q.fail_submit.compare_exchange_strong(armed, 0)) return VK_ERROR_OUT_OF_DEVICE_MEMORY;
@@ -1784,19 +1826,44 @@ int collective_checks() {
         return same;
     };
     for (int kind = 1; kind <= 4; ++kind) {
-        bool threw = false, clean = false, summed = false;
+        bool threw = false, clean = false, summed = false, early = false;
+        int live = 0;
         {
             CollectiveCalls q(vk);
             q.fail_create = kind;
             try { first->join(members, rows, width); }
             catch (const std::exception&) { threw = true; }
-            clean = q.live == 0 && !q.premature;
+            live = q.live;
+            early = q.premature;
+            clean = live == 0 && !early;
             q.fail_create = 0;
             auto sum = fenced(members, rows, width);
             summed = chain(members, sum, 3) && q.live == 0 && !q.premature;
         }
         const bool ok = threw && clean && summed;
-        std::cout << "collective_join_case=" << kind << " threw=" << threw << " clean=" << clean << " summed=" << summed << (ok ? " PASS\n" : " FAIL\n");
+        std::cout << "collective_join_case=" << kind << " threw=" << threw << " clean=" << clean << " live=" << live << " premature=" << early << " summed=" << summed << (ok ? " PASS\n" : " FAIL\n");
+        if (!ok) ++failures;
+    }
+    {
+        // The trace itself: a queue call naming a semaphore destroyed before it is caught, the call refused here so no driver sees the handle.
+        CollectiveCalls q(vk);
+        const auto dev = backend::VulkanLifetimeTest::device(*vk[0]);
+        VkSemaphoreCreateInfo ci{};
+        ci.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+        VkSemaphore s = VK_NULL_HANDLE;
+        bool quiet = false, refused = false;
+        if (dev->fn.vkCreateSemaphore(dev->device, &ci, nullptr, &s) == VK_SUCCESS) {
+            dev->fn.vkDestroySemaphore(dev->device, s, nullptr);
+            quiet = !q.premature;
+            VkSubmitInfo si{};
+            si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+            si.waitSemaphoreCount = 1;
+            si.pWaitSemaphores = &s;
+            q.fail_submit_call = q.submit_calls + 1;
+            refused = dev->fn.vkQueueSubmit(dev->queue, 1, &si, VK_NULL_HANDLE) != VK_SUCCESS;
+        }
+        const bool ok = quiet && refused && q.premature && q.live == 0;
+        std::cout << "collective_trace unnamed_drop_quiet=" << quiet << " later_call_caught=" << q.premature << (ok ? " PASS\n" : " FAIL\n");
         if (!ok) ++failures;
     }
     {
@@ -2045,15 +2112,18 @@ int collective_checks() {
         // A join whose export or import of a peer's timeline fails refuses and leaves no semaphore or descriptor behind; a fence shared through its handle has no export call to fail.
         for (int kind = backend::VulkanLifetimeTest::device(*vk[0])->exchange_host ? 3 : 1; kind <= 4; ++kind) {
             const size_t files = open_files();
-            bool threw = false, left = true;
+            bool threw = false, left = true, early = true;
+            int live = -1;
             {
                 CollectiveCalls q(group_vk);
                 if (kind <= 2) q.fail_get = kind; else q.fail_import = kind - 2;
                 try { first->join(group, rows, width); } catch (const std::exception&) { threw = true; }
-                left = q.live != 0 || q.premature;
+                live = q.live;
+                early = q.premature;
+                left = live != 0 || early;
             }
             const bool ok = threw && !left && open_files() == files;
-            std::cout << "collective_join_case=" << kind << " members=" << W << " threw=" << threw << " left=" << left << (ok ? " PASS\n" : " FAIL\n");
+            std::cout << "collective_join_case=" << kind << " members=" << W << " threw=" << threw << " left=" << left << " live=" << live << " premature=" << early << (ok ? " PASS\n" : " FAIL\n");
             if (!ok) ++failures;
         }
         for (int kind = 5; kind <= 7; ++kind) {

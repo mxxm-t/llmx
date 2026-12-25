@@ -1106,6 +1106,10 @@ size_t check_gap_routes(size_t found) {
             backend::VulkanBackend* d[2] = {first.get(), second.get()};
             backend::VulkanBackend& b = *d[at];
             const std::shared_ptr<backend::Device>& dev = b.device();
+            if (dev->exchange_host) {
+                std::cout << "vulkan-sum: skip the recording thread beside a close's queue calls, a host exchange's receivers running in the members' own streams\n";
+                return checks;
+            }
             auto c = d[0]->join({d[0], d[1]}, rows, 1);
             require(c != nullptr, "no Vulkan collective over devices that share memory");
             if (!T::tag(*c, 3072)) {

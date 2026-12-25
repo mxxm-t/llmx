@@ -1,12 +1,16 @@
 """cuda-sass: the CUDA kernels as built, without a device.
 What it holds and why is in docs/TESTS.md.
 """
+import concurrent.futures
+import itertools
 import os
 import re
 import shutil
 import subprocess
 import sys
 
+# The targets read side by side, which is the test's PROCESSORS in cmake/tests.cmake.
+PROCESSES = 4
 # The kernels whose hot loops tests/rocm_isa_loops.py holds on gfx906, to be held in SASS the same way (docs/TESTS.md).
 LOOP_KERNELS = ["llmx_q8_0_half8_1h5w", "llmx_q8_0_tile8", "llmx_group_sum", "llmx_delta_step", "llmx_rms_norm_32_twin8"]
 # The toolkit release the spill list below was made on.
@@ -141,15 +145,19 @@ def local_objects(report):
 
 
 def sass_by_function(cuobjdump, fatbin, arch):
-    text = subprocess.run([cuobjdump, "-sass", "-arch", arch, fatbin], capture_output=True, text=True, check=True).stdout
+    """The machine code lines of each function, read as cuobjdump writes them, so the whole text is never held."""
+    command = [cuobjdump, "-sass", "-arch", arch, fatbin]
     out, fn = {}, None
-    for line in text.splitlines():
-        m = re.match(r"\s*Function : (\w+)", line)
-        if m:
-            fn = m.group(1)
-            out[fn] = []
-        elif fn:
-            out[fn].append(line)
+    with subprocess.Popen(command, stdout=subprocess.PIPE, text=True) as dump:
+        for line in dump.stdout:
+            m = re.match(r"\s*Function : (\w+)", line)
+            if m:
+                fn = m.group(1)
+                out[fn] = []
+            elif fn:
+                out[fn].append(line.rstrip("\n"))
+    if dump.returncode:
+        raise subprocess.CalledProcessError(dump.returncode, command)
     return out
 
 
@@ -189,6 +197,62 @@ def split_stores(lines):
         if len(run) == 4 and len({r for r, _, _ in run}) == 1 and run[0][1] % 16 == 0 and [o - run[0][1] for _, o, _ in run] == [0, 4, 8, 12]:
             found.append(run[0][2])
             run = []
+    return found
+
+
+def check_arch(arch, gen, cuobjdump, takers, spilled, objects):
+    """The checks of one target's machine code, as (holds, what) pairs in their order."""
+    found = []
+
+    def require(ok, what):
+        found.append((bool(ok), what))
+
+    funcs = sass_by_function(cuobjdump, os.path.join(gen, "f32.fatbin"), arch)
+    matmul = [fn for fn in funcs if fn.startswith("llmx_matmul") and fn.endswith("_f32")]
+    no_ffma = [fn for fn in matmul if not any("FFMA" in l for l in funcs[fn])]
+    require(matmul and not no_ffma, f"{arch}: the {len(matmul)} F32 matmul kernels sum with FFMA" + (" (not " + ", ".join(no_ffma) + ")" if no_ffma else ""))
+    # ptxas lowers IEEE div.rn and sqrt.rn, in any form, with FADD, FMUL and FSETP .FTZ on operands it scaled into range, so IEEE_SCALE's row scales flush nothing; their FFMA sums stay held.
+    ftz = sorted(fn for fn in matmul if any(".FTZ" in l and (fn not in IEEE_SCALE or "FFMA" in l) for l in funcs[fn]))
+    require(not ftz, f"{arch}: no F32 matmul kernel flushes subnormals" + (" (" + ", ".join(ftz[:8]) + ")" if ftz else ""))
+    unheld = sorted(fn for fn in funcs if fn.endswith("_major") and fn not in takers)
+    absent = sorted(takers - set(funcs))
+    kept = sorted(fn for fn in takers if (fn, arch) in objects)
+    local = sorted(fn for fn in takers & set(funcs) if arch not in spilled.get(fn, ()) and any(re.search(r"\b(LDL|STL)\b", l) for l in funcs[fn]))
+    bad = [f"{fn} keeps a local object" for fn in kept] + [f"{fn} uses local memory" for fn in local] + [f"{fn} takes no map" for fn in unheld] + [f"{fn} has no SASS" for fn in absent]
+    require(takers and not bad, f"{arch}: the {len(takers)} kernels taking a twin map keep no local object and use local memory only to spill" + (" (" + ", ".join(bad) + ")" if bad else ""))
+    # Each tensor-group kernel stores whole 16-byte units, its peer stores system-scope ones (st.global.wt), and splits none of them into word stores (docs/src/backends-gpu.md).
+    bad = [f"{fn} has no SASS" for fn in GROUP_KERNELS if fn not in funcs]
+    bad += [f"{fn} has no system-scope 16-byte store" for fn in GROUP_KERNELS if fn in funcs and not any(re.search(r"\bSTG\.E\.128\.STRONG\.SYS\b", l) for l in funcs[fn])]
+    bad += [f"{fn} splits a 16-byte store at {split_stores(funcs[fn])[0].split(';')[0]}" for fn in GROUP_KERNELS if fn in funcs and split_stores(funcs[fn])]
+    require(not bad, f"{arch}: the tensor-group sums store their 16-byte units whole" + (" (" + ", ".join(bad) + ")" if bad else ""))
+    # The int8 class (docs/CUDA.md, step 4): the Q8_0 prompt tiles sum on the integer tensor cores and the 8-bit rows on the four-way dot.
+    del funcs
+    funcs = sass_by_function(cuobjdump, os.path.join(gen, "int16.fatbin"), arch)
+    # Before sm_80 the tiles' products are four-way dots (kernels/port.h, mma_s8), so the tensor-core witness holds from sm_80.
+    no_imma = [fn for fn in IMMA_KERNELS if int(arch[3:]) >= 80 and not any("IMMA" in l for l in funcs.get(fn, []))]
+    require(not no_imma, f"{arch}: the int8 prompt tiles sum with IMMA" + (" (not " + ", ".join(no_imma) + ")" if no_imma else ""))
+    bad = []
+    for fn in PLANE_KERNELS if int(arch[3:]) >= 80 else ():
+        body = funcs.get(fn, [])
+        imma = [l for l in body if re.search(r"\bIMMA\.", l)]
+        bad += [f"{fn} has no SASS"] if not body else []
+        bad += [f"{fn} lacks a signed by unsigned IMMA"] if body and not any("U8" in l for l in imma) else []
+        bad += [f"{fn} lacks a signed by signed IMMA"] if body and not any("U8" not in l for l in imma) else []
+        bad += [f"{fn} converts with I2F"] if any(re.search(r"\bI2F", l) for l in body) else []
+        bad += [f"{fn} uses local memory"] if arch not in spilled.get(fn, ()) and any(re.search(r"\b(LDL|STL)\b", l) for l in body) else []
+    require(not bad, f"{arch}: the byte-plane tiles sum both planes on IMMA and convert by bias in registers" + (" (" + ", ".join(bad) + ")" if bad else ""))
+    # The tall tiles' loop is found by the IMMA it holds, so its ceiling holds from sm_80.
+    for fn, most in TALL_LOOP.items() if int(arch[3:]) >= 80 else ():
+        loop = imma_loop(funcs.get(fn, []))
+        per = loop[0] * 4096 / loop[1] if loop else None
+        local = arch not in spilled.get(fn, ()) and any(re.search(r"\b(LDL|STL)\b", l) for l in funcs.get(fn, []))
+        stores = loop[2] if loop else 0
+        require(per is not None and per <= most and not local and not stores, f"{arch}: {fn}'s main loop takes at most {most} instructions per 4096 multiply-adds, no local memory outside the spills and no spill store" + (f" ({per:.1f}" + (", local memory" if local else "") + (f", {stores} spill stores" if stores else "") + ")" if per is not None else " (no IMMA loop)"))
+    # The BF16 tile and columns cannot fall back to register-staged loads unseen (docs/CUDA.md, BF16 prompt tile).
+    bare = [f"{fn} lacks {op}" for fn, ops in BF16_PIPE_KERNELS.items() if int(arch[3:]) >= 80 for op in ops if not any(re.search(r"\b" + op + r"\b", l) for l in funcs.get(fn, []))]
+    require(not bare, f"{arch}: the BF16 tile and columns stage by LDGSTS, read by LDSM and sum with HMMA" + (" (" + ", ".join(bare) + ")" if bare else ""))
+    no_dp4a = [fn for fn in DP4A_KERNELS if not any("IDP.4A" in l for l in funcs.get(fn, []))]
+    require(not no_dp4a, f"{arch}: the int8 rows sum with IDP.4A" + (" (not " + ", ".join(no_dp4a) + ")" if no_dp4a else ""))
     return found
 
 
@@ -243,52 +307,11 @@ def main():
     # The takers are read from the PTX, and every _major build must be among them.
     f32_ptx = subprocess.run([cuobjdump, "-ptx", os.path.join(gen, "f32.fatbin")], capture_output=True, text=True, check=True).stdout
     takers = set(re.findall(r"\.param \.align \d+ \.b8 (llmx_\w+)_param_\d+\[%d\]" % TWIN_MAP_BYTES, f32_ptx))
-    for arch in archs:
-        funcs = sass_by_function(cuobjdump, os.path.join(gen, "f32.fatbin"), arch)
-        matmul = [fn for fn in funcs if fn.startswith("llmx_matmul") and fn.endswith("_f32")]
-        no_ffma = [fn for fn in matmul if not any("FFMA" in l for l in funcs[fn])]
-        require(matmul and not no_ffma, f"{arch}: the {len(matmul)} F32 matmul kernels sum with FFMA" + (" (not " + ", ".join(no_ffma) + ")" if no_ffma else ""))
-        # ptxas lowers IEEE div.rn and sqrt.rn, in any form, with FADD, FMUL and FSETP .FTZ on operands it scaled into range, so IEEE_SCALE's row scales flush nothing; their FFMA sums stay held.
-        ftz = sorted(fn for fn in matmul if any(".FTZ" in l and (fn not in IEEE_SCALE or "FFMA" in l) for l in funcs[fn]))
-        require(not ftz, f"{arch}: no F32 matmul kernel flushes subnormals" + (" (" + ", ".join(ftz[:8]) + ")" if ftz else ""))
-        unheld = sorted(fn for fn in funcs if fn.endswith("_major") and fn not in takers)
-        absent = sorted(takers - set(funcs))
-        kept = sorted(fn for fn in takers if (fn, arch) in objects)
-        local = sorted(fn for fn in takers & set(funcs) if arch not in spilled.get(fn, ()) and any(re.search(r"\b(LDL|STL)\b", l) for l in funcs[fn]))
-        bad = [f"{fn} keeps a local object" for fn in kept] + [f"{fn} uses local memory" for fn in local] + [f"{fn} takes no map" for fn in unheld] + [f"{fn} has no SASS" for fn in absent]
-        require(takers and not bad, f"{arch}: the {len(takers)} kernels taking a twin map keep no local object and use local memory only to spill" + (" (" + ", ".join(bad) + ")" if bad else ""))
-        # Each tensor-group kernel stores whole 16-byte units, its peer stores system-scope ones (st.global.wt), and splits none of them into word stores (docs/src/backends-gpu.md).
-        bad = [f"{fn} has no SASS" for fn in GROUP_KERNELS if fn not in funcs]
-        bad += [f"{fn} has no system-scope 16-byte store" for fn in GROUP_KERNELS if fn in funcs and not any(re.search(r"\bSTG\.E\.128\.STRONG\.SYS\b", l) for l in funcs[fn])]
-        bad += [f"{fn} splits a 16-byte store at {split_stores(funcs[fn])[0].split(';')[0]}" for fn in GROUP_KERNELS if fn in funcs and split_stores(funcs[fn])]
-        require(not bad, f"{arch}: the tensor-group sums store their 16-byte units whole" + (" (" + ", ".join(bad) + ")" if bad else ""))
-        # The int8 class (docs/CUDA.md, step 4): the Q8_0 prompt tiles sum on the integer tensor cores and the 8-bit rows on the four-way dot.
-        funcs = sass_by_function(cuobjdump, os.path.join(gen, "int16.fatbin"), arch)
-        # Before sm_80 the tiles' products are four-way dots (kernels/port.h, mma_s8), so the tensor-core witness holds from sm_80.
-        no_imma = [fn for fn in IMMA_KERNELS if int(arch[3:]) >= 80 and not any("IMMA" in l for l in funcs.get(fn, []))]
-        require(not no_imma, f"{arch}: the int8 prompt tiles sum with IMMA" + (" (not " + ", ".join(no_imma) + ")" if no_imma else ""))
-        bad = []
-        for fn in PLANE_KERNELS if int(arch[3:]) >= 80 else ():
-            body = funcs.get(fn, [])
-            imma = [l for l in body if re.search(r"\bIMMA\.", l)]
-            bad += [f"{fn} has no SASS"] if not body else []
-            bad += [f"{fn} lacks a signed by unsigned IMMA"] if body and not any("U8" in l for l in imma) else []
-            bad += [f"{fn} lacks a signed by signed IMMA"] if body and not any("U8" not in l for l in imma) else []
-            bad += [f"{fn} converts with I2F"] if any(re.search(r"\bI2F", l) for l in body) else []
-            bad += [f"{fn} uses local memory"] if arch not in spilled.get(fn, ()) and any(re.search(r"\b(LDL|STL)\b", l) for l in body) else []
-        require(not bad, f"{arch}: the byte-plane tiles sum both planes on IMMA and convert by bias in registers" + (" (" + ", ".join(bad) + ")" if bad else ""))
-        # The tall tiles' loop is found by the IMMA it holds, so its ceiling holds from sm_80.
-        for fn, most in TALL_LOOP.items() if int(arch[3:]) >= 80 else ():
-            loop = imma_loop(funcs.get(fn, []))
-            per = loop[0] * 4096 / loop[1] if loop else None
-            local = arch not in spilled.get(fn, ()) and any(re.search(r"\b(LDL|STL)\b", l) for l in funcs.get(fn, []))
-            stores = loop[2] if loop else 0
-            require(per is not None and per <= most and not local and not stores, f"{arch}: {fn}'s main loop takes at most {most} instructions per 4096 multiply-adds, no local memory outside the spills and no spill store" + (f" ({per:.1f}" + (", local memory" if local else "") + (f", {stores} spill stores" if stores else "") + ")" if per is not None else " (no IMMA loop)"))
-        # The BF16 tile and columns cannot fall back to register-staged loads unseen (docs/CUDA.md, BF16 prompt tile).
-        bare = [f"{fn} lacks {op}" for fn, ops in BF16_PIPE_KERNELS.items() if int(arch[3:]) >= 80 for op in ops if not any(re.search(r"\b" + op + r"\b", l) for l in funcs.get(fn, []))]
-        require(not bare, f"{arch}: the BF16 tile and columns stage by LDGSTS, read by LDSM and sum with HMMA" + (" (" + ", ".join(bare) + ")" if bare else ""))
-        no_dp4a = [fn for fn in DP4A_KERNELS if not any("IDP.4A" in l for l in funcs.get(fn, []))]
-        require(not no_dp4a, f"{arch}: the int8 rows sum with IDP.4A" + (" (not " + ", ".join(no_dp4a) + ")" if no_dp4a else ""))
+    # One process a target, each holding that target's machine code alone.
+    with concurrent.futures.ProcessPoolExecutor(min(PROCESSES, len(archs), os.cpu_count() or 1)) as pool:
+        for found in pool.map(check_arch, archs, *map(itertools.repeat, (gen, cuobjdump, takers, spilled, objects))):
+            for ok, what in found:
+                require(ok, what)
     # The check itself: two divisions in a kernel that calls erfcf pass, and a third, or the two in another kernel, do not.
     planted = lambda fn, n: ".visible .entry %s(\n)\n{\n%s}\n" % (fn, "rcp.approx.ftz.f32 %f1, %f2;\n" * n)
     require(not flushes(planted("llmx_gelu", 2)) and flushes(planted("llmx_gelu", 3)) and flushes(planted("llmx_silu", 2)), "a planted third flushed division is seen, and one in a kernel without erfcf")

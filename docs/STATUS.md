@@ -268,6 +268,15 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   A change to one of the four tests compiles the group, about 180 CPU seconds in place of 140 to 179 for the test alone.
   Under UBSan the group stays 3 percent below the 3.5 GB a compile may take, so a fifth test does not go into it.
 
+### cuda-sass reads four targets side by side (2026-12-24, branch test/cuda-sass-side-by-side on main e0b9b4593)
+
+- **Goal:** the CUDA build's longest check, the CTest `cuda-sass`, takes minutes less without checking less.
+- **Done:** the checks of each target run in a process of its own, four at a time, in the order they had, and CTest counts the test as four processors.
+  On the fatbins of the eight default targets, on a shared build machine, one run took 723.8 s before and two took 211.7 and 247.7 s after, with 663 user CPU seconds before and 676 and 774 after.
+  All 113 output lines are equal, and so are both failing cases, a target the fatbins lack and one target whose 16-byte stores lost their system scope.
+  With cuobjdump's text read line by line one run took 193.2 s against 714.1 s before, and its job peaked at 10.1 GB against 3.6 GB, below the 11.9 GB the kernel compile of the same job took.
+- **Left:** nothing. No hosted job builds the CUDA kernels, so no hosted run covers this test.
+
 ### DeepSeek offload: what the tree has left (2026-12-22, on main with the tree)
 
 - **Goal:** DeepSeek-V4.1-Flash and other mixtures larger than their cards run fast from host memory and disk on any machine, prompt and reply alike ([MoE offload](MOE-OFFLOAD.md)).

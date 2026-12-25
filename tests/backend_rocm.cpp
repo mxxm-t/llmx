@@ -5365,7 +5365,9 @@ void pull_from_stage(Backend& g) {
         }
         const size_t at = (ExpertRing::kAlign + ExpertRing::kPulls) * 4, mark = ExpertRing::kStageWord * 4;
         const Backend::Piece piece{(const uint8_t*)head + at, told.get(), at, (ExpertRing::staged(wide) + 1 - ExpertRing::kPulls) * 4, own};
-        Ticket last = 0;
+        // The zeros of the words' copy (alloc) retire before the first landing, or they could go over it.
+        Ticket last = g.submit();
+        g.wait(last);
         uint64_t wave = 0;
         // One pull of n experts, the entries turned by r: its words land where `lands`, and its ticket then comes with `flags`.
         const auto pull = [&](uint32_t r, uint32_t n, bool lands, uint64_t flags = 0) {

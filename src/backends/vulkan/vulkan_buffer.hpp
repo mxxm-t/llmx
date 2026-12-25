@@ -267,7 +267,7 @@ private:
     friend class CopyQueueBuffer;   // alone frees ahead of the work's tickets
     void free_now() noexcept { dev_->free_unheld(std::exchange(buffer_, VK_NULL_HANDLE), std::exchange(memory_, VK_NULL_HANDLE), std::exchange(mapped_, nullptr) != nullptr); }
     // A buffer whose construction failed, which no op has named.
-    void release() noexcept { dev_->free_buffer(buffer_, memory_, mapped_ != nullptr); }
+    void release() noexcept { dev_->free_unheld(buffer_, memory_, mapped_ != nullptr); }
 
     std::shared_ptr<Device> dev_;
     size_t size_ = 0;

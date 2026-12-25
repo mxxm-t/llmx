@@ -6,10 +6,22 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
 namespace group_sums {
+
+// An API entry replaced until the end of a scope, so a case that throws leaves the real entry to the cases after it.
+template <class F>
+struct Replaced {
+    F& slot;
+    const F real;
+    Replaced(F& entry, F with) : slot(entry), real(entry) { slot = with; }
+    ~Replaced() { slot = real; }
+    Replaced(const Replaced&) = delete;
+    Replaced& operator=(const Replaced&) = delete;
+};
 
 struct Case {
     std::vector<std::vector<float>> partial;   // per member
@@ -84,6 +96,41 @@ inline size_t check(const std::vector<backend::Backend*>& group, backend::Collec
             checks += 2;
         }
     return checks;
+}
+
+// A group of fresh backends whose order was asked for sums past the largest size timed: a join of fewer rows, whose halving lies above the order's, times nothing again, and a sum past that size is exact to its last float.
+// `launches` takes the kernels a backend launched since it was last asked.
+inline void past_timed(const std::vector<backend::Backend*>& fresh, uint32_t seed, const std::function<size_t(backend::Backend&)>& launches, const std::function<void(bool, const std::string&)>& require) {
+    constexpr size_t kWidth = 5120, kAsked = 8264, kNarrowed = 2120, kPast = 3277;   // halvings of 2066 and 2120 rows, and 16778240 floats against the 16777216 timed at most
+    const std::vector<size_t> order = fresh[0]->member_order(fresh, fresh.size(), kAsked, kWidth);
+    std::vector<backend::Backend*> group;
+    for (size_t k : order) group.push_back(fresh[k]);
+    (void)launches(*group[0]);
+    const std::unique_ptr<backend::Collective> narrowed = group[0]->join(group, kNarrowed, kWidth);
+    const size_t ran = launches(*group[0]);
+    require(ran <= 8, "a join of fewer rows than its group's order covered launched " + std::to_string(ran) + " kernels, more than arm its staging, so it timed its sums again");
+    const std::unique_ptr<backend::Collective> past = group[0]->join(group, kAsked, kWidth);
+    check(group, *past, kWidth, {kPast}, seed, require);
+}
+
+// A group whose order was timed and whose host then refuses the pinned memory of a full pass's staging: the join does not throw and its sums are exact.
+// `refuse` turns the refusal of large pinned allocations on and off.
+inline std::unique_ptr<backend::Collective> refused_staging(const std::vector<backend::Backend*>& fresh, uint32_t seed, const std::function<void(bool)>& refuse,
+                                                            const std::function<void(bool, const std::string&)>& require) {
+    constexpr size_t kWidth = 5120, kAsked = 8264;
+    (void)fresh[0]->member_order(fresh, fresh.size(), kAsked, kWidth);
+    std::unique_ptr<backend::Collective> c;
+    std::string why;
+    refuse(true);
+    try {
+        c = fresh[0]->join(fresh, kAsked, kWidth);
+    } catch (const std::exception& e) {
+        why = e.what();
+    }
+    refuse(false);
+    require(c != nullptr, "a join whose host refuses its staging threw: " + why);
+    if (c) check(fresh, *c, kWidth, {1, 64}, seed, require);
+    return c;
 }
 
 } // namespace group_sums

@@ -8385,6 +8385,9 @@ hipError_t no_peer(int* can, int, int) {
     *can = 0;
     return hipSuccess;
 }
+decltype(HipFn::hipHostMalloc) real_pinned = nullptr;
+// Refuses pinned host memory past 64 MiB, which a full pass's staging asks for and nothing else of a sum.
+hipError_t little_pinned(void** p, size_t n, unsigned flags) { return n > size_t(64) << 20 ? hipErrorOutOfMemory : real_pinned(p, n, flags); }
 int streams_made = 0;   // stream creations while the queues check counts them
 decltype(HipFn::hipStreamCreateWithFlags) real_stream = nullptr;
 hipError_t counted_stream(hipStream_t* s, unsigned flags) {
@@ -10894,6 +10897,26 @@ void collective() {
         group_sums::check(raw(e, 2), *c, 97, {1, 64}, seed, print);
         seed += 100;
         std::cout << "backend-rocm: " << what << (sums == 1 ? " timed the group once more and sums fast and exact\n" : " sums by pulls and exact\n");
+    }
+    {
+        std::vector<BackendPtr> e = rocm_devices(2);
+        const auto launches = [](Backend& b) {
+            size_t n = 0;
+            for (const auto& [name, count] : gpu_take_launches(b)) n += count;
+            return n;
+        };
+        group_sums::past_timed(raw(e, 2), seed, launches, print);
+        seed += 100;
+        std::cout << "backend-rocm: a join of fewer rows than its group's order covered times nothing again, and a sum past the largest size timed is exact\n";
+    }
+    {
+        std::vector<BackendPtr> e = rocm_devices(2);
+        real_pinned = f.hipHostMalloc;
+        const group_sums::Replaced alone(f.hipDeviceCanAccessPeer, no_peer);
+        const std::unique_ptr<Collective> c = group_sums::refused_staging(raw(e, 2), seed, [&](bool on) { f.hipHostMalloc = on ? little_pinned : real_pinned; }, print);
+        if (c) sum_calls(*c, 2, false);
+        seed += 100;
+        std::cout << "backend-rocm: a join whose host refuses its staging sums by pulls and exact\n";
     }
     {
         // A member whose launch comes after a host stall longer than the probe's wait, within kSumTimeoutMs: its peer is alive but late, so the sum stays fast and exact and nothing throws.

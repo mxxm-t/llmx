@@ -497,6 +497,11 @@ CUresult no_peer(int* can, CUdevice, CUdevice) {
     *can = 0;
     return CUDA_SUCCESS;
 }
+decltype(CuFn::cuMemHostAlloc) real_pinned = nullptr;
+decltype(CuFn::cuMemHostRegister) real_registered = nullptr;
+// Refuse pinned host memory past 64 MiB, which a full pass's staging asks for and nothing else of a sum.
+CUresult little_pinned(void** p, size_t n, unsigned flags) { return n > size_t(64) << 20 ? CUDA_ERROR_OUT_OF_MEMORY : real_pinned(p, n, flags); }
+CUresult little_registered(void* p, size_t n, unsigned flags) { return n > size_t(64) << 20 ? CUDA_ERROR_OUT_OF_MEMORY : real_registered(p, n, flags); }
 
 std::vector<BackendPtr> cuda_devices(size_t most) {
     std::vector<BackendPtr> d;
@@ -743,6 +748,30 @@ void groups() {
             oracle_sums(ordered, *c, 97, {1, 64}, seed, "in the member order, " + at);
         });
         seed += 100;
+        if (W == 2) {
+            guarded("sums past the largest size timed " + at, [&] {
+                std::vector<BackendPtr> e = cuda_devices(W);
+                const auto launches = [](Backend& b) {
+                    size_t n = 0;
+                    for (const auto& [name, count] : gpu_take_launches(b)) n += count;
+                    return n;
+                };
+                group_sums::past_timed(raw(e, W), seed, launches, require);
+            });
+            seed += 100;
+            guarded("refused staging " + at, [&] {
+                std::vector<BackendPtr> e = cuda_devices(W);
+                real_pinned = f.cuMemHostAlloc;
+                real_registered = f.cuMemHostRegister;
+                const group_sums::Replaced alone(f.cuDeviceCanAccessPeer, no_peer);
+                const std::unique_ptr<Collective> c = group_sums::refused_staging(raw(e, W), seed, [&](bool on) {
+                    f.cuMemHostAlloc = on ? little_pinned : real_pinned;
+                    f.cuMemHostRegister = on ? little_registered : real_registered;
+                }, require);
+                if (c) sum_calls(*c, W, false, "a group whose host refused its staging, " + at);
+            });
+            seed += 100;
+        }
         guarded("sums in ring convolutions " + at, [&] { twin_checks::conv_sums(group, gpu_take_launches, require); });
         guarded("sentinel sums " + at, [&] { sentinel_sums(W, peer); });
     }

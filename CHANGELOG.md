@@ -458,6 +458,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 ### Fixed
 
 - With only part of a mixture's experts on a GPU, a prompt after a long one could give wrong output or a fault ([MoE offload](docs/MOE-OFFLOAD.md)).
+- A question beside slow replies is read, not left waiting: 27B on a GPU and CPU, first word 109 s, was over 220 s ([server](docs/SERVER.md#the-service-rule)).
 - The expert cache no longer hangs on Windows ROCm when the experts a step needs are already in host memory ([ROCm](docs/ROCM.md#windows)).
 - Drafting with MTP at a wide `--draft-max` keeps its best draft length on a busy host ([drafting](docs/src/inference-spec.md)).
 - Mistral 5's activation function gives the same bits on the CPU and on ROCm and CUDA GPUs ([core-tanh](docs/src/core-tanh.md)).

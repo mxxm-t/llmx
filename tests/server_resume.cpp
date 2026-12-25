@@ -420,28 +420,44 @@ void stall_holds_room(const Make& make, const bpe::Tokenizer& tok, uint32_t voca
     runner.join();
 }
 
-// A request that cannot grow beside an older one still reading its prompt leaves the pass to that prompt, rather than the round forming nothing.
-// Capped X and uncapped Y fill 7 blocks, so Y's step waits for X's end, and until the first stall the last stage's replies are priced past the step gap's cap, so prompts wait for replies (docs/TESTS.md, Native tests).
+// A request that cannot grow beside an older one still reading its prompt leaves the pass to that prompt, which reads as though no reply waited: whole ubatches, not the slice a reply's gap allows.
+// Capped X and uncapped Y fill 7 blocks, so Y's step waits for X's end, and until the first stall the last stage prices a chunk at many replies' passes, so the replies go alone after one (docs/TESTS.md, Native tests).
 void stalled_beside_prompt(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, uint32_t vocab) {
     const std::string what = "a request that cannot grow beside a prompt still read";
     const size_t pool = 7 * kBlock;
+    constexpr int kWide = 64;
     const Req x{prompt_of(1, 400, vocab), 4}, y{prompt_of(2, kBlock, vocab)};
     std::vector<Reply> alone;
     for (const Req& r : {x, y}) {
-        auto model = on(weights, [] { return cpus(4); })(pool, 16);
+        auto model = on(weights, [] { return cpus(4); })(pool, kWide);
         alone.push_back(serve(*model, tok, 2, {{r}})[0]);
     }
     const std::vector<std::shared_ptr<Hooked>> devices = hooked(4);
-    auto model = on(weights, [&devices] { return std::vector<backend::BackendPtr>(devices.begin(), devices.end()); })(pool, 16);
+    auto model = on(weights, [&devices] { return std::vector<backend::BackendPtr>(devices.begin(), devices.end()); })(pool, kWide);
     server::Scheduler::Stats s;
+    size_t read_alone = 0, cut = 0;   // X's slices read while Y sat out, and those shorter than a ubatch with rows left
     {
         server::Scheduler sched(*model, tok, 2, 64, 1);
         std::atomic<bool> slow{true};
         devices.back()->hook = [&] {
             if (slow.load() && sched.stats().stalls) slow.store(false);
         };
-        // A fifth over the cap, so the replies' pass alone leaves a chunk nothing of it (reply_share_binds).
-        sched.stage_ms = [&slow](size_t stage, const server::PassWork& w) { return stage == 3 && w.decode_rows && slow.load() ? 1.2 * server::kMaxStepGapMs : 1.0; };
+        // Until the first stall a chunk is priced at 200 replies' passes, which the replies are then owed alone (ReplyDebt), so X's prompt is still read as Y stalls.
+        sched.stage_ms = [&slow](size_t stage, const server::PassWork& w) { return (w.decode_rows ? 1.0 : 0.0) + (w.chunks.empty() ? 0.0 : stage == 3 && slow.load() ? 800.0 : 1.0); };
+        // X is alone in a pass once Y decodes only where Y sits it out.
+        bool replying = false;
+        sched.on_retire = [&](const server::Scheduler::Retired& t) {
+            const server::Request* other = nullptr;
+            size_t from = 0, rows = 0;
+            bool stepped = false;
+            for (size_t e = 0; e < t.requests.size(); ++e) {
+                if (t.requests[e]->prompt_tokens() == x.prompt.size()) other = t.requests[e], from = t.from[e], rows = t.rows[e];
+                else stepped = true, replying = replying || t.from[e] >= y.prompt.size();
+            }
+            if (!other || stepped || !replying || from >= x.prompt.size()) return;
+            ++read_alone;
+            cut += rows < std::min((size_t)kWide, x.prompt.size() - from);
+        };
         // Both submitted before the scheduler starts, so X is admitted first.
         std::vector<std::shared_ptr<server::Request>> h;
         for (const Req& r : {x, y}) h.push_back(sched.submit(r.prompt, params_of(r)));
@@ -460,6 +476,7 @@ void stalled_beside_prompt(const gguf::GGUFModel& weights, const bpe::Tokenizer&
     }
     devices.back()->hook = nullptr;
     require(s.stalls > 0 && s.pauses == 0, what + ": " + std::to_string(s.stalls) + " passes sat out and " + std::to_string(s.pauses) + " pauses, against some and 0");
+    require(read_alone > 0 && !cut, what + ": " + std::to_string(cut) + " of the " + std::to_string(read_alone) + " slices the prompt read while the reply sat out were cut as beside a reply");
 }
 
 // An older request's growth step that falls due in the iteration a newer request could first be admitted takes the room first.

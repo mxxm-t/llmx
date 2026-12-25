@@ -146,6 +146,7 @@ struct Service {
     std::vector<server::PriceTable> tables;
     std::map<uint64_t, double> credit;
     std::vector<double> gaps;   // every gap between two tokens of a request
+    std::vector<std::pair<double, double>> gaps_at;   // each of those gaps by the time it ended
     size_t chunk_passes = 0, chunk_rows = 0;
     double step_tokens = 1;   // the replies' tokens a step the rule plans by, a drafting reply's mean (StepTokens)
     // At the first stage, between two passes carrying replies while a prompt also reads: the passes with prompt rows met and their prompt rows' stage time.
@@ -207,6 +208,8 @@ struct Sim {
     std::vector<Donor> donors;               // oldest first
     std::vector<Req> queue, active, paused;  // active and paused in order of first admission
     std::vector<Pass> slots;
+    server::ShareHold share;   // the replay's, as the scheduler keeps it
+    server::ReplyDebt debt;    // likewise
     std::vector<char> host;                  // per stage, whether it runs on the host, whose stages the round records after its device stages
     // A stage recorded on a thread of its own, as a tensor group's is (the scheduler's recorders): its recording takes 0 to `slow` rounds, the round going on meanwhile, and now and then fails as it ends.
     // Half of those schedules are a layer split's, whose stage of one device goes to its thread only while another pass is in flight (recorded_apart).
@@ -762,7 +765,7 @@ struct Sim {
                 r.beside_prompts = false;
                 if (service) {
                     if (r.first_at < 0) r.first_at = clock;
-                    else service->gaps.push_back(clock - r.last_token);
+                    else service->gaps.push_back(clock - r.last_token), service->gaps_at.push_back({clock, clock - r.last_token});
                     r.last_token = clock;
                 }
             }
@@ -927,24 +930,52 @@ struct Sim {
         const bool jobs_run = !replies_on && !client_work;
         const bool prompt_work = client_work || (jobs_run && std::any_of(active.begin(), active.end(), [&](const Req& q) { return q.job && left(q) && !q.cancel; }));
         const bool overlap = decoders && prompt_work;
-        const size_t packed = server::packed_passes(decoders, v.columns, P), packed_share = server::packed_share(decoders, packed);
-        // A chunk's budget from the reply objective and the replies' pass packed, the slowest stage's; none until it is measured; the replays' replies take a token a step.
-        double target = std::numeric_limits<double>::infinity();
-        bool met = true, priced = false;
-        double replies_ms = 0;
-        if (overlap && v.tables.size() == S) {
-            const size_t band = server::depth_band(deepest);
-            double replies = 0;
-            for (size_t s = 0; s < S; ++s) replies = std::max(replies, v.tables[s].decode_ms(band, packed_share));
-            if (replies > 0) {
-                const server::ChunkPlan c = server::chunk_plan(v.step_tokens, replies, S, v.rate);
-                target = c.budget_ms;
-                v.budget_ms = c.budget_ms;
-                met = c.met;
+        size_t packed = server::packed_passes(decoders, v.columns, P), packed_share = server::packed_share(decoders, packed), slice_rows = 0;
+        // The round's layout once the replies' pass is measured, as the scheduler forms it; the replays' replies take a token a step.
+        bool met = true, shared = false, priced = false;
+        double replies_ms = 0, turn_ms = 0, chunk_ms = 0, owes = 0;
+        const auto first = std::find_if(active.begin(), active.end(), [&](const Req& q) { return !q.job && !q.decoding() && left(q) && !q.cancel; });
+        std::vector<uint64_t> reply_ids, prompt_ids;
+        for (const Req& q : active)
+            if (!q.job && !q.cancel && (q.decoding() || left(q))) (q.decoding() ? reply_ids : prompt_ids).push_back(q.id);
+        share.round(std::move(reply_ids), std::move(prompt_ids));
+        if (overlap && v.tables.size() == S && first != active.end()) {
+            const size_t band = server::depth_band(deepest), at_len = first->len + flying_rows(*first), cls = Prices::row_class(first->prompt);
+            const auto decode = [&](size_t w) {
+                std::vector<double> d(S);
+                for (size_t s = 0; s < S; ++s) d[s] = v.tables[s].decode_ms(band, w);
+                return d;
+            };
+            const auto price = [&](size_t rows) {
+                double ms = 0;
+                for (size_t s = 0; s < S; ++s) {
+                    const double at = v.tables[s].layout_ms({cls, server::depth_band(at_len), rows});
+                    if (!(at > 0)) return 0.0;
+                    ms = std::max(ms, at);
+                }
+                return ms;
+            };
+            const std::vector<double> d = decode(packed_share);
+            replies_ms = *std::max_element(d.begin(), d.end());
+            if (replies_ms > 0) {
+                size_t waiting = 0;
+                for (const Req& q : active) waiting += !q.job && !q.decoding() && left(q) && !q.cancel ? q.history() : 0;
+                // A replay's chunk stage is one recording, so a reply waits it out, as over the groups always queued.
+                const server::Layout l = server::service_layout(decoders, P, S, std::vector<size_t>(S, infer::kQueuedGroups), server::step_gap(v.step_tokens, v.rate).ms, decode, price, ubatch, waiting, share.held());
+                share.chose(l);
+                met = l.met;
+                shared = l.shared;
                 priced = true;
-                replies_ms = replies;
+                packed = l.passes;
+                packed_share = server::packed_share(decoders, packed);
+                slice_rows = l.rows;
+                v.budget_ms = l.budget_ms;
+                owes = l.owes;
+                turn_ms = server::replies_lap(decode(packed_share), packed) / (double)packed;
+                chunk_ms = price(slice_rows);
             }
         }
+        if (!owes) debt.clear();
         const size_t limit = server::passes_in_flight(P, S, overlap, packed);
         const auto live = [&] { return (size_t)std::count_if(slots.begin(), slots.end(), [](const Pass& q) { return q.live; }); };
         for (size_t k = free_slot(); k != npos && live() < limit; k = free_slot()) {
@@ -955,7 +986,7 @@ struct Sim {
             std::vector<Req*> prompts;
             for (Req& r : active)
                 if (!r.decoding() && left(r) && !r.cancel && (!r.job || jobs_run) && (r.in.empty() ? ready(r) : continuing(r))) prompts.push_back(&r);
-            // With the objective unmet only a prompt the wait bound makes due takes a chunk, but one quick prompt, the least remaining whose rows cost no more than the replies' pass, goes at once and whole.
+            // Where no slice fits the layout's gap one quick prompt, the least remaining whose rows cost no more than the replies' pass, goes at once and whole.
             // A slot no prompt can use goes to the replies.
             const Req* quick = nullptr;
             size_t quick_rows = 0;
@@ -980,14 +1011,15 @@ struct Sim {
                         quick_rows = measured ? rows_left : std::min(rows_left, step == SIZE_MAX ? server::kPieceStep : step);
                     }
                 }
-                // The quick prompt rides the replies' pass; the others wait for the bound.
-                prompts.erase(std::remove_if(prompts.begin(), prompts.end(), [&](const Req* r) { return r == quick || !r->in.empty() || clock - r->rows_at < v.share.wait_ms; }),
-                              prompts.end());
+                // The quick prompt rides the replies' pass.
+                prompts.erase(std::remove(prompts.begin(), prompts.end(), quick), prompts.end());
             }
             // Cold, until the replies' pass is priced: on one pass the replies go alone first, and a chunk is one small step.
             const bool cold = overlap && v.tables.size() == S && !priced;
             const bool replies_pass = (overlap && P > 1 && !ready_now.empty() && (replying < packed || prompts.empty())) || (cold && P == 1 && !ready_now.empty());
             const bool chunk_pass = overlap && P > 1 && !replies_pass;
+            // The replies go alone until they have had the time a chunk owes them (Layout::owes).
+            if (chunk_pass && replying && debt.due(turn_ms)) return;
             // No pass is formed behind one that waits for the first stage's recorder, but a replies' pass carrying no prompt is formed beside a chunk recorded there.
             if (first_stage_held()) {
                 if (!replies_pass || (quick && quick_turn) || !first_stage_paced()) {
@@ -1059,8 +1091,7 @@ struct Sim {
                     // Unpriced, a lone prompt on a split is cut so every stage reads and any other takes a ubatch.
                     n = std::min(n, server::next_slice(at_len, r.history() - at_len, S, unpriced_lines, ubatch, {}, active.size() == 1 && queue.empty() && paused.empty(), true, false));
                     if (cold) n = std::min(n, server::kPieceStep);
-                    else if (overlap)
-                        for (size_t s = 0; s < v.tables.size(); ++s) n = std::min(n, v.tables[s].chunk_rows(Prices::row_class(r.prompt), server::depth_band(at_len), target, n));
+                    else if (slice_rows) n = std::min(n, slice_rows);
                     if (r.in.empty()) r.worst_wait = std::max(r.worst_wait, clock - r.rows_at);
                     p.ids.push_back(r.id);
                     p.rows.push_back(n);
@@ -1088,9 +1119,9 @@ struct Sim {
                 }
             }
             if (p.ids.empty()) {
-                // A free slot stays empty only when no request is ready: every decoder and prompt is in flight, sits the round out, is a prompt in flight that cannot continue, or a prompt not yet due while the objective is unmet.
+                // A free slot stays empty only when no request is ready: every decoder and prompt is in flight or sits the round out, or is a prompt in flight that cannot continue.
                 for (const Req& r : active)
-                    require(!ready(r) || (!r.decoding() && !left(r)) || r.cancel || (r.job && !jobs_run) || (!met && !r.decoding() && clock - r.rows_at < v.share.wait_ms),
+                    require(!ready(r) || (!r.decoding() && !left(r)) || r.cancel || (r.job && !jobs_run),
                             at + ": a free slot idled while a request was ready");
                 return;
             }
@@ -1101,7 +1132,8 @@ struct Sim {
             replies_passes += p.decoders && !prompts_in;
             chunk_passes += prompts_in && !p.decoders;
             v.chunk_passes += prompts_in > 0;
-            if (overlap && priced) ++(met ? v.met : v.unmet);
+            if (overlap && priced) ++(met && !shared ? v.met : v.unmet);
+            if (owes) p.decoders ? debt.paid(turn_ms) : debt.chunk(chunk_ms, 0, owes);
             // Now and then a request is cancelled while its pass is formed and not yet recorded.
             if (!service && rng() % 40 == 0) {
                 active[find(p.ids[rng() % p.ids.size()])].cancel = true;
@@ -1623,7 +1655,7 @@ void pacing_by_hand() {
     }
 }
 
-// The service rule's policy by hand (docs/SERVER.md, The price table, The service rule, Prompt shares): depth bands, the price table's prices and its slice search, the gap and packing, and each share rule's choice.
+// The service rule's policy by hand (docs/SERVER.md, The price table, The service rule, Prompt shares): depth bands, the price table's prices, the gap and packing, and each share rule's choice.
 void service_by_hand() {
     require(server::depth_band(0) == 0 && server::depth_band(4095) == 0 && server::depth_band(4096) == 1 && server::depth_band(8191) == 1 && server::depth_band(8192) == 2 &&
                 server::depth_band(150000) == 6 && server::depth_band(262143) == 6 && server::depth_band(262144) == 7,
@@ -1662,61 +1694,16 @@ void service_by_hand() {
             "a slice beside priced decode rows was not priced at what remains, or a pass of two slices priced one");
     require(t.predict(chunk(7, 64, 0)) == 80 && t.predict(chunk(7, 16, 0)) == 40 && t.predict(chunk(7, 16, 4096)) == 0 && t.predict(chunk(8, 16, 0)) == 0,
             "a slice's rows not measured were not priced from their class and band's nearest measure");
-    // The search: one step at a class's first slice, doubling while within, the bracket's middle once over, half the smallest over where nothing is within, and a new band from the band below.
-    server::PriceTable s;
-    require(s.chunk_rows(3, 0, 50, 512) == 16, "the class's first slice was not one step");
-    s.observe(chunk(3, 16, 0), 20);
-    require(s.chunk_rows(3, 0, 50, 512) == 32, "a slice within the target did not double");
-    s.observe(chunk(3, 32, 0), 30);
-    s.observe(chunk(3, 64, 0), 45);
-    s.observe(chunk(3, 128, 0), 75);
-    require(s.chunk_rows(3, 0, 50, 512) == 96, "the bracket's middle was not taken");
-    s.observe(chunk(3, 96, 0), 60);
-    require(s.chunk_rows(3, 0, 50, 512) == 80, "the bracket did not narrow");
-    s.observe(chunk(3, 80, 0), 52);
-    require(s.chunk_rows(3, 0, 50, 512) == 64, "a bracket of one step did not settle on its slice within");
-    s.observe(chunk(3, 64, 0), 55);
-    require(s.chunk_rows(3, 0, 50, 512) == 48, "an overrun did not bring the bracket down to the largest within below it");
-    require(s.chunk_rows(3, 0, 50, 20) == 20 && s.chunk_rows(3, 0, 50, 8) == 8, "the slice passed what the prompt has left");
-    s.observe(chunk(3, 16, 0), 70);
-    s.observe(chunk(3, 32, 0), 70);
-    require(s.chunk_rows(3, 0, 50, 512) == 16, "a band whose every slice is over did not halve to one step");
-    server::PriceTable n;
-    n.observe(chunk(3, 128, 0), 40);
-    n.observe(chunk(3, 256, 0), 70);
-    require(n.chunk_rows(3, 2, 50, 512) == 128 && n.chunk_rows(4, 2, 50, 512) == 16, "a band not measured did not start at the band below's slice within, or another class at one step");
-    n.observe(chunk(3, 128, 8192), 60);
-    require(n.chunk_rows(3, 2, 50, 512) == 64, "an overrun in a new band did not halve its slice");
-    // A band measured only far over the target, as at a whole ubatch read alone, starts at its rows scaled to the target and not at half of them (the owner's scenario of 2026-10-29, a 512-row slice beside replies).
-    server::PriceTable distant;
-    distant.observe(chunk(3, 1024, 70000), 1000);
-    require(distant.chunk_rows(3, server::depth_band(70000), 18, 1024) == server::kPieceStep && distant.chunk_rows(3, server::depth_band(70000), 300, 1024) == 304,
-            "a band measured only far over the target did not scale its first slice to the target");
-    require(server::chunk_budget(51, 19, 1) == 32 && server::chunk_budget(10, 19, 1) == 0 && server::chunk_budget(120, 20, 2) == 40 && server::chunk_budget(30, 20, 2) == 0,
-            "a chunk's budget over the stages was read wrongly");
-    // The objective's gap: 8 tokens a second give 125 ms a token, two tokens a step 250 ms; over two stages a chunk takes a stage's share less the replies' pass, and where nothing is left the objective is unmet and a due chunk takes the share.
-    const server::ChunkPlan one = server::chunk_plan(1, 20, 2), two = server::chunk_plan(2, 20, 2), over = server::chunk_plan(1, 70, 2), four = server::chunk_plan(1, 40, 4);
-    require(one.met && one.budget_ms == 42.5 && two.met && two.budget_ms == 105 && !over.met && over.budget_ms == 62.5 && !four.met && four.budget_ms == 31.25 && !one.capped && !two.capped,
-            "the reply objective's gap or its chunk budget was read wrongly");
-    // A drafting reply of 16 tokens a step would allow 2000 ms; the step gap's maximum holds it to 500 ms, and exactly 4 tokens a step reaches the maximum without passing it.
-    const server::ChunkPlan drafting = server::chunk_plan(16, 20, 2), edge = server::chunk_plan(4, 20, 2);
-    require(drafting.capped && drafting.gap_ms == server::kMaxStepGapMs && drafting.budget_ms == 230 && !edge.capped && edge.gap_ms == 500 && edge.budget_ms == 230,
-            "a drafting reply's gap was not held to the step gap's maximum");
-    // The reply share: it binds where half the replies' rate meets the objective, and a 265 ms chunk beside 12.6 ms replies gives them 20 passes alone.
-    require(server::kReplyShare == 0.5 && server::share_holds(1, 12.6) && server::share_holds(1, 62.5) && !server::share_holds(1, 63) && server::share_holds(2, 120) && !server::share_holds(1, 0),
-            "the reply share bound where it should not, or not where it should");
-    // Out of reach, the replies' pass alone is longer than the objective's gap, so the share binds there too, and the band between 62.5 and 125 ms at one token a step stays with the gap's rule.
-    require(!server::objective_out_of_reach(1, 125) && server::objective_out_of_reach(1, 126) && !server::objective_out_of_reach(1, 63) && !server::objective_out_of_reach(2, 250) &&
-                server::objective_out_of_reach(2, 251) && !server::objective_out_of_reach(1, 0),
-            "the objective was read out of reach where the replies' pass fits its gap, or within reach where it does not");
-    // Out of reach, the share binds only while the step gap's cap leaves a chunk a budget: a 500 ms replies' pass on one stage, or 250 ms on two, leaves none, so its prompt keeps the wait bound.
-    require(server::reply_share_binds(1, 12.6, 1) && !server::reply_share_binds(1, 100, 1) && server::reply_share_binds(1, 126, 1) && server::reply_share_binds(1, 499, 1) &&
-                !server::reply_share_binds(1, 500, 1) && server::reply_share_binds(1, 249, 2) && !server::reply_share_binds(1, 250, 2),
-            "the reply share bound out of reach where the step gap's cap leaves a chunk no budget, or not where it leaves one");
+    // The objective's gap: 8 tokens a second give 125 ms a token and two tokens a step 250 ms; a drafting reply of 16 tokens a step is held to the step gap's maximum, which exactly 4 reach without passing it.
+    const server::StepGap drafting = server::step_gap(16), edge = server::step_gap(4);
+    require(server::step_gap(1).ms == 125 && server::step_gap(2).ms == 250 && !server::step_gap(2).capped && drafting.capped && drafting.ms == server::kMaxStepGapMs && !edge.capped && edge.ms == 500,
+            "the reply objective's gap was read wrongly");
+    // The reply share: a 265 ms chunk beside 12.6 ms replies gives them 20 passes alone.
+    require(server::kReplyShare == 0.5 && server::share_gap(160) == 320, "the gap of the replies' half was read wrongly");
     // The passes of `pass_ms` the replies run alone after a chunk of `chunk_ms` that rode one of them, `plain_ms` being their pass without drafts.
     const auto alone_after = [](double chunk_ms, double pass_ms, double plain_ms) {
         server::ReplyDebt d;
-        d.chunk(chunk_ms, pass_ms);
+        d.chunk(chunk_ms, pass_ms, 1);
         size_t n = 0;
         for (; n < 100 && d.due(plain_ms); ++n) d.paid(pass_ms);
         return n;
@@ -1729,11 +1716,11 @@ void service_by_hand() {
     server::ReplyDebt small;
     double chunks_ms = 0, replies_ms = 0;
     for (size_t i = 0; i < 100; ++i) {
-        small.chunk(18, 12.6), chunks_ms += 18, replies_ms += 12.6;
+        small.chunk(18, 12.6, 1), chunks_ms += 18, replies_ms += 12.6;
         for (; small.due(12.6); replies_ms += 12.6) small.paid(12.6);
     }
     require(replies_ms > chunks_ms - 12.6 && replies_ms < chunks_ms * 1.1, "short chunks one after another took the replies' half of the time");
-    // The lap (pipeline_layout): on one slot a chunk rides the replies' pass and takes chunk_budget; one reply over two stages at 20 ms a stage beside two chunk passes leaves chunk_budget too.
+    // The lap (pipeline_layout): on one slot a chunk rides the replies' pass and takes what they leave; one reply over two stages at 20 ms a stage beside two chunk passes leaves what they do too.
     // `slices(fixed, ms)` prices a slice of n steps of kPieceStep rows at fixed + n * ms; the layout takes the smallest at its price where none fits the budget.
     const auto flat = [](size_t S, double ms) { return [=](size_t) { return std::vector<double>(S, ms); }; };
     const auto layers = [](size_t S) { return std::vector<size_t>(S, 24); };
@@ -1741,11 +1728,11 @@ void service_by_hand() {
         return [=](size_t rows) { return fixed + ms * (double)(rows / server::kPieceStep); };
     };
     const server::Layout riding = server::pipeline_layout(1, 1, 1, layers(1), 120, flat(1, 20), slices(0, 25), 1024), riding2 = server::pipeline_layout(3, 1, 2, layers(2), 120, flat(2, 20), slices(0, 10), 1024);
-    require(riding.passes == 1 && riding.chunks == 1 && riding.met && riding.budget_ms == server::chunk_budget(120, 20, 1) && riding.rows == 64 && riding2.budget_ms == server::chunk_budget(120, 40, 1),
+    require(riding.passes == 1 && riding.chunks == 1 && riding.met && riding.budget_ms == 100 && riding.rows == 64 && riding2.budget_ms == 80,
             "a chunk riding the replies' pass did not take the chunk budget");
     // Over four uneven stages the replies' pass takes 60 ms in all, and the chunk the 440 ms that leaves of the gap.
     const server::Layout uneven = server::pipeline_layout(1, 1, 4, layers(4), 500, [](size_t) { return std::vector<double>{45, 5, 5, 5}; }, slices(80, 20), 1024);
-    require(uneven.met && uneven.budget_ms == server::chunk_budget(500, 60, 1) && uneven.rows == 18 * server::kPieceStep, "a chunk over uneven stages was not planned by the pass's whole time");
+    require(uneven.met && uneven.budget_ms == 440 && uneven.rows == 18 * server::kPieceStep, "a chunk over uneven stages was not planned by the pass's whole time");
     // One reply over two stages and three slots: a chunk pass at every stage, recorded in groups the replies' pass goes between, within the 40 ms wait the gap leaves a stage, 24 * 40 / 2 = 480 ms.
     // Slices of 20 ms and 5 ms a step: 352 rows at 130 ms score highest, the step 40 + 2 * 2 * 130 / 24 = 61.7 ms and the lap 130 / (1 - 20 / 61.7) = 192.3 ms, 2 * 352 / 192.3 / 61.7; the budget is that slice's time.
     const server::Layout lone = server::pipeline_layout(1, 3, 2, layers(2), 120, flat(2, 20), slices(20, 5), 1024);
@@ -1773,19 +1760,118 @@ void service_by_hand() {
     // Four replies over four stages and five slots at 10 ms a stage: one replies' pass beside four chunk passes within the 21.25 ms wait the gap leaves a stage, 255 ms, and 384 rows at 80 ms score highest.
     const server::Layout quad = server::pipeline_layout(4, 5, 4, layers(4), 125, flat(4, 10), slices(20, 2.5), 1024);
     require(quad.passes == 1 && quad.chunks == 4 && quad.met && quad.budget_ms == 80 && quad.rows == 384, "four stages and five slots were priced wrongly");
-    // Sixteen replies at 2 + w ms a stage over four stages: one pass of 16 is past a 60 ms gap, where chunk_plan finds the objective unmet, and two passes of 8 take 80 ms of a reply's step, so no layout meets it.
+    // Where the replies' shortest lap over kReplyShare is longer than the objective's gap, it is the layout's gap (service_layout), whatever they cost.
+    // Four replies of one column at 40 ms a stage lap in 160 ms however they pack, so a prompt reads within 320 ms; a pass that costs as much as its rows keeps them apart, and a gap that holds takes the objective's layout.
+    require(server::replies_lap({40, 40, 40, 40}, 1) == 160 && server::replies_lap({40, 40, 40, 40}, 6) == 240 && server::replies_lap({}, 1) == 0, "the replies' lap was read wrongly");
+    for (double ms : {40.0, 400.0, 4000.0}) {
+        const server::Layout s = server::service_layout(4, 5, 4, layers(4), 125, flat(4, ms), slices(45, 9.6), 512, 2048, false);
+        require(s.shared && s.passes && s.chunks == std::min<size_t>(4, 5 - s.passes) && s.rows > server::kPieceStep && s.met && s.gap_ms == 8 * ms, "replies of " + std::to_string(ms) + " ms a stage starved a prompt");
+    }
+    const auto wide_rows = [](size_t w) { return std::vector<double>(4, 40.0 * (double)w); };
+    const server::Layout apart = server::service_layout(4, 5, 4, layers(4), 125, wide_rows, slices(45, 9.6), 512, 2048, false), objective = server::service_layout(4, 5, 4, layers(4), 330, flat(4, 40), slices(45, 9.6), 512, 2048, false);
+    require(apart.shared && apart.passes > 1 && apart.gap_ms == 320, "replies that cost by the row were packed past their half");
+    require(!objective.shared && objective.passes == 1 && objective.gap_ms == 330, "a gap that holds the replies did not take the objective's layout");
+    // One reply at a lap of 100 ms, over the share's 62.5 and within the objective's 125: the share's layout stands where it brings a prompt's first token a second sooner, else the objective's.
+    // On one slot at 0.6 ms a row the objective reads 32 rows a pass, 256 rows wait 0.6 s longer than under the share and 2048 rows 5 s; four stages at 45 ms more a slice show the same, and a slice of 200 ms holds no objective.
+    for (size_t slots : {1, 5}) {
+        const size_t S = slots < 2 ? 1 : 4;
+        const auto at = [&](double fixed, size_t rows) { return server::service_layout(1, slots, S, std::vector<size_t>(S, 10), 125, flat(S, 100.0 / (double)S), slices(fixed, 9.6), 512, rows, false); };
+        const server::Layout brief = at(slots < 2 ? 0 : 45, 256), long_one = at(slots < 2 ? 0 : 45, 2048), over = at(200, 16);
+        require(!brief.shared && !brief.owes && brief.step_ms <= 125 && long_one.shared && long_one.rows > brief.rows && over.shared, "the reply share did not give way to the objective exactly where that costs a prompt less than a second");
+        require(long_one.owes == (slots < 2 ? 1 : 0) && over.owes == (slots < 2 ? 1 : 0), "replies-only passes followed a chunk whose layout keeps the gap");
+    }
+    // A card and the processor, whose stage takes a chunk whole (0 layers): a slice that fits keeps the gap and owes nothing, and the smallest that does not is followed by its time over what a lap leaves of the gap.
+    const auto beside_host = [&](double card, double processor, double chunk) {
+        const auto d = [=](size_t) { return std::vector<double>{card, processor}; };
+        return server::service_layout(1, 3, 2, {48, 0}, 125, d, slices(0, chunk), 512, 2048, false, {1, processor});
+    };
+    const server::Layout slow_host = beside_host(32, 316, 1966), quick_host = beside_host(20, 20, 400), fits = beside_host(100, 20, 40);
+    require(!slow_host.met && slow_host.shared && slow_host.owes == 1 && slow_host.rows == server::kPieceStep && slow_host.step_ms > 1966, "a chunk that holds the processor's stage was priced as one the replies cut into");
+    require(!quick_host.met && !quick_host.shared && std::abs(quick_host.owes - 40.0 / 85) < 1e-9, "replies within the objective were owed other than what keeps it");
+    require(fits.met && !fits.owes && fits.step_ms <= fits.gap_ms, "a chunk within the gap on the processor's stage owed the replies time");
+    // The share once chosen stays while the same requests reply and wait, and any that joins or leaves opens the choice again.
+    const auto over_share = [](bool shared) {
+        server::Layout l;
+        l.shared = shared;
+        return l;
+    };
+    server::ShareHold hold;
+    hold.round({1, 2}, {3});
+    hold.chose(over_share(false));
+    require(!hold.held(), "the objective's layout held the share");
+    hold.chose(over_share(true));
+    hold.round({2, 1}, {3});
+    hold.chose(over_share(false));
+    require(hold.held(), "a round of the same requests let the share go");
+    for (const auto& [replies, prompts] : std::vector<std::pair<std::vector<uint64_t>, std::vector<uint64_t>>>{{{1, 2}, {3, 4}}, {{1, 2, 3}, {4}}, {{1, 2, 3}, {}}, {{1, 3}, {}}}) {
+        hold.chose(over_share(true));
+        hold.round(replies, prompts);
+        require(!hold.held(), "the share was held past the requests it was chosen for");
+    }
+    // Questions around the second at which the share is chosen, beside one reply of 100 ms on one slot and on four stages, at prices that move 5% to either side from round to round: the choice turns once at most.
+    // The first word and the reply's rate, taken at the unmoved prices, stay between those of the objective's layout and of the share's kept throughout, where a choice made anew each round turns back and forth.
+    enum class Keep { rule, anew, objective, share };
+    for (size_t slots : {1, 5}) {
+        const size_t S = slots < 2 ? 1 : 4;
+        const auto priced = [&](double move, size_t rows, bool held) {
+            return server::service_layout(1, slots, S, std::vector<size_t>(S, 10), 125, flat(S, 100.0 * move / (double)S), slices(slots < 2 ? 0 : 12 * move, 9.6 * move), slots < 2 ? 64 : 512, rows, held);
+        };
+        // Every stage reads one chunk at a time, however many are in flight.
+        for (bool held : {false, true}) {
+            const server::Layout l = priced(1, held ? 2048 : 0, held);
+            require(l.shared == held && l.row_ms * (double)l.rows >= (slots < 2 ? 0 : 12) + 9.6 * (double)l.rows / (double)server::kPieceStep - 1e-6, "a prompt's rows were priced below the time one stage takes for them");
+        }
+        const auto question = [&](size_t rows, Keep keep) {
+            server::ShareHold h;
+            double ms = 0, tokens = 0, turns = 0;
+            bool last = false;
+            for (size_t read = 0, round = 0; read < rows; ++round) {
+                h.round({1}, {2});
+                bool shared = keep == Keep::share;
+                if (keep == Keep::rule || keep == Keep::anew) {
+                    const server::Layout l = priced(round % 2 ? 0.95 : 1.05, rows, keep == Keep::rule && h.held());
+                    h.chose(l);
+                    shared = l.shared;
+                }
+                turns += read && shared != last;
+                last = shared;
+                const server::Layout l = priced(1, shared ? rows : 0, shared);
+                require(l.shared == shared, "a question without rows did not keep the objective's layout");
+                const size_t n = std::min(l.chunks * l.rows, rows - read);
+                read += n;
+                ms += l.row_ms * (double)n;
+                tokens += l.row_ms * (double)n / l.step_ms;
+            }
+            return std::array<double, 3>{ms, tokens / ms, turns};
+        };
+        double most_turns = 0;
+        size_t judged = 0;
+        for (size_t rows = 64; rows <= 4096; rows += 16) {
+            const auto anew = question(rows, Keep::anew);
+            if (anew[2] < 1) continue;
+            const auto rule = question(rows, Keep::rule), slow = question(rows, Keep::objective), quick = question(rows, Keep::share);
+            const std::string where = "a question of " + std::to_string(rows) + " rows over " + std::to_string(S) + " stages";
+            ++judged;
+            most_turns = std::max(most_turns, anew[2]);
+            require(rule[2] <= 1, where + " turned its choice " + std::to_string(rule[2]) + " times");
+            require(rule[0] >= quick[0] - 1e-6 && rule[0] <= slow[0] + 1e-6 && rule[1] >= quick[1] - 1e-9 && rule[1] <= slow[1] + 1e-9, where + " was read outside the two layouts' first words or replies' rates");
+        }
+        std::cout << "server-passes: " << judged << " questions near the second over " << S << " stages, " << most_turns << " turns where the choice is made anew\n";
+        require(most_turns > 1, "no question lay where the prices turn a choice made anew each round");
+    }
+    // Sixteen replies at 2 + w ms a stage over four stages: one pass of 16 is past a 60 ms gap, and two passes of 8 take 80 ms of a reply's step, so no layout meets it.
     // The shortest lap is the two passes beside three chunk passes of the smallest slice, with no budget.
     const auto rows_ms = [](size_t S) { return [=](size_t w) { return std::vector<double>(S, 2.0 + (double)w); }; };
     const server::Layout split = server::pipeline_layout(16, 5, 4, layers(4), 60, rows_ms(4), slices(0, 5), 1024);
-    require(!server::chunk_plan(0.48, 18, 4).met && !split.met && split.passes == 2 && split.chunks == 3 && split.budget_ms == 0 && split.rows == server::kPieceStep,
+    require(!split.met && split.passes == 2 && split.chunks == 3 && split.budget_ms == 0 && split.rows == server::kPieceStep,
             "more than one replies' pass did not win where one is past the gap");
     // Eight replies at w ms a stage over two stages and three slots: one pass of eight beside two chunks of 80 rows scores more than two passes of four beside one chunk of 80, and than two chunks of 32.
     const auto piecewise = [](size_t rows) { return rows == 80 ? 18.0 : rows == 32 ? 10.0 : 0.0; };
     const server::Layout rate = server::pipeline_layout(8, 3, 2, layers(2), 40, [](size_t w) { return std::vector<double>(2, (double)w); }, piecewise, 80);
     require(rate.met && rate.passes == 1 && rate.chunks == 2 && rate.rows == 80 && rate.budget_ms == 18, "the layout with fewer rows a millisecond won");
-    // One device, one slot: where the smallest priced slice is over the budget a chunk still rides the replies' pass with the smallest slice, as chunk_plan keeps the objective met.
+    // One device, one slot: where the smallest priced slice is over the budget a chunk still rides the replies' pass with the smallest slice.
     const server::Layout least = server::pipeline_layout(1, 1, 1, layers(1), 125, flat(1, 100), slices(0, 40), 1024);
-    require(server::chunk_plan(1, 100, 1).met && least.met && least.passes == 1 && least.chunks == 1 && least.rows == server::kPieceStep && least.budget_ms == 25,
+    require(least.met && least.passes == 1 && least.chunks == 1 && least.rows == server::kPieceStep && least.budget_ms == 25,
             "a chunk riding the replies' pass lost the smallest slice");
     // The layout prices a slice by its own cell or the class's cost line, never by a larger measured slice, so a slice cut below the only measured ubatch is tried and measured.
     server::PriceTable table;
@@ -2009,7 +2095,7 @@ void service_by_hand() {
             const size_t r = server::next_slice(0, 4096, 4, even4_at, 1024, busy, false, true, false);
             require(r > infer::kSliceFloor && r == infer::prompt_slice(0, 4096, 4, even4_at, 1024, {500, 1000, 1500, 2000}), "a backlog past the cap gave the floor slice, not the increment-capped cut");
         }
-        // Whom the cap serves (server::slice_capped): an arrival admitted at once, or an unread admitted prompt with fewer rows than min(left, ubatch); a reply is the chunk's (chunk_plan).
+        // Whom the cap serves (server::slice_capped): an arrival admitted at once, or an unread admitted prompt with fewer rows than min(left, ubatch); a reply is the layout's (service_layout).
         require(server::slice_capped(true, SIZE_MAX, 4096, 1024) && !server::slice_capped(false, SIZE_MAX, 4096, 1024) && server::slice_capped(false, 1023, 4096, 1024) &&
                     !server::slice_capped(false, 1024, 4096, 1024) && !server::slice_capped(false, 4096, 4096, 1024) && server::slice_capped(false, 299, 300, 1024) &&
                     !server::slice_capped(false, 300, 300, 1024) && server::slice_capped(true, 4096, 4096, 1024),
@@ -2489,6 +2575,7 @@ struct Bench {
 struct Outcome {
     std::vector<Sim::Req> done;
     std::vector<double> gaps;
+    std::vector<std::pair<double, double>> gaps_at;
     double span_ms = 0;
     size_t chunk_passes = 0, chunk_rows = 0, skipped = 0, met = 0, unmet = 0;
     std::vector<size_t> met_passes;
@@ -2508,6 +2595,7 @@ Outcome replay(const Load& load, const Bench& b, const Service& rule) {
     v.tables.assign(b.stages, server::PriceTable{});
     v.credit.clear();
     v.gaps.clear();
+    v.gaps_at.clear();
     sim.service = &v;
     Outcome out;
     const size_t n = load.requests.size();
@@ -2562,6 +2650,7 @@ Outcome replay(const Load& load, const Bench& b, const Service& rule) {
     }
     out.done = std::move(sim.done);
     out.gaps = std::move(v.gaps);
+    out.gaps_at = std::move(v.gaps_at);
     out.span_ms = sim.clock;
     out.chunk_passes = v.chunk_passes;
     out.met = v.met;
@@ -2861,23 +2950,38 @@ int replay_main(int argc, char** argv) {
     return 0;
 }
 
-// The reply objective out of reach (docs/SERVER.md, The service rule): replies on two stages whose pass alone takes longer than the gap the objective gives, writing beside a waiting prompt.
-// Every pass formed while both wait leaves the objective unmet, and the prompt still reads a chunk once each wait bound, so it ends and never goes much past the bound without rows.
-void replay_unmet() {
+// The reply objective out of reach (docs/SERVER.md, The service rule): replies whose pass alone takes longer than the gap the objective gives, writing beside a waiting prompt on two and four stages.
+// Every pass formed while both wait leaves the objective unmet; the prompt reads in every round to its first token within a few times its time alone, and the replies keep their half (kReplyShare).
+void replay_unmet(size_t stages, size_t replies, size_t columns, double reply_ms) {
     Bench b;
-    b.max_seqs = 4;
-    b.pool_tokens = 65536;
+    b.stages = stages;
+    b.passes = stages + 1;
+    b.max_seqs = replies + 1;
+    b.pool_tokens = 262144;
     Service rule;
-    rule.prices.reply_ms = 120;
-    const Load load{"unmet", {{0, 8, 0, 2000}, {0, 8, 0, 2000}, {1000, 3000, 0, 4}}};
-    const Outcome o = replay(load, b, rule);
+    rule.columns = columns;
+    rule.prices.reply_ms = reply_ms;
+    Load load{"unmet", {}};
+    for (size_t i = 0; i < replies; ++i) load.requests.push_back({0, 8, 0, 2000});
+    load.requests.push_back({30000, 3000, 0, 4});
+    const Outcome o = replay(load, b, rule), lone = replay(Load{"alone", {{0, 3000, 0, 4}}}, b, rule);
     require(o.done.size() == load.requests.size(), "with the objective unmet a replay left requests that never ended");
     require(o.unmet > 0 && o.met == 0, "replies slower than the objective did not leave it unmet: " + std::to_string(o.met) + " met, " + std::to_string(o.unmet) + " unmet");
-    double worst = 0;
+    double worst = 0, first = 0, before = 0, during = 0;
+    size_t steps_before = 0, steps_during = 0;
     for (const Sim::Req& q : o.done)
-        if (q.prompt == 3000) worst = q.worst_wait;
-    require(worst <= server::kPromptWaitMs + 2000, "a prompt beside replies that miss the objective went " + std::to_string(worst) + " ms without rows");
-    std::printf("server-passes: the reply objective unmet in %zu passes, the waiting prompt at most %.0f ms without rows\n", o.unmet, worst);
+        if (q.prompt == 3000) worst = q.worst_wait, first = q.first_at - q.arrived;
+    const double alone = lone.done[0].first_at - lone.done[0].arrived;
+    for (const auto& [at, gap] : o.gaps_at) {
+        if (at > 5000 && at < 30000) before += gap, ++steps_before;
+        if (at > 31000 && at < 30000 + first) during += gap, ++steps_during;
+    }
+    before /= (double)std::max<size_t>(1, steps_before);
+    during /= (double)std::max<size_t>(1, steps_during);
+    std::printf("server-passes: %zu replies of %.0f ms a stage on %zu stages: a 3000-token prompt's first token after %.0f ms, alone %.0f, at most %.0f ms without rows; a reply's step %.0f ms, before %.0f\n", replies, reply_ms, stages,
+                first, alone, worst, during, before);
+    require(first <= 8 * alone && worst <= 2 * before / server::kReplyShare, "a prompt beside replies that miss the objective had its first token after " + std::to_string(first) + " ms, against " + std::to_string(alone) + " alone");
+    require(during <= 1.1 * before / server::kReplyShare, "a reply beside a prompt stepped at " + std::to_string(during) + " ms, against " + std::to_string(before) + " before it");
 }
 // Short prompts under an unmet objective (docs/SERVER.md, The service rule): two replies whose pass alone outlasts the objective's gap, beside a stream of 85-token prompts arriving every 2 s, each costing less than the replies' pass.
 // Each newcomer is quick: it is read in the first round it can be, whole, so its first token comes within two passes of the replies' cadence, and the replies still get a step every other pass.
@@ -3132,7 +3236,10 @@ int main(int argc, char** argv) {
         replies_beside_chunk_on_served_stages();
         service_by_hand();
         replay_smoke();
-        replay_unmet();
+        replay_unmet(2, 2, 16, 120);
+        for (size_t columns : {1, 16}) replay_unmet(4, 4, columns, 36);
+        replay_unmet(4, 8, 16, 60);
+        replay_unmet(3, 1, 1, 400);
         replay_quick();
         replay_long_prompt();
         reuse_miss_by_hand();

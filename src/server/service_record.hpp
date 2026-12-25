@@ -223,11 +223,6 @@ public:
         }
         if (fire_cal && on_calibrate) on_calibrate(obs_slices, obs_wall, obs_finish);
     }
-    // The rows of a slice of class `cls` at band `band` within `target_ms` of stage s, at most `most` (PriceTable::chunk_rows).
-    size_t chunk_rows(size_t s, size_t cls, size_t band, double target_ms, size_t most) const {
-        std::lock_guard<std::mutex> lk(m_);
-        return stages_[s].prices.chunk_rows(cls, band, target_ms, most);
-    }
     // A pass formed, its rows by kind.
     void formed(const RowKinds& k) {
         std::lock_guard<std::mutex> lk(m_);

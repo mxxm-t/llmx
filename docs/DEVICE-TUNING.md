@@ -2541,7 +2541,7 @@ Session S171 (2026-11-28, cuda160/s/results/20261128-0107-S171): RTX 3090, Qwen3
 
 ### Lever 2: the prompt rows a round takes while replies wait (2026-11-27)
 
-While replies and prompts both wait, a round's prompt chunk is the layout `chunk_plan` gives (src/server/policy.hpp, kReplyTokensPerSecond 8 and kMaxStepGapMs 500), so `--ubatch` bounds only the rounds without replies (src/server/scheduler.hpp, the slice rules), which is why GLU1 and GLU2 matched GL in S172.
+While replies and prompts both wait, a round's prompt chunk is the layout `service_layout` gives (src/server/policy.hpp, kReplyTokensPerSecond 8 and kMaxStepGapMs 500), so `--ubatch` bounds only the rounds without replies (src/server/scheduler.hpp, the slice rules), which is why GLU1 and GLU2 matched GL in S172.
 Whether a longer chunk at the reply objective raises the prefill gemm's rate on the 3090 is open: a microbenchmark of the gemm at 512, 1024 and 2048 rows decides it before any scheduler change.
 
 ### Session S171 microbenchmarks and profile (2026-11-28, cuda160/s/results/20261128-0249-S171)

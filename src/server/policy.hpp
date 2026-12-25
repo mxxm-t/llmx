@@ -469,7 +469,7 @@ struct PassWork {
 inline constexpr uint64_t kPriceHorizon = (uint64_t)(1.0 / (1.0 - infer::spec::kForget) + 0.5);
 
 // A stage's measured prices (docs/SERVER.md, The price table): a pass of decode rows alone by its band and rows, and a pass of one prompt slice alone by the slice's row class, band and rows in steps of kPieceStep.
-// A cell keeps a forgetting mean, which predicts, and its last measure, which the slice search reads so that an overrun acts at once; a decode cell also keeps its band's pass count at that measure.
+// A cell keeps a forgetting mean, which predicts, and its last measure; a decode cell also keeps its band's pass count at that measure.
 struct PriceTable {
     struct Cell {
         double ms = 0, last_ms = 0;
@@ -626,22 +626,6 @@ struct PriceTable {
         }
         return ms;
     }
-    // A class and band's measured slices against `target_ms` by their last measures: the smallest over it (`hi`), the largest within it below that (`lo`), 0 for none, and whether any is measured.
-    struct Bracket {
-        size_t lo = 0, hi = 0;
-        double hi_ms = 0;
-        bool any = false;
-    };
-    Bracket bracket(size_t cls, size_t band, double target_ms) const {
-        Bracket b;
-        for (auto it = chunks.lower_bound({cls, band, 0}); it != chunks.end() && std::get<0>(it->first) == cls && std::get<1>(it->first) == band; ++it) {
-            b.any = true;
-            if (it->second.last_ms > target_ms && !b.hi) b.hi = std::get<2>(it->first), b.hi_ms = it->second.last_ms;
-        }
-        for (auto it = chunks.lower_bound({cls, band, 0}); it != chunks.end() && std::get<0>(it->first) == cls && std::get<1>(it->first) == band; ++it)
-            if (it->second.last_ms <= target_ms && (!b.hi || std::get<2>(it->first) < b.hi)) b.lo = std::get<2>(it->first);
-        return b;
-    }
     // The cost line of class `cls`'s slices in band `band`, the least-squares line through its measured cells weighted by their measures (infer::fit_line), else the nearest band below's; none before two sizes are measured.
     std::optional<infer::StageLine> chunk_line(size_t cls, size_t band) const {
         for (size_t b = band + 1; b-- > 0;) {
@@ -652,27 +636,6 @@ struct PriceTable {
         }
         return std::nullopt;
     }
-    // The rows of the next slice of class `cls` in band `band` within `target_ms`, at most `most`: the search over the measured cells (docs/SERVER.md, The price table).
-    size_t chunk_rows(size_t cls, size_t band, double target_ms, size_t most) const {
-        const Bracket b = bracket(cls, band, target_ms);
-        size_t rows = kPieceStep;
-        if (!b.any) {
-            for (size_t below = band; below-- > 0;) {
-                const Bracket p = bracket(cls, below, target_ms);
-                if (!p.any) continue;
-                rows = std::max(kPieceStep, p.lo);
-                break;
-            }
-        } else if (!b.lo) {
-            // Half the smallest over, or its rows scaled to the target where it is far over, as a band measured only at a whole ubatch is.
-            rows = std::min(b.hi / 2, (size_t)((double)b.hi * target_ms / b.hi_ms)) / kPieceStep * kPieceStep;
-        } else if (!b.hi) {
-            rows = 2 * b.lo;
-        } else {
-            rows = b.hi - b.lo > kPieceStep ? (b.lo + b.hi) / 2 / kPieceStep * kPieceStep : b.lo;
-        }
-        return std::min(most, std::max(kPieceStep, rows));
-    }
 };
 
 // The reply rate the service rule aims for while prompt work waits, a product objective and not a guaranteed rate (docs/SERVER.md, The service rule).
@@ -681,7 +644,7 @@ inline constexpr double kReplyTokensPerSecond = 8;
 inline constexpr double kMaxStepGapMs = 500;
 // The same bound for an arrival that has not come, on a split that is not pipelined: every slice there pays the host stage's fixed cost again.
 inline constexpr double kArrivalGapMs = 2 * kMaxStepGapMs;
-// The replies' share of the priced time while a prompt reads beside them on one pass in flight, where that share still holds the objective (share_holds); the rest is the prompt's (docs/SERVER.md, The service rule).
+// The replies' share of their own rate that the gap of a waiting prompt's layout leaves them where that gap is longer than the objective's; faster replies are held to the objective alone on a split (docs/SERVER.md, The service rule).
 inline constexpr double kReplyShare = 0.5;
 // A pass in flight as a prompt's next slice queues behind it (next_slice): the first stage it has not recorded, and the request's own slice by its start and rows, or another pass by its formation price a stage (0 where unpriced).
 struct InFlight {
@@ -691,7 +654,7 @@ struct InFlight {
     std::vector<double> predicted;
 };
 // Whether a prompt's next slice is held to kMaxStepGapMs: while an arrival would be admitted at once, or an admitted prompt yet to read a slice has fewer rows left (`newcomer_rows`, SIZE_MAX without one) than min(left, ubatch).
-// A reply's bound is the service rule's chunk (chunk_plan), not this cap (docs/SERVER.md, The service rule).
+// A reply's bound is the service rule's chunk (service_layout), not this cap (docs/SERVER.md, The service rule).
 inline bool slice_capped(bool admission_open, size_t newcomer_rows, size_t left, size_t ubatch) { return admission_open || newcomer_rows < std::min(left, ubatch); }
 // A prompt's next slice on a split (infer::prompt_slice): the fastest equal cut after the passes in flight, at most `gap_ms` more at the last stage when `capped` (slice_capped) and every pass in flight is priced.
 // Uncapped beside other ready prompts (`others_ready`), or not alone without a line for every stage, it is a ubatch; `streamed` is the model's Model::streams_experts (docs/src/model-slicing.md).
@@ -729,38 +692,23 @@ private:
     std::array<size_t, kSteps> last_{};
     size_t sum_ = 0, at_ = 0, seen_ = 0;
 };
-// What the gap leaves a chunk pass at each of `stages` stages: a reply's pass meets one chunk at every stage, so the gap is the stages times a chunk and the replies' own pass.
-// On one pass in flight `stages` is 1 and both prices are the whole pass's.
-inline double chunk_budget(double gap_ms, double replies_ms, size_t stages) {
-    const double per_stage = gap_ms / (double)std::max<size_t>(1, stages);
-    return per_stage > replies_ms ? per_stage - replies_ms : 0.0;
-}
-// A chunk's stage time while replies and prompt work both wait: the largest gap that keeps every reply at the objective, from the fewest tokens a step among them and at most kMaxStepGapMs, less the replies' pass at each stage.
-// Where even the replies' pass leaves nothing the objective is unmet, and a chunk goes only to a prompt the wait bound makes due, taking one stage's share of that gap.
-struct ChunkPlan {
-    double gap_ms = 0, budget_ms = 0;
-    bool met = true, capped = false;
+// The objective's gap between a reply's steps while replies and prompt work both wait: the largest that keeps every reply at kReplyTokensPerSecond, from the fewest tokens a step among them, at most kMaxStepGapMs.
+struct StepGap {
+    double ms = 0;
+    bool capped = false;
 };
-inline ChunkPlan chunk_plan(double fewest_tokens_per_step, double replies_ms, size_t stages, double rate = kReplyTokensPerSecond) {
-    const double by_tokens = 1000.0 * fewest_tokens_per_step / rate, gap = std::min(by_tokens, kMaxStepGapMs), budget = chunk_budget(gap, replies_ms, stages);
-    const bool capped = by_tokens > kMaxStepGapMs;
-    if (budget > 0) return {gap, budget, true, capped};
-    return {gap, gap / (double)std::max<size_t>(1, stages), false, capped};
+inline StepGap step_gap(double fewest_tokens_per_step, double rate = kReplyTokensPerSecond) {
+    const double by_tokens = 1000.0 * fewest_tokens_per_step / rate;
+    return {std::min(by_tokens, kMaxStepGapMs), by_tokens > kMaxStepGapMs};
 }
-// Whether the reply share binds: kReplyShare of the replies' own rate at `replies_ms` a pass still meets the objective, else the gap's rule decides.
-inline bool share_holds(double tokens_per_step, double replies_ms) { return replies_ms > 0 && kReplyShare * 1000.0 * tokens_per_step / replies_ms >= kReplyTokensPerSecond; }
-// Whether the objective is out of reach: the replies' pass alone is longer than its gap, so no layout reads within it and the reply share binds instead of the wait bound.
-inline bool objective_out_of_reach(double tokens_per_step, double replies_ms) { return replies_ms > 1000.0 * tokens_per_step / kReplyTokensPerSecond; }
-// Whether one pass in flight shares the cycle with a waiting prompt: where the reply share holds, or the objective is out of reach and the step gap's cap still leaves a chunk a budget at each of `stages` stages.
-inline bool reply_share_binds(double tokens_per_step, double replies_ms, size_t stages) {
-    return share_holds(tokens_per_step, replies_ms) || (objective_out_of_reach(tokens_per_step, replies_ms) && chunk_budget(kMaxStepGapMs, replies_ms, stages) > 0);
-}
-// The time the replies are owed alone after a chunk that rode their pass, so that they have kReplyShare of the cycle (docs/SERVER.md, The service rule).
+// The gap that leaves the replies kReplyShare of their own rate, from the lap of theirs that a prompt stretches: it follows the measured price however slow the machine is.
+inline double share_gap(double replies_ms) { return replies_ms / kReplyShare; }
+// The time the replies are owed alone for chunks that leave them less than their gap allows, `owes` ms for each ms of a chunk (Layout::owes; docs/SERVER.md, The service rule).
 // A chunk owes by its own price and each replies' pass, the one it rode and those after it, pays its own, so a short chunk is not followed by a long one's passes and a verify pays for the plain passes it is as long as.
 class ReplyDebt {
 public:
     // What was too little for a pass carries over, so one short chunk after another leaves the replies their half too.
-    void chunk(double chunk_ms, double replies_ms) { owed_ms_ = std::max(0.0, owed_ms_ + kReplyShare / (1 - kReplyShare) * chunk_ms - replies_ms); }
+    void chunk(double chunk_ms, double replies_ms, double owes) { owed_ms_ = std::max(0.0, owed_ms_ + owes * chunk_ms - replies_ms); }
     void paid(double replies_ms) { owed_ms_ = std::max(0.0, owed_ms_ - replies_ms); }
     void clear() { owed_ms_ = 0; }
     // Whether the replies go alone once more: half a pass of `replies_ms` or more is still owed.
@@ -780,7 +728,7 @@ inline constexpr double kPromptWaitMs = 10000;
 // A quick prompt runs whole in a pass shared with the replies, at most every other replies' pass, shortest first, so a newcomer never waits the wait bound and no reply step lies further apart than the cap.
 inline bool quick_prompt(double remaining_ms, double replies_ms) { return remaining_ms > 0 && remaining_ms + replies_ms <= kMaxStepGapMs; }
 // The passes a round keeps in flight of the `slots` reserved: one a stage, and while prompt rows and replies overlap the replies' `replies` passes beside one chunk pass a stage.
-// So a reply's step meets one chunk at every stage whatever the slots, which chunk_budget plans by: more chunk passes would each take the whole budget, fewer would leave a stage idle.
+// So a reply's step meets one chunk at every stage whatever the slots, which the layout plans by: more chunk passes would each take the whole budget, fewer would leave a stage idle.
 inline size_t passes_in_flight(size_t slots, size_t stages, bool overlap, size_t replies) {
     const size_t S = std::max<size_t>(1, stages);
     return std::min(slots, overlap ? S + replies : S);
@@ -802,16 +750,31 @@ struct Layout {
     double budget_ms = 0;
     double wait_ms = 0;   // a reply's wait at each stage, which a paced chunk's stage keeps queued within (infer::stage_wait_ms)
     bool met = false;
+    double gap_ms = 0;    // the gap it was priced within
+    double step_ms = 0;   // a reply's step beside the chunks
+    double row_ms = 0;    // the round's time a prompt row takes, the replies' passes between the chunks included, one chunk done at every stage's turn
+    bool shared = false;  // that gap is the reply share's, which is longer than the objective's (service_layout)
+    double owes = 0;      // the replies' time alone each ms of a chunk is followed by, so that their steps keep the gap on average; 0 where every step is within it (ReplyDebt)
 };
-// The layout of `slots` passes on `stages` stages of `layers` layers each: of the slices whose reply step is within `gap_ms`, the one scoring the most chunk rows a millisecond of lap a millisecond of step, else the shortest lap.
-// `decode(w)` gives each stage's price of w decode rows, `price(n)` a slice of n rows' slowest stage price, or riding, on one slot, its pass's, 0 while some stage has none, `most` the largest slice, `host` each stage's replies' recording.
+// The lap of `passes` replies' passes with no chunk beside them, each `d` at the stages: a pass's own way through them, or the slowest stage's work where that is longer.
+inline double replies_lap(const std::vector<double>& d, size_t passes) {
+    double own = 0, slowest = 0;
+    for (double ms : d) own += ms, slowest = std::max(slowest, ms);
+    return std::max(own, (double)passes * slowest);
+}
+// Whether `passes` replies' passes leave a chunk a turn at every stage: they go ahead of it there, so together they must not keep the slowest busy, and one pass leaves it the time it spends at the others.
+inline bool leaves_turns(const std::vector<double>& d, size_t passes) { return passes < 2 || replies_lap(d, passes) > (double)passes * *std::max_element(d.begin(), d.end()); }
+// The best scored layout of `slots` passes on `stages` stages of `layers` layers each, 0 where a chunk holds the stage, whose reply step is within `gap_ms` (docs/SERVER.md, The service rule), the replies priced by their lap where `shared`.
+// `decode(w)` gives each stage's price of w decode rows, `price(n)` a slice of n rows' slowest stage price, or riding, its pass's, 0 while unpriced, `most` the largest slice, `host` each stage's replies' recording.
 template <class Decode, class Price>
-Layout pipeline_layout(size_t decoders, size_t slots, size_t stages, const std::vector<size_t>& layers, double gap_ms, Decode decode, Price price, size_t most, const std::vector<double>& host = {}) {
+Layout pipeline_layout(size_t decoders, size_t slots, size_t stages, const std::vector<size_t>& layers, double gap_ms, Decode decode, Price price, size_t most, const std::vector<double>& host = {},
+                       bool shared = false) {
     Layout best;
     double best_score = 0, best_lap = 0;
     const size_t S = std::max<size_t>(1, stages);
     const bool riding = slots < 2;
     const double k = (double)infer::kQueuedGroups;
+    const auto whole = [&](size_t s) { return s < layers.size() && !layers[s]; };
     for (size_t r = 1; r <= std::min(decoders, riding ? size_t(1) : slots - 1); ++r) {
         const size_t c = riding ? 1 : std::min(S, slots - r);
         const std::vector<double> d = decode((decoders + r - 1) / r);
@@ -820,17 +783,23 @@ Layout pipeline_layout(size_t decoders, size_t slots, size_t stages, const std::
         for (size_t s = 0; s < d.size(); ++s) {
             own += d[s];
             slowest = std::max(slowest, d[s]);
-            fewest = std::min(fewest, s < layers.size() ? std::max<size_t>(1, layers[s]) : size_t(1));
+            if (!whole(s)) fewest = std::min(fewest, s < layers.size() ? layers[s] : size_t(1));
         }
-        if (own > gap_ms) continue;
-        const double allowed = infer::stage_wait_ms(gap_ms, r, own, S);
+        const double replies = shared ? replies_lap(d, r) : (double)r * own;
+        if ((shared ? replies : own) > gap_ms || (shared && !leaves_turns(d, r))) continue;
+        const size_t met_at = shared ? c : S;
+        const double allowed = infer::stage_wait_ms(gap_ms, 1, replies, met_at);
         for (size_t s = 0; s < d.size(); ++s) {
-            const size_t L = s < layers.size() ? std::max<size_t>(1, layers[s]) : 1;
+            if (whole(s)) {
+                budget = std::min(budget, allowed);
+                continue;
+            }
+            const size_t L = s < layers.size() ? layers[s] : 1;
             // The gap bounds the chunk: a group within a kth of the stage's wait past the host's recording of a replies' stage, so the queue that covers that recording and a group more fits the wait (infer::queued_groups).
             const double h = s < host.size() ? host[s] : 0.0;
             budget = std::min(budget, std::max(0.0, allowed - h) * std::max(1.0, (double)L / k));
         }
-        // Riding, the chunk and the replies cross the stages in one pass with none beside it, so the chunk's budget over all of them is what the replies' pass leaves of the gap (chunk_budget), however uneven the stages.
+        // Riding, the chunk and the replies cross the stages in one pass with none beside it, so the chunk's budget over all of them is what the replies' pass leaves of the gap, however uneven the stages.
         if (riding) budget = std::max(0.0, gap_ms - own);
         // The candidates are the priced slices within the budget by the table's prices alone, so no single measure caps them: the largest first and each next a step smaller, and the smallest at its price where none is within.
         // A slice not yet priced up to twice the largest within is tried instead, so its first pass measures it; riding, the first candidate alone.
@@ -844,20 +813,20 @@ Layout pipeline_layout(size_t decoders, size_t slots, size_t stages, const std::
             if (!learning && top && !(p > 0 && p <= budget)) continue;
             const double ms = p > 0 ? p : budget;
             // The reply's step is its replies' passes and the chunk's groups queued at each stage (infer::queued_groups); a chunk's stage is its own time and the reply steps that cut in, a lap S of those over c chunk passes.
-            const double group = ms / (double)std::max<size_t>(1, fewest);
+            const double group = ms / (double)fewest;
             double queued = 0;
-            for (size_t s = 0; s < S && !riding; ++s) queued += std::min(ms, (double)infer::queued_groups(s < host.size() ? host[s] : 0.0, group, allowed) * group);
-            const double step = (double)r * own + queued;
+            for (size_t s = 0; s < S && !riding; ++s) queued += whole(s) ? ms : std::min(ms, (double)infer::queued_groups(s < host.size() ? host[s] : 0.0, group, allowed) * group);
+            const double step = replies + queued * ((double)met_at / (double)S);
             const double stage = riding ? ms + own : ms / std::max(1e-9, 1.0 - (double)r * slowest / std::max(step, (double)r * slowest + 1e-9));
             const double lap = riding ? stage : (double)S * stage / (double)c;
-            // Riding, a pass is met wherever the replies' pass leaves a budget, as chunk_plan counts it.
+            // Riding, a pass is met wherever the replies' pass leaves a budget.
             const bool met = budget > 0 && (riding || step <= gap_ms);
             // Chunk rows a millisecond of the lap for each millisecond of the reply's step: what the prompts get times what a reply gets, so a wider slice wins only while it buys the prompts more than it costs the replies, in proportion.
             const double score = (double)(c * rows) / lap / step;
             const bool better = met != best.met ? met : met ? score > best_score || (score == best_score && lap < best_lap) : !best.passes || lap < best_lap;
             if (better) {
-                // A met layout's budget is its slice's stage time, so the chunks formed by it are cut to that slice (Scheduler::chunk_rows); unmet or riding, the bound itself.
-                best = {r, c, rows, riding || !met ? budget : ms, allowed, met};
+                // A met layout's budget is its slice's stage time, so the chunks formed by it are that slice; unmet or riding, the bound itself.
+                best = {r, c, rows, riding || !met ? budget : ms, allowed, met, gap_ms, riding ? stage : step, lap / (double)rows, shared, 0.0};
                 best_score = score;
                 best_lap = lap;
             }
@@ -865,6 +834,58 @@ Layout pipeline_layout(size_t decoders, size_t slots, size_t stages, const std::
         }
     }
     return best;
+}
+// A question's first word may come this much later than the reply share would bring it before the replies give up the objective for it (service_layout): a reply's speed outranks a wait below a second.
+inline constexpr double kFirstWordMs = 1000;
+// Whether the share's gap was once chosen for the replies and prompts of now: it then stays theirs, so prices that move cannot turn the rounds of one question back and forth.
+// A prompt that joins, is read to its end or is cancelled, and a reply that starts or ends, open the choice again.
+class ShareHold {
+public:
+    // The round's replies and waiting prompts by their requests' ids, in any order.
+    void round(std::vector<uint64_t> replies, std::vector<uint64_t> prompts) {
+        std::sort(replies.begin(), replies.end());
+        std::sort(prompts.begin(), prompts.end());
+        if (replies == replies_ && prompts == prompts_) return;
+        replies_ = std::move(replies);
+        prompts_ = std::move(prompts);
+        held_ = false;
+    }
+    void chose(const Layout& l) { held_ = held_ || l.shared; }
+    bool held() const { return held_; }
+
+private:
+    std::vector<uint64_t> replies_, prompts_;
+    bool held_ = false;
+};
+// The round's layout for prompts of `rows` rows in all (docs/SERVER.md, The service rule): within the objective's `gap_ms`, or the longer gap that leaves the replies kReplyShare.
+// Where the share's gap is longer, the objective's layout stands while it costs the prompts less than kFirstWordMs, unless the share is `held` for them (ShareHold).
+template <class Decode, class Price>
+Layout service_layout(size_t decoders, size_t slots, size_t stages, const std::vector<size_t>& layers, double gap_ms, Decode decode, Price price, size_t most, size_t rows, bool held, const std::vector<double>& host = {}) {
+    if (!decoders) return {};
+    const auto within = [&](double gap, bool shared) { return pipeline_layout(decoders, slots, stages, layers, gap, decode, price, most, host, shared); };
+    double shortest = std::numeric_limits<double>::infinity(), beside = shortest;
+    for (size_t r = 1; r <= std::min(decoders, slots < 2 ? size_t(1) : slots - 1); ++r) {
+        const std::vector<double> d = decode((decoders + r - 1) / r);
+        const double lap = replies_lap(d, r);
+        shortest = std::min(shortest, lap);
+        if (leaves_turns(d, r)) beside = std::min(beside, lap);
+    }
+    const double share = std::max(share_gap(shortest), beside);
+    const bool shared = held || share > gap_ms;
+    Layout l = within(std::max(slots < 2 ? kMaxStepGapMs : gap_ms, share), shared);
+    if (slots < 2) {
+        l.owes = kReplyShare / (1 - kReplyShare);
+        l.row_ms = std::max(l.row_ms, (l.step_ms - shortest) / (1 - kReplyShare) / (double)std::max<size_t>(1, l.rows));
+    }
+    // Where even the smallest slice stretches a step past the gap, each lap of the replies' alone leaves gap - lap of it for chunks, and more than kReplyShare is never owed.
+    if (slots > 1 && l.passes && !l.met) {
+        const double lap = replies_lap(decode(packed_share(decoders, l.passes)), l.passes);
+        l.owes = kReplyShare / (1 - kReplyShare);
+        if (l.gap_ms > lap) l.owes = std::min(l.owes, lap / (l.gap_ms - lap));
+    }
+    if (held || !shared) return l;
+    const Layout kept = within(gap_ms, false);
+    return kept.met && kept.step_ms <= gap_ms && (kept.row_ms - l.row_ms) * (double)rows < kFirstWordMs ? kept : l;
 }
 
 // A prompt with rows left to read as the share rule sees it, the rule taking them in arrival order: its rows left and their price, and how long it has been ready without rows.

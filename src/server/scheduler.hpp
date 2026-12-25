@@ -1125,17 +1125,18 @@ private:
     // Prompt work is the clients' prompts, and with none waiting and no reply decoding the jobs', which so take only what no request wants (docs/SERVER.md, The service rule).
     struct Plan {
         bool overlap = false, priced = false, met = true, capped = false;
-        bool out = false;                 // the objective out of reach (objective_out_of_reach), so its health counts the pass unmet whatever the share's layout met
-        bool reading = false;             // a layout fits a chunk (pipeline_layout), so prompts read every round, at the cap's gap where the objective's holds none
+        bool out = false;                 // the reply share's gap is longer than the objective's (Layout::shared), so its health counts the pass unmet whatever the layout met
         std::shared_ptr<Request> quick;   // while the objective is unmet, the shortest prompt that rides the replies' pass (quick_prompt), whole once its cost is measured
         size_t quick_rows = 0;            // its rows: all it lacks, or the learning step while its price is not yet known
+        bool quick_priced = false;
         double replies_ms = 0;
         size_t packed = 0, share = 0, limit = 0;
         size_t rotation = 1;   // the replies' passes in rotation, which a pass's price takes its stages' sum over (ServiceRecord::combine)
         double budget_ms = std::numeric_limits<double>::infinity(), gap_ms = 0;
         double wait_ms = std::numeric_limits<double>::infinity();   // a reply's wait at each stage (Layout::wait_ms), where a layout reads
         size_t rows = 0;                  // the layout's slice (Layout::rows), which a chunk formed where it reads takes
-        bool shares = false;              // the reply share holds: replies-only passes follow each chunk pass (ReplyDebt)
+        double owes = 0;                  // above 0 the replies keep their share by time: they go alone after each chunk until they have had it (Layout::owes)
+        double turn_ms = 0;               // the time one of their passes takes of a lap of theirs alone, which pays that (replies_turn)
         std::vector<std::shared_ptr<Request>> order;
     };
     Plan plan(const std::vector<std::shared_ptr<Request>>& active) {
@@ -1143,20 +1144,24 @@ private:
         size_t decoders = 0, deepest = 0;
         double fewest = std::numeric_limits<double>::infinity();
         std::vector<std::shared_ptr<Request>> prompts, jobs;
+        std::vector<uint64_t> replying, waiting;
         for (const auto& r : active) {
             if (r->cancel_.load()) continue;
             if (r->job_) {
                 if (working(*r)) jobs.push_back(r);
             } else if (!r->gen_.empty() && r->seq_.length() + 1 >= history_tokens(*r)) {
                 // A reply, waiting for its decode entry or with it in flight; one that could not grow sits the pass out, so prompts do not wait for it.
+                replying.push_back(r->id_);
                 if (r->stalled_) continue;
                 ++decoders;
                 deepest = std::max(deepest, r->seq_.length());
                 fewest = std::min(fewest, r->steps_.mean());
             } else if (r->seq_.length() < history_tokens(*r)) {
                 prompts.push_back(r);
+                waiting.push_back(r->id_);
             }
         }
+        share_.round(std::move(replying), std::move(waiting));
         // A job has no one waiting for it, so it buys nothing that justifies slowing a reply: it forms rows only in a round with no reply and no client prompt.
         if (prompts.empty() && !decoders) prompts = jobs;
         p.overlap = decoders && !prompts.empty();
@@ -1178,86 +1183,72 @@ private:
             const Clock::time_point since = std::max(r->rows_at_, r->admitted_);
             views.push_back({work[i], r->seq_.in_flight() ? 0.0 : std::chrono::duration<double, std::milli>(now - since).count(), remaining[i].rows});
         }
-        // The chunks a reply's pass meets: one at every stage, and on one pass in flight the one that rides it.
-        const size_t met_chunks = passes_ == 1 ? 1 : S;
         // The replies' pass packed; before it is measured no budget binds.
         if (p.overlap && replies_price(band, packed_share(decoders, p.packed)) > 0) {
-            // The lap is priced (pipeline_layout); where no slice fits the objective's gap prompts still read every round at the smallest slice.
-            // On one pass in flight where the reply share binds (reply_share_binds), the chunk takes the step gap's cap and replies-only passes follow it (ReplyDebt).
-            const double replies = replies_price(band, packed_share(decoders, p.packed));
-            p.out = objective_out_of_reach(fewest, replies);
-            const bool sharing = passes_ == 1 && reply_share_binds(fewest, replies, met_chunks);
-            const ChunkPlan c = chunk_plan(fewest, replies, met_chunks, sharing ? 0.0 : kReplyTokensPerSecond);
+            // The round is the layout's (service_layout), so prompts read in every round, at the smallest slice where none fits its gap.
+            const StepGap gap = step_gap(fewest);
+            size_t rows = 0;
+            for (const auto& r : prompts) rows += history_tokens(*r) - std::min(history_tokens(*r), r->reused());
             // Priced by the rows of the prompt the next chunk goes to: another's may be of a class not yet measured.
-            const Layout l = layout(*prompts[next_prompt(views, kPromptWaitMs)], decoders, band, c.gap_ms);
-            p.shares = sharing && l.passes && l.rows;
+            const Layout l = layout(*prompts[next_prompt(views, kPromptWaitMs)], decoders, band, gap.ms, rows);
+            share_.chose(l);
+            p.owes = l.owes;
             p.priced = true;
             p.met = l.met;
-            p.reading = l.passes > 0;
-            if (p.reading) p.packed = l.passes;
-            p.capped = c.capped;
-            p.budget_ms = p.reading ? l.budget_ms : c.gap_ms / (double)std::max<size_t>(1, met_chunks);
-            if (p.reading) p.wait_ms = l.wait_ms;
-            if (p.reading) p.rows = l.rows;
-            p.gap_ms = c.gap_ms;
+            p.out = l.shared;
+            p.packed = l.passes;
+            p.capped = gap.capped && !l.shared;
+            p.budget_ms = l.budget_ms;
+            p.wait_ms = l.wait_ms;
+            p.rows = l.rows;
+            p.gap_ms = l.gap_ms;
         }
         p.limit = passes_in_flight(passes_, S, p.overlap, p.packed);
         p.share = packed_share(decoders, p.packed);
-        if (p.priced) p.replies_ms = replies_price(band, p.share);
+        if (p.priced) {
+            p.replies_ms = replies_price(band, p.share);
+            p.turn_ms = replies_turn(band, p.share, p.packed);
+        }
         const size_t reply_share = p.overlap ? p.share : decode_share(decoders, p.limit, S);
         p.rotation = reply_share ? std::max<size_t>(1, (decoders + reply_share - 1) / reply_share) : 1;
         // Least remaining priced work first, any prompt without rows for kPromptWaitMs first of all, the oldest of equals (docs/SERVER.md, Prompt shares).
         while (!views.empty()) {
             const size_t i = next_prompt(views, kPromptWaitMs);
-            // With the objective unmet a prompt takes a chunk only once the wait bound makes it due, but the shortest quick prompt rides the replies' pass: whole, or the learning step while its price is not yet known.
+            // Where no slice fits the layout's gap every prompt reads the smallest, and the shortest quick prompt rides the replies' pass: whole, or the learning step while its price is not yet known.
             // A prompt longer than a pass cannot run whole, so it is never quick, nor is one too long to join a held pass, which no replies' pass beside that one carries (form).
             const bool quick = !p.met && !prompts[i]->seq_.in_flight() && views[i].remaining_rows <= ubatch_ && (!room || joins(*prompts[i], room)) && (cost[i].ms == 0 || quick_prompt(cost[i].ms, p.replies_ms)) &&
                                (!p.quick || views[i].remaining_rows < history_tokens(*p.quick) - std::min(history_tokens(*p.quick), p.quick->seq_.length()));
             if (quick) {
                 p.quick = prompts[i];
                 p.quick_rows = cost[i].step;
+                p.quick_priced = cost[i].ms > 0;
             }
-            if (p.met || p.reading || views[i].idle_ms >= kPromptWaitMs) {
-                p.order.push_back(prompts[i]);
-            }
+            p.order.push_back(prompts[i]);
             prompts.erase(prompts.begin() + (std::ptrdiff_t)i);
             views.erase(views.begin() + (std::ptrdiff_t)i);
             cost.erase(cost.begin() + (std::ptrdiff_t)i);
         }
-        if (p.quick) p.order.erase(std::remove(p.order.begin(), p.order.end(), p.quick), p.order.end());
+        // A quick prompt whose cost is not known yet rides no pass the replies are owed, so beside other prompts it takes a chunk's turn too, or their chunks could keep it out.
+        if (p.quick && (p.quick_priced || !p.owes || p.order.size() == 1)) p.order.erase(std::remove(p.order.begin(), p.order.end(), p.quick), p.order.end());
         return p;
     }
-    // The round's layout for `decoders` replies at depth band `band` and r's next chunk within `gap_ms` (pipeline_layout), by each stage's prices.
-    Layout layout(const Request& r, size_t decoders, size_t band, double gap_ms) {
+    // The round's layout for `decoders` replies at depth band `band` and r's next chunk within `gap_ms` (service_layout), by each stage's prices, with `waiting` rows of prompts read beside them in all.
+    Layout layout(const Request& r, size_t decoders, size_t band, double gap_ms, size_t waiting) {
         const size_t S = model_.stage_count(), at = r.seq_.length(), cls = class_id(class_at(r.classes_, at).extent), rows_band = depth_band(at);
         std::vector<size_t> layers(S);
         std::vector<double> host(S);
         for (size_t s = 0; s < S; ++s) {
-            layers[s] = model_.stage_layers(s);
+            layers[s] = model_.stage_on_host(s) ? 0 : model_.stage_layers(s);
             host[s] = model_.reply_host_ms(s);
         }
-        const auto decode = [&](size_t w) {
-            std::vector<double> d(S);
-            for (size_t s = 0; s < S; ++s) d[s] = record_.decode_ms(s, band, w);
-            return d;
-        };
         const auto price = [&](size_t rows) { return slice_price(cls, rows_band, rows); };
-        return pipeline_layout(decoders, passes_, S, layers, gap_ms, decode, price, ubatch_, host);
+        return service_layout(decoders, passes_, S, layers, gap_ms, [&](size_t w) { return decode_prices(band, w); }, price, ubatch_, waiting, share_.held(), host);
     }
     // A row class's index for the price table, numbered as first seen.
     size_t class_id(size_t extent) {
         const size_t id = class_ids_.emplace(model_.row_class(extent), class_ids_.size()).first->second;
         record_.class_extent(id, extent);
         return id;
-    }
-    // The rows of r's next chunk within `budget_ms` of every stage's time where no layout reads, by each stage's prices (PriceTable::chunk_rows), cut by the smallest slice while its price is over the budget; a ubatch where no budget binds.
-    size_t chunk_rows(const Request& r, double budget_ms) {
-        size_t n = ubatch_;
-        if (!(budget_ms < std::numeric_limits<double>::infinity())) return n;
-        const size_t at = r.seq_.length(), cls = class_id(class_at(r.classes_, at).extent), band = depth_band(at);
-        for (size_t s = 0; s < model_.stage_count(); ++s) n = std::min(n, record_.chunk_rows(s, cls, band, budget_ms, n));
-        while (n > kPieceStep && slice_price(cls, band, n) > budget_ms) n -= kPieceStep;
-        return n;
     }
     // A pass's price with a stage of `ms` more: its slowest stage's, and on one pass in flight, where no stage works beside another, the stages' added.
     double pass_price(double pass_ms, double ms) const { return passes_ == 1 ? pass_ms + ms : std::max(pass_ms, ms); }
@@ -1278,6 +1269,16 @@ private:
         double ms = 0;
         for (size_t s = 0; s < model_.stage_count(); ++s) ms = pass_price(ms, record_.decode_ms(s, band, rows));
         return ms;
+    }
+    // Each stage's price of a replies' pass of `rows` rows.
+    std::vector<double> decode_prices(size_t band, size_t rows) const {
+        std::vector<double> d(model_.stage_count());
+        for (size_t s = 0; s < d.size(); ++s) d[s] = record_.decode_ms(s, band, rows);
+        return d;
+    }
+    // The time one of `passes` replies' passes of `rows` rows takes of their lap (replies_lap).
+    double replies_turn(size_t band, size_t rows, size_t passes) const {
+        return replies_lap(decode_prices(band, rows), std::max<size_t>(1, passes)) / (double)std::max<size_t>(1, passes);
     }
     // A slice's price for the layout (pass_price), 0 while some stage has none (PriceTable::layout_ms).
     double slice_price(size_t cls, size_t band, size_t rows) const {
@@ -1368,17 +1369,21 @@ private:
         // Behind a held one a short prompt's pass forms too, of the rows the replies' scratch takes (join_rows).
         size_t room = 0;
         const auto held = [&](Rows r) { return first_stage_held() && !(first_stage_paced(r != Rows::generated) && (r == Rows::generated || room)); };
-        if (!p.overlap || !p.shares) debt_.clear();
+        if (!p.overlap || !p.owes) debt_.clear();
         // A held pass shares its stages with the passes that join it, so it takes none of their places in flight.
         for (size_t k = free_slot(); k < slots_.size() && flights_live() < p.limit + (join_rows() > 0); k = free_slot()) {
             Rows rows = Rows::all;
-            if (p.overlap && passes_ > 1) rows = replying < p.packed && ready_decoders(active) ? Rows::generated : Rows::prompt;
+            // Under the reply share the replies go alone after each chunk until they have had their time.
+            const bool owed = p.overlap && p.priced && debt_.due(p.turn_ms);
+            if (p.overlap && passes_ > 1) {
+                rows = replying < p.packed && ready_decoders(active) ? Rows::generated : Rows::prompt;
+                if (owed && rows == Rows::prompt && replying) return;
+            }
             // Cold, on one pass in flight the replies go alone first, so their pass is measured before a chunk rides it.
             if (p.overlap && !p.priced && passes_ == 1 && ready_decoders(active)) rows = Rows::generated;
-            // Under the reply share the replies go alone after each chunk pass until they have had their time.
-            if (p.overlap && p.priced && passes_ == 1 && debt_.due(p.replies_ms) && ready_decoders(active)) rows = Rows::generated;
-            // A replies' pass takes the quick prompt every other time.
-            const auto riding = [&](Rows r) { return (r == Rows::generated || (r == Rows::all && p.overlap)) && p.quick && quick_turn_ && ready_decoders(active) ? Rows::quick : r; };
+            if (owed && passes_ == 1 && ready_decoders(active)) rows = Rows::generated;
+            // A replies' pass takes the quick prompt every other time, but while the replies are owed time none whose cost is not known yet.
+            const auto riding = [&](Rows r) { return (r == Rows::generated || (r == Rows::all && p.overlap)) && p.quick && quick_turn_ && !(owed && !p.quick_priced) && ready_decoders(active) ? Rows::quick : r; };
             rows = riding(rows);
             room = join_rows();
             if (held(rows)) return;
@@ -1396,13 +1401,13 @@ private:
             if (p.priced) record_.objective(p.gap_ms, p.met && !p.out, p.capped);
             size_t prompts = 0;
             for (size_t e = slots_[k].decoders; e < slots_[k].members.size(); ++e) ++prompts;
-            if (p.shares && slots_[k].decoders) {
+            if (p.owes) {
                 const PassWork& w = slots_[k].work;
-                const double replies_ms = replies_price(w.decode_key(), w.decode_rows);
+                const double replies_ms = slots_[k].decoders ? replies_turn(w.decode_key(), w.decode_rows, p.packed) : 0.0;
                 double chunk_ms = 0;
                 for (const PassWork::Chunk& c : w.chunks) chunk_ms += slice_price(c.cls, c.band, c.rows);
                 if (w.chunks.empty()) debt_.paid(replies_ms);
-                else debt_.chunk(chunk_ms, replies_ms);
+                else debt_.chunk(chunk_ms, replies_ms, p.owes);
             }
             rule_replies_ += slots_[k].decoders && !prompts;
             rule_chunks_ += prompts && !slots_[k].decoders;
@@ -1716,8 +1721,8 @@ private:
             const bool lone = !model_.pipelined() && !r->job_ && entries_.empty() && !slice_capped(false, newcomer, left, ubatch_);
             bool planned = false;
             const size_t most = plan.overlap || joining ? ubatch_ : slice_rows(*r, left, alone, capped, others_ready, lone ? kArrivalGapMs : kMaxStepGapMs, planned);
-            // The quick prompt rides whole, or as the learning step while its price is not yet known; a chunk is the layout's slice where one reads, else the search's within the budget.
-            const size_t chunk = rows == Rows::quick ? plan.quick_rows : !plan.priced ? kPieceStep : plan.reading && plan.rows ? plan.rows : chunk_rows(*r, plan.budget_ms);
+            // The quick prompt rides whole, or as the learning step while its price is not yet known; a chunk is the layout's slice.
+            const size_t chunk = rows == Rows::quick ? plan.quick_rows : !plan.priced ? kPieceStep : plan.rows;
             slice(r, std::min(budget, plan.overlap ? chunk : most));
             if (entries_.size() == before) continue;
             if (planned && !plan.overlap && entries_.back().n == most) {
@@ -3614,7 +3619,8 @@ private:
     ServiceRecord record_{model_.stage_count()};     // before the recorders' lanes, whose threads post to it
     std::vector<std::unique_ptr<std::mutex>> locks_;   // the recorders' lanes' locks; before the recorders, which refer to them
     bool quick_turn_ = true;   // the scheduler thread's: whether the next replies' pass may take the quick prompt, every other one
-    ReplyDebt debt_;           // the scheduler thread's: what the replies are still owed alone after the last chunk pass under the reply share (Plan::shares)
+    ShareHold share_;          // the scheduler thread's: whether the rounds of the prompts waiting now keep the reply share's gap (plan)
+    ReplyDebt debt_;           // the scheduler thread's: what the replies are still owed alone after the last chunk pass (Plan::owes)
     std::atomic<uint64_t> rule_replies_{0}, rule_chunks_{0}, rule_mixed_{0}, rule_jobs_{0};   // written by the scheduler thread, read by stats(): Stats::rule_*
     std::vector<std::unique_ptr<Recorder>> recorders_;   // per stage, one where stage_threaded; before the lanes, whose threads use them
     infer::StageLanes lanes_;   // the recorders' threads (Recorder::cv, quit); last, so they end before anything they record on

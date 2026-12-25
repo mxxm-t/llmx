@@ -548,6 +548,55 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** issue 1519, `llmx_hc_entry_row` takes a row (since PR 1681 its check reads the shape line); issues 1184 and 1745, a fusion or a fold set by what ran before (PR 1746 for 1184); issue 1423, `rows_staged:3` to `rows_staged:5` without a model caller; issue 1494, the attention tile's row counts in `shapes.glsl`; issue 1329, the gfx942 spill.
 - **Gotchas:** a build of the generic body at another block count is the op's own blocking and no row; a row is chosen from what is constant for the loaded model on the device, never from what ran before.
 
+### A question beside slow replies (issue 2255, branch readrate13/first-word-land)
+
+- **Goal:** a new question gets its first token soon beside running replies, whose speed outranks a gain of less than a second in that first token.
+- **Done:** `service_layout` in `src/server/policy.hpp` is the one rule of the round for the scheduler and the replay of `server-passes`: a reply's step beside a question lasts the objective's gap or twice the replies' shortest lap, whichever is longer, so a question reads in every round however slow the replies are. Where twice the lap is the longer, the objective's layout stands while it costs the waiting prompts less than `kFirstWordMs`, 1 s; the share once chosen holds until the replies or the waiting prompts are others (`ShareHold`).
+  On main, replies whose pass outlasts the gap left a question unread but for one chunk each 10 s.
+  The slice search, `chunk_plan`, `chunk_budget` and `share_holds` are gone.
+  Where even the smallest slice stretches a step past the gap, the replies go alone after each chunk until they have had what keeps the gap on average (`Layout::owes`, `ReplyDebt`), on one pass in flight as on a split, and a stage on the processor is priced as it runs, a chunk whole.
+  Without that a reply beside a processor's stage kept 15% of its rate (below).
+  `server-passes`, `server-passes-cpu` and `server-resume` hold it (docs/TESTS.md).
+- **Measured, the case of the issue** (Qwen3.8-27B Q8_0, f16, ROCm, one MI50 and the processor with 4 threads, `--layer-shares 3,1`, one reply, a question of 512 tokens; `llmx serve`, main 4ebd2e063 against the change at 834f72e2a, order change, main, main, change):
+
+  | | main | change |
+  |---|---|---|
+  | first word of the question | none within 220 s, twice | 107.6 and 110.1 s |
+  | the reply before the question | 2.96 and 2.87 tok/s | 3.10 and 3.11 tok/s |
+  | the reply beside it | 2.62 and 2.60 tok/s | 1.47 and 1.38 tok/s |
+  | the reply's longest gap beside it | 3.74 and 3.70 s | 3.71 and 3.66 s |
+
+  Before the replies were owed time (6cb19d313) the first word came at 72.4 and 83.5 s with the reply at 0.44 and 0.38 tok/s: a slice of 16 rows, priced right at 1966 ms and measured at 1948, in each of 60 rounds the rule knew to be past its 737 ms gap.
+- **Measured, the same file whole on two MI50s** (`--layer-shares 1,1`, the same builds, order main, 6cb19d313, change, change, 6cb19d313, main; both runs of each): level with main, whose layout the replies' lap of 46 ms keeps.
+
+  | question beside | first word s, main | change | each reply tok/s, main | change |
+  |---|---|---|---|---|
+  | 256 tokens, 1 reply | 0.90, 0.95 | 0.95, 0.96 | 8.9, 9.5 | 9.5, 10.4 |
+  | 2048 tokens, 1 reply | 5.69, 5.60 | 5.56, 5.56 | 5.6, 5.2 | 5.0, 5.2 |
+  | 256 tokens, 3 replies | 0.94, 1.01 | 1.00, 0.89 | 7.5, 4.3 | 4.0, 6.7 |
+  | 2048 tokens, 3 replies | 6.93, 6.90 | 6.89, 6.97 | 4.9, 4.7 | 4.7, 5.1 |
+
+  Without a question each reply runs at 22.7 to 23.0 tok/s alone and 21.5 to 21.7 beside two others, on both.
+  Both builds are older than two repairs, neither of which their cells reach: a short question whose price was not known yet could wait for the end of a long one beside owed replies, and on a split the choice "less than a second" took a row for as many times cheaper as chunk passes fly, which counts only where twice the lap is the longer gap and the objective's layout holds.
+- **Measured** (main 4ebd2e063 against this change at 6cb19d313, `llmx serve`; texts equal on the cards, not compared on the processor; main's later commits touch no server code):
+
+  | model, dtype, device, layout | beside | first word s | each reply tok/s |
+  |---|---|---|---|
+  | Qwen3-0.6B Q8_0, f16, one MI50, ROCm | 1 reply, 2048 tokens | 0.43 -> 0.43 | 375.1 -> 374.5 |
+  | the same | 4 replies | 0.43 -> 0.43 | 260.1 -> 260.1 |
+  | Qwen3.5-0.8B Q4_K_M, one MI50, ROCm | 1 reply | 0.49 -> 0.49 | 300.2 -> 306.2 |
+  | the same | 4 replies | 0.49 -> 0.49 | 185.2 -> 185.8 |
+  | Qwen3-0.6B Q8_0, f16, two MI50s, ROCm, layer split | 1 reply | 0.24 -> 0.23 | 311.1 -> 308.2 |
+  | the same | 4 replies | 0.20 -> 0.19 | 301.3 -> 301.8 |
+  | Qwen3-0.6B Q8_0, f16, processor, 2 threads | 1 reply, 512 tokens | 11.7 -> 11.4 | - |
+  | the same | 3 replies of 7 to 13 tok/s alone | 9.6 -> 15.5 | 3.5 -> 4.7 |
+
+  The last row is the price of the rule: on one device, replies of about 8 to 16 tokens a second had less than their half on main, and now have it at the cost of the question's first word.
+- **Left:** the gates of the new head; the hosted run.
+  Issues of their own: a processor stage on its own thread, which would let a reply in between its layer groups (2475), and `pipeline_layout`'s score, which counts the chunk passes twice on a split (2476).
+  On four MI50s with experts in host memory (`cut20` of DeepSeek-V4.1-Flash, three replies) the change keeps main's layout, since twice the replies' lap is within the objective's gap: a 2048-token question's first word at 51 and 52 s on main, 51 and 54 s with it, each reply 6.5 to 7.0 tok/s on both.
+- **Gotchas:** on a layer split a reply with a lap well below 62.5 ms has only the objective's floor beside a question, by calculation 23% of its own rate where a chunk's fixed cost is high (issue 2262).
+
 ### Scoped correctness coverage and remaining HF work
 
 - **Goal:** keep independent HF ground truth and extend coverage where the roadmap requires it.

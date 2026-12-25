@@ -626,27 +626,31 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   Where even the smallest slice stretches a step past the gap, the replies go alone after each chunk until they have had what keeps the gap on average (`Layout::owes`, `ReplyDebt`), on one pass in flight as on a split, and a stage on the processor is priced as it runs, a chunk whole.
   Without that a reply beside a processor's stage kept 15% of its rate (below).
   `server-passes`, `server-passes-cpu` and `server-resume` hold it (docs/TESTS.md).
-- **Measured, the case of the issue** (Qwen3.8-27B Q8_0, f16, ROCm, one MI50 and the processor with 4 threads, `--layer-shares 3,1`, one reply, a question of 512 tokens; `llmx serve`, main 4ebd2e063 against the change at 834f72e2a, order change, main, main, change):
+- **Measured, the case of the issue** (Qwen3.8-27B Q8_0, f16, ROCm, one MI50 and the processor with 4 threads, `--layer-shares 3,1`, one reply, a question of 512 tokens; `llmx serve`, main at bbef1d333 against the change at e0d9a3900, whose code is this one's; order main, change, change, main; prompt speeds are the prompt's tokens over the time to the first word, calculated, so they hold the queue and the first decode):
 
   | | main | change |
   |---|---|---|
-  | first word of the question | none within 220 s, twice | 107.6 and 110.1 s |
-  | the reply before the question | 2.96 and 2.87 tok/s | 3.10 and 3.11 tok/s |
-  | the reply beside it | 2.62 and 2.60 tok/s | 1.47 and 1.38 tok/s |
-  | the reply's longest gap beside it | 3.74 and 3.70 s | 3.71 and 3.66 s |
+  | first word of the question | none within 220 s, twice | 105.6 and 108.8 s |
+  | the question's prompt tokens / time to first word | < 2.33 tok/s | 4.8 and 4.7 tok/s |
+  | the reply before the question | 2.84 and 2.84 tok/s | 2.73 and 2.98 tok/s |
+  | the reply beside it | 2.25 and 2.51 tok/s | 1.51 and 1.41 tok/s |
+  | the reply's longest gap beside it | 4.54 and 3.94 s | 3.75 and 3.92 s |
 
+  The reply's lower speed is the price of the question being read at all.
+  On the processor alone the question pays instead: Qwen3-0.6B Q8_0 beside 3 replies has its first word at 9.6 -> 15.5 s, each reply at 3.5 -> 4.7 tok/s (the last table of this block).
   Before the replies were owed time (6cb19d313) the first word came at 72.4 and 83.5 s with the reply at 0.44 and 0.38 tok/s: a slice of 16 rows, priced right at 1966 ms and measured at 1948, in each of 60 rounds the rule knew to be past its 737 ms gap.
-- **Measured, the same file whole on two MI50s** (`--layer-shares 1,1`, the same builds, order main, 6cb19d313, change, change, 6cb19d313, main; both runs of each): level with main, whose layout the replies' lap of 46 ms keeps.
+- **Measured, the same file whole on two MI50s** (`--layer-shares 1,1`, the same builds and order, both runs of each): level with main, whose layout the replies' lap of 46 ms keeps.
 
-  | question beside | first word s, main | change | each reply tok/s, main | change |
-  |---|---|---|---|---|
-  | 256 tokens, 1 reply | 0.90, 0.95 | 0.95, 0.96 | 8.9, 9.5 | 9.5, 10.4 |
-  | 2048 tokens, 1 reply | 5.69, 5.60 | 5.56, 5.56 | 5.6, 5.2 | 5.0, 5.2 |
-  | 256 tokens, 3 replies | 0.94, 1.01 | 1.00, 0.89 | 7.5, 4.3 | 4.0, 6.7 |
-  | 2048 tokens, 3 replies | 6.93, 6.90 | 6.89, 6.97 | 4.9, 4.7 | 4.7, 5.1 |
+  | question beside | first word s, main | change | prompt tokens / time to first word, tok/s, main | change | each reply tok/s, main | change | longest gap s, main | change |
+  |---|---|---|---|---|---|---|---|---|
+  | 256 tokens, 1 reply | 0.94, 1.00 | 0.99, 0.93 | 272, 256 | 259, 275 | 9.6, 6.0 | 6.1, 9.7 | 0.29, 0.73 | 0.73, 0.29 |
+  | 2048 tokens, 1 reply | 5.49, 5.42 | 5.49, 5.42 | 373, 378 | 373, 378 | 5.1, 4.8 | 5.1, 4.8 | 0.77, 0.76 | 0.76, 0.76 |
+  | 7000 tokens, 1 reply | 18.64, 17.99 | 18.87, 18.27 | 376, 389 | 371, 383 | 4.3, 3.9 | 4.2, 3.9 | 1.04, 1.05 | 1.04, 1.04 |
+  | 2048 tokens, 3 replies | 6.80, 7.05 | 6.80, 6.82 | 301, 290 | 301, 300 | 5.0, 5.8 | 5.1, 5.1 | 0.98, 0.97 | 0.96, 0.97 |
 
-  Without a question each reply runs at 22.7 to 23.0 tok/s alone and 21.5 to 21.7 beside two others, on both.
-  Both builds are older than two repairs, neither of which their cells reach: a short question whose price was not known yet could wait for the end of a long one beside owed replies, and on a split the choice "less than a second" took a row for as many times cheaper as chunk passes fly, which counts only where twice the lap is the longer gap and the objective's layout holds.
+  The 256-token cell falls into one of two courses on both builds, once each.
+  Without a question each reply runs at 22.8 to 23.0 tok/s alone and 21.4 to 21.9 beside two others on both, but for one window of 10 s at 18.4 on main.
+  An earlier build (834f72e2a) was level with main 4ebd2e063 beside three replies at 256 tokens too: first word 1.00 and 0.89 s against 0.94 and 1.01.
 - **Measured** (main 4ebd2e063 against this change at 6cb19d313, `llmx serve`; texts equal on the cards, not compared on the processor; main's later commits touch no server code):
 
   | model, dtype, device, layout | beside | first word s | each reply tok/s |
@@ -661,17 +665,40 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   | the same | 3 replies of 7 to 13 tok/s alone | 9.6 -> 15.5 | 3.5 -> 4.7 |
 
   The last row is the price of the rule: on one device, replies of about 8 to 16 tokens a second had less than their half on main, and now have it at the cost of the question's first word.
-- **Left:** the gates of the new head; the hosted run.
+- **Gates:** CTest and the suite are green at e0d9a3900 (ROCm build on the build server), and so is the `server` component on an MI50, whose ids and the processor's equal main's; `server-resume`, `server-passes` and `server-passes-cpu` are green on this code and red with a planted fault or without the change.
+- **Left:** the hosted run.
   Issues of their own: a processor stage on its own thread, which would let a reply in between its layer groups (2475), and `pipeline_layout`'s score, which counts the chunk passes twice on a split (2476).
   On four MI50s with experts in host memory (`cut20` of DeepSeek-V4.1-Flash, three replies) the change keeps main's layout, since twice the replies' lap is within the objective's gap: a 2048-token question's first word at 51 and 52 s on main, 51 and 54 s with it, each reply 6.5 to 7.0 tok/s on both.
 - **Gotchas:** on a layer split a reply with a lap well below 62.5 ms has only the objective's floor beside a question, by calculation 23% of its own rate where a chunk's fixed cost is high (issue 2262).
 
-### A price that a measured slice already rules out (issue 2699, branch readrate30/quick on readrate30/unmet)
+### A price that a measured slice already rules out (issue 2699, branch readrate31/quick on readrate13/first-word-land)
 
 - **Goal:** a reply beside a question is not held for a pass that only learns a price.
 - **Done:** the quick rule lets a prompt of unknown price ride the replies' pass only while the largest slice measured below its rows fits the step gap's cap with that pass (`QuickPrice::rides`), for the scheduler and the replay of `server-passes`; `server-passes-cpu` holds it.
 - **Measured before the change** (Qwen3.8-27B Q8_0, f16, ROCm, one MI50 and the processor, `--layer-shares 3,1`, one reply, a question of 512 tokens): the reply's longest gap, 3.71 and 3.66 s with issue 2255's change and 3.74 s on main 4ebd2e063, is one pass of the reply and 32 rows, 244 ms on the card and 3466 ms on the processor, where the first 16 rows had taken 1.8 s.
-- **Left:** the same cell with the change, by calculation a longest gap of 2.0 to 2.7 s; the gates. The chunk that holds the processor's stage whole is issue 2475.
+- **Measured with the change** (the same cell, `llmx serve`, issue 2255's change at e0d9a3900 against this one on it at eb5e77bab, order before, change, change, before; prompt speeds calculated from the first word):
+
+  | | before | change |
+  |---|---|---|
+  | the reply's longest gap beside the question | 4.12 and 3.65 s | 2.43 and 2.23 s |
+  | first word of the question | 116.1 and 104.6 s | 113.6 and 109.7 s |
+  | the question's prompt | 4.4 and 4.9 tok/s | 4.5 and 4.7 tok/s |
+  | the reply before the question | 2.76 and 3.18 tok/s | 2.91 and 3.09 tok/s |
+  | the reply beside it | 1.34 and 1.58 tok/s | 1.56 and 1.58 tok/s |
+
+  The change's runs form no pass of the reply and prompt rows together (`rule_mixed` 1 before, none after).
+- **Measured on two MI50s without the processor** (the same file, builds and order, `--layer-shares 1,1`): no difference beyond the runs' spread, since the two runs of the build before the change differ by up to 19% in the first word.
+
+  | question beside | first word s, before | change | each reply tok/s beside it, before | change | longest gap s, before | change |
+  |---|---|---|---|---|---|---|
+  | 256 tokens, 1 reply | 0.95, 0.96 | 1.03, 1.00 | 9.5, 9.4 | 5.8, 10.0 | 0.28, 0.28 | 0.75, 0.29 |
+  | 2048 tokens, 1 reply | 6.82, 7.05 | 7.16, 7.27 | 7.8, 7.9 | 8.1, 8.3 | 0.32, 0.32 | 0.32, 0.32 |
+  | 7000 tokens, 1 reply | 20.35, 24.27 | 22.40, 24.85 | 5.5, 6.9 | 6.3, 7.3 | 0.53, 1.01 | 1.07, 1.07 |
+  | 2048 tokens, 3 replies | 7.18, 7.91 | 8.09, 8.10 | 5.5, 5.7 | 6.3, 6.1 | 0.94, 0.90 | 0.76, 0.84 |
+
+  On the mean of two runs the first word is 4 to 7% later with the change and, but for the 256-token cell, the replies beside it 4 to 11% faster; the first of the four runs was the fastest without a question too (three replies at 20.3 to 21.7 tok/s against 18.4 to 21.4).
+  The 256-token cell has the two courses issue 2255's table shows on main too, 0.28 and 0.75 s.
+- **Left:** CTest and the suite; the hosted run. The chunk that holds the processor's stage whole is issue 2475.
 - **Gotchas:** a first measure that a cold start made slow keeps a prompt from riding until its chunks have measured the slice again.
 
 ### Scoped correctness coverage and remaining HF work

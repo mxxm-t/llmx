@@ -12,6 +12,7 @@
 #include <map>
 #include <fstream>
 #include <functional>
+#include <future>
 #include <iostream>
 #include <memory>
 #include <thread>
@@ -1939,36 +1940,96 @@ int collective_checks() {
             }
             {
                 const int kind = 2;
-                const size_t files = open_files();
-                CollectiveCalls q(group_vk);
-                auto sum = fenced(group, large_rows, large_width);
-                const int live = q.live;
-                // The first call of the sum's second exchange, counted from here since the join has made submissions of its own.
-                const size_t queued = q.queued.size();
-                q.fail_submit_call = q.submit_calls + W + 1;
-                std::vector<backend::BufferPtr> x;
-                std::vector<backend::Slice> xs;
-                for (auto* b : group) {
-                    x.push_back(b->alloc(large_rows * large_width * sizeof(float)));
-                    xs.push_back({x.back().get(), 0});
+                // Each member's first work waits for its gate, which the host opens a while after it asks for the failure: a recovery that waits for no running work gives it out before.
+                std::vector<VkSemaphore> gates(W, VK_NULL_HANDLE);
+                for (int m = 0; m < W; ++m) {
+                    const auto dev = backend::VulkanLifetimeTest::device(*group_vk[m]);
+                    VkSemaphoreTypeCreateInfo type{};
+                    type.sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO;
+                    type.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
+                    VkSemaphoreCreateInfo ci{};
+                    ci.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+                    ci.pNext = &type;
+                    if (dev->fn.vkCreateSemaphore(dev->device, &ci, nullptr, &gates[m]) != VK_SUCCESS) throw std::runtime_error("no gate semaphore");
                 }
-                bool threw = false;
-                // The queue thread's failure is given out at the next hand-over once its calls have been made.
-                try {
-                    sum->sum_into(xs, large_rows, large_width);
-                    for (auto* b : group) b->sync();
-                    for (auto* b : group) b->submit();
-                } catch (const std::exception&) { threw = true; }
-                // Every call of the first exchange and all but one of the second's.
-                const size_t made = q.queued.size() - queued;
-                const bool second = made == size_t(2 * W - 1);
-                bool drained = q.live == live && !q.premature;
-                for (auto* b : group_vk) drained = drained && backend::VulkanLifetimeTest::idle(*b);
-                q.fail_get = q.fail_import = q.fail_submit_call = 0;
-                const bool same = chain(group, sum, 3, large_rows, large_width);
-                const bool ok = threw && second && drained && same && q.live == 0 && !q.premature && open_files() == files;
-                std::cout << "collective_second_exchange_failure members=" << W << " kind=" << kind << " threw=" << threw << " calls=" << made << " drained=" << drained << " recovered=" << same << (ok ? " PASS\n" : " FAIL\n");
-                if (!ok) ++failures;
+                std::atomic<bool> opened{false};
+                const auto open_gates = [&] {
+                    opened = true;
+                    for (int m = 0; m < W; ++m) {
+                        const auto dev = backend::VulkanLifetimeTest::device(*group_vk[m]);
+                        VkSemaphoreSignalInfo si{};
+                        si.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO;
+                        si.semaphore = gates[m];
+                        si.value = 1;
+                        (void)dev->fn.vkSignalSemaphore(dev->device, &si);
+                    }
+                };
+                const size_t files = open_files();
+                {
+                    CollectiveCalls q(group_vk);
+                    auto sum = fenced(group, large_rows, large_width);
+                    const int live = q.live;
+                    // The first call of the sum's second exchange, counted from here since the join has made submissions of its own.
+                    const size_t queued = q.queued.size();
+                    q.fail_submit_call = q.submit_calls + W + 1;
+                    std::vector<backend::BufferPtr> x;
+                    std::vector<backend::Slice> xs;
+                    for (auto* b : group) {
+                        x.push_back(b->alloc(large_rows * large_width * sizeof(float)));
+                        xs.push_back({x.back().get(), 0});
+                    }
+                    // Atomic, since the opener prints them where the check hangs.
+                    std::atomic<bool> threw{false}, drained{false}, same{false}, closed{false};
+                    std::atomic<int> waited{-1};   // unknown until the hand-over has returned
+                    std::atomic<size_t> made{0}, recovery{0};
+                    const size_t wanted = size_t(2 * W - 1);   // every call of the first exchange and all but one of the second's
+                    const auto report = [&](const char* end) {
+                        std::cout << "collective_second_exchange_failure members=" << W << " kind=" << kind << " threw=" << threw << " calls=" << made << " wanted=" << wanted << " recovery=" << recovery
+                                  << " waited=" << (waited < 0 ? "unknown" : waited ? "1" : "0") << " drained=" << drained << " recovered=" << same << " closed=" << closed << end << std::flush;
+                    };
+                    std::promise<void> ended;
+                    std::thread opener;
+                    // The queue thread's failure is given out at the next hand-over once its calls have been made.
+                    try {
+                        for (int m = 0; m < W; ++m) group_vk[m]->wait_on(gates[m], 1);
+                        sum->sum_into(xs, large_rows, large_width);
+                        group_vk[0]->submitter()->drain();
+                        // Counted before the hand-over, whose recovery submits what the other members have open.
+                        made = q.queued.size() - queued;
+                        opener = std::thread([&, over = ended.get_future()] {
+                            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                            open_gates();
+                            if (over.wait_for(std::chrono::seconds(10)) == std::future_status::ready) return;
+                            report(" hung FAIL\n");
+                            std::_Exit(1);
+                        });
+                        for (auto* b : group) b->submit();
+                    } catch (const std::exception&) { threw = true; }
+                    waited = opened ? 1 : 0;
+                    // The recovery's own calls: at most what each other member had open, once.
+                    group_vk[0]->submitter()->drain();
+                    recovery = q.queued.size() - queued - made;
+                    drained = q.live == live && !q.premature;
+                    for (auto* b : group_vk) drained = drained && backend::VulkanLifetimeTest::idle(*b);
+                    // A recovery that did not wait has destroyed semaphores its running work names, so nothing after it can be trusted to end.
+                    if (threw && waited == 0) {
+                        report(" early FAIL\n");
+                        std::_Exit(1);
+                    }
+                    if (!opener.joinable()) open_gates();
+                    q.fail_get = q.fail_import = q.fail_submit_call = 0;
+                    same = chain(group, sum, 3, large_rows, large_width);
+                    ended.set_value();
+                    if (opener.joinable()) opener.join();
+                    closed = q.live == 0 && !q.premature && open_files() == files;
+                    const bool ok = threw && made == wanted && recovery <= size_t(W - 1) && waited == 1 && drained && same && closed;
+                    report(ok ? " PASS\n" : " FAIL\n");
+                    if (!ok) ++failures;
+                }
+                for (int m = 0; m < W; ++m) {
+                    const auto dev = backend::VulkanLifetimeTest::device(*group_vk[m]);
+                    dev->fn.vkDestroySemaphore(dev->device, gates[m], nullptr);
+                }
             }
         }
         // A join whose export or import of a peer's timeline fails refuses and leaves no semaphore or descriptor behind; a fence shared through its handle has no export call to fail.

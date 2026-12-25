@@ -78,6 +78,9 @@ struct FakeState {
     std::vector<std::pair<int*, int*>> stream_waits;   // (waiting stream, the waited event's stream), the recording thread's
     bool recording = false, watching = false;
     int sums_met = 0, sums_lost = 0;   // the group-sum launches that still meet their peers, and those after them whose kernel gives up, setting its member's status and fault words
+    // While set, each module made now holds this grid guard: the fault word's address and the timeout.
+    bool guarded = false;
+    alignas(8) uint64_t guard[2] = {};
     bool q51_stream = false;   // the loaded module offers one Q5_1 stream through sixteen entries
     std::vector<GroupLaunch> groups;   // the group sums launched while recording
     std::vector<GroupLaunch> watched;  // every launch while watching
@@ -628,8 +631,13 @@ struct FakeApi {
         const auto it = own.find(f);
         return it == own.end() || it->c_str() != f;
     }
-    // The fake modules hold no device globals, so the grid guard is never written.
-    static Error module_global(void**, size_t*, Module, const char*) { return kNoBinary; }
+    // The fake modules hold no device global but the grid guard, and that one only while a check asks for it.
+    static Error module_global(void** at, size_t* bytes, Module, const char* name) {
+        if (!fake.guarded || std::strcmp(name, "llmx_grid_guard")) return kNoBinary;
+        *at = fake.guard;
+        *bytes = sizeof fake.guard;
+        return kSuccess;
+    }
     static Error function_local_bytes(int* v, Function) {
         *v = 0;
         return kSuccess;
@@ -961,6 +969,34 @@ void host_ring_checks(Require& require) {
                     require(got == all && pieces == long((bytes + shift - 1) / shift), "a copy of " + std::to_string(bytes) + " bytes onto itself " + std::to_string(shift) + (up ? " up" : " down") + " moves them whole in kernels of pieces that do not overlap: " + std::to_string(pieces));
                 }
         }
+        // A grid guard's deadline there comes and goes in the stream's order too, and its reading waits for the work ahead of it.
+        {
+            add_range(fake.guard, sizeof fake.guard);
+            fake.guarded = true;
+            auto guarded = make_core();
+            fake.guarded = false;
+            GpuBackend<FakeApi>& g = *guarded;
+            BufferPtr word = g.alloc(sizeof(uint64_t), Memory::host_coherent);
+            uint64_t* const at = (uint64_t*)word->host_ptr();
+            host_store(at, uint64_t{0});
+            const uint64_t armed = g.grid_timeout();
+            require(armed != 0, "a device that does not say whether it is shared holds a grid deadline from its start");
+            // The stream stands at the word, and the second submission takes the deadline away behind it.
+            g.wait_word(*word, 0, 1);
+            g.submit();
+            g.device_shared(false);
+            g.wait_word(*word, 0, 1);
+            g.submit();
+            require(fake.guard[1] == armed, "a grid deadline stays while the work ahead of its change waits, where the runtime's own copies pass the stream's waits");
+            std::thread release([&] {
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                host_store(at, uint64_t{1});
+            });
+            const uint64_t left = g.grid_timeout();
+            release.join();
+            require(left == 0, "the reading of a grid deadline waits for the change ahead of it: " + std::to_string(left));
+        }
+        drop_range(fake.guard);
         FakeApi::early_copies = false;
         auto core_p = make_core();
         GpuBackend<FakeApi>& core = *core_p;

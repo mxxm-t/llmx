@@ -643,7 +643,7 @@ inline void GpuBackend<Api>::raise_failed() {
         std::lock_guard<std::mutex> lk(failed_mu_);
         if (!failed_.empty()) throw std::runtime_error(failed_);
     }
-    if (host_load(fault_ + 1)) {
+    if (host_load(fault_)) {
         if (host_ring_) host_ring_->abandon(), beside_ring_->abandon();
         std::lock_guard<std::mutex> lk(failed_mu_);
         if (failed_.empty())

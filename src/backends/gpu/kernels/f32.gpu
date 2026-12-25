@@ -952,7 +952,6 @@ extern "C" __global__ void __launch_bounds__(kThreads) llmx_group_copies(const G
     if (threadIdx.x) return;
     for (int k = 0; k < members; ++k) atomic_store_relaxed_system(copy_word(p, k, 2), 1ull);
     atomic_store_relaxed_system(&p->status[rank], 1u);
-    atomic_store_relaxed_system(p->fault, 1u);
 }
 
 // Every word of a member's staging armed, at join, before any peer may write it.

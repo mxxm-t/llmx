@@ -328,6 +328,15 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   MSVC has no such warning, so `build.bat` and the Windows builds do not check it.
 - **Left:** the builds for the CPU, Vulkan, ROCm and CUDA, macOS Clang in the hosted run, and the landing gates.
 
+### The group sum's kernels set one word where they give up (2026-12-25, branch fix/group-fault-word, issue 2483)
+
+- **Goal:** a group sum that gave up is told by one word, the collective's status word, which `Collective::gave_up` reads.
+- **Done:** the backend's fault word, which no host code has read since PR 2451, is out of `GroupPeers` (280 bytes from 288), the kernels `llmx_group_sum`, `llmx_group_shares`, `llmx_group_chain` and `llmx_group_copies`, and the tests' mirrors of them; `fault_` is the grid barrier's word alone.
+  Read in the compiled code of base and change: where a kernel gives up a group sum, the load of the word's address and the store are gone, behind its wait loops, and every loop keeps its opcodes in order.
+  `llmx_conv_ring_mix4_stop` and `llmx_conv_ring_sum_stop` keep their code; only the padding behind them grows, as the kernel before them is shorter.
+  `tests/data/rocm_loops.tsv` and `tests/data/rocm_rows.tsv` take the new counts, and `backend-rocm` passes on two MI50s.
+- **Left:** the CUDA build, and the landing gates.
+
 ### The server's request in a file of its own (2026-12-25, branch refactor/server-request, issue 1359)
 
 - **Goal:** `src/server/scheduler.hpp` holds the scheduler alone, and `src/server/cache.hpp` includes what it uses instead of being included halfway down the scheduler's file.
@@ -463,7 +472,7 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   - `given_up_then_cancelled` cancels from inside the planted sum: its cancel from another thread came too late 12 times in 12 on the hosted Intel macOS runner, and its sums lay before the first whole block, where no history is kept.
 - **Left:** step 2 (active requests read again from row 0 without an error), step 3 (what is left of copies in host memory and on disk) and step 4 (the group joined anew).
   Reply speed lost on Vulkan tensor groups with the stack that holds step 1, cause open (issue 2502): one user on four cards 202.3 -> 197.2 tok/s and 8 users on two cards 670.3 -> 654.4 tok/s, in the record of land-20261225 ([STATUS-2026-12](STATUS-2026-12.md)).
-- **Gotchas:** room taken from a history whose slice is still queued waits for that slice, as on main (`Model::reset`); the kernels still write the fault word `fault_[0]`, which nothing reads.
+- **Gotchas:** room taken from a history whose slice is still queued waits for that slice, as on main (`Model::reset`).
 
 ### Experts ranked by what the running requests pick (2026-12-22, issue 2223, PR 2287)
 

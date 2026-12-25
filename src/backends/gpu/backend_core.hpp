@@ -937,9 +937,9 @@ public:
         graves_->stream = stream_;
         graves_->flush = [this]() noexcept { flush_quiet(); };
         graves_->await = [this](Ticket t) noexcept { wait(t); };
-        Api::check(Api::host_malloc((void**)&fault_, 2 * sizeof(unsigned) + 4 * sizeof(uint64_t), true), "host_malloc");
-        fault_[0] = fault_[1] = 0;
-        timeouts_ = reinterpret_cast<uint64_t*>(fault_ + 2);
+        Api::check(Api::host_malloc((void**)&fault_, 5 * sizeof(uint64_t), true), "host_malloc");
+        *fault_ = 0;
+        timeouts_ = reinterpret_cast<uint64_t*>(fault_) + 1;
         timeouts_[0] = timeouts_[1] = 0;
         for (auto* set : {&events_, &starts_})
             for (auto& e : *set) Api::check(Api::event_create(&e, true), "event_create");
@@ -6078,7 +6078,7 @@ public:
     void route_only(std::string build) override { route_only_ = std::move(build); }
     // A timing backend sleeps this long between a timed op's start event and its launch: the tests' host that falls behind its device.
     void delay_launches(std::chrono::microseconds delay) override { delay_ = delay; }
-    // Points each module's grid guard at fault_[1] with no deadline, before any kernel runs, so arm later changes only the timeout (kernels/port.h, GridGuard).
+    // Points each module's grid guard at fault_ with no deadline, before any kernel runs, so arm later changes only the timeout (kernels/port.h, GridGuard).
     // The modules of assembly have no grid barrier, and a module none of whose waits reads the guard has dropped it.
     void grid_guards() {
         struct Guard {
@@ -6090,7 +6090,7 @@ public:
         Api::check(Api::wall_clock_khz(&khz, dev_.index), "wall_clock_khz");
         khz_ = (uint64_t)khz;
         timeouts_[0] = khz_ * kGridTimeoutMs;
-        const Guard* const first = new (timeouts_ + 2) Guard{fault_ + 1, 0};
+        const Guard* const first = new (timeouts_ + 2) Guard{fault_, 0};
         for (const typename Api::Module m : {module_, int16_module_, dot_module_}) {
             void* at = nullptr;
             size_t bytes = 0;
@@ -8329,7 +8329,7 @@ private:
     // Whether the device reported an asynchronous failure, which a collective's wait cancels its sum for.
     bool device_failed() noexcept;
     // A group sum that gave up throws nowhere: its collective tells it to whoever reads the rows (Collective::gave_up).
-    // A grid barrier past its deadline (fault_[1]) fails the backend for good, since its kernel left the barrier counters open.
+    // A grid barrier past its deadline (fault_) fails the backend for good, since its kernel left the barrier counters open.
     void raise_failed();
     // A group sum's kernel, launched without raise_failed: the collective checks every member before it launches any, so no member waits for a peer whose launch threw.
     // A stream `beside` the member's takes the launch at once rather than held with the member's operations.
@@ -8797,7 +8797,7 @@ private:
     std::atomic<size_t> lands_[(size_t)Land::kKinds]{};
     std::mutex failed_mu_;
     std::string failed_;
-    unsigned* fault_ = nullptr;   // host words: [0] a group sum's kernel sets where it gave up waiting (kernels/f32.gpu, llmx_group_sum), [1] a grid barrier past its deadline
+    unsigned* fault_ = nullptr;   // host word a grid barrier past its deadline sets
     uint64_t* timeouts_ = nullptr;   // after fault_ in its allocation: [0] the armed grid barrier timeout in wall-clock ticks, [1] zero, the sources of arm's copies, [2] and [3] a guard's first value and then grid_timeout's reading
     uint64_t khz_ = 0;   // the device's wall clock
     std::vector<char*> guards_;   // each module's llmx_grid_guard timeout on the device

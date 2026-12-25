@@ -377,7 +377,7 @@ uint64_t rocm_landed_fences(Backend& backend) { return dynamic_cast<RocmBackend&
 
 bool rocm_walk_alone(Backend& backend, const std::function<void()>& product, Slice rows, size_t n, const std::vector<BufferPtr>& stages, size_t rank, unsigned tile) {
     RocmBackend& b = dynamic_cast<RocmBackend&>(backend);
-    // One zero signal block stands for every member's, with the status, fault, cancel and flush words after it.
+    // One zero signal block stands for every member's, with the status, cancel and flush words after it.
     const std::vector<uint8_t> zeros(std::max(kGroupSignalBytes + 256, n / 64 * sizeof(unsigned)));
     const BufferPtr words = b.alloc(kGroupSignalBytes + 256, Memory::device), tiles = b.alloc(n / 64 * sizeof(unsigned), Memory::device), peers = b.alloc(sizeof(GroupPeers), Memory::device);
     b.write(*words, 0, zeros.data(), kGroupSignalBytes + 256);
@@ -389,7 +389,7 @@ bool rocm_walk_alone(Backend& backend, const std::function<void()>& product, Sli
         p.stage[m] = (float*)as_gpu<HipApi>(*stages[m]).data();
         p.signal[m] = signal;
     }
-    p.status = word, p.fault = word + 32, p.cancel = word + 40, p.flush = word + 48;
+    p.status = word, p.cancel = word + 40, p.flush = word + 48;
     b.write(*peers, 0, &p, sizeof p);
     product();
     const bool walked = b.walk_alone(*peers, *tiles, rows, n, (int)stages.size(), (int)rank, tile);

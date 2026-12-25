@@ -28,11 +28,10 @@ struct GroupPeers {
     float* stage[kGroupMembers];      // each member's staging slots, cap floats a member, two parity halves of them and under peer writes its two draw slots
     unsigned* signal[kGroupMembers];  // each member's GroupSignal
     unsigned* status;                 // host memory, a word a member, set where its sum failed
-    unsigned* fault;                  // host memory, this member's backend's fault word
     unsigned* cancel;                 // host memory, set by the host where a peer's sum will never launch
     unsigned* flush;                  // this member's word whose write makes its own stores visible to peers' reads of its memory (ROCm's HDP flush), or null where none is needed
 };
-static_assert(sizeof(GroupPeers) == 288, "the host's GroupPeers");  // in device memory, written once at join, so the launch does not grow with kGroupMembers
+static_assert(sizeof(GroupPeers) == 280, "the host's GroupPeers");  // in device memory, written once at join, so the launch does not grow with kGroupMembers
 
 // A fast one-shot's staging slot holds the signalling NaN kGroupArmed until its sender's value lands; a sender's value of those bits goes as the quiet kGroupQuiet, which any add makes of it (group_probe checks that on each device).
 constexpr unsigned kGroupArmed = 0x7f800001u, kGroupQuiet = 0x7fc00001u;
@@ -63,12 +62,11 @@ __device__ inline bool group_stop(const GroupPeers* p, GroupSignal* self, unsign
     return false;
 }
 
-// A failed wait: every member stops waiting, and the host learns it from the status and fault words.
+// A failed wait: every member stops waiting, and the host learns it from the status word.
 __device__ inline void group_failed(const GroupPeers* p, int members, int rank) {
     if (threadIdx.x) return;
     for (int k = 0; k < members; ++k) atomic_store_relaxed_system(&((GroupSignal*)p->signal[k])->abort, 1u);
     atomic_store_relaxed_system(&p->status[rank], 1u);
-    atomic_store_relaxed_system(p->fault, 1u);
 }
 
 // Floats [i, i + count) of a slot armed again, count at most 4; the group kernels keep their tails rolled loops, so cuda-sass reads no unrolled tail as a split store.

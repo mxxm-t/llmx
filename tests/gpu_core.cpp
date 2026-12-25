@@ -78,7 +78,7 @@ struct FakeState {
     std::atomic<int*> stalled{nullptr};   // a stream whose events a query reads as not yet reached
     std::vector<std::pair<int*, int*>> stream_waits;   // (waiting stream, the waited event's stream), the recording thread's
     bool recording = false, watching = false;
-    int sums_met = 0, sums_lost = 0;   // the group-sum launches that still meet their peers, and those after them whose kernel gives up, setting its member's status and fault words
+    int sums_met = 0, sums_lost = 0;   // the group-sum launches that still meet their peers, and those after them whose kernel gives up, setting its member's status word
     // While set, each module made now holds this grid guard: the fault word's address and the timeout.
     bool guarded = false;
     alignas(8) uint64_t guard[2] = {};
@@ -757,7 +757,6 @@ struct FakeApi {
             std::memcpy(&p, (const uint8_t*)args, 8);
             std::memcpy(&rank, (const uint8_t*)args + 44, 4);
             host_store(&p->status[rank], 1u);
-            host_store(p->fault, 1u);
             --fake.sums_lost;
         }
         if (fake.watching) fake.watched.push_back({name, gx, s, std::vector<uint8_t>((uint8_t*)args, (uint8_t*)args + size), threads, gy});
@@ -868,7 +867,7 @@ struct PortClock {
     unsigned long long now() const { return (unsigned long long)(std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t0).count() * per_ns); }
 };
 
-// A CPU port of a member's block 0 at a meeting (kernels/f32.gpu group_meet, kernels/group.h group_stop and group_failed): it tells and waits for every peer, and where it gives up sets every abort word and its status and fault words.
+// A CPU port of a member's block 0 at a meeting (kernels/f32.gpu group_meet, kernels/group.h group_stop and group_failed): it tells and waits for every peer, and where it gives up sets every abort word and its status word.
 // `killed` is the test's watchdog, which ends a wait the kernel would never end and leaves the words as they were; returns the clock's ticks at the end.
 unsigned long long port_member(const GroupPeers* p, int members, int rank, unsigned long long timeout, unsigned long long tick, const PortClock& clock, const std::atomic<bool>& killed) {
     PortSignal* self = (PortSignal*)p->signal[rank];
@@ -898,7 +897,6 @@ unsigned long long port_member(const GroupPeers* p, int members, int rank, unsig
     if (failed) {
         for (int k = 0; k < members; ++k) host_store(&((PortSignal*)p->signal[k])->abort, 1u);
         host_store(&p->status[rank], 1u);
-        host_store(p->fault, 1u);
     }
     return clock.now();
 }

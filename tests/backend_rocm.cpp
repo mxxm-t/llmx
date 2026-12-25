@@ -11708,11 +11708,10 @@ struct SixteenPeers {
     float* stage[kMaxTensorWidth];
     unsigned* signal[kMaxTensorWidth];
     unsigned* status;
-    unsigned* fault;
     unsigned* cancel;
     unsigned* flush;   // null: these forms write their peers' memory, so none flushes
 };
-static_assert(sizeof(SixteenPeers) == 288 && offsetof(SixteenPeers, status) == 256 && offsetof(SixteenPeers, cancel) == 272 && offsetof(SixteenPeers, flush) == 280, "kernels/f32.gpu, GroupPeers");
+static_assert(sizeof(SixteenPeers) == 280 && offsetof(SixteenPeers, status) == 256 && offsetof(SixteenPeers, cancel) == 264 && offsetof(SixteenPeers, flush) == 272, "kernels/f32.gpu, GroupPeers");
 
 void sixteen_ranks() {
     HipFn& f = hip();
@@ -11729,12 +11728,10 @@ void sixteen_ranks() {
     unsigned long long timeout = (unsigned long long)khz * 1000, tick = (unsigned long long)khz;
     std::vector<void*> area(W), own(W), out(W);
     std::vector<hipStream_t> streams(W);
-    unsigned *status = nullptr, *fault = nullptr, *cancel = nullptr;
+    unsigned *status = nullptr, *cancel = nullptr;
     hip_check(f.hipHostMalloc((void**)&status, W * sizeof(unsigned), hipHostMallocCoherent), "hipHostMalloc");
-    hip_check(f.hipHostMalloc((void**)&fault, sizeof(unsigned), hipHostMallocCoherent), "hipHostMalloc");
     hip_check(f.hipHostMalloc((void**)&cancel, sizeof(unsigned), hipHostMallocCoherent), "hipHostMalloc");
     std::memset(status, 0, W * sizeof(unsigned));
-    *fault = 0;
     *cancel = 0;
     for (size_t k = 0; k < W; ++k) {
         // Two parity halves of slots, armed, as the collective makes them at join.
@@ -11755,7 +11752,6 @@ void sixteen_ranks() {
         peers.signal[k] = (unsigned*)area[k];
     }
     peers.status = status;
-    peers.fault = fault;
     peers.cancel = cancel;
     // The kernel reads the table from device memory, as the collective writes it at join.
     void* table = nullptr;
@@ -11785,7 +11781,7 @@ void sixteen_ranks() {
         }
         if (form < 2) half ^= 1;
         for (hipStream_t s : streams) hip_check(f.hipStreamSynchronize(s), "hipStreamSynchronize");
-        bool met = !*fault;
+        bool met = true;
         for (size_t k = 0; k < W; ++k) met = met && !status[k];
         require(met, "a rank of the sixteen gave up waiting for its peers in form " + std::to_string(form) + (replace ? " in place" : " into"));
         const std::vector<float> want = group_sums::oracle(c, replace);
@@ -11804,7 +11800,6 @@ void sixteen_ranks() {
     }
     (void)f.hipFree(table);
     (void)f.hipHostFree(status);
-    (void)f.hipHostFree(fault);
     (void)f.hipHostFree(cancel);
     (void)f.hipModuleUnload(module);
     std::cout << "backend-rocm: " << W << " ranks of the fast sum on one device in each form, into and in place, each the oracle's bits\n";
@@ -11829,15 +11824,13 @@ void late_totals() {
     hipStream_t run = nullptr, peer = nullptr;
     hip_check(f.hipStreamCreateWithFlags(&run, 1), "hipStreamCreateWithFlags");
     hip_check(f.hipStreamCreateWithFlags(&peer, 1), "hipStreamCreateWithFlags");
-    unsigned *status = nullptr, *fault = nullptr, *cancel = nullptr, *word = nullptr;
+    unsigned *status = nullptr, *cancel = nullptr, *word = nullptr;
     float* staged = nullptr;
     hip_check(f.hipHostMalloc((void**)&status, W * sizeof(unsigned), hipHostMallocCoherent), "hipHostMalloc");
-    hip_check(f.hipHostMalloc((void**)&fault, sizeof(unsigned), hipHostMallocCoherent), "hipHostMalloc");
     hip_check(f.hipHostMalloc((void**)&cancel, sizeof(unsigned), hipHostMallocCoherent), "hipHostMalloc");
     hip_check(f.hipHostMalloc((void**)&word, 2 * sizeof(unsigned), hipHostMallocCoherent), "hipHostMalloc");
     hip_check(f.hipHostMalloc((void**)&staged, n * sizeof(float), hipHostMallocCoherent), "hipHostMalloc");
     std::memset(status, 0, W * sizeof(unsigned));
-    *fault = 0;
     *cancel = 0;
     for (size_t k = 0; k < W; ++k) {
         hip_check(f.hipExtMallocWithFlags(&area[k], signal + 2 * W * cap * sizeof(float), hipDeviceMallocUncached), "hipExtMallocWithFlags");
@@ -11855,7 +11848,6 @@ void late_totals() {
         peers.signal[k] = (unsigned*)area[k];
     }
     peers.status = status;
-    peers.fault = fault;
     peers.cancel = cancel;
     hip_check(f.hipMalloc(&table, sizeof(SixteenPeers)), "hipMalloc");
     hip_check(f.hipMemcpyAsync(table, &peers, sizeof(SixteenPeers), hipMemcpyHostToDevice, run), "hipMemcpyAsync");
@@ -11891,7 +11883,7 @@ void late_totals() {
         }
         for (size_t b = 0; b < 2; ++b) put(at(32 + 1 + b * 16 + 1), word, sizeof(unsigned));
         hip_check(f.hipStreamSynchronize(run), "hipStreamSynchronize");
-        require(!*fault && !status[0], "the chain gave up on a peer whose totals came late in sum " + std::to_string(epoch));
+        require(!status[0], "the chain gave up on a peer whose totals came late in sum " + std::to_string(epoch));
         std::vector<float> got(n);
         hip_check(f.hipMemcpyAsync(got.data(), out, n * sizeof(float), hipMemcpyDeviceToHost, run), "hipMemcpyAsync");
         hip_check(f.hipStreamSynchronize(run), "hipStreamSynchronize");
@@ -11903,7 +11895,7 @@ void late_totals() {
     (void)f.hipFree(own);
     (void)f.hipFree(out);
     (void)f.hipFree(table);
-    for (void* h : {(void*)status, (void*)fault, (void*)cancel, (void*)word, (void*)staged}) (void)f.hipHostFree(h);
+    for (void* h : {(void*)status, (void*)cancel, (void*)word, (void*)staged}) (void)f.hipHostFree(h);
     (void)f.hipModuleUnload(module);
     std::cout << "backend-rocm: the chain waits for a peer's totals that land after its count\n";
 }

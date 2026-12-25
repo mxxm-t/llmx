@@ -36,11 +36,10 @@ struct GroupPeers {
     float* stage[kGroupMembers];
     unsigned* signal[kGroupMembers];
     unsigned* status;
-    unsigned* fault;
     unsigned* cancel;
     unsigned* flush;
 };
-static_assert(kGroupMembers == 16 && sizeof(GroupPeers) == 288 && offsetof(GroupPeers, status) == 256 && offsetof(GroupPeers, cancel) == 272 && offsetof(GroupPeers, flush) == 280, "kernels/f32.gpu, GroupPeers");
+static_assert(kGroupMembers == 16 && sizeof(GroupPeers) == 280 && offsetof(GroupPeers, status) == 256 && offsetof(GroupPeers, cancel) == 264 && offsetof(GroupPeers, flush) == 272, "kernels/f32.gpu, GroupPeers");
 constexpr size_t kGroupBlocks = 32;       // the kernel's signal slots a member, so the most blocks a chain or meeting takes
 constexpr unsigned kPushTile = 16;        // blocks of a walking held build whose rows go out together (kernels/int16.gpu, held_push_tile)
 constexpr size_t kChainBlocks = 16, kChainUnits = 4096;  // the kernel's chain blocks each way and float4 units a chunk
@@ -753,7 +752,6 @@ private:
                     p.signal[k] = table == 2 ? (unsigned*)(words_at_ + k * kCopyWords) : (unsigned*)s.at[k];
                 }
                 p.status = status_;
-                p.fault = members_[m]->fault_;
                 p.cancel = status_ + W;
                 p.flush = Api::flush_word(members_[m]->dev_);
                 std::vector<BufferPtr>& held = table == 2 ? s.copy_peers : s.peers;
@@ -1031,7 +1029,7 @@ private:
     }
 
     // A sum some member's launch of which failed, or whose device reported an error: the members whose kernels did launch stop waiting for it, and the collective turns conservative now.
-    // A sum that gave up before it is settled as that, since its fault is what a later launch throws, and its kernel told every member to stop.
+    // A sum that gave up before it is settled as that, since its kernel told every member to stop.
     void cancel() noexcept {
         settle();
         if (!fast_) return;

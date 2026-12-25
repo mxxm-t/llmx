@@ -484,6 +484,26 @@ def _images(directory, require):
               name, probed, worst, "/".join("%.3g" % document["cases"][k]["logit_bound"] for k in fixture_nemochonk.IMAGE_CASES), reused))
 
 
+def _plan_record(path, flags=()):
+    """Each device's kernel plan record of a prompt and three decoded tokens, from the matrix-paths line `generate --verbose` writes."""
+    p = common.run_process(["generate", path, "a", "-n", "4", "--temp", "0", "--verbose"] + F32 + list(flags))
+    # The reply of random weights need not be UTF-8.
+    stderr = p.stderr.decode("utf-8", "replace")
+    assert p.returncode == 0, "nemochonk: generate on the device failed: " + stderr[-800:]
+    return common.matrix_paths(stderr)["kernels"]
+
+
+def _launches(record, rule):
+    """The kernels the devices launched under one rule of the plan, whose record names each as "rule kernel"."""
+    return {key.split()[1] for device in record for key in device["launches"] if key.split()[0] == rule}
+
+
+def _router_launch(path):
+    """On a ROCm device a decoded token's router scores and picks in one launch, as the kernel plan's record shows for Nano's bias on the scores."""
+    launches = _launches(_plan_record(path), "route_step:0")
+    assert launches == {"llmx_route_step_f32"}, "nemochonk: a decoded token's router is not one launch: %s" % sorted(launches)
+
+
 def run(require=False):
     if (common.tensor_width() > 2 and common.tensor_width_skip("nemochonk")) or common.f32_cache_skip("nemochonk"):
         return common.SKIPPED
@@ -501,6 +521,8 @@ def run(require=False):
             if p.returncode == 1 and common.DEVICE_REFUSAL in p.stderr:
                 print("nemochonk: SKIP - the device refuses the model at load (%s), so nothing was compared" % p.stderr.strip().splitlines()[-1])
                 return common.SKIPPED
+            if all(d.startswith("rocm") for d in os.environ["LLMX_DEVICE"].split(",")):
+                _router_launch(path)
         for variant in sorted(fixture_nemochonk.VARIANTS):
             _fixture(variant, document["fixtures"][variant], document["margin_floor"], directory, require)
         _overrun_lengths(document["fixtures"]["nano"], directory)

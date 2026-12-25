@@ -73,6 +73,7 @@ struct FakeState {
     // A stream's synchronise refused, with a copy engine's signals neither taken nor read, a word store refused, and host memory without a device address.
     std::atomic<bool> refuse_sync{false}, unmapped{false};
     std::atomic<long> refused_syncs{0};
+    std::atomic<size_t> device_total{0}, device_bytes{0};   // a device's memory, 1 GiB free whatever is allocated while 0, and the bytes allocated on it
     std::atomic<int*> parked{nullptr};   // deferred mode: a stream whose operations stay in its queue
     std::atomic<int*> stalled{nullptr};   // a stream whose events a query reads as not yet reached
     std::vector<std::pair<int*, int*>> stream_waits;   // (waiting stream, the waited event's stream), the recording thread's
@@ -137,10 +138,16 @@ void add_range(const void* p, size_t bytes) {
     std::lock_guard<std::mutex> lock(fake.ranges_m);
     fake.ranges[(uintptr_t)p] = bytes ? bytes : 1;
 }
-void drop_range(const void* p) {
+size_t drop_range(const void* p) {
     std::lock_guard<std::mutex> lock(fake.ranges_m);
-    fake.ranges.erase((uintptr_t)p);
+    const auto it = fake.ranges.find((uintptr_t)p);
+    if (it == fake.ranges.end()) return 0;
+    const size_t bytes = it->second;
+    fake.ranges.erase(it);
+    return bytes;
 }
+// What a device allocation takes of the fake's memory, in the units a backend assumes where its readings tell none.
+size_t device_units(size_t bytes) { return AllocationUnits().rounded(bytes); }
 // Whether [p, p + bytes) lies in one of the Api's allocations or registrations.
 bool api_memory(const void* p, size_t bytes) {
     std::lock_guard<std::mutex> lock(fake.ranges_m);
@@ -287,9 +294,10 @@ struct FakeApi {
     static inline bool address_only = false;
     static inline const unsigned char* int16_dot_module = nullptr;
     static constexpr const unsigned char* wave64_module = nullptr;
-    // A set with the tile's code object alone, so a test can refuse it.
+    // A set with the tile's code object alone, so a test can refuse it, and the set's own while a test names one.
     struct KernelSet : NoKernelSet {
         static constexpr const unsigned char* tile_module = tile_image;
+        static inline const unsigned char* set_module = nullptr;
         // A prompt tile's call as its launch's arguments hold it: each projection's outputs and first block, and the rows.
         template <class B>
         static auto tile_call(const std::vector<uint8_t>& args) {
@@ -325,6 +333,7 @@ struct FakeApi {
         if (address_only) bytes = 4;
         *p = std::calloc(1, bytes ? bytes : 1);
         add_range(*p, bytes);
+        fake.device_bytes += device_units(bytes ? bytes : 1);
         ++fake.memory;
         ++fake.mallocs;
         return kSuccess;
@@ -332,7 +341,7 @@ struct FakeApi {
     static Error malloc_uncached(void** p, size_t bytes) { return malloc(p, bytes); }
     static unsigned* flush_word(const Device&) { return nullptr; }
     static Error free(void* p) {
-        drop_range(p);
+        fake.device_bytes -= device_units(drop_range(p));
         std::free(p);
         --fake.memory;
         return kSuccess;
@@ -397,8 +406,9 @@ struct FakeApi {
         return ok;
     }
     static Error mem_info(size_t* free, size_t* total) {
-        *free = size_t(1) << 30;
-        *total = size_t(2) << 30;
+        const size_t sized = fake.device_total, live = fake.device_bytes;
+        *free = !sized ? size_t(1) << 30 : sized > live ? sized - live : 0;
+        *total = sized ? sized : size_t(2) << 30;
         return kSuccess;
     }
     // The fake's own calls find memory; where the fake starves, their caller finds none from there on.
@@ -2146,6 +2156,60 @@ int main(int argc, char** argv) {
         return failures ? 1 : 0;
     }
     expert_ring_checks(require);
+    // Q4_K matrices repacked under a load's repack budget while the stream still holds the packs, so no replaced rows are free yet.
+    {
+        const unsigned saved_wave = fake.wave;
+        const int saved_units = fake.units;
+        fake.wave = 64, fake.units = 64;
+        FakeApi::KernelSet::set_module = FakeApi::int16_image;
+        fake.deferred = true;
+        constexpr size_t rows = 1408, nin = 4096, packed_bytes = rows * nin / 256 * 148;
+        constexpr uint32_t type = quant::GGML_TYPE_Q4_K;
+        const auto whole = [&](const Buffer& w) { return as_gpu<FakeApi>(w).layout == gpu_plan::kLayoutLt8 && w.size() == packed_bytes; };
+        // Room for one pack beside the peak and not for two, then room to spare, where no pack may wait for the one before it.
+        for (const bool tight : {true, false}) {
+            auto core = make_core();
+            core->set_run_dtype(Dtype::int8, true);
+            const auto made = [&] { return core->alloc(quant::row_bytes(type, nin, rows), Memory::device); };
+            const auto marked = [&](Buffer& w) { return core->repack_matrix({type, {&w, 0}}, nin, rows); };
+            fake.watched.clear();
+            fake.watching = true;
+            auto spare = made();
+            marked(*spare);
+            core->wait(core->submit());
+            fake.watching = false;
+            int* const stream = fake.watched.empty() ? nullptr : fake.watched.back().stream;
+            require(stream && whole(*spare), "Q4_K rows are repacked with memory to spare");
+            BufferPtr three[3] = {made(), made(), made()};
+            core->wait(core->submit());
+            core->set_repack_budget(size_t(1) << 40);
+            (void)core->memory_available();
+            const size_t pack = core->allocation_bytes(packed_bytes);
+            if (tight) fake.device_total = fake.device_bytes + 2 * pack + core->memory_kept(0) + pack / 2;
+            fake.parked = stream;
+            std::atomic<bool> packed{false}, let_go{false};
+            std::thread runs([&] {
+                for (int i = 0; i < (tight ? 20 : 300) && !packed; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                let_go = !packed;
+                fake.parked = nullptr;
+                pump();
+            });
+            for (const BufferPtr& w : three) {
+                marked(*w);
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));   // the backend's thread takes the replaced rows to free them
+            }
+            packed = true;
+            runs.join();
+            core->wait(core->submit());
+            fake.device_total = 0;
+            const int n = whole(*three[0]) + whole(*three[1]) + whole(*three[2]);
+            require(n == 3, std::string(tight ? "with room for one pack at a time" : "with room for every pack") + " all three Q4_K matrices are repacked: " + std::to_string(n));
+            if (!tight) require(!let_go, "a pack whose memory is free waits for no pack before it");
+        }
+        fake.deferred = false;
+        FakeApi::KernelSet::set_module = nullptr;
+        fake.wave = saved_wave, fake.units = saved_units;
+    }
     // The dot module alone supplies all readers of the packed pair. The fake launch records the pointer without reading the matrix.
     {
         const unsigned saved_wave = fake.wave;

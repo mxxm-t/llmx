@@ -24,13 +24,17 @@ SHT_SYMTAB, SHT_RELA, SHT_DYNAMIC, SHT_NOBITS, SHT_DYNSYM = 2, 4, 6, 8, 11
 ADDRESS_TAGS = (4, 5, 6, 7, 0x6FFFFEF5)  # DT_HASH, DT_STRTAB, DT_SYMTAB, DT_RELA, DT_GNU_HASH
 R_AMDGPU_RELATIVE64 = 13
 ENTRY_OFFSET = 16  # of kernel_code_entry_byte_offset in a kernel descriptor
+GETPC = {"9": 0xBE801C00, "10": 0xBE801F00, "11": 0xBE804700, "12": 0xBE804700}  # s_getpc_b64 of a target's generation, its register left out
 
 
 class Module:
     """One target's code object inside the program's bytes."""
 
-    def __init__(self, data, at, entry):
+    def __init__(self, data, at, entry, arch):
         self.data, self.at, self.entry = data, at, entry  # entry: where the bundle holds the object's offset, then its size
+        self.generation = arch[3:-2]  # gfx90a is of 9, gfx1201 of 12
+        if self.generation not in GETPC:
+            sys.exit(f"the code of {arch} is not known here")
         self.phoff, self.shoff = struct.unpack_from("<QQ", data, at + 32)
         self.phnum, _, shnum, shstr = struct.unpack_from("<HHHH", data, at + 56)
         self.sections = [struct.unpack_from("<IIQQQQIIQQ", data, at + self.shoff + 64 * i) for i in range(shnum)]
@@ -81,7 +85,7 @@ def modules(data, arch):
             offset, size, length = struct.unpack_from("<QQQ", data, p)
             target = bytes(data[p + 24:p + 24 + length]).decode(errors="replace")
             if size and target.split("--")[-1].split(":")[0] == arch:
-                module = Module(data, at + offset, p)
+                module = Module(data, at + offset, p, arch)
                 if module.descriptors:
                     found.append(module)
             p += 24 + length
@@ -153,14 +157,21 @@ def shift(m, pages):
                     struct.pack_into("<Q", data, a + 8, value + by)
 
 
-def outside(code):
-    """The words that hold a distance from the program counter to a place outside the kernel: s_getpc_b64, then s_add_u32 of a literal to its low register."""
+def outside(code, generation):
+    """The words that hold a distance from the program counter to a place outside the kernel: s_getpc_b64, then s_add_u32 of a literal to its low register.
+    Generation 12 extends the sign of the high register between the two, after an s_wait_alu or without one."""
     words, found = struct.unpack(f"<{len(code) // 4}I", code[:len(code) // 4 * 4]), []
-    for i in range(len(words) - 2):
-        if words[i] & 0xFF80FFFF == 0xBE801C00 and words[i + 1] >> 23 == 0x100 and {words[i + 1] & 0xFF, words[i + 1] >> 8 & 0xFF} == {0xFF, words[i] >> 16 & 0x7F}:
-            to = 4 * (i + 1) + struct.unpack("<i", struct.pack("<I", words[i + 2]))[0]
+    for i, word in enumerate(words):
+        if word & 0xFF80FFFF != GETPC[generation]:
+            continue
+        low, add = word >> 16 & 0x7F, i + 1
+        if generation == "12":
+            add += words[add:add + 1] == (0xBF88FFFE,)
+            add += words[add:add + 1] == (0xBE800F00 | low + 1 << 16 | low + 1,)
+        if add + 1 < len(words) and words[add] >> 23 == 0x100 and {words[add] & 0xFF, words[add] >> 8 & 0xFF} == {0xFF, low}:
+            to = 4 * (i + 1) + struct.unpack("<i", struct.pack("<I", words[add + 1]))[0]
             if not 0 <= to <= len(code) + 256:
-                found.append(i + 2)
+                found.append(add + 1)
     return found
 
 
@@ -180,10 +191,10 @@ def compare(mods, others, names):
                 continue
             (at, a, fixed), (to, b, other) = m.code(k), o.code(k)
             words = {j for j in range(0, max(len(a), len(b)), 4) if a[j:j + 4] != b[j:j + 4]}
-            far = outside(a)
+            far = outside(a, m.generation)
             if not words and fixed == other:
                 what = "same"
-            elif len(a) == len(b) and fixed == other and far == outside(b) and words <= {4 * w for w in far}:
+            elif len(a) == len(b) and fixed == other and far == outside(b, m.generation) and words <= {4 * w for w in far}:
                 what, moved = f"same but for {len(words)} distances to constants", moved + 1
             else:
                 what, differ = f"DIFFERENT: {len(a)} and {len(b)} bytes, {len(words)} words, descriptor {'same' if fixed == other else 'different'}", differ + 1
@@ -197,7 +208,7 @@ def place(m, source, kernel, address):
     if address % 256:
         sys.exit(f"{address:#x} is not on a 256-byte boundary")
     start, size = m.kernels[kernel]
-    if outside(source[m.offset(start, size):m.offset(start, size) + size]):
+    if outside(source[m.offset(start, size):m.offset(start, size) + size], m.generation):
         sys.exit(f"{kernel} reads the module's constants by their distance, which a copy would miss; use shift")
     old, new = m.offset(start, size), m.offset(address, size)
     m.data[new:new + size] = source[old:old + size]

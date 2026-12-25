@@ -1124,6 +1124,8 @@ struct AllocationUnits {
     void probe(const Taken& taken) {
         small_unit = allocation_unit(4, taken(4, 64));
         large_unit = allocation_unit(kLargeFrom + 4, taken(kLargeFrom + 4, 4));
+        // A small page is never larger than a large one, so a small reading other work moved takes the large one's, and more bytes never round to fewer.
+        small_unit = std::min(small_unit, large_unit);
     }
     // The bytes an allocation of `bytes` takes in whole units.
     size_t rounded(size_t bytes) const {
@@ -1365,7 +1367,7 @@ public:
         (void)type; (void)nin; (void)rows; (void)repack;
         return bytes;
     }
-    // The bytes alloc takes for a buffer of `bytes` as the device rounds it, so a fit counts what each cache buffer takes.
+    // The bytes alloc takes for a buffer of `bytes` as the device rounds it, so a fit counts what each cache buffer takes; never less for more bytes, since a fit takes the growth of a buffer as a difference.
     virtual size_t allocation_bytes(size_t bytes) const { return bytes; }
     // The most bytes one buffer alloc makes may take as allocation_bytes gives them, past which it fails however much memory is free; none where the device states no such limit.
     virtual std::optional<size_t> allocation_limit() const { return std::nullopt; }

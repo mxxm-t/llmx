@@ -305,7 +305,7 @@ missing second layer: inference: missing tensor blk.1.attn_norm.weight
 unsupported tensor type: inference: embedding needs tensor token_embd.weight of type I16 (25), which the backend of device 0 does not support
 oversized vocabulary: inference: invalid tensor storage token_embd.weight
 zero vocabulary: inference: invalid vocabulary dimension
-overflowing tensor extent: GGUF size multiplication overflow
+overflowing tensor extent: GGUF size multiplication overflow: 18446744073709551615 * 2
 unsupported unused tensor: inference: unused tensor unused of type I16 (25) is not supported by any model backend
 missing qwen3moe.block_count: inference: missing metadata qwen3moe.block_count
 missing qwen3moe.embedding_length: inference: missing metadata qwen3moe.embedding_length

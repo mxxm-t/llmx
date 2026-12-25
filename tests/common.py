@@ -297,6 +297,12 @@ def generate_text(stdout):
     return frame[1]
 
 
+def stage_shares(devices, width=1):
+    """One equal layer share a stage of a comma-separated device list in groups of `width`, since the fit puts every layer of a tiny model on the first stage; none for one stage."""
+    stages = (devices.count(",") + 1) // width
+    return [1] * stages if stages > 1 else []
+
+
 def check_stages(name, text, stages):
     """Holds a load's placement text, a line a device or tensor group (LayerSplit::describe), to `stages` stages that each hold layers, since one that holds none leaves nothing to hand over; a load on one stage may print none."""
     if stages < 2:

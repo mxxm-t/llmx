@@ -121,7 +121,7 @@ def tool_path():
 
 def capture(tool, model, ids, prefix, devices, width, vocab=VOCAB):
     """Every row of the batched and per-token passes and 64 greedy steps of `model` over `devices` as groups of `width`, and the capture's metadata."""
-    cmd = [tool, model, ids, prefix, devices, "f32", "3", "0", "-", str(width)]
+    cmd = [tool, model, ids, prefix, devices, "f32", "3", "0", ",".join(map(str, common.stage_shares(devices, width))) or "-", str(width)]
     result = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", timeout=600)
     assert result.returncode == 0, "tensor-split: capture failed: %s\n%s" % (" ".join(cmd), result.stderr)
     common.check_stages("tensor-split capture", result.stderr, (devices.count(",") + 1) // width)
@@ -163,6 +163,8 @@ def drafts(tool, model, directory, devices, width, sidecar=None, count=2, prompt
         fixture = {"prompt": prompt, "ids": [], "tokens": [0, 1], "draft": count, "cache": "f32"}
         if sidecar:
             fixture["drafter_file"] = sidecar
+        if common.stage_shares(devices, width):
+            fixture["layer_shares"] = common.stage_shares(devices, width)
         p = decode_probe.probe(tool, model, directory, fixture, devices, width)
         assert p.returncode == 0, "tensor-split: llmx-decode-probe failed on %s at width %d: %s%s" % (devices, width, p.stdout, p.stderr)
         common.check_stages("tensor-split drafts", p.stderr, (devices.count(",") + 1) // width)
@@ -235,8 +237,9 @@ def check_drafter(directory, single, widths, require):
                 grouped.append(devices)
             if model == tapped and distinct(devices):
                 generated.append(devices)
+                shares = common.stage_shares(devices, width)
                 common.check_drafts("tensor-split %s on %s as width %d" % (name, devices, width), model, prompt=3 * spec["short"], drafter=drafter,
-                                    flags=["--device", devices, "--tensor-width", str(width)])
+                                    flags=["--device", devices, "--tensor-width", str(width)] + (["--layer-shares", ",".join(map(str, shares))] if shares else []))
             for (pick, ids, rows), (want_pick, want_ids, want_rows) in zip(drafts(tool, model, directory, devices, width, drafter, count, prompts), one):
                 assert pick == want_pick and ids == want_ids,                     "tensor-split: a group of %d drafts %s after %d on %s, one device %s after %d" % (width, ids, pick, name, want_ids, want_pick)
                 worst = max(worst, max(abs(a - b) for row, want in zip(rows, want_rows) for a, b in zip(row, want)))

@@ -57,6 +57,14 @@ int main(int argc, char** argv) {
             if (!dtype->isString() || dtype->asString() != "f32") throw std::runtime_error("dtype is not f32");
             request.dtype = backend::Dtype::f32;
         }
+        // One share of the layers a stage, as --layer-shares takes them; without it the fit places the layers.
+        if (const jmini::Value* shares = fixture.get("layer_shares")) {
+            if (!shares->isArray()) throw std::runtime_error("layer_shares is not a list of whole numbers");
+            for (const jmini::Value& share : shares->asArray()) {
+                if (!share.isNumber() || share.asNumber() != std::floor(share.asNumber()) || share.asNumber() < 0 || share.asNumber() > 999999) throw std::runtime_error("layer_shares is not a list of whole numbers");
+                request.shares.push_back((int)share.asNumber());
+            }
+        }
         infer::ModelOptions options;
         options.kv_tokens = 4096;
         // A verify retracted inside a mark needs a mark slot saving the rows of a verify pass of at most 64.

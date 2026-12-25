@@ -44,6 +44,10 @@ void operator delete(void* p, std::size_t) noexcept { std::free(p); }
 
 namespace backend {
 namespace {
+struct VulkanSumTest {
+    // A collective's sums kept on fences, whatever size its tagged route takes.
+    static void fences(Collective& c) { static_cast<VulkanCollective&>(c).tagged_limit_ = 0; }
+};
 struct VulkanLifetimeTest {
     static std::shared_ptr<Device> device(VulkanBackend& b) { return b.dev_; }
     static std::optional<QueuePlan>& forced_queue_plan() { return VulkanBackend::forced_queue_plan(); }
@@ -839,6 +843,9 @@ struct CollectiveCalls {
     std::vector<PFN_vkGetSemaphoreFdKHR> get_fd;
     std::vector<PFN_vkImportSemaphoreFdKHR> import_fd;
     std::vector<PFN_vkGetMemoryFdKHR> memory_fd;
+#if defined(_WIN32)
+    std::vector<PFN_vkImportSemaphoreWin32HandleKHR> import_handle;
+#endif
     int creates = 0, live = 0, fail_create = 0;
     std::atomic<int> fail_get{0}, fail_import{0}, imports{0};   // reached from the group's queue thread, which exports and imports
     std::atomic<int> gets{0}, fail_submit{0};   // reached from the members' threads; fail_submit is the member whose next queue call fails, from 1
@@ -894,6 +901,10 @@ struct CollectiveCalls {
             dev->fn.vkQueueSubmit = submit;
             dev->get_semaphore_fd = get;
             dev->import_semaphore_fd = import;
+#if defined(_WIN32)
+            import_handle.push_back(dev->import_semaphore_win32);
+            dev->import_semaphore_win32 = import_win32;
+#endif
             if (trace) {
                 dev->fn.vkAllocateMemory = allocate;
                 dev->fn.vkBindBufferMemory = bind;
@@ -915,6 +926,9 @@ struct CollectiveCalls {
             dev->fn = original[i];
             dev->get_semaphore_fd = get_fd[i];
             dev->import_semaphore_fd = import_fd[i];
+#if defined(_WIN32)
+            dev->import_semaphore_win32 = import_handle[i];
+#endif
             dev->get_memory_fd = memory_fd[i];
         }
         collective_calls = nullptr;
@@ -922,6 +936,14 @@ struct CollectiveCalls {
     size_t index(VkDevice d) const {
         for (size_t i = 0; i < members.size(); ++i)
             if (backend::VulkanLifetimeTest::device(*members[i])->device == d) return i;
+        std::abort();
+    }
+    // The member a queue belongs to: its main queue, its copy queue or its receive queue.
+    size_t index(VkQueue queue) const {
+        for (size_t i = 0; i < members.size(); ++i) {
+            const auto d = backend::VulkanLifetimeTest::device(*members[i]);
+            if (queue == d->queue || queue == d->copy_queue || queue == d->receive_queue) return i;
+        }
         std::abort();
     }
     Command& command(VkCommandBuffer cmd) {
@@ -1058,8 +1080,7 @@ struct CollectiveCalls {
     }
     static VKAPI_ATTR VkResult VKAPI_CALL submit(VkQueue queue, uint32_t n, const VkSubmitInfo* info, VkFence fence) {
         auto& q = *collective_calls;
-        size_t i = 0;
-        while (backend::VulkanLifetimeTest::device(*q.members[i])->queue != queue) ++i;
+        const size_t i = q.index(queue);
         if (++q.submit_calls == q.fail_submit_call) return VK_ERROR_OUT_OF_DEVICE_MEMORY;
         int armed = (int)i + 1;
         if (q.fail_submit.compare_exchange_strong(armed, 0)) return VK_ERROR_OUT_OF_DEVICE_MEMORY;
@@ -1113,6 +1134,13 @@ struct CollectiveCalls {
         }
         return r;
     }
+#if defined(_WIN32)
+    static VKAPI_ATTR VkResult VKAPI_CALL import_win32(VkDevice d, const VkImportSemaphoreWin32HandleInfoKHR* info) {
+        auto& q = *collective_calls;
+        if (++q.imports == q.fail_import) return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+        return q.import_handle[q.index(d)](d, info);
+    }
+#endif
     static VKAPI_ATTR VkResult VKAPI_CALL import(VkDevice d, const VkImportSemaphoreFdInfoKHR* info) {
         auto& q = *collective_calls;
         if (++q.imports == q.fail_import) return VK_ERROR_INVALID_EXTERNAL_HANDLE;
@@ -1675,9 +1703,18 @@ int collective_checks() {
         return 0;
     }
     std::vector<backend::VulkanBackend*> vk{&dynamic_cast<backend::VulkanBackend&>(*first), &dynamic_cast<backend::VulkanBackend&>(*second)};
+    // These checks intercept the fenced route's calls, so its sums stay on fences whatever their size; vulkan-sum holds the tagged route.
+    auto fenced = [&](const std::vector<backend::Backend*>& group, size_t rows, size_t width) {
+        auto sum = first->join(group, rows, width);
+        if (sum) backend::VulkanSumTest::fences(*sum);
+        return sum;
+    };
     const size_t rows = 5, width = 64, n = rows * width;
     int failures = 0;
     uint32_t seed = 3;
+    // Host memory both members import, the exchange under Windows, is never handed from one queue family to another, so there is no hand-over to trace.
+    const bool handed = !backend::VulkanLifetimeTest::device(*vk[0])->exchange_host;
+    if (!handed) std::cout << "collective_ownership skipped: the members share host memory\n";
     auto value = [&] { seed = seed * 1664525u + 1013904223u; return float(int(seed >> 16) % 2001 - 1000) / 97.0f; };
     // Sums back to back on fresh residuals, each member's partial written before its sum and nothing read between, the collective destroyed before the residuals are read; true when every member's residual is the chain of sums in member order.
     auto chain = [&](const std::vector<backend::Backend*>& active_members,
@@ -1730,7 +1767,7 @@ int collective_checks() {
             catch (const std::exception&) { threw = true; }
             clean = q.live == 0 && !q.premature;
             q.fail_create = 0;
-            auto sum = first->join(members, rows, width);
+            auto sum = fenced(members, rows, width);
             summed = chain(members, sum, 3) && q.live == 0 && !q.premature;
         }
         const bool ok = threw && clean && summed;
@@ -1739,10 +1776,10 @@ int collective_checks() {
     }
     {
         CollectiveCalls q(vk, true);
-        auto sum = first->join(members, rows, width);
+        auto sum = fenced(members, rows, width);
         const bool same = chain(members, sum, 7);
-        const bool ownership = q.ownership_ok();
-        const bool negatives = ownership && q.ownership_mutations();
+        const bool ownership = !handed || q.ownership_ok();
+        const bool negatives = !handed || (ownership && q.ownership_mutations());
         const bool ok = same && ownership && negatives && q.live == 0 && !q.premature;
         std::cout << "collective_in_flight sums=7" << (ok ? " PASS\n" : " FAIL\n");
         if (!ok) ++failures;
@@ -1750,7 +1787,7 @@ int collective_checks() {
     {
         // Every member's queue calls are made on the group's one thread, other than this one, in ticket order, and the members make their own again once the collective goes.
         CollectiveCalls q(vk);
-        auto sum = first->join(members, rows, width);
+        auto sum = fenced(members, rows, width);
         bool apart = true;
         for (auto* b : vk) apart = apart && backend::VulkanLifetimeTest::submits_apart(*b);
         std::vector<backend::BufferPtr> x;
@@ -1778,7 +1815,7 @@ int collective_checks() {
         sum.reset();
         bool alone = true;
         for (auto* b : vk) alone = alone && !backend::VulkanLifetimeTest::submits_apart(*b);
-        const bool same = chain(members, sum = first->join(members, rows, width), 3);
+        const bool same = chain(members, sum = fenced(members, rows, width), 3);
         bool ordered = made.size() >= 7 * members.size(), off = true;
         {
             std::vector<uint64_t> last(vk.size(), 0);
@@ -1795,7 +1832,7 @@ int collective_checks() {
     {
         // A queue call that fails on the group's thread wakes a waiter on its ticket, fails the next hand-over once, and the sums after it give their bits.
         CollectiveCalls q(vk);
-        auto sum = first->join(members, rows, width);
+        auto sum = fenced(members, rows, width);
         std::vector<backend::BufferPtr> x;
         std::vector<backend::Slice> xs;
         for (auto* b : members) {
@@ -1829,7 +1866,7 @@ int collective_checks() {
     {
         // Results whose submission failed on the queue thread are never read: a read of them throws, as does the check a caller makes before reading in place (raise), and the next submission's results are exact.
         CollectiveCalls q(vk);
-        auto sum = first->join(members, rows, width);
+        auto sum = fenced(members, rows, width);
         auto& b = *vk[0];
         std::vector<float> src(n), got(n, 0.0f);
         for (size_t i = 0; i < n; ++i) src[i] = float(i) * 0.5f - 7.0f;
@@ -1874,6 +1911,9 @@ int collective_checks() {
         // A member that cannot import its peer's inbox refuses the group, naming its devices, and leaves nothing behind.
         auto dev = backend::VulkanLifetimeTest::device(*vk[1]);
         const auto original = dev->memory_fd_props;
+        const auto original_host = dev->host_pointer_props;
+        if (dev->exchange_host)
+            dev->host_pointer_props = [](VkDevice, VkExternalMemoryHandleTypeFlagBits, const void*, VkMemoryHostPointerPropertiesEXT*) -> VkResult { return VK_ERROR_INVALID_EXTERNAL_HANDLE; };
         dev->memory_fd_props = [](VkDevice, VkExternalMemoryHandleTypeFlagBits, int, VkMemoryFdPropertiesKHR*) -> VkResult { return VK_ERROR_INVALID_EXTERNAL_HANDLE; };
         std::string why;
         {
@@ -1881,8 +1921,9 @@ int collective_checks() {
             try { first->join(members, rows, width); }
             catch (const std::exception& e) { why = e.what(); }
             dev->memory_fd_props = original;
+            dev->host_pointer_props = original_host;
             const bool named = why.find("cannot share its memory and semaphores") != std::string::npos && why.find(backend::vulkan_device_name(*second)) != std::string::npos;
-            auto sum = first->join(members, rows, width);
+            auto sum = fenced(members, rows, width);
             const bool ok = named && chain(members, sum, 3) && q.live == 0 && !q.premature;
             std::cout << "collective_import_refused named=" << named << (ok ? " PASS\n" : " FAIL\n");
             if (!ok) ++failures;
@@ -1927,10 +1968,10 @@ int collective_checks() {
             const size_t large_rows = 80, large_width = 4097;
             {
                 CollectiveCalls q(group_vk, true);
-                auto sum = first->join(group, large_rows, large_width);
+                auto sum = fenced(group, large_rows, large_width);
                 const bool same = chain(group, sum, 5, large_rows, large_width);
-                const bool ownership = q.ownership_ok();
-                const bool negatives = ownership && q.ownership_mutations();
+                const bool ownership = !handed || q.ownership_ok();
+                const bool negatives = !handed || (ownership && q.ownership_mutations());
                 const bool ok = same && ownership && negatives && q.live == 0 && !q.premature;
                 std::cout << "collective_two_shot_ownership members=" << W << " sums=5" << (ok ? " PASS\n" : " FAIL\n");
                 if (!ok) ++failures;
@@ -1939,10 +1980,10 @@ int collective_checks() {
                 // Reuse the same collective while both parities change between
                 // one and two shots. Full residual tails must remain unchanged.
                 CollectiveCalls q(group_vk, true);
-                auto sum = first->join(group, large_rows, large_width);
+                auto sum = fenced(group, large_rows, large_width);
                 const bool same = chain(group, sum, 7, large_rows, large_width, {80, 1, 1, 80, 1, 1, 80});
-                const bool ownership = q.ownership_ok();
-                const bool negatives = ownership && q.ownership_mutations();
+                const bool ownership = !handed || q.ownership_ok();
+                const bool negatives = !handed || (ownership && q.ownership_mutations());
                 const bool ok = same && ownership && negatives && q.live == 0 && !q.premature;
                 std::cout << "collective_mixed_shots_ownership members=" << W << " rows=80,1,1,80,1,1,80 unchanged_tails=" << same << (ok ? " PASS\n" : " FAIL\n");
                 if (!ok) ++failures;
@@ -1951,7 +1992,7 @@ int collective_checks() {
                 const int kind = 2;
                 const size_t files = open_files();
                 CollectiveCalls q(group_vk);
-                auto sum = first->join(group, large_rows, large_width);
+                auto sum = fenced(group, large_rows, large_width);
                 const int live = q.live;
                 q.fail_submit_call = W + 1;
                 std::vector<backend::BufferPtr> x;
@@ -1976,8 +2017,8 @@ int collective_checks() {
                 if (!ok) ++failures;
             }
         }
-        // A join whose export or import of a peer's timeline fails refuses and leaves no semaphore or descriptor behind.
-        for (int kind = 1; kind <= 4; ++kind) {
+        // A join whose export or import of a peer's timeline fails refuses and leaves no semaphore or descriptor behind; a fence shared through its handle has no export call to fail.
+        for (int kind = backend::VulkanLifetimeTest::device(*vk[0])->exchange_host ? 3 : 1; kind <= 4; ++kind) {
             const size_t files = open_files();
             bool threw = false, left = true;
             {
@@ -1995,7 +2036,7 @@ int collective_checks() {
             const size_t files = open_files();
             {
                 CollectiveCalls q(group_vk);
-                auto sum = first->join(group, rows, width);
+                auto sum = fenced(group, rows, width);
                 const int live = q.live;
                 q.fail_submit = kind == 5 ? 1 : W;
                 std::vector<backend::BufferPtr> x;

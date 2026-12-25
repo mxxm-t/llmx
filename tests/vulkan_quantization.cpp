@@ -18,6 +18,7 @@ namespace backend {
 namespace {
 struct VulkanQuantizationTest {
     static bool preserves_float32(VulkanBackend& b) { return b.dev_->preserve_float32; }
+    static bool exact_forms(VulkanBackend& b) { return b.dev_->profile.exact_forms; }
     static size_t parts_bytes(const VulkanBackend& b) { return b.parts_ ? b.parts_->size() : 0; }
     // Refuse optional float modes at module creation, as a device without those capabilities would.
     struct WithoutPreservation {
@@ -123,14 +124,17 @@ void require(bool ok, const char* message) {
     if (!ok) throw std::runtime_error(message);
 }
 
-// Hold optional consumer arithmetic to the ordinary modules on the same device and normal inputs.
+// Hold optional consumer arithmetic to the ordinary modules on the same device and normal inputs: the same bits, or under exact forms bounds taken from the inputs.
+// Exact forms keep the ordinary module's multiply and add apart where the preserving one writes fma(), so there both must meet the double reference and differ by their roundings alone.
 void check_ordinary_identity(backend::VulkanBackend& preserved, backend::VulkanBackend& ordinary) {
     if (!backend::VulkanQuantizationTest::preserves_float32(preserved)) {
         std::cout << "vulkan-quantization: ordinary module comparison skipped without float preservation\n";
         return;
     }
     uint32_t seed = 193;
-    size_t checked = 0, failed = 0;
+    const bool exact = backend::VulkanQuantizationTest::exact_forms(ordinary);
+    size_t checked = 0, failed = 0, differ = 0;
+    double worst_reference = 0, worst_apart = 0;   // the largest error and the largest difference, as parts of their bounds
     constexpr size_t rows = 41;
     for (size_t width : {size_t(32), size_t(64), size_t(96), size_t(128), size_t(2080), size_t(2112)}) {
         const size_t blocks = width / 32;
@@ -156,7 +160,35 @@ void check_ordinary_identity(backend::VulkanBackend& preserved, backend::VulkanB
             preserved.read(*yp, 0, actual.data(), actual.size() * sizeof(float));
             ordinary.read(*yo, 0, expected.data(), expected.size() * sizeof(float));
             for (size_t i = 0; i < actual.size(); ++i) {
-                if (!std::isfinite(actual[i]) || !std::isfinite(expected[i]) || std::memcmp(&actual[i], &expected[i], sizeof(float)) != 0) {
+                bool ok = std::isfinite(actual[i]) && std::isfinite(expected[i]);
+                const bool same = ok && std::memcmp(&actual[i], &expected[i], sizeof(float)) == 0;
+                differ += !same;
+                if (!exact) ok = same;
+                else if (ok) {
+                    // The twin's reconstruction bound of check_activation_range, and for the sums two roundings a block beside the scale's.
+                    const float* x = input.data() + i / rows * width;
+                    double reference = 0, twin = 0, sum = 0;
+                    for (size_t block = 0; block < blocks; ++block) {
+                        const uint8_t* q8 = weights.data() + (i % rows * blocks + block) * quant::Q8_0_TYPESIZE;
+                        uint16_t scale = 0;
+                        std::memcpy(&scale, q8, sizeof(scale));
+                        double peak = 0;
+                        for (size_t j = 0; j < 32; ++j) peak = std::max(peak, std::abs(double(x[block * 32 + j])));
+                        for (size_t j = 0; j < 32; ++j) {
+                            const double w = double(f16_to_f32(scale)) * int8_t(q8[2 + j]), v = x[block * 32 + j], step = .50001 * peak / 32767 + 3e-7 * std::abs(v);
+                            reference += w * v;
+                            twin += std::abs(w) * step;
+                            sum += std::abs(w) * (std::abs(v) + step);
+                        }
+                    }
+                    const double rounding = double(2 * blocks + 4) * std::numeric_limits<float>::epsilon() / 2 * sum;
+                    const double error = std::max(std::abs(actual[i] - reference), std::abs(expected[i] - reference)) / (twin + rounding);
+                    const double apart = std::abs(double(actual[i]) - expected[i]) / (2 * rounding);
+                    worst_reference = std::max(worst_reference, error);
+                    worst_apart = std::max(worst_apart, apart);
+                    ok = error <= 1 && apart <= 1;
+                }
+                if (!ok) {
                     if (failed < 8) std::fprintf(stderr, "ordinary Q8 identity: width %zu columns %zu output %zu preserved %.9g ordinary %.9g\n", width, columns, i, actual[i], expected[i]);
                     ++failed;
                 }
@@ -164,7 +196,9 @@ void check_ordinary_identity(backend::VulkanBackend& preserved, backend::VulkanB
             }
         }
     }
-    std::cout << "vulkan-quantization: " << checked << " ordinary Q8 consumer outputs, " << failed << " differ between modules\n";
+    std::cout << "vulkan-quantization: " << checked << " ordinary Q8 consumer outputs, " << differ << " differ between modules";
+    if (exact) std::cout << " under exact forms, " << failed << " outside the bounds; largest error " << worst_reference << " of its bound, largest difference " << worst_apart << " of its bound";
+    std::cout << "\n";
     require(failed == 0, "preserved Q8 consumers differ from ordinary modules");
 }
 

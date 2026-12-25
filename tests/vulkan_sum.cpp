@@ -12,6 +12,8 @@ namespace backend {
 namespace {
 struct VulkanSumTest {
     static bool device_clock(VulkanBackend& b) { return b.dev_->device_clock; }
+    // Whether a collective takes both, which it does only over devices of one kind and driver.
+    static bool alike(VulkanBackend& a, VulkanBackend& b) { return a.dev_->caps.device == b.dev_->caps.device && a.dev_->caps.driver == b.dev_->caps.driver; }
     static VkDescriptorBufferInfo bind(VulkanBackend& b, Buffer& buffer, size_t offset) { return b.bind(CSlice{&buffer, offset}); }
     static void dispatch(VulkanBackend& b, KernelId id, std::initializer_list<VkDescriptorBufferInfo> buffers, const void* push, size_t bytes, uint32_t groups) {
         b.dispatch(id, buffers, push, bytes, groups);
@@ -1327,7 +1329,9 @@ int main() {
         devices.push_back(std::move(owner));
         for (int i = 1; i < 4; ++i) {
             try {
-                devices.push_back(std::make_unique<backend::VulkanBackend>(i));
+                auto next = std::make_unique<backend::VulkanBackend>(i);
+                if (!backend::VulkanSumTest::alike(*devices[0], *next)) continue;   // such as a processor's own graphics beside the cards
+                devices.push_back(std::move(next));
             } catch (const std::exception&) {
                 break;
             }

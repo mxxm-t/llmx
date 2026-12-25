@@ -1111,8 +1111,8 @@ public:
         return free;
     }
     // Each buffer as hipMalloc takes it (alloc_bytes), so a weight's fit counts its pages, a matrix a load repacks at its layout's bytes (repack_matrix).
-    size_t resident_bytes(uint32_t type, size_t nin, size_t rows, size_t bytes, bool repack) const override {
-        const uint8_t id = repack ? layout_of(repack_layout(type, nin, rows)) : 0;
+    size_t resident_bytes(uint32_t type, size_t nin, size_t rows, size_t bytes, bool repack, MatrixReader reader = MatrixReader::product) const override {
+        const uint8_t id = repack ? layout_of(repack_layout(type, nin, rows, reader)) : 0;
         if (id == kCopyBF16) return size_add(alloc_bytes(bytes), alloc_bytes(size_mul(size_mul(nin, rows), 2)));
         if (id == kCopyQ8T) return size_add(alloc_bytes(bytes), alloc_bytes(bytes));
         return id ? alloc_bytes(layout_bytes(id, nin, rows)) : allocation_bytes(bytes);
@@ -1123,9 +1123,9 @@ public:
     };
     // The repack table's row for a marked matrix of an int8 run that keeps copies, live where a live row of another table reads its layout (plan_rows); no row keeps the file's rows.
     // It counts nothing, as a fit's estimate asks it too: repack_matrix counts the row once it schedules the repack.
-    gpu_plan::Choice repack_layout(uint32_t type, size_t nin, size_t rows) const {
+    gpu_plan::Choice repack_layout(uint32_t type, size_t nin, size_t rows, MatrixReader reader) const {
         if (!copies_) return {};
-        return gpu_plan::repack(kRepackRows, live_[(size_t)gpu_plan::Op::repack], {{(int)type, kAnyT, kAnyT}, rows, nin, 1, 1, (uint16_t)(run_dtype_ == Dtype::int8 ? gpu_plan::kInt8 : 0)}, false);
+        return gpu_plan::repack(kRepackRows, live_[(size_t)gpu_plan::Op::repack], {{(int)type, kAnyT, kAnyT}, rows, nin, 1, 1, (run_dtype_ == Dtype::int8 ? gpu_plan::kInt8 : 0u) | (reader == MatrixReader::router ? gpu_plan::kOwnRouter : 0u)}, false);
     }
 private:
     Dtype run_dtype_ = Dtype::f16;   // set_run_dtype's, which repack_layout reads
@@ -1145,8 +1145,8 @@ public:
         if (id == kCopyQ8T) return alloc_bytes(file_bytes);
         return alloc_bytes(layout_bytes(id, nin, rows));
     }
-    bool repack_matrix(WeightView weight, size_t nin, size_t rows) override {
-        const gpu_plan::Choice row = weight.data.buffer ? repack_layout(weight.type, nin, rows) : gpu_plan::Choice{};
+    bool repack_matrix(WeightView weight, size_t nin, size_t rows, MatrixReader reader = MatrixReader::product) override {
+        const gpu_plan::Choice row = weight.data.buffer ? repack_layout(weight.type, nin, rows, reader) : gpu_plan::Choice{};
         const uint8_t id = layout_of(row);
         if (!id) return false;
         GpuBuffer<Api>& b = const_cast<GpuBuffer<Api>&>(as_gpu<Api>(*weight.data.buffer));
@@ -5918,7 +5918,12 @@ public:
         if (m.rule.bias_stride || m.rule.logit_bias || (!sig && m.rule.score != RouteRule::Score::sqrt_softplus) || (sig && !(m.rule.eps >= 0.0f && std::isfinite(m.rule.eps))) || (dev_.caps.subgroup_size != 64 && dev_.caps.subgroup_size != 32) || k > ne ||
             !std::isfinite(m.rule.scale))
             return Backend::moe_router(m, h, nin, rows, runs);
-        const Ruled step = ask(gpu_plan::Op::route_step, kRouteStepRows, {{(int)t, kAnyT, kAnyT}, rows, nin, ne, k});
+        // An F32 router with an exact BF16 copy is read from it, half the bytes to the same values.
+        gpu_plan::Call call{{(int)t, kAnyT, kAnyT}, rows, nin, ne, k};
+        const uint8_t* half = exact_half(m.router.weight);
+        Ruled step;
+        if (half) call.layout = kCopyBF16, step = ask(gpu_plan::Op::route_step, kRouteStepRows, call);
+        if (step.pick != gpu_plan::Pick::route_fused) half = nullptr, call.layout = 0, step = ask(gpu_plan::Op::route_step, kRouteStepRows, call);
         if (step.pick != gpu_plan::Pick::route_fused) return Backend::moe_router(m, h, nin, rows, runs);
         if (!sig) m.rule.factory_eps(Api::prefix);
         check_weight(m.router.weight, nin, "router matrix");
@@ -5930,7 +5935,7 @@ public:
         float* sc = f32(m.router.out);
         unsigned* id = (unsigned*)f32(m.ids);
         float* w = f32(m.weights);
-        const unsigned char* wt = bytes(m.router.weight.data);
+        const unsigned char* wt = half ? half : bytes(m.router.weight.data);
         // The input's norm runs in the launch where its row fits the blocks' shared row and h is not its source: every block sums the row and writes its share of h and h's twin.
         const MoeInput* in = m.input;
         const bool held = in && nin <= kRouteNormIn && !overlaps(CSlice(h), nin, in->src, nin);
@@ -5951,7 +5956,7 @@ public:
         const int score = sig;
         const Args args(wt, x, sc, n, o, bias, id, w, kk, norm, scale, score, eps, step_counter(), nw, neps, hd, tq, td, level);
         const size_t blocks = (ne + rows_per_block_ - 1) / rows_per_block_;
-        launch_writing(took(step), {{sc, ne}, {id, k}, {w, k}, {hd, held ? nin : 0}}, t == quant::GGML_TYPE_F32 ? kRouteStepF32 : kRouteStepBF16, u32(blocks), 1, args);
+        launch_writing(took(step), {{sc, ne}, {id, k}, {w, k}, {hd, held ? nin : 0}}, t == quant::GGML_TYPE_F32 && !half ? kRouteStepF32 : kRouteStepBF16, u32(blocks), 1, args);
         if (held) keep(tw, hd, nin);
     }
 

@@ -77,6 +77,7 @@ inline Footprint footprint(const ModelWeights& weights, const ModelPlan& plan, c
         Matrix w{t.type, shape.empty() ? 0 : (size_t)shape[0], 1, split ? shard::held(*role, t, width, member).bytes : t.bytes, product};
         w.bytes = backend::size_add(w.bytes, backend::size_mul(weight_scale_count(weights, i), sizeof(float)));
         w.repack = options.copies && product && role && role->repack;
+        if (role) w.reader = role->reader;
         for (size_t d = 1; d < shape.size(); ++d) w.rows *= (size_t)shape[d];
         return w;
     };
@@ -1907,14 +1908,14 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
         return any;
     };
     // Collect tensors that at least one role marks for repack, so unmarked loads never probe resident_bytes(..., true).
-    std::vector<size_t> marked_tensors;
+    std::vector<std::pair<size_t, backend::MatrixReader>> marked_tensors;
     {
         std::vector<bool> seen(weights.tensors.size(), false);
         const auto add_roles = [&](const std::vector<Role>& rs) {
             for (const Role& r : rs)
                 if (r.kind == RoleKind::matrix && r.repack && r.tensor && *r.tensor < seen.size() && !seen[*r.tensor]) {
                     seen[*r.tensor] = true;
-                    marked_tensors.push_back(*r.tensor);
+                    marked_tensors.push_back({*r.tensor, r.reader});
                 }
         };
         add_roles(plan.pass);
@@ -1925,13 +1926,13 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
     bool has_repack_cost = false;
     if (options.copies && !marked_tensors.empty()) {
         tell(true);
-        for (size_t ti : marked_tensors) {
+        for (const auto& [ti, reader] : marked_tensors) {
             const TensorView& t = weights.tensors[ti];
             if (t.shape.size() < 2) continue;
             size_t rows = 1;
             for (size_t d = 1; d < t.shape.size(); ++d) rows *= size_t(t.shape[d]);
             for (const backend::BackendPtr& b : all)
-                if (b && b->resident_bytes(t.type, size_t(t.shape[0]), rows, t.bytes, true) != b->allocation_bytes(t.bytes)) {
+                if (b && b->resident_bytes(t.type, size_t(t.shape[0]), rows, t.bytes, true, reader) != b->allocation_bytes(t.bytes)) {
                     has_repack_cost = true;
                     break;
                 }
@@ -2467,13 +2468,13 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
         std::vector<size_t> min_extra(all.size(), SIZE_MAX);
         for (size_t i = 0; i < all.size(); ++i) {
             if (!all[i] || !spare[i]) continue;
-            for (size_t ti : marked_tensors) {
+            for (const auto& [ti, reader] : marked_tensors) {
                 const TensorView& t = weights.tensors[ti];
                 if (t.shape.size() < 2) continue;
                 size_t rows = 1;
                 for (size_t d = 1; d < t.shape.size(); ++d) rows *= size_t(t.shape[d]);
                 const size_t raw = all[i]->allocation_bytes(t.bytes);
-                const size_t res = all[i]->resident_bytes(t.type, size_t(t.shape[0]), rows, t.bytes, true);
+                const size_t res = all[i]->resident_bytes(t.type, size_t(t.shape[0]), rows, t.bytes, true, reader);
                 if (res > raw) min_extra[i] = std::min(min_extra[i], res - raw);
             }
         }

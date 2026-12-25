@@ -484,8 +484,15 @@ inline Floats conv_step(Backend& g, size_t ff, size_t nin, Dtype dt) {
     return conv(g, nin, p.y, p);
 }
 // One row's router of `type` over `ne` experts picking `k` by sigmoid: the scores, the picks and their weights.
-inline Floats route(Backend& g, uint32_t type, size_t nin, size_t ne, size_t k) {
-    const BufferPtr router = held(g, matrix(type, nin, ne, 571)), bias = held(g, row_classes::values(ne, 572)), h = held(g, row_classes::values(nin, 573));
+inline Floats route(Backend& g, uint32_t type, size_t nin, size_t ne, size_t k, bool mark = false) {
+    Bytes raw = matrix(type, nin, ne, 571);
+    // A marked F32 router holds BF16 values, so its copy is exact.
+    if (mark)
+        for (size_t i = 0; i + 4 <= raw.size(); i += 4) raw[i] = raw[i + 1] = 0;
+    const BufferPtr router = g.alloc(raw.size());
+    g.write(*router, 0, raw.data(), raw.size());
+    if (mark) (void)g.repack_matrix({type, {router.get(), 0}}, nin, ne, backend::MatrixReader::router), g.sync();
+    const BufferPtr bias = held(g, row_classes::values(ne, 572)), h = held(g, row_classes::values(nin, 573));
     const BufferPtr scores = g.alloc(ne * 4), ids = g.alloc(k * 4), weights = g.alloc(k * 4);
     MoeStep m{};
     m.router = Projection{{type, {router.get(), 0}}, {scores.get(), 0}, ne}, m.k = k, m.rule = backend::RouteRule::sigmoid({bias.get(), 0}, 8.0f, true, 1e-20f);
@@ -1011,6 +1018,7 @@ inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
             return nin % 256 || rows < 16 || (int8 && splits()) ? Floats{} : product(g, t, nin, nout, rows, rows, int8 ? Dtype::int8 : Dtype::f16, marked);
         }
         case Op::repack: {
+            if (t == quant::GGML_TYPE_F32 && rows > gpu_plan::kRouteBF16Experts) return route(g, t, nin, rows, 10, true);
             if (t == quant::GGML_TYPE_F32) return step(g, quant::GGML_TYPE_Q8_0, quant::GGML_TYPE_Q8_0, quant::GGML_TYPE_Q8_0, 1, nin, 64, 8, 256, true);
             if (t == quant::GGML_TYPE_Q8_0) return product(g, t, nin, rows, 64, 64, Dtype::int8, true);
             // Each reader of the records: one to sixteen columns and a prompt, each on a matrix of its own marked as a load marks it.
@@ -1076,7 +1084,7 @@ inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
         case Op::conv_rows: return conv_product(g, nin, c.flags & gpu_plan::kInt8 ? Dtype::int8 : Dtype::f16);
         // The call's outputs are the gate's and the up's rows.
         case Op::routed_glu: return glu_step(g, nin, nout / 2, c.flags & gpu_plan::kInt8 ? Dtype::int8 : Dtype::f16);
-        case Op::route_step: return route(g, t, nin, nout, c.cols);
+        case Op::route_step: return route(g, t, nin, nout, c.cols, marked);
         // A cache expected to find every pick serves a step from its slots and gives back one with half its experts in them; the lookup needs the fused step's 64-lane wave.
         case Op::expert_slots: {
             if (h.caps.subgroup_size != 64) return {};

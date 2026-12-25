@@ -105,12 +105,13 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 | Kernel | What it does | When it is chosen | Result | Cards |
 |---|---|---|---|---|
 | `llmx_q4_k_tile8_pack`<br>`llmx_q4_k_tile8_rows`<br>`llmx_q4_kt_tile8`<br>`llmx_q4_kt_rows8_2`<br>`llmx_q4_kt_rows8_4`<br>`llmx_q4_kt_rows8_8`<br>`llmx_q4_kt_rows8_16`<br>`llmx_q4_kt_rows8_1` | rewrites Q4_K into the lt8 layout, 8 rows a record, with the kernels that read it | Q4_K weights, at --dtype int8, whole groups of 8 rows and a width that is a multiple of 1024 | exact | gfx906 |
-| `llmx_pack_bf16_exact` | keeps an exact BF16 copy beside F32 router weights | F32 weights, at --dtype int8, matrix width 2048, a router of 256 experts or a one-row gate | exact | gfx906 |
+| `llmx_pack_bf16_exact` | keeps an exact BF16 copy beside F32 router weights | F32 weights, at --dtype int8, matrix width 2048, a router of 256 experts or a one-row gate | exact | all |
 | `llmx_pack_q8_0_tile8`<br>`llmx_q8_0_tile8_gfx906` | keeps a 64-row-interleaved Q8_0 tile copy beside marked Q8_0 weights | Q8_0 weights, at --dtype int8, matrix rows from 128, matrix width from 256, whole groups of 128 rows and a width that is a multiple of 32 from 256 | exact | gfx906 |
 | `llmx_exp80_pack`<br>`llmx_exp80_stream`<br>`llmx_exp80_tile`<br>`llmx_exp80_glu`<br>`llmx_exp80_g2`<br>`llmx_exp80_g4`<br>`llmx_exp80_g8`<br>`llmx_exp80_up` | packs resident expert weights in place when all readers are available | Q8_0 weights, at --dtype int8, experts per stack 512, matrix width 2560, rows per expert 640, experts selected per token 10 | exact | gfx906 |
 | `llmx_exp20_pack`<br>`llmx_exp20_row`<br>`llmx_exp20_g2`<br>`llmx_exp20_g4`<br>`llmx_exp20_g8`<br>`llmx_exp20_stream`<br>`llmx_exp20_tile`<br>`llmx_exp20_down` | packs resident expert weights in place when all readers are available | Q8_0 weights, at --dtype int8, experts per stack 512, matrix width 640, rows per expert 2560, experts selected per token 10 | exact | gfx906 |
 | `llmx_q4pair_pack`<br>`llmx_q4pair_stream`<br>`llmx_q4pair_tile`<br>`llmx_q4pair_mid`<br>`llmx_q4pair_row`<br>`llmx_q4pair_g2`<br>`llmx_q4pair_g4`<br>`llmx_q4pair_g8`<br>`llmx_q4pair_up` | packs resident expert weights in place when all readers are available | Q4_K weights, at --dtype int8, experts per stack 512, matrix width 2560, rows per expert 640, experts selected per token 10 | exact | gfx906 |
 | `llmx_pack_mxfp4_planar4`<br>`llmx_mxfp4p_routed_tile8`<br>`llmx_mxfp4p_routed_stream32_8`<br>`llmx_mxfp4p_routed_stream16_8`<br>`llmx_mxfp4p_routed_stream8`<br>`llmx_mxfp4p_quad_routed8`<br>`llmx_mxfp4p_quad_g2`<br>`llmx_mxfp4p_quad_g4` | in-place 4-row planar MXFP4 weight repack | MXFP4 weights, at --dtype int8, matrix rows from 2, matrix width 512 to 4096, rows per expert from 4, experts selected per token 0, a width a multiple of 128 from 512 up to 4096 and rows a multiple of 4 | exact | AMD gfx9 |
+| `llmx_pack_bf16_exact`<br>`llmx_route_step_bf16` | keeps an exact BF16 copy beside F32 router weights | F32 weights, a router launched by itself, not in a fused step, matrix rows 257 to 512 | exact | all |
 
 ### MoE step: router scores and the shared expert's gate (`moe_route`)
 
@@ -352,7 +353,7 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 | Kernel | What it does | When it is chosen | Result | Cards |
 |---|---|---|---|---|
 | `llmx_route_step_f32` | scores, picks and weights in one launch, the norm included | F32 weights, input rows 1, experts 1 to 512, experts picked a row 1 to 256 | exact | all |
-| `llmx_route_step_bf16` | scores, picks and weights in one launch, the norm included | BF16 weights, input rows 1, experts 1 to 512, experts picked a row 1 to 256 | exact | all |
+| `llmx_route_step_bf16` | scores, picks and weights in one launch, the norm included | BF16 weights, input rows 1, experts 1 to 512, experts picked a row 1 to 256<br>or F32 weights, input rows 1, experts 1 to 512, experts picked a row 1 to 256, the weights have a BF16 copy | exact | all |
 
 ### Experts streamed from the host: a step that looks its picks up in their slots (`expert_slots`)
 

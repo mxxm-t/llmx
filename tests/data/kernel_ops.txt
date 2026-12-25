@@ -245,6 +245,7 @@ flag | kShortRow | fewer blocks than a wave has lanes |
 flag | kSlotsCover | every pick expected in a slot at least three times in four (kLookCover) |
 flag | kHalfWave | one 8-row tile over more than 3 and up to 6 16-output blocks a compute unit |
 flag | kWideTwin | two or four tiles under one 16-output block a compute unit, or two tiles at 3 to 4 a compute unit (3 to 5 for a group) |
+flag | kOwnRouter | a router launched by itself, not in a fused step |
 flag | kPastUnits | more blocks, views times V heads, than the card has compute units (60 on an MI50)
 flag | kFourRowOutputs | outputs that at four a wave give each compute unit the profile's row_four_waves_per_cu waves (row_four_waves_narrow at 2 to 4 half-block rows) |
 

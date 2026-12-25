@@ -39,7 +39,7 @@ constexpr size_t kDeltaHead = 128, kDeltaRows = 8, kDeltaViews = 64, kDeltaCount
 constexpr size_t kEntryColumns = 8;   // llmx_hc_entry_rows' rows, kEntCols in kernels/int16_hc.h
 // The fused step kernels' own limits (kernels/f32.gpu mf_route, kernels/int16_moe_step.h gate_up and down): experts, picks, the width of h and the routed width ff.
 constexpr size_t kStepExperts = 512, kStepPicks = 10, kStepIn = 2560, kStepFf = 640;
-constexpr size_t kRouteStepExperts = 512;   // kernels/f32.gpu, route_step's keys of eight a lane of 64 or sixteen a lane of 32
+constexpr size_t kRouteStepExperts = gpu_plan::kRouteStepExperts;   // kernels/f32.gpu, route_step's keys of eight a lane of 64 or sixteen a lane of 32
 constexpr size_t kHcColumns = 8;   // llmx_hc_mix8's columns, hc_mix<8> in kernels/int16_hc.h: a mix of more columns launches it once per 8
 constexpr size_t kQueryMixHeld = 9 * kThreads;     // the widest row llmx_query_mix_norm holds (kernels/f32.gpu, kQueryMixSteps)
 constexpr size_t kQueryMixNormItems = 6;          // the most items it mixes
@@ -286,6 +286,7 @@ constexpr gpu_plan::Row kGluRows[] = {
 constexpr gpu_plan::Row kRouteStepRows[] = {
     {gpu_plan::Pick::route_fused, {kF32T, kAnyT, kAnyT}, {kRouteStepF32 + 1}, 0, 0, 0, {1, 1}, {}, {1, kRouteStepExperts}, {1, 256}},
     {gpu_plan::Pick::route_fused, {(int)quant::GGML_TYPE_BF16, kAnyT, kAnyT}, {kRouteStepBF16 + 1}, 0, 0, 0, {1, 1}, {}, {1, kRouteStepExperts}, {1, 256}},
+    {gpu_plan::Pick::route_fused, {kF32T, kAnyT, kAnyT}, {kRouteStepBF16 + 1, kPackBF16Exact + 1}, 0, 0, 0, {1, 1}, {}, {1, kRouteStepExperts}, {1, 256}, {}, {}, gpu_plan::Tier::bits, nullptr, kCopyBF16, gpu_plan::Budget::twin, 1},
 };
 // An expert cache's step that expects its picks in slots (lookup_step) looks them up in one launch and gives a step with a pick outside them back to the cache's step.
 constexpr gpu_plan::Row kSlotRows[] = {
@@ -342,6 +343,8 @@ constexpr gpu_plan::Row kRepackRows[] = {
     // Only the pack launches here. Its eight readers must all be available before the layout can change.
     {gpu_plan::Pick::expert_repack, {kQ4KT, kQ4KT, kAnyT}, {kQ4PairPack + 1, kQ4PairStream + 1, kQ4PairTile + 1, kQ4PairMid + 1, kQ4PairRow + 1, kQ4PairG2 + 1, kQ4PairG4 + 1, kQ4PairG8 + 1, kQ4PairUp + 1}, gpu_plan::kWave64 | gpu_plan::kDotModule, gpu_plan::kInt8, gpu_plan::kInt8, {512, 512}, {2560, 2560}, {640, 640}, {10, 10}, {}, {}, gpu_plan::Tier::bits, nullptr, kLayoutQ4Pair, gpu_plan::Budget::twin, 1},
     {gpu_plan::Pick::mxfp4_planar_repack, {kMXFP4T, kAnyT, kAnyT}, {kPackMXFP4Planar4 + 1, kMxfp4pRoutedTile8 + 1, kMxfp4pRoutedStream32_8 + 1, kMxfp4pRoutedStream16_8 + 1, kMxfp4pRoutedStream8 + 1, kMxfp4pQuadRouted8 + 1, kMxfp4pQuadG2 + 1, kMxfp4pQuadG4 + 1}, gpu_plan::kWave64, gpu_plan::kInt8, gpu_plan::kInt8, {2, ~0ull}, {512, gpu_shape::kPlanar4MaxIn}, {4, ~0ull}, {0, 0}, {}, {}, gpu_plan::Tier::bits, gpu_plan::mxfp4_planar4_whole, kLayoutMxfp4Planar4, gpu_plan::Budget::twin, 1},
+    // A router of its own past the step route's 256 experts is read by the one-launch router (kRouteStepRows) at every run dtype; no launch reads a copy of a fused step's.
+    {gpu_plan::Pick::bf16_copy, {kF32T, kAnyT, kAnyT}, {kPackBF16Exact + 1, kRouteStepBF16 + 1}, 0, gpu_plan::kOwnRouter, gpu_plan::kOwnRouter, {gpu_plan::kRouteBF16Experts + 1, gpu_plan::kRouteStepExperts}, {}, {}, {}, {}, {}, gpu_plan::Tier::bits, nullptr, kCopyBF16, gpu_plan::Budget::twin, 1},
 };
 // The step's route by its router's and row gate's types: one row of 256 experts, and in the measured box the same build over BF16 copies a load kept.
 constexpr gpu_plan::Row kRouteRows[] = {

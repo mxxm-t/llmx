@@ -975,7 +975,7 @@ void guesses_past_whole_layers() {
 // A device that caches experts and allocates in units of 1000 bytes, so a slot stack's bytes are rarely whole units.
 struct Cache : Room {
     bool caches_experts() override { return true; }
-    size_t resident_bytes(uint32_t, size_t, size_t, size_t bytes, bool) const override { return (bytes + 999) / 1000 * 1000; }
+    size_t resident_bytes(uint32_t, size_t, size_t, size_t bytes, bool, backend::MatrixReader) const override { return (bytes + 999) / 1000 * 1000; }
 };
 
 // Under --cpu-moe --expert-cache the device holds each routed layer's copies (Stream::copy) beside the split's own need, and its slots take only what that leaves, at the units it allocates them in.

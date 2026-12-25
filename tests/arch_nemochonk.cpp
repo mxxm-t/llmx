@@ -285,6 +285,8 @@ void plans_fixtures() {
                 if (role.kind == infer::RoleKind::experts)
                     require(role.repack && !role.first_row, name + ": the expert stack " + role.name + " is not offered whole to the load's pack");
                 seen.insert(role.name);
+                if (role.id == infer::nemochonk::ffn_gate_inp)
+                    require(role.repack == (c.bias_space == infer::nemochonk::BiasSpace::score) && role.reader == backend::MatrixReader::router, name + ": the router is not marked as moe_router reads it");
             }
             const bool gdp = c.layers[l].mixer == infer::nemochonk::Mixer::gdp, moe = c.layers[l].ffn == infer::nemochonk::Ffn::moe;
             require(lists(layer, backend::Op::delta_product) == gdp, name + ": layer " + std::to_string(l) + " lists the delta product " + (gdp ? "not" : "off a GDP layer"));

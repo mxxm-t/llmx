@@ -107,6 +107,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - `--cpu-moe` and `--n-cpu-moe` give their experts slots in free card memory by default ([MoE offload](docs/EXPERT-OFFLOAD.md#expert-slots-on-the-card)).
 - Mistral 5 Nano replies about 8% and reads prompts about 5% faster for one user on four MI50s, same result ([device tuning](docs/DEVICE-TUNING.md)).
 - Mistral 5 Nano decodes 3.4 to 4.1% faster on one request at default precision on MI50s ([device tuning](docs/DEVICE-TUNING.md)).
+- Mistral 5 picks a decoded token's experts in one step on ROCm and CUDA GPUs, with the same result ([GPU backend](docs/src/backends-gpu.md)).
 - GPU F16 prompt matmuls use a pipelined 64x64 tile and a 128x64 tall tile with identical bits ([GPU backends](docs/src/backends-gpu.md)).
 - ROCm on an R9700 reads 16k-token Qwen3-8B prompts about 9% faster ([device tuning](docs/DEVICE-TUNING.md)).
 - With ROCm on Linux the expert cache reads experts the host keeps in place, with no copy through its ring ([MoE offload](docs/MOE-OFFLOAD.md#expert-homes)).

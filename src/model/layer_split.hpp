@@ -28,6 +28,7 @@ struct Matrix {
     size_t nin = 0, rows = 0, bytes = 0;
     bool product = false;
     bool repack = false;   // its role lets a load repack it in place (Role::repack)
+    backend::MatrixReader reader = backend::MatrixReader::product;   // Role::reader
 };
 
 // An externally-backed lookup's bounded per-pass storage. Its table bytes stay in the source; only requested rows and lookup scratch are fitted.
@@ -179,7 +180,7 @@ inline std::vector<DeviceBudget> budgets_for(const std::vector<backend::BackendP
         const backend::Backend* b = backends[d].get();
         const std::optional<size_t> free = b->memory_available();
         budgets.push_back(DeviceBudget{names[d], free, b->reads_in_place(),
-                                       [b](const Matrix& w) { return b->resident_bytes(w.type, w.nin, w.rows, w.bytes, w.repack); },
+                                       [b](const Matrix& w) { return b->resident_bytes(w.type, w.nin, w.rows, w.bytes, w.repack, w.reader); },
                                        b->host_resident(), b->memory_kept(free.value_or(0)),
                                        [b](size_t members, size_t width) { return b->collective_bytes_per_row(members, width); }});
         budgets.back().argmax = backend::argmax_on_device(*b);

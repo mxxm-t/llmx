@@ -12,7 +12,7 @@ namespace gpu_plan {
 struct Span { unsigned long long lo = 0, hi = ~0ull; };
 constexpr bool within(const Span& s, unsigned long long v) { return v >= s.lo && v <= s.hi; }
 // Numbers that rows of several tables and the tests share: the most weights of a matrix Q4_K's in-place rows take, and the step route's box of one row of 256 experts 2048 wide.
-constexpr unsigned long long kPlaceValues = 12288ull * 4096ull, kRouteBF16Experts = 256, kRouteBF16In = 2048;
+constexpr unsigned long long kPlaceValues = 12288ull * 4096ull, kRouteBF16Experts = 256, kRouteBF16In = 2048, kRouteStepExperts = 512;
 // What a weight's buffer holds beyond the file's rows, 0: lt8 records, or F32 rows with a BF16 copy beside them, which is no layout of its own.
 constexpr uint8_t kLayoutLt8 = 1, kCopyBF16 = 2, kCopyQ8T = 3, kLayoutExp80 = 4, kLayoutExp20 = 5, kLayoutQ4Pair = 6, kLayoutMxfp4Planar4 = 7;
 
@@ -202,6 +202,8 @@ enum : uint32_t { kHalfWave = 1u << 18, kWideTwin = 1u << 19 };
 enum : uint32_t { kBF16 = 1u << 20 };
 // A delta step of one row a view whose blocks, views times V heads, pass the card's compute units, which the build of two blocks a unit runs in one round.
 enum : uint32_t { kPastUnits = 1u << 21 };
+// A marked router whose scores and picks moe_router gives by itself (MatrixReader::router).
+enum : uint32_t { kOwnRouter = 1u << 22 };
 constexpr double kLookCover = 0.75;
 // A type a row does not read, and the type of a call's weights that differ among themselves.
 constexpr int kAnyType = -1, kMixedTypes = -2;

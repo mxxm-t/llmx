@@ -626,6 +626,20 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   The change touches no device code and no CPU kernel, so no device gate or timing round runs; the Flash file's HF gate is the table above.
   The change lands by fast-forward.
 
+### Mistral 5's router in one launch (2026-12-25, branch perf/nemochonk-one-launch-router)
+
+- **Goal:** a decoded token of Mistral 5 Nano scores its experts and picks them in one launch with the same bits, the first of the parts of AGY's branch V13 that keep main's bits.
+- **Done:** the module asks `Backend::moe_router` in place of a matmul and `route_experts`, whose base is those two calls, so the CPU and passes of several rows run as before.
+  `ds4::router` in `tests/deepseek4_checks.hpp` already compares the one launch with the two calls bit for bit at both rules; the `nemochonk` component now requires the launch on ROCm.
+  An F32 router of 257 to 512 experts that this call alone reads keeps an exact BF16 copy at load (`repack:7`), 88 MB on each device for the 28 routers of Nano's trunk and 3.1 MB more where the draft layer's is loaded, which the launch reads for one row.
+  A mark says what reads the matrix (`MatrixReader`), so a fused step's router past 256 experts, as Qwen3.8-Flash-Next's 48, has no copy, which would hold 126 MB on each device for no reader.
+  It stands on PR 2514.
+  On an MI50 the component's test is red without the change and green with it, and on four MI50s every logit row, the greedy ids and 8 mixed requests of Nano MXFP4 equal main's at d3055c9b5, this change with the two beside it.
+  With the three-stream kernels beside it, the same comparison is equal again on main 92ca042bd, and the speed of the two together is in their block above.
+  Qwen3.8-Flash-Next's memory at load is 32336, 26903, 26903 and 32336 MiB at the peak on the four cards, the same in both (main -> this change).
+- **Left:** nothing.
+- **Gotchas:** the fixture has 8 experts and takes the F32 build; the BF16 copy is made above 256 experts, so only the real model shows `llmx_route_step_bf16`.
+
 ### Mistral 5 Nano faster with the same bits (2026-12-25, branch perf/nemochonk-exact-squash on train 92ca042bd)
 
 - **Goal:** the parts of AGY's branch feat/v12-unified that keep every bit, on by default: Mistral 5 Nano on two and four MI50s replies and reads faster, and DeepSeek-V4.1 gains where it shares them.

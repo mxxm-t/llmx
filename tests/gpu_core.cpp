@@ -2533,6 +2533,33 @@ int main(int argc, char** argv) {
         FakeApi::int16_dot_module = nullptr;
         fake.wave = saved_wave;
     }
+    // A load copies an F32 router only where a launch reads the copy: a fused step's of 256 experts 2048 wide at int8, and a router of its own of 257 to 512 experts.
+    {
+        const unsigned saved_wave = fake.wave;
+        fake.wave = 64;
+        FakeApi::int16_dot_module = FakeApi::int16_image;
+        for (const Dtype dtype : {Dtype::int8, Dtype::f16}) {
+            const auto core = make_core();
+            core->set_run_dtype(dtype, true);
+            const auto copied = [&](size_t nin, size_t experts, MatrixReader reader = MatrixReader::product) {
+                const uint32_t f32 = quant::GGML_TYPE_F32;
+                const size_t bytes = quant::row_bytes(f32, nin, experts);
+                const BufferPtr router = core->alloc(bytes, Memory::device);
+                const bool priced = core->resident_bytes(f32, nin, experts, bytes, true, reader) != core->allocation_bytes(bytes);
+                const bool made = core->repack_matrix({f32, {router.get(), 0}}, nin, experts, reader);
+                require(priced == made, "a fit prices a router's copy exactly where a load makes it");
+                return made;
+            };
+            require(copied(2048, 256) == (dtype == Dtype::int8), "a step's router of 256 experts 2048 wide has a copy at int8 alone");
+            require(!copied(2560, 512) && !copied(2560, 257), "a step's router past 256 experts has no copy, which no launch would read");
+            require(copied(3072, 512, MatrixReader::router) && copied(2560, 257, MatrixReader::router), "a router of its own past 256 experts has the copy its one launch reads");
+            require(!copied(3072, 256, MatrixReader::router) && !copied(3072, 513, MatrixReader::router), "a router of its own has no copy outside its launch's experts");
+            static_cast<Backend&>(*core).generic_kernels(true);
+            require(!copied(3072, 512, MatrixReader::router), "no copy where the launch that reads it is off");
+        }
+        FakeApi::int16_dot_module = nullptr;
+        fake.wave = saved_wave;
+    }
     // The plan's fast paths hold their boxes to the edge, asked of the core's own tables with no device (twin_checks.hpp, fast_paths).
     require(twin_checks::plan_edges(row_of, row_at, require) > 0, "the plan's fast paths hold their boxes to the edge");
     {

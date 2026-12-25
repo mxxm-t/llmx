@@ -186,8 +186,11 @@ backend::BackendPtr cpu() { auto b = backend::make_cpu_backend(); b->set_threads
 // Count adopted bytes and observe each expert stack offered for packing. Keep the original file rows.
 struct AdoptingCpu : backend::CpuBackend {
     size_t adopted = 0, matrices = 0, pairs = 0, downs = 0;
-    // Simulate one accepted matrix so a load reports both accepted and declined offers.
-    bool repack_matrix(backend::WeightView, size_t, size_t) override { return ++matrices == 1; }
+    // Simulate one accepted matrix so a load reports both accepted and declined offers. Its fused step reads the router, so none is offered as a router of its own.
+    bool repack_matrix(backend::WeightView, size_t, size_t, backend::MatrixReader reader) override {
+        require(reader == backend::MatrixReader::product, "a router the fused step reads is offered as a router of its own");
+        return ++matrices == 1;
+    }
     std::vector<const backend::Buffer*> experts;
     bool repack_experts(backend::WeightView first, backend::WeightView second, size_t, size_t, size_t, size_t) override {
         require(first.data.buffer != nullptr, "a complete expert stack is required");

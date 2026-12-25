@@ -82,7 +82,7 @@ inline const std::vector<FastPath>& fast_paths() {
     constexpr int MX = (int)quant::GGML_TYPE_MXFP4, F16 = (int)quant::GGML_TYPE_F16, F8 = (int)quant::GGML_TYPE_F8_E4M3;
     constexpr uint16_t CU = gpu_plan::kColumnsUpto;
     constexpr uint32_t CM = gpu_plan::kCombine, CS = gpu_plan::kConvStore, SH = gpu_plan::kShortRow, SC = gpu_plan::kSlotsCover;
-    constexpr uint32_t HW = gpu_plan::kHalfWave, WT = gpu_plan::kWideTwin, PU = gpu_plan::kPastUnits;
+    constexpr uint32_t HW = gpu_plan::kHalfWave, WT = gpu_plan::kWideTwin, PU = gpu_plan::kPastUnits, OR = gpu_plan::kOwnRouter;
     static const std::vector<FastPath> rows = {
         {Op::rows_place, 0, {c(Q4K, A, A, 1, 4096, 4096), c(Q4K, A, A, 1, 4096, 12288)}, {c(Q4K, A, A, 1, 4096, 12289), c(Q8, A, A, 1, 4096, 4096)}, "", ""},
         {Op::rows_place, 1, {c(Q8, A, A, 1, 512, 7680, 1, MO)}, {c(Q8, A, A, 1, 544, 7680, 1, MO), c(Q8, A, A, 1, 512, 7680)}, "", ""},
@@ -233,6 +233,7 @@ inline const std::vector<FastPath>& fast_paths() {
          {c(Q8, Q8, A, 8, 1024, 2304, 1, MO), c(Q8, Q8, A, 8, 1600, 2304, 1, MO), c(Q8, Q8, A, 8, 1280, 2304), c(Q8, Q4K, A, 8, 1280, 2304, 1, MO)}, "", ""},
         {Op::route_step, 0, {c(F32, A, A, 1, 2048, 256, 8), c(F32, A, A, 1, 1024, 512, 10)}, {c(F32, A, A, 2, 2048, 256, 8), c(F32, A, A, 1, 2048, 513, 8), c(F32, A, A, 1, 2048, 256, 0), c(Q8, A, A, 1, 2048, 256, 8)}, "", ""},
         {Op::route_step, 1, {c(BF16, A, A, 1, 2048, 256, 8), c(BF16, A, A, 1, 1024, 512, 10)}, {c(BF16, A, A, 2, 2048, 256, 8), c(BF16, A, A, 1, 2048, 513, 8), c(BF16, A, A, 1, 2048, 256, 257)}, "", ""},
+        {Op::route_step, 2, {c(F32, A, A, 1, 3072, 512, 10, 0, CB), c(F32, A, A, 1, 1024, 257, 8, 0, CB)}, {c(F32, A, A, 2, 3072, 512, 10, 0, CB), c(F32, A, A, 1, 3072, 513, 10, 0, CB), c(BF16, A, A, 1, 3072, 512, 10, 0, CB)}, "", ""},
         {Op::expert_slots, 0, {c(Q8, A, A, 1, 2560, 320, 10, I8 | SC), c(Q8, A, A, 3, 2560, 320, 10, I8 | SC), c(Q4K, A, A, 1, 2048, 512, 8, SC)}, {c(Q8, A, A, 1, 2560, 320, 10, I8)}, "", ""},
         {Op::norm_rows, 0, {c(A, A, A, 1, 2048, 1, 1, FI), c(A, A, A, 1, 8192, 1, 1, FI | I8)}, {c(A, A, A, 1, 2048, 1), c(A, A, A, 1, 8224, 1, 1, FI)}, "", ""},
         {Op::clip_rows, 0, {c(A, A, A, 1, 128, 24, 1, FI), c(A, A, A, 1, 32, 8, 1, FI)}, {c(A, A, A, 1, 256, 24, 1, FI), c(A, A, A, 1, 128, 24)}, "", ""},
@@ -313,6 +314,7 @@ inline const std::vector<FastPath>& fast_paths() {
          {c(Q51, A, A, 256, 512, 128, 2), c(Q4K, A, A, 256, 512, 128, 2, I8)}, "llmx_q5_1_routed_stream16", ""},
         {Op::repack, 6, {c(MX, A, A, 16, 768, 640, 0, I8, gpu_plan::kLayoutMxfp4Planar4), c(MX, A, A, 16, 1024, 768, 0, I8, gpu_plan::kLayoutMxfp4Planar4)},
          {c(MX, A, A, 1, 768, 640, 0, I8, gpu_plan::kLayoutMxfp4Planar4), c(MX, A, A, 16, 768, 642, 0, I8, gpu_plan::kLayoutMxfp4Planar4), c(MX, A, A, 16, 768, 640, 4, I8, gpu_plan::kLayoutMxfp4Planar4), c(MX, A, A, 16, 768, 640, 0, 0, gpu_plan::kLayoutMxfp4Planar4)}, "", ""},
+        {Op::repack, 7, {c(F32, A, A, 512, 3072, 1, 1, OR, CB), c(F32, A, A, 257, 1024, 1, 1, I8 | OR, CB)}, {c(F32, A, A, 256, 3072, 1, 1, OR, CB), c(F32, A, A, 513, 3072, 1, 1, OR, CB), c(BF16, A, A, 512, 3072, 1, 1, OR, CB), c(F32, A, A, 512, 2560, 1, 1, I8, CB)}, "", ""},
         {Op::routed_rows, 12, {c(MX, A, A, 8, 768, 640, 1, I8, gpu_plan::kLayoutMxfp4Planar4), c(MX, A, A, 8, 1024, 768, 2, I8, gpu_plan::kLayoutMxfp4Planar4)},
          {c(MX, A, A, 8, 576, 640, 1, I8, gpu_plan::kLayoutMxfp4Planar4), c(MX, A, A, 8, 768, 640, 1, 0, gpu_plan::kLayoutMxfp4Planar4)}, "llmx_mxfp4p_quad_routed8 llmx_mxfp4p_quad_g2 llmx_mxfp4p_quad_g4", "no-spill-gfx906-dot"},
         {Op::routed_tile, 5, {c(MX, A, A, 512, 768, 640, 1, I8, gpu_plan::kLayoutMxfp4Planar4), c(MX, A, A, 512, 1024, 768, 2, I8, gpu_plan::kLayoutMxfp4Planar4)},

@@ -452,6 +452,8 @@ private:
         const Config& c = cfg_;
         const uint64_t E = uint64_t(c.n_embd), X = uint64_t(c.n_expert), F = uint64_t(c.expert_ff), L = uint64_t(c.latent);
         add_role(layer, pre, ffn_gate_inp, part, RoleKind::matrix, "ffn_gate_inp.weight", E, X, 0, copy);
+        // One row's router reads a narrower copy where one launch scores and picks, which a bias on the logits keeps apart (Backend::moe_router).
+        layer.roles.back().repack = c.bias_space != BiasSpace::logit, layer.roles.back().reader = backend::MatrixReader::router;
         add_role(layer, pre, exp_probs_b, part, RoleKind::norm, "exp_probs_b.bias", X, 1, 0, copy);
         add_role(layer, pre, ffn_latent_down, part, RoleKind::matrix, "ffn_latent_down.weight", E, L, 0, copy);
         add_role(layer, pre, ffn_up_exps, part, RoleKind::experts, "ffn_up_exps.weight", L, F, X, window);
@@ -474,10 +476,16 @@ private:
         const bool group = s.width > 1;
         const backend::Slice a = s.slot(act), sum = group ? backend::Slice{s.partial.buffer, s.partial.offset + rows * E} : s.slot(routed_sum);
         const Weight &router = w[ffn_gate_inp], &up = w[ffn_up_exps], &down = w[ffn_down_exps];
-        s.b.matmul(router.operand(), routed, s.slot(router_logits), E, X, rows, s.runs, backend::Dtype::f32);
         const backend::RouteRule rule = c.bias_space == BiasSpace::logit ? backend::RouteRule::sigmoid_logit_bias(w[exp_probs_b].slice(), c.routed_scale, true)
                                                                          : backend::RouteRule::sigmoid(w[exp_probs_b].slice(), c.routed_scale, true);
-        s.b.route_experts(s.slot(router_logits), rows, X, k, rule, s.slot(expert_ids), s.slot(expert_weights));
+        // The scores and the picks are one call, which a device may run as one launch with the same bits (Backend::moe_router).
+        backend::MoeStep route{};
+        route.router = {router.operand(), s.slot(router_logits), X};
+        route.k = k;
+        route.rule = rule;
+        route.ids = s.slot(expert_ids);
+        route.weights = s.slot(expert_weights);
+        s.b.moe_router(route, routed, E, rows, s.runs);
         blocks::report_routes(s, k, s.slot(expert_ids), s.slot(router_logits), X);
         const backend::Backend::Routing routing{s.slot(expert_ids), s.slot(expert_weights), k, X};
         s.b.matmul(w[ffn_latent_down].operand(), routed, s.slot(latent), E, L, rows, s.runs, s.dtype);

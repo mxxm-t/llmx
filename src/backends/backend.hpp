@@ -223,6 +223,8 @@ struct RouteRule {
     }
 };
 
+// What reads a product matrix a role marks (Role::repack): products and the fused steps, or a router whose scores and picks moe_router gives by itself.
+enum class MatrixReader : uint8_t { product, router };
 // The GLU silu_mul applies after its clamps: silu(g) * u, or quick_gelu, MiniMax-M3.1's g * sigmoid(1.702 g) * (u + 1) (docs/MINIMAX.md, The forward pass).
 // softcap is L tanh(g / L) * sigmoid(g) * U tanh(u / U), L the limit and U the up limit, which clamp nothing in this form.
 enum class GluForm : uint8_t { silu, quick_gelu, softcap };
@@ -1419,8 +1421,8 @@ public:
 
     // What adopting a matrix of this quant type and shape keeps resident on this backend: its bytes, and any copy the backend makes of it, so a fit counts it.
     // `repack` is a product matrix its role lets a load repack in place into a kernel's record layout (Role::repack), priced at that layout's bytes, or at its rows and the copy a load keeps beside them.
-    virtual size_t resident_bytes(uint32_t type, size_t nin, size_t rows, size_t bytes, bool repack) const {
-        (void)type; (void)nin; (void)rows; (void)repack;
+    virtual size_t resident_bytes(uint32_t type, size_t nin, size_t rows, size_t bytes, bool repack, MatrixReader reader = MatrixReader::product) const {
+        (void)type; (void)nin; (void)rows; (void)repack; (void)reader;
         return bytes;
     }
     // The bytes alloc takes for a buffer of `bytes` as the device rounds it, so a fit counts what each cache buffer takes; never less for more bytes, since a fit takes the growth of a buffer as a difference.
@@ -1431,7 +1433,7 @@ public:
     virtual void prepare_matrix(WeightView weight, size_t nin, size_t rows) { (void)weight; (void)nin; (void)rows; }
     // Repacks a marked product matrix in place into the layout resident_bytes priced, or keeps the copy it priced beside the rows, once its rows are whole, at once or at the write that completes a streamed upload.
     // Says whether the matrix takes that layout; a repacked matrix takes no later writes.
-    virtual bool repack_matrix(WeightView weight, size_t nin, size_t rows) { (void)weight; (void)nin; (void)rows; return false; }
+    virtual bool repack_matrix(WeightView weight, size_t nin, size_t rows, MatrixReader reader = MatrixReader::product) { (void)weight; (void)nin; (void)rows; (void)reader; return false; }
     // A resident gate and up pair, or the down stack alone with an empty second view. Stacks keep their byte count and a pair changes together.
     virtual bool repack_experts(WeightView, WeightView, size_t, size_t, size_t, size_t) { return false; }
     // The dtype a run's products take on this backend, given before its fit and its build, so a copy only that dtype reads is counted and made for that run alone, and not at all without `copies`.

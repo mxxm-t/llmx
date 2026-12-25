@@ -1948,13 +1948,13 @@ struct CopyPricingDevice : SizedDevice {
         may_copy = copies;
         return copies && copy_bytes;
     }
-    size_t resident_bytes(uint32_t, size_t, size_t, size_t bytes, bool repack) const override { return bytes + (may_copy && repack ? copy_bytes : 0); }
+    size_t resident_bytes(uint32_t, size_t, size_t, size_t bytes, bool repack, backend::MatrixReader) const override { return bytes + (may_copy && repack ? copy_bytes : 0); }
 };
 
 // A device that prices a repacked matrix at its record layout's bytes, 148 for each 144 of the file's, and counts the matrices it priced either way.
 struct RepackPricingDevice : SizedDevice {
     mutable size_t repacked = 0, kept = 0;
-    size_t resident_bytes(uint32_t, size_t, size_t, size_t bytes, bool repack) const override {
+    size_t resident_bytes(uint32_t, size_t, size_t, size_t bytes, bool repack, backend::MatrixReader) const override {
         ++(repack ? repacked : kept);
         return repack ? bytes / 144 * 148 + bytes % 144 : bytes;
     }
@@ -2238,8 +2238,8 @@ void repack_never_shrinks_pass_or_cache() {
             return copies && copy_bytes;
         }
         void set_repack_budget(size_t bytes) override { budget = bytes, used = 0; }
-        size_t resident_bytes(uint32_t, size_t, size_t, size_t bytes, bool repack) const override { return bytes + (may_copy && repack ? copy_bytes : 0); }
-        bool repack_matrix(backend::WeightView, size_t, size_t) override {
+        size_t resident_bytes(uint32_t, size_t, size_t, size_t bytes, bool repack, backend::MatrixReader) const override { return bytes + (may_copy && repack ? copy_bytes : 0); }
+        bool repack_matrix(backend::WeightView, size_t, size_t, backend::MatrixReader) override {
             if (!may_copy || !copy_bytes) return false;
             if (budget != SIZE_MAX && used + copy_bytes > budget) return false;
             used += copy_bytes;
@@ -3344,7 +3344,7 @@ struct PagedDevice : SizedDevice {
         return room > h ? room - h : 0;
     }
     size_t allocation_bytes(size_t bytes) const override { return priced ? taken(bytes) : bytes; }
-    size_t resident_bytes(uint32_t, size_t, size_t, size_t bytes, bool) const override { return allocation_bytes(bytes); }
+    size_t resident_bytes(uint32_t, size_t, size_t, size_t bytes, bool, backend::MatrixReader) const override { return allocation_bytes(bytes); }
     // Room for the CPU's sum scratch, which its first product with an add takes (CpuBackend::matmul_add).
     size_t memory_kept(size_t) const override { return taken(size_t(64) << 10); }
     backend::BufferPtr alloc(size_t bytes, backend::Memory where) override {
@@ -4997,7 +4997,7 @@ void rounded_buffers_fit() {
         // The CPU's own product scratch, which a pass takes, is under one unit here.
         size_t memory_kept(size_t) const override { return size_t(1) << 18; }
         size_t allocation_bytes(size_t bytes) const override { return taken(bytes); }
-        size_t resident_bytes(uint32_t, size_t, size_t, size_t bytes, bool) const override { return taken(bytes); }
+        size_t resident_bytes(uint32_t, size_t, size_t, size_t bytes, bool, backend::MatrixReader) const override { return taken(bytes); }
         backend::BufferPtr charge(backend::BufferPtr b, size_t bytes) {
             const size_t t = taken(bytes);
             if (*live + t > room) throw std::bad_alloc();

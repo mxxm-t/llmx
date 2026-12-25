@@ -3147,6 +3147,7 @@ private:
         struct RepackAsk {
             backend::WeightView op;
             size_t nin, nout, extra;
+            backend::MatrixReader reader;
         };
         std::vector<std::vector<RepackAsk>> repack_asks(n_devices);
         // A failed later adoption must drain while this local cache still owns earlier scale uploads.
@@ -3224,8 +3225,8 @@ private:
             if (role.kind == RoleKind::matrix && role.repack) {
                 const backend::WeightView op = weight.operand();
                 const size_t raw = op.data.buffer ? b.allocation_bytes(op.data.buffer->size()) : 0;
-                const size_t res = op.data.buffer ? b.resident_bytes(op.type, weight.nin, weight.nout, op.data.buffer->size(), true) : 0;
-                repack_asks[device + member].push_back({op, weight.nin, weight.nout, res > raw ? res - raw : 0});
+                const size_t res = op.data.buffer ? b.resident_bytes(op.type, weight.nin, weight.nout, op.data.buffer->size(), true, role.reader) : 0;
+                repack_asks[device + member].push_back({op, weight.nin, weight.nout, res > raw ? res - raw : 0, role.reader});
             }
             return weight;
         };
@@ -3297,7 +3298,7 @@ private:
             for (const RepackAsk& a : asks) {
                 std::pair<size_t, size_t>& n = repacked[d];
                 ++n.first;
-                n.second += devices_[d]->b->repack_matrix(a.op, a.nin, a.nout);
+                n.second += devices_[d]->b->repack_matrix(a.op, a.nin, a.nout, a.reader);
             }
         }
         // The windows are allocated with the weights, so a pass never fails for want of one.

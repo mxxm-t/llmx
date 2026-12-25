@@ -3043,6 +3043,56 @@ void load_registers_after(const Fixture& f) {
     }
 }
 
+// Devices whose registration serves them alone each give their own: a frame has every device's or none, and its handle's end drops them all.
+// One that comes once a frame was registered is refused and counted, as is one that serves its whole kind where another kind came first.
+void a_registrar_a_device(const Fixture& f) {
+    std::atomic<int> live{0}, made{0};
+    std::atomic<bool> refuse{false};
+    const auto of = [&](bool second) {
+        return [&, second](void* memory, size_t) -> std::shared_ptr<void> {
+            if (second && refuse) return nullptr;
+            ++live, ++made;
+            return std::shared_ptr<void>(memory, [&live](void*) { --live; });
+        };
+    };
+    {
+        Tier t(kBytes, kExperts, 0, [] { return std::optional<size_t>(2 * frame()); }, reads());
+        t.add_layer(kExperts, 2, kStride, {0, 1}, {});
+        int a = 0, b = 0, late = 0;
+        const std::type_info& kind = typeid(int);
+        require(t.registrar(kind, of(false), &a) && t.registrar(kind, of(true), &b) && t.registrar(kind, of(true), &b), "two devices of a kind did not both become registrars");
+        warm_from(f, t, 0, 7);
+        require(answered(t, 1).pinned == 1 && made == 2 && live == 2, "a frame was not registered once by each device");
+        refuse = true;
+        warm_from(f, t, 0, 8);
+        require(answered(t, 2).refused == 1 && live == 2, "a frame one device refused kept another's registration");
+        require(!t.registrar(kind, of(false), &late) && t.counts().other_kind == 1, "a device that came after a frame was registered was not refused and counted");
+        require(!t.registrar(typeid(float), of(false)) && t.counts().other_kind == 2, "a device of another kind was not refused and counted");
+        require(t.registrar(kind, of(false), &a) && t.counts().unstarted == 0, "a registrar that asked again was refused");
+    }
+    require(live == 0, "a tier went without its frames' registrations");
+}
+
+// A ring takes no layer whose stacks are not whole 16-byte units, since a pull copies such units.
+void odd_stacks_are_refused(const Fixture& f) {
+    BackDevice dev;
+    for (const size_t odd : {size_t(0), size_t(1), size_t(15)}) {
+        const size_t stride[3] = {4096, 4096, 8192 - odd};
+        Ring ring(dev, Ring::kHalf, kStride);
+        backend::ExpertSlots c;
+        backend::BufferPtr dst[3];
+        c.slots = 2, c.n_expert = kExperts;
+        for (int i = 0; i < 3; ++i) dst[i] = static_cast<backend::Backend&>(dev).alloc(2 * stride[i]), c.stack[i].dst = dst[i].get(), c.stack[i].host = f.bytes.data() + f.at(0, i), c.stack[i].stride = stride[i];
+        bool threw = false;
+        try {
+            (void)ring.stacks(c, "", [](size_t, const backend::ExpertSlots::Stack&, size_t) {});
+        } catch (const std::runtime_error&) {
+            threw = true;
+        }
+        require(threw == (odd != 0), "a stack of " + std::to_string(stride[2]) + " bytes was " + (threw ? "refused" : "taken"));
+    }
+}
+
 // A leaver offered no frame is counted by its cause: every frame's expert is needed more, or the frame that would have done is held by a wave; and where the devices refuse every frame the pulls keep what they read.
 void leaver_causes(const Fixture& f) {
     std::vector<double> need(kExperts, 0.0);
@@ -6293,6 +6343,8 @@ int main(int argc, char** argv) {
         overlapped_waves_evict(f);
         leaver_takes_registered_frame(f);
         late_failed_copy_back(f);
+        a_registrar_a_device(f);
+        odd_stacks_are_refused(f);
         one_copy(f);
         load_registers_after(f);
         leaver_causes(f);

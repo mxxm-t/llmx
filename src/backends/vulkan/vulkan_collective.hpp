@@ -117,7 +117,7 @@ inline VkBufferMemoryBarrier VulkanBackend::external_ownership_barrier(Buffer& b
     mb.srcAccessMask = acquire ? 0 : VK_ACCESS_TRANSFER_WRITE_BIT;
     mb.dstAccessMask = acquire ? VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_SHADER_READ_BIT : 0;
     // A buffer concurrent over two families (Device::share) names no family of its own in a transfer, and host memory every member imports has no owner to pass, so its barrier names none.
-    const uint32_t own = dev_->receive_family == UINT32_MAX && !dev_->exchange_host ? dev_->queue_family : VK_QUEUE_FAMILY_IGNORED;
+    const uint32_t own = !dev_->shares() && !dev_->exchange_host ? dev_->queue_family : VK_QUEUE_FAMILY_IGNORED;
     const uint32_t peer = dev_->exchange_host ? VK_QUEUE_FAMILY_IGNORED : VK_QUEUE_FAMILY_FOREIGN_EXT;
     mb.srcQueueFamilyIndex = acquire ? peer : own;
     mb.dstQueueFamilyIndex = acquire ? own : peer;

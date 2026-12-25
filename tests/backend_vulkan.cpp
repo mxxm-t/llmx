@@ -1,5 +1,6 @@
 // Vulkan storage, submission and kernel checks against CPU or independent references; coverage and bounds are in docs/TESTS.md.
 // Exits 77 when no supported device opens, which CTest reports as skipped.
+#include <atomic>
 #include <algorithm>
 #include <cctype>
 #include <chrono>
@@ -5019,6 +5020,29 @@ size_t check_ops(backend::Backend& vk) {
 }
 }  // namespace vkvision
 
+// The copies back alone, then on a backend that has made none yet, beside another backend of the device that makes and frees memory all the while, as a second model's load does.
+// A copy that touched memory made after such a free would wait behind the very pull that waits for it (docs/VULKAN.md, The copy queue).
+void check_reply_need(backend::Backend& b) {
+    const auto need = [](bool ok, const std::string& what) { if (!ok) throw std::runtime_error(what); };
+    const bool saves = !backend::vulkan_slot_saves(b).empty();
+    moe::check_reply_need(b, matrix, need, "backend-vulkan", saves, [&] { return backend::vulkan_hold_saves(b); });
+    if (!saves) return;
+    const backend::BackendPtr fresh = backend::make_vulkan_backend(g_device, false), other = backend::make_vulkan_backend(g_device, false);
+    std::atomic<bool> stop{false};
+    std::atomic<size_t> made{0};
+    std::thread churn([&] {
+        while (!stop) other->alloc(size_t(8) << 20), ++made;
+    });
+    try {
+        moe::check_reply_need(*fresh, matrix, need, "backend-vulkan beside freed memory", true, [&] { return backend::vulkan_hold_saves(*fresh); });
+    } catch (...) {
+        stop = true, churn.join();
+        throw;
+    }
+    stop = true, churn.join();
+    std::cout << "backend-vulkan: copies back beside " << made << " buffers of another backend made and freed\n";
+}
+
 // Matrix precision checks use unquantized double products and the selected activation policy's bound (docs/TESTS.md).
 // Block outliers expose the quantization step, and F32/BF16 cases also hold decode-column identity.
 size_t check_activation_precision(backend::Backend& vk, backend::Dtype dtype) {
@@ -7109,6 +7133,8 @@ int main(int argc, char** argv) {
             moe::check_reply_need(*b, matrix, [](bool ok, const std::string& what) { if (!ok) throw std::runtime_error(what); }, "backend-vulkan");
             expert_net::check(*b, "backend-vulkan", matrix);
             expert_net::check_sets(*b, *backend::make_vulkan_backend(g_device), "backend-vulkan", matrix);
+            check_reply_need(*b);
+            std::cout << "backend-vulkan: slots copied back to host memory beside the work: " << (backend::vulkan_slot_saves(*b).empty() ? "skipped, no expert cache, no second queue or no import of host memory" : backend::vulkan_slot_saves(*b)) << "\n";
             moe::check_pool_fault(*b, matrix, [](bool ok, const std::string& what) { if (!ok) throw std::runtime_error(what); }, "backend-vulkan");
             std::cout << "backend-vulkan: " << check_pool_steps(*b) << " values of steps routed over a pool of 1100 slots, with the kernels of a pool of the layer's own and the bits of every expert on the device\n";
             std::cout << "backend-vulkan: " << check_wave_twins(*b) << " expert cache steps whose waves equal the host reference wave word for word\n";
@@ -7160,6 +7186,8 @@ int main(int argc, char** argv) {
         moe::check_reply_need(*b, matrix, [](bool ok, const std::string& what) { if (!ok) throw std::runtime_error(what); }, "backend-vulkan");
         expert_net::check(*b, "backend-vulkan", matrix);
         expert_net::check_sets(*b, *backend::make_vulkan_backend(g_device), "backend-vulkan", matrix);
+        check_reply_need(*b);
+        std::cout << "backend-vulkan: slots copied back to host memory beside the work: " << (backend::vulkan_slot_saves(*b).empty() ? "skipped, no expert cache, no second queue or no import of host memory" : backend::vulkan_slot_saves(*b)) << "\n";
         moe::check_pool_fault(*b, matrix, [](bool ok, const std::string& what) { if (!ok) throw std::runtime_error(what); }, "backend-vulkan");
         std::cout << "backend-vulkan: " << check_pool_steps(*b) << " values of steps routed over a pool of 1100 slots, with the kernels of a pool of the layer's own and the bits of every expert on the device\n";
         std::cout << "backend-vulkan: " << check_wave_twins(*b) << " expert cache steps whose waves equal the host reference wave word for word\n";

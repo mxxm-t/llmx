@@ -47,6 +47,12 @@ std::map<std::string, size_t> vulkan_take_launches(Backend& backend);
 const gpu_plan::Row* vulkan_row_at(gpu_plan::Op op, uint8_t rule);
 const char* vulkan_kernel_name(uint16_t kernel);
 
+// What copies expert slots back beside this backend's work, and the read by which a pull sees that they ended (hold_reads); empty for a device with no queue for them or no expert cache.
+std::string vulkan_slot_saves(Backend& backend);
+
+// Holds the copies of expert slots queued from here on, and the words behind them, until the handle goes: the tests' witness that a pull waits for them; null where nothing copies slots back.
+std::shared_ptr<void> vulkan_hold_saves(Backend& backend);
+
 // Has a test's collective abort its next batch of tagged sums as a member's timeout does, so the peers' receivers spin to their bound and the sums go by fences from then on.
 // False for a collective whose sums go by fences, and while a batch is open.
 bool vulkan_abort_tagged(Collective& sum);

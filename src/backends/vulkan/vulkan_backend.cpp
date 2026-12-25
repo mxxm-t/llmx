@@ -211,7 +211,7 @@ public:
             check(fn.vkCreateQueryPool(d.device, &qp, nullptr, &busy_pool_), "vkCreateQueryPool");
         }
         probe_memory();
-        if (d.copy_queue) {
+        if (d.sums_beside()) {
             pi.queueFamilyIndex = d.copy_family;
             check(fn.vkCreateCommandPool(d.device, &pi, nullptr, &copy_pool_), "vkCreateCommandPool");
             ci.commandPool = copy_pool_;
@@ -228,8 +228,13 @@ public:
         Device& d = *dev_;
         if (submitter_) submitter_->drain();
         hold_release();
-        // The ring's reader waits on this backend's tickets, so it ends before the device is idle and the queue goes.
+        // The ring's reader waits on this backend's tickets, so it ends before the device is idle and the queue goes, and not before the copies back that write its words have (drain).
+        try {
+            if (expert_ring_) expert_ring_->drain();
+        } catch (const std::exception&) {
+        }
         expert_ring_.reset();
+        saves_.reset();
         d.fn.vkDeviceWaitIdle(d.device);
         dev_->watch(nullptr);
         dev_->free_graves();
@@ -543,7 +548,7 @@ public:
         uint32_t release_seq = 0;
 
         // The queue's call alone; it touches nothing of the backend but the device's queue and a held queue's release word.
-        VkResult queue(const Device& d) const {
+        VkResult queue(Device& d) const {
             if (release) release->store(release_seq);
             std::vector<uint64_t> values(signal.size(), peer_value);
             values[0] = ticket;
@@ -564,7 +569,9 @@ public:
             si.waitSemaphoreCount = (uint32_t)waits.size();
             si.pWaitSemaphores = waits.data();
             si.pWaitDstStageMask = stages.data();
-            return d.fn.vkQueueSubmit(beside ? d.copy_queue : d.queue, 1, &si, VK_NULL_HANDLE);
+            if (!beside) return d.fn.vkQueueSubmit(d.queue, 1, &si, VK_NULL_HANDLE);
+            const std::lock_guard<std::mutex> lock(d.copy_queue_m);
+            return d.fn.vkQueueSubmit(d.copy_queue, 1, &si, VK_NULL_HANDLE);
         }
     };
 
@@ -639,8 +646,7 @@ public:
         span(dst, dst_off, bytes);
         span(src, src_off, bytes);
         if (!bytes) return;
-        VkBufferMemoryBarrier release = external_ownership_barrier(dst_b, dst_off, bytes, false);
-        if (dev_->receive_family == UINT32_MAX && !dev_->exchange_host) release.srcQueueFamilyIndex = dev_->copy_family;
+        const VkBufferMemoryBarrier release = external_ownership_barrier(dst_b, dst_off, bytes, false);
         if (!copy_open_) {
             copies_done(copy_ring_value_[copy_index_]);
             VkCommandBuffer cmd = copy_ring_[copy_index_];
@@ -653,22 +659,6 @@ public:
             copy_open_ = true;
         }
         VkCommandBuffer cmd = copy_ring_[copy_index_];
-        if (dev_->copy_family != dev_->queue_family && dev_->receive_family == UINT32_MAX && std::none_of(handed_.begin(), handed_.end(), [&](const VkBufferMemoryBarrier& h) { return h.buffer == src.handle() && h.offset == src_off && h.size == bytes; })) {
-            // Another family's queue reads the source only once this queue has released the range to it, and gives it back with the copies (wait_copies).
-            VkBufferMemoryBarrier hand{};
-            hand.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
-            hand.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
-            hand.srcQueueFamilyIndex = dev_->queue_family;
-            hand.dstQueueFamilyIndex = dev_->copy_family;
-            hand.buffer = src.handle();
-            hand.offset = src_off;
-            hand.size = bytes;
-            dev_->fn.vkCmdPipelineBarrier(open(), VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 1, &hand, 0, nullptr);
-            hand.srcAccessMask = 0;
-            hand.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-            dev_->fn.vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 1, &hand, 0, nullptr);
-            handed_.push_back(hand);
-        }
         const VkBufferCopy region{src_off, dst_off, bytes};
         dev_->fn.vkCmdCopyBuffer(cmd, src.handle(), dst.handle(), 1, &region);
         dev_->fn.vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 1, &release, 0, nullptr);
@@ -680,14 +670,6 @@ public:
         s.beside = true;
         s.cmd = copy_ring_[copy_index_];
         s.ticket = copy_value_ + 1;
-        for (VkBufferMemoryBarrier back : handed_) {
-            std::swap(back.srcQueueFamilyIndex, back.dstQueueFamilyIndex);
-            back.srcAccessMask = 0;
-            back.dstAccessMask = 0;
-            dev_->fn.vkCmdPipelineBarrier(s.cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 1, &back, 0, nullptr);
-            given_back_.push_back({s.ticket, back});
-        }
-        handed_.clear();
         check(dev_->fn.vkEndCommandBuffer(s.cmd), "vkEndCommandBuffer");
         copy_open_ = false;
         copy_value_ = s.ticket;
@@ -699,12 +681,10 @@ public:
         copy_index_ = (copy_index_ + 1) % kCopyRing;
         return s;
     }
-    // Copies recorded and never prepared, after a failed sum, given up with the ranges handed over for them; the members have drained, so no queue still reads either.
+    // Copies recorded and never prepared, after a failed sum, given up; the members have drained, so no queue still reads either.
     void copies_abandon() noexcept {
         if (copy_open_) (void)dev_->fn.vkResetCommandBuffer(copy_ring_[copy_index_], 0);
         copy_open_ = false;
-        handed_.clear();
-        given_back_.clear();
     }
     // On the submitter's thread: a copy submission's call made, or failed, when the copy timeline is moved past it so nothing waits on it forever.
     void copy_made(const Submission& s, bool queued) noexcept {
@@ -731,17 +711,6 @@ public:
         if (!value) return;
         waits_.push_back(copy_timeline_);
         wait_values_.push_back(value);
-        std::vector<VkBufferMemoryBarrier> back;
-        for (auto it = given_back_.begin(); it != given_back_.end();)
-            if (it->first <= value) {
-                back.push_back(it->second);
-                back.back().dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
-                it = given_back_.erase(it);
-            } else {
-                ++it;
-            }
-        if (!back.empty())
-            dev_->fn.vkCmdPipelineBarrier(open(), VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, u32(back.size()), back.data(), 0, nullptr);
     }
     // The host waits until the copies up to `value` have run; a copy the submitter has yet to call is waited for there first.
     void copies_done(uint64_t value) noexcept {
@@ -2302,7 +2271,16 @@ public:
         return dev_->device_clock && dev_->uncached_memory && dev_->props.limits.minStorageBufferOffsetAlignment <= ExpertRing::kAlign * sizeof(uint32_t) && hold_reads();
     }
     size_t slot_stack_limit() const override { return dev_->props.limits.maxStorageBufferRange; }
-    void ready_frames(const ExpertSlots& c) override { ExpertRing::of(expert_ring_, *this, c, "vulkan: "); }
+    void ready_frames(const ExpertSlots& c) override;
+    std::shared_ptr<void> pin_frame(void* memory, size_t bytes) override;
+    bool queue_expert_slots(const ExpertSlots& c, const uint32_t* slots, uint8_t* const* dst, const ExpertShape* const* shapes, size_t n, Ticket after) override;
+    bool ticket_expert_slots(const Buffer& words, size_t at, uint64_t value) override;
+    void wait_expert_slots() override;
+    bool copies_failed() override;
+    bool copies_back(const ExpertSlots& c) const;
+    std::string slot_saves();
+    std::shared_ptr<void> hold_saves();
+    class SaveQueue;
     void cached_step(const MoeStep& m, Slice h, Slice y, size_t nin, size_t rows, RowRuns runs, Dtype dtype);
     void expert_lend(const ExpertSlots& c, const ExpertLend& d) override;
     void keep_experts(const ExpertSlots& c, const ExpertLend& d);
@@ -2623,8 +2601,6 @@ private:
     VkSemaphore timeline_ = VK_NULL_HANDLE;
     // Four copy submissions a layer, so a ring this deep lets the recording thread run 64 layers ahead of the copies before it waits for one.
     static constexpr uint32_t kCopyRing = 256;
-    std::vector<VkBufferMemoryBarrier> handed_;                         // sources released to another copy family for the open copies
-    std::vector<std::pair<uint64_t, VkBufferMemoryBarrier>> given_back_;  // those its submitted copies give back, by copy ticket
     VkCommandPool copy_pool_ = VK_NULL_HANDLE;    // the copy queue's, where the device has one (copy_beside)
     VkCommandBuffer copy_ring_[kCopyRing] = {};
     bool copy_reset_[kCopyRing] = {};             // reset since the slot's last recording
@@ -2714,6 +2690,8 @@ private:
     size_t step_fell_[(size_t)StepFall::kKinds] = {};   // the steps moe_step:0 held and each kind sent to the base's ops since take_kernel_paths last read them
     size_t launched_[K_COUNT * kVariants] = {};   // launches of each build, id times kVariants plus the variant, since take_launches last read them
     gpu_plan::RuleId rule_ = 0;   // the rule the current dispatches launch under (Ruled)
+    std::vector<const ExpertTier*> saved_tiers_;   // the tiers whose frames this device registers (ready_frames)
+    std::shared_ptr<SaveQueue> saves_;   // the copies of slots back into the tier's frames, once a load has a tiered layer whose frames this device imports (ready_frames)
     std::unique_ptr<ExpertRing> expert_ring_;
     static constexpr int kRingWaitMs = 2000;   // the longest a pull's hold waits for the reader, below the kernel driver's job timeout
     // The scratch buffers in one order, what passes of widths `w` grow each to, and the bytes the device takes for a buffer at the units probe_memory read.
@@ -2760,6 +2738,7 @@ private:
 #include "backends/vulkan/vulkan_dispatch.hpp"
 #include "backends/vulkan/vulkan_twins.hpp"
 #include "backends/vulkan/vulkan_matmul.hpp"
+#include "backends/vulkan/vulkan_saves.hpp"
 #include "backends/vulkan/vulkan_moe.hpp"
 #include "backends/vulkan/vulkan_attention.hpp"
 #include "backends/vulkan/vulkan_collective.hpp"
@@ -2821,6 +2800,9 @@ const char* vulkan_kernel_name(uint16_t kernel) {
     const auto at = names.find(kernel);
     return at == names.end() ? nullptr : at->second.c_str();
 }
+
+std::shared_ptr<void> vulkan_hold_saves(Backend& backend) { return dynamic_cast<VulkanBackend&>(backend).hold_saves(); }
+std::string vulkan_slot_saves(Backend& backend) { return dynamic_cast<VulkanBackend&>(backend).slot_saves(); }
 
 bool vulkan_abort_tagged(Collective& sum) {
     auto* v = dynamic_cast<VulkanCollective*>(&sum);

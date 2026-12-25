@@ -8,6 +8,7 @@
 #include <memory>
 #include <new>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 #include "backends/kv_storage.hpp"
 #include "backends/vulkan/vulkan_device.hpp"
@@ -98,8 +99,8 @@ public:
         if (!bytes) return;   // an empty allocation has no address and no object
         VkBufferCreateInfo bi{};
         bi.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-        // Whole words, so a 32-bit view can reach a byte-sized tensor's last bytes (a Q8_0 or Q6_K tensor with an odd block count ends two bytes into a word).
-        bi.size = (bytes + 3) & ~size_t(3);
+        // Whole units of 16 bytes, so a 32-bit view can reach a byte-sized tensor's last bytes (a Q8_0 or Q6_K tensor with an odd block count ends two bytes into a word) and a 16-byte one an expert's (copy_beside).
+        bi.size = (bytes + 15) & ~size_t(15);
         bi.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
                    VK_BUFFER_USAGE_TRANSFER_DST_BIT;
         dev_->share(bi);
@@ -263,6 +264,8 @@ public:
     bool host_visible() const { return mapped_ != nullptr; }
 
 private:
+    friend class CopyQueueBuffer;   // alone frees ahead of the work's tickets
+    void free_now() noexcept { dev_->free_unheld(std::exchange(buffer_, VK_NULL_HANDLE), std::exchange(memory_, VK_NULL_HANDLE), std::exchange(mapped_, nullptr) != nullptr); }
     // A buffer whose construction failed, which no op has named.
     void release() noexcept { dev_->free_buffer(buffer_, memory_, mapped_ != nullptr); }
 
@@ -272,6 +275,21 @@ private:
     VkDeviceMemory memory_ = VK_NULL_HANDLE;
     void* mapped_ = nullptr;
     std::list<Device::Grave> grave_{1};   // where a drop holds the objects, made with them (Device::bury)
+};
+
+// Memory that only submissions on the copy queue name, made as a VulkanBuffer is and freed with this object, which goes once the last of them has ended.
+// It is no Buffer, so no op of the work takes it and `alloc`, whose zeros the open work writes, cannot give one.
+class CopyQueueBuffer final {
+public:
+    template <class... Args> explicit CopyQueueBuffer(Args&&... args) : own_(std::forward<Args>(args)...) {}
+    ~CopyQueueBuffer() { own_.free_now(); }
+    CopyQueueBuffer(const CopyQueueBuffer&) = delete;
+    CopyQueueBuffer& operator=(const CopyQueueBuffer&) = delete;
+    VkBuffer handle() const { return own_.handle(); }
+    size_t size() const { return own_.size(); }
+
+private:
+    VulkanBuffer own_;
 };
 
 const VulkanBuffer& as_vulkan(const Buffer& b) {

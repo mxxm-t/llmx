@@ -177,6 +177,14 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** the landing gates of a server change.
 - **Gotchas:** it stands on the branch fix/disk-wait-tests, whose waits its tests use.
 
+### An expert that leaves its card is copied back on Vulkan too (2026-12-25, branch evict26/vk-back on train/20261225, PR 2322)
+
+**Goal:** an expert a wave takes off a Vulkan card goes back into its frame of the host's tier, as on ROCm on Linux, so a later pull does not read it from the disk.
+**Done:** each card imports the tier's frames and copies on a second queue; the pull waits on the device for a word behind the copies (`docs/src/backends-vulkan.md`, Copy back). Every tier of a backend registers, a frame imported twice keeps the other entry, a free waits out a close, and no copy can wait behind an unmap that waits for its pull.
+**Measured:** on a Radeon VII under Windows, whose transfer queue copies, `frame_import` and `saved_tiers` pass 20 of 20 runs in a row at an earlier head (2026-12-25). The whole of `vulkan-lifetime` passes on Mesa's software device under the Khronos validation layer with synchronization validation and gives no message; a test layer outside the tree shows that device with a second queue and 64 lanes. Validation found one fault, now repaired: the copies that ready the queue all wrote the same bytes with no order between them. No tok/s yet.
+**Left:** the same checks and `backend-vulkan --routing`, whose pulls wait for copies back, on an MI50, tok/s before and after on DeepSeek-V4.1-Flash, and a tensor group's sums on Vulkan, whose buffers are now shared between queue families.
+**Gotchas:** no hosted runner has a device with a second queue, so those checks run by hand on an MI50. The gain, 13% fewer disk reads, is calculated, not measured. A Radeon VII under Windows keeps no expert cache, so it cannot show the gain. An early version of this branch freed a buffer from `alloc` ahead of the work's tickets, whose zeros the open work still wrote, and 1 of its 4 runs on the Radeon VII ended in a driver reset; only `CopyQueueBuffer`, which no op takes, can be freed so now.
+
 ### A dropped Vulkan buffer never goes while work still uses it (2026-12-25, branch evict26/vk-bury on train/20261225)
 
 **Goal:** `Device::bury` freed a dropped buffer at once when its list could not grow for want of host memory, though queued work still named the buffer.

@@ -17,6 +17,8 @@
 #include <thread>
 #include <stdexcept>
 #include <new>
+#include <type_traits>
+#include <utility>
 
 namespace {
 thread_local int allocation_countdown = -1;
@@ -71,6 +73,13 @@ struct VulkanLifetimeTest {
             if (b.kernels_[id][v].pipeline && attention_paired_build(id, v) == paired) return true;
         return false;
     }
+    // A queue for copies back of its own, or null where the device has none beside the work's or imports no host memory.
+    static auto saves(VulkanBackend& b) {
+        const Device& d = *b.dev_;
+        return !d.copy_queue || !d.host_pointer_props ? nullptr : std::make_unique<VulkanBackend::SaveQueue>(b, b.timeline_, d.copy_engines ? nullptr : &b.kernel(K_COPY_BESIDE));
+    }
+    // The same queue as the backend's own, the one vulkan_hold_saves holds; not for a backend that is given tiers, whose first makes it (ready_frames).
+    static auto own_saves(VulkanBackend& b) { return b.saves_ = saves(b); }
     static bool submits_apart(VulkanBackend& b) { return b.submitter_ != nullptr; }
     static Ticket last(VulkanBackend& b) { return b.tickets_.last(); }
     // Whether a binding names the argument arena of a ring slot other than the one recording.
@@ -1150,8 +1159,8 @@ struct CollectiveCalls {
         for (size_t s = 0; s < submitted.size(); ++s) for (const auto& e : submitted[s].events) {
             auto& p = state[e.payload];
             const auto dv = backend::VulkanLifetimeTest::device(*members[submitted[s].member]);
-            // A device with a receive family has buffers concurrent over its families and names no family of its own in a transfer.
-            const uint32_t local = dv->receive_family == UINT32_MAX ? dv->queue_family : VK_QUEUE_FAMILY_IGNORED;
+            // A device with queues of several families has buffers concurrent over them and names no family of its own in a transfer.
+            const uint32_t local = dv->shares() ? VK_QUEUE_FAMILY_IGNORED : dv->queue_family;
             if (e.op == Op::write) {
                 if (p.reader != SIZE_MAX && !ordered(p.reader, s)) return fail("overwrite precedes prior consumer", e.payload, s);
                 p.write = e; p.writer = s; p.release = p.acquired = SIZE_MAX;
@@ -1375,6 +1384,140 @@ int lent_checks() {
     b.sync();
     const bool ok = recorded && submitted && arrived && std::memcmp(out->host_ptr(), next.data(), n) == 0;
     std::cout << "lent_queue refused_record=" << recorded << " refused_submit=" << submitted << " arrived=" << arrived << (ok ? " PASS\n" : " FAIL\n");
+    return ok ? 0 : 1;
+}
+
+// Only memory of the copy queue frees ahead of the work's tickets, and no op takes such memory for a buffer.
+template <class T, class = void> struct FreesNow : std::false_type {};
+template <class T> struct FreesNow<T, std::void_t<decltype(std::declval<T&>().free_now())>> : std::true_type {};
+static_assert(!FreesNow<backend::VulkanBuffer>::value && !std::is_base_of_v<backend::Buffer, backend::CopyQueueBuffer>);
+
+// A frame's import goes with its handle, once the copy into it has ended and though the work's queue still records, since the frame's memory goes back next.
+// With each allocation of a registration failing in turn, none is left entered and the thread does not wait for itself.
+std::atomic<int> imports_freed{0};
+PFN_vkFreeMemory import_free = nullptr;
+VKAPI_ATTR void VKAPI_CALL count_import_free(VkDevice d, VkDeviceMemory m, const VkAllocationCallbacks* a) {
+    ++imports_freed;
+    import_free(d, m, a);
+}
+int import_checks() {
+    auto base = backend::make_vulkan_backend(0);
+    auto& b = dynamic_cast<backend::VulkanBackend&>(*base);
+    const auto dev = backend::VulkanLifetimeTest::device(b);
+    const auto saves = backend::VulkanLifetimeTest::own_saves(b);
+    if (!saves) {
+        std::cout << "frame_import: skipped, no queue beside the work's or no import of host memory\n";
+        return 0;
+    }
+    const size_t bytes = std::max<size_t>(65536, dev->host_import_align);
+    core::HostPages pages(2 * bytes);
+    uint8_t* const frame = pages.data() + (bytes - (uintptr_t)pages.data() % bytes) % bytes;
+    std::vector<uint8_t> src(bytes);
+    for (size_t i = 0; i < bytes; ++i) src[i] = uint8_t(i * 7 + 3);
+    const auto from = b.adopt(src.data(), bytes);
+    const auto other = b.alloc(bytes, backend::Memory::device);
+    b.sync();
+    int refused = 0;
+    bool clean = true, whole = false;
+    for (int n = 1; n < 64 && !whole; ++n) {
+        std::shared_ptr<void> pin;
+        allocation_countdown = n;
+        try { pin = saves->pin(frame, bytes); } catch (const std::bad_alloc&) {}
+        allocation_countdown = -1;
+        whole = pin != nullptr;
+        refused += !whole;
+        clean = clean && (saves->place(frame).frame != nullptr) == whole;
+    }
+    clean = clean && whole && refused && !saves->place(frame).frame;
+    // Two imports of one memory: either may go first, and the copies find the frame until both have gone.
+    bool twice = true;
+    for (int first = 0; first < 2; ++first) {
+        std::shared_ptr<void> two[2] = {saves->pin(frame, bytes), saves->pin(frame, bytes)};
+        two[first].reset();
+        twice = twice && two[!first] && saves->place(frame).frame == two[!first].get();
+        two[!first].reset();
+        twice = twice && !saves->place(frame).frame;
+    }
+    std::shared_ptr<void> pin = saves->pin(frame, bytes);
+    const auto to = saves->place(frame);
+    auto gate = backend::vulkan_hold_saves(b);
+    const bool sent = to.frame && saves->copy({{dynamic_cast<const backend::VulkanBuffer&>(*from).handle(), to.frame, 0, to.off, bytes}}, 0);
+    b.copy(*other, 0, *from, 0, bytes);   // open on the work's queue, whose tickets a dropped buffer waits for
+    import_free = dev->fn.vkFreeMemory;
+    imports_freed = 0;
+    dev->fn.vkFreeMemory = count_import_free;
+    std::atomic<bool> gone{false};
+    std::thread drop([&] { pin.reset(); gone = true; });
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    const bool waited = !gone && !imports_freed;
+    // Nor does it go while a tagged batch's close holds the frees.
+    dev->hold_frees(true);
+    gate.reset();
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    const bool held = !gone && !imports_freed;
+    dev->hold_frees(false);
+    drop.join();
+    const bool freed = imports_freed == 1;
+    dev->fn.vkFreeMemory = import_free;
+    const bool arrived = std::memcmp(frame, src.data(), bytes) == 0;
+    b.sync();
+    const bool ok = clean && twice && sent && waited && held && freed && arrived;
+    std::cout << "frame_import refused=" << refused << " clean=" << clean << " twice=" << twice << " sent=" << sent << " waited=" << waited << " held=" << held << " freed=" << freed << " arrived=" << arrived << (ok ? " PASS\n" : " FAIL\n");
+    return ok ? 0 : 1;
+}
+
+// Every tier a backend is given registers its frames through it, two at once as with a drafter's model beside the target's, and one after they have ended.
+// A copy into a frame imported since its wave is refused, and one into a frame from before it arrives.
+int tier_checks() {
+    auto base = backend::make_vulkan_backend(0);
+    auto& b = dynamic_cast<backend::VulkanBackend&>(*base);
+    if (!backend::VulkanLifetimeTest::saves(b)) {
+        std::cout << "saved_tiers: skipped, no queue beside the work's or no import of host memory\n";
+        return 0;
+    }
+    const size_t stride = 4096;
+    std::vector<uint8_t> src(2 * stride);
+    for (size_t i = 0; i < src.size(); ++i) src[i] = uint8_t(i * 7 + i / stride + 3);
+    backend::BufferPtr stack[3];
+    backend::ExpertSlots c;
+    c.slots = 2, c.n_expert = 8;
+    for (int i = 0; i < 3; ++i) {
+        stack[i] = b.adopt(src.data(), src.size());
+        c.stack[i].dst = stack[i].get(), c.stack[i].host = src.data(), c.stack[i].stride = stride;
+    }
+    b.sync();
+    format::ReadQueue reads;
+    const backend::ExpertShape shape = c.shape();
+    const size_t frame = backend::ExpertTier::whole_pages(shape.end);
+    // A tier the device registers for takes no registrar of another kind.
+    const auto takes = [&](backend::ExpertTier& t) {
+        c.tier = &t, c.tier_layer = t.add_layer(c.n_expert, c.slots, shape, {0, 1}, {});
+        b.ready_frames(c);
+        return !t.registrar(typeid(int), [](void*, size_t) { return std::shared_ptr<void>(); });
+    };
+    const auto tier = [&] { return std::make_unique<backend::ExpertTier>(frame, 2, 0, [frame] { return std::optional<size_t>(2 * frame); }, reads); };
+    int registered = 0;
+    {
+        const auto target = tier(), drafter = tier();
+        registered += takes(*target), registered += takes(*drafter);
+    }
+    const auto later = tier();
+    registered += takes(*later);
+    const size_t bytes = std::max(frame, b.device()->host_import_align);
+    core::HostPages pages(2 * bytes);
+    uint8_t* to = pages.data() + (bytes - (uintptr_t)pages.data() % bytes) % bytes;
+    const std::shared_ptr<void> pin = b.pin_frame(to, bytes);
+    const uint32_t slot = 1;
+    const backend::ExpertShape* const of = &shape;
+    const bool refused = pin && !b.queue_expert_slots(c, &slot, &to, &of, 1, b.last_ticket());
+    b.copy(*stack[0], 0, *stack[1], 0, stride);
+    const backend::Ticket wave = b.submit();
+    b.wait(wave);
+    bool arrived = pin && b.queue_expert_slots(c, &slot, &to, &of, 1, wave);
+    if (arrived) b.wait_expert_slots();
+    for (size_t i = 0; i < 3; ++i) arrived = arrived && std::memcmp(to + shape.at[i], src.data() + stride, stride) == 0;
+    const bool ok = registered == 3 && refused && arrived;
+    std::cout << "saved_tiers registered=" << registered << " refused=" << refused << " arrived=" << arrived << (ok ? " PASS\n" : " FAIL\n");
     return ok ? 0 : 1;
 }
 
@@ -2029,6 +2172,17 @@ int queue_plan_checks() {
                       backend::queue_candidates({fam(VK_QUEUE_TRANSFER_BIT)}).empty();
     std::cout << "queue plan candidates" << (cand ? " PASS\n" : " FAIL\n");
     failures += !cand;
+    // The queue for copies beside the work: engines first, then the work's family, then the other compute family, past a receiver's queue there.
+    const auto many = [&](VkQueueFlags f, uint32_t n) { VkQueueFamilyProperties p = fam(f); p.queueCount = n; return p; };
+    const auto copies = [&](const std::vector<VkQueueFamilyProperties>& f, uint32_t work, uint32_t receive, uint32_t family, uint32_t index, bool engines) {
+        const backend::CopyQueue q = backend::choose_copy_queue(f, work, receive);
+        return q.family == family && (family == UINT32_MAX || (q.index == index && q.engines == engines));
+    };
+    const std::vector<VkQueueFamilyProperties> mi50 = {many(g, 1), many(c, 4), many(VK_QUEUE_SPARSE_BINDING_BIT, 1)}, engines = {many(g, 1), many(c, 4), many(VK_QUEUE_TRANSFER_BIT, 1)};
+    const bool copy = copies(mi50, 0, UINT32_MAX, 1, 0, false) && copies(mi50, 0, 1, 1, 1, false) && copies(mi50, 1, UINT32_MAX, 1, 1, false) && copies(mi50, 1, 0, 1, 1, false) &&
+                      copies(engines, 0, 1, 2, 0, true) && copies({many(g, 1), many(c, 1)}, 0, 1, UINT32_MAX, 0, false) && copies({many(g, 1)}, 0, UINT32_MAX, UINT32_MAX, 0, false);
+    std::cout << "copy queue choice" << (copy ? " PASS\n" : " FAIL\n");
+    failures += !copy;
     return failures;
 }
 
@@ -2955,7 +3109,7 @@ int main(int argc, char** argv) {
         }
         if (argc == 2 && std::string(argv[1]) == "--queue") {
             const int failures = queue_checks() + queue_plan_device_checks() + dictionary_checks() + kernel_checks() + query_checks(false) + query_checks(true) + padded_refresh_checks() +
-                                 loader_weight_checks() + scratch_copy_checks() + hold_checks() + hold_timing_checks(0) + collective_checks() + lent_checks() + wait_beside_recording() + args_slot_checks() + unordered_checks() + tile_split_cap_checks() + tile_split_deep_checks();
+                                 loader_weight_checks() + scratch_copy_checks() + hold_checks() + hold_timing_checks(0) + collective_checks() + lent_checks() + import_checks() + tier_checks() + wait_beside_recording() + args_slot_checks() + unordered_checks() + tile_split_cap_checks() + tile_split_deep_checks();
             return failures ? 1 : 0;
         }
         if (argc != 1) return 2;

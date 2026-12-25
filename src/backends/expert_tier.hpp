@@ -756,7 +756,8 @@ public:
                 if (const uint32_t from = pairs[2 * p + 1] & ~kInSlot; stays && from < slot.size() && slot[from].layer == layer && slot[from].expert == e) unseat(slot[from]), slot[from].expert = kNoExpert;
                 Slot& S = slot[s];
                 unseat(S);
-                if (backs && S.expert != kNoExpert) taken_.push_back({p, S.layer, S.expert});
+                if (S.expert != kNoExpert && backs) taken_.push_back({p, S.layer, S.expert});
+                else if (S.expert != kNoExpert) counts_.uncopied += !layers_[S.layer].frame[S.expert];
                 S.layer = layer, S.expert = e;
                 if (S.wiped > wave.serial) S.expert = kNoExpert, S.passed = true;
                 if (S.moved > wave.serial) stays ? ++counts_.stayed_moved : (++L.moved_pulls, ++counts_.moved_pulls);
@@ -968,26 +969,27 @@ public:
     format::ReadQueue& reads() const { return reads_; }
     // A registration of a frame's whole bytes for the devices, or null where a device cannot read them in place (Backend::pin_frame).
     using Pin = std::function<std::shared_ptr<void>(void*, size_t)>;
-    // The tier's registrar, asked at each cached step by a device whose pull reads frames in place: the first, of `kind`, gives `make` once, and the tier's thread registers every frame through it for every device of that kind.
-    // Whether the asking device's pulls read the frames in place; a device of another kind is refused and counted (Counts::other_kind), and copies through the ring.
+    // Whether the asking device's copies and pulls use the frames in place: the first to ask gives its kind and `make`, by which the tier's thread registers every frame, for every device of the kind or for `device` alone.
+    // One of another kind, or a further `device` once a frame was registered, is refused and counted (Counts::other_kind).
     template <class Make>
-    bool registrar(const std::type_info& kind, Make&& make) {
-        if (const std::type_info* k = kind_.load(std::memory_order_acquire)) return *k == kind || refuse();
+    bool registrar(const std::type_info& kind, Make&& make, const void* device = nullptr) {
+        if (const std::type_info* k = kind_.load(std::memory_order_acquire); k && (!device || *k != kind)) return *k == kind || refuse();
         try {
             std::call_once(beside_, [this] {
                 if (!thread_.joinable()) thread_ = std::thread([this] { work(); });
             });
             std::lock_guard<std::mutex> lock(m_);
-            if (!kind_.load(std::memory_order_relaxed)) {
-                registrar_ = Pin(std::forward<Make>(make));
-                kind_.store(&kind, std::memory_order_release);
-                done_.notify_one();
-            }
+            const std::type_info* const k = kind_.load(std::memory_order_relaxed);
+            if (k && (*k != kind || !device)) return *k == kind || refuse();
+            if (std::any_of(registrars_.begin(), registrars_.end(), [&](const Registrar& r) { return r.device == device; })) return true;
+            if (registering_) return refuse();
+            registrars_.push_back({device, Pin(std::forward<Make>(make))});
+            if (!k) kind_.store(&kind, std::memory_order_release), done_.notify_one();
         } catch (const std::exception&) {
             unstarted_.fetch_add(1, std::memory_order_relaxed);
             return false;
         }
-        return *kind_.load(std::memory_order_acquire) == kind || refuse();
+        return true;
     }
     // A host wait for a wave's copies back (ExpertRing::settle), counted as done or, where the wait threw and proved nothing, as stranding its frames.
     void settled(bool ok) {
@@ -1529,6 +1531,7 @@ public:
         uint64_t unregistered = 0, ruled = 0, busy = 0, outranked = 0, unneeded = 0;
         uint64_t stranded = 0;    // host waits for copies back that threw: their frames stay pinned and filling, never read or given back, as the copies may still land
         uint64_t back_syncs = 0;  // host waits for copies back where no ticket proved them done: a failure, a drain, a half released without its tag
+        uint64_t uncopied = 0;             // experts with no frame that a wave of a device that copies nothing back took off their card
         uint64_t unstarted = 0;            // the steps whose registrar threw starting, which read no frame in place (registrar)
         uint64_t other_kind = 0;           // the steps of a device of another kind than the registrar's, which read no frame in place (registrar)
         uint64_t short_lends = 0;     // open layers that found fewer slots to borrow than they asked for
@@ -1558,7 +1561,7 @@ public:
         c.held_ns += at.ns - held_from_.ns, c.held_disk_ns += at.disk - held_from_.disk;
         for (size_t f = 0; f < slot_.size(); ++f) {
             const Frame& F = slot_[f];
-            c.used += F.used, c.asking += registrar_ && f >= sweep_ && unseen(f);
+            c.used += F.used, c.asking += !registrars_.empty() && f >= sweep_ && unseen(f);
             c.seated += F.used && !F.filling && layers_[F.layer].since[F.expert] != kOff;
         }
         if (c.moved_pulls)
@@ -1736,10 +1739,14 @@ private:
     struct Span {
         uint64_t ns = 0, disk = 0;
     };
-    // What a registered frame's handle keeps: the tier's memory, and the device's registration, which goes first.
+    // What a registered frame's handle keeps: the tier's memory, and each registrar's registration, which go first.
     struct Kept {
         std::shared_ptr<core::HostPages> pages;
-        std::shared_ptr<void> device;
+        std::vector<std::shared_ptr<void>> devices;
+    };
+    struct Registrar {
+        const void* device;   // the one device `make` registers for, or null where it serves every device of its kind
+        Pin make;
     };
     struct Pinning {
         std::shared_ptr<void> handle;
@@ -2629,7 +2636,7 @@ private:
     bool unseen(size_t f) const { return slot_[f].used && !slot_[f].filling && state_[f].load(std::memory_order_relaxed) == Pinned::unknown && !pin_[f].going; }
     // Under the lock: asks the thread beside the reader to register frame f once, if a device reads frames in place and nothing was asked of it since its commit.
     void ask(size_t f) noexcept {
-        if (!registrar_ || state_[f].load(std::memory_order_relaxed) != Pinned::unknown || pin_[f].going) return;
+        if (registrars_.empty() || state_[f].load(std::memory_order_relaxed) != Pinned::unknown || pin_[f].going) return;
         state_[f].store(Pinned::asking, std::memory_order_relaxed);
         ++asking_;
         queue(f);
@@ -2652,7 +2659,7 @@ private:
     void work() {
         std::unique_lock<std::mutex> lock(m_);
         for (;;) {
-            done_.wait(lock, [&] { return stop_ || queued_ || leaving() || (registrar_ && sweep_ < slot_.size()); });
+            done_.wait(lock, [&] { return stop_ || queued_ || leaving() || (!registrars_.empty() && sweep_ < slot_.size()); });
             if (leaving()) {
                 give(lock);
                 continue;
@@ -2671,10 +2678,15 @@ private:
             }
             std::shared_ptr<void> handle;
             if (!stop_ && !pin_[f].going) {
+                registering_ = true;
                 lock.unlock();
                 const auto t0 = std::chrono::steady_clock::now();
                 try {
-                    if (std::shared_ptr<void> made = registrar_(at(f), frame_)) handle = std::make_shared<Kept>(Kept{pages_, std::move(made)});
+                    const auto kept = std::make_shared<Kept>(Kept{pages_, {}});
+                    for (const Registrar& r : registrars_)
+                        if (std::shared_ptr<void> made = r.make(at(f), frame_)) kept->devices.push_back(std::move(made));
+                        else break;
+                    if (kept->devices.size() == registrars_.size()) handle = kept;
                 } catch (const std::exception&) {
                 }
                 const std::chrono::duration<double, std::milli> took = std::chrono::steady_clock::now() - t0;
@@ -3208,8 +3220,9 @@ private:
     std::vector<size_t> work_;                     // a ring of the frames thread_ is to register, queued_ of them from head_
     std::vector<size_t> gone_, giving_, giving_bare_;  // the frames a shrink let go that thread_ has not taken, those it gives back, and refresh's own, let go unregistered
     size_t head_ = 0, queued_ = 0, asking_ = 0, sweep_ = 0;  // sweep_: the next frame thread_ looks at with nothing queued
-    Pin registrar_;                               // the first in-place device's registration, which every registration uses (registrar)
-    std::atomic<const std::type_info*> kind_{nullptr};  // that device's kind, set once registrar_ is
+    std::vector<Registrar> registrars_;           // the first in-place device's, and those of the devices that register for themselves (registrar)
+    bool registering_ = false;                    // a frame was registered, so registrars_ stays as it is and is read without the lock
+    std::atomic<const std::type_info*> kind_{nullptr};  // their kind, set once the first is there
     std::atomic<uint64_t> other_kind_{0};         // the steps of a device of another kind that asked, refused
     std::atomic<uint64_t> unstarted_{0};          // the steps whose registrar could not start its thread or keep `make`, which read no frame in place
     std::condition_variable done_;                // work for thread_

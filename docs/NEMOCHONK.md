@@ -146,7 +146,7 @@ python -X utf8 tools/nemochonk_convert.py compare OURS.gguf THEIRS.gguf
 - The licence, languages and tags of the checkpoint's `README.md` and the repository `--base-model` names go into the `general.*` keys of the text file and the `mmproj`.
 - The suite's `nemochonk-convert` component runs it on a tiny checkpoint ([TESTS](TESTS.md)).
 - A file is published only after llmx matches the reference on that file.
-  Nano's own file (59.90 GB, sha256 `b8c86a67...`) passes the five rows of section 7 on the CPU at F32: every top-1 agrees at 709 positions, and the largest window NLL error is 3.3e-7 against 0.02 (docs/STATUS.md, Mistral 5 converter test and docs).
+  Nano's own file (59.90 GB, sha256 `b8c86a67...`) passes the five rows of section 7 on the CPU at F32: every top-1 agrees at 709 positions, and the largest window NLL error is 3.3e-7 against 0.02 (docs/STATUS-2026-12.md, Mistral 5 converter test and docs).
   Flash's own six shards hold the 1374 text tensors of the one-file conversion that passed those rows (section 9) byte for byte, and their metadata differs in the `general.*` licence, language, tag and source keys and the `split.*` keys alone, so the rows were not run again on the shards.
 
 ### The vision tower

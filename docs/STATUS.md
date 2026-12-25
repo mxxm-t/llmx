@@ -43,6 +43,7 @@ The records, each change's block as it landed or was measured and each landing s
 | Native server wave submission synchronization | Done |
 | Server consistency tool: fresh phases and matched cache selection | Done (main `83b943a`, seven hosted jobs passed) |
 | Perf `bench` command                     | Done     |
+| Host copies on Windows with ROCm (`launch_copy`) | Done; kernels make every copy the backend holds there, so a chat back from host memory answers as before |
 | Written files never replace the files they are made from (`format::OutputFile`) | Done; `quantize`, `dequantize`, `route-profile` and `llmx-drafter-pack` refuse such an output by file identity |
 | CPU backend optimization                 | Done     |
 | Early backend weight-type refusal and per-layer stream fallback | Done (main `737e082`, six hosted jobs passed) |
@@ -139,6 +140,11 @@ The records, each change's block as it landed or was measured and each landing s
 | Grid barriers end at a deadline instead of hanging | Gated, lands by fast-forward (block "Grid barriers end at a deadline" in [STATUS-2026-12](STATUS-2026-12.md)) |
 | `moe`'s five-frame check holds in every order of a step's reads (issue 2345) | Done, tests only: main's check failed in 10 of 50 runs on an MI50, as it asked that the forecast's reads came before the step's own. The repaired one passed 100 of 100 there under ROCm, half of them beside 8 busy processes and over the programs of main and of PR 2292. The whole component passed 3 of 3 under ROCm and 3 of 3 under Vulkan with PR 2292's programs, and once on the CPU with a build of this change; `expert-tier`, whose new case forces the three orders, `docs` and `dead-code` pass. The change lands by fast-forward |
 | The server tests' harness refuses a failed request and an empty comparison (issue 2488) | Done, tests only: `collect` returned a failed request's tokens without a look at its end and `same` took two replies without a token as equal, so a prompt that failed in both arms passed; `server-passes-cpu` plants both |
+| Heavy tests compiled in a group: the pilot | Done: four tests that share the runtime and the server harness compile as `tests/group_drafting.cpp`, 178 to 186 CPU seconds in place of 614 to 665 (record in [STATUS-2026-12](STATUS-2026-12.md)) |
+| `cuda-sass` on four targets side by side | Done: 212 to 248 s in place of 724 s; no hosted job builds the CUDA kernels, so it is run by hand (record in [STATUS-2026-12](STATUS-2026-12.md)) |
+| The linked check behind the environment's compile cache | Done: 310 s in place of 831 s with the cache filled (record in [STATUS-2026-12](STATUS-2026-12.md)) |
+| Mistral 5 converter: hosted check, shards, licence keys | Done: component `nemochonk-convert` (record in [STATUS-2026-12](STATUS-2026-12.md)); the 16k rows are open (issue 2041) |
+| The experts in device slots against the model's file (issue 2286) | Done: `llmx-model-logits` with a SLOTS table; `load-progress` plants a changed byte (record in [STATUS-2026-12](STATUS-2026-12.md)) |
 | `--cpu-moe` slots in free card memory (issues 2071, 2072) | Ready to stack on fix/cpu-moe-auto-slots, PR 2078 (block below) |
 
 `Done` denotes implemented and validated functionality in this release tree.
@@ -154,17 +160,6 @@ passes at `b266650` and `9511a4a` cover those smaller releases.
 See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
-
-### fix/vulkan-sum-late: a Vulkan tensor group's sum held up by freed memory (issue 2487)
-
-- Goal: a tagged sum between two cards never waits for its own batch.
-- Done: the cause, on two MI50s at tensor width 2. The recording thread freed a buffer between a member's main submission and its receivers'; amdgpu made that unmap wait for the main submission, the receivers waited for a page table update behind the unmap, and the main submission waited for the receivers until the bound of a second. Keeping unmaps out of that gap from outside the program took the suite's tensor-split on 5303765d1 from 13 of 14 rounds given up to 14 of 14 passed. The close now holds frees and command buffer resets on its members until the receivers are submitted, and `vulkan-sum` does each in the gap on purpose.
-- Measured (2026-12-24, two MI50s, Vulkan, tensor width 2, against 5303765d1): the suite's tensor-split passes 15 of 15 rounds where the head passed none, tiny qwen35 gives the right rows in 15 of 15 against 2, no unmap followed by a map stands between a main submission and its receivers' in 32170 logged pairs, and the DeepSeek golden is right in 60 of 60 rounds.
-  Qwen3-0.6B Q8_0 served, medians of 10 rounds in tok/s, head to branch: one user, prompt 6339 to 6347 and reply 280.4 to 278.6; eight users, prompt 7926 to 7905 and reply 672.6 to 670.9, inside the rounds' spread, with equal text.
-- Left: a buffer whose construction fails still frees without the hold (issue 2497).
-- Gotchas: a longer bound cures nothing here, since the wait ends only when the main stream gives up. A command buffer is reset only through `Device::reset` where a close may stand, since the driver frees memory in it. The stall needs memory mapped inside the receivers' own queue call, which RADV does in the first call on a queue, so a test of it needs devices opened anew: on used ones the same free passes. Its late route must keep every receiver behind the gated main submission, as a close does, since amdgpu holds a user of imported memory behind those already submitted.
-- Two tensor groups of two cards gave up in the first batch of the first group (tiny hybrid F32, four MI50s, Vulkan: 7 of 14 runs right with the hold alone, 13 of 13 on 5303765d1), since `tagged_sum` listed its batch as open only after the adds into the residual, one of which can end the first chunk and submit the senders alone.
-  It now lists the batch before them, and `vulkan-sum` holds that at each count of dispatches of a first chunk.
 
 ### Expert places while replies run (2026-12-24, branch spark15/overlay on offload part 1, issue 1214)
 
@@ -240,64 +235,12 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   All five texts then run at 9.19 tok/s on main and 8.98 with the ranking and the net in the prompt, one run each, and at 4.53 and 5.08 in the reply, so the gain of the ranking and the net together in a reply needs no profile; the ranking alone, with neither file, is level with main (Experts ranked by what the running requests pick, below).
   The version 1 profile was not run with the ranking.
   The replay's new prompts above each start on a server just loaded, so their gain in the prompt holds for a first request alone (issue 2357).
-- **Left:** the same figures on one card, and the landing with them.
-  Two checks run once for the whole offload wave (PRs 2287, 2335 and 2292), at its stacked head and not for each PR.
+- **Left:** the same figures on one card.
+- **Checked once for the whole offload wave** (PRs 2287, 2335 and 2292), at its stacked heads and not for each PR: the Radeon VII at 2c3a266a3 and byte identity against main at ab159cf66 pass, both in the record of land-20261225 ([STATUS-2026-12](STATUS-2026-12.md)).
   The Radeon VII under Windows runs CTest `backend-vulkan`, then `llmx-backend-vulkan-test --deepseek4` and `--routing`.
   Byte identity against main runs on the CPU and on one MI50 with Qwen3-0.6B Q8_0 and Qwen3.6-35B-A3B Q4_K_M: `llmx-model-logits` over 160 tokens, whose three captures hold every logit, and the ids of 64 greedy tokens, the second model also with `--cpu-moe --expert-cache 6G`, the path the wave changes; DeepSeek's own ids come from the table.
   After them raw texts, a 16k prompt, four chats and the server with four requests. A recording of 70 new texts, long ones and seven kinds of chats among them, is prepared for the limits frozen on 23 December.
 - **Gotchas:** a tensor group refuses the file at the load. The net reads the rows its history's prompts ran while the request kept its row of picks, so a prefix another request ran is not in its counts, nor are the replies between. A chat's next message takes its counts over where no other request has had their row since; else it has an empty set, and the net reads the rows it runs again and the new ones, as the figures above for new rows alone do. A reply read again after a pause ends its history as a prompt but is not asked again: a request keeps its first answer (`RowRun::answered`), while its picks count again as they do without the net.
-
-### Heavy tests compiled in a group: the pilot (2026-12-24, branch ci/test-group-drafting on main e0b9b4593)
-
-- **Goal:** a whole build compiles the runtime and the server harness once for several tests in place of once per test, with every test still a program and a CTest of its own (docs/TESTS.md, Tests compiled in a group).
-- **Done:** `reply-end`, `slice-parity`, `draft-policy-parity` and `spec` compile as `tests/group_drafting.cpp`, and `tests/group_main.cpp` is the entry of each program.
-  The four targets built alone with g++ 14.2 at -O3 and no compile cache, compile and link, two rounds:
-
-  | | One by one | Group |
-  |---|---|---|
-  | CPU seconds | 614 and 665 | 186 and 178 |
-  | Largest compile | 2485 MB | 2552 MB |
-  | CPU seconds, UBSan | 988 | 288 |
-  | Largest compile, UBSan | 3327 MB | 3407 MB |
-
-  The four CTests pass from the group's programs built with g++ 14.2, MSVC and AMD clang 22.
-  A whole CPU and Vulkan build from an empty compile cache, six compiles at a time on a shared build machine, one run each, took 8254 CPU seconds and 1953 s before and 7436 and 1485 s with the group, with the same 119 programs and 135 CTests.
-  The four targets alone account for about 460 of those 818 CPU seconds; the rest is the machine's other load.
-- **Left:** the hosted run.
-  More groups follow only on these figures: 5 more tests that take in the scheduler and 12 that take in the model runtime meet the rules by reading.
-- **Gotchas:** a program of the group holds all four tests' code, 5.4 MB in place of 3.9 to 5.0 MB.
-  A change to one of the four tests compiles the group, about 180 CPU seconds in place of 140 to 179 for the test alone.
-  Under UBSan the group stays 3 percent below the 3.5 GB a compile may take, so a fifth test does not go into it.
-
-### cuda-sass reads four targets side by side (2026-12-24, branch test/cuda-sass-side-by-side on main e0b9b4593)
-
-- **Goal:** the CUDA build's longest check, the CTest `cuda-sass`, takes minutes less without checking less.
-- **Done:** the checks of each target run in a process of its own, four at a time, in the order they had, and CTest counts the test as four processors.
-  On the fatbins of the eight default targets, on a shared build machine, one run took 723.8 s before and two took 211.7 and 247.7 s after, with 663 user CPU seconds before and 676 and 774 after.
-  All 113 output lines are equal, and so are both failing cases, a target the fatbins lack and one target whose 16-byte stores lost their system scope.
-  With cuobjdump's text read line by line one run took 193.2 s against 714.1 s before, and its job peaked at 10.1 GB against 3.6 GB, below the 11.9 GB the kernel compile of the same job took.
-- **Left:** nothing. No hosted job builds the CUDA kernels, so no hosted run covers this test.
-
-### The linked check compiles through the environment's launcher (2026-12-24, branch ci/linked-check-launcher on main e0b9b4593)
-
-- **Goal:** `tests/dead_code.py --linked` on a tree whose sources a compile cache has seen does not compile them again.
-- **Done:** the launchers `CMAKE_CXX_COMPILER_LAUNCHER` names run behind the check's own, which used to replace them.
-  On a shared build machine at 6 jobs the check took 831 s and 3818 CPU seconds without a cache, 888 s and 3832 with an empty one and 310 s and 716 with that one filled, one run each, with the same 33 listed findings.
-- **Left:** nothing. A change to a header most sources include still compiles them all.
-
-### Host copies on Windows with ROCm (2026-12-24, branch wincopy1/host-copies on main c2bd01709, issue 2417)
-
-- **Goal:** a conversation that comes back from host memory on Windows with ROCm answers as it would have on the card.
-- **Done:** on Windows kernels make every copy the backend holds, in both directions, since HIP there starts its own copy before the stream's wait for the host ring's word is met ([GPU backends](src/backends-gpu.md#copies-behind-work)).
-- **Measured (2026-12-24, one Radeon AI PRO R9700, `serve`, five chats in a pool of 4096 tokens, 25 greedy answers, one run each):** texts equal to those of a pool that holds every chat were 16 of 25 on main and 25 of 25 at 010d19931 for Qwen3-0.6B Q8_0, and 13 and 25 of 25 for Qwen3-8B Q8_0.
-  The kernel's release at its end and the pieces of an overlapping copy came after that run.
-- **Measured (2026-12-24, one MI50 on Linux, `serve`, Qwen3-8B Q8_0, f16 cache, five chats in a pool of 12288 tokens, 25 greedy answers, 3 rounds alternated, main 762c95821 beside 54d1ce41f):** every text equal to main's first round, 25 of 25 in each round of both, with 57 put-backs an arm; replies 62.0 -> 62.0 tok/s, a put-back chat's first token 622 -> 622 ms and a new chat's 4451 -> 4468 ms at the median.
-- **Checked:** at 54d1ce41f `backend-rocm` passes whole on one MI50, and the suite there passes every component it runs but `docs`, whose one finding, a long changelog line, is repaired.
-  The head differs from 54d1ce41f in one comment of `backend.hpp`, in how `gpu-core host-ring` counts its two streams, and in what main brought: files an output may not replace, which touch no copy, kernel or placement.
-  `gpu-core host-ring` fails without the repair and passes with it.
-  The CUDA build with `cuda-driver` and `cuda-sass` passes at 1209a82e3, the same change on main 1d5f25340.
-- **Left:** on the R9700: `backend-rocm` whole beside main, `plain_copies`, `handoffs` and a layer split's text on two cards, the same chats, and the cost in reply speed and put-back time, also of a reply beside a chat that comes back; the hosted run.
-- **Gotchas:** the three copies `collective_core.hpp` hands to HIP itself are safe on Windows only while tensor groups are refused there. The three copies of the grid guards go through `launch_copy` too (`guard_copy`, issue 2507); only the first, at load before the groups are known, is HIP's own, and it is waited for at once. CUDA on Windows is read, not measured.
 
 ### DeepSeek offload: what the tree has left (2026-12-22, on main with the tree)
 
@@ -329,6 +272,7 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Done:** step 1: `Collective::gave_up` is true for good on the CPU's stand-in, ROCm, CUDA and Vulkan, `Model::sums_lost` compares it where rows are read or kept, and the scheduler ends the active requests with an error; a history kept before its last slice is done stays unchecked, with its copies, until that slice is done, and no pass waits for it; `server-passes-cpu`, `gpu-core`, `backend-rocm` and `backend-vulkan` plant it.
   - `given_up_then_cancelled` cancels from inside the planted sum: its cancel from another thread came too late 12 times in 12 on the hosted Intel macOS runner, and its sums lay before the first whole block, where no history is kept.
 - **Left:** step 2 (active requests read again from row 0 without an error), step 3 (what is left of copies in host memory and on disk) and step 4 (the group joined anew).
+  Reply speed lost on Vulkan tensor groups with the stack that holds step 1, cause open (issue 2502): one user on four cards 202.3 -> 197.2 tok/s and 8 users on two cards 670.3 -> 654.4 tok/s, in the record of land-20261225 ([STATUS-2026-12](STATUS-2026-12.md)).
 - **Gotchas:** room taken from a history whose slice is still queued waits for that slice, as on main (`Model::reset`); the kernels still write the fault word `fault_[0]`, which nothing reads.
 
 ### Experts ranked by what the running requests pick (2026-12-22, issue 2223, PR 2287)
@@ -479,26 +423,6 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Gates:** on a CPU build machine, with a build of a8656e858 (`llmx 0.3.0+ga8656e858a8d`), which differs from the landing commit in this record and in `tools/nemochonk_convert.py` and `tools/pixtral_vision_reference.py` printing their help before they import numpy and torch: CTest `ctest-cpu` passes 103 of 103 and every CPU suite component passes; greedy ids and the last 16 logits equal main 17a123622's in 20 of 20 CPU cells (Qwen3-0.6B Q8_0 and Qwen3.5-0.8B Q4_K_M, 600- and 2000-token and short prompts, 4 and 3 threads, f32); and `docs` and `dead-code` pass.
   The change touches no device code and no CPU kernel, so no device gate or timing round runs; the Flash file's HF gate is the table above.
   The change lands by fast-forward.
-
-### Mistral 5 converter test and docs (2026-12-24, branch test/nemochonk-convert on main e0b9b4593)
-
-- **Goal:** a hosted check of `tools/nemochonk_convert.py`, whose files llmx's own GGUF repositories of Mistral 5 Nano and Flash are to be made from.
-- **Done:** component `nemochonk-convert` ([TESTS](TESTS.md)) converts a tiny checkpoint of each fixture and holds 163 and 162 tensors to the checkpoint's values; swapped expert nibbles, Householder rows left head first and an F32 sigmoid each fail it. [NEMOCHONK](NEMOCHONK.md), section 8, gives the commands, what the file changes and why the derived vectors differ from ggml-org's by 1 ulp.
-  `--shard-gb` writes the text file over shards and `--base-model` with the checkpoint's `README.md` fills the licence and source keys; the component converts each fixture both ways and llmx's logits from the shards equal the single file's.
-  The converter reads the layer pattern itself and needs only `tests/spec_decode.py` beside it; it took the pattern reader from the test's fixture before, so a copy without the fixtures failed at import and the test shared that code with what it checks.
-  Nano's own file (`NemoChonk-Nano-95B-A7B-Preview-MXFP4_BF16.gguf`, 59,897,384,000 bytes, sha256 `b8c86a67183bf3a334c9403bc3a84ba41fb255dcd762325b946823549bab9692`) is held to the file reference on the CPU, 2026-12-25: llmx-route-probe of a build of f90b149ce (`llmx 0.3.0+gf90b149ced4e numerics 109689192e24bdca`, sha256 `01b46ec509533eff4a588cba62a538ee030461717c4730d6c8e6e543c707d2e2`; route probe `61c3917aaf7b0c8ffe9a4ad431d8dc933006c0a30328f78fec44fb99016f2da1`), the reference following its picks at the frozen `MARGIN_ULPS` of 304, on the ids and at the bounds of the rows on ggml-org's file (block "Mistral 5 Nano" below):
-
-  | row | positions | max logit error | max target NLL error | window NLL error / bound / headroom | mean NLL, reference / llmx | top-1 | picks followed / beyond | largest router score deviation |
-  |---|---|---|---|---|---|---|---|---|
-  | raw-capital | [0, 13) | 1.39e-5 | 2.11e-6 | 3.31e-7 / 0.02 / 60500x | 2.520977 / 2.520977 | 13 of 13 | 0 / 0 | 80 ulps |
-  | raw-digits | [0, 27) | 3.36e-5 | 3.64e-6 | 7.69e-8 / 0.02 / 260000x | 3.836980 / 3.836980 | 27 of 27 | 0 / 0 | 212 ulps |
-  | chat-math | [0, 29) | 2.48e-5 | 7.71e-6 | 3.64e-10 / 0.02 / 55000000x | 6.968482 / 6.968482 | 29 of 29 | 0 / 0 | 192 ulps |
-  | wiki-128 | [0, 128) | 1.55e-5 | 4.67e-6 | 1.64e-7 / 0.02 / 122000x | 2.307694 / 2.307694 | 128 of 128 | 0 / 0 | 260 ulps |
-  | wiki-2304 | [1792, 2304) | 8.96e-5 | 9.72e-6 | 5.01e-8 / 0.02 / 399000x | 1.827504 / 1.827504 | 512 of 512 | 1 / 0 | 3.15e-4 (17896 ulps) |
-
-  Every row passes with top-5 overlap 5 at every position; `wiki-2304` follows one pick, first at position 890, and its largest deviation comes after it and changed no other pick, as on ggml-org's file.
-  Not run on these files: any device and the 16k rows (issue 2041); images wait for the text model to take image rows, which it refuses today.
-- **Left:** the suite and the hosted run at the head that lands.
 
 ### Mistral 5 Nano (2026-12-18, branch feat/mistral5-nano on main f2a961323)
 

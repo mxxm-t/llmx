@@ -210,7 +210,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - Exact Vulkan tiled prompt attention reads prompts 2.1x faster on the R9700 at 16k depth ([tuning](docs/DEVICE-TUNING.md)).
 
 ### Fixed
-- Two AMD cards sharing a model on Vulkan no longer stall a second and give a wrong or failed answer ([buffers](docs/src/backends-vulkan.md#dropped-buffers)).
+- `--tensor-width` on Vulkan is no longer silently wrong, as in Linux nightlies since 15 December ([buffers](docs/src/backends-vulkan.md#dropped-buffers)).
 - On macOS a context and host memory for experts are fitted to the memory that is free, which was unknown there ([host memory](docs/src/core-host_memory.md)).
 - `--drafter` without `--kv-tokens` no longer refuses to start where a shorter context leaves room ([drafts](docs/SPECULATIVE.md)).
 - A Qwen 3.5 to 3.8 request with an image no longer fails beside a DFlash, DFlash2 or DSpine draft file ([drafts](docs/SPECULATIVE.md)).

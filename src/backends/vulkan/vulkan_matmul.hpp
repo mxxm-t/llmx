@@ -756,7 +756,6 @@ inline void VulkanBackend::routed_call(const std::vector<const Projection*>& liv
     const size_t touched = std::min(distinct, entries);
     const bool narrow = integer && (per_expert == SIZE_MAX || entries <= per_expert * touched);
     // MXFP4's float tile has a 16-column build whose outputs are the 64-column build's bits, for calls whose entries average one of its runs an expert or less.
-    // It takes the height the 64-column grouping would give, since the tile's rows decide which sums are wide.
     const bool float_narrow = tile && !integer && !matrix && entries <= kNarrowCols * touched &&
                               float_tile_kernel(false, dtype, type, dev_->f16_inputs, true) == K_MATMUL_TILE_MXFP4_NARROW;
     const RowPlan plan = row_plan(type, nin, dtype);
@@ -820,13 +819,12 @@ inline void VulkanBackend::routed_call(const std::vector<const Projection*>& liv
         record_matrix_path(i8 ? MatrixPath::block_int8 : MatrixPath::block_int16);
     } else {
         for (const Projection* pr : live) {
-            const size_t height_tiles = float_narrow ? (entries + 63) / 64 + touched : tiles;
-            const uint32_t height = float_tile_rows_for(dev_->caps, dev_->profile, type, pr->rows, height_tiles, nin);
+            const uint32_t height = float_narrow ? kNarrowFloatRows : float_tile_rows_for(dev_->caps, dev_->profile, type, pr->rows, tiles, nin);
             const uint32_t pc[11] = {u32(nin), u32(pr->rows), u32(xcols), type, 0, u32(per), order0, u32(nin), u32(max_tiles), u32(nin), pr->weight.scale_shift};
             const KernelId kernel = float_tile_kernel(height == kTileRowsTall, dtype, type, dev_->f16_inputs, float_narrow);
             dispatch(kernel,
                      {bind(pr->out), bind(pr->weight.data), weight_floats(pr->weight, lookup_grid(type, bind(pr->weight.data))), bind(X), bind(pr->weight.data), tab},
-                     pc, sizeof(pc), groups(pr->rows, float_narrow ? kNarrowFloatRows : height), u32(max_tiles), height == kTileRowsSmall ? 1 : 0, {entries * pr->rows});
+                     pc, sizeof(pc), groups(pr->rows, height), u32(max_tiles), height == kTileRowsSmall ? 1 : 0, {entries * pr->rows});
             record_matrix_path(is_f16_input_tile(kernel) ? MatrixPath::f16 : dtype == Dtype::bf16 ? MatrixPath::bf16 : MatrixPath::f32);
         }
     }

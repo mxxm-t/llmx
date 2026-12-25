@@ -152,6 +152,12 @@ shared uint xrange[XPR][TILE_COLS];
 bool wide_row(uint e) {
     return e < 65u || e > 188u;
 }
+// The exponent fields a nonzero input may have beside a row whose scales not summed wide lie in [lo, hi]; a row without one, lo above hi, allows any.
+void mxfp4_input_bounds(uint lo, uint hi, out uint xlo, out uint xhi) {
+    xlo = lo >= 129u ? 0u : 129u - lo;
+    xhi = hi == 0u ? 255u : 378u - hi;
+}
+bool mxfp4_wide_input(uint least, uint greatest, uint xlo, uint xhi) { return least <= greatest && (least < xlo || greatest > xhi); }
 // The four bytes from byte offset `shift / 8` of two adjacent words; a shift of 0 takes `lo` whole.
 uint funnel(uint lo, uint hi, uint shift) {
     return (lo >> shift) | ((hi << 1u) << (31u - shift));
@@ -674,27 +680,28 @@ void main() {
         barrier();
     }
 #ifdef LLMX_MXFP4
-    // wrange[0] and wrange[1] gather the least and greatest scale of the tile's rows not summed wide over its part, since shared scalars of their own would shift the tiles off the alignment their wide reads need.
-    // A nonzero input needs the wide sum when its exponent field lies below xlo or above xhi, so a thread's least and greatest exponent decide for all its inputs.
-    if (tid == 0u) { wrange[0] = 256u; wrange[1] = 0u; }
+    // An output needs the wide sum when its own row holds a wide scale, or when its column holds a nonzero input whose exponent field lies outside what the row's least and greatest scale allow.
+    // The other rows of the tile do not count, so an output's bits do not follow the tile's height; every thread of a row read its scales, so each holds the row's record.
+    wrange[wrow] = wflag << 18u | wlo << 9u | whi;
+    xrange[xseg][xcol] = xelo << 9u | xehi;
     barrier();
-    if (wlo <= whi) { atomicMin(wrange[0], wlo); atomicMax(wrange[1], whi); }
-    barrier();
-    uint xlo = wrange[0] >= 129u ? 0u : 129u - wrange[0];
-    uint xhi = wrange[1] == 0u ? 255u : 378u - wrange[1];
-    uint xflag = xelo <= xehi && (xelo < xlo || xehi > xhi) ? 1u : 0u;
-    barrier();
-    // Each output needs a wide sum if any block flagged its weight row or activation column; every thread of a row read its scales, so each holds the row's flag.
-    wrange[wrow] = 0u;
-    barrier();
-    if (wflag != 0u) wrange[wrow] = 1u;
-    xrange[xseg][xcol] = xflag;
-    barrier();
-    uint wide_rows[MROWS], wide_cols[CPT];
-    for (uint i = 0u; i < MROWS; ++i) wide_rows[i] = wrange[tr * MROWS + i];
+    uint cols[CPT];
     for (uint j = 0u; j < CPT; ++j) {
-        wide_cols[j] = 0u;
-        for (uint segment = 0u; segment < XPR; ++segment) wide_cols[j] |= xrange[segment][tc * CPT + j];
+        uint lo = 256u, hi = 0u;
+        for (uint segment = 0u; segment < XPR; ++segment) {
+            uint c = xrange[segment][tc * CPT + j];
+            lo = min(lo, c >> 9u);
+            hi = max(hi, c & 511u);
+        }
+        cols[j] = lo << 9u | hi;
+    }
+    // One word holds the thread's outputs to sum wide, bit i * CPT + j, so the bounds take no registers beside the sums while the outputs are written.
+    uint wide = 0u;
+    for (uint i = 0u; i < MROWS; ++i) {
+        uint r = wrange[tr * MROWS + i], xlo, xhi;
+        mxfp4_input_bounds(r >> 9u & 511u, r & 511u, xlo, xhi);
+        for (uint j = 0u; j < CPT; ++j)
+            if (r >> 18u != 0u || mxfp4_wide_input(cols[j] >> 9u, cols[j] & 511u, xlo, xhi)) wide |= 1u << (i * CPT + j);
     }
 #endif
 #ifdef TILE_FLOAT_FOLD
@@ -722,7 +729,7 @@ void main() {
 #endif
             if (cv) {
 #ifdef LLMX_MXFP4
-                bool recompute = (wide_rows[i] | wide_cols[j]) != 0u || isnan(acc[i][j]) || isinf(acc[i][j]);
+                bool recompute = (wide >> (i * CPT + j) & 1u) != 0u || isnan(acc[i][j]) || isinf(acc[i][j]);
                 uint index = yoff + col * p.nout + row;
                 if (p.per == 0u && p.kper < p.nin) {
                     // A partial may exceed f32, or lie below its smallest value, while the sum of the parts is finite and representable.

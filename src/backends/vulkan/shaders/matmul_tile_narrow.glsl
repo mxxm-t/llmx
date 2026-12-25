@@ -1,10 +1,9 @@
 // The narrow build of the MXFP4 float tile (matmul_tile.comp, LLMX_TILE_NARROW): a routed tile of up to 16 entries of one expert, a thread holding one of 256 rows and each of the run's columns.
-// Each output is one ascending fma over the same exact values as in the 64-column build, and TILE_ROWS is that build's height, whose aligned rows share the input bounds, so the bits are that build's.
+// Each output is one ascending fma over the same exact values as in the 64-column build, and an output is summed wide by its own row and column alone in both, so the bits are that build's.
 #include "shapes.glsl"
 #define NARROW_COLS LLMX_VK_NARROW_COLS
 #define NARROW_ROWS LLMX_VK_NARROW_FLOAT_ROWS
 shared vec4 nx[MXFP4_BLOCK][NARROW_COLS / 4u];
-shared uint nbound[2u * (NARROW_ROWS / 32u)];
 shared uint ncol[2u * NARROW_COLS];
 
 // The 32 values of one block of a row, codes j and j + 16 sharing byte j + 1, from the five words that hold the block starting at byte `shift / 8` of the first.
@@ -88,22 +87,17 @@ void main() {
         o += MXFP4_BYTES;
         barrier();
     }
-    // The input bounds come from the least and greatest scale summed in floats over each aligned TILE_ROWS rows, the 64-column build's tile.
-    if (tid < 2u * (NARROW_ROWS / 32u)) nbound[tid] = (tid & 1u) == 0u ? 256u : 0u;
+    // A thread read its row's scales whole, so its input bounds are its row's own, as in the 64-column build.
     if (tid < 2u * NARROW_COLS) ncol[tid] = (tid & 1u) == 0u ? 256u : 0u;
     barrier();
-    uint group = tid / TILE_ROWS;
-    if (rv && wlo <= whi) { atomicMin(nbound[2u * group], wlo); atomicMax(nbound[2u * group + 1u], whi); }
     if (xin && xelo <= xehi) { atomicMin(ncol[2u * xcol], xelo); atomicMax(ncol[2u * xcol + 1u], xehi); }
     barrier();
     if (!rv) return;
-    uint lo = nbound[2u * group], hi = nbound[2u * group + 1u];
-    uint xlo = lo >= 129u ? 0u : 129u - lo;
-    uint xhi = hi == 0u ? 255u : 378u - hi;
+    uint xlo, xhi;
+    mxfp4_input_bounds(wlo, whi, xlo, xhi);
     [[unroll]] for (uint c = 0u; c < NARROW_COLS; ++c) {
         if (c < ncols) {
-        uint clo = ncol[2u * c], chi = ncol[2u * c + 1u];
-        bool wide_col = clo <= chi && (clo < xlo || chi > xhi);
+        bool wide_col = mxfp4_wide_input(ncol[2u * c], ncol[2u * c + 1u], xlo, xhi);
         uint col = tab[p.order0 + first + c];
         bool recompute = wflag != 0u || wide_col || isnan(acc[c]) || isinf(acc[c]);
         uint index = col * p.nout + row;

@@ -224,6 +224,13 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** the arena below a ubatch (branch spark17/parts) and the scratch in lent slots; the experts of the slots a prompt borrows kept by need.
 - **Gotchas:** a slot belongs in `lookup_slots` only where the mixer writes none of its other slots before the lookup is done.
 
+### The server's request in a file of its own (2026-12-25, branch refactor/server-request, issue 1359)
+
+- **Goal:** `src/server/scheduler.hpp` holds the scheduler alone, and `src/server/cache.hpp` includes what it uses instead of being included halfway down the scheduler's file.
+- **Done:** a move with no line changed: `Request`, `SampleParams`, `ImageTail` and the four readers of a request into `src/server/request.hpp`, the cache's moves (`Move`, `move_name`) into `cache.hpp` ([page](src/server.md)).
+  It is the last split of issue 1359.
+- **Left:** the landing gates.
+
 ### The end net: a prompt's picks say which experts its reply needs (2026-12-23, PR 2292)
 - **Goal:** the experts a reply needs stay on the card and in host memory as its prompt ends, chosen by a small net over the prompt's own picks, with a prompt no slower ([MOE-OFFLOAD](MOE-OFFLOAD.md), The end net).
 - **Depends on:** the ranking by running requests (Experts ranked by what the running requests pick, below), whose rows its answers join, and the route head file.

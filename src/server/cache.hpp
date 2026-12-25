@@ -1,27 +1,47 @@
 #pragma once
 // The cache, behind one owner the scheduler calls (docs/CACHE-PLAN.md, section 4): its holders, their room and ranking, parking, the jobs, the tiers and the disk tier's side, and the restores.
-// Included by server/scheduler.hpp after Request, which names Cache its friend.
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <condition_variable>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <deque>
+#include <exception>
+#include <filesystem>
+#include <functional>
+#include <iterator>
+#include <limits>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <tuple>
+#include <utility>
+#include <vector>
+#include "model/runtime.hpp"
+#include "server/disk_tier.hpp"
+#include "server/image_encoder.hpp"
+#include "server/policy.hpp"
+#include "server/request.hpp"
 
 namespace server {
 
-// The tokens of r's history, prompt then generated: what a resume holds its cache to.
-inline size_t history_tokens(const Request& r) { return r.prompt_.size() + r.gen_.size(); }
-
-// The active requests a client waits on, jobs left out.
-inline size_t requests(const std::vector<std::shared_ptr<Request>>& active) {
-    return (size_t)std::count_if(active.begin(), active.end(), [](const std::shared_ptr<Request>& r) { return !r->job_; });
-}
-
-// Where history token `at` of r lies, prompt or generated; a stretch never spans the two, since the prompt's own ends with it.
-inline const uint32_t* token_ptr(const Request& r, size_t at) {
-    return at < r.prompt_.size() ? r.prompt_.data() + at : r.gen_.data() + (at - r.prompt_.size());
-}
-
-// A request's history, its prompt then what it generated, which a donor keeps as tokens.
-inline std::vector<uint32_t> history(const Request& r) {
-    std::vector<uint32_t> h = r.prompt_;
-    h.insert(h.end(), r.gen_.begin(), r.gen_.end());
-    return h;
+// The moves of the cache between its places that the scheduler says and counts (Scheduler::moved; docs/SERVER.md, the cache's moves).
+enum class Move { parked, consumed, forked, promoted, promote_failed, to_host, not_to_host, host_dropped, host_lost, boundary_kept, boundary_not_kept, boundary_dropped, boundary_lost,
+                  job_started, job_done, job_gave_way, job_lost, job_handed, job_not_handed, read_started, read_done, read_refused, read_failed, write_started, write_whole, write_failed, disk_removed, consumed_lost, count };
+// A move's name in /v1/health, `reuse.moves.since_start`.
+inline const char* move_name(Move m) {
+    static const char* const names[] = {"parked", "consumed", "forked", "promoted", "promote_failed", "to_host", "not_to_host", "host_dropped", "host_lost", "boundary_kept", "boundary_not_kept", "boundary_dropped", "boundary_lost",
+                                        "job_started", "job_done", "job_gave_way", "job_lost", "job_handed", "job_not_handed", "read_started", "read_done", "read_refused", "read_failed", "write_started", "write_whole", "write_failed", "disk_removed", "consumed_lost"};
+    return names[(size_t)m];
 }
 
 // Where a long message's boundary sits before its prompt's end, a reader's property: a rewritten question of up to about this many tokens forks it (docs/SERVER.md, the host tier).

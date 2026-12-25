@@ -452,6 +452,7 @@ void moe(const CudaDevice& d, Backend& g, Backend& cpu) {
     guarded("routed_builds_witness", [&] { m.routed_builds_witness(g); });
     guarded("experts_add", [&] { m.experts_add(g); });
     guarded("combine4", [&] { m.combine4(g); });
+    guarded("list_lengths", [&] { moe_checks::list_lengths(g, m.launches, m.require); });
     require(failures == before, "moe: routing and every routed build against the CPU and their one-column products");
 }
 

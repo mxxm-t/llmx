@@ -985,4 +985,64 @@ struct Moe {
     }
 };
 
+// A routed call's bits do not follow the length of the layer's list or the rows beside a row, which only choose the build.
+// MXFP4's products leave the normal floats, or their sum leaves f32, in some rows of a tile and not in others.
+inline size_t list_lengths(Backend& g, const twin_checks::Launches& launches, const twin_checks::Require& require) {
+    const size_t nin = 512, nout = 128, experts = 64, k = 4, most = 128;
+    std::vector<float> x(most * nin);
+    for (size_t i = 0; i < x.size(); ++i) {
+        const float v = float(int((i * 2654435761u) >> 12) % 4001 - 2000) / 1777.0f;
+        const size_t kind = i / nin % 4;   // a row of a few tiny inputs, of tiny ones alone, of huge ones and of ordinary ones
+        x[i] = kind == 0 && i % 37 == 5 ? std::ldexp(1.0f, -95) : kind == 1 ? std::ldexp(v, -95) : kind == 2 ? std::ldexp(v, 100) : v;
+    }
+    std::vector<uint32_t> ids(most * k);
+    for (size_t e = 0; e < ids.size(); ++e) ids[e] = uint32_t((e * 7 + e / 64) % experts);
+    const auto xb = g.adopt(x.data(), x.size() * 4), ib = g.adopt(ids.data(), ids.size() * 4);
+    std::vector<Dtype> dtypes;
+    for (const Dtype t : {Dtype::f16, Dtype::int8, Dtype::f32, Dtype::bf16}) {
+        const auto native = g.native_dtypes();
+        if (std::find(native.begin(), native.end(), t) != native.end() || g.emulates_dtype(t)) dtypes.push_back(t);
+    }
+    size_t values = 0;
+    std::string failed;
+    for (const uint32_t type : {quant::GGML_TYPE_MXFP4, quant::GGML_TYPE_Q8_0, quant::GGML_TYPE_Q4_K, quant::GGML_TYPE_Q6_K, quant::GGML_TYPE_Q5_1}) {
+        if (!g.supports_type(type)) continue;
+        std::vector<uint8_t> w = typed_matrix(type, nin, experts * nout, 211);
+        if (type == quant::GGML_TYPE_MXFP4)
+            for (size_t b = 0; b < w.size() / quant::MXFP4_TYPESIZE; ++b) {
+                const size_t rows32 = b / (nin / quant::MXFP4_BLOCK) % nout / 32;
+                if (rows32 == 1 || rows32 == 2) w[b * quant::MXFP4_TYPESIZE] = rows32 == 1 ? 90 : 152;
+            }
+        const auto wb = g.adopt(w.data(), w.size());
+        for (const Dtype dtype : dtypes) {
+            std::vector<float> want;
+            size_t extent = 0;
+            // The longest run of an extent comes first, and the shorter ones are held to its rows.
+            for (const RowRun run : {RowRun{16, 1}, RowRun{3, 1}, RowRun{16, 16}, RowRun{most, most}, RowRun{64, most}, RowRun{16, most}}) {
+                if (run.extent != extent) want.clear();
+                extent = run.extent;
+                std::string ran, changed;
+                for (const size_t list : {size_t(1), size_t(4), size_t(12), size_t(28), experts}) {
+                    const auto y = g.alloc(run.end * k * nout * 4);
+                    launches(g);
+                    g.matmul_experts({{{type, {wb.get(), 0}}, {y.get(), 0}, nout}}, {xb.get(), 0}, nin, run.end, {{ib.get(), 0}, {}, k, experts, {ib.get(), 0}, experts, list}, {&run, 1}, dtype);
+                    for (const auto& [name, count] : launches(g))
+                        if (ran.find(" " + name + ",") == std::string::npos) ran += " " + name + ",";
+                    const std::vector<float> got = read(g, *y, run.end * k * nout);
+                    if (want.empty()) want = got;
+                    size_t bad = 0;
+                    for (size_t i = 0; i < got.size(); ++i) bad += std::memcmp(&got[i], &want[i], 4) != 0;
+                    if (bad) changed += " " + std::to_string(bad) + " with a list of " + std::to_string(list) + ",";
+                    values += got.size();
+                }
+                if (!changed.empty())
+                    failed += "\n  " + std::string(quant::storage_type(type)->name) + " " + dtype_name(dtype) + ", " + std::to_string(run.end) + " rows of extent " + std::to_string(run.extent) + ": of " +
+                              std::to_string(run.end * k * nout) + " values change" + changed + " launches" + ran;
+            }
+        }
+    }
+    require(failed.empty(), "a routed call's bits follow the list's length or the rows beside it:" + failed);
+    return values;
+}
+
 } // namespace moe_checks

@@ -31,6 +31,7 @@
 #include "matrix_precision.hpp"
 #include "row_classes.hpp"
 #include "expert_net.hpp"
+#include "moe_checks.hpp"
 #include "moe_step.hpp"
 #include "qwen35_checks.hpp"
 #include "deepseek4_checks.hpp"
@@ -5902,7 +5903,7 @@ size_t check_routed_past_group_block() {
 }
 
 // MXFP4's routed float tile takes its 16-column build where a call's entries average 16 or fewer an expert, and the 64-column build past that; calls at the cut and one past it pin the choice.
-// Every output must be the model's in both builds: a sum in doubles where its row has a scale byte outside 65 to 188 or its input a nonzero exponent field outside 64 to 190, an ascending fma otherwise.
+// Every output must be a sum in doubles where its own row and input can leave the normal floats, and an ascending fma otherwise (docs/TESTS.md).
 size_t check_routed_mxfp4_narrow_at(backend::Backend& vk, size_t nout, bool tall) {
     const size_t nin = 256, counts[] = {1, 2, 8, 9, 16, 17, 33}, busy = sizeof(counts) / sizeof(counts[0]), filler = 400;
     const size_t experts = busy + 1, blocks = nin / quant::MXFP4_BLOCK, row_bytes = blocks * quant::MXFP4_TYPESIZE, cut = 16 * experts;
@@ -5939,16 +5940,6 @@ size_t check_routed_mxfp4_narrow_at(backend::Backend& vk, size_t nout, bool tall
             w[b * quant::MXFP4_TYPESIZE] = wide_scales[e];
         }
     }
-    // Every aligned 32-row group of an expert keeps 65 and 188 among its other scales, so inputs are judged against 64 to 190 at any tile height.
-    for (size_t e = 0; e < experts; ++e)
-        for (size_t g = 0; g < nout; g += 32) {
-            uint32_t lo = 256, hi = 0;
-            for (size_t b = (e * nout + g) * blocks; b < (e * nout + std::min(g + 32, nout)) * blocks; ++b) {
-                const uint32_t s = w[b * quant::MXFP4_TYPESIZE];
-                if (s >= 65 && s <= 188) { lo = std::min(lo, s); hi = std::max(hi, s); }
-            }
-            require(lo == 65 && hi == 188, "a 32-row group of the routed MXFP4 check lacks a bound scale");
-        }
     auto x = uniform(many * nin, 61, -2.0f, 2.0f);
     // Columns summed wide for an input past either bound: 1.5 * 2^64, a subnormal and 2^-70; one also in a filler entry.
     x[3 * nin + 7] = std::ldexp(1.5f, 64);
@@ -5957,23 +5948,26 @@ size_t check_routed_mxfp4_narrow_at(backend::Backend& vk, size_t nout, bool tall
     x[(few + 25) * nin + 9] = std::ldexp(1.5f, 64);
     std::vector<float> rows(experts * nout * nin), expect(modeled * nout);
     std::vector<uint8_t> row_wide(experts * nout, 0);
+    std::vector<uint32_t> least(experts * nout, 256), greatest(experts * nout, 0);   // of a row's scale bytes
     quant::dequantize_row_mxfp4(w.data(), rows.data(), experts * nout * blocks);
     for (size_t b = 0; b < experts * nout * blocks; ++b) {
         const uint8_t s = w[b * quant::MXFP4_TYPESIZE];
         row_wide[b / blocks] |= uint8_t(s < 65 || s > 188);
+        least[b / blocks] = std::min<uint32_t>(least[b / blocks], s);
+        greatest[b / blocks] = std::max<uint32_t>(greatest[b / blocks], s);
     }
-    size_t telling = 0;   // wide outputs whose sum in doubles is not the fma's
+    size_t telling = 0, narrow_beside = 0;   // wide outputs whose sum in doubles is not the fma's, and the other rows' outputs of an input wide beside some row where the two differ
     for (size_t r = 0; r < modeled; ++r) {
-        bool wide_col = false;
+        uint32_t xlo = 256, xhi = 0;
         for (size_t i = 0; i < nin; ++i) {
             uint32_t bits;
             std::memcpy(&bits, &x[r * nin + i], sizeof(bits));
             bits &= 0x7fffffffu;
-            wide_col |= bits != 0 && ((bits >> 23) < 64 || (bits >> 23) > 190);
+            if (bits != 0) xlo = std::min(xlo, bits >> 23), xhi = std::max(xhi, bits >> 23);
         }
         for (size_t o = 0; o < nout; ++o) {
             const size_t er = ids[r] * nout + o;
-            const bool wide = wide_col || row_wide[er];
+            const bool wide = row_wide[er] || least[er] + xlo < 129 || greatest[er] + xhi > 378;
             const float* wr = rows.data() + er * nin;
             float acc = 0.0f;
             double sum = 0.0;
@@ -5983,9 +5977,10 @@ size_t check_routed_mxfp4_narrow_at(backend::Backend& vk, size_t nout, bool tall
             }
             expect[r * nout + o] = wide || !std::isfinite(acc) ? float(sum) : acc;
             telling += wide && float(sum) != acc;
+            narrow_beside += !wide && (xlo < 64 || xhi > 190) && float(sum) != acc;
         }
     }
-    require(telling > 0, "no wide output of the routed MXFP4 check tells the wide sum from the fma");
+    require(telling > 0 && narrow_beside > 0, "no output of the routed MXFP4 check tells the wide sum from the fma, or a row's own bounds from its tile's");
     const auto wb = vk.adopt(w.data(), w.size()), xb = vk.adopt(x.data(), x.size() * sizeof(float)), ib = vk.adopt(ids.data(), ids.size() * sizeof(uint32_t));
     std::vector<backend::Dtype> dtypes = {backend::Dtype::f32, backend::Dtype::f16};
     const auto native = vk.native_dtypes();
@@ -6000,9 +5995,9 @@ size_t check_routed_mxfp4_narrow_at(backend::Backend& vk, size_t nout, bool tall
             std::string build;
             for (const auto& t : vk.kernel_times().kernels)
                 if (t.first.rfind("matmul_tile", 0) == 0) build = t.first;
-            // The build is checked by name where the device has timestamps, and the tall experts' narrow calls must take the 128-row height.
+            // The build is checked by name where the device has timestamps.
             const bool narrow = build.find("_narrow") != std::string::npos;
-            require(build.empty() || (build.rfind("matmul_tile_mxfp4", 0) == 0 && narrow == (n <= cut) && (!tall || !narrow || build.find("_narrow_tall") != std::string::npos)),
+            require(build.empty() || (build.rfind("matmul_tile_mxfp4", 0) == 0 && narrow == (n <= cut)),
                     ("a routed MXFP4 call of " + std::to_string(n) + " entries over " + std::to_string(nout) + "-row experts took " + build).c_str());
             std::vector<float> out(n * nout);
             vk.read(*y, 0, out.data(), out.size() * sizeof(float));
@@ -6013,7 +6008,7 @@ size_t check_routed_mxfp4_narrow_at(backend::Backend& vk, size_t nout, bool tall
     return checks;
 }
 
-// Experts of 160 rows, below one narrow workgroup, and of 8192 rows, whose calls up to the cut fill 640 workgroups of the 128-row height and so take matmul_tile_mxfp4_narrow_tall.
+// Experts of 160 rows, below one narrow workgroup, and of 8192 rows, 32 workgroups each.
 size_t check_routed_mxfp4_narrow() {
     const backend::BackendPtr timed = backend::make_vulkan_backend(g_device, true);
     backend::Backend& vk = *timed;
@@ -7153,6 +7148,7 @@ int main(int argc, char** argv) {
             return 0;
         }
         if (routing_only) {
+            std::cout << "backend-vulkan: " << moe_checks::list_lengths(*b, backend::vulkan_take_launches, [](bool ok, const std::string& what) { if (!ok) throw std::runtime_error(what); }) << " routed values equal under every length of the layer's list\n";
             std::cout << "backend-vulkan: " << check_route_edges(*b) << " routing edge cases against their defined picks\n";
             std::cout << "backend-vulkan: " << check_route_shapes() << " routing picks and weights at every routing build against the CPU\n";
             std::cout << "backend-vulkan: " << check_cached_step(*b) << " routed steps with their experts cached and on the device, bit for bit\n";
@@ -7212,6 +7208,7 @@ int main(int argc, char** argv) {
         expert_net::check(*b, "backend-vulkan", matrix);
         expert_net::check_sets(*b, *backend::make_vulkan_backend(g_device), "backend-vulkan", matrix);
         moe::check_pool_fault(*b, matrix, [](bool ok, const std::string& what) { if (!ok) throw std::runtime_error(what); }, "backend-vulkan");
+        std::cout << "backend-vulkan: " << moe_checks::list_lengths(*b, backend::vulkan_take_launches, [](bool ok, const std::string& what) { if (!ok) throw std::runtime_error(what); }) << " routed values equal under every length of the layer's list\n";
         std::cout << "backend-vulkan: " << check_pool_steps(*b) << " values of steps routed over a pool of 1100 slots, with the kernels of a pool of the layer's own and the bits of every expert on the device\n";
         std::cout << "backend-vulkan: " << check_wave_twins(*b) << " expert cache steps whose waves equal the host reference wave word for word\n";
         // The backend's identity names the device and its driver, and a second backend of the same device has the same one.

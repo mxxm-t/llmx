@@ -13091,6 +13091,7 @@ int main(int argc, char** argv) {
             walk_rows_bits(*g);
             walk_half8_combine_bits(*g);
             routed_checks().combine4(*g);
+            moe_checks::list_lengths(*g, gpu_take_launches, require);
             step_walk_glu(*g);
             dense_walk_glu(*g);
             std::cout << (failures ? "backend-rocm moe: FAIL\n" : "backend-rocm moe: PASS\n");
@@ -13388,6 +13389,7 @@ int main(int argc, char** argv) {
         walk_rows_bits(*g);
         walk_half8_combine_bits(*g);
         routed_checks().combine4(*g);
+        moe_checks::list_lengths(*g, gpu_take_launches, require);
         pair_rows_bits(*g);
         wide_q8_rows_bits(*g);
         fused_norm_rope_kv(*g);

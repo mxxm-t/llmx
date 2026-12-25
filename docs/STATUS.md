@@ -376,6 +376,28 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Open, on main too (issue 2893):** `ExpertStage` gives the first guess after a load ticket 0, so the zeros of its staging buffers could go over that guess (read, not seen in a run); this change does not widen it, and PR 2278 replaces the stage.
 - **Gotchas:** a block that copies must read the ticket in the exchange before its pair, or a failed ticket beside fresh words copies; `land` refuses a piece in any pinned allocation other than its word's, since only registered memory is in the table it asks.
 
+### A slice's size is not refused for one slow pass (2026-12-25, issue 2447, on PR 2321's branch)
+
+- **Goal:** a prompt cut into chunks beside replies is read in the largest slice that fits the gap, also where that size's first pass was slow.
+- **Done:** a size past the gap is read again until it has three measures, whose least is its price (`server::kSliceTries`, `SlicePrice::stands`); `server-passes` holds it.
+  With a first pass of each size 1.4 times as slow as the later ones, 200 rounds come to 80 rows, where they stayed at 48.
+  `server-spec`'s bound on a chunk beside a reply off a pipelined split prices a whole ubatch three times first, since a size measured once is read again there.
+- **Measured (2026-12-25):** Qwen3.6-35B-A3B Q4_K_M at int8 under ROCm on one MI50, 8 GB of expert slots and the other experts in host memory, `--drafter lookup`, since a server with a drafter holds no prompt's pass, the stack below this change 81533f27d -> this change 8d2b24f38, medians of 4 runs each in rotated order, 8 for 4 and 4 more users.
+  Most chunks of a prompt beside replies are of 112 to 144 rows before and of 176 to 192 after, by the price tables of `/v1/health`.
+
+  | users | prompt tok/s | reply tok/s of all together | mean first token s | mean time of a request s |
+  |---|---|---|---|---|
+  | 4 replies of 512 tokens, one prompt of 1678 rows beside them | 88 -> 117 | 46.7 -> 46.1 | 19.0 -> 14.4 | 36.1 -> 35.0 |
+  | 4, 1.5 s apart, 630 rows and 128 tokens | 394 -> 404 | 45.3 -> 44.8 | 2.80 -> 2.69 | 8.2 -> 8.3 |
+  | 4 and 4 more 0.3 s later, 630 rows and 128 tokens | 271 -> 292 | 49.8 -> 51.9 | 9.26 -> 9.19 | - |
+
+  Beside four replies the rates and the first token are the long prompt's, with the reply rate of the four while it is read.
+  Its first token is sooner in every run, 17.7 to 20.0 against 13.1 to 16.3 s.
+  The last row is level and not a gain: in groups of the same texts the prompt goes 229 -> 209, 333 -> 279, 267 -> 329 and 267 -> 350 tok/s, since which prompts share a pass differs from run to run.
+  There the last reply is done after 16.1 -> 15.9 s, and each single reply writes 24.6 -> 23.5 tok/s.
+- **Left:** the hosted run.
+- **Gotchas:** each size past the gap costs the replies at most two more long steps, once a row class and depth band.
+
 ### A long prompt is read whole beside replies, which go between its waves (2026-12-24, PR 2321, with PR 2319, on PR 2375)
 
 - **Goal:** a prompt sent while replies run is read about as fast as alone, and no reply waits for a step of it.

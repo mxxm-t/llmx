@@ -992,14 +992,14 @@ private:
         return replies_lap(decode_prices(band, rows), std::max<size_t>(1, passes)) / (double)std::max<size_t>(1, passes);
     }
     // A slice's price for the layout (pass_price), 0 while some stage has none (PriceTable::layout_ms).
-    double slice_price(size_t cls, size_t band, size_t rows) const {
-        double ms = 0;
+    SlicePrice slice_price(size_t cls, size_t band, size_t rows) const {
+        SlicePrice sum;
         for (size_t s = 0; s < model_.stage_count(); ++s) {
-            const double at = record_.layout_ms(s, cls, band, rows);
-            if (!(at > 0)) return 0.0;
-            ms = pass_price(ms, at);
+            const SlicePrice at = record_.layout_ms(s, cls, band, rows);
+            if (!(at.ms > 0)) return SlicePrice{};
+            sum = SlicePrice{pass_price(sum.ms, at.ms), sum.stands && at.stands};
         }
-        return ms;
+        return sum;
     }
     // A prompt's next slice on a split through the model's one SlicePeriods record (docs/src/model-slicing.md):
     // alone and uncapped with only its own slices in flight, it follows Model::slice_cut (the exact cut Model::prefill runs); otherwise next_slice applies the scheduler's caps over Model::slice_lines.
@@ -1120,7 +1120,7 @@ private:
                 const PassWork& w = slots_[k].work;
                 const double replies_ms = slots_[k].decoders ? replies_turn(w.decode_key(), w.decode_rows, p.packed) : 0.0;
                 double chunk_ms = 0;
-                for (const PassWork::Chunk& c : w.chunks) chunk_ms += slice_price(c.cls, c.band, c.rows);
+                for (const PassWork::Chunk& c : w.chunks) chunk_ms += slice_price(c.cls, c.band, c.rows).ms;
                 if (w.chunks.empty()) debt_.paid(replies_ms);
                 else debt_.chunk(chunk_ms, replies_ms, p.owes);
             }

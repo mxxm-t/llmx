@@ -949,7 +949,7 @@ struct Sim {
             const auto price = [&](size_t rows) {
                 double ms = 0;
                 for (size_t s = 0; s < S; ++s) {
-                    const double at = v.tables[s].layout_ms({cls, server::depth_band(at_len), rows});
+                    const double at = v.tables[s].layout_ms({cls, server::depth_band(at_len), rows}).ms;
                     if (!(at > 0)) return 0.0;
                     ms = std::max(ms, at);
                 }
@@ -1926,11 +1926,11 @@ void service_by_hand() {
     server::PassWork whole, part;
     whole.chunk(0, 512, 0);
     table.observe(whole, 270);
-    require(table.layout_ms({0, 0, 112}) == 0 && table.layout_ms({0, 0, 512}) == 270, "a slice not yet measured took a larger slice's price");
+    require(table.layout_ms({0, 0, 112}).ms == 0 && table.layout_ms({0, 0, 512}).ms == 270, "a slice not yet measured took a larger slice's price");
     part.chunk(0, 64, 0);
     table.observe(part, 65);
-    const double line = table.layout_ms({0, 0, 112});
-    require(line > 65 && line < 270 && table.layout_ms({0, 0, 64}) == 65, "a slice between two measured ones was not priced by the cost line");
+    const double line = table.layout_ms({0, 0, 112}).ms;
+    require(line > 65 && line < 270 && table.layout_ms({0, 0, 64}).ms == 65, "a slice between two measured ones was not priced by the cost line");
     // A reply's tokens a step count 1 until a window of steps is seen, then the window's mean, never below 1.
     server::StepTokens steps;
     for (size_t i = 0; i + 1 < server::StepTokens::kSteps; ++i) steps.add(4);

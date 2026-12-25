@@ -357,6 +357,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 ### Changed
 
 - `serve` and `generate` share the model's one `SlicePeriods` record for pipelined prompt slicing ([slicing](docs/src/model-slicing.md)).
+- Long prompts beside replies are read in larger pieces after one slow first piece ([server](docs/SERVER.md#the-service-rule)).
 
 ## [0.3.0] - 2026-12-10
 

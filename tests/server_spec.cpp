@@ -1374,7 +1374,8 @@ void unpipelined_chunks(const gguf::GGUFModel& file, const bpe::Tokenizer& tok, 
         return pass_ms(s, work.decode_rows, n);
     };
     std::vector<size_t> chunks;
-    serve(model, tok, 4, {{{prompt_of(5, 300, vocab), 8}}, {{prompt_of(6, 700, vocab), 8}}, {{prompt_of(7, few, vocab), 400}, {prompt_of(8, rows, vocab), 4}}}, nullptr, 0, 0, nullptr, 0, true,
+    // Three prompts price a whole ubatch as often as its price needs to stand (kSliceTries), so none is read again beside the reply.
+    serve(model, tok, 4, {{{prompt_of(5, 300, vocab), 8}}, {{prompt_of(6, 700, vocab), 8}}, {{prompt_of(9, 700, vocab), 8}}, {{prompt_of(10, 700, vocab), 8}}, {{prompt_of(7, few, vocab), 400}, {prompt_of(8, rows, vocab), 4}}}, nullptr, 0, 0, nullptr, 0, true,
           [&](const server::Scheduler::Retired& t) {
               bool replies = false;
               size_t chunk = 0;

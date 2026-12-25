@@ -468,6 +468,15 @@ struct PassWork {
 // The decode passes of a band a decode cell stays fresh for after its last measure, spec::kForget's horizon (docs/SERVER.md, The price table).
 inline constexpr uint64_t kPriceHorizon = (uint64_t)(1.0 / (1.0 - infer::spec::kForget) + 0.5);
 
+// A slice's price for the service rule's layout (pipeline_layout), 0 while unpriced, and whether it stands: a size measured fewer than kSliceTries times is read again before its price refuses it.
+struct SlicePrice {
+    double ms = 0;
+    bool stands = true;
+    explicit SlicePrice(double v = 0, bool s = true) : ms(v), stands(s) {}
+};
+// The passes that price a slice's size at first, by the least of them: the first pays one-time costs, such as experts pulled cold.
+inline constexpr uint64_t kSliceTries = 3;
+
 // A stage's measured prices (docs/SERVER.md, The price table): a pass of decode rows alone by its band and rows, and a pass of one prompt slice alone by the slice's row class, band and rows in steps of kPieceStep.
 // A cell keeps a forgetting mean, which predicts, and its last measure, which the slice search reads so that an overrun acts at once; a decode cell also keeps its band's pass count at that measure.
 struct PriceTable {
@@ -506,6 +515,8 @@ struct PriceTable {
         if (rows_alone && c->samples && (aged || !(c->ms > 0))) {
             if (c->held) c->ms = std::min(c->last_ms, ms), c->at = decode_passes[w.decode_band];
             c->held = !c->held;
+        } else if (!rows_alone && c->samples && c->samples < kSliceTries) {
+            c->ms = std::min(c->ms, ms);
         } else if (c->samples || !rows_alone) {
             // A decode measure past spec::kOutlier times its cell's mean, a stall such as a 273 ms pass among 17 ms ones, moves the mean as kOutlier times it would; its last measure keeps it.
             c->ms = forget(c->ms, rows_alone ? std::min(ms, infer::spec::kOutlier * c->ms) : ms);
@@ -599,11 +610,11 @@ struct PriceTable {
         return hi->second.ms + slope * ((double)rows - r2);
     }
     // A slice's price for the service rule's layout (pipeline_layout): its own cell, else the class's cost line at its band (chunk_line), else 0 while not yet priced; never a larger slice's price.
-    double layout_ms(const PassWork::Chunk& c) const {
+    SlicePrice layout_ms(const PassWork::Chunk& c) const {
         const auto it = chunks.find({c.cls, c.band, step_of(c.rows)});
-        if (it != chunks.end()) return it->second.ms;
+        if (it != chunks.end()) return SlicePrice{it->second.ms, it->second.samples >= kSliceTries};
         const auto line = chunk_line(c.cls, c.band);
-        return line ? std::max(0.0, line->at(c.rows)) : 0.0;
+        return SlicePrice{line ? std::max(0.0, line->at(c.rows)) : 0.0};
     }
     double chunk_ms(const PassWork::Chunk& c) const {
         const size_t rows = step_of(c.rows);
@@ -809,11 +820,14 @@ Layout pipeline_layout(size_t decoders, size_t slots, size_t stages, const std::
         // A slice not yet priced up to twice the largest within is tried instead, so its first pass measures it; riding, the first candidate alone.
         size_t top = 0;
         for (size_t n = kPieceStep; n <= most; n += kPieceStep)
-            if (const double p = price(n); p > 0 && p <= budget) top = n;
-        const size_t learn = std::min(most, std::max(2 * top, kPieceStep));
-        const bool learning = !(price(learn) > 0);
+            if (const double p = SlicePrice{price(n)}.ms; p > 0 && p <= budget) top = n;
+        size_t learn = std::min(most, std::max(2 * top, kPieceStep));
+        bool learning = !(SlicePrice{price(learn)}.ms > 0);
+        // A size past the budget whose price does not stand yet is read again, the largest first.
+        for (size_t n = learn; !learning && n > top; n -= std::min(n, kPieceStep))
+            if (const SlicePrice p{price(n)}; p.ms > budget && !p.stands) learn = n, learning = true;
         for (size_t rows = learning ? learn : std::max(top, kPieceStep); rows; rows = rows > kPieceStep ? rows - kPieceStep : 0) {
-            const double p = price(rows);
+            const double p = learning ? 0.0 : SlicePrice{price(rows)}.ms;
             if (!learning && top && !(p > 0 && p <= budget)) continue;
             const double ms = p > 0 ? p : budget;
             // The reply's step is its replies' passes and the chunk's groups queued at each stage (infer::queued_groups); a chunk's stage is its own time and the reply steps that cut in, a lap S of those over c chunk passes.

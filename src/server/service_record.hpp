@@ -189,7 +189,7 @@ public:
         return stages_[s].prices.slice_ms({cls, band, rows}, step, least);
     }
     // Stage s's price of a slice of `rows` rows for the service rule's layout, 0 while not yet priced (PriceTable::layout_ms).
-    double layout_ms(size_t s, size_t cls, size_t band, size_t rows) const {
+    SlicePrice layout_ms(size_t s, size_t cls, size_t band, size_t rows) const {
         std::lock_guard<std::mutex> lk(m_);
         return stages_[s].prices.layout_ms({cls, band, rows});
     }

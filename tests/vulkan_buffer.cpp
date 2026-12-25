@@ -895,7 +895,7 @@ struct CollectiveCalls {
     struct Shared { size_t member, payload; VkBuffer buffer; };
     struct Command {
         VkCommandBuffer cmd; size_t member; std::vector<Event> events;
-        std::vector<VkDescriptorBufferInfo> sources; uint32_t count = 0;   // a dispatch's bindings past the first, which a sum's kernel reads
+        std::vector<VkDescriptorBufferInfo> sources{}; uint32_t count = 0;   // a dispatch's bindings past the first, which a sum's kernel reads
     };
     struct Submitted { size_t member; std::vector<Event> events; std::vector<size_t> dependencies; };
     struct Signal { size_t member; VkSemaphore semaphore; size_t submission; uint64_t value; };

@@ -215,10 +215,10 @@ constexpr int kLaunchSlots = 8;
 struct Row {
     Pick pick;
     int types[3];
-    uint16_t need_kernels[9];   // all required kernels, including those launched by other rows
-    uint16_t needs;
+    uint16_t need_kernels[9]{};   // all required kernels, including those launched by other rows
+    uint16_t needs = 0;
     uint32_t flags_mask, flags_want;
-    Span rows, nin, nout, cols, weights, outputs;
+    Span rows{}, nin{}, nout{}, cols{}, weights{}, outputs{};
     Tier tier = Tier::bits;
     bool (*also)(const Call&) = nullptr;
     uint8_t layout = 0;

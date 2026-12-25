@@ -690,8 +690,8 @@ public:
     std::shared_ptr<const Follow> begin_pass(uint64_t pass, bool prompt, const std::vector<uint64_t>& after = {}) {
         auto follow = std::make_shared<const Follow>(*this, pass);
         std::lock_guard<std::mutex> lock(m_);
-        Flight f{pass, 0, prompt};
-        f.after = after, f.names.resize(layers_.size()), f.heard.resize(layers_.size()), f.came = reads_.free_ns(), f.pulls = reads_.pulls();
+        Flight f{};
+        f.pass = pass, f.prompt = prompt, f.after = after, f.names.resize(layers_.size()), f.heard.resize(layers_.size()), f.came = reads_.free_ns(), f.pulls = reads_.pulls();
         // The copies are of one forecast, so they change no expert's chance (rate).
         for (const After& a : afters_)
             if (std::find(after.begin(), after.end(), a.pass) != after.end()) {
@@ -1719,7 +1719,7 @@ private:
         bool forecast = false;              // a forecast's read fills or filled it, where false one of the prompt's stream
         bool head = false;                  // a route head named its expert as that read began
         bool again = false;                 // it was cut for want of a name and has one again (rate)
-        format::ReadQueue::Worth value;     // while that read is under way, its expert's chance and when a step comes to it (rate)
+        format::ReadQueue::Worth value{};   // while that read is under way, its expert's chance and when a step comes to it (rate)
         uint32_t parts = 0;                 // the stacks of a read ahead that have not ended
         uint8_t landed = 0;                 // by bit the stacks it has read whole, which a read begun again leaves out
         format::ReadQueue::Id read[ExpertShape::kMost]{};

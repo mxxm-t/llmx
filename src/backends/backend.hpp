@@ -271,14 +271,14 @@ struct ConvProduct {
     RowRuns runs;
     Dtype dtype = Dtype::f16;
     const MoeStep* step = nullptr;
-    Slice h;
+    Slice h{};
 };
 // One convolution of Backend::depthwise_conv's list form, out and x as the single call takes them, and the product that forms x.
 struct ConvRows {
     Slice out;
     CSlice x;
     DepthwiseConv conv;
-    ConvProduct from;
+    ConvProduct from{};
 };
 struct KVView;
 // A convolution list whose items k and v are a KV layer's new rows: after the list (and its post steps) they are written as kv_write(layer, views, n_views, k's out, v's out).
@@ -331,7 +331,7 @@ struct MoeShared {
     WeightView down;
     Slice act;
     Projection row_gate;
-    Glu glu;
+    Glu glu{};
 };
 class ExpertTier;
 // The shape of what a layer's experts are guessed from: its router of `type`, `nin` values a stream to `experts` scores, and with `bias` a score's bias.
@@ -500,7 +500,7 @@ struct ExpertSlots {
         size_t stride = 0;              // an expert's bytes in a slot
         const format::FileReader* file = nullptr;  // where given, the file the ring reads misses from, the first expert at file_at (Buffer::file)
         uint64_t file_at = 0;
-        ExpertShape::Part part;         // the bytes of the host's expert the slots hold, where a member of a tensor group holds less than all of them
+        ExpertShape::Part part{};        // the bytes of the host's expert the slots hold, where a member of a tensor group holds less than all of them
     } stack[ExpertShape::kMost];
     size_t frame_at = 0;  // where this device's share of an expert begins in the tier's frame
     // Whether stack i's experts all lie as far into a page in its file, its stored expert being whole pages, so that one offset in the frame puts each one's direct read in place.
@@ -584,7 +584,7 @@ struct ExpertLend {
     std::vector<List> lists;
     // At a layer's close, the need of its experts (ExpertTier::needs), or empty: the layer's most needed experts then move from `slots` over less needed ones in its own list first.
     // `serial` is the pool's from before the return, which those moves' waves carry (ExpertRing::Source).
-    ExpertNeed need;
+    ExpertNeed need{};
     uint64_t serial = 0;
     // With needs, the experts still in `slots` then stay there, found by the closing layer until a wave of the slot's lister takes it.
     bool stays() const { return !need.empty(); }
@@ -653,7 +653,7 @@ struct MoeStep {
     const MoeShared* shared;
     const Buffer* zero;
     std::vector<RowRun>* scratch;
-    Glu glu;
+    Glu glu{};
     const MoeInput* input = nullptr;
     const ExpertSlots* slots = nullptr;  // the layer's device expert cache, or none
     HeldStep held = HeldStep::none;      // with slots under a host tier: the layer's experts keep their frames until its last step (ExpertTier::take)
@@ -1056,7 +1056,7 @@ struct EntryNorm {
     float eps = 0.0f;
     RowRuns runs;
     bool gather = false;
-    std::vector<WeightView> readers;
+    std::vector<WeightView> readers{};
     Dtype dtype = Dtype::f16;
 };
 
@@ -1292,7 +1292,7 @@ struct RowItem {
     RowSink sink;
     size_t plane = 0;
     const MoeStep* step = nullptr;
-    Slice h;
+    Slice h{};
 };
 // The most items one row product takes.
 inline constexpr size_t kRowItems = 6;

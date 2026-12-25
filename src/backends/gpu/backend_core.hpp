@@ -3408,10 +3408,10 @@ public:
         int silu, from, accumulate;
         float divisor;
         int kv_side;   // 0 none, 1 the KV write's k, 2 its v
-        const float* post_w;
-        unsigned post, post_dim;
-        float post_limit;
-        int kv_half;
+        const float* post_w = nullptr;
+        unsigned post = 0, post_dim = 0;
+        float post_limit = 0.0f;
+        int kv_half = 0;
     };
     struct ConvArgs {
         ConvItem item[kConvItems];
@@ -7208,7 +7208,7 @@ private:
         int normalize;
         unsigned wide;   // h's twin at int16, the f16 class's, rather than int8
         unsigned* counter;
-        unsigned rows, pad;
+        unsigned rows, pad = 0;
     };
     static_assert(offsetof(StepRoute, rows) == 120 && offsetof(StepRoute, wide) == 108 && offsetof(StepRoute, gw) == 40 && offsetof(StepRoute, ids) == 80 && offsetof(StepRoute, n_expert) == 96 && offsetof(StepRoute, counter) == 112 && sizeof(StepRoute) == 128,
                   "StepRoute is the kernel's layout");
@@ -8692,12 +8692,12 @@ private:
         uint64_t value = 0;
         std::shared_ptr<const void> words;
         std::vector<std::weak_ptr<const void>> on;
-        typename CopyRing<Api>::Call copies;
+        typename CopyRing<Api>::Call copies{};
         size_t left = 0;         // how many of them had not ended at the last look
         uint64_t call = 0;       // its number among the calls, from 1
         bool whole = false;      // its word's copy was issued, so it ends by itself
-        std::vector<std::shared_ptr<const void>> kept;   // what a queued copy that ended touched, on its way out of the lock
-        BehindPtr behind;        // the queued copy it is a piece of, of `bytes` bytes and no word, else null
+        std::vector<std::shared_ptr<const void>> kept{};   // what a queued copy that ended touched, on its way out of the lock
+        BehindPtr behind{};      // the queued copy it is a piece of, of `bytes` bytes and no word, else null
         size_t bytes = 0;
         // The word is at the value or past it, as its owner may put a later one there; the copies behind a word are their signals' to speak for.
         bool there() const { return !word || (host_load(word) & ~kLandFailed) >= value; }

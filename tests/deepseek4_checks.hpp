@@ -690,8 +690,8 @@ size_t check_sparse_shapes(Pair& p, const Exact& exact, bool terms = false) {
         if (terms) {
             const auto gf = with_gate && tanh_gate ? backend::Backend::GateForm::tanh : backend::Backend::GateForm::identity;
             const size_t tr = with_tail ? tail_rows : 0;
-            ct = {with_bias ? bi.cs() : backend::CSlice{}, with_gate ? gi.cs() : backend::CSlice{}, with_tail ? ti.cs() : backend::CSlice{}, tr, gf};
-            vt = {with_bias ? bi.vs() : backend::CSlice{}, with_gate ? gi.vs() : backend::CSlice{}, with_tail ? ti.vs() : backend::CSlice{}, tr, gf};
+            ct = {with_bias ? bi.cs() : backend::CSlice{}, with_gate ? gi.cs() : backend::CSlice{}, with_tail ? ti.cs() : backend::CSlice{}, tr, gf, nullptr};
+            vt = {with_bias ? bi.vs() : backend::CSlice{}, with_gate ? gi.vs() : backend::CSlice{}, with_tail ? ti.vs() : backend::CSlice{}, tr, gf, nullptr};
         }
         p.cpu.sparse_attention_sink(o.cs(), qi.cs(), kv.cs(), ii.cs(), si.cs(), c.rows, c.heads, c.dim, kv_rows, c.k, scale, 0, &cr, 1, ei.cs(), c.entry_k, c.kv_format,
                                     c.entry_format, ct);
@@ -721,8 +721,8 @@ size_t check_sparse_shapes(Pair& p, const Exact& exact, bool terms = false) {
         const std::vector<float> filled = uniform(rows * heads * dim, seed++);
         p.cpu.write(*o.c, 0, filled.data(), filled.size() * 4);
         p.dev.write(*o.v, 0, filled.data(), filled.size() * 4);
-        const backend::Backend::SinkTerms ct{bi.cs(), gi.cs(), ti.cs(), tail_rows, backend::Backend::GateForm::identity};
-        const backend::Backend::SinkTerms vt{bi.vs(), gi.vs(), ti.vs(), tail_rows, backend::Backend::GateForm::identity};
+        const backend::Backend::SinkTerms ct{bi.cs(), gi.cs(), ti.cs(), tail_rows, backend::Backend::GateForm::identity, nullptr};
+        const backend::Backend::SinkTerms vt{bi.vs(), gi.vs(), ti.vs(), tail_rows, backend::Backend::GateForm::identity, nullptr};
         const float scale = 1.0f / std::sqrt(float(dim));
         p.cpu.sparse_attention_sink(o.cs(), qi.cs(), kv.cs(), ii.cs(), si.cs(), rows, heads, dim, kv_rows, k, scale, 0, nullptr, 0, {}, 0, ModelFormat::fp8_power, ModelFormat::f32, ct);
         p.dev.sparse_attention_sink(o.vs(), qi.vs(), kv.vs(), ii.vs(), si.vs(), rows, heads, dim, kv_rows, k, scale, 0, nullptr, 0, {}, 0, ModelFormat::fp8_power, ModelFormat::f32, vt);

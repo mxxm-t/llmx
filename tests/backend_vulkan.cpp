@@ -213,7 +213,7 @@ size_t check_sparse_tail_words(backend::Backend& vk) {
     const backend::Slice out{buf.get(), 0};
     const backend::CSlice in{buf.get(), 1024}, tail{buf.get(), 2048};
     const auto refusal = [&](size_t kv_rows, size_t tail_rows) {
-        const backend::Backend::SinkTerms terms{{}, {}, tail, tail_rows, backend::Backend::GateForm::identity};
+        const backend::Backend::SinkTerms terms{{}, {}, tail, tail_rows, backend::Backend::GateForm::identity, nullptr};
         try {
             vk.sparse_attention_sink(out, in, in, in, in, 1, 1, dim, kv_rows, 1, 1.0f, 0, nullptr, 0, {}, 0, backend::ModelFormat::f32, backend::ModelFormat::f32, terms);
         } catch (const std::runtime_error& e) { return std::string(e.what()); }

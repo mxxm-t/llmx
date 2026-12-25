@@ -3525,7 +3525,7 @@ private:
         size_t bytes = 0;   // a matrix's bytes read from the file: its window where it has one
         const format::FileReader* file = nullptr;   // the stack's file, read from at file_at, for a buffer adopted with it
         uint64_t file_at = 0;
-        std::vector<const uint8_t*> read;           // each read expert's matrix, empty when the call reads in place
+        std::vector<const uint8_t*> read{};         // each read expert's matrix, empty when the call reads in place
         const uint8_t* matrix(size_t e) const { return read.empty() ? data + e * stride : read[e]; }
     };
     // Rows o0 to o1 of matrix e of `w` against activation row c, in xq's decode dots or row_dot over float x of `width` values, into out[o0..o1).

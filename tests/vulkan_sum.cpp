@@ -1276,7 +1276,7 @@ size_t check_tag_refusal(const std::vector<std::unique_ptr<backend::VulkanBacken
         VkQueue queue = v.receive_queue;
         bool clock = v.device_clock, uncached = v.uncached_memory;
         double period = v.timestamp_ns;
-        std::vector<std::string> notes;
+        std::vector<std::string> notes{};
         core::LiveLine line = core::hold_live_line([this](const std::string& note) { notes.push_back(note); });
         void capabilities() {
             v.receive_queue = queue, v.device_clock = clock, v.uncached_memory = uncached, v.timestamp_ns = period;

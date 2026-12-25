@@ -224,6 +224,14 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** the arena below a ubatch (branch spark17/parts) and the scratch in lent slots; the experts of the slots a prompt borrows kept by need.
 - **Gotchas:** a slot belongs in `lookup_slots` only where the mixer writes none of its other slots before the lookup is done.
 
+### A struct's field left out of an initializer fails the build (2026-12-25, branch fix/missing-field-initializers, issue 2244)
+
+- **Goal:** a new field that some initializer does not name is a compile error, as a request of the expert ring once lost one silently.
+- **Done:** `-Werror=missing-field-initializers` beside the unused-function errors in `CMakeLists.txt`, for GCC and Clang.
+  The fields that an initializer may leave out have their default in the struct, the value the initializer gave them before, so nothing computes otherwise.
+  MSVC has no such warning, so `build.bat` and the Windows builds do not check it.
+- **Left:** the builds for the CPU, Vulkan, ROCm and CUDA, macOS Clang in the hosted run, and the landing gates.
+
 ### The server's request in a file of its own (2026-12-25, branch refactor/server-request, issue 1359)
 
 - **Goal:** `src/server/scheduler.hpp` holds the scheduler alone, and `src/server/cache.hpp` includes what it uses instead of being included halfway down the scheduler's file.

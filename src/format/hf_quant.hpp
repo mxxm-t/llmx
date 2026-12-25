@@ -380,7 +380,7 @@ struct Fp8 {
     std::string scale;
     Fp8Scales scales = Fp8Scales::block;
     std::string activations, kv;
-    std::vector<std::string> convert;   // modules_to_convert: modules whose F8_E4M3 weight takes one per-tensor `weight_scale`
+    std::vector<std::string> convert{};   // modules_to_convert: modules whose F8_E4M3 weight takes one per-tensor `weight_scale`
 };
 
 // quant_method fp8's quantization_config: E4M3 codes with `weight_scale_inv` scales (a multiplier despite its name) per 128 x 128 block, or one a tensor without weight_block_size.

@@ -26,7 +26,7 @@ namespace format {
 // What a read on a guess is worth (ReadQueue::saving): the chance that a pass comes to need it, and when it would, on the free clock; a chance below 0 is a read of no known worth, which goes by age.
 struct ReadWorth {
     float chance = -1;
-    std::shared_ptr<const std::atomic<int64_t>> due;
+    std::shared_ptr<const std::atomic<int64_t>> due{};
     size_t tag = 0;  // the caller's, which vain gives back
 };
 

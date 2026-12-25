@@ -366,6 +366,7 @@ What nothing reaches is removed in the change that leaves it unreached (Principl
 The hosted jobs hold the tree to both, and a finding fails the job:
 
 - The compilers: an unused function of one translation unit, or an unused local, is an error in the CMake builds and in `build.bat`.
+  GCC and Clang also refuse an initializer that leaves out a struct's field, unless the struct gives that field a default.
 - The suite's first two components, `dead-code` and `docs` (`docs/TESTS.md`, Suite components), read the source, the Markdown and the comments in a few seconds.
   The `docs` component's `comment` check fails a comment block of more than 2 sentences or a line of more than 240 characters; what a comment loses that a reader still needs goes to the doc that owns the topic (`docs/src/` page of the file, or the design doc), and a file's line in `tests/data/comment_allowance.txt` goes when the file is swept.
   Its `paragraph` check holds docs/USAGE.md, docs/CLI.md and docs/API.md to paragraphs of at most 6 sentences and lines of at most 400 characters; the rest goes to the doc that owns the topic.

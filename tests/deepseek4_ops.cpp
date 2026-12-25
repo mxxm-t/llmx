@@ -791,7 +791,7 @@ void sink_terms() {
     using Form = backend::Backend::GateForm;
     auto run = [&](bool gated, Form form = Form::identity) {
         BufferPtr ob = upload(cpu, base);
-        const backend::Backend::SinkTerms terms{{bb.get(), 0}, gated ? backend::CSlice{gb.get(), 0} : backend::CSlice{}, {}, 0, form};
+        const backend::Backend::SinkTerms terms{{bb.get(), 0}, gated ? backend::CSlice{gb.get(), 0} : backend::CSlice{}, {}, 0, form, nullptr};
         cpu.sparse_attention_sink({ob.get(), 0}, {qb.get(), 0}, {kb.get(), 0}, {ib.get(), 0}, {sb.get(), 0}, block, heads, dim, block, k, scale, 0, nullptr, 0, {}, 0,
                                   backend::ModelFormat::f32, backend::ModelFormat::f32, terms);
         return download(cpu, *ob, block * heads * dim);
@@ -831,9 +831,9 @@ void sink_terms() {
     }
     BufferPtr ob = cpu.alloc(block * heads * dim * 4, backend::Memory::device);
     refused([&] { cpu.sparse_attention_sink({ob.get(), 0}, {qb.get(), 0}, {kb.get(), 0}, {ib.get(), 0}, {sb.get(), 0}, block, heads, dim, block, k, scale, 0, nullptr, 0, {}, 0,
-                                            backend::ModelFormat::f32, backend::ModelFormat::f32, {{}, {ob.get(), 0}}); }, "sparse_attention_sink gated into its gate");
+                                            backend::ModelFormat::f32, backend::ModelFormat::f32, {{}, {ob.get(), 0}, {}, 0, Form::identity, nullptr}); }, "sparse_attention_sink gated into its gate");
     refused([&] { cpu.sparse_attention_sink({ob.get(), 0}, {qb.get(), 0}, {kb.get(), 0}, {ib.get(), 0}, {sb.get(), 0}, block, heads, dim, block, k, scale, 0, nullptr, 0, {}, 0,
-                                            backend::ModelFormat::f32, backend::ModelFormat::f32, {{}, {}, {}, 0, Form::tanh}); }, "sparse_attention_sink tanh gate form without a gate");
+                                            backend::ModelFormat::f32, backend::ModelFormat::f32, {{}, {}, {}, 0, Form::tanh, nullptr}); }, "sparse_attention_sink tanh gate form without a gate");
 }
 
 // sparse_attention_sink's F32 tail, the DFly2 draft's block keys beside its target's ring: a packed ring and an F32 tail read bit for bit what one F32 buffer of the decoded ring and the tail reads.

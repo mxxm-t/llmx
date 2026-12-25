@@ -198,7 +198,7 @@ struct MediaRun {
     size_t first = 0, rows = 0;
     uint32_t grid_h = 0, grid_w = 0;
     std::array<uint8_t, 32> digest{};
-    std::shared_ptr<const std::vector<float>> encoded;
+    std::shared_ptr<const std::vector<float>> encoded{};
     size_t from = 0;
 };
 
@@ -668,7 +668,7 @@ public:
         };
         struct Device {
             size_t index = 0, experts = 0, resident = 0, slots = 0, slots_bytes = 0;
-            Link prompt, decode;
+            Link prompt{}, decode{};
         };
         // Picks, a token times its experts a layer; those computed on the CPU; and the experts copied to a device, one copy serving a pass's every pick of it.
         struct Work { uint64_t picks = 0, on_cpu = 0, pulled = 0; };

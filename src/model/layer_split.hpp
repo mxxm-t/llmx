@@ -122,8 +122,8 @@ struct DeviceBudget {
     bool argmax = false;                                              // the device keeps argmax passes' logits rows (not the CPU, and it implements argmax_rows)
     std::function<size_t(const backend::PassWidths&)> priced = nullptr;   // the scratch passes of those widths take there (Backend::scratch_bytes)
     std::function<size_t(size_t)> allocated = nullptr;                    // what a buffer of so many bytes takes there (Backend::allocation_bytes)
-    std::optional<size_t> allocation_limit;                               // the most one buffer may take there (Backend::allocation_limit)
-    std::vector<char> serves;   // per device of the list, whether this one's crossings to it are ordered on the devices (Backend::handoff), with no host round trip
+    std::optional<size_t> allocation_limit{};                             // the most one buffer may take there (Backend::allocation_limit)
+    std::vector<char> serves{};   // per device of the list, whether this one's crossings to it are ordered on the devices (Backend::handoff), with no host round trip
     bool visible_on_host = false;   // its host-visible buffers are host memory, off its own (Backend::visible_on_host)
     std::function<bool(const backend::GuessShape&)> guesses = nullptr;    // whether it guesses a coming layer of that shape (Backend::takes_guess)
     size_t slot_stack_limit = SIZE_MAX;   // the most bytes of one slot stack it binds (Backend::slot_stack_limit)

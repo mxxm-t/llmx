@@ -76,8 +76,8 @@ struct StageRun {
     double lookup_ms = 0, sum_ms = 0;
     backend::Backend* backend = nullptr;
     backend::Ticket first = 0, ticket = 0;   // the device's last ticket before the stage, and the stage's last submission there
-    std::vector<std::pair<backend::Ticket, backend::Ticket>> spans;   // a stage recorded in layer groups: each group's ticket before it and its submission, whose busy times sum to the stage's with the passes recorded between its groups left out
-    std::shared_ptr<SliceRun> slice_run;
+    std::vector<std::pair<backend::Ticket, backend::Ticket>> spans{};   // a stage recorded in layer groups: each group's ticket before it and its submission, whose busy times sum to the stage's with the passes recorded between its groups left out
+    std::shared_ptr<SliceRun> slice_run{};
     size_t slice_index = 0;
 };
 

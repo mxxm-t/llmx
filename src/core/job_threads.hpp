@@ -112,8 +112,8 @@ private:
         uint64_t turn;
         const std::atomic<Lane*>* lane;
         size_t next = 0, done = 0;
-        std::vector<size_t> back;   // the indices whose calls stopped early
-        std::exception_ptr error;
+        std::vector<size_t> back{};   // the indices whose calls stopped early
+        std::exception_ptr error{};
         bool waiting() const { return next < n || !back.empty(); }
         Lane* at() const { return lane ? lane->load(std::memory_order_acquire) : nullptr; }
     };

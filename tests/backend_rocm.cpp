@@ -5256,7 +5256,7 @@ void expert_frames(Backend& g, int warm = 20, Backend* first = nullptr) {
         MoeStep m = step(o, sh, dst);
         m.slots = &c;
         g.moe_step(m, {hb.get(), 0}, {o.y.get(), 0}, nin, 1, {decode, 1}, Dtype::int8);
-        const bool same = bits(Arm{read(g, *o.y, nin), 0, 0, 0, 0, 0, 0, 0, {}});
+        const bool same = bits(Arm{read(g, *o.y, nin), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {}});
         g.sync();
         return same;
     }, read(g, *ref.ids, k), host, laid.shape(), reads);

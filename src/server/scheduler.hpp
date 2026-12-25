@@ -296,7 +296,7 @@ public:
         size_t boundaries = 0, boundary_hits = 0; // message boundaries' states held in host memory now, and the requests that forked one
         size_t reuse_scans = 0;        // holders the reuse question compared token by token rather than by their blocks' hashes or a pair's remembered length (Cache::served)
         size_t reuse_misses = 0;       // first admissions of a long prompt that reused under half of it (Cache, kMissTokens), the last one's numbers beside
-        ReuseMiss last_miss;
+        ReuseMiss last_miss{};
         size_t disk_entries = 0, disk_errors = 0; // files on disk now, and writes and reads that failed
         size_t disk_states = 0;                   // those of them that are states, the rest being segments
         size_t disk_hits = 0, disk_waits = 0;     // entries read back for a request, and requests that waited for a read
@@ -2278,7 +2278,7 @@ private:
         struct Item {
             const Request* r = nullptr;
             std::function<void()> run;
-            std::function<void(const std::string&)> then;
+            std::function<void(const std::string&)> then{};
         };
         struct ItemEnd {
             const Request* r = nullptr;

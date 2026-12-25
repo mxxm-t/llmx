@@ -246,6 +246,28 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   After them raw texts, a 16k prompt, four chats and the server with four requests. A recording of 70 new texts, long ones and seven kinds of chats among them, is prepared for the limits frozen on 23 December.
 - **Gotchas:** a tensor group refuses the file at the load. The net reads the rows its history's prompts ran while the request kept its row of picks, so a prefix another request ran is not in its counts, nor are the replies between. A chat's next message takes its counts over where no other request has had their row since; else it has an empty set, and the net reads the rows it runs again and the new ones, as the figures above for new rows alone do. A reply read again after a pause ends its history as a prompt but is not asked again: a request keeps its first answer (`RowRun::answered`), while its picks count again as they do without the net.
 
+### Heavy tests compiled in a group: the pilot (2026-12-24, branch ci/test-group-drafting on main e0b9b4593)
+
+- **Goal:** a whole build compiles the runtime and the server harness once for several tests in place of once per test, with every test still a program and a CTest of its own (docs/TESTS.md, Tests compiled in a group).
+- **Done:** `reply-end`, `slice-parity`, `draft-policy-parity` and `spec` compile as `tests/group_drafting.cpp`, and `tests/group_main.cpp` is the entry of each program.
+  The four targets built alone with g++ 14.2 at -O3 and no compile cache, compile and link, two rounds:
+
+  | | One by one | Group |
+  |---|---|---|
+  | CPU seconds | 614 and 665 | 186 and 178 |
+  | Largest compile | 2485 MB | 2552 MB |
+  | CPU seconds, UBSan | 988 | 288 |
+  | Largest compile, UBSan | 3327 MB | 3407 MB |
+
+  The four CTests pass from the group's programs built with g++ 14.2, MSVC and AMD clang 22.
+  A whole CPU and Vulkan build from an empty compile cache, six compiles at a time on a shared build machine, one run each, took 8254 CPU seconds and 1953 s before and 7436 and 1485 s with the group, with the same 119 programs and 135 CTests.
+  The four targets alone account for about 460 of those 818 CPU seconds; the rest is the machine's other load.
+- **Left:** the hosted run.
+  More groups follow only on these figures: 5 more tests that take in the scheduler and 12 that take in the model runtime meet the rules by reading.
+- **Gotchas:** a program of the group holds all four tests' code, 5.4 MB in place of 3.9 to 5.0 MB.
+  A change to one of the four tests compiles the group, about 180 CPU seconds in place of 140 to 179 for the test alone.
+  Under UBSan the group stays 3 percent below the 3.5 GB a compile may take, so a fifth test does not go into it.
+
 ### DeepSeek offload: what the tree has left (2026-12-22, on main with the tree)
 
 - **Goal:** DeepSeek-V4.1-Flash and other mixtures larger than their cards run fast from host memory and disk on any machine, prompt and reply alike ([MoE offload](MOE-OFFLOAD.md)).

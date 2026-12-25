@@ -2017,6 +2017,23 @@ Readers of an earlier layer's pooled rows (`LayerPlan::entry_source`) over one, 
 `hip-first-call`, in a Linux build with the ROCm backend, starts `llmx serve --device rocm:0` over `llmx-fake-hip` (`tests/fake_hip.cpp`), a `libamdhip64.so` without a device whose `hipInit` writes how many threads the process has and fails.
 It passes where that is one thread, so no thread of the server's front can map memory during the call (docs/ROCM.md, First call); it needs no card and runs in the hosted ROCm build.
 
+## Tests compiled in a group
+
+Most of a heavy test's compile time goes into the runtime and the server harness it includes, which the next test compiles again.
+`tests/group_drafting.cpp` includes four such tests, each in a namespace of its own, so that code is compiled once.
+Each stays a program and a CTest of its own: `tests/group_main.cpp` is compiled once per program and calls the `main` of the namespace `LLMX_GROUP_TEST` names, so `--target llmx-spec-test`, `ctest -R spec` and a run of the program by hand work as before.
+A failed compile stops all four programs, and errors name the test's own file and line.
+
+A test goes into a group only when all of these hold:
+- Its directives are `#include` lines at the top, with no `#define`, `#undef` or `#if`, and it reopens no namespace of `src/`.
+- Its `main` takes no arguments and returns a value on every path, which the group's build holds as an error.
+- It gives no function a name its shared headers have for other types, where a call could change its meaning inside the namespace.
+- No hosted job builds it by name under a sanitizer: `http`, `server-passes-cpu`, `server-spec`, `arch-deepseek4`, `arch-qwen4exp` and `qwen4exp-model` stay alone, since each would bring the group's other tests into that job.
+- The group's compile stays under 3.5 GB, with `-fsanitize=undefined` too, since a hosted runner compiles four files at once.
+  It also stays within 100 MB of its largest test compiled alone, or the peak of a whole build is measured.
+
+The group file lists every header its tests include before the first namespace, so a header one test forgets can hide there until the test is compiled alone.
+
 ## The skip rule
 
 A landing gate is a named run of CTest or the suite whose skips are all known (`tests/skips.py`).

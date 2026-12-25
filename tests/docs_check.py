@@ -171,6 +171,8 @@ class Tree:
         cmake = texts["CMakeLists.txt"] + "\n" + texts.get("cmake/tests.cmake", "")
         self.ctests = dict(re.findall(r"add_test\(NAME ([\w-]+) COMMAND (?:\$\{Python3_EXECUTABLE\} \S*/)?([\w.-]+)", cmake))
         self.targets = dict(re.findall(r"add_executable\(([\w-]+)\s+([\w/.]+)", cmake))
+        # A test compiled in a group names its own source by the namespace that holds it, since its program's first source is the shared main.
+        self.targets.update((t, "tests/%s.cpp" % n) for t, n in re.findall(r"target_compile_definitions\(([\w-]+) PRIVATE LLMX_GROUP_TEST=test_(\w+)\)", cmake))
         runner = texts["tests/run_tests.py"]
         self.components = dict(re.findall(r'\("([\w-]+)",\s*(?:lambda:\s*)?(\w+)\.run', runner))
         self.build_text = "\n".join(t for p, t in texts.items() if p in ("CMakeLists.txt", "build.bat") or p.startswith(("cmake/", ".github/", "docker/")))
@@ -1377,6 +1379,7 @@ def self_test(tree, found, listed):
         ("src/core/utf8.hpp", None, "\n// The rules are in docs/PLANTED.md.\n"),
         ("src/core/utf8.hpp", None, '\nstruct PlantedHolder { const char* note = "planted_member"; };\n'),
         ("docs/ARCHITECTURE.md", None, "\nThe note is `PlantedHolder::planted_member`.\n"),
+        ("cmake/tests.cmake", None, "\nadd_executable(llmx-planted-test tests/group_main.cpp)\ntarget_compile_definitions(llmx-planted-test PRIVATE LLMX_GROUP_TEST=test_planted)\nadd_test(NAME planted-group COMMAND llmx-planted-test)\n"),
         (page, None, "\nThe route's parser is at `src/server/api.hpp:64` at 4e00bc9.\n"),
     ]
     four = "\n// One. Two. Three. Four.\n"
@@ -1386,9 +1389,10 @@ def self_test(tree, found, listed):
     walls = planted(tree, [("src/core/utf8.hpp", None, add) for add in (four, three, long_line, short)])
     removed = planted(tree, [])
     removed.ctests = {k: v for k, v in tree.ctests.items() if k not in ("sampler", "kv-cache")}
+    # The references include code, so their copy is indexed again, with the help pages already read.
+    coded = Tree(plant_texts(tree.texts, references), tree.paths, tree.help)
     cases = [
-        # The references include code, so their copy is indexed again, with the help pages already read.
-        (reference_findings, Tree(plant_texts(tree.texts, references), tree.paths, tree.help), [
+        (reference_findings, coded, [
             ("a dangling path", ("path", "docs/ARCHITECTURE.md", "src/planted/nothing.hpp")),
             ("a broken link", ("link", "docs/BUILD.md", "PLANTED.md#nothing")),
             ("an unpinned line number", ("line-pin", "docs/SERVER.md", "server/api.hpp:12")),
@@ -1411,6 +1415,8 @@ def self_test(tree, found, listed):
         (test_name_findings, removed, [
             ("a removed CTest docs/TESTS.md opens a line with", ("test-name", TESTS_DOC, "sampler")),
             ("a removed CTest docs/TESTS.md names after CTest", ("test-name", TESTS_DOC, "kv-cache"))]),
+        (test_name_findings, coded, [
+            ("a CTest compiled in a group docs/TESTS.md never describes", ("test-name", TESTS_DOC, "planted-group"))]),
         (readme_findings, planted(tree, [(README, "| Hy4, GLM-5.3", "| `planted-m1` | | Planned | Planned | Planned | Planned |\n"),
                                          (MODELS, "| `TQ1_0`, `TQ2_0`", "| `Q8_0` | Supported | Supported | Planned | No |\n| `Q8_1` | Planned | Planned | Supported | No |\n"),
                                          (DTYPES, "| `bf16` |", "| `f16` | | | | Native: 16-bit integer blocks for `Q8_0`, F32 products elsewhere |\n"),

@@ -544,6 +544,26 @@ int main(int argc, char** argv) {
             }
         }
 
+        // A request waits for a write by when the store last moved, so a file's flush that ended must count as a move before its directory's begins.
+        {
+            server::DiskStore* made = nullptr;
+            std::chrono::steady_clock::time_point flushing{}, moved{};
+            server::DiskStore::Options o;
+            o.root = (base / "moves").u8string();
+            o.fault = [&](const char* step) {
+                if (std::string(step) == "sync") {
+                    flushing = std::chrono::steady_clock::now();
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));   // Longer than any clock's tick.
+                } else if (std::string(step) == "sync-directory") moved = made->write_moved().first;
+                return false;
+            };
+            server::DiskStore store(o, identity(1));
+            made = &store;
+            uint64_t k = 0;
+            const Outcome put = wait_put(store, k, "moves", runs_of(cpu, {kSlab + 99}, 27));
+            require(put.ok && flushing.time_since_epoch().count() && moved > flushing, "a file's flush that ended was no move of the store when its directory's flush began: " + put.error);
+        }
+
         // A live server's directory is never touched: a child holds its lock while a store starts beside it.
         fs::remove_all(root);
         fs::create_directories(root);

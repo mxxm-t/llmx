@@ -758,7 +758,7 @@ void slow_write_wait(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, 
     options.read_wait = kDiskWait;
     options.wait = std::chrono::milliseconds(100);
     // The cap by recomputing is the test's, so this runner's speed cannot reach it, or reaches it at once.
-    options.recompute_row_ms = capped ? 0.001 : 50.0;
+    options.recompute_row_ms = capped ? 0.001 : 200.0;
     const auto slow = hooked(1);
     slow[0]->hook = [] { std::this_thread::sleep_for(std::chrono::milliseconds(30)); };
     const Make make = on(weights, [slow] { return std::vector<backend::BackendPtr>{slow[0]}; }), plain = on(weights, [] { return cpus(1); });
@@ -774,7 +774,7 @@ void slow_write_wait(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, 
         within(std::chrono::minutes(10), [&] { return sched.stats().disk_ready; }, "slow write: the disk tier made", "within ten minutes");
         next = first.prompt;
         for (uint32_t id : ids_of(drain(*sched.submit(first.prompt, params_of(first))))) next.push_back(id);
-        // A write not yet begun gives the wait only its constant, so the other request comes once the history's write is under way, whenever this runner starts it.
+        // The case is a write in flight, so the other request comes once the history's write is under way, whenever this runner starts it.
         within(std::chrono::minutes(10), [&] { return sched.stats().disk_in_flight > 0; }, "slow write: the history's write under way", "within ten minutes");
         drain(*sched.submit(other.prompt, params_of(other)));
         const std::vector<uint32_t> user = prompt_of(30, kUser, v);
@@ -797,8 +797,8 @@ void slow_write_wait(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, 
     same(serve(*fresh, tok, 4, {{Req{next, (int)kReply}}})[0], got, what + ", the next turn's reply");
 }
 
-// A server's first write, with no rate measured before it (production, 2026-10-17 run D at 90e20b26d): the store's probe fails, so the wait has only its constant, here 1500 ms, until the write in flight gives its own rate.
-// Each history's 2 MiB go in one 4 MiB piece the store holds 3 s, written or read, longer than the constant and than 2 s past what a probe's rate would give; recomputing it is capped at 50 ms a row, about a minute.
+// A server's first write, with no rate measured before it (production, 2026-10-17 run D at 90e20b26d): the store's probe fails, so the wait knows no rate until the write in flight gives its own, its constant 1500 ms.
+// Each history's 2 MiB go in one 4 MiB piece the store holds 3 s, written or read, longer than the constant; recomputing takes 200 ms a row, whose tenth outlasts the piece.
 void first_write_wait(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, uint32_t v) {
     DiskRoot disk("first-write");
     const auto slow = hooked(1);
@@ -813,7 +813,7 @@ void first_write_wait(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok,
     options.idle = std::chrono::hours(1);
     options.read_wait = kDiskWait;
     options.wait = std::chrono::milliseconds(1500);
-    options.recompute_row_ms = 50.0;
+    options.recompute_row_ms = 200.0;
     options.fault = [](const char* step) { return std::string(step) == "probe"; };
     server::Scheduler sched(*model, tok, 2, 64, 0, false, model->host_bytes(kBlock) - 1, nullptr, 0, true, options);
     std::thread runner([&] { sched.run(); });
@@ -856,19 +856,28 @@ void first_write_wait(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok,
 }
 
 // Two conversations have ended, the first one's write to disk is held, and a third request needs the room of the second, whose own write cannot start yet (issue 2419).
-// The request waits for both writes and nothing is lost; `cheap`, at 1 us a row of recomputing, it takes the room at its bound (docs/TESTS.md).
-void other_write_wait(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, uint32_t v, bool cheap) {
-    const std::string what = cheap ? "a history cheap to compute again behind another's write" : "a history behind another's write";
+// The request waits for both writes and nothing is lost, or takes the room: at its bound, 1 us a row of recomputing; under the server's own wait, by that cost or by a write or a last flush that never gets on (docs/TESTS.md).
+enum class OtherWrite { ends, cheap, cheaper, stands, flushes, flush_stands };
+void other_write_wait(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, uint32_t v, OtherWrite mode) {
+    const bool cheap = mode != OtherWrite::ends && mode != OtherWrite::flushes, unset = mode != OtherWrite::ends && mode != OtherWrite::cheap;
+    const std::string what = mode == OtherWrite::ends ? "a history behind another's write" : mode == OtherWrite::cheap ? "a history cheap to compute again behind another's write"
+                           : mode == OtherWrite::cheaper ? "a history computed again in a second behind a held write"
+                           : mode == OtherWrite::stands ? "a history computed again in a minute behind a write that stands still" : mode == OtherWrite::flushes ? "a history computed again in two minutes behind slow flushes"
+                           : "a history computed again in a minute behind a flush that stands still";
     const Make make = on(weights, [] { return cpus(1); });
     DiskRoot disk(cheap ? "other-write-cheap" : "other-write");
     server::DiskOptions options = disk.options(uint64_t(1) << 30);
     options.idle = std::chrono::hours(1);
     options.read_wait = kDiskWait;
-    options.wait = std::chrono::milliseconds(100);
-    options.recompute_row_ms = cheap ? 0.001 : 500.0;
+    if (!unset) options.wait = std::chrono::milliseconds(100);
+    options.recompute_row_ms = mode == OtherWrite::flushes ? 215.0 : !cheap ? 500.0 : mode == OtherWrite::cheap ? 0.001 : mode == OtherWrite::cheaper ? 2.0 : 120.0;
     std::promise<void> go;
-    options.fault = [open = go.get_future().share()](const char* step) {
-        if (std::string(step) == "write") open.wait();
+    // A file ends in two flushes, its own and its directory's, each here longer than kStandstill.
+    // The held write's own low rate gives four chunks more time than both take, so that the first counts as a move is disk-store's to hold.
+    options.fault = [open = go.get_future().share(), mode](const char* step) {
+        const bool sync = std::string(step) == "sync";
+        if (mode == OtherWrite::flushes && (sync || std::string(step) == "sync-directory")) std::this_thread::sleep_for(std::chrono::seconds(6));
+        else if (mode == OtherWrite::flush_stands ? sync : std::string(step) == "write") open.wait();
         return false;
     };
     auto model = make(kPool, 64);
@@ -884,11 +893,13 @@ void other_write_wait(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok,
     size_t reused = 0;
     Stats st;
     Reply got;
+    double waited_s = 0;
     try {
         within(std::chrono::minutes(10), [&] { return sched.stats().disk_ready; }, what + ": the disk tier made", "within ten minutes");
         drain(*sched.submit(first.prompt, params_of(first)));
         within(std::chrono::minutes(10), [&] { return sched.stats().disk_in_flight > 0; }, what + ": the first history's write under way", "within ten minutes");
         for (uint32_t id : ids_of(drain(*sched.submit(second.prompt, params_of(second))))) next.push_back(id);
+        const auto asked = std::chrono::steady_clock::now();
         const auto h = sched.submit(third.prompt, params_of(third));
         if (!cheap) {
             // Ten times the wait's constant, while no write can end.
@@ -896,6 +907,7 @@ void other_write_wait(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok,
             release();
         }
         drain(*h);
+        waited_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - asked).count();
         st = sched.stats();
         release();
         const std::vector<uint32_t> user = prompt_of(30, kUser, v);
@@ -914,6 +926,8 @@ void other_write_wait(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok,
     const std::string seen = std::to_string(st.room_waits) + " waits, " + std::to_string(st.room_wait_timeouts) + " at their bound, " + std::to_string(st.lost_before_written) + " histories lost, the second's next turn reusing " + std::to_string(reused);
     if (cheap) require(st.room_waits >= 1 && st.room_wait_timeouts >= 1 && st.lost_before_written == 1, what + ": " + seen + ", against some, one at least and 1");
     else require(st.room_waits >= 1 && !st.room_wait_timeouts && !st.lost_before_written && reused == 512, what + ": " + seen + ", against some, none, none and 512");
+    // Less than the 15 s of kWaitBound, and well under the minute the second history costs.
+    if (cheap && unset) require(waited_s < 12, what + ": the request ended after " + std::to_string(waited_s) + " s, against less than 12");
     auto fresh = make(kPool, 64);
     same(serve(*fresh, tok, 4, {{Req{next, 4}}})[0], got, what + ", the next turn's reply");
 }
@@ -1690,7 +1704,7 @@ int main(int argc, char** argv) {
             restore_beside_donor(one, tok, (uint32_t)kCpu.vocab);
             for (const bool capped : {false, true}) slow_write_wait(weights, tok, (uint32_t)kCpu.vocab, capped);
             first_write_wait(weights, tok, (uint32_t)kCpu.vocab);
-            for (const bool cheap : {false, true}) other_write_wait(weights, tok, (uint32_t)kCpu.vocab, cheap);
+            for (const OtherWrite mode : {OtherWrite::ends, OtherWrite::cheap, OtherWrite::cheaper, OtherWrite::stands, OtherWrite::flushes, OtherWrite::flush_stands}) other_write_wait(weights, tok, (uint32_t)kCpu.vocab, mode);
             for (const bool refused : {false, true}) unwritten_donor(weights, tok, (uint32_t)kCpu.vocab, refused);
             pool_past_context(one, tok, (uint32_t)kCpu.vocab);
             for (const bool leave : {false, true}) restart(one, tok, (uint32_t)kCpu.vocab, leave);

@@ -82,6 +82,14 @@ LANE_SPILLS = fast_path_kernels("no-vector-spill")
 HC_WIDE = [k for k in fast_path_kernels("no-spill") if k not in MIXES]
 # The short routed reader is built only for gfx906 in the dot module.
 GFX906_DOT = fast_path_kernels("no-spill-gfx906-dot")
+# The 8-bit row builds of k_rows for Q4_K, its tile copies and MXFP4 (kernels/int16.gpu), each with its twin and scale loads a block loop: a pair a column and run, Q4_K lanes taking two runs.
+ROW_TWINS = {"llmx_%s_%s" % (t, b): 2 * c * runs for t, runs in [("q4_k", 2), ("q4_kt", 2), ("mxfp4", 1)] for b, c in
+             [("rows8_%d" % n, n) for n in [1, 2, 4, 8, 16]] + ([("routed8", 1), ("routed8_g2", 2), ("routed8_g4", 4), ("routed8_g8", 8)] if t != "q4_kt" else [])}
+# The gfx906 row builds that another twin place would cost a wave a SIMD, by the vector registers their waves leave each (kernels/int16.gpu, twin_place).
+ROW_WAVES = {"llmx_" + k: most for most, names in [
+    (84, "iq1_m_routed8_g8 iq1_m_rows8_8 iq2_s_routed16_g8 iq4_nl_rows16_8 q1_0_routed16_g8 q1_0_rows16_8 q2_0_routed16_g8 q2_k_routed8_g8 q3_k_routed8_g8 q3_k_rows16_4 q3_k_rows8_8 "
+         "q4_0_quarter_rows16_8 q4_1_quarter_rows16_8 q5_0_quarter_rows16_8 q5_1_quarter_rows16_8 q6_k_routed8_g8 q6_k_rows16_4 q6_k_rows8_8"),
+    (64, "iq1_s_routed16_g4 iq2_s_routed16_g4 iq2_xs_routed16_g2 iq3_xxs_routed16_g4 q3_k_routed8_g2"), (48, "q1_0_routed8_g2 q1_0_rows8_2 q2_0_routed8_g2"), (40, "q2_0_rows8_1")] for k in names.split()}
 # The entry builds for rows already injected, of 2 to 8 rows and of one: on gfx906 they keep 16 and 14 scalar registers in vector lanes, so they are held to no scratch and no vector spill.
 HC_ENTRY_ROWS = ["llmx_hc_entry_rows", "llmx_hc_entry_row"]
 # The 64-lane targets, the only ones its body is built for.
@@ -467,6 +475,36 @@ def spill_finding(notes, kernel, lanes=False):
         wrong = ["%s %s" % (k, keys.get(k, "absent")) for k, v in want.items() if keys.get(k, "absent" if k == ".private_segment_fixed_size" else v) != v]
         return ", ".join(wrong) or None
     return "no metadata"
+
+
+def registers_finding(notes, kernel, most):
+    """None when the kernel takes at most `most` vector registers, else what is wrong."""
+    keys = metadata(notes, kernel)
+    if keys is None:
+        return "no metadata"
+    count = int(keys.get(".vgpr_count", "9999"))
+    return "%d vector registers of %d" % (count, most) if count > most else None
+
+
+def twin_finding(dis, want):
+    """None when the block loop, the shortest loop holding a dot, makes want loads from a scalar base and reads no vector lane, else what is wrong."""
+    ins = [(int(m[2], 16), m[1], m[3]) for m in re.finditer(r"^\s+(\S.*?)\s*// ([0-9A-F]+):(.*)$", dis, re.M)]
+    if not ins:
+        return "no symbol"
+    loops = []
+    for at, op, rest in ins:
+        to = re.search(r"<\w+(?:\+0x([0-9a-f]+))?>", rest) if op.startswith(("s_branch", "s_cbranch")) else None
+        top = ins[0][0] + int(to[1] or "0", 16) if to else at + 1
+        if top <= at:
+            body = [o for a, o, _ in ins if top <= a <= at]
+            if any("_dot" in o for o in body):
+                loops.append((len(body), body))
+    if not loops:
+        return "no loop with a dot"
+    body = min(loops)[1]
+    based = sum(bool(re.match(r"global_load_\w+ \S+, v\d+, s\[", o)) for o in body)
+    lanes = sum(o.startswith("v_readlane_b32") for o in body)
+    return "%d of %d twin loads from a scalar base" % (based, want) if based != want else "%d lane reads in its block loop" % lanes if lanes else None
 
 
 def width_finding(notes, kernel, want):
@@ -980,6 +1018,26 @@ def planted():
     for count, fails in ((192, False), (193, True), (0, True)):
         if (waves_finding(note() + "    .vgpr_count: %d\n" % count, "k", 4) is not None) != fails:
             bad.append("%d registers for 4 waves" % count)
+    tline = lambda at, op, rest="": "\t%s  // %012X: 00000000%s\n" % (op, at, rest)
+    def block(*ops, back="0x4"):
+        return tline(0x1000, "s_nop 0") + "".join(tline(0x1004 + 4 * i, op) for i, op in enumerate(ops)) + tline(0x1004 + 4 * len(ops), "s_cbranch_scc1 1", " <k+%s>" % back) + tline(0x1008 + 4 * len(ops), "s_endpgm")
+    based, dot = "global_load_dword v1, v2, s[4:5]", "v_dot4_i32_i8 v0, v1, v2, v3"
+    twins = {
+        "twin good": (block(based, based, dot), False),
+        "twin vector address": (block(based, "global_load_dword v1, v[2:3], off", dot), True),
+        "twin load missing": (block(based, dot), True),
+        "twin lane read": (block(based, based, "v_readlane_b32 s0, v1, 3", dot), True),
+        "twin no dot": (block(based, based), True),
+        "twin no loop": (block(based, based, dot, back="0x40"), True),
+        "twin no symbol": ("", True),
+    }
+    held = "  - .name: k\n    .vgpr_count: %d\n"
+    for name, notes, fails in [("waves held", held % 84, False), ("waves lost", held % 85, True), ("waves no metadata", "", True)]:
+        if (registers_finding(notes, "k", 84) is not None) != fails:
+            bad.append(name)
+    for name, (body, fails) in twins.items():
+        if (twin_finding(body, 2) is not None) != fails:
+            bad.append(name)
     wnote = lambda w, name="k": note(name=name) + "    .max_flat_workgroup_size: %d\n" % w
     widths = {
         "width": (wnote(512), False),
@@ -1704,6 +1762,14 @@ def main():
             for wk in HC_WIDE + dot:
                 why = spill_finding(notes, wk)
                 print("%s %s %s %s %s" % ("FAIL" if why else "PASS", name, t, wk, why or "no scratch and no spill"))
+                fails += why is not None
+            for k, want in ROW_TWINS.items() if t == "gfx906" and name == "int16dot.hipfb" else []:
+                why = twin_finding(bodies.get(k, ""), want)
+                print("%s %s %s %s %s" % ("FAIL" if why else "PASS", name, t, k, why or "every twin load from a scalar base and no lane read in the block loop"))
+                fails += why is not None
+            for k, most in ROW_WAVES.items() if t == "gfx906" and name == "int16dot.hipfb" else []:
+                why = registers_finding(notes, k, most)
+                print("%s %s %s %s %s" % ("FAIL" if why else "PASS", name, t, k, why or "at most %d vector registers" % most))
                 fails += why is not None
     # Each held routed tile is built for every target the int16 modules hold, and each dense one for its target.
     for kernel in QUAD_HELD + QUAD_DENSE:

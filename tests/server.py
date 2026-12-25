@@ -543,7 +543,8 @@ def check_service(srv, requests, n):
     for stage in service["stages"]:
         since = stage["since_start"]
         assert since["passes"] > 0 and since["measured_ms"] >= 0 and since["longest_ms"] > 0, stage
-        assert 0 < since["predicted"] <= since["passes"] and since["predicted_ms"] > 0, stage
+        # The totals are whole milliseconds, which a tiny model's passes may not fill; the last passes' own times are finer.
+        assert 0 < since["predicted"] <= since["passes"] and (since["predicted_ms"] > 0 or any(p["predicted_ms"] > 0 for p in stage["recent"])), stage
         assert since["over_prediction"] <= since["predicted"] and since["error_ms"] >= 0, stage
         assert since["recording_ms"] >= since["lookup_wait_ms"] + since["sum_wait_ms"] - 1 and since["after_recording_ms"] >= 0, stage
         assert stage["recent"] and len(stage["recent"]) <= 8, stage

@@ -2629,6 +2629,9 @@ void processor_stage(const gguf::GGUFModel& weights, uint32_t vocab, std::pair<d
         if (passes[i].first) last_step = i;
     }
     require(first < last && last < last_step, where + ": the question was not read while the reply decoded");
+    // The 16 rows priced before the question came cost more than the step gap's cap, so no more of them can fit it, and none ride the reply's pass to learn a price (quick_prompt).
+    const auto rode = std::count_if(passes.begin(), passes.end(), [](const std::pair<bool, size_t>& p) { return p.first && p.second; });
+    require(host.second <= server::kMaxStepGapMs || !rode, where + ": " + std::to_string(rode) + " passes of the reply carried rows of a question whose first 16 already cost " + std::to_string(host.second) + " ms");
     double chunks_ms = 0;
     for (size_t i = first; i < last; ++i) {
         steps += passes[i].first;

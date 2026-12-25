@@ -218,10 +218,30 @@ jobs:
       # The build Linux GPU users make, on its CPU path: the runner has no device, so the Vulkan commands the suite tries are refused.
       - name: Test on the CPU
         run: python -X utf8 tests/run_tests.py --annotate --exe build/llmx --no-perf-floor --require-tools --device cpu
-      # Every target built again at -O0 with every inline function emitted, so the functions only tests keep show (AGENTS.md, Dead code and stale docs).
-      # It builds a tree of its own, so it runs whatever the steps before it gave, and a run reports its findings beside theirs.
+
+  # Every target built at -O0 with every inline function emitted, so the functions only tests keep show (AGENTS.md, Dead code and stale docs).
+  # A job of its own beside the Vulkan job, whose limit the two full builds together reached (docs/CI.md).
+  linked-dead-code:
+    needs: scope
+    if: ${{ !cancelled() && needs.scope.outputs.companion != 'true' && (github.server_url == 'https://github.com' || github.event_name != 'push') }}
+    name: Dead code in the linked binaries (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      # The distribution's compiler is older than the shader extensions the kernels use; the LunarG repository carries a current one.
+      - name: Vulkan headers and shader compiler
+        run: |
+          sudo wget -qO /etc/apt/trusted.gpg.d/lunarg.asc https://packages.lunarg.com/lunarg-signing-key-pub.asc
+          sudo wget -qO /etc/apt/sources.list.d/lunarg-vulkan-noble.list https://packages.lunarg.com/vulkan/lunarg-vulkan-noble.list
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends shaderc vulkan-headers
       - name: Dead code in the linked binaries
-        if: ${{ !cancelled() }}
         run: python -X utf8 tests/dead_code.py --linked build-linked
 
   # The ROCm backend compiled and the one test that needs no device run: no hosted runner has a ROCm device, so its device checks are the hand check on an MI50 (docs/STATUS.md).

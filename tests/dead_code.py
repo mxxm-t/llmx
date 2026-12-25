@@ -1,4 +1,4 @@
-"""Dead code: what no product path reaches, found from the source in every job and from the linked binaries in the Vulkan job, and the includes held to the layer order.
+"""Dead code: what no product path reaches, found from the source in every job and from the linked binaries in a job of its own, and the includes held to the layer order.
 
 The product is `llmx` and the tools in tools/; code only tests reach is a finding too, since it is kept for nothing the product does.
 Each finding is keyed by its check, file and name, and held to tests/data/known_findings.txt, which a new finding, a count that differs and a listed one that no longer occurs all fail (AGENTS.md, Dead code and stale docs).

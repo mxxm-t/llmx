@@ -713,7 +713,7 @@ int loader_weight_checks() {
 
 int queue_checks() {
     int failures = 0;
-    for (int kind = 0; kind < 9; ++kind) {
+    for (int kind = 0; kind < 10; ++kind) {
         auto base = backend::make_vulkan_backend(0);
         auto& b = dynamic_cast<backend::VulkanBackend&>(*base);
         QueueCalls q(b);
@@ -769,6 +769,29 @@ int queue_checks() {
             exercised = q.count >= 2;
             b.sync();
             exercised = exercised && q.destroyed(held[0]) && q.destroyed(held[1]);
+        } else if (kind == 9) {
+            // Drops under open work outlive that work with no host memory left, so they take none: each failure armed for them is still unspent.
+            // There are more of them than any earlier drop of this backend left room for.
+            std::vector<backend::BufferPtr> dropped;
+            std::vector<VkBuffer> held;
+            for (int i = 0; i < 64; ++i) {
+                dropped.push_back(b.alloc(256, backend::Memory::device));
+                held.push_back(backend::as_vulkan(*dropped.back()).handle());
+            }
+            auto dst = b.alloc(256, backend::Memory::device);
+            b.sync();   // the backend holds a buffer itself until its zeros are written
+            for (auto& d : dropped) b.copy(*dst, 0, *d, 0, 256);
+            int spent = 0;
+            for (auto& d : dropped) {
+                allocation_countdown = 1;
+                d.reset();
+                spent += allocation_countdown != 1;
+                allocation_countdown = -1;
+            }
+            const auto gone = [&] { return std::count_if(held.begin(), held.end(), [&](VkBuffer h) { return q.destroyed(h); }); };
+            exercised = q.count >= 64 && !spent && !gone();
+            b.sync();
+            exercised = exercised && gone() == 64;
         } else {
             std::vector<unsigned char> bytes((1 << 20), 0);
             const auto first = backend::VulkanLifetimeTest::args(b, bytes.data(), bytes.size() - 16);
@@ -792,7 +815,7 @@ int queue_checks() {
                   << (ok ? " PASS\n" : " FAIL\n");
         if (!ok) ++failures;
     }
-    std::cout << "vulkan queue ownership: 9 cases, " << failures << " failures (transfers intercepted)\n";
+    std::cout << "vulkan queue ownership: 10 cases, " << failures << " failures (transfers intercepted)\n";
     return failures ? 1 : 0;
 }
 }

@@ -24,9 +24,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import common
 
 LIST = os.path.join(common.ROOT, "tests", "data", "expected_skips.txt")
-# Each suite component's recorded seconds in a gate, `gate component seconds` a line, by which --shard balances its shards.
+# Each suite component's recorded seconds in a gate, `gate component seconds` a line, by which --shard balances its shards and --jobs orders its runs.
 TIMES = os.path.join(common.ROOT, "tests", "data", "component_times.txt")
-# The seconds a shard counts for a component that no gate has a time for.
+# The seconds --shard and --jobs count for a component that no gate has a time for.
 UNTIMED = 60.0
 
 # The suite's gates: the devices' backend and count, the tensor width and dtype each must be run with, and the components it runs where that is not all of them.
@@ -352,6 +352,70 @@ class SkipRule(unittest.TestCase):
                 with self.assertRaises(ValueError, msg=bad):
                     read_times("rocm", path)
         self.assertTrue(read_times("rocm"))
+
+    def run_jobs(self, scripts, jobs, alone=(), take=None):
+        """The results run_tests.run_jobs gives for components whose runs are these Python scripts in one folder, the first `take` alone where given, and what it printed."""
+        import run_tests
+        text, started, results = io.StringIO(), set(), []
+        with tempfile.TemporaryDirectory(prefix="llmx_gate_") as directory, contextlib.redirect_stdout(text), contextlib.redirect_stderr(text):
+            lead = "import os, sys, tempfile, time\nat = %r\ndef until(name):\n    end = time.time() + 60\n    while not os.path.exists(os.path.join(at, name)):\n" \
+                   "        assert time.time() < end, name\n        time.sleep(0.01)\ndef mark(name):\n    open(os.path.join(at, name), 'w').close()\n" % directory
+            runs = run_tests.run_jobs(list(scripts), lambda name: [sys.executable, "-c", lead + scripts[name]], jobs, set(alone), started)
+            for result in runs:
+                results.append(result)
+                if len(results) == take:
+                    runs.close()
+        return results, text.getvalue(), started
+
+    def test_jobs_run_at_once_and_each_gives_its_own_verdict(self):
+        say = "print('component %s: START\\n%s: checked\\ncomponent %s: %s (0.1 s)\\n\\n  %s own summary'); sys.exit(%d)\n"
+        full = lambda name, word="PASS", status=0: say % (name, name, name, word, name, status)
+        # a and b each wait for the other, so they end only side by side.
+        results, text, started = self.run_jobs({"a": "mark('a'); until('b')\n" + full("a"), "b": "mark('b'); until('a')\n" + full("b", "SKIP"), "c": full("c", "FAIL", 1),
+                                                "gone": "print('component gone: START')\n", "status": full("status", "PASS", 3), "quiet": full("quiet", "FAIL", 0),
+                                                "other": full("b"), "twice": full("twice").replace("; sys.exit(0)", "") + full("twice")}, 2)
+        self.assertEqual({name: ok for name, ok, _ in results}, {"a": True, "b": common.SKIPPED, **dict.fromkeys(("c", "gone", "status", "quiet", "other", "twice"), False)}, text)
+        self.assertEqual((len(results), started), (8, {name for name, _, _ in results}))
+        self.assertEqual({name: out for name, _, out in results}["a"], "a: checked\n")
+        self.assertNotIn("a own summary", text)
+        self.assertIn("the run of gone ended with exit status 0 and no verdict", text)
+
+    def test_a_job_that_runs_alone_and_the_jobs_own_folders(self):
+        beside = "mark('on-%s'); print(tempfile.gettempdir()); assert os.listdir(tempfile.gettempdir()) == []; open(os.path.join(tempfile.gettempdir(), 'left'), 'w').close()\n"
+        scripts = {name: beside % name + "print('component %s: PASS (0.1 s)')\n" % name for name in ("a", "b")}
+        scripts["perf"] = "time.sleep(0.5); assert not [n for n in os.listdir(at) if n.startswith('on-')]\nprint('component perf: PASS (0.1 s)')\n"
+        results, text, _ = self.run_jobs(scripts, 3, {"perf"})
+        self.assertEqual((results[0][0], [ok for _, ok, _ in results]), ("perf", [True] * 3), text)
+        folders = [line for line in text.splitlines() if "llmx_job_" in line]
+        self.assertEqual((len(set(folders)), [f for f in folders if os.path.exists(f)]), (2, []), text)
+
+    def test_jobs_keep_to_their_own_cpus(self):
+        import run_tests
+        with mock.patch.object(run_tests.threads, "expected_automatic", lambda: 8), mock.patch.object(os, "sched_getaffinity", lambda pid: set(range(10, 30)), create=True), \
+                mock.patch.object(os, "sched_setaffinity", lambda pid, cpus: None, create=True):
+            shares = run_tests.job_cpus(4)
+            self.assertEqual(([len(s) for s in shares], len(set().union(*shares))), ([2] * 4, 8), shares)
+            self.assertEqual(run_tests.job_cpus(1), [None])
+        if hasattr(os, "sched_setaffinity") and len(os.sched_getaffinity(0)) > 1:
+            before = os.sched_getaffinity(0)
+            process = run_tests.start_on({min(before)}, [sys.executable, "-c", "import os; print(os.sched_getaffinity(0))"], stdout=subprocess.PIPE, text=True)
+            self.assertEqual((process.communicate()[0], os.sched_getaffinity(0)), ("{%d}\n" % min(before), before))
+
+    def test_jobs_left_early_are_stopped(self):
+        results, _, started = self.run_jobs({"a": "print('component a: PASS (0.1 s)')\n", "long": "time.sleep(600)\n", "never": ""}, 2, take=1)
+        self.assertEqual(([name for name, _, _ in results], started), (["a"], {"a", "long"}))
+
+    def test_the_suite_in_jobs(self):
+        import run_tests
+        runner = [sys.executable, "-X", "utf8", os.path.join(common.ROOT, "tests", "run_tests.py"), "--exe", sys.executable, "--no-perf-floor"]
+        p = subprocess.run(runner + ["--jobs", "2", "--only", "version,arch-boundary"], capture_output=True, text=True, encoding="utf-8", errors="replace")
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertRegex(p.stdout.rsplit("\n\n", 1)[1], r"^  arch-boundary +PASS\n  version +FAIL\n$")
+        for flags, text in ((["--jobs", "0"], "--jobs is 1 or more"), (["--jobs", "2", "--tensor-width", "2"], "--jobs above 1 does not go with --tensor-width")):
+            p = subprocess.run(runner + flags, capture_output=True, text=True, encoding="utf-8", errors="replace")
+            self.assertEqual((p.returncode, text in p.stderr), (2, True), p.stderr)
+        args = argparse.Namespace(exe="x", only="a", jobs=4, gate="cpu", no_perf_floor=True, require_tools=False, device="rocm:0,rocm:1", dtype=None)
+        self.assertEqual(run_tests.component_flags(args), ["--no-perf-floor", "--device=rocm:0,rocm:1"])
 
     def run_pair_gate(self, stop):
         """The exit status and output of a rocm-pair gate whose second component is `stop`."""

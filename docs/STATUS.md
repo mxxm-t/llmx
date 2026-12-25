@@ -711,6 +711,17 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Gotchas:** a batch runs the head over its longest chain for every sequence.
   A chain now takes longer the deeper it is: one request's price holds a chain's time for each depth, while several requests' holds one time for a block at the depths taken lately (`PassCost::block`).
 
+### The suite's components beside each other (2026-12-25, branch suitepar1/jobs on suitepar2/server-ms, main f4275474b)
+
+- **Goal:** the whole suite in a fraction of its serial time on one machine, with every component, verdict and skip kept.
+- **Done:** `run_tests.py --jobs N` runs each component in a process with a temporary directory and, on Linux, a share of the CPUs of its own, N at once and the longest first, default 1 (docs/TESTS.md, The skip rule).
+  A run without exactly its own verdict, or with an exit status other than the verdict's, fails; `perf` with its floors runs alone and a tensor width above 1 is refused.
+  The `skips` component holds the runs, their verdicts, the lone run, the temporary directories and the stop.
+- **Gate (tests only, CPU, a four-CPU container on a busy host, no models):** at dabe9beb0, the same tests before the rebase, `--jobs 4` ran the 59 components in two jobs, since the first ended at its time limit after a 45 minute build.
+  57 passed, `baseline` skipped without its model, and `deepseek4` failed once at its one-minute wait for a server's files on disk; run again with its files in memory it passed in 712 s, and its C++ test passed on disk and in memory.
+  The 41 components of the second job took 723 s against 1835 s added up, with `deepseek4` alone 720 s of it, at a host load of 72 to 96; a planted failure of `version` ended the run red.
+- **Left:** moving `tools/landing_gate.py --shards` onto `--jobs`, which would balance its parts by what each really takes.
+
 ### Kernel plan: follow-ups
 
 - **Goal:** every backend chooses each faster kernel by a row of the kernel plan, with the generic path as its twin (`docs/src/backends-kernel_plan.md`).

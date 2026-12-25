@@ -1,6 +1,11 @@
 import os
+import queue
+import random
 import signal
+import subprocess
 import sys
+import tempfile
+import threading
 import time
 import argparse
 import re
@@ -83,6 +88,98 @@ def verdict(ok):
     return "SKIP" if ok == common.SKIPPED else "PASS" if ok else "FAIL"
 
 
+# The flags a run keeps to itself under --jobs, since they choose, split or judge the components rather than configure one.
+OWN_FLAGS = ("exe", "only", "skip", "shard", "jobs", "gate", "machine", "machine_skips", "annotate", "require_baseline")
+
+
+def component_flags(args):
+    """The flags of `args` that a run of one component gets."""
+    flags = []
+    for key, value in vars(args).items():
+        if key not in OWN_FLAGS and value is not None and value is not False:
+            flags.append("--" + key.replace("_", "-") + ("" if value is True else "=%s" % value))
+    return flags
+
+
+def read_run(name, status, out):
+    """The result of a run of the component `name`, and what the component printed; a run without exactly its own verdict, or whose exit status is another's, failed."""
+    found = list(re.finditer(r"^component (\S+): (PASS|FAIL|SKIP) \(.*\n?", out, re.M))
+    if len(found) == 1 and found[0].group(1) == name and (found[0].group(2) == "FAIL") == (status != 0):
+        return {"PASS": True, "FAIL": False, "SKIP": common.SKIPPED}[found[0].group(2)], out[:found[0].start()].partition("component %s: START\n" % name)[2]
+    print("  error: the run of %s ended with exit status %s and %s" % (name, status, "the verdicts " + ", ".join(" ".join(f.groups()) for f in found) if found else "no verdict"))
+    return False, out
+
+
+def job_cpus(jobs):
+    """The CPUs each of `jobs` runs at once keeps to, a set a run, or none where the affinity cannot be set or a run's share is all llmx would take: threads of several runs on the same CPUs spin against each other."""
+    share = max(2, threads.expected_automatic() // jobs)
+    if not hasattr(os, "sched_setaffinity") or share >= threads.expected_automatic():
+        return [None] * jobs
+    allowed = sorted(os.sched_getaffinity(0))
+    # Runs of the suite in several containers of one machine should not all start at its first CPU.
+    first = random.randrange(len(allowed))
+    return [{allowed[(first + job * share + i) % len(allowed)] for i in range(share)} for job in range(jobs)]
+
+
+def start_on(cpus, command, **options):
+    """A process that keeps to `cpus`, which it inherits from the thread that starts it."""
+    if cpus is None:
+        return subprocess.Popen(command, **options)
+    before = os.sched_getaffinity(0)
+    os.sched_setaffinity(0, cpus)
+    try:
+        return subprocess.Popen(command, **options)
+    finally:
+        os.sched_setaffinity(0, before)
+
+
+def run_jobs(names, command, jobs, alone, started):
+    """Runs command(name) for each of `names`, `jobs` at once in that order, and gives (name, result, text) as each ends; those of `alone` run first, with nothing beside them.
+    Each run has a temporary directory and a share of the CPUs of its own, `started` takes the names begun, and what still runs when the caller leaves is stopped."""
+    waiting, running, ended = sorted(names, key=lambda n: n not in alone), {}, queue.SimpleQueue()
+    shares = job_cpus(jobs)
+
+    def watch(name, process, folder):
+        out, err = process.communicate()
+        folder.cleanup()
+        ended.put((name, process.returncode, out, err))
+
+    def show(out, err):
+        sys.stdout.write(out)
+        sys.stdout.flush()
+        sys.stderr.write(err)
+        sys.stderr.flush()
+
+    try:
+        while waiting or running:
+            while waiting and (not running or len(running) < jobs and not alone & {waiting[0], *running}):
+                name = waiting.pop(0)
+                folder = tempfile.TemporaryDirectory(prefix="llmx_job_", ignore_cleanup_errors=True)
+                cpus = None if name in alone else shares.pop()
+                process = start_on(cpus, command(name), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
+                                   env=dict(os.environ, TMPDIR=folder.name, TEMP=folder.name, TMP=folder.name))
+                watcher = threading.Thread(target=watch, args=(name, process, folder), daemon=True)
+                running[name] = (process, watcher, cpus)
+                started.add(name)
+                watcher.start()
+            name, status, out, err = ended.get()
+            cpus = running.pop(name)[2]
+            if name not in alone:
+                shares.append(cpus)
+            # The run's own summary, after its verdict, repeats it.
+            show(re.sub(r"(?ms)^(component %s: (?:PASS|FAIL|SKIP) \([^\n]*\n).*" % re.escape(name), r"\1", out), err)
+            yield (name,) + read_run(name, status, out)
+    finally:
+        for process, _, _ in running.values():
+            process.terminate()
+        for process, watcher, _ in running.values():
+            watcher.join(60)
+            process.kill()
+            watcher.join(60)
+        while not ended.empty():
+            show(*ended.get()[2:])
+
+
 def main():
     # A message can hold characters the console's code page cannot encode, as a non-ASCII path does on Windows, and printing it must not stop the run, so they print as escapes.
     for stream in (sys.stdout, sys.stderr):
@@ -117,7 +214,13 @@ def main():
                         help="leave these components out, comma separated, e.g. docs,dead-code where another job reads the same tree")
     parser.add_argument("--shard", default=None, metavar="K/N",
                         help="run the K-th of N parts of the components, split by tests/data/component_times.txt so the parts take about as long, e.g. 2/4")
+    parser.add_argument("--jobs", type=int, default=1, metavar="N",
+                        help="run N components at once, longest first, each in a process with a temporary directory and a share of the CPUs of its own; perf with its floors runs alone")
     args = parser.parse_args()
+    if args.jobs < 1:
+        parser.error("--jobs is 1 or more")
+    if args.jobs > 1 and (args.tensor_width or "1") != "1":
+        parser.error("--jobs above 1 does not go with --tensor-width: tensor groups that start on the same devices at once wait on each other")
     shard = re.fullmatch(r"([1-9]\d*)/([1-9]\d*)", args.shard or "")
     if args.shard is not None and (not shard or int(shard.group(1)) > int(shard.group(2))):
         parser.error("--shard is K/N with 1 <= K <= N, not %r" % args.shard)
@@ -234,7 +337,7 @@ def main():
         parser.error("--skip leaves no component to run")
     if args.gate and "only" in skips.SUITE_GATES[args.gate]:
         components = [(name, fn) for name, fn in components if name in skips.SUITE_GATES[args.gate]["only"]]
-    if shard:
+    if shard or args.jobs > 1:
         try:
             times = skips.read_times(args.gate)
         except (ValueError, OSError) as e:
@@ -242,6 +345,7 @@ def main():
         unknown = sorted(name for name in times if name not in {n for n, _ in suite})
         if unknown:
             parser.error("%s times components the suite does not have: %s" % (skips.TIMES, ", ".join(unknown)))
+    if shard:
         part = skips.shard([name for name, _ in components], times, int(shard.group(1)), int(shard.group(2)))
         if not part:
             parser.error("shard %s has no components" % args.shard)
@@ -249,11 +353,26 @@ def main():
         print("shard %s: %s" % (args.shard, ", ".join(part)), flush=True)
     results = []
     outcomes = []
-    running, stopped, stdout = None, False, sys.stdout
+    started, stopped, stdout = set(), False, sys.stdout
+
+    def finish(name, ok, text):
+        outcomes.append((name, ok, text))
+        history = skips.history_fault(common.ROOT) if args.gate and name == "docs" else None
+        if history:
+            print("docs: " + history)
+            outcomes.append((name, True, "docs: " + history))
+        results.append((name, ok))
+
     previous = signal.signal(signal.SIGTERM, stop)
     try:
-        for running, fn in components:
-            print("component %s: START" % running, flush=True)
+        if args.jobs > 1:
+            command = [sys.executable, "-X", "utf8", os.path.abspath(__file__), "--exe", common.EXE] + component_flags(args)
+            order = sorted((name for name, _ in components), key=lambda name: -times.get(name, skips.UNTIMED))
+            for outcome in run_jobs(order, lambda name: command + ["--only", name], args.jobs, set() if args.no_perf_floor else {"perf"}, started):
+                finish(*outcome)
+        for name, fn in components if args.jobs == 1 else []:
+            started.add(name)
+            print("component %s: START" % name, flush=True)
             began = time.time()
             tee = skips.Tee(stdout)
             try:
@@ -266,13 +385,8 @@ def main():
                 traceback.print_exc(file=sys.stdout)
             finally:
                 sys.stdout = stdout
-            outcomes.append((running, ok, tee.text()))
-            history = skips.history_fault(common.ROOT) if args.gate and running == "docs" else None
-            if history:
-                print("docs: " + history)
-                outcomes.append((running, True, "docs: " + history))
-            results.append((running, ok))
-            print("component %s: %s (%.1f s)" % (running, verdict(ok), time.time() - began), flush=True)
+            finish(name, ok, tee.text())
+            print("component %s: %s (%.1f s)" % (name, verdict(ok), time.time() - began), flush=True)
     except Stopped:
         stopped = True
     finally:
@@ -280,6 +394,8 @@ def main():
         signal.signal(signal.SIGTERM, previous)
 
     print()
+    place = [name for name, _ in components]
+    results.sort(key=lambda result: place.index(result[0]))
     failed = [n for n, ok in results if not ok]
     for n, ok in results:
         print("  %-10s %s" % (n, verdict(ok)))
@@ -287,7 +403,7 @@ def main():
     if stopped:
         done = {n for n, _ in results}
         for n in (n for n, _ in components if n not in done):
-            print("  %-10s %s" % (n, "STOPPED" if n == running else "NOT RUN"))
+            print("  %-10s %s" % (n, "STOPPED" if n in started else "NOT RUN"))
         failed += ["stopped"]
     if args.annotate and failed:
         print("::error title=Suite components failed::%s" % ", ".join(failed))

@@ -1412,7 +1412,9 @@ def source_of(src, parts):
         homes = sorted(p for p, c in src.items() if re.search(r"\b(?:class|struct|union)\s+" + re.escape(owner) + r"\b[^;{]*\{", c))
         if homes:
             return next((p for p in homes if re.search(r"\b" + re.escape(name.lstrip("~")) + r"\s*\(", src[p])), homes[0])
-    bodies = sorted(p for p, c in src.items() if re.search(r"\b" + re.escape(name) + r"\s*\([^;{]*\)[^;{()]*\{", c))
+    defn = re.compile(r"(?:(?:\b[A-Za-z_]\w*|[>*&]|::)\s+|[>*&:]\s*)" + re.escape(name)
+                      + r"\s*\([^;{]*\)\s*(?:(?:const|volatile|noexcept(?:\([^)]*\))?|override|final|->\s*[^;{}]+)\s*)*\{")
+    bodies = sorted(p for p, c in src.items() if defn.search(c))
     return next((p for p in bodies if p.endswith(".cpp")), bodies[0] if bodies else None)
 
 
@@ -1595,7 +1597,7 @@ def python_nested_self_test():
 
 
 def self_test(texts, found, listed):
-    """The planted faults: a dead function, one after a function with a braced default argument, a function only tests call, an unused value of an enum a template parameter shares a name with, a macro never used, an override nothing calls, one declared over several lines and one with a braced default argument, an unreached shader, a kernel only a wave of 64 builds on a base line and one only the gfx12 cards build on a shape line, a form line, a flag whose value only the help prints, a flag parsed and dropped, an unreached Python function, an option only another module's namespace reads, an unbuilt test source a record names, an include of a layer above, one of hub outside the CLI, a directory the layer order does not name, a test object under a path holding src/, and a stale list entry.
+    """The planted faults: a dead function, one after a function with a braced default argument, a function only tests call, an unused value of an enum a template parameter shares a name with, a macro never used, an override nothing calls, one declared over several lines and one with a braced default argument, an unreached shader, a kernel only a wave of 64 builds on a base line and one only the gfx12 cards build on a shape line, a form line, a flag whose value only the help prints, a flag parsed and dropped, an unreached Python function, an option only another module's namespace reads, an unbuilt test source a record names, an include of a layer above, one of hub outside the CLI, a directory the layer order does not name, a test object under a path holding src/, a constexpr function called inside an initializer list, and a stale list entry.
     The faults one check reports share a copy of the tree, so each check runs once."""
     # The planted flags go before the --ignore-eos branch, found by its comparison whatever the parser names its spelling.
     anchor = re.search(r'else if \(\w+ == "--ignore-eos"\)', texts[MAIN])

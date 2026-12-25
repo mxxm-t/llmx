@@ -134,6 +134,12 @@ struct VulkanLifetimeTest {
         return b.dev_->fn.vkWaitSemaphores(b.dev_->device, &wi, ns) == VK_SUCCESS;
     }
     static uint64_t hold_last(VulkanBackend& b) { return b.hold_.last; }
+    static uint32_t hold_seq(VulkanBackend& b) { return b.hold_.seq; }
+    // Whether the hold was released within a tenth of its bound of its queueing, as the backend remembers it, and whether its own bound ended it, as its shader records.
+    static bool hold_prompt(VulkanBackend& b, uint32_t seq) { return b.hold_.prompt[seq % VulkanBackend::kHoldsKept] == seq; }
+    static bool hold_bounded(VulkanBackend& b, uint32_t seq) { return reinterpret_cast<const std::atomic<uint32_t>*>(b.hold_.word->mapped())[1].load() == seq; }
+    // A software device's shaders run on the host's own threads, so how long one takes is the host's load.
+    static bool software(VulkanBackend& b) { return b.dev_->props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU; }
     static bool hold_refused(VulkanBackend& b) { return b.hold_.refused; }
     static const char* hold_read(VulkanBackend& b) { return b.hold_.load ? "volatile load" : "atomic"; }
     // Every submission retired, nothing open and no wait left for a next submission.
@@ -415,8 +421,8 @@ int dictionary_checks() {
     return failures;
 }
 
-// A hold (Backend::hold_between_submissions) ends within 4 times a plain submit-to-retire's 99th percentile, 1 to 25 ms, once the next submission releases it or it is given back, and by the device's clock within 50 to 400 ms if never.
-// A release the spinning hold does not see shows as a hold that runs to its bound, which also slows the plain submits, so the 25 ms cap keeps it failing; a misread clock rate shows as one that ends at 10 ms or at a second.
+// A hold (Backend::hold_between_submissions) ends by its release once the next submission comes or it is given back, and by the device's clock within 50 to 400 ms if never.
+// On a card it also ends within 4 times a plain submit-to-retire's 99th percentile, 1 to 25 ms (docs/TESTS.md, vulkan-lifetime).
 int hold_timing_checks(int device) {
     auto base = backend::make_vulkan_backend(device);
     auto& b = dynamic_cast<backend::VulkanBackend&>(*base);
@@ -434,51 +440,70 @@ int hold_timing_checks(int device) {
     std::cout << "hold kept by a device whose shaders read its clock: " << kept << ", release read with " << backend::VulkanLifetimeTest::hold_read(b) << (kept ? " PASS\n" : " FAIL\n");
     if (!kept) return 1;
     int failures = 0;
+    const bool software = backend::VulkanLifetimeTest::software(b);
     std::vector<double> release, plain;
+    // Of the holds released promptly, those their own bound ended all the same: at most one in a hundred, as a thread may stop between a hold's last read and its clock.
+    size_t prompt = 0, missed = 0;
+    const auto count = [&](uint32_t seq) {
+        if (!backend::VulkanLifetimeTest::hold_prompt(b, seq)) return;
+        ++prompt;
+        missed += backend::VulkanLifetimeTest::hold_bounded(b, seq);
+    };
+    const auto seen = [&](size_t holds) { return prompt * 10 >= holds && missed * 100 <= prompt; };
     for (int i = 0; i < 1000; ++i) {
         const auto tp = Clock::now();
         b.wait(b.submit());
         plain.push_back(ms_since(tp));
         std::this_thread::sleep_for(std::chrono::microseconds(500));
         const uint64_t held = backend::VulkanLifetimeTest::hold_last(b);
+        const uint32_t seq = backend::VulkanLifetimeTest::hold_seq(b);
         const auto t0 = Clock::now();
         b.submit();
         if (!backend::VulkanLifetimeTest::hold_ended(b, 2000000000ull, held)) break;
         release.push_back(ms_since(t0));
+        count(seq);
     }
     std::sort(release.begin(), release.end());
     std::sort(plain.begin(), plain.end());
     const double bound = std::min(25.0, std::max(1.0, 4.0 * at(plain, 990)));
-    const bool released = release.size() == 1000 && at(release, 990) < bound;
+    const bool released = release.size() == 1000 && seen(release.size()) && (software || at(release, 990) < bound);
     std::cout << "hold released by the next submission: " << release.size() << " holds, p50 " << at(release, 500) << " ms, p99 " << at(release, 990) << " ms, max "
-              << at(release, 999) << " ms, bound " << bound << " ms from a plain submit's p99 " << at(plain, 990) << " ms" << (released ? " PASS\n" : " FAIL\n");
+              << at(release, 999) << " ms, bound " << bound << " ms from a plain submit's p99 " << at(plain, 990) << " ms" << (software ? " not held on a software device" : "")
+              << ", " << missed << " of " << prompt << " released promptly ended at their own bound" << (released ? " PASS\n" : " FAIL\n");
     if (!released) ++failures;
     // The hold given back with no work after it.
     std::vector<double> alone;
+    prompt = missed = 0;
     for (int i = 0; i < 300; ++i) {
         b.wait(b.submit());
         std::this_thread::sleep_for(std::chrono::microseconds(500));
         const uint64_t held = backend::VulkanLifetimeTest::hold_last(b);
+        const uint32_t seq = backend::VulkanLifetimeTest::hold_seq(b);
         const auto t0 = Clock::now();
         b.hold_between_submissions(false);
         if (!backend::VulkanLifetimeTest::hold_ended(b, 2000000000ull, held)) break;
         alone.push_back(ms_since(t0));
+        count(seq);
         b.hold_between_submissions(true);
     }
     std::sort(alone.begin(), alone.end());
-    const bool given_back = alone.size() == 300 && at(alone, 296) < bound;
-    std::cout << "hold given back: " << alone.size() << " holds, p50 " << at(alone, 150) << " ms, p99 " << at(alone, 296) << " ms, max " << at(alone, 299) << " ms"
-              << (given_back ? " PASS\n" : " FAIL\n");
+    const bool given_back = alone.size() == 300 && seen(alone.size()) && (software || at(alone, 296) < bound);
+    std::cout << "hold given back: " << alone.size() << " holds, p50 " << at(alone, 150) << " ms, p99 " << at(alone, 296) << " ms, max " << at(alone, 299) << " ms, " << missed << " of " << prompt
+              << " released promptly ended at their own bound" << (given_back ? " PASS\n" : " FAIL\n");
     if (!given_back) ++failures;
+    // Timed from before the submission that queues the hold, and the shortest of three, since a host that stops only adds to one.
+    double shortest = 0;
+    bool by_bound = true;
     for (int i = 0; i < 3; ++i) {
-        b.wait(b.submit());
         const auto t1 = Clock::now();
-        const bool ended = backend::VulkanLifetimeTest::hold_ended(b, 2000000000ull);
+        b.wait(b.submit());
+        by_bound &= backend::VulkanLifetimeTest::hold_ended(b, 2000000000ull) && backend::VulkanLifetimeTest::hold_bounded(b, backend::VulkanLifetimeTest::hold_seq(b));
         const double took = ms_since(t1);
-        const bool ok = ended && took >= 50 && took <= 400;
-        std::cout << "hold never released: ended " << ended << " after " << took << " ms" << (ok ? " PASS\n" : " FAIL\n");
-        if (!ok) ++failures;
+        shortest = i ? std::min(shortest, took) : took;
     }
+    const bool ended = by_bound && shortest >= 50 && shortest <= 400;
+    std::cout << "hold never released: ended by its own bound " << by_bound << ", the shortest of 3 after " << shortest << " ms" << (ended ? " PASS\n" : " FAIL\n");
+    if (!ended) ++failures;
     const bool still = !backend::VulkanLifetimeTest::hold_refused(b);
     std::cout << "hold still kept at the end: " << still << ", release read with " << backend::VulkanLifetimeTest::hold_read(b) << (still ? " PASS\n" : " FAIL\n");
     if (!still) ++failures;

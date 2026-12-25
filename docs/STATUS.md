@@ -152,6 +152,17 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
 
+### fix/vulkan-sum-late: a Vulkan tensor group's sum held up by freed memory (issue 2487)
+
+- Goal: a tagged sum between two cards never waits for its own batch.
+- Done: the cause, on two MI50s at tensor width 2. The recording thread freed a buffer between a member's main submission and its receivers'; amdgpu made that unmap wait for the main submission, the receivers waited for a page table update behind the unmap, and the main submission waited for the receivers until the bound of a second. Keeping unmaps out of that gap from outside the program took the suite's tensor-split on 5303765d1 from 13 of 14 rounds given up to 14 of 14 passed. The close now holds frees and command buffer resets on its members until the receivers are submitted, and `vulkan-sum` does each in the gap on purpose.
+- Measured (2026-12-24, two MI50s, Vulkan, tensor width 2, against 5303765d1): the suite's tensor-split passes 15 of 15 rounds where the head passed none, tiny qwen35 gives the right rows in 15 of 15 against 2, no unmap followed by a map stands between a main submission and its receivers' in 32170 logged pairs, and the DeepSeek golden is right in 60 of 60 rounds.
+  Qwen3-0.6B Q8_0 served, medians of 10 rounds in tok/s, head to branch: one user, prompt 6339 to 6347 and reply 280.4 to 278.6; eight users, prompt 7926 to 7905 and reply 672.6 to 670.9, inside the rounds' spread, with equal text.
+- Left: a buffer whose construction fails still frees without the hold (issue 2497).
+- Gotchas: a longer bound cures nothing here, since the wait ends only when the main stream gives up. A command buffer is reset only through `Device::reset` where a close may stand, since the driver frees memory in it. The stall needs memory mapped inside the receivers' own queue call, which RADV does in the first call on a queue, so a test of it needs devices opened anew: on used ones the same free passes. Its late route must keep every receiver behind the gated main submission, as a close does, since amdgpu holds a user of imported memory behind those already submitted.
+- Two tensor groups of two cards gave up in the first batch of the first group (tiny hybrid F32, four MI50s, Vulkan: 7 of 14 runs right with the hold alone, 13 of 13 on 5303765d1), since `tagged_sum` listed its batch as open only after the adds into the residual, one of which can end the first chunk and submit the senders alone.
+  It now lists the batch before them, and `vulkan-sum` holds that at each count of dispatches of a first chunk.
+
 ### DeepSeek offload: what the tree has left (2026-12-22, on main with the tree)
 
 - **Goal:** DeepSeek-V4.1-Flash and other mixtures larger than their cards run fast from host memory and disk on any machine, prompt and reply alike ([MoE offload](MOE-OFFLOAD.md)).

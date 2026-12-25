@@ -455,6 +455,16 @@ The real-device `vulkan-lifetime` check uses its existing private test friend to
 Ops bind a buffer's raw handle and keep no reference to it, so a buffer dropped while work recorded before the drop is still queued, such as the arena of a context dropped before its pass was read, cannot be freed at once (issue 1160).
 `VulkanBuffer`'s destructor hands its objects to its `Device` (`bury`), which holds them until the ticket covering that work has retired: the last ticket taken, or the next one while a command buffer is open (`Device::recording`).
 The backend frees the retired ones (`free_graves`) when it reopens a ring slot, in `sync` and `memory_available`, and all of them at teardown, after which a drop frees at once, as it does before the constructor ends.
+A tagged batch's close holds every free on its members from the first main submission to the last receivers' (`hold_frees`), so a drop there is kept and `free_graves` leaves what it has for the next call.
+A submission needs such an update where its own call maps memory, as the first on a queue does: RADV makes that queue's preamble command buffers inside it.
+The hold covers command buffer resets too (`Device::reset`): RADV's reset unmaps the stream and upload buffers that the slot's last recording outgrew.
+Before a close hands its submissions over, each member resets the coming slots of its rings whose work has retired (`reset_ahead`), so the slot opened right after it, mostly while the hold stands, needs no reset.
+Two resets can still wait for the end of a hold, a few queue calls long: a slot that retired only after that, when the recording thread is a whole ring ahead of the device, and the next batch's receivers, whose queue calls the same thread makes after the ones held for.
+Neither keeps a device waiting, and a reset let through there would hold the sum up for its whole bound.
+amdgpu unmaps memory only after every submission of the process made before the unmap, and a later submission that needs a page table update waits behind it: a receiver submitted after such an unmap waited for the main stream that waited for it, until the sum gave up (issue 2487).
+A close also makes every main submission, joined, before the first receivers': amdgpu runs a submission that lists another card's memory only after every earlier one that uses it there, so receivers queued ahead of a peer's main submission would wait for rows it could not start to send.
+The hold covers a batch only if no sender is submitted before its close, so `tagged_sum` lists its collective as open once every member has its senders, and keeps the chunk flush off until the members' adds into the residual, the sum's last dispatches, are recorded.
+An add that ended an idle device's short first chunk before that submitted the senders and their gates alone, and a free up to the next close then held its receivers behind those gates.
 Where the device is out of memory, `alloc` and `alloc_weight` wait for the last submitted ticket and try once more if that freed any (`make_buffer`).
 This is the GPU backend's `Graves` (`backends-gpu.md`) without a thread of its own, since the Vulkan backend reaches each freeing point on its recording thread.
 

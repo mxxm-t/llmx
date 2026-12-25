@@ -479,14 +479,15 @@ private:
             for (size_t k = 0; k < kMaxTensorWidth; ++k) recv[5 + k] = inline_ && k < W && k != m ? VkDescriptorBufferInfo{tags_[m][k]->handle(), 0, VK_WHOLE_SIZE} : ctl;
             members_[m]->tagged_push(partial(m), *ctl_[m], peers, n, e, m, W, gen_, slots_, cap_, inline_ ? recv : nullptr, residual ? (*residual)[m] : Slice{});
         }
-        for (VulkanBackend* m : members_) m->defer_chunk = false;
+        // Listed before the adds, which are the sum's own and may fill a chunk: senders submitted without their batch's close hold their gates until a later one.
+        std::vector<VulkanCollective*>& open = submitter_->open_batches;
+        if (std::find(open.begin(), open.end(), this) == open.end()) open.push_back(this);
         if (residual && !inline_)
             for (size_t m = 0; m < W; ++m) {
                 const CSlice own{partial_[m].get(), 0};
                 members_[m]->sum_rows((*residual)[m], &own, 1, n, nullptr, false);
             }
-        std::vector<VulkanCollective*>& open = submitter_->open_batches;
-        if (std::find(open.begin(), open.end(), this) == open.end()) open.push_back(this);
+        for (VulkanBackend* m : members_) m->defer_chunk = false;
         ++tagged_sums_;
     }
 
@@ -494,6 +495,12 @@ public:
     // Every open batch of the group closed in one job of its queue thread: each collective's receivers recorded, each member of any of them (and `caller`) prepared once, all their submissions made, then every receiver run on its receive queue.
     // Collectives sharing a member share its stream, and no semaphore joins the queues, so all close together and the kernels wait on acks and gates (docs/STATUS.md); returns `caller`'s ticket.
     static Ticket close_open(VulkanSubmitter& s, VulkanBackend* caller, bool report) {
+        std::vector<VulkanBackend*> backs;
+        if (caller) backs.push_back(caller);
+        for (VulkanCollective* g : s.open_batches)
+            for (VulkanBackend* m : g->members_)
+                if (std::find(backs.begin(), backs.end(), m) == backs.end()) backs.push_back(m);
+        for (VulkanBackend* b : backs) b->reset_ahead();
         const std::vector<VulkanCollective*> open = std::move(s.open_batches);
         s.open_batches.clear();
         std::vector<uint64_t> values(open.size());
@@ -507,11 +514,6 @@ public:
                 throw;
             }
         }
-        std::vector<VulkanBackend*> backs;
-        if (caller) backs.push_back(caller);
-        for (VulkanCollective* g : open)
-            for (VulkanBackend* m : g->members_)
-                if (std::find(backs.begin(), backs.end(), m) == backs.end()) backs.push_back(m);
         std::vector<VulkanBackend::Submission> work(backs.size());
         std::vector<Ticket> tickets(backs.size());
         for (size_t i = 0; i < backs.size(); ++i) {
@@ -540,6 +542,7 @@ public:
         // Once the queue calls begin they settle their own tickets, so a settle after a call that threw gives up only what never reached a queue.
         const auto called = std::make_shared<bool>(false);
         s.run({[sp = &s, called, open, values, backs, work] {
+                   const FreesHeld held(backs);
                    queue_calls(sp->helpers(backs.size()), backs, work, *called);
                    for (size_t c = 0; c < open.size(); ++c) open[c]->submit_receivers(values[c]);
                },
@@ -553,6 +556,17 @@ public:
     }
 
 private:
+    // The members give no memory back from the first main submission of a close to its last receivers' (Device::hold_frees).
+    struct FreesHeld {
+        const std::vector<VulkanBackend*>& backs;
+        explicit FreesHeld(const std::vector<VulkanBackend*>& b) : backs(b) {
+            for (VulkanBackend* m : backs) m->device()->hold_frees(true);
+        }
+        ~FreesHeld() {
+            for (VulkanBackend* m : backs) m->device()->hold_frees(false);
+        }
+    };
+
     // An open batch whose receivers could not be recorded is dropped as a sum given up: its senders and gates abort at the cap.
     void drop_batch() noexcept {
         runs_.clear();
@@ -599,10 +613,11 @@ private:
 
     // Owner t's receivers of the open batch in ring slot `slot`, once the slot's last batch has finished, then its abort words copied where the host reads them.
     void record_receivers(size_t t, size_t slot) {
-        const Device& d = *members_[t]->device();
+        Device& d = *members_[t]->device();
         wait_received(t, rqueued_[slot]);
         VkCommandBuffer cmd = rcmds_[t][slot];
-        check(d.fn.vkResetCommandBuffer(cmd, 0), "vkResetCommandBuffer");
+        // It may wait for the close before to make its queue calls, which delays no device, since the same thread makes this batch's calls after them.
+        (void)d.reset(cmd, true);
         VkCommandBufferBeginInfo bi{};
         bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
         bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;

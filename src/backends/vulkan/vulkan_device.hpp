@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -81,6 +82,7 @@ inline uint32_t float_control_support(const VkPhysicalDeviceFloatControlsPropert
     X(vkCreateSemaphore) \
     X(vkDestroySemaphore) \
     X(vkWaitSemaphores) \
+    X(vkGetSemaphoreCounterValue) \
     X(vkSignalSemaphore) \
     X(vkCreateBuffer) \
     X(vkDestroyBuffer) \
@@ -310,25 +312,37 @@ struct Device {
     }
     // A dropped buffer's objects, held while work recorded before the drop may still read them, since ops bind raw handles (docs/src/backends-vulkan.md, Dropped buffers).
     void bury(VkBuffer buffer, VkDeviceMemory memory, bool mapped) noexcept {
-        {
-            std::lock_guard<std::mutex> lock(graves_m);
-            if (tickets) {
-                // The flag first: a submission takes its ticket before it clears the flag, so a cleared flag is read with that ticket counted.
-                const bool open = recording.load(std::memory_order_acquire);
-                const Ticket after = tickets->last() + (open ? 1 : 0);
-                if (after > tickets->done()) {
-                    try {
-                        graves.push_back({after, buffer, memory, mapped});
-                        return;
-                    } catch (const std::bad_alloc&) {}
-                }
-            }
+        std::lock_guard<std::mutex> lock(graves_m);
+        Ticket after = 0;
+        bool held = frees_held;
+        if (tickets) {
+            // The flag first: a submission takes its ticket before it clears the flag, so a cleared flag is read with that ticket counted.
+            const bool open = recording.load(std::memory_order_acquire);
+            after = tickets->last() + (open ? 1 : 0);
+            held |= after > tickets->done();
+        }
+        if (held) {
+            try {
+                graves.push_back({after, buffer, memory, mapped});
+                return;
+            } catch (const std::bad_alloc&) {}
         }
         free_buffer(buffer, memory, mapped);
     }
-    // Frees the held buffers whose covering ticket has retired, and says whether there were any.
-    bool free_graves() noexcept {
-        std::lock_guard<std::mutex> lock(graves_m);
+    // While held, nothing gives device memory back: amdgpu unmaps it only after every submission made before, and a later submission may wait for that unmap (docs/src/backends-vulkan.md, Dropped buffers).
+    // Taken around a tagged batch's main submissions and its receivers', which the main ones wait for.
+    void hold_frees(bool on) noexcept {
+        {
+            std::lock_guard<std::mutex> lock(graves_m);
+            frees_held = on;
+        }
+        if (!on) frees_cv.notify_all();
+    }
+    // Frees the held buffers whose covering ticket has retired, and says whether there were any; while frees are held it leaves them, or with `wait` waits the hold out.
+    bool free_graves(bool wait = false) noexcept {
+        std::unique_lock<std::mutex> lock(graves_m);
+        if (wait) frees_cv.wait(lock, [this] { return !frees_held; });
+        if (frees_held) return false;
         const Ticket done = tickets ? tickets->done() : ~Ticket(0);
         size_t kept = 0;
         for (const Grave& g : graves) {
@@ -338,6 +352,14 @@ struct Device {
         const bool freed = kept != graves.size();
         graves.resize(kept);
         return freed;
+    }
+    // Resets a command buffer whose work has retired, which frees the memory the driver took as the last recording outgrew it; while frees are held it refuses, or with `wait` waits the hold out.
+    bool reset(VkCommandBuffer cmd, bool wait) {
+        std::unique_lock<std::mutex> lock(graves_m);
+        if (wait) frees_cv.wait(lock, [this] { return !frees_held; });
+        if (frees_held) return false;
+        check(fn.vkResetCommandBuffer(cmd, 0), "vkResetCommandBuffer");
+        return true;
     }
     bool holds_graves() noexcept {
         std::lock_guard<std::mutex> lock(graves_m);
@@ -356,6 +378,8 @@ struct Device {
         bool mapped;
     };
     std::mutex graves_m;
+    std::condition_variable frees_cv;
+    bool frees_held = false;
     std::vector<Grave> graves;
     const TicketLedger* tickets = nullptr;
 

@@ -568,6 +568,24 @@ public:
         }
     };
 
+    // Before a tagged batch's close: the coming slots of both rings whose work has retired are reset, since the next one is mostly opened while the close holds frees and would wait for it.
+    void reset_ahead() {
+        for (uint32_t i = open_ ? 1 : 0; i < kRing; ++i) {
+            const uint32_t k = (ring_index_ + i) % kRing;
+            if (ring_reset_[k]) continue;
+            if (!done(ring_ticket_[k]) || !dev_->reset(ring_[k], false)) break;
+            ring_reset_[k] = true;
+        }
+        uint64_t copied = 0;
+        for (uint32_t i = copy_open_ ? 1 : 0; copy_value_ && i < kCopyRing; ++i) {
+            const uint32_t k = (copy_index_ + i) % kCopyRing;
+            if (copy_reset_[k]) continue;
+            if (!copied) check(dev_->fn.vkGetSemaphoreCounterValue(dev_->device, copy_timeline_, &copied), "vkGetSemaphoreCounterValue");
+            if (copy_ring_value_[k] > copied || !dev_->reset(copy_ring_[k], false)) break;
+            copy_reset_[k] = true;
+        }
+    }
+
     Submission prepare(const std::vector<VkSemaphore>& signals, uint64_t peer_value = 0) {
         Submission s;
         s.peer_value = peer_value;
@@ -626,7 +644,8 @@ public:
         if (!copy_open_) {
             copies_done(copy_ring_value_[copy_index_]);
             VkCommandBuffer cmd = copy_ring_[copy_index_];
-            check(dev_->fn.vkResetCommandBuffer(cmd, 0), "vkResetCommandBuffer");
+            if (!copy_reset_[copy_index_]) (void)dev_->reset(cmd, true);
+            copy_reset_[copy_index_] = false;
             VkCommandBufferBeginInfo bi{};
             bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
             bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -2497,7 +2516,9 @@ private:
         dev_->free_graves();
         arena_[ring_index_].used = 0;
         VkCommandBuffer cmd = ring_[ring_index_];
-        check(dev_->fn.vkResetCommandBuffer(cmd, 0), "vkResetCommandBuffer");
+        // A slot reset_ahead could not reset waits for a close to leave the queue calls, since a reset there would stop them; the queue thread is then behind this one, so no device waits.
+        if (!ring_reset_[ring_index_]) (void)dev_->reset(cmd, true);
+        ring_reset_[ring_index_] = false;
         VkCommandBufferBeginInfo bi{};
         bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
         bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -2591,6 +2612,7 @@ private:
     VkCommandPool pool_ = VK_NULL_HANDLE;
     VkCommandBuffer ring_[kRing] = {};
     Ticket ring_ticket_[kRing] = {};
+    bool ring_reset_[kRing] = {};   // reset since the slot's last recording
     uint32_t ring_index_ = 0;
     bool open_ = false;
     bool owed_ = false;   // matched barriers: a barrier is owed before the next command
@@ -2603,6 +2625,7 @@ private:
     std::vector<std::pair<uint64_t, VkBufferMemoryBarrier>> given_back_;  // those its submitted copies give back, by copy ticket
     VkCommandPool copy_pool_ = VK_NULL_HANDLE;    // the copy queue's, where the device has one (copy_beside)
     VkCommandBuffer copy_ring_[kCopyRing] = {};
+    bool copy_reset_[kCopyRing] = {};             // reset since the slot's last recording
     uint64_t copy_ring_value_[kCopyRing] = {};    // per slot, the copy timeline value its last copies signal
     uint32_t copy_index_ = 0;
     bool copy_open_ = false;

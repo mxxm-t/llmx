@@ -176,7 +176,7 @@ inline std::shared_ptr<VulkanBuffer> VulkanBackend::make_buffer(size_t bytes, bo
     } catch (const AllocationError&) {
         if (!dev_->holds_graves()) throw;
         wait(tickets_.last());
-        if (!dev_->free_graves()) throw;
+        if (!dev_->free_graves(true)) throw;
         return std::make_shared<VulkanBuffer>(dev_, bytes, host_visible, uncached);
     }
 }

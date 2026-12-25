@@ -4981,7 +4981,7 @@ void landed_reads(Backend& g) {
     std::cout << "  landed reads: a pass reads the bytes landed behind its wait\n";
 }
 
-std::vector<BackendPtr> rocm_devices(size_t most);
+std::vector<BackendPtr> rocm_devices(size_t most, bool timing = false);
 std::vector<Backend*> raw(const std::vector<BackendPtr>& d, size_t W);
 // The streams a backend opens (docs/ROCM.md, Streams): a landing's word and copies of slots back come while the main stream waits behind a host word, the landing first, and a tensor group's sum beside landings on both members runs to its end.
 void streams_check() {
@@ -8797,9 +8797,9 @@ hipError_t counted_stream(hipStream_t* s, unsigned flags) {
     return real_stream(s, flags);
 }
 
-std::vector<BackendPtr> rocm_devices(size_t most) {
+std::vector<BackendPtr> rocm_devices(size_t most, bool timing) {
     std::vector<BackendPtr> d;
-    for (size_t i = 0; i < most && i < used.size(); ++i) d.push_back(rocm_backend(i));
+    for (size_t i = 0; i < most && i < used.size(); ++i) d.push_back(timing ? make_rocm_backend(used[i], true) : rocm_backend(i));
     return d;
 }
 std::vector<Backend*> raw(const std::vector<BackendPtr>& d, size_t W) {
@@ -10390,8 +10390,8 @@ void held_sums() {
 
 // The held rows' push (GpuCollective, push_rows): a sum whose rows a held 8-bit product wrote last is the walking build alone under rows_push:0, with the bits of the same sum after a copy and under --kernels generic.
 // Both parity halves, widths 3 and 4, a tile-exact and a ragged row count, the two- and five-span builds, one member left to llmx_group_sum and a lane's later row are taken (docs/TESTS.md).
-void held_push() {
-    std::vector<BackendPtr> d = rocm_devices(kMaxTensorWidth);
+void held_push(bool timing = false) {
+    std::vector<BackendPtr> d = rocm_devices(kMaxTensorWidth, timing);
     if (d.size() < 3 || gpu_profile(*d[0]).held_push_members == 0 || d.size() < gpu_profile(*d[0]).held_push_members) {
         std::cout << "backend-rocm: no group the held builds push, so no held push\n";
         return;
@@ -10401,7 +10401,12 @@ void held_push() {
         const char* kernel;
     };
     const Shape shapes[] = {{1536, 5120, "llmx_q8_0_half8_1h2w"}, {4352, 5120, "llmx_q8_0_half8_1h5w"}, {1536, 204, "llmx_q8_0_half8_1h2w"}};
-    for (size_t W = std::max<size_t>(3, gpu_profile(*d[0]).held_push_members); W <= std::min<size_t>(d.size(), 4); ++W)
+    // rocm_collective is never probed, so the devices' own join enables the peer access its forced form needs.
+    const size_t widest = std::min<size_t>(d.size(), 4);
+    const std::unique_ptr<Collective> joined = d[0]->join(raw(d, widest), 1, 64);
+    require(joined != nullptr, "held push: the devices joined no collective");
+    if (!joined) return;
+    for (size_t W = std::max<size_t>(3, gpu_profile(*d[0]).held_push_members); W <= widest; ++W)
         for (const Shape& s : shapes) {
             const std::vector<Backend*> group = raw(d, W);
             // Forced to the one-shot, whose rows the held build pushes; a timed join may pick another form at these sizes.
@@ -10524,7 +10529,8 @@ void held_push() {
                     d[m]->sync();
                     const auto runs = d[m]->take_runs();
                     const std::string at = " at width " + std::to_string(W) + ", member " + std::to_string(m) + ": " + std::to_string(runs.first) + " runs launched, " + std::to_string(runs.second) + " built";
-                    require(runs.first >= 2 * steps && runs.second == 0, "decode steps whose sum is the walking build do not repeat their graph runs" + at);
+                    // A member that times launches every kernel alone (GpuBackend::runs_on), so it has no run to repeat.
+                    require(timing ? runs.first == 0 && runs.second == 0 : runs.first >= 2 * steps && runs.second == 0, std::string("decode steps whose sum is the walking build ") + (timing ? "launch graph runs on members that time" : "do not repeat their graph runs") + at);
                     require(same(read(*d[m], *c->partial(m).buffer, s.nout), want[0]), "decode steps whose sum is the walking build lost llmx_group_sum's bits" + at);
                 }
             }
@@ -10553,6 +10559,88 @@ void held_push() {
             std::cout << "backend-rocm: a sum whose first held product failed to launch at width " << W << " was cancelled; later sums conservative\n";
         }
     std::cout << "backend-rocm: a sum after a held 8-bit product is its walking build alone under rows_push:0, with llmx_group_sum's bits, at both halves\n";
+}
+
+// The timing group's free: member 0's graves thread, about to free a dropped buffer and outside every fence, stays in its reading of the free memory until member 0's part of a sum is on its stream.
+decltype(HipFn::hipMemGetInfo) info_real = nullptr;
+hipError_t info_until_sum(size_t* free, size_t* total) {
+    int armed = 1;
+    if (free_phase.compare_exchange_strong(armed, 2)) (void)phase_reached(3, 2000);
+    return info_real(free, total);
+}
+hipError_t launch_then_free(hipFunction_t k, unsigned gx, unsigned gy, unsigned gz, unsigned tx, unsigned ty, unsigned tz, unsigned shared, hipStream_t s, void** args, void** extra) {
+    const hipError_t e = real_launch(k, gx, gy, gz, tx, ty, tz, shared, s, args, extra);
+    int waiting = 2;
+    if (k == sum_kernel && free_device == used[0] && free_phase.compare_exchange_strong(waiting, 3))
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));   // the free is at its fence by now
+    return e;
+}
+
+// Sums of timing backends, whose members flush each behind its own gate: no free of another thread runs between the members' launches of one sum, where HIP's free would wait for the first part until it gives up.
+void timed_sums() {
+    const std::vector<BackendPtr> d = rocm_devices(2, true);
+    if (d.size() < 2) {
+        std::cout << "backend-rocm: one device, so no sums of timing backends\n";
+        return;
+    }
+    HipFn& f = hip();
+    real_launch = f.hipModuleLaunchKernel;
+    info_real = f.hipMemGetInfo;
+    free_set_real = f.hipSetDevice;
+    const std::vector<Backend*> group = raw(d, 2);
+    const size_t width = 97, bytes = width * sizeof(float);
+    // rocm_collective is never probed, so the group's own join enables the peer access its forced form needs.
+    const std::unique_ptr<Collective> joined = d[0]->join(group, 1, width);
+    require(joined != nullptr, "timed sums: the two devices joined no collective");
+    if (!joined) return;
+    std::vector<BufferPtr> x = {group[0]->alloc(bytes), group[1]->alloc(bytes)};
+    const std::vector<Slice> xs = {{x[0].get(), 0}, {x[1].get(), 0}};
+    uint32_t seed = 907;
+    for (const bool lane : {false, true}) {
+        std::unique_ptr<Collective> c = rocm_collective(group, 64, width, GpuSumForm::one_shot);
+        f.hipSetDevice = free_set;
+        // The first sum gives the kernel its first launch, which no gate holds, and names member 0's kernel.
+        for (int i = 0; i < 5; ++i) {
+            const std::string what = std::string("timed sums: ") + (lane ? "a lane's sum" : "a sum on the members' streams") + (i ? " with a free on member 0's graves thread behind its part" : ", the kernel's first launch,");
+            const group_sums::Case cs = group_sums::make(2, width, seed++);
+            for (size_t m = 0; m < 2; ++m) {
+                const Slice p = c->partial(m);
+                group[m]->write(*x[m], 0, cs.start.data(), bytes);
+                group[m]->write(*p.buffer, p.offset * sizeof(float), cs.partial[m].data(), bytes);
+            }
+            // A buffer of its own pages, before whose free a graves thread of a joined device reads the free memory.
+            BufferPtr dropped = group[0]->alloc(size_t(16) << 20, Memory::device);
+            for (Backend* b : group) b->wait(b->submit());
+            bool reached = true;
+            if (i) {
+                f.hipMemGetInfo = info_until_sum;
+                free_phase.store(1);
+                dropped.reset();
+                (void)group[0]->submit();
+                reached = phase_reached(2, 2000);
+            }
+            f.hipModuleLaunchKernel = i ? launch_then_free : sum_noted;
+            const auto t0 = std::chrono::steady_clock::now();
+            const bool threw = throws([&] {
+                if (lane) c->send(0, 0, 1, width, &xs), c->finish(0, 0, 1, width);
+                else c->sum_into(xs, 1, width);
+                for (Backend* b : group) b->wait(b->submit());
+            });
+            const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            f.hipModuleLaunchKernel = real_launch;
+            const int phase = free_phase.exchange(0);
+            f.hipMemGetInfo = info_real;
+            require(!i || (reached && phase == 3), what + ": the free did not wait for member 0's part (phase " + std::to_string(phase) + "), so nothing was checked");
+            bool ok = !threw;
+            for (size_t m = 0; ok && m < 2; ++m) ok = same(read(*group[m], *x[m], width), group_sums::oracle(cs, false));
+            require(ok && s < 5.0, what + (threw ? " threw" : ok ? "" : " is not the oracle's") + " after " + std::to_string(s) + " s");
+        }
+        f.hipSetDevice = free_set_real;
+        sum_kernel = nullptr;
+    }
+    // A whole sum that a ring convolution takes, and at three members or more a sum the product launches walk, keep their bits on timing members.
+    twin_checks::conv_sums(group, gpu_take_launches, require);
+    held_push(true);
 }
 
 // What a walk sends while its total lands on the rows it sends from (rocm_walk_alone): the peers' rows wait in its slots before it starts, so only its own hold the sum back.
@@ -12880,14 +12968,18 @@ int main(int argc, char** argv) {
             std::cout << (failures ? "backend-rocm held_sums: FAIL\n" : "backend-rocm held_sums: PASS\n");
             return failures ? 1 : 0;
         }
+        // `timed_sums` runs only the checks of sums on timing backends.
+        if (argc > 1 && std::string(argv[1]) == "timed_sums") {
+            real_copy = hip().hipMemcpyAsync;
+            timed_sums();
+            std::cout << (failures ? "backend-rocm timed_sums: FAIL\n" : "backend-rocm timed_sums: PASS\n");
+            return failures ? 1 : 0;
+        }
         // `held_push` runs only the walking held builds' checks: one member's walk alone, then sums on three devices or more.
         if (argc > 1 && std::string(argv[1]) == "held_push") {
             real_launch = hip().hipModuleLaunchKernel;
             real_copy = hip().hipMemcpyAsync;
             walk_sends_rows();
-            // rocm_collective is never probed, so the devices' own join enables the peer access its forced form needs.
-            std::vector<BackendPtr> d = rocm_devices(kMaxTensorWidth);
-            const std::unique_ptr<Collective> joined = d.size() > 1 ? d[0]->join(raw(d, d.size()), 1, 64) : nullptr;
             held_push();
             std::cout << (failures ? "backend-rocm held_push: FAIL\n" : "backend-rocm held_push: PASS\n");
             return failures ? 1 : 0;
@@ -12897,6 +12989,7 @@ int main(int argc, char** argv) {
             collective();
             held_sums();
             held_push();
+            timed_sums();
             walk_sends_rows();
             wide_whole_sum_retry();
             sentinel_sums();
@@ -13307,6 +13400,7 @@ int main(int argc, char** argv) {
         group_refusal();
         collective();
         held_sums();
+        timed_sums();
         held_push();
         walk_sends_rows();
         wide_whole_sum_retry();

@@ -85,6 +85,7 @@ struct FakeState {
     bool q51_stream = false;   // the loaded module offers one Q5_1 stream through sixteen entries
     std::vector<GroupLaunch> groups;   // the group sums launched while recording
     std::vector<GroupLaunch> watched;  // every launch while watching
+    std::function<void(const std::string&)> launched;   // while set, told each kernel launched alone, on the launching thread
     std::vector<std::string> issued;   // each kernel as the stream would run it, eager or in a run: its name and argument bytes
     bool held = false;       // deferred events are not reached until some thread synchronises on one
     size_t held_at = 0;      // issued's size at that synchronise
@@ -790,6 +791,7 @@ struct FakeApi {
             --fake.sums_lost;
         }
         if (fake.watching) fake.watched.push_back({name, gx, s, std::vector<uint8_t>((uint8_t*)args, (uint8_t*)args + size), threads, gy});
+        if (fake.launched) fake.launched(name);
         if (fake.sum_width && (name == "llmx_group_sum" || name == "llmx_group_shares" || name == "llmx_group_chain" || name == "llmx_group_take")) ++fake.sum_parts;
         return kSuccess;
     }
@@ -942,9 +944,9 @@ std::unique_ptr<GpuBackend<FakeApi>> make_core(int index = 0, bool timing = fals
 struct FakeGroup {
     std::vector<std::unique_ptr<GpuBackend<FakeApi>>> cards;
     std::vector<GpuBackend<FakeApi>*> members;
-    explicit FakeGroup(size_t W) {
+    explicit FakeGroup(size_t W, bool timing = false) {
         for (size_t m = 0; m < W; ++m) {
-            cards.push_back(std::make_unique<GpuBackend<FakeApi>>((int)m, false));
+            cards.push_back(std::make_unique<GpuBackend<FakeApi>>((int)m, timing));
             members.push_back(cards.back().get());
         }
     }
@@ -958,6 +960,32 @@ std::vector<GroupLaunch> recorded_sum(GpuCollective<FakeApi>& c, const FakeGroup
     for (GpuBackend<FakeApi>* b : g.members) (void)b->submit();
     fake.recording = false;
     return fake.groups;
+}
+
+// make() with a runtime call of another thread planted behind the first of the W launches of `part`, the members' parts of one sum: a free, or a stream's wait.
+struct Planted {
+    size_t parts = 0;
+    bool ran = false, early = false;   // whether the call ran, and whether it did before every member's part was out
+};
+Planted planted(const std::string& part, size_t W, bool frees, const std::function<void()>& make) {
+    std::atomic<size_t> parts{0};
+    std::atomic<bool> ran{false}, early{false};
+    std::thread call;
+    fake.launched = [&](const std::string& name) {
+        if (name != part || ++parts != 1) return;
+        call = std::thread([&] {
+            const Fenced fenced(frees);
+            ran = true, early = parts < W;
+            // On a device the call ends once its streams do, so not before the last part is out; the bound ends a run that lost the sum.
+            const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+            while (parts < W && std::chrono::steady_clock::now() < until) std::this_thread::yield();
+        });
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));   // the call is at its fence by now
+    };
+    make();
+    fake.launched = nullptr;
+    if (call.joinable()) call.join();
+    return {parts, ran, early};
 }
 
 } // namespace
@@ -2294,6 +2322,18 @@ int main(int argc, char** argv) {
     auto require = [&](bool ok, const std::string& what) {
         std::printf("%s %s\n", ok ? "PASS" : "FAIL", what.c_str());
         if (!ok) ++failures;
+    };
+    // Neither call runs between the parts of a sum of W timing members. The first make() gives every kernel its first launch, which no gate holds; `gated` says the parts leave behind their members' gates.
+    const auto sum_kept_whole = [&](const std::string& what, const std::string& part, size_t W, const std::function<void()>& make, bool gated = true) {
+        make();
+        for (const bool frees : {true, false}) {
+            fake.waited_word = nullptr;
+            const Planted p = planted(part, W, frees, make);
+            const std::string where = what + " on " + std::to_string(W) + " timing members with a " + (frees ? "free" : "stream's wait") + " of another thread behind the first part: ";
+            require(p.parts == W && p.ran, where + std::to_string(p.parts) + " launches of " + part + (p.ran ? "" : ", and the call never ran"));
+            require(!gated || fake.waited_word.load(), where + "no launch waited behind a gate");
+            require(!p.early, where + "the call ran before every member's part was out, so the first part would wait for its peers until it gives up");
+        }
     };
     // `host-ring` runs the plain host cache's checks alone (CTest gpu-core-host-ring) and `copies` those of the copies beside the streams (gpu-core-copies); with no argument the rest run.
     if (argc > 1 && std::string(argv[1]) == "host-ring") {
@@ -4321,9 +4361,9 @@ int main(int argc, char** argv) {
         // --kernels generic, or a collective joined for none, never holds the sum, so llmx_group_sum runs and then llmx_conv_ring with no row, or, joined for none, the mix in its launch under conv_ring:1.
         const size_t C = 1024;
         for (const bool mixed : {false, true})
-            for (const int arm : {0, 1, 2}) {
-                const bool generic = arm == 1, told = arm != 2;
-                FakeGroup g(2);
+            for (const int arm : {0, 1, 2, 3}) {
+                const bool generic = arm == 1, told = arm != 2, timing = arm == 3;
+                FakeGroup g(2, timing);
                 GpuCollective<FakeApi> c(g.members, 1, C, {GroupTransport::peer_writes}, false, std::nullopt, false, told);
                 std::vector<std::unique_ptr<StateStorage>> st;
                 std::vector<BufferPtr> taps, out;
@@ -4365,6 +4405,7 @@ int main(int argc, char** argv) {
                 else if (mixed && !generic) require(records == 2 && got.find("llmx_group_sum ") != std::string::npos && got.find("llmx_conv_ring ") == std::string::npos, what + " of two members joined for no ring convolution take llmx_group_sum and then " + fast + " under " + row + " on each: " + got);
                 else require(got.find("llmx_group_sum ") != std::string::npos && got.find("llmx_conv_ring ") != std::string::npos && got.find(fast + " ") == std::string::npos && got.find('[') == std::string::npos,
                              what + " of two members " + (generic ? "under --kernels generic" : "joined for no ring convolution") + " take llmx_group_sum and llmx_conv_ring and no row: " + got);
+                if (timing) sum_kept_whole(what, fast, 2, [&] { (void)round(); });
             }
     }
     {
@@ -4372,8 +4413,9 @@ int main(int argc, char** argv) {
         // --kernels generic refuses it, so the caller's chain runs, and no member launches either build.
         const size_t rows = 32, width = 4096;
         for (const Dtype dt : {Dtype::f16, Dtype::int8})
-            for (const bool generic : {false, true}) {
-                FakeGroup g(2);
+            for (const int arm : {0, 1, 2}) {
+                const bool generic = arm == 1, timing = arm == 2;
+                FakeGroup g(2, timing);
                 GpuCollective<FakeApi> c(g.members, rows, width, {GroupTransport::peer_writes});
                 std::vector<BufferPtr> held;
                 std::vector<Slice> x;
@@ -4393,8 +4435,12 @@ int main(int argc, char** argv) {
                 for (GpuBackend<FakeApi>* m : g.members) (void)m->take_kernel_paths();
                 fake.watched.clear();
                 fake.watching = true;
-                const bool taken = c.sum_norm(x, rows, width, e);
-                for (GpuBackend<FakeApi>* m : g.members) (void)m->submit();
+                bool taken = false;
+                const auto make = [&] {
+                    taken = c.sum_norm(x, rows, width, e);
+                    for (GpuBackend<FakeApi>* m : g.members) (void)m->submit();
+                };
+                make();
                 fake.watching = false;
                 std::string got;
                 for (const GroupLaunch& l : fake.watched) got += l.name + " ";
@@ -4408,6 +4454,7 @@ int main(int argc, char** argv) {
                 }
                 if (!generic) require(taken && records == 2, what + " takes " + fast + " under group_sum:0 on each: " + got);
                 else require(!taken && got.find("llmx_group_sum_norm") == std::string::npos && got.find('[') == std::string::npos, what + " under --kernels generic is refused, with no row and no launch of either build: " + got);
+                if (timing) sum_kept_whole(what, fast, 2, make);
             }
     }
     {
@@ -4702,12 +4749,60 @@ int main(int argc, char** argv) {
         std::printf("prompt tile grids: %zu launches\n", tiles);
     }
     {
+        // No runtime call of another thread that waits on a stream runs between the members' launches of one sum on timing backends: it would wait for the launched part, which waits for a part whose launch waits for the call.
+        // A sum on the members' streams, by each kernel form, and a lane's beside them.
+        const size_t n = 5120;
+        for (const auto& [form, part] : std::vector<std::pair<GpuSumForm, std::string>>{{GpuSumForm::one_shot, "llmx_group_sum"}, {GpuSumForm::shares, "llmx_group_shares"}, {GpuSumForm::wrap, "llmx_group_chain"}}) {
+            FakeGroup g(2, true);
+            GpuCollective<FakeApi> c(g.members, 2, n, {GroupTransport::peer_writes}, false, GpuSumPick{GroupTransport::peer_writes, form});
+            const auto submit = [&] { for (GpuBackend<FakeApi>* m : g.members) (void)m->submit(); };
+            sum_kept_whole("a sum in place", part, 2, [&] { c.sum_in_place(1, n), submit(); });
+            sum_kept_whole("a lane's sum", part, 2, [&] { c.send(1, 1, 1, n, nullptr), c.finish(1, 1, 1, n), submit(); }, false);
+        }
+        // Members that do not time hold no gate: a free still waits for every part, and a stream's wait runs at once.
+        FakeGroup plain(2);
+        GpuCollective<FakeApi> c(plain.members, 1, n, {GroupTransport::peer_writes});
+        for (const bool frees : {true, false}) {
+            const Planted p = planted("llmx_group_sum", 2, frees, [&] { (void)recorded_sum(c, plain, n); });
+            require(p.parts == 2 && p.ran && p.early == !frees, std::string("a ") + (frees ? "free" : "stream's wait") + " behind the first part of a sum of members that do not time ran " + (p.early ? "before" : "after") + " the last part");
+        }
+        // A sum whose second launch is refused leaves both fences, so a free after it runs.
+        FakeGroup g(2, true);
+        GpuCollective<FakeApi> refused(g.members, 1, n, {GroupTransport::peer_writes});
+        const auto sum = [&] {
+            refused.sum_in_place(1, n);
+            for (GpuBackend<FakeApi>* m : g.members) (void)m->submit();
+        };
+        sum();
+        fake.launched = [](const std::string& name) { if (name == "llmx_group_sum") fake.refuse_launch = true; };
+        bool threw = false;
+        try {
+            sum();
+        } catch (const std::exception&) {
+            threw = true;
+        }
+        fake.launched = nullptr, fake.refuse_launch = false;
+        require(threw, "a sum whose second launch is refused throws");
+        std::atomic<bool> freed{false};
+        std::thread after([&] {
+            const Fenced fenced;
+            freed = true;
+        });
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!freed && std::chrono::steady_clock::now() < until) std::this_thread::yield();
+        if (!freed) {
+            std::fprintf(stderr, "FAIL: a free after a sum whose second launch was refused never ran, so a fence is still held\n");
+            std::_Exit(1);
+        }
+        after.join();
+    }
+    {
         // In a group the profile's held builds push, a one-shot sum of the rows a held int8 Q8_0 launch wrote last is its walking build under rows_push:0 on every member.
         // A lane's sum of the second row after a held product of the first launches the held build and its own sum, no build that pushes; under --kernels generic both run apart with no row.
         fake.wave = 64, fake.units = 64;
-        const size_t W = 3, nin = 1536, nout = 5120;
-        const auto ran = [&](bool generic, bool lane) {
-            FakeGroup g(W);
+        const size_t nin = 1536, nout = 5120;
+        const auto ran = [&](bool generic, bool lane, size_t W = 3, bool timing = false) {
+            FakeGroup g(W, timing);
             for (GpuBackend<FakeApi>* m : g.members) m->profile().held_push_members = (uint32_t)W;
             GpuCollective<FakeApi> c(g.members, 2, nout, {GroupTransport::peer_writes}, false, GpuSumPick{GroupTransport::peer_writes, GpuSumForm::one_shot});
             std::vector<BufferPtr> bufs;
@@ -4719,10 +4814,13 @@ int main(int argc, char** argv) {
             }
             fake.watched.clear();
             fake.watching = true;
-            for (size_t m = 0; m < W; ++m) static_cast<Backend*>(g.members[m])->matmul({quant::GGML_TYPE_Q8_0, {bufs[2 * m].get(), 0}}, {bufs[2 * m + 1].get(), 0}, c.partial(m), nin, nout, 1, {}, Dtype::int8);
-            if (lane) c.send(1, 1, 1, nout, nullptr), c.finish(1, 1, 1, nout);
-            else c.sum_in_place(1, nout);
-            for (GpuBackend<FakeApi>* m : g.members) (void)m->submit();
+            const auto make = [&] {
+                for (size_t m = 0; m < W; ++m) static_cast<Backend*>(g.members[m])->matmul({quant::GGML_TYPE_Q8_0, {bufs[2 * m].get(), 0}}, {bufs[2 * m + 1].get(), 0}, c.partial(m), nin, nout, 1, {}, Dtype::int8);
+                if (lane) c.send(1, 1, 1, nout, nullptr), c.finish(1, 1, 1, nout);
+                else c.sum_in_place(1, nout);
+                for (GpuBackend<FakeApi>* m : g.members) (void)m->submit();
+            };
+            make();
             fake.watching = false;
             std::set<std::string> launched;
             std::string got;
@@ -4737,6 +4835,7 @@ int main(int argc, char** argv) {
                 }
                 static_cast<Backend*>(m)->generic_kernels(false);
             }
+            if (timing) sum_kept_whole("a sum its members' held product launches walk", "llmx_q8_0_half8_1h2w", W, make);
             return std::make_pair(records, got);
         };
         for (const bool lane : {false, true}) {
@@ -4745,12 +4844,13 @@ int main(int argc, char** argv) {
             const auto [records, got] = ran(false, lane);
             size_t members = 0;
             for (const auto& r : records) members += r.size() == 1 && r.count(row + " " + fast) && r.at(row + " " + fast) == 1;
-            require(members == W && (got.find("llmx_group_sum ") != std::string::npos) == lane && got.find("llmx_group_take ") == std::string::npos && got.find("1h2p") == std::string::npos,
+            require(members == 3 && (got.find("llmx_group_sum ") != std::string::npos) == lane && got.find("llmx_group_take ") == std::string::npos && got.find("1h2p") == std::string::npos,
                     what + " of three members takes " + fast + " under " + row + " alone on each: " + got);
             const auto [plain, gen] = ran(true, lane);
             require(gen.find("llmx_group_sum ") != std::string::npos && gen.find("1h2p") == std::string::npos && gen.find("1h2w") == std::string::npos && gen.find('[') == std::string::npos,
                     what + " of three members under --kernels generic takes the product and llmx_group_sum and no row: " + gen);
         }
+        for (const size_t W : {3, 4}) (void)ran(false, false, W, true);
         fake.wave = 32, fake.units = 4;
     }
     // A Qwen4Exp MTP block's projection runs a row for every residual stream at the extent of the pass's own rows (Qwen4Exp::draft_input); a device of 60 compute units splits it.

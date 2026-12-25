@@ -244,7 +244,7 @@ public:
         }
     }
     ~VulkanBuffer() override {
-        if (buffer_ || memory_) dev_->bury(buffer_, memory_, mapped_ != nullptr);
+        if (buffer_ || memory_) dev_->bury(grave_, buffer_, memory_, mapped_ != nullptr);
     }
     VulkanBuffer(const VulkanBuffer&) = delete;
     VulkanBuffer& operator=(const VulkanBuffer&) = delete;
@@ -271,6 +271,7 @@ private:
     VkBuffer buffer_ = VK_NULL_HANDLE;
     VkDeviceMemory memory_ = VK_NULL_HANDLE;
     void* mapped_ = nullptr;
+    std::list<Device::Grave> grave_{1};   // where a drop holds the objects, made with them (Device::bury)
 };
 
 const VulkanBuffer& as_vulkan(const Buffer& b) {

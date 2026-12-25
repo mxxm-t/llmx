@@ -177,6 +177,12 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** the landing gates of a server change.
 - **Gotchas:** it stands on the branch fix/disk-wait-tests, whose waits its tests use.
 
+### A dropped Vulkan buffer never goes while work still uses it (2026-12-25, branch evict26/vk-bury on train/20261225)
+
+**Goal:** `Device::bury` freed a dropped buffer at once when its list could not grow for want of host memory, though queued work still named the buffer.
+**Done:** each buffer makes its place in the list as it is made, so a drop takes no host memory (`docs/src/backends-vulkan.md`, Dropped buffers). `vulkan-lifetime`'s `queue_case=9` drops 64 buffers under open work, each with the next host allocation set to fail; it intercepts the transfers, so a fault there reaches no driver.
+**Left:** nothing. No report of the fault from a user is known.
+
 ### Expert places while replies run (2026-12-24, landed with land-20261225, PR 2474)
 
 - **Goal:** the memory a wide prompt pass needs holds experts while no such pass runs, so replies read fewer experts from disk.

@@ -456,6 +456,7 @@ The real-device `vulkan-lifetime` check uses its existing private test friend to
 
 Ops bind a buffer's raw handle and keep no reference to it, so a buffer dropped while work recorded before the drop is still queued, such as the arena of a context dropped before its pass was read, cannot be freed at once (issue 1160).
 `VulkanBuffer`'s destructor hands its objects to its `Device` (`bury`), which holds them until the ticket covering that work has retired: the last ticket taken, or the next one while a command buffer is open (`Device::recording`).
+Each buffer makes its place in that list as it is made, so a drop takes no host memory and cannot fail into an early free.
 The backend frees the retired ones (`free_graves`) when it reopens a ring slot, in `sync` and `memory_available`, and all of them at teardown, after which a drop frees at once, as it does before the constructor ends.
 A tagged batch's close holds every free on its members from the first main submission to the last receivers' (`hold_frees`), so a drop there is kept and `free_graves` leaves what it has for the next call.
 A submission needs such an update where its own call maps memory, as the first on a queue does: RADV makes that queue's preamble command buffers inside it.

@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <list>
 #include <mutex>
 #include <optional>
 #include <stdexcept>
@@ -313,8 +314,15 @@ struct Device {
         if (buffer) fn.vkDestroyBuffer(device, buffer, nullptr);
         if (memory) fn.vkFreeMemory(device, memory, nullptr);
     }
+    struct Grave {
+        Ticket after;   // the ticket whose retirement frees it
+        VkBuffer buffer;
+        VkDeviceMemory memory;
+        bool mapped;
+    };
     // A dropped buffer's objects, held while work recorded before the drop may still read them, since ops bind raw handles (docs/src/backends-vulkan.md, Dropped buffers).
-    void bury(VkBuffer buffer, VkDeviceMemory memory, bool mapped) noexcept {
+    // `own` is the one grave the buffer was made with, so a drop needs no host memory.
+    void bury(std::list<Grave>& own, VkBuffer buffer, VkDeviceMemory memory, bool mapped) noexcept {
         std::lock_guard<std::mutex> lock(graves_m);
         Ticket after = 0;
         bool held = frees_held;
@@ -325,10 +333,9 @@ struct Device {
             held |= after > tickets->done();
         }
         if (held) {
-            try {
-                graves.push_back({after, buffer, memory, mapped});
-                return;
-            } catch (const std::bad_alloc&) {}
+            own.front() = {after, buffer, memory, mapped};
+            graves.splice(graves.end(), own);
+            return;
         }
         free_buffer(buffer, memory, mapped);
     }
@@ -347,14 +354,13 @@ struct Device {
         if (wait) frees_cv.wait(lock, [this] { return !frees_held; });
         if (frees_held) return false;
         const Ticket done = tickets ? tickets->done() : ~Ticket(0);
-        size_t kept = 0;
-        for (const Grave& g : graves) {
-            if (g.after <= done) free_buffer(g.buffer, g.memory, g.mapped);
-            else graves[kept++] = g;
-        }
-        const bool freed = kept != graves.size();
-        graves.resize(kept);
-        return freed;
+        const size_t before = graves.size();
+        graves.remove_if([&](const Grave& g) {
+            if (g.after > done) return false;
+            free_buffer(g.buffer, g.memory, g.mapped);
+            return true;
+        });
+        return graves.size() != before;
     }
     // Resets a command buffer whose work has retired, which frees the memory the driver took as the last recording outgrew it; while frees are held it refuses, or with `wait` waits the hold out.
     bool reset(VkCommandBuffer cmd, bool wait) {
@@ -374,16 +380,10 @@ struct Device {
         tickets = ledger;
     }
     std::atomic<bool> recording{false};   // the backend has a command buffer open, whose ticket a drop also waits for
-    struct Grave {
-        Ticket after;   // the ticket whose retirement frees it
-        VkBuffer buffer;
-        VkDeviceMemory memory;
-        bool mapped;
-    };
     std::mutex graves_m;
     std::condition_variable frees_cv;
     bool frees_held = false;
-    std::vector<Grave> graves;
+    std::list<Grave> graves;
     const TicketLedger* tickets = nullptr;
 
     // Opens device `index` of the loader's list under the queue plan `forced` or else the probed one; defined after plan_queue in vulkan_queue.hpp.

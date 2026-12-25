@@ -277,6 +277,13 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   With cuobjdump's text read line by line one run took 193.2 s against 714.1 s before, and its job peaked at 10.1 GB against 3.6 GB, below the 11.9 GB the kernel compile of the same job took.
 - **Left:** nothing. No hosted job builds the CUDA kernels, so no hosted run covers this test.
 
+### The linked check compiles through the environment's launcher (2026-12-24, branch ci/linked-check-launcher on main e0b9b4593)
+
+- **Goal:** `tests/dead_code.py --linked` on a tree whose sources a compile cache has seen does not compile them again.
+- **Done:** the launchers `CMAKE_CXX_COMPILER_LAUNCHER` names run behind the check's own, which used to replace them.
+  On a shared build machine at 6 jobs the check took 831 s and 3818 CPU seconds without a cache, 888 s and 3832 with an empty one and 310 s and 716 with that one filled, one run each, with the same 33 listed findings.
+- **Left:** nothing. A change to a header most sources include still compiles them all.
+
 ### DeepSeek offload: what the tree has left (2026-12-22, on main with the tree)
 
 - **Goal:** DeepSeek-V4.1-Flash and other mixtures larger than their cards run fast from host memory and disk on any machine, prompt and reply alike ([MoE offload](MOE-OFFLOAD.md)).

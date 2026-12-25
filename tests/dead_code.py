@@ -1434,8 +1434,10 @@ def nm(path):
 def linked_build(root, build, jobs):
     """Configure and build every target with the Vulkan backend at -O0 through the launcher, and the hand-built comparison tool beside them."""
     here = os.path.abspath(__file__)
+    # A launcher the environment names for CMake, such as ccache, runs behind this file's own, which would replace it.
+    behind = [x for x in os.environ.get("CMAKE_CXX_COMPILER_LAUNCHER", "").split(";") if x]
     subprocess.run(["cmake", "-S", root, "-B", build, "-DCMAKE_BUILD_TYPE=", "-DLLMX_HAS_BACKEND_VULKAN=ON",
-                    "-DCMAKE_CXX_COMPILER_LAUNCHER=%s;%s;--compile" % (sys.executable, here),
+                    "-DCMAKE_CXX_COMPILER_LAUNCHER=" + ";".join([sys.executable, here, "--compile"] + behind),
                     "-DCMAKE_EXE_LINKER_FLAGS=-Wl,--gc-sections"], check=True, stdout=subprocess.DEVNULL)
     subprocess.run(["cmake", "--build", build, "--parallel", str(jobs)], check=True, stdout=subprocess.DEVNULL)
     # The hand-built sources are built against src/ as docs/ASSETS.md builds them.

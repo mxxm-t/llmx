@@ -37,12 +37,20 @@ struct VulkanSumTest {
     // A stand-in called before each queue call of every collective, null for none.
     static void probe(VkResult (*p)(const VulkanBackend&, bool receivers)) { VulkanCollective::queue_probe_ = p; }
     static size_t host_signals() { return VulkanCollective::host_signals_.load(); }
+    static Ticket last(VulkanBackend& b) { return b.tickets_.last(); }
+    static uint64_t closed(Collective& c) { return static_cast<VulkanCollective&>(c).received_; }
+    static constexpr uint32_t kFirstChunk = VulkanBackend::kFirstChunk;
     static Ticket taken(Collective& c, size_t member) { return static_cast<VulkanCollective&>(c).taken_.at(member); }
     // The group's open batches closed without a caller and the close's job run, its failure left for the next hand-over.
     static void close(VulkanBackend& b) {
         b.close_batches(false);
         b.submitter()->drain();
     }
+    // The same handed to the queue thread without waiting for the job, and the wait for it.
+    static void hand_over(VulkanBackend& b) { b.close_batches(false); }
+    static void drain(VulkanBackend& b) { b.submitter()->drain(); }
+    static constexpr uint32_t kSlots = VulkanBackend::kRing;
+    static constexpr size_t kReceivers = VulkanCollective::kReceivers;
     // Whether member t's receivers of the collective's last closed batch have signalled, waiting up to `ns`.
     static bool received(Collective& c, size_t t, uint64_t ns) {
         auto& v = static_cast<VulkanCollective&>(c);
@@ -1056,7 +1064,197 @@ size_t check_submit_faults(const std::vector<std::unique_ptr<backend::VulkanBack
     return checks;
 }
 
+const backend::VulkanBackend* probe_frees = nullptr;   // the member whose receivers' call the gap probe stands before
+
+// The gap a probe holds open on the queue thread, before the probed member's receivers' call, until the recording thread leaves it or 200 ms have passed, a fifth of a give-up.
+enum { kGapAhead, kGapStands, kGapLeft };
+std::atomic<int> gap{kGapLeft};
+
+VkResult stand_in_gap(const backend::VulkanBackend& b, bool receivers) {
+    int ahead = kGapAhead, stands = kGapStands;
+    if (!receivers || &b != probe_frees || !gap.compare_exchange_strong(ahead, kGapStands)) return VK_SUCCESS;
+    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
+    while (gap.load() == kGapStands && std::chrono::steady_clock::now() < end) std::this_thread::yield();
+    gap.compare_exchange_strong(stands, kGapLeft);
+    return VK_SUCCESS;
+}
+
+// What gives memory back in the gap: an idle buffer dropped, a retired one freed as a slot opens, an outgrown slot opened that retired before the close or in the gap, or an outgrown receivers' slot recorded.
+enum { kDroppedBuffer, kRetiredBuffer, kGrownSlot, kGrownSlotLate, kGrownReceivers, kGapRoutes };
+
+// Each route on either member leaves the sums right and in time; only a slot retired in the gap and the next batch's receivers wait for the gap's end (docs/src/backends-vulkan.md, Dropped buffers).
+// Each opens its devices anew, since the receivers wait for memory given back only where their own call maps some, as RADV's first on a queue does.
+size_t check_gap_routes(size_t found) {
+    constexpr size_t rows = 766, grown = 8192;
+    if (found < 2) {
+        std::cout << "vulkan-sum: skip the recording thread beside a close's queue calls, fewer than two devices\n";
+        return 0;
+    }
+    using T = backend::VulkanSumTest;
+    size_t checks = 0;
+    for (int route = 0; route < kGapRoutes; ++route)
+        for (size_t at = 0; at < 2; ++at) {
+            const std::string where = " (route " + std::to_string(route) + ", member " + std::to_string(at) + ")";
+            const auto expect = [&](bool ok, const char* what) {
+                require(ok, (what + where).c_str());
+                ++checks;
+            };
+            const auto first = std::make_unique<backend::VulkanBackend>(0), second = std::make_unique<backend::VulkanBackend>(1);
+            backend::VulkanBackend* d[2] = {first.get(), second.get()};
+            backend::VulkanBackend& b = *d[at];
+            const std::shared_ptr<backend::Device>& dev = b.device();
+            auto c = d[0]->join({d[0], d[1]}, rows, 1);
+            require(c != nullptr, "no Vulkan collective over devices that share memory");
+            if (!T::tag(*c, 3072)) {
+                std::cout << "vulkan-sum: skip the recording thread beside a close's queue calls, a member lacking a receive queue, a clock or uncached memory\n";
+                return checks;
+            }
+            auto from = std::make_unique<backend::VulkanBuffer>(dev, 4096, false), to = std::make_unique<backend::VulkanBuffer>(dev, 4096, false);
+            // Every receivers' slot outgrown, by batches whose sums alternate their size and so take a run each.
+            for (size_t i = 0; route == kGrownReceivers && i < T::kReceivers; ++i) {
+                for (size_t e = 0; e < 256; ++e) c->sum_in_place(1 + e % 2, 1);
+                T::close(*d[0]);
+            }
+            const group_sums::Case k = group_sums::make(2, rows, 9900u + unsigned(2 * route + at));
+            for (size_t m = 0; m < 2; ++m) {
+                const backend::Slice p = c->partial(m);
+                d[m]->write(*p.buffer, p.offset * sizeof(float), k.partial[m].data(), rows * sizeof(float));
+                d[m]->sync();
+            }
+            // The slot opened after the sum's outgrown, with the ring's others between; a late one waits for the gate opened in the gap.
+            const bool slot = route == kGrownSlot || route == kGrownSlotLate;
+            VkSemaphore gate = VK_NULL_HANDLE;
+            backend::Ticket last = 0;
+            if (route == kGrownSlotLate) gate = T::gate(b);
+            for (uint32_t i = 0; slot && i + 1 < T::kSlots; ++i) {
+                for (size_t j = 0; j < (i ? 1 : grown); ++j) b.copy(*to, 0, *from, 0, 4);
+                last = b.submit();
+            }
+            if (route == kGrownSlot) b.sync();
+            // A mark the late route's main submission writes first, where the host reads it as it runs.
+            const auto mark = std::make_unique<backend::VulkanBuffer>(dev, 4096, true, true);
+            static_cast<uint32_t*>(mark->mapped())[1] = 1;
+            const auto ran = [&] { return *static_cast<const volatile uint32_t*>(mark->mapped()) == 1; };
+            if (route == kGrownSlotLate) b.copy(*mark, 0, *mark, 4, 4);
+            c->sum_in_place(rows, 1);
+            const backend::TicketLedger* ledger = dev->tickets;
+            auto dropped = std::make_unique<backend::VulkanBuffer>(dev, 4096, false);
+            if (route == kRetiredBuffer) {
+                // Kept for a ticket of a ledger of its own, which the backend's has long passed.
+                backend::TicketLedger ahead;
+                ahead.take();
+                dev->watch(&ahead);
+                dropped.reset();
+                dev->watch(ledger);
+                require(dev->holds_graves(), "the buffer to free in the gap was freed before it");
+            }
+            // The late route's gap stands before every receivers' call, as no close submits receivers ahead of a main submission.
+            // One there would hold the gated submission back, since amdgpu runs a user of imported memory after the users already submitted (docs/src/backends-vulkan.md, Dropped buffers).
+            probe_frees = route == kGrownSlotLate ? d[0] : &b;
+            gap = kGapAhead;
+            T::probe(stand_in_gap);
+            T::hand_over(*d[0]);
+            const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+            while (gap.load() == kGapAhead && std::chrono::steady_clock::now() < end) std::this_thread::yield();
+            const bool stood = gap.load() != kGapAhead;
+            if (gate) {
+                T::open_gate(b, gate);
+                b.wait(last);
+                // The driver submits what the gate held on a thread of its own, and only a submission before the reset can hold it up.
+                while (!ran() && std::chrono::steady_clock::now() < end) std::this_thread::yield();
+            }
+            if (route == kDroppedBuffer) {
+                // Without a ledger the drop counts as one of an idle device, which frees at once.
+                dev->watch(nullptr);
+                dropped.reset();
+                dev->watch(ledger);
+            } else if (route == kGrownReceivers) {
+                c->sum_in_place(rows, 1);
+                T::hand_over(*d[0]);
+            } else {
+                b.copy(*to, 0, *from, 0, 4);
+            }
+            const bool kept = dev->holds_graves();
+            const bool outlasted = gap.exchange(kGapLeft) == kGapLeft;
+            T::drain(*d[0]);
+            T::probe(nullptr);
+            c->wait(0);
+            expect(stood, "the queue thread never reached the gap");
+            if (gate) expect(ran(), "the main submission behind the gate never ran");
+            expect(!c->gave_up(), "memory given back between a tagged batch's main submissions and its receivers' held the receivers until the sum gave up");
+            if (route == kDroppedBuffer || route == kRetiredBuffer) expect(kept, "a buffer was freed between a tagged batch's submissions");
+            if (route == kGrownSlotLate || route == kGrownReceivers) expect(outlasted, "an outgrown command buffer was reset between a tagged batch's submissions");
+            else expect(!outlasted, "the recording thread waited for a close's queue calls without need");
+            std::vector<float> got(rows), want(rows);
+            for (size_t j = 0; j < rows; ++j) {
+                want[j] = k.partial[0][j] + k.partial[1][j];
+                if (route == kGrownReceivers) want[j] += want[j];
+            }
+            for (size_t m = 0; m < 2; ++m) {
+                const backend::Slice p = c->partial(m);
+                d[m]->read(*p.buffer, p.offset * sizeof(float), got.data(), rows * sizeof(float));
+                expect(!std::memcmp(got.data(), want.data(), rows * sizeof(float)), "a tagged sum beside memory given back is not the oracle's");
+                d[m]->sync();
+            }
+            expect(!dev->holds_graves(), "a buffer kept through a tagged batch's submissions was never given back");
+            if (gate) T::destroy(b, gate);
+        }
+    return checks;
+}
+
 } // namespace
+
+// A tagged sum into a residual recorded after every count of dispatches up to the short first chunk of an idle device, so that chunk ends at each of the sum's own: no submission carries its senders without closing its batch.
+// Senders submitted alone hold their gates until a later close, and memory given back in between holds the receivers behind them (docs/src/backends-vulkan.md, Dropped buffers).
+size_t check_first_chunk(const std::vector<std::unique_ptr<backend::VulkanBackend>>& devices) {
+    constexpr size_t rows = 766;
+    using T = backend::VulkanSumTest;
+    if (devices.size() < 2) {
+        std::cout << "vulkan-sum: skip a tagged sum at the end of a first chunk, fewer than two devices\n";
+        return 0;
+    }
+    backend::VulkanBackend* d[2] = {devices[0].get(), devices[1].get()};
+    auto c = d[0]->join({d[0], d[1]}, rows, 1);
+    require(c != nullptr, "no Vulkan collective over devices that share memory");
+    if (!T::tag(*c, 3072)) {
+        std::cout << "vulkan-sum: skip a tagged sum at the end of a first chunk, a member lacking a receive queue, a clock or uncached memory\n";
+        return 0;
+    }
+    std::string missed;
+    size_t checks = 0;
+    for (uint32_t before = 0; before < T::kFirstChunk; ++before) {
+        const group_sums::Case k = group_sums::make(2, rows, 9950u + before);
+        std::vector<backend::BufferPtr> residual, idle;
+        const std::vector<float> zeros(rows);
+        for (size_t m = 0; m < 2; ++m) {
+            const backend::Slice p = c->partial(m);
+            residual.push_back(d[m]->alloc(rows * sizeof(float), backend::Memory::device));
+            idle.push_back(d[m]->alloc(rows * sizeof(float), backend::Memory::device));
+            d[m]->write(*p.buffer, p.offset * sizeof(float), k.partial[m].data(), rows * sizeof(float));
+            d[m]->write(*residual[m], 0, k.start.data(), rows * sizeof(float));
+            d[m]->write(*idle[m], 0, zeros.data(), rows * sizeof(float));
+        }
+        for (size_t m = 0; m < 2; ++m) d[m]->sync();
+        for (size_t m = 0; m < 2; ++m)
+            for (uint32_t i = 0; i < before; ++i) d[m]->add(backend::Slice{residual[m].get(), 0}, backend::CSlice{idle[m].get(), 0}, rows);
+        const backend::Ticket last[2] = {T::last(*d[0]), T::last(*d[1])};
+        const uint64_t closed = T::closed(*c);
+        c->sum_into({backend::Slice{residual[0].get(), 0}, backend::Slice{residual[1].get(), 0}}, rows, 1);
+        if ((T::last(*d[0]) != last[0] || T::last(*d[1]) != last[1]) && T::closed(*c) == closed)
+            missed += (missed.empty() ? "a tagged sum's senders were submitted without their receivers after dispatches: " : ", ") + std::to_string(before);
+        T::close(*d[0]);
+        for (size_t m = 0; m < 2; ++m) {
+            std::vector<float> got(rows);
+            d[m]->read(*residual[m], 0, got.data(), rows * sizeof(float));
+            for (size_t j = 0; j < rows; ++j) require(got[j] == k.start[j] + k.partial[0][j] + k.partial[1][j], "a tagged sum at the end of a first chunk is not the oracle's");
+        }
+        require(!c->gave_up(), "a tagged sum at the end of a first chunk gave up");
+        checks += 4;
+    }
+    require(T::tagged_sums(*c) == T::kFirstChunk, "the tagged route did not take the sums at the end of a first chunk");
+    require(missed.empty(), missed.c_str());
+    return checks;
+}
 
 int main() {
     // A lost device aborts, so each check's line is written as it finishes.
@@ -1091,6 +1289,10 @@ int main() {
         std::cout << "vulkan-sum: " << routes << " checks of groups sharing members giving their queues back, " << thrown << " of a construction throwing in the tagged route\n";
         const size_t teardown = check_teardown_faults(devices);
         std::cout << "vulkan-sum: " << teardown << " checks of a queue-thread failure and a failed sum beside an open tagged batch\n";
+        const size_t freed = check_gap_routes(devices.size());
+        std::cout << "vulkan-sum: " << freed << " checks of memory given back between a tagged batch's submissions\n";
+        const size_t chunked = check_first_chunk(devices);
+        std::cout << "vulkan-sum: " << chunked << " checks of a tagged sum at the end of an idle device's first chunk\n";
         const size_t submit = check_submit_faults(devices);
         std::cout << "vulkan-sum: " << submit << " checks of a close's queue calls side by side and failing on one member\n";
         return 0;

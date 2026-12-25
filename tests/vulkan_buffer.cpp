@@ -275,6 +275,49 @@ struct KernelCalls {
     static VKAPI_ATTR void VKAPI_CALL destroy_pipeline(VkDevice, VkPipeline, const VkAllocationCallbacks*) { --kernel_calls->pipelines; }
 };
 
+// Every backend opened on a device prices a buffer at the bytes its driver counts for it, whatever memory the opens before it left behind (issue 2904).
+// RADV counts whole pages at once, so there the two are equal; another driver's count may give no unit, which prices higher and is told.
+int unit_checks(int index) {
+    int failures = 0;
+    for (int open = 0; open < 6; ++open) {
+        backend::VulkanBackend b(index);
+        const auto dev = backend::VulkanLifetimeTest::device(b);
+        if (!dev->memory_budget) {
+            std::cout << "units: SKIP - the device reports no heap usage (VK_EXT_memory_budget)\n";
+            return 0;
+        }
+        const auto used = [&] {
+            VkPhysicalDeviceMemoryBudgetPropertiesEXT budget{};
+            budget.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT;
+            VkPhysicalDeviceMemoryProperties2 mp{};
+            mp.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2;
+            mp.pNext = &budget;
+            dev->fn.vkGetPhysicalDeviceMemoryProperties2(dev->physical, &mp);
+            VkDeviceSize n = 0;
+            for (uint32_t h = 0; h < mp.memoryProperties.memoryHeapCount; ++h)
+                if (mp.memoryProperties.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) n += budget.heapUsage[h];
+            return size_t(n);
+        };
+        for (const size_t bytes : {size_t(4), size_t(5000), (size_t(1) << 20) + 4, (size_t(3) << 20) + 5000}) {
+            constexpr size_t kBuffers = 16;
+            const size_t before = used();
+            std::vector<std::shared_ptr<backend::VulkanBuffer>> held;
+            for (size_t i = 0; i < kBuffers; ++i) held.push_back(std::make_shared<backend::VulkanBuffer>(dev, bytes, false));
+            const size_t after = used(), priced = b.allocation_bytes(bytes);
+            // Another driver may count a freed buffer out late, so its count can fall here, which measures nothing.
+            if (after < before && !dev->radv) {
+                std::cout << "units open=" << open << " bytes=" << bytes << " priced=" << priced << " no count, it fell by " << before - after << "\n";
+                continue;
+            }
+            const size_t took = after < before ? 0 : (after - before) / kBuffers;
+            const bool ok = dev->radv ? took == priced : took <= priced;
+            std::cout << "units open=" << open << " bytes=" << bytes << " took=" << took << " priced=" << priced << (ok ? " PASS" : " FAIL") << (ok && took != priced ? ", priced above the count\n" : "\n");
+            if (!ok) ++failures;
+        }
+    }
+    return failures;
+}
+
 // A row's MXFP4 decoder can use integer dots without ever creating a tile copy.
 // Fitting must reserve that copy only when the device's tile path can reach it.
 int scratch_copy_checks() {
@@ -3215,6 +3258,11 @@ int main(int argc, char** argv) {
         if (argc == 2 && std::string(argv[1]) == "--collective") return collective_checks() ? 1 : 0;
         // `--hold [DEVICE]`: the hold timing checks alone, on Vulkan device DEVICE, 0 when not given.
         if ((argc == 2 || argc == 3) && std::string(argv[1]) == "--hold") return hold_timing_checks(argc == 3 ? std::atoi(argv[2]) : 0) ? 1 : 0;
+        // `--units [DEVICE]`: the allocation unit checks alone, on Vulkan device DEVICE, 0 when not given.
+        if ((argc == 2 || argc == 3) && std::string(argv[1]) == "--units") {
+            core::verbose_notes(true);  // The probe tells there which reading gave no unit.
+            return unit_checks(argc == 3 ? std::atoi(argv[2]) : 0) ? 1 : 0;
+        }
         // `--scratch [FILE [DEVICE]]`: a fitted model's passes grow no device memory past what its fit priced and its backend keeps, on FILE too when given.
         if (argc >= 2 && argc <= 4 && std::string(argv[1]) == "--scratch") return scratch_checks(argc > 2 ? argv[2] : "", argc > 3 ? std::atoi(argv[3]) : 0);
         // `--tile-split [DEVICE]`: the split tiled attention checks alone, on Vulkan device DEVICE, 0 when not given.
@@ -3223,7 +3271,7 @@ int main(int argc, char** argv) {
             return tile_split_cap_checks(device) + tile_split_deep_checks(device) ? 1 : 0;
         }
         if (argc == 2 && std::string(argv[1]) == "--queue") {
-            const int failures = queue_checks() + queue_plan_device_checks() + dictionary_checks() + kernel_checks() + query_checks(false) + query_checks(true) + padded_refresh_checks() +
+            const int failures = unit_checks(0) + queue_checks() + queue_plan_device_checks() + dictionary_checks() + kernel_checks() + query_checks(false) + query_checks(true) + padded_refresh_checks() +
                                  loader_weight_checks() + scratch_copy_checks() + hold_checks() + hold_timing_checks(0) + collective_checks() + lent_checks() + wait_beside_recording() + args_slot_checks() + unordered_checks() + tile_split_cap_checks() + tile_split_deep_checks();
             return failures ? 1 : 0;
         }

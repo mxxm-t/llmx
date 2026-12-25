@@ -4092,8 +4092,10 @@ void expert_look_bits(Backend& g, size_t rows, size_t k, const MxStep* mx = null
             for (int i = 0; i < 3; ++i) {
                 paths[i] = std::filesystem::temp_directory_path() / ("llmx-backend-rocm-tier-" + std::to_string(i) + ".bin");
                 std::ofstream f(paths[i], std::ios::binary);
-                f.write(std::string(lead[i], '\x5a').data(), (std::streamsize)lead[i]).write((const char*)host[i].data(), (std::streamsize)host[i].size());
+                // The router picks none past `few`, so the file ends each stack behind the experts whose bytes are set, 2 * few of `ne`.
+                f.write(std::string(lead[i], '\x5a').data(), (std::streamsize)lead[i]).write((const char*)host[i].data(), (std::streamsize)(2 * few * stride[i]));
                 f.close();
+                require(f.good(), "the tier case could not write " + paths[i].string() + ", is the disk full?");
                 files[i] = std::make_unique<format::FileReader>(paths[i].string());
                 slots.stack[i].file = files[i].get();
                 slots.stack[i].file_at = lead[i];

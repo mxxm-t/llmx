@@ -4444,6 +4444,31 @@ void dspark_runs_once(const std::string& trunk, const std::string& sidecar, cons
     require(fp.widths.expert_cache && !fp.again_rows, "the fit of a model with a drafter keeps room for a second run");
 }
 
+// The trunk's file with its drafter sidecar's stages joined, as a load reads them.
+gguf::GGUFModel with_drafter(const std::string& trunk, const std::string& sidecar) {
+    gguf::GGUFModel joined = gguf::read_gguf(trunk), side = gguf::read_gguf(sidecar);
+    require(infer::spec::pair(joined, trunk, side, sidecar) == infer::spec::DrafterKind::mtp, "the dflash sidecar pairs as the trunk's drafter stages");
+    infer::spec::join_blocks(joined, std::move(side));
+    return joined;
+}
+
+// A drafter's arena adds to the trunk's the slots it makes or widens, its window ids and the head's rows it stages its own in, and no more, and its window ids share no byte with the experts' rows, which may still run as they are written.
+void drafter_arena(const infer::ModelPlan& trunk, const infer::ModelPlan& drafted) {
+    const size_t n = 256;
+    const infer::ArenaRows rows{n, n, n, n};
+    size_t added = drafted.slots.at(infer::deepseek4::window_ids);
+    for (size_t s = 0; s < drafted.slots.size(); ++s) added += drafted.slots[s] - std::min(drafted.slots[s], s < trunk.slots.size() ? trunk.slots[s] : 0);
+    for (size_t s : trunk.head_slots)
+        if (!std::binary_search(drafted.head_slots.begin(), drafted.head_slots.end(), s)) added += trunk.slots[s];
+    const size_t most = infer::arena_floats(trunk, rows) + n * added, takes = infer::arena_floats(drafted, rows);
+    require(takes <= most, "a drafter's arena of " + std::to_string(n) + " rows takes " + std::to_string(takes) + " floats, past the trunk's and its own slots' " + std::to_string(most));
+    std::vector<size_t> at;
+    infer::arena_offsets(drafted, rows, at);
+    const auto end = [&](size_t s) { return at[s] + n * drafted.slots[s] * sizeof(float); };
+    for (size_t s : {size_t(infer::deepseek4::gates), size_t(infer::deepseek4::ups), size_t(infer::deepseek4::acts)})
+        require(end(s) <= at[infer::deepseek4::window_ids] || end(infer::deepseek4::window_ids) <= at[s], "a drafter's window ids lie over slot " + std::to_string(s) + " of the experts' rows");
+}
+
 // DSpark on the tiny trunk and sidecar against DeepSeek's forward_spec, a block of drafts after each token, ids to a row whose top two logits lie within twice the bound and logits within 2e-5 (docs/TESTS.md, arch-deepseek4).
 // Two layer cuts, a tensor group and stages forced apart from the head give the one CPU's or the group's drafts and draft logits bit for bit, the group the reference's by the same rule.
 void dspark(const std::string& trunk, const std::string& sidecar) {
@@ -4463,14 +4488,10 @@ void dspark(const std::string& trunk, const std::string& sidecar) {
     const std::vector<std::vector<int>> cuts{{}, {2, 6}, {5, 3}};
     const std::vector<std::string> firsts{"", "layers 0-1,", "layers 0-4,"};
     std::vector<std::string> plans(cuts.size());
-    gguf::GGUFModel joined = gguf::read_gguf(trunk);
-    {
-        gguf::GGUFModel side = gguf::read_gguf(sidecar);
-        require(infer::spec::pair(joined, trunk, side, sidecar) == infer::spec::DrafterKind::mtp, "the dflash sidecar pairs as the trunk's drafter stages");
-        infer::spec::join_blocks(joined, std::move(side));
-    }
+    gguf::GGUFModel joined = with_drafter(trunk, sidecar);
     gguf::map_payload(joined);
     const infer::ModelWeights jw = infer::gguf_weights(joined);
+    drafter_arena(infer::plan_model(jw), infer::plan_model(jw, true));
     dspark_runs_once(trunk, sidecar, jw);
     const std::vector<Forced> forced{{"stages 0-1 on the first of two CPUs", 2, 1, {0, 0, 1, 1, 1, 1, 1, 1}, {0, 0, 1}},
                                      {"every stage on the first of two CPUs", 2, 1, {0, 0, 0, 0, 1, 1, 1, 1}, {0, 0, 0}},
@@ -4702,6 +4723,9 @@ void dfly2(const std::string& path, const std::string& trunk, const std::string&
     std::unique_ptr<infer::LoadedModel> loaded = infer::load_model(trunk, std::move(devices), request, options, {}, infer::LoadMode::mapped, sidecar);
     require(loaded->drafter == infer::spec::DrafterKind::mtp, "the DFly2 sidecar pairs as the trunk's drafter stages");
     infer::Model& model = *loaded->model;
+    const gguf::GGUFModel joined = with_drafter(trunk, sidecar);
+    const infer::ModelWeights jw = infer::gguf_weights(joined);
+    drafter_arena(infer::plan_model(jw), infer::plan_model(jw, true));
     std::vector<uint32_t> ids(W);
     for (size_t i = 0; i < W; ++i) ids[i] = uint32_t((i * 37 + 11) % 97 + 1);
     model.set_ubatch(int(W));

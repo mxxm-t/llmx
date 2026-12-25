@@ -67,7 +67,7 @@ The host tier stays the window of the newest entries and the disk tier keeps wha
   - a superseded copy is never written (it was never worth host room either);
   - a boundary is written, and so is a copy whose conversation came back;
   - a copy whose conversation never came back (one-time conversations, Age, below) is written only into free disk room and the room of other such entries, and is the first to go, the host tier's come-back rule carried down;
-  - a history whose files are on disk already, one read from disk earlier or one another conversation wrote, is not written again: its last file is renewed, as a host entry promoted to the devices is renewed now.
+  - a history whose files are on disk already, one read from disk earlier or one another conversation wrote, is not written again: a read or a promotion renews its last file to now, and a donor that leaves the devices gives the file its own last use, since leaving is no use.
 - **How.** The scheduler hands the entry's slabs to the writer thread, which writes them to a temporary file chunk by chunk and renames it into place; the entry stays in the host tier's index meanwhile.
   The scheduler thread enqueues the write and returns; it never waits on a file.
 - **Writes never block admission.** Room the host tier needs now, for a device donor's write-back, a promotion or a read from disk, is taken in this order, and no step waits for a write:

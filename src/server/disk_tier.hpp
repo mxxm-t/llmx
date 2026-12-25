@@ -756,11 +756,12 @@ public:
         const auto s = index_.state_below(d, block, n);
         return s && s->first == n ? s->second : 0;
     }
-    // A use of file `key` now.
-    void renew(uint64_t key, bool back) {
-        const auto now = DiskIndex::Time::clock::now();
-        index_.touch(key, now, back);
-        touch(key, now);
+    // A use of file `key` at `used`, now where none is given; its last use never moves back.
+    void renew(uint64_t key, bool back, DiskIndex::Time used = DiskIndex::Time::clock::now()) {
+        const DiskIndex::File* f = index_.find(key);
+        const bool later = f && used > f->used;
+        index_.touch(key, used, back);
+        if (later) touch(key, used);
     }
 
     // What the calls finished since the last one left: the write in flight entered in the index, and each read that ended, whole or not.

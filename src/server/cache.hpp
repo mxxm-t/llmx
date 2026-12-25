@@ -2503,8 +2503,9 @@ inline bool Cache::write_back(Donor& d, bool beside, std::shared_ptr<const infer
             // The entry now stands for this donor, which is not superseded, so it takes the donor's standing too.
             host_[i].superseded = false;
             host_[i].back = host_[i].back || d.back;
-            host_[i].used = std::filesystem::file_time_type::clock::now();
-            if (host_[i].disk) disk_->renew(host_[i].disk, host_[i].back);
+            // Leaving a device is no use of the history, so the entry and its file take the donor's last one where that is later.
+            host_[i].used = std::max(host_[i].used, d.used);
+            if (host_[i].disk) disk_->renew(host_[i].disk, host_[i].back, host_[i].used);
             std::rotate(host_.begin() + (std::ptrdiff_t)i, host_.begin() + (std::ptrdiff_t)i + 1, host_.end());
             return false;
         }
@@ -2576,7 +2577,7 @@ inline bool Cache::write_back(Donor& d, bool beside, std::shared_ptr<const infer
     moved(Move::to_host, "server: a donor of %zu tokens kept in host memory, %.1f MiB, its copy enqueued in %.1f ms\n", n, (double)h.history.bytes / (1 << 20), ms_since(start));
     if (disk_) {
         refresh_disk();
-        if (h.disk) disk_->renew(h.disk, h.back);
+        if (h.disk) disk_->renew(h.disk, h.back, h.used);
         write_ahead();
     }
     return true;

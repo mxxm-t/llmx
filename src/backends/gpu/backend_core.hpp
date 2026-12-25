@@ -1764,7 +1764,7 @@ public:
             span(*p[i].out.buffer, p[i].out.offset * sizeof(float), size_mul(p[i].rows, sizeof(float)));
             proj[i] = {bytes(p[i].weight.data), f32(p[i].out), p[i].rows, scales(p[i].weight)};
         }
-        half_span(form, 1, nin);
+        twin_span(int8, 1, nin);
         size_t at = 0;
         unsigned xrow = 0, xblock = 0;
         map.locate(0, at, xrow, xblock);
@@ -4315,7 +4315,7 @@ public:
         check_grid(weight, nin, nout, routing.n_expert);
         span(*weight.data.buffer, weight.data.offset * sizeof(float), quant::row_bytes(weight.type, nin, size_mul(routing.n_expert, nout)));
         span(*routing.ids.buffer, routing.ids.offset * sizeof(float), size_mul(entries, sizeof(float)));
-        half_span(int8 ? 2 : 0, entries, nin);
+        twin_span(int8, entries, nin);
         auto [q, d, xs] = twin_of(X, entries, nin, int8, twin_map({}, entries, nin), false);
         (void)xs;
         float* y = f32(Y);
@@ -4376,7 +4376,7 @@ public:
             check_grid(p.weight, nin, p.rows, n_expert);
             span(*p.weight.data.buffer, p.weight.data.offset * sizeof(float), quant::row_bytes(p.weight.type, nin, size_mul(n_expert, p.pitch ? p.pitch : p.rows)));
         }
-        half_span(int8 ? 2 : 0, nrows, nin);
+        twin_span(int8, nrows, nin);
         auto [q, d, xs] = twin_of(h, nrows, nin, int8, twin_map({}, nrows, nin), false);
         (void)xs;
         // The act's twin goes to the slot h's twin does not hold, as silu_mul's would, in the call's class.
@@ -7376,7 +7376,7 @@ private:
             const bool int8 = dtype == Dtype::int8;
             const int form = !int8 ? 0 : nin / 32 % 2 ? 1 : 2;
             const TwinKernels& rk = row_form(*kinds.twin, nin, int8);
-            half_span(form, xrows, nin);
+            twin_span(int8, xrows, nin);
             auto [q, d, xs] = twin_of(X, xrows, nin, int8, twin_map({}, xrows, nin), tile && rk.tile_sums);
             RoutedCall c = routed_call(proj, nproj, nin, rk, ids, per, routing.n_expert);
             const size_t clusters = dev_.caps.subgroup_size / c.c.cluster;
@@ -7567,10 +7567,10 @@ private:
         }
         return twin_planes((uint8_t*)as_gpu<Api>(*twin_[twin_slot_]).data(), map.total, int8);
     }
-    // The half-block builds of up to 8 columns address a column's twin by a 32-bit byte offset from the call's first column (kernels/int16.gpu, q8_0_rows_half); checked before any launch, for every int8 call of that form.
-    // The check is conservative: it also refuses calls of that form that keep 64-bit offsets, whose twin would pass 4 GiB only at shapes no model has.
-    static void half_span(int form, size_t columns, size_t nin) {
-        if (form == 2 && size_mul(columns, nin) > 0xffffffffull) throw std::runtime_error(Api::prefix + "a half-block row call's twin is too wide for its 32-bit offsets");
+    // The half-block builds of up to 8 columns and k_rows address a column's twin by a 32-bit byte offset from the call's first column (kernels/int16.gpu); checked before any launch, for every integer call.
+    // The check is conservative: it also refuses calls whose builds keep 64-bit offsets, whose twin would pass 4 GiB only at shapes no model has.
+    static void twin_span(bool int8, size_t columns, size_t nin) {
+        if (size_mul(size_mul(columns, nin), int8 ? 1 : 2) > 0xffffffffull) throw std::runtime_error(Api::prefix + "a row call's twin is too wide for its 32-bit offsets");
     }
     // The row kernel's call for the group's projections from column `at`, their output rows one after another.
     RowCall row_call(const Proj* proj, size_t nproj, size_t at, const TwinKernels& rk, size_t nin) const {
@@ -7598,7 +7598,7 @@ private:
         bool tiles = false;
         for (size_t r = 0; r < all.n; ++r) tiles = tiles || !on_rows(all.runs[r].extent);
         if (tiles) want_sums_ = tk.tile_sums;
-        half_span(!int8 ? 0 : nin / 32 % 2 ? 1 : 2, std::min(nbatch, kColumns), nin);
+        twin_span(int8, std::min(nbatch, kColumns), nin);
         const auto [q0, d0, s0] = twin_of(X, nbatch, nin, int8, map, tiles && tk.tile_sums);
         unsigned long long ni = nin;
         int add = accumulate;

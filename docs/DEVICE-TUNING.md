@@ -5627,3 +5627,56 @@ Two MI50s with HIP alone, no llmx: written buffers freed with `hipFree`, then `h
 - MEASURED on one R9700 under Windows (ROCm, 24 Dec), with a build that waited without any mapping: a buffer of 2 MiB, 2 MiB + 4 B or 3 MiB dropped came back in 0 of 8 drops, so each reading waited its full 100 ms for nothing. Why the figure stays was not measured; groups are refused there, so nothing waits now.
 - On a full card an allocation that needs memory just freed takes about 40 ms a GiB, with peer access or without (10 ms for 256 MiB, 0.51 to 0.56 s for 12 GiB). Free memory elsewhere on the card avoids it; the cause was not measured.
 - MEASURED with llmx, Qwen3.5-9B Q4_K_M at int8 on two MI50s at tensor width 2 (ROCm), a prompt of 17858 tokens and 256 greedy tokens after it, the base e7f868eaa beside this change on it, five runs an arm in turn, the first of each left out, median tok/s: prompt 2281.7 -> 2279.2 (2269.9 to 2282.4 against 2273.9 to 2282.7), reply 145.4 -> 145.3 (145.3 to 145.7 against 145.1 to 145.6). The ids of all ten runs are equal and no wait ran out. The build is ea8936201, before `Graves::figure` was added, which costs an allocation of 2 MiB or more two short locks.
+
+## Reply rows' twin addresses (2026-12-25, perf/reply-lane-reads)
+
+Read from compiled code (AMD clang 22, gfx906 dot module, main e0b9b4593); no card has timed it yet, so this section states no speed.
+
+- Issue 2543 counted scalar registers read back from vector lanes in the loops of the row builds of 2 to 16 columns.
+  None of those reads is in a block loop: they stand in the row loop around it, most of them in the fold for a cluster narrower than the build's sums.
+  `llmx_q4_k_routed8_g4` reads 11 at most on the way round one pair of rows of 2048 values, beside two block steps of 467 instructions each, so about 1% of the instructions (calculated), and no wait state is written behind one.
+- Compile arms name what fills the lanes: with the stores' pointers and counts taken out no scalar register spills, with the columns' addresses taken out 5 of 13 are left, and without the column test nothing changes.
+- The block loop's own surplus is the columns' 64-bit addresses: a twin and a scale address a column and run, summed with carries in vector registers, 71 of the 467 instructions.
+- `k_rows` now places a column's twin block in 32 bits, so a load takes its base from scalar registers and one vector register (`GPU_ROW_TWIN32`); the products, their order and the sums are the same.
+- `twin_place` gives every build the shortest loop, `call`, but where that costs the type at its columns a wave a SIMD it takes `column`, and where `column` does too, `wide`.
+  No card has shown yet whether a lost wave costs more than the shorter loop saves; the card run times `call` in every build beside this rule, and if it is not slower the rule goes and `call` stays alone.
+  - `call`: 32 bits from the call's first column, one vector register a column. Alone it takes a wave from 24 of the 369 builds.
+  - `column`: the twin from the column's own scalar base, whose offset the columns share, the scale as in `call`. It keeps the wave of 18 of the 24: the 16-bit builds of Q1_0, Q2_0, Q4_0, Q4_1, Q5_0, Q5_1 and IQ4_NL at 8 columns, of Q3_K, IQ1_S, IQ2_S and IQ3_XXS at 4 and of IQ2_XS at 2, and the 8-bit ones of Q2_K, Q3_K and Q6_K at 8.
+  - `wide`: main's 64-bit place, for the other 6: the 8-bit builds of Q1_0, Q2_0 and Q3_K at 2 columns and of Q2_0 at 1, and the 16-bit ones of Q6_K at 4.
+- 359 of the module's 1030 symbols change: 329 builds take `call` and 30 `column`, and 10 more keep main's code as `wide`, since a type's dense and routed builds of a width and column count go together.
+  Every changed one has a shorter block loop, 0.78 to 0.98 of main's and 0.89 at the median, none has fewer waves a SIMD than main, 45 have one or two more, and none gains scratch or a vector spill.
+  Eighteen are longer as whole kernels, by at most 49 instructions (`llmx_q2_k_routed8_g8`, 3381 -> 3430), 15 of them builds that take `column`, and 31 keep more scalar registers in vector lanes; both stand outside the block loop.
+- `call` in every build changes 369: the median block loop is 0.89 of main's too, three whole kernels are longer, by at most 24 instructions, and the 24 builds each hold one wave fewer (6 -> 5, 5 -> 4, 4 -> 3 or 3 -> 2).
+- The way once round the row loop, counted for a row of one, two and four block steps, is shorter too in every Q4_K and MXFP4 build; a row of 2048 Q4_K values takes 499 -> 465 instructions at one column, 693 -> 631 at 2, 1050 -> 921 at 4 and 1732 -> 1512 at 8 (`llmx_q4_k_rows8_*`, two rows a way).
+  Four IQ builds at 4 columns are longer at a single block step, by at most 26 instructions of 531 (`llmx_iq3_s_rows8_4`, `llmx_iq1_s_rows8_4`, `llmx_iq3_xxs_rows8_4` and, by one, `llmx_iq1_s_routed16_g4`), and all but the first, one instruction longer at two steps, are shorter from two.
+  A row takes a single step up to 512 inputs for the IQ1, IQ2 and IQ3 types and up to 1024 for Q3_K (calculated from `row_cluster`), so those four are longer on IQ products of 512 inputs or fewer with 3 or 4 users, such as an expert's down or a hyper-connection's up of 256; Q3_K products 1024 wide, as in Qwen3-0.6B, are shorter at one step too.
+- A lane that holds whole twin blocks (Q4_0, Q4_1, Q5_0 and Q5_1 outside their quarter form) keeps the pointers, since the offset took `llmx_q4_0_rows8_1` from 95 to 105 instructions.
+- Every other target keeps its code: on gfx942 four builds grew and none was timed.
+
+| Kernel | Block loop, instructions | Whole kernel | Vector registers | Scalar registers spilled to lanes |
+|---|---|---|---|---|
+| `llmx_q4_k_rows8_1` | 242 -> 225 | 691 -> 674 | 62 -> 62 | 0 -> 0 |
+| `llmx_q4_k_rows8_2` | 311 -> 280 | 1020 -> 989 | 78 -> 72 | 0 -> 0 |
+| `llmx_q4_k_rows8_4` | 450 -> 388 | 1894 -> 1806 | 85 -> 84 | 15 -> 8 |
+| `llmx_q4_k_rows8_8` | 719 -> 609 | 3505 -> 3333 | 113 -> 109 | 42 -> 24 |
+| `llmx_q4_k_rows8_16` | 1261 -> 1047 | 7020 -> 6512 | 172 -> 167 | 95 -> 44 |
+| `llmx_q4_k_routed8` | 242 -> 225 | 884 -> 867 | 62 -> 62 | 0 -> 0 |
+| `llmx_q4_k_routed8_g2` | 324 -> 283 | 1141 -> 1091 | 79 -> 73 | 1 -> 0 |
+| `llmx_q4_k_routed8_g4` | 467 -> 392 | 2068 -> 1970 | 86 -> 82 | 14 -> 10 |
+| `llmx_q4_k_routed8_g8` | 756 -> 611 | 3789 -> 3609 | 114 -> 110 | 33 -> 27 |
+| `llmx_q4_kt_rows8_1` | 155 -> 141 | 607 -> 593 | 57 -> 57 | 0 -> 0 |
+| `llmx_q4_kt_rows8_2` | 221 -> 194 | 933 -> 906 | 60 -> 56 | 0 -> 0 |
+| `llmx_q4_kt_rows8_4` | 354 -> 314 | 1795 -> 1725 | 78 -> 77 | 12 -> 3 |
+| `llmx_q4_kt_rows8_8` | 633 -> 535 | 3426 -> 3234 | 109 -> 115 | 38 -> 18 |
+| `llmx_q4_kt_rows8_16` | 1173 -> 970 | 6815 -> 6420 | 122 -> 106 | 90 -> 39 |
+| `llmx_mxfp4_rows8_1` | 162 -> 154 | 769 -> 761 | 58 -> 57 | 0 -> 0 |
+| `llmx_mxfp4_rows8_2` | 196 -> 181 | 1204 -> 1188 | 63 -> 61 | 0 -> 0 |
+| `llmx_mxfp4_rows8_4` | 262 -> 237 | 2591 -> 2547 | 75 -> 75 | 13 -> 9 |
+| `llmx_mxfp4_rows8_8` | 395 -> 338 | 5166 -> 4968 | 123 -> 123 | 44 -> 19 |
+| `llmx_mxfp4_rows8_16` | 670 -> 558 | 10368 -> 10167 | 129 -> 125 | 58 -> 40 |
+| `llmx_mxfp4_routed8` | 162 -> 153 | 962 -> 953 | 58 -> 45 | 0 -> 0 |
+| `llmx_mxfp4_routed8_g2` | 198 -> 184 | 1324 -> 1299 | 62 -> 62 | 3 -> 0 |
+| `llmx_mxfp4_routed8_g4` | 264 -> 237 | 2770 -> 2718 | 80 -> 77 | 18 -> 12 |
+| `llmx_mxfp4_routed8_g8` | 401 -> 341 | 5377 -> 5258 | 84 -> 82 | 29 -> 21 |
+
+Not taken yet, each read only: a sub-block's scale and min without a branch (`k45_scale_min`) removes the 17 branches of the Q4_K and Q5_K block loops, and a second run's distance as a constant on the pointer takes the tile copies' loop at 8 columns from 535 to 490.

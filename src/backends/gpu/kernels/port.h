@@ -50,6 +50,12 @@
 #define GPU_FLOAT_MMA 0
 // 1 where llmx_delta_step issues its state stores after the gated norm, the order measured on gfx906: HIP; CUDA issues them before it, as holding the state across the norm spills at 255 registers on sm_70, sm_75, sm_80 and sm_90.
 #define GPU_DELTA_STATE_LATE 1
+// 1 where k_rows places a column's twin block in 32 bits: gfx906's dot module, where every such build's block loop was read to get shorter; no other target was timed.
+#if defined(__gfx906__) && defined(LLMX_DOT16)
+#define GPU_ROW_TWIN32 1
+#else
+#define GPU_ROW_TWIN32 0
+#endif
 // 1 where rel_lanes issues a step's loads after the step before it, the order measured on gfx906: HIP; CUDA issues them at the step, as the other order spills llmx_attention_rel_lanes_g4 at 128 registers on sm_86.
 #define GPU_REL_LANES_AHEAD 1
 // llmx_delta_step_row's state loads and stores: nontemporal on gfx906, where they were measured, plain on every other target until it is measured there (docs/DEVICE-TUNING.md).
@@ -649,6 +655,7 @@ __device__ __forceinline__ void stores_sync() { __threadfence(); __syncthreads()
 __device__ __forceinline__ void grid_arrive(unsigned* bar) { if (threadIdx.x == 0) atomicAdd(bar, 1u); }
 #define GPU_GRID_SCALAR 0
 __device__ __forceinline__ void acquire_sync() { __syncthreads(); fence_acquire_device(); }
+#define GPU_ROW_TWIN32 0
 // CUDA reads no host array in device code, so each table read there is a device copy made from it at compile time.
 template <typename T, unsigned N> struct gpu_table_of { T v[N]; };
 template <typename T, unsigned N> constexpr gpu_table_of<T, N> gpu_table_copy(const T (&a)[N]) {

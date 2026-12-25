@@ -560,7 +560,7 @@ __device__ void q8_0_rows_half(const RowCall& rc, const signed char* q, const fl
 #pragma unroll
                 for (int c = 0; c < G; ++c) {
                     if (whole ? g + c >= C : g + c >= ncols) continue;
-                    // Up to 8 columns a column's twin lies within the call's 32-bit span (the host checks it), so its base and the lane's offset are one 32-bit register; a wider build keeps 64-bit offsets, which hold it to fewer registers.
+                    // Up to 8 columns a column's twin lies within the call's 32-bit span (twin_span), so its base and the lane's offset are one 32-bit register; a wider build keeps 64-bit offsets, which hold it to fewer registers.
                     const unsigned long long cx = m.x(whole && g + c >= ncols ? ncols - 1 : g + c) * blocks;
                     const int k = ahead ? (g / G) & 1 : 0;
                     if constexpr (ahead) {
@@ -3195,11 +3195,30 @@ __device__ __forceinline__ void k_unit_split(const int (&ww)[NU], const int (&xw
     }
 }
 #endif
+// How k_rows addresses a column's twin block: by 32 bits from the call's first column, the shortest block loop; by 32 bits from the column's own scalar base; or by 64 bits.
+// A build takes call; where that costs its type at its columns a wave a SIMD on gfx906 it takes column, and where column does too, wide (docs/DEVICE-TUNING.md, Reply rows' twin addresses).
+enum class TwinPlace { call, column, wide };
+template <typename KT, typename... T> constexpr bool kOneOf = (__is_same(KT, T) || ...);
+template <typename KT, int C, typename QT> constexpr TwinPlace twin_place() {
+    if constexpr (sizeof(QT) == 2) {
+        if (C == 4 && kOneOf<KT, rq::Q6_K>) return TwinPlace::wide;
+        if (C == 8 && kOneOf<KT, rq::Q1_0, rq::Q2_0, rq::Q4_0, rq::Q4_1, rq::Q5_0, rq::Q5_1, rq::IQ4_NL>) return TwinPlace::column;
+        if (C == 4 && kOneOf<KT, rq::Q3_K, rq::IQ1_S, rq::IQ2_S, rq::IQ3_XXS>) return TwinPlace::column;
+        if (C == 2 && kOneOf<KT, rq::IQ2_XS>) return TwinPlace::column;
+    } else {
+        if (C == 2 && kOneOf<KT, rq::Q1_0, rq::Q2_0, rq::Q3_K>) return TwinPlace::wide;
+        if (C == 1 && kOneOf<KT, rq::Q2_0>) return TwinPlace::wide;
+        if (C == 8 && kOneOf<KT, rq::Q2_K, rq::Q3_K, rq::Q6_K>) return TwinPlace::column;
+    }
+    return TwinPlace::call;
+}
 // A cluster of rc.cluster lanes computes R output rows for up to C generated rows; each lane adds its runs' terms into F32 in block order, and the cluster folds them by one xor tree.
 // The cluster and the lane follow the row's width and type alone (backend_core.hpp, row_cluster and row_form), so a row and a column keep their bits in every build.
 template <typename KT, int C, typename QT, int R, int G, typename M = Cols, typename L = typename KRaw<KT>::Lane>
 __device__ void k_rows(const RowCall& rc, const QT* q, const float* dx, unsigned long long nin, int ncols, int add, const M& m = M{}) {
     constexpr int NV = L::values / 4, NW = sizeof(QT) == 2 ? 2 * NV : NV;
+    // A lane of whole twin blocks steps its pointers in fewer instructions than an offset takes.
+    constexpr TwinPlace TP = GPU_ROW_TWIN32 && L::values < 32 ? twin_place<KT, C, QT>() : TwinPlace::wide;
 #if GPU_SUDOT4
     constexpr bool SP = KSplit<QT, C>::value;
 #else
@@ -3267,7 +3286,11 @@ __device__ void k_rows(const RowCall& rc, const QT* q, const float* dx, unsigned
 #pragma unroll
                     for (int c = 0; c < G; ++c) {
                         const unsigned long long col = m.x(g + c < ncols ? g + c : 0) * blocks;
-                        const int* qc = (const int*)(q + (col + xb) * 32 + xo);
+                        const unsigned at = (unsigned)col + (unsigned)xb;
+                        const int* qc;
+                        if constexpr (TP == TwinPlace::call) qc = (const int*)((const char*)q + (at * 32 + xo) * (unsigned)sizeof(QT));
+                        else if constexpr (TP == TwinPlace::column) qc = (const int*)((const char*)q + col * (32 * sizeof(QT)) + ((unsigned)xb * 32 + xo) * (unsigned)sizeof(QT));
+                        else qc = (const int*)(q + (col + xb) * 32 + xo);
                         if constexpr (NW % 4 == 0) {
 #pragma unroll
                             for (int i = 0; i < NW; i += 4) {
@@ -3279,7 +3302,7 @@ __device__ void k_rows(const RowCall& rc, const QT* q, const float* dx, unsigned
                             const int2 x = *(const int2*)qc;
                             xw[c][0] = x.x, xw[c][1] = x.y;
                         }
-                        xd[c] = dx[col + xb];
+                        xd[c] = TP == TwinPlace::wide ? dx[col + xb] : *(const float*)((const char*)dx + at * 4);
                     }
 #pragma unroll
                     for (int c = 0; c < G; ++c) {

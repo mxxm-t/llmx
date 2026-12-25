@@ -277,6 +277,13 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** the gates, a timing of the waiting request's first token and of the history's next turn, and the hosted run. Lands after PR 2563, on which it stands, and PR 2511, whose tests give their waits `DiskOptions::wait` and then take `DiskRoot::wait_long`.
 - **Gotchas:** a tiny model's history costs milliseconds, so a test that needs the wait gives `DiskOptions::wait` and `recompute_row_ms` together (`DiskRoot::wait_long`).
 
+### Reply rows place their twin in 32 bits (2026-12-25, branch perf/reply-lane-reads on main e0b9b4593, issue 2543)
+
+- **Goal:** the int8 replies of several users decode faster on gfx906: the row builds of `k_rows` spend fewer instructions a block, with the same bits.
+- **Done:** the cause, the change and the compiled counts ([device tuning](DEVICE-TUNING.md), Reply rows' twin addresses); every build takes the shortest place but where that costs its type a wave at its columns (`twin_place`), so 359 builds change, all with a shorter block loop and none with fewer waves (read); `rocm-isa` holds the Q4_K and MXFP4 builds to the loads and 27 others to their waves; the host refuses a call whose twin passes 4 GiB (`twin_span`).
+- **Left:** the card: `call` in every build against the rule, which goes if `call` is not slower; bits, the kernels at 1 to 16 columns, Q3_K at 1024 inputs (one block step) and Q6_K, where `call` costs a wave, then serving 1, 2, 4 and 8 users on Qwen3.6-35B-A3B Q4_K_M; the CTests and suites of the head that lands; the two arms not taken yet.
+- **Gotchas:** only the gfx906 dot module changes. Q8_0 runs none of these builds, so its serving is a control.
+
 ### DeepSeek offload: what the tree has left (2026-12-22, on main with the tree)
 
 - **Goal:** DeepSeek-V4.1-Flash and other mixtures larger than their cards run fast from host memory and disk on any machine, prompt and reply alike ([MoE offload](MOE-OFFLOAD.md)).

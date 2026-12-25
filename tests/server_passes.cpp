@@ -1012,7 +1012,7 @@ struct Sim {
                         quick_rows = measured ? rows_left : std::min(rows_left, step == SIZE_MAX ? server::kPieceStep : step);
                     }
                 }
-                // The quick prompt rides the replies' pass.
+                // The quick prompt rides the replies' pass, here also while they are owed time and its step is not known to fit, and one with rows in flight is not held back for its ride as the scheduler holds it.
                 prompts.erase(std::remove(prompts.begin(), prompts.end(), quick), prompts.end());
             }
             // Cold, until the replies' pass is priced: on one pass the replies go alone first, and a chunk is one small step.

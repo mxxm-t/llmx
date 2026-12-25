@@ -625,6 +625,8 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   The slice search, `chunk_plan`, `chunk_budget` and `share_holds` are gone.
   Where even the smallest slice stretches a step past the gap, the replies go alone after each chunk until they have had what keeps the gap on average (`Layout::owes`, `ReplyDebt`), on one pass in flight as on a split, and a stage on the processor is priced as it runs, a chunk whole.
   Without that a reply beside a processor's stage kept 15% of its rate (below).
+  A short newcomer beside a long prompt rides the replies' passes from its first measured step on, where that step fits the step gap's cap at the most it can cost (`QuickPrice::most`), and one with rows in flight that could ride next waits for them to land rather than take more chunks' turns.
+  Before that it could be sent to the chunks' turns, 16 rows at a time, whichever pass retired first: six passes for 85 rows in 77 of 120 runs of `short_newcomer`, and up to four replies' passes between two of them.
   `server-passes`, `server-passes-cpu` and `server-resume` hold it (docs/TESTS.md).
 - **Measured, the case of the issue** (Qwen3.8-27B Q8_0, f16, ROCm, one MI50 and the processor with 4 threads, `--layer-shares 3,1`, one reply, a question of 512 tokens; `llmx serve`, main at bbef1d333 against the change at e0d9a3900, whose code is this one's; order main, change, change, main; prompt speeds are the prompt's tokens over the time to the first word, calculated, so they hold the queue and the first decode):
 

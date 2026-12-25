@@ -924,11 +924,12 @@ std::vector<double> remaining_work(const std::vector<RemainingRows>& p, const Ro
     return work;
 }
 // What the quick rule (quick_prompt) knows of a ready prompt's rows left: their price, 0 where a stage cannot price them yet, and the rows it would read, all of them once priced, else the step that learns the price.
-// Until then `least` is what they cost at least, 0 where nothing is measured.
+// Until then `least` is what they cost at least and `most` what those it would read cost at most, the largest slice measured below scaled to them where none above is; both 0 where nothing is measured.
 struct QuickPrice {
     double ms = 0;
     size_t step = 0;
     double least = 0;
+    double most = 0;
     // Whether the prompt may ride the replies' pass of `replies_ms`: by its price, or to learn it while the least it costs still fits.
     bool rides(double replies_ms) const { return ms > 0 || least > 0 ? quick_prompt(ms > 0 ? ms : least, replies_ms) : true; }
 };

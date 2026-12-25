@@ -1128,7 +1128,7 @@ private:
         bool out = false;                 // the reply share's gap is longer than the objective's (Layout::shared), so its health counts the pass unmet whatever the layout met
         std::shared_ptr<Request> quick;   // while the objective is unmet, the shortest prompt that rides the replies' pass (quick_prompt), whole once its cost is measured
         size_t quick_rows = 0;            // its rows: all it lacks, or the learning step while its price is not yet known
-        bool quick_priced = false;
+        bool quick_fits = false;          // whether those rows and the replies' pass are known to fit within the step gap's cap
         double replies_ms = 0;
         size_t packed = 0, share = 0, limit = 0;
         size_t rotation = 1;   // the replies' passes in rotation, which a pass's price takes its stages' sum over (ServiceRecord::combine)
@@ -1216,20 +1216,23 @@ private:
             const size_t i = next_prompt(views, kPromptWaitMs);
             // Where no slice fits the layout's gap every prompt reads the smallest, and the shortest quick prompt rides the replies' pass: whole, or the learning step while its price is not yet known.
             // A prompt longer than a pass cannot run whole, so it is never quick, nor is one too long to join a held pass, which no replies' pass beside that one carries (form).
-            const bool quick = !p.met && !prompts[i]->seq_.in_flight() && views[i].remaining_rows <= ubatch_ && (!room || joins(*prompts[i], room)) && cost[i].rides(p.replies_ms) &&
+            const bool rides = !p.met && views[i].remaining_rows <= ubatch_ && (!room || joins(*prompts[i], room)) && cost[i].rides(p.replies_ms);
+            const bool quick = rides && !prompts[i]->seq_.in_flight() &&
                                (!p.quick || views[i].remaining_rows < history_tokens(*p.quick) - std::min(history_tokens(*p.quick), p.quick->seq_.length()));
             if (quick) {
                 p.quick = prompts[i];
                 p.quick_rows = cost[i].step;
-                p.quick_priced = cost[i].ms > 0;
+                p.quick_fits = quick_prompt(cost[i].most, p.replies_ms);
             }
-            p.order.push_back(prompts[i]);
+            // Beside other prompts one with rows in flight waits for them to land where its next rows fit such a ride or have no price yet: more chunks' turns would read it a smallest slice at a time and keep it from riding.
+            const bool lands = rides && prompts[i]->seq_.in_flight() && (cost[i].most <= 0 || quick_prompt(cost[i].most, p.replies_ms));
+            if (!lands || (prompts.size() == 1 && p.order.empty())) p.order.push_back(prompts[i]);
             prompts.erase(prompts.begin() + (std::ptrdiff_t)i);
             views.erase(views.begin() + (std::ptrdiff_t)i);
             cost.erase(cost.begin() + (std::ptrdiff_t)i);
         }
-        // A quick prompt whose cost is not known yet rides no pass the replies are owed, so beside other prompts it takes a chunk's turn too, or their chunks could keep it out.
-        if (p.quick && (p.quick_priced || !p.owes || p.order.size() == 1)) p.order.erase(std::remove(p.order.begin(), p.order.end(), p.quick), p.order.end());
+        // A quick prompt whose rows are not known to fit rides no pass the replies are owed, so beside other prompts it takes a chunk's turn too, or their chunks could keep it out.
+        if (p.quick && (p.quick_fits || !p.owes || p.order.size() == 1)) p.order.erase(std::remove(p.order.begin(), p.order.end(), p.quick), p.order.end());
         return p;
     }
     // The round's layout for `decoders` replies at depth band `band` and r's next chunk within `gap_ms` (service_layout), by each stage's prices, with `waiting` rows of prompts read beside them in all.
@@ -1263,7 +1266,15 @@ private:
             ms = pass_price(ms, at > 0 ? at : least);
             if (at <= 0) step = std::min(step, learn);
         }
-        return step == SIZE_MAX ? QuickPrice{ms, q.rows} : QuickPrice{0.0, std::min(q.rows, step), ms};
+        if (step == SIZE_MAX) return {ms, q.rows, ms, ms};
+        step = std::min(q.rows, step);
+        double most = 0;
+        for (size_t s = 0; s < model_.stage_count(); ++s) {
+            const double row = record_.row_ms(s, q.cls, q.band, step);
+            if (row <= 0) return {0.0, step, ms};
+            most = pass_price(most, row * (double)step);
+        }
+        return {0.0, step, ms, most};
     }
     // The price of a replies' pass of `rows` at depth band `band` (pass_price), 0 before it is measured.
     double replies_price(size_t band, size_t rows) const {
@@ -1383,8 +1394,8 @@ private:
             // Cold, on one pass in flight the replies go alone first, so their pass is measured before a chunk rides it.
             if (p.overlap && !p.priced && passes_ == 1 && ready_decoders(active)) rows = Rows::generated;
             if (owed && passes_ == 1 && ready_decoders(active)) rows = Rows::generated;
-            // A replies' pass takes the quick prompt every other time, but while the replies are owed time none whose cost is not known yet.
-            const auto riding = [&](Rows r) { return (r == Rows::generated || (r == Rows::all && p.overlap)) && p.quick && quick_turn_ && !(owed && !p.quick_priced) && ready_decoders(active) ? Rows::quick : r; };
+            // A replies' pass takes the quick prompt every other time, but while the replies are owed time none whose rows are not known to fit.
+            const auto riding = [&](Rows r) { return (r == Rows::generated || (r == Rows::all && p.overlap)) && p.quick && quick_turn_ && !(owed && !p.quick_fits) && ready_decoders(active) ? Rows::quick : r; };
             rows = riding(rows);
             room = join_rows();
             if (held(rows)) return;

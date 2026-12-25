@@ -2378,11 +2378,11 @@ void shared_drafts(const gguf::GGUFModel& weights, uint32_t vocab) {
     }
 }
 
-// A newcomer under overload (docs/SERVER.md, The service rule): two slow replies leave the objective unmet, beside a long prompt and alone.
+// A newcomer under overload (docs/SERVER.md, The service rule): two slow replies leave the objective unmet, beside a long prompt just begun or read for some passes, and alone.
 // An 85-token prompt sent then is quick and rides the replies' pass, held by counts of passes rather than their times: a slower runner adds no pass between its rides, since the objective only falls further short there.
 void short_newcomer(const gguf::GGUFModel& weights, uint32_t vocab) {
     const bpe::Tokenizer tok(weights);
-    const size_t pool = 32 * kBlock;
+    const size_t pool = 32 * kBlock, ubatch = 512;
     Submitters seen;
     // Devices whose decode kernels hold every reply in one pass, as a GPU's do, so the replies pack into one pass.
     struct Wide : Slow {
@@ -2399,11 +2399,17 @@ void short_newcomer(const gguf::GGUFModel& weights, uint32_t vocab) {
         for (size_t i = 0; i < 2; ++i) v.push_back(std::make_shared<Wide>(&seen, 70));
         return v;
     });
-    const Req a{prompt_of(47, 4, vocab), 120}, b{prompt_of(48, 4, vocab), 120}, slow{prompt_of(49, 1500, vocab), 2}, late{prompt_of(50, 85, vocab), 2};
+    const Req a{prompt_of(47, 4, vocab), 120}, b{prompt_of(48, 4, vocab), 120}, late{prompt_of(50, 85, vocab), 2};
     // Beside the long prompt and alone, where a slot no prompt is due for goes to the replies and must still take the quick prompt.
-    for (const bool beside : {true, false}) {
-        const std::string where = beside ? " beside a long prompt" : " alone";
-        auto model = (beside ? split : wide)(pool, 512);
+    // Beside one read for some passes the replies are owed time in every round, and a slice of a step is measured.
+    struct Case {
+        size_t rows, passes;   // the long prompt's, and its passes retired before the newcomer arrives
+    };
+    for (const Case c : {Case{1500, 0}, Case{1200, 4}, Case{0, 0}}) {
+        const bool beside = c.rows > 0;
+        const std::string where = !beside ? " alone" : c.passes ? " beside a long prompt under way" : " beside a long prompt";
+        const Req slow{prompt_of(49, std::max<size_t>(c.rows, 1), vocab), 2};
+        auto model = (beside ? split : wide)(pool, ubatch);
         server::Scheduler sched(*model, tok, kSeqs, 64, 0);
         // Each stage's time is given, its device's 70 ms and a little a row, so the rule prices the newcomer alike on any runner.
         // Measured, a stage the test's process was descheduled in priced it past the step gap's cap, and it waited for the wait bound.
@@ -2413,7 +2419,7 @@ void short_newcomer(const gguf::GGUFModel& weights, uint32_t vocab) {
             return 70.0 + 0.05 * (double)rows;
         };
         // The scheduler thread counts retired passes, and once the newcomer is sent, the replies' passes without its rows before its first rows and between its rides, and its rides; the newcomer is the only prompt of its length.
-        std::atomic<size_t> retired{0};
+        std::atomic<size_t> retired{0}, long_passes{0};
         std::atomic<bool> sent{false};
         size_t misses = 0, before = 0, between = 0, rides = 0;
         bool rode = false, read = false, long_read = false;
@@ -2427,12 +2433,14 @@ void short_newcomer(const gguf::GGUFModel& weights, uint32_t vocab) {
         const auto past = [](size_t rows, size_t bound) { return (long long)rows - (long long)bound; };
         sched.on_retire = [&](const server::Scheduler::Retired& t) {
             ++retired;
+            // The long prompt's rows, but not from where its rest fits one pass, since it may be quick itself there and ride whole (docs/SERVER.md, The service rule).
             size_t long_rows = 0, newcomer_rows = 0;
             for (size_t e = 0; e < t.requests.size(); ++e) {
-                if (t.requests[e]->prompt_tokens() == slow.prompt.size() && t.from[e] < slow.prompt.size()) long_rows = std::max(long_rows, t.rows[e]);
+                if (t.requests[e]->prompt_tokens() == slow.prompt.size() && t.from[e] + ubatch < slow.prompt.size()) long_rows = std::max(long_rows, t.rows[e]);
                 if (t.requests[e]->prompt_tokens() == late.prompt.size() && t.from[e] < late.prompt.size()) newcomer_rows = std::max(newcomer_rows, t.rows[e]);
             }
             for (size_t e = 0; e < t.requests.size(); ++e) long_read = long_read || (t.requests[e]->prompt_tokens() == slow.prompt.size() && t.from[e] + t.rows[e] >= slow.prompt.size());
+            long_passes += long_rows > 0;
             const size_t bound = std::max(server::kPieceStep, 2 * newcomer_cell);
             newcomer_cell = std::max(newcomer_cell, server::PriceTable::step_of(newcomer_rows));
             for (auto& entry : stepped) {
@@ -2470,7 +2478,7 @@ void short_newcomer(const gguf::GGUFModel& weights, uint32_t vocab) {
         std::thread runner([&] { sched.run(); });
         try {
             // Once the objective has gone unmet beside the long prompt, or alone once the replies have taken a dozen passes and their pass is priced, the newcomer arrives.
-            for (const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(60); beside ? sched.stats().service.objective.unmet == 0 : retired.load() < 12;) {
+            for (const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(60); beside ? sched.stats().service.objective.unmet == 0 || long_passes.load() < c.passes : retired.load() < 12;) {
                 require(std::chrono::steady_clock::now() < until, "the reply objective never went unmet on two devices of 70 ms a pass");
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));
             }
@@ -2485,12 +2493,12 @@ void short_newcomer(const gguf::GGUFModel& weights, uint32_t vocab) {
         sched.stop();
         runner.join();
         // Before its first rows, the passes in flight when it arrived (S + 1 = 3 slots), one formed before its admission and one replies' pass whose turn it was not; between its rides, the passes in flight beside its ride's and that one.
-        // Each ride reads at least the 16-row learning step, so 85 rows take six at most.
-        const size_t slots = 3;
+        // Two learning steps, 16 rows and twice that, price the rest, which rides whole: three rides at most, where chunks' turns of the smallest slice took six.
+        const size_t slots = 3, most_rides = 3;
         require(read, "a short newcomer under an unmet objective" + where + " never read its prompt");
         require(before <= slots + 2, "a short newcomer under an unmet objective" + where + " waited " + std::to_string(before) + " replies' passes for its first rows, against the passes in flight and two more");
         require(between <= slots, "a short newcomer under an unmet objective" + where + " missed " + std::to_string(between) + " replies' passes in a row between its rides, against the passes in flight");
-        require(rides <= 6, "a short newcomer under an unmet objective" + where + " took " + std::to_string(rides) + " passes to read 85 rows, against six learning steps");
+        require(rides <= most_rides, "a short newcomer under an unmet objective" + where + " took " + std::to_string(rides) + " passes to read 85 rows, against " + std::to_string(most_rides) + ", the learning steps and the rest");
         std::cout << "server-passes-cpu: a quick newcomer" << where << ": at most " << most_passes << " other passes and " << most_rows << " rows of the long prompt a pass between two steps of a reply, against " << at_bound << std::endl;
         // Between two steps of a reply, the passes in flight beside its own, none holding more of the long prompt than a step or twice the newcomer's largest slice, never the ubatch or the cut it reads alone.
         require(most_passes <= slots - 1, "a reply saw " + std::to_string(most_passes) + " other passes retire between two steps beside a quick newcomer" + where + ", against the passes in flight beside its own");

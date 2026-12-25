@@ -47,6 +47,9 @@
 namespace {
 
 int g_device = 0; // --device N: the Vulkan device every check runs on
+size_t g_alignment = 1;   // --storage-alignment's bytes
+
+backend::BackendPtr open_device(int index, bool diagnostics = false) { return backend::make_vulkan_backend(index, diagnostics, g_alignment); }
 using q35::require;
 using q35::uniform;
 using q35::Pair;
@@ -913,7 +916,7 @@ size_t check_int8(backend::Backend& vk) {
 // A DSpine drafter's windowed attention and the four ops of its block against the CPU, the window builds seen to run by the launches of each build (dspine_checks.hpp).
 // The ops in double need the device's shaderFloat64; without it they are refused and their checks are skipped.
 void check_dspine() {
-    const auto owner = backend::make_vulkan_backend(g_device);
+    const auto owner = open_device(g_device);
     backend::Backend& vk = *owner;
     backend::CpuBackend cpu;
     // A kernel's dispatches since the last reading, its variants counted under its own name.
@@ -938,7 +941,7 @@ void check_dspine() {
 }
 
 size_t check_int8_twin_width() {
-    const auto owner = backend::make_vulkan_backend(g_device, true);
+    const auto owner = open_device(g_device, true);
     backend::Backend& vk = *owner;
     const auto native = vk.native_dtypes();
     if (std::find(native.begin(), native.end(), backend::Dtype::int8) == native.end()) return 0;
@@ -970,7 +973,7 @@ size_t check_int8_twin_width() {
 
 // Twins producers wrote stay with their activations through writes elsewhere in the same buffer: matmuls from them quantize nothing and equal matmuls from fresh copies of their floats (docs/TESTS.md).
 size_t check_twin_table() {
-    const auto owner = backend::make_vulkan_backend(g_device, true);
+    const auto owner = open_device(g_device, true);
     backend::Backend& vk = *owner;
     const auto native = vk.native_dtypes();
     const size_t n_in = 1024, n_out = 96, k = 2, n_expert = 4;
@@ -3499,7 +3502,7 @@ size_t check_decode_columns(backend::Backend& vk, backend::Dtype dtype, const De
 // Printed, never asserted: decode calls of 1 to 1024 columns per type at Qwen3.8-Flash-Next's projection shapes, its routed expert shape and Qwen3.6-27B's long feed-forward down projection.
 // Each cell gives the products' device time, their rate, every kernel's time and the builds that ran, which witness the build each width takes.
 void report_decode_rates(const std::vector<uint32_t>& types) {
-    const backend::BackendPtr timed = backend::make_vulkan_backend(g_device, true);
+    const backend::BackendPtr timed = open_device(g_device, true);
     backend::Backend& vk = *timed;
     struct Shape { const char* name; size_t nin, nout; bool routed; };
     const Shape shapes[] = {{"flash attn_qkv", 2560, 10240, false}, {"flash ssm_out", 6144, 2560, false}, {"flash hc_down", 10240, 320, false},
@@ -3656,7 +3659,7 @@ FloatOps float_ops(const std::string& text) {
 
 // Timing must cover every dispatch across multiple query pools, including the work after the first pool fills.
 size_t check_timing_coverage() {
-    backend::BackendPtr tb = backend::make_vulkan_backend(g_device, true);
+    backend::BackendPtr tb = open_device(g_device, true);
     const size_t n = 1024;
     const std::vector<float> x = uniform(n, 7);
     const auto xb = tb->adopt(x.data(), n * sizeof(float));
@@ -3677,7 +3680,7 @@ size_t check_timing_coverage() {
 
 // A timed backend's argmax_rows time for one row of 248320 logits, in device and host-visible memory, in slices and in one workgroup, alone and after the head's product that wrote them, as a draft row runs them; printed, held to nothing.
 void print_argmax_after_head() {
-    backend::BackendPtr tb = backend::make_vulkan_backend(g_device, true);
+    backend::BackendPtr tb = open_device(g_device, true);
     const size_t vocab = 248320, width = 512, blocks = width / quant::Q8_0_BLOCK, calls = 50;
     std::vector<uint8_t> w(vocab * blocks * quant::Q8_0_TYPESIZE);
     uint32_t seed = 2026;
@@ -4284,7 +4287,7 @@ std::vector<uint8_t> pattern(size_t bytes, uint32_t seed) {
 // Witness independently named kernels and require each refusal to leave recording and output unchanged, with a valid call afterwards (docs/TESTS.md).
 // The first pass retires operand slots before refusal; the second retains a previously filled output.
 size_t check_weight_dispatch() {
-    const auto owner = backend::make_vulkan_backend(g_device, true);
+    const auto owner = open_device(g_device, true);
     backend::Backend& vk = *owner;
     const backend::DeviceProfile p = backend::vulkan_device_profile(vk);
     struct Expected { uint32_t type; const char* row; const char* integer_tile; };
@@ -5417,7 +5420,7 @@ size_t check_float_workspace(backend::Backend& vk) {
 size_t check_collective(const backend::BackendPtr& first, int base = g_device, bool required = false) {
     backend::BackendPtr second;
     try {
-        second = backend::make_vulkan_backend(base + 1, false);
+        second = open_device(base + 1, false);
     } catch (const std::exception& e) {
         require(!required, "the collective asked for has no second device");
         std::cout << "backend-vulkan: no second device for the collective (" << e.what() << ")\n";
@@ -5662,7 +5665,7 @@ size_t check_collective(const backend::BackendPtr& first, int base = g_device, b
     // Three members, where a third device opens: sums on each side of the size from which the backend sends shares in two shots (327680 floats), at an odd width whose shares differ by a float.
     backend::BackendPtr third;
     try {
-        third = backend::make_vulkan_backend(base + 2, false);
+        third = open_device(base + 2, false);
     } catch (const std::exception&) {
     }
     if (third && !same_kind(*third)) third.reset();
@@ -5684,7 +5687,7 @@ size_t check_collective(const backend::BackendPtr& first, int base = g_device, b
         std::vector<backend::BackendPtr> more{first, second, third};
         for (int d = base + 3; more.size() < backend::kMaxTensorWidth; ++d) {
             try {
-                more.push_back(backend::make_vulkan_backend(d, false));
+                more.push_back(open_device(d, false));
             } catch (const std::exception&) {
                 break;
             }
@@ -5729,13 +5732,13 @@ size_t check_collective(const backend::BackendPtr& first, int base = g_device, b
             }
             return true;
         };
-        auto two = [&] { return std::vector<backend::BackendPtr>{backend::make_vulkan_backend(base, true), backend::make_vulkan_backend(base + 1, true)}; };
+        auto two = [&] { return std::vector<backend::BackendPtr>{open_device(base, true), open_device(base + 1, true)}; };
         const bool timed = witness(two(), width, {1, 7, 64}, false, gated);
         // 96 rows of this width are past the largest sum a host exchange's gate takes, so they go by fences on a gated collective too.
         if (timed && gated) witness(two(), width, {96}, false, false);
         if (timed && third) {
-            witness({backend::make_vulkan_backend(base, true), backend::make_vulkan_backend(base + 1, true), backend::make_vulkan_backend(base + 2, true)}, 4097, {79}, false, false);
-            witness({backend::make_vulkan_backend(base, true), backend::make_vulkan_backend(base + 1, true), backend::make_vulkan_backend(base + 2, true)}, 4097, {80}, true, false);
+            witness({open_device(base, true), open_device(base + 1, true), open_device(base + 2, true)}, 4097, {79}, false, false);
+            witness({open_device(base, true), open_device(base + 1, true), open_device(base + 2, true)}, 4097, {80}, true, false);
         }
         const char* seen = gated ? "each member's tagged sum one flag_recv and no sum_rows, each fenced sum a sum_rows and no add" : "each member's sum one sum_rows and no add, in one shot and in two";
         std::cout << "backend-vulkan: " << (timed ? seen : "the devices time no dispatches, so the sum's kernels are not witnessed") << "\n";
@@ -5804,7 +5807,7 @@ size_t check_collective(const backend::BackendPtr& first, int base = g_device, b
 // A routed integer tile takes its narrow build exactly up to the profile's cut for the activations it reads (DeviceProfile::qtile_narrow_per_expert).
 // Every entry keeps the 64-column build's bits, and a hash of them is printed so two builds can be compared (docs/TESTS.md).
 size_t check_routed_narrow() {
-    const backend::BackendPtr timed = backend::make_vulkan_backend(g_device, true);
+    const backend::BackendPtr timed = open_device(g_device, true);
     backend::Backend& vk = *timed;
     const backend::DeviceProfile prof = backend::vulkan_device_profile(vk);
     const size_t nin = 256, nout = 160, experts = 64, k = 2, few = 200;
@@ -5872,7 +5875,7 @@ size_t check_routed_narrow() {
 // Experts of explicit entry counts on each side of every column quad of the narrow build and of a second run, 1, 3, 4, 5, 8, 9, 12, 13, 16, 17 and 33, with one of none between two busy ones, their rows interleaved.
 // Every entry must take the narrow build by name and give the bits of the same entry routed alone, on every type whose routed call takes it, in int8 and f16; the types that took it are printed.
 size_t check_routed_quads() {
-    const backend::BackendPtr timed = backend::make_vulkan_backend(g_device, true);
+    const backend::BackendPtr timed = open_device(g_device, true);
     backend::Backend& vk = *timed;
     if (!backend::vulkan_device_profile(vk).prefer_integer_dot) {
         std::cout << "backend-vulkan: this device takes the float tile, so it has no narrow routed build\n";
@@ -5929,7 +5932,7 @@ size_t check_routed_quads() {
 
 // Entries of pool slots on each side of 1024, moe_places.comp's histogram, and near 1280, grouped by the 8 experts they hold, must give the bits of the same entry alone over its one expert.
 size_t check_routed_past_group_block() {
-    const backend::BackendPtr timed = backend::make_vulkan_backend(g_device, true);
+    const backend::BackendPtr timed = open_device(g_device, true);
     backend::Backend& vk = *timed;
     const uint32_t type = quant::GGML_TYPE_Q8_0;
     const size_t nin = 256, nout = 32, experts = 1280, stride = nout * (nin / 32) * 34;
@@ -6091,7 +6094,7 @@ size_t check_routed_mxfp4_narrow_at(backend::Backend& vk, size_t nout, bool tall
 
 // Experts of 160 rows, below one narrow workgroup, and of 8192 rows, 32 workgroups each.
 size_t check_routed_mxfp4_narrow() {
-    const backend::BackendPtr timed = backend::make_vulkan_backend(g_device, true);
+    const backend::BackendPtr timed = open_device(g_device, true);
     backend::Backend& vk = *timed;
     if (!vk.supports_type(quant::GGML_TYPE_MXFP4)) {
         std::cout << "backend-vulkan: this device has no MXFP4 kernels\n";
@@ -6103,7 +6106,7 @@ size_t check_routed_mxfp4_narrow() {
 // The integer tile takes its tallest height only from the profile's row width for its activations, and a row keeps its bits at either height (DeviceProfile::qtile_tall_from).
 // Per type and dtype, on each side of each cut, 1024 columns over 4096 rows and their first 64 columns alone must give those columns the same bits.
 size_t check_tile_heights() {
-    const backend::BackendPtr timed = backend::make_vulkan_backend(g_device, true);
+    const backend::BackendPtr timed = open_device(g_device, true);
     backend::Backend& vk = *timed;
     const backend::DeviceProfile prof = backend::vulkan_device_profile(vk);
     if (!prof.prefer_integer_dot) {
@@ -6163,7 +6166,7 @@ size_t check_tile_heights() {
 // Printed, not asserted: routed products at Qwen3.8-Flash-Next's expert shapes, one device's and a tensor-width-2 member's, in int8 and f16 (docs/TESTS.md).
 // Picks spread over every expert and the same picks on 80 experts bound what a narrower routed tile can win.
 void report_routed_occupancy() {
-    const backend::BackendPtr timed = backend::make_vulkan_backend(g_device, true);
+    const backend::BackendPtr timed = open_device(g_device, true);
     backend::Backend& vk = *timed;
     const size_t experts = 512, k = 10;
     struct Shape { uint32_t type; size_t nin, nout, projections, block; std::vector<size_t> rows; };
@@ -6319,7 +6322,7 @@ size_t check_route_edges(backend::Backend& vk) {
 // Routing at every expert count a build of moe_route covers, held to the CPU: ids exactly and weights within the routing check's 1e-6, normalized and not.
 // Each row kind is a case of the contract: spread scores, ties across and inside lanes, NaN first, middle and last, +inf, all -inf, all NaN, fewer finite experts than k, and gaps either side of FLT_MIN.
 size_t check_route_shapes() {
-    const auto owner = backend::make_vulkan_backend(g_device, true);
+    const auto owner = open_device(g_device, true);
     backend::Backend& vk = *owner;
     Pair p(vk);
     const float nan = std::numeric_limits<float>::quiet_NaN(), inf = std::numeric_limits<float>::infinity();
@@ -6795,6 +6798,99 @@ size_t check_wave_twins(backend::Backend& vk) {
     return steps + wave_twin::paused(vk, backend::Dtype::f16, [](bool ok, const std::string& what) { require(ok, what.c_str()); });
 }
 
+// Routed calls of reply and prompt rows give the same bits at every storage offset alignment, though their ids, experts and weights begin off it, each at a place of its own.
+size_t check_id_alignment() {
+    const size_t nin = 512, nout = 128, experts = 128, k = 6, rows = 105, entries = rows * k;
+    // Floats whose remainders at 16, 64 and 256 bytes all differ from zero and, at 64 and 256, from the smaller alignment's.
+    const size_t kIds = 61, kWeights = 38, kOwn = 21, kX = 26, kY = 29, kSum = 45;
+    const std::vector<backend::RowRun> runs = {{1, 1}, {65, 64}, {rows, 1}};
+    std::vector<float> x2(kX + entries * nin), weights(entries + kWeights);
+    for (size_t i = 0; i < x2.size(); ++i) x2[i] = float(int((i * 2654435761u) >> 12) % 4001 - 2000) / 1777.0f;
+    const std::vector<float> x(x2.begin(), x2.begin() + kX + rows * nin), zero(kSum + rows * nout, 0.0f);
+    for (size_t e = 0; e < weights.size(); ++e) weights[e] = float(e % 13 + 1) / 31.0f;
+    std::vector<uint32_t> ids(entries + kIds), own(entries + kOwn);
+    for (size_t e = 0; e < entries; ++e) {
+        ids[e + kIds] = uint32_t((e * 7 + e / 64) % 12);
+        own[e + kOwn] = uint32_t(experts - 1) - ids[e + kIds];
+    }
+    size_t values = 0;
+    std::map<std::string, std::vector<float>> want;
+    for (const size_t alignment : {size_t(1), size_t(16), size_t(64), size_t(256)}) {
+        const backend::BackendPtr b = backend::make_vulkan_backend(g_device, false, alignment);
+        const auto adopt = [&](const auto& v) { return b->adopt(v.data(), v.size() * sizeof(v[0])); };
+        const auto xb = adopt(x), x2b = adopt(x2), ib = adopt(ids), ob = adopt(own), tb = adopt(weights), y = b->alloc((kY + entries * nout) * 4), sum = b->alloc((kSum + rows * nout) * 4);
+        const auto run = [&](const std::string& path, backend::Dtype dtype, bool dot) {
+            for (const uint32_t type : {quant::GGML_TYPE_Q8_0, quant::GGML_TYPE_Q4_K, quant::GGML_TYPE_MXFP4}) {
+                if (!b->supports_type(type)) continue;
+                const auto wb = adopt(matrix(type, nin, experts * nout, 213));
+                // A layer of 12 slots groups its reply rows, one of every expert does not.
+                for (const size_t list : {size_t(12), 4 * experts}) {
+                    const std::string what = std::string(quant::storage_type(type)->name) + " " + backend::dtype_name(dtype) + path + " at " + std::to_string(list) + " experts a call";
+                    (void)backend::vulkan_take_launches(*b);
+                    b->write(*sum, 0, zero.data(), zero.size() * 4);
+                    const backend::Backend::Routing routing{{ib.get(), kIds}, {tb.get(), kWeights}, k, experts, {ob.get(), kOwn}, experts, list};
+                    b->matmul_experts({{{type, {wb.get(), 0}}, {y.get(), kY}, nout}}, {xb.get(), kX}, nin, rows, routing, {runs.data(), runs.size()}, dtype);
+                    b->matmul_experts_add({type, {wb.get(), 0}}, {x2b.get(), kX}, {sum.get(), kSum}, nin, nout, rows, routing, {runs.data(), runs.size()}, dtype);
+                    std::vector<float> got((entries + rows) * nout);
+                    b->read(*y, kY * 4, got.data(), entries * nout * 4);
+                    b->read(*sum, kSum * 4, got.data() + entries * nout, rows * nout * 4);
+                    size_t vec = 0;
+                    for (const auto& [name, count] : backend::vulkan_take_launches(*b))
+                        if (name.rfind("matmul_vec_q8", 0) == 0) vec += count;
+                    require(!dot || type != quant::GGML_TYPE_Q8_0 || vec, "Q8_0's reply rows did not take the integer dot's row kernel");
+                    const std::vector<float>& first = want.emplace(what, got).first->second;
+                    require(std::memcmp(got.data(), first.data(), got.size() * 4) == 0, (what + ": routed rows change at a storage offset alignment of " + std::to_string(alignment) + " bytes").c_str());
+                    values += got.size();
+                }
+            }
+        };
+        // The integer dot has row kernels of its own, which a device whose profile does not prefer it reaches only here.
+        const bool prefers = backend::vulkan_device_profile(*b).prefer_integer_dot;
+        if (!prefers) run("", backend::Dtype::f16, false);
+        if (!prefers && !backend::vulkan_prefer_integer_dot(*b)) continue;
+        run(" on the integer dot", backend::Dtype::f16, true);
+        run(" on the integer dot", backend::Dtype::int8, true);
+    }
+    return values;
+}
+
+// Greedy picks and the rows gathered by them are the same at every storage offset alignment, with ids, logits, prior ids and rows each at a place of its own; the longer logits go in slices.
+size_t check_token_alignment() {
+    const size_t rows = 3, nin = 64, table = 40;
+    std::vector<uint32_t> want;
+    for (const size_t alignment : {size_t(1), size_t(16), size_t(64), size_t(256)}) {
+        const backend::BackendPtr b = backend::make_vulkan_backend(g_device, false, alignment);
+        std::vector<uint32_t> all;
+        for (const size_t n : {size_t(1001), size_t(100003)}) {
+            std::vector<float> logits(61 + rows * n);
+            for (size_t i = 0; i < logits.size(); ++i) logits[i] = float((i * 2654435761u >> 9) % 100003) / 977.0f;
+            std::vector<uint32_t> after(38, 9u);
+            after.insert(after.end(), {1, uint32_t(n), 2});
+            const auto lb = b->adopt(logits.data(), logits.size() * 4), ab = b->adopt(after.data(), after.size() * 4), ids = b->alloc(25 * 4);
+            const std::vector<uint32_t> none(25, 7u);
+            b->write(*ids, 0, none.data(), none.size() * 4);
+            b->argmax_rows({ids.get(), 21}, {lb.get(), 61}, rows, n, {ab.get(), 38});
+            std::vector<uint32_t> got(25);
+            b->read(*ids, 0, got.data(), got.size() * 4);
+            require(got[20] == 7 && got[22] == n && got[24] == 7, "argmax_rows wrote its ids at another place");
+            all.insert(all.end(), got.begin(), got.end());
+        }
+        std::vector<uint32_t> picks(21, 99u);
+        picks.insert(picks.end(), {31, 4, 17});
+        const std::vector<uint8_t> w = matrix(quant::GGML_TYPE_Q8_0, nin, table, 214);
+        const auto wb = b->adopt(w.data(), w.size()), pb = b->adopt(picks.data(), picks.size() * 4), out = b->alloc((61 + rows * nin) * 4);
+        const std::vector<uint32_t> none(61 + rows * nin, 7u);
+        b->write(*out, 0, none.data(), none.size() * 4);
+        b->embed_ids({out.get(), 61}, {quant::GGML_TYPE_Q8_0, {wb.get(), 0}}, nin, table, {pb.get(), 21}, rows);
+        std::vector<uint32_t> got(none.size());
+        b->read(*out, 0, got.data(), got.size() * 4);
+        all.insert(all.end(), got.begin(), got.end());
+        if (want.empty()) want = all;
+        require(all == want, ("picked ids or gathered rows change at a storage offset alignment of " + std::to_string(alignment) + " bytes").c_str());
+    }
+    return want.size() * 4;
+}
+
 size_t check_pool_steps(backend::Backend& vk) {
     const auto held = [](bool ok, const std::string& what) { require(ok, what.c_str()); };
     const auto kernels = [&] {
@@ -7167,6 +7263,17 @@ int main(int argc, char** argv) {
         argc -= 2;
         argv += 2;
     }
+    // --storage-alignment N, after it, runs what follows as on a device whose storage offsets are aligned to N bytes.
+    if (argc >= 3 && std::string(argv[1]) == "--storage-alignment") {
+        const std::string n = argv[2];
+        if (n != "16" && n != "64" && n != "256") {
+            std::cerr << "--storage-alignment takes 16, 64 or 256\n";
+            return 2;
+        }
+        g_alignment = std::stoul(n);
+        argc -= 2;
+        argv += 2;
+    }
     // --isa DIR runs every check and writes the kernels' representations; --decode-columns [TYPES] and --decode-rates [TYPES] run only those cells.
     // --routed runs only the routed tile's report and narrow checks, --routing only the routing checks, --collective FIRST only the collective checks, on devices FIRST and up, which must give one, --deepseek4 only DeepSeek-V4.1's ops.
     const std::string mode = argc >= 2 ? argv[1] : "", arg = argc >= 3 ? argv[2] : "";
@@ -7175,7 +7282,7 @@ int main(int argc, char** argv) {
     const bool deepseek_only = mode == "--deepseek4" && argc == 2, inkling_only = mode == "--inkling2" && argc == 2, dspine_only = mode == "--dspine" && argc == 2, nemochonk_only = mode == "--nemochonk" && argc == 2, unseen_only = mode == "--unseen-values" && argc == 2;
     const bool routing_only = mode == "--routing" && argc == 2, collective_only = mode == "--collective" && argc == 3, write_sets_only = mode == "--write-sets" && argc == 3;
     if (argc > 3 || (argc >= 2 && isa_dir.empty() && !columns_only && !rates_only && !routed_only && !deepseek_only && !inkling_only && !dspine_only && !nemochonk_only && !unseen_only && !routing_only && !collective_only && !write_sets_only)) {
-        std::cerr << "usage: llmx-backend-vulkan-test [--device N] [--isa DIR | --decode-columns [TYPES] | --decode-rates [TYPES] | --routed | --routing | --deepseek4 | --inkling2 | --dspine | --nemochonk | --unseen-values | --collective FIRST | --write-sets DIR]\n";
+        std::cerr << "usage: llmx-backend-vulkan-test [--device N] [--storage-alignment 16|64|256] [--isa DIR | --decode-columns [TYPES] | --decode-rates [TYPES] | --routed | --routing | --deepseek4 | --inkling2 | --dspine | --nemochonk | --unseen-values | --collective FIRST | --write-sets DIR]\n";
         return 2;
     }
     // On stdout, whose order a runner keeps: docker reads stderr through a pipe of its own, so a message there lands anywhere in the log.
@@ -7194,7 +7301,7 @@ int main(int argc, char** argv) {
     }
     backend::BackendPtr b;
     try {
-        b = backend::make_vulkan_backend(collective_only ? std::stoi(arg) : g_device, !isa_dir.empty());
+        b = open_device(collective_only ? std::stoi(arg) : g_device, !isa_dir.empty());
     } catch (const backend::VulkanUnavailable& e) {
         std::cout << "backend-vulkan: skipped: " << e.what() << "\n";
         return 77;
@@ -7212,7 +7319,7 @@ int main(int argc, char** argv) {
             return 0;
         }
         if (unseen_only) {
-            check_unseen_values(*backend::make_vulkan_backend(g_device, true));
+            check_unseen_values(*open_device(g_device, true));
             return 0;
         }
         if (collective_only) {
@@ -7231,12 +7338,14 @@ int main(int argc, char** argv) {
         if (routing_only) {
             std::cout << "backend-vulkan: " << moe_checks::list_lengths(*b, backend::vulkan_take_launches, [](bool ok, const std::string& what) { if (!ok) throw std::runtime_error(what); }) << " routed values equal under every length of the layer's list\n";
             std::cout << "backend-vulkan: " << check_route_edges(*b) << " routing edge cases against their defined picks\n";
+            std::cout << "backend-vulkan: " << check_id_alignment() << " routed values equal at every storage offset alignment\n";
+            std::cout << "backend-vulkan: " << check_token_alignment() << " picked ids and gathered values equal at every storage offset alignment\n";
             std::cout << "backend-vulkan: " << check_route_shapes() << " routing picks and weights at every routing build against the CPU\n";
             std::cout << "backend-vulkan: " << check_cached_step(*b) << " routed steps with their experts cached and on the device, bit for bit\n";
             std::cout << "backend-vulkan: " << check_wave_twins(*b) << " expert cache steps whose waves equal the host reference wave word for word\n";
             moe::check_reply_need(*b, matrix, [](bool ok, const std::string& what) { if (!ok) throw std::runtime_error(what); }, "backend-vulkan");
             expert_net::check(*b, "backend-vulkan", matrix);
-            expert_net::check_sets(*b, *backend::make_vulkan_backend(g_device), "backend-vulkan", matrix);
+            expert_net::check_sets(*b, *open_device(g_device), "backend-vulkan", matrix);
             moe::check_pool_fault(*b, matrix, [](bool ok, const std::string& what) { if (!ok) throw std::runtime_error(what); }, "backend-vulkan");
             std::cout << "backend-vulkan: " << check_pool_steps(*b) << " values of steps routed over a pool of 1100 slots, with the kernels of a pool of the layer's own and the bits of every expert on the device\n";
             std::cout << "backend-vulkan: " << check_wave_twins(*b) << " expert cache steps whose waves equal the host reference wave word for word\n";
@@ -7282,19 +7391,21 @@ int main(int argc, char** argv) {
         std::cout << "backend-vulkan: " << check_input_offsets(*b) << " matrix outputs of inputs at float offsets equal to offset zero\n";
         size_t checks = check_collective(b);
         checks += check_route_edges(*b);
+        std::cout << "backend-vulkan: " << check_id_alignment() << " routed values equal at every storage offset alignment\n";
+        std::cout << "backend-vulkan: " << check_token_alignment() << " picked ids and gathered values equal at every storage offset alignment\n";
         std::cout << "backend-vulkan: " << check_route_shapes() << " routing picks and weights at every routing build against the CPU\n";
         std::cout << "backend-vulkan: " << check_cached_step(*b) << " routed steps with their experts cached and on the device, bit for bit\n";
         std::cout << "backend-vulkan: " << check_wave_twins(*b) << " expert cache steps whose waves equal the host reference wave word for word\n";
         moe::check_reply_need(*b, matrix, [](bool ok, const std::string& what) { if (!ok) throw std::runtime_error(what); }, "backend-vulkan");
         expert_net::check(*b, "backend-vulkan", matrix);
-        expert_net::check_sets(*b, *backend::make_vulkan_backend(g_device), "backend-vulkan", matrix);
+        expert_net::check_sets(*b, *open_device(g_device), "backend-vulkan", matrix);
         moe::check_pool_fault(*b, matrix, [](bool ok, const std::string& what) { if (!ok) throw std::runtime_error(what); }, "backend-vulkan");
         std::cout << "backend-vulkan: " << moe_checks::list_lengths(*b, backend::vulkan_take_launches, [](bool ok, const std::string& what) { if (!ok) throw std::runtime_error(what); }) << " routed values equal under every length of the layer's list\n";
         std::cout << "backend-vulkan: " << check_pool_steps(*b) << " values of steps routed over a pool of 1100 slots, with the kernels of a pool of the layer's own and the bits of every expert on the device\n";
         std::cout << "backend-vulkan: " << check_wave_twins(*b) << " expert cache steps whose waves equal the host reference wave word for word\n";
         // The backend's identity names the device and its driver, and a second backend of the same device has the same one.
         require(b->identity().rfind("vulkan ", 0) == 0 && b->identity().find(backend::vulkan_device_name(*b)) != std::string::npos &&
-                    backend::make_vulkan_backend(g_device, false)->identity() == b->identity(),
+                    open_device(g_device, false)->identity() == b->identity(),
                 "the backend's identity does not name its device or differs between two backends of it");
         std::cout << "backend-vulkan: identity " << b->identity() << "\n";
         checks += check_busy(*b);
@@ -7404,7 +7515,7 @@ int main(int argc, char** argv) {
 
         // A device holding between submissions (Backend::hold_between_submissions): work behind a hold runs once the next submission lets it go, also after an idle gap the hold's own bound ends, and a backend dropped with a hold pending tears down.
         {
-            auto h = backend::make_vulkan_backend(g_device, false);
+            auto h = open_device(g_device, false);
             h->hold_between_submissions(true);
             h->hold_between_submissions(true);
             h->hold_between_submissions(false);
@@ -7498,19 +7609,19 @@ int main(int argc, char** argv) {
         const size_t columns = check_decode_columns(*b, backend::Dtype::f16, cells);
         std::cout << "backend-vulkan: " << columns << " decode columns equal to the same columns alone\n";
         std::cout << "backend-vulkan: " << check_lost_columns(*b, backend::Dtype::f16) << " outputs beside or in a column whose block sums leave f32, equal to the column alone or both NaN\n";
-        std::cout << "backend-vulkan: " << check_f32_filling_builds(*backend::make_vulkan_backend(g_device, true)) << " F32 decode calls of 2 to 8 columns in one dispatch of the chunks their workgroups give\n";
-        std::cout << "backend-vulkan: " << check_whole_chunks(*backend::make_vulkan_backend(g_device, true)) << " Q8_0 and Q4_K decode calls of whole chunks in one dispatch\n";
-        const backend::BackendPtr rows_vk = backend::make_vulkan_backend(g_device, true);
+        std::cout << "backend-vulkan: " << check_f32_filling_builds(*open_device(g_device, true)) << " F32 decode calls of 2 to 8 columns in one dispatch of the chunks their workgroups give\n";
+        std::cout << "backend-vulkan: " << check_whole_chunks(*open_device(g_device, true)) << " Q8_0 and Q4_K decode calls of whole chunks in one dispatch\n";
+        const backend::BackendPtr rows_vk = open_device(g_device, true);
         std::cout << "backend-vulkan: " << check_cluster_row_builds(*rows_vk) << " one-column calls in the rows a cluster their kernel and rows give, equal to a two-column call's first column\n";
         if (const size_t used = check_decode_registers(*rows_vk)) std::cout << "backend-vulkan: the one-column Q4_K row build takes " << used << " registers, four waves a SIMD\n";
         const auto native = b->native_dtypes();
         if (std::find(native.begin(), native.end(), backend::Dtype::int8) != native.end())
             std::cout << "backend-vulkan: " << check_decode_columns(*b, backend::Dtype::int8, cells) << " int8 decode columns equal to the same columns alone, and "
                       << check_lost_columns(*b, backend::Dtype::int8) << " int8 outputs beside or in a column whose block sums leave f32\n";
-        check_unseen_values(*backend::make_vulkan_backend(g_device, true));
-        std::cout << "backend-vulkan: " << check_matrix_attention(*backend::make_vulkan_backend(g_device, true)) << " values of the default f16 prompt attention, equal to the generic split tile's\n";
+        check_unseen_values(*open_device(g_device, true));
+        std::cout << "backend-vulkan: " << check_matrix_attention(*open_device(g_device, true)) << " values of the default f16 prompt attention, equal to the generic split tile's\n";
         // The Q8_0 decode kernel on a backend taking the integer dot, which a device whose profile does not prefer it reaches only here.
-        backend::BackendPtr q8b = backend::make_vulkan_backend(g_device, true);
+        backend::BackendPtr q8b = open_device(g_device, true);
         const bool q8_forced = !backend::vulkan_device_profile(*q8b).prefer_integer_dot;
         if (q8_forced && !backend::vulkan_prefer_integer_dot(*q8b)) {
             std::cout << "backend-vulkan: no integer dot, so no Q8_0 decode kernel to check\n";

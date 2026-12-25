@@ -456,7 +456,7 @@ struct Device {
     VkSemaphore timeline = VK_NULL_HANDLE;
 
     // Opens device `index` of the loader's list under the queue plan `forced` or else the probed one; defined after plan_queue in vulkan_queue.hpp.
-    void open(int index, bool diagnostics, const std::optional<QueuePlan>& forced);
+    void open(int index, bool diagnostics, const std::optional<QueuePlan>& forced, size_t least_alignment);
 
     // Guarded per handle: construction can fail between creating a handle and loading its destroy function.
     ~Device() {

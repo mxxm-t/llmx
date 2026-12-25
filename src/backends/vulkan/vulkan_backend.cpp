@@ -191,8 +191,8 @@ class VulkanBackend final : public Backend {
     friend struct VulkanIndexTest;
     friend struct VulkanSumTest;
 public:
-    explicit VulkanBackend(int index, bool diagnostics = false) : dev_(std::make_shared<Device>()), timed_(diagnostics) {
-        dev_->open(index, diagnostics, forced_queue_plan());
+    explicit VulkanBackend(int index, bool diagnostics = false, size_t least_alignment = 1) : dev_(std::make_shared<Device>()), timed_(diagnostics) {
+        dev_->open(index, diagnostics, forced_queue_plan(), least_alignment);
         long_waits.device = "vulkan:" + std::to_string(index);
         Device& d = *dev_;
         Fn& fn = d.fn;
@@ -2793,8 +2793,8 @@ private:
 
 namespace backend {
 
-BackendPtr make_vulkan_backend(int device, bool diagnostics) {
-    return std::make_shared<VulkanBackend>(device, diagnostics);
+BackendPtr make_vulkan_backend(int device, bool diagnostics, size_t least_alignment) {
+    return std::make_shared<VulkanBackend>(device, diagnostics, least_alignment);
 }
 
 std::string vulkan_device_name(const Backend& backend) {

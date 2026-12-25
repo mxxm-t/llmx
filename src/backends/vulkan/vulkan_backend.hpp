@@ -19,9 +19,9 @@ struct VulkanUnavailable : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 
-// The backend over physical device `device`, counted as the loader lists them; it throws VulkanUnavailable when there is nothing usable to open.
+// The backend over physical device `device`, counted as the loader lists them, aligning buffer offsets to `least_alignment` bytes at least (docs/TESTS.md); it throws VulkanUnavailable when there is nothing usable to open.
 // With `diagnostics`, the driver's internal representations of the kernels are captured for `vulkan_kernel_representations`, and on a queue that timestamps the dispatches are timed for `Backend::kernel_times`.
-BackendPtr make_vulkan_backend(int device, bool diagnostics = false);
+BackendPtr make_vulkan_backend(int device, bool diagnostics = false, size_t least_alignment = 1);
 
 // The ids one workgroup reduces of a row whose argmax is taken in slices (Backend::argmax_rows); a row of at most this many ids is reduced whole.
 inline constexpr size_t kVulkanArgmaxSlice = 4096;

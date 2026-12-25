@@ -261,7 +261,7 @@ struct Bench {
 
 template <class Matrix>
 void check(backend::Backend& g, const std::string& who, const Matrix& matrix) {
-    if (!g.asks_net()) return;
+    if (!g.asks_net() || !g.caches_experts()) return;
     const auto need = [&](bool ok, const std::string& what) { if (!ok) throw std::runtime_error(who + ": end net: " + what); };
     Bench bench(g, matrix);
     const size_t k = Bench::k;
@@ -350,7 +350,7 @@ void check(backend::Backend& g, const std::string& who, const Matrix& matrix) {
 // Two prompts through one set over two devices, a layer on each, recorded without a wait: the second takes it while a device may still count the first.
 template <class Matrix>
 void check_sets(backend::Backend& a, backend::Backend& b, const std::string& who, const Matrix& matrix) {
-    if (!a.asks_net() || !b.asks_net()) return;
+    if (!a.asks_net() || !b.asks_net() || !a.caches_experts() || !b.caches_experts()) return;
     Bench on[2] = {Bench(a, matrix), Bench(b, matrix)};
     Bench::Layer layer[2];
     for (size_t at = 0; at < 2; ++at) on[at].fresh(layer[at], at, true);

@@ -456,7 +456,7 @@ inline std::pair<QueuePlan, std::string> plan_queue(const Device& d, uint32_t dr
 }
 
 // Defined here, after plan_queue and the kernel table it reads, since vulkan_kernels.hpp includes vulkan_device.hpp (docs/src/backends-vulkan.md).
-inline void Device::open(int index, bool diagnostics, const std::optional<QueuePlan>& forced) {
+inline void Device::open(int index, bool diagnostics, const std::optional<QueuePlan>& forced, size_t least_alignment) {
     Device& d = *this;
 #define LLMX_VK_LOAD_GLOBAL(name) \
     fn.name = (PFN_##name)d.loader.gipa(VK_NULL_HANDLE, #name); \
@@ -496,6 +496,7 @@ inline void Device::open(int index, bool diagnostics, const std::optional<QueueP
     check(fn.vkEnumeratePhysicalDevices(d.instance, &count, devices.data()), "vkEnumeratePhysicalDevices");
     d.physical = devices[(size_t)index];
     fn.vkGetPhysicalDeviceProperties(d.physical, &d.props);
+    d.props.limits.minStorageBufferOffsetAlignment = std::max<VkDeviceSize>(d.props.limits.minStorageBufferOffsetAlignment, least_alignment);
     fn.vkGetPhysicalDeviceMemoryProperties(d.physical, &d.memory);
     VkPhysicalDeviceSubgroupProperties sg{};
     sg.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES;

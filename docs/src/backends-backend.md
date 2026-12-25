@@ -44,6 +44,7 @@ placement contracts in `docs/EXECUTION.md`.
   those at `offset` of `file`: a backend that reads in place may read the
   parts an op uses from the file instead (the CPU's expert stacks,
   `docs/src/backends-cpu.md`), and any other adopts `src`.
+- `AllocationRefused`: the `std::bad_alloc` a device's runtime refusal is thrown as; `on_device()` says whether the device's own memory lacked it rather than the host's, by which `build_fitted` ([place](model-place.md)) knows whether fewer KV tokens can help.
 - `alloc_weight(bytes)`: storage for a weight the caller fills with `write`
   before any op reads it. It need not be zeroed, and a backend keeps it as it
   keeps an adopted weight (Vulkan's padded F32 copies). The default is `alloc`.

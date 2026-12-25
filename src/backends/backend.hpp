@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <stdexcept>
 #include <memory>
+#include <new>
 #include <functional>
 #include <initializer_list>
 #include <limits>
@@ -53,6 +54,14 @@ inline size_t size_add(size_t a, size_t b) { return size_t(core::checked_add(a, 
 // device memory may be unreachable from the host; host_visible permits host_ptr() access after retirement, and host_coherent is host memory the device and the host read while the other writes (the expert ring's).
 // host is plain process memory read through host_ptr() after retirement, which a GPU backend moves through a pinned ring of its own and never pins (docs/src/backends-gpu.md, Plain host memory); all use the same storage on a host backend.
 enum class Memory { device, host_visible, host_coherent, host };
+
+// An allocation a device's runtime refused for want of memory, and whether the device's own memory lacked it rather than the host's.
+class AllocationRefused : public std::bad_alloc {
+    bool on_device_;
+public:
+    explicit AllocationRefused(bool on_device) noexcept : on_device_(on_device) {}
+    bool on_device() const noexcept { return on_device_; }
+};
 
 // A submission.
 // `submit()` hands everything enqueued so far to the device and returns one; `wait()` blocks until that submission has retired.

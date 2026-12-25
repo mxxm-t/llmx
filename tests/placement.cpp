@@ -30,6 +30,7 @@
 #include "model/layer_split.hpp"
 #include "inference/route_profile.hpp"
 #include "core/host_memory.hpp"
+#include "core/notes.hpp"
 #include "backends/device_profile.hpp"
 #include "tiny_qwen.hpp"
 #include "tiny_qwen35.hpp"
@@ -3428,6 +3429,115 @@ struct LimitedDevice : SizedDevice {
     }
 };
 
+// A budget nobody gave that fits whole by the device's reading is cut once the device refuses an allocation of the build, with one note a rebuild.
+// One given by number fails with the refusal, as every budget does where host memory was refused.
+void kv_default_refused() {
+    struct Refusal final : backend::AllocationRefused {
+        explicit Refusal(bool on_device) : AllocationRefused(on_device) {}
+        const char* what() const noexcept override { return "the device is full"; }
+    };
+    enum class Lacks { device, host, unsaid };   // whose memory a refusal names
+    // A device that states `hidden` bytes more than it gives until it first refuses an allocation, and whose runtime then takes `unstated` bytes beside whatever it holds.
+    struct Refusing : SizedDevice {
+        size_t hidden = 0, unstated = 0;
+        Lacks lacks{};
+        mutable bool refused = false;
+        std::vector<std::pair<std::weak_ptr<backend::Buffer>, size_t>> live;
+        size_t held() const {
+            size_t n = 0;
+            for (const auto& [buffer, bytes] : live) n += buffer.expired() ? 0 : bytes;
+            return n;
+        }
+        std::optional<size_t> memory_available() const override {
+            const size_t most = refused ? room - hidden : room, h = held(), taken = h + (refused && h ? unstated : 0);
+            return most > taken ? most - taken : 0;
+        }
+        backend::BufferPtr alloc(size_t bytes, backend::Memory where) override {
+            if (held() + bytes > room - hidden) {
+                refused = true;
+                if (lacks == Lacks::unsaid) throw std::bad_alloc();
+                throw Refusal(lacks == Lacks::device);
+            }
+            backend::BufferPtr b = SizedDevice::alloc(bytes, where);
+            live.emplace_back(b, bytes);
+            return b;
+        }
+    };
+    const auto file = tiny_qwen_shaped(2, uint64_t(1) << 18, true, 2, 1, 16384, 16);
+    const infer::ModelWeights model = infer::gguf_weights(file);
+    size_t builds = 0;
+    size_t unstated = 0, kept = 0;
+    const auto build = [&](size_t room, size_t hidden, size_t kv_tokens, std::shared_ptr<Refusing>& device, Lacks lacks = Lacks::device, bool automatic = false) {
+        builds = 0;
+        device = std::make_shared<Refusing>();
+        device->room = room, device->hidden = hidden, device->unstated = unstated, device->lacks = lacks, device->copying = true, device->kept = kept;
+        device->set_threads(1);
+        infer::PlacementRequest request;
+        request.names = {"device"};
+        request.ubatch = 8;
+        request.kv_auto = automatic;
+        infer::ModelOptions options;
+        options.kv_tokens = kv_tokens;
+        return infer::place_model(model, {device}, request, options, [&](size_t tensor, backend::Backend& b, const infer::shard::Held*) { return b.alloc(model.tensors[tensor].bytes); }, [&] { ++builds; });
+    };
+    std::shared_ptr<Refusing> device;
+    size_t whole = 0, held = 0, cache = 0;
+    {
+        const infer::PlacedModel roomy = build(size_t(64) << 20, 0, 0, device);
+        whole = roomy.model->kv_tokens_total(), held = device->held(), cache = roomy.model->kv_allocated_bytes();
+    }
+    // Room for the whole context with what the fit keeps beside it by the reading, and an eighth of the cache too little in truth.
+    const size_t slack = cache / 8 * 7, room = held + slack, hidden = slack + cache / 8;
+    size_t tokens = 0;
+    std::vector<std::string> notes;
+    const auto load_default = [&] {
+        tokens = 0;
+        notes.clear();
+        core::LiveLine live = core::hold_live_line([&](const std::string& line) { if (line.rfind("KV cache: ", 0) == 0) notes.push_back(line); });
+        try {
+            tokens = build(room, hidden, 0, device).model->kv_tokens_total();
+        } catch (const std::bad_alloc&) {
+        }
+        core::hold_live_line(std::move(live));
+    };
+    load_default();
+    require(tokens, "a default KV budget was not cut after the device refused an allocation of the build");
+    require(builds > 1 && notes.size() == builds - 1 && notes[0].find("the device is full") != std::string::npos &&
+                notes[0].find(" its " + std::to_string(whole) + " tokens") != std::string::npos && notes.back().find("go to " + std::to_string(tokens) + ":") != std::string::npos,
+            ("a load given up " + std::to_string(builds - 1) + " times for a refused allocation wrote " + std::to_string(notes.size()) +
+             " notes with the refusal's text and the tokens before and after" + (notes.empty() ? "" : ", the first: " + notes[0])).c_str());
+    require(device->refused && tokens && tokens < whole, ("a default KV budget of " + std::to_string(whole) + " tokens over a device that refused an allocation came to " + std::to_string(tokens)).c_str());
+    // The build after the refusal has its allocations but leaves the device below what it keeps free, so its rebuild has no refusal to quote.
+    unstated = cache / 8 * 3, kept = cache / 8;
+    load_default();
+    require(tokens && builds == 3 && notes.size() == 2 && notes[0].find("the device is full") != std::string::npos && notes[1].find(" bytes short, ") != std::string::npos &&
+                notes[1].find("go to " + std::to_string(tokens)) != std::string::npos,
+            ("a load refused memory once and then short by its reading was built " + std::to_string(builds) + " times with " + std::to_string(notes.size()) +
+             " notes, not a second one with the bytes short and the " + std::to_string(tokens) + " tokens left").c_str());
+    unstated = 0, kept = 0;
+    bool failed = false;
+    try {
+        build(room, hidden, whole, device);
+    } catch (const std::bad_alloc&) {
+        failed = true;
+    }
+    require(failed && device->refused, "a KV budget given by number was cut after a refused allocation");
+    // A default budget, an automatic one and one the fit cuts; a refusal that does not say whose memory it lacked still cuts the last two.
+    struct { const char* name; size_t kv_tokens; bool automatic; Lacks lacks; } const hosts[] = {
+        {"a default", 0, false, Lacks::unsaid}, {"a default", 0, false, Lacks::host}, {"an automatic", 0, true, Lacks::host}, {"a fit-cut", whole * 8, false, Lacks::host}};
+    for (const auto& c : hosts) {
+        failed = false;
+        try {
+            build(room, hidden, c.kv_tokens, device, c.lacks, c.automatic);
+        } catch (const std::bad_alloc&) {
+            failed = true;
+        }
+        require(failed && device->refused && builds == 1,
+                ("a load with " + std::string(c.name) + " KV budget that was refused host memory was built " + std::to_string(builds) + " times rather than failing at once").c_str());
+    }
+    checked += 8;
+}
+
 // An automatic budget over a device whose largest allocation is far below its room: one the device states is fitted to it at the first build, and one it does not state is built again with a strictly smaller budget rather than given up.
 // One whose every allocation fails keeps the allocation's own error after its bounded rebuilds.
 void kv_auto_allocation_limit() {
@@ -6456,6 +6566,8 @@ void routing_texts() {
 
 int main() {
     try {
+        // Before the threads below, whose notes would come between: this case holds the one live line.
+        kv_default_refused();
         // A fit short of its devices' free memory waits five seconds for it to settle (model/place.hpp, settle), so the cases that make such fits run on threads of their own beside the rest.
         std::vector<std::future<void>> waiting;
         for (void (*settling)() : {kv_fitted, preferred_chunk_fitted, group_chunk_fitted, widest_chunk_fitted, cached_chunk_fitted, kv_refused, kv_auto_fitted, kv_auto_pool_by_need, kv_auto_overstated, kv_auto_allocation_limit, encoder_charged, fit_cut_first_pass, settles_once, fit_cut_server_passes, experts_beside_split, replies_arena_fitted, lookup_storage_planned, lookup_storage_auto_host, lookup_storage_auto_driver_kept, lookup_keeps_pace, product_copies_fitted, repack_never_shrinks_pass_or_cache, repacked_matrices_priced, layer_split_fits, rounded_buffers_fit, slots_without_a_size, slots_cut_when_short, slots_cut_on_the_short_device, slots_cut_without_kv})

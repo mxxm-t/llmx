@@ -25,6 +25,16 @@ const size_t kF32Pad = 32;   // floats after each row of a padded F32 matrix (pa
 // F32 rows a multiple of 256 floats wide would otherwise all read the same memory channel (docs/VULKAN.md).
 static bool pads_f32(uint32_t type, size_t nin) { return type == quant::GGML_TYPE_F32 && nin && nin % 256 == 0; }
 
+// One buffer of a dispatch: a device range, or host words the dispatch copies into its own slot's arena as it is recorded, which stay the caller's until then.
+struct Binding {
+    VkDescriptorBufferInfo info{};
+    const void* words = nullptr;
+    size_t bytes = 0;
+    Binding(VkDescriptorBufferInfo range) : info(range) {}
+    // Explicit, since a VkBuffer is a pointer too and a braced {buffer, offset} would otherwise be taken for host words.
+    explicit Binding(const void* data, size_t n) : words(data), bytes(n) {}
+};
+
 // A table a gather reads (shaders/embed.comp), as storage views of whole rows: each view's first row `skew` bytes past its offset, rows first to end.
 struct TableView {
     VkDeviceSize offset = 0, range = 0;

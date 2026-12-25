@@ -59,7 +59,7 @@ struct VulkanLifetimeTest {
         return b.padded_f32(data, quant::GGML_TYPE_F32, rows, 256);
     }
     static VkDescriptorBufferInfo args(VulkanBackend& b, const void* data, size_t bytes) {
-        return b.args(data, bytes);
+        return b.place_words(VulkanBackend::args(data, bytes));
     }
     static uint32_t slot(VulkanBackend& b) { return b.ring_index_; }
     static size_t attention_scratch_cap(VulkanBackend& b) { return b.attention_scratch_cap_; }

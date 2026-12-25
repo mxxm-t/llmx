@@ -423,16 +423,18 @@ inline VkDescriptorBufferInfo VulkanBackend::lookup_grid(uint32_t type, VkDescri
 }
 
 // Small per-call host inputs (ids, positions, row lists) go through a host-visible arena per ring slot, bumped per call and reset when the slot retires; a call larger than the arena gets its own buffer, kept the same way.
-// A dispatch reads only its own slot's arena, so each dispatch takes its own copy: the chunk flush can fall between two dispatches of one op, and a slot reopens after waiting for its own submission alone.
-inline VkDescriptorBufferInfo VulkanBackend::args(const void* data, size_t bytes) {
+// Only dispatch places them, in the slot it is recording: a slot reopens after waiting for its own submission alone, so words written before a flush could be overwritten while the dispatch still reads them.
+inline VkDescriptorBufferInfo VulkanBackend::place_words(const Binding& b) {
+    if (!b.words) return b.info;
     open();
+    const size_t bytes = b.bytes;
     Arena& a = arena_[ring_index_];
     const size_t need = (bytes + 15) / 16 * 16;
     if (need > kArenaBytes) {
-        auto b = std::make_shared<VulkanBuffer>(dev_, bytes, true);
-        std::memcpy(b->mapped(), data, bytes);
-        pending_[ring_index_].push_back(b);
-        return VkDescriptorBufferInfo{b->handle(), 0, VK_WHOLE_SIZE};
+        auto own = std::make_shared<VulkanBuffer>(dev_, bytes, true);
+        std::memcpy(own->mapped(), b.words, bytes);
+        pending_[ring_index_].push_back(own);
+        return VkDescriptorBufferInfo{own->handle(), 0, VK_WHOLE_SIZE};
     }
     if (!a.buffer) a.buffer = std::make_unique<VulkanBuffer>(dev_, kArenaBytes, true);
     if (a.used + need > kArenaBytes) {
@@ -441,7 +443,7 @@ inline VkDescriptorBufferInfo VulkanBackend::args(const void* data, size_t bytes
         a.used = 0;
         a.buffer = std::make_unique<VulkanBuffer>(dev_, kArenaBytes, true);
     }
-    std::memcpy((uint8_t*)a.buffer->mapped() + a.used, data, bytes);
+    std::memcpy((uint8_t*)a.buffer->mapped() + a.used, b.words, bytes);
     const VkDescriptorBufferInfo info{a.buffer->handle(), a.used, bytes};
     a.used += need;
     return info;

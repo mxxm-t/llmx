@@ -184,38 +184,40 @@ inline Kernel& VulkanBackend::kernel(KernelId id, int variant) {
 
 // One dispatch: bind the pipeline, push the buffers and constants, launch the workgroups, and fence it off from the next command.
 // `extents` gives, buffer by buffer, the floats a written binding's writes reach from its offset where the call knows them, 0 for the rest of the buffer; it bounds only which twins the writes drop.
-inline void VulkanBackend::dispatch(KernelId id, std::initializer_list<VkDescriptorBufferInfo> buffers,
+inline void VulkanBackend::dispatch(KernelId id, std::initializer_list<Binding> buffers,
                                     const void* push, size_t push_bytes, uint32_t groups_x, uint32_t groups_y,
                                     int variant, std::initializer_list<size_t> extents) {
     Kernel& k = kernel(id, variant);
-    if (buffers.size() != k.buffers || extents.size() > buffers.size()) throw std::logic_error("vulkan: kernel binding count");
+    if (buffers.size() != k.buffers || buffers.size() > kMaxBuffers || extents.size() > buffers.size()) throw std::logic_error("vulkan: kernel binding count");
     const size_t build = size_t(id) * kVariants + size_t(variant);
     ++launched_[build];
     if (const int at = rule_ ? gpu_plan::launches(*rule_row(rule_ - 1), build) : -1; at >= 0 && at < gpu_plan::kLaunchSlots) ++row_launches_[rule_ - 1][at];
     check_push(id, k, push_bytes);
-    for (const auto& b : buffers)
-        if (!b.buffer) throw std::runtime_error("vulkan: dispatch over an empty allocation");
+    for (const Binding& b : buffers)
+        if (!b.words && !b.info.buffer) throw std::runtime_error("vulkan: dispatch over an empty allocation");
     const KernelSource& src = kKernels[id];
     const uint32_t written = kernel_writes()[id];
     for (uint32_t i = 0, e = 0; i < src.bindings; ++i)
         for (uint32_t j = 0; j < (src.counts ? src.counts[i] : 1); ++j, ++e)
             if (written >> i & 1) {
-                const VkDescriptorBufferInfo& b = buffers.begin()[e];
+                const VkDescriptorBufferInfo& b = buffers.begin()[e].info;
                 const size_t floats = e < extents.size() ? extents.begin()[e] : 0;
                 forget_written(b.buffer, b.offset, floats ? b.offset + floats * sizeof(float) : VK_WHOLE_SIZE);
             }
+    // Nothing between here and the launch submits, so the host's words land in the slot that records it.
     VkCommandBuffer cmd = open();
+    std::array<VkDescriptorBufferInfo, kMaxBuffers> bound;
+    for (size_t i = 0; i < buffers.size(); ++i) bound[i] = place_words(buffers.begin()[i]);
     if (unordered_ && !bare_) {
         std::array<std::pair<VkBuffer, bool>, kMaxBuffers> uses;
-        if (buffers.size() > uses.size()) throw std::logic_error("vulkan: a kernel of more buffers than order_step holds");
         size_t e = 0;
         for (uint32_t i = 0; i < src.bindings; ++i)
-            for (uint32_t j = 0; j < (src.counts ? src.counts[i] : 1); ++j, ++e) uses[e] = {buffers.begin()[e].buffer, (written >> i & 1) != 0};
+            for (uint32_t j = 0; j < (src.counts ? src.counts[i] : 1); ++j, ++e) uses[e] = {bound[e].buffer, (written >> i & 1) != 0};
         order_step(cmd, uses.data(), e);
     }
     if (bare_) since_ |= VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
     else settle(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
-    bind_kernel(cmd, id, k, buffers.begin(), push, push_bytes);
+    bind_kernel(cmd, id, k, bound.data(), push, push_bytes);
     if (dev_->timestamps) {
         stamp_before(cmd);
         dev_->fn.vkCmdDispatch(cmd, groups_x, groups_y, 1);

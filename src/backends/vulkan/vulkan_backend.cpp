@@ -1908,7 +1908,7 @@ public:
         size_t rows = 0;
         StateTable st;
         PooledPlane pooled;
-        VkDescriptorBufferInfo keys{}, tab{};
+        VkDescriptorBufferInfo keys{};
         if (rings) {
             rows = check_state_views(rings, n_views, layer);
             if (!rows) return;
@@ -1916,7 +1916,6 @@ public:
             if (st.storage->slot_floats(layer) < size_add(ring_offset, size_mul(ring_rows, row_w)))
                 throw std::runtime_error("backend: relative attention ring outside the state slot");
             keys = bind(CSlice{&st.storage->layer(layer), 0});
-            tab = args(st.words.data(), st.words.size() * sizeof(uint32_t));
         } else {
             for (size_t i = 0; i < n_views; ++i) rows = size_add(rows, pool[i].nq);
             if (!rows) return;
@@ -1925,8 +1924,9 @@ public:
                 throw std::runtime_error("backend: relative attention over a pool that is not one [k|v] row a position");
             if (pooled.table.rows != rows) throw std::runtime_error("vulkan: relative attention views do not cover its rows");
             keys = pooled.aux;
-            tab = args(pooled.table.words.data(), pooled.table.words.size() * sizeof(uint32_t));
         }
+        const std::vector<uint32_t>& views = rings ? st.words : pooled.table.words;
+        const Binding tab = args(views.data(), views.size() * sizeof(uint32_t));
         if (floats_from(out) < size_mul(rows, HD) || floats_from(q) < size_mul(rows, HD) || floats_from(k_new) < size_mul(rows, KD) ||
             floats_from(v_new) < size_mul(rows, KD) || floats_from(rel) < size_mul(rows, size_mul(heads, R)) || floats_from(table) < size_mul(R, extent) ||
             floats_from(sink) < size_mul(rows, heads))
@@ -2085,7 +2085,7 @@ public:
         for (size_t i = 0; i < n_views; ++i) most = std::max(most, size_mul(views[i].nq, steps));
         const gpu_plan::RuleId rule = took(gpu_plan::Op::delta_rule, kDeltaRows, {{kAnyT, kAnyT, kAnyT}, n_views, Dv, most});
         const Ruled ruled(*this, rule);
-        const std::initializer_list<VkDescriptorBufferInfo> binds = {
+        const std::initializer_list<Binding> binds = {
             bind(out), bind(qkv), bind(alpha), bind(b), bind(a), bind(dt_bias),
             bind(CSlice{&t.storage->layer(layer), 0}), args(t.words.data(), t.words.size() * sizeof(uint32_t))};
         const uint32_t gx = groups(size_mul(n_views * Hv, blocks), 1);
@@ -2206,7 +2206,7 @@ public:
         gather_views(weight_kernels(type)->embed_ids, dst, weight, nin, nrows, bind(ids), count, true);
     }
     // One dispatch a view of the table (table_views), each workgroup writing its row where that view holds it; with device ids the last view also writes the zero rows of ids past the table.
-    void gather_views(KernelId kernel, Slice dst, WeightView weight, size_t nin, size_t nrows, VkDescriptorBufferInfo ids, size_t count, bool device_ids) {
+    void gather_views(KernelId kernel, Slice dst, WeightView weight, size_t nin, size_t nrows, const Binding& ids, size_t count, bool device_ids) {
         const uint32_t type = weight.type;
         const CSlice table = weight.data;
         const VkBuffer buffer = as_vulkan(*table.buffer).handle();
@@ -2475,7 +2475,7 @@ private:
         OpSteps(const OpSteps&) = delete;
         OpSteps& operator=(const OpSteps&) = delete;
     };
-    static constexpr size_t kMaxBuffers = 32;   // the most buffers a kernel binds, which order_step's uses hold
+    static constexpr size_t kMaxBuffers = 32;   // the most buffers a kernel binds, which dispatch's bound list and order_step's uses hold
     bool is_scratch(VkBuffer h) const;
     void order_step(VkCommandBuffer cmd, const std::pair<VkBuffer, bool>* uses, size_t n);
     static constexpr size_t kStagingBytes = size_t(64) << 20;
@@ -2524,11 +2524,12 @@ private:
     static void check_weight_scales(WeightView weight, size_t nin, size_t nout, size_t experts = 1);
     VkDescriptorBufferInfo weight_floats(WeightView weight, VkDescriptorBufferInfo otherwise);
     VkDescriptorBufferInfo lookup_grid(uint32_t type, VkDescriptorBufferInfo otherwise);
-    VkDescriptorBufferInfo args(const void* data, size_t bytes);
+    static Binding args(const void* data, size_t bytes) { return Binding(data, bytes); }
+    VkDescriptorBufferInfo place_words(const Binding& b);
     void destroy_kernel(Kernel& k) noexcept;
     Kernel& kernel(KernelId id, int variant = 0);
     static void check_push(KernelId id, const Kernel& k, size_t push_bytes);
-    void dispatch(KernelId id, std::initializer_list<VkDescriptorBufferInfo> buffers,
+    void dispatch(KernelId id, std::initializer_list<Binding> buffers,
                   const void* push, size_t push_bytes, uint32_t groups_x, uint32_t groups_y = 1,
                   int variant = 0, std::initializer_list<size_t> extents = {});
     void bind_kernel(VkCommandBuffer cmd, KernelId id, const Kernel& k, const VkDescriptorBufferInfo* buffers, const void* push, size_t push_bytes);

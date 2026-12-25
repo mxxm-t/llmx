@@ -187,7 +187,7 @@ The records, each change's block as it landed or was measured and each landing s
 | Grid barriers end at a deadline instead of hanging | Gated, lands by fast-forward (block "Grid barriers end at a deadline" in [STATUS-2026-12](STATUS-2026-12.md)) |
 | `moe`'s five-frame check holds in every order of a step's reads (issue 2345) | Done, tests only: main's check failed in 10 of 50 runs on an MI50, as it asked that the forecast's reads came before the step's own. The repaired one passed 100 of 100 there under ROCm, half of them beside 8 busy processes and over the programs of main and of PR 2292. The whole component passed 3 of 3 under ROCm and 3 of 3 under Vulkan with PR 2292's programs, and once on the CPU with a build of this change; `expert-tier`, whose new case forces the three orders, `docs` and `dead-code` pass. The change lands by fast-forward |
 | The server tests' harness refuses a failed request and an empty comparison (issue 2488) | Done, tests only: `collect` returned a failed request's tokens without a look at its end and `same` took two replies without a token as equal, so a prompt that failed in both arms passed; `server-passes-cpu` plants both |
-| Vulkan with several llmx processes on one card at once (issue 2832) | Open, on main: wrong logits on the small NVFP4 test models at one token a pass, one process alone is right. The first embedding's token ids can be overwritten before the card reads them: the wrong logits are those of the prompt with its first token replaced. PR 2839 repairs it in the next wave; until then `nvfp4` can be red in a Vulkan suite whose components share a card (record of land-20261228-wave-a in [STATUS-2026-12](STATUS-2026-12.md)) |
+| Vulkan with several llmx processes on one card at once (issue 2832) | Repaired on branch fix/vulkan-args-slot, not landed: a dispatch copies its host words itself; with programs of 25 Dec 2026 on the NVFP4 test models, 800 runs beside other processes gave no wrong output where main's gave 354 (A Vulkan dispatch writes its host words itself, below) |
 | `vulkan-lifetime`, `vulkan-quantization` and `vulkan-sum` on two cards and under Windows (issues 2834 to 2837) | Open, on main: read as faults of the tests; their repair passes on two MI50s and has not run on the R9700s (same record) |
 | The name check takes a call's parentheses for no cast (issue 1359) | Done, tests only: `__launch_bounds__(T) name(` in a kernel fragment counted as a cast to `core/json.hpp`'s enum `T` and hid that enum's unused values; a parenthesised name is now a cast only where no other name stands before it ([tests](TESTS.md)) |
 | `server-resume`'s request that cannot grow beside a prompt still read waits for each pass's price | Done, tests only: a chunk formed before the service record's thread had put a price in owed the replies nothing, so on a busy machine the prompt was read before the reply ran short ("0 passes sat out", red in two of the builds of 26 December). With that thread held back 0.2, 1 and 3 ms a measurement main's case failed in 3, 10 and 10 of 10 runs and the repaired one in none of 30, and two planted faults of the rule fail it in 5 of 5 runs each. The server's own first chunks without a price are issue 2987. |
@@ -334,6 +334,43 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** the cause of the prompt loss above (issue 2829).
 - **Gotchas:** the row limit reads the gate type's break-even alone, so from 40 rows at 8 of 256 experts the base groups a Q6_K down while the fused step still runs.
   The two-block Q6_K down keeps two chains and the row's cluster of 32; the 256-input Q6_K down and the int8 calls take their existing builds.
+
+### A Vulkan dispatch writes its host words itself (2026-12-25, branch fix/vulkan-args-slot, issue 2832)
+
+- **Seen (measured):** several processes on one MI50 gave wrong logits on small NVFP4 test models at one token a pass on the graphics queue, and none in the runs of one process alone.
+- **The hole (read in the code):** `embed` wrote its token ids into the open ring slot's arena, then the first lookup of NVFP4's unit scale or of a format's dictionary uploaded it, which submitted that slot, so the dispatch was recorded in the next one.
+  The first slot reopens 16 submissions later after its own ticket alone, and a later pass's ids can then overwrite those the waiting dispatch has yet to read.
+  `pool_write`, an embedding table of several views and relative attention over a ring bound one copy in several dispatches, which a chunk flush can part in the same way; no wrong output was seen on these or on the dictionary formats IQ1 to IQ4.
+- **The hole on an MI50 (measured, 25 Dec 2026, two rounds):** on main's code each of the six new `vulkan-lifetime` cases binds words of another slot's arena, and with the fix none does.
+  They are the first embedding of NVFP4, IQ2_XXS and IQ3_S, the embedding table of several views, `pool_write` and relative attention over a ring: 1 such binding a case, 2 in relative attention.
+  The outputs were right in both, since nothing overwrote those words in the test, so this shows that a dispatch could read ids already overwritten and not that one did.
+- **It made the wrong logits (measured, 25 Dec 2026):** four processes on one MI50 (renderD128) ran `llmx logits` on the NVFP4 fixtures at `--ubatch 1`, main and the fix in turn, 4 blocks of 200 runs each.
+  Main gave 354 wrong outputs of 800 (101, 81, 83 and 89 a block), each against its own lone run, and the fix 0 of 800; every wrong one ran on the graphics queue.
+  One saved wrong output equals, by calculation, that of the same prompt with its first token replaced by a later one.
+  Other models and formats were not run this way, so nothing is said about how often they were wrong.
+- **The fix:** `args` only names host words, as a `Binding`, and `dispatch` copies them into the arena after it has opened the slot it records into (`place_words`), so no call can submit between the two.
+  It adds no wait and no submission; an op of several dispatches copies its table once each: 4 bytes for every 64 positions of a view, about 1 KB a view at 16k (calculated), once a slice in relative attention.
+- **Test:** `vulkan-lifetime` (docs/TESTS.md) counts bindings that name another slot's arena, with no load needed.
+  Its `pool_write` case clears the stored rows before each run: with a planted fault that writes no rows for the second view it fails, where its earlier form passed (measured, one MI50).
+- **Same text (measured, 25 Dec 2026):** 96 greedy tokens after each of three prompts have the same bytes on main and with the fix, for Qwen3-0.6B Q8_0 on the CPU and one MI50 and for Qwen3.5-0.8B Q4_K_M, Qwen3.6-35B-A3B IQ2_XXS, Qwen3-0.6B IQ2_XXS and Inkling-2-Mini Q4_K_XL (relative attention) on one MI50.
+- **The GPU core (ROCm, CUDA):** read, not affected: a kernel's arguments are copied by the device in stream order, and a host slot is reused only after the ticket covering its last reader.
+- **Speed (measured, 25 Dec 2026):** level with main on one MI50 (Vulkan, one user, `bench -p 512 -n 128`, default clocks, 4 rounds in alternating order, medians in tok/s, main -> fix).
+  Qwen3-0.6B Q8_0 reads the prompt at 9013 -> 9006 and replies at 373.6 -> 374.1; Qwen3-8B Q8_0 at 853.0 -> 853.7 and 75.4 -> 75.5.
+- **Vulkan suite (measured, 26 Dec 2026, one MI50, the same change on 92ca042bd):** each of its 47 components ran once, 46 pass and 1 skips; `nvfp4` and `deepseek4` pass.
+  The run was cut by its time limit and continued on another MI50 with the same programs, tests and arguments; 18 verdicts, `nvfp4` and `deepseek4` among them, are from its first part.
+- **Commands (measured, 26 Dec 2026, one MI50, Vulkan, against main 931e4cfe4d's code):** a reply token records 286 dispatches on Qwen3-0.6B Q8_0 and 510 on Qwen3.6-35B-A3B Q4_K_M, before and after alike.
+  Binds, descriptor writes, barriers, copies, fills and the host words copied are the same too, for the prompt of 1117 tokens as well; submissions differ by up to 4 of 223 between runs of one program or of both, since a chunk's length follows whether the device was idle.
+- **Serving speed (measured, 27 Dec 2026):** level with main 931e4cfe4d's code on one MI50 (Vulkan, `serve`, Qwen3-0.6B Q8_0, f16, prompts of about 2160 tokens, replies of 256, 8 rounds in alternating order, medians in tok/s, main -> fix).
+  One user reads the prompt at 5058.0 -> 5044.7 and replies at 319.8 -> 319.9; four users together at 5905.8 -> 5907.8 and 492.0 -> 491.6, with equal texts.
+- **Tests on that code (measured, 26 and 27 Dec 2026):** CTest, the CPU suite, `docs` and `dead-code` pass.
+  Greedy text equals main's in 12 of 12 cells: Qwen3-0.6B Q8_0 on the CPU, one MI50 and two at tensor width 2, and Qwen3.6-35B-A3B Q4_K_M on one.
+  On a Windows R9700 30 of 30 device tests pass, the six cases among them, and 128 greedy ids after 2k and 16k tokens equal main's.
+- **Serving speed of Qwen3.6-35B-A3B Q4_K_M (measured, 27 Dec 2026):** level with the same code of main on one MI50 (Vulkan, `serve`, f16, prompts of about 2160 tokens, replies of 256, 6 rounds, medians in tok/s, main -> fix).
+  One user reads the prompt at 1104.4 -> 1103.7 and replies at 119.8 -> 120.0; four users together at 1194.3 -> 1195.0 and 131.8 -> 132.9.
+- **No other way in (read, 28 Dec 2026, on 790732a89):** every caller of `args` hands its words to `dispatch`, and nothing between `open` and the launch submits.
+  Uploads copy from staging in the slot they record and wait for the half's own ticket; a collective's control words and the expert ring's exchange halves are no part of an arena.
+- **Left:** on 790732a89, whose Vulkan backend also changed how memory is given back and how a failed queue call ends: the six cases, the runs beside other processes, the greedy text, the Vulkan suite and one timing round on an MI50.
+  With the wave it lands in: CTest, the CPU suite, the Windows check on an R9700 (30 device tests and the greedy ids after 2k and 16k tokens, last run before those changes) and the hosted run.
 
 ### Expert places while replies run (2026-12-24, landed with land-20261225, PR 2474)
 

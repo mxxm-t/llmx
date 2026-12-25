@@ -579,10 +579,9 @@ inline void VulkanBackend::sparse_attention_sink(Slice out, CSlice q, CSlice kv,
                        first_row, den_at, kept_at, counts_at, tail_rows, biased; }
             pc{u32(rows), u32(heads), u32(dim), u32(k), u32(entry_k), scale, n_views ? en ? 1u : 2u : 0u, pooled.tokens, pooled.plane.bt, pooled.plane.block_floats,
                pooled.plane.rows_floats, pooled.width, u32(kv_rows), uint32_t(kv_format), uint32_t(entry_format), u32(kw), u32(first), u32(den_at), u32(kept_at), u32(counts_at), u32(tail_rows), bn ? 1u : 0u};
-        // Each chunk's dispatch takes its own copy of the host's words, as args asks.
-        const VkDescriptorBufferInfo tab = n_views ? args(pooled.table.words.data(), pooled.table.words.size() * sizeof(uint32_t)) : args(&none, sizeof(none)),
-                                     named_ids = terms.host_ids ? args(terms.host_ids, idn * sizeof(uint32_t)) : bind(ids);
-        dispatch(K_SPARSE_SOFTMAX, {sc, bind(q), bind(kv), named_ids, bind(sink), aux, tab, en ? bind(entry_ids) : named_ids, tn ? bind(terms.tail) : bind(kv),
+        const Binding tab = n_views ? args(pooled.table.words.data(), pooled.table.words.size() * sizeof(uint32_t)) : args(&none, sizeof(none)),
+                      named_ids = terms.host_ids ? args(terms.host_ids, idn * sizeof(uint32_t)) : bind(ids);
+        dispatch(K_SPARSE_SOFTMAX, {sc, bind(q), bind(kv), named_ids, bind(sink), aux, tab, en ? bind(entry_ids) : bind(sink), tn ? bind(terms.tail) : bind(kv),
                                     bn ? bind(terms.place_bias) : bind(sink)}, &pc, sizeof(pc), u32(size_mul(n, heads)));
         const struct { uint32_t heads, dim, named, kv_format, entry_format, first_row, den_at, kept_at, counts_at, gated, tailed; }
             cc{u32(heads), u32(dim), u32(named), uint32_t(kv_format), uint32_t(entry_format), u32(first), u32(den_at), u32(kept_at), u32(counts_at), gn ? terms.gate_form == GateForm::tanh ? 2u : 1u : 0u, tn ? 1u : 0u};
@@ -614,7 +613,7 @@ inline void VulkanBackend::indexer_scores(Slice out, CSlice q, size_t layer, con
     const struct { uint32_t rows, heads, dim, n; float w_scale; uint32_t tokens, bt, block_floats, rows_floats, width, block_k, block_size, key_format, key_words; }
         pc{u32(rows), u32(heads), u32(dim), u32(n), w_scale, pooled.tokens, pooled.plane.bt, pooled.plane.block_floats, pooled.plane.rows_floats, pooled.width,
            bn ? u32(block_k) : 0u, u32(block_size), uint32_t(key_format), u32(key_words)};
-    const VkDescriptorBufferInfo tab = args(pooled.table.words.data(), pooled.table.words.size() * sizeof(uint32_t));
+    const Binding tab = args(pooled.table.words.data(), pooled.table.words.size() * sizeof(uint32_t));
     // Rows of a view in runs of 16 share each decoded key in the tile shader (shaders/indexer_scores_tile.comp), taken where its work fills the device; rows a view each, as decode's, keep a workgroup a row.
     constexpr size_t tile_bytes = (32 + 16) * 132 * sizeof(float) + 16 * 32 * sizeof(uint32_t);   // the tile shader's ks, qs and seen
     bool any_first = false;
@@ -647,7 +646,7 @@ inline void VulkanBackend::raw_index_scores(Slice out, CSlice q, size_t layer, c
     u32(s.auxiliary_buffer(layer)->size() / sizeof(float));
     const struct { uint32_t rows, heads, dim, n, block_size, bt, block_floats, width; }
         pc{u32(rows), u32(heads), u32(dim), u32(n), u32(block_size), u32(kVkBlockTokens), u32(s.auxiliary_block_bytes(layer) / sizeof(float)), u32(dim)};
-    const VkDescriptorBufferInfo tab = args(table.words.data(), table.words.size() * sizeof(uint32_t));
+    const Binding tab = args(table.words.data(), table.words.size() * sizeof(uint32_t));
     dispatch(K_RAW_INDEX_SCORES, {bind(out), bind(q), bind(CSlice{s.auxiliary_buffer(layer).get(), 0}), tab}, &pc, sizeof(pc), u32(n), u32((rows + 15) / 16));
 }
 
@@ -660,7 +659,8 @@ inline void VulkanBackend::pool_write(size_t layer, const KVView* views, size_t 
         groups_count = size_add(groups_count, size_add(views[vi].length, views[vi].nq) / pooled.tokens - views[vi].length / pooled.tokens);
     if (!groups_count) return;
     if (floats_from(rows) < size_mul(groups_count, pooled.width)) throw std::runtime_error("vulkan: pooled rows past their buffer");
-    const VkDescriptorBufferInfo rb = bind(rows), tab = args(pooled.table.words.data(), pooled.table.words.size() * sizeof(uint32_t));
+    const VkDescriptorBufferInfo rb = bind(rows);
+    const Binding tab = args(pooled.table.words.data(), pooled.table.words.size() * sizeof(uint32_t));
     size_t src = 0;
     for (size_t vi = 0; vi < n_views; ++vi) {
         const size_t first = views[vi].length / pooled.tokens, count = size_add(views[vi].length, views[vi].nq) / pooled.tokens - first;

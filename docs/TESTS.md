@@ -2145,6 +2145,8 @@ It also checks that IQ1_S and IQ1_M reuse one uploaded dictionary and stable cac
 It checks retry and unchanged KV accounting after failed growth.
 A buffer dropped right after `alloc` or `adopt` must outlive its zero fill or its upload.
 A dispatch must bind only its own ring slot's argument arena: with the chunk flush forced by single adds after a sync between attention's main dispatch and its merge, and between select_rows' wide stages, no pushed binding names another slot's arena, the dispatches did fall in different slots, and each output is the bits of the run without adds.
+The same holds between the two dispatches of an embedding table read in two views (the device's binding range lowered for the case), between those of `pool_write` over two views, and between relative attention's rows, its merge and its ring store.
+The first embedding of NVFP4, IQ2_XXS and IQ3_S on a fresh backend uploads the unit scale or the dictionary, which submits the open slot, and its dispatch must still bind its ids from the slot recording it; a second embedding stays in its slot and gives the same bits.
 A backend whose queue a prepared submission holds must refuse to record and to submit until the queue is taken back, and work as before after.
 Hold setup failing at its timeline or at each of its events destroys what it made, and the request made again holds, with copies around the holds right and nothing left after teardown.
 `alloc_weight` storage written in pieces that end inside a row holds the bytes and gets the float tile's padded copy, which storage from `alloc` does not; a padded copy made by `prepare_matrix` before such writes holds the bytes they wrote, and a product of fewer rows binds that same copy.

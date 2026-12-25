@@ -201,8 +201,11 @@ option is on, one translation unit with a header per concern beside it
   set allocation per op; a `Slice` becomes a buffer binding with a byte
   offset of four times its float offset. Small per-call inputs the host
   holds, ids, positions and row lists, go through a host-visible arena
-  per ring slot, bumped per call and reused once the command buffer it
-  was recorded into has retired. Rows and positions are
+  per ring slot, bumped per dispatch and reused once the command buffer it
+  was recorded into has retired. An op names them by host pointer (`args`)
+  and `dispatch` copies them once the slot it records into is open, so an
+  upload or a chunk flush earlier in the op cannot leave them in another
+  slot. Rows and positions are
   range-checked on the host before the dispatch, since a shader cannot
   refuse them.
 - **Threads.** `set_threads` is accepted and ignored; `threads_available`

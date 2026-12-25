@@ -15,7 +15,7 @@ struct VulkanSumTest {
     // Whether a collective takes both, which it does only over devices of one kind and driver.
     static bool alike(VulkanBackend& a, VulkanBackend& b) { return a.dev_->caps.device == b.dev_->caps.device && a.dev_->caps.driver == b.dev_->caps.driver; }
     static VkDescriptorBufferInfo bind(VulkanBackend& b, Buffer& buffer, size_t offset) { return b.bind(CSlice{&buffer, offset}); }
-    static void dispatch(VulkanBackend& b, KernelId id, std::initializer_list<VkDescriptorBufferInfo> buffers, const void* push, size_t bytes, uint32_t groups) {
+    static void dispatch(VulkanBackend& b, KernelId id, std::initializer_list<Binding> buffers, const void* push, size_t bytes, uint32_t groups) {
         b.dispatch(id, buffers, push, bytes, groups);
     }
     // The tagged route forced on below `limit` floats where the join left it off; the limit the route takes, which the join's own size switch may have set, zero where a member lacks what it needs.

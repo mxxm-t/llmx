@@ -597,6 +597,14 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   On four MI50s with experts in host memory (`cut20` of DeepSeek-V4.1-Flash, three replies) the change keeps main's layout, since twice the replies' lap is within the objective's gap: a 2048-token question's first word at 51 and 52 s on main, 51 and 54 s with it, each reply 6.5 to 7.0 tok/s on both.
 - **Gotchas:** on a layer split a reply with a lap well below 62.5 ms has only the objective's floor beside a question, by calculation 23% of its own rate where a chunk's fixed cost is high (issue 2262).
 
+### A price that a measured slice already rules out (issue 2699, branch readrate30/quick on readrate30/unmet)
+
+- **Goal:** a reply beside a question is not held for a pass that only learns a price.
+- **Done:** the quick rule lets a prompt of unknown price ride the replies' pass only while the largest slice measured below its rows fits the step gap's cap with that pass (`QuickPrice::rides`), for the scheduler and the replay of `server-passes`; `server-passes-cpu` holds it.
+- **Measured before the change** (Qwen3.8-27B Q8_0, f16, ROCm, one MI50 and the processor, `--layer-shares 3,1`, one reply, a question of 512 tokens): the reply's longest gap, 3.71 and 3.66 s with issue 2255's change and 3.74 s on main 4ebd2e063, is one pass of the reply and 32 rows, 244 ms on the card and 3466 ms on the processor, where the first 16 rows had taken 1.8 s.
+- **Left:** the same cell with the change, by calculation a longest gap of 2.0 to 2.7 s; the gates. The chunk that holds the processor's stage whole is issue 2475.
+- **Gotchas:** a first measure that a cold start made slow keeps a prompt from riding until its chunks have measured the slice again.
+
 ### Scoped correctness coverage and remaining HF work
 
 - **Goal:** keep independent HF ground truth and extend coverage where the roadmap requires it.

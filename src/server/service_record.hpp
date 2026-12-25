@@ -183,10 +183,10 @@ public:
         std::lock_guard<std::mutex> lk(m_);
         return rows ? stages_[s].prices.chunk_ms({cls, band, rows}) / (double)rows : 0.0;
     }
-    // Stage s's price of a slice of `rows` rows for the quick rule, 0 with `step` the rows to read next where it is not yet known (PriceTable::slice_ms).
-    double slice_ms(size_t s, size_t cls, size_t band, size_t rows, size_t& step) const {
+    // Stage s's price of a slice of `rows` rows for the quick rule, 0 with `step` the rows to read next and `least` a price it does not go below where it is not yet known (PriceTable::slice_ms).
+    double slice_ms(size_t s, size_t cls, size_t band, size_t rows, size_t& step, double& least) const {
         std::lock_guard<std::mutex> lk(m_);
-        return stages_[s].prices.slice_ms({cls, band, rows}, step);
+        return stages_[s].prices.slice_ms({cls, band, rows}, step, least);
     }
     // Stage s's price of a slice of `rows` rows for the service rule's layout, 0 while not yet priced (PriceTable::layout_ms).
     double layout_ms(size_t s, size_t cls, size_t band, size_t rows) const {

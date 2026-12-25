@@ -1216,7 +1216,7 @@ private:
             const size_t i = next_prompt(views, kPromptWaitMs);
             // Where no slice fits the layout's gap every prompt reads the smallest, and the shortest quick prompt rides the replies' pass: whole, or the learning step while its price is not yet known.
             // A prompt longer than a pass cannot run whole, so it is never quick, nor is one too long to join a held pass, which no replies' pass beside that one carries (form).
-            const bool quick = !p.met && !prompts[i]->seq_.in_flight() && views[i].remaining_rows <= ubatch_ && (!room || joins(*prompts[i], room)) && (cost[i].ms == 0 || quick_prompt(cost[i].ms, p.replies_ms)) &&
+            const bool quick = !p.met && !prompts[i]->seq_.in_flight() && views[i].remaining_rows <= ubatch_ && (!room || joins(*prompts[i], room)) && cost[i].rides(p.replies_ms) &&
                                (!p.quick || views[i].remaining_rows < history_tokens(*p.quick) - std::min(history_tokens(*p.quick), p.quick->seq_.length()));
             if (quick) {
                 p.quick = prompts[i];
@@ -1258,11 +1258,12 @@ private:
         size_t step = SIZE_MAX;
         for (size_t s = 0; s < model_.stage_count(); ++s) {
             size_t learn = kPieceStep;
-            const double at = record_.slice_ms(s, q.cls, q.band, std::max<size_t>(q.rows, 1), learn);
-            ms = pass_price(ms, at);
+            double least = 0;
+            const double at = record_.slice_ms(s, q.cls, q.band, std::max<size_t>(q.rows, 1), learn, least);
+            ms = pass_price(ms, at > 0 ? at : least);
             if (at <= 0) step = std::min(step, learn);
         }
-        return step == SIZE_MAX ? QuickPrice{ms, q.rows} : QuickPrice{0.0, std::min(q.rows, step)};
+        return step == SIZE_MAX ? QuickPrice{ms, q.rows} : QuickPrice{0.0, std::min(q.rows, step), ms};
     }
     // The price of a replies' pass of `rows` at depth band `band` (pass_price), 0 before it is measured.
     double replies_price(size_t band, size_t rows) const {

@@ -580,16 +580,18 @@ struct PriceTable {
         return out;
     }
     // A slice's price for the quick rule (quick_prompt): its cell or the nearest measured above, else a line through the two largest measured below.
-    // 0 where neither is measured, with `step` then the rows to read next to learn it: twice the largest measured below, at least kPieceStep.
-    double slice_ms(const PassWork::Chunk& c, size_t& step) const {
+    // 0 where neither is measured, with `step` then the rows to read next to learn it, twice the largest measured below, at least kPieceStep, and `least` that one's price, which more rows do not go below.
+    double slice_ms(const PassWork::Chunk& c, size_t& step, double& least) const {
         const size_t rows = step_of(c.rows);
         const auto same = [&](const auto& key) { return std::get<0>(key) == c.cls && std::get<1>(key) == c.band; };
         step = kPieceStep;
+        least = 0;
         const auto it = chunks.lower_bound({c.cls, c.band, rows});
         if (it != chunks.end() && same(it->first)) return it->second.ms;
         if (it == chunks.begin() || !same(std::prev(it)->first)) return 0;
         const auto hi = std::prev(it);
         step = 2 * std::get<2>(hi->first);
+        least = hi->second.ms;
         if (hi == chunks.begin() || !same(std::prev(hi)->first)) return 0;
         const auto lo = std::prev(hi);
         const double r1 = (double)std::get<2>(lo->first), r2 = (double)std::get<2>(hi->first);
@@ -922,9 +924,13 @@ std::vector<double> remaining_work(const std::vector<RemainingRows>& p, const Ro
     return work;
 }
 // What the quick rule (quick_prompt) knows of a ready prompt's rows left: their price, 0 where a stage cannot price them yet, and the rows it would read, all of them once priced, else the step that learns the price.
+// Until then `least` is what they cost at least, 0 where nothing is measured.
 struct QuickPrice {
     double ms = 0;
     size_t step = 0;
+    double least = 0;
+    // Whether the prompt may ride the replies' pass of `replies_ms`: by its price, or to learn it while the least it costs still fits.
+    bool rides(double replies_ms) const { return ms > 0 || least > 0 ? quick_prompt(ms > 0 ? ms : least, replies_ms) : true; }
 };
 // Each prompt's QuickPrice, `price` giving it for rows left at their class and band, read once for each, as remaining_work reads.
 template <class Price>

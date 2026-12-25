@@ -1000,13 +1000,14 @@ struct Sim {
                     size_t step = SIZE_MAX;
                     for (size_t s = 0; s < S; ++s) {
                         size_t learn = server::kPieceStep;
-                        const double ms = v.tables[s].slice_ms({Prices::row_class(r->prompt), server::depth_band(at_len), rows_left}, learn);
+                        double least = 0;
+                        const double ms = v.tables[s].slice_ms({Prices::row_class(r->prompt), server::depth_band(at_len), rows_left}, learn, least);
                         measured = measured && ms > 0;
-                        cost = std::max(cost, ms);
+                        cost = std::max(cost, ms > 0 ? ms : least);
                         if (ms <= 0) step = std::min(step, learn);
                     }
-                    // Its price not yet known, it rides with the learning step; known, whole when it and the replies' pass fit within the step gap's cap.
-                    if ((!measured || server::quick_prompt(cost, replies_ms)) && (!quick || rows_left < quick->history() - quick->len - flying_rows(*quick))) {
+                    // Its price not yet known, it rides with the learning step while the least it costs fits; known, whole when it and the replies' pass fit within the step gap's cap.
+                    if (server::QuickPrice{measured ? cost : 0.0, 0, cost}.rides(replies_ms) && (!quick || rows_left < quick->history() - quick->len - flying_rows(*quick))) {
                         quick = r;
                         quick_rows = measured ? rows_left : std::min(rows_left, step == SIZE_MAX ? server::kPieceStep : step);
                     }
@@ -1895,14 +1896,17 @@ void service_by_hand() {
     // A slice's price for the quick rule: a line through the two largest measured below, its step twice the largest below while one is measured, none before.
     server::PriceTable q;
     size_t learn = 0;
-    require(q.slice_ms(chunk(3, 85, 0).chunks[0], learn) == 0 && learn == server::kPieceStep, "an unmeasured slice was priced");
+    double at_least = 0;
+    require(q.slice_ms(chunk(3, 85, 0).chunks[0], learn, at_least) == 0 && learn == server::kPieceStep && at_least == 0, "an unmeasured slice was priced");
     q.observe(chunk(3, 16, 0), 40);
-    require(q.slice_ms(chunk(3, 85, 0).chunks[0], learn) == 0 && learn == 32, "a slice above one measure was priced, or its step was not twice that measure");
+    require(q.slice_ms(chunk(3, 85, 0).chunks[0], learn, at_least) == 0 && learn == 32 && at_least == 40, "a slice above one measure was priced, its step was not twice that measure, or its least price not that measure's");
     q.observe(chunk(3, 32, 0), 44);
-    require(std::fabs(q.slice_ms(chunk(3, 96, 0).chunks[0], learn) - (44 + 0.25 * 64)) < 1e-9 && q.slice_ms(chunk(3, 20, 0).chunks[0], learn) == 44,
+    require(std::fabs(q.slice_ms(chunk(3, 96, 0).chunks[0], learn, at_least) - (44 + 0.25 * 64)) < 1e-9 && q.slice_ms(chunk(3, 20, 0).chunks[0], learn, at_least) == 44,
             "a slice was not priced by the line through the two largest measures below, or by the nearest above");
     // A prompt is quick while its remaining cost and the replies' pass fit within the step gap's cap, and never before it is priced.
     require(server::quick_prompt(380, 120) && !server::quick_prompt(381, 120) && !server::quick_prompt(0, 40), "a quick prompt was read wrongly");
+    // One without a price rides to learn it, unless a measured slice shorter than its rows already takes them past the cap.
+    require(server::QuickPrice{0, 16}.rides(120) && server::QuickPrice{0, 32, 380}.rides(120) && !server::QuickPrice{0, 32, 381}.rides(120) && !server::QuickPrice{381, 85, 40}.rides(120), "a prompt rode the replies' pass past the cap, or was kept from learning its price");
     // An image's encode takes the pieces the chunk budget holds at a piece's measured time beside a replies' pass, one at least, and one before either is known.
     const double unpriced = std::numeric_limits<double>::infinity();
     require(server::encode_pieces(45, 15) == 3 && server::encode_pieces(45, 16) == 2 && server::encode_pieces(45, 55) == 1 && server::encode_pieces(0, 10) == 1 &&

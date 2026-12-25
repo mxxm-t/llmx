@@ -1120,24 +1120,30 @@ public:
     virtual void taken(size_t reader) = 0;
 };
 
-// The allocation unit a device's reading shows: the largest power of two from 256 B to 64 MiB that rounds `request` bytes to the `took` bytes its free memory fell by, else 2 MiB, as for a reading another process moved.
-inline size_t allocation_unit(size_t request, size_t took) {
+// The allocation unit a device's reading shows: the largest power of two from 256 B to 64 MiB that rounds `request` bytes to the `took` bytes a fresh allocation took, none where no unit does.
+inline std::optional<size_t> allocation_unit(size_t request, size_t took) {
     for (size_t u = (size_t)64 << 20; u >= 256; u >>= 1)
         if ((request + u - 1) / u * u == took) return u;
-    return (size_t)2 << 20;
+    return std::nullopt;
 }
 
-// The units a device takes allocations in, its small pages up to kLargeFrom bytes and its large pages past it, 2 MiB each until probe reads them.
+// The units a device takes allocations in, its small pages up to kLargeFrom bytes and its large pages past it, 2 MiB each until probe reads them or where a reading gives none.
 struct AllocationUnits {
     static constexpr size_t kLargeFrom = (size_t)1 << 20;
     size_t small_unit = (size_t)2 << 20, large_unit = (size_t)2 << 20;
-    // `taken(bytes, n)` gives the bytes each of n fresh allocations of `bytes` took from free memory, 0 where it could not tell.
+    // `taken(bytes, n)` gives the bytes each of n fresh allocations of `bytes` took as the backend counts them, 0 where it could not tell.
+    // Returns a line's text where a reading gave no unit, else nothing.
     template <typename Taken>
-    void probe(const Taken& taken) {
-        small_unit = allocation_unit(4, taken(4, 64));
-        large_unit = allocation_unit(kLargeFrom + 4, taken(kLargeFrom + 4, 4));
-        // A small page is never larger than a large one, so a small reading other work moved takes the large one's, and more bytes never round to fewer.
+    std::string probe(const Taken& taken) {
+        const size_t few = taken(4, 64), many = taken(kLargeFrom + 4, 4);
+        const std::optional<size_t> small = allocation_unit(4, few), large = allocation_unit(kLargeFrom + 4, many);
+        small_unit = small.value_or(small_unit);
+        large_unit = large.value_or(large_unit);
+        // A small page is never larger than a large one, so a small reading that gave no unit takes the large one's, and more bytes never round to fewer.
         small_unit = std::min(small_unit, large_unit);
+        if (small && large) return "";
+        return "fresh allocations took no whole allocation unit (4 bytes took " + std::to_string(few) + ", " + std::to_string(kLargeFrom + 4) + " took " + std::to_string(many) + "), so buffers to 1 MiB count in units of " +
+               std::to_string(small_unit) + " bytes and larger ones of " + std::to_string(large_unit);
     }
     // The bytes an allocation of `bytes` takes in whole units.
     size_t rounded(size_t bytes) const {

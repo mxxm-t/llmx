@@ -6230,12 +6230,14 @@ void held_lookups_priced_as_allocated() {
     ++checked;
 }
 
-// Other work that moves a device's memory while it reads its allocation units leaves the small one at the 2 MiB of a failed reading, here beside large pages of 64 KiB.
+// A reading whose bytes no allocation unit gives leaves the small one at the 2 MiB of a failed reading, here beside large pages of 64 KiB.
 // Held rows' lookup staging grown past a mebibyte is still priced as growth, and no size is priced under a smaller one.
 void disturbed_units_price_held_rows() {
     using Units = backend::AllocationUnits;
     Units units;
-    units.probe([](size_t bytes, size_t) { return bytes <= Units::kLargeFrom ? size_t(4096 + 64) : Units::kLargeFrom + (size_t(64) << 10); });
+    const std::string moved = units.probe([](size_t bytes, size_t) { return bytes <= Units::kLargeFrom ? size_t(4096 + 64) : Units::kLargeFrom + (size_t(64) << 10); });
+    require(moved.find("4 bytes took 4160,") != std::string::npos, "a reading that gave no unit is not told");
+    require(Units().probe([](size_t bytes, size_t) { return bytes <= Units::kLargeFrom ? size_t(4096) : Units::kLargeFrom + (size_t(64) << 10); }).empty(), "two readings that gave their units are told");
     const size_t row_bytes = 1024, ubatch = 512, rows = 3 * ubatch;
     infer::DeviceBudget device;
     device.allocated = [&](size_t bytes) { return units.rounded(bytes); };

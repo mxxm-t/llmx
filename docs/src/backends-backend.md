@@ -137,7 +137,9 @@ placement contracts in `docs/EXECUTION.md`.
 - `check_runs(rows, runs)`: the same checks for an op that reads no extent, refusing runs without storage, so every backend refuses a malformed list with one text.
 - `scale_runs(runs, k, scratch)`: the runs over rows each repeated `k` times, as a routed step's entries, a grouped projection's groups or a row's hyper-connection streams are.
 - `AllocationUnits`: the units a device takes allocations in, small pages up to 1 MiB and large past it, read by `probe` from fresh allocations through `allocation_unit` and applied by `rounded`; the GPU core rounds to whole words before it.
-  Other work that moves the device's memory during a reading leaves that unit at 2 MiB, so `probe` holds the small unit to the large one: `rounded` never gives fewer bytes for more, which a fit relies on where it takes a buffer's growth as a difference (`held_lookups`).
+  Each GPU backend gives `probe` the bytes fresh allocations took by the count of its own that holds nothing else ([Vulkan](backends-vulkan.md) its use of the heap, [HIP and CUDA](backends-gpu.md) free memory).
+  A reading that no unit gives leaves that unit at 2 MiB, so `probe` holds the small unit to the large one: `rounded` never gives fewer bytes for more, which a fit relies on where it takes a buffer's growth as a difference (`held_lookups`).
+  `probe` returns a text with both readings where one gave no unit, which the GPU backends write under `--verbose`.
 - `matmul_group(projections, X, nin, nbatch, runs, dtype)`: independent projections sharing
   activations. Each `Projection` holds a `WeightView` (type, data, scales, scale count and scale shift), output and row count, and for `matmul_experts` and `moe_step` a row window of each expert matrix, `rows` rows from `first` in matrices of `pitch` rows (0 for `rows`), so Inkling-2-Mini's fused gate-up stack is read as its gate and up halves without a copy; a window past its matrix or over an F8_E4M3 grid is refused, and only the CPU takes one (`Op::expert_window`).
   Its three-argument constructor keeps the weight view grouped, so the old flat initializer cannot silently fill the scale fields.

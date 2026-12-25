@@ -2196,6 +2196,76 @@ std::shared_ptr<backend::Device> fake_device(Failure failure) {
     return dev;
 }
 
+// How a driver counts the buffers' heap: this process's buffers in whole pages, while its budget also falls by page tables and by freed pages given back late, as RADV's does.
+// Else half of that, the late pages in the usage too, a count that falls, one in steps of 2 MiB, one that stands still, or no budget extension.
+enum class Counted { pages, half, late, falling, steps, still, unstated };
+Counted counted = Counted::pages;
+VkDeviceSize heap_used = 0, heap_tables = 0, heap_late = 0, heap_reads = 0;
+VKAPI_ATTR VkResult VKAPI_CALL sized_buffer(VkDevice, const VkBufferCreateInfo* info, const VkAllocationCallbacks*, VkBuffer* out) {
+    *out = (VkBuffer)(uintptr_t)info->size;
+    return VK_SUCCESS;
+}
+VKAPI_ATTR void VKAPI_CALL sized_requirements(VkDevice, VkBuffer buffer, VkMemoryRequirements* out) { *out = VkMemoryRequirements{((VkDeviceSize)(uintptr_t)buffer + 15) / 16 * 16, 16, 1}; }
+VKAPI_ATTR VkResult VKAPI_CALL paged_memory(VkDevice, const VkMemoryAllocateInfo* info, const VkAllocationCallbacks*, VkDeviceMemory* out) {
+    const VkDeviceSize bytes = (info->allocationSize + 4095) / 4096 * 4096;
+    heap_used += bytes;
+    heap_tables = 8192;
+    *out = (VkDeviceMemory)(uintptr_t)bytes;
+    return VK_SUCCESS;
+}
+VKAPI_ATTR void VKAPI_CALL late_free(VkDevice, VkDeviceMemory memory, const VkAllocationCallbacks*) {
+    heap_used -= (VkDeviceSize)(uintptr_t)memory;
+    heap_late += (VkDeviceSize)(uintptr_t)memory;
+}
+VKAPI_ATTR void VKAPI_CALL keep_buffer(VkDevice, VkBuffer, const VkAllocationCallbacks*) {}
+VKAPI_ATTR void VKAPI_CALL late_budget(VkPhysicalDevice, VkPhysicalDeviceMemoryProperties2* out) {
+    auto* budget = static_cast<VkPhysicalDeviceMemoryBudgetPropertiesEXT*>(out->pNext);
+    const VkDeviceSize step = VkDeviceSize(2) << 20, large = VkDeviceSize(32) << 30;
+    VkDeviceSize usage = heap_used;
+    if (counted == Counted::half) usage = heap_used / 2;
+    if (counted == Counted::late) usage = heap_used + heap_late;
+    if (counted == Counted::falling) usage = large - heap_used;
+    if (counted == Counted::steps) usage = (heap_used + step - 1) / step * step;
+    if (counted == Counted::still) usage = step;
+    // Heap 0 is another device-local heap of the same size, whose use moves at every reading and is not the buffers'.
+    budget->heapUsage[0] = 12288 * ++heap_reads;
+    budget->heapBudget[0] = large;
+    budget->heapUsage[1] = usage;
+    budget->heapBudget[1] = large - heap_tables - heap_late;
+    heap_late -= heap_late / 3;
+}
+// The probe reads the 4 KiB page where the driver counts pages, and prices no buffer under what it takes however else the driver counts.
+int probed_unit_checks() {
+    // The units each count gives and whether the probe tells of a reading that gave none.
+    // In steps of 2 MiB, 64 small buffers raise the count by one step, 32 KiB each, and 4 large ones by three, 1.5 MiB each, so both readings give a unit.
+    struct Case { Counted how; size_t small_unit, large_unit; bool told; };
+    constexpr size_t kPage = 4096, kNone = size_t(2) << 20;
+    int failures = 0;
+    for (const auto& [how, small_unit, large_unit, told] : {Case{Counted::pages, kPage, kPage, false}, Case{Counted::half, kNone, kNone, true}, Case{Counted::late, kPage, kNone, true}, Case{Counted::falling, kNone, kNone, true},
+                                                            Case{Counted::steps, size_t(32) << 10, size_t(512) << 10, false}, Case{Counted::still, kNone, kNone, true}, Case{Counted::unstated, kNone, kNone, false}}) {
+        counted = how;
+        heap_used = heap_tables = heap_late = 0;
+        const auto dev = fake_device(Failure::none);
+        dev->memory_budget = how != Counted::unstated;
+        dev->memory.memoryHeapCount = 2;
+        dev->memory.memoryHeaps[0] = dev->memory.memoryHeaps[1] = {VkDeviceSize(32) << 30, VK_MEMORY_HEAP_DEVICE_LOCAL_BIT};
+        dev->memory.memoryTypes[0].heapIndex = 1;
+        dev->fn.vkCreateBuffer = sized_buffer;
+        dev->fn.vkDestroyBuffer = keep_buffer;
+        dev->fn.vkGetBufferMemoryRequirements = sized_requirements;
+        dev->fn.vkAllocateMemory = paged_memory;
+        dev->fn.vkFreeMemory = late_free;
+        dev->fn.vkGetPhysicalDeviceMemoryProperties2 = late_budget;
+        backend::AllocationUnits units;
+        const std::string none = backend::probe_units(dev, units);
+        bool ok = heap_used == 0 && units.small_unit == small_unit && units.large_unit == large_unit && none.empty() != told;
+        for (const size_t bytes : {size_t(4), size_t(5000), (size_t(1) << 20) + 4, (size_t(3) << 20) + 5000}) ok = ok && units.rounded(bytes) >= (bytes + 4095) / 4096 * 4096;
+        std::cout << "units counted=" << int(how) << " small=" << units.small_unit << " large=" << units.large_unit << (ok ? " PASS\n" : " FAIL\n");
+        if (!ok) ++failures;
+    }
+    return failures;
+}
+
 // A buffer whose bind or map fails while a tagged batch's close holds the frees gives its memory back only once the hold ends.
 std::atomic<bool> frees_stand_held{false}, failed_call{false}, freed_in_hold{false};
 VKAPI_ATTR VkResult VKAPI_CALL bind_in_hold(VkDevice d, VkBuffer b, VkDeviceMemory m, VkDeviceSize at) {
@@ -3301,6 +3371,8 @@ int main(int argc, char** argv) {
         ++cases;
         if (calls.buffers || calls.memory || calls.maps || calls.bad_release) ++failures;
         failures += failed_construction_checks();
+        cases += 2;
+        failures += probed_unit_checks();
         cases += 2;
         failures += device_need_checks();
         failures += queue_plan_checks();

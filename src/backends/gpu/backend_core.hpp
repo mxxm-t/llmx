@@ -6499,7 +6499,7 @@ private:
             for (size_t i = 0; i < made; ++i) free_memory<Api>(p[i], Grave::device);
             return read && made == n && before > after ? (before - after) / n : 0;
         };
-        graves_->units.probe(taken);
+        if (const std::string moved = graves_->units.probe(taken); !moved.empty()) core::note_detail("%s: %s", ordinal().c_str(), moved.c_str());
         int most = 0;
         for (typename Api::Function k : kernels_) {
             int v = 0;

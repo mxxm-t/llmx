@@ -126,11 +126,12 @@ public:
                 ? dev_->memory_type(req.memoryTypeBits, host, VK_MEMORY_PROPERTY_HOST_CACHED_BIT, device_uncached)
                 : dev_->memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0,
                                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | device_uncached);
+            heap_ = dev_->memory.memoryTypes[ai.memoryTypeIndex].heapIndex;
             VkDeviceMemory memory = VK_NULL_HANDLE;
             const VkResult r = dev_->fn.vkAllocateMemory(dev_->device, &ai, nullptr, &memory);
             if (r != VK_SUCCESS) {
                 if (r == VK_ERROR_OUT_OF_DEVICE_MEMORY || r == VK_ERROR_OUT_OF_HOST_MEMORY) {
-                    const std::optional<Device::HeapRoom> room = dev_->note_full(dev_->memory.memoryTypes[ai.memoryTypeIndex].heapIndex);
+                    const std::optional<Device::HeapRoom> room = dev_->note_full(heap_);
                     throw AllocationError(*dev_, r, ai, room);
                 }
                 check(r, "vkAllocateMemory");
@@ -261,6 +262,8 @@ public:
     void* mapped() const { return mapped_; }
     VkBuffer handle() const { return buffer_; }
     bool host_visible() const { return mapped_ != nullptr; }
+    // The heap an allocated buffer's memory came from; 0 for one that wraps memory it was given.
+    uint32_t heap() const { return heap_; }
 
 private:
     // A buffer whose construction failed, which no op has named.
@@ -270,6 +273,7 @@ private:
     size_t size_ = 0;
     VkBuffer buffer_ = VK_NULL_HANDLE;
     VkDeviceMemory memory_ = VK_NULL_HANDLE;
+    uint32_t heap_ = 0;
     void* mapped_ = nullptr;
     std::list<Device::Grave> grave_{1};   // where a drop holds the objects, made with them (Device::bury)
 };

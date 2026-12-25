@@ -249,15 +249,21 @@ struct Device {
     std::array<std::atomic<VkDeviceSize>, VK_MAX_MEMORY_HEAPS> ceiling{};
     // A heap's bytes in use and the budget its driver states.
     struct HeapRoom { VkDeviceSize used = 0, budget = 0; };
-    // Heap `heap`'s budget taken as its ceiling, read where the heap is full, and that reading for the refusal's text; nothing without the budget extension.
-    std::optional<HeapRoom> note_full(uint32_t heap) {
-        if (!memory_budget || heap >= VK_MAX_MEMORY_HEAPS) return std::nullopt;
+    // Each heap's budget and this process's use of it as the driver states them now, zeros without the budget extension.
+    VkPhysicalDeviceMemoryBudgetPropertiesEXT heap_budget() const {
         VkPhysicalDeviceMemoryBudgetPropertiesEXT budget{};
         budget.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT;
+        if (!memory_budget) return budget;
         VkPhysicalDeviceMemoryProperties2 mp{};
         mp.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2;
         mp.pNext = &budget;
         fn.vkGetPhysicalDeviceMemoryProperties2(physical, &mp);
+        return budget;
+    }
+    // Heap `heap`'s budget taken as its ceiling, read where the heap is full, and that reading for the refusal's text; nothing without the budget extension.
+    std::optional<HeapRoom> note_full(uint32_t heap) {
+        if (!memory_budget || heap >= VK_MAX_MEMORY_HEAPS) return std::nullopt;
+        const VkPhysicalDeviceMemoryBudgetPropertiesEXT budget = heap_budget();
         lower_ceiling(heap, budget.heapBudget[heap]);
         return HeapRoom{budget.heapUsage[heap], budget.heapBudget[heap]};
     }

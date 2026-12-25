@@ -17,16 +17,10 @@ namespace {
 // What the device-local heap can still take: the driver's budget, at most the ceiling the heap stated when it was last full (Device::ceiling), less what is in use; without the budget extension the heap's size, which overstates.
 inline std::optional<size_t> VulkanBackend::memory_available() const {
     dev_->free_graves();
-    const Fn& fn = dev_->fn;
-    VkPhysicalDeviceMemoryBudgetPropertiesEXT budget{};
-    budget.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT;
-    VkPhysicalDeviceMemoryProperties2 mp{};
-    mp.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2;
-    if (dev_->memory_budget) mp.pNext = &budget;
-    fn.vkGetPhysicalDeviceMemoryProperties2(dev_->physical, &mp);
+    const VkPhysicalDeviceMemoryBudgetPropertiesEXT budget = dev_->heap_budget();
     size_t free = 0;
-    for (uint32_t h = 0; h < mp.memoryProperties.memoryHeapCount; ++h) {
-        const VkMemoryHeap& heap = mp.memoryProperties.memoryHeaps[h];
+    for (uint32_t h = 0; h < dev_->memory.memoryHeapCount; ++h) {
+        const VkMemoryHeap& heap = dev_->memory.memoryHeaps[h];
         // The small device-local window the host can map (256 MiB on these cards) is not where weights go.
         if (!(heap.flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) || heap.size < (VkDeviceSize(1) << 30)) continue;
         const VkDeviceSize used = dev_->memory_budget ? budget.heapUsage[h] : 0;
@@ -146,21 +140,28 @@ inline void VulkanBackend::reserve_scratch(const PassWidths& w) {
 
 inline size_t VulkanBackend::alloc_bytes(size_t bytes) const { return units_.rounded(bytes); }
 
-// The allocation units from the heap budget's readings around fresh buffers; without the budget extension both stay 2 MiB.
-inline void VulkanBackend::probe_memory() {
-    if (!dev_->memory_budget) return;
-    const auto taken = [&](size_t bytes, size_t n) -> size_t {
-        const std::optional<size_t> before = memory_available();
+// The units `dev` takes allocations in, from the rise of this process's own use of the buffers' heap around fresh buffers, and the text of a reading that gave none; without the budget extension both stay 2 MiB.
+// Free memory would not do: it also moves with page tables and with pages the driver gives back after vkFreeMemory returns (docs/src/backends-vulkan.md, memory_available).
+inline std::string probe_units(const std::shared_ptr<Device>& dev, AllocationUnits& units) {
+    if (!dev->memory_budget) return "";
+    return units.probe([&](size_t bytes, size_t n) -> size_t {
+        dev->free_graves();
+        const VkPhysicalDeviceMemoryBudgetPropertiesEXT before = dev->heap_budget();
         std::vector<std::shared_ptr<VulkanBuffer>> held;
         try {
-            for (size_t i = 0; i < n; ++i) held.push_back(std::make_shared<VulkanBuffer>(dev_, bytes, false));
+            for (size_t i = 0; i < n; ++i) held.push_back(std::make_shared<VulkanBuffer>(dev, bytes, false));
         } catch (const std::exception&) {
             return size_t(0);
         }
-        const std::optional<size_t> after = memory_available();
-        return before && after && *before > *after ? (*before - *after) / n : 0;
-    };
-    units_.probe(taken);
+        const uint32_t heap = held.front()->heap();
+        const VkDeviceSize was = before.heapUsage[heap], now = dev->heap_budget().heapUsage[heap], took = now > was ? now - was : 0;
+        // Each buffer is an allocation of its own, whole pages of 4 KiB at least, so any other rise is a count that lags.
+        return took % (VkDeviceSize(4096) * n) ? 0 : size_t(took / n);
+    });
+}
+
+inline void VulkanBackend::probe_memory() {
+    if (const std::string none = probe_units(dev_, units_); !none.empty()) core::note_detail("vulkan: %s: %s", dev_->caps.device.c_str(), none.c_str());
 }
 
 // An adopted F32 matrix a product reads, whose rows are a multiple of 256 floats wide, keeps a padded copy beside it once a float tile has read it (padded_f32); routed stacks bind their data as it is.

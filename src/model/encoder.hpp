@@ -238,6 +238,7 @@ public:
         const size_t kv = backend::size_mul(backend::size_mul(backend::blocks_for(arena, block), block), backend::size_mul(plan.heads * plan.head_dim, sizeof(float)));
         m.buffers.insert(m.buffers.end(), {kv, kv});
         products.float_out = float_product_out(m.weights);
+        products.mxfp4 = mxfp4_product(m.weights);
         products.rows = rows;
         attention.rows = bound.attention_rows;
         attention.heads = plan.heads;

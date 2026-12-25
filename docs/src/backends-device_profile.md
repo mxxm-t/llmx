@@ -37,6 +37,10 @@ vendor name.
   Storage-type selection belongs to the Vulkan weight descriptor; it also selects which routed crossover field of `DeviceProfile` applies. The profile holds the measured numbers without a second storage-type dispatch.
 - `split_tiles_of(extent)`: the 64-row column tiles a prompt tile's inner split is chosen for, the run's prompt's own counted up to 512 rows, which both GPU backends' tiles and their plans read.
 - `split_parts`, `split_blocks`, `split_partials_most`: the one rule by which a tile call splits its inner dimension, which both GPU backends' tiles follow: a call of fewer workgroups than the profile's target a compute unit splits into the parts that fill it, each summing at least `tile_split_min_blocks` blocks, `split_blocks` the blocks a part sums at an even count; `split_partials_most` prices the most partials a call over a pass's rows keeps by the same `split_parts`, at the widest of the targets.
+- `split_scratch_bytes(profile, caps, rows, nin, nout, mxfp4)`: the bytes Vulkan's split tile calls keep their parts in at most, which the fit prices and `reserve_scratch` makes: `split_partials_most` over 32-row tiles at 8 bytes a value, and the 64- and 128-row integer tiles' at 4, or at the 8 an MXFP4 part takes where the pass has such a product (`PassWidths::mxfp4`).
+  A taller tile covers its outputs in fewer workgroups, and the matrix tile of a profile with `prefer_matrix` takes two column tiles in one, so their calls split into more parts than a 32-row tile's.
+  It bounds a call of up to three projections, which share one split; a longer call's projections each take their own split and share a dispatch only while its parts fit the reserved buffer (`matmul_group_impl`, [Vulkan](backends-vulkan.md)).
+  It holds for any output count up to `nout`, so it is above what a model's own calls need: Qwen3-8B's calls of 512 rows are priced at 64 MiB on an R9700 and 30 MiB on an MI50 or a Radeon VII.
 
 A number a shader's layout fixes, such as the lanes that share a quant block, is a constant beside the kernels and not a profile number, since another value would break the kernel rather than tune it.
 

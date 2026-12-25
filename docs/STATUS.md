@@ -151,6 +151,7 @@ The records, each change's block as it landed or was measured and each landing s
 | Optional Qwen3-8B HF consumer             | Done |
 | HF fixed-excerpt PPL baseline            | Done     |
 | Performance floor vs mx-llama.cpp        | In Progress |
+| Vulkan split tile parts priced at their full size (issue 2406) | In Progress: `split_scratch_bytes`, `PassWidths::mxfp4`, a four-way call's sharing and their tests; calculated for Qwen3-8B at 512 rows and f16 KV, the price rises from 16 to 64 MiB on an R9700 (339 KV tokens less of an automatic budget) and from 15 to 30 on an MI50 or a Radeon VII (105 less); the reported command on two R9700s is still to run |
 | Matched CPU comparison thread selection | Done |
 | Perplexity text-file input (-f/--file)    | Done     |
 | Chunked corpus perplexity               | Done     |

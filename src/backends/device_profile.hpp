@@ -353,10 +353,28 @@ inline size_t split_partials_most(const DeviceProfile& p, const DeviceCaps& caps
     return most;
 }
 
-// The bytes a Vulkan pass's split tile calls keep their parts in at most, over the same widths, at the 8 bytes an MXFP4 part takes.
+// The bytes a Vulkan pass's split tile calls keep their parts in at most, over the same widths: the 32-row tiles' at 8 bytes a value, and the taller integer tiles' at 4, or at the 8 an MXFP4 part takes with `mxfp4`.
+// A taller tile covers its outputs in fewer workgroups and the matrix tile takes two column tiles in one, so such a call splits into more parts (tile_rows_for, split_parts).
 inline size_t split_scratch_bytes(const DeviceProfile& p, const DeviceCaps& caps, size_t rows, size_t nin, size_t nout, bool mxfp4) {
-    (void)mxfp4;
-    return split_partials_most(p, caps, rows, nin, nout, 32) * sizeof(double);
+    size_t most = split_partials_most(p, caps, rows, nin, nout, 32) * sizeof(double);
+    const size_t value = mxfp4 ? sizeof(double) : sizeof(float);
+    const size_t tall_from = size_t(std::min({p.tile_tall_per_cu, p.tile_tall_per_cu_narrow, p.tile_tall_per_cu_8bit})) * caps.compute_units;
+    // A call's input is any width up to nin, and a narrower one than tile_narrow_nin splits at its own target.
+    const auto keep = [&](size_t input, size_t per_cu) {
+        for (size_t t = 1; t <= 8; ++t) {
+            const size_t r = t == 8 ? rows : std::min(rows, 64 * t), columns = p.prefer_matrix ? (t + 1) / 2 : t;
+            for (size_t height : {64, 128})
+                for (size_t g = 1; g * columns < per_cu * std::max(1u, caps.compute_units) && (g - 1) * height < nout; ++g) {
+                    if (height == 128 && g * columns < tall_from) continue;
+                    const size_t parts = split_parts(p, caps, g * columns, input / 32, per_cu);
+                    if (parts > 1) most = std::max(most, parts * r * std::min(nout, g * height) * value);
+                }
+            if (r == rows) break;
+        }
+    };
+    keep(std::min(nin, p.tile_narrow_nin - 1), p.tile_split_per_cu_narrow);
+    if (nin >= p.tile_narrow_nin) keep(nin, p.tile_split_per_cu);
+    return most;
 }
 
 } // namespace backend

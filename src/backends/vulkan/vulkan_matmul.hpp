@@ -268,18 +268,29 @@ inline void VulkanBackend::matmul_group_impl(const Projection* projections, size
                 return split_blocks(dev_->profile, dev_->caps, gxs * st, nblk);
             };
             // Past three each projection takes its own call's split, projections of one split sharing a dispatch, so a row keeps the bits of its own matmul.
-            if (own) {
-                const size_t mine = split_of({group[0]});
+            size_t kper = own ? split_of({group[0]}) : split_of(group);
+            if (own)
                 for (size_t i = 1; i < group.size();)
-                    if (split_of({group[i]}) != mine) rest.push_back(group[i]), group.erase(group.begin() + i);
+                    if (split_of({group[i]}) != kper) rest.push_back(group[i]), group.erase(group.begin() + i);
                     else ++i;
-            }
+            const bool blocks = matrix && weight_kernels(group[0]->weight.type)->matrix_tall_tile == weight_kernels(group[0]->weight.type)->matrix_tile;
+            // The K family's matrix tiles split by whole superblocks of 8 blocks.
+            if (blocks) kper = (kper + 7) / 8 * 8;
+            const size_t parts = (nblk + kper - 1) / kper;
+            const bool mx = group[0]->weight.type == quant::GGML_TYPE_MXFP4;
+            const auto parts_bytes = [&] {
+                size_t rows = 0;
+                for (const Projection* pr : group) rows += pr->rows;
+                return size_mul(size_mul(parts, size_mul(nbatch, rows)), mx ? sizeof(double) : sizeof(float));
+            };
+            // They share it only while their parts fit the reserved buffer, which holds each one's own (split_scratch_bytes), so a pass grows none.
+            if (own && parts > 1 && parts_)
+                for (; group.size() > 1 && parts_bytes() > parts_->size(); group.pop_back()) rest.push_back(group.back());
             pending.swap(rest);
             uint32_t xpad = 0;
             const VkDescriptorBufferInfo xt = matrix ? bind(X) : tile_twin(X, nbatch * nin, nin, i8, xpad);
             // From kMatrixHalfFrom inputs its whole column tiles load B straight from an f16 copy of X, made once for the group (shaders/x_half.comp).
             VkDescriptorBufferInfo xh = xt;
-            const bool blocks = matrix && weight_kernels(group[0]->weight.type)->matrix_tall_tile == weight_kernels(group[0]->weight.type)->matrix_tile;
             const bool halfx = matrix && (blocks || (nbatch >= 128 && nin >= kMatrixHalfFrom));
             if (halfx) {
                 const size_t n = nbatch * nin, padded = (nbatch + 127) / 128 * 128 * nin;
@@ -289,20 +300,14 @@ inline void VulkanBackend::matmul_group_impl(const Projection* projections, size
                 dispatch(K_X_HALF, {xt, xh}, hp, sizeof(hp), groups(n / 4, 256));
             }
             const QTile t = qtile(group, cg, nin, i8, false, matrix);
-            // The K family's matrix tiles split by whole superblocks of 8 blocks.
-            size_t kper = own ? split_of({group[0]}) : split_of(group);
-            if (blocks) kper = (kper + 7) / 8 * 8;
-            const size_t parts = (nblk + kper - 1) / kper;
             const uint32_t pc[16] = {u32(nin), u32(nbatch), group[0]->weight.type, accumulate && parts == 1 ? 1u : 0u, u32(kper),
                                      u32(group.size()), t.nout[0], t.start[0], t.nout[1], t.start[1], t.nout[2], t.start[2], halfx ? 1u : 0u, 0, u32(nbatch), xpad};
             const Projection &a = *t.p[0], &b = *t.p[1], &c = *t.p[2];
             const int small = t.height == kTileRowsSmall ? 1 : 0;
-            const bool mx = a.weight.type == quant::GGML_TYPE_MXFP4;
             // Each output's floats, an unused slot repeating the first's.
             const std::array<size_t, 3> reach{nbatch * a.rows, nbatch * b.rows, nbatch * c.rows};
             if (parts > 1) {
-                const size_t n = nbatch * t.rows;
-                const size_t bytes = size_mul(size_mul(parts, n), mx ? sizeof(double) : sizeof(float));
+                const size_t bytes = parts_bytes();
                 if (!parts_ || parts_->size() < bytes) grow(parts_, bytes);
                 const VkDescriptorBufferInfo pb{parts_->handle(), 0, VK_WHOLE_SIZE};
                 if (mx)

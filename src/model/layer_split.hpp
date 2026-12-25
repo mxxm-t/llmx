@@ -158,6 +158,11 @@ inline size_t float_product_out(const std::vector<Matrix>& weights) {
     return most;
 }
 
+// Whether some product among `weights` reads MXFP4, whose split parts take 8 bytes a value (PassWidths::mxfp4).
+inline bool mxfp4_product(const std::vector<Matrix>& weights) {
+    return std::any_of(weights.begin(), weights.end(), [](const Matrix& m) { return m.product && m.type == quant::GGML_TYPE_MXFP4; });
+}
+
 // The widths a device's passes run its scratch at (Backend::scratch_bytes): the footprint's, at a pass's rows or the model's own context rows, whichever is more, a server's reply rows, and on the head's device its logits rows.
 inline backend::PassWidths pass_widths(const Footprint& fp, size_t rows, size_t logit_rows, bool head, size_t reply_rows) {
     backend::PassWidths w = fp.widths;
@@ -165,6 +170,8 @@ inline backend::PassWidths pass_widths(const Footprint& fp, size_t rows, size_t 
     for (const std::vector<Matrix>& layer : fp.layers) w.float_out = std::max(w.float_out, float_product_out(layer));
     for (const std::vector<Matrix>& stage : fp.drafter_stages) w.float_out = std::max(w.float_out, float_product_out(stage));
     w.float_out = std::max({w.float_out, float_product_out(fp.drafter), float_product_out(fp.head_aux)});
+    w.mxfp4 = mxfp4_product(fp.drafter) || mxfp4_product(fp.head_aux) || mxfp4_product({fp.output}) || std::any_of(fp.layers.begin(), fp.layers.end(), mxfp4_product) ||
+              std::any_of(fp.drafter_stages.begin(), fp.drafter_stages.end(), mxfp4_product);
     w.rows = std::max(rows, fp.context_rows);
     w.logit_rows = head ? logit_rows : 0;
     w.float_head = head && float_product_out({fp.output}) > 0;

@@ -261,6 +261,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - On Vulkan a buffer dropped while the host is out of memory is no longer freed under running work ([backend](docs/src/backends-vulkan.md)).
 - When several programs share one Vulkan card, a reply no longer goes wrong because the first tokens it read were overwritten ([Vulkan](docs/VULKAN.md)).
 - `--tensor-width` on Vulkan is no longer silently wrong, as in Linux nightlies since 15 December ([buffers](docs/src/backends-vulkan.md#dropped-buffers)).
+- Vulkan loads that fill two R9700s no longer run out of memory in the first prompt pass ([pricing](docs/src/backends-device_profile.md)).
 - On macOS a context and host memory for experts are fitted to the memory that is free, which was unknown there ([host memory](docs/src/core-host_memory.md)).
 - `--drafter` without `--kv-tokens` no longer refuses to start where a shorter context leaves room ([drafts](docs/SPECULATIVE.md)).
 - A Qwen 3.5 to 3.8 request with an image no longer fails beside a DFlash, DFlash2 or DSpine draft file ([drafts](docs/SPECULATIVE.md)).

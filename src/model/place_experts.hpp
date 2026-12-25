@@ -199,6 +199,7 @@ inline backend::PassWidths held_widths(const ModelPlan& plan, size_t rows, size_
     w.product_in = p.product_in;
     w.product_out = p.product_out;
     w.float_out = p.float_out;
+    w.mxfp4 = p.mxfp4;
     w.streams = p.streams;
     w.mix_width = p.mix_width;
     return w;

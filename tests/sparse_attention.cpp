@@ -219,7 +219,7 @@ std::vector<double> oracle_row(const Data& data, size_t seq, size_t row,
 
 using gpu_core_hooks::launches;
 
-// With ran, on the GPU-core device name, the kernels the attention call alone launched: the uploads before it, which may run as copy kernels, have ended by then.
+// With ran, on the GPU-core device name, the kernels the attention call alone launched, its host copies left out: the uploads before it have ended by then.
 std::vector<float> run_batch(Backend& device, const Data& data,
                              const std::vector<uint32_t>& ids, size_t id_stride,
                              const std::string& label, size_t groups = 1, size_t block_size = 1,
@@ -235,7 +235,10 @@ std::vector<float> run_batch(Backend& device, const Data& data,
                             {idsbuf.get(), 0}, id_stride, {out.get(), 1},
                             int(kQHeads), int(kKVHeads), int(data.dim), groups, block_size);
     device.sync();
-    if (ran) *ran = launches(device, name);
+    if (ran) {
+        *ran = launches(device, name);
+        ran->erase("llmx_copy_host");   // the call's own table of rows and blocks, which a kernel copies where HIP starts its own copies early
+    }
     const auto guarded = read<float>(device, *out, 0, init.size());
     require(guarded.front() == guard && guarded.back() == guard, label + " changed output guards");
     return read<float>(device, *out, sizeof(float), rows * width);

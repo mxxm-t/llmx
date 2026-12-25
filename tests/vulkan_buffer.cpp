@@ -1665,8 +1665,40 @@ struct ArgsCalls {
     }
 };
 
+// The first embedding of a format on a backend uploads the unit scale or the dictionary its kernel reads, which submits the slot open before it.
+// Its one dispatch must then bind the ids in the slot recording it, and a second embedding, which uploads nothing and stays in its slot, gives the same bits.
+int first_embed_check(const char* what, uint32_t type) {
+    auto owner = std::make_unique<backend::VulkanBackend>(0);
+    auto& b = *owner;
+    backend::Backend& base = b;
+    const size_t nin = 256, rows = 32, count = 7;
+    std::vector<uint8_t> bytes(quant::row_bytes(type, nin) * rows);
+    for (size_t i = 0; i < bytes.size(); ++i) bytes[i] = uint8_t((i * 37 + 11) & 0x3f);
+    const auto table = b.adopt(bytes.data(), bytes.size());
+    const auto dst = b.alloc(count * nin * sizeof(float), backend::Memory::device);
+    std::vector<uint32_t> ids(count);
+    for (size_t i = 0; i < count; ++i) ids[i] = uint32_t(i * 13 % rows);
+    std::vector<uint8_t> got[2];
+    bool moved[2] = {}, one = true;
+    size_t foreign = 0;
+    for (int run = 0; run < 2; ++run) {
+        b.sync();
+        ArgsCalls calls(b);
+        const uint32_t before = backend::VulkanLifetimeTest::slot(b);
+        base.embed({dst.get(), 0}, {type, {table.get(), 0}}, nin, rows, ids.data(), count);
+        one = one && calls.slots.size() == 1;
+        moved[run] = one && calls.slots[0] != before;
+        foreign += calls.foreign;
+        got[run].resize(count * nin * sizeof(float));
+        base.read(*dst, 0, got[run].data(), got[run].size());
+    }
+    const bool ok = one && moved[0] && !moved[1] && got[0] == got[1] && !foreign;
+    std::cout << "args_slot first_embed_" << what << " moved=" << moved[0] << moved[1] << " same=" << (got[0] == got[1]) << " foreign=" << foreign << (ok ? " PASS\n" : " FAIL\n");
+    return ok ? 0 : 1;
+}
+
 // An op whose dispatches read one table: after a sync, k single adds put the chunk flush between two of its dispatches for some k, and no dispatch may then bind the table in the slot before it.
-// Attention's merge after its main dispatch (a decode row whose 600-token history splits) and select_rows' five wide stages, each output the bits of the run without adds.
+// Attention's merge, select_rows' five wide stages, an embedding table's views, pooled rows' views and relative attention's ring store each give the bits of the run without adds.
 int args_slot_checks() {
     auto owner = std::make_unique<backend::VulkanBackend>(0);
     auto& b = *owner;
@@ -1739,6 +1771,73 @@ int args_slot_checks() {
             return out;
         });
     }
+    {
+        // A table past one binding's range is read a view a dispatch.
+        const size_t nin = 256, table_rows = 64, count = 9;
+        const auto table = pattern(table_rows * nin, 5);
+        const auto tb = b.adopt(table.data(), table.size() * sizeof(float));
+        const auto ob = b.alloc(count * nin * sizeof(float), backend::Memory::device);
+        std::vector<uint32_t> ids(count);
+        for (size_t i = 0; i < count; ++i) ids[i] = uint32_t(i * 29 % table_rows);
+        auto& range = backend::VulkanLifetimeTest::device(b)->props.limits.maxStorageBufferRange;
+        const uint32_t device_range = range;
+        range = uint32_t(table_rows / 2 * nin * sizeof(float));
+        failures += forced("embed_views", 2, [&] {
+            base.embed({ob.get(), 0}, {quant::GGML_TYPE_F32, {tb.get(), 0}}, nin, table_rows, ids.data(), count);
+            std::vector<uint8_t> out(count * nin * sizeof(float));
+            base.read(*ob, 0, out.data(), out.size());
+            return out;
+        });
+        range = device_range;
+    }
+    {
+        // Two views' pooled rows are stored a dispatch each.
+        const size_t ratio = 4, width = 56, groups = 10;
+        auto st = b.kv_alloc(1, 0, 0, 256, backend::KVType::f32, backend::KVType::f32, {0}, {{ratio, width}});
+        const auto& storage = dynamic_cast<backend::VulkanKVStorage&>(*st);   // its buffers are made by the first write
+        const int32_t blocks[2] = {0, 1};
+        const backend::KVView views[2] = {{st.get(), &blocks[0], 1, 0, groups * ratio}, {st.get(), &blocks[1], 1, 0, groups * ratio}};
+        const auto rows = pattern(2 * groups * width, 6);
+        const auto rb = b.adopt(rows.data(), rows.size() * sizeof(float));
+        base.pool_write(0, views, 2, {rb.get(), 0});
+        auto& stored = *storage.auxiliary_buffer(0);
+        const std::vector<uint8_t> zeros(stored.size(), 0);
+        // Every run starts from zeros, so rows a dispatch leaves out cannot read right from the run before; they are cleared after the read, as a write ahead of the call could move the slot it starts in.
+        base.write(stored, 0, zeros.data(), zeros.size());
+        failures += forced("pool_write", 2, [&] {
+            base.pool_write(0, views, 2, {rb.get(), 0});
+            std::vector<uint8_t> out(stored.size());
+            base.read(stored, 0, out.data(), out.size());
+            base.write(stored, 0, zeros.data(), zeros.size());
+            return out;
+        });
+    }
+    {
+        // Relative attention over a ring reads the state table in its rows and again as it stores them, with the merge between.
+        const size_t heads = 4, kv_heads = 2, D = 64, R = 4, extent = 32, window = 40, ring_rows = 64, hist = 30, n = 2;
+        const size_t HD = heads * D, KD = kv_heads * D;
+        auto st = b.state_alloc(1, 1, backend::StateShape{}, {ring_rows * 2 * KD});
+        const auto adopted = [&](size_t floats, uint32_t seed) {
+            const auto v = pattern(floats, seed);
+            return b.adopt(v.data(), v.size() * sizeof(float));
+        };
+        const auto q = adopted(hist * HD, 7), k = adopted(hist * KD, 8), v = adopted(hist * KD, 9), rel = adopted(hist * heads * R, 10);
+        const auto table = adopted(R * extent, 11), sink = adopted(hist * heads, 12);
+        const auto ob = b.alloc(hist * HD * sizeof(float), backend::Memory::device);
+        const auto attend = [&](size_t length, size_t nq) {
+            const backend::StateView ring{st.get(), 0, 0, length, nq};
+            base.attention_rel_sink({ob.get(), 0}, {q.get(), 0}, {k.get(), 0}, {v.get(), 0}, {rel.get(), 0}, {table.get(), 0}, {sink.get(), 0}, heads, kv_heads, D, R, extent,
+                                    window, 0.125f, 0, &ring, nullptr, 1, 0, ring_rows);
+        };
+        attend(0, hist);
+        failures += forced("rel_sink_ring", 3, [&] {
+            attend(hist, n);
+            std::vector<uint8_t> out(n * HD * sizeof(float));
+            base.read(*ob, 0, out.data(), out.size());
+            return out;
+        });
+    }
+    failures += first_embed_check("nvfp4", quant::GGML_TYPE_NVFP4) + first_embed_check("iq2_xxs", quant::GGML_TYPE_IQ2_XXS) + first_embed_check("iq3_s", quant::GGML_TYPE_IQ3_S);
     return failures;
 }
 

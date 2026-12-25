@@ -328,7 +328,7 @@ void encode_fails(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, Bad
     Reply got;
     size_t given = 0;
     try {
-        given = collect(*h).size();
+        given = collect(*h, true).size();
         got = collect(*b);
     } catch (...) {
         sched.stop();
@@ -952,9 +952,9 @@ bool round_lost_beside(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok
     std::vector<Reply> got;
     try {
         const auto a = sched.submit(drafting.prompt, params_of(drafting));
-        got.push_back(collect(*a));
+        got.push_back(collect(*a, fault == Fault::passes));
         within_a_minute([&] { return sent.load(); }, what + ": the prompt beside it sent");
-        got.push_back(collect(*b));
+        got.push_back(collect(*b, fault == Fault::passes));
         const std::string end = fault == Fault::passes && device->thrown ? "error" : "length";
         require(a->finish() == end && b->finish() == end, what + ": the requests ended with " + a->finish() + " " + a->error() + " and " + b->finish() + " " + b->error());
     } catch (...) {
@@ -1046,7 +1046,7 @@ void lone_round_lost(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, 
     };
     std::thread runner([&] { sched.run(); });
     const auto a = sched.submit(drafting.prompt, params_of(drafting));
-    const Reply got = collect(*a);
+    const Reply got = collect(*a, fault == Fault::passes);
     sched.stop();
     runner.join();
     require(a->finish() == (fault == Fault::passes ? "error" : "length"), what + ": it ended with " + a->finish() + " " + a->error());

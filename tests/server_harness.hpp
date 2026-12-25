@@ -265,8 +265,8 @@ inline server::SampleParams params_of(const Req& r) {
     return p;
 }
 
-// Every token a request's channel gives until it ends.
-inline Reply collect(server::Request& r) {
+// Every token a request's channel gives until it ends; a request that ended with an error is refused, unless the case plants the error (`may_fail`) and reads the end itself.
+inline Reply collect(server::Request& r, bool may_fail = false) {
     Reply out;
     server::Request::Token t;
     for (;;) {
@@ -275,6 +275,7 @@ inline Reply collect(server::Request& r) {
         require(got == server::Request::Next::id, "a channel gave nothing for 120 seconds");
         out.push_back(t);
     }
+    require(may_fail || r.finish() != "error", "a request failed after " + std::to_string(out.size()) + " tokens: " + r.error());
     return out;
 }
 
@@ -379,7 +380,9 @@ inline std::vector<Reply> serve(infer::Model& model, const bpe::Tokenizer& tok, 
 }
 
 // A reply against the same request's reply alone: every id, logprob and top entry equal, bit for bit; a reply that ended early, a cancelled one's, may be a prefix of it.
+// A reply alone without a token compares nothing and is refused.
 inline void same(const Reply& alone, const Reply& got, const std::string& what, bool prefix = false) {
+    require(!alone.empty(), what + ": the request alone gave no token to compare");
     const size_t n = std::min(alone.size(), got.size());
     for (size_t i = 0; i < n; ++i) {
         bool eq = alone[i].id == got[i].id && alone[i].logprob == got[i].logprob && alone[i].top.size() == got[i].top.size();

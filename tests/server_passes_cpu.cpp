@@ -339,7 +339,7 @@ Ended hooked_run(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, cons
         std::thread runner([&] { sched.run(); });
         try {
             for (auto& r : h) {
-                out.replies.push_back(collect(*r));
+                out.replies.push_back(collect(*r, true));
                 out.finish.push_back(r->finish());
                 out.error.push_back(r->error());
             }
@@ -1479,7 +1479,7 @@ void given_up_in_serving(const gguf::GGUFModel& weights, uint32_t vocab) {
     const std::vector<Reply> ref = alone(on(weights, [] { return cpus(2); }, 8, 0, 0, 0, false, 2), tok, pool, reqs);
     std::string first;
     const auto wrong = [&](server::Request& h, size_t i, const std::string& what, size_t& errors) {
-        const Reply got = collect(h);
+        const Reply got = collect(h, true);
         if (h.finish() == "error") return ++errors, false;
         try {
             require(h.finish() == "length", "ended with " + h.finish() + " " + h.error());
@@ -1643,7 +1643,7 @@ void cancelled_while_queued(const gguf::GGUFModel& weights, uint32_t vocab) {
                     if (c == copied) std::this_thread::sleep_for(std::chrono::milliseconds(50));
                     else while (!plan.beside && !stuck) std::this_thread::yield();
                     over = true;
-                    got = collect(*b);
+                    got = collect(*b, lost);
                     reused = b->reused();
                     const auto a = sched.submit(first.prompt, params_of(first));
                     again = collect(*a);
@@ -1703,7 +1703,7 @@ void boundary_behind_lost_sum(const gguf::GGUFModel& weights, uint32_t vocab) {
         while (!plan.held) std::this_thread::yield();
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
         plan.held = false;
-        collect(*a);
+        collect(*a, lost);
         const uint64_t kept = sched.stats().boundaries;
         const auto e = sched.submit(edit.prompt, params_of(edit), edit.prompt.size(), start);
         const Reply got = collect(*e);

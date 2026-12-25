@@ -4107,7 +4107,7 @@ void held_room(const std::string& path) {
             Reply after;
             try {
                 const auto request = sched.submit(q.prompt, greedy);
-                collect(*request);
+                collect(*request, true);
                 back = r.cards[card]->rooms == 1 && all_back(r);
                 error = request->error();
                 after = collect(*sched.submit(q.prompt, greedy));

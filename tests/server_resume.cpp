@@ -4578,7 +4578,7 @@ void held_copy_gives_growth_room(const gguf::GGUFModel& weights, const bpe::Toke
                 within_a_minute([&] { return sched.stats().stalls >= 1; }, what + ": the request's step finding no room");
                 held->let();
             }
-            got = collect(*h);
+            got = collect(*h, never);
             end = h->finish() + " " + h->error();
             after = drain(*n);
         } catch (...) {

@@ -1004,7 +1004,7 @@ void rerun_failure_alone() {
         std::vector<std::shared_ptr<server::Request>> handles;
         for (const Req& r : reqs) handles.push_back(sched.submit(r.prompt, params_of(r)));
         for (size_t i = 0; i < handles.size(); ++i) {
-            got[i] = collect(*handles[i]);
+            got[i] = collect(*handles[i], true);
             ends[i] = handles[i]->finish() + (handles[i]->error().empty() ? "" : ": " + handles[i]->error());
         }
     } catch (...) {

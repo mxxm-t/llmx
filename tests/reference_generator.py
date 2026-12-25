@@ -2251,7 +2251,7 @@ def run(require=False):
     import reference_qwen4exp
     import reference_qwen4exp_file
     import reference_minimax_file
-    suite = unittest.TestSuite(unittest.defaultTestLoader.loadTestsFromTestCase(case) for case in (NVFP4Companions, ReferenceGenerator, LayeredReference, DtypeCalibration))
+    suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
     suite.addTests(unittest.defaultTestLoader.loadTestsFromModule(reference_qwen4exp))
     reference_deepseek4.REQUIRE["numpy"] = require
     suite.addTests(unittest.defaultTestLoader.loadTestsFromModule(reference_deepseek4))

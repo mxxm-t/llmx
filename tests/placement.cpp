@@ -6281,6 +6281,27 @@ void held_lookups_priced_as_allocated() {
     ++checked;
 }
 
+// Other work that moves a device's memory while it reads its allocation units leaves the small one at the 2 MiB of a failed reading, here beside large pages of 64 KiB.
+// Held rows' lookup staging grown past a mebibyte is still priced as growth, and no size is priced under a smaller one.
+void disturbed_units_price_held_rows() {
+    using Units = backend::AllocationUnits;
+    Units units;
+    units.probe([](size_t bytes, size_t) { return bytes <= Units::kLargeFrom ? size_t(4096 + 64) : Units::kLargeFrom + (size_t(64) << 10); });
+    const size_t row_bytes = 1024, ubatch = 512, rows = 3 * ubatch;
+    infer::DeviceBudget device;
+    device.allocated = [&](size_t bytes) { return units.rounded(bytes); };
+    infer::LayerSplit::Stage stage;
+    stage.lookup_rows = {row_bytes, row_bytes};
+    const size_t charged = infer::held_lookups(stage, device, rows, ubatch), grown = 2 * (rows - ubatch) * row_bytes;
+    require(charged == grown, ("two lookup layers' staging grows by " + std::to_string(grown) + " bytes for the held rows and is charged " + std::to_string(charged)).c_str());
+    for (size_t bytes = 1, last = 0; bytes < size_t(8) << 20; bytes += 4093) {
+        const size_t taken = units.rounded(bytes);
+        require(taken >= last && taken >= bytes, ("a buffer of " + std::to_string(bytes) + " bytes is priced at " + std::to_string(taken) + ", and a smaller one at " + std::to_string(last)).c_str());
+        last = taken;
+    }
+    ++checked;
+}
+
 // Experts on the CPU beside a layer split: the first N routed layers' feed-forward blocks run on a CPU added before the devices, with the logits of the model on one CPU, and the fit leaves their bytes off the devices.
 void experts_beside_split() {
     const auto moe = tiny_qwen_moe(4, 2 * 128, true);
@@ -6652,6 +6673,7 @@ int main() {
         held_rows_leave_host_buffers();
         held_rows_price_lookups();
         held_lookups_priced_as_allocated();
+        disturbed_units_price_held_rows();
         for (auto& settling : waiting) settling.get();
         std::cout << "placement: " << checked << " checks across two, three and four CPU backends\n";
         for (const auto& path : table_files) std::filesystem::remove(path);

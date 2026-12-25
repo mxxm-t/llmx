@@ -43,7 +43,7 @@ enum Kind : uint8_t { gdp = 1, mqa = 2, dense = 4, moe = 8, mtp_shortcut = 16 };
 // The arena's slots after the residual: a part's normed input and the MoE's shortcut row, the mixers' rows, the part's update, the stream weights repeated per row, the indexer's rows, the router's and the experts' rows, and the head's.
 // The GDP's rows are its raw [q | keys | values] row, the conv's output, alpha, beta, the gate and the delta rule's output; the sparse MQA's reuse the same slots for q, k, v, the index query, the index key and the attention's output.
 enum Slot : size_t {
-    h_rows = 1, shortcut, raw, conv, alpha, beta, gate, out, proj_a, proj_b, proj_c, update, pre, post, comb, index_scores, index_lens, index_picks,
+    h_rows = 1, shortcut, raw, conv, alpha, beta, gate, out, proj_a, proj_b, proj_c, update, index_scores, index_lens, index_picks,
     router_logits, expert_ids, expert_weights, latent, act, routed_sum, head_rows, slot_count
 };
 
@@ -99,6 +99,8 @@ public:
             const Layer& t = c.layers[l];
             const std::string pre = "blk." + std::to_string(l) + ".";
             LayerPlan& layer = p.layers[l];
+            // A member's partial rows: a part's update, then after a routed feed-forward part the routed sum in the latent, rows * E floats after it, which the join norms (join).
+            layer.mixer_partial = layer.ffn_partial = size_t(E);
             const auto add = [&](uint16_t id, Part part, RoleKind kind, const char* name, uint64_t in, uint64_t out = 1, uint64_t experts = 0, Stream stream = Stream::none) {
                 add_role(layer, pre, id, part, kind, name, in, out, experts, stream);
             };
@@ -171,6 +173,7 @@ public:
             }
             if (first_moe < 0) first_moe = int(l);
             layer.routed = true;
+            layer.ffn_partial += size_t(L);
             // The shortcut's read and norm run with the mixer, before it writes the streams.
             add(hc_moe_read, Part::mixer, RoleKind::norm, "hc_moe_read.weight", S);
             add(ffn_pre_exp_norm, Part::mixer, RoleKind::norm, "ffn_pre_exp_norm.weight", E);
@@ -181,8 +184,6 @@ public:
         }
         blocks::shard_vocab(p.pass, output, p.vocab);
         p.context_length = size_t(c.context_length);
-        // A member's partial rows: a part's update, then where a layer is routed the routed sum in the latent, rows * E floats after it, which the join norms (join).
-        p.partial = size_t(E) + (first_moe >= 0 ? size_t(L) : 0);
         p.residual = size_t(S * E);
         p.embed_copies = size_t(S);
         p.text_position_images = c.image_id;
@@ -198,8 +199,6 @@ public:
         p.slots[proj_a] = std::max(size_t(H * D), size_t(E));
         p.slots[proj_b] = std::max(size_t(R * H * D), size_t(ID));
         p.slots[proj_c] = std::max(size_t(R * H * Dv), size_t(std::max(IH, ID)));
-        p.slots[pre] = p.slots[post] = size_t(S);
-        p.slots[comb] = size_t(S * S);
         p.slots[index_scores] = size_t(c.context_length);
         p.slots[index_lens] = 1;
         p.slots[index_picks] = size_t(c.top_k);
@@ -304,19 +303,17 @@ public:
         if (s.width == 1) write(s, s.w[hc_attn_write], s.w[hc_attn_mix], s.slot(update));
     }
 
-    // On a group, the summed update of the part just run written into the streams; a routed layer's routed sum normed and raised from the latent first, and added to the shared expert's.
-    // A layer with no feed-forward part wrote no partial rows, so its sum after that part is not joined.
+    // On a group, the summed update of the part just run written into the streams; a routed layer's routed sum is normed and raised from the latent into the shared expert's first.
     void join(const Step& s) const override {
         const size_t E = size_t(cfg_.n_embd), rows = s.rows;
         if (s.joins == Part::mixer) return write(s, s.w[hc_attn_write], s.w[hc_attn_mix], s.partial);
-        if (!(s.kind & (dense | moe))) return;
-        if (!(s.kind & moe)) return write(s, s.w[hc_ffn_write], s.w[hc_ffn_mix], s.partial);
-        const size_t L = size_t(cfg_.latent);
-        const backend::Slice sum{s.partial.buffer, s.partial.offset + rows * E}, u = s.slot(update);
-        s.b.rms_norm_rows(sum, sum, s.w[ffn_routed_norm].slice(), rows, L, L, cfg_.rms_eps, s.runs);
-        s.b.matmul(s.w[ffn_latent_up].operand(), sum, u, L, E, rows, s.runs, s.dtype);
-        s.b.add(u, s.partial, rows * E);
-        write(s, s.w[hc_ffn_write], s.w[hc_ffn_mix], u);
+        if (s.kind & moe) {
+            const size_t L = size_t(cfg_.latent);
+            const backend::Slice sum{s.partial.buffer, s.partial.offset + rows * E};
+            s.b.rms_norm_rows(sum, sum, s.w[ffn_routed_norm].slice(), rows, L, L, cfg_.rms_eps, s.runs);
+            s.b.matmul_add(s.w[ffn_latent_up].operand(), sum, s.partial, L, E, rows, s.runs, s.dtype);
+        }
+        write(s, s.w[hc_ffn_write], s.w[hc_ffn_mix], s.partial);
     }
 
     // A GDP layer's recurrence over the rows its mixer saved, phase 0 the conv and phase 1 the delta rule.
@@ -350,8 +347,7 @@ public:
     void head(const HeadStep& s) const override {
         const size_t S = size_t(cfg_.streams), E = size_t(cfg_.n_embd);
         s.gather(s.slot(head_rows), 0, S * E);
-        s.b.repeat_row(s.slot(pre), s.w[hc_head_read].slice(), s.want, S);
-        s.b.hc_collapse_norm(s.slot(h_rows), s.slot(head_rows), s.slot(pre), s.w[output_norm].slice(), s.want, S, E, cfg_.rms_eps);
+        s.b.hc_collapse_norm(s.slot(h_rows), s.slot(head_rows), s.w[hc_head_read].slice(), s.w[output_norm].slice(), s.want, S, E, cfg_.rms_eps, backend::HcWeights::shared);
         const Weight& o = s.w[output];
         s.b.matmul_logits(o.operand(), s.slot(h_rows), s.logits, o.nin, o.nout, s.want, s.head_runs, s.dtype);
     }
@@ -364,8 +360,7 @@ public:
         const size_t S = size_t(cfg_.streams), E = size_t(cfg_.n_embd), rows = s.rows;
         const backend::Slice hidden = s.slot(h_rows), pair = s.slot(draft_pair), x = s.slot(draft_x);
         if (!s.indices || s.indices_size < backend::size_mul(rows, S)) throw std::runtime_error("inference: the nemochonk MTP rows' index scratch is too small");
-        s.b.repeat_row(s.slot(pre), w[hc_head_read].slice(), rows, S);
-        s.b.hc_collapse_norm(hidden, s.x, s.slot(pre), w[output_norm].slice(), rows, S, E, cfg_.rms_eps);
+        s.b.hc_collapse_norm(hidden, s.x, w[hc_head_read].slice(), w[output_norm].slice(), rows, S, E, cfg_.rms_eps, backend::HcWeights::shared);
         for (size_t q = 0; q < rows * S; ++q) s.indices[q] = uint32_t(q / S);
         s.b.gather_rows(s.slot(draft_hidden), hidden, E, s.indices, rows * S);
         blocks::embed(s, w[token_embd], s.ids, pair);
@@ -427,6 +422,7 @@ private:
     static void add_role(LayerPlan& layer, const std::string& pre, uint16_t id, Part part, RoleKind kind, const char* name, uint64_t in, uint64_t out = 1,
                          uint64_t experts = 0, Stream stream = Stream::none) {
         layer.roles.push_back({id, part, kind, pre + name, "", in, out, experts, stream});
+        layer.roles.back().repack = kind == RoleKind::experts;
     }
 
     // A sparse MQA block's roles and ops, its cache KV with each position's index key a pooled row of one position beside K and V.
@@ -504,16 +500,13 @@ private:
     // A part's read of the streams by its fixed weights, then its norm, into `dst`.
     void read(const Step& s, const Weight& weights, const Weight& norm, backend::Slice dst) const {
         const size_t S = size_t(cfg_.streams);
-        s.b.repeat_row(s.slot(pre), weights.slice(), s.rows, S);
-        s.b.hc_collapse_norm(dst, s.x, s.slot(pre), norm.slice(), s.rows, S, size_t(cfg_.n_embd), cfg_.rms_eps);
+        s.b.hc_collapse_norm(dst, s.x, weights.slice(), norm.slice(), s.rows, S, size_t(cfg_.n_embd), cfg_.rms_eps, backend::HcWeights::shared);
     }
 
     // The part's update `u` written into the streams, X'_i = sum_j mix[i][j] X_j + write_i u.
     void write(const Step& s, const Weight& weights, const Weight& mix, backend::CSlice u) const {
         const size_t S = size_t(cfg_.streams);
-        s.b.repeat_row(s.slot(post), weights.slice(), s.rows, S);
-        s.b.repeat_row(s.slot(comb), mix.slice(), s.rows, S * S);
-        s.b.hc_expand(s.x, u, s.x, s.slot(post), s.slot(comb), s.rows, S, size_t(cfg_.n_embd), backend::CombOrder::dest_source);
+        s.b.hc_expand(s.x, u, s.x, weights.slice(), mix.slice(), s.rows, S, size_t(cfg_.n_embd), backend::CombOrder::dest_source, backend::HcWeights::shared);
     }
 
     // The gated DeltaProduct: q, the steps' keys and values formed into one raw row, its conv, the delta rule over the steps, the gate before the norm (docs/NEMOCHONK.md, GDP).
@@ -524,12 +517,17 @@ private:
         const size_t E = size_t(c.n_embd), H = size_t(c.gdp_heads) / s.width, D = size_t(c.gdp_qk_dim), Dv = size_t(c.gdp_v_dim), R = steps_;
         const size_t Q = H * D, K = R * H * D, V = R * H * Dv, C = Q + K + V;
         const backend::Slice h = s.slot(h_rows), r = s.slot(raw);
-        s.b.matmul_group({blocks::projection(w[gdp_q], s.slot(proj_a)), blocks::projection(w[gdp_k], s.slot(proj_b)), blocks::projection(w[gdp_v], s.slot(proj_c)),
+        const backend::Slice rk{r.buffer, r.offset + Q}, rv{r.buffer, r.offset + Q + K};
+        // One row's q, k and v lie one after another in the raw row, so the projections write it themselves.
+        const bool one = s.rows == 1;
+        s.b.matmul_group({blocks::projection(w[gdp_q], one ? r : s.slot(proj_a)), blocks::projection(w[gdp_k], one ? rk : s.slot(proj_b)), blocks::projection(w[gdp_v], one ? rv : s.slot(proj_c)),
                           blocks::projection(w[attn_gate], s.slot(gate)), blocks::projection(w[ssm_alpha], s.slot(alpha)), blocks::projection(w[ssm_beta], s.slot(beta))},
                          h, E, s.rows, s.runs, s.dtype);
-        s.b.copy_rows(r, C, s.slot(proj_a), Q, s.rows, Q, false);
-        s.b.copy_rows({r.buffer, r.offset + Q}, C, s.slot(proj_b), K, s.rows, K, false);
-        s.b.copy_rows({r.buffer, r.offset + Q + K}, C, s.slot(proj_c), V, s.rows, V, false);
+        if (!one) {
+            s.b.copy_rows(r, C, s.slot(proj_a), Q, s.rows, Q, false);
+            s.b.copy_rows(rk, C, s.slot(proj_b), K, s.rows, K, false);
+            s.b.copy_rows(rv, C, s.slot(proj_c), V, s.rows, V, false);
+        }
         recur(s);
         s.b.gated_rms_norm(s.slot(out), s.slot(out), s.slot(gate), w[ssm_norm].slice(), s.rows, H, Dv, c.rms_eps, s.runs, backend::NormGate::silu_first);
     }

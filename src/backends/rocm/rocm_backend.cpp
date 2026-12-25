@@ -369,7 +369,8 @@ using RocmBackend = GpuBackend<HipApi>;
 BackendPtr make_rocm_backend(int device, bool diagnostics) { return std::make_shared<RocmBackend>(device, diagnostics); }
 void open_rocm_runtime() { (void)hip(); }
 
-std::map<std::string, unsigned> rocm_take_grids(Backend& backend) { return dynamic_cast<RocmBackend&>(backend).take_grids(); }
+std::map<std::string, GpuGrid> rocm_take_grids(Backend& backend) { return dynamic_cast<RocmBackend&>(backend).take_grids(); }
+void rocm_planar_entries_alone(Backend& backend, bool alone) { dynamic_cast<RocmBackend&>(backend).planar_entries_alone(alone); }
 void rocm_barrier_timeout(Backend& backend, std::chrono::milliseconds timeout) { dynamic_cast<RocmBackend&>(backend).barrier_timeout(unsigned(timeout.count())); }
 void rocm_device_shared(Backend& backend, bool shared) { dynamic_cast<RocmBackend&>(backend).device_shared(shared); }
 void rocm_guess_cap(Backend& backend, size_t cap) { dynamic_cast<RocmBackend&>(backend).guess_cap(cap); }

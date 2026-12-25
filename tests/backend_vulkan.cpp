@@ -5497,6 +5497,7 @@ size_t check_collective(const backend::BackendPtr& first, int base = g_device, b
     // Two members' lane sums copy beside at every size, where their devices have copy queues: a two-shot sum moves the same bytes there.
     require(sum->copies_beside(size_t(1) << 40) == sum->copies_beside(1), "two members' lane sums copy beside at one size and not another");
     ++checks;
+    checks += group_sums::latent_join(members, 4099, [](bool ok, const std::string& what) { require(ok, what.c_str()); });
     // Two passes' sums interleaved on the one collective, as a pass apart's are between a prompt's pieces: each must end with the bits it ends with alone.
     // The second run clears the partial rows before each sum and writes half of them, as a routed part does.
     for (const bool cleared : {false, true}) {

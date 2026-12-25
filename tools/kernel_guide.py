@@ -67,6 +67,7 @@ class Guide:
             parts.append(self.words("rule", row["also"])[0])
         if row["op"] != "repack" and row["layout"] != "0":
             parts.append({"kLayoutLt8": "weights in the lt8 layout",
+                      "kLayoutMxfp4Planar4": "weights in planar fours",
                           "kLayoutExp80": "paired experts in the exp80 layout",
                           "kLayoutExp20": "expert down weights in the exp20 layout",
                           "kLayoutQ4Pair": "paired experts in the four-row Q4_K layout",

@@ -1168,7 +1168,8 @@ public:
         const auto choice = gpu_plan::repack(kRepackRows, live_[(size_t)gpu_plan::Op::repack],
             {{(int)first.type, pair ? (int)second.type : kAnyT, kAnyT}, experts, nin, rows, picks, gpu_plan::kInt8}, true);
         const auto id = layout_of(choice);
-        if (choice.pick != gpu_plan::Pick::expert_repack || (pair ? id != kLayoutExp80 && id != kLayoutQ4Pair : id != kLayoutExp20)) return false;
+        const bool planar = choice.pick == gpu_plan::Pick::mxfp4_planar_repack && !pair;
+        if (!planar && (choice.pick != gpu_plan::Pick::expert_repack || (pair ? id != kLayoutExp80 && id != kLayoutQ4Pair : id != kLayoutExp20))) return false;
         const size_t total = size_mul(rows, experts);
         const auto whole = [&](WeightView weight) {
             const GpuBuffer<Api>& b = as_gpu<Api>(*weight.data.buffer);
@@ -1191,6 +1192,11 @@ public:
         const size_t rows = b.layout_rows, nin = b.layout_nin;
         const Ruled rule{{}, b.pending_rule};
         b.pending = 0;
+        if (id == kLayoutMxfp4Planar4) {
+            launch(rule, kPackMXFP4Planar4, (unsigned)(rows / 4), 1, Args((unsigned char*)b.data(), (unsigned)(nin / 32)));
+            b.layout = id;
+            return true;
+        }
         if (id == kLayoutExp20) {
             launch(rule, kExp20Pack, (unsigned)(rows / 32), 1, Args((unsigned*)b.data()));
             b.layout = id;
@@ -1902,6 +1908,9 @@ public:
                         (unsigned long long)width, (unsigned)taps);
         launch(kMixRows, (unsigned)((width + kThreads - 1) / kThreads), (unsigned)rows, args);
     }
+    // Whether a layer norm or a gate-first norm of rows of n values runs on blocks of one wave, to the same bits (kernels/f32.gpu, llmx_layer_norm_rows_wave).
+    bool wave_norm(size_t n) const { return !generic_ && n <= kThreads; }
+    unsigned norm_threads(size_t n) const { return wave_norm(n) ? (unsigned)dev_.caps.subgroup_size : kThreads; }
     // The vision encoder's ops (docs/VISION.md, section 3): a block a row for the norm and the bias, a thread an element for gelu.
     void layer_norm_rows(Slice dst, CSlice src, CSlice w, CSlice b, size_t rows, size_t n, size_t stride, float eps) override {
         if (n > INT32_MAX) throw std::runtime_error(Api::prefix + "invalid layer norm dimensions");
@@ -1909,7 +1918,7 @@ public:
         int nn = (int)n;
         unsigned long long st = stride;
         const Args args(f32(dst), f32(src), f32(w), f32(b), nn, st, eps);
-        launch(kLayerNormRows, (unsigned)rows, 1, args);
+        launch(wave_norm(n) ? kLayerNormRowsWave : kLayerNormRows, (unsigned)rows, 1, args, 1, norm_threads(n));
     }
     void gelu(Slice dst, CSlice src, size_t n, GeluForm form) override {
         if (!n) return;
@@ -2488,7 +2497,7 @@ public:
         // The gate before the norm takes its own kernel, so the qwen35 norm's build is unchanged (kernels/f32.gpu, llmx_gated_rms_norm_first).
         if (first) {
             const Args args(d, xp, zp, wp, dm, hd, eps, t.q, t.d, t.s, t.level, t.map, t.major);
-            launch_writing({{d, n}}, kGatedRmsNormFirst, (unsigned)size_mul(rows, heads), 1, args);
+            launch_writing({{d, n}}, wave_norm(dim) ? kGatedRmsNormFirstWave : kGatedRmsNormFirst, (unsigned)size_mul(rows, heads), 1, args, 1, norm_threads(dim));
         } else {
             const Args args(d, xp, zp, wp, dm, eps, sig, t.q, t.d, t.s, t.level, t.map, t.major);
             launch_writing({{d, n}}, kGatedRmsNorm, (unsigned)size_mul(rows, heads), 1, args);
@@ -3861,27 +3870,29 @@ public:
                    size_t iters) override {
         hc_launch(&pre, post, comb, mixes, stream, scale, base, eps, iters, nullptr, {}, {}, rows, hc, dim, norm_eps);
     }
-    void hc_collapse_norm(Slice dst, CSlice stream, CSlice pre, CSlice w, size_t rows, size_t hc, size_t dim, float eps) override {
-        hc_launch(nullptr, {}, {}, {}, stream, {}, {}, 0.0f, 0, &dst, pre, w, rows, hc, dim, eps);
+    void hc_collapse_norm(Slice dst, CSlice stream, CSlice pre, CSlice w, size_t rows, size_t hc, size_t dim, float eps, HcWeights weights = HcWeights::per_row) override {
+        hc_launch(nullptr, {}, {}, {}, stream, {}, {}, 0.0f, 0, &dst, pre, w, rows, hc, dim, eps, weights);
     }
     void hc_coeffs_collapse(Slice pre, Slice post, Slice comb, CSlice mixes, CSlice stream, CSlice scale, CSlice base, float hc_eps, size_t iters, Slice dst, CSlice pre_in,
                             CSlice w, size_t rows, size_t hc, size_t dim, float eps) override {
         hc_launch(&pre, post, comb, mixes, stream, scale, base, hc_eps, iters, &dst, pre_in, w, rows, hc, dim, eps);
     }
     void hc_expand(Slice dst, CSlice f, CSlice stream, CSlice post, CSlice comb, size_t rows, size_t hc, size_t dim,
-                   CombOrder order = CombOrder::source_dest) override {
+                   CombOrder order = CombOrder::source_dest, HcWeights weights = HcWeights::per_row) override {
         if (hc > 16) throw std::runtime_error(Api::prefix + "invalid mHC expansion dimensions");
-        if (!op_checks::hc_expand(refusals(), dst, f, stream, post, comb, rows, hc, dim)) return;
+        if (!op_checks::hc_expand(refusals(), dst, f, stream, post, comb, rows, hc, dim, weights)) return;
         const size_t fn = rows * dim;
         float* o = f32(dst);
         const float *fp = f32(f), *x = f32(stream), *p = f32(post), *c = f32(comb);
         unsigned h = (unsigned)hc, d = u32(dim);
         unsigned js = order == CombOrder::source_dest ? h : 1u, ks = order == CombOrder::source_dest ? 1u : h;
+        const bool own = weights == HcWeights::per_row;
+        unsigned each = own ? h : 0u;
         unsigned long long lanes = fn;
-        const Args args(o, fp, x, p, c, h, d, js, ks, lanes);
+        const Args args(o, fp, x, p, c, h, d, js, ks, lanes, each);
         const unsigned blocks = u32((fn + kThreads - 1) / kThreads);
         const bool in_place = dst.buffer == stream.buffer && dst.offset == stream.offset;
-        if (in_place && order == CombOrder::source_dest && hold_expand(args, blocks, o, fp, p, c, rows, hc, dim)) return;
+        if (own && in_place && order == CombOrder::source_dest && hold_expand(args, blocks, o, fp, p, c, rows, hc, dim)) return;
         launch(kHcExpand, blocks, 1, args);
     }
     // qdq and pack are one kernel, a lane a value (kernels/f32.gpu, llmx_model_format_qdq), writing values in place or each row's packed blocks to `out`.
@@ -6050,12 +6061,12 @@ public:
         std::fill(std::begin(launched_), std::end(launched_), size_t(0));
         return m;
     }
-    // The widest grid of each kernel launched since the last reading, by name.
-    std::map<std::string, unsigned> take_grids() {
-        std::map<std::string, unsigned> m;
+    // The widest grid of each kernel launched since the last reading, by name, and the most threads a block of it had.
+    std::map<std::string, GpuGrid> take_grids() {
+        std::map<std::string, GpuGrid> m;
         for (size_t k = 0; k < kKernels; ++k)
-            if (grids_[k]) m[kKernelRows[k].name] = grids_[k];
-        std::fill(std::begin(grids_), std::end(grids_), 0u);
+            if (grids_[k].blocks) m[kKernelRows[k].name] = grids_[k];
+        std::fill(std::begin(grids_), std::end(grids_), GpuGrid{});
         return m;
     }
     // The kernel plan's record since the last reading (Backend::take_kernel_paths): the live rows, each row's calls and its launches by kernel ("hyper_mix:1 llmx_hc_mix_q8c"), each kind of fallback ("hc_resident") and land()'s calls by outcome.
@@ -6086,6 +6097,7 @@ public:
         return r;
     }
     void route_only(std::string build) override { route_only_ = std::move(build); }
+    void planar_entries_alone(bool alone) { planar_entries_alone_ = alone; }
     // A timing backend sleeps this long between a timed op's start event and its launch: the tests' host that falls behind its device.
     void delay_launches(std::chrono::microseconds delay) override { delay_ = delay; }
     // Points each module's grid guard at fault_ with no deadline, before any kernel runs, so arm later changes only the timeout (kernels/port.h, GridGuard).
@@ -7385,10 +7397,18 @@ private:
             throw std::runtime_error(Api::prefix + "an expert row window outside its matrix, or over an F8_E4M3 grid");
         return {quant::row_bytes(t, nin, p.first), quant::row_bytes(t, nin, p.pitch)};
     }
+    // The stacks all in planar fours, which a window over a stack never is.
+    bool mxfp4_planar(const Projection* proj, size_t nproj) const {
+        if (!nproj || proj[0].weight.type != quant::GGML_TYPE_MXFP4) return false;
+        for (size_t p = 0; p < nproj; ++p)
+            if (proj[p].first || proj[p].pitch || (proj[p].rows & 3u) != 0 ||
+                as_gpu<Api>(*proj[p].weight.data.buffer).layout != kLayoutMxfp4Planar4) return false;
+        return true;
+    }
     // The routed row builds' call over the stacks of `proj`, `per` entries a twin row, from entry 0.
     RoutedCall routed_call(const Projection* proj, size_t nproj, size_t nin, const TwinKernels& rk, const unsigned* ids, size_t per, size_t n_expert) const {
         RoutedCall c{};
-        const bool packed = expert_pair(proj, nproj, nin, per, n_expert) || exp20_down(proj, nproj, nin, per, n_expert);
+        const bool packed = expert_pair(proj, nproj, nin, per, n_expert) || exp20_down(proj, nproj, nin, per, n_expert) || mxfp4_planar(proj, nproj);
         for (size_t p = 0; p < nproj; ++p) {
             c.c.w[p] = (packed ? (const uint8_t*)as_gpu<Api>(*proj[p].weight.data.buffer).data() :
                         bytes(proj[p].weight.data)) + window(proj[p], nin).first;
@@ -7420,9 +7440,10 @@ private:
             if (as_gpu<Api>(*proj[p].out.buffer).host_ptr()) throw std::runtime_error(Api::prefix + "a routed product into host memory");
         }
         const bool down = exp20_down(proj, nproj, nin, per, routing.n_expert);
-        const uint8_t layout = down ? kLayoutExp20 : expert_pair(proj, nproj, nin, per, routing.n_expert);
-        const bool packed = layout != 0, q4 = layout == kLayoutQ4Pair;
-        if (packed && (dtype != Dtype::int8 || !integer(proj, nproj, dtype))) throw std::logic_error("packed experts require int8");
+        const bool mxp = mxfp4_planar(proj, nproj);
+        const uint8_t layout = down ? kLayoutExp20 : mxp ? kLayoutMxfp4Planar4 : expert_pair(proj, nproj, nin, per, routing.n_expert);
+        const bool packed = layout != 0 && !mxp, q4 = layout == kLayoutQ4Pair;
+        if ((packed || mxp) && (dtype != Dtype::int8 || !integer(proj, nproj, dtype))) throw std::logic_error("packed experts require int8");
         const unsigned* ids = (const unsigned*)f32(routing.ids);
         const CSlice groups_by = routing.groups();
         span(*groups_by.buffer, groups_by.offset * sizeof(float), size_mul(entries, sizeof(float)));
@@ -7489,8 +7510,13 @@ private:
                 // Packed weights keep their readers. Only the matrix tile replaces every range.
                 const bool combined = rule.pick == gpu_plan::Pick::q51_stream;
                 const bool mat = rule.pick == gpu_plan::Pick::routed_mat_tile;
-                const std::pair<Kernel, unsigned> builds[5] = {{q4 ? kQ4PairTile : down ? kExp20Tile : packed ? kExp80Tile : kinds.twin->routed_tile[int8], kThreads}, {q4 ? kQ4PairMid : kinds.twin->routed_mid[int8], mid}, {combined || (int8 && kinds.twin->stream_narrow) ? kKernels : kinds.twin->routed_narrow[int8], narrow},
-                                                               {thin, kThreads}, {q4 ? kQ4PairStream : down ? kExp20Stream : packed ? kExp80Stream : combined ? kRoutedQ51Stream16 : int8 ? kinds.twin->routed_stream : kKernels, kStreamLanes}};
+                const std::pair<Kernel, unsigned> builds[5] = {
+                    {mxp ? kMxfp4pRoutedTile8 : q4 ? kQ4PairTile : down ? kExp20Tile : packed ? kExp80Tile : kinds.twin->routed_tile[int8], kThreads},
+                    {mxp ? kMxfp4pRoutedStream32_8 : q4 ? kQ4PairMid : kinds.twin->routed_mid[int8], mid},
+                    {mxp ? kMxfp4pRoutedStream16_8 : (combined || (int8 && kinds.twin->stream_narrow) ? kKernels : kinds.twin->routed_narrow[int8]), narrow},
+                    {thin, kThreads},
+                    {mxp ? kMxfp4pRoutedStream8 : q4 ? kQ4PairStream : down ? kExp20Stream : packed ? kExp80Stream : combined ? kRoutedQ51Stream16 : int8 ? kinds.twin->routed_stream : kKernels, kStreamLanes},
+                };
                 for (size_t first = 0; mat && first < groups; first += kGridY) {
                     tg.first = first;
                     const Args args(t, tg, q, d);
@@ -7502,21 +7528,21 @@ private:
                         const Args args(t, tg, q, d);
                         launch(rule, kernel, (unsigned)(kernel == thin ? (gx + 3) / 4 : gx), (unsigned)std::min<size_t>(kGridY, groups - first), args, 1, threads);
                     }
-            } else if (groupable && rk.groups(entries, routing.distinct(), int8) && !one_entry) {
-                // One expert's entries a group of the narrowest grouped build that holds their average, up to 8, each column the bits of its one-column product.
+            } else if (groupable && rk.groups(entries, routing.distinct(), int8) && !one_entry && !(mxp && planar_entries_alone_)) {
+                // One expert's entries a group of the narrowest grouped build that holds their average, up to 8 or 4 in planar fours, each column the bits of its one-column product.
                 const size_t touched = std::min(routing.distinct(), entries), average = (entries + touched - 1) / touched;
-                const int width = average <= 2 ? 0 : average <= 4 ? 1 : 2;
+                const int width = average <= 2 ? 0 : average <= 4 || mxp ? 1 : 2;
                 unsigned chunk = 2u << width, groups = (unsigned)routing.group_room(entries, chunk);
                 unsigned* tab = moe_group_tab(ids, by, (unsigned)entries, (unsigned)routing.group_count(), groups, chunk);
                 unsigned long long order0 = 4ull * groups;
-                Ruled rule = packed ? ask(gpu_plan::Op::routed_rows, kRoutedRows,
-                    {{(int)type, (int)type, kAnyT}, entries, nin, c.c.total, nproj, gpu_plan::kInt8, layout}) : pair_rows(width == 0);
-                if (packed && rule.pick != gpu_plan::Pick::expert_rows) throw std::logic_error("missing grouped reader for packed experts");
+                Ruled rule = packed || mxp ? ask(gpu_plan::Op::routed_rows, kRoutedRows,
+                    {{(int)type, mxp ? kAnyT : (int)type, kAnyT}, entries, nin, c.c.total, nproj, gpu_plan::kInt8, layout}) : pair_rows(width == 0);
+                if ((packed || mxp) && rule.pick != (mxp ? gpu_plan::Pick::mxfp4_planar_rows : gpu_plan::Pick::expert_rows)) throw std::logic_error("missing grouped reader for packed experts");
                 if (rk.routed[form] == kRouted16 && nproj == 1 && per == 1)
                     rule = ask(gpu_plan::Op::routed_rows, kRoutedRows, {{(int)type, kAnyT, kAnyT}, entries, nin, c.c.total});
                 const bool pair = rule.pick == gpu_plan::Pick::q8_routed_pair, halves = rule.pick == gpu_plan::Pick::q8_routed_short;
-                const Kernel kernel = packed ? static_cast<Kernel>((q4 ? kQ4PairG2 : down ? kExp20G2 : kExp80G2) + width) : pair ? kRoutedQ8Pair : halves ? static_cast<Kernel>(kRoutedQ8Short2 + width) : rk.grouped[form][width];
-                const size_t wave_rows = 2 * rows_per_block_ * (halves || pair ? 2 : clusters);
+                const Kernel kernel = packed || mxp ? static_cast<Kernel>((mxp ? kMxfp4pQuadG2 : q4 ? kQ4PairG2 : down ? kExp20G2 : kExp80G2) + width) : pair ? kRoutedQ8Pair : halves ? static_cast<Kernel>(kRoutedQ8Short2 + width) : rk.grouped[form][width];
+                const size_t wave_rows = mxp ? kThreads / gpu_shape::kQuadLanes * gpu_shape::kQuadRows : 2 * rows_per_block_ * (halves || pair ? 2 : clusters);
                 (void)took(rule);
                 for (size_t first = 0; first < groups; first += kGridY) {
                     c.first = first;
@@ -7539,6 +7565,12 @@ private:
                 Kernel kernel = rk.routed[form];
                 Ruled rule;
                 size_t wave_rows = block_rows(kernel, rk.two_rows[form][0], c.c.cluster, ni, size_mul(c.c.total, entries), &rule);
+                if (mxp) {
+                    rule = ask(gpu_plan::Op::routed_rows, kRoutedRows, {{(int)type, kAnyT, kAnyT}, entries, nin, c.c.total, nproj, gpu_plan::kInt8, kLayoutMxfp4Planar4});
+                    if (rule.pick != gpu_plan::Pick::mxfp4_planar_rows) throw std::logic_error("missing planar4 MXFP4 decode reader");
+                    kernel = kMxfp4pQuadRouted8;
+                    wave_rows = kThreads / gpu_shape::kQuadLanes * gpu_shape::kQuadRows;
+                }
                 if (kernel == kRouted16 || kernel == kRoutedHalf8) {
                     const uint32_t flags = (int8 ? gpu_plan::kInt8 : 0) | (outputs(size_mul(c.c.total, entries)) & gpu_plan::kManyOutputs) | (blocks < sub ? gpu_plan::kShortRow : 0);
                     rule = ask(gpu_plan::Op::routed_rows, kRoutedRows, {{(int)type, kAnyT, kAnyT}, entries, nin, c.c.total, 1, flags});
@@ -8137,10 +8169,10 @@ private:
     }
     // A row's mHC coefficients where pre is given and its collapse and norm with pre_in into dst where dst is given, in one launch whose roles run side by side (kernels/f32.gpu, llmx_hc_coeffs_collapse).
     void hc_launch(const Slice* pre, Slice post, Slice comb, CSlice mixes, CSlice stream, CSlice scale, CSlice base, float hc_eps, size_t iters, const Slice* dst, CSlice pre_in,
-                   CSlice w, size_t rows, size_t hc, size_t dim, float eps) {
+                   CSlice w, size_t rows, size_t hc, size_t dim, float eps, HcWeights weights = HcWeights::per_row) {
         if (pre && hc > 16) throw std::runtime_error(Api::prefix + "invalid mHC coefficient dimensions or epsilon");
         if (pre) op_checks::hc_coeffs(refusals(), *pre, post, comb, mixes, stream, scale, base, rows, hc, dim, eps, hc_eps, iters);
-        const size_t dn = dst ? op_checks::hc_collapse_norm(refusals(), *dst, stream, pre_in, w, rows, hc, dim, eps) : 0;
+        const size_t dn = dst ? op_checks::hc_collapse_norm(refusals(), *dst, stream, pre_in, w, rows, hc, dim, eps, weights) : 0;
         if (!rows) return;
         float *a = nullptr, *b = nullptr, *c = nullptr, *o = nullptr;
         const float *m = nullptr, *sc = nullptr, *bs = nullptr, *p = nullptr, *wp = nullptr;
@@ -8173,7 +8205,7 @@ private:
             if (free) std::swap(held, step_);
         }
         float* const part = held ? hc_part() : nullptr;
-        unsigned h = u32(hc), d = u32(dim), it = u32(iters), collapses = dst ? u32(rows) : 0u, blocks = u32((pre ? rows : 0) + collapses);
+        unsigned h = u32(hc), d = u32(dim), it = u32(iters), collapses = dst ? u32(rows) : 0u, blocks = u32((pre ? rows : 0) + collapses), each = weights == HcWeights::per_row ? h : 0u;
         // The output's twin beside it where a product reads one next, as rms_norm_rows writes it.
         StreamTwin t = dst ? stream_twin(*dst, rows, dim, {}, dim % 32 == 0) : StreamTwin{};
         if (held) {
@@ -8181,7 +8213,7 @@ private:
             launch_writing(took(step_rule(hc, dim, mix, rows)), {{o, dn}}, kHcStep, gpu_shape::kHcStepBlocks, 1, step);
             return keep(t.t, o, dn);
         }
-        const Args args(a, b, c, m, x, sc, bs, it, hc_eps, o, p, wp, h, d, eps, t.q, t.d, t.s, t.level, t.map, t.major, collapses);
+        const Args args(a, b, c, m, x, sc, bs, it, hc_eps, o, p, wp, h, d, eps, t.q, t.d, t.s, t.level, t.map, t.major, collapses, each);
         if (dst) launch_writing({{o, dn}}, kHcCoeffsCollapse, blocks, 1, args, 1, 1024);   // kernels/f32.gpu, kCollapseThreads
         else launch(kHcCoeffsCollapse, blocks, 1, args);
         if (dst) keep(t.t, o, dn);
@@ -8330,7 +8362,7 @@ private:
         if ((kKernelRows[k].home == Home::f32 || kKernelRows[k].home == Home::wave64 || kKernelRows[k].home == Home::tile) && k != kPackQ8Tile8) forget_twins();
         issue(kernels_[k], gx, gy, gz, threads, args, kKernelRows[k].name, shared, alone || positional(k), rule_of(k, rule));
         ++launched_[k];
-        grids_[k] = std::max(grids_[k], gx);
+        grids_[k] = {std::max(grids_[k].blocks, gx), std::max(grids_[k].threads, threads)};
     }
     // Kernels whose arguments or grid follow the decode position: a ring slot, the count of pooled groups or the first row an index pool writes, so no two tokens' runs share an exec (docs/src/backends-gpu.md, Runs).
     static constexpr bool positional(Kernel k) {
@@ -8736,8 +8768,9 @@ private:
     uint64_t gated_ = 0;
     std::vector<typename Api::Event> timed_events_;   // their start and end events, two an op
     size_t launched_[kKernels] = {};   // launches of each kernel since gpu_take_launches last read them
-    unsigned grids_[kKernels] = {};    // the widest grid of each kernel that launch() issued since rocm_take_grids last read them
+    GpuGrid grids_[kKernels] = {};     // the widest grid and block of each kernel that launch() issued since rocm_take_grids last read them
     std::string route_only_;   // gpu_route_only's filter of the routed tile builds, empty for all of them
+    bool planar_entries_alone_ = false;   // rocm_planar_entries_alone's: decode rows of planar fours never take the grouped readers
     std::chrono::microseconds delay_{0};   // delay_launches' sleep before each timed launch
     // A call of copies beside the streams (Copies) whose copies had not all ended at the last look: its word, value and buffer where it has one, held since its owner may let it go once the word is there, and what its copies touch.
     struct Landing {

@@ -105,6 +105,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - Offloaded experts: decode reads go first, and a prompt pushes no expert out of RAM ([MoE offload](docs/MOE-OFFLOAD.md#expert-homes)).
 - ROCm on MI50 uses a wider tile for [F32 prompt products](docs/KERNELS.md) with 2560 inputs and 512 outputs from 65 rows onward.
 - `--cpu-moe` and `--n-cpu-moe` give their experts slots in free card memory by default ([MoE offload](docs/EXPERT-OFFLOAD.md#expert-slots-on-the-card)).
+- Mistral 5 Nano replies about 8% and reads prompts about 5% faster for one user on four MI50s, same result ([device tuning](docs/DEVICE-TUNING.md)).
 - Mistral 5 Nano decodes 3.4 to 4.1% faster on one request at default precision on MI50s ([device tuning](docs/DEVICE-TUNING.md)).
 - GPU F16 prompt matmuls use a pipelined 64x64 tile and a 128x64 tall tile with identical bits ([GPU backends](docs/src/backends-gpu.md)).
 - ROCm on an R9700 reads 16k-token Qwen3-8B prompts about 9% faster ([device tuning](docs/DEVICE-TUNING.md)).

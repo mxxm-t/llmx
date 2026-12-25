@@ -1180,6 +1180,16 @@ void shard_checks() {
         for (size_t width : {size_t(1), size_t(2), size_t(4)}) infer::shard::check_plan(plan, views, width);
         ++checks;
         rejects("tensor width heads", [&] { infer::shard::check_plan(plan, views, 3); });
+        // A layer whose feed-forward products run whole on every member has no sum, so a group refuses it; one with no feed-forward part at all has nothing to sum and is taken.
+        infer::ModelPlan whole = plan, none = plan;
+        for (infer::Role& role : whole.layers[1].roles)
+            if (role.part == infer::Part::ffn) role.shard = {};
+        rejects("tensor width whole feed-forward part", [&] { infer::shard::check_plan(whole, views, 2); });
+        infer::shard::check_plan(whole, views, 1);
+        std::vector<infer::Role>& roles = none.layers[1].roles;
+        roles.erase(std::remove_if(roles.begin(), roles.end(), [](const infer::Role& role) { return role.part == infer::Part::ffn; }), roles.end());
+        infer::shard::check_plan(none, views, 2);
+        checks += 2;
     }
     {
         const auto pv = dense(12, 4, 64, 1536, 48, f32, false);

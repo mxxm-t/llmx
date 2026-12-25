@@ -959,6 +959,32 @@ inline Floats expert_pair(Backend& g, Op op, const Call& c) {
 inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
     if (c.layout == gpu_plan::kLayoutExp80 || c.layout == gpu_plan::kLayoutQ4Pair) return expert_pair(g, op, c);
     if (c.layout == gpu_plan::kLayoutExp20) return expert_down(g, op, c);
+    if (c.layout == gpu_plan::kLayoutMxfp4Planar4) {
+        constexpr uint32_t mx = quant::GGML_TYPE_MXFP4;
+        const size_t nin = c.nin, nout = c.nout, ne = op == Op::repack ? c.rows : 16, picks = 4;
+        const Bytes raw = matrix(mx, nin, ne * nout, 571);
+        const BufferPtr w = g.alloc(raw.size());
+        g.write(*w, 0, raw.data(), raw.size());
+        const WeightView stack{mx, {w.get(), 0}};
+        (void)g.repack_experts(stack, {}, nin, nout, ne, 0);
+        Floats all;
+        // Decode rows take the one-entry reader at 4 entries of the 16 experts, groups of two at 12 and groups of four at 48.
+        for (const size_t rows : op == Op::routed_rows ? std::vector<size_t>{1, 3, 12} : std::vector<size_t>{op == Op::repack ? size_t(1) : size_t(64)}) {
+            const size_t entries = rows * picks;
+            const BufferPtr x = held(g, row_classes::values(rows * nin, 572));
+            const BufferPtr y = g.alloc(entries * nout * 4), ids = g.alloc(entries * 4);
+            const BufferPtr weight = held(g, Floats(entries, 0.25f));
+            std::vector<uint32_t> index(entries);
+            for (size_t i = 0; i < entries; ++i) index[i] = uint32_t((i * 7 + (i / picks) * 3) % ne);
+            g.write(*ids, 0, index.data(), entries * 4);
+            const Backend::Routing routing{{ids.get(), 0}, {weight.get(), 0}, picks, ne};
+            const RowRun run{rows, op == Op::routed_tile ? rows : size_t(1)};
+            const Projection pr{stack, {y.get(), 0}, nout};
+            g.matmul_experts({pr}, {x.get(), 0}, nin, rows, routing, {&run, 1}, Dtype::int8);
+            append(all, read(g, *y, entries * nout));
+        }
+        return all;
+    }
     const uint32_t t = uint32_t(c.types[0]);
     const bool marked = c.layout != 0;
     const size_t rows = c.rows, nin = c.nin, nout = c.nout, compute_units = h.caps.compute_units;

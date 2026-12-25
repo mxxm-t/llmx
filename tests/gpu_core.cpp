@@ -2543,6 +2543,16 @@ int main(int argc, char** argv) {
                 gpu_plan::repack(pair, 3, call, false).pick == gpu_plan::Pick::q8_tile_copy &&
                 gpu_plan::repack(pair, 1, call, true).pick == gpu_plan::Pick::family, "a dense copy cannot hide or replace a missing expert reader");
     }
+    {
+        // The planar fours' box: whole MXFP4 stacks of 512 to 4096 inputs offered alone, and none past either edge, of odd rows or with a step's picks.
+        gpu_plan::Row planar[] = {*row_at(gpu_plan::Op::repack, 6)};
+        const auto packs = [&](size_t experts, size_t nin, size_t nout, size_t picks) {
+            const gpu_plan::Call call{{quant::GGML_TYPE_MXFP4, gpu_plan::kAnyType, gpu_plan::kAnyType}, experts, nin, nout, picks, gpu_plan::kInt8};
+            return gpu_plan::repack(planar, 1, call, true).pick == gpu_plan::Pick::mxfp4_planar_repack;
+        };
+        require(packs(8, 512, 640, 0) && packs(8, 4096, 640, 0) && packs(2, 512, 4, 0) && packs(2, 4096, 4, 0) && !packs(8, 384, 640, 0) && !packs(8, 4224, 640, 0) &&
+                !packs(8, 576, 640, 0) && !packs(8, 512, 642, 0) && !packs(1, 512, 640, 0) && !packs(8, 4096, 640, 2), "the planar fours take whole stacks of 512 to 4096 inputs alone");
+    }
     // The bad calls every backend refuses (op_refusals.hpp), none of which reaches the device.
     {
         std::string why;

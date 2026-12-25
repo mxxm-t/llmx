@@ -36,6 +36,11 @@ struct GpuExpertPull {
     size_t half = 0;               // the pulls a wave holds, the ring's own size where 0
 };
 
+// The widest grid of a kernel's launches, in workgroups along x, and the threads of its widest block.
+struct GpuGrid {
+    unsigned blocks = 0, threads = 0;
+};
+
 // How a tensor group's members reach each other's rows (docs/src/backends-gpu.md, the collective): stores into each other's device memory, stores into pinned host memory every member maps, or copies the host orders behind events.
 // The first two run the same kernels and forms, and a group keeps each whose probe passes; pulls is the conservative path where neither does.
 enum class GroupTransport { peer_writes, host_writes, pulls };

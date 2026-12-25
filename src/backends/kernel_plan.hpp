@@ -14,7 +14,7 @@ constexpr bool within(const Span& s, unsigned long long v) { return v >= s.lo &&
 // Numbers that rows of several tables and the tests share: the most weights of a matrix Q4_K's in-place rows take, and the step route's box of one row of 256 experts 2048 wide.
 constexpr unsigned long long kPlaceValues = 12288ull * 4096ull, kRouteBF16Experts = 256, kRouteBF16In = 2048;
 // What a weight's buffer holds beyond the file's rows, 0: lt8 records, or F32 rows with a BF16 copy beside them, which is no layout of its own.
-constexpr uint8_t kLayoutLt8 = 1, kCopyBF16 = 2, kCopyQ8T = 3, kLayoutExp80 = 4, kLayoutExp20 = 5, kLayoutQ4Pair = 6;
+constexpr uint8_t kLayoutLt8 = 1, kCopyBF16 = 2, kCopyQ8T = 3, kLayoutExp80 = 4, kLayoutExp20 = 5, kLayoutQ4Pair = 6, kLayoutMxfp4Planar4 = 7;
 
 // The choices that have rows, each with a table of its own in the backend so a call reads only its rows.
 enum class Op : uint8_t { rows_place, rows_staged, prompt_tile, repack, moe_route, moe_up, moe_down, moe_grouped, attention_tile, hyper_mix, hyper_join, hyper_step, select_kv, index_scores, dense_columns, dense_group, attention_lanes, prompt_stand_in, routed_rows, kv_scores, sparse_rows, sparse_values, sparse_vec, rows_half, rows_steps, rows_columns, exact_columns, routed_tile, conv_rows, routed_glu, route_step, expert_slots, norm_rows, clip_rows, query_mix_rows, query_mix_few, delta_rule, delta_step, moe_combine, hyper_entry, gate_mix, query_norm, normed_product, rope_kv, rope_kv_aux, conv_ring, group_sum, tile_mix, rows_pair, bf16_columns, moe_step, rows_push, rel_tile, attention_group, group_norm, stream_mix, stream_inject, route_rows, kOps };
@@ -39,6 +39,8 @@ enum class Pick : uint8_t {
     mat_tile,
     lt8_repack,
     expert_repack,
+    mxfp4_planar_repack,
+    mxfp4_planar_rows,
     expert_rows,
     bf16_copy,
     q8_tile_copy,
@@ -250,6 +252,8 @@ constexpr bool hc_join_threads(const Call& c) { return c.nin % 256 == 0 && c.nin
 // The matrices a load repacks: lt8 takes whole 8-row tiles of whole 1024-value spans, and the BF16 copy a router of the route_bf16 box's experts or its one-row gate.
 constexpr bool lt8_whole(const Call& c) { return c.rows && c.rows % 8 == 0 && c.nin && c.nin % 1024 == 0; }
 constexpr bool route_copy_rows(const Call& c) { return c.rows == 1 || c.rows == kRouteBF16Experts; }
+// A whole MXFP4 expert stack of widths the quad rows take, its rows in fours.
+constexpr bool mxfp4_planar4_whole(const Call& c) { return c.rows >= 2 && c.nin >= 512 && c.nin <= gpu_shape::kPlanar4MaxIn && c.nin % 128 == 0 && gpu_shape::quad_rows(32, c.nin / 32) && c.nout >= 4 && c.nout % 4 == 0; }
 // The step's one-block down rows write blocks of 64 outputs, a call's outputs being the step's width.
 constexpr bool down_blocks(const Call& c) { return c.nout % 64 == 0; }
 // A fused step's width in whole blocks of 256 and its feed-forward width in whole blocks of 32 (fused_step).
@@ -294,7 +298,7 @@ template <size_t N>
 constexpr Choice repack(const Row (&rows)[N], uint64_t live, Call c, bool experts) {
     // The expert count can also match a dense tile copy. Only a whole expert stack has the paired readers.
     for (size_t i = 0; i < N; ++i)
-        if ((live >> i & 1) && (rows[i].pick == Pick::expert_repack) == experts && (c.layout = rows[i].layout, holds(rows[i], c))) return {rows[i].pick, (uint8_t)i};
+        if ((live >> i & 1) && (rows[i].pick == Pick::expert_repack || rows[i].pick == Pick::mxfp4_planar_repack) == experts && (c.layout = rows[i].layout, holds(rows[i], c))) return {rows[i].pick, (uint8_t)i};
     return {};
 }
 // A table is sound where its rows fit a rule id (kRuleRows) and the launch counters, each row of the family's bits names no budget and each other row names its own.

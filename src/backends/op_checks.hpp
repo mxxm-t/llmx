@@ -171,10 +171,10 @@ inline size_t signed_sqrt_gate(const Refusals& r, CSlice dst, CSlice key, CSlice
 }
 
 // `f` is a row of `dim` for each row, `post` a value a stream and `comb` a hc x hc matrix a row.
-inline size_t hc_expand(const Refusals& r, CSlice dst, CSlice f, CSlice stream, CSlice post, CSlice comb, size_t rows, size_t hc, size_t dim) {
+inline size_t hc_expand(const Refusals& r, CSlice dst, CSlice f, CSlice stream, CSlice post, CSlice comb, size_t rows, size_t hc, size_t dim, HcWeights weights) {
     if (!hc || !dim) throw refusal(r.prefix, "invalid mHC expansion dimensions");
     if (!rows) return 0;
-    const size_t n = size_mul(rows, size_mul(hc, dim)), fn = size_mul(rows, dim), pn = size_mul(rows, hc), cn = size_mul(pn, hc);
+    const size_t n = size_mul(rows, size_mul(hc, dim)), fn = size_mul(rows, dim), pn = size_mul(weights == HcWeights::shared ? 1 : rows, hc), cn = size_mul(pn, hc);
     held(r, "mHC expansion", {{dst, n}, {f, fn}, {stream, n}, {post, pn}, {comb, cn}});
     if ((!same_place(dst, stream) && overlaps(dst, n, stream, n)) || overlaps(dst, n, f, fn) || overlaps(dst, n, post, pn) || overlaps(dst, n, comb, cn))
         throw refusal(r.prefix, "mHC expansion output must be disjoint or exactly the stream");
@@ -195,10 +195,10 @@ inline size_t hc_coeffs(const Refusals& r, CSlice pre, CSlice post, CSlice comb,
     return n;
 }
 
-inline size_t hc_collapse_norm(const Refusals& r, CSlice dst, CSlice stream, CSlice pre, CSlice w, size_t rows, size_t hc, size_t dim, float eps) {
+inline size_t hc_collapse_norm(const Refusals& r, CSlice dst, CSlice stream, CSlice pre, CSlice w, size_t rows, size_t hc, size_t dim, float eps, HcWeights weights) {
     if (!hc || !dim || !std::isfinite(eps) || eps <= 0.0f) throw refusal(r.prefix, "invalid mHC collapse dimensions or epsilon");
     if (!rows) return 0;
-    const size_t n = size_mul(rows, dim), xn = size_mul(rows, size_mul(hc, dim)), pn = size_mul(rows, hc);
+    const size_t n = size_mul(rows, dim), xn = size_mul(rows, size_mul(hc, dim)), pn = size_mul(weights == HcWeights::shared ? 1 : rows, hc);
     held(r, "mHC collapse", {{dst, n}, {stream, xn}, {pre, pn}, {w, dim}});
     if (overlaps(dst, n, stream, xn) || overlaps(dst, n, pre, pn) || overlaps(dst, n, w, dim)) throw refusal(r.prefix, "mHC collapse output must be disjoint from its inputs");
     return n;

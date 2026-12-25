@@ -81,7 +81,7 @@ size_t check_norm_first(Pair& p, size_t heads, size_t dim) {
 // The clamped squared ReLU against the CPU: exact bits on GPU-core backends sharing core/tanh.hpp, or within 12 units of 2^-24 on Vulkan; a NaN passes on both.
 size_t check_clamped_relu_sq(Pair& p, bool exact_bits = false) {
     const float cap = 16.0f;
-    std::vector<float> x = uniform(70001, 93, -80.0f, 80.0f);
+    std::vector<float> x = uniform(70001, 93, -80.0f, 150.0f);   // x / 16 up to 9.4, so tanh's every power of two is taken
     const float edges[] = {0.0f, -0.0f, 1e-30f, -1e-30f, 1e-3f, 16.0f, 160.0f, -160.0f, std::numeric_limits<float>::infinity(), -std::numeric_limits<float>::infinity(),
                            std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::denorm_min()};
     std::copy(std::begin(edges), std::end(edges), x.begin());

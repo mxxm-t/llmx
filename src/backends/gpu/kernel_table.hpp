@@ -17,12 +17,13 @@ namespace {
 
 // The record layouts a repack writes, by the id a buffer records: bytes a row's 256-value superblock, the rows its records group and the name errors give; 0 is the file's Q4_K rows.
 // A further layout adds its id here, its row in kRepackRows, its pack kernel in pack_matrix and its builds' check in rows_launch and tile.
-constexpr uint8_t kLayoutExp80 = gpu_plan::kLayoutExp80, kLayoutExp20 = gpu_plan::kLayoutExp20, kLayoutQ4Pair = gpu_plan::kLayoutQ4Pair;
+constexpr uint8_t kLayoutExp80 = gpu_plan::kLayoutExp80, kLayoutExp20 = gpu_plan::kLayoutExp20, kLayoutQ4Pair = gpu_plan::kLayoutQ4Pair, kLayoutMxfp4Planar4 = gpu_plan::kLayoutMxfp4Planar4;
 constexpr uint8_t kLayoutLt8 = gpu_plan::kLayoutLt8, kCopyBF16 = gpu_plan::kCopyBF16, kCopyQ8T = gpu_plan::kCopyQ8T;  // kCopyBF16 is no layout: F32 rows with a BF16 copy beside them (copy_half)
 inline size_t layout_record(uint8_t id) { return id == kLayoutLt8 ? 148 : 144; }
 inline size_t layout_rows_group(uint8_t id) { return id == kLayoutQ4Pair ? 4 : id == kLayoutLt8 ? 8 : 1; }
-inline const char* layout_name(uint8_t id) { return id == kLayoutQ4Pair ? "q4pair" : id == kLayoutExp20 ? "exp20" : id == kLayoutExp80 ? "exp80" : id == kLayoutLt8 ? "lt8" : "file rows"; }
+inline const char* layout_name(uint8_t id) { return id == kLayoutMxfp4Planar4 ? "mxfp4p" : id == kLayoutQ4Pair ? "q4pair" : id == kLayoutExp20 ? "exp20" : id == kLayoutExp80 ? "exp80" : id == kLayoutLt8 ? "lt8" : "file rows"; }
 inline size_t layout_bytes(uint8_t id, size_t nin, size_t rows) {
+    if (id == kLayoutMxfp4Planar4) return quant::row_bytes(quant::GGML_TYPE_MXFP4, nin, rows);
     const size_t g = layout_rows_group(id);
     return size_mul((rows + g - 1) / g * g, nin / 256 * layout_record(id));
 }
@@ -269,6 +270,7 @@ constexpr gpu_plan::Row kRoutedRows[] = {
     {gpu_plan::Pick::expert_rows, {kQ8T, kAnyT, kAnyT}, {kExp20Row + 1, kExp20G2 + 1, kExp20G4 + 1, kExp20G8 + 1}, gpu_plan::kWave64 | gpu_plan::kDotModule,
      gpu_plan::kInt8, gpu_plan::kInt8, {}, {640, 640}, {2560, 2560}, {1, 1}, {}, {}, gpu_plan::Tier::bits, nullptr, kLayoutExp20},
     {gpu_plan::Pick::expert_rows, {kQ4KT, kQ4KT, kAnyT}, {kQ4PairRow + 1, kQ4PairG2 + 1, kQ4PairG4 + 1, kQ4PairG8 + 1}, gpu_plan::kWave64 | gpu_plan::kDotModule, gpu_plan::kInt8, gpu_plan::kInt8, {}, {2560, 2560}, {1280, 1280}, {2, 2}, {}, {}, gpu_plan::Tier::bits, nullptr, kLayoutQ4Pair},
+    {gpu_plan::Pick::mxfp4_planar_rows, {kMXFP4T, kAnyT, kAnyT}, {kMxfp4pQuadRouted8 + 1, kMxfp4pQuadG2 + 1, kMxfp4pQuadG4 + 1}, gpu_plan::kWave64, gpu_plan::kInt8, gpu_plan::kInt8, {}, {512, gpu_shape::kPlanar4MaxIn}, {}, {1, 2}, {}, {}, gpu_plan::Tier::bits, gpu_plan::mxfp4_quad_width, kLayoutMxfp4Planar4},
 };
 // A one-column Q8_0 product a ring convolution reads runs the convolution in its store, the 16-bit or the 8-bit row build's (conv_in_store).
 constexpr gpu_plan::Row kConvRows[] = {
@@ -339,6 +341,7 @@ constexpr gpu_plan::Row kRepackRows[] = {
      gpu_plan::kWave64 | gpu_plan::kDotModule, gpu_plan::kInt8, gpu_plan::kInt8, {512, 512}, {640, 640}, {2560, 2560}, {10, 10}, {}, {}, gpu_plan::Tier::bits, nullptr, kLayoutExp20, gpu_plan::Budget::twin, 1},
     // Only the pack launches here. Its eight readers must all be available before the layout can change.
     {gpu_plan::Pick::expert_repack, {kQ4KT, kQ4KT, kAnyT}, {kQ4PairPack + 1, kQ4PairStream + 1, kQ4PairTile + 1, kQ4PairMid + 1, kQ4PairRow + 1, kQ4PairG2 + 1, kQ4PairG4 + 1, kQ4PairG8 + 1, kQ4PairUp + 1}, gpu_plan::kWave64 | gpu_plan::kDotModule, gpu_plan::kInt8, gpu_plan::kInt8, {512, 512}, {2560, 2560}, {640, 640}, {10, 10}, {}, {}, gpu_plan::Tier::bits, nullptr, kLayoutQ4Pair, gpu_plan::Budget::twin, 1},
+    {gpu_plan::Pick::mxfp4_planar_repack, {kMXFP4T, kAnyT, kAnyT}, {kPackMXFP4Planar4 + 1, kMxfp4pRoutedTile8 + 1, kMxfp4pRoutedStream32_8 + 1, kMxfp4pRoutedStream16_8 + 1, kMxfp4pRoutedStream8 + 1, kMxfp4pQuadRouted8 + 1, kMxfp4pQuadG2 + 1, kMxfp4pQuadG4 + 1}, gpu_plan::kWave64, gpu_plan::kInt8, gpu_plan::kInt8, {2, ~0ull}, {512, gpu_shape::kPlanar4MaxIn}, {4, ~0ull}, {0, 0}, {}, {}, gpu_plan::Tier::bits, gpu_plan::mxfp4_planar4_whole, kLayoutMxfp4Planar4, gpu_plan::Budget::twin, 1},
 };
 // The step's route by its router's and row gate's types: one row of 256 experts, and in the measured box the same build over BF16 copies a load kept.
 constexpr gpu_plan::Row kRouteRows[] = {
@@ -637,6 +640,7 @@ constexpr gpu_plan::Row kRoutedTileRows[] = {
      gpu_plan::kInt8, gpu_plan::kInt8, {}, {640, 640}, {2560, 2560}, {1, 1}, {}, {}, gpu_plan::Tier::bits, nullptr, kLayoutExp20},
     {gpu_plan::Pick::expert_rows, {kQ4KT, kQ4KT, kAnyT}, {kQ4PairTile + 1, kQ4PairMid + 1, kQ4PairStream + 1}, gpu_plan::kWave64 | gpu_plan::kDotModule, gpu_plan::kInt8, gpu_plan::kInt8, {}, {2560, 2560}, {1280, 1280}, {2, 2}, {}, {}, gpu_plan::Tier::bits, nullptr, kLayoutQ4Pair},
     {gpu_plan::Pick::q51_stream, {kQ51T, kAnyT, kAnyT}, {kRoutedQ51Stream16 + 1}, gpu_plan::kWave64, gpu_plan::kInt8, gpu_plan::kInt8},
+    {gpu_plan::Pick::mxfp4_planar_rows, {kMXFP4T, kAnyT, kAnyT}, {kMxfp4pRoutedTile8 + 1, kMxfp4pRoutedStream32_8 + 1, kMxfp4pRoutedStream16_8 + 1, kMxfp4pRoutedStream8 + 1}, gpu_plan::kWave64, gpu_plan::kInt8, gpu_plan::kInt8, {}, {512, gpu_shape::kPlanar4MaxIn}, {}, {1, 2}, {}, {}, gpu_plan::Tier::bits, nullptr, kLayoutMxfp4Planar4},
 };
 // One table with its op, which a table must be sound to be (gpu_plan::sound).
 template <const auto& Rows, class F>

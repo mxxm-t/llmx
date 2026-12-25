@@ -25,11 +25,7 @@ float tanh_exact(float x) {
     q = 1.0 / 6.0 + r * q;
     q = 0.5 + r * q;
     precise float p = r + (r * r) * q;
-    precise float s = 1.0, b = 0.5;
-    for (int k = m; k != 0; k >>= 1) {
-        if ((k & 1) != 0) s *= b;
-        b *= b;
-    }
+    precise float s = uintBitsToFloat(uint(127 - m) << 23);   // 2^-m, m at most 26
     precise float em1 = s * p + (s - 1.0);
     precise float mag = -em1 / (2.0 + em1);
     return x > 0.0 ? mag : x < 0.0 ? -mag : x;

@@ -1646,9 +1646,9 @@ inline void Model::group_record(ExecContext& ctx, Pass& p, size_t s, size_t laye
     const auto layer_sum = [&](int l, int nl, int part, Part joins) {
         bool fused = false;
         summed([&] {
-            // Before a mixer only a split one is followed by a sum, so an unsplit mixer's entry stays whole.
-            const bool next_sums = part || (nl < end && part_split(plan_.layers[(size_t)nl], Part::mixer));
-            const LayerPlan::Entry* e = next_sums && nl < end && !plan_.partial && !options_.streams ? &plan_.layers[(size_t)nl].entry[part] : nullptr;
+            // Only a split part is followed by a sum, so an unsplit part's entry stays whole.
+            const bool next_sums = nl < end && part_split(plan_.layers[(size_t)nl], part ? Part::ffn : Part::mixer);
+            const LayerPlan::Entry* e = next_sums && !plan_.layers[(size_t)l].partial(joins) && !options_.streams ? &plan_.layers[(size_t)nl].entry[part] : nullptr;
             if (e && e->norm >= 0) {
                 backend::EntryNorm en;
                 en.eps = plan_.entry_eps;
@@ -1674,7 +1674,7 @@ inline void Model::group_record(ExecContext& ctx, Pass& p, size_t s, size_t laye
                 striped = false;
                 return;
             }
-            group_sum(ctx, p, g, x, p.rows, all, plan_.layers[(size_t)l].kind, [&](size_t m) { return home_row(m, (size_t)l); }, l, joins);
+            group_sum(ctx, p, g, x, p.rows, all, plan_.layers[(size_t)l], [&](size_t m) { return home_row(m, (size_t)l); }, l, joins);
         });
         return fused;
     };
@@ -1691,7 +1691,7 @@ inline void Model::group_record(ExecContext& ctx, Pass& p, size_t s, size_t laye
             arch_->mixer(step);
             if (plan_.layers[(size_t)l].cache == Cache::state) save(ctx, p, g + m, l);
         }
-        // A mixer that splits no role ran whole on every member, so there is nothing to sum.
+        // A part that splits no role ran whole on every member, so there is nothing to sum.
         normed = part_split(plan_.layers[(size_t)l], Part::mixer) && layer_sum(l, l, 1, Part::mixer);
         for (size_t m = 0; m < W; ++m) {
             Step step = part(ctx, p, g + m, home_row(m, (size_t)l), plan_.layers[(size_t)l].kind, 0, p.rows, all, l);
@@ -1702,7 +1702,7 @@ inline void Model::group_record(ExecContext& ctx, Pass& p, size_t s, size_t laye
             if (plan_.layers[(size_t)l].ffn_reads_state) state_views(step, p, g + m, l);
             arch_->ffn(step);
         }
-        normed = layer_sum(l, l + 1, 0, Part::ffn);
+        normed = part_split(plan_.layers[(size_t)l], Part::ffn) && layer_sum(l, l + 1, 0, Part::ffn);
     }
     p.layer = end;
     if (end < st.end) return stage_submit(ctx, p, s, g);
@@ -1761,7 +1761,15 @@ inline size_t Model::cut_row(ExecContext& ctx, const Pass& p) const {
     if (plan_.widths.routed && cut <= kRoutedWholeRows) return 0;
     for (const Stage& st : stages_) {
         const backend::Collective& sum = *ctx.collectives[st.device];
-        if (!sum.copies_beside((p.rows - cut) * sum_width(plan_)) || !sum.copies_beside(cut * sum_width(plan_))) return 0;
+        // Both ends of the sums' floats decide, since a sum copies beside from a least size to a greatest: the smaller part's narrowest and the larger part's widest.
+        size_t least = SIZE_MAX, most = 0;
+        for (int l = st.first; l < st.end; ++l)
+            for (const Part part : {Part::mixer, Part::ffn}) {
+                const size_t n = part_width(plan_, plan_.layers[(size_t)l], part);
+                least = std::min(least, n);
+                most = std::max(most, n);
+            }
+        if (!sum.copies_beside(std::min(cut, p.rows - cut) * least) || !sum.copies_beside(std::max(cut, p.rows - cut) * most)) return 0;
     }
     return cut;
 }
@@ -1890,14 +1898,15 @@ inline void Model::cut_record(ExecContext& ctx, Pass& p, size_t s, size_t cut, i
     if (!cut_said_.exchange(true)) core::note("inference: a tensor group cuts a pass of %zu rows in two parts of %zu and %zu rows, each part's sums copied beside the other's work", p.rows, cut, p.rows - cut);
     int sent[2] = {-1, -1};   // per part, the layer whose sum it sent and has not finished
     Part closes[2] = {Part::ffn, Part::ffn};   // per part, the part of that layer the sum closes (Step::joins)
+    size_t sent_w[2] = {wide, wide};
     const auto finish = [&](size_t h) {
         if (sent[h] < 0) return;
         const int l = sent[h];
         sent[h] = -1;
         PassPart& q = parts[h];
         const auto from = std::chrono::steady_clock::now();
-        sum.finish(h, q.base, q.rows, wide);
-        if (plan_.partial) {
+        sum.finish(h, q.base, q.rows, sent_w[h]);
+        if (plan_.layers[(size_t)l].partial(closes[h])) {
             for (size_t m = 0; m < W; ++m) {
                 Step whole = part(ctx, p, g + m, home_row(m, (size_t)l), plan_.layers[(size_t)l].kind, 0, p.rows, all, l);
                 if (keeps_slot(plan_.layers[(size_t)l])) state_views(whole, p, g + m, l);
@@ -1939,19 +1948,23 @@ inline void Model::cut_record(ExecContext& ctx, Pass& p, size_t s, size_t cut, i
                         step.zero = ctx.zeros[g + m].get();
                         arch_->ffn(step);
                     }
-                    // A mixer that splits no role ran whole on every member, so there is nothing to sum.
-                    if (!phase && !part_split(layer, Part::mixer)) continue;
+                    const Part closing = phase ? Part::ffn : Part::mixer;
+                    // A sublayer that splits no role ran whole (or was empty) on every member, so there is nothing to sum.
+                    if (!part_split(layer, closing)) continue;
+                    const size_t sw = part_width(plan_, layer, closing);
+                    const bool joined = layer.partial(closing) != 0;
                     const auto from = std::chrono::steady_clock::now();
                     // The sum is added to the part's residual rows as it crosses, where the plan keeps no partial for a join.
                     std::vector<backend::Slice> x;
-                    for (size_t m = 0; m < W && !plan_.partial; ++m) {
+                    for (size_t m = 0; m < W && !joined; ++m) {
                         x.push_back(slot(ctx, p, g + m, 0));
                         x.back().offset += q.base * plan_.residual;
                     }
-                    sum.send(h, q.base, q.rows, wide, plan_.partial ? nullptr : &x);
+                    sum.send(h, q.base, q.rows, sw, joined ? nullptr : &x);
                     p.sum_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count();
                     sent[h] = l;
-                    closes[h] = phase ? Part::ffn : Part::mixer;
+                    closes[h] = closing;
+                    sent_w[h] = sw;
                 }
         }
     } catch (...) {
@@ -1963,16 +1976,17 @@ inline void Model::cut_record(ExecContext& ctx, Pass& p, size_t s, size_t cut, i
     finish(1);
 }
 
-// Group g's sum after a part: added to each member's residual x[m], or summed in place and joined into x[m] by each member (Architecture::join) where ModelPlan::partial says so.
+// Group g's sum after a part: added to each member's residual x[m], or summed in place and joined into x[m] by each member (Architecture::join) where LayerPlan::partial says so.
 // A pass's layer gives the join its layer and, where the layer keeps a slot, its state views; `joins` is the part whose rows the sum closes (Step::joins).
 template <class Weights>
-inline void Model::group_sum(ExecContext& ctx, size_t g, const std::vector<backend::Slice>& x, size_t rows, backend::RowRuns runs, uint8_t kind, const Weights& w, size_t set, const Pass* p,
+inline void Model::group_sum(ExecContext& ctx, size_t g, const std::vector<backend::Slice>& x, size_t rows, backend::RowRuns runs, const LayerPlan& of, const Weights& w, size_t set, const Pass* p,
                              int layer, Part joins) {
     backend::Collective& sum = *ctx.collectives[g];
-    if (!plan_.partial) return sum.sum_into(x, rows, plan_.residual);
-    sum.sum_in_place(rows, plan_.partial);
+    const size_t wide = part_width(plan_, of, joins);
+    if (!of.partial(joins)) return sum.sum_into(x, rows, wide);
+    sum.sum_in_place(rows, wide);
     for (size_t m = 0; m < width_; ++m) {
-        Step step = part(ctx, g + m, w(m), kind, 0, rows, runs, layer, set);
+        Step step = part(ctx, g + m, w(m), of.kind, 0, rows, runs, layer, set);
         if (p && layer >= 0 && keeps_slot(plan_.layers[(size_t)layer])) state_views(step, *p, g + m, layer);
         step.x = x[m];
         step.width = width_;

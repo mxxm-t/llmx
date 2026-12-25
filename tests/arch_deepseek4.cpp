@@ -1564,9 +1564,9 @@ struct Recorder : backend::CpuBackend {
     }
     size_t candidate_k = 0;
     void hc_expand(backend::Slice dst, backend::CSlice f, backend::CSlice stream, backend::CSlice post, backend::CSlice comb, size_t rows, size_t hc, size_t dim,
-                   backend::CombOrder order = backend::CombOrder::source_dest) override {
+                   backend::CombOrder order = backend::CombOrder::source_dest, backend::HcWeights weights = backend::HcWeights::per_row) override {
         outputs.push_back(take(f, rows * dim));
-        CpuBackend::hc_expand(dst, f, stream, post, comb, rows, hc, dim, order);
+        CpuBackend::hc_expand(dst, f, stream, post, comb, rows, hc, dim, order, weights);
     }
 };
 
@@ -3186,9 +3186,9 @@ struct FailingExpand : backend::CpuBackend {
     FailingExpand() { set_threads(1); }
     int fail_at = 0;
     void hc_expand(backend::Slice dst, backend::CSlice f, backend::CSlice stream, backend::CSlice post, backend::CSlice comb, size_t rows, size_t hc, size_t dim,
-                   backend::CombOrder order = backend::CombOrder::source_dest) override {
+                   backend::CombOrder order = backend::CombOrder::source_dest, backend::HcWeights weights = backend::HcWeights::per_row) override {
         if (fail_at && --fail_at == 0) throw std::runtime_error("injected after a source stage");
-        CpuBackend::hc_expand(dst, f, stream, post, comb, rows, hc, dim, order);
+        CpuBackend::hc_expand(dst, f, stream, post, comb, rows, hc, dim, order, weights);
     }
 };
 

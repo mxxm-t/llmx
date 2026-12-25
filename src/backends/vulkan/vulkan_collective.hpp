@@ -279,7 +279,7 @@ public:
     }
 
     void send(size_t lane, size_t base, size_t rows, size_t width, const std::vector<Slice>* residual) override {
-        const size_t W = members_.size(), at = size_mul(size_mul(base, width), sizeof(float)), bytes = size_mul(size_mul(rows, width), sizeof(float));
+        const size_t W = members_.size(), at = size_mul(size_mul(base, width_), sizeof(float)), bytes = size_mul(size_mul(rows, width), sizeof(float));
         if (lane > 1 || size_add(base, rows) > rows_ || width > width_ || sent_[lane] >= 0 || (residual && residual->size() != W)) throw std::logic_error("backend: a sum of a lane, rows or width its collective was not made for");
         // The members' sums land at finish, so the lane keeps its residual until then.
         held_[lane] = residual ? *residual : std::vector<Slice>{};
@@ -304,8 +304,8 @@ public:
     }
 
     void finish(size_t lane, size_t base, size_t rows, size_t width) override {
-        const size_t W = members_.size(), n = size_mul(rows, width), at = size_mul(base, width);
-        if (lane > 1 || sent_[lane] < 0) throw std::logic_error("backend: a sum finished that was not sent, or of other members");
+        const size_t W = members_.size(), n = size_mul(rows, width), at = size_mul(base, width_);
+        if (lane > 1 || sent_[lane] < 0 || size_add(base, rows) > rows_ || width > width_) throw std::logic_error("backend: a sum finished that was not sent, or of other members");
         const int p = sent_[lane];
         sent_[lane] = -1;
         const std::vector<Slice> kept = std::move(held_[lane]);

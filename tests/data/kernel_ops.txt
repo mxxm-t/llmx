@@ -80,6 +80,8 @@ pick | lt8_repack | rewrites Q4_K into the lt8 layout, 8 rows a record, with the
 pick | bf16_copy | keeps an exact BF16 copy beside F32 router weights
 pick | q8_tile_copy | keeps a 64-row-interleaved Q8_0 tile copy beside marked Q8_0 weights
 pick | expert_repack | packs resident expert weights in place when all readers are available
+pick | mxfp4_planar_repack | in-place 4-row planar MXFP4 weight repack
+pick | mxfp4_planar_rows | 4-row planar MXFP4 routed tile, stream, and quad readers
 pick | expert_rows | reads packed expert weights
 pick | route_bf16 | reads the router's exact BF16 copies
 pick | moe_route_j4 | one row over 256 experts without a row loop
@@ -209,6 +211,7 @@ rule | hc_join_grid | a low rank in whole blocks of 32, the width's up blocks fi
 rule | hc_join_threads | a width of whole blocks of 256 threads, at most 8 values a thread |
 rule | lt8_whole | whole groups of 8 rows and a width that is a multiple of 1024 |
 rule | route_copy_rows | a router of 256 experts or a one-row gate |
+rule | mxfp4_planar4_whole | a width a multiple of 128 from 512 up to 4096 and rows a multiple of 4 |
 rule | down_blocks | outputs in whole blocks of 64 |
 rule | step_blocks | a width in whole blocks of 256 and a feed-forward width in whole blocks of 32 |
 rule | v_blocks | V heads of whole blocks of 32 columns |
@@ -279,6 +282,7 @@ base | Adding, copying and scaling values | adds one buffer to another, copies b
 base | Activation functions and gates | SiLU product, GELU, sigmoid product, scaled SiLU, soft cap, clamped squared ReLU, tanh gates and the join of rows of logits | llmx_silu_mul llmx_gelu llmx_sigmoid_mul llmx_silu_scaled llmx_softcap llmx_clamped_relu_sq llmx_tanh_gate_mix llmx_tanh_gate_add llmx_sigmoid_gate_rows llmx_column_softplus
 base | Norms | RMS norm, layer norm, unit length and norm clipping, for any width | llmx_rms_norm_rows llmx_layer_norm_rows llmx_unit_rows llmx_l2_clip llmx_group_rms_norm llmx_gated_rms_norm
 shape | Norms | the gate before the norm, with a weight a head | llmx_gated_rms_norm_first
+shape | Norms | rows of at most 256 values, on one wave | llmx_layer_norm_rows_wave llmx_gated_rms_norm_first_wave
 shape | Norms | widths of 16 or 32 values a thread | llmx_rms_norm_{16,32} llmx_tanh_norm_16
 base | Rounding activations to integer blocks | a row's values to 16-bit or 8-bit blocks (its twin), which the quantized products read; _major writes them in the prompt tile's order | llmx_twin{16,8}{,_major}
 shape | Rounding activations to integer blocks | the op's own build; it also writes the rounded copy the next product reads, with the bits of `llmx_twin` | llmx_silu_mul_twin{16,8}{,_major} llmx_rms_norm_{16,32}_twin{16,8}{,_major} llmx_tanh_norm_16_twin{16,8} llmx_clamped_relu_sq_twin{16,8}

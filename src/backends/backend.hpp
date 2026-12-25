@@ -968,6 +968,8 @@ inline size_t check_state_views(const StateView* views, size_t n_views, size_t l
 
 // The sign signed_sqrt_gate gives a dot of zero: none, the three-way sign (0 at +0 and -0, a gate of 0.5), or kept, the zero's own sign bit as copysign takes it.
 enum class ZeroSign : uint8_t { none, kept };
+// Whether an mHC op reads each row's own weights (pre, post and comb), or one row's for every row.
+enum class HcWeights : uint8_t { per_row, shared };
 // How hc_expand reads a row's hc x hc mix: comb[source][dest] (deepseek4) or comb[dest][source] (sensenova_loop).
 enum class CombOrder : uint8_t { source_dest, dest_source };
 // The ops some backends lack, which a model's plan names for each part that issues one, so a backend without one refuses the model at load rather than in a pass (Backend::implements).
@@ -1088,7 +1090,7 @@ public:
         (void)e;
         return false;
     }
-    // The same sum from row `base` in two calls, so a cut pass records one part's work between the other's send and finish: in place, or added to residual[m] where send is given `residual`, whose rows are equal on every member.
+    // The same sum from row `base` at the made width in two calls, a cut pass's other part recorded between them: in place, or added to residual[m], equal on every member, where send is given it.
     // `lane` (0 or 1) is the part's, its sums alternate send and finish and the lanes' rows do not overlap; a collective that never copies beside its work (copies_beside) is never cut and may refuse both.
     virtual void send(size_t, size_t, size_t, size_t, const std::vector<Slice>*) { throw std::logic_error("backend: a sum in two calls on a collective whose passes are not cut"); }
     virtual void finish(size_t, size_t, size_t, size_t) { throw std::logic_error("backend: a sum in two calls on a collective whose passes are not cut"); }
@@ -2304,7 +2306,8 @@ public:
     }
 
     // The collapse of hc streams to one dim-wide row, u = sum over k in order of pre[k] X_k, then its RMSNorm with w; dst is disjoint from the inputs.
-    virtual void hc_collapse_norm(Slice /*dst*/, CSlice /*stream*/, CSlice /*pre*/, CSlice /*w*/, size_t /*rows*/, size_t /*hc*/, size_t /*dim*/, float /*eps*/) {
+    virtual void hc_collapse_norm(Slice /*dst*/, CSlice /*stream*/, CSlice /*pre*/, CSlice /*w*/, size_t /*rows*/, size_t /*hc*/, size_t /*dim*/, float /*eps*/,
+                                  HcWeights /*weights*/ = HcWeights::per_row) {
         lacks(Op::hc_collapse_norm);
     }
 
@@ -2317,7 +2320,7 @@ public:
 
     // The expansion of a sublayer's dim-wide output f back to hc streams, X'_k = post[k] f + sum over j in order of comb[j][k] X_j, or comb[k][j] where `order` is dest_source; dst may be the stream exactly, in place.
     virtual void hc_expand(Slice /*dst*/, CSlice /*f*/, CSlice /*stream*/, CSlice /*post*/, CSlice /*comb*/, size_t /*rows*/, size_t /*hc*/, size_t /*dim*/,
-                           CombOrder /*order*/ = CombOrder::source_dest) {
+                           CombOrder /*order*/ = CombOrder::source_dest, HcWeights /*weights*/ = HcWeights::per_row) {
         lacks(Op::hc_expand);
     }
 

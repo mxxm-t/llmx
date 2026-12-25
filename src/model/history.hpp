@@ -1787,7 +1787,7 @@ inline void Model::draft_record(Chain& c, bool read) {
             if (W == 1) return;
             const size_t rows = c.rows[m];
             const backend::RowRun block{rows * B, 1};
-            if (size_t(phase) < plan_.draft_sums) return group_sum(ctx_, d, rows_of(d), rows * B, {&block, 1}, plan_.drafter->kind, [&](size_t g) { return drafter_row(g); });
+            if (size_t(phase) < plan_.draft_sums) return group_sum(ctx_, d, rows_of(d), rows * B, {&block, 1}, *plan_.drafter, [&](size_t g) { return drafter_row(g); });
             const size_t j = m * B + size_t(phase) - plan_.draft_sums;
             ctx_.collectives[o]->sum_in_place(rows, 3 * W);
             for (size_t g = 0; g < W; ++g)

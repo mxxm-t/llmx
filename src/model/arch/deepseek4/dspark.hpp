@@ -150,6 +150,7 @@ inline void DeepSeek41::plan_drafter(const TensorIndex& tensors, ModelPlan& p) c
     p.draft_carried = {{pre_ffn}};
     p.draft_ids = window_ids;
     p.draft_rows_x = collapsed;
+    d.mixer_partial = d.ffn_partial = size_t(c.n_embd);
     p.drafter = std::move(d);
 }
 
@@ -315,6 +316,7 @@ inline void DeepSeek41::plan_dfly2(const TensorIndex& tensors, ModelPlan& p, Lay
     p.draft_h = carry_h;
     p.draft_picks = stages * T;
     p.draft_picks_slot = carry_picks;
+    d.mixer_partial = d.ffn_partial = size_t(c.n_embd);
     p.drafter = std::move(d);
 }
 

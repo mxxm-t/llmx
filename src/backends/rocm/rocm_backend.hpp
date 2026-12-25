@@ -23,9 +23,11 @@ BackendPtr make_rocm_backend(int device, bool diagnostics = false);
 // Opens the HIP runtime, once a process, without a device; RocmUnavailable where there is none.
 void open_rocm_runtime();
 
-// The widest grid, in workgroups along x, of each kernel a ROCm backend launched since the last reading, by name: the witness of how many blocks a persistent kernel ran on.
-std::map<std::string, unsigned> rocm_take_grids(Backend& backend);
+// The widest grid and block of each kernel a ROCm backend launched since the last reading, by name: the witness of how many blocks a persistent kernel ran on and of a short norm's one wave.
+std::map<std::string, GpuGrid> rocm_take_grids(Backend& backend);
 
+// Whether a ROCm backend's decode rows over planar fours take the one-entry reader at every count, the twin the grouped readers' break-even is timed against.
+void rocm_planar_entries_alone(Backend& backend, bool alone);
 // A ROCm backend's grid barriers give up after `timeout` rather than the runtime's 30 s: the tests' deadline for a grid whose blocks are never all resident.
 void rocm_barrier_timeout(Backend& backend, std::chrono::milliseconds timeout);
 // Takes `shared` as the answer of whether another process has queues on the backend's device, in place of the backend's own reading of it, which then stops: the tests' sharing on a device they hold alone.

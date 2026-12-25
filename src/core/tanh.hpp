@@ -18,11 +18,7 @@ inline constexpr float tanh_exact(float x) {
     q = 1.0f / 6.0f + r * q;
     q = 0.5f + r * q;
     const float p = r + (r * r) * q;
-    float s = 1.0f, b = 0.5f;
-    for (int k = m; k; k >>= 1) {
-        if (k & 1) s *= b;
-        b *= b;
-    }
+    const float s = __builtin_bit_cast(float, unsigned(127 - m) << 23);   // 2^-m, m at most 26
     const float em1 = s * p + (s - 1.0f);
     const float mag = -em1 / (2.0f + em1);
     return x > 0.0f ? mag : x < 0.0f ? -mag : x;

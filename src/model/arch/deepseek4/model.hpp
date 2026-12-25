@@ -121,6 +121,8 @@ public:
         for (int l = 0; l < c.n_layer; ++l) {
             const Layer& t = layers_[size_t(l)];
             LayerPlan& layer = p.layers[size_t(l)];
+            // A group sums a sublayer's output, and each member expands the sum into its streams (join).
+            layer.mixer_partial = layer.ffn_partial = size_t(E);
             const std::string pre = "blk." + std::to_string(l) + ".";
             layer.kind = uint8_t((t.ratio ? reads_compressed : 0) | (t.kv_source ? compresses_kv : 0) | (t.index_source ? runs_indexer : 0) |
                                  (t.owns_keys ? owns_index_keys : 0) | (t.candidate_source ? picks_candidates : 0) |
@@ -244,8 +246,6 @@ public:
         }
         p.context_length = size_t(c.context_length);
         p.residual = size_t(R);
-        // A group sums a sublayer's output, and each member expands the sum into its streams (join).
-        p.partial = size_t(E);
         p.slots = slot_widths(c);
         // The pooled rows, the index picks and the candidates stay for later layers, so they are held with the streams and the feed-forward slots.
         p.mixer_slots = {q_lora, query, window_kv, attn, window_ids, group_ids, grouped, engram_rows, engram_keys, engram_value_row, engram_streams, engram_gated,

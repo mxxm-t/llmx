@@ -12,6 +12,8 @@ constexpr unsigned kQuadLanes = 16, kQuadRows = 2;
 constexpr unsigned long long kQuadValues = 8192;
 // A one-column 8-bit MXFP4 row takes the quad rows at k_rows' 32-lane cluster where it has at least 16 blocks, a multiple of four, and at most kQuadValues values.
 constexpr bool quad_rows(unsigned cluster, unsigned long long blocks) { return cluster == 32 && blocks >= 16 && blocks % 4 == 0 && blocks * 32 <= kQuadValues; }
+// The widest input of an MXFP4 expert stack packed in planar fours: its pack stages four file rows in shared memory (kernels/f32.gpu, llmx_pack_mxfp4_planar4).
+constexpr unsigned kPlanar4MaxIn = 4096;
 // The fused step of MXFP4 experts (kernels/int16_moe_step.h, llmx_moe_step_up_mxfp4 and _down_mxfp4): the widest h its gate and up stage, and the picks and feed-forward values its down stages, whose block leaves room for four a compute unit.
 constexpr unsigned kStepMxIn = 5120, kStepMxPicks = 6, kStepMxFf = 2304, kStepMxDownRows = 16;
 // The output rows a block of the fused step's f16 down takes of a one-block row (int16_moe_step.h, LLMX_STEP_DOWN1).

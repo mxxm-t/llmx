@@ -6103,3 +6103,57 @@ Reply tok/s are all users together, the mean of the two rounds; the seconds are 
 - 256 kept save 0.5 s of building on the 0.6B, but the six rounds end only 0.1 s sooner, and two rounds of one level differ by up to 1.4%.
 - The evictions come from more than 64 different runs coming back: with 256 kept they fall from 2052 to 540.
 - 256 execs would hold 512 MiB of device memory in place of 128 (calculated, 2 MiB an exec).
+
+## MXFP4 experts in planar fours on gfx906 (2026-12-25, perf/nemochonk-exact on main e0b9b4593)
+
+The file's MXFP4 row is a chain of 17-byte blocks, 16 nibble bytes and a scale, so a reader shifts every word into place.
+The pack puts four rows' blocks side by side in 272 bytes, 256 nibble bytes and then 16 scales, in the same number of bytes, and every nibble word is aligned (docs/src/backends-gpu.md).
+Every figure is READ from the compiled code of the gfx906 dot module unless it is marked.
+
+| Kernel | Instructions per four-way dot, file rows | Planar fours |
+|---|---:|---:|
+| prompt stream, groups up to 8 rows | 3.69 | 3.36 |
+| prompt stream, up to 16 | 3.25 | 2.67 |
+| prompt stream, up to 32 | 2.87 | 2.55 |
+| prompt tile | 1.95 | 1.91 |
+| one decode row (`llmx_mxfp4_quad_routed8`, `llmx_mxfp4p_quad_routed8`) | 12.3 (197 a step) | 11.5 (184 a step) |
+| two decode rows of one expert (`llmx_mxfp4p_quad_g2`) | | 7.1 (227 a step) |
+| four decode rows of one expert (`llmx_mxfp4p_quad_g4`) | | 5.0 (317 a step) |
+
+- A whole pair of output rows at 768 inputs takes 573 instructions against the file rows' 605 (CALCULATED from the loops).
+  The first planar reader took 631: it worked out a bank and an address for each of the two rows.
+  Banks hold multiples of four rows and a pair starts at an even one, so one bank and one address serve both.
+- The grouped readers load an expert's weights once for all their entries: a step has 4 weight loads at one, two and four entries.
+  Their cost is registers and shared memory: 59 VGPRs and 4608 bytes for one entry, 121 and 9216 for two, 104 and 18432 for four.
+  A SIMD then holds 4 waves of the first and 2 of the other two (CALCULATED), which is the first place to look if many users decode slower.
+- There is no reader for eight entries: main takes its own above 4 entries an expert on average, which 10 picks of 512 experts reach past 200 rows (CALCULATED).
+- None of the readers has scratch or a spilled vector register.
+  In the plain module the stream of 32 rows held 72 bytes of scratch at first, 17 stores a load and 4 loads a block in its hot loop: with 32 entries the compiler left the loop over a load's four blocks rolled, and words indexed by the loop's counter became an array in memory.
+  Picking the words by compares inside a lambda that reads them by reference changed nothing, with the elements named or their values taken: the compiler simplifies that lambda before it inlines it and folds the choice back into one load at a chosen address.
+  Choosing among values already loaded at fixed places keeps them in registers, and the choice folds away where the loop is unrolled.
+  The streams keep scalars in vector lanes inside their loops, 32, 45 and 30 of them for 8, 16 and 32 rows, where the file rows' streams keep 48, 40 and 60.
+- MEASURED (2026-12-26), Nano MXFP4 at int8 on four MI50s at tensor width 4, `llmx serve`, exact numerics, 256 + 128 tokens unless a prompt length is named, two starts a program in mirrored order, median tok/s of main 92ca042bd, of 660f94051 without the pack's mark and of 660f94051:
+
+  | Cell | main | without the pack | with it |
+  |---|---:|---:|---:|
+  | 1 user, prompt | 713.2 | 753.7 | 769.1 |
+  | 1 user, reply | 77.6 | 83.7 | 83.8 |
+  | 2048-token prompt | 827.7 | 871.3 | 877.8 |
+  | 16000-token prompt | 789.3 | 826.1 | 832.3 |
+  | reply after it | 65.6 | 67.6 | 69.9 |
+  | 2 users, one reply | 52.5 | 59.4 | 59.3 |
+  | 4 users, one reply | 39.1 | 44.2 | 44.3 |
+  | 8 users, one reply | 21.4 | 24.4 | 24.4 |
+
+  One program's prompt speed differs by 1.8 to 2.1% between two starts of it, and two programs with the same device code show the same two levels, so a prompt difference of that size over two starts shows nothing.
+  The pack's own share was then MEASURED over six starts a program (2026-12-26, one user, 2048 + 128 tokens, order mirrored three times), tok/s of the slowest, the median and the fastest start: prompt 847.8, 862.0 and 863.0 without it against 854.1, 868.8 and 885.2 with it, reply 82.4, 83.8 and 84.2 against 82.2, 83.9 and 83.9.
+  So the pack reads a prompt about 0.8% faster and leaves the reply level, and the rest of the change is the larger gain.
+  Starts 12 to 18 of the 24, all four programs among them, each had a round whose prompt read 8 to 14% slow, and they count.
+  A start takes 34 s without the pack and 35 with it, files in the page cache.
+- WHERE THE KERNELS STAND decides what else moves, as in Host copies behind work, above.
+  MEASURED on the modules: beside their file-row twins, and with the one-wave norms inside main's norm kernels, the new code moved 302 kernels of the dot module and 135 of the f32 module to other pages.
+  At the end of the file all 1030 kernels of main's dot module keep their page and their instructions, and only 409 offsets to constant tables differ.
+- CUDA builds none of these kernels, since their plan rows ask for a 64-lane wave.
+  READ from a build that still held them, toolkit 12.9 at sm_86, sm_90 and sm_120: the stream of 8 rows spilled 16 bytes on sm_86, at the 64 registers ptxas keeps to there, and nowhere else.
+  The two stores stood before the loop over staged chunks of blocks, one load ran once a chunk and the other after the last, so none stood in the loop that sums.
+  A CUDA port would start from that kernel; the file rows' stream it stands beside spills nothing there.

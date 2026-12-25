@@ -1994,9 +1994,9 @@ public:
         });
     }
 
-    void hc_collapse_norm(Slice dst_s, CSlice stream_s, CSlice pre_s, CSlice w_s, size_t rows, size_t hc, size_t dim, float eps) override {
-        if (!op_checks::hc_collapse_norm(kRefusals, dst_s, stream_s, pre_s, w_s, rows, hc, dim, eps)) return;
-        const size_t width = hc * dim;
+    void hc_collapse_norm(Slice dst_s, CSlice stream_s, CSlice pre_s, CSlice w_s, size_t rows, size_t hc, size_t dim, float eps, HcWeights weights = HcWeights::per_row) override {
+        if (!op_checks::hc_collapse_norm(kRefusals, dst_s, stream_s, pre_s, w_s, rows, hc, dim, eps, weights)) return;
+        const size_t width = hc * dim, own = weights == HcWeights::per_row ? hc : 0;
         float* out = at(dst_s);
         const float* x = at(stream_s);
         const float* pre = at(pre_s);
@@ -2004,7 +2004,7 @@ public:
         spread(rows, [&](size_t r) {
             float* u = out + r * dim;
             const float* xr = x + r * width;
-            const float* p = pre + r * hc;
+            const float* p = pre + r * own;
             for (size_t d = 0; d < dim; ++d) {
                 float sum = p[0] * xr[d];
                 for (size_t k = 1; k < hc; ++k) sum = std::fma(p[k], xr[k * dim + d], sum);
@@ -2015,9 +2015,9 @@ public:
     }
 
     void hc_expand(Slice dst_s, CSlice f_s, CSlice stream_s, CSlice post_s, CSlice comb_s, size_t rows, size_t hc, size_t dim,
-                   CombOrder order = CombOrder::source_dest) override {
-        if (!op_checks::hc_expand(kRefusals, dst_s, f_s, stream_s, post_s, comb_s, rows, hc, dim)) return;
-        const size_t width = hc * dim;
+                   CombOrder order = CombOrder::source_dest, HcWeights weights = HcWeights::per_row) override {
+        if (!op_checks::hc_expand(kRefusals, dst_s, f_s, stream_s, post_s, comb_s, rows, hc, dim, weights)) return;
+        const size_t width = hc * dim, own = weights == HcWeights::per_row ? hc : 0;
         float* out = at(dst_s);
         const float* f = at(f_s);
         const float* x = at(stream_s);
@@ -2029,12 +2029,12 @@ public:
             thread_local std::vector<float> row;
             row.resize(width);
             const float* xr = x + r * width;
-            const float* c = comb + r * hc * hc;
+            const float* c = comb + r * own * hc;
             for (size_t k = 0; k < hc; ++k)
                 for (size_t d = 0; d < dim; ++d) {
                     float sum = c[k * ks] * xr[d];
                     for (size_t j = 1; j < hc; ++j) sum = std::fma(c[j * js + k * ks], xr[j * dim + d], sum);
-                    row[k * dim + d] = std::fma(post[r * hc + k], f[r * dim + d], sum);
+                    row[k * dim + d] = std::fma(post[r * own + k], f[r * dim + d], sum);
                 }
             std::copy(row.begin(), row.end(), out + r * width);
         });
@@ -4128,7 +4128,7 @@ private:
             const std::vector<Slice> kept = std::move(held_[lane]);
             held_[lane].clear();
             const std::vector<Slice>* residual = kept.empty() ? nullptr : &kept;
-            const size_t n = size_mul(rows, width), first = size_mul(base, width);
+            const size_t n = size_mul(rows, width), first = size_mul(base, width_);
             std::vector<float*> x;
             if (residual) {
                 if (residual->size() != partials_.size()) throw std::logic_error("backend: a sum of other members than its collective was made for");

@@ -1666,12 +1666,12 @@ public:
         dispatch(K_HC_COEFFS, {bind(pre), bind(post), bind(comb), bind(mixes), bind(stream), bind(scale), bind(base)}, &pc, sizeof(pc), u32(rows));
     }
 
-    void hc_collapse_norm(Slice dst, CSlice stream, CSlice pre, CSlice w, size_t rows, size_t hc, size_t dim, float eps) override {
-        const size_t dn = op_checks::hc_collapse_norm(kRefusals, dst, stream, pre, w, rows, hc, dim, eps);
+    void hc_collapse_norm(Slice dst, CSlice stream, CSlice pre, CSlice w, size_t rows, size_t hc, size_t dim, float eps, HcWeights weights = HcWeights::per_row) override {
+        const size_t dn = op_checks::hc_collapse_norm(kRefusals, dst, stream, pre, w, rows, hc, dim, eps, weights);
         if (!dn) return;
         // The output's twin beside it, as rms_norm_rows writes it, where its rows are whole blocks (shaders/hc_collapse_norm.comp).
         const bool quant = dim % 32 == 0;
-        const struct { uint32_t rows, hc, dim; float eps; uint32_t quant, n; } pc{u32(rows), u32(hc), u32(dim), eps, quant ? 1u : 0u, u32(dn)};
+        const struct { uint32_t rows, hc, dim; float eps; uint32_t quant, n, own; } pc{u32(rows), u32(hc), u32(dim), eps, quant ? 1u : 0u, u32(dn), weights == HcWeights::per_row ? u32(hc) : 0u};
         const size_t slot = quant ? take_twin(dn) : 0;
         dispatch(K_HC_COLLAPSE_NORM, {bind(dst), bind(stream), bind(pre), bind(w), quant ? twin_binding(slot) : bind(dst)}, &pc, sizeof(pc), u32(rows), 1,
                  quant ? twin_variant() : 0, {dn, 0, 0, 0, dn});
@@ -1679,13 +1679,13 @@ public:
     }
 
     void hc_expand(Slice dst, CSlice f, CSlice stream, CSlice post, CSlice comb, size_t rows, size_t hc, size_t dim,
-                   CombOrder order = CombOrder::source_dest) override {
+                   CombOrder order = CombOrder::source_dest, HcWeights weights = HcWeights::per_row) override {
         if (hc > 16) throw std::runtime_error("vulkan: invalid mHC expansion dimensions");
-        const size_t n = op_checks::hc_expand(kRefusals, dst, f, stream, post, comb, rows, hc, dim);
+        const size_t n = op_checks::hc_expand(kRefusals, dst, f, stream, post, comb, rows, hc, dim, weights);
         if (!n) return;
         const size_t lanes = size_mul(rows, dim);
         const uint32_t js = order == CombOrder::source_dest ? u32(hc) : 1u, ks = order == CombOrder::source_dest ? 1u : u32(hc);
-        const struct { uint32_t rows, hc, dim, n, js, ks; } pc{u32(rows), u32(hc), u32(dim), u32(lanes), js, ks};
+        const struct { uint32_t rows, hc, dim, n, js, ks, own; } pc{u32(rows), u32(hc), u32(dim), u32(lanes), js, ks, weights == HcWeights::per_row ? u32(hc) : 0u};
         dispatch(K_HC_EXPAND, {bind(dst), bind(f), bind(stream), bind(post), bind(comb)}, &pc, sizeof(pc), groups(lanes, 256));
     }
 

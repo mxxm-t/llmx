@@ -3279,6 +3279,18 @@ private:
             for (size_t l = 0; l < n_layer; ++l)
                 for (const Role& role : plan_.layers[l].roles) member_home_[m - 1][l][role.id] = resolve(role, device_of(role.part, l), m);
         }
+        // A resident layer's stacks that a role offers alone, on each member of its group; a streamed layer's slots take other experts, so it offers none.
+        const auto offer_alone = [&](const Role& role, const Weight& weight, size_t d) {
+            if (role.kind != RoleKind::experts || !role.repack || !weight.data || weight.first || weight.pitch) return;
+            ++repacked[d].first;
+            repacked[d].second += devices_[d]->b->repack_experts(weight.operand(), {}, weight.nin, weight.nout, size_t(role.experts), 0);
+        };
+        for (size_t m = 0; m < width_; ++m)
+            for (size_t l = 0; l < n_layer; ++l)
+                for (const Role& role : plan_.layers[l].roles)
+                    if (stream_device_[l] < 0) offer_alone(role, (m ? member_home_[m - 1][l] : home_[l])[role.id], device_of(role.part, l) + m);
+        for (size_t m = 0; plan_.drafter && m < draft_members(); ++m)
+            for (const Role& role : plan_.drafter->roles) offer_alone(role, (m ? member_drafter_[m - 1] : drafter_)[role.id], (size_t)drafter_device(role) + m);
         for (size_t d = 0; d < n_devices; ++d) {
             auto& asks = repack_asks[d];
             std::stable_sort(asks.begin(), asks.end(), [](const RepackAsk& a, const RepackAsk& b) { return a.extra < b.extra; });
@@ -3492,7 +3504,7 @@ private:
     void group_prepare(Pass& p, size_t s);
     void group_record(ExecContext& ctx, Pass& p, size_t s, size_t layers);
     template <class Weights>
-    void group_sum(ExecContext& ctx, size_t g, const std::vector<backend::Slice>& x, size_t rows, backend::RowRuns runs, uint8_t kind, const Weights& w, size_t set = 0, const Pass* p = nullptr,
+    void group_sum(ExecContext& ctx, size_t g, const std::vector<backend::Slice>& x, size_t rows, backend::RowRuns runs, const LayerPlan& of, const Weights& w, size_t set = 0, const Pass* p = nullptr,
                    int layer = -1, Part joins = Part::ffn);
     // The fewest rows of a prompt pass a tensor group cuts in two parts (cut_row), measured on a 2x2 group (docs/STATUS.md, perf/ts-copy-queue).
     static constexpr size_t kCutRows = 128;
@@ -3504,9 +3516,9 @@ private:
     Step narrow(const Pass& p, Step s, PassPart& q, size_t m, int l) const;
     void cut_record(ExecContext& ctx, Pass& p, size_t s, size_t cut, int end);
     template <class Weights>
-    void group_sum(ExecContext& ctx, const Pass& p, size_t g, const std::vector<backend::Slice>& x, size_t rows, backend::RowRuns runs, uint8_t kind, const Weights& w, int layer = -1,
+    void group_sum(ExecContext& ctx, const Pass& p, size_t g, const std::vector<backend::Slice>& x, size_t rows, backend::RowRuns runs, const LayerPlan& of, const Weights& w, int layer = -1,
                    Part joins = Part::ffn) {
-        group_sum(ctx, g, x, rows, runs, kind, w, p.scratch, &p, layer, joins);
+        group_sum(ctx, g, x, rows, runs, of, w, p.scratch, &p, layer, joins);
     }
     void stage_submit(ExecContext& ctx, Pass& p, size_t s, size_t cur);
     void stage_commit(Pass& p, size_t s);

@@ -177,6 +177,7 @@ static size_t check_collective() {
                     require(std::memcmp(want[m].data(), sum->partial(m).buffer->host_ptr(), n * sizeof(float)) == 0, "a lane's narrower sum did not start at its own rows");
                 count += k * W;
             }
+            count += group_sums::latent_join(members, uint32_t(W) * 977u, [](bool ok, const std::string& what) { require(ok, what.c_str()); });
             auto refused = [&](const std::function<void()>& f) {
                 try { f(); } catch (const std::exception&) { return true; }
                 return false;

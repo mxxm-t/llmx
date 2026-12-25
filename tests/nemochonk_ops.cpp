@@ -235,6 +235,35 @@ void check_clamped_relu_sq(std::mt19937& g) {
     require(same_bits(download(cpu, *b, x.size()), got), "the clamped squared relu in place differs");
 }
 
+// tanh_exact's 2^-m comes from the exponent's bits; every m from 0 to 26 gives the bits of the same tanh with the power multiplied up by squaring.
+void check_tanh_powers() {
+    const auto squared = [](float x) {
+        const float ax = std::fabs(x), y = -2.0f * ax;
+        const int m = int(-y * 1.44269504f + 0.5f);
+        const float r = (y + float(m) * 0.693145751953125f) + float(m) * 1.428606765330187e-06f;
+        float q = 1.0f / 40320.0f;
+        for (float c : {1.0f / 5040.0f, 1.0f / 720.0f, 1.0f / 120.0f, 1.0f / 24.0f, 1.0f / 6.0f, 0.5f}) q = c + r * q;
+        const float p = r + (r * r) * q;
+        float s = 1.0f, b = 0.5f;
+        for (int k = m; k; k >>= 1) {
+            if (k & 1) s *= b;
+            b *= b;
+        }
+        const float em1 = s * p + (s - 1.0f), mag = -em1 / (2.0f + em1);
+        return std::pair<float, int>{x > 0.0f ? mag : -mag, m};
+    };
+    std::vector<size_t> seen(27);
+    for (int i = 1; i < 91000; ++i)
+        for (const float x : {float(i) * 1e-4f, float(i) * -1e-4f}) {
+            const auto [want, m] = squared(x);
+            const float got = tanh_exact(x);
+            require(m >= 0 && m <= 26, "tanh_exact takes a power past 26 at " + std::to_string(x));
+            require(std::memcmp(&got, &want, sizeof(float)) == 0, "tanh_exact differs from the squared power's bits at " + std::to_string(x));
+            ++seen[size_t(m)];
+        }
+    for (size_t m = 0; m < seen.size(); ++m) require(seen[m] > 0, "no value took the power " + std::to_string(m));
+}
+
 // The wide residual's fixed weights through the mHC ops: read sum_s r_s x_s then RMSNorm, write x'_i = sum_j m[i][j] x_j + w_i u, the per-row weights repeated from a layer's tensors at an offset.
 // Bound: 16 units of the magnitude.
 void check_streams(std::mt19937& g) {
@@ -322,6 +351,7 @@ int main() {
         check_delta_product(g);
         check_gate_first(g);
         check_clamped_relu_sq(g);
+        check_tanh_powers();
         check_streams(g);
         check_logit_bias_route(g);
     } catch (const std::exception& e) {

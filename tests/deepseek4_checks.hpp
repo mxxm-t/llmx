@@ -74,6 +74,54 @@ size_t meet(const Exact& exact, const char* op, const std::vector<float>& a, con
     return infinities ? within_rel(a, b, rel, what) : close(a, b, rel, what.c_str());
 }
 
+// One row's weights read for every row (HcWeights::shared) give the bits of the same weights repeated a row, on both backends, and a call for a weight row each refuses the one row.
+size_t check_shared_weights(Pair& p) {
+    size_t values = 0;
+    using backend::CombOrder;
+    using backend::HcWeights;
+    const float eps = 1e-6f;
+    for (const auto& [hc, dim] : {std::pair<size_t, size_t>{3, 40}, {3, 3072}, {4, 256}, {4, 5120}})
+        for (const size_t rows : {1, 2, 9}) {
+            const std::vector<float> pre = uniform(hc, 31), post = uniform(hc, 32), comb = uniform(hc * hc, 33);
+            const auto repeated = [&](const std::vector<float>& row) {
+                std::vector<float> out;
+                for (size_t r = 0; r < rows; ++r) out.insert(out.end(), row.begin(), row.end());
+                return out;
+            };
+            Pair::In x = held(p, uniform(rows * hc * dim, 34, -1.5f, 1.5f)), f = held(p, uniform(rows * dim, 35)), w = held(p, uniform(dim, 36, 0.5f, 1.5f));
+            Pair::In p1 = held(p, pre), q1 = held(p, post), c1 = held(p, comb), pn = held(p, repeated(pre)), qn = held(p, repeated(post)), cn = held(p, repeated(comb));
+            Pair::Out a = p.out(rows * dim), b = p.out(rows * dim);
+            p.cpu.hc_collapse_norm(a.cs(), x.cs(), pn.cs(), w.cs(), rows, hc, dim, eps);
+            p.dev.hc_collapse_norm(a.vs(), x.vs(), pn.vs(), w.vs(), rows, hc, dim, eps);
+            p.cpu.hc_collapse_norm(b.cs(), x.cs(), p1.cs(), w.cs(), rows, hc, dim, eps, HcWeights::shared);
+            p.dev.hc_collapse_norm(b.vs(), x.vs(), p1.vs(), w.vs(), rows, hc, dim, eps, HcWeights::shared);
+            const auto each = p.results(a), one = p.results(b);
+            values += same(one.first, each.first, "hc_collapse_norm's shared weights on the CPU differ from a row's own");
+            values += same(one.second, each.second, "hc_collapse_norm's shared weights on the device differ from a row's own");
+            for (const CombOrder order : {CombOrder::source_dest, CombOrder::dest_source}) {
+                Pair::Out c = p.out(rows * hc * dim), d = p.out(rows * hc * dim);
+                p.cpu.hc_expand(c.cs(), f.cs(), x.cs(), qn.cs(), cn.cs(), rows, hc, dim, order);
+                p.dev.hc_expand(c.vs(), f.vs(), x.vs(), qn.vs(), cn.vs(), rows, hc, dim, order);
+                p.cpu.hc_expand(d.cs(), f.cs(), x.cs(), q1.cs(), c1.cs(), rows, hc, dim, order, HcWeights::shared);
+                p.dev.hc_expand(d.vs(), f.vs(), x.vs(), q1.vs(), c1.vs(), rows, hc, dim, order, HcWeights::shared);
+                const auto wide = p.results(c), narrow = p.results(d);
+                values += same(narrow.first, wide.first, "hc_expand's shared weights on the CPU differ from a row's own");
+                values += same(narrow.second, wide.second, "hc_expand's shared weights on the device differ from a row's own");
+            }
+            if (rows == 1) continue;
+            const auto refused = [](const std::function<void()>& call) {
+                try { call(); } catch (const std::exception&) { return true; }
+                return false;
+            };
+            Pair::Out e = p.out(rows * hc * dim);
+            require(refused([&] { p.cpu.hc_collapse_norm(b.cs(), x.cs(), p1.cs(), w.cs(), rows, hc, dim, eps); }) && refused([&] { p.dev.hc_collapse_norm(b.vs(), x.vs(), p1.vs(), w.vs(), rows, hc, dim, eps); }),
+                    "hc_collapse_norm took one row's weights for a row each");
+            require(refused([&] { p.cpu.hc_expand(e.cs(), f.cs(), x.cs(), q1.cs(), c1.cs(), rows, hc, dim); }) && refused([&] { p.dev.hc_expand(e.vs(), f.vs(), x.vs(), q1.vs(), c1.vs(), rows, hc, dim); }),
+                    "hc_expand took one row's weights for a row each");
+        }
+    return values;
+}
+
 size_t check_mhc(Pair& p, const Exact& exact) {
     size_t values = 0;
     // hc 16 gives a comb entry to each of a block's 256 lanes.
@@ -1044,7 +1092,7 @@ size_t check_sparse_implicit(Pair& p, const Exact& exact) {
 
 // Every DeepSeek-V4.1 op against the CPU, the ops named in `exact` bit for bit; a device whose backend does not implement the format op is reported and passed over.
 size_t check_ops(Pair& p, const Exact& exact = {}) {
-    size_t values = check_mhc(p, exact);
+    size_t values = check_mhc(p, exact) + check_shared_weights(p);
     if (p.dev.implements(backend::Op::model_format_qdq) && p.dev.implements(backend::Op::model_format_pack))
         values += check_formats(p) + check_packed(p);
     else

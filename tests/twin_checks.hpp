@@ -311,6 +311,13 @@ inline const std::vector<FastPath>& fast_paths() {
         {Op::moe_down, 11, {c(Q8, Q8, A, 1, 512, 2048, 8), c(Q8, Q8, A, 39, 320, 2048, 10)}, {c(Q8, Q8, A, 1, 512, 2048, 8, I8), c(Q8, Q8, A, 1, 640, 2048, 8), c(Q8, Q8, A, 1, 512, 2048, 11)}, "llmx_moe_step_down_q8_0_walk1", "no-spill-gfx906-dot"},
         {Op::routed_tile, 4, {c(Q51, A, A, 256, 512, 128, 2, I8), c(Q51, A, A, 512, 256, 128, 1, I8)},
          {c(Q51, A, A, 256, 512, 128, 2), c(Q4K, A, A, 256, 512, 128, 2, I8)}, "llmx_q5_1_routed_stream16", ""},
+        {Op::repack, 6, {c(MX, A, A, 16, 768, 640, 0, I8, gpu_plan::kLayoutMxfp4Planar4), c(MX, A, A, 16, 1024, 768, 0, I8, gpu_plan::kLayoutMxfp4Planar4)},
+         {c(MX, A, A, 1, 768, 640, 0, I8, gpu_plan::kLayoutMxfp4Planar4), c(MX, A, A, 16, 768, 642, 0, I8, gpu_plan::kLayoutMxfp4Planar4), c(MX, A, A, 16, 768, 640, 4, I8, gpu_plan::kLayoutMxfp4Planar4), c(MX, A, A, 16, 768, 640, 0, 0, gpu_plan::kLayoutMxfp4Planar4)}, "", ""},
+        {Op::routed_rows, 12, {c(MX, A, A, 8, 768, 640, 1, I8, gpu_plan::kLayoutMxfp4Planar4), c(MX, A, A, 8, 1024, 768, 2, I8, gpu_plan::kLayoutMxfp4Planar4)},
+         {c(MX, A, A, 8, 576, 640, 1, I8, gpu_plan::kLayoutMxfp4Planar4), c(MX, A, A, 8, 768, 640, 1, 0, gpu_plan::kLayoutMxfp4Planar4)}, "llmx_mxfp4p_quad_routed8 llmx_mxfp4p_quad_g2 llmx_mxfp4p_quad_g4", "no-spill-gfx906-dot"},
+        {Op::routed_tile, 5, {c(MX, A, A, 512, 768, 640, 1, I8, gpu_plan::kLayoutMxfp4Planar4), c(MX, A, A, 512, 1024, 768, 2, I8, gpu_plan::kLayoutMxfp4Planar4)},
+         {c(MX, A, A, 512, 768, 640, 1, 0, gpu_plan::kLayoutMxfp4Planar4), c(MX, A, A, 512, 768, 640, 3, I8, gpu_plan::kLayoutMxfp4Planar4)},
+         "llmx_mxfp4p_routed_tile8 llmx_mxfp4p_routed_stream32_8 llmx_mxfp4p_routed_stream16_8 llmx_mxfp4p_routed_stream8", "no-vector-spill"},
     };
     return rows;
 }

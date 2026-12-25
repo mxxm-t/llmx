@@ -110,6 +110,7 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 | `llmx_exp80_pack`<br>`llmx_exp80_stream`<br>`llmx_exp80_tile`<br>`llmx_exp80_glu`<br>`llmx_exp80_g2`<br>`llmx_exp80_g4`<br>`llmx_exp80_g8`<br>`llmx_exp80_up` | packs resident expert weights in place when all readers are available | Q8_0 weights, at --dtype int8, experts per stack 512, matrix width 2560, rows per expert 640, experts selected per token 10 | exact | gfx906 |
 | `llmx_exp20_pack`<br>`llmx_exp20_row`<br>`llmx_exp20_g2`<br>`llmx_exp20_g4`<br>`llmx_exp20_g8`<br>`llmx_exp20_stream`<br>`llmx_exp20_tile`<br>`llmx_exp20_down` | packs resident expert weights in place when all readers are available | Q8_0 weights, at --dtype int8, experts per stack 512, matrix width 640, rows per expert 2560, experts selected per token 10 | exact | gfx906 |
 | `llmx_q4pair_pack`<br>`llmx_q4pair_stream`<br>`llmx_q4pair_tile`<br>`llmx_q4pair_mid`<br>`llmx_q4pair_row`<br>`llmx_q4pair_g2`<br>`llmx_q4pair_g4`<br>`llmx_q4pair_g8`<br>`llmx_q4pair_up` | packs resident expert weights in place when all readers are available | Q4_K weights, at --dtype int8, experts per stack 512, matrix width 2560, rows per expert 640, experts selected per token 10 | exact | gfx906 |
+| `llmx_pack_mxfp4_planar4`<br>`llmx_mxfp4p_routed_tile8`<br>`llmx_mxfp4p_routed_stream32_8`<br>`llmx_mxfp4p_routed_stream16_8`<br>`llmx_mxfp4p_routed_stream8`<br>`llmx_mxfp4p_quad_routed8`<br>`llmx_mxfp4p_quad_g2`<br>`llmx_mxfp4p_quad_g4` | in-place 4-row planar MXFP4 weight repack | MXFP4 weights, at --dtype int8, matrix rows from 2, matrix width 512 to 4096, rows per expert from 4, experts selected per token 0, a width a multiple of 128 from 512 up to 4096 and rows a multiple of 4 | exact | AMD gfx9 |
 
 ### MoE step: router scores and the shared expert's gate (`moe_route`)
 
@@ -247,6 +248,7 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 | `llmx_exp80_g2`<br>`llmx_exp80_g4`<br>`llmx_exp80_g8` | reads packed expert weights | Q8_0 weights, at --dtype int8, input width 2560, output width 1280, projections 2, paired experts in the exp80 layout | exact | gfx906 |
 | `llmx_exp20_row`<br>`llmx_exp20_g2`<br>`llmx_exp20_g4`<br>`llmx_exp20_g8` | reads packed expert weights | Q8_0 weights, at --dtype int8, input width 640, output width 2560, projections 1, expert down weights in the exp20 layout | exact | gfx906 |
 | `llmx_q4pair_row`<br>`llmx_q4pair_g2`<br>`llmx_q4pair_g4`<br>`llmx_q4pair_g8` | reads packed expert weights | Q4_K weights, at --dtype int8, input width 2560, output width 1280, projections 2, paired experts in the four-row Q4_K layout | exact | gfx906 |
+| `llmx_mxfp4p_quad_routed8`<br>`llmx_mxfp4p_quad_g2`<br>`llmx_mxfp4p_quad_g4` | 4-row planar MXFP4 routed tile, stream, and quad readers | MXFP4 weights, at --dtype int8, input width 512 to 4096, projections 1 to 2, at least 16 blocks, a multiple of four, and at most 8192 values, weights in planar fours | exact | AMD gfx9 |
 
 ### Scoring key groups for indexed attention's pick (`kv_scores`)
 
@@ -329,6 +331,7 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 | `llmx_exp20_tile`<br>`llmx_exp20_stream` | reads packed expert weights | Q8_0 weights, at --dtype int8, input width 640, output width 2560, projections 1, expert down weights in the exp20 layout | exact | gfx906 |
 | `llmx_q4pair_tile`<br>`llmx_q4pair_mid`<br>`llmx_q4pair_stream` | reads packed expert weights | Q4_K weights, at --dtype int8, input width 2560, output width 1280, projections 2, paired experts in the four-row Q4_K layout | exact | gfx906 |
 | `llmx_q5_1_routed_stream16` | the INT8 Q5_1 expert groups of up to sixteen prompt entries in one stream on gfx906 | Q5_1 weights, at --dtype int8 | exact | gfx906 |
+| `llmx_mxfp4p_routed_tile8`<br>`llmx_mxfp4p_routed_stream32_8`<br>`llmx_mxfp4p_routed_stream16_8`<br>`llmx_mxfp4p_routed_stream8` | 4-row planar MXFP4 routed tile, stream, and quad readers | MXFP4 weights, at --dtype int8, input width 512 to 4096, projections 1 to 2, weights in planar fours | exact | AMD gfx9 |
 
 ### Q8_0 matrix product of one decode row whose result a ring convolution reads (`conv_rows`)
 
@@ -619,6 +622,7 @@ An op's own kernel is the one it cannot do without, and a shape the only kernel 
 |---|---|---|---|
 | `llmx_rms_norm_rows`<br>`llmx_layer_norm_rows`<br>`llmx_unit_rows`<br>`llmx_l2_clip`<br>`llmx_group_rms_norm`<br>`llmx_gated_rms_norm` | own | RMS norm, layer norm, unit length and norm clipping, for any width | all |
 | `llmx_gated_rms_norm_first` | shape | the gate before the norm, with a weight a head | all |
+| `llmx_layer_norm_rows_wave`<br>`llmx_gated_rms_norm_first_wave` | shape | rows of at most 256 values, on one wave | all |
 | `llmx_rms_norm_{16,32}`<br>`llmx_tanh_norm_16` | shape | widths of 16 or 32 values a thread | all |
 
 ### Rounding activations to integer blocks

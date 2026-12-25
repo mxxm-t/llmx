@@ -386,8 +386,8 @@ public:
 
     // The lane's rows summed in place or added to residual[m], beside the members' streams where its pick is a kernel form on the fast path, else on them at once; the kernel reads float4 units from `base`.
     void send(size_t lane, size_t base, size_t rows, size_t width, const std::vector<Slice>* residual) override {
-        const size_t W = members_.size(), n = size_mul(rows, width), from = size_mul(base, width);
-        if (lane > 1 || size_add(base, rows) > rows_ || width != width_ || lane_sent_[lane] || from % 4 || (residual && residual->size() != W))
+        const size_t W = members_.size(), n = size_mul(rows, width), from = size_mul(base, width_);
+        if (lane > 1 || size_add(base, rows) > rows_ || width > width_ || lane_sent_[lane] || from % 4 || (residual && residual->size() != W))
             throw std::logic_error("backend: a sum of a lane, rows or width its collective was not made for");
         std::vector<Slice> own;
         for (size_t m = 0; m < W; ++m) own.push_back(residual ? (*residual)[m] : Slice{partial_[m].get(), from});
@@ -403,7 +403,7 @@ public:
     // Each member's stream waits for the lane's sum on its device, which send already added to the residual where it was given one.
     void finish(size_t lane, size_t base, size_t rows, size_t width) override {
         const size_t W = members_.size();
-        if (lane > 1 || !lane_sent_[lane] || size_add(base, rows) > rows_ || width != width_) throw std::logic_error("backend: a sum finished that was not sent, or of other members");
+        if (lane > 1 || !lane_sent_[lane] || size_add(base, rows) > rows_ || width > width_) throw std::logic_error("backend: a sum finished that was not sent, or of other members");
         lane_sent_[lane] = false;
         for (size_t m = 0; m < W; ++m) {
             GpuBackend<Api>& b = *members_[m];

@@ -255,6 +255,23 @@ void plans_fixtures() {
             const size_t width = covered.slots[infer::nemochonk::index_scores];
             require(width == std::max(positions, size_t(c.top_k)), name + ": " + std::to_string(width) + " index scores a row where the tables cover " + std::to_string(positions) + " positions");
         }
+        // A group sums each part's own floats, the latent only after a routed feed-forward part, and refuses a width where a part that joins its rows after the sum splits no role.
+        size_t widest = 0;
+        for (size_t l = 0; l < p.layers.size(); ++l) {
+            const bool routed = c.layers[l].ffn == infer::nemochonk::Ffn::moe;
+            require(p.layers[l].mixer_partial == size_t(c.n_embd) && p.layers[l].ffn_partial == size_t(c.n_embd) + (routed ? size_t(c.latent) : 0), name + ": layer " + std::to_string(l) + "'s partial rows");
+            widest = std::max(widest, p.layers[l].ffn_partial);
+            for (const infer::Part part : {infer::Part::mixer, infer::Part::ffn}) {
+                infer::ModelPlan whole = p;
+                bool any = false;
+                for (infer::Role& role : whole.layers[l].roles)
+                    if (role.part == part) role.shard = {}, any = true;
+                const std::string why = refusal([&] { infer::shard::check_plan(whole, views, 2); });
+                const std::string want = "inference: a tensor width of 2 needs layer " + std::to_string(l) + " to split a role of its " + (part == infer::Part::mixer ? "mixer" : "feed-forward part");
+                require(why == (any ? want : ""), name + ": a whole part of layer " + std::to_string(l) + " at width 2 gave \"" + why + "\"");
+            }
+        }
+        require(infer::sum_width(p) == (infer::embedding_split(p) ? p.residual : widest), name + ": the group's widest sum is not its widest part's");
         std::set<std::string> seen;
         for (const infer::Role& role : p.pass) {
             require(infer::role_fits(role, views[index.at(role.name)].shape, quant::GGML_TYPE_F32), name + ": pass role does not fit " + role.name);

@@ -626,6 +626,29 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   The change touches no device code and no CPU kernel, so no device gate or timing round runs; the Flash file's HF gate is the table above.
   The change lands by fast-forward.
 
+### Mistral 5 Nano faster with the same bits (2026-12-25, branch perf/nemochonk-exact-squash on train 92ca042bd)
+
+- **Goal:** the parts of AGY's branch feat/v12-unified that keep every bit, on by default: Mistral 5 Nano on two and four MI50s replies and reads faster, and DeepSeek-V4.1 gains where it shares them.
+- **Done:** a tensor group sums only the floats a part wrote (`LayerPlan::partial`) and nothing after a feed-forward part that splits no role, and `shard::check_plan` refuses a width over a part that would lose its rows so.
+  The latent is raised straight into the summed shared expert, one row's projections write the delta product's raw row, `hc_collapse_norm` and `hc_expand` read one weight row for every row (`HcWeights::shared`), and `tanh_exact` takes 2^-m from its exponent.
+  At int8 a resident layer's MXFP4 expert stacks that no fused step reads are packed in planar fours (`docs/src/backends-gpu.md`), and layer norms and gate-first norms of at most 256 values run on one wave.
+  Decode rows from the file rows' break-even on (16 rows at 10 of 512 experts) read an expert once for up to four of them, as main groups file rows.
+  The new kernels stand last in their files, so main's keep their code pages (docs/DEVICE-TUNING.md, MXFP4 experts in planar fours on gfx906).
+  Checked on the build machine at 93bde0608: all 13 ROCm targets build, `rocm-isa` and `rocm-isa-loops` pass with `rocm_rows.tsv` written there, every planar kernel has scratch 0, and all 1030 kernels of main's gfx906 dot module keep their page and their instructions but for table offsets.
+  The planar pack and readers are built for 64-lane targets alone, so the CUDA modules hold none; the stream of 8 rows had spilled 16 bytes on sm_86 there.
+  Built so at d5ef4a22d, all 13 targets pass `rocm-isa` with the three rows `rocm_rows.tsv` now gives to the 64-lane targets alone, and the gfx906 modules keep the bytes they had with the pack built everywhere.
+  These checks ran on main e0b9b4593; on two MI50s of that base the byte tests, the suite at tensor width 2 and 256 greedy ids of Qwen4-35B-A3B Q8_0 pass, and the rebase changes no kernel of this branch.
+  Rebased on landing group 4's head 1fb7c650c, whose fused MoE steps at f16 came beside it, no line of either is lost, and a decode step that a packed down keeps from the fused pair is counted as refused, as that head counts every such step.
+  There every unit of the CPU, Vulkan, CUDA and ROCm builds passes the compile check; the builds with their tests and the card runs of that base are left.
+  The BF16 copy of the router goes to PR 2761, whose router call is the first to read it.
+- **Left:** `llmx_hc_expand` at fixed 3 and 4 streams, `llmx_hc_collapse_norm` at 256 lanes, the clamped squared ReLU four values a lane; the checks of the rebased head on the build machine and on MI50s, the ids of DeepSeek-V4.1 against main, and speed against main, Nano on two and four cards and Flash on eight, 1 to 64 users.
+  On four MI50s at 660f94051 every logit row, the greedy ids and 8 mixed requests of Nano MXFP4 equal main 92ca042bd's, with the pack made and read (`repack:6`, `routed_rows:12`).
+  There one user's reply goes from 77.6 to 83.8 tok/s and a 2048-token prompt from 827.7 to 877.8, and 8 users' replies from 21.4 to 24.4 each (docs/DEVICE-TUNING.md, MXFP4 experts in planar fours on gfx906).
+  The pack's own share over six starts a program is 862.0 -> 868.8 tok/s on that prompt and 83.8 -> 83.9 on the reply, its slowest and its fastest start both ahead on the prompt, so its mark stays.
+  The grouped planar readers start at the file rows' break-even, which is not theirs: at 16 users two entries a launch take about 8% more instructions than one for about 12% fewer expert reads (CALCULATED), so 16 and 24 users are also timed with the one-entry reader held (`rocm_planar_entries_alone`) and the break-even is set from that.
+- **Gotchas:** until 2026-12-26 the module never marked its expert stacks: `add_role` filled `Role` by position and set `first_row` where it meant `repack`, so no run before then read an expert in planar fours, the timings included; `arch-nemochonk` now holds the mark.
+  The sum before the latent is raised holds its rows packed at the narrower width from the made width's first row.
+
 ### Mistral 5 Nano (2026-12-18, branch feat/mistral5-nano on main f2a961323)
 
 - **Goal:** run Mistral 5 Nano (Preview) (`nemochonk`, the GGUF files converted from `mistralai/NemoChonk-Nano-95B-A7B-Preview`) on the CPU, Vulkan and ROCm, held to a reference written from the publisher's math; then its MTP drafter and its vision tower; and write llmx's own GGUF files of it. Design in [NEMOCHONK](NEMOCHONK.md).

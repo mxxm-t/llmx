@@ -71,7 +71,7 @@ struct Role {
     bool aliased = false;                          // that view is its alias's
     Shard shard{};
     uint64_t sides = 0;   // a table stored [in, out / sides, sides], as a kernel's two sides are; 0 for [in, out]
-    bool repack = false;  // a product matrix a load may repack in place into a kernel's record layout, or keep a copy of beside in one (Backend::repack_matrix)
+    bool repack = false;  // a product matrix a load may repack in place into a kernel's record layout, or keep a copy of beside in one (Backend::repack_matrix), or an expert stack a layer whole on its devices offers alone (Backend::repack_experts)
 };
 
 // Whether a tensor of `shape` and `type` fits `role` by its kind: a stack's or a sided table's exact three axes, or `in` first, F32 for a norm or a table, `out` second for the rest, or rows inside `tensor_rows`, and every further axis one.
@@ -131,6 +131,10 @@ struct LayerPlan {
         std::vector<uint16_t> readers;
     };
     Entry entry[2];
+    // Floats in a row of a tensor group member's partial rows (Step::partial) after the mixer and the feed-forward part, which the group sums.
+    // At 0 they are the residual's, which the sum adds to; else each member joins the summed rows itself (Architecture::join).
+    size_t mixer_partial = 0, ffn_partial = 0;
+    size_t partial(Part part) const { return part == Part::mixer ? mixer_partial : ffn_partial; }
     Cache cache = Cache::kv;
     std::vector<Role> roles;
     std::vector<OpUse> ops;
@@ -197,8 +201,6 @@ struct ModelPlan {
     size_t residual = 0;                // floats in a residual row: slot 0, a handoff row, a crossing
     size_t entry_slot = 0;              // the slot an entry norm writes (LayerPlan::Entry)
     float entry_eps = 0.0f;
-    // Floats in a row of a tensor group member's partial rows (Step::partial), which the group sums: 0 for the residual's, which the sum adds to; narrower where each member joins the summed rows into its residual itself (Architecture::join).
-    size_t partial = 0;
     std::vector<size_t> slots;          // floats one row takes in each arena slot; slot 0 is the residual
     // An arena slot whose row holds a float for every `per` positions the tables cover, and `least` floats where they cover fewer, as many as a pass writes whatever its rows see.
     struct PositionSlot {
@@ -342,8 +344,19 @@ inline bool embedding_split(const ModelPlan& plan) {
     return std::any_of(plan.pass.begin(), plan.pass.end(), [](const Role& r) { return r.part == Part::embed && r.shard.axis != Axis::none; });
 }
 
-// Floats in a row a tensor group sums: a layer's partial rows (ModelPlan::partial), or the residual's where the embedding is split.
-inline size_t sum_width(const ModelPlan& plan) { return embedding_split(plan) || !plan.partial ? plan.residual : plan.partial; }
+// Floats in a row a tensor group sums after `part` of a layer: its partial rows' (LayerPlan::partial), or the residual's.
+inline size_t part_width(const ModelPlan& plan, const LayerPlan& layer, Part part) {
+    const size_t n = layer.partial(part);
+    return n ? n : plan.residual;
+}
+
+// Floats in a row of the widest sum a tensor group makes, which sizes its collective: a part's (part_width), or the residual's where the embedding is split.
+inline size_t sum_width(const ModelPlan& plan) {
+    if (embedding_split(plan) || plan.layers.empty()) return plan.residual;
+    size_t n = 0;
+    for (const LayerPlan& layer : plan.layers) n = std::max({n, part_width(plan, layer, Part::mixer), part_width(plan, layer, Part::ffn)});
+    return n;
+}
 
 // Floats in a row a handoff carries: the residual's and each carried slot's.
 inline size_t handoff_width(const ModelPlan& plan) {
@@ -700,7 +713,7 @@ public:
     virtual void ffn(const Step& s) const = 0;
     // What a device needs to guess the experts of `layer` from an earlier point of the pass, the rule that picks them and its weights `w` and tables, for a layer whose plan has a shape for it (LayerPlan::guess).
     virtual void foresee(int, const Weight*, const std::vector<backend::BufferPtr>&, backend::ExpertAhead&) const { throw std::logic_error("inference: this architecture guesses no experts"); }
-    // On a tensor group whose partial rows are narrower than the residual (ModelPlan::partial), each member's part after the group's sum: Step::partial holds the summed rows, which it joins into Step::x as one device's part ends.
+    // On a tensor group whose partial rows are narrower than the residual (LayerPlan::partial), each member's part after the group's sum: Step::partial holds the summed rows, which it joins into Step::x as one device's part ends.
     // Step::joins names the part the sum closes.
     virtual void join(const Step&) const {}
     virtual void head(const HeadStep& s) const = 0;

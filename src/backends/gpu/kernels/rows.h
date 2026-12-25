@@ -11,6 +11,22 @@ static_assert(kQ8 == 34 && rq::Q8_0::values == 32, "the Q8_0 word loads assume 3
 // The tanh gate mix of one value, (1 - tanh f) h + tanh(g) m, written once so the mix kernel, the held norm and the F32 tile's mix build give it the same bits.
 __device__ __forceinline__ float tanh_gate(float f, float g, float h, float m) { return (1.0f - gpu_tanhf(f)) * h + gpu_tanhf(g) * m; }
 
+// block_tree's halvings of the M * GPU_WAVE sums one wave holds, lane l the sums l + GPU_WAVE k in u[k]; the total is lane 0's.
+template <int M>
+__device__ __forceinline__ float lane_tree(float (&u)[M]) {
+#pragma unroll
+    for (int h = M / 2; h > 0; h >>= 1)
+#pragma unroll
+        for (int k = 0; k < h; ++k) u[k] = u[k] + u[k + h];
+    float a = u[0];
+    for (int h = GPU_WAVE / 2; h > 0; h >>= 1) a += shuffle_down(a, h);
+    return a;
+}
+// block_sum<N> of the N sums one wave holds, every lane given the total.
+template <int M>
+__device__ __forceinline__ float wave_block_sum(float (&u)[M]) {
+    return __uint_as_float(first_lane(__float_as_uint(lane_tree(u))));
+}
 // The sum tree of N threads' values in lds[0, N), left in lds[0]: wave 0 folds the levels above a wave in registers, each adding the pair a shared-memory level of barriers would, then the rest by shuffles.
 // The caller's barriers come before and after it, so the tree takes two where a barrier a level took two more on a 64-lane wave and three more on a 32-lane one (docs/src/backends-gpu.md).
 template <int N>
@@ -20,12 +36,7 @@ __device__ inline void block_tree(float* lds) {
         float u[M];
 #pragma unroll
         for (int k = 0; k < M; ++k) u[k] = lds[threadIdx.x + GPU_WAVE * k];
-#pragma unroll
-        for (int h = M / 2; h > 0; h >>= 1)
-#pragma unroll
-            for (int k = 0; k < h; ++k) u[k] = u[k] + u[k + h];
-        float a = u[0];
-        for (int h = GPU_WAVE / 2; h > 0; h >>= 1) a += shuffle_down(a, h);
+        const float a = lane_tree(u);
         if (threadIdx.x == 0) lds[0] = a;
     }
 }

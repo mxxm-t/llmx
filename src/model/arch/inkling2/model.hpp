@@ -92,6 +92,8 @@ public:
             const uint64_t H = uint64_t(c.heads[size_t(l)]), HK = uint64_t(c.kv_heads[size_t(l)]), D = uint64_t(glob ? c.head_dim : c.head_dim_swa);
             const uint64_t extent = uint64_t(glob ? c.rel_extent : c.window), W = uint64_t(c.window);
             LayerPlan layer;
+            // A group sums the attention's and the experts' output, which each member then convolves and joins into its bundle (join).
+            layer.mixer_partial = layer.ffn_partial = size_t(E);
             layer.kind = uint8_t((glob ? global : 0) | (l % c.block_size == 0 ? block_boundary : 0) | (pass == 1 ? second_pass : 0) | (pass == 2 ? third_pass : 0) |
                                  (loop && l == c.loop_start ? opens_pass : 0) | (l > 0 ? reads_block_query : 0) | (loop ? in_loop : 0));
             layer.routed = true;
@@ -200,8 +202,6 @@ public:
             p.layers.push_back(std::move(layer));
         }
         blocks::shard_vocab(p.pass, output, p.vocab);
-        // A group sums the attention's and the experts' output, which each member then convolves and joins into its bundle (join).
-        p.partial = size_t(E);
         p.pass_ops = {{Part::embed, backend::Op::copy_rows}, {Part::head, backend::Op::query_mix}, {Part::head, backend::Op::softcap}};
         p.context_length = size_t(c.context_length);
         p.residual = size_t(kBundleRows * E);

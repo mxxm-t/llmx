@@ -3267,6 +3267,87 @@ __device__ void mxfp4_quad_rows(const RowCall& rc, const signed char* q, const f
         store_sum<2>(r, sum[1], 1, 0, p == 0, o0, rc.total, ncols, add, m);
     }
 }
+
+#if GPU_WAVE == 64
+// Projection bank base and bank-local row index for a global row o of RowCall c (for 1, 2, or 3 planar4 banks).
+__device__ __forceinline__ void mxfp4p_row_bank(const RowCall& c, unsigned long long o, const unsigned char*& ebase, unsigned long long& local) {
+    const bool p1 = c.nproj > 1 && o >= c.start[0], p2 = c.nproj > 2 && o >= c.start[1];
+    const auto pick = [&](unsigned long long a, unsigned long long b, unsigned long long d) { return a + (p1 ? b - a : 0) + (p2 ? d - b : 0); };
+    local = o - pick(0, c.start[0], c.start[1]);
+    ebase = (const unsigned char*)(const GPU_GLOBAL_SPACE unsigned char*)pick((unsigned long long)c.w[0], (unsigned long long)c.w[1], (unsigned long long)c.w[2]);
+}
+
+// mxfp4_quad_pair over two neighbouring rows of one group of four, r the even one's place in it, and C columns staged a widest input apart: aligned nibble words and scale bytes, no byte_align, the same bits.
+template <int C>
+__device__ __forceinline__ void mxfp4p_quad_pair(const unsigned char* grp, unsigned r, unsigned p, unsigned kblocks, const int4* xs, const float* xds, float (&sum)[2][C]) {
+    float acc[2][C][4] = {};
+    for (unsigned kb = p; kb < kblocks; kb += gpu_shape::kQuadLanes) {
+        const unsigned sub = kb & 3u;
+        const unsigned char* ch = grp + (kb >> 2u) * 272u;
+        const uint4* nib = (const uint4*)(ch + sub * 64u) + r;
+        const unsigned char* sc = ch + 256u + r * 4u + sub;
+        const uint4 d[2] = {nib[0], nib[1]};
+        const float ds[2] = {rq::e8m0_half(sc[0]), rq::e8m0_half(sc[4])};
+#pragma unroll
+        for (int c = 0; c < C; ++c) {
+            const int4 xa = xs[c * (gpu_shape::kPlanar4MaxIn / 16) + 2 * kb], xb = xs[c * (gpu_shape::kPlanar4MaxIn / 16) + 2 * kb + 1];
+            const float xd = xds[c * (gpu_shape::kPlanar4MaxIn / 32) + kb];
+#pragma unroll
+            for (int j = 0; j < 2; ++j) {
+                float(&a)[4] = acc[j][c];
+                a[0] = fmaf(xd, ds[j] * (float)word_dot((int)mx_signed(d[j].y), xa.y, word_dot((int)mx_signed(d[j].x), xa.x, 0, (signed char)0), (signed char)0), a[0]);
+                a[1] = fmaf(xd, ds[j] * (float)word_dot((int)mx_signed(d[j].w), xa.w, word_dot((int)mx_signed(d[j].z), xa.z, 0, (signed char)0), (signed char)0), a[1]);
+                a[2] = fmaf(xd, ds[j] * (float)word_dot((int)mx_signed(d[j].y >> 4), xb.y, word_dot((int)mx_signed(d[j].x >> 4), xb.x, 0, (signed char)0), (signed char)0), a[2]);
+                a[3] = fmaf(xd, ds[j] * (float)word_dot((int)mx_signed(d[j].w >> 4), xb.w, word_dot((int)mx_signed(d[j].z >> 4), xb.z, 0, (signed char)0), (signed char)0), a[3]);
+            }
+        }
+    }
+#pragma unroll
+    for (int c = 0; c < C; ++c) {
+#pragma unroll
+        for (int d = 8; d > 0; d /= 2)
+#pragma unroll
+            for (int i = 0; i < 4; ++i) acc[0][c][i] += lane_xor(acc[0][c][i], d), acc[1][c][i] += lane_xor(acc[1][c][i], d);
+#pragma unroll
+        for (int j = 0; j < 2; ++j) acc[j][c][0] += acc[j][c][2], acc[j][c][1] += acc[j][c][3], sum[j][c] = acc[j][c][0] + acc[j][c][1];
+    }
+}
+
+// mxfp4_quad_rows over planar fours and C columns, one or the entries of one expert, whose weights are then read once.
+template <int C = 1, typename M = Cols>
+__device__ void mxfp4p_quad_rows(const RowCall& rc, const signed char* q, const float* dx, unsigned long long nin, int ncols, int add, const M& m = M{}) {
+    constexpr unsigned kWords = gpu_shape::kPlanar4MaxIn / 16, kScales = gpu_shape::kPlanar4MaxIn / 32;
+    __shared__ int4 xs[C * kWords];
+    __shared__ float xds[C * kScales];
+    const unsigned kblocks = (unsigned)(nin / 32), row_bytes = kblocks * 17u;
+#pragma unroll
+    for (int c = 0; c < C; ++c) {
+        const unsigned long long col = m.x(c) * (unsigned long long)kblocks;
+        for (unsigned i = threadIdx.x; i < (unsigned)(nin / 16); i += kThreads) xs[c * kWords + i] = ((const int4*)(q + col * 32))[i];
+        for (unsigned i = threadIdx.x; i < kblocks; i += kThreads) xds[c * kScales + i] = dx[col + i];
+    }
+    __syncthreads();
+    constexpr unsigned teams = kThreads / gpu_shape::kQuadLanes, step = teams * gpu_shape::kQuadRows;
+    const unsigned p = threadIdx.x & (gpu_shape::kQuadLanes - 1), team = threadIdx.x / gpu_shape::kQuadLanes;
+    for (unsigned long long base = (unsigned long long)blockIdx.x * step; base < rc.total; base += (unsigned long long)gridDim.x * step) {
+        const unsigned long long o0 = base + (unsigned long long)team * gpu_shape::kQuadRows;
+        const unsigned long long c0 = o0 < rc.total ? o0 : rc.total - 1;
+        const unsigned long long c1 = o0 + 1 < rc.total ? o0 + 1 : rc.total - 1;
+        // Every bank has a multiple of four rows and o0 is even, so both rows are one group's; a team past the end reads its last pair and stores nothing.
+        const unsigned char* bank;
+        unsigned long long local;
+        mxfp4p_row_bank(rc, c0, bank, local);
+        float sum[2][C];
+        mxfp4p_quad_pair<C>(bank + (unsigned long long)(unsigned)(local >> 2) * (4u * row_bytes), (unsigned)local & 2u, p, kblocks, xs, xds, sum);
+        Row r[2] = {row_of(rc, c0, row_bytes), row_of(rc, c1, row_bytes)};
+#pragma unroll
+        for (int c = 0; c < C; ++c) {
+            store_sum<2>(r, sum[0][c], 0, c, p == 0, o0, rc.total, ncols, add, m);
+            store_sum<2>(r, sum[1][c], 1, c, p == 0, o0, rc.total, ncols, add, m);
+        }
+    }
+}
+#endif
 // One lane unit segment's term of a weight row and a twin column, added into the lane's chain or chains: the row kernels' and the fused moe_step's one arithmetic (lane_row).
 template <typename KT, typename QT, int CH, int NW>
 __device__ __forceinline__ void k_unit(const int (&ww)[NW], const int (&xw)[NW], int xsum, float ds, float dm, float xd, float& acc, float& acc2) {
@@ -3528,7 +3609,7 @@ __device__ void k_tile(const TileCall& c, const QT* q, const float* dx, const Ti
 #define LLMX_KVEC template <typename KT, typename QT, bool ROUTED, int ROWS, typename RAW> __device__ void k_vec(const TileCall& c, const QT* q, const float* dx, const TileGroups& tg)
 #else
 // Without tensor cores k_tile is the vector body itself, with no call between, so the HIP builds keep their code objects.
-#define LLMX_KVEC template <typename KT, typename QT, bool ROUTED = false, int ROWS = kTileRows, int COLUMNS = 4, typename RAW = KRaw<KT>> __device__ void k_tile(const TileCall& c, const QT* q, const float* dx, const TileGroups& tg = TileGroups{})
+#define LLMX_KVEC template <typename KT, typename QT, bool ROUTED = false, int ROWS = kTileRows, int COLUMNS = 4, typename RAW = KRaw<KT>, bool Mxfp4Planar = false> __device__ void k_tile(const TileCall& c, const QT* q, const float* dx, const TileGroups& tg = TileGroups{})
 #endif
 
 // One copy of each field serves all three Q4_K group sizes. Three copies leave room for only one block per MI50 compute unit.
@@ -3596,6 +3677,7 @@ LLMX_KVEC {
     constexpr bool QUADS = ROUTED && ROWS == kNarrowRows;
 #if GPU_IMMA8
     constexpr int COLUMNS = 4;
+    constexpr bool Mxfp4Planar = false;
 #endif
     constexpr int TO = QUADS ? 1 : 4, TJ = QUADS ? COLUMNS : J;   // a thread's outputs and rows
     const int quad = (int)((t / 64 + blockIdx.x + blockIdx.y) % 4), lane = t % 64;
@@ -3624,6 +3706,11 @@ LLMX_KVEC {
     constexpr bool WHOLE = sizeof(QT) == 1 && __is_same(KT, rq::MXFP4);
     static_assert(!WHOLE || STEP == 4, "a whole block a thread needs four blocks a step");
     StreamWords<KT, 1> whole;
+    const unsigned long long oo_p = o < nout ? o : 0;
+    const unsigned char* grp_p = c.w[pi] + (ROUTED ? tg.tab[4 * gi] * tg.stride[pi] : 0) + (oo_p >> 2) * (4ull * blocks * 17ull);
+    const unsigned r_p = (unsigned)(oo_p & 3ull);
+    uint4 whole_nib{};
+    unsigned char whole_sc = 0;
     int xv[STEP][WORDS / 4];
     using XH = typename std::conditional<sizeof(QT) == 2, int2, int>::type;   // a twin block's two half sums as they lie
     // A row's lane seg reads the scale and sums of step seg % STEP alone, so a step's twin scales take one load a lane rather than STEP.
@@ -3650,7 +3737,15 @@ LLMX_KVEC {
             } else if constexpr (!WHOLE) raw[s].load(src, (unsigned)(kk % (KT::values / 32)), ws);
             else if (s == 0) {
                 const unsigned long long kw = k0 + ws;
-                whole.load(wrow + (kw < kend ? kw : 0) * KT::bytes);
+                const unsigned long long kww = kw < kend ? kw : 0;
+                if constexpr (Mxfp4Planar) {
+                    const unsigned char* ch = grp_p + (unsigned long long)(kww >> 2u) * 272ull;
+                    const unsigned sub = (unsigned)(kww & 3u);
+                    whole_nib = ((const uint4*)(ch + sub * 64u))[r_p];
+                    whole_sc = ch[256u + r_p * 4u + sub];
+                } else {
+                    whole.load(wrow + kww * KT::bytes);
+                }
             }
             const unsigned xb = xok[s] ? xr * c.xrow + (unsigned)k * c.xblock : 0u;
             if constexpr (sizeof(QT) == 2) {
@@ -3672,7 +3767,20 @@ LLMX_KVEC {
         if constexpr (WHOLE) {
             int v[8];
             float ds[H], dm[H];
-            StreamDecode<KT>::get(whole, 0, 0u, v, ds, dm);
+            if constexpr (Mxfp4Planar) {
+                v[0] = (int)mx_signed(whole_nib.x & 0x0F0F0F0Fu);
+                v[1] = (int)mx_signed(whole_nib.y & 0x0F0F0F0Fu);
+                v[2] = (int)mx_signed(whole_nib.z & 0x0F0F0F0Fu);
+                v[3] = (int)mx_signed(whole_nib.w & 0x0F0F0F0Fu);
+                v[4] = (int)mx_signed((whole_nib.x >> 4) & 0x0F0F0F0Fu);
+                v[5] = (int)mx_signed((whole_nib.y >> 4) & 0x0F0F0F0Fu);
+                v[6] = (int)mx_signed((whole_nib.z >> 4) & 0x0F0F0F0Fu);
+                v[7] = (int)mx_signed((whole_nib.w >> 4) & 0x0F0F0F0Fu);
+                ds[0] = rq::e8m0_half(whole_sc);
+                dm[0] = 0.0f;
+            } else {
+                StreamDecode<KT>::get(whole, 0, 0u, v, ds, dm);
+            }
 #pragma unroll
             for (int i = 0; i < 8; ++i) WQ(ws * WORDS + i, wr) = v[i];
 #pragma unroll
@@ -4196,9 +4304,11 @@ __device__ void routed_stream(const TileCall& c, const TileGroups& tg, const sig
     const unsigned long long nout = c.nout[pi], o = (unsigned long long)(blockIdx.x - c.start[pi]) * kStreamLanes + threadIdx.x;
     const unsigned blocks = Packed == 20 ? 20 : (unsigned)(c.nin / 32);
     const unsigned long long row_bytes = c.nin / KT::values * KT::bytes;
-    const unsigned char* wrow = c.w[pi] + tg.tab[4 * gi] * tg.stride[pi] + (o < nout ? o : 0) / (Pair ? 4 : 1) * (Pair ? 4 : 1) * row_bytes;
+    const unsigned char* wrow = Packed == 4 ? nullptr : (c.w[pi] + tg.tab[4 * gi] * tg.stride[pi] + (o < nout ? o : 0) / (Pair ? 4 : 1) * (Pair ? 4 : 1) * row_bytes);
+    constexpr bool MX4 = (Packed == 4);
     __shared__ int4 xs[SCALAR ? 1 : R][SCALAR ? 1 : 2 * KB];
-    __shared__ int2 xm[R][KB * H];   // a half block's twin sum and its block's scale
+    __shared__ int2 xm[MX4 ? 1 : R][MX4 ? 1 : KB * H];   // a half block's twin sum and its block's scale
+    __shared__ float xd_s[MX4 ? R : 1][MX4 ? KB : 1];    // MXFP4 Planar4 needs only dx (never c.xs)
     unsigned xr[SCALAR ? R : 1];   // the entries' first twin blocks, 32-bit as the host bounds them
     if constexpr (SCALAR)
 #pragma unroll
@@ -4224,7 +4334,47 @@ __device__ void routed_stream(const TileCall& c, const TileGroups& tg, const sig
         constexpr int N = std::decay_t<decltype(wc)>::blocks;
         // Past kLeanWords words the entry loop skips the entries past the group rather than leaving, which the compiler holds in fewer registers (Q6_K spilled).
         constexpr bool lean = std::decay_t<decltype(wc)>::n > kLeanWords;
-        if constexpr (SCALAR) {
+        if constexpr (SCALAR && Packed == 4) {
+            static_assert(__is_same(KT, rq::MXFP4) && N == 4 && SUBS == 1);
+            const unsigned sc4 = wc.w[16];
+            // Block t's word is chosen among loaded values, never by its place in wc: 32 entries keep the loop from unrolling, and words read by t would live in scratch.
+            const auto pick = [](int t, unsigned b0, unsigned b1, unsigned b2, unsigned b3) { return t < 2 ? (t < 1 ? b0 : b1) : (t < 3 ? b2 : b3); };
+#pragma unroll
+            for (int t = 0; t < 4; ++t) {
+                const unsigned w0 = pick(t, wc.w[0], wc.w[4], wc.w[8], wc.w[12]), w1 = pick(t, wc.w[1], wc.w[5], wc.w[9], wc.w[13]);
+                const unsigned w2 = pick(t, wc.w[2], wc.w[6], wc.w[10], wc.w[14]), w3 = pick(t, wc.w[3], wc.w[7], wc.w[11], wc.w[15]);
+                int v[8];
+                v[0] = (int)mx_signed(w0 & 0x0F0F0F0Fu);
+                v[1] = (int)mx_signed(w1 & 0x0F0F0F0Fu);
+                v[2] = (int)mx_signed(w2 & 0x0F0F0F0Fu);
+                v[3] = (int)mx_signed(w3 & 0x0F0F0F0Fu);
+                v[4] = (int)mx_signed((w0 >> 4) & 0x0F0F0F0Fu);
+                v[5] = (int)mx_signed((w1 >> 4) & 0x0F0F0F0Fu);
+                v[6] = (int)mx_signed((w2 >> 4) & 0x0F0F0F0Fu);
+                v[7] = (int)mx_signed((w3 >> 4) & 0x0F0F0F0Fu);
+                float ds[H] = {rq::e8m0_half((unsigned char)((sc4 >> (8 * t)) & 0xffu))};
+                float dm[H] = {0.0f};
+#pragma unroll
+                for (int j = 0; j < R; ++j) {
+                    if (j >= (int)nrows) {
+                        if constexpr (lean) continue;
+                        else break;
+                    }
+                    const int4* xq4 = (const int4*)(q + 32u * (xr[j] + (k0 + cb + t) * c.xblock));
+                    const int4 x0 = xq4[0], x1 = xq4[1];
+                    int is = 0;
+                    is = word_dot(v[0], x0.x, is, (signed char)0);
+                    is = word_dot(v[1], x0.y, is, (signed char)0);
+                    is = word_dot(v[2], x0.z, is, (signed char)0);
+                    is = word_dot(v[3], x0.w, is, (signed char)0);
+                    is = word_dot(v[4], x1.x, is, (signed char)0);
+                    is = word_dot(v[5], x1.y, is, (signed char)0);
+                    is = word_dot(v[6], x1.z, is, (signed char)0);
+                    is = word_dot(v[7], x1.w, is, (signed char)0);
+                    acc[j] = fmaf(xd_s[j][cb + t], k_term<KT>(ds[0], 0.0f, is, 0), acc[j]);
+                }
+            }
+        } else if constexpr (SCALAR) {
             constexpr int S = N * SUBS;
             int v[S][8];
             float ds[S][H], dm[S][H];
@@ -4282,17 +4432,30 @@ __device__ void routed_stream(const TileCall& c, const TileGroups& tg, const sig
                 }
         }
     };
+    const unsigned long long oo_p = o < nout ? o : 0;
+    const unsigned char* grp_p = Packed == 4 ? (c.w[pi] + tg.tab[4 * gi] * tg.stride[pi] + (oo_p >> 2) * (4ull * blocks * 17ull)) : nullptr;
+    const unsigned r_p = (unsigned)(oo_p & 3ull);
     const unsigned loads = blocks / (NB * SUBS);   // a lane's whole loads
     for (unsigned k0 = 0; k0 < blocks; k0 += KB) {
         const unsigned kn = !Pair && blocks - k0 < KB ? blocks - k0 : KB;
         __syncthreads();
         for (unsigned u = threadIdx.x; u < nrows * kn; u += kStreamLanes) {
-            const unsigned j = u / kn, b = u % kn;
+            unsigned j, b;
+            if constexpr (MX4 && KB == 8u) {
+                if (__builtin_expect(kn == 8u, 1)) { j = u >> 3; b = u & 7u; }
+                else { j = u / kn; b = u % kn; }
+            } else {
+                j = u / kn; b = u % kn;
+            }
             const unsigned long long xb = (unsigned long long)(ent[j] / tg.per) * c.xrow + (unsigned long long)(k0 + b) * c.xblock;
-            if constexpr (!SCALAR) xs[j][2 * b] = ((const int4*)q)[2 * xb], xs[j][2 * b + 1] = ((const int4*)q)[2 * xb + 1];
-            const int d = __float_as_int(dx[xb]), hs = ((const int*)c.xs)[xb];
+            if constexpr (MX4) {
+                xd_s[j][b] = dx[xb];
+            } else {
+                if constexpr (!SCALAR) xs[j][2 * b] = ((const int4*)q)[2 * xb], xs[j][2 * b + 1] = ((const int4*)q)[2 * xb + 1];
+                const int d = __float_as_int(dx[xb]), hs = ((const int*)c.xs)[xb];
 #pragma unroll
-            for (int h = 0; h < H; ++h) xm[j][b * H + h] = make_int2(H == 1 ? twin_half(hs, 0) + twin_half(hs, 1) : twin_half(hs, h), d);
+                for (int h = 0; h < H; ++h) xm[j][b * H + h] = make_int2(H == 1 ? twin_half(hs, 0) + twin_half(hs, 1) : twin_half(hs, h), d);
+            }
         }
         __syncthreads();
         uint4 low{}, high{};
@@ -4312,6 +4475,15 @@ __device__ void routed_stream(const TileCall& c, const TileGroups& tg, const sig
                     const QWords<4> v = *(const QWords<4>*)(wrow + 16 * ((l * 9 + i) * 4 + o % 4));
                     wc.w[4 * i] = v.x, wc.w[4 * i + 1] = v.y, wc.w[4 * i + 2] = v.z, wc.w[4 * i + 3] = v.w;
                 }
+            } else if constexpr (Packed == 4) {
+                static_assert(__is_same(KT, rq::MXFP4) && NB == 4);
+                const unsigned char* ch = grp_p + (unsigned long long)l * 272ull;
+#pragma unroll
+                for (int i = 0; i < 4; ++i) {
+                    const uint4 v = ((const uint4*)(ch + (unsigned)i * 64u))[r_p];
+                    wc.w[4 * i] = v.x, wc.w[4 * i + 1] = v.y, wc.w[4 * i + 2] = v.z, wc.w[4 * i + 3] = v.w;
+                }
+                wc.w[16] = ((const unsigned*)(ch + 256u))[r_p];
             } else if constexpr (Packed) {
                 const auto* base = c.w[pi] + tg.tab[4 * gi] * tg.stride[pi];
                 const Exp20 a((unsigned)o, l * 4);
@@ -5267,6 +5439,7 @@ extern "C" __global__ void __launch_bounds__(kThreads)
     mxfp4_quad_rows(c, q, dx, nin, ncols, add);
 }
 LLMX_ROUTED(llmx_mxfp4_quad_routed8, signed char, mxfp4_quad_rows)
+
 // Q4_K's in-place one-column rows are a build of their own, which the host picks by the plan's rows_place row (kPlaceRows), so llmx_q4_k_rows8_1 keeps k_rows' registers on wider calls.
 extern "C" __global__ void __launch_bounds__(kThreads)
     llmx_q4_k_place8_1(RowCall c, const signed char* q, const float* dx, unsigned long long nin, int, int add LLMX_SEEN) {
@@ -5293,3 +5466,23 @@ LLMX_KQUARTER(q5_1, rq::Q5_1)
 #include "backends/gpu/kernels/int16_moe_step.h"
 #include "backends/gpu/kernels/int16_q4k_tiles.h"
 extern "C" __global__ void __launch_bounds__(kThreads) llmx_bf16_tile_wide(LLMX_GRID_CONST TileCall c, const float* X LLMX_SEEN) { f32_tile<false, true>(c, X); }
+
+// The readers stand last, so every kernel before them keeps its page. Planar4 MXFP4 routed tile, stream (8/16/32), and quad decode readers (Tier::bits against raw MXFP4), on the wave their plan rows ask for.
+#if GPU_WAVE == 64
+extern "C" __global__ void __launch_bounds__(kThreads) llmx_mxfp4p_routed_tile8(LLMX_GRID_CONST TileCall c, LLMX_GRID_CONST TileGroups g, const signed char* q, const float* dx LLMX_SEEN) {
+    k_tile<rq::MXFP4, signed char, true, kTileRows, 4, KRaw<rq::MXFP4>, true>(c, q, dx, g);
+}
+extern "C" __global__ void __launch_bounds__(kStreamLanes) llmx_mxfp4p_routed_stream8(LLMX_GRID_CONST TileCall c, LLMX_GRID_CONST TileGroups g, const signed char* q, const float* dx LLMX_SEEN) {
+    routed_stream<rq::MXFP4, 0, kStreamRows, 4>(c, g, q, dx);
+}
+extern "C" __global__ void __launch_bounds__(kStreamLanes) llmx_mxfp4p_routed_stream16_8(LLMX_GRID_CONST TileCall c, LLMX_GRID_CONST TileGroups g, const signed char* q, const float* dx LLMX_SEEN) {
+    routed_stream<rq::MXFP4, kStreamRows, kNarrowRows, 4>(c, g, q, dx);
+}
+extern "C" __global__ void __launch_bounds__(kStreamLanes) llmx_mxfp4p_routed_stream32_8(LLMX_GRID_CONST TileCall c, LLMX_GRID_CONST TileGroups g, const signed char* q, const float* dx LLMX_SEEN) {
+    routed_stream<rq::MXFP4, kNarrowRows, kMidRows, 4>(c, g, q, dx);
+}
+LLMX_ROUTED(llmx_mxfp4p_quad_routed8, signed char, mxfp4p_quad_rows<1>)
+// An expert's decode rows in groups of up to four; past them a group more costs one more read of the weights and no more shared memory.
+LLMX_GROUPED(llmx_mxfp4p_quad_g2, signed char, 2, mxfp4p_quad_rows<2, EntryCols<2>>)
+LLMX_GROUPED(llmx_mxfp4p_quad_g4, signed char, 4, mxfp4p_quad_rows<4, EntryCols<4>>)
+#endif

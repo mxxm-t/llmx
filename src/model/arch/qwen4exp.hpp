@@ -648,6 +648,8 @@ public:
         p.layers.resize(size_t(c.n_layer));
         for (int l = 0; l < c.n_layer; ++l) {
             LayerPlan& layer = p.layers[size_t(l)];
+            // A group sums a part's block, and each member injects the sum into its streams (join).
+            layer.mixer_partial = layer.ffn_partial = size_t(c.n_embd);
             const std::string pre = "blk." + std::to_string(l) + ".";
             const bool has_ple = c.has_ple && l == c.ple_layer;
             layer.kind = c.layers[size_t(l)] == qwen_sparse_attention ? qsa_kind : (has_ple ? ple_kind : linear_kind);
@@ -675,8 +677,6 @@ public:
         }
         p.context_length = size_t(c.context_length);
         p.residual = size_t(R);
-        // A group sums a part's block, and each member injects the sum into its streams (join).
-        p.partial = size_t(c.n_embd);
         p.slots = slot_widths(c);
         p.index_width = std::max(size_t(c.hc_count), c.ple_hash.head_offsets.size());
         p.kv_heads = size_t(c.n_head_kv);
@@ -845,6 +845,7 @@ public:
         p.widths.draft_products = size_t(c.hc_count);
         p.widths.draft_in = size_t(split ? E : 2 * E);
         p.widths.draft_out = size_t(E);
+        d.mixer_partial = d.ffn_partial = size_t(c.n_embd);
         p.drafter = std::move(d);
     }
 
@@ -1008,6 +1009,7 @@ private:
         p.slots[hc_gates] = std::max({p.slots[hc_gates], size_t(F), size_t(KV)});
         p.widths.dense_attention = true;
         p.widths.attention_terms = true;
+        d.mixer_partial = d.ffn_partial = size_t(c.n_embd);
         p.drafter = std::move(d);
     }
 

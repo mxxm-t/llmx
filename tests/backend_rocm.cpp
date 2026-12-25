@@ -4050,6 +4050,36 @@ void expert_look_bits(Backend& g, size_t rows, size_t k, const MxStep* mx = null
             {"gate", ref.gate.get(), o.gate.get(), k * ff}, {"up", ref.up.get(), o.up.get(), k * ff}, {"act", ref.act.get(), o.act.get(), k * ff}, {"shared act", ref.sact.get(), o.sact.get(), ff}, {"output", ref.y.get(), o.y.get(), nin}};
         for (const auto& [what, x, y, n] : parts) require(same(read(g, *x, n), read(g, *y, n)), at + ": the base's " + what);
     }
+    // A step's stacks are offered with its picks, which no planar pack takes, so its fused pair stays; a down packed all the same runs the base's ops to the same bits.
+    if (mx) {
+        g.set_run_dtype(Dtype::int8, true);
+        for (int i = 0; i < 3; ++i) require(!g.repack_experts({et, {whole[i].get(), 0}}, {}, i < 2 ? nin : ff, i < 2 ? ff : nin, ne, k), "a stack offered with a step's picks keeps its file rows");
+        BufferPtr mixed[3] = {whole[0], whole[1], g.alloc(host[2].size())};
+        g.write(*mixed[2], 0, host[2].data(), host[2].size());
+        require(g.repack_experts({et, {mixed[2].get(), 0}}, {}, ff, nin, ne, 0), "a down offered alone packs in planar fours");
+        double us[2] = {};
+        for (const int packed : {0, 1}) {
+            Out o = outs();
+            MoeShared sh;
+            const MoeStep one = step(o, sh, packed ? mixed : whole);
+            gpu_take_launches(g);
+            (void)g.take_kernel_paths();
+            g.moe_step(one, {hb.get(), 0}, {o.y.get(), 0}, nin, rows, {decode, 1}, Dtype::int8);
+            const auto ran = gpu_take_launches(g);
+            std::string names;
+            for (const auto& [name, n] : ran) names += " " + name + ":" + std::to_string(n);
+            require((ran.count(up_name) == 1) == !packed && (ran.count("llmx_mxfp4p_quad_routed8") == 1) == (packed != 0), "file rows keep the fused pair and a packed down leaves it, got" + names);
+            require(g.take_kernel_paths().fallbacks.count("fused_step") == (packed ? 1u : 0u), "a step the packed down keeps from the fused pair is counted as refused");
+            require(same(read(g, *ref.act, k * ff), read(g, *o.act, k * ff)) && same(read(g, *ref.y, nin), read(g, *o.y, nin)), "a step over a packed down gives the base's bits");
+            constexpr int steps = 400;
+            const auto t0 = std::chrono::steady_clock::now();
+            for (int i = 0; i < steps; ++i) g.moe_step(one, {hb.get(), 0}, {o.y.get(), 0}, nin, rows, {decode, 1}, Dtype::int8);
+            g.sync();
+            us[packed] = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count() / steps;
+            std::cout << "MXFP4 step of " << nin << " in, ff " << ff << ", " << k << " picks, " << (packed ? "down in planar fours" : "file rows") << ": " << us[packed] << " us a step, launches" << names << "\n";
+        }
+        g.set_run_dtype(Dtype::f16, true);
+    }
     const std::vector<float> want = read(g, *ref.y, rows * nin);
     if (mx) {
         // The fused kernels read h on the device, so a step whose h lies in host memory is the base's and is counted; a prompt's row is the base's by rule and is not.
@@ -7370,7 +7400,7 @@ void hc_grids() {
                     most = std::min<size_t>(most, 71);
                     continue;
                 }
-                const size_t got = grids.count("llmx_hc_mix_q8c") ? grids.at("llmx_hc_mix_q8c") : 0, part = streams * rows, base = (low + 3) / 4;
+                const size_t got = grids.count("llmx_hc_mix_q8c") ? grids.at("llmx_hc_mix_q8c").blocks : 0, part = streams * rows, base = (low + 3) / 4;
                 // With half the units the one-column join's grid is not resident, so the inject before the mix may launch on its own.
                 require(ran.at("llmx_hc_mix_q8c") == 1 && (!fold || div > 1 || (!ran.count("llmx_inject_streams") && !ran.count("llmx_inject_streams_four"))), "hyper mix grids: the mix is one llmx_hc_mix_q8c launch that takes its inject, " + at);
                 least = std::max(least, got);
@@ -11046,6 +11076,7 @@ void collective() {
         sums_in_flight(group, *c, 97, seed);
         seed += 100;
         lane_sums(group, *c, 97, 40, 24, seed);
+        group_sums::latent_join(group, seed + 50, print);
         const size_t least = W >= 4 ? 64 : 128;
         require(c->copies_beside(least * 97) && !c->copies_beside(least * 97 - 1), "a ROCm group's lane sums copy beside from 128 rows of its width at two or three members and 64 from four");
         // A collective for fewer rows of the same group takes the cached path and its own signals.
@@ -11481,6 +11512,144 @@ void qwen35(Backend& g) {
     std::cout << "backend-rocm: qwen35 ops: " << values << " values against the CPU, " << runs << " device runs bit for bit across views, orders and passes; decay flush, state storage\n";
 }
 
+// MXFP4 expert stacks packed in planar fours against the same stacks in file rows, bit for bit: one bank and two of unlike widths, in both orders, at groups of every reader's entries, decode rows alone and grouped.
+// One bank also runs as a down, every entry a row of its own whose product joins a weighted sum.
+void planar_experts(Backend& g) {
+    if (gpu_caps(g).subgroup_size != 64) return;
+    constexpr uint32_t mx = quant::GGML_TYPE_MXFP4;
+    const size_t ne = 8, k = 2;
+    const int before = failures;
+    std::set<std::string> ran;
+    g.set_run_dtype(Dtype::int8, true);
+    // The pack's box: a width past either edge keeps its file rows, and at 4096 a reader's staged rows fill their shared memory.
+    for (const size_t nin : {size_t(384), size_t(4224)}) {
+        const std::vector<uint8_t> w = typed_matrix(mx, nin, ne * 4, unsigned(nin));
+        const BufferPtr stack = g.alloc(w.size());
+        g.write(*stack, 0, w.data(), w.size());
+        require(!g.repack_experts({mx, {stack.get(), 0}}, {}, nin, 4, ne, 0), "a stack of " + std::to_string(nin) + " inputs packs no planar fours");
+    }
+    for (const size_t nin : {size_t(512), size_t(768), size_t(1024), size_t(2304), size_t(4096)})
+        for (const std::vector<size_t>& outs : std::vector<std::vector<size_t>>{{640}, {256, 256}, {252, 260}, {260, 252}}) {
+            if ((nin == 512 || nin == 4096) && outs[0] >= 256 && outs.size() == 2) continue;
+            std::vector<BufferPtr> raw, planar;
+            for (size_t p = 0; p < outs.size(); ++p) {
+                const std::vector<uint8_t> w = typed_matrix(mx, nin, ne * outs[p], unsigned(17 + 31 * p + outs[p]));
+                for (auto* set : {&raw, &planar}) {
+                    set->push_back(g.alloc(w.size()));
+                    g.write(*set->back(), 0, w.data(), w.size());
+                }
+                require(!g.repack_experts({mx, {planar[p].get(), 0}}, {}, nin, outs[p], ne, k), "a stack offered as a step's packs no planar fours");
+                require(g.repack_experts({mx, {planar[p].get(), 0}}, {}, nin, outs[p], ne, 0), "an MXFP4 stack offered alone packs in planar fours");
+            }
+            for (const size_t rows : {size_t(1), size_t(3), size_t(12), size_t(28), size_t(56), size_t(130), size_t(260)}) {
+                const size_t entries = rows * k;
+                std::vector<uint32_t> index(entries);
+                for (size_t r = 0; r < rows; ++r) index[r * k] = uint32_t((r * 3 + 1) % ne), index[r * k + 1] = uint32_t((index[r * k] + 2) % ne);
+                const std::vector<float> xs = row_classes::values(rows * nin, 411 + unsigned(rows)), ws(entries, 0.5f);
+                const BufferPtr x = g.alloc(xs.size() * 4), ids = g.alloc(entries * 4), weights = g.alloc(entries * 4);
+                g.write(*x, 0, xs.data(), xs.size() * 4), g.write(*ids, 0, index.data(), entries * 4), g.write(*weights, 0, ws.data(), entries * 4);
+                const Backend::Routing routing{{ids.get(), 0}, {weights.get(), 0}, k, ne};
+                for (const size_t extent : {size_t(1), rows}) {
+                    const RowRun run{rows, extent};
+                    std::vector<std::vector<float>> got[2];
+                    for (const int packed : {0, 1}) {
+                        std::vector<BufferPtr> y;
+                        std::vector<Projection> proj;
+                        for (size_t p = 0; p < outs.size(); ++p) {
+                            y.push_back(g.alloc(entries * outs[p] * 4));
+                            proj.push_back(Projection{{mx, {(packed ? planar : raw)[p].get(), 0}}, {y[p].get(), 0}, outs[p]});
+                        }
+                        gpu_take_launches(g);
+                        if (proj.size() == 2) g.matmul_experts({proj[0], proj[1]}, {x.get(), 0}, nin, rows, routing, {&run, 1}, Dtype::int8);
+                        else g.matmul_experts({proj[0]}, {x.get(), 0}, nin, rows, routing, {&run, 1}, Dtype::int8);
+                        size_t readers = 0;
+                        const std::map<std::string, size_t> launched = gpu_take_launches(g);
+                        for (const auto& [name, count] : launched)
+                            if (count && name.find("llmx_mxfp4p_") != std::string::npos) ran.insert(name), ++readers;
+                        require((readers != 0) == (packed != 0), "a planar reader ran for file rows, or none for planar fours");
+                        // Decode rows take one quad reader and no other: 2 entries of 8 experts their own launch, 6 groups of two, and more groups of four.
+                        const char* quad = rows == 1 ? "llmx_mxfp4p_quad_routed8" : rows == 3 ? "llmx_mxfp4p_quad_g2" : "llmx_mxfp4p_quad_g4";
+                        if (packed && extent == 1) require(readers == 1 && launched.count(quad), std::string("decode rows in planar fours did not take ") + quad + " alone");
+                        for (size_t p = 0; p < outs.size(); ++p) got[packed].push_back(read(g, *y[p], entries * outs[p]));
+                    }
+                    if (extent == 1 && rows > 1) {
+                        std::vector<BufferPtr> y;
+                        std::vector<Projection> proj;
+                        for (size_t p = 0; p < outs.size(); ++p) {
+                            y.push_back(g.alloc(entries * outs[p] * 4));
+                            proj.push_back(Projection{{mx, {planar[p].get(), 0}}, {y[p].get(), 0}, outs[p]});
+                        }
+                        rocm_planar_entries_alone(g, true);
+                        gpu_take_launches(g);
+                        if (proj.size() == 2) g.matmul_experts({proj[0], proj[1]}, {x.get(), 0}, nin, rows, routing, {&run, 1}, Dtype::int8);
+                        else g.matmul_experts({proj[0]}, {x.get(), 0}, nin, rows, routing, {&run, 1}, Dtype::int8);
+                        rocm_planar_entries_alone(g, false);
+                        const std::map<std::string, size_t> launched = gpu_take_launches(g);
+                        require(launched.count("llmx_mxfp4p_quad_routed8") && !launched.count("llmx_mxfp4p_quad_g2") && !launched.count("llmx_mxfp4p_quad_g4"), "decode rows held to one entry a launch took a grouped planar reader");
+                        for (size_t p = 0; p < outs.size(); ++p) {
+                            const std::vector<float> alone = read(g, *y[p], entries * outs[p]);
+                            require(std::memcmp(alone.data(), got[1][p].data(), alone.size() * 4) == 0, "the grouped planar readers differ from the one-entry reader: " + std::to_string(outs[p]) + " x " + std::to_string(nin) + ", rows " + std::to_string(rows));
+                        }
+                    }
+                    for (size_t p = 0; p < outs.size(); ++p)
+                        require(std::memcmp(got[0][p].data(), got[1][p].data(), got[0][p].size() * 4) == 0,
+                                "planar fours differ from file rows: bank " + std::to_string(p) + " of " + std::to_string(outs.size()) + ", " + std::to_string(outs[p]) + " x " + std::to_string(nin) + ", rows " + std::to_string(rows) + ", extent " + std::to_string(extent));
+                    if (outs.size() != 1) continue;
+                    const BufferPtr act = g.alloc(entries * nin * 4), zero = g.alloc(outs[0] * 4);
+                    const std::vector<float> as = row_classes::values(entries * nin, 977 + unsigned(rows)), zs(outs[0], 0.0f);
+                    g.write(*act, 0, as.data(), as.size() * 4), g.write(*zero, 0, zs.data(), zs.size() * 4);
+                    std::vector<float> sum[2];
+                    for (const int packed : {0, 1}) {
+                        const BufferPtr y = g.alloc(rows * outs[0] * 4);
+                        gpu_take_launches(g);
+                        g.matmul_experts_add({mx, {(packed ? planar : raw)[0].get(), 0}}, {act.get(), 0}, {y.get(), 0}, nin, outs[0], rows, routing, {&run, 1}, Dtype::int8, zero.get());
+                        size_t readers = 0;
+                        for (const auto& [name, count] : gpu_take_launches(g)) readers += count && name.find("llmx_mxfp4p_") != std::string::npos;
+                        require((readers != 0) == (packed != 0), "a planar reader ran for a down in file rows, or none for one in planar fours");
+                        sum[packed] = read(g, *y, rows * outs[0]);
+                    }
+                    require(std::memcmp(sum[0].data(), sum[1].data(), sum[0].size() * 4) == 0,
+                            "a down in planar fours differs from file rows: " + std::to_string(outs[0]) + " x " + std::to_string(nin) + ", rows " + std::to_string(rows) + ", extent " + std::to_string(extent));
+                }
+            }
+        }
+    for (const char* name : {"llmx_mxfp4p_routed_tile8", "llmx_mxfp4p_routed_stream8", "llmx_mxfp4p_routed_stream16_8", "llmx_mxfp4p_routed_stream32_8", "llmx_mxfp4p_quad_routed8", "llmx_mxfp4p_quad_g2", "llmx_mxfp4p_quad_g4"})
+        require(ran.count(name) == 1, std::string("no case ran ") + name);
+    g.set_run_dtype(Dtype::f16, true);
+    if (failures == before) std::cout << "backend-rocm: planar MXFP4 experts equal their file rows bit for bit\n";
+}
+
+// A layer norm and a gate-first norm of at most 256 values a row on blocks of one wave against the generic blocks of 256 threads, bit for bit, in place too.
+void short_norms(Backend& g) {
+    const int before = failures;
+    for (const size_t dim : {size_t(1), size_t(63), size_t(64), size_t(65), size_t(128), size_t(192), size_t(255), size_t(256), size_t(257)}) {
+        const size_t rows = 5, heads = 3, n = rows * heads * dim;
+        const unsigned seed = 2000 + unsigned(dim);
+        const std::vector<float> x = row_classes::values(n, seed), z = row_classes::values(n, seed + 300), w = row_classes::values(heads * dim, seed + 600), b = row_classes::values(dim, seed + 900);
+        const BufferPtr zb = g.adopt(z.data(), n * 4), wb = g.adopt(w.data(), w.size() * 4), bb = g.adopt(b.data(), dim * 4);
+        for (const bool gated : {false, true}) {
+            std::vector<float> got[2];
+            for (const bool generic : {true, false}) {
+                const BufferPtr v = g.alloc(n * 4);
+                g.write(*v, 0, x.data(), n * 4);
+                g.generic_kernels(generic);
+                (void)rocm_take_grids(g);
+                if (gated) g.gated_rms_norm({v.get(), 0}, {v.get(), 0}, {zb.get(), 0}, {wb.get(), 0}, rows, heads, dim, 1e-6f, {}, backend::NormGate::silu_first);
+                else g.layer_norm_rows({v.get(), 0}, {v.get(), 0}, {wb.get(), 0}, {bb.get(), 0}, rows * heads, dim, dim, 1e-5f);
+                g.generic_kernels(false);
+                const std::map<std::string, backend::GpuGrid> grids = rocm_take_grids(g);
+                const bool wave = !generic && dim <= 256;
+                const std::string k = std::string(gated ? "llmx_gated_rms_norm_first" : "llmx_layer_norm_rows") + (wave ? "_wave" : "");
+                const unsigned want = wave ? unsigned(gpu_caps(g).subgroup_size) : 256u;
+                require(grids.count(k) && grids.at(k).threads == want, k + " of " + std::to_string(dim) + " values runs on blocks of " + std::to_string(want) + " threads");
+                got[generic] = read(g, *v, n);
+            }
+            require(std::memcmp(got[0].data(), got[1].data(), n * 4) == 0, std::string(gated ? "a gate-first norm" : "a layer norm") + " of " + std::to_string(dim) + " values gives the bits of the 256-thread block");
+        }
+    }
+    if (failures == before) std::cout << "backend-rocm: norms of short rows equal the 256-thread blocks bit for bit\n";
+}
+
 // The nemochonk layers' ops against the CPU (nemochonk_checks.hpp), each build they add proven to run.
 void nemochonk(Backend& g) {
     q35::Pair p(g);
@@ -11488,7 +11657,7 @@ void nemochonk(Backend& g) {
     gpu_take_launches(g);
     size_t values = nchk::check_ops(p, runs, true);
     const std::map<std::string, size_t> ran = gpu_take_launches(g);
-    for (const char* k : {"llmx_gated_delta_product", "llmx_gated_delta_product_short", "llmx_gated_rms_norm_first", "llmx_clamped_relu_sq", "llmx_route_biased_logit"}) require(ran.count(k), std::string("the nemochonk checks run ") + k);
+    for (const char* k : {"llmx_gated_delta_product", "llmx_gated_delta_product_short", "llmx_gated_rms_norm_first_wave", "llmx_clamped_relu_sq", "llmx_route_biased_logit"}) require(ran.count(k), std::string("the nemochonk checks run ") + k);
     const auto take = [&] { return gpu_take_launches(g); };
     values += nchk::check_clamped_relu_sq_twin(p, take) + nchk::check_bf16_group6(p, take);
     std::cout << "backend-rocm: nemochonk ops: " << values << " values against the CPU, " << runs << " device runs bit for bit across views, orders and passes; decay floor\n";
@@ -11672,7 +11841,7 @@ void vision_ops(Backend& g) {
     gpu_take_launches(g);
     const size_t values = vision::check_ops(p);
     const std::map<std::string, size_t> ran = gpu_take_launches(g);
-    for (const char* k : {"llmx_layer_norm_rows", "llmx_gelu", "llmx_add_bias", "llmx_mix_rows", "llmx_norm_rope_streams", "llmx_attention_chunk"})
+    for (const char* k : {"llmx_layer_norm_rows", "llmx_layer_norm_rows_wave", "llmx_gelu", "llmx_add_bias", "llmx_mix_rows", "llmx_norm_rope_streams", "llmx_attention_chunk"})
         require(ran.count(k), std::string("the vision checks take ") + k);
     // The per-row body writes a block-major twin once a product has read one (twin_build), so either build counts.
     require(ran.count("llmx_attention_vec") || ran.count("llmx_attention_vec_major"), "the vision checks take llmx_attention_vec");
@@ -12612,6 +12781,8 @@ int main(int argc, char** argv) {
         }
         // `nemochonk` runs only the nemochonk layers' ops against the CPU (nemochonk_checks.hpp).
         if (argc > 1 && std::string(argv[1]) == "nemochonk") {
+            planar_experts(*g);
+            short_norms(*g);
             nemochonk(*g);
             std::cout << (failures ? "backend-rocm nemochonk: FAIL\n" : "backend-rocm nemochonk: PASS\n");
             return failures ? 1 : 0;
@@ -13002,6 +13173,8 @@ int main(int argc, char** argv) {
         busy_times();
         qwen35(*g);
         std::cout << "backend-rocm: " << op_refusals::check(*g, {"rocm: "}) << " bad calls refused\n";
+        planar_experts(*g);
+        short_norms(*g);
         nemochonk(*g);
         vision_ops(*g);
         inkling2(*g);

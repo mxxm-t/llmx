@@ -5,7 +5,7 @@
 // One workgroup a row: u = sum over k in order of pre[k] X_k as the CPU forms it, then the RMSNorm of u with w after a tree sum of its squares.
 // With `quant` set the row is whole blocks and the output's twin goes beside it (xquant.glsl), as rms_norm_rows writes it.
 layout(local_size_x = 256) in;
-layout(push_constant) uniform P { uint rows; uint hc; uint dim; float eps; uint quant; uint n; } p;
+layout(push_constant) uniform P { uint rows; uint hc; uint dim; float eps; uint quant; uint n; uint own; } p;
 layout(set = 0, binding = 0) buffer D { float dst[]; };
 layout(set = 0, binding = 1) readonly buffer X { float x[]; };
 layout(set = 0, binding = 2) readonly buffer A { float pre[]; };
@@ -24,10 +24,10 @@ void main() {
         uint dt[4];
         [[unroll]] for (uint t = 0u; t < 4u; ++t) {
             dt[t] = min(d0 + 256u * t, p.dim - 1u);
-            u[t] = pre[r * p.hc] * x[r * width + dt[t]];
+            u[t] = pre[r * p.own] * x[r * width + dt[t]];
         }
         for (uint k = 1u; k < p.hc; ++k) {
-            float pk = pre[r * p.hc + k];
+            float pk = pre[r * p.own + k];
             [[unroll]] for (uint t = 0u; t < 4u; ++t) u[t] = fma(pk, x[r * width + k * p.dim + dt[t]], u[t]);
         }
         [[unroll]] for (uint t = 0u; t < 4u; ++t)

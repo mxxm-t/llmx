@@ -7818,10 +7818,10 @@ __device__ inline void collapse_scale(float* u, const float* us, const float* w,
 constexpr unsigned kCollapseStage = 8192;
 template <unsigned S, unsigned T>
 __device__ void hc_collapse_row(unsigned long long r, float* __restrict__ dst, const float* __restrict__ x, const float* __restrict__ pre, const float* __restrict__ w, unsigned hc,
-                                unsigned dim, float eps, void* tq, float* td, void* ts, int tlevel, const TwinMap& tm, int major) {
+                                unsigned dim, float eps, void* tq, float* td, void* ts, int tlevel, const TwinMap& tm, int major, unsigned each) {
     __shared__ float lds[65], stage[kCollapseStage];
     const float* xr = x + r * hc * dim;
-    const float* p = pre + r * hc;
+    const float* p = pre + r * each;
     float* u = dst + r * dim;
     const bool staged = dim <= kCollapseStage;
     // A lane forms its channels' sums side by side, each in the order above, so their loads go out together.
@@ -7859,25 +7859,25 @@ constexpr unsigned kCollapseSteps = 5, kCollapseThreads = 1024;
 extern "C" __global__ void __launch_bounds__(kCollapseThreads) llmx_hc_coeffs_collapse(float* pre, float* post, float* comb, const float* mixes, const float* x, const float* scale,
                                                                                const float* base, unsigned iters, float hc_eps, float* dst, const float* pre_in,
                                                                                const float* w, unsigned hc, unsigned dim, float eps, void* tq, float* td, void* ts, int tlevel, LLMX_GRID_CONST TwinMap tm,
-                                                                               int major, unsigned collapses) {
-    if (blockIdx.x < collapses) hc_collapse_row<kCollapseSteps, kCollapseThreads>(blockIdx.x, dst, x, pre_in, w, hc, dim, eps, tq, td, ts, tlevel, tm, major);
+                                                                               int major, unsigned collapses, unsigned each) {
+    if (blockIdx.x < collapses) hc_collapse_row<kCollapseSteps, kCollapseThreads>(blockIdx.x, dst, x, pre_in, w, hc, dim, eps, tq, td, ts, tlevel, tm, major, each);
     else if (threadIdx.x < (unsigned)kThreads) hc_coeffs_row(blockIdx.x - collapses, pre, post, comb, mixes, x, scale, base, hc, dim, eps, hc_eps, iters);
 }
 
 // A thread a (row, channel): X'_k = post[k] f + sum over j in order of comb[j][k] X_j with the CPU's multiply-adds, every old stream read before a new one is written, so dst may be the stream.
 extern "C" __global__ void llmx_hc_expand(float* dst, const float* f, const float* x, const float* post, const float* comb, unsigned hc, unsigned dim, unsigned js,
-                                          unsigned ks, unsigned long long n) {
+                                          unsigned ks, unsigned long long n, unsigned each) {
     const unsigned long long i = (unsigned long long)blockIdx.x * kThreads + threadIdx.x;
     if (i >= n) return;
     const unsigned long long r = i / dim, d = i - r * dim, width = (unsigned long long)hc * dim;
-    const float* c = comb + r * hc * hc;
+    const float* c = comb + r * each * hc;
     float old[16], out[16];
     for (unsigned j = 0; j < hc; ++j) old[j] = x[r * width + j * dim + d];
     const float fv = f[r * dim + d];
     for (unsigned k = 0; k < hc; ++k) {
         float sum = c[k * ks] * old[0];
         for (unsigned j = 1; j < hc; ++j) sum = fmaf(c[j * js + k * ks], old[j], sum);
-        out[k] = fmaf(post[r * hc + k], fv, sum);
+        out[k] = fmaf(post[r * each + k], fv, sum);
     }
     for (unsigned k = 0; k < hc; ++k) dst[r * width + k * dim + d] = out[k];
 }
@@ -11154,3 +11154,71 @@ extern "C" __global__ void llmx_copy_host(unsigned char* dst, const unsigned cha
     }
     if (fenced) fence_release_system();
 }
+
+// The kernels from here on stand last, so every kernel before them keeps its page.
+// llmx_layer_norm_rows for a row of at most kThreads values on a block of one wave, a lane holding the values of kThreads / GPU_WAVE threads, to the same bits.
+extern "C" __global__ void llmx_layer_norm_rows_wave(float* dst, const float* src, const float* w, const float* b, int n, unsigned long long stride, float eps) {
+    const float* x = src + blockIdx.x * stride;
+    float* y = dst + blockIdx.x * stride;
+    constexpr int M = kThreads / GPU_WAVE;
+    float u[M];
+#pragma unroll
+    for (int k = 0, i = threadIdx.x; k < M; ++k, i += GPU_WAVE) u[k] = i < n ? 0.0f + x[i] : 0.0f;
+    const float mean = wave_block_sum(u) / (float)n;
+#pragma unroll
+    for (int k = 0, i = threadIdx.x; k < M; ++k, i += GPU_WAVE) u[k] = i < n ? fmaf(x[i] - mean, x[i] - mean, 0.0f) : 0.0f;
+    const float inv = 1.0f / sqrtf(wave_block_sum(u) / (float)n + eps);
+    for (int i = threadIdx.x; i < n; i += GPU_WAVE) y[i] = fmaf((x[i] - mean) * inv, w[i], b[i]);
+}
+
+// llmx_gated_rms_norm_first for a head of at most kThreads values on a block of one wave, as llmx_layer_norm_rows_wave.
+extern "C" __global__ void llmx_gated_rms_norm_first_wave(float* dst, const float* x, const float* z, const float* w, int dim, int heads, float eps, void* tq, float* td, void* ts, int tlevel, LLMX_GRID_CONST TwinMap tm, int major) {
+    const unsigned long long o = (unsigned long long)blockIdx.x * dim;
+    const float* wh = w + (unsigned long long)(blockIdx.x % (unsigned)heads) * dim;
+    constexpr int M = kThreads / GPU_WAVE;
+    float g[M], n[M], u[M];
+#pragma unroll
+    for (int k = 0, i = threadIdx.x; k < M; ++k, i += GPU_WAVE) {
+        const float zz = i < dim ? z[o + i] : 0.0f;
+        g[k] = i < dim ? x[o + i] * (zz / (1.0f + expf(-zz))) : 0.0f;
+        n[k] = i < dim ? wh[i] : 0.0f;
+        u[k] = i < dim ? fmaf(g[k], g[k], 0.0f) : 0.0f;
+    }
+    const float r = 1.0f / sqrtf(wave_block_sum(u) / (float)dim + eps);
+    // The values move down a slot a step, so the twin's write is compiled once.
+#pragma unroll 1
+    for (int i = threadIdx.x; i < dim; i += GPU_WAVE) {
+        const float v = g[0] * (r * n[0]);
+        dst[o + i] = v;
+        twin_at(v, o + i, tq, td, ts, tlevel, tm, major);
+#pragma unroll
+        for (int k = 1; k < M; ++k) g[k - 1] = g[k], n[k - 1] = n[k];
+    }
+}
+
+#if GPU_WAVE == 64
+// Rewrites each four rows of `kb` MXFP4 blocks in place, kb a multiple of four up to gpu_shape::kPlanar4MaxIn / 32.
+// Every four blocks take 272 bytes: for each block its four rows' 16 nibble bytes, then each row's four scale bytes.
+extern "C" __global__ void __launch_bounds__(kThreads) llmx_pack_mxfp4_planar4(unsigned char* data, unsigned kb) {
+    __shared__ __attribute__((aligned(16))) unsigned char tmp[4 * (gpu_shape::kPlanar4MaxIn / 32) * 17];
+    const unsigned gbytes = 4u * kb * 17u;
+    unsigned char* grp = data + (unsigned long long)blockIdx.x * gbytes;
+    unsigned* dst_w = (unsigned*)tmp;
+    const unsigned* src_w = (const unsigned*)grp;
+    for (unsigned i = threadIdx.x; i < (gbytes >> 2); i += kThreads) dst_w[i] = src_w[i];
+    __syncthreads();
+    const unsigned total_blk = 4u * kb;
+    const auto rd_u32 = [&](unsigned p) {
+        return (unsigned)tmp[p] | ((unsigned)tmp[p + 1u] << 8) | ((unsigned)tmp[p + 2u] << 16) | ((unsigned)tmp[p + 3u] << 24);
+    };
+    for (unsigned idx = threadIdx.x; idx < total_blk; idx += kThreads) {
+        const unsigned r = idx / kb, b = idx % kb;
+        const unsigned l = b >> 2u, sub = b & 3u;
+        const unsigned src_off = idx * 17u;
+        const unsigned char sc = tmp[src_off];
+        unsigned char* chunk = grp + (unsigned long long)l * 272ull;
+        ((uint4*)(chunk + sub * 64u))[r] = make_uint4(rd_u32(src_off + 1u), rd_u32(src_off + 5u), rd_u32(src_off + 9u), rd_u32(src_off + 13u));
+        chunk[256u + r * 4u + sub] = sc;
+    }
+}
+#endif

@@ -99,6 +99,17 @@ inline void check_plan(const ModelPlan& plan, const std::vector<TensorView>& vie
     for (const LayerPlan& layer : plan.layers)
         for (const Role& role : layer.roles) split = split || role.shard.axis != Axis::none;
     if (!split) throw std::runtime_error("inference: a tensor width of " + std::to_string(width) + " needs layers that split a role over the group, and this model's split none");
+    // A part that splits no role is summed by nobody (part_split), so a layer whose part joins its rows after the sum, or whose feed-forward part multiplies by a matrix, would lose them.
+    for (size_t l = 0; l < plan.layers.size(); ++l) {
+        const LayerPlan& layer = plan.layers[l];
+        for (const infer::Part part : {infer::Part::mixer, infer::Part::ffn}) {
+            const bool writes = std::any_of(layer.roles.begin(), layer.roles.end(), [&](const Role& r) {
+                return r.part == part && (layer.partial(part) || (part == infer::Part::ffn && r.tensor && (r.kind == RoleKind::matrix || r.kind == RoleKind::experts)));
+            });
+            if (writes && !part_split(layer, part))
+                throw std::runtime_error("inference: a tensor width of " + std::to_string(width) + " needs layer " + std::to_string(l) + " to split a role of its " + (part == infer::Part::mixer ? "mixer" : "feed-forward part"));
+        }
+    }
     if (plan.drafter && !plan.draft_groups) throw std::runtime_error("inference: a tensor width of " + std::to_string(width) + " does not run this model's drafter");
     auto each = [&](const std::vector<Role>& roles) {
         for (const Role& role : roles) {

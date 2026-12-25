@@ -78,6 +78,8 @@ KERNELS += fast_path_kernels("prefetch")
 # The fused hyper-connection mixes, built in the int16 modules, read their code to a stop function and hold no scratch; those keeping spilled scalars in vector lanes are held to no vector spill alone.
 MIXES, MIX_BUNDLES = fast_path_kernels("prefetch-stop"), ["int16.hipfb", "int16dot.hipfb"]
 LANE_SPILLS = fast_path_kernels("no-vector-spill")
+# The routed tile and stream readers of MXFP4 stacks packed in planar fours: only the streams may keep spilled scalars in vector lanes, as the file rows' do.
+PLANAR_LANES = [k for k in LANE_SPILLS if k not in MIXES]
 # The wide multi-row Q8_0 hyper-connection kernels, no scratch and no spill.
 HC_WIDE = [k for k in fast_path_kernels("no-spill") if k not in MIXES]
 # The short routed reader is built only for gfx906 in the dot module.
@@ -1603,7 +1605,7 @@ def main():
     if bad:
         print("FAIL planted cases not reported right: %s" % ", ".join(bad))
         return 1
-    if not MIXES or not LANE_SPILLS or not HC_WIDE or not GFX906_DOT:
+    if not MIXES or not LANE_SPILLS or not PLANAR_LANES or not HC_WIDE or not GFX906_DOT:
         print("FAIL no fast path kernels read from %s" % TWIN_CHECKS)
         return 1
     wave = wave_findings() + seen_findings(kernel_tables.with_fragments(F32_SRC, read_text) + kernel_tables.with_fragments(INT16_SRC, read_text))
@@ -1754,9 +1756,10 @@ def main():
                 held = "no scratch and no vector spill" if lanes else "no scratch and no spill"
                 print("%s %s %s %s %s" % ("FAIL" if why else "PASS", name, t, mix, why or "code prefetch to the kernel's end, " + held))
                 fails += why is not None
-            for ek in HC_ENTRY_ROWS:
-                why = spill_finding(notes, ek, True)
-                print("%s %s %s %s %s" % ("FAIL" if why else "PASS", name, t, ek, why or "no scratch and no vector spill"))
+            for ek in HC_ENTRY_ROWS + PLANAR_LANES:
+                lanes = ek in HC_ENTRY_ROWS or "_stream" in ek
+                why = spill_finding(notes, ek, lanes)
+                print("%s %s %s %s %s" % ("FAIL" if why else "PASS", name, t, ek, why or ("no scratch and no vector spill" if lanes else "no scratch and no spill")))
                 fails += why is not None
             dot = GFX906_DOT if t == "gfx906" and name == "int16dot.hipfb" else []
             for wk in HC_WIDE + dot:

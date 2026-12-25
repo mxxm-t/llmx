@@ -396,7 +396,7 @@ void nemochonk(Backend& g) {
         (void)gpu_take_launches(g);
         size_t values = nchk::check_ops(p, runs, true);
         const auto ran = gpu_take_launches(g);
-        for (const char* k : {"llmx_gated_delta_product", "llmx_gated_delta_product_short", "llmx_gated_rms_norm_first", "llmx_clamped_relu_sq", "llmx_route_biased_logit"}) require(ran.count(k), std::string("the nemochonk checks run ") + k);
+        for (const char* k : {"llmx_gated_delta_product", "llmx_gated_delta_product_short", "llmx_gated_rms_norm_first_wave", "llmx_clamped_relu_sq", "llmx_route_biased_logit"}) require(ran.count(k), std::string("the nemochonk checks run ") + k);
         const auto take = [&] { return gpu_take_launches(g); };
         values += nchk::check_clamped_relu_sq_twin(p, take) + nchk::check_bf16_group6(p, take);
         require(values > 0 && runs > 0, "nemochonk ops: " + std::to_string(values) + " values against the CPU");
@@ -410,7 +410,7 @@ void vision_ops(Backend& g) {
         (void)gpu_take_launches(g);
         const size_t values = vision::check_ops(p);
         const auto ran = gpu_take_launches(g);
-        for (const char* k : {"llmx_layer_norm_rows", "llmx_gelu", "llmx_add_bias", "llmx_mix_rows", "llmx_norm_rope_streams", "llmx_attention_chunk"})
+        for (const char* k : {"llmx_layer_norm_rows", "llmx_layer_norm_rows_wave", "llmx_gelu", "llmx_add_bias", "llmx_mix_rows", "llmx_norm_rope_streams", "llmx_attention_chunk"})
             require(ran.count(k), std::string("the vision checks take ") + k);
         // The per-row body writes a block-major twin once a product has read one (twin_build), so either build counts.
         require(ran.count("llmx_attention_vec") || ran.count("llmx_attention_vec_major"), "the vision checks take llmx_attention_vec");

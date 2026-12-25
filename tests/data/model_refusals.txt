@@ -404,6 +404,7 @@ a prompt past the context: inference: context length exceeded (8 tokens)
 a step past the context: inference: context length exceeded (8 tokens)
 split loading failure: injected adoption failure
 tensor width heads: inference: a tensor width of 3 does not divide the 8 heads of blk.0.attn_q.weight
+tensor width whole feed-forward part: inference: a tensor width of 2 needs layer 1 to split a role of its feed-forward part
 tensor width KV heads: inference: a tensor width of 6 does not divide the 4 KV heads of blk.0.attn_k.weight, nor is a multiple of them
 tensor width quant blocks: inference: a tensor width of 8 splits blk.0.ffn_down.weight off whole Q4_K blocks
 tensor width vocabulary: inference: a tensor width of 4 is more than the 3 vocabulary rows of output.weight

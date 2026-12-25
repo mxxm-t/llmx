@@ -40,7 +40,7 @@ DeviceCaps vulkan_device_caps(const Backend& backend);
 // It is called before the backend's first matmul, so the test reaches on any such device the kernels an integer-dot profile picks.
 bool vulkan_prefer_integer_dot(Backend& backend);
 
-// The launches of each kernel by name since the last call, which the plan twin reads beside the record of the paths (Backend::take_kernel_paths).
+// The launches of each kernel by name since the last call, and under "off the alignment" those with a buffer off the device's storage offset alignment, which the plan twin reads beside the record of the paths (Backend::take_kernel_paths).
 std::map<std::string, size_t> vulkan_take_launches(Backend& backend);
 
 // The kernel plan's row at a rule's place in an op's table, null past its end, and the name of a kernel a row names as its id plus one, null for none.

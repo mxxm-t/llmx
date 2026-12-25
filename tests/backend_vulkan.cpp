@@ -6817,10 +6817,11 @@ size_t check_id_alignment() {
     std::map<std::string, std::vector<float>> want;
     for (const size_t alignment : {size_t(1), size_t(16), size_t(64), size_t(256)}) {
         const backend::BackendPtr b = backend::make_vulkan_backend(g_device, false, alignment);
+        size_t below = 0;   // launches with a buffer off the alignment
         const auto adopt = [&](const auto& v) { return b->adopt(v.data(), v.size() * sizeof(v[0])); };
         const auto xb = adopt(x), x2b = adopt(x2), ib = adopt(ids), ob = adopt(own), tb = adopt(weights), y = b->alloc((kY + entries * nout) * 4), sum = b->alloc((kSum + rows * nout) * 4);
         const auto run = [&](const std::string& path, backend::Dtype dtype, bool dot) {
-            for (const uint32_t type : {quant::GGML_TYPE_Q8_0, quant::GGML_TYPE_Q4_K, quant::GGML_TYPE_MXFP4}) {
+            for (const uint32_t type : {quant::GGML_TYPE_Q8_0, quant::GGML_TYPE_Q4_K, quant::GGML_TYPE_Q5_K, quant::GGML_TYPE_MXFP4}) {
                 if (!b->supports_type(type)) continue;
                 const auto wb = adopt(matrix(type, nin, experts * nout, 213));
                 // A layer of 12 slots groups its reply rows, one of every expert does not.
@@ -6837,6 +6838,7 @@ size_t check_id_alignment() {
                     size_t vec = 0;
                     for (const auto& [name, count] : backend::vulkan_take_launches(*b))
                         if (name.rfind("matmul_vec_q8", 0) == 0) vec += count;
+                        else if (name == "off the alignment") below += count;
                     require(!dot || type != quant::GGML_TYPE_Q8_0 || vec, "Q8_0's reply rows did not take the integer dot's row kernel");
                     const std::vector<float>& first = want.emplace(what, got).first->second;
                     require(std::memcmp(got.data(), first.data(), got.size() * 4) == 0, (what + ": routed rows change at a storage offset alignment of " + std::to_string(alignment) + " bytes").c_str());
@@ -6850,6 +6852,7 @@ size_t check_id_alignment() {
         if (!prefers && !backend::vulkan_prefer_integer_dot(*b)) continue;
         run(" on the integer dot", backend::Dtype::f16, true);
         run(" on the integer dot", backend::Dtype::int8, true);
+        require(alignment == 1 || below, "no kernel was launched below its buffers' data");
     }
     return values;
 }
@@ -6885,6 +6888,7 @@ size_t check_token_alignment() {
         std::vector<uint32_t> got(none.size());
         b->read(*out, 0, got.data(), got.size() * 4);
         all.insert(all.end(), got.begin(), got.end());
+        require(alignment == 1 || backend::vulkan_take_launches(*b).count("off the alignment"), "no kernel was launched below its buffers' data");
         if (want.empty()) want = all;
         require(all == want, ("picked ids or gathered rows change at a storage offset alignment of " + std::to_string(alignment) + " bytes").c_str());
     }
@@ -7217,7 +7221,13 @@ void check_plan(backend::Backend& vk) {
     std::cout << "backend-vulkan: " << twin_checks::plan_edges(vulkan_row_of, backend::vulkan_row_at, req, vulkan_fast_paths()) << " calls at the plan's edges\n";
     // No Vulkan row's runner sets the profile, so the twin holds a copy of it.
     backend::DeviceProfile profile = backend::vulkan_device_profile(vk);
-    plan_twins::check(vk, {backend::vulkan_row_at, backend::vulkan_kernel_name, backend::vulkan_take_launches, backend::vulkan_device_caps(vk), profile, &vulkan_fast_paths()}, req);
+    // The count of launches over shifted buffers names no kernel, so the plan's record does not hold it.
+    const auto launches = [](backend::Backend& b) {
+        std::map<std::string, size_t> ran = backend::vulkan_take_launches(b);
+        ran.erase("off the alignment");
+        return ran;
+    };
+    plan_twins::check(vk, {backend::vulkan_row_at, backend::vulkan_kernel_name, launches, backend::vulkan_device_caps(vk), profile, &vulkan_fast_paths()}, req);
 }
 
 // A token that is not finite changes no prompt row that does not see it and reaches its own, on every causal and relative prompt tile of the default numerics (docs/TESTS.md).

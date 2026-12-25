@@ -52,6 +52,8 @@ def main():
                     off.add("%s binding %s at %d bytes" % (name, place, alignment))
                 else:
                     found.add(name if not place else "%s %s at %d bytes" % (name, place, alignment))
+        # A device that binds at any float, as AMD's, runs the kernels' own modules, which the driver knows by their bytes.
+        changed = {line for line in recorded(exe, library, files, 4, directory) if " " in line or line == "unknown"}
     if sys.argv[3:] == ["--write"]:
         with open(LIST, "w", encoding="ascii", newline="\n") as f:
             f.writelines(line + "\n" for line in sorted(found))
@@ -61,11 +63,13 @@ def main():
     print("vulkan-offsets: %d kernels launched, %d launches below the data, %d bindings off the alignment" % (kernels, len(found) - sum(" " not in line for line in found), len(off)))
     for line in sorted(off):
         print("vulkan-offsets: bound off the alignment: " + line)
+    for line in sorted(changed):
+        print("vulkan-offsets: not the kernel's own module on a device of 4 bytes: " + line)
     for line in sorted(found - listed):
         print("vulkan-offsets: launched but not in the list: " + line)
     for line in sorted(listed - found):
         print("vulkan-offsets: listed but no longer launched so: " + line)
-    return 0 if found and found == listed and not off else 1
+    return 0 if found and found == listed and not off and not changed else 1
 
 
 if __name__ == "__main__":

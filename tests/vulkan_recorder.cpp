@@ -15,6 +15,7 @@
 #pragma GCC diagnostic ignored "-Wunused-function"
 #include "backends/vulkan/vulkan_buffer.hpp"
 #include "backends/vulkan/vulkan_kernels.hpp"
+#include "backends/vulkan/vulkan_placed.hpp"
 
 namespace {
 
@@ -171,6 +172,21 @@ VKAPI_ATTR void VKAPI_CALL fill(VkCommandBuffer, VkBuffer b, VkDeviceSize at, Vk
     for (; at + sizeof(word) <= end; at += sizeof(word)) std::memcpy(buffer.data() + at, &word, sizeof(word));
 }
 
+// The kernels by their modules over buffers bound below their data.
+const std::map<std::vector<uint32_t>, std::string>& placed_names() {
+    static const std::map<std::vector<uint32_t>, std::string> names = [] {
+        std::map<std::vector<uint32_t>, std::string> all;
+        for (int i = 0; i < backend::K_COUNT; ++i) {
+            const auto& k = backend::kKernels[i];
+            if (backend::matrix_kernel(backend::KernelId(i))) continue;
+            all[backend::place_module(k.words, k.bytes / 4, backend::spirv_push_bytes(k.words, k.bytes / 4)).words] = backend::kKernelNames[i];
+            if (k.preserved_words) all[backend::place_module(k.preserved_words, k.preserved_bytes / 4, backend::spirv_push_bytes(k.preserved_words, k.preserved_bytes / 4)).words] = backend::kKernelNames[i];
+        }
+        return all;
+    }();
+    return names;
+}
+
 VKAPI_ATTR VkResult VKAPI_CALL create_module(VkDevice, const VkShaderModuleCreateInfo* info, const VkAllocationCallbacks*, VkShaderModule* out) {
     std::string name = "unknown";
     for (int i = 0; i < backend::K_COUNT; ++i) {
@@ -180,6 +196,10 @@ VKAPI_ATTR VkResult VKAPI_CALL create_module(VkDevice, const VkShaderModuleCreat
             name = backend::kKernelNames[i];
             break;
         }
+    }
+    if (name == "unknown") {
+        const auto at = placed_names().find(std::vector<uint32_t>(info->pCode, info->pCode + info->codeSize / 4));
+        if (at != placed_names().end()) name = at->second + " placed";
     }
     std::lock_guard<std::mutex> lock(mutex);
     modules[++handles] = name;

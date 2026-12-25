@@ -257,7 +257,7 @@ public:
                 for (VkPipeline p : variants) if (p) d.fn.vkDestroyPipeline(d.device, p, nullptr);
             for (auto& variants : kernels_)
                 for (Kernel& k : variants) destroy_kernel(k);
-            for (auto& k : based_) destroy_kernel(k.second);
+            for (auto& k : beside_) destroy_kernel(k.second);
             for (VkQueryPool q : queries_) d.fn.vkDestroyQueryPool(d.device, q, nullptr);
             if (busy_pool_) d.fn.vkDestroyQueryPool(d.device, busy_pool_, nullptr);
             if (timeline_) d.fn.vkDestroySemaphore(d.device, timeline_, nullptr);
@@ -1378,6 +1378,7 @@ public:
         std::map<std::string, size_t> m;
         for (size_t k = 0; k < std::size(launched_); ++k)
             if (launched_[k]) m[build_name(k)] += launched_[k], launched_[k] = 0;
+        if (placed_launches_) m["off the alignment"] = std::exchange(placed_launches_, 0);
         return m;
     }
 
@@ -2516,14 +2517,13 @@ private:
 
     VkDescriptorBufferInfo bind(CSlice s);
     VkDescriptorBufferInfo bind(Slice s);
-    CSlice bindable(CSlice s, size_t n);
     static void check_weight_scales(WeightView weight, size_t nin, size_t nout, size_t experts = 1);
     VkDescriptorBufferInfo weight_floats(WeightView weight, VkDescriptorBufferInfo otherwise);
     VkDescriptorBufferInfo lookup_grid(uint32_t type, VkDescriptorBufferInfo otherwise);
     static Binding args(const void* data, size_t bytes) { return Binding(data, bytes); }
     VkDescriptorBufferInfo place_words(const Binding& b);
     void destroy_kernel(Kernel& k) noexcept;
-    Kernel& kernel(KernelId id, int variant = 0, std::array<uint32_t, 2> base = {});
+    Kernel& kernel(KernelId id, int variant = 0, std::array<uint32_t, 2> base = {}, bool placed = false);
     static void check_push(KernelId id, const Kernel& k, size_t push_bytes);
     void dispatch(KernelId id, std::initializer_list<Binding> buffers,
                   const void* push, size_t push_bytes, uint32_t groups_x, uint32_t groups_y = 1,
@@ -2718,7 +2718,6 @@ private:
     void stamp_before(VkCommandBuffer cmd);
     void stamp_after(VkCommandBuffer cmd, int kind);
     std::shared_ptr<VulkanBuffer> mx_copy_; // copies of one call, reused in queue order
-    std::shared_ptr<VulkanBuffer> bindable_; // a matrix input off the storage offset alignment, copied to its start (bindable)
     std::shared_ptr<VulkanBuffer> parts_;     // a split integer-dot tile call's partial sums
     std::shared_ptr<VulkanBuffer> xhalf_;     // the cooperative-matrix tile's f16 copy of its input
     std::shared_ptr<VulkanBuffer> argmax_parts_;   // an argmax's partials, a slice of a row each; likewise
@@ -2774,8 +2773,9 @@ private:
     std::vector<std::shared_ptr<VulkanBuffer>> pending_[kRing];
     Arena arena_[kRing];
     Kernel kernels_[K_COUNT][kVariants];
-    // The later pieces' pipelines of cut dispatches, by kernel, variant and first workgroup (launch); empty where every dispatch fits the device's counts.
-    std::map<std::array<uint32_t, 4>, Kernel> based_;
+    // The pipelines beside the kernels' own, by kernel, variant, first workgroup and whether buffers are off the storage offset alignment: the later pieces of cut dispatches, and launches over such buffers on a device coarser than a float.
+    std::map<std::array<uint32_t, 5>, Kernel> beside_;
+    size_t placed_launches_ = 0;   // launches over such buffers since take_launches last read them
     // A diagnostic backend's fused routed kernels without their row products (kernel, constant 14), for the instruction counts of backend-vulkan --isa.
     VkPipeline role_free_[K_COUNT][kVariants] = {};
 };

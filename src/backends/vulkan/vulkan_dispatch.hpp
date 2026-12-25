@@ -22,23 +22,12 @@ inline VkDescriptorBufferInfo VulkanBackend::bind(CSlice s) {
 
 inline VkDescriptorBufferInfo VulkanBackend::bind(Slice s) { return bind(CSlice(s)); }
 
-// A matrix input whose offset is off the device's storage offset alignment is read from a copy at the start of a buffer, since kernels read it as vectors and a buffer copy takes any offset.
-// Passes place their activations at 64-byte offsets (infer::arena_offsets), so they take this copy only on a device whose alignment is coarser.
-inline CSlice VulkanBackend::bindable(CSlice s, size_t n) {
-    const VkDeviceSize at = VkDeviceSize(s.offset) * sizeof(float);
-    if (!s.buffer || !n || at % dev_->props.limits.minStorageBufferOffsetAlignment == 0) return s;
-    const size_t bytes = size_mul(n, sizeof(float));
-    if (!bindable_ || bindable_->size() < bytes) grow(bindable_, bytes);
-    copy(*bindable_, 0, *s.buffer, size_t(at), bytes);
-    return CSlice(bindable_.get(), 0);
-}
-
 // The buffers the backend keeps across calls: twins, partial sums, groupings and split states.
 inline bool VulkanBackend::is_scratch(VkBuffer h) const {
     auto is = [h](const std::shared_ptr<VulkanBuffer>& b) { return b && b->handle() == h; };
     for (const Twin& t : twins_)
         if (is(t.buffer)) return true;
-    return is(parts_) || is(scratch_) || is(moe_out_) || is(moe_tab_) || is(moe_count_) || is(argmax_parts_) || is(select_state_) || is(mx_copy_) || is(bindable_);
+    return is(parts_) || is(scratch_) || is(moe_out_) || is(moe_tab_) || is(moe_count_) || is(argmax_parts_) || is(select_state_) || is(mx_copy_);
 }
 
 // While unordered, a barrier before a step that follows another of its op call, or that uses scratch written, or writes scratch used, since the last barrier; a caller's buffers across calls are its own promise (Backend::unordered).
@@ -67,10 +56,11 @@ inline void VulkanBackend::check_push(KernelId id, const Kernel& k, size_t push_
         throw std::logic_error(std::string("vulkan: ") + kKernelNames[id] + " takes " + std::to_string(k.push) + " bytes of push constants, not " + std::to_string(push_bytes));
 }
 
-// `base` is the first workgroup of a cut dispatch's later piece (launch), whose pipeline is kept beside the kernel's own.
-inline Kernel& VulkanBackend::kernel(KernelId id, int variant, std::array<uint32_t, 2> base) {
+// `base` is the first workgroup of a cut dispatch's later piece (launch), and a `placed` pipeline takes its buffers from the device's storage offset alignment below their data (vulkan_placed.hpp); both are kept beside the kernel's own.
+// A device coarser than a float makes the placed one with the kernel's own, so a server's warm-up makes both and no reply waits for one.
+inline Kernel& VulkanBackend::kernel(KernelId id, int variant, std::array<uint32_t, 2> base, bool placed) {
     const bool based = base[0] || base[1];
-    Kernel& cached = based ? based_[{uint32_t(id), uint32_t(variant), base[0], base[1]}] : kernels_[id][variant];
+    Kernel& cached = based || placed ? beside_[{uint32_t(id), uint32_t(variant), base[0], base[1], uint32_t(placed)}] : kernels_[id][variant];
     if (cached.pipeline) return cached;
     Kernel k;
     try {
@@ -87,11 +77,18 @@ inline Kernel& VulkanBackend::kernel(KernelId id, int variant, std::array<uint32
             mi.pCode = words.data();
             mi.codeSize = words.size() * sizeof(uint32_t);
         }
+        k.push = spirv_push_bytes(mi.pCode, mi.codeSize / sizeof(uint32_t));
+        PlacedModule moved;
+        if (placed) {
+            moved = place_module(mi.pCode, mi.codeSize / sizeof(uint32_t), k.push);
+            k.placed = moved.bindings;
+            mi.codeSize = moved.words.size() * sizeof(uint32_t);
+            mi.pCode = moved.words.data();
+        }
         VkShaderModule module = VK_NULL_HANDLE;
         check(d.fn.vkCreateShaderModule(d.device, &mi, nullptr, &module), "vkCreateShaderModule");
         k.module = module;
-        k.push = spirv_push_bytes(mi.pCode, mi.codeSize / sizeof(uint32_t));
-        if (k.push > kPushBytes) throw std::logic_error(std::string("vulkan: ") + kKernelNames[id] + " declares more than 128 bytes of push constants");
+        if (spirv_push_bytes(mi.pCode, mi.codeSize / sizeof(uint32_t)) > kPushBytes) throw std::logic_error(std::string("vulkan: ") + kKernelNames[id] + " declares more than 128 bytes of push constants");
         std::vector<VkDescriptorSetLayoutBinding> bindings(src.bindings);
         k.buffers = 0;
         for (uint32_t i = 0; i < src.bindings; ++i) {
@@ -174,7 +171,7 @@ inline Kernel& VulkanBackend::kernel(KernelId id, int variant, std::array<uint32
         if (d.exec_ir) ci.flags |= VK_PIPELINE_CREATE_CAPTURE_INTERNAL_REPRESENTATIONS_BIT_KHR;
         check(d.fn.vkCreateComputePipelines(d.device, VK_NULL_HANDLE, 1, &ci, nullptr, &k.pipeline),
               "vkCreateComputePipelines");
-        if (d.exec_ir && moe_step_kernel(id) && !role_free_[id][variant]) {
+        if (!placed && d.exec_ir && moe_step_kernel(id) && !role_free_[id][variant]) {
             spec_data[8] = 0u;
             check(d.fn.vkCreateComputePipelines(d.device, VK_NULL_HANDLE, 1, &ci, nullptr, &role_free_[id][variant]), "vkCreateComputePipelines");
         }
@@ -182,11 +179,12 @@ inline Kernel& VulkanBackend::kernel(KernelId id, int variant, std::array<uint32
         if (d.exec_ir && moe_step_route_kernel(id)) kernel(K_MATMUL_ROW_F32_ONLY, variant);
         k.bindings = src.bindings;
         cached = k;
-        return cached;
     } catch (...) {
         destroy_kernel(k);
         throw;
     }
+    if (!placed && !based && dev_->props.limits.minStorageBufferOffsetAlignment > sizeof(float)) kernel(id, variant, {}, true);
+    return cached;
 }
 
 // One dispatch: bind the pipeline, push the buffers and constants, launch the workgroups, and fence it off from the next command.
@@ -236,9 +234,16 @@ inline void VulkanBackend::dispatch(KernelId id, std::initializer_list<Binding> 
 // The workgroups of one dispatch, bound and recorded: one command where the device's workgroup counts hold them, else pieces within the counts whose workgroup ids go on where the piece before ended.
 // The pieces are the workgroups the whole would run, so none waits for another and every bit is the whole's; the pipelines are made before anything is recorded.
 inline void VulkanBackend::launch(VkCommandBuffer cmd, KernelId id, int variant, const VkDescriptorBufferInfo* buffers, const void* push, size_t push_bytes, uint32_t groups_x, uint32_t groups_y) {
+    // Only a buffer off the device's alignment takes the shifted module, so an aligned launch runs the same pipeline on every device.
+    const VkDeviceSize step = dev_->props.limits.minStorageBufferOffsetAlignment;
+    VkDeviceSize offsets = 0;
+    if (step > sizeof(float))
+        for (uint32_t i = 0, n = kernel(id, variant).buffers; i < n; ++i) offsets |= buffers[i].offset;
+    const bool placed = (offsets & (step - 1)) != 0;
+    if (placed) ++placed_launches_;   // written for a placed launch alone, as a second thread may launch unplaced copies
     const uint32_t* most = dev_->props.limits.maxComputeWorkGroupCount;
     if (groups_x <= most[0] && groups_y <= most[1]) {
-        bind_kernel(cmd, id, kernel(id, variant), buffers, push, push_bytes);
+        bind_kernel(cmd, id, kernel(id, variant, {}, placed), buffers, push, push_bytes);
         dev_->fn.vkCmdDispatch(cmd, groups_x, groups_y, 1);
         return;
     }
@@ -246,7 +251,7 @@ inline void VulkanBackend::launch(VkCommandBuffer cmd, KernelId id, int variant,
     std::vector<Piece> pieces;
     for (uint64_t y = 0; y < groups_y; y += most[1])
         for (uint64_t x = 0; x < groups_x; x += most[0])
-            pieces.push_back({&kernel(id, variant, {uint32_t(x), uint32_t(y)}), uint32_t(std::min<uint64_t>(most[0], groups_x - x)), uint32_t(std::min<uint64_t>(most[1], groups_y - y))});
+            pieces.push_back({&kernel(id, variant, {uint32_t(x), uint32_t(y)}, placed), uint32_t(std::min<uint64_t>(most[0], groups_x - x)), uint32_t(std::min<uint64_t>(most[1], groups_y - y))});
     for (const Piece& p : pieces) {
         bind_kernel(cmd, id, *p.kernel, buffers, push, push_bytes);
         dev_->fn.vkCmdDispatch(cmd, p.x, p.y, 1);
@@ -254,9 +259,18 @@ inline void VulkanBackend::launch(VkCommandBuffer cmd, KernelId id, int variant,
 }
 
 // A kernel's pipeline, its buffers as push descriptors and its push constants on `cmd`, for each command launch records.
+// The one place that binds kernels' buffers: a buffer off the device's storage offset alignment is bound at the alignment below, with the floats in between pushed after the constants.
 inline void VulkanBackend::bind_kernel(VkCommandBuffer cmd, KernelId id, const Kernel& k, const VkDescriptorBufferInfo* buffers, const void* push, size_t push_bytes) {
     const KernelSource& src = kKernels[id];
     std::vector<VkWriteDescriptorSet> writes(k.bindings);
+    const VkDeviceSize step = dev_->props.limits.minStorageBufferOffsetAlignment;
+    std::array<uint32_t, kPushBytes / sizeof(uint32_t)> between{};
+    std::vector<VkDescriptorBufferInfo> below;
+    if (step > sizeof(float)) {
+        below.assign(buffers, buffers + k.buffers);
+        if (!place_buffers(k.placed, k.bindings, src.counts, step, below.data(), between.data())) throw std::logic_error(std::string("vulkan: ") + kKernelNames[id] + " takes a buffer only on the device's storage offset alignment");
+        buffers = below.data();
+    }
     for (uint32_t i = 0; i < k.bindings; ++i) {
         VkWriteDescriptorSet& w = writes[i];
         w = VkWriteDescriptorSet{};
@@ -270,6 +284,7 @@ inline void VulkanBackend::bind_kernel(VkCommandBuffer cmd, KernelId id, const K
     dev_->fn.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, k.pipeline);
     dev_->fn.vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, k.layout, 0, (uint32_t)writes.size(), writes.data());
     dev_->fn.vkCmdPushConstants(cmd, k.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, (uint32_t)push_bytes, push);
+    if (k.placed.words) dev_->fn.vkCmdPushConstants(cmd, k.layout, VK_SHADER_STAGE_COMPUTE_BIT, (uint32_t)push_bytes, k.placed.words * sizeof(uint32_t), between.data());
 }
 
 // A diagnostics backend's timestamp before an op it times: a reading interval takes as many pools as its ops need, each reset as the interval first reaches it.

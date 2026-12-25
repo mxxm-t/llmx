@@ -717,11 +717,12 @@ inline void Device::open(int index, bool diagnostics, const std::optional<QueueP
         e2.pNext = &estat;
     }
     // The cooperative-matrix tile needs a 1.3 device, the f16 product into f32 on 16x16x16 subgroup matrices, and 64-lane subgroups it can require of a compute pipeline.
+    // It also hands the matrix cores pointers into its buffers, so it needs a device that binds them at any float (docs/VULKAN.md, Storage offset alignment).
     VkPhysicalDeviceCooperativeMatrixFeaturesKHR ematrix{};
     ematrix.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR;
     VkPhysicalDeviceVulkan13Features e13{};
     e13.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
-    if (has_matrix && d.f16_inputs && version >= VK_API_VERSION_1_3 && d.props.apiVersion >= VK_API_VERSION_1_3) {
+    if (has_matrix && d.f16_inputs && d.props.limits.minStorageBufferOffsetAlignment <= sizeof(float) && version >= VK_API_VERSION_1_3 && d.props.apiVersion >= VK_API_VERSION_1_3) {
         e13.pNext = &ematrix;
         VkPhysicalDeviceFeatures2 q{};
         q.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;

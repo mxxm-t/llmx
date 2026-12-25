@@ -13,6 +13,7 @@
 #include "backends/backend.hpp"
 #include "backends/device_profile.hpp"
 #include "backends/vulkan/vulkan_device.hpp"
+#include "backends/vulkan/vulkan_placed.hpp"
 #include "backends/vulkan/shaders/shapes.glsl"
 #include "quant/quant.hpp"
 
@@ -1337,6 +1338,7 @@ struct Kernel {
     uint32_t bindings = 0;
     uint32_t buffers = 0;   // sum of the bindings' array lengths
     uint32_t push = 0;      // the module's push constant bytes (spirv_push_bytes), which every dispatch passes
+    PlacedBindings placed;  // the bindings a shifted pipeline takes from below their data; none in the kernel's own
 };
 
 } // namespace

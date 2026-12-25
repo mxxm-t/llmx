@@ -3382,8 +3382,43 @@ int float_control_checks(const char* output_dir = nullptr) {
                 out.close();
                 if (!out) throw std::runtime_error("float controls: cannot write prepared module");
             }
+            // Shifted for buffers bound below their data, a module writes the same bindings, fits the push constants and takes every buffer but these at any float.
+            // The matrix cores' kernels run only on a device that binds at any float, so they have no shifted module.
+            const size_t words = info.codeSize / sizeof(uint32_t);
+            const uint32_t push = backend::spirv_push_bytes(info.pCode, words);
+            const std::string kernel = backend::kKernelNames[id];
+            bool refused = false;
+            backend::PlacedModule moved;
+            try {
+                moved = backend::place_module(info.pCode, words, push);
+            } catch (const std::logic_error&) {
+                refused = true;
+            }
+            if (refused != backend::matrix_kernel(static_cast<backend::KernelId>(id))) {
+                std::cout << kernel << (refused ? ": has no shifted module\n" : ": hands a shifted buffer to the matrix cores\n");
+                ++failures;
+            }
+            if (!refused) {
+                const auto& p = moved.bindings;
+                std::set<uint32_t> slots;
+                uint32_t left = 0, buffers = 0, crossing = 0;
+                for (uint32_t b = 0; b < source.bindings; ++b) {
+                    const uint32_t n = source.counts ? source.counts[b] : 1;
+                    if (!(p.shifted >> b & 1)) { left += p.declared >> b & 1; continue; }
+                    for (uint32_t j = 0; j < n; ++j) slots.insert(p.slot[b] + j);
+                    buffers += n;
+                    crossing += p.count[b] != n || (n <= backend::kPlacedPerWord && p.slot[b] / backend::kPlacedPerWord != (p.slot[b] + n - 1) / backend::kPlacedPerWord);
+                }
+                const uint32_t fixed = kernel == "matmul_reduce_mxfp4" || kernel == "hold" || kernel == "flag_push" || kernel == "flag_recv" || kernel.rfind("moe_step_route", 0) == 0 ? 1 : 0;
+                const uint32_t pushed = push + p.words * 4;
+                if (left != fixed || slots.size() != buffers || crossing || (buffers && *slots.rbegin() >= p.words * backend::kPlacedPerWord) || pushed > 128 ||
+                    backend::spirv_push_bytes(moved.words.data(), moved.words.size()) != pushed || backend::spirv_writes(moved.words.data(), moved.words.size()) != backend::spirv_writes(info.pCode, words)) {
+                    std::cout << kernel << ": the shifted module leaves " << left << " bindings on the alignment, gives " << buffers << " buffers " << slots.size() << " slots, " << crossing << " out of place, and takes " << pushed << " bytes of push constants, " << backend::spirv_push_bytes(moved.words.data(), moved.words.size()) << " in the module\n";
+                    ++failures;
+                }
+            }
             // Q2_K's term (k23_term) has the same shape and is still free (issue 2558).
-            if (const std::string kernel = backend::kKernelNames[id]; kernel.find("_q2") == std::string::npos) {
+            if (kernel.find("_q2") == std::string::npos) {
                 size_t loose = 0;
                 terms += block_terms(info.pCode, info.codeSize / sizeof(uint32_t), loose);
                 if (loose) {

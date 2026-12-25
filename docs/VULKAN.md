@@ -49,7 +49,7 @@ The facts the design depends on:
 | `timelineSemaphore` | yes | `submit`/`wait` map onto one timeline value per ticket |
 | `VK_KHR_push_descriptor` | yes | No descriptor pools; each dispatch pushes its buffers |
 | `maxPushConstantsSize` | 128 bytes | Sizes and offsets of every op fit in push constants |
-| `minStorageBufferOffsetAlignment` | 4 bytes | A float offset into a buffer is a legal binding offset |
+| `minStorageBufferOffsetAlignment` | 4 bytes | A float offset into a buffer is a legal binding offset; on a coarser device see Storage offset alignment, below |
 | `maxComputeSharedMemorySize` | 32 KiB | Prefill tiles stage dequantized weights through shared memory |
 | Cooperative matrix | absent | Matmul is subgroup dot products, not matrix cores |
 | `maxMemoryAllocationCount` | 4096 | Separate allocation per buffer; ordinary buffer allocation OOM errors name the device, Vulkan result, bytes and memory type |
@@ -117,7 +117,25 @@ The workstation has the LunarG SDK 1.4.357 at `C:\VulkanSDK`, installed for this
   kernel table (`vulkan_kernels.hpp`) includes. The binary carries its kernels; there are
   no files to find at run time and no runtime compiler. `build.bat` stays
   CPU-only.
-- **A device may be coarser than the backend's own layout.** A matrix input bound at an offset off `minStorageBufferOffsetAlignment` (16 bytes on an RTX 3060, 4 on RADV) is read from an aligned copy (`bindable`), and on a device without guaranteed 32-bit denormal preservation (`shaderDenormPreserveFloat32` false on that RTX 3060) the matrix modules may flush a subnormal F32 result to zero, which the range checks accept only where the exact result is below the smallest normal float.
+- **A device may be coarser than the backend's own layout.** Its storage buffers may begin only at coarser offsets (Storage offset alignment, below), and on a device without guaranteed 32-bit denormal preservation (`shaderDenormPreserveFloat32` false on that RTX 3060) the matrix modules may flush a subnormal F32 result to zero, which the range checks accept only where the exact result is below the smallest normal float.
+
+### Storage offset alignment
+
+A storage buffer may be bound only at a multiple of the device's `minStorageBufferOffsetAlignment`: 4 bytes on AMD, 16 on an RTX 3060, 256 at most.
+Callers place rows at any float, so one place answers for every binding, `VulkanBackend::launch` with `bind_kernel`; no caller, model or shader knows of it.
+A launch whose buffers all lie on the alignment runs the kernel's own module, which is every launch on a 4-byte device.
+Any other launch takes a second pipeline of the kernel: `place_module` (`src/backends/vulkan/vulkan_placed.hpp`) adds to each index of the same module the floats its buffer starts below its data, six bits a buffer, five buffers a word after the push constants, and `bind_kernel` binds the buffer at the alignment below (`place_buffers`).
+An array of buffers, as a row product's outputs and weights, has a shift for each of its buffers, picked by the index the kernel picks the buffer by.
+A buffer bound with an exact range, as NVFP4's scales, keeps its end, and a length the kernel reads is the data's, not the binding's.
+A vector is then read by its components, since it may begin inside one of the array's; the arithmetic is the module's own.
+Nothing is copied.
+Blocks of fixed members, 8-byte elements and the flagged sum's volatile vectors, whose load has to stay one access, are the backend's own buffers and stay as they are; one of them off the alignment is refused by `bind_kernel` as an internal error, on every device coarser than a float.
+So is any buffer off the alignment bound to a kernel's own module.
+A dispatch past the device's workgroup counts over such a buffer is cut as any other: each later piece runs the shifted module of the one that begins at its first workgroup.
+The cooperative-matrix kernels hand the matrix cores pointers into their buffers, which must lie on up to 16 bytes, so a device coarser than a float takes the other tiles.
+Such a device makes both pipelines of a kernel at its first launch, so a server's warm-up (docs/SERVER.md, Warm-up) makes both and no reply waits for a shifted one; it pays with twice the pipelines at the start.
+The rewrite itself takes 0.2 ms a module on average and 2.3 ms at most on the workstation's CPU, before the driver compiles it.
+Small call arguments lie on the alignment in their arena, so they alone never ask for a shifted module.
 
 ### The copy queue and `RADV_PERFTEST`
 

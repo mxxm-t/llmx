@@ -210,7 +210,7 @@ jobs:
           sudo wget -qO /etc/apt/trusted.gpg.d/lunarg.asc https://packages.lunarg.com/lunarg-signing-key-pub.asc
           sudo wget -qO /etc/apt/sources.list.d/lunarg-vulkan-noble.list https://packages.lunarg.com/vulkan/lunarg-vulkan-noble.list
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends shaderc vulkan-headers
+          sudo apt-get install -y --no-install-recommends shaderc vulkan-headers libvulkan1 mesa-vulkan-drivers
       - name: Configure with the Vulkan backend
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DLLMX_HAS_BACKEND_VULKAN=ON
       - name: Build
@@ -225,6 +225,9 @@ jobs:
         run: python -X utf8 tools/ci_annotations.py build --outcome "${{ steps.ctest.outcome }}"
       - name: Numpy for the spec decoders, jinja2 for the chat prompt
         run: python -m pip install --only-binary=numpy,markupsafe numpy==2.4.3 jinja2==3.1.6 markupsafe==3.0.3
+      # CTest counts its skip without a software device as no failure.
+      - name: Shifted kernels on a software device
+        run: build/llmx-vulkan-placed-test
       # The build Linux GPU users make, on its CPU path: the runner has no device, so the Vulkan commands the suite tries are refused.
       - name: Test on the CPU
         run: python -X utf8 tests/run_tests.py --annotate --exe build/llmx --no-perf-floor --require-tools --device cpu

@@ -140,7 +140,6 @@ inline void VulkanBackend::matmul_group_impl(const Projection* projections, size
     for (size_t i = 0; i < count; ++i)
         if (projections[i].rows) live.push_back(&projections[i]);
     if (live.empty()) return;
-    X = bindable(X, size_mul(nbatch, nin));
     // int8 takes f16's kernels but where a type has an 8-bit build.
     const bool sixteen = dtype == Dtype::f16 || dtype == Dtype::int8;
     if (dtype == Dtype::bf16 || kernel_choice == 1 || (kernel_choice < 0 && nbatch >= tile_from(projections, count, nin, dtype))) {
@@ -718,7 +717,6 @@ inline void VulkanBackend::combine_parts(Slice Y, size_t nout, size_t nrows, con
 // One routed call over `nrows` token rows, k entries each, whose X has `xcols` columns: entry e reads column e / per, per being k when X is the token rows and 1 when it holds a column per entry.
 inline void VulkanBackend::routed_call(const std::vector<const Projection*>& live, CSlice X, size_t nin, size_t xcols, size_t nrows, size_t k,
                                        const Routing& routing, bool tile, Dtype dtype, size_t per) {
-    X = bindable(X, size_mul(xcols, nin));
     if (dtype == Dtype::bf16) tile = true;
     if (!per) per = k;
     const size_t entries = nrows * k, distinct = routing.distinct(), n_group = routing.group_count();

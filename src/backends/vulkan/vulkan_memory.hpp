@@ -435,14 +435,14 @@ inline VkDescriptorBufferInfo VulkanBackend::lookup_grid(uint32_t type, VkDescri
     return bind(CSlice{grid.get(), 0});
 }
 
-// Small per-call host inputs (ids, positions, row lists) go through a host-visible arena per ring slot, bumped per call and reset when the slot retires; a call larger than the arena gets its own buffer, kept the same way.
+// Small per-call host inputs (ids, positions, row lists) go through a host-visible arena per ring slot, each call's on the device's storage offset alignment and at least 16 bytes, reset when the slot retires; a larger call gets its own.
 // Only dispatch places them, in the slot it is recording: a slot reopens after waiting for its own submission alone, so words written before a flush could be overwritten while the dispatch still reads them.
 inline VkDescriptorBufferInfo VulkanBackend::place_words(const Binding& b) {
     if (!b.words) return b.info;
     open();
     const size_t bytes = b.bytes;
     Arena& a = arena_[ring_index_];
-    const size_t need = (bytes + 15) / 16 * 16;
+    const size_t step = std::max<size_t>(16, size_t(dev_->props.limits.minStorageBufferOffsetAlignment)), need = (bytes + step - 1) / step * step;
     if (need > kArenaBytes) {
         auto own = std::make_shared<VulkanBuffer>(dev_, bytes, true);
         std::memcpy(own->mapped(), b.words, bytes);

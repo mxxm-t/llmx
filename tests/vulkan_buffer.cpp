@@ -2086,7 +2086,9 @@ int collective_checks() {
                 CollectiveCalls q(group_vk);
                 auto sum = fenced(group, large_rows, large_width);
                 const int live = q.live;
-                q.fail_submit_call = W + 1;
+                // The first call of the sum's second exchange, counted from here since the join has made submissions of its own.
+                const size_t queued = q.queued.size();
+                q.fail_submit_call = q.submit_calls + W + 1;
                 std::vector<backend::BufferPtr> x;
                 std::vector<backend::Slice> xs;
                 for (auto* b : group) {
@@ -2100,12 +2102,15 @@ int collective_checks() {
                     for (auto* b : group) b->sync();
                     for (auto* b : group) b->submit();
                 } catch (const std::exception&) { threw = true; }
+                // Every call of the first exchange and all but one of the second's.
+                const size_t made = q.queued.size() - queued;
+                const bool second = made == size_t(2 * W - 1);
                 bool drained = q.live == live && !q.premature;
                 for (auto* b : group_vk) drained = drained && backend::VulkanLifetimeTest::idle(*b);
                 q.fail_get = q.fail_import = q.fail_submit_call = 0;
                 const bool same = chain(group, sum, 3, large_rows, large_width);
-                const bool ok = threw && drained && same && q.live == 0 && !q.premature && open_files() == files;
-                std::cout << "collective_second_exchange_failure members=" << W << " kind=" << kind << " drained=" << drained << " recovered=" << same << (ok ? " PASS\n" : " FAIL\n");
+                const bool ok = threw && second && drained && same && q.live == 0 && !q.premature && open_files() == files;
+                std::cout << "collective_second_exchange_failure members=" << W << " kind=" << kind << " threw=" << threw << " calls=" << made << " drained=" << drained << " recovered=" << same << (ok ? " PASS\n" : " FAIL\n");
                 if (!ok) ++failures;
             }
         }

@@ -527,6 +527,18 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 |---|---|---|---|---|
 | `llmx_moe_route_keys` | a wave a row, a pick the largest key of probability bits over the id's complement, a 32-lane wave's lane holding two lanes of the 64-lane tree | experts 64 to 512, experts picked a row 1 to 32, experts in whole groups of 64 | exact | AMD |
 
+### Hyper-connection stream expansion (`hyper_expand`)
+
+| Kernel | What it does | When it is chosen | Result | Cards |
+|---|---|---|---|---|
+| `llmx_hc_expand3` | a thread a channel holds its three streams in registers | rows 1 to 65535, streams 3 | exact | all |
+
+### Hyper-connection collapse and norm over prompt rows (`hyper_norm`)
+
+| Kernel | What it does | When it is chosen | Result | Cards |
+|---|---|---|---|---|
+| `llmx_hc_collapse_norm` | a row a block of 256 threads, four rows to a compute unit | rows from 8, stream width 1 to 3840 | exact | all |
+
 ## Kernels each weight type has
 
 `<t>` stands for the weight type in lower case, as `q4_k`; `{a,b}` stands for either.

@@ -413,6 +413,14 @@ constexpr gpu_plan::Row kHcMixRows[] = {
     {gpu_plan::Pick::hc_mix_q4k, {kQ4KT, kAnyT, kAnyT}, {kHcMixQ4K + 1}, gpu_plan::kWave64, gpu_plan::kInt8, gpu_plan::kInt8, {}, {}, {}, {1, 1}},
     {gpu_plan::Pick::hc_mix8_q4k, {kQ4KT, kAnyT, kAnyT}, {kHcMix8Q4K + 1}, gpu_plan::kWave64, gpu_plan::kInt8, gpu_plan::kInt8, {}, {}, {}, {2, kHcColumns}},
 };
+// Three streams' expansion, any rows a launch's grid holds.
+constexpr gpu_plan::Row kHcExpandRows[] = {
+    {gpu_plan::Pick::hc_expand_three, {kAnyT, kAnyT, kAnyT}, {kHcExpandThree + 1}, 0, 0, 0, {1, 65535}, {}, {3, 3}},
+};
+// A prompt's collapse and norm on its own; fewer rows keep the wider block, which holds one row to a compute unit.
+constexpr gpu_plan::Row kHcNormRows[] = {
+    {gpu_plan::Pick::hc_collapse_rows, {kAnyT, kAnyT, kAnyT}, {kHcCollapseNorm + 1}, 0, 0, 0, {8, ~0ull}, {1, gpu_shape::kHcCollapseStage}},
+};
 // One generated row's step between two sublayers by its mixes' type: its rows the streams, its width the dim, its outputs the mixes and its columns the rows of the call.
 constexpr gpu_plan::Row kHcStepRows[] = {
     {gpu_plan::Pick::hc_step, {kF32T, kAnyT, kAnyT}, {kHcStep + 1}, gpu_plan::kWave64, 0, 0, {gpu_shape::kHcStepStreams, gpu_shape::kHcStepStreams}, {gpu_shape::kHcStepDim, gpu_shape::kHcStepDim},
@@ -656,7 +664,7 @@ template <class F>
 inline void tables(F&& f) {
     table<kPlaceRows>(gpu_plan::Op::rows_place, f), table<kStagedRows>(gpu_plan::Op::rows_staged, f), table<kPromptTileRows>(gpu_plan::Op::prompt_tile, f), table<kRepackRows>(gpu_plan::Op::repack, f);
     table<kRouteRows>(gpu_plan::Op::moe_route, f), table<kStepUpRows>(gpu_plan::Op::moe_up, f), table<kStepDownRows>(gpu_plan::Op::moe_down, f), table<kStepGroupRows>(gpu_plan::Op::moe_grouped, f), table<kMoeStepRows>(gpu_plan::Op::moe_step, f);
-    table<kAttentionRows>(gpu_plan::Op::attention_tile, f), table<kHcMixRows>(gpu_plan::Op::hyper_mix, f), table<kHcJoinRows>(gpu_plan::Op::hyper_join, f), table<kHcStepRows>(gpu_plan::Op::hyper_step, f), table<kSelectKvRows>(gpu_plan::Op::select_kv, f);
+    table<kAttentionRows>(gpu_plan::Op::attention_tile, f), table<kHcMixRows>(gpu_plan::Op::hyper_mix, f), table<kHcJoinRows>(gpu_plan::Op::hyper_join, f), table<kHcStepRows>(gpu_plan::Op::hyper_step, f), table<kHcExpandRows>(gpu_plan::Op::hyper_expand, f), table<kHcNormRows>(gpu_plan::Op::hyper_norm, f), table<kSelectKvRows>(gpu_plan::Op::select_kv, f);
     table<kIndexScoreRows>(gpu_plan::Op::index_scores, f), table<kColumnRows>(gpu_plan::Op::dense_columns, f), table<kDenseGroupRows>(gpu_plan::Op::dense_group, f), table<kLaneRows>(gpu_plan::Op::attention_lanes, f);
     table<kStandInRows>(gpu_plan::Op::prompt_stand_in, f), table<kRoutedRows>(gpu_plan::Op::routed_rows, f), table<kKvScoreRows>(gpu_plan::Op::kv_scores, f);
     table<kSparseRows>(gpu_plan::Op::sparse_rows, f), table<kSparseValueRows>(gpu_plan::Op::sparse_values, f), table<kSparseVecRows>(gpu_plan::Op::sparse_vec, f);

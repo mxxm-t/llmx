@@ -626,6 +626,18 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   The change touches no device code and no CPU kernel, so no device gate or timing round runs; the Flash file's HF gate is the table above.
   The change lands by fast-forward.
 
+### Three streams' expansion and collapse (2026-12-25, branch perf/nemochonk-exact-parts)
+
+- **Goal:** Mistral 5's hyper-connection steps, three streams wide, take less time with main's bits; the second part of AGY's branch V13, whose kernels these are.
+- **Done:** `llmx_hc_expand3` and `llmx_hc_collapse_norm` with the plan rows `hyper_expand:0` and `hyper_norm:0`, both on by default, and a staged collapse writes its output once. `stream_rows` and the plan twins compare them with the general kernels bit for bit.
+  AGY's build for a few rows at 1024 lanes is left out, since with the second write gone the general kernel does the same work; its fast norms change the order of sums and stay with the relaxed work.
+  All 13 ROCm targets build, neither kernel has scratch or a spill on the nine `rocm-isa` reads, and `rocm_rows.tsv` has both.
+  The CUDA build and its tests pass, and on four MI50s every logit row, the greedy ids and 8 mixed requests of Nano MXFP4 equal main 92ca042bd's.
+  MEASURED there (Nano MXFP4 at int8 on four MI50s at tensor width 4, `llmx serve`, exact numerics, 256 + 128 tokens unless a prompt length is named, two starts a program in mirrored order), 660f94051 against 87f4f6de7, which is this change and the router in one launch together: one user's reply 83.8 -> 90.4 tok/s, after a 16000-token prompt 69.9 -> 71.1.
+  Replies of 2, 4 and 8 users, 59.3 -> 60.7, 44.3 -> 44.4 and 24.4 -> 24.3 each, and the prompts, 877.8 -> 896.0 at 2048 tokens, stay inside the spread of the runs or of two starts.
+- **Left:** the crossover at 8 rows measured.
+- **Gotchas:** four blocks of the norm share a compute unit's 64 KB only up to 3840 values, so wider rows keep the general kernel. The change stands on PR 2514 and on the router in one launch.
+
 ### Mistral 5's router in one launch (2026-12-25, branch perf/nemochonk-one-launch-router)
 
 - **Goal:** a decoded token of Mistral 5 Nano scores its experts and picks them in one launch with the same bits, the first of the parts of AGY's branch V13 that keep main's bits.

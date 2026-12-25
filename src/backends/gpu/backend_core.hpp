@@ -3893,7 +3893,11 @@ public:
         const unsigned blocks = u32((fn + kThreads - 1) / kThreads);
         const bool in_place = dst.buffer == stream.buffer && dst.offset == stream.offset;
         if (own && in_place && order == CombOrder::source_dest && hold_expand(args, blocks, o, fp, p, c, rows, hc, dim)) return;
-        launch(kHcExpand, blocks, 1, args);
+        const Ruled r = plan(gpu_plan::Op::hyper_expand, kHcExpandRows, {{kAnyT, kAnyT, kAnyT}, rows, dim, hc});
+        if (r.pick == gpu_plan::Pick::hc_expand_three)
+            launch(r, kHcExpandThree, u32((dim + kThreads - 1) / kThreads), (unsigned)rows, Args(o, fp, x, p, c, d, js, ks, each));
+        else
+            launch(r, kHcExpand, blocks, 1, args);
     }
     // qdq and pack are one kernel, a lane a value (kernels/f32.gpu, llmx_model_format_qdq), writing values in place or each row's packed blocks to `out`.
     void model_format(float* out, size_t stride, CSlice x, size_t count, size_t dim, ModelFormat format) {
@@ -8216,6 +8220,11 @@ private:
         if (held) {
             const Args step(x, held->f, held->fn, m, sc, bs, a, b, c, it, hc_eps, o, p, wp, eps, part, part + gpu_shape::kHcStepPart, t.q, t.d, t.s, t.level, t.map, t.major);
             launch_writing(took(step_rule(hc, dim, mix, rows)), {{o, dn}}, kHcStep, gpu_shape::kHcStepBlocks, 1, step);
+            return keep(t.t, o, dn);
+        }
+        const Ruled alone = dst && !pre ? plan(gpu_plan::Op::hyper_norm, kHcNormRows, {{kAnyT, kAnyT, kAnyT}, rows, dim, hc}) : Ruled{};
+        if (alone.pick == gpu_plan::Pick::hc_collapse_rows) {
+            launch_writing(alone, {{o, dn}}, kHcCollapseNorm, collapses, 1, Args(o, x, p, wp, h, d, eps, t.q, t.d, t.s, t.level, t.map, t.major, each));
             return keep(t.t, o, dn);
         }
         const Args args(a, b, c, m, x, sc, bs, it, hc_eps, o, p, wp, h, d, eps, t.q, t.d, t.s, t.level, t.map, t.major, collapses, each);

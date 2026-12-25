@@ -681,6 +681,39 @@ inline Floats stream_injects(Backend& g, size_t rows, size_t dim, size_t streams
     g.inject_streams({d.get(), 0}, {b.get(), 0}, {gt.get(), 0}, rows, streams, dim);
     return read(g, *d, n);
 }
+// The expansion of `rows` rows of `streams` streams of `dim` values, in both orders of the mix, weights a row and shared, apart and in place.
+inline Floats stream_expands(Backend& g, size_t rows, size_t dim, size_t streams) {
+    const size_t n = rows * streams * dim;
+    const BufferPtr x = held(g, row_classes::values(n, 644)), f = held(g, row_classes::values(rows * dim, 645)), post = held(g, row_classes::values(rows * streams, 646)), comb = held(g, row_classes::values(rows * streams * streams, 647));
+    const BufferPtr d = g.alloc(n * 4);
+    Floats all;
+    for (const auto order : {backend::CombOrder::source_dest, backend::CombOrder::dest_source})
+        for (const auto weights : {backend::HcWeights::per_row, backend::HcWeights::shared}) {
+            g.hc_expand({d.get(), 0}, {f.get(), 0}, {x.get(), 0}, {post.get(), 0}, {comb.get(), 0}, rows, streams, dim, order, weights);
+            append(all, read(g, *d, n));
+        }
+    g.hc_expand({x.get(), 0}, {f.get(), 0}, {x.get(), 0}, {post.get(), 0}, {comb.get(), 0}, rows, streams, dim, backend::CombOrder::dest_source);
+    append(all, read(g, *x, n));
+    return all;
+}
+// The collapse and norm of `rows` rows of `streams` streams of `dim` values, weights a row and shared, with a following product at f16 and int8 for the kept twin where the row is whole blocks.
+inline Floats stream_norms(Backend& g, size_t rows, size_t dim, size_t streams) {
+    const uint32_t q8 = quant::GGML_TYPE_Q8_0;
+    const size_t n = rows * dim, nout = 32;
+    const BufferPtr x = held(g, row_classes::values(n * streams, 648)), pre = held(g, row_classes::values(rows * streams, 649)), w = held(g, row_classes::values(dim, 650));
+    const BufferPtr d = g.alloc(n * 4), y = g.alloc(rows * nout * 4), m = dim % 32 ? nullptr : held(g, matrix(q8, dim, nout, 660));
+    Floats all;
+    for (const auto weights : {backend::HcWeights::per_row, backend::HcWeights::shared})
+        for (const Dtype dt : {Dtype::f16, Dtype::int8}) {
+            if (m) g.matmul({q8, {m.get(), 0}}, {x.get(), 0}, {y.get(), 0}, dim, nout, 1, {}, dt);
+            g.hc_collapse_norm({d.get(), 0}, {x.get(), 0}, {pre.get(), 0}, {w.get(), 0}, rows, streams, dim, 1e-6f, weights);
+            append(all, read(g, *d, n));
+            if (!m) continue;
+            g.matmul({q8, {m.get(), 0}}, {d.get(), 0}, {y.get(), 0}, dim, nout, rows, {}, dt);
+            append(all, read(g, *y, rows * nout));
+        }
+    return all;
+}
 // Grouped norms of `rows` prompt rows of two groups of nin / 2 values into F32 products of nout outputs, `items` of them in one list call: the products.
 inline Floats norm_products(Backend& g, size_t rows, size_t nin, size_t nout, size_t items) {
     const BufferPtr x = held(g, row_classes::values(items * rows * nin, 641)), w = held(g, row_classes::values(nin * nout, 642)), nw = held(g, row_classes::values(nin, 643));
@@ -1119,6 +1152,8 @@ inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
         case Op::group_norm: return group_norms(g, (c.flags & gpu_plan::kFills) && nin > 1024 ? std::max(rows, (4 * compute_units + nout - 1) / nout) : rows, nin, nout);
         case Op::stream_mix: return stream_mixes(g, rows, nin, nout);
         case Op::stream_inject: return stream_injects(g, rows, nin, nout);
+        case Op::hyper_expand: return stream_expands(g, rows, nin, nout);
+        case Op::hyper_norm: return stream_norms(g, rows, nin, nout);
         case Op::rope_kv: return nout > 2 ? rope_writes(g, rows, nin, nout, false, 0, 0) : Floats{};
         case Op::rope_kv_aux: return nin >= 64 && (!nout || nout >= 64) ? rope_writes(g, rows, nin, 0, true, nout, c.cols) : Floats{};
         case Op::conv_ring: return ring_conv(g, rows, nin, nout, c.cols);

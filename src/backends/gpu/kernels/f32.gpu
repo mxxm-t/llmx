@@ -7816,14 +7816,14 @@ __device__ inline void collapse_scale(float* u, const float* us, const float* w,
 // A row up to kCollapseStage wide is staged in LDS, so the squares' eight chains read it there; the block's T lanes take S channels each a round.
 // With tlevel set, dim is whole twin blocks, so a block's 32 lanes write its twin together.
 constexpr unsigned kCollapseStage = 8192;
-template <unsigned S, unsigned T>
+template <unsigned S, unsigned T, unsigned Stage = kCollapseStage>
 __device__ void hc_collapse_row(unsigned long long r, float* __restrict__ dst, const float* __restrict__ x, const float* __restrict__ pre, const float* __restrict__ w, unsigned hc,
                                 unsigned dim, float eps, void* tq, float* td, void* ts, int tlevel, const TwinMap& tm, int major, unsigned each) {
-    __shared__ float lds[65], stage[kCollapseStage];
+    __shared__ float lds[65], stage[Stage];
     const float* xr = x + r * hc * dim;
     const float* p = pre + r * each;
     float* u = dst + r * dim;
-    const bool staged = dim <= kCollapseStage;
+    const bool staged = dim <= Stage;
     // A lane forms its channels' sums side by side, each in the order above, so their loads go out together.
     for (unsigned d0 = threadIdx.x; d0 < dim; d0 += S * T) {
         unsigned dt[S];
@@ -7841,8 +7841,8 @@ __device__ void hc_collapse_row(unsigned long long r, float* __restrict__ dst, c
 #pragma unroll
         for (unsigned t = 0; t < S; ++t)
             if (d0 + t * T < dim) {
-                u[d0 + t * T] = sum[t];
                 if (staged) stage[d0 + t * T] = sum[t];
+                else u[d0 + t * T] = sum[t];
             }
     }
     __syncthreads();
@@ -11222,3 +11222,24 @@ extern "C" __global__ void __launch_bounds__(kThreads) llmx_pack_mxfp4_planar4(u
     }
 }
 #endif
+
+// llmx_hc_expand's sums for three streams, a thread a channel and a launch row a row, so nothing is indexed by a loop and no value goes to scratch.
+extern "C" __global__ void __launch_bounds__(kThreads) llmx_hc_expand3(float* dst, const float* f, const float* x, const float* post, const float* comb, unsigned dim, unsigned js, unsigned ks,
+                                                                       unsigned each) {
+    const unsigned d = blockIdx.x * kThreads + threadIdx.x;
+    if (d >= dim) return;
+    const unsigned long long r = blockIdx.y, at = r * 3u * dim + d;
+    const float *c = comb + r * each * 3u, *p = post + r * each;
+    const float old0 = x[at], old1 = x[at + dim], old2 = x[at + 2ull * dim], fv = f[r * dim + d];
+    float out[3];
+#pragma unroll
+    for (unsigned k = 0; k < 3u; ++k) out[k] = fmaf(p[k], fv, fmaf(c[2u * js + k * ks], old2, fmaf(c[js + k * ks], old1, c[k * ks] * old0)));
+#pragma unroll
+    for (unsigned k = 0; k < 3u; ++k) dst[at + (unsigned long long)k * dim] = out[k];
+}
+// A prompt's collapse and norm alone, a row a block of kThreads lanes and four channels a lane a round, with the bits of llmx_hc_coeffs_collapse.
+constexpr unsigned kCollapseNormSteps = 4;
+extern "C" __global__ void __launch_bounds__(kThreads) llmx_hc_collapse_norm(float* dst, const float* x, const float* pre, const float* w, unsigned hc, unsigned dim, float eps, void* tq, float* td,
+                                                                             void* ts, int tlevel, LLMX_GRID_CONST TwinMap tm, int major, unsigned each) {
+    hc_collapse_row<kCollapseNormSteps, kThreads, gpu_shape::kHcCollapseStage>(blockIdx.x, dst, x, pre, w, hc, dim, eps, tq, td, ts, tlevel, tm, major, each);
+}

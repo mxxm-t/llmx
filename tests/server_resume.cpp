@@ -11,8 +11,15 @@
 #include <mutex>
 #include <random>
 #include <set>
+#if !defined(_WIN32)
+#include <csignal>
+#include <poll.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 
 #include "core/crc32c.hpp"
+#include "server/api.hpp"
 #include "server/context_cut.hpp"
 #include "server/disk_index.hpp"
 #include "server/disk_store.hpp"
@@ -4890,13 +4897,25 @@ void restart_without_host_memory(const gguf::GGUFModel& weights, const bpe::Toke
 }
 
 // Entries kept across a restart (docs/design/DISK-TIER.md, Keeping entries across a restart): under --disk-cache-keep three conversations leave three entry files at the stop, which a second scheduler on a fresh model adopts and forks from.
-// Variants: `restart_host` bytes for the second scheduler's host tier, `first_host` for the first's, a stop before the idle moment, a flush held to its 20 second bound, an entry past the age limit, and repeated idle periods.
+// Variants: `restart_host` bytes for the second scheduler's host tier, `first_host` for the first's, a stop before the idle moment, no byte landing, slow writes, one call to the disk longer than the limit, and repeated idle periods.
 void disk_flush(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab) {
-    for (const int form : {0, 1, 2}) {
-        const std::string what = form == 0 ? "a stop before the idle moment" : form == 1 ? "a flush that reaches its bound" : "a second idle period";
+    for (const int form : {0, 1, 2, 3, 4, 5}) {
+        const std::string what = form == 0 ? "a stop before the idle moment" : form == 1 ? "a flush nothing of which lands" : form == 2 ? "a second idle period" : form == 3 ? "a disk slower at the stop than at its probe" : form == 4 ? "a last flush longer than the limit" : "a write longer than the limit";
         DiskRoot disk("flush");
         server::DiskOptions options = disk.options(uint64_t(1) << 30, std::chrono::milliseconds(form == 1 ? 60000 : 0));
         options.keep = true;
+        // One call of 25 s to the disk, a file's last flush or the write of a chunk, is past kDiskFlush alone and cannot be cut short, so its file is kept.
+        if (form >= 4)
+            options.fault = [slow = std::string(form == 4 ? "sync" : "write")](const char* step) {
+                if (step == slow) std::this_thread::sleep_for(std::chrono::seconds(25));
+                return false;
+            };
+        // Each file takes 9 s, so the three take longer than kDiskFlush in all while none does alone, and the probe's rate does not show it.
+        if (form == 3)
+            options.fault = [](const char* step) {
+                if (std::string(step) == "write") std::this_thread::sleep_for(std::chrono::seconds(9));
+                return false;
+            };
         auto model = make(2048, 16);
         double stop_s = 0;
         {
@@ -4904,7 +4923,7 @@ void disk_flush(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab) {
             std::thread runner([&] { sched.run(); });
             try {
                 within_a_minute([&] { return sched.stats().disk_ready; }, what + ": the disk tier made");
-                for (uint32_t k = 0; k < (form == 0 ? 3u : form == 1 ? 1u : 2u); ++k) {
+                for (uint32_t k = 0; k < (form == 0 || form == 3 ? 3u : form == 2 ? 2u : 1u); ++k) {
                     const Req r{prompt_of(40 + k, 300, vocab), 20};
                     drain(*sched.submit(r.prompt, params_of(r)));
                     if (form == 2) within_a_minute([&] { return sched.stats().disk_entries == k + 1 && !sched.stats().disk_in_flight; }, what + ": conversation " + std::to_string(k) + " written while idle");
@@ -4942,10 +4961,131 @@ void disk_flush(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab) {
             for (const std::string& b : blobs) got += " " + b;
             require(blobs == golden, what + ": the entries' descriptions are" + got + ", not those of layout version 2: bump DiskStore::kVersion if DiskIndex::describe changed, or take the digests again if what the turns leave did");
         }
-        const size_t files = disk.files(".kv").size(), want = form == 0 ? 3 : form == 1 ? 0 : 2;
+        const size_t files = disk.files(".kv").size(), want = form == 0 || form == 3 ? 3 : form == 1 ? 0 : form == 2 ? 2 : 1;
         require(files == want && disk.files(".tmp").empty(), what + ": " + std::to_string(files) + " entry files and " + std::to_string(disk.files(".tmp").size()) + " temporary ones left, against " + std::to_string(want) + " and 0");
-        if (form == 1) require(stop_s >= 19 && stop_s < 45, what + ": the stop took " + std::to_string(stop_s) + " s, against the 20 s bound");
+        if (form == 1) require(stop_s >= 19 && stop_s < 45, what + ": the stop took " + std::to_string(stop_s) + " s, against 20 s with nothing written");
     }
+}
+
+// A stop while the store is being made, its digest read and its probe slow, still keeps the conversation: the exit has to wait for the store in any case.
+void disk_stop_making(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab) {
+    const std::string what = "a stop while the store is being made";
+    DiskRoot disk("making");
+    server::DiskOptions options = disk.options(uint64_t(1) << 30);
+    options.keep = true;
+    options.wait = std::chrono::milliseconds(1);
+    auto probing = std::make_shared<std::atomic<bool>>(false);
+    options.fault = [probing](const char* step) {
+        if (std::string(step) == "probe") {
+            probing->store(true);
+            std::this_thread::sleep_for(std::chrono::seconds(8));
+        }
+        return false;
+    };
+    auto model = make(2048, 16);
+    server::Scheduler sched(*model, tok, 1, 64, 0, false, 4 * ((size_t)64 << 20), nullptr, 0, false, options);
+    std::thread runner([&] { sched.run(); });
+    const Req r{prompt_of(40, 300, vocab), 20};
+    drain(*sched.submit(r.prompt, params_of(r)));
+    while (!probing->load() && !sched.stats().disk_ready) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    const bool ready = sched.stats().disk_ready;
+    sched.stop();
+    runner.join();
+    const size_t files = disk.files(".kv").size();
+    require(!ready && files == 1, what + ": " + std::to_string(files) + " entry files left, against 1, the store " + (ready ? "made" : "not made") + " at the stop");
+}
+
+// A second signal ends a stop whose write is held, SIGINT after SIGTERM and the other way round, and the entry whole by then is the next server's.
+// The server is a process of its own, forked before this one has threads, with the listener, handler and scheduler `server::serve` stops in this order.
+void disk_stop_twice(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab) {
+#if defined(_WIN32)
+    (void)make, (void)tok, (void)vocab;
+    std::cout << "server-resume: a second signal at the stop not checked on Windows, where this test sends no console event\n";
+#else
+    for (const auto& [first, second] : {std::pair{SIGTERM, SIGINT}, std::pair{SIGINT, SIGTERM}}) {
+        const std::string what = std::string("a stop with its write held, ") + (first == SIGTERM ? "SIGTERM then SIGINT" : "SIGINT then SIGTERM");
+        DiskRoot disk("twice");
+        server::DiskOptions options = disk.options(uint64_t(1) << 30);
+        options.keep = true;
+        int told[2];
+        require(::pipe(told) == 0, what + ": no pipe");
+        const pid_t child = ::fork();
+        require(child >= 0, what + ": no process");
+        if (child == 0) {
+            ::close(told[0]);
+            const auto tell = [fd = told[1]](char c) { if (::write(fd, &c, 1) != 1) ::_exit(3); };
+            try {
+                // The first file is written, the second held until the process ends.
+                auto writes = std::make_shared<std::atomic<int>>(0);
+                options.fault = [writes, tell](const char* step) {
+                    if (std::string(step) != "write" || writes->fetch_add(1) == 0) return false;
+                    tell('h');
+                    std::this_thread::sleep_for(std::chrono::minutes(5));
+                    return false;
+                };
+                auto model = make(2048, 16);
+                http::Listener listener("127.0.0.1", 0);
+                server::Scheduler sched(*model, tok, 1, 64, 0, false, 4 * ((size_t)64 << 20), nullptr, 0, false, options);
+                std::thread runner([&] { sched.run(); });
+                within_a_minute([&] { return sched.stats().disk_ready; }, what + ": the disk tier made");
+                for (uint32_t k = 0; k < 2; ++k) {
+                    const Req r{prompt_of(40 + k, 300, vocab), 20};
+                    drain(*sched.submit(r.prompt, params_of(r)));
+                }
+                const server::detail::StopOnSignal stop_on_signal(listener);
+                tell('r');
+                while (listener.accept().open()) {}
+                tell('c');
+                sched.stop();
+                runner.join();
+            } catch (const std::exception& e) {
+                std::fprintf(stderr, "server-resume: %s\n", e.what());
+                ::_exit(4);
+            }
+            ::_exit(0);
+        }
+        ::close(told[1]);
+        // The process tells in turn that it takes signals, that the first closed its listener and that its second file is held.
+        std::string heard;
+        const auto hear = [&](const std::string& all) {
+            const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+            while (std::any_of(all.begin(), all.end(), [&](char c) { return heard.find(c) == std::string::npos; })) {
+                pollfd p{told[0], POLLIN, 0};
+                char c = 0;
+                if (std::chrono::steady_clock::now() >= until || (::poll(&p, 1, 1000) > 0 && ::read(told[0], &c, 1) != 1)) return false;
+                if (c) heard += c;
+            }
+            return true;
+        };
+        const bool held = hear("r") && ::kill(child, first) == 0 && hear("ch") && ::kill(child, second) == 0;
+        int status = 0;
+        pid_t ended = 0;
+        for (int i = 0; held && i < 100 && !(ended = ::waitpid(child, &status, WNOHANG)); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        if (!ended) {
+            ::kill(child, SIGKILL);
+            ::waitpid(child, &status, 0);
+        }
+        ::close(told[0]);
+        require(held, what + ": the process told '" + heard + "', against r, c and h");
+        require(ended == child, what + ": still running 10 s after the second signal");
+        require(WIFSIGNALED(status) && WTERMSIG(status) == second, what + ": ended with wait status " + std::to_string(status) + ", not by the second signal");
+        require(disk.files(".kv").size() == 1, what + ": " + std::to_string(disk.files(".kv").size()) + " entry files left, against the one whole by then");
+        options.fault = nullptr;
+        auto model = make(2048, 16);
+        server::Scheduler next(*model, tok, 1, 64, 0, false, 4 * ((size_t)64 << 20), nullptr, 0, false, options);
+        std::thread runner([&] { next.run(); });
+        std::string failed;
+        try {
+            within_a_minute([&] { return next.stats().disk_ready && next.stats().disk_entries == 1; }, what + ": the whole entry adopted by the next server");
+        } catch (const std::exception& e) {
+            failed = e.what();
+        }
+        next.stop();
+        runner.join();
+        require(failed.empty(), failed);
+        require(disk.files(".tmp").empty(), what + ": a file half written left after the next server");
+    }
+#endif
 }
 
 // A stop while the disk tier still reads the model file's digest ends that read between its pieces, and under --disk-cache-keep the flush does not wait for a store not yet made, so the server stops at once.
@@ -6726,6 +6866,8 @@ int main(int argc, char** argv) {
             const uint32_t vocab = (uint32_t)kCpu.vocab;
             const gguf::GGUFModel mixed = served_hybrid(kHybrid);
             if (resume_group) {
+            // First, while the process has no threads a fork would lose.
+            disk_stop_twice(one, tok, vocab);
             three_uncapped(one, tok, vocab, "three uncapped requests");
             prefilling_victim(one, tok, vocab);
             follow_up(one, tok, vocab);
@@ -6794,6 +6936,7 @@ int main(int argc, char** argv) {
             recorder_rule(weights, tok, vocab, 1);
             disk_read_waits(one, tok, vocab);
             disk_read_bound(one, tok, vocab);
+            disk_stop_making(one, tok, vocab);
             disk_flush(one, tok, vocab);
             disk_stop_digest(one, tok);
             disk_increment(one, tok, vocab, "disk writes of what changed");

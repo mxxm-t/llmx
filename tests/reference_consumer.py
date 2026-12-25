@@ -88,6 +88,78 @@ class LongContextConsumer(unittest.TestCase):
                         generate.assert_not_called()
 
 
+class ChatDepthConsumer(unittest.TestCase):
+    """The two steps that make a 16k chat input: tools/chat_depth_input.py's prompt and the rule by which tools/chat_depth_reply.py takes a reply."""
+
+    def setUp(self):
+        with patch.object(sys, "path", [str(Path(common.ROOT) / "tools"), *sys.path]):
+            import chat_depth_input
+            import chat_depth_reply
+        self.input, self.reply = chat_depth_input, chat_depth_reply
+
+    def test_prompt_ends_at_the_last_assistant_header(self):
+        class Words:
+            def text(self, messages):
+                return " ".join("[%s] %s" % (m["role"], m["content"]) for m in messages) + " </s>"
+
+            def ids(self, text):
+                return [sum(map(ord, word)) for word in text.split()]
+
+        def thread(i, words):
+            return "t%d" % i, [{"role": "user", "content": "q%d" % i}, {"role": "assistant", "content": " ".join("w%d_%d" % (i, k) for k in range(words))}]
+
+        found = [thread(i, 1000 if i == 3 else 300) for i in range(80)]
+        ids, trees = self.input.build(Words(), found, 0)
+        self.assertEqual(ids[-1], Words().ids("[assistant]")[0])
+        self.assertEqual(trees[-1], "t3")
+        self.assertTrue(self.input.TOKENS - 1000 <= len(ids) <= self.input.TOKENS - self.input.SCORED - self.input.LEAD)
+
+    def test_unfit_replies(self):
+        prompt, whole = list(range(1000, 1400)), list(range(2000, 2648))
+        unfit = lambda reply: self.reply.unfit(prompt + reply, len(prompt), {7}, len(prompt) + len(whole))
+        self.assertIsNone(unfit(whole))
+        self.assertIn("ended early, after 647", unfit(whole[:-1]))
+        self.assertIn("control token 7", unfit(whole[:-1] + [7]))
+        self.assertIn("scored ids are repeated", unfit(whole[:300] + [5] * 348))
+        self.assertIn("scored ids are repeated", unfit(whole[:248] + prompt))
+        # A run of n equal ids repeats n - 8 times, and 96 of 128 are still allowed.
+        self.assertIsNone(unfit(whole[:200] + [5] * 104 + whole[304:]))
+        self.assertIn("97 of 128", unfit(whole[:200] + [5] * 105 + whole[305:]))
+        self.assertIn("of 128", unfit([5] * 110 + whole[110:]))
+
+    def test_first_fit_seed_is_taken(self):
+        import random
+        prompt, tokens, stop = [1, 2, 3], 203, 0
+
+        def run(known=lambda seed: None):
+            kept, started = [], []
+
+            def drawer(seed):
+                started.append(seed)
+                source = random.Random(seed)
+                return lambda row: stop if seed == 0 and row == 40 else 5 if seed == 1 else source.randrange(10, 10**6)
+
+            def stepper():
+                count = [0]
+
+                def step(token):
+                    count[0] += 1
+                    return count[0]
+                return step
+            seed, ids = self.reply.first_fit(prompt, 0, stepper, drawer, stop, set(), known, lambda *a: kept.append(a), tokens)
+            return seed, ids, kept, started
+
+        with patch.object(self.reply, "SCORED", 100):
+            seed, ids, kept, started = run()
+            self.assertEqual((seed, len(ids), started), (2, tokens, [0, 1, 2]))
+            self.assertEqual([why and why.split(",")[0] for _, _, why in kept], ["ended early", "100 of the 100 scored ids are repeated", None])
+            self.assertEqual(len(kept[0][1]), 43)
+            self.assertEqual(run()[1], ids)
+            again = run(lambda seed: kept[seed][1] if seed < 2 else None)
+            self.assertEqual((again[1], again[3]), (ids, [2]))
+            self.assertEqual(run(lambda seed: prompt)[:2], (None, None))
+
+
 class DepthGateConsumer(unittest.TestCase):
     """tools/depth_gate.py on the committed 16k records, whose limits it derives again, and on a tiny record of four rows over a vocabulary of three."""
 
@@ -138,6 +210,42 @@ class DepthGateConsumer(unittest.TestCase):
             self.assertEqual(arms["canonical"][name]["first_row"] + len(arms["canonical"][name]["top_ids"]), len(ids))
         path = record["files"]["q8_0"]["paths"]["default"]
         self.assertEqual(self.tool.limits([(arms["canonical"][n], arms["rounded"][n]) for n in record["inputs"]]), path["limits"])
+
+    def test_committed_nano_limits_follow_their_arms(self):
+        base = Path(common.ROOT) / "docs/benchmarks/nemochonk-nano-16k-depth-20261224"
+        records = {path.name: json.loads(path.read_text(encoding="utf-8")) for path in base.glob("record-*.json")}
+        self.assertEqual(set(records), {"record-raw16k.json", "record-chatS0.json"})
+        for record in records.values():
+            (name, entry), = record["inputs"].items()
+            ids = [int(i) for i in (base / entry["file"]).read_text(encoding="utf-8").split()]
+            self.assertEqual((hashlib.sha256(json.dumps(ids).encode()).hexdigest(), len(ids)), (entry["sha256"], entry["tokens"]))
+            held = record["files"]["mxfp4"]
+            arms = json.loads((base / held["arms"]).read_text(encoding="utf-8"))
+            reference = arms["canonical"][name]
+            self.assertEqual(reference["first_row"] + len(reference["top_ids"]), len(ids))
+            # Each path has three arms of its own, and its limits are twice the largest of them.
+            self.assertEqual({path: len(set(limits["arms"])) for path, limits in held["paths"].items()}, {"f32": 3, "f16": 3})
+            for limits in held["paths"].values():
+                self.assertEqual(self.tool.limits([(reference, arms["arms"][a]) for a in limits["arms"]]), limits["limits"])
+
+    def test_committed_nano_runs_pass_their_limits(self):
+        base = Path(common.ROOT) / "docs/benchmarks/nemochonk-nano-16k-depth-20261224"
+        for name in ("raw16k", "chatS0"):
+            paths = json.loads((base / f"record-{name}.json").read_text(encoding="utf-8"))["files"]["mxfp4"]["paths"]
+            reference = json.loads((base / f"arms-{name}.json").read_text(encoding="utf-8"))["canonical"][name]
+            runs = json.loads((base / f"runs-{name}.json").read_text(encoding="utf-8"))["runs"]
+            self.assertEqual(sorted((run["tensor_width"], run["path"]) for run in runs.values()), [(1, "f16"), (1, "f32"), (4, "f16"), (4, "f32")])
+            for label, run in runs.items():
+                with self.subTest(input=name, run=label):
+                    held = paths[run["path"]]
+                    self.assertEqual(run["witness"], [held["witness"]] * 4)
+                    self.assertEqual(run["fallbacks"], [{}] * 4)
+                    scores = self.tool.spread(reference, run["top1"], run["nll"])
+                    self.assertEqual(set(scores), set(run["scores"]))
+                    for metric, value in scores.items():
+                        self.assertAlmostEqual(value, run["scores"][metric], places=12)
+                    for metric in self.tool.METRICS:
+                        self.assertLessEqual(scores[metric], held["limits"][metric])
 
     def test_record_rows_per_input(self):
         ids = [0, 1, 2, 0, 1, 2, 0, 1]
@@ -1537,7 +1645,7 @@ class MXFP4Consumer(unittest.TestCase):
 def run(require=False):
     import qwen4exp_fixture
     qwen4exp_fixture.Qwen4ExpFixtureTests.require_native = require
-    suite = unittest.TestSuite(unittest.defaultTestLoader.loadTestsFromTestCase(case) for case in (ReferenceConsumer, Qwen35Consumer, Qwen35QualityConsumer, LayeredConsumer, MXFP4Consumer, LongContextConsumer, IndexerProbeConsumer))
+    suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
     suite.addTests(unittest.defaultTestLoader.loadTestsFromModule(qwen4exp_fixture))
     return common.run_unittests("reference-consumer", suite)
 

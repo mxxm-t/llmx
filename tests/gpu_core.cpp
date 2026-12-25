@@ -302,6 +302,7 @@ struct FakeApi {
     static constexpr const unsigned char* f32_module = f32_image;
     static constexpr const unsigned char* int16_module = int16_image;
     static inline bool address_only = false;
+    static inline bool unread = false;   // allocations and fills leave the memory as it is, for calls whose values no check reads
     static inline const unsigned char* int16_dot_module = nullptr;
     static constexpr const unsigned char* wave64_module = nullptr;
     // A set with the tile's code object alone, so a test can refuse it, and the set's own while a test names one.
@@ -345,7 +346,7 @@ struct FakeApi {
             std::lock_guard<std::mutex> lock(fake.ranges_m);
             if (fake.used + bytes > size_t(1) << 30) return kOutOfMemory;
         }
-        *p = std::calloc(1, bytes ? bytes : 1);
+        *p = unread ? std::malloc(bytes ? bytes : 1) : std::calloc(1, bytes ? bytes : 1);
         add_range(*p, bytes);
         fake.device_bytes += device_units(bytes ? bytes : 1);
         if (fake.counts) {
@@ -521,6 +522,7 @@ struct FakeApi {
         return reinterpret_cast<std::atomic<int64_t>*>(s)->load(std::memory_order_acquire);
     }
     static Error zero_async(void* dst, size_t bytes, Stream s) {
+        if (unread) return kSuccess;
         if (fake.deferred) {
             enqueue(s, [=] { std::memset(dst, 0, bytes); return true; });
             return kSuccess;
@@ -4440,6 +4442,7 @@ int main(int argc, char** argv) {
                                 for (const size_t rows : {size_t(33), size_t(200)})
                                     for (const int mode : {0, 1, 2}) {   // the default, --kernels generic and --numerics relaxed
                                         b.generic_kernels(mode == 1), b.relaxed_numerics(mode == 2);
+                                        FakeApi::unread = true;
                                         const BufferPtr w = b.alloc(quant::row_bytes(type, nin) * 1024, Memory::device), x = b.alloc(rows * nin * sizeof(float), Memory::device);
                                         const BufferPtr f = b.alloc(1024 * nin / 128 * sizeof(float), Memory::device);
                                         std::vector<BufferPtr> y;
@@ -4457,6 +4460,7 @@ int main(int argc, char** argv) {
                                         }
                                         const RowRun run{rows, rows};
                                         b.wait(b.submit());
+                                        FakeApi::unread = false;
                                         fake.watched.clear();
                                         fake.watching = true;
                                         if (p.size() == 1) b.matmul_group({p[0]}, {x.get(), 0}, nin, rows, {&run, 1}, dtype);

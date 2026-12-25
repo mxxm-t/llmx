@@ -1,0 +1,102 @@
+{
+ "model": "Qwen4-35B-A3B (qwen4exp, routed), released Q8_0 and Q4_K_M files",
+ "rule": "docs/PRECISION.md, The Vulkan matrix tiles at 16k: the rule of the raw inputs' tile path, fixed 2026-12-25 before any arm ran",
+ "reference": {
+  "transformers_release_commit": "e5f7ee364564d7ab48ae13507bbbb7bd4326fbda",
+  "torch_version": "2.11.0+cpu",
+  "config_sha256": "14f1a7430d1af641c545ad54bff3c0541994dc5a8061cd58245ff6f484a0b1ba",
+  "threads": 6,
+  "dtype": "float32",
+  "attention": "eager, 1024 query rows at a time",
+  "indexer_ties": "record"
+ },
+ "inputs": {
+  "chat": {
+   "file": "chat.ids",
+   "sha256": "a36190d55665eeb694f554fe19d9afb8b6b9ae3000627355167c4d77ed239eea",
+   "tokens": 16384,
+   "prompt_tokens": 15872
+  }
+ },
+ "files": {
+  "q8_0": {
+   "weights": [
+    {
+     "file": "Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf",
+     "bytes": 44942940960,
+     "sha256": "40181d692173c1a66a6cd4339c409fffd3445bc55a2f194e94f517d0a0adfde4"
+    },
+    {
+     "file": "Qwen4-35B-A3B-Q8_0-00002-of-00002.gguf",
+     "bytes": 14154445184,
+     "sha256": "594b103c7c297679461e7df01d2978a58bd791b719f024d74795bb8e8e3b77e1"
+    }
+   ],
+   "arms": "q8_0.json",
+   "paths": {
+    "f16-mma": {
+     "witness": [
+      "f32",
+      "f16-mma"
+     ],
+     "cache": "f16",
+     "arms": [
+      "tile canonical",
+      "tile sequential"
+     ],
+     "limits": {
+      "misses": 16,
+      "rms_e": 0.2686321962855193
+     },
+     "not_judged": {
+      "abs_mean_e": 0.022084830227475094
+     },
+     "mean_arms": "mean_tile.json",
+     "mean": {
+      "chat": {
+       "canonical_mean_nll": 6.941805173776216,
+       "limit": 0.0626315327269648
+      }
+     }
+    }
+   }
+  },
+  "q4_k_m": {
+   "weights": [
+    {
+     "file": "Qwen4-35B-A3B-Q4_K_M.gguf",
+     "bytes": 43272629216,
+     "sha256": "ccd161755fe7b7b998e51600da830688469d1f0e0592c25f22ac5c8e93dfe2b3"
+    }
+   ],
+   "arms": "q4_k_m.json",
+   "paths": {
+    "f16-mma": {
+     "witness": [
+      "f32",
+      "f16-mma"
+     ],
+     "cache": "f16",
+     "arms": [
+      "tile canonical",
+      "tile sequential"
+     ],
+     "limits": {
+      "misses": 12,
+      "rms_e": 0.19427142218412974
+     },
+     "not_judged": {
+      "abs_mean_e": 0.01025391730308349
+     },
+     "mean_arms": "mean_tile.json",
+     "mean": {
+      "chat": {
+       "canonical_mean_nll": 6.866348468978369,
+       "limit": 0.042117650706652916
+      }
+     }
+    }
+   }
+  }
+ }
+}

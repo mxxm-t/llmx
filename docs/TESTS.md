@@ -2753,7 +2753,8 @@ done
 ```
 
 The first run is held to the limits on misses and RMS(e) over the last 512 rows of `raw`, and its rows take about 2 GB; the four others to each input's limit on the mean over all 16,383 targets.
-A run's `matrix-paths` line chooses the limits, those of the default path or of `--dtype f32 --cache-type-k f32 --cache-type-v f32`, and a run on any other path is refused, as is the mean over every target on the F32 path, which has no such limit; the exit status is 1 when a metric is over its limit.
+A run's `matrix-paths` line chooses the limits, those of the default path, of the Vulkan matrix tiles (`f32` and `f16-mma`, the default on an R9700) or of `--dtype f32 --cache-type-k f32 --cache-type-v f32`, and a run on any other path is refused, as is the mean over every target on the F32 path, which has no such limit; the exit status is 1 when a metric is over its limit.
+The matrix tiles' path also has limits on a sampled chat reply, which is a record and no qualified chat input ([PRECISION](PRECISION.md), The Vulkan matrix tiles at 16k), in `docs/benchmarks/qwen4-35b-a3b-16k-chat-depth-20261225`: `chat.ids` goes to `logits` as `raw.ids` does and `--input chat` holds its last 512 rows; its mean over every target was taken with a build that prints each NLL, as `perplexity` reads text and not ids.
 `python -X utf8 tools/indexer_probe.py` then says which rows an indexer cut can explain (docs/ASSETS.md).
 
 A model's chat input for this check is made in two steps ([PRECISION](PRECISION.md), The chat input of the 16k check), each needing the model file:

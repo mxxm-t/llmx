@@ -77,6 +77,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - Vulkan tensor groups run on Windows: two cards sum through host memory both import, with no fence on decode ([tensor split](docs/TENSOR-SPLIT.md)).
 - Chat renders DeepSeek-V4.1-Flash-1214's own template as its `encoding.py` does ([chat](docs/src/inference-chat.md)).
 - Serve reads DeepSeek-V4.1-Flash-1214's DSML tool calls, several to a reply, whole and streamed ([tool calls](docs/SERVER.md#tool-calls)).
+- The R9700's default Vulkan matrix tiles for Q8_0 and Q4_K pass a 16k-token check on raw text with Qwen4-35B-A3B ([precision](docs/PRECISION.md)).
 
 ### Changed
 

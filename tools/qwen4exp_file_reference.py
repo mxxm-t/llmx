@@ -885,8 +885,12 @@ def score_nll(torch, logits, input_ids):
     """Next-token NLL with float64 scoring of the original logits, as gen_baseline.gen_perplexity does."""
     if logits.ndim != 2 or input_ids.ndim != 1 or logits.shape[0] != input_ids.numel():
         raise ValueError("NLL scoring needs one logit row per input token")
-    values = logits[:-1].double()
-    return torch.logsumexp(values, dim=-1) - values.gather(1, input_ids[1:, None]).squeeze(1)
+    # In blocks of rows: a float64 copy of every logit of a 16k input would take 32 GiB.
+    parts = [torch.zeros(0, dtype=torch.float64)]
+    for values, targets in zip(logits[:-1].split(256), input_ids[1:].split(256)):
+        values = values.double()
+        parts.append(torch.logsumexp(values, dim=-1) - values.gather(1, targets[:, None]).squeeze(1))
+    return torch.cat(parts)
 
 
 def output_values(torch, logits, input_ids, top=0):

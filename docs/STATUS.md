@@ -364,6 +364,20 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Gotchas:** a run on fewer experts in memory reads the disk in every step, so two arms compare only in one state of the disk, with equal ids, and with the peak of the whole process beside the speed.
   On Vulkan the system refuses a direct read into the expert ring's mapped memory (`EFAULT`, seen on one MI50 under RADV on ZFS, and again on this tree), and `ReadQueue` takes that piece through its window (issue 2259). `read-queue` holds it through the reader's fault hook; a device test with expert stacks of 544 KB reaches the system's own refusal on that card (the record of land-20261223d), and the suite's smaller stacks do not.
 
+### The Vulkan matrix tiles at 16k (2026-12-25, branch docs/tile-16k-record, issue 2505)
+
+- **Goal:** the Q8_0 tile and the dense Q4_K tile, defaults on an R9700 under Vulkan, are held at 16k tokens to limits of their own path against file-exact HF, on raw text and on a sampled chat reply of Qwen4-35B-A3B's released files.
+- **Done:** both files are within every limit on every input, and the tiles stay defaults by the gate they landed under ([PRECISION](PRECISION.md), The Vulkan matrix tiles at 16k, gives the rule, the limits and the scores).
+  Each file's limits were computed from HF arms that round exactly what the tiles' path rounds, and committed before the probed runs were scored; the runs were taken on R9700s at main e0b9b4593, with every product counted by its path.
+  The least headroom is on Q8_0's chat mean, -0.04406 of 0.06263.
+  `cal16_round.py` rounds the arms, `chat_reply.py` samples the chat reply, and `reference-consumer` derives every limit again from the arms.
+  On prompts of 2,005 and 16,323 tokens the tiles read 16 to 30% faster than the float tile ([DEVICE-TUNING](DEVICE-TUNING.md), The default matrix tiles against the float tile on the R9700).
+- **Checks:** a change of tests, tools and docs, so no runtime gate; it lands by fast-forward.
+  No hosted runner has an R9700, so the runs against the limits are a hand check ([TESTS](TESTS.md), Real-model checks by hand).
+- **Left:** a chat input made as [PRECISION](PRECISION.md), The chat input of the 16k check, asks, for this path and the default one: HF reads this block's sampled reply at 0.15 and 0.17 of the raw input's mean NLL, under the 0.5 asked for, so it is a record and no qualified chat check.
+  Q8_0's logit error and both of Q4_K's calibrated errors are larger than plain F16's, so neither tile meets all of Calibrated defaults.
+- **Gotchas:** HF's sums depend on its thread count: at 8 threads no target of Q4_K_M's `raw` keeps the NLL it has at 6.
+
 ### A tensor group's sum that gives up while requests are served (issue 2440, step 1 landed with land-20261225)
 
 - **Goal:** no reply and no kept history holds rows of a sum that gave up; first with an error, then by reading again.

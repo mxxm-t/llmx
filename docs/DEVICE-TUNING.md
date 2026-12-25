@@ -1305,6 +1305,21 @@ The Q4_K cooperative-matrix tile (`shaders/matmul_tile_m4.comp`, 2026-12-10, AMD
 Decode reads no tile and stays level. `bench --profile` at pp512 puts the tile at 36 ms (12%) of 292 ms of device time, and the float tall tile at 188 ms (64%): that is the file's Q6_K matrices (every layer's routed expert down projection, the shared expert's down and the output head), which keep the float tile because a Q6_K form of this tile costs 0.0388 logit and 0.00742 NLL in calibration, outside the F16 budget (docs/PRECISION.md, Q4_K superblocks of the Vulkan matrix tile).
 The tile stages a quarter superblock (64 codes times their sub-block scale as exact f16 integers) a barrier, loads B straight from the f16 copy of X, and fetches the next superblock's words a superblock ahead.
 
+### The default matrix tiles against the float tile on the R9700 (2026-12-25)
+
+Qwen4-35B-A3B, `generate` with 128 greedy reply tokens on two real prompts, `--dtype f16 --lookup-storage file --kv-tokens 20480`, Vulkan, Windows, AMD driver 26.12.1, Q4_K_M on one R9700 and Q8_0 on two as a layer split.
+Both arms are one build of main e0b9b4593 with probes, and the float arm clears the profile's `prefer_matrix`; tok/s, medians of 3 rounds with the order of the arms turned in the second:
+
+| File | Prompt tokens | Prompt, float tile | Prompt, tile (default) | Reply, float tile | Reply, tile |
+|---|---|---|---|---|---|
+| Q4_K_M | 2005 | 1470 (1171-1479) | 1699 (1527-1970), +16% | 124.0 | 123.1 |
+| Q4_K_M | 16323 | 1380 (1376-1391) | 1800 (1782-1803), +30% | 118.0 | 118.4 (98.1-119.6) |
+| Q8_0 | 2005 | 1394 (1388-1409) | 1800 (1792-1807), +29% | 95.4 | 95.7 |
+| Q8_0 | 16323 | 2239 (2227-2241) | 2733 (2730-2740), +22% | 90.6 | 91.6 (85.6-91.7) |
+
+Decode reads no tile, so the reply speed is level; one of the three tile rounds at 16,323 tokens replied slower on each file, 98.1 and 85.6 tok/s.
+What the tiles cost in accuracy at 16k is in [PRECISION](PRECISION.md), The Vulkan matrix tiles at 16k.
+
 ### A matrix prompt attention tile with the split tile's bits on the R9700 (2026-12-19, null result)
 
 The question: can the R9700's exact prompt attention, the split tile's bits that `attention_tile_lanes.comp` gives (every score and value step one correctly rounded f32 fma), run on the matrix unit, so that a matrix build with the same bits could take the default in place of the split tile?

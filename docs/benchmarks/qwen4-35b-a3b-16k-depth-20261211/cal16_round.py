@@ -3,6 +3,7 @@ Usage: python3 cal16_round.py ARM(canon|seq) CHUNK <qwen4exp_file_reference.py a
 The input of every product of a quantized weight (the output head included) is rounded to binary16 and widened back; products of weights the file stores in F32 or BF16 keep F32 inputs, decided from the GGUF's tensor types; routers (mlp.gate) keep F32.
 K and V are rounded to binary16 where attention reads them (after k_norm and RoPE), as the default F16 cache stores them; weights, sums, attention scores and softmax, norms, routers, recurrent and convolution state stay F32.
 Int16 rounding: ARM:int16 (canon:int16, seq:int16) rounds the product inputs to the cards' block-int16 format instead (round_int16); K and V stay binary16 and the exemptions are the same.
+Matrix tile rounding: ARM:tile (canon:tile, seq:tile) rounds to binary16 the inputs of the dense products of Q8_0 and Q4_K weights alone, which is what Vulkan's cooperative-matrix tiles take by default (docs/PRECISION.md, The Vulkan matrix tiles at 16k); routed experts and every other type keep F32 inputs, and K and V stay binary16.
 Writes OUTPUT.round.json (call counters) and prints a "Rounding arm round witness" line at exit.
 """
 import atexit
@@ -16,13 +17,15 @@ import qwen4exp_file_reference as tool
 
 ARM, _, CLASS = sys.argv.pop(1).partition(":")
 CLASS = CLASS or "f16"
-if CLASS not in ("f16", "int16"):
-    raise SystemExit("CLASS must be f16 or int16")
+if CLASS not in ("f16", "int16", "tile"):
+    raise SystemExit("CLASS must be f16, int16 or tile")
 SCRIPTS = {"canon": "chunked_eager_ref.py", "seq": "cal16_seq.py"}
 if ARM not in SCRIPTS:
     raise SystemExit("ARM must be canon or seq")
 OUTPUT = sys.argv[sys.argv.index("--output") + 1]
 F32_TYPES = {0: "F32", 30: "BF16"}
+# The storage types whose dense products take the tile on a device that prefers the matrix unit (VulkanBackend::matrix_tile).
+TILE_TYPES = {8: "Q8_0", 12: "Q4_K"}
 # HF module suffixes whose weights may be stored unquantized, with their GGUF tensor names; the GGUF's types decide which keep F32 inputs.
 CANDIDATES = {"mlp.shared_expert_gate": ("ffn_gate_inp_shexp",), "attn_hyper_connection.block_inject_weight": ("hc_attn_inject",),
               "mlp_hyper_connection.block_inject_weight": ("hc_ffn_inject",), "linear_attn.in_proj_a": ("ssm_alpha",),
@@ -43,6 +46,46 @@ def round_int16(x, torch):
     r = blocks * inverse
     q = (torch.sign(r) * torch.floor(r.abs() + 0.5)).clamp(-32767.0, 32767.0)
     return (q * d).reshape(x.shape).to(x.dtype)
+
+
+def tile_map(runner, torch):
+    """How `linear` tells a tile product: a function giving a weight's key and whether its input is rounded, from the GGUF types each HF weight was read from."""
+    kinds, reading, experts = collections.defaultdict(set), [], collections.deque(maxlen=4)
+    parts, read, expert = runner._parts, runner.source.read, tool.ExpertWeight.__getitem__
+
+    def named_parts(name, shape, validate=False):
+        reading.append(name)
+        try:
+            return parts(name, shape, validate)
+        finally:
+            reading.pop()
+
+    def typed_read(name, *args, **kwargs):
+        if reading:
+            kinds[reading[-1]].add(runner.source.tensors[name][1].type)
+        return read(name, *args, **kwargs)
+
+    def marked_expert(self, index):
+        weight = expert(self, index)
+        experts.append(weight)
+        return weight
+
+    runner._parts, runner.source.read, tool.ExpertWeight.__getitem__ = named_parts, typed_read, marked_expert
+    linears = [(name + ".weight", module) for name, module in runner.model.named_modules() if getattr(module, "weight", None) is not None]
+
+    def decide(weight):
+        if any(weight is e for e in experts):
+            return "routed expert", False
+        name = next((n for n, module in linears if module.weight is weight), None)
+        if name is None or not kinds[name]:
+            raise SystemExit("a product's weight of shape %s was read from no GGUF tensor" % (tuple(weight.shape),))
+        tiled = kinds[name] <= set(TILE_TYPES)
+        if not tiled and kinds[name] & set(TILE_TYPES):
+            raise SystemExit("%s mixes tile types with others: %s" % (name, sorted(kinds[name])))
+        suffix = ".".join("*" if part.isdigit() else part for part in name.split("."))
+        return "%s type %s" % (suffix, "+".join(map(str, sorted(kinds[name])))), tiled
+
+    return decide
 
 
 def install():
@@ -86,7 +129,15 @@ def install():
                 raise SystemExit("exempt %s matched %d modules, GGUF has %d" % (suffix, counts[suffix], layers))
             info["exempt"][suffix] = {"types": kinds, "modules": counts[suffix]}
 
+        decide = tile_map(self, torch) if CLASS == "tile" else None
+
         def linear(x, weight, bias=None):
+            if decide:
+                key, tiled = decide(weight)
+                stats[("rounded " if tiled else "exempt ") + key] += 1
+                rounded = f16(x) if tiled else x
+                stats["nonfinite_after_rounding"] += int((~torch.isfinite(rounded)).sum()) - int((~torch.isfinite(x)).sum()) if tiled else 0
+                return plain_linear(rounded, weight, bias)
             if state["router"]:
                 stats["router %dx%d" % tuple(weight.shape)] += 1
                 return plain_linear(x, weight, bias)

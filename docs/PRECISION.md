@@ -341,7 +341,7 @@ An earlier form rounded the inputs to binary16 rather than as the cards do; its 
 **Scope of the default limits.** They hold a run only where its `matrix-paths` line gives exactly `f32` and `block-int16` on every device, which `tools/depth_gate.py` requires: ROCm, and Vulkan where the device prefers the integer dot.
 The CPU rounds ties to even, CUDA from sm_80 reads the BF16 indexer projections' prompts in binary16, and a Vulkan device without the integer dot takes another path, so those need arms of their own.
 The limits are measured from the unrounded canonical arm, unlike the operation-matched gate above, because the rounded orders part from each other at the near-tied cuts as far as from it.
-A chat-template input is still to be added to these limits, made as the section before this one says (The chat input of the 16k check, above); a greedy reply as the chat input was rejected, since HF's mean NLL on its scored rows is 0.12 and 0.18 against 2.41 and 2.43 on the raw input.
+A chat-template input is still to be added to these limits, made as the section before this one says (The chat input of the 16k check, above), and the one the Vulkan matrix tiles' path is held on is not made that way (The Vulkan matrix tiles at 16k, below); a greedy reply as the chat input was rejected, since HF's mean NLL on its scored rows is 0.12 and 0.18 against 2.41 and 2.43 on the raw input.
 
 **Limit on the mean over every target (default path).** A shift of the loss is judged over all 16,383 targets of an input:
 
@@ -708,6 +708,152 @@ The Q6_K build of the tile (`LLMX_Q6K`: `matmul_tile_m6`, and `matmul_tile_m6_ro
 The scale stays out of the matrix product because a form with each code times its signed sub-block scale in binary16 measured 0.0388 logit and 0.00742 NLL on the same fixtures.
 Both Q6_K builds run under `--numerics relaxed` alone (section 9b), as the Vulkan plan's rows `prompt_tile:0` and `routed_tile:1`, which name this budget (`Budget::mma_q6k`); by default every Q6_K prompt product keeps the float tile.
 A kernel check that feeds the tile one column of a small value holds that column to the sum over the value's binary16 rounding, exact there, and to half that value's binary16 step beside it (`tests/matrix_precision.hpp`).
+
+### The Vulkan matrix tiles at 16k (2026-12-25)
+
+The Q8_0 tile and the dense Q4_K tile are defaults on an R9700 under Vulkan, and they landed before Calibrated defaults (above) asked for a raw and a chat-template 16k check.
+This is that check, on Qwen4-35B-A3B at main e0b9b4593, dtype f16 with F16 K and V: Q8_0 on two R9700s as a layer split, Q4_K_M on one.
+The arm without the tile is the same build with a probe that clears the profile's `prefer_matrix`, so the prompts take the float tile.
+Every run gave its 513 rows of the whole vocabulary, and `matrix-paths` reads `f32` and `f16-mma` on every card with the tile and `f32` alone without it.
+That line says the tile ran, not how many products took it; the probed runs that the path's own limits hold (The scores, below) name every product.
+The two tables that follow were taken before those limits existed.
+
+**Raw input**, prediction rows 15872 to 16383 of `raw` against the canonical file-exact HF arm, scored with the functions of `tools/depth_gate.py` (Qwen4-35B-A3B 16k depth limits, above); e is the run's NLL less HF's:
+
+| file | arm | accepted ties | mean(e) | largest abs(e) |
+|---|---|---|---|---|
+| Q8_0 | tile | 12 | +0.00450 | 1.118 |
+| Q8_0 | float tile | 9 | +0.00361 | 0.376 |
+| Q4_K_M | tile | 14 | +0.00803 | 1.017 |
+| Q4_K_M | float tile | 7 | +0.00406 | 0.873 |
+
+The misses and RMS(e) of these runs stand once, in the first table of The scores, below.
+Both tiles are within twice HF's larger binary16 arm on every metric: 8 misses, RMS(e) 0.2857 and mean 0.01012 on Q8_0, and 22, 0.2584 and 0.01225 on Q4_K_M.
+Those figures are the record's `binary16_companion`: HF with the exact weights, each quantized product's input rounded to binary16 and F32 sums, frozen on 2026-12-11 before these runs.
+That arm is not the tiles' path: it also rounds the routed experts' inputs, which the tile path leaves in F32, and an arm that rounds more than the path does may give too wide a limit.
+They are therefore a comparison and not a gate; the gate is the limits of the tiles' own path, below.
+The tile costs accuracy against the float tile on this input, most on Q8_0, where RMS(e) is 2.5 times the float tile's and about level with HF's own binary16 arms (0.1197 and 0.1429).
+
+**Chat-template input**, the same rows of HF's own greedy reply, which the depth limits reject as a gate because it is too easy to predict:
+
+| file | arm | misses of 512 | RMS(e) | mean(e) |
+|---|---|---|---|---|
+| Q4_K_M | tile | 6 | 0.0609 | +0.00370 |
+| Q4_K_M | twice HF's larger binary16 arm | 20 | 0.1499 | 0.01372 |
+| Q4_K_M | float tile | not scored | | |
+| Q8_0 | tile and float tile | not scored | | |
+
+The Q4_K_M tile row is the score of main's capture of 2026-12-13, and this run's top 64 logits and NLL equal that capture's at all 513 rows.
+The three other captures of this input are not scored: it gates nothing, and the sampled reply below takes its place.
+
+**Tile against float tile**, the same rows, no HF arm needed; the last column counts top-1 changes where the float tile's own margin is over 0.1:
+
+| file | input | RMS of the NLL difference | mean | largest | top-1 changes of 512 | margin over 0.1 |
+|---|---|---|---|---|---|---|
+| Q8_0 | raw | 0.1447 | +0.00089 | 1.128 | 17 | 7 |
+| Q4_K_M | raw | 0.1097 | +0.00397 | 0.833 | 21 | 8 |
+| Q8_0 | chat | 0.0619 | +0.00254 | 0.505 | 6 | 4 |
+| Q4_K_M | chat | 0.0590 | +0.00444 | 0.604 | 7 | 4 |
+
+No mean is over 1.8 of its standard errors, so these rows show no shift to one side.
+
+**What the tiles' path rounds** (read from the code at e0b9b4593), on an R9700 at dtype f16 without `--numerics relaxed`, for a prompt's rows:
+
+| product | input | where |
+|---|---|---|
+| dense, Q8_0 or Q4_K weights: attention, linear attention, hyper-connections, shared expert, PLE, and the output head of a scored text | binary16, ties to even | `vulkan_matmul.hpp:851 at e0b9b4593` chooses the tile, `matmul_tile_m.comp:88 at e0b9b4593` and `x_half.comp:13 at e0b9b4593` round |
+| dense, any other type (Q6_K, BF16, F32), so the routers too | F32 | `vulkan_matmul.hpp:853 at e0b9b4593`, the float tile |
+| routed experts, every type | F32 | Q8_0 has no routed build (`vulkan_kernels.hpp:493 at e0b9b4593`), and Q4_K's needs the plan's row of `--numerics relaxed` (`vulkan_matmul.hpp:746 at e0b9b4593`) |
+| K and V | binary16 | the F16 cache |
+| queries, norms, softmax, recurrent state, every sum | F32 | the sparse attention reads its query as F32 |
+
+A call takes the tile from 8 rows, or 12 where its input is narrow (`device_profile.hpp:178 at e0b9b4593`), and every pass of these runs is longer.
+The head follows the prompt's extent when every row is scored (`passes.hpp:543 at e0b9b4593`); a served prompt reads one row there, which takes the F32 row kernel.
+A probe that counts the products by path, weight type and shape witnesses the first three rows in all ten runs with the tile: every `f16-mma` product has Q8_0 or Q4_K weights, the other dense types and every routed product take the float tile, and the output head is on the tile in Q8_0's file and, stored as Q6_K, on the float tile in Q4_K_M's.
+
+**The arms and the limits' rule, fixed on 2026-12-25 before any such arm ran.** `cal16_round.py canon:tile` and `seq:tile` round exactly that map, and `test_tile_rounding_arm` of `tests/reference_qwen4exp_file.py` holds them to it on a tiny file of mixed types.
+The limits take the form Qwen4-35B-A3B 16k depth limits (above) gives the default path, with nothing chosen anew: per file, misses and RMS(e) on the last 512 rows of `raw` are twice the larger of the two arms, and the mean over all 16,383 targets of `raw`, `raw15`, `raw35` and `raw90` is held to |m| + 3 s of the canonical tile arm.
+On `raw` the mean has no earlier limit for this path to stay under.
+The tiles' misses and RMS on `raw` (The scores, below) were known when this was written, so `raw` is no blind test of them; the three other inputs are, for the mean.
+The sampled chat-template input gets limits by the same rule.
+
+**Two points settled on 2026-12-25 before any arm's distance was computed.**
+- *Threads.* The first Q4_K_M arms ran at 8 threads, and their canonical arm's mean NLL on `raw` is 1.791090 where the record has 1.790871; the record's arms ran at 6 threads, and the thread count changes how HF's F32 sums are split.
+  The arms on `raw` therefore run again at 6 threads, and count only if the canonical arm gives the record's 512 rows back.
+  It does for both files: the NLL and the top two ids of all 512 rows are equal.
+  Over all 16,383 targets Q8_0's mean equals the record's as well, and Q4_K_M's is 1.790796 against 1.790871.
+  The record took that one Q4_K_M mean from another pair of HF runs than its 512 rows: the last four block sums of `mean.json`, -0.057, 1.718, 1.020 and 2.857, are not the 0.284, 0.784, 0.660 and 2.135 of the two arms in `q4_k_m.json`, while Q8_0's four agree to the last bit.
+  The two canonical means lie 0.000076 apart, 3% of that input's limit of 0.00286, so no score of the default path changes, and the tiles' path takes each mean and its limit from one pair of its own.
+  The other inputs' limits need the difference of two arms alone, so both arms of a comparison come from one machine at one thread count, and the path keeps the canonical mean of its own pair.
+  Q4_K_M's arms for `raw15`, `raw35` and `raw90` are therefore the first ones, at 8 threads; every other arm of the two files ran at 6, the number the records' `reference.threads` gives.
+- *Chat input.* The prompt is the one of the greedy replies (15,872 tokens, SHA-256 `5afad445e13a2d9331bca3a6ce78eaa694c1272e151956c3dad45874af92dedf`), and `chat_reply.py` beside the record lets Q8_0's file-exact HF write the 512 tokens behind it, sampled at temperature 1 with no cut-offs.
+  The first of 8 seeds counts whose reply does not end early and does not repeat itself, judged by the ids alone; both files are held on that one input.
+
+**The limits, frozen on 2026-12-25.** Each file and kind was computed from the HF arms alone by the rule above and committed before a run of llmx with every product witnessed was scored against it.
+They stand in the record as the path `f16-mma`, the raw inputs in [qwen4-35b-a3b-16k-depth-20261211](benchmarks/qwen4-35b-a3b-16k-depth-20261211/record.json) and the chat input in [qwen4-35b-a3b-16k-chat-depth-20261225](benchmarks/qwen4-35b-a3b-16k-chat-depth-20261225/record.json).
+The last 512 rows:
+
+| file | input | misses | RMS(e) | arms (misses / RMS) |
+|---|---|---|---|---|
+| Q8_0 | raw | 12 | 0.2534 | canonical 6 / 0.1151, sequential 4 / 0.1267 |
+| Q4_K_M | raw | 26 | 0.2321 | canonical 10 / 0.1161, sequential 13 / 0.1101 |
+| Q8_0 | chat | 16 | 0.2686 | canonical 8 / 0.1343, sequential 7 / 0.1141 |
+| Q4_K_M | chat | 12 | 0.1943 | canonical 6 / 0.0971, sequential 2 / 0.0731 |
+
+The absolute mean of e over all 16,383 targets:
+
+| file | `raw` | `raw15` | `raw35` | `raw90` | chat |
+|---|---|---|---|---|---|
+| Q8_0 | 0.00312 | 0.00357 | 0.00436 | 0.00484 | 0.06263 |
+| Q4_K_M | 0.00400 | 0.00414 | 0.00456 | 0.00480 | 0.04212 |
+
+The chat mean is a much looser check than the raw ones: HF's mean NLL over that input is 6.94 on Q8_0 and 6.87 on Q4_K_M, nearly all of it on the prompt's own text, and 0.36 and 0.42 on the 512 sampled targets.
+
+**The chat input is not a qualified one.** It is not made as The chat input of the 16k check (above) asks: its prompt is another one and longer than that section allows, 15,872 ids.
+HF's mean NLL over its 512 scored targets is 0.364 on Q8_0 and 0.421 on Q4_K_M against 2.409 and 2.429 on `raw`, so 0.15 and 0.17 of the raw input's, where that section asks for 0.5 to 2.
+The text is too easy to predict to judge the model on, so the chat limits and scores here are a record of this input, and a chat check of these files on a qualified input is still open.
+
+**The scores.** Both files are within every limit on every input, with one build of main e0b9b4593 whose probes print each target's NLL and count the products, the Q8_0 file on two R9700s as a layer split and Q4_K_M on one.
+The files' SHA-256 are the record's, and every run gave its 16,383 NLLs and its 513 rows.
+The float tile is the same build with `prefer_matrix` cleared; it stands beside for comparison, and the limits are not of its path.
+The last 512 rows:
+
+| file | input | misses, tile / limit | misses, float tile | RMS(e), tile / limit | RMS(e), float tile |
+|---|---|---|---|---|---|
+| Q8_0 | raw | 5 / 12 | 2 | 0.1467 / 0.2534 | 0.0590 |
+| Q4_K_M | raw | 11 / 26 | 7 | 0.1229 / 0.2321 | 0.1150 |
+| Q8_0 | chat | 6 / 16 | 2 | 0.1383 / 0.2686 | 0.0890 |
+| Q4_K_M | chat | 2 / 12 | 1 | 0.0757 / 0.1943 | 0.0738 |
+
+The mean of e over all 16,383 targets:
+
+| file | input | tile | limit | float tile |
+|---|---|---|---|---|
+| Q8_0 | `raw` | +0.00193 | 0.00312 | +0.00057 |
+| Q8_0 | `raw15` | +0.00020 | 0.00357 | +0.00078 |
+| Q8_0 | `raw35` | +0.00013 | 0.00436 | -0.00171 |
+| Q8_0 | `raw90` | -0.00224 | 0.00484 | -0.00199 |
+| Q8_0 | chat | -0.04406 | 0.06263 | -0.01933 |
+| Q4_K_M | `raw` | -0.00066 | 0.00400 | -0.00140 |
+| Q4_K_M | `raw15` | +0.00154 | 0.00414 | -0.00080 |
+| Q4_K_M | `raw35` | -0.00161 | 0.00456 | +0.00008 |
+| Q4_K_M | `raw90` | -0.00011 | 0.00480 | -0.00102 |
+| Q4_K_M | chat | +0.02582 | 0.04212 | +0.00415 |
+
+The least headroom is on Q8_0's chat mean, at 70% of its limit; the signs of the tile's means are mixed, five up and five down.
+The tile stays further from HF than the float tile on the last 512 rows of all four, most on Q8_0.
+
+**By which rule the tiles stay the default.** Under Classes of a path (2026-12-24) a default of main keeps the gate it landed under.
+For these two that gate is their class records, `f16-mma-q8` frozen on 2026-11-28 and `f16-mma-q4k` on 2026-12-01, under the unwidened F16 budget.
+With the scores above they also pass the raw 16k check that Calibrated defaults asks for, on this one model.
+They do not meet all of that rule: its chat-template check is open until there is a qualified input, and it also asks for a calibrated error no larger than plain F16's on the same weights, which only Q8_0's NLL meets (maxima in `tests/data/dtype_budget.json`):
+
+| tile | logit, tile | logit, plain F16 | NLL, tile | NLL, plain F16 |
+|---|---|---|---|---|
+| Q8_0 | 0.001834 | 0.001768 | 0.000230 | 0.000233 |
+| Q4_K | 0.002228 | 0.001910 | 0.000250 | 0.000166 |
+
+**What the tiles bring.** On prompts of 2,005 and 16,323 tokens Qwen4-35B-A3B reads 16 to 30% faster with the tile than with the float tile, and replies at the same speed ([DEVICE-TUNING](DEVICE-TUNING.md), The default matrix tiles against the float tile on the R9700).
 
 ### Split-f16 prompt attention on the Vulkan matrix unit
 

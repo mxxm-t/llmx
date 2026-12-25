@@ -128,6 +128,7 @@ That leaves the shared machine's packages untouched.
   A fast path lands and stays only while all of these hold:
   - The generic path stays as its twin; the tests compare the two and prove which one ran, and tests reach the twin through the backend's test hook (`generic_kernels`).
   - A fast path that keeps the twin's order of operations gives the twin's bits on the same device.
+    With those bits, a lossless weight layout included, it is the default from the change that lands it and needs no flag, no HF or 16k run of its own and no owner decision (`docs/PRECISION.md`, Classes of a path).
   - A fused kernel that changes the order of sums is a change of numerics and takes those gates: exact weights and F32 sums, the frozen budget of the dtype that ran with no bound widened, its HF error and headroom recorded, and the long-context checks.
     Its twin test requires equal bits on inputs whose sums are exact in any order, and elsewhere a bound derived from the inputs.
   - It is correct against the HF reference under the unchanged precision rules (`docs/PRECISION.md`); a lower precision stays an opt-in.

@@ -166,6 +166,14 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
 
+### What the disk cache's age limit leaves in memory (issue 2671, branch fix/aged-copy-rewrite)
+
+- **Goal:** a chat unused past `--disk-cache-max-age` costs a running server nothing: no write, no wait, no room a newer chat needs.
+- **Done:** a copy past the limit was written with its old last use, deleted by the next sweep and written again, about 300 times in one slow-disk run of `server-resume-cache`; a device donor under `--disk-cache-keep` was written again once per limit, since its write took the time of the write as its last use. `DiskTier::write_next` writes nothing past the limit, a donor's write carries the donor's own last use, `Cache::rank` puts what is past the limit in class 0 on the devices and in host memory, `write_ahead` leaves it out of the unwritten bytes, and no request waits for its write. A stop names what it leaves for that reason.
+- **Tests:** `server-resume-cache`, the age limit and memory past the age limit (`docs/TESTS.md`).
+- **Left:** the landing gates of a server change.
+- **Gotchas:** it stands on the branch fix/disk-wait-tests, whose waits its tests use.
+
 ### Expert places while replies run (2026-12-24, landed with land-20261225, PR 2474)
 
 - **Goal:** the memory a wide prompt pass needs holds experts while no such pass runs, so replies read fewer experts from disk.

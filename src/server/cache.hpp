@@ -1505,6 +1505,8 @@ private:
     }
     // Whether a history of `n` tokens is one the host tier cannot keep, its copy larger than the whole tier, so the disk is its only save (write_back, disk_round).
     bool beyond_host(size_t n) const { return model_.host_bytes(n) > host_cap_; }
+    // Whether what was last used then is past the disk tier's age limit, so it is never written and its going loses nothing worth keeping.
+    bool aged(std::filesystem::file_time_type used) const { return disk_ && disk_->expired(used); }
     // The most reads from disk in flight (docs/design/DISK-TIER.md, Restore).
     static constexpr size_t kDiskReads = 2;
     // A first admission of this many prompt tokens or more that forks under half of them says why (note_miss); shorter prompts cost little to read again.
@@ -1729,7 +1731,7 @@ private:
             if (g == skip) continue;
             const Donor& v = donors_[g];
             const size_t n = copy_length(v);
-            if (!n || v.superseded || v.settled || !beyond_host(n)) continue;
+            if (!n || v.superseded || v.settled || aged(v.used) || !beyond_host(n)) continue;
             if (!disk_->on_disk(digests(v), model_.kv_block_tokens(), n, model_.keeps_state())) return g;
             if (whole) whole->push_back(g);
         }
@@ -2219,23 +2221,23 @@ inline Cache::Boundary* Cache::find_bound(uint64_t id) {
     return nullptr;
 }
 
-// The one ranking of what stays (docs/CACHE-PLAN.md, section 4): class 0 where a holder's going loses nothing (superseded, cut off, a boundary without rows, not the last holder), 1 a conversation that did not come back, 2 one that did.
+// The one ranking of what stays (docs/CACHE-PLAN.md, section 4): class 0 where going loses nothing (superseded, cut off, past the age limit, without rows, not the last holder), 1 a conversation that did not come back, 2 one that did.
 // Within a class the least recently used goes first; every tier's victims are asked of it.
 inline Cache::Rank Cache::rank(const Donor& d) const {
     const size_t n = copy_length(d);
     const bool kept = n && ((disk_ && disk_->on_disk(digests(d), model_.kv_block_tokens(), n, model_.keeps_state())) || held_below(d.tokens, d.classes, n, d.id) >= n);
-    return {d.superseded || kept ? 0 : d.back ? 2 : 1, d.used};
+    return {d.superseded || kept || aged(d.used) ? 0 : d.back ? 2 : 1, d.used};
 }
 
 inline Cache::Rank Cache::rank(const HostDonor& h) const {
     const size_t n = h.history.length;
-    return {h.superseded || h.disk || (n && held_below(h.tokens, h.classes, n, h.id) >= n) ? 0 : h.back ? 2 : 1, h.used};
+    return {h.superseded || h.disk || aged(h.used) || (n && held_below(h.tokens, h.classes, n, h.id) >= n) ? 0 : h.back ? 2 : 1, h.used};
 }
 
 inline Cache::Rank Cache::rank(const Boundary& b) const {
     const bool rows = std::any_of(donors_.begin(), donors_.end(), [&](const Donor& d) { return holds(b, d.tokens, d.classes, d.seq.length()); }) ||
                       std::any_of(host_.begin(), host_.end(), [&](const HostDonor& h) { return !h.own && holds(b, h.tokens, h.classes, h.history.length); });
-    return {b.superseded || b.disk || !rows || b.tail ? 0 : b.back ? 2 : 1, b.used};
+    return {b.superseded || b.disk || aged(b.used) || !rows || b.tail ? 0 : b.back ? 2 : 1, b.used};
 }
 
 // Whether donor d's write to disk is in flight, which pins it: the donor count and room take it last (A19).
@@ -2507,7 +2509,7 @@ inline bool Cache::write_back(Donor& d, bool beside, std::shared_ptr<const infer
             return false;
         }
     }
-    const HostRoom plan = host_room(n, Rank{d.superseded ? 0 : d.back ? 2 : 1, d.used}, tail_bytes(d.tails));
+    const HostRoom plan = host_room(n, Rank{aged(d.used) ? 0 : d.back ? 2 : 1, d.used}, tail_bytes(d.tails));
     if (plan.why == HostRoom::Why::larger) {
         // Too large for the host tier: it is kept only where its files are already whole on disk, and otherwise lost, which is counted and said.
         uncopied();
@@ -2829,14 +2831,17 @@ inline void Cache::flush_disk(const Lines& lines, std::condition_variable& cv) {
     const char* flush_reason = why[0] ? why + 2 : "not written";
     for (const Donor& d : donors_)
         said(digests(d), std::min(d.seq.length(), d.tokens.size()) / bt * bt,
-             d.superseded ? "superseded by a newer copy of its conversation" : !copy_length(d) ? "its checkpoint no copy can take" : flush_reason, "on the devices");
+             d.superseded ? "superseded by a newer copy of its conversation" : aged(d.used) ? "unused for longer than the age limit" : !copy_length(d) ? "its checkpoint no copy can take" : flush_reason, "on the devices");
     for (const HostDonor& h : host_)
-        if (!h.own) said(digests(h), h.history.length, h.superseded ? "superseded by a newer copy of its conversation" : flush_reason, "in host memory");
+        if (!h.own) said(digests(h), h.history.length, h.superseded ? "superseded by a newer copy of its conversation" : aged(h.used) ? "unused for longer than the age limit" : flush_reason, "in host memory");
+    // The boundaries past the limit in one line, as a conversation holds one a message.
+    const size_t old = (size_t)std::count_if(bounds_.begin(), bounds_.end(), [&](const Boundary& b) { return aged(b.used) && disk_->unwritten(digests(b), bt, b.state.length, model_.keeps_state(), false); });
+    if (old) std::fprintf(stderr, "server: %zu message boundaries in host memory not kept for the next server (unused for longer than the age limit)\n", old);
     sync_disk();
 }
 
 // The bytes a keep flush has still to write: of every history a device or host memory holds, the segments not on disk and its state, a history two entries hold counted once.
-// A device donor counts by its whole blocks, not by what a copy can take, so a history no copy can take shows as not written; under the lock.
+// A device donor counts by its whole blocks, not by what a copy can take, so a history no copy can take shows as not written, and what is past the age limit owes nothing; under the lock.
 inline uint64_t Cache::unwritten_bytes() const {
     const size_t bt = model_.kv_block_tokens();
     uint64_t bytes = 0;
@@ -2847,10 +2852,11 @@ inline uint64_t Cache::unwritten_bytes() const {
         bytes += disk_->unwritten(d, bt, n, model_.keeps_state(), blocks);
     };
     for (const Donor& d : donors_)
-        if (!d.superseded) add(digests(d), std::min(d.seq.length(), d.tokens.size()) / bt * bt, true);
+        if (!d.superseded && !aged(d.used)) add(digests(d), std::min(d.seq.length(), d.tokens.size()) / bt * bt, true);
     for (const HostDonor& h : host_)
-        if (!h.superseded && !h.own) add(digests(h), h.history.length, true);
-    for (const Boundary& b : bounds_) add(digests(b), b.state.length, false);
+        if (!h.superseded && !h.own && !aged(h.used)) add(digests(h), h.history.length, true);
+    for (const Boundary& b : bounds_)
+        if (!aged(b.used)) add(digests(b), b.state.length, false);
     return bytes;
 }
 
@@ -2928,6 +2934,11 @@ inline bool Cache::flush_one(std::vector<uint64_t>& tried, bool beyond) {
     for (const bool back : {true, false}) {
         for (size_t k = donors_.size(); k-- > 0;) {
             Donor& d = donors_[k];
+            // Past the age limit it is not written, so a request that waits for its write looks again at once.
+            if (aged(d.used)) {
+                if (awaited_ == d.id) awaited_ = 0, disk_wake_ = true;
+                continue;
+            }
             const size_t n = copy_length(d);
             if (!n || d.superseded || d.back != back || std::find(tried.begin(), tried.end(), d.id) != tried.end() || (beyond && !beyond_host(n))) continue;
             if (first != (beyond && awaited_ == d.id)) continue;
@@ -2942,7 +2953,7 @@ inline bool Cache::flush_one(std::vector<uint64_t>& tried, bool beyond) {
             if (beyond && !foreground && turn_ == WriteTurn::none) continue;
             if (beyond && !foreground && turn_ != WriteTurn::whole) most = (copy_block_ms_ > 0 ? std::max<size_t>(1, (size_t)(kPieceMs / copy_block_ms_)) : 1) * model_.kv_block_tokens();
             const Clock::time_point start = Clock::now();
-            const DiskTier::Wrote w = disk_->write_next(model_, digests(d), n, d.back, std::filesystem::file_time_type::clock::now(), nullptr, &d.seq, 0, false, most, defer_);
+            const DiskTier::Wrote w = disk_->write_next(model_, digests(d), n, d.back, d.used, nullptr, &d.seq, 0, false, most, defer_);
             if (w == DiskTier::Wrote::copying) {
                 copy_beyond_ = beyond;
                 copy_donor_ = d.id;
@@ -3509,15 +3520,15 @@ inline uint64_t Cache::start_read(const std::vector<std::shared_ptr<Request>>& a
     return id;
 }
 
-// Once host entries not on disk hold more than three quarters of the host tier, the one the ranking would drop next is written while it stays a host entry.
+// Once host entries not on disk and within the age limit hold more than three quarters of the host tier, the one the ranking would drop next is written while it stays a host entry.
 // Room taken later releases entries on disk first (rank's class 0), so a demotion never waits for a write and writes nothing the host tier keeps (docs/design/DISK-TIER.md, Demotion); under the lock, one file at a time.
 inline void Cache::write_ahead() {
     if (!disk_->can_write()) return;
     size_t unwritten = 0;
     for (HostDonor& h : host_)
-        if (!h.disk && !h.superseded && !h.own) unwritten += h.history.held;
+        if (!h.disk && !h.superseded && !h.own && !aged(h.used)) unwritten += h.history.held;
     for (Boundary& b : bounds_)
-        if (!b.disk) unwritten += b.state.held;
+        if (!b.disk && !aged(b.used)) unwritten += b.state.held;
     if (unwritten <= host_cap_ / 4 * 3) return;
     for (const auto& [bound, id] : host_victims(Rank{3, {}})) {
         if (bound) {

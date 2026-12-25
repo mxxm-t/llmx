@@ -250,6 +250,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - The `--verbose` expert cache line counts every wave, and an empty wave no longer reads a later wave's pulls ([Expert ring](docs/src/backends-expert_ring.md)).
 - `serve` on a ROCm device no longer risks a crash at its start when clients poll it while it loads ([ROCM](docs/ROCM.md#first-call)).
 - `serve` with drafts on a hybrid model split over devices ends a request when a device fails, instead of hanging ([history](docs/src/model-history.md)).
+- `llmx serve` no longer rewrites a chat past `--disk-cache-max-age`, and drops it from memory before newer ones ([server](docs/SERVER.md)).
 - `llmx serve` no longer holds a request for 15 s when the disk cache is full ([conversation cache](docs/CONVERSATION-CACHE.md)).
 - `llmx serve` no longer swaps the last characters of a reply cut inside a character while a stop text was half matched ([server](docs/SERVER.md)).
 - [ROCm on Windows](docs/ROCM.md#windows) starts the expert cache lookup before waiting for its answer on Radeon VII.

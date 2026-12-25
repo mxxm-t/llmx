@@ -883,12 +883,14 @@ public:
         return true;
     }
 
+    // Whether what was last used then is past the age limit: the next sweep would delete its file, so none is written for it.
+    bool expired(DiskIndex::Time used) const { return max_age() && used < expiry(); }
+
     // Files with nothing beyond them used for longer than the age limit deleted, a conversation going from its end down, but for those read or written on; true where one went.
     bool expire() {
-        const uint64_t age = max_age();
-        if (!age) return false;
+        if (!max_age()) return false;
         bool any = false;
-        const DiskIndex::Time before = DiskIndex::Time::clock::now() - std::chrono::seconds(age);
+        const DiskIndex::Time before = expiry();
         for (std::optional<DiskIndex::Victim> v; (v = index_.victim(before, pinned()));) {
             forget(v->key, Gone::age);
             any = true;
@@ -918,6 +920,7 @@ public:
     // `source` and `bound` name the host entry whose slabs the store reads, 0 for slabs of its own (docs/src/server.md, the disk tier).
     Wrote write_next(infer::Model& model, const std::vector<std::string>& d, size_t n, bool back, DiskIndex::Time used, const infer::HostHistory* held, infer::Sequence* seq, uint64_t source, bool bound,
                      size_t most = std::numeric_limits<size_t>::max(), const infer::Model::Defer& defer = {}) {
+        if (expired(used)) return Wrote::nothing;
         const size_t block = model.kv_block_tokens();
         const bool state = model.keeps_state();
         const auto missing = index_.missing(d, block, n);
@@ -1001,6 +1004,8 @@ public:
     double last_copy_ms() const { return last_copy_ms_; }
 
 private:
+    // The last use at which the age limit begins, for a tier with one.
+    DiskIndex::Time expiry() const { return DiskIndex::Time::clock::now() - std::chrono::seconds(max_age()); }
     // A file prepared for the store whose copy to host memory has yet to land.
     struct Copying {
         DiskIndex::File f;

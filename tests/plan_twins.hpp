@@ -996,7 +996,8 @@ inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
         case Op::moe_up:
             if (t == quant::GGML_TYPE_Q4_K) return step(g, t, quant::GGML_TYPE_Q5_1, uint32_t(c.types[1]), rows, nin, nout, c.cols, 64, false);
             if (t == quant::GGML_TYPE_MXFP4) return step(g, t, t, uint32_t(c.types[1]), rows, nin, nout, c.cols, 32, false);
-            return step(g, t, t, uint32_t(c.types[1]), rows, nin, nout, 8, 64, false);
+            // Enough experts that the step stays below the grouped products, as for the down.
+            return step(g, t, t, uint32_t(c.types[1]), rows, nin, nout, 8, rows * 8 < 64 ? 64 : 512, false, c.flags & gpu_plan::kInt8 ? Dtype::int8 : Dtype::f16);
         case Op::moe_down:
             if (t == quant::GGML_TYPE_Q5_1) return step(g, quant::GGML_TYPE_Q4_K, t, uint32_t(c.types[1]), rows, nout, nin, c.cols, 64, false);
             if (t == quant::GGML_TYPE_MXFP4) return step(g, t, t, uint32_t(c.types[1]), rows, nout, nin, c.cols, 32, false);

@@ -306,6 +306,9 @@ inline const std::vector<FastPath>& fast_paths() {
         {Op::moe_down, 9, {c(Q6K, Q6K, A, 1, 512, 2048, 8, TS), c(Q6K, Q6K, A, 4, 512, 256, 10, TS)},
          {c(Q6K, Q6K, A, 1, 512, 2048, 8, I8 | TS), c(Q6K, Q6K, A, 1, 256, 2048, 8, TS), c(Q6K, Q6K, A, 1, 768, 2048, 8, TS),
           c(Q6K, Q8, A, 1, 512, 2048, 8, TS), c(Q6K, Q6K, A, 1, 512, 2048, 8), c(Q6K, Q6K, A, 1, 512, 2048, 11, TS)}, "llmx_moe_step_down_q6_k16_512", "no-spill-gfx906-dot"},
+        {Op::moe_up, 5, {c(Q8, Q8, Q8, 1, 2048, 512, 8), c(Q8, Q8, Q8, 39, 2048, 256, 8)}, {c(Q8, Q8, Q8, 1, 2048, 512, 8, I8), c(Q8, Q8, Q8, 1, 2560, 512, 8), c(Q4K, Q8, Q8, 1, 2048, 512, 8)}, "llmx_moe_step_up_q8_0_walk4", "no-spill-gfx906-dot"},
+        {Op::moe_down, 10, {c(Q8, Q8, A, 1, 256, 2048, 8), c(Q8, Q8, A, 39, 128, 2048, 10)}, {c(Q8, Q8, A, 1, 256, 2048, 8, I8), c(Q8, Q8, A, 1, 256, 2048, 11), c(Q4K, Q8, A, 1, 256, 2048, 8)}, "llmx_moe_step_down_q8_0_walk1_short", "no-spill-gfx906-dot"},
+        {Op::moe_down, 11, {c(Q8, Q8, A, 1, 512, 2048, 8), c(Q8, Q8, A, 39, 320, 2048, 10)}, {c(Q8, Q8, A, 1, 512, 2048, 8, I8), c(Q8, Q8, A, 1, 640, 2048, 8), c(Q8, Q8, A, 1, 512, 2048, 11)}, "llmx_moe_step_down_q8_0_walk1", "no-spill-gfx906-dot"},
         {Op::routed_tile, 4, {c(Q51, A, A, 256, 512, 128, 2, I8), c(Q51, A, A, 512, 256, 128, 1, I8)},
          {c(Q51, A, A, 256, 512, 128, 2), c(Q4K, A, A, 256, 512, 128, 2, I8)}, "llmx_q5_1_routed_stream16", ""},
     };

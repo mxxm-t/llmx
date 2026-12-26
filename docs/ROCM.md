@@ -367,7 +367,24 @@ So `stream_create_high` holds the backend's streams that wait, tries up to 8 str
 `host_stream_`, made with the first tiered layer there, and a tensor group's `beside_stream_` join those that wait, so when one is made the rings move to streams chosen again.
 A backend with no tiered layer makes no `host_stream_` for its rings, since nothing there is copied back and nothing waits on it.
 Where none of the 8 runs, the ring stays shut with one line a backend on stderr, every landing asked for counts as `held_up`, no slot is copied back, and the kernels read the experts from host memory in place, which waits for no other stream.
-`host_stream_` opens at its first use, since a device has four compute pipes and a stream that waits can hold the others of its pipe: with a second stream a backend, ranks sharing one card would meet on a pipe from the third on (`backend-rocm-sixteen`), while a group on cards of its own has one rank a card.
+With copy engines `host_stream_` opens at its first use, since a device has four compute pipes and a stream that waits can hold the others of its pipe: a second stream a backend is one more to meet on where ranks share a card.
+Only the test `backend-rocm-sixteen` has ranks share one, since `--device` refuses a card listed twice and so a group has one rank a card.
+
+Without copy engines (`HSA_ENABLE_SDMA=0`) an upload above 16 KiB that HIP makes runs on a queue of ROCr's own, of normal priority and shared by every stream of the device in the process, while smaller uploads and copies within the device are kernels on the stream's own queue (read in HIP and ROCr of ROCm 7.2.1).
+Where ranks share a card, such an upload of a later rank can stand behind an earlier rank's sum, which waits for that rank until it gives up after 30 s.
+MEASURED on two MI50s, one a run, with ROCm 7.2.1 (2026-12-26, issue 2964), two sequences of sums on up to 4 ranks of one card:
+
+| the longer sequence | runs that gave up |
+|---|---|
+| 42 rows, uploads of 16296 bytes | 0 of 8 |
+| 43 rows, uploads of 16684 bytes | 4 of 6 |
+| 64 rows, uploads of 24832 bytes | 4 of 7 |
+| 64 rows, its copies within the device in pieces of 16000 bytes | 4 of 4 |
+| 64 rows, its uploads in pieces of 16000 bytes | 0 of 8 |
+
+That the upload stands on the compute pipe of the waiting sum is a guess from the measurements below; the driver's table of queues was not read in these runs.
+With a card a rank the sums on an upload's card wait only for work issued before it, so by reading the upload can be late there but not stuck.
+MEASURED on four MI50s, one a rank (2026-12-26): `backend-rocm collective` passes in 3 of 3 runs without copy engines and once with them, with 129 such uploads counted in HIP's log of a run of its own.
 
 `Backend::land` (docs/src/backends-gpu.md) copies on an SDMA engine where HIP runs over the HSA runtime: the backend opens `libhsa-runtime64.so.1`, finds the device's GPU agent by its PCI domain and bus, device and function, and takes the copy engine between the host and that agent that the fewest rings of the process hold, of those an idle one and then the highest, since HIP takes the lowest for its own copies; where every engine is held, it shares one, and each call on it counts as `engine_shared`.
 The status of idle engines is a snapshot, so a busy one is still taken where fewer rings hold it, and where it refuses the first copy the ring tries the idle ones alone; on gfx906, another id need not be another physical engine, so distinct ids keep backends apart where the runtime can and promise no more.

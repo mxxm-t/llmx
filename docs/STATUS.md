@@ -11,6 +11,8 @@ The records, each change's block as it landed or was measured and each landing s
 | A prompt chunk that fails takes no other request with it (issue 2955) | Done: a pass that fails as it is formed has the round planned again (`form_round`), and `server-passes-cpu`'s `failed_chunk` holds it on one device and on a split, on hosted runners. |
 | A stderr that takes nothing (issue 3064) | Done: `serve` queues its lines and a thread of its own writes them; `server` and `notes` hold it on hosted runners (record in [STATUS-2026-12](STATUS-2026-12.md)) |
 | Signals to llmx as process 1 of a container (issue 3073) | Done: SIGTERM and SIGINT end any command there with 128 plus the signal, by a handler `main` sets for process 1 alone, and `serve` sets its own once it serves; `server` holds it for a server that loads, and the second SIGTERM for one that serves, where the machine gives a process namespace. The build containers give none and a hosted runner may not, so the component runs by hand on the rig in a container that does (`--security-opt seccomp=unconfined`). |
+
+| `backend-rocm-sixteen` without copy engines (issue 2964) | Done, test only: its ranks share one card, where an upload above 16 KiB could stand behind another rank's sum, so each sequence's uploads end before its sums start ([ROCM](ROCM.md), Streams); by hand on an MI50, since no hosted runner has the card. |
 | A pass reads the bytes a copy engine landed | Done: cached steps land experts with it; backend-rocm's `landed_reads` holds it, by hand on an MI50, since no hosted runner has the card. |
 | Kernel placement in the ROCm modules (issue 2439) | Done, no remedy built: a control gives main's host code a change's modules (`graft`, `tools/rocm_module_layout.py`; [DEVICE-TUNING](DEVICE-TUNING.md), Telling a small model's loss from its kernels' places); the change that adds kernels for streamed experts has no host cost by it; neither other kernels' code nor the launched descriptors' place and the module's size, alone or together, makes a page slower; the cause is open. `compare` tells a distance to constants from another instruction on every target the ROCm build has (issue 2566) |
 | Split checks whose second stage held no layers (issue 2546) | Done: tensor-split gives its two groups of two an equal share of the layers each, and it and `split` fail when a stage holds none (`common.check_stages`); the dense, qwen3moe, qwen35, qwen35moe and qwen4exp fixtures pass with layers on both groups, so no fault of llmx was behind it |
@@ -389,7 +391,6 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   The ROCm suite ran on one MI50 at d94d1c727 alone: 46 of 47 components pass, `baseline` skipped.
 - **Left:** those CTests on an MI50 again at the head that lands where the commits below it change the GPU backends' code, and the hosted run; no gate runs a model without engines.
 - **Gotchas:** the streams of another backend of the process on the same card are not asked about, as only tests put two there.
-  `backend-rocm sixteen` without engines gives up at 3 or 4 ranks on one card on main f4275474b (6 of 7 runs) as on this change (6 of 9), so it decides nothing here (issue 2964); no CTest runs it so.
 
 ### A landed wave's words in device memory (perf/expert-pull-near, issue 2453)
 

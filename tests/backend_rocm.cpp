@@ -8779,8 +8779,14 @@ void summed_out(Collective& c, const std::vector<BackendPtr>& d, size_t W, size_
     for (size_t m = 0; m < W; ++m) d[m]->submit();
 }
 
+// Waits for every member's queued work.
+void settle(const std::vector<Backend*>& group) {
+    for (Backend* b : group) b->wait(b->submit());
+}
+
 // Two sequences of three sums of rows_a and rows_b rows, alone and then interleaved with and without waits between them, each ending with its bits alone (docs/TESTS.md).
-void sums_in_flight(const std::vector<Backend*>& group, Collective& c, size_t width, uint32_t seed, size_t rows_a = 7, size_t rows_b = 64) {
+// With `settled`, which ranks sharing one card need, a sequence's uploads end before its sums start (docs/ROCM.md, Streams).
+void sums_in_flight(const std::vector<Backend*>& group, Collective& c, size_t width, uint32_t seed, size_t rows_a = 7, size_t rows_b = 64, bool settled = false) {
     const size_t W = group.size(), kSums = 3;
     struct Seq {
         size_t rows = 0;
@@ -8812,6 +8818,7 @@ void sums_in_flight(const std::vector<Backend*>& group, Collective& c, size_t wi
     };
     auto reset = [&](Seq& q) {
         for (size_t m = 0; m < W; ++m) group[m]->write(*q.x[m], 0, q.start.data(), q.start.size() * sizeof(float));
+        if (settled) settle(group);
     };
     auto step = [&](Seq& q, size_t s) {
         std::vector<Slice> xs;
@@ -11935,22 +11942,19 @@ struct Settled final : Collective {
     Settled(std::vector<Backend*> members, std::unique_ptr<Collective> c) : members(std::move(members)), c(std::move(c)) {}
     Slice partial(size_t member) override { return c->partial(member); }
     void sum_into(const std::vector<Slice>& residual, size_t rows, size_t width) override {
-        settle();
+        settle(members);
         c->sum_into(residual, rows, width);
     }
     void sum_in_place(size_t rows, size_t width) override {
-        settle();
+        settle(members);
         c->sum_in_place(rows, width);
-    }
-    void settle() {
-        for (Backend* b : members) b->wait(b->submit());
     }
     std::vector<Backend*> members;
     std::unique_ptr<Collective> c;
 };
 
 // Each fast sum's form forced over ranks that are backends of device 0, at widths 2 to 5, 8 and 12, sizes about the shares' and chunks' edges, and a give-up in each form (docs/TESTS.md, backend-rocm-sixteen).
-// The ranks may share the device's hardware queues, so every sum first waits for the writes before it, and two sums in flight, which queue copies between sums, run only up to width 4, a compute pipe a rank (docs/ROCM.md, Streams).
+// The ranks may share the device's hardware queues, so sums start only behind finished uploads, and two sums in flight, which queue copies between sums, run only up to width 4, a compute pipe a rank (docs/ROCM.md, Streams).
 void sum_forms() {
     HipFn& f = hip();
     real_launch = f.hipModuleLaunchKernel;
@@ -11973,7 +11977,7 @@ void sum_forms() {
             seed += 100;
             if (W <= 4) {
                 std::unique_ptr<Collective> rows = rocm_collective(group, 64, 97, forms[k]);
-                sums_in_flight(group, *rows, 97, seed);
+                sums_in_flight(group, *rows, 97, seed, 7, 64, true);
                 seed += 100;
             }
             std::cout << "backend-rocm: " << W << " ranks on one device sum in " << sum_form_name(forms[k]) << ", into and in place at " << sizes.size() << " sizes up to " << cap << " floats"

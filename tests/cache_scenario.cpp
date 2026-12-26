@@ -753,7 +753,7 @@ void slow_write_wait(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, 
     options.idle = std::chrono::hours(1);
     options.wait = std::chrono::milliseconds(100);
     // The cap by recomputing is the test's, so this runner's speed cannot reach it, or reaches it at once.
-    options.recompute_row_ms = capped ? 0.001 : 200.0;
+    options.recompute_row_ms = capped ? 0.001 : DiskRoot::kPatientRowMs;
     const auto slow = hooked(1);
     slow[0]->hook = [] { std::this_thread::sleep_for(std::chrono::milliseconds(30)); };
     const Make make = on(weights, [slow] { return std::vector<backend::BackendPtr>{slow[0]}; }), plain = on(weights, [] { return cpus(1); });
@@ -793,7 +793,7 @@ void slow_write_wait(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, 
 }
 
 // A server's first write, with no rate measured before it (production, 2026-10-17 run D at 90e20b26d): the store's probe fails, so the wait knows no rate until the write in flight gives its own, its constant 1500 ms.
-// Each history's 2 MiB go in one 4 MiB piece the store holds 3 s, written or read, longer than the constant; recomputing takes 200 ms a row, whose tenth outlasts the piece.
+// Each history's 2 MiB go in one 4 MiB piece the store holds 3 s, written or read, longer than the constant; what recomputing costs outlasts the piece and any flush.
 void first_write_wait(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, uint32_t v) {
     DiskRoot disk("first-write");
     const auto slow = hooked(1);
@@ -807,7 +807,7 @@ void first_write_wait(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok,
     server::DiskOptions options = disk.options(uint64_t(1) << 30, std::chrono::milliseconds(3000));
     options.idle = std::chrono::hours(1);
     options.wait = std::chrono::milliseconds(1500);
-    options.recompute_row_ms = 200.0;
+    options.recompute_row_ms = DiskRoot::kPatientRowMs;
     options.fault = [](const char* step) { return std::string(step) == "probe"; };
     server::Scheduler sched(*model, tok, 2, 64, 0, false, model->host_bytes(kBlock) - 1, nullptr, 0, true, options);
     std::thread runner([&] { sched.run(); });
@@ -863,7 +863,7 @@ void other_write_wait(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok,
     server::DiskOptions options = disk.options(uint64_t(1) << 30);
     options.idle = std::chrono::hours(1);
     if (!unset) options.wait = std::chrono::milliseconds(100);
-    options.recompute_row_ms = mode == OtherWrite::flushes ? 215.0 : !cheap ? 500.0 : mode == OtherWrite::cheap ? 0.001 : mode == OtherWrite::cheaper ? 2.0 : 120.0;
+    options.recompute_row_ms = mode == OtherWrite::flushes ? 215.0 : !cheap ? DiskRoot::kPatientRowMs : mode == OtherWrite::cheap ? 0.001 : mode == OtherWrite::cheaper ? 2.0 : 120.0;
     std::promise<void> go;
     // A file ends in two flushes, its own and its directory's, each here longer than kStandstill.
     // The held write's own low rate gives four chunks more time than both take, so that the first counts as a move is disk-store's to hold.

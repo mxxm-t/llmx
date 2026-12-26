@@ -669,10 +669,12 @@ struct DiskRoot {
         o.read_wait = kDiskWait;
         return o;
     }
+    // A cost of computing a row again whose tenth outlasts `kDiskWait` from 512 rows on, so no flush of a busy disk ends a request's wait as a write that stands still.
+    static constexpr double kPatientRowMs = 10000.0;
     // `o` with a wait of `wait` for a restore or a save that this runner's speed never ends: a tiny model computes its rows again in milliseconds, which caps the wait and how long a disk may stand still.
     static void wait_long(server::DiskOptions& o, std::chrono::milliseconds wait) {
         o.wait = wait;
-        o.recompute_row_ms = 10000.0;
+        o.recompute_row_ms = kPatientRowMs;
     }
     // The servers' directories under the root.
     std::vector<std::filesystem::path> servers() const {

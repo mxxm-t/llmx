@@ -4269,7 +4269,7 @@ size_t check_weight_dispatch() {
                                            e.type == 1 ? "matmul_tile_wf16" : e.type == 30 ? "matmul_tile_wbf16" :
                                            e.type == 0 && dtype != backend::Dtype::bf16 ? "matmul_tile_wf32" : "matmul_tile";
                             // The routed call's one entry on one expert is a run of 16 or fewer, so MXFP4's float tile takes its narrow build (kNarrowCols in VulkanBackend::routed_call).
-                            if (routed && !integer && e.type == 39 && dtype != backend::Dtype::bf16) expected = "matmul_tile_mxfp4_narrow";
+                            if (routed && !integer && e.type == 39) expected = "matmul_tile_mxfp4_narrow";
                             // Where the profile prefers the matrix product, a dense Q8_0 or Q4_K f16 tile and, under --numerics relaxed, a routed Q4_K one and the Q6_K ones take the cooperative-matrix build (VulkanBackend::matrix_tile).
                             if (matrix) expected = e.type == 8 ? "matmul_tile_m" : std::string(e.type == 14 ? "matmul_tile_m6" : "matmul_tile_m4") + (routed ? "_routed" : "");
                             if (dtype == backend::Dtype::bf16) expected += "_bf16";
@@ -5946,7 +5946,7 @@ size_t check_routed_mxfp4_narrow_at(backend::Backend& vk, size_t nout, bool tall
     x[20 * nin + 100] = 1e-40f;
     x[50 * nin + 3] = std::ldexp(1.0f, -70);
     x[(few + 25) * nin + 9] = std::ldexp(1.5f, 64);
-    std::vector<float> rows(experts * nout * nin), expect(modeled * nout);
+    std::vector<float> rows(experts * nout * nin);
     std::vector<uint8_t> row_wide(experts * nout, 0);
     std::vector<uint32_t> least(experts * nout, 256), greatest(experts * nout, 0);   // of a row's scale bytes
     quant::dequantize_row_mxfp4(w.data(), rows.data(), experts * nout * blocks);
@@ -5956,38 +5956,47 @@ size_t check_routed_mxfp4_narrow_at(backend::Backend& vk, size_t nout, bool tall
         least[b / blocks] = std::min<uint32_t>(least[b / blocks], s);
         greatest[b / blocks] = std::max<uint32_t>(greatest[b / blocks], s);
     }
-    size_t telling = 0, narrow_beside = 0;   // wide outputs whose sum in doubles is not the fma's, and the other rows' outputs of an input wide beside some row where the two differ
-    for (size_t r = 0; r < modeled; ++r) {
-        uint32_t xlo = 256, xhi = 0;
-        for (size_t i = 0; i < nin; ++i) {
-            uint32_t bits;
-            std::memcpy(&bits, &x[r * nin + i], sizeof(bits));
-            bits &= 0x7fffffffu;
-            if (bits != 0) xlo = std::min(xlo, bits >> 23), xhi = std::max(xhi, bits >> 23);
-        }
-        for (size_t o = 0; o < nout; ++o) {
-            const size_t er = ids[r] * nout + o;
-            const bool wide = row_wide[er] || least[er] + xlo < 129 || greatest[er] + xhi > 378;
-            const float* wr = rows.data() + er * nin;
-            float acc = 0.0f;
-            double sum = 0.0;
+    // The model's outputs over the inputs as they are or, for a BF16 call, rounded to BF16.
+    const auto model = [&](bool bf16) {
+        std::vector<float> xs = x, expect(modeled * nout);
+        if (bf16) for (float& v : xs) v = bf16_to_f32(f32_to_bf16(v));
+        size_t telling = 0, narrow_beside = 0;   // wide outputs whose sum in doubles is not the fma's, and the other rows' outputs of an input wide beside some row where the two differ
+        for (size_t r = 0; r < modeled; ++r) {
+            uint32_t xlo = 256, xhi = 0;
             for (size_t i = 0; i < nin; ++i) {
-                acc = std::fma(wr[i], x[r * nin + i], acc);
-                sum += double(wr[i]) * double(x[r * nin + i]);
+                uint32_t bits;
+                std::memcpy(&bits, &xs[r * nin + i], sizeof(bits));
+                bits &= 0x7fffffffu;
+                if (bits != 0) xlo = std::min(xlo, bits >> 23), xhi = std::max(xhi, bits >> 23);
             }
-            expect[r * nout + o] = wide || !std::isfinite(acc) ? float(sum) : acc;
-            telling += wide && float(sum) != acc;
-            narrow_beside += !wide && (xlo < 64 || xhi > 190) && float(sum) != acc;
+            for (size_t o = 0; o < nout; ++o) {
+                const size_t er = ids[r] * nout + o;
+                const bool wide = row_wide[er] || least[er] + xlo < 129 || greatest[er] + xhi > 378;
+                const float* wr = rows.data() + er * nin;
+                float acc = 0.0f;
+                double sum = 0.0;
+                for (size_t i = 0; i < nin; ++i) {
+                    acc = std::fma(wr[i], xs[r * nin + i], acc);
+                    sum += double(wr[i]) * double(xs[r * nin + i]);
+                }
+                expect[r * nout + o] = wide || !std::isfinite(acc) ? float(sum) : acc;
+                telling += wide && float(sum) != acc;
+                narrow_beside += !wide && (xlo < 64 || xhi > 190) && float(sum) != acc;
+            }
         }
-    }
-    require(telling > 0 && narrow_beside > 0, "no output of the routed MXFP4 check tells the wide sum from the fma, or a row's own bounds from its tile's");
+        require(telling > 0 && narrow_beside > 0, "no output of the routed MXFP4 check tells the wide sum from the fma, or a row's own bounds from its tile's");
+        return expect;
+    };
+    const std::vector<float> exact = model(false), rounded = model(true);
+    require(exact != rounded, "the routed MXFP4 check's BF16 inputs round to the F32 calls' outputs");
     const auto wb = vk.adopt(w.data(), w.size()), xb = vk.adopt(x.data(), x.size() * sizeof(float)), ib = vk.adopt(ids.data(), ids.size() * sizeof(uint32_t));
-    std::vector<backend::Dtype> dtypes = {backend::Dtype::f32, backend::Dtype::f16};
+    std::vector<backend::Dtype> dtypes = {backend::Dtype::f32, backend::Dtype::f16, backend::Dtype::bf16};
     const auto native = vk.native_dtypes();
     if (std::find(native.begin(), native.end(), backend::Dtype::int8) != native.end()) dtypes.push_back(backend::Dtype::int8);
     size_t checks = 0;
     for (const auto dtype : dtypes)
         for (const size_t n : calls) {
+            const std::vector<float>& expect = dtype == backend::Dtype::bf16 ? rounded : exact;
             const auto y = vk.alloc(n * nout * sizeof(float));
             const backend::RowRun run{n, n};
             vk.kernel_times();
@@ -5997,7 +6006,7 @@ size_t check_routed_mxfp4_narrow_at(backend::Backend& vk, size_t nout, bool tall
                 if (t.first.rfind("matmul_tile", 0) == 0) build = t.first;
             // The build is checked by name where the device has timestamps.
             const bool narrow = build.find("_narrow") != std::string::npos;
-            require(build.empty() || (build.rfind("matmul_tile_mxfp4", 0) == 0 && narrow == (n <= cut)),
+            require(build.empty() || (build.rfind("matmul_tile_mxfp4", 0) == 0 && narrow == (n <= cut) && (build.find("_bf16") != std::string::npos) == (dtype == backend::Dtype::bf16)),
                     ("a routed MXFP4 call of " + std::to_string(n) + " entries over " + std::to_string(nout) + "-row experts took " + build).c_str());
             std::vector<float> out(n * nout);
             vk.read(*y, 0, out.data(), out.size() * sizeof(float));

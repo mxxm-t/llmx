@@ -6522,6 +6522,53 @@ struct WaitingSlabs : backend::CpuBackend {
     }
 };
 
+// A CPU backend whose host slabs take 50 ms each to make.
+struct SlowSlabs : backend::CpuBackend {
+    backend::BufferPtr alloc(size_t bytes, backend::Memory where) override {
+        if (where == backend::Memory::host && bytes == infer::Model::host_slab_bytes()) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        return CpuBackend::alloc(bytes, where);
+    }
+};
+
+// Donors leave the devices for one prompt, newest first, on a host tier of two slabs: the third came back, so it takes the place of a lesser copy, whose slab the stage's thread has yet to make (docs/TESTS.md, server-resume).
+void copy_over_pending(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, uint32_t vocab) {
+    const std::string what = "a donor that came back beside copies whose slabs are still being made";
+    const size_t pool = 12 * kBlock;
+    // Once a model is made the host has one and a half times its reserve free, which admits a copy's slabs and refuses the idle growth that would make them beforehand (Model::host_admits).
+    const size_t host = size_t(64) << 30;
+    const auto free = std::make_shared<std::atomic<size_t>>(host);
+    const Make made = on(weights, [] {
+        auto slow = std::make_shared<SlowSlabs>();
+        slow->set_threads(1);
+        return std::vector<backend::BackendPtr>{slow};
+    }, 8, 0, 0, 0, false, 1, [free] { return std::optional<size_t>(free->load()); });
+    const Make make = [&](size_t tokens, int ubatch) {
+        *free = host;
+        auto model = made(tokens, ubatch);
+        *free = core::host_reserve(host) * 3 / 2;
+        return model;
+    };
+    const auto after = [&](const std::vector<Req>& turns, uint32_t first, size_t more) {
+        auto model = make(pool, 0);
+        std::vector<std::vector<Req>> waves;
+        for (const Req& t : turns) waves.push_back({t});
+        std::vector<uint32_t> prompt = turns.back().prompt;
+        for (uint32_t id : ids_of(serve(*model, tok, 4, waves).back())) prompt.push_back(id);
+        const std::vector<uint32_t> tail = prompt_of(first, more, vocab);
+        prompt.insert(prompt.end(), tail.begin(), tail.end());
+        return prompt;
+    };
+    const Req a{prompt_of(3, 150, vocab), 20}, one{prompt_of(4, 138, vocab), 20}, b{prompt_of(5, 150, vocab), 20}, whole{prompt_of(9, 1400, vocab), 20};
+    const Req second{after({b}, 6, 400), 20}, third{after({b, second}, 7, 10), 8};
+    auto alone = make(pool, 0);
+    const Reply want = serve(*alone, tok, 4, {{third}})[0];
+    auto model = make(pool, 0);
+    server::Scheduler::Stats s;
+    const std::vector<Reply> got = serve(*model, tok, 4, {{b}, {second}, {a}, {one}, {whole}, {third}}, &s, 0, 2 * infer::Model::host_slab_bytes());
+    same(want, got.back(), what);
+    require(s.prefix_tokens == 5 * kBlock, what + ": " + std::to_string(s.prefix_tokens) + " tokens of its two next turns kept, against 640");
+}
+
 // The idle growth's slabs are made outside the scheduler's lock: on one CPU, a stage with no thread of its own, the scheduler's thread makes them itself, and a request submitted while one is being made returns from submit at once.
 // The slab waits for the submit to return, so where the scheduler made it under its lock the submit waits behind the slab and the word comes too late; the only bound is the 20 s the slab waits for that word.
 void host_growth_unlocked(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, uint32_t vocab) {
@@ -7187,6 +7234,7 @@ int main(int argc, char** argv) {
             fork_within_class(one, tok, vocab);
             cancel_while_paused_donor(one, tok, vocab);
             resumed_short_of_room(one, tok, vocab);
+            copy_over_pending(weights, tok, vocab);
             refused_evicts_nothing(one, tok, vocab);
             reuse_question_by_hashes();
             pair_memo();

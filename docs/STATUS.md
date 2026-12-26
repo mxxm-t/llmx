@@ -157,6 +157,12 @@ The records, each change's block as it landed or was measured and each landing s
 | Vulkan with several llmx processes on one card at once (issue 2832) | Open, on main: wrong logits on the small NVFP4 test models, in 7 of 291 runs; one process alone is right; the first embedding's token ids can be overwritten before the card reads them (cause found by reading, matched on one saved run), and the repair is a change of its own (record of land-20261227 in [STATUS-2026-12](STATUS-2026-12.md)) |
 | `vulkan-lifetime`, `vulkan-quantization` and `vulkan-sum` on two cards and under Windows (issues 2834 to 2837) | Open, on main: read as faults of the tests; their repair passes on two MI50s and has not run on the R9700s (same record) |
 | `server-resume`'s request that cannot grow beside a prompt still read waits for each pass's price | Done, tests only: a chunk formed before the service record's thread had put a price in owed the replies nothing, so on a busy machine the prompt was read before the reply ran short ("0 passes sat out", red in two of the builds of 26 December). With that thread held back 0.2, 1 and 3 ms a measurement main's case failed in 3, 10 and 10 of 10 runs and the repaired one in none of 30, and two planted faults of the rule fail it in 5 of 5 runs each. The server's own first chunks without a price are issue 2987. |
+| `vulkan-scratch` and `backend-rocm-scratch` read the memory after every pass (issue 2947) | Done, tests only: growth past half of the one-row control fails, a second fitted run decides, and a failure names its reason |
+| A struct's field left out of an initializer (issue 2244) | Done: it fails the GCC and Clang builds, `-Werror=missing-field-initializers`, which the hosted Linux and macOS jobs hold; MSVC has no such warning |
+| A group sum that gave up is told by one word (issue 2483) | Done: the collective's status word; `backend-rocm` passes on two MI50s |
+| The server's request in a file of its own (issue 1359) | Done: `src/server/request.hpp`, the last split of the issue ([page](src/server.md)) |
+| A command's first lookup rows read beside the weights (PR 2538) | Done: `load_model`'s `history` names the prompt; `weight-rows` and `llmx-qwen4exp-model-test` hold it |
+| A waiting prompt without a price (issue 2933) | Done: its rows count at the dearest price of those waiting; `server-passes` holds it |
 | `backend-rocm`'s expert tier case fits a small temporary folder (issue 2857) | Done, tests only: it wrote three files of 1.6 GB in all without a look at the write, and in a folder of 1 GiB its step ended as "experts unread"; the files now end behind the experts whose bytes are set, 150 MB, and a failed write is named |
 | `gpu-core`'s prompt tile grids run on operands nobody zeroes (issue 2775) | Done, tests only: in 8 runs in turn with main's on 4 CPUs of a busy build machine the test took 5.1 to 12.9 s against main's 12.6 to 76.6, where CTest's limit is 60; all 63902 lines are equal and a planted wrong grid fails in both |
 | Heavy tests compiled in a group: the pilot | Done: four tests that share the runtime and the server harness compile as `tests/group_drafting.cpp`, 178 to 186 CPU seconds in place of 614 to 665 (record in [STATUS-2026-12](STATUS-2026-12.md)) |
@@ -184,7 +190,7 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 - **Goal:** the placement charges every device buffer the load makes for expert guesses across a device boundary, which main makes and charges nowhere.
 - **Done:** `GuessShape::copies` (`backends/backend.hpp`) gives the bytes to `guess_bytes` (`model/place.hpp`) and to `Model::foresee_experts` alike; the charge is the costliest four later layers elsewhere behind each run of a device's layers, since the slots decide which layers a guess passes, and the load copies nothing past it (`Placement::guess_room`). A device with no room for them beside its fewest slots makes none, and the host guesses those layers. A tensor group takes no experts on the CPU, so it has no tier and guesses none. Calculated for DeepSeek-V4.1-Flash with BF16 routers: 4281876 bytes a layer, four layers a boundary, 16.3 MiB on each card but the last, less than one expert of its MXFP4 file (18800640 bytes). No other architecture guesses on a device, so Qwen4-35B-A3B is charged nothing.
-- **Left:** the hosted run and the device gates of the head that lands. PR 2810 rounds F32 routers and adds the guess to qwen35moe: on this branch it sets `LayerPlan::guess` there, and what it charges for the routers goes into `guess_bytes`.
+- **Left:** PR 2810 rounds F32 routers and adds the guess to qwen35moe: on this branch it sets `LayerPlan::guess` there, and what it charges for the routers goes into `guess_bytes`.
 - **Gotchas:** the charge is above what the load copies where the later layers' routers differ in type or fewer than four of those layers miss an expert, which costs a card at most the slots those bytes would hold, one on DeepSeek-V4.1-Flash. On four cards of 32 GB each card's ten layers miss far more than four layers' experts there, so the charge is what the load copies.
 
 ### Prompt attention keeps an unseen inf or NaN out of a row (2026-12-24, on the landing stack train/20261225 as one change with PR 2291, issue 2266, PR 2280)
@@ -203,28 +209,11 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** a control run that tells code placement from spread in the mixture model's reply; on an R9700 `tiles` at this head and the short turns under `--numerics relaxed`.
 - **Gotchas:** the limits count units as the runtime reports them, 32 on an R9700; a change of the block shape is timed at the 2048 rows of a full pass too; of gfx9 only the MI50 is measured, so gfx90a and gfx942 take its limit with equal bits and a time nobody read.
 
-### The scratch check reads the memory after every pass (2026-12-26, branch fix/scratch-check-reads on group3f, issue 2947)
-
-- **Seen (measured, one MI50, Vulkan):** the one-row control of `vulkan-scratch` read no growth in 1 of 36 starts of three programs, and once in the suite's `deepseek4`, in place of 37027840 bytes.
-- **Cause (measured with a trace, 22 controls):** in 2 of them the polling thread made no reading before the passes ended, while readings on the thread that runs the passes gave 37027840.
-  A growth of the fitted model would have been missed the same way, so the check could also pass wrongly.
-- **Repair:** `tests/scratch_growth.hpp` reads the memory after each stage and each pass too; the poll stays for what a pass takes and gives back within itself, which a poll that does not run still misses.
-- **Bound:** the fitted model must grow by less than half of its one-row control, besides no more than `memory_kept`: on Vulkan that is 96 MiB where the whole control grows 35 MiB, so a scratch buffer the fit forgot passed.
-  Recorded growth stays under it: 0 against 37027840 bytes on RADV, 0 against 31457280 on ROCm, where an earlier record has 8388608 against 48234496, and 327680 against 35323904 on the Radeon VII's Windows driver before this change; no other driver is measured.
-- **Second run:** where the half rule fails, a second fitted run on a fresh backend, held to both bounds, decides, since a pool a driver takes once a process falls on the first run alone, while scratch the fit forgot grows again.
-- **Reason:** the shared check returns why it failed, empty where it holds; `backend-rocm-scratch` built its message before the check had filled it and printed `FAIL Qwen3: ` alone.
-- **Skip:** `vulkan-scratch` exits 77 on a device that reports no heap usage, so CTest shows a skip where it showed a pass, and the suite's `deepseek4` says that it did not check.
-- **Measured (one MI50, at 0be774cc0b, before the second run and the returned reason):** 20 plain Vulkan and 10 plain ROCm starts green; with the poll held back past the passes the old check red and the new one green; with a growth planted 1 MiB (ROCm 4 MiB) past the bound the old check green and the new one red, and the same under it green.
-- **Measured (one MI50, both backends, this check):** plain starts green; a growth past the bound in every fitted run red with its reason, 19562496 bytes of 18513920 allowed on Vulkan and 20971520 of 15728640 on ROCm; the same in the first fitted run alone green, where the check without the second run is red; a growth past `memory_kept` red with its reason.
-  A second fitted run that grows past a `memory_kept` set to 0 is red with its reason, 1048576 bytes on Vulkan and 4194304 on ROCm, where the check that held the first run alone to it is green.
-- **Gotcha:** the first `vulkan-scratch` start on an empty shader cache builds 1626 pipelines and takes 138 to 181 s on an MI50 machine, later starts 2 to 4 s; it prints nothing until they are built, so a limit under CTest's 300 s looks like a hang.
-- **Left:** the landing gates.
-
 ### An expert cache's fault names its cause (2026-12-26, branch fix/ring-fault-cause on main f4275474b, issue 2880)
 
 - **Goal:** a request that ends in "an expert cache pull found its experts unread" says why.
 - **Done:** the reader keeps the error of the first wave it fails, and the fault tells a failed read, a wait that ended too early and too many picks apart; `moe::check_pool_fault` holds the first and `gpu-core` all three texts. The server writes the text to stderr and answers a client with its fixed message (`failure_json`), so the file's path stays on the host.
-- **Left:** the landing gates; `backend-vulkan --routing` and `backend-rocm step` pass on an MI50. The Vulkan wait's 2 s bound itself is the next change of issue 2880.
+- **Left:** the Vulkan wait's 2 s bound itself, the next change of issue 2880.
 
 ### Wrong bytes in an expert slot (2026-12-26, branch fix/slot-check-origin on main f4275474b, issues 2286 and 2498)
 
@@ -320,30 +309,6 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** the arena below a ubatch (branch spark17/parts) and the scratch in lent slots; the experts of the slots a prompt borrows kept by need.
 - **Gotchas:** a slot belongs in `lookup_slots` only where the mixer writes none of its other slots before the lookup is done.
 
-### A struct's field left out of an initializer fails the build (2026-12-25, branch fix/missing-field-initializers, issue 2244)
-
-- **Goal:** a new field that some initializer does not name is a compile error, as a request of the expert ring once lost one silently.
-- **Done:** `-Werror=missing-field-initializers` beside the unused-function errors in `CMakeLists.txt`, for GCC and Clang.
-  The fields that an initializer may leave out have their default in the struct, the value the initializer gave them before, so nothing computes otherwise.
-  MSVC has no such warning, so `build.bat` and the Windows builds do not check it.
-- **Left:** the builds for the CPU, Vulkan, ROCm and CUDA, macOS Clang in the hosted run, and the landing gates.
-
-### The group sum's kernels set one word where they give up (2026-12-25, branch fix/group-fault-word, issue 2483)
-
-- **Goal:** a group sum that gave up is told by one word, the collective's status word, which `Collective::gave_up` reads.
-- **Done:** the backend's fault word, which no host code has read since PR 2451, is out of `GroupPeers` (280 bytes from 288), the kernels `llmx_group_sum`, `llmx_group_shares`, `llmx_group_chain` and `llmx_group_copies`, and the tests' mirrors of them; `fault_` is the grid barrier's word alone.
-  Read in the compiled code of base and change: where a kernel gives up a group sum, the load of the word's address and the store are gone, behind its wait loops, and every loop keeps its opcodes in order.
-  `llmx_conv_ring_mix4_stop` and `llmx_conv_ring_sum_stop` keep their code; only the padding behind them grows, as the kernel before them is shorter.
-  `tests/data/rocm_loops.tsv` and `tests/data/rocm_rows.tsv` take the new counts, and `backend-rocm` passes on two MI50s.
-- **Left:** the CUDA build, and the landing gates.
-
-### The server's request in a file of its own (2026-12-25, branch refactor/server-request, issue 1359)
-
-- **Goal:** `src/server/scheduler.hpp` holds the scheduler alone, and `src/server/cache.hpp` includes what it uses instead of being included halfway down the scheduler's file.
-- **Done:** a move with no line changed: `Request`, `SampleParams`, `ImageTail` and the four readers of a request into `src/server/request.hpp`, the cache's moves (`Move`, `move_name`) into `cache.hpp` ([page](src/server.md)).
-  It is the last split of issue 1359.
-- **Left:** the landing gates.
-
 ### The end net: a prompt's picks say which experts its reply needs (2026-12-23, PR 2292)
 - **Goal:** the experts a reply needs stay on the card and in host memory as its prompt ends, chosen by a small net over the prompt's own picks, with a prompt no slower ([MOE-OFFLOAD](MOE-OFFLOAD.md), The end net).
 - **Depends on:** the ranking by running requests (Experts ranked by what the running requests pick, below), whose rows its answers join, and the route head file.
@@ -408,24 +373,6 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Open, on main too (issue 2934):** without copy engines (`HSA_ENABLE_SDMA=0`) a landing does not come while the main stream is held, a free beside it or not, so `backend-rocm` `queues` fails there on three MI50s; the cause is not known, and no model was run that way.
 - **Open, on main too (issue 2893):** `ExpertStage` gives the first guess after a load ticket 0, so the zeros of its staging buffers could go over that guess (read, not seen in a run); this change does not widen it, and PR 2278 replaces the stage.
 - **Gotchas:** a block that copies must read the ticket in the exchange before its pair, or a failed ticket beside fresh words copies; `land` refuses a piece in any pinned allocation other than its word's, since only registered memory is in the table it asks.
-
-### A command's first lookup rows are read beside the weights (issue 2420, branch wip/r97duo22-first-rows)
-- **Goal:** the prompt of `generate` waits for no lookup row its load could have read.
-- **Done:** `load_model`'s `history` names the prompt, and the load asks for its rows of a table in a file once the model is built, as many tokens' as one prefetch takes ([load](src/inference-load.md)); `llmx-qwen4exp-model-test` holds it.
-- **Measured with one pass's rows alone, the first form (probe build on main d5bc91430 with the Windows tensor groups of PR 2401 in both arms, two R9700s, Windows, ROCm, Qwen4-35B-A3B Q8_0, 2005-token prompt, median of 3, prompt time without a load hold):**
-
-  | layout | before | after |
-  |---|---|---|
-  | layer split | 1102 ms (1819 tok/s) | 1040 ms (1928 tok/s) |
-  | tensor width 2, probe only | 1016 ms (1973 tok/s) | 881 ms (2276 tok/s) |
-
-  The reply is level: 84.3 and 85.4 tok/s, 112.1 and 110.8.
-  The layer split's wait for rows stayed, 190 and 199 ms with a load hold: over several stages a pass takes 512 tokens by default (`prompt_rows_most` is 0 there), so 1493 of the 2005 tokens' rows were still read in the prompt, while width 2 takes them all in one pass.
-- **Measured with the whole prompt's rows (probe with prints in both arms, the same model, layer split and prompt, 5 runs an arm, the file mostly in the system's cache, equal text):** prompt 924 ms (919 to 962) without early rows, 905 ms (903 to 906) with them, 2170 and 2215 tok/s; the host's wait for rows 78 ms and 0; reply 82.2 and 82.7 tok/s.
-- **Measured with the model's files out of the system's cache (2026-12-25, the same cards, model, layer split and prompt, main e0b9b4593 -> this change, median of 3 starts an arm in turn, equal text):** prompt 963 -> 912 ms (2082 -> 2198 tok/s), start to first token 15175 -> 15177 ms.
-- **Left:** the landing gates.
-- **Gotchas:** with the table in host memory the early reads made the first token some 1 s later on one card, so they are asked for a table in a file alone. A server gains nothing, as its load has no prompt.
-  A prompt that starts before the load's read has ended leaves it to end: a `prefetch` whose rows an unfinished one reads too no longer replaces it (`weight-rows`).
 
 ### DeepSeek offload: what the tree has left (2026-12-22, on main with the tree)
 
@@ -760,13 +707,6 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Done:** F1 to F12 landed; their blocks are the records headed Kernel plan in [STATUS-2026-12](STATUS-2026-12.md), F10 step 4 was decided as no row (issue 1343), and F11 is the plan's description in that page.
 - **Left:** issue 1519, `llmx_hc_entry_row` takes a row (since PR 1681 its check reads the shape line); issues 1184 and 1745, a fusion or a fold set by what ran before (PR 1746 for 1184); issue 1423, `rows_staged:3` to `rows_staged:5` without a model caller; issue 1494, the attention tile's row counts in `shapes.glsl`; issue 1329, the gfx942 spill.
 - **Gotchas:** a build of the generic body at another block count is the op's own blocking and no row; a row is chosen from what is constant for the loaded model on the device, never from what ran before.
-
-### A prompt without a price is ordered in the others' unit (issue 2933, branch readrate39/unpriced)
-
-- **Goal:** a short prompt of a row class not yet measured does not go behind a long prompt that has a price.
-- **Done:** `remaining_work` in `src/server/policy.hpp` counts such a prompt's rows at the dearest price of those waiting, where it took 1 ms a row; `server-passes` holds it.
-- **Left:** CTest and the suite; the hosted run.
-- **Gotchas:** no speed was measured; it changes only which of several waiting prompts reads first, and only until the class has its first price.
 
 ### Scoped correctness coverage and remaining HF work
 

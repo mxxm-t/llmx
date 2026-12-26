@@ -206,6 +206,12 @@ if(LLMX_HAS_BACKEND_VULKAN)
     target_compile_definitions(llmx-backend-vulkan-test PRIVATE LLMX_VK_SHADER_DIR="${LLMX_VK_SHADER_DIR}")
     # It checks millions of kernel outputs against the CPU backend, so it gets the longest timeout.
     set_tests_properties(backend-vulkan PROPERTIES TIMEOUT 900 SKIP_RETURN_CODE 77)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME vulkan-write-sets COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/vulkan_write_sets.py $<TARGET_FILE:llmx-backend-vulkan-test> ${LLMX_VK_SHADER_DIR})
+        set_tests_properties(vulkan-write-sets PROPERTIES TIMEOUT 60)
+    else()
+        llmx_python_missing(vulkan-write-sets)
+    endif()
     # Includes the private implementation to inject resource failures without runtime hooks.
     llmx_test(vulkan-lifetime tests/vulkan_buffer.cpp INCLUDE ${LLMX_VULKAN_INCLUDE_DIR} LINK ${CMAKE_DL_LIBS} ARGS --queue)
     add_dependencies(llmx-vulkan-lifetime-test llmx-vulkan-shaders)

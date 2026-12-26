@@ -1075,7 +1075,7 @@ size_t check_twin_table() {
 }
 
 // Each kernel's write set as the backend derives it from its SPIR-V, against its shader's qualifiers: a binding whose every declaration is readonly is read only, and one with no readonly declaration is written (docs/TESTS.md).
-size_t check_write_sets() {
+size_t check_write_sets(const std::string& shader_dir) {
     std::map<std::string, std::string> sources;
     for (std::string list = LLMX_VK_SHADER_SOURCES; !list.empty();) {
         const size_t comma = list.find(','), eq = list.find('=');
@@ -1094,8 +1094,9 @@ size_t check_write_sets() {
         [&](const std::string& file, std::string& text, std::vector<std::string>& seen) {
             if (std::find(seen.begin(), seen.end(), file) != seen.end()) return;
             seen.push_back(file);
-            std::ifstream f(std::string(LLMX_VK_SHADER_DIR) + "/" + file);
-            require(f.good(), ("shader source missing: " + file).c_str());
+            const std::string path = shader_dir + "/" + file;
+            std::ifstream f(path);
+            require(f.good(), ("shader source missing: " + path).c_str());
             for (std::string line; std::getline(f, line);) {
                 text += line + "\n";
                 const size_t inc = line.find("#include \"");
@@ -7095,10 +7096,24 @@ int main(int argc, char** argv) {
     const std::string isa_dir = argc == 3 && mode == "--isa" ? arg : "";
     const bool columns_only = mode == "--decode-columns", rates_only = mode == "--decode-rates", routed_only = mode == "--routed" && argc == 2;
     const bool deepseek_only = mode == "--deepseek4" && argc == 2, inkling_only = mode == "--inkling2" && argc == 2, dspine_only = mode == "--dspine" && argc == 2, nemochonk_only = mode == "--nemochonk" && argc == 2, unseen_only = mode == "--unseen-values" && argc == 2;
-    const bool routing_only = mode == "--routing" && argc == 2, collective_only = mode == "--collective" && argc == 3;
-    if (argc > 3 || (argc >= 2 && isa_dir.empty() && !columns_only && !rates_only && !routed_only && !deepseek_only && !inkling_only && !dspine_only && !nemochonk_only && !unseen_only && !routing_only && !collective_only)) {
-        std::cerr << "usage: llmx-backend-vulkan-test [--device N] [--isa DIR | --decode-columns [TYPES] | --decode-rates [TYPES] | --routed | --routing | --deepseek4 | --inkling2 | --dspine | --nemochonk | --unseen-values | --collective FIRST]\n";
+    const bool routing_only = mode == "--routing" && argc == 2, collective_only = mode == "--collective" && argc == 3, write_sets_only = mode == "--write-sets" && argc == 3;
+    if (argc > 3 || (argc >= 2 && isa_dir.empty() && !columns_only && !rates_only && !routed_only && !deepseek_only && !inkling_only && !dspine_only && !nemochonk_only && !unseen_only && !routing_only && !collective_only && !write_sets_only)) {
+        std::cerr << "usage: llmx-backend-vulkan-test [--device N] [--isa DIR | --decode-columns [TYPES] | --decode-rates [TYPES] | --routed | --routing | --deepseek4 | --inkling2 | --dspine | --nemochonk | --unseen-values | --collective FIRST | --write-sets DIR]\n";
         return 2;
+    }
+    // On stdout, whose order a runner keeps: docker reads stderr through a pipe of its own, so a message there lands anywhere in the log.
+    const auto failure = [](const std::exception& e) {
+        std::cout << e.what() << std::endl;
+        return 1;
+    };
+    // --write-sets DIR holds the kernels' write sets to the shader sources in DIR and needs no device.
+    if (write_sets_only) {
+        try {
+            std::cout << "backend-vulkan: " << check_write_sets(arg) << " kernel bindings written or read as their shaders declare them\n";
+            return 0;
+        } catch (const std::exception& e) {
+            return failure(e);
+        }
     }
     backend::BackendPtr b;
     try {
@@ -7373,7 +7388,7 @@ int main(int argc, char** argv) {
         const size_t int8_values = check_int8(*b);
         std::cout << "backend-vulkan: " << int8_values << " int8 outputs against the CPU on 8-bit activations, sliced prompts, and types without an 8-bit build as f16\n";
         std::cout << "backend-vulkan: " << check_int8_twin_width() << " int8 outputs unchanged when the input row width changes\n";
-        std::cout << "backend-vulkan: " << check_write_sets() << " kernel bindings written or read as their shaders declare them\n";
+        std::cout << "backend-vulkan: " << check_write_sets(LLMX_VK_SHADER_DIR) << " kernel bindings written or read as their shaders declare them\n";
         std::cout << "backend-vulkan: " << check_twin_table() << " products from kept twins equal to products from fresh copies\n";
         std::cout << "backend-vulkan: " << op_refusals::check(*b, {"vulkan: ", "backend: ", true}) << " bad calls refused\n";
         const size_t values = check_kernels(*b) + check_qwen35(*b) + check_nemochonk(*b) + vkvision::check_ops(*b) + [&] { Pair p(*b); return ds4::check_ops(p) + ds4::check_sparse_shapes(p, {}, true); }();
@@ -7490,7 +7505,6 @@ int main(int argc, char** argv) {
         }
         return 0;
     } catch (const std::exception& e) {
-        std::cerr << e.what() << '\n';
-        return 1;
+        return failure(e);
     }
 }

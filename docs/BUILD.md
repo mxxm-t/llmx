@@ -25,7 +25,7 @@ This page lists what each platform needs, the commands, where the binary lands a
 - **Python 3**, only to run the tests.
   The suite runs with its standard library, but full raw-block decoder coverage also needs NumPy; without it those checks skip, or fail with `--require-tools`.
   CI runs Python 3.12 and installs NumPy.
-  CTest's compiled-code checks `cuda-sass`, `rocm-isa` and `rocm-isa-loops` run Python scripts too; a build host without Python 3 still configures, builds the tests and lists those three as disabled.
+  CTest's compiled-code checks `cuda-sass`, `rocm-isa` and `rocm-isa-loops` and its check of the Vulkan kernels' write sets, `vulkan-write-sets`, run Python scripts too; a build host without Python 3 still configures, builds the tests and lists those four as disabled.
 - **curl 8.4 or later** at run time, only for `llmx pull`, which runs curl as a child process to download models.
   On Windows that is the `curl.exe` in the Windows system directory, and elsewhere the first `curl` on the `PATH`.
   The build does not need it.

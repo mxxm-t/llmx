@@ -2107,6 +2107,7 @@ A carried slot (`ModelPlan::carried`) that layer 0 fills and layer 1 adds to its
 Readers of an earlier layer's pooled rows (`LayerPlan::entry_source`) over one, two and three CPU stages: a reader on its source's device takes its storage layer, the first reader on another device a replica it fills (`Step::appends`) and a later reader there the same, each device holding the source's pooled rows once, the fit charging a stage its replica once, and a reader of a later layer refused.
 
 `hip-first-call`, in a Linux build with the ROCm backend, starts `llmx serve --device rocm:0` over `llmx-fake-hip` (`tests/fake_hip.cpp`), a `libamdhip64.so` without a device whose `hipInit` writes how many threads the process has and fails.
+The target `llmx-ctests` builds both; CTest requires the library's file, so where it is not built the test fails as not run and starts nothing, and the machine's own HIP runtime is never opened.
 It passes where that is one thread, so no thread of the server's front can map memory during the call (docs/ROCM.md, First call); it needs no card and runs in the hosted ROCm build.
 
 ## Tests compiled in a group

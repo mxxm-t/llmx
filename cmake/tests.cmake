@@ -411,7 +411,8 @@ if(LLMX_HAS_BACKEND_ROCM)
         set_target_properties(llmx-fake-hip PROPERTIES OUTPUT_NAME amdhip64 LIBRARY_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/fake-hip)
         list(APPEND LLMX_TARGETS llmx-fake-hip)
         add_test(NAME hip-first-call COMMAND llmx serve ${CMAKE_CURRENT_SOURCE_DIR}/README.md --host 127.0.0.1 --port 0 --no-auth --device rocm:0)
-        set_tests_properties(hip-first-call PROPERTIES TIMEOUT 60 ENVIRONMENT "LD_LIBRARY_PATH=${CMAKE_CURRENT_BINARY_DIR}/fake-hip" PASS_REGULAR_EXPRESSION "hipInit on 1 thread[^s]")
+        set_tests_properties(hip-first-call PROPERTIES TIMEOUT 60 ENVIRONMENT "LD_LIBRARY_PATH=${CMAKE_CURRENT_BINARY_DIR}/fake-hip" PASS_REGULAR_EXPRESSION "hipInit on 1 thread[^s]"
+            REQUIRED_FILES ${CMAKE_CURRENT_BINARY_DIR}/fake-hip/libamdhip64.so)
         # The places kept for a hardware queue's watches, over a model of ROCr's list, so it needs no card (docs/ROCM.md, Queue watches).
         llmx_test(rocm-watches tests/rocm_watches.cpp INCLUDE ${LLMX_HIP_INCLUDE_DIR} LINK ${CMAKE_DL_LIBS} PROPERTIES TIMEOUT 60)
         target_compile_definitions(llmx-rocm-watches-test PRIVATE __HIP_PLATFORM_AMD__)
@@ -491,6 +492,10 @@ set(LLMX_CTESTS ${LLMX_TARGETS})
 list(FILTER LLMX_CTESTS INCLUDE REGEX "-test$")
 add_custom_target(llmx-ctests)
 add_dependencies(llmx-ctests ${LLMX_CTESTS})
+# hip-first-call starts the binary over a runtime library, and neither name ends in -test; without that library the test does not run.
+if(TARGET llmx-fake-hip)
+    add_dependencies(llmx-ctests llmx llmx-fake-hip)
+endif()
 add_custom_target(llmx-suite)
 add_dependencies(llmx-suite llmx llmx-cpu-f32-check llmx-split-check llmx-encode-image llmx-decode-probe llmx-route-probe llmx-drafter-pack llmx-model-logits
     llmx-arch-deepseek4-test llmx-arch-qwen4exp-test llmx-qwen4exp-model-test llmx-server-spec-test)

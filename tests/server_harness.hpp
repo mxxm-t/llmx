@@ -322,6 +322,21 @@ inline void ledger(const server::Scheduler::Stats& s, const infer::Model& model,
                 std::to_string(s.donor_blocks[p]) + ", of " + std::to_string(model.kv_pool_blocks(p)));
 }
 
+// Holds the scheduler thread in its `retired`th on_retire until the record's thread has measured every pass so far, so a plan's prices do not depend on how soon that thread runs on a busy machine.
+inline void await_prices(const server::Scheduler& sched, size_t retired) {
+    const auto measured = [&] {
+        const auto stages = sched.stats().service.stages;
+        return std::all_of(stages.begin(), stages.end(), [&](const auto& s) { return s.passes >= retired; });
+    };
+    const WaitEnd end(std::chrono::seconds(60));
+    for (int polls = 0; !measured(); ++polls) {
+        require(!end.passed(), "the service record has not measured the " + std::to_string(retired) + " passes retired within a minute");
+        // A few yields, since the record is mostly a wake-up behind and Windows sleeps 1 ms at least; then sleeps, since each poll copies the scheduler's stats, which on a runner of few cores starves the record's thread and the pool it waits for.
+        if (polls < 20) std::this_thread::yield();
+        else std::this_thread::sleep_for(std::chrono::microseconds(200));
+    }
+}
+
 // Runs `waves` through one scheduler over `model` with `passes` in flight (the scheduler's own number when 0) and `host` bytes of host memory for evicted donors, each pass priced by `stage_ms` where given.
 // With a `proposer` it drafts up to `draft_max` a verify, `priced` by measured pass cost or by decode columns; the first wave is fully queued before the first pass starts, which `observe` sees.
 inline std::vector<Reply> serve(infer::Model& model, const bpe::Tokenizer& tok, size_t max_seqs,
@@ -336,18 +351,7 @@ inline std::vector<Reply> serve(infer::Model& model, const bpe::Tokenizer& tok, 
     // The runner starts after the first wave is queued, so the first pass sees the whole wave; the lock still holds retirement against a later wave being queued.
     sched.on_retire = [&](const server::Scheduler::Retired& t) {
         // With `settle` a retirement waits until the service record has measured every pass retired, so a plan prices by the passes before it and not by how far the record's thread lags.
-        if (settle) {
-            ++retired;
-            const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(60);
-            for (int polls = 0;; ++polls) {
-                const auto stages = sched.stats().service.stages;
-                if (std::all_of(stages.begin(), stages.end(), [&](const server::StageRecord& s) { return s.passes >= retired; })) break;
-                require(std::chrono::steady_clock::now() < until, "the service record has not measured the " + std::to_string(retired) + " passes retired within a minute");
-                // A few yields, since the record is mostly a wake-up behind and Windows sleeps 1 ms at least; then sleeps, since each poll copies the scheduler's stats, which on a runner of few cores starves the record's thread and the pool it waits for.
-                if (polls < 20) std::this_thread::yield();
-                else std::this_thread::sleep_for(std::chrono::microseconds(200));
-            }
-        }
+        if (settle) await_prices(sched, ++retired);
         std::lock_guard<std::mutex> lock(submitting);
         for (size_t e = 0; e < t.requests.size(); ++e)
             for (size_t row = 0; row < t.rows[e]; ++row)

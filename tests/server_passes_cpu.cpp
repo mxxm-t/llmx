@@ -2607,7 +2607,7 @@ void processor_stage(const gguf::GGUFModel& weights, uint32_t vocab, std::pair<d
             else stepped = true;
         }
         passes.push_back({stepped, rows});
-        while (sched.stats().service.stages[1].passes < passes.size()) std::this_thread::sleep_for(std::chrono::microseconds(50));
+        await_prices(sched, passes.size());
         if (passes.size() == 6 && !sent.load()) {
             late = sched.submit(question.prompt, params_of(question));
             sent.store(true);
@@ -2650,11 +2650,6 @@ void processor_stage(const gguf::GGUFModel& weights, uint32_t vocab, std::pair<d
     require(step <= 1.15 * gap, where + ": the reply took " + std::to_string(step) + " ms a step, against a gap of " + std::to_string(gap));
     require(step >= 0.75 * gap, where + ": the question was left unread, at " + std::to_string(step) + " ms a step of the reply against a gap of " + std::to_string(gap));
     ++checks;
-}
-
-// Holds the scheduler thread in its `retired`th on_retire until the record's thread has measured every pass so far, so a plan's prices do not depend on how soon that thread runs on a busy machine.
-void await_prices(const server::Scheduler& sched, size_t retired) {
-    while (sched.stats().service.stages[0].passes < retired) std::this_thread::sleep_for(std::chrono::microseconds(50));
 }
 
 // The reply share on one pass in flight (docs/SERVER.md, The service rule): beside a long prompt three replies get about half the priced time, the prompt finishes and every reply matches its run alone.

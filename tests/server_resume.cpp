@@ -446,6 +446,7 @@ void stalled_beside_prompt(const gguf::GGUFModel& weights, const bpe::Tokenizer&
         sched.stage_ms = [&slow](size_t stage, const server::PassWork& w) { return (w.decode_rows ? 1.0 : 0.0) + (w.chunks.empty() ? 0.0 : stage == 3 && slow.load() ? 800.0 : 1.0); };
         // X is alone in a pass once Y decodes only where Y sits it out.
         bool replying = false;
+        size_t passes = 0;
         sched.on_retire = [&](const server::Scheduler::Retired& t) {
             const server::Request* other = nullptr;
             size_t from = 0, rows = 0;
@@ -454,6 +455,8 @@ void stalled_beside_prompt(const gguf::GGUFModel& weights, const bpe::Tokenizer&
                 if (t.requests[e]->prompt_tokens() == x.prompt.size()) other = t.requests[e], from = t.from[e], rows = t.rows[e];
                 else stepped = true, replying = replying || t.from[e] >= y.prompt.size();
             }
+            // A chunk formed before the one ahead of it is priced owes nothing, and X's prompt would be read before Y stalls.
+            await_prices(sched, ++passes);
             if (!other || stepped || !replying || from >= x.prompt.size()) return;
             ++read_alone;
             cut += rows < std::min((size_t)kWide, x.prompt.size() - from);

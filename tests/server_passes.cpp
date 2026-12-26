@@ -1828,6 +1828,10 @@ void service_by_hand() {
         const server::Layout s = server::service_layout(4, 5, 4, layers(4), 125, flat(4, ms), slices(45, 9.6), 512, 2048, false);
         require(s.shared && s.passes && s.chunks == std::min<size_t>(4, 5 - s.passes) && s.rows > server::kPieceStep && s.met && s.gap_ms == 8 * ms, "replies of " + std::to_string(ms) + " ms a stage starved a prompt");
     }
+    // A layout's lap is a prompt row's time with every chunk pass counted, so the score counts them once: four replies that cost 30% more a row go in two passes beside three chunks, not in one beside four (issue 2476).
+    const auto by_row = [](size_t w) { return std::vector<double>(4, 22.0 * (1 + 0.3 * (double)(w - 1))); };
+    const server::Layout once = server::service_layout(4, 5, 4, std::vector<size_t>(4, 32), 125, by_row, [](size_t n) { return 15 + (double)n; }, 512, 4096, false);
+    require(once.passes == 2 && once.chunks == 3 && once.step_ms < 160 && once.row_ms < 2.4, "the layout's score counted its chunk passes twice: " + std::to_string(once.passes) + " replies' passes beside " + std::to_string(once.chunks) + " chunks");
     const auto wide_rows = [](size_t w) { return std::vector<double>(4, 40.0 * (double)w); };
     const server::Layout apart = server::service_layout(4, 5, 4, layers(4), 125, wide_rows, slices(45, 9.6), 512, 2048, false), objective = server::service_layout(4, 5, 4, layers(4), 330, flat(4, 40), slices(45, 9.6), 512, 2048, false);
     require(apart.shared && apart.passes > 1 && apart.gap_ms == 320, "replies that cost by the row were packed past their half");

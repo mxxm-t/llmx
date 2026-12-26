@@ -672,6 +672,8 @@ public:
     static void raise(const std::unique_ptr<ExpertRing>& ring, Backend& b, const std::string& prefix) {
         if (!ring || !ring->faulted()) return;
         b.sync();
+        ring->drain();
+        const std::string why = ring->cause();
         ring->reset();
         ring->emptied_ = ring->emptying_ = true;
         std::vector<const Buffer*> emptied;
@@ -696,7 +698,7 @@ public:
         }
         b.sync();
         ring->emptying_ = false;
-        throw std::runtime_error(prefix + "an expert cache pull found its experts unread, or a step's experts outnumbered what its slots took; the cache starts empty");
+        throw std::runtime_error(prefix + why + "; the cache starts empty");
     }
     // The device's ring for `c`'s step, made at its first cached step and again for a wider expert, the layers it served kept.
     static ExpertRing& of(std::unique_ptr<ExpertRing>& ring, Backend& b, const ExpertSlots& c, const std::string& prefix) {
@@ -909,6 +911,19 @@ public:
         }
         if (stage_) stage_->settle();
     }
+    // Keeps the first cause since the last reset, none once the device has faulted by itself; without memory for it the fault stands and only its cause is lost.
+    void blame(const char* what) noexcept {
+        try {
+            if (why_.empty() && !faulted()) why_ = what;
+        } catch (const std::exception&) {
+        }
+    }
+    // What faulted() found, with the device and the reader idle: a wave the reader failed names its error, and a pull no failed wave explains ended its wait before the ticket came.
+    std::string cause() const {
+        if (load(exchange_ + kUnplaced)) return "a step's experts outnumbered what its slots took";
+        if (!load(exchange_ + kFault)) return "the slots of an earlier fault were not all emptied";
+        return "an expert cache pull found its experts unread, " + (why_.empty() ? "its wait having ended before the host had read them" : "a wave having failed: " + why_);
+    }
     // Once the device is idle and the queue drained: tickets and header back to zero and seq from 1 again, so the caller can zero its slot states and start over.
     void reset() {
         drain();
@@ -924,6 +939,7 @@ public:
         std::atomic_thread_fence(std::memory_order_seq_cst);
         seq_ = 0;
         step_ = {};
+        why_.clear();
     }
 
 private:
@@ -1154,7 +1170,7 @@ private:
         size_t n = tagged ? load(w + kPulls) : 0;
         if (self_ticketed(w, r.seq)) n = 0;
         o.from = o.filled = t1;
-        if (!tagged && !self_ticketed(w, r.seq)) return void(o.failed = true);
+        if (!tagged && !self_ticketed(w, r.seq)) return void((o.failed = true, blame("the wave's words never came")));
         const size_t base = (r.seq & 1) * half_;
         if (ExpertSlots::RingCounts* c = r.s.counts) {
             c->waves.fetch_add(1, std::memory_order_relaxed);
@@ -1164,6 +1180,7 @@ private:
         o.n = n;
         if (!n) return;
         // After a fault a slot may lack its expert's bytes, so no wave moves the tier's record or copies a slot back until the cache starts over (raise).
+        if (n > half_) blame("more pulls in a wave than its half holds");
         if (n > half_ || faulted()) return void(o.failed = true);
         try {
             h.words = xchg_.get(), h.back_at = (kBack + 2 * (r.seq & 1)) * sizeof(uint32_t), h.seq = r.seq;
@@ -1171,9 +1188,9 @@ private:
             o.landing->behind(h);
             o.copy.emplace(r.s, w + kPairs, n, ring_, base, pool_, h, links_, &*o.landing);
             o.copy->begin(behind);
-        } catch (const std::exception&) {
+        } catch (const std::exception& e) {
             o.copy.reset();
-            o.failed = true;
+            o.failed = true, blame(e.what());
         }
     }
     // A wave that ends as failed needs none of it (finish).
@@ -1181,9 +1198,9 @@ private:
         if (o.failed || !o.copy || faulted()) return;
         try {
             o.copy->rest();
-        } catch (const std::exception&) {
+        } catch (const std::exception& e) {
             o.copy.reset();
-            o.failed = true;
+            o.failed = true, blame(e.what());
         }
     }
     void finish(Open& o) {
@@ -1244,8 +1261,8 @@ private:
                         return 0;
                     });
                 if (!finished) last();
-            } catch (const std::exception&) {
-                o.failed = true;
+            } catch (const std::exception& e) {
+                o.failed = true, blame(e.what());
             }
         }
         if (o.failed) o.copy.reset();
@@ -1263,7 +1280,7 @@ private:
             }
         }
         // Without a proof the copies landed, the pull must not overwrite their slots: the wave fails, so the device faults and the cache starts empty (raise).
-        if (!ended && !streamed && !settle(b_, h.tier)) o.failed = true, h.strand();
+        if (!ended && !streamed && !settle(b_, h.tier)) o.failed = true, blame("the copies back did not end"), h.strand();
         if (o.failed) fail();
         else if (!streamed) ticket(r.seq);
         if (r.s.tier) r.s.tier->refresh();
@@ -1297,6 +1314,7 @@ private:
     Ticket pulled_{};
     uint64_t seq_ = 0;
     bool reads_landed_[2] = {};  // by ring half (reads_landed)
+    std::string why_;        // what failed the first wave since the last reset, on the reader, read by raise() with the reader idle
     bool emptying_ = false;  // a fault's writes have not all ended, set with the reader idle: a pool may be half empty
     bool emptied_ = false;  // a fault has emptied the slots of the layers served, so without a tier none counts as full again
     core::JobThreads pool_;

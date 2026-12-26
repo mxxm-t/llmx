@@ -218,6 +218,12 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Gotcha:** the first `vulkan-scratch` start on an empty shader cache builds 1626 pipelines and takes 138 to 181 s on an MI50 machine, later starts 2 to 4 s; it prints nothing until they are built, so a limit under CTest's 300 s looks like a hang.
 - **Left:** the landing gates.
 
+### An expert cache's fault names its cause (2026-12-26, branch fix/ring-fault-cause on main f4275474b, issue 2880)
+
+- **Goal:** a request that ends in "an expert cache pull found its experts unread" says why.
+- **Done:** the reader keeps the error of the first wave it fails, and the fault tells a failed read, a wait that ended too early and too many picks apart; `moe::check_pool_fault` holds the first and `gpu-core` all three texts. The server writes the text to stderr and answers a client with its fixed message (`failure_json`), so the file's path stays on the host.
+- **Left:** the landing gates; `backend-vulkan --routing` and `backend-rocm step` pass on an MI50. The Vulkan wait's 2 s bound itself is the next change of issue 2880.
+
 ### Expert places while replies run (2026-12-24, landed with land-20261225, PR 2474)
 
 - **Goal:** the memory a wide prompt pass needs holds experts while no such pass runs, so replies read fewer experts from disk.

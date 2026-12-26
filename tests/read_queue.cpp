@@ -79,7 +79,62 @@ size_t direct_granule(const std::string& path) {
     }
 }
 
-// Reads go around the file cache in pieces cut on the granule: one in step with its pages copies only its two ends, any other is copied whole, and a prompt's reads run up to the queue's depth.
+#if defined(__linux__)
+// The read calls this process has made, or 0 where the system does not say.
+uint64_t read_calls() {
+    std::ifstream io("/proc/self/io");
+    for (std::string key; io >> key;)
+        if (uint64_t v = 0; key == "syscr:" && io >> v) return v;
+    return 0;
+}
+
+// A piece off the granule at both ends whose memory is in step with its pages takes one read call, not one for its middle and one for each end.
+void piece_takes_one_call(const format::FileReader& file, const std::vector<uint8_t>& bytes, size_t g) {
+    core::HostPages mem(6 * g);
+    Queue q(1, 1, 4 * g);
+    bool good = false;
+    read_calls();
+    const uint64_t start = read_calls(), before = read_calls(), own = before - start;
+    q.wait(q.submit(Queue::Class::demand, file, 2 * g + 100, mem.data() + 100, 3 * g, [&](bool ok) { good = ok; }));
+    const uint64_t took = read_calls() - before;
+    require(good && std::equal(mem.data() + 100, mem.data() + 100 + 3 * g, bytes.begin() + (std::ptrdiff_t)(2 * g + 100)), "a piece read in one call did not land its file's bytes");
+    require(!before || took == own + 1, "a piece off its granule took " + std::to_string(took - own) + " read calls and not 1");
+}
+
+// A piece off the granule whose one call its memory refuses, or the system cuts short, comes whole through the window in one more call.
+void piece_with_ends_falls_back_whole(const std::string& path, const std::vector<uint8_t>& bytes, size_t g) {
+    const auto run = [&](format::FileReader& file, const size_t& calls, const std::string& how) {
+        core::HostPages mem(6 * g);
+        Queue q(1, 1, 4 * g);
+        bool good = false;
+        q.wait(q.submit(Queue::Class::demand, file, 2 * g + 100, mem.data() + 100, 3 * g, [&](bool ok) { good = ok; }));
+        require(good && std::equal(mem.data() + 100, mem.data() + 100 + 3 * g, bytes.begin() + (std::ptrdiff_t)(2 * g + 100)), "a piece " + how + " did not land its file's bytes");
+        require(calls == 2, "a piece " + how + " took " + std::to_string(calls) + " calls and not 2");
+        require(q.counts().copied == 3 * g, "a piece " + how + " does not count as copied whole");
+    };
+    const auto refused_by_its_memory = [&] {
+        format::FileReader file(path, true);
+        size_t calls = 0;
+        std::set<uint64_t> refused;
+        // The first read of more than a granule at each offset is the one into the caller's memory.
+        file.fault = [&](uint64_t offset, size_t n) -> unsigned long { return ++calls, n > g && refused.insert(offset).second ? EFAULT : 0; };
+        run(file, calls, "refused by its memory");
+    };
+    const auto cut_short = [&] {
+        format::FileReader file(path, true);
+        size_t calls = 0;
+        file.fault = [&](uint64_t, size_t) -> unsigned long { return ++calls, 0; };
+        file.gives = [&](uint64_t, uint8_t*, size_t n) { return calls == 1 && n > g ? core::page_size() : n; };
+        const uint64_t before = format::FileReader::cut_reads();
+        run(file, calls, "cut short");
+        require(format::FileReader::cut_reads() == before + 1, "a piece cut short in its one call is not counted as one cut read");
+    };
+    refused_by_its_memory();
+    cut_short();
+}
+#endif
+
+// Reads go around the file cache in pieces cut on the granule: one in step with its pages copies its ends alone, any other is copied whole, and a prompt's reads run up to the queue's depth.
 void reads_go_around(const format::FileReader& file, const std::vector<uint8_t>& bytes, size_t granule) {
     require(Queue::kPiece == size_t(4) << 20 && Queue::kDemand == 4 && Queue::kPrompt == 12, "the queue's piece is not 4 MiB, or its depths are not 4 and 12");
     const bool direct = granule != 0;
@@ -100,9 +155,14 @@ void reads_go_around(const format::FileReader& file, const std::vector<uint8_t>&
     // On the granule and on a page: nothing is copied.
     Queue::Counts n = run(2 * g, mem.data(), len);
     require(n.direct == (direct ? len : 0) && n.copied == 0, "a read on its granule and page was copied, or did not go around the cache");
-    // Off the granule by 100 bytes with its memory 100 bytes into a page: only the two ends, under a granule each, are copied.
+    // Off the granule by 100 bytes with its memory 100 bytes into a page: only the two ends are copied on Linux, elsewhere the first and the last piece whole.
     n = run(2 * g + 100, mem.data() + 8 * g + page + 100, len);
-    require(n.direct == (direct ? len : 0) && (direct ? n.copied == g : n.copied == 0), "a read in step with its pages copied more than its two ends");
+#if defined(__linux__)
+    const size_t ends = g;
+#else
+    const size_t ends = 2 * g;
+#endif
+    require(n.direct == (direct ? len : 0) && n.copied == (direct ? ends : 0), "a read in step with its pages copied more than its ends");
     // Off the granule with its memory on a page: every byte is copied.
     n = run(2 * g + 100, mem.data() + 2 * (8 * g + page), len);
     require(n.direct == (direct ? len : 0) && n.copied == n.direct, "a read out of step with its pages was not copied whole");
@@ -574,6 +634,10 @@ int main(int argc, char** argv) {
         const size_t granule = direct_granule(file.path()), block = std::max(granule, file.granule());
         const std::vector<uint8_t> wide = make_file(dir / "wide.bin", 16 * block);
         reads_go_around(format::FileReader((dir / "wide.bin").u8string()), wide, granule);
+#if defined(__linux__)
+        if (granule) piece_takes_one_call(format::FileReader((dir / "wide.bin").u8string()), wide, granule);
+        if (granule) piece_with_ends_falls_back_whole((dir / "wide.bin").u8string(), wide, granule);
+#endif
         refused_memory_reads_through_the_window((dir / "wide.bin").u8string(), wide, granule);
         cut_reads_land_whole((dir / "wide.bin").u8string(), wide, granule);
         pull_never_waits_for_a_prompt(file);

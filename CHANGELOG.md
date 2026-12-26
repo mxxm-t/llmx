@@ -98,6 +98,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - A start over several GPUs plans its layer split faster: 3.7 s to 0.02 s for 80 layers over eight ([layer split](docs/src/model-layer_split.md)).
 - BF16 prompts on an MI50 are read faster: Qwen3-8B 120 to 226 tok/s at 14 tokens, 249 to 278 at 2000 ([tuning](docs/DEVICE-TUNING.md)).
 - On Vulkan, MXFP4 mixtures with rows of zeros read and reply faster, measured on a Qwen3.6-35B-A3B file we wrote from Q4_K_M ([figures](docs/STATUS.md)).
+- On Linux, an expert is read from disk into host memory in one call in place of three ([read queue](docs/src/format-read_queue.md)).
 - DeepSeek-V4.1's DSpark drafter runs the output head only for the drafts asked for, so short drafts take less time ([DeepSeek-V4.1](docs/DEEPSEEK4.md)).
 - An expert cache fault now says what caused it, such as the error of the read that failed ([ring](docs/src/backends-expert_ring.md)).
 - One MI50, ROCm, f16, Q4_K_M: Qwen3.6-35B-A3B replies at 142.9 tok/s, was 118.6, Qwen4-35B-A3B at 90.2, was 79.7 ([tuning](docs/DEVICE-TUNING.md)).

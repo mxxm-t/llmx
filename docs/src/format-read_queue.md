@@ -45,6 +45,8 @@ A queue made with `around`, the default, reads a file's pieces around the file c
 Around the cache, the queue opens a direct `FileReader` of the file's path at its first read, and reads through the file given where the system refuses one.
 The pieces of a direct read are cut on the piece grid from the read's first granule, so only a read's two ends are off the granule.
 Whole granules go straight into the caller's memory where that memory is as far into its page as the read's offset is into its granule; the two ends, and a read whose memory is out of step, come through the reading thread's window, a piece and two granules of pages.
+On Linux the two ends and the granules between them are one read call (`FileReader::read_parts`).
+Where the system has no such call, and where it gives less than all of them, a piece with an end off the granule comes whole through the window, one read and one copy in place of three reads one after another.
 Memory the system reads no file into directly, as a ring's entries in memory mapped from a Vulkan device, refuses such a read (`MemoryRefused`: `EFAULT` on Linux, `ERROR_NOACCESS` on Windows), and that piece then comes through the window whole.
 `counts()` gives the bytes read around the cache as `direct` and those of them copied from a window as `copied`, which the `expert links:` disk line prints.
 

@@ -34,6 +34,7 @@
 #include <unistd.h>
 #if defined(__linux__)
 #include <sys/syscall.h>
+#include <sys/uio.h>
 #include <sys/vfs.h>
 #endif
 #endif
@@ -215,6 +216,36 @@ public:
             done = done / granule_ * granule_;
         }
         return done;
+    }
+
+    struct Part {
+        uint8_t* to;
+        size_t bytes;
+    };
+    // Reads from `offset` into `n` parts of memory one after another in one system call, each part on a direct read's alignment, and returns the bytes read.
+    // Those are 0 where the system has no such call or refuses this one, so a caller that got too few reads the span through `read`, which says what is wrong.
+    size_t read_parts(uint64_t offset, const Part* parts, size_t n) const {
+#if defined(__linux__)
+        struct iovec to[4];
+        size_t bytes = 0;
+        if (n > 4) throw std::logic_error("a read of more than 4 parts of " + path_);
+        for (size_t i = 0; i < n; ++i) to[i] = {parts[i].to, parts[i].bytes}, bytes += parts[i].bytes;
+        if (fault && fault(offset, bytes)) return 0;
+        const ssize_t got = preadv(fd_, to, (int)n, (off_t)offset);
+        if (got < 0) return 0;
+        size_t done = gives ? 0 : (size_t)got;
+        // The hook sees one span of memory at a time and ends the read in the first part it cuts.
+        for (size_t i = 0, left = (size_t)got; gives && i < n; ++i) {
+            const size_t in = std::min(left, parts[i].bytes), given = std::min(in, gives(offset + done, parts[i].to, parts[i].bytes));
+            done += given, left -= in;
+            if (given < parts[i].bytes) break;
+        }
+        if (done < bytes && offset + done < size_) cut_reads_.fetch_add(1, std::memory_order_relaxed);
+        return done;
+#else
+        (void)offset, (void)parts, (void)n;
+        return 0;
+#endif
     }
 
 private:

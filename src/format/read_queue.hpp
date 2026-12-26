@@ -273,26 +273,38 @@ private:
         const size_t own = running_[size_t(c)];
         return c == Class::next ? own + running_[size_t(Class::demand)] + running_[size_t(Class::prompt)] : own;
     }
-    // Reads file bytes [s, s + n) into `d` around the cache: whole granules straight into `d` where they land on pages the system reads into, the edges and any other read through `window`; returns the bytes that came through it.
+    // Reads file bytes [s, s + n) into `d` around the cache, in one call where the system allows it, and returns the bytes that came through `window`.
+    // Whole granules land straight in `d` where they fall on pages; the two ends come through the window.
     size_t around(const FileReader& file, uint64_t s, uint8_t* d, size_t n, core::HostPages& window) const {
         const size_t g = file.granule();
         if (window.size() < piece_ + 2 * g) window = core::HostPages(piece_ + 2 * g);
         const uint64_t lo = (s + g - 1) / g * g, hi = (s + n) / g * g;
-        if (lo >= hi || (uintptr_t)(d + (lo - s)) % core::page_size()) {
-            read_aligned(file, s, d, n, window.data(), window.size(), "read queue");
-            return n;
+        if (lo < hi && (uintptr_t)(d + (lo - s)) % core::page_size() == 0) {
+            const size_t head = size_t(lo - s), body = size_t(hi - lo), tail = n - head - body;
+            if (head || tail) {
+                FileReader::Part parts[3];
+                size_t k = 0;
+                uint8_t* const last = window.data() + g;
+                if (head) parts[k++] = {window.data(), g};
+                parts[k++] = {d + head, body};
+                if (tail) parts[k++] = {last, g};
+                // The file's last granule may be cut short behind the tail.
+                if (file.read_parts(head ? lo - g : lo, parts, k) >= (head ? g : 0) + body + tail) {
+                    if (head) std::memcpy(d, window.data() + g - head, head);
+                    if (tail) std::memcpy(d + head + body, last, tail);
+                    return head + tail;
+                }
+            } else {
+                try {
+                    if (file.read(s, d, n) != n) throw std::runtime_error("read queue: short file read");
+                    return 0;
+                } catch (const MemoryRefused&) {
+                }
+            }
         }
-        const size_t head = size_t(lo - s), body = size_t(hi - lo), tail = n - head - body;
-        size_t copied = head + tail;
-        if (head) read_aligned(file, s, d, head, window.data(), window.size(), "read queue");
-        try {
-            if (file.read(lo, d + head, body) != body) throw std::runtime_error("read queue: short file read");
-        } catch (const MemoryRefused&) {
-            read_aligned(file, lo, d + head, body, window.data(), window.size(), "read queue");
-            copied = n;
-        }
-        if (tail) read_aligned(file, hi, d + head + body, tail, window.data(), window.size(), "read queue");
-        return copied;
+        // Out of step with its pages, refused by its memory or cut short: whole through the window, whose read says what is wrong with the file.
+        read_aligned(file, s, d, n, window.data(), window.size(), "read queue");
+        return n;
     }
     void work() {
         core::HostPages window;

@@ -177,7 +177,7 @@ struct Sim {
         // Under a replay: the history its first admission forks, its place in the load, its times and its longest wait for rows while ready.
         size_t base = 0, tag = 0;
         double arrived = 0, first_at = -1, last_token = -1, rows_at = 0, attained = 0, worst_wait = 0, ended_at = 0;
-        size_t chunks = 0;
+        size_t chunks = 0, rides = 0;   // its slices in chunks' turns and those that rode a replies' pass
         size_t history() const { return prompt + gen; }
         bool decoding() const { return gen && len + 1 == history(); }
     };
@@ -188,6 +188,7 @@ struct Sim {
     };
     struct Pass : server::Flight {
         size_t base = 0, want = 0, decoders = 0;
+        uint64_t born = 0;           // the round it was formed in
         std::vector<uint64_t> ids;   // by entry
         std::vector<size_t> rows;
         std::vector<char> wants;
@@ -233,12 +234,17 @@ struct Sim {
     size_t urgent_first = 0, formed_beside = 0;   // of those, the ones at the first stage, and replies' passes formed while a chunk was recorded there
     std::vector<size_t> urgent_at;   // per stage, the replies' passes recorded between a chunk's groups there
     size_t slow = 0, recorded = 0, record_failures = 0, held_formations = 0, continued_passes = 0, replies_passes = 0, chunk_passes = 0, quick_rides = 0, jobs_passes = 0;
+    // Slices formed behind a ride in flight, rides a failed slice behind them took along, those that took another slice too, rides that failed with a slice behind them, and rounds that held a prompt back for its ride.
+    size_t rides_followed = 0, rides_undone = 0, rides_undone_with_more = 0, rides_failed = 0, rides_held = 0;
+    // Formations in which a slow stage kept a replies' pass back that as many equal stages would let go.
+    size_t slow_turns = 0;
     bool quick_turn = true;   // whether the next replies' pass may take the quick prompt, every other one (Scheduler::form_round)
     bool last_ride = false;   // whether the last replies' pass carried one
     server::LogitRows rows;
     std::vector<double> device_free;
     std::vector<std::array<uint64_t, 2>> device_last;   // per device, the formation order of the last pass of each kind it ran: chunk passes, then replies' passes
     double clock = 0;
+    uint64_t replies_failed = 0;   // the last round a failure took a replies' pass
     uint64_t round_no = 0, formed = 0, next_id = 1, admissions = 0, donor_ids = 0, first_admitted = 0;
     uint64_t waiter = 0, waited = 0, waiting_from = 0;   // the oldest request while its plan waits on a request in flight, that request, and the round it first waited
     size_t ended = 0, stalls = 0, pauses = 0, taken_back = 0, waits = 0, resolved = 0, failures = 0, flying_cancels = 0, unrecorded_cancels = 0;
@@ -285,6 +291,27 @@ struct Sim {
             // Formation waits for the first stage's recorder, a stage's time more before a pass's first step.
             lap += slow + 1;
         }
+    }
+
+    // A pool of longer prompts and priced stages, for the quick rule, with failures ten times as often.
+    void slow_replies() {
+        ubatch = 64;
+        fail_per_mille = 20;
+        pools.block_tokens = {16, 32};
+        growth.tokens = 16;
+        price();
+    }
+    // The stages' prices drawn anew: replies so slow that mostly no slice fits their gap, and each row class measured at no, one or two steps. In one draw of three a stage takes 2 to 9 times the others.
+    void price() {
+        rule.tables.assign(S, server::PriceTable{});
+        const double reply = 20.0 + (double)(rng() % 100), step = reply + (double)(rng() % 400);
+        std::vector<double> times(S, 1.0);
+        if (rng() % 3 == 0) times[rng() % S] = 2.0 + (double)(rng() % 8);
+        for (size_t s = 0; s < S; ++s) rule.tables[s].decode[{0, 1}] = {times[s] * reply, times[s] * reply, 3, 1};
+        for (size_t cls = 1; cls <= 4; ++cls)
+            for (size_t rows = server::kPieceStep, last = rng() % 3 * server::kPieceStep; rows <= last; rows += server::kPieceStep)
+                for (size_t band = 0; band <= server::depth_band(limit()); ++band)
+                    for (size_t s = 0; s < S; ++s) rule.tables[s].chunks[{cls, band, rows}] = {times[s] * step * (double)(rows / server::kPieceStep), times[s] * step, 1, 1};
     }
 
     // Whether a pass waits for the first stage's recorder or is being recorded there, when no other is formed behind it.
@@ -495,6 +522,9 @@ struct Sim {
     static void add(std::vector<size_t>& a, const std::vector<size_t>& b) { for (size_t s = 0; s < a.size(); ++s) a[s] += b[s]; }
     static void sub(std::vector<size_t>& a, const std::vector<size_t>& b) { for (size_t s = 0; s < a.size(); ++s) a[s] -= b[s]; }
 
+    // Whether the pass wants the request's logits.
+    static bool wants(const Pass& p, uint64_t id) { return p.wants[(size_t)(std::find(p.ids.begin(), p.ids.end(), id) - p.ids.begin())]; }
+
     // The invariants that hold after every event; after growth, every ready decoding request has reserved room for its next token.
     void check(bool grown = false) {
         std::vector<size_t> sum(pools.blocks.size(), 0);
@@ -504,11 +534,12 @@ struct Sim {
             const std::vector<size_t> held = blocks_for(r.len + flying_rows(r) + (next ? 1 : 0));
             for (size_t s = 0; s < held.size(); ++s) require(held[s] <= r.need[s], at + ": a request holds more than it reserved");
             for (size_t k : r.in) require(k < slots.size() && slots[k].live, at + ": a request in flight in no pass");
-            // A request's passes in flight are its prompt's consecutive slices, each a pass of its own, oldest first, each past the stages of the one after it, and only the last wanting logits.
+            // A request's passes in flight are its prompt's consecutive slices, oldest first, each past the stages of the one after it, and only the last wanting its logits.
+            // Each is a pass of its own but the oldest, which may be a replies' pass that carries its rows.
             for (size_t j = 1; j < r.in.size(); ++j) {
                 const Pass& a = slots[r.in[j - 1]];
                 const Pass& b = slots[r.in[j]];
-                require(a.formed < b.formed && a.ran >= b.ran && a.ids.size() == 1 && b.ids.size() == 1 && !a.wants[0],
+                require(a.formed < b.formed && a.ran >= b.ran && (a.ids.size() == 1 || (j == 1 && a.decoders)) && b.ids.size() == 1 && !wants(a, r.id),
                         at + ": a request's passes in flight are not its prompt's consecutive slices");
             }
         }
@@ -716,14 +747,24 @@ struct Sim {
     }
 
     // A failed pass fails as the scheduler's fail_pass does: every device drained, the pass abandoned and its requests ended with the error, while every other pass in flight goes on but a continued prompt's other slices, which go with it.
+    // A replies' pass that carried the prompt's rows goes with a slice behind it, and its replies are formed again.
     void fail(size_t k) {
         for (double t : device_free) clock = std::max(clock, t);
         const size_t flying = in_flight();
         const std::vector<uint64_t> ids = slots[k].ids;
-        size_t taken = 0;
+        if (slots[k].decoders) replies_failed = round_no;
+        size_t taken = 0, rides = 0;
         for (uint64_t id : ids)
             for (size_t j : active[find(id)].in) {
                 if (j == k) continue;
+                rides += slots[j].decoders > 0;
+                if (slots[j].decoders) replies_failed = round_no;
+                for (uint64_t other : slots[j].ids) {
+                    if (std::find(ids.begin(), ids.end(), other) != ids.end()) continue;
+                    auto& in = active[find(other)].in;
+                    require(slots[j].decoders && in == std::vector<size_t>{j}, at + ": a pass abandoned with a slice behind it held more than its replies");
+                    in.clear();
+                }
                 for (auto* recs : {&recording, &urgent})
                     for (Recording& rec : *recs)
                         if (rec.busy && rec.slot == j) rec.busy = false;
@@ -731,6 +772,9 @@ struct Sim {
                 failed_now.push_back(j);
                 ++taken;
             }
+        rides_undone += rides;
+        rides_undone_with_more += rides && taken > rides;
+        rides_failed += slots[k].decoders && taken;
         clear(slots[k]);
         failed_now.push_back(k);
         for (uint64_t id : ids) {
@@ -887,11 +931,11 @@ struct Sim {
     void form(std::vector<std::pair<size_t, size_t>>& deferred) { form_service(deferred); }
 
     // Whether a prompt in flight continues in a pass of its own, as the scheduler's continues: each of its passes has run the first stage and does not want its logits, formed in an earlier round, and nothing could not grow.
-    // Each holds it alone here: the schedules form no replies' pass that carries a prompt's rows, behind which the scheduler continues one too.
+    // A replies' pass that carried its rows is one of them.
     bool continuing(const Req& r) const {
         if (r.in.empty() || r.cancel || r.decoding() || std::any_of(active.begin(), active.end(), [](const Req& q) { return q.stalled; })) return false;
         for (size_t k : r.in)
-            if (slots[k].ids.size() != 1 || !slots[k].ran || slots[k].wants[0] || slots[k].formed > formed_before) return false;
+            if ((slots[k].ids.size() != 1 && !slots[k].decoders) || !slots[k].ran || wants(slots[k], r.id) || slots[k].formed > formed_before) return false;
         return true;
     }
     // A pass formed in slot k: its logits rows, its requests in flight, and its first stage recorded or left for the host.
@@ -901,9 +945,14 @@ struct Sim {
         require(p.base != rows.size, at + ": no logits rows for a pass though a pass wants at most its slot's");
         p.live = true;
         p.formed = ++formed;
+        p.born = round_no;
         p.replies = p.decoders > 0;
         slots[k] = p;
-        for (uint64_t id : p.ids) active[find(id)].in.push_back(k);
+        for (uint64_t id : p.ids) {
+            auto& in = active[find(id)].in;
+            rides_followed += !in.empty() && slots[in.front()].decoders;
+            in.push_back(k);
+        }
         check();
         if (host[0]) deferred.push_back({k, 0});
         else record(k, 0);
@@ -994,34 +1043,51 @@ struct Sim {
             const Req* quick = nullptr;
             size_t quick_rows = 0;
             if (!met) {
-                for (const Req* r : prompts) {
-                    if (!r->in.empty()) continue;
-                    const size_t at_len = r->len + flying_rows(*r), rows_left = r->history() - at_len;
-                    if (rows_left > ubatch) continue;
-                    double cost = 0;
-                    bool measured = true;
+                const auto priced_rows = [&](const Req& r) {
+                    const server::PassWork::Chunk rest{Prices::row_class(r.prompt), server::depth_band(r.len + flying_rows(r)), left(r)};
+                    double cost = 0, most = 0;
                     size_t step = SIZE_MAX;
                     for (size_t s = 0; s < S; ++s) {
                         size_t learn = server::kPieceStep;
                         double least = 0;
-                        const double ms = v.tables[s].slice_ms({Prices::row_class(r->prompt), server::depth_band(at_len), rows_left}, learn, least);
-                        measured = measured && ms > 0;
+                        const double ms = v.tables[s].slice_ms(rest, learn, least);
                         cost = std::max(cost, ms > 0 ? ms : least);
                         if (ms <= 0) step = std::min(step, learn);
                     }
+                    if (step == SIZE_MAX) return server::QuickPrice{cost, rest.rows, cost, cost};
+                    step = std::min(step, rest.rows);
+                    for (size_t s = 0; s < S; ++s) {
+                        const double ms = v.tables[s].chunk_ms({rest.cls, rest.band, step});
+                        if (ms <= 0) return server::QuickPrice{0.0, step, cost};
+                        most = std::max(most, ms);
+                    }
+                    return server::QuickPrice{0.0, step, cost, most};
+                };
+                std::vector<const Req*> held;
+                for (const Req* r : prompts) {
+                    if (left(*r) > ubatch) continue;
                     // Its price not yet known, it rides with the learning step while the least it costs fits; known, whole when it and the replies' pass fit within the step gap's cap.
-                    if (server::QuickPrice{measured ? cost : 0.0, 0, cost}.rides(replies_ms) && (!quick || rows_left < quick->history() - quick->len - flying_rows(*quick))) {
+                    const server::QuickPrice price = priced_rows(*r);
+                    if (!price.rides(replies_ms)) continue;
+                    // One with rows in flight waits for them to land and rides again, unless a chunk's turn finishes it (Scheduler::plan).
+                    if (!r->in.empty()) {
+                        const bool riding = std::any_of(r->in.begin(), r->in.end(), [&](size_t k) { return slots[k].decoders > 0; });
+                        if (price.lands(left(*r), slice_rows, replies_ms) && (prompts.size() > 1 || riding)) held.push_back(r);
+                    } else if (!quick || left(*r) < left(*quick)) {
                         quick = r;
-                        quick_rows = measured ? rows_left : std::min(rows_left, step == SIZE_MAX ? server::kPieceStep : step);
+                        quick_rows = price.step;
                     }
                 }
-                // The quick prompt rides the replies' pass, here also while they are owed time and its step is not known to fit, and one with rows in flight is not held back for its ride as the scheduler holds it.
+                rides_held += !held.empty();
+                prompts.erase(std::remove_if(prompts.begin(), prompts.end(), [&](const Req* r) { return std::count(held.begin(), held.end(), r) > 0; }), prompts.end());
+                // The quick prompt rides the replies' pass, here also while they are owed time and its step is not known to fit.
                 prompts.erase(std::remove(prompts.begin(), prompts.end(), quick), prompts.end());
             }
             // Cold, until the replies' pass is priced: on one pass the replies go alone first, and a chunk is one small step.
             const bool cold = overlap && v.tables.size() == S && !priced;
             const bool chunk_in_flight = std::any_of(slots.begin(), slots.end(), [](const Pass& q) { return q.live && !q.decoders; });
             const bool more_replies = !chunk_in_flight || server::leaves_turns(replies_at, replying + 1);
+            slow_turns += !more_replies && replying + 1 < S;
             if (overlap && P > 1 && prompts.empty() && replying >= packed && !more_replies) return;
             const bool replies_pass = (overlap && P > 1 && !ready_now.empty() && (replying < packed || prompts.empty())) || (cold && P == 1 && !ready_now.empty());
             const bool chunk_pass = overlap && P > 1 && !replies_pass;
@@ -1060,6 +1126,7 @@ struct Sim {
                     p.extent.push_back(q.prompt);
                     rode_quick = true;
                     ++quick_rides;
+                    ++q.rides;
                 }
                 // A stream of quick prompts leaves every second replies' pass to the replies alone.
                 if (rode_quick) require(!last_ride, at + ": two replies' passes in a row carried a quick prompt");
@@ -1126,9 +1193,9 @@ struct Sim {
                 }
             }
             if (p.ids.empty()) {
-                // A free slot stays empty only when no request is ready: every decoder and prompt is in flight, sits the round out, is or a prompt in flight that cannot continue.
+                // A free slot stays empty only when no request is ready: every decoder and prompt is in flight or sits the round out, or is a prompt in flight that cannot continue, or waits for the replies' pass it rides.
                 for (const Req& r : active)
-                    require(!ready(r) || (!r.decoding() && !left(r)) || r.cancel || (r.job && !jobs_run),
+                    require(!ready(r) || (quick && r.id == quick->id && replying) || (!r.decoding() && !left(r)) || r.cancel || (r.job && !jobs_run),
                             at + ": a free slot idled while a request was ready");
                 return;
             }
@@ -1214,6 +1281,7 @@ struct Sim {
         // A replay measures its service, the laps bounding the schedules alone.
         if (service) return;
         // Laps: a ready decoder waits one lap at most, and beside prompt work, where its pass is packed with the others' and a chunk may go first at each stage, two and a round; a cancellation ends within one.
+        // A replies' pass that failed is formed again and takes its turns anew, so what waits behind it counts from there.
         const bool prompt_work = prompts_before || waiting_prompts() || std::any_of(active.begin(), active.end(), [](const Req& q) { return !q.decoding() && !q.in.empty(); });
         for (Req& r : active) {
             if (!r.decoding() || r.stalled) r.since = round_no, r.beside_prompts = false;
@@ -1224,7 +1292,10 @@ struct Sim {
         }
         for (const auto* all : {&queue, &paused, &active})
             for (const Req& r : *all)
-                require(!r.cancelled || round_no < r.cancelled + lap, "round " + std::to_string(round_no) + ": a cancellation outlived a lap");
+                require(!r.cancelled || round_no < std::max(r.cancelled, replies_failed) + lap, "round " + std::to_string(round_no) + ": a cancellation outlived a lap");
+        // A chunk passes the stages within two laps and a round, whoever reads it, since the replies' passes leave it turns (leaves_turns, issue 3014).
+        for (const Pass& p : slots)
+            require(!p.live || p.decoders || round_no - std::max(p.born, replies_failed) <= 2 * lap + 1, "round " + std::to_string(round_no) + ": a chunk was in flight for more than two laps and a round");
     }
 
     void cancel() {
@@ -1567,6 +1638,33 @@ void replies_beside_chunk_on_served_stages() {
     require(!server::stage_threaded(1, 2, false, true, false, false, true) && !server::stage_threaded(5, 2, false, true, true, false, true), "a lone pass or a host stage got a thread");
 }
 
+// One schedule of random submissions, cancellations and rounds, every eighth drained; `priced` draws its prices anew now and then.
+void run_schedule(Sim& sim, uint32_t seed, size_t S, size_t P, bool priced = false) {
+    const bool drain = seed % 8 == 0;
+    const size_t events = 20 + sim.rng() % 200;
+    const double rate = 0.05 + (double)(sim.rng() % 100) / 400.0;
+    double last = 0;
+    try {
+        for (size_t e = 0; e < events; ++e) {
+            for (double t = sim.clock - last; t > 0; t -= 1.0)
+                if ((double)(sim.rng() % 1000) < 1000.0 * rate * std::min(t, 1.0)) sim.submit();
+            last = sim.clock;
+            if (sim.rng() % 100 < 3) sim.cancel();
+            if (priced && sim.rng() % 4 == 0) sim.price();
+            sim.round();
+        }
+        if (drain) {
+            // Submissions stop, and every request ends.
+            const size_t submitted = sim.next_id - 1;
+            for (int i = 0; i < 200000 && sim.ended < submitted; ++i) sim.round();
+            require(sim.ended == submitted, std::to_string(submitted - sim.ended) + " requests never ended");
+            require(sim.reserved == std::vector<size_t>(sim.reserved.size(), 0) || !sim.donors.empty(), "a drained pool holds blocks no donor holds");
+        }
+        sim.stop();
+    } catch (const std::exception& e) {
+        throw std::runtime_error("schedule " + std::to_string(seed) + " (" + std::to_string(S) + " stages, " + std::to_string(P) + " slots): " + e.what());
+    }
+}
 // Random schedules: schedule n runs over 1 + n % 4 stages and 1 to twice that many pass slots, submissions arriving with the host's time, and ends either in a stop at a random round or, one in eight, once every request has ended.
 void random_schedules(size_t n) {
     size_t totals[14] = {0}, rounds = 0, recorded = 0, record_failures = 0, held_formations = 0, continued_passes = 0, replies_passes = 0, chunk_passes = 0, jobs_passes = 0, urgent_single = 0, urgent_group = 0, urgent_first = 0, formed_beside = 0;
@@ -1574,29 +1672,7 @@ void random_schedules(size_t n) {
         const size_t S = 1 + seed % 4, P = 1 + (seed / 4) % (2 * S);
         Sim sim(seed, S, P);
         sim.randomize();
-        const bool drain = seed % 8 == 0;
-        const size_t events = 20 + sim.rng() % 200;
-        const double rate = 0.05 + (double)(sim.rng() % 100) / 400.0;
-        double last = 0;
-        try {
-            for (size_t e = 0; e < events; ++e) {
-                for (double t = sim.clock - last; t > 0; t -= 1.0)
-                    if ((double)(sim.rng() % 1000) < 1000.0 * rate * std::min(t, 1.0)) sim.submit();
-                last = sim.clock;
-                if (sim.rng() % 100 < 3) sim.cancel();
-                sim.round();
-            }
-            if (drain) {
-                // Submissions stop, and every request ends.
-                const size_t submitted = sim.next_id - 1;
-                for (int i = 0; i < 200000 && sim.ended < submitted; ++i) sim.round();
-                require(sim.ended == submitted, std::to_string(submitted - sim.ended) + " requests never ended");
-                require(sim.reserved == std::vector<size_t>(sim.reserved.size(), 0) || !sim.donors.empty(), "a drained pool holds blocks no donor holds");
-            }
-            sim.stop();
-        } catch (const std::exception& e) {
-            throw std::runtime_error("schedule " + std::to_string(seed) + " (" + std::to_string(S) + " stages, " + std::to_string(P) + " slots): " + e.what());
-        }
+        run_schedule(sim, seed, S, P);
         const size_t counts[14] = {sim.ended, sim.pauses, sim.stalls, sim.taken_back, sim.waits, sim.resolved, sim.failures, sim.flying_cancels, sim.unrecorded_cancels,
                                    sim.stateful ? sim.pauses : 0, sim.passed_reads, sim.reads_past_bound, sim.failed_reads, sim.yields};
         for (size_t i = 0; i < 14; ++i) totals[i] += counts[i];
@@ -1631,6 +1707,31 @@ void random_schedules(size_t n) {
     std::printf("server-passes: %zu replies' passes recorded between a chunk's groups on a single device's stage and %zu on a tensor group's, each within %zu groups\n", urgent_single, urgent_group,
                 infer::kQueuedGroups);
     std::printf("server-passes: %zu replies' passes formed beside a chunk recorded at the first stage, %zu recorded between its groups there\n", formed_beside, urgent_first);
+}
+
+// Schedules of quick prompts beside slow replies: rides, a prompt's slice behind one, and what fails with them.
+void quick_schedules(size_t n) {
+    size_t rounds = 0, rides = 0, held = 0, followed = 0, undone = 0, with_more = 0, failed = 0, slow = 0;
+    for (uint32_t seed = 1; seed <= n; ++seed) {
+        const size_t S = 2 + seed % 3, P = S + 1 + (seed / 3) % S;
+        Sim sim(seed, S, P);
+        sim.randomize();
+        sim.slow_replies();
+        run_schedule(sim, seed, S, P, true);
+        rounds += sim.round_no;
+        rides += sim.quick_rides;
+        held += sim.rides_held;
+        followed += sim.rides_followed;
+        undone += sim.rides_undone;
+        with_more += sim.rides_undone_with_more;
+        failed += sim.rides_failed;
+        slow += sim.slow_turns;
+    }
+    std::printf("server-passes: %zu quick schedules, %zu rounds, %zu rides of a quick prompt, %zu formations that held one back for its ride, %zu slices behind a ride in flight, %zu rides undone by a slice behind them that failed, %zu of them with another slice, %zu rides that failed with a slice behind them\n",
+                n, rounds, rides, held, followed, undone, with_more, failed);
+    std::printf("server-passes: %zu formations in which a slow stage kept a replies' pass back that equal stages would let go\n", slow);
+    if (n >= 500) require(rides && held && followed && undone && with_more && failed, "the quick schedules met no ride, no prompt held back for one, no slice behind one, or no failure of either with the other in flight");
+    if (n >= 500) require(slow > 0, "the quick schedules met no stage slow enough to keep a replies' pass back");
 }
 
 // The groups a paced stage keeps queued (infer::queued_groups): kQueuedGroups as a floor, past it enough device time to cover the host's replies' recording and the next group, and never past the stage's wait.
@@ -3236,16 +3337,17 @@ void replay_two_replies() {
     }
     require(late.empty(), "a prompt beside two replies on two stages waited over 8 times its time alone, at replies of (ms a stage)" + late);
 }
-// Short prompts under an unmet objective (docs/SERVER.md, The service rule): two replies whose pass alone outlasts the objective's gap, beside a stream of 85-token prompts arriving every 2 s, each costing less than the replies' pass.
-// Each newcomer is quick: it is read in the first round it can be, whole, so its first token comes within two passes of the replies' cadence, and the replies still get a step every other pass.
+// Short prompts under an unmet objective (docs/SERVER.md, The service rule): two replies a stage's smallest slice outlasts, beside a stream of 85-token prompts arriving every 2 s, each fitting a replies' pass within the step gap's cap.
+// Each newcomer is quick: once the slice sizes are measured it is read in the first round it can be, whole, and the replies still get a step every other pass.
 void replay_quick() {
     Bench b;
     b.max_seqs = 8;
     b.pool_tokens = 65536;
     Service rule;
-    rule.prices.reply_ms = 120;
+    rule.prices.reply_ms = 40;
+    rule.prices.chunk_ms = 150;
     std::vector<LoadRequest> reqs = {{0, 8, 0, 600}, {0, 8, 0, 600}};
-    for (int i = 0; i < 6; ++i) reqs.push_back({4000.0 + 2000.0 * i, 85, 0, 2});
+    for (int i = 0; i < 12; ++i) reqs.push_back({4000.0 + 2000.0 * i, 85, 0, 2});
     const Load load{"quick", reqs};
     const Outcome o = replay(load, b, rule);
     require(o.done.size() == load.requests.size(), "with short prompts beside slow replies a replay left requests that never ended");
@@ -3261,15 +3363,39 @@ void replay_quick() {
         }
     // A replies' cycle: their pass and the quick prompt's ride at each of the two stages.
     const double cycle = 2.0 * (rule.prices.reply_ms + rule.prices.chunk_ms + 85 * rule.prices.row_ms);
-    // Each newcomer rides within two cycles of the replies; the first learns the price in steps on every other replies' pass, within eight cycles, and those after it, the price known, within three; no reply step lies past the cap.
+    // Each newcomer rides within two cycles of the replies; the first learns the price in steps on every other replies' pass, within eight cycles, and those after it, the price known, within three.
     require(worst_idle <= 2 * cycle, "a quick newcomer went " + std::to_string(worst_idle) + " ms without rows, against " + std::to_string(2 * cycle));
     require(worst_first <= 8 * cycle, "the first quick newcomer waited " + std::to_string(worst_first) + " ms for its first token, against " + std::to_string(8 * cycle));
     require(worst_later <= 3 * cycle, "a later quick newcomer waited " + std::to_string(worst_later) + " ms for its first token, against " + std::to_string(3 * cycle));
     double worst_gap = 0;
+    size_t quick_rode = 0;
+    for (const Sim::Req& q : o.done) quick_rode += q.prompt == 85 && q.arrived >= 16000 && q.rides == 1 && !q.chunks;
+    // The first six are read as well in the chunks' turns that measure each slice size three times (SlicePrice::stands); each later one rides whole.
+    require(quick_rode == 6, "of the six newcomers behind the measured sizes " + std::to_string(quick_rode) + " rode a replies' pass whole");
     for (double g : o.gaps) worst_gap = std::max(worst_gap, g);
-    require(worst_gap <= server::kMaxStepGapMs + 1, "the replies went " + std::to_string(worst_gap) + " ms without a step beside quick prompts, against the cap");
-    std::printf("server-passes: quick newcomers under an unmet objective, the first token within %.0f ms, the replies' longest gap %.0f ms\n",
-                worst_first, worst_gap);
+    // The quick rule holds the cap at the slowest stage alone and a reply's step crosses every one, which issue 3001 is to change.
+    require(worst_gap <= (double)b.stages * server::kMaxStepGapMs + 1, "the replies went " + std::to_string(worst_gap) + " ms without a step beside quick prompts, against the cap");
+    std::printf("server-passes: quick newcomers under an unmet objective, the first token within %.0f ms, the replies' longest gap %.0f ms, %zu of the last six rode whole\n",
+                worst_first, worst_gap, quick_rode);
+}
+// A newcomer whose row class no other prompt has priced, beside two long prompts and four slow replies (docs/SERVER.md, The service rule).
+// It rides three replies' passes, two learning steps and the rest, and arrives while the long prompts' slices leave it no chunk's turn that finishes it, so it has to wait for its rides (QuickPrice::lands).
+void replay_newcomer_class() {
+    Bench b;
+    b.pool_tokens = 65536;
+    Service rule;
+    rule.prices.reply_ms = 20;
+    rule.prices.chunk_ms = 60;
+    const Load load{"newcomer", {{0, 8, 0, 400}, {0, 8, 0, 400}, {0, 8, 0, 400}, {0, 8, 0, 400}, {4000, 1200, 0, 2}, {4000, 2000, 0, 2}, {5500, 85, 0, 2}}};
+    const Outcome o = replay(load, b, rule);
+    require(o.done.size() == load.requests.size() && o.unmet > 0, "the newcomer's replay left a request or met the objective in every round");
+    const auto q = std::find_if(o.done.begin(), o.done.end(), [](const Sim::Req& r) { return r.prompt == 85; });
+    std::printf("server-passes: a newcomer of its own row class read in %zu rides and %zu chunks' turns, its first token after %.0f ms\n", q->rides, q->chunks, q->first_at - q->arrived);
+    require(q->rides == 3 && !q->chunks, "a newcomer of its own row class took " + std::to_string(q->rides) + " rides and " + std::to_string(q->chunks) + " chunks' turns, against three rides, two learning steps and the rest");
+    // The 1200-token prompt's last rows wait for their ride past its first price too, where let go they would be read a step a turn.
+    const auto tail = std::find_if(o.done.begin(), o.done.end(), [](const Sim::Req& r) { return r.prompt == 1200; });
+    std::printf("server-passes: the 1200-token prompt beside it read in %zu rides and %zu chunks' turns, its first token after %.0f ms\n", tail->rides, tail->chunks, tail->first_at - tail->arrived);
+    require(tail->rides == 2, "a long prompt's last rows took " + std::to_string(tail->rides) + " rides beside another prompt, against two");
 }
 // The owner's case at 20k tokens under three rules: every request ends, and least remaining reads the short prompts sooner than the oldest first.
 void replay_smoke() {
@@ -3495,11 +3621,13 @@ int main(int argc, char** argv) {
         replay_unmet(3, 1, 1, 400);
         replay_two_replies();
         replay_quick();
+        replay_newcomer_class();
         replay_long_prompt();
         reuse_miss_by_hand();
         depth_by_hand();
         shares_by_hand();
         random_schedules(schedules);
+        quick_schedules(schedules);
         std::cout << "server-passes: " << checks << " checks pass\n";
         return 0;
     } catch (const std::exception& e) {

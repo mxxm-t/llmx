@@ -692,13 +692,13 @@ bool drafts_flag(int argc, char** argv, int& i, const std::string& a, std::strin
     return false;
 }
 
-// The history a prompt's command holds, which the fit budgets in place of the context (PlacementRequest::histories): the text's tokens, raw or in the chat template, encoded into `ids`, and `more` after them.
+// The history a prompt's command holds, which the fit budgets in place of the context (infer::LoadHistory): the text's tokens, raw or in the chat template, encoded into `ids`, and `more` after them.
 // An image prompt has none, since its tokens are known only once its encoder reads it, so its fit budgets the whole context.
-std::function<size_t(const infer::LoadedModel&)> prompt_history(const std::string& prompt, bool as_chat, bool images, size_t more, std::vector<uint32_t>& ids) {
+std::function<infer::LoadHistory(const infer::LoadedModel&)> prompt_history(const std::string& prompt, bool as_chat, bool images, size_t more, std::vector<uint32_t>& ids) {
     if (images) return {};
     return [&prompt, as_chat, more, &ids](const infer::LoadedModel& l) {
         ids = as_chat ? chat_ids(l.chat, *l.tok, prompt) : l.tok->encode(prompt);
-        return ids.size() + more;
+        return infer::LoadHistory{ids.size() + more, &ids};
     };
 }
 

@@ -349,7 +349,7 @@ public:
         drain_prefetch();
         std::lock_guard<std::mutex> lk(readers_->store_m);
         const size_t slots = std::min(rows_, store_slots_within(bytes, row_bytes_));
-        readers_->store = slots ? std::make_unique<Store>(slots, row_bytes_) : nullptr;
+        readers_->store = slots ? std::make_unique<Store>(slots, row_bytes_, slots == rows_) : nullptr;
         readers_->has_store.store(slots != 0, std::memory_order_release);
         readers_->all = false;
         readers_->whole_rows.store(nullptr, std::memory_order_release);
@@ -372,7 +372,13 @@ public:
     bool can_prefetch() const {
         return readers_->has_store.load(std::memory_order_acquire) && !readers_->whole_rows.load(std::memory_order_acquire);
     }
-    // Advisory background read of `ids` into the hot-row store, superseding any earlier prefetch and yielding to foreground start() reads.
+    // The most rows one prefetch reads, 0 without a hot-row store.
+    size_t prefetch_most() const {
+        std::lock_guard<std::mutex> lk(readers_->store_m);
+        return readers_->store ? readers_->store->ahead() : 0;
+    }
+    // Advisory background read of `ids` into the hot-row store, yielding to foreground start() reads.
+    // It supersedes the earlier prefetch, except one that has not ended and reads all of `ids` too, which goes on alone, so a prompt's slices leave its load's read standing.
     void prefetch(const uint32_t* ids, size_t count) const {
         if (!count || !ids || !can_prefetch()) return;
         std::vector<uint32_t> unique;
@@ -382,8 +388,12 @@ public:
         if (unique.empty()) return;
         std::sort(unique.begin(), unique.end());
         unique.erase(std::unique(unique.begin(), unique.end()), unique.end());
+        const size_t most = prefetch_most();
         {
             std::lock_guard<std::mutex> lk(readers_->prefetch_m);
+            const std::vector<uint32_t>& standing = readers_->prefetch_pending ? readers_->prefetch_ids : readers_->prefetch_now;
+            // A read of more rows than one prefetch takes leaves some of them out.
+            if (standing.size() <= most && std::includes(standing.begin(), standing.end(), unique.begin(), unique.end())) return;
             readers_->prefetch_ids = std::move(unique);
             readers_->prefetch_pending = true;
             readers_->prefetch_active.store(true, std::memory_order_release);
@@ -411,6 +421,7 @@ public:
         {
             std::lock_guard<std::mutex> lk(readers_->prefetch_m);
             readers_->prefetch_ids.clear();
+            readers_->prefetch_now.clear();
             readers_->prefetch_pending = false;
             readers_->prefetch_gen.fetch_add(1, std::memory_order_release);
         }
@@ -776,8 +787,9 @@ private:
     public:
         static constexpr size_t npos = SIZE_MAX;
 
-        Store(size_t slots, size_t row_bytes)
-            : slots_(slots), row_bytes_(row_bytes), arena_(core::HostPages::reserved(backend::size_mul(slots, row_bytes))),
+        // `whole`: the slots are the whole table's rows, so none is ever given up.
+        Store(size_t slots, size_t row_bytes, bool whole)
+            : slots_(slots), row_bytes_(row_bytes), whole_(whole), arena_(core::HostPages::reserved(backend::size_mul(slots, row_bytes))),
               ids_(core::HostPages::reserved(backend::size_mul(slots, sizeof(uint32_t)))), refs_(core::HostPages::reserved(slots)),
               index_(index_size(std::min(slots, kCommitSlots)), kEmpty), shift_(64 - log2(index_.size())) {}
 
@@ -789,6 +801,8 @@ private:
             return n;
         }
         size_t slots() const { return slots_; }
+        // The most rows one prefetch reads: half the store, so it keeps the rows it holds of the reads before it, and no bound where it gives none up.
+        size_t ahead() const { return whole_ ? SIZE_MAX : std::max<size_t>(1, slots_ / 2); }
         // The host bytes it takes so far: its index and the rows written, since pages given ahead of them take no memory yet.
         size_t taken() const { return used_ * (row_bytes_ + sizeof(uint32_t) + 1) + index_.size() * sizeof(uint64_t); }
 
@@ -885,7 +899,9 @@ private:
             index_[gap] = kEmpty;
         }
 
-        size_t slots_, row_bytes_, used_ = 0, committed_ = 0, hand_ = 0;
+        size_t slots_, row_bytes_;
+        bool whole_;
+        size_t used_ = 0, committed_ = 0, hand_ = 0;
         core::HostPages arena_, ids_, refs_;
         std::vector<uint64_t> index_;
         unsigned shift_;
@@ -943,7 +959,7 @@ private:
         bool prefetch_stop = false;
         bool prefetch_pending = false;
         bool prefetch_busy = false;
-        std::vector<uint32_t> prefetch_ids;
+        std::vector<uint32_t> prefetch_ids, prefetch_now;   // the rows asked for, and those the worker reads until it ends or is cancelled
         std::thread prefetch_thread;
     };
 
@@ -983,6 +999,7 @@ private:
         {
             std::lock_guard<std::mutex> lk(readers_->prefetch_m);
             readers_->prefetch_ids.clear();
+            readers_->prefetch_now.clear();
             readers_->prefetch_pending = false;
             readers_->prefetch_gen.fetch_add(1, std::memory_order_release);
         }
@@ -1002,11 +1019,12 @@ private:
             {
                 std::unique_lock<std::mutex> lk(readers->prefetch_m);
                 readers->prefetch_busy = false;
+                readers->prefetch_now.clear();
                 readers->prefetch_active.store(false, std::memory_order_release);
                 readers->prefetch_cv.notify_all();
                 readers->prefetch_cv.wait(lk, [&] { return readers->prefetch_stop || readers->prefetch_pending; });
                 if (readers->prefetch_stop) return;
-                ids = std::move(readers->prefetch_ids);
+                ids = readers->prefetch_now = std::move(readers->prefetch_ids);
                 readers->prefetch_pending = false;
                 readers->prefetch_busy = true;
                 readers->prefetch_active.store(true, std::memory_order_release);
@@ -1018,7 +1036,7 @@ private:
                     std::lock_guard<std::mutex> lk(readers->store_m);
                     Store* store = readers->store.get();
                     if (!store || readers->whole_rows.load(std::memory_order_acquire)) continue;
-                    const size_t cap = std::max<size_t>(1, store->slots() / 2);
+                    const size_t cap = store->ahead();
                     miss.reserve(std::min(ids.size(), cap));
                     for (uint32_t id : ids) {
                         if (miss.size() >= cap) break;

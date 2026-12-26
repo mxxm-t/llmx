@@ -1002,6 +1002,12 @@ inline void Model::prefetch_rows(size_t count, const backend::StateView* views, 
     }
 }
 
+inline size_t Model::lookups_ahead(size_t count) const {
+    for (size_t l = 0; l < plan_.layers.size(); ++l)
+        if (const WeightRows* src = ahead_source(l)) count = std::min(count, src->prefetch_most() / std::max<size_t>(1, plan_.layers[l].lookup->rows));
+    return count;
+}
+
 inline void Model::cancel_lookup_prefetch() const {
     const size_t L = plan_.layers.size();
     for (size_t l = 0; l < L; ++l) {

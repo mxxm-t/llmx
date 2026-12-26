@@ -200,7 +200,7 @@ inline int cmd_bench_model(const std::string& path, const std::string& text, con
     std::unique_ptr<infer::LoadedModel> loaded;
     const auto history_budget = [&](const infer::LoadedModel& l) {
         if (from_text) take_text(l);
-        return reach();
+        return infer::LoadHistory{reach()};   // its passes are timed after a warm-up, which reads the rows
     };
     Open open;
     open.progress = bool(status);

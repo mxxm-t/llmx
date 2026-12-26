@@ -282,6 +282,24 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Open, on main too (issue 2893):** `ExpertStage` gives the first guess after a load ticket 0, so the zeros of its staging buffers could go over that guess (read, not seen in a run); this change does not widen it, and PR 2278 replaces the stage.
 - **Gotchas:** a block that copies must read the ticket in the exchange before its pair, or a failed ticket beside fresh words copies; `land` refuses a piece in any pinned allocation other than its word's, since only registered memory is in the table it asks.
 
+### A command's first lookup rows are read beside the weights (issue 2420, branch wip/r97duo22-first-rows)
+- **Goal:** the prompt of `generate` waits for no lookup row its load could have read.
+- **Done:** `load_model`'s `history` names the prompt, and the load asks for its rows of a table in a file once the model is built, as many tokens' as one prefetch takes ([load](src/inference-load.md)); `llmx-qwen4exp-model-test` holds it.
+- **Measured with one pass's rows alone, the first form (probe build on main d5bc91430 with the Windows tensor groups of PR 2401 in both arms, two R9700s, Windows, ROCm, Qwen4-35B-A3B Q8_0, 2005-token prompt, median of 3, prompt time without a load hold):**
+
+  | layout | before | after |
+  |---|---|---|
+  | layer split | 1102 ms (1819 tok/s) | 1040 ms (1928 tok/s) |
+  | tensor width 2, probe only | 1016 ms (1973 tok/s) | 881 ms (2276 tok/s) |
+
+  The reply is level: 84.3 and 85.4 tok/s, 112.1 and 110.8.
+  The layer split's wait for rows stayed, 190 and 199 ms with a load hold: over several stages a pass takes 512 tokens by default (`prompt_rows_most` is 0 there), so 1493 of the 2005 tokens' rows were still read in the prompt, while width 2 takes them all in one pass.
+- **Measured with the whole prompt's rows (probe with prints in both arms, the same model, layer split and prompt, 5 runs an arm, the file mostly in the system's cache, equal text):** prompt 924 ms (919 to 962) without early rows, 905 ms (903 to 906) with them, 2170 and 2215 tok/s; the host's wait for rows 78 ms and 0; reply 82.2 and 82.7 tok/s.
+- **Measured with the model's files out of the system's cache (2026-12-25, the same cards, model, layer split and prompt, main e0b9b4593 -> this change, median of 3 starts an arm in turn, equal text):** prompt 963 -> 912 ms (2082 -> 2198 tok/s), start to first token 15175 -> 15177 ms.
+- **Left:** the landing gates.
+- **Gotchas:** with the table in host memory the early reads made the first token some 1 s later on one card, so they are asked for a table in a file alone. A server gains nothing, as its load has no prompt.
+  A prompt that starts before the load's read has ended leaves it to end: a `prefetch` whose rows an unfinished one reads too no longer replaces it (`weight-rows`).
+
 ### DeepSeek offload: what the tree has left (2026-12-22, on main with the tree)
 
 - **Goal:** DeepSeek-V4.1-Flash and other mixtures larger than their cards run fast from host memory and disk on any machine, prompt and reply alike ([MoE offload](MOE-OFFLOAD.md)).

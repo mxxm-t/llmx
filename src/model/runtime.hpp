@@ -1935,6 +1935,8 @@ public:
     void begin_pass(ExecContext& ctx, size_t slot, const BatchEntry* entries, size_t n_entries, size_t logits_base, bool replies = false);
     void prefetch_lookups(const uint32_t* tokens, size_t count, const uint32_t* prev = nullptr, size_t prev_count = 0) const;
     void cancel_lookup_prefetch() const;
+    // The first of `count` tokens whose rows of every lookup table one prefetch_lookups reads.
+    size_t lookups_ahead(size_t count) const;
     void run_pass_stage(ExecContext& ctx, size_t slot, size_t s, const std::function<void()>& before_undo = {});
     void prepare_pass_stage(ExecContext& ctx, size_t slot, size_t s);
     bool record_pass_stage(ExecContext& ctx, size_t slot, size_t s, size_t layers = 0);

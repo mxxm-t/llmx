@@ -17,6 +17,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - A long prompt under `--expert-cache` borrows expert slots only while it runs, so replies keep more experts on the card ([MoE offload](docs/MOE-OFFLOAD.md)).
 - `generate --verbose` shows where each card's time went in the prompt and the reply ([model runtime](docs/src/model-runtime.md)).
 - A model's lookup rows are read from its file in the order its layers need them ([lookup rows](docs/src/model-weight_rows.md)).
+- `generate` reads the lookup rows of its prompt while the weights load ([load](docs/src/inference-load.md)).
 - DeepSeek-V4.1 with `--expert-cache` keeps more experts on the card beside its prompt rows ([MoE offload](docs/MOE-OFFLOAD.md)).
 - Experts on disk are read ahead of their step from a forecast, prompt and reply ([MoE offload](docs/MOE-OFFLOAD.md#expert-homes)).
 - `--route-head PATH` adds a trained forecast of the experts to read ahead ([CLI](docs/CLI.md#route-head---route-head-path)).

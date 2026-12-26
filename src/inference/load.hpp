@@ -542,7 +542,8 @@ inline void warn_few_homes(const Model& model) {
 // Finish a header-only load after its architecture has read the metadata.
 inline std::unique_ptr<LoadedModel> load_weights(std::unique_ptr<LoadedModel> loaded, ModelWeights weights,
                                                 std::vector<backend::BackendPtr> backends, const PlacementRequest& request,
-                                                const ModelOptions& options, const LoadReport& report, LoadMode mode, bool directory) {
+                                                const ModelOptions& options, const LoadReport& report, LoadMode mode, bool directory,
+                                                const std::vector<uint32_t>* prompt = nullptr) {
     gguf::GGUFModel& file = loaded->file;
     loaded->times.mode = mode;
     std::vector<size_t> every(file.tensors.size());
@@ -798,6 +799,8 @@ inline std::unique_ptr<LoadedModel> load_weights(std::unique_ptr<LoadedModel> lo
         if (report) report({"allocate"});
     };
     if (!placement && report) report({"fit"});
+    // Whether a table is read from its file, asked before the build takes the plan; one held in host memory is read whole beside the weights.
+    const bool from_file = placement && std::find(placement->lookups.begin(), placement->lookups.end(), LookupStorage::file) != placement->lookups.end();
     PlacedModel placed = placement ? build_fitted(weights, std::move(*placement), request, adopt, allocating)
                                    : place_model(weights, std::move(backends), request, options, adopt, allocating, experts_from_file, host_room);
     // The host's composites are made side by side on as many threads as the host computes on, largest first, before any weight is streamed.
@@ -821,6 +824,8 @@ inline std::unique_ptr<LoadedModel> load_weights(std::unique_ptr<LoadedModel> lo
     loaded->checkpoint_kv_tokens = placed.checkpoint_kv_tokens;
     loaded->kv_kept_context = placed.kv_kept_context;
     loaded->model = std::move(placed.model);
+    // The prompt's lookup rows are read beside the weights, so none of its passes waits for them (docs/src/inference-load.md).
+    if (prompt && from_file) loaded->model->prefetch_lookups(prompt->data(), loaded->model->lookups_ahead(prompt->size()));
     warn_few_homes(*loaded->model);
     if (const auto join = loaded->model->parts_join()) loaded->chat.flat = chat::FlatParts{join->first, loaded->tok->vocab.at(join->second)};
     if (const auto& kept = loaded->model->literal_text()) loaded->chat.literal = std::make_shared<const chat::LiteralText>(chat::LiteralText{loaded->tok->specials, *kept});
@@ -1041,12 +1046,18 @@ inline void take_route_profile(PlacementRequest& placing, const gguf::GGUFModel&
     }
 }
 
+// The one history a command holds: the tokens the fit budgets (PlacementRequest::histories), and the prompt it begins with, where the command has it before the load.
+struct LoadHistory {
+    size_t tokens = 0;
+    const std::vector<uint32_t>* prompt = nullptr;   // the caller's, kept until the load returns
+};
+
 // Read a GGUF file or a Hugging Face directory (inference/directory.hpp) and its optional paired drafter, then load its weights through the shared placement and I/O path.
-// `history`, where given, is the tokens of the one history the caller holds, read through the tokenizer before the fit, which budgets it (PlacementRequest::histories).
+// `history`, where given, is asked through the tokenizer before the fit.
 inline std::unique_ptr<LoadedModel> load_model(const std::string& path, std::vector<backend::BackendPtr> backends,
                                                const PlacementRequest& request, const ModelOptions& options = {},
                                                const LoadReport& report = {}, LoadMode mode = LoadMode{},
-                                               const std::string& drafter_file = {}, const std::function<size_t(const LoadedModel&)>& history = {}) {
+                                               const std::string& drafter_file = {}, const std::function<LoadHistory(const LoadedModel&)>& history = {}) {
     auto loaded = std::make_unique<LoadedModel>();
     if (report) report({"metadata"});
     const bool directory = is_model_directory(path);
@@ -1064,9 +1075,11 @@ inline std::unique_ptr<LoadedModel> load_model(const std::string& path, std::vec
     }
     loaded->tok.emplace(loaded->file);
     loaded->chat = chat::chat_format(loaded->file, *loaded->tok);
+    LoadHistory held;
     if (history) {
+        held = history(*loaded);
         placing.histories = std::max<size_t>(1, placing.decode_rows);
-        placing.history_tokens = history(*loaded);
+        placing.history_tokens = held.tokens;
     }
     ModelWeights weights = gguf_weights(loaded->file, request.rope);
     if (!directory) take_route_profile(placing, loaded->file, weights, path, backends);
@@ -1078,7 +1091,7 @@ inline std::unique_ptr<LoadedModel> load_model(const std::string& path, std::vec
     if (options.routes && !directory) loaded->routes = route_shape(loaded->file, plan_model(weights, placing.drafter));
     ModelOptions made = options;
     made.route_head = placing.head;
-    return detail::load_weights(std::move(loaded), std::move(weights), std::move(backends), placing, made, report, mode, directory);
+    return detail::load_weights(std::move(loaded), std::move(weights), std::move(backends), placing, made, report, mode, directory, held.prompt);
 }
 
 // What refuses `width` devices a tensor group over the device `specs` and `shares` layer shares (docs/TENSOR-SPLIT.md, section 4.6), empty where they form groups.
@@ -1110,7 +1123,7 @@ struct LoadShape {
     bool argmax_passes = false;   // passes take plain argmax draws, on at least the two rows of a decode run a pass ahead (Model::step_ahead)
     std::optional<size_t> host_budget;   // PlacementRequest::host_budget
     std::string drafter_file;   // a drafter file beside the model, load_model's
-    std::function<size_t(const LoadedModel&)> history;   // load_model's
+    std::function<LoadHistory(const LoadedModel&)> history;   // load_model's
 };
 
 // load_model with `request` and `options` given the rows, sequences, marks and drafter `shape` asks for.

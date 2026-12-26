@@ -3543,6 +3543,129 @@ void shared_drafts(const gguf::GGUFModel& weights, uint32_t vocab) {
     }
 }
 
+// A prompt's rows ride a reply's pass, and its next pass is formed and takes the first stage while the ride has yet to run the second (Model::begin_pass): every logits bit is that of the passes run one after another.
+// Abandoning the ride takes the pass behind it along, and abandoning that one alone and then the ride leaves both histories where the ride found them.
+void behind_ride(const gguf::GGUFModel& weights, uint32_t vocab) {
+    const std::vector<uint32_t> reply = prompt_of(51, 5, vocab), prompt = prompt_of(52, 32, vocab);
+    enum class Way { apart, behind, undo_ride, undo_last };
+    const auto run = [&](Way way) {
+        auto model = on(weights, [] { return cpus(2); })(8 * kBlock, 64);
+        infer::ExecContext ctx;
+        model->reserve_passes(ctx, 2, 64, 2);
+        infer::Sequence a = model->make_sequence(), b = model->make_sequence();
+        const auto stage = [&](size_t slot, size_t s) { model->run_pass_stage(ctx, slot, s); };
+        const infer::BatchEntry first{&a, reply.data(), 4, false};
+        model->begin_pass(ctx, 0, &first, 1, 0);
+        stage(0, 0), stage(0, 1);
+        model->end_pass(ctx, 0);
+        const std::vector<infer::BatchEntry> ride{{&a, &reply[4], 1, true}, {&b, prompt.data(), 16, false}};
+        const infer::BatchEntry last{&b, prompt.data() + 16, 16, true};
+        std::vector<float> rows;
+        const auto take = [&](size_t slot) {
+            const float* row = model->pass_logits(ctx, slot, 0);
+            rows.insert(rows.end(), row, row + vocab);
+            model->end_pass(ctx, slot);
+        };
+        model->begin_pass(ctx, 0, ride.data(), ride.size(), 0, true);
+        stage(0, 0);
+        if (way == Way::apart) stage(0, 1), take(0);
+        model->begin_pass(ctx, 1, &last, 1, 1);
+        stage(1, 0);
+        if (way == Way::undo_ride || way == Way::undo_last) {
+            if (way == Way::undo_last) require(model->abort_pass(ctx, 1).empty(), "behind a ride: the pass behind it took another along");
+            const std::vector<size_t> later = model->abort_pass(ctx, 0);
+            require(way == Way::undo_last ? later.empty() : later == std::vector<size_t>{1}, "behind a ride: the ride abandoned did not take the pass behind it along");
+            require(!a.in_flight() && !b.in_flight() && a.length() == 4 && b.length() == 0, "behind a ride: an abandoned ride left a history past where it found it");
+            return rows;
+        }
+        if (way == Way::behind) stage(0, 1);
+        stage(1, 1);
+        if (way == Way::behind) take(0);
+        take(1);
+        require(a.length() == 5 && b.length() == 32, "behind a ride: a history short of its rows");
+        return rows;
+    };
+    const std::vector<float> want = run(Way::apart), got = run(Way::behind);
+    require(want.size() == 2 * vocab && got.size() == want.size() && !std::memcmp(want.data(), got.data(), want.size() * sizeof(float)), "behind a ride: the logits differ from those of the passes run one after another");
+    run(Way::undo_ride);
+    run(Way::undo_last);
+    ++checks;
+}
+
+// A short newcomer's last 13 rows fail at the first stage in a pass of their own, as they do behind a ride in flight: the newcomer ends with the error, and the replies the ride carried and the long prompt give the ids they give alone.
+// Rows that ride instead do not fail, so it is asked six times at most until they went alone and took a ride in flight with them, one that ran its first stage and never retired.
+void failed_behind_ride(const gguf::GGUFModel& weights, uint32_t vocab) {
+    const bpe::Tokenizer tok(weights);
+    const size_t pool = 32 * kBlock;
+    Submitters seen;
+    struct Refuses : Slow {
+        std::atomic<size_t> refused{0}, rides{0};   // the last rows' passes, and those of the replies with the 32 rows before them
+        using Slow::Slow;
+        void embed(backend::Slice dst, backend::WeightView weight, size_t nin, size_t nrows, const uint32_t* ids, size_t n) override {
+            rides += !refused.load() && (n == 33 || n == 34);
+            if (n == 13) {
+                ++refused;
+                throw std::runtime_error("injected");
+            }
+            Slow::embed(dst, weight, nin, nrows, ids, n);
+        }
+    };
+    const std::vector<Req> others{{prompt_of(47, 4, vocab), 60}, {prompt_of(48, 4, vocab), 60}, {prompt_of(49, 1200, vocab), 2}};
+    const std::vector<Reply> want = alone(on(weights, [] { return cpus(1); }), tok, pool, others);
+    size_t refused = 0, undone = 0;
+    for (size_t round = 0; round < 6 && !undone; ++round) {
+        const auto first = std::make_shared<Refuses>(&seen, 70);
+        auto model = on(weights, [&] { return std::vector<backend::BackendPtr>{first, std::make_shared<Slow>(&seen, 70)}; })(pool, 512);
+        server::Scheduler sched(*model, tok, kSeqs, 64, 0);
+        // Priced as in short_newcomer.
+        sched.stage_ms = [](size_t, const server::PassWork& w) {
+            size_t rows = w.decode_rows;
+            for (const auto& c : w.chunks) rows += c.rows;
+            return 70.0 + 0.05 * (double)rows;
+        };
+        std::atomic<size_t> chunks{0};
+        size_t rides = 0;
+        sched.on_retire = [&](const server::Scheduler::Retired& t) {
+            bool replies = false, late = false;
+            for (size_t e = 0; e < t.requests.size(); ++e) {
+                chunks += t.requests[e]->prompt_tokens() == 1200 && t.from[e] < 1200;
+                replies = replies || (t.requests[e]->prompt_tokens() == 4 && t.from[e] >= 4);
+                late = late || (t.requests[e]->prompt_tokens() == 45 && t.rows[e] == 32);
+            }
+            rides += replies && late;
+        };
+        std::vector<std::shared_ptr<server::Request>> handles;
+        for (const Req& r : others) handles.push_back(sched.submit(r.prompt, params_of(r)));
+        std::thread runner([&] { sched.run(); });
+        std::vector<Reply> got;
+        std::string finish, error;
+        try {
+            for (const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(60); sched.stats().service.objective.unmet == 0 || chunks.load() < 4;) {
+                require(std::chrono::steady_clock::now() < until, "failed behind a ride: the long prompt read no four chunks");
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            }
+            const Req late{prompt_of(50, 45, vocab), 2};
+            const auto h = sched.submit(late.prompt, params_of(late));
+            collect(*h, true);
+            finish = h->finish(), error = h->error();
+            for (auto& o : handles) got.push_back(drain(*o));
+        } catch (...) {
+            sched.stop();
+            runner.join();
+            throw;
+        }
+        sched.stop();
+        runner.join();
+        refused = first->refused.load();
+        undone = refused ? first->rides.load() - rides : 0;
+        std::cout << "server-passes-cpu: a newcomer whose last rows fail in a pass of their own: ended with " << finish << ", " << refused << " refused, " << undone << " rides undone" << std::endl;
+        require(!refused || (finish == "error" && error == "injected"), "failed behind a ride: the newcomer ended with " + finish + " " + error);
+        for (size_t i = 0; i < want.size(); ++i) same(want[i], got[i], "failed behind a ride, request " + std::to_string(i));
+    }
+    require(undone > 0, "failed behind a ride: the newcomer's last rows never failed behind a replies' pass in flight that carried its rows");
+    ++checks;
+}
+
 // A newcomer under overload (docs/SERVER.md, The service rule): two slow replies leave the objective unmet, beside a long prompt just begun or read for some passes, and alone.
 // An 85-token prompt sent then is quick and rides the replies' pass, held by counts of passes rather than their times: a slower runner adds no pass between its rides, since the objective only falls further short there.
 void short_newcomer(const gguf::GGUFModel& weights, uint32_t vocab) {
@@ -3564,15 +3687,16 @@ void short_newcomer(const gguf::GGUFModel& weights, uint32_t vocab) {
         for (size_t i = 0; i < 2; ++i) v.push_back(std::make_shared<Wide>(&seen, 70));
         return v;
     });
-    const Req a{prompt_of(47, 4, vocab), 120}, b{prompt_of(48, 4, vocab), 120}, late{prompt_of(50, 85, vocab), 2};
+    const Req a{prompt_of(47, 4, vocab), 120}, b{prompt_of(48, 4, vocab), 120};
     // Beside the long prompt and alone, where a slot no prompt is due for goes to the replies and must still take the quick prompt.
-    // Beside one read for some passes the replies are owed time in every round, and a slice of a step is measured.
+    // Beside one read for some passes the replies are owed time in every round and a slice of a step is measured; 48 tokens leave one such slice after the learning step of 32, which the next chunk's turn finishes.
     struct Case {
-        size_t rows, passes;   // the long prompt's, and its passes retired before the newcomer arrives
+        size_t rows, passes, newcomer;   // the long prompt's, its passes retired before the newcomer arrives, and the newcomer's rows
     };
-    for (const Case c : {Case{1500, 0}, Case{1200, 4}, Case{0, 0}}) {
+    for (const Case c : {Case{1500, 0, 85}, Case{1200, 4, 85}, Case{1200, 4, 48}, Case{0, 0, 85}}) {
+        const Req late{prompt_of(50, c.newcomer, vocab), 2};
         const bool beside = c.rows > 0;
-        const std::string where = !beside ? " alone" : c.passes ? " beside a long prompt under way" : " beside a long prompt";
+        const std::string where = std::string(!beside ? " alone" : c.passes ? " beside a long prompt under way" : " beside a long prompt") + (c.newcomer < 85 ? ", of 48 rows," : "");
         const Req slow{prompt_of(49, std::max<size_t>(c.rows, 1), vocab), 2};
         auto model = (beside ? split : wide)(pool, ubatch);
         server::Scheduler sched(*model, tok, kSeqs, 64, 0);
@@ -3586,7 +3710,8 @@ void short_newcomer(const gguf::GGUFModel& weights, uint32_t vocab) {
         // The scheduler thread counts retired passes, and once the newcomer is sent, the replies' passes without its rows before its first rows and between its rides, and its rides; the newcomer is the only prompt of its length.
         std::atomic<size_t> retired{0}, long_passes{0};
         std::atomic<bool> sent{false};
-        size_t misses = 0, before = 0, between = 0, rides = 0;
+        size_t misses = 0, before = 0, between = 0, rides = 0, tail = 0;   // tail: the rows of its last pass
+        std::vector<std::pair<size_t, bool>> turns;   // the long prompt's chunk passes and, true, the newcomer's passes, by formation
         bool rode = false, read = false, long_read = false;
         // Between two steps of a reply until the long prompt is read, the most other passes that retired and the long prompt's slice furthest past its bound, counted, since a slower runner stretches times.
         // Only the newcomer's rides can be priced within the chunk budget, and which follows the machine, so the layout gives a step or at most twice the largest of them.
@@ -3621,12 +3746,20 @@ void short_newcomer(const gguf::GGUFModel& weights, uint32_t vocab) {
                     }
                     stepped[t.requests[e]] = {};
                 }
+            const auto prompt_in = [&](size_t length) {
+                for (size_t e = 0; e < t.requests.size(); ++e)
+                    if (t.requests[e]->prompt_tokens() == length && t.from[e] < length) return true;
+                return false;
+            };
+            if (prompt_in(late.prompt.size())) turns.push_back({t.formed, true});
+            else if (prompt_in(slow.prompt.size())) turns.push_back({t.formed, false});
             if (!sent.load() || read) return;
             bool replies = false, carried = false;
             for (size_t e = 0; e < t.requests.size(); ++e) {
                 replies = replies || (t.requests[e]->prompt_tokens() == 4 && t.from[e] >= 4);
                 if (t.requests[e]->prompt_tokens() != late.prompt.size()) continue;
                 carried = true;
+                tail = t.rows[e];
                 read = t.from[e] + t.rows[e] == late.prompt.size();
             }
             if (carried) {
@@ -3663,7 +3796,14 @@ void short_newcomer(const gguf::GGUFModel& weights, uint32_t vocab) {
         require(read, "a short newcomer under an unmet objective" + where + " never read its prompt");
         require(before <= slots + 2, "a short newcomer under an unmet objective" + where + " waited " + std::to_string(before) + " replies' passes for its first rows, against the passes in flight and two more");
         require(between <= slots, "a short newcomer under an unmet objective" + where + " missed " + std::to_string(between) + " replies' passes in a row between its rides, against the passes in flight");
-        require(rides <= most_rides, "a short newcomer under an unmet objective" + where + " took " + std::to_string(rides) + " passes to read 85 rows, against " + std::to_string(most_rides) + ", the learning steps and the rest");
+        require(rides <= most_rides, "a short newcomer under an unmet objective" + where + " took " + std::to_string(rides) + " passes to read its rows, against " + std::to_string(most_rides) + ", the learning steps and the rest");
+        // The long prompt's chunks formed between the newcomer's last two passes.
+        std::sort(turns.begin(), turns.end());
+        while (!turns.empty() && !turns.back().second) turns.pop_back();
+        size_t ahead = 0;
+        require(c.newcomer == 85 || (rides > 1 && tail == 16), "a short newcomer" + where + " read its last " + std::to_string(tail) + " rows in pass " + std::to_string(rides) + ", where a ride should leave 16");
+        while (ahead + 1 < turns.size() && !turns[turns.size() - 2 - ahead].second) ++ahead;
+        require(c.newcomer == 85 || ahead == 0, "a short newcomer under an unmet objective" + where + " let " + std::to_string(ahead) + " chunks of the long prompt go ahead of its last 16 rows, which a chunk's turn finishes");
         std::cout << "server-passes-cpu: a quick newcomer" << where << ": at most " << most_passes << " other passes and " << most_rows << " rows of the long prompt a pass between two steps of a reply, against " << at_bound << std::endl;
         // Between two steps of a reply, the passes in flight beside its own, none holding more of the long prompt than the chunk search gives it beside an unmet objective, never the ubatch or the cut it reads alone.
         require(most_passes <= slots - 1, "a reply saw " + std::to_string(most_passes) + " other passes retire between two steps beside a quick newcomer" + where + ", against the passes in flight beside its own");
@@ -4561,8 +4701,12 @@ int main() {
         made_and_destroyed(served(kSplit));
         begins("equal_replies");
         equal_replies(served(kSplit), (uint32_t)kSplit.vocab);
+        begins("behind_ride");
+        behind_ride(served(kSplit), (uint32_t)kSplit.vocab);
         begins("short_newcomer");
         short_newcomer(served(kSplit), (uint32_t)kSplit.vocab);
+        begins("failed_behind_ride");
+        failed_behind_ride(served(kSplit), (uint32_t)kSplit.vocab);
         begins("prompt_queue_bounded");
         prompt_queue_bounded(served(kSplit), (uint32_t)kSplit.vocab);
         begins("prompt_rows_named");

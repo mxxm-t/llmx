@@ -5503,16 +5503,28 @@ void passes_continue() {
         refused([&] { m.begin_pass(ctx, 1, &chunk[1], 1, 0); }, "a continuation beside a pass that wants the sequence's logits");
         m.abort_pass(ctx, 0);
 
-        // Nor does a slice whose pass holds another sequence, which abandoning a later slice would otherwise take with it.
-        infer::BatchEntry head{&q, ids.data(), 2, false};
-        head.extent = ids.size();
-        const infer::BatchEntry shared[2] = {head, {&other, &lone, 1, false}};
+        // A slice whose pass holds another sequence, as a prompt's rows ride a reply's, takes one under the same rules.
+        // Abandoning the later slice leaves the shared pass in flight, and abandoning that one takes the later slice with it.
+        infer::BatchEntry head{&q, ids.data(), 2, false}, after{&q, ids.data() + 2, 2, false};
+        head.extent = after.extent = ids.size();
+        infer::BatchEntry shared[2] = {head, {&other, &lone, 1, false}};
+        m.begin_pass(ctx, 0, shared, 2, 0);
+        refused([&] { m.begin_pass(ctx, 1, &after, 1, 0); }, "a slice begun before the shared pass before it ran its first stage");
+        m.run_pass_stage(ctx, 0, 0);
+        m.begin_pass(ctx, 1, &after, 1, 0);
+        m.run_pass_stage(ctx, 1, 0);
+        refused([&] { m.run_pass_stage(ctx, 1, 1); }, "a slice's stage run before the shared pass before it ran that stage");
+        require(m.abort_pass(ctx, 1).empty() && ctx.passes[0].in_flight && q.in_flight() && other.in_flight() && q.length() == 2 && other.length() == 1, "abandoning a slice behind a shared pass changed that pass");
+        m.begin_pass(ctx, 1, &after, 1, 0);
+        m.run_pass_stage(ctx, 1, 0);
+        require(m.abort_pass(ctx, 0) == std::vector<size_t>{1} && !q.in_flight() && !other.in_flight() && !q.length() && !other.length(), "abandoning a shared pass did not take the slice behind it along or left a history");
+        shared[0].want_logits = true;
         m.begin_pass(ctx, 0, shared, 2, 0);
         m.run_pass_stage(ctx, 0, 0);
-        refused([&] { m.begin_pass(ctx, 1, &chunk[1], 1, 0); }, "a continuation of a slice whose pass holds another sequence");
+        refused([&] { m.begin_pass(ctx, 1, &after, 1, 0); }, "a continuation beside a shared pass that wants the sequence's logits");
         require(!ctx.passes[1].in_flight && q.length() == 2 && other.length() == 1, "a refused continuation changed a sequence or took a slot");
         m.abort_pass(ctx, 0);
-        m.reset(other);
+        ++checked;
 
         // A failure at the last stage on the second slice: that slice gone, the later ones refused at their next stage and abandoned, the history back where the first found it.
         m.reset(q);

@@ -724,6 +724,7 @@ public:
 
     // A pass as it retires, for a test that replays the passes in their order through Model::forward: each entry's request, the history it found, its rows, its extent and whether it wanted logits, and a copy of each wanting row in entry order.
     struct Retired {
+        size_t formed = 0;   // its place in the order the passes were formed in
         std::vector<const Request*> requests;
         std::vector<size_t> from, rows, extent;
         std::vector<char> want, every;
@@ -1034,6 +1035,7 @@ private:
         try {
             if (on_retire) {
                 Retired t;
+                t.formed = f.formed;
                 const std::vector<infer::BatchEntry>& entries = ctx_.passes[k].entries;
                 for (size_t e = 0; e < f.members.size(); ++e) {
                     t.requests.push_back(f.members[e].get());

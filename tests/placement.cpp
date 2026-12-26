@@ -24,6 +24,7 @@
 #include <thread>
 #include <vector>
 #include "cut_passes.hpp"
+#include "placed_file.hpp"
 #include "model/runtime.hpp"
 #include "model/place.hpp"
 #include "model/arch/registry.hpp"
@@ -1542,31 +1543,6 @@ struct SizedDevice : HostMemoryDevice {
     bool reads_in_place() const override { return !copying; }
     size_t memory_kept(size_t free) const override { return kept ? *kept : HostMemoryDevice::memory_kept(free); }
 };
-
-// The least room up to `most` whose plan `fits`, which holds from there on: a short fit waits seconds for the device's memory to settle, so each round asks 32 rooms at once, and a refused plan does not fit.
-template <class Fits>
-size_t least_room(size_t most, Fits fits) {
-    size_t lo = 1, hi = most;
-    while (lo < hi) {
-        const size_t step = std::max<size_t>(1, (hi - lo + 31) / 32);
-        std::vector<std::pair<size_t, std::future<bool>>> asked;
-        for (size_t room = lo; room < hi; room += step) asked.emplace_back(room, std::async(std::launch::async, [&fits, room] {
-                try {
-                    return bool(fits(room));
-                } catch (const std::runtime_error&) {
-                    return false;
-                }
-            }));
-        for (auto& [room, fit] : asked) {
-            if (fit.get()) {
-                hi = room;
-                break;
-            }
-            lo = room + 1;
-        }
-    }
-    return hi;
-}
 
 // A second wait of one load is skipped where no device has more free memory than the first ended at, and waits anew where one has.
 void settles_once() {
@@ -5486,33 +5462,6 @@ void slots_cut_without_kv() {
             ("a recurrent layer's device short at its fewest slots kept " + std::to_string(floor.slots) + " slots and " + std::to_string(floor.kv) + " of " + std::to_string(whole.kv) + " KV tokens").c_str());
     checked += 2;
 }
-
-// The tensors of `weights` one after another in a file of their own, for experts a model reads from their file (Backend::adopt_file); the file goes with this.
-struct WeightsFile {
-    std::filesystem::path path;
-    std::vector<uint64_t> at;   // each tensor's offset
-    std::shared_ptr<const format::FileReader> reader;
-    WeightsFile(const infer::ModelWeights& weights, const std::string& name)
-        : path(std::filesystem::temp_directory_path() / ("llmx-" + name + "-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".bin")) {
-        std::ofstream out(path, std::ios::binary | std::ios::trunc);
-        uint64_t end = 0;
-        for (const auto& t : weights.tensors) {
-            at.push_back(end), end += t.bytes;
-            out.write(reinterpret_cast<const char*>(t.data), std::streamsize(t.bytes));
-        }
-        out.close();
-        if (!out) throw std::runtime_error("cannot write " + path.string());
-        reader = std::make_shared<const format::FileReader>(path.u8string());
-    }
-    ~WeightsFile() {
-        reader.reset();
-        std::error_code ignored;
-        std::filesystem::remove(path, ignored);
-    }
-    backend::BufferPtr adopt(const infer::ModelWeights& weights, size_t tensor, backend::Backend& b) const {
-        return b.adopt_file(weights.tensors[tensor].data, weights.tensors[tensor].bytes, reader, at[tensor]);
-    }
-};
 
 // A build that a runtime runs short beside slots nobody asked for cuts them to no fewer than a token's picks a layer, keeps the fit's KV budget and builds again, for a generate request and an automatic budget alike.
 // Experts read from their file leave a held pass's rows in the slots, so a cut that leaves too few slots halves the rows too (fit_held_rows); experts in host memory leave the rows an arena, which the build counts.

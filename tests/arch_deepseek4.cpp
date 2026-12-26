@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <future>
 #include <iostream>
 #include <limits>
 #include <map>
@@ -35,6 +36,7 @@
 #include "model/runtime.hpp"
 #include "cut_passes.hpp"
 #include "loading_backend.hpp"
+#include "placed_file.hpp"
 #include "server_harness.hpp"
 #include "stepped_cache.hpp"
 
@@ -795,6 +797,175 @@ void positions() {
     bool refused = false;
     try { infer::place_model(w, device(half_room / 4), request, whole); } catch (const std::runtime_error& e) { refused = std::string(e.what()).rfind("placement: ", 0) == 0; }
     require(refused, "a device too small for one block not refused by the placement");
+}
+
+// A device that caches experts, guesses from BF16 routers alone where `guesses`, and counts what its device buffers take in units of 256 bytes.
+struct GuessCard : SteppedCache {
+    bool guesses = false;
+    size_t made = 0;
+    size_t mixer = kMixer;   // what a buffer of a layer's mixer rows takes, the largest a guess copies
+    static constexpr size_t kMixer = 4096;
+    size_t allocation_bytes(size_t bytes) const override { return bytes == kMixer ? mixer : (bytes + 255) / 256 * 256; }
+    size_t memory_kept(size_t) const override { return 0; }   // as a GPU, no share of its room, so a byte charged is a byte of room
+    bool takes_guess(const backend::ExpertAhead& a, size_t) override { return guesses && a.router.type == quant::GGML_TYPE_BF16; }
+    backend::BufferPtr alloc(size_t bytes, backend::Memory where) override {
+        if (where == backend::Memory::device) made += allocation_bytes(bytes);
+        return SteppedCache::alloc(bytes, where);
+    }
+};
+
+// The fork fixture over cards of given rooms, its experts read from a file and cached on the cards, the routers of the layers from `bf16` on in BF16 and those before in F32.
+struct GuessPlans {
+    const gguf::GGUFModel m;
+    const infer::ModelWeights w;
+    const WeightsFile file;
+    infer::ModelOptions options;
+    infer::PlacementRequest request;
+    static constexpr size_t kRoomy = size_t(1) << 26;
+    GuessPlans(const std::string& name, size_t bf16, std::vector<int> shares)
+        : m(fork([&](gguf::GGUFModel& f) {
+              for (auto& t : f.tensors)
+                  if (t.name.find("ffn_gate_inp.weight") != std::string::npos && size_t(std::stoul(t.name.substr(4))) >= bf16) t.type = quant::GGML_TYPE_BF16;
+          })),
+          w(infer::gguf_weights(m)), file(w, name) {
+        options.kv_tokens = 64;
+        for (size_t d = 0; d < shares.size(); ++d) request.names.push_back("card" + std::to_string(d));
+        request.shares = std::move(shares), request.ubatch = 8, request.cpu_moe = -1, request.expert_cache = size_t(1) << 50;
+        request.draft_rows = 1;   // no pass holds rows, which would take slots too
+    }
+    static std::vector<std::shared_ptr<GuessCard>> cards(const std::vector<size_t>& rooms, bool guesses) {
+        std::vector<std::shared_ptr<GuessCard>> out;
+        for (const size_t room : rooms) {
+            out.push_back(std::make_shared<GuessCard>());
+            out.back()->room = room, out.back()->guesses = guesses;
+        }
+        return out;
+    }
+    infer::Placement planned(const std::vector<size_t>& rooms, bool guesses, size_t mixer = GuessCard::kMixer) const {
+        const auto on = cards(rooms, guesses);
+        for (const auto& c : on) c->mixer = mixer;
+        return infer::plan_placement(w, {on.begin(), on.end()}, request, options, {}, true, size_t(1) << 40).placement;
+    }
+    // What each card makes as the load fills the slots, where the guesses' copies are made.
+    std::vector<size_t> filled(const std::vector<size_t>& rooms, size_t mixer = GuessCard::kMixer) const {
+        const auto on = cards(rooms, true);
+        for (const auto& c : on) c->mixer = mixer;
+        infer::PlacedModel placed = infer::place_model(w, {on.begin(), on.end()}, request, options, [&](size_t i, backend::Backend& b, const infer::shard::Held*) { return file.adopt(w, i, b); }, {}, true);
+        std::vector<size_t> made;
+        for (const auto& c : on) made.push_back(c->made);
+        placed.model->fill_homes(placed.model->home_stacks());
+        for (size_t d = 0; d < on.size(); ++d) made[d] = on[d]->made - made[d];
+        return made;
+    }
+    // The bytes a card copies of one layer: its router in BF16, its norm and bias, and of its mixer's rows the pre's, their bases and their scale.
+    static size_t layer_bytes() {
+        const size_t d = golden["dim"], hc = golden["hc_mult"], X = golden["n_routed_experts"];
+        size_t n = 0;
+        for (const size_t bytes : {d * X * sizeof(uint16_t), d * sizeof(float), X * sizeof(float), hc * hc * d * sizeof(float), hc * sizeof(float), sizeof(float)}) n += GuessCard().allocation_bytes(bytes);
+        return n;
+    }
+};
+
+// Whether each layer of `p` from `first` up to `end` has a slot for at least `n` experts.
+bool each_holds(const infer::Placement& p, size_t n, size_t first = 0, size_t end = SIZE_MAX) {
+    const std::vector<size_t>& s = p.expert_slots;
+    end = std::min(end, s.size());
+    return first < end && std::all_of(s.begin() + std::ptrdiff_t(first), s.begin() + std::ptrdiff_t(end), [&](size_t have) { return have >= n; });
+}
+
+// What a device copies of the coming layers on the next device, to guess their experts itself, comes off its slots byte for byte: the room its plan needs more than one of a device that guesses none is what the load allocates.
+void guesses_across_devices() {
+    const GuessPlans at("guesses-across", 0, {1, 1});
+    const size_t X = golden["n_routed_experts"], roomy = GuessPlans::kRoomy;
+    // The second device misses experts, so its layers read them through the tier and are guessed.
+    const size_t second = least_room(roomy, [&](size_t room) { return each_holds(at.planned({roomy, room}, false), 2); });
+    // Two slots a layer: a device with room for one beside the copies makes them, and one with less leaves those guesses to the host.
+    const auto least = [&](bool guesses, bool whole) {
+        return std::async(std::launch::async, [&, guesses, whole] {
+            return least_room(roomy, [&](size_t room) { return each_holds(at.planned({room, whole ? roomy : second}, guesses), whole ? X : 2); });
+        });
+    };
+    auto bare = least(false, false), beside = least(true, false), bare_whole = least(false, true), beside_whole = least(true, true);
+    const size_t first = beside.get(), charged = first - bare.get();
+    const infer::Placement p = at.planned({first, second}, true);
+    require(std::all_of(p.expert_slots.begin(), p.expert_slots.end(), [&](size_t n) { return n == 2 && n < X; }), "a layer at the least room holds other than two of its experts");
+    const size_t later = size_t(std::count(p.mixer_device.begin(), p.mixer_device.end(), p.mixer_device.back()));
+    require(later && later < p.mixer_device.size(), "the layers are not split over the two devices");
+    const std::vector<size_t> made = at.filled({first, second});
+    const size_t want = std::min(later, backend::ExpertTier::kAhead) * GuessPlans::layer_bytes();
+    require(made[0] == want, ("the first device copied " + std::to_string(made[0]) + " bytes of the next one's layers, not " + std::to_string(want)).c_str());
+    require(made[1] == 0, "the last device copied a layer to guess from");
+    require(charged == made[0], ("the placement charged " + std::to_string(charged) + " bytes for the " + std::to_string(made[0]) + " a device copies to guess the next one's layers").c_str());
+    // One slot a layer and no room beside them: the device copies nothing, and its plan stands.
+    const size_t tight = least_room(roomy, [&](size_t room) { return each_holds(at.planned({room, second}, false), 1); });
+    require(each_holds(at.planned({tight, second}, true), 1) && at.filled({tight, second})[0] == 0, "a device with no room beside its fewest slots copied what it guesses from");
+    // A device whose slots hold every expert has no tier to guess for.
+    require(beside_whole.get() == bare_whole.get(), "a device that holds every expert was charged for guesses");
+}
+
+// A device with room for every expert until a pass holds rows is charged for its copies only beside those rows, where the fewest slots may no longer fit: it then copies nothing, and its plan stands.
+void guesses_beside_held_rows() {
+    GuessPlans at("guesses-held", 0, {1, 1});
+    at.request.draft_rows = 0;
+    const size_t X = golden["n_routed_experts"], roomy = GuessPlans::kRoomy, hc = golden["hc_mult"];
+    require(hc * hc * golden["dim"] * sizeof(float) == GuessCard::kMixer, "a layer's mixer rows take other bytes than GuessCard prices");
+    const auto least = [&](size_t d, size_t n) {
+        return std::async(std::launch::async, [&, d, n] {
+            return least_room(roomy, [&](size_t room) { return each_holds(at.planned({d ? roomy : room, d ? room : roomy}, false), n, d ? 4 : 0, d ? 8 : 4); });
+        });
+    };
+    auto one = least(0, 1), whole = least(0, X), other = least(1, X);
+    // The second device misses an expert, so that passes hold rows.
+    const size_t first = whole.get(), fewest = one.get(), second = other.get() - 1, others = GuessPlans::layer_bytes() - GuessCard::kMixer;
+    require(first > fewest && (first - fewest) / backend::ExpertTier::kAhead > others, "the fixture's experts take less than the copies beside the mixer rows");
+    // The copies take the bytes between the first device's fewest slots and all of them, so any held row leaves too little for both.
+    const size_t mixer = (first - fewest) / backend::ExpertTier::kAhead - others;
+    const infer::Placement alone = at.planned({first, roomy}, true, mixer), p = at.planned({first, second}, true, mixer);
+    require(each_holds(alone, X) && !alone.held_rows, "the first device does not hold every expert while no pass holds rows");
+    require(p.held_rows > 0, "no pass holds rows");
+    require(!each_holds(p, X, 0, 4) && each_holds(p, 1), "the held rows leave the first device every expert, or a layer no slot");
+    require(at.filled({first, second}, mixer)[0] == 0, "a device with no room for its copies beside the held rows and its fewest slots made them");
+    // With copies of their own size the same rooms and rows leave both, so it is the room that stops them above.
+    require(at.planned({first, second}, true).held_rows > 0 && at.filled({first, second})[0] > 0, "a device with room for its copies beside the held rows made none");
+}
+
+// A guess passes the layers whose every expert has a slot, so a device may copy layers of the device after the next: what the load copies stays inside what the placement charged, whichever layers the slots make whole.
+// The middle device's routers are BF16 as the others' or F32, which these devices do not guess from, and it holds all of its two layers' experts or all of one's.
+void guesses_past_whole_layers() {
+    const size_t X = golden["n_routed_experts"], roomy = GuessPlans::kRoomy, one = GuessPlans::layer_bytes();
+    const auto check = [&](size_t bf16, bool both) {
+        const std::string what = std::string(bf16 ? "F32" : "BF16") + " routers and " + (both ? "two whole layers" : "one whole layer") + " between";
+        const GuessPlans at("guesses-past-" + std::to_string(bf16) + (both ? "-two" : "-one"), bf16, {1, 1, 2});
+        // Each device's room is found with the others roomy, since the shares fix the layers and a device's slots come from its own room.
+        const auto least = [&](size_t d, bool guesses, auto fits) {
+            return std::async(std::launch::async, [&, d, guesses, fits] {
+                return least_room(roomy, [&](size_t room) {
+                    std::vector<size_t> rooms(3, roomy);
+                    rooms[d] = room;
+                    return fits(at.planned(rooms, guesses));
+                });
+            });
+        };
+        const auto two = [](size_t from, size_t end) { return [=](const infer::Placement& p) { return each_holds(p, 2, from, end); }; };
+        auto bare = least(0, false, two(0, 2)), beside = least(0, true, two(0, 2)), third = least(2, true, two(4, 8));
+        const size_t middle = both ? roomy : least(1, true, [&](const infer::Placement& p) { return each_holds(p, X, 2, 3) || each_holds(p, X, 3, 4); }).get();
+        const size_t first = beside.get(), charged = first - bare.get(), last = third.get();
+        const infer::Placement p = at.planned({first, middle, last}, true);
+        require(p.mixer_device == std::vector<int>({1, 1, 2, 2, 3, 3, 3, 3}), "the layers are not split two, two and four: " + what);
+        const auto whole = [&](size_t l) { return p.expert_slots[l] >= X; };
+        require(size_t(std::count_if(p.expert_slots.begin(), p.expert_slots.end(), [&](size_t n) { return n >= X; })) == (both ? 2u : 1u) && (whole(2) || whole(3)), "other layers are whole than wanted: " + what);
+        const std::vector<size_t> made = at.filled({first, middle, last});
+        size_t copies = 0;
+        for (const size_t to : backend::ExpertTier::covered(1, p.expert_slots.size(), [&](size_t l) { return !whole(l); })) copies += to >= bf16;
+        require(made[0] == copies * one, "the first device copied " + std::to_string(made[0]) + " bytes, not " + std::to_string(copies) + " layers of " + std::to_string(one) + ": " + what);
+        require(made[0] <= charged, "the placement charged " + std::to_string(charged) + " bytes for the " + std::to_string(made[0]) + " the first device copies: " + what);
+        require(charged == backend::ExpertTier::kAhead * one, "the placement charged " + std::to_string(charged) + " bytes, not the four costliest layers: " + what);
+        require(made[2] == 0, "the last device copied a layer to guess from: " + what);
+    };
+    std::vector<std::future<void>> runs;
+    for (const size_t bf16 : {0, 4})
+        for (const bool both : {true, false}) runs.push_back(std::async(std::launch::async, check, bf16, both));
+    for (auto& r : runs) r.get();
 }
 
 // A device that caches experts and allocates in units of 1000 bytes, so a slot stack's bytes are rarely whole units.
@@ -4931,6 +5102,9 @@ int main(int argc, char** argv) {
             footprint();
             positions();
             expert_cache_room();
+            guesses_across_devices();
+            guesses_past_whole_layers();
+            guesses_beside_held_rows();
             norm_product();
             position_tables();
             named();

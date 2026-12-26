@@ -757,7 +757,7 @@ inline void VulkanBackend::routed_call(const std::vector<const Projection*>& liv
     const bool narrow = integer && (per_expert == SIZE_MAX || entries <= per_expert * touched);
     // MXFP4's float tile has a 16-column build whose outputs are the 64-column build's bits, for calls whose entries average one of its runs an expert or less.
     const bool float_narrow = tile && !integer && !matrix && entries <= kNarrowCols * touched &&
-                              float_tile_kernel(false, dtype, type, dev_->f16_inputs, true) == K_MATMUL_TILE_MXFP4_NARROW;
+                              float_tile_kernel(false, dtype, type, dev_->f16_inputs, true) != float_tile_kernel(false, dtype, type, dev_->f16_inputs);
     const RowPlan plan = row_plan(type, nin, dtype);
     const int grouped = tile ? 0 : grouped_variant(plan, (entries + touched - 1) / touched);
     const size_t chunk = matrix ? 128 : narrow || float_narrow ? kNarrowCols : tile ? 64 : build_cols(plan.kernel, grouped);

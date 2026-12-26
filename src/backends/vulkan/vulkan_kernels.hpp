@@ -318,6 +318,7 @@ namespace {
     X(K_MATMUL_TILE_MXFP4, "matmul_tile_mxfp4", kSpvMatmulTileMxfp4, sizeof(kSpvMatmulTileMxfp4), 6, nullptr, nullptr, 0, kPreserve32 | kSpecial64, 0) \
     X(K_MATMUL_TILE_MXFP4_TALL, "matmul_tile_mxfp4_tall", kSpvMatmulTileMxfp4, sizeof(kSpvMatmulTileMxfp4), 6, nullptr, nullptr, 0, kPreserve32 | kSpecial64, 0) \
     X(K_MATMUL_TILE_MXFP4_NARROW, "matmul_tile_mxfp4_narrow", kSpvMatmulTileMxfp4Narrow, sizeof(kSpvMatmulTileMxfp4Narrow), 6, nullptr, nullptr, 0, kPreserve32 | kSpecial64, 0) \
+    X(K_MATMUL_TILE_MXFP4_NARROW_BF16, "matmul_tile_mxfp4_narrow_bf16", kSpvMatmulTileMxfp4NarrowBf16, sizeof(kSpvMatmulTileMxfp4NarrowBf16), 6, nullptr, nullptr, 0, kPreserve32 | kSpecial64, 0) \
     X(K_MATMUL_TILE_MXFP4_BF16, "matmul_tile_mxfp4_bf16", kSpvMatmulTileMxfp4Bf16, sizeof(kSpvMatmulTileMxfp4Bf16), 6, nullptr, nullptr, 0, kPreserve32 | kSpecial64, 0) \
     X(K_MATMUL_TILE_MXFP4_BF16_TALL, "matmul_tile_mxfp4_bf16_tall", kSpvMatmulTileMxfp4Bf16, sizeof(kSpvMatmulTileMxfp4Bf16), 6, nullptr, nullptr, 0, kPreserve32 | kSpecial64, 0) \
     X(K_MATMUL_REDUCE_MXFP4, "matmul_reduce_mxfp4", kSpvMatmulReduceMxfp4, sizeof(kSpvMatmulReduceMxfp4), 2, kMatmulReduceCounts, nullptr, 0, kPreserve32 | kSpecial64, 0) \
@@ -577,10 +578,10 @@ inline bool wide_tile_fits(const DeviceCaps& caps, size_t rows, size_t columns) 
     const size_t tiles = (rows + kWideTile - 1) / kWideTile * ((columns + kWideTile - 1) / kWideTile);
     return rows >= kWideTile && columns >= kWideTile && tiles >= caps.compute_units;
 }
-// `narrow` asks for the 16-column build where the type has one (MXFP4 outside BF16), for routed calls whose experts hold few entries.
+// `narrow` asks for the 16-column build where the type has one (MXFP4), for routed calls whose experts hold few entries.
 inline KernelId float_tile_kernel(bool tall, Dtype dtype, uint32_t type, bool f16_inputs, bool narrow = false) {
     const WeightKernels& format = *weight_kernels(type);
-    if (narrow && type == quant::GGML_TYPE_MXFP4 && dtype != Dtype::bf16) return K_MATMUL_TILE_MXFP4_NARROW;
+    if (narrow && type == quant::GGML_TYPE_MXFP4) return dtype == Dtype::bf16 ? K_MATMUL_TILE_MXFP4_NARROW_BF16 : K_MATMUL_TILE_MXFP4_NARROW;
     if (type == quant::GGML_TYPE_NVFP4 && dtype == Dtype::f16 && f16_inputs)
         return tall ? K_MATMUL_TILE_NVFP4_F16_TALL : K_MATMUL_TILE_NVFP4_F16;
     // F8_E4M3 has no 8-bit form, so int8 takes its 16-bit inputs (docs/PRECISION.md).
@@ -663,7 +664,7 @@ inline bool is_tile_kernel(KernelId id) {
     if (low_bits_tile_type(id) != UINT32_MAX) return true;
     if (is_nvfp4_tile(id) || is_fp8_tile(id)) return true;
     if (id == K_MATMUL_TILE_Q8MX || id == K_MATMUL_TILE_Q8MX_TALL) return true;
-    if (id == K_MATMUL_TILE_MXFP4 || id == K_MATMUL_TILE_MXFP4_TALL || id == K_MATMUL_TILE_MXFP4_NARROW ||
+    if (id == K_MATMUL_TILE_MXFP4 || id == K_MATMUL_TILE_MXFP4_TALL || id == K_MATMUL_TILE_MXFP4_NARROW || id == K_MATMUL_TILE_MXFP4_NARROW_BF16 ||
         id == K_MATMUL_TILE_MXFP4_BF16 || id == K_MATMUL_TILE_MXFP4_BF16_TALL) return true;
     switch (id) {
     case K_MATMUL_TILE_WF32: case K_MATMUL_TILE_WF32_TALL:

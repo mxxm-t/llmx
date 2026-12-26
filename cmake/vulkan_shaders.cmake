@@ -364,6 +364,7 @@ set(LLMX_VK_MODULES
     embed_mxfp4=embed=LLMX_MXFP4
     matmul_tile_mxfp4=matmul_tile=LLMX_MXFP4+LLMX_PRESERVE_F32
     matmul_tile_mxfp4_narrow=matmul_tile=LLMX_MXFP4+LLMX_PRESERVE_F32+LLMX_TILE_NARROW
+    matmul_tile_mxfp4_narrow_bf16=matmul_tile=LLMX_MXFP4+LLMX_PRESERVE_F32+LLMX_TILE_NARROW+LLMX_BF16
     matmul_tile_mxfp4_bf16=matmul_tile=LLMX_MXFP4+LLMX_PRESERVE_F32+LLMX_BF16
     matmul_reduce_mxfp4=matmul_reduce=LLMX_MXFP4+LLMX_PRESERVE_F32
     copy_mxfp4

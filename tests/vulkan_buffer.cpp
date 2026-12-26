@@ -2931,6 +2931,32 @@ int idle_work_checks() {
     return !ok;
 }
 
+// Host memory is imported only as a coherent type, since no import is flushed or invalidated: beside a cached type that is not coherent the coherent one is taken, and where only the other is offered the import throws and frees its buffer.
+int import_type_checks() {
+    int failures = 0;
+    const VkMemoryPropertyFlags cached = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+    const VkMemoryPropertyFlags coherent = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    struct Case { VkMemoryPropertyFlags second, third; uint32_t offered; int want; };
+    for (const Case& c : {Case{coherent | cached, coherent, 7, 1}, Case{coherent, coherent | cached, 7, 2}, Case{coherent, coherent, 3, 1}, Case{coherent, coherent, 1, -1}}) {
+        calls = Calls{};
+        calls.memory_types = 7;
+        auto dev = fake_device(Failure::none);
+        dev->memory.memoryTypeCount = 3;
+        dev->memory.memoryTypes[0].propertyFlags = cached;
+        dev->memory.memoryTypes[1].propertyFlags = c.second;
+        dev->memory.memoryTypes[2].propertyFlags = c.third;
+        int got = -1;
+        try {
+            backend::VulkanBuffer buffer(dev, calls.bytes, sizeof(calls.bytes), c.offered);
+            got = int(calls.requested_type);
+        } catch (const std::exception&) {}
+        const bool ok = got == c.want && !calls.buffers && !calls.memory && !calls.bad_release;
+        std::cout << "import_type offered=" << c.offered << " took=" << got << " want=" << c.want << (ok ? " PASS\n" : " FAIL\n");
+        failures += !ok;
+    }
+    return failures;
+}
+
 int allocation_error_checks() {
     int failures = 0;
     for (const Failure failure : {Failure::allocate_device, Failure::allocate_host}) {
@@ -3966,7 +3992,7 @@ int main(int argc, char** argv) {
             return failures ? 1 : 0;
         }
         if (argc != 1) return 2;
-        int failures = allocation_error_checks(), cases = 0;
+        int failures = allocation_error_checks() + import_type_checks(), cases = 4;
         for (const Failure failure : {Failure::none, Failure::create, Failure::memory_type,
                 Failure::allocate_device, Failure::allocate_host, Failure::bind, Failure::map}) {
             calls = Calls{}; calls.failure = failure;

@@ -4491,6 +4491,54 @@ void settle_drops(Backend& g) {
     (void)g.memory_available();
 }
 
+// 0 before a host free, 1 while the runtime's has given the memory back and not returned, 2 after.
+std::atomic<int> host_free_at{0};
+decltype(HipFn::hipHostFree) host_free_real = nullptr;
+hipError_t late_host_free(void* p) {
+    const hipError_t e = host_free_real(p);
+    host_free_at = 1;
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    host_free_at = 2;
+    return e;
+}
+// Where the host free stood at the runtime's last allocation of device memory, -1 before one.
+std::atomic<int> host_free_at_malloc{-1};
+decltype(HipFn::hipMalloc) host_free_malloc = nullptr;
+hipError_t malloc_beside_free(void** p, size_t bytes) { return host_free_at_malloc = host_free_at.load(), host_free_malloc(p, bytes); }
+// No memory is allocated while a dropped host buffer's free runs: HIP frees host memory once for each device, and one made at its address in between goes with it.
+void host_frees_alone(Backend& g) {
+    settle_drops(g);
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    const auto beside_free = [&](const std::string& what, const std::function<bool()>& waits) {
+        BufferPtr dropped = g.alloc(4096, Memory::host_visible);
+        host_free_at = 0;
+        host_free_real = std::exchange(hip().hipHostFree, late_host_free);
+        dropped.reset();
+        g.submit();
+        while (!host_free_at && std::chrono::steady_clock::now() < until) std::this_thread::yield();
+        require(host_free_at == 1, "a dropped host buffer's free is under way within 20 s");
+        const bool alone = waits();
+        while (host_free_at == 1) std::this_thread::yield();
+        hip().hipHostFree = host_free_real;
+        require(alone, what + " waits until a host free under way has returned");
+        g.sync();
+    };
+    BufferPtr made[2];
+    beside_free("an allocation of device memory", [&] { return made[0] = g.alloc(4096, Memory::device), host_free_at == 2; });
+    beside_free("an allocation of host memory", [&] { return made[1] = g.alloc(4096, Memory::host_visible), host_free_at == 2; });
+#if !defined(_WIN32)
+    // Watches of the test's own, since the process's have opened this device already.
+    if (!hsa() || !hsa()->hsa_amd_signal_async_handler) return;
+    static QueueWatches watches(hsa());
+    beside_free("the block a device's hardware queues are made with", [&] {
+        host_free_malloc = std::exchange(hip().hipMalloc, malloc_beside_free);
+        watches.open(hip(), 0);
+        hip().hipMalloc = host_free_malloc;
+        return host_free_at_malloc == 2;
+    });
+#endif
+}
+
 struct HipTraffic {
     std::atomic<bool> stop{false};
     std::atomic<size_t> copies{0};
@@ -12925,6 +12973,12 @@ int main(int argc, char** argv) {
             std::cout << (failures ? "backend-rocm moe: FAIL\n" : "backend-rocm moe: PASS\n");
             return failures ? 1 : 0;
         }
+        // `host_frees` runs only the check that nothing is allocated beside a host free.
+        if (argc > 1 && std::string(argv[1]) == "host_frees") {
+            host_frees_alone(*g);
+            std::cout << (failures ? "backend-rocm host_frees: FAIL\n" : "backend-rocm host_frees: PASS\n");
+            return failures ? 1 : 0;
+        }
         // `pair` checks the one-column pair launch and the wide Q8_0 row groups.
         if (argc > 1 && std::string(argv[1]) == "pair") {
             pair_rows_bits(*g);
@@ -13127,6 +13181,7 @@ int main(int argc, char** argv) {
             return failures ? 1 : 0;
         }
         buffers(*g);
+        host_frees_alone(*g);
         host_views(*g);
         refusals(*g);
         land_copies(*g);

@@ -134,7 +134,6 @@ struct FakeState {
     std::map<int*, std::deque<std::function<bool()>>> queues;   // an operation returns false while it cannot run yet
     // While set, the device's word stores are kept back, the stream moving on past them, until release_words applies them in order.
     std::atomic<bool> hold_words{false};
-    std::atomic<bool> refuse_host{false};   // host_malloc refused
     std::atomic<long> kernel_words{0};   // write_word's stores
     std::atomic<bool> engines{true};   // a device made now has a copy engine for land(), as HSA gives one on Linux
     std::atomic<long> signals{0}, engine_copies{0}, engines_held{0};
@@ -401,7 +400,6 @@ struct FakeApi {
         return !fake.arena.empty() && (const uint8_t*)p >= fake.arena.data() && (const uint8_t*)p < fake.arena.data() + fake.arena.size();
     }
     static Error host_malloc(void** p, size_t bytes, bool coherent) {
-        if (fake.refuse_host) return kOutOfMemory;
         if (fake.pinned_end_to_end && bytes == kPinnedBlock && fake.arena_used + bytes <= fake.arena.size()) {
             *p = fake.arena.data() + fake.arena_used;
             fake.arena_used += bytes;
@@ -530,7 +528,6 @@ struct FakeApi {
         return kSuccess;
     }
     static Error signal_create(uint64_t* s) {
-        if (fake.refuse_host) return kOutOfMemory;
         *s = (uint64_t)new std::atomic<int64_t>(0);
         ++fake.signals;
         return kSuccess;
@@ -1639,37 +1636,41 @@ void land_checks(Require require) {
         require(!std::memcmp(r.staged(), frame, 16) && !std::memcmp(r.staged() + 32, own + 20, 44), "a piece from the buffer of its call's word left other bytes");
         require(!r.land({read(own + 20, 48)}, 2) && !r.land({read(other->host_ptr(), 16)}, 2) && r.word() == 1, "a piece past the buffer of its call's word, or in another pinned one, was taken");
     }
-    // A word comes by a copy, never a kernel; past a block of calls under way another block of slots is made, and where the host refuses one the call is refused as room.
+    // A word comes by a copy, never a kernel; with every slot under way a call is refused as room and asks the Api for no memory, since the device may wait for that call and the memory for the device.
     {
         Rig r(frame, kBytes);
         BufferPtr many = r.core->alloc(8 * 1100, Memory::host_coherent);
-        const long kernels = fake.kernel_words, hosts = fake.host;
+        const long kernels = fake.kernel_words;
         require(r.land({r.piece(frame, 0, 16)}, 1) && r.word() == 1 && fake.kernel_words == kernels, "a landing's word was stored by a kernel");
         r.core->sync();
         fake.parked = fake.copy_stream.load();
         const Backend::Piece one = r.piece(frame, 0, 16);
+        const long pinned = fake.pinned_calls;
         bool taken = true;
-        for (size_t i = 0; i < 1024 && taken; ++i) taken = r.core->land(&one, 1, 0, *many, 8 * i, 1);
-        require(taken && fake.host == hosts + 1, "1024 calls under way did not take a second block of slots");
-        fake.refuse_host = true;
+        for (size_t i = 0; i < 512 && taken; ++i) taken = r.core->land(&one, 1, 0, *many, 8 * i, 1);
+        require(taken, "512 calls under way were not all taken");
         size_t refused = 0;
-        for (size_t i = 1024; i < 1100; ++i) refused += !r.core->land(&one, 1, 0, *many, 8 * i, 1);
-        fake.refuse_host = false;
-        require(refused == 76 && fake.kernel_words == kernels, "calls without a slot were taken, or a kernel stored a word");
+        for (size_t i = 512; i < 1100; ++i) refused += !r.core->land(&one, 1, 0, *many, 8 * i, 1);
+        require(fake.pinned_calls == pinned, "a call asked for host memory while the device may wait for its word");
+        require(refused == 588 && fake.kernel_words == kernels, "calls without a slot were taken, or a kernel stored a word");
+        // A copy nobody waits for yet stays queued until a slot is free again, since a full ring is over at the next call's end.
+        const Backend::BehindPtr later = r.core->copy_behind(&one, 1, 0, true);
+        require(later && r.core->copy_at(later).state == Backend::BehindAt::State::waiting, "a queued copy that found no slot does not stay queued");
         fake.parked = nullptr;
         const auto* const w = reinterpret_cast<const std::atomic<uint64_t>*>(many->host_ptr());
-        const size_t landed = 1024;
+        const size_t landed = 512;
         require(pump_until([&] { return std::all_of(w, w + landed, [](const std::atomic<uint64_t>& x) { return x.load() == 1; }); }), "a word under way does not come");
+        require(later && pump_until([&] { return r.core->copy_at(later).state == Backend::BehindAt::State::landed; }), "a queued copy that found no slot does not go once one is free");
         size_t room = 0;
         for (const auto& [k, n] : r.core->take_kernel_paths().lands)
             if (k == "room") room = n;
-        require(room == 76, "the record does not count the calls without room");
-        // The slots of words that came are free again, so as many calls once more make no block.
+        require(room == 588, "the record does not count the calls without room");
+        // The slots of words that came are free again, for as many calls once more.
         fake.parked = fake.copy_stream.load();
-        for (size_t i = 0; i < 1024 && taken; ++i) taken = r.core->land(&one, 1, 0, *many, 8 * i, 2);
+        for (size_t i = 0; i < 512 && taken; ++i) taken = r.core->land(&one, 1, 0, *many, 8 * i, 2);
         fake.parked = nullptr;
-        require(taken && fake.host == hosts + 1, "the slots of words that came were not used again");
-        require(pump_until([&] { return std::all_of(w, w + 1024, [](const std::atomic<uint64_t>& x) { return x.load() == 2; }); }), "a word under way does not come");
+        require(taken && fake.pinned_calls == pinned, "the slots of words that came were not used again");
+        require(pump_until([&] { return std::all_of(w, w + 512, [](const std::atomic<uint64_t>& x) { return x.load() == 2; }); }), "a word under way does not come");
     }
     {
         Rig r(frame, kBytes), other(frame, kBytes);

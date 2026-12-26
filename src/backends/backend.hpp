@@ -686,7 +686,14 @@ struct DeltaStep {
     float eps;
     NormGate norm_gate;
     float decay_floor = -std::numeric_limits<float>::infinity();
+    // The caller ran the products into their slots, so the step reads the four outputs and no matrix.
+    bool projected = false;
 };
+// Refuses a step whose products are still to run and lack a matrix, which would read what their slots held before.
+inline void check_products(const DeltaStep& d) {
+    for (const Projection* p : {&d.qkv, &d.gate, &d.alpha, &d.beta})
+        if (!p->weight.data.buffer) throw std::runtime_error("backend: a delta step without a product's matrix");
+}
 
 // Calls `each(first, count, key)` over the stretches of adjacent runs whose `key(run)` is equal, once the runs are known to be in row order and to end at row `n`.
 // Every run is checked before the first call, so a malformed list reaches no rows; a caller handles a call without runs itself.
@@ -2105,11 +2112,11 @@ public:
         lacks(Op::gated_rms_norm);
     }
 
-    // The step of DeltaStep over the `rows` rows of `mixed`, nin wide, the views' rows in view order: the base runs the products, causal_conv_silu, gated_delta_rule and gated_rms_norm in that order.
-    // A device may fuse them where it gives the same bits, leaving every slot the base writes but `conv` as the base leaves it, so a retract's rerun reads the products' rows it saved.
+    // The step of DeltaStep over the `rows` rows of `mixed`, nin wide, the views' rows in view order: the products unless they ran (DeltaStep::projected), causal_conv_silu, gated_delta_rule and gated_rms_norm.
+    // A device may fuse them where it gives the same bits, leaving every slot but `conv` as the base leaves it, so a retract's rerun reads the products' rows it saved.
     virtual void delta_step(const DeltaStep& d, CSlice mixed, size_t nin, size_t rows, size_t layer, const StateView* views, size_t n_views, RowRuns runs = {},
                             Dtype dtype = Dtype::f16) {
-        delta_products(d, mixed, nin, rows, runs, dtype);
+        if (!d.projected) check_products(d), delta_products(d, mixed, nin, rows, runs, dtype);
         causal_conv_silu(d.conv, d.qkv.out, d.conv_w, layer, views, n_views);
         gated_delta_rule(d.out, d.conv, d.alpha.out, d.beta.out, d.a, d.dt_bias, layer, views, n_views, d.decay_floor);
         const size_t heads = d.alpha.rows;

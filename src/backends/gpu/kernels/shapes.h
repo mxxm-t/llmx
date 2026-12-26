@@ -80,6 +80,8 @@ constexpr unsigned kHcQ8Rows = 128, kHcQ8WideFrom = 16;
 constexpr unsigned kHcStepStreams = 4, kHcStepDim = 5120, kHcStepMixes = (kHcStepStreams + 2) * kHcStepStreams, kHcStepBlocks = kHcStepDim / 256 + 1 + kHcStepMixes + 1, kHcStepPart = (kHcStepMixes + 1) * 256, kHcStepWords = 80;
 // The widest row llmx_hc_collapse_norm stages in shared memory, four of its blocks to a compute unit of 64 KB.
 constexpr unsigned kHcCollapseStage = 3840;
+// The most delta steps a token and rows a view llmx_delta_product_step stages.
+constexpr unsigned kDeltaProductSteps = 4, kDeltaProductViewRows = 8;
 // The experts llmx_moe_places counts in shared memory at most (kernels/f32.gpu), the most a routed tile or walk call groups by expert.
 constexpr unsigned kGroupExperts = 1024;
 // The trailing pointers a Windows HIP kernel taking a struct of device pointers has (kernels/port.h, LLMX_SEEN), which the host fills with the allocations its arguments name.

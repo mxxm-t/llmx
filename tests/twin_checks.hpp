@@ -279,6 +279,7 @@ inline const std::vector<FastPath>& fast_paths() {
         {Op::group_norm, 0, {c(A, A, A, 8, 1024, 4, 1, FI), c(A, A, A, 16, 2048, 4, 1, FI)}, {c(A, A, A, 1, 2048, 4, 1, FI), c(A, A, A, 7, 2048, 4, 1, FI), c(A, A, A, 8, 128, 32, 1, FI), c(A, A, A, 8, 2560, 4, 1, FI), c(A, A, A, 8, 1026, 4, 1, FI), c(A, A, A, 8, 2048, 4, 1)}, "", ""},
         {Op::stream_mix, 0, {c(A, A, A, 8, 256, 4, 1, FI), c(A, A, A, 16, 2048, 4, 1, FI)}, {c(A, A, A, 1, 2048, 4, 1, FI), c(A, A, A, 7, 2048, 4, 1, FI), c(A, A, A, 65536, 2048, 4, 1, FI), c(A, A, A, 8, 258, 4, 1, FI), c(A, A, A, 8, 2048, 4, 1)}, "", ""},
         {Op::stream_inject, 0, {c(A, A, A, 8, 256, 4, 1, FI), c(A, A, A, 16, 2048, 4, 1, FI)}, {c(A, A, A, 1, 2048, 4, 1, FI), c(A, A, A, 7, 2048, 4, 1, FI), c(A, A, A, 65536, 2048, 4, 1, FI), c(A, A, A, 8, 258, 4, 1, FI), c(A, A, A, 8, 2048, 4, 1)}, "", ""},
+        {Op::delta_product_step, 0, {c(A, A, A, 1, 128, 64), c(A, A, A, 3, 128, 64, 3), c(A, A, A, 8, 128, 64, 8)}, {c(A, A, A, 1, 128, 64, 9), c(A, A, A, 1, 128, 128), c(A, A, A, 1, 64, 64)}, "llmx_delta_product_step", ""},
         {Op::hyper_expand, 0, {c(A, A, A, 1, 3072, 3), c(A, A, A, 37, 257, 3)}, {c(A, A, A, 1, 3072, 2), c(A, A, A, 1, 3072, 4), c(A, A, A, 65536, 1, 3)}, "llmx_hc_expand3", ""},
         {Op::hyper_norm, 0, {c(A, A, A, 8, 3072, 3), c(A, A, A, 65, 3840, 4), c(A, A, A, 8, 1, 3)}, {c(A, A, A, 7, 3072, 3), c(A, A, A, 8, 3872, 3)}, "llmx_hc_collapse_norm", ""},
         {Op::repack, 3, {c(Q8, Q8, A, 512, 2560, 640, 10, I8, EX)},

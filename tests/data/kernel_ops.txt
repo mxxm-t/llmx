@@ -55,6 +55,7 @@ op | stream_mix | Hyper-connection stream mix over prompt rows | rows=rows, nin=
 op | stream_inject | Hyper-connection stream injection over prompt rows | rows=rows, nin=stream width, nout=streams, kFills=16-byte aligned
 op | hyper_expand | Hyper-connection stream expansion | rows=rows, nin=stream width, nout=streams
 op | hyper_norm | Hyper-connection collapse and norm over prompt rows | rows=rows, nin=stream width, nout=streams
+op | delta_product_step | Delta product from its conv to its gated norm | rows=views, nin=K head width, nout=V head width, cols=rows a view
 op | kv_scores | Scoring key groups for indexed attention's pick | rows=input rows, nin=head width
 op | sparse_rows | Sparse attention with a sink, tiles of rows or a few rows' scores | rows=input rows, nin=heads, nout=head width, cols=heads a block
 op | sparse_values | Sparse attention with a sink, a few rows' values | rows=input rows, nin=heads, nout=head width, cols=heads a block
@@ -207,6 +208,7 @@ pick | stream_mix_four | mixes four stream elements per thread on 16-byte operan
 pick | stream_inject_four | reads each block vector once as float4 and updates every stream
 pick | hc_expand_three | a thread a channel holds its three streams in registers
 pick | hc_collapse_rows | a row a block of 256 threads, four rows to a compute unit
+pick | delta_product_one | conv, delta steps and gated norm in one launch, a block a view and head
 pick | step_ungated | the fused step of a layer without a row gate: gate and up with their GLU, and down with the combine, behind the router's launch
 pick | step_fused | the fused step: the route, gate and up with their GLU, and down with the combine, or the expert-grouped kernels
 

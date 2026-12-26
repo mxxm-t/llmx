@@ -940,6 +940,46 @@ inline Floats deltas(Backend& g, size_t views, size_t nq, size_t hk, size_t hv, 
     append(all, read(g, st->layer(0), s0.size()));
     return all;
 }
+// A delta step whose products already ran, `views` views at 6 heads of kd by vd, the first of nq rows and each next of 3 fewer down to 1: fresh and held states, one to four steps, in place and into another slot, with a floor that binds.
+// The output, a product that reads its twin right after the step, at int8 or at f16, then the state.
+inline Floats product_steps(Backend& g, size_t views, size_t nq, size_t kd, size_t vd) {
+    Floats all;
+    uint32_t seed = 670;
+    const auto view_rows = [&](size_t v) { return nq > 3 * v ? nq - 3 * v : size_t(1); };
+    size_t rows = 0;
+    for (size_t v = 0; v < views; ++v) rows += view_rows(v);
+    for (const size_t steps : {size_t(1), size_t(2), size_t(3), size_t(4)})
+        for (const size_t length : {size_t(0), size_t(1), size_t(2), size_t(7)}) {
+            const StateShape sh{6, 6, kd, vd, steps};
+            const size_t H = 6, C = sh.channels(), V = H * vd;
+            seed += 10;
+            auto st = g.state_alloc(1, 2 * views, sh);
+            const Floats s0 = row_classes::values(2 * views * sh.slot_floats(), seed, 0.1f);
+            g.write(st->layer(0), 0, s0.data(), s0.size() * 4);
+            const BufferPtr raw = held(g, row_classes::values(rows * C, seed + 1, 0.5f)), gate = held(g, row_classes::values(rows * V, seed + 2)), al = held(g, row_classes::values(rows * H, seed + 3)),
+                            be = held(g, row_classes::values(rows * steps * H, seed + 4)), ap = held(g, row_classes::values(2 * H, seed + 5, 0.5f)), nw = held(g, row_classes::values(V, seed + 6)),
+                            cw = held(g, row_classes::values(C * 4, seed + 7, 0.5f));
+            const BufferPtr conv = g.alloc(rows * C * 4), out = g.alloc(rows * V * 4);
+            // A first product sets the kind of twin the step leaves, and an allocation after the step would drop that twin.
+            const BufferPtr reads = held(g, matrix(quant::GGML_TYPE_Q8_0, V, 32, seed + 8)), y = g.alloc(rows * 32 * 4);
+            const Dtype dt = steps == 3 ? Dtype::f16 : Dtype::int8;
+            g.matmul({quant::GGML_TYPE_Q8_0, {reads.get(), 0}}, {gate.get(), 0}, {y.get(), 0}, V, 32, rows, {}, dt);
+            const backend::DeltaStep d{{{}, {raw.get(), 0}, C}, {{}, {gate.get(), 0}, V}, {{}, {al.get(), 0}, H}, {{}, {be.get(), 0}, steps * H}, {cw.get(), 0}, {ap.get(), 0}, {ap.get(), H},
+                                       {nw.get(), 0}, {conv.get(), 0}, {out.get(), 0}, 1e-6f, backend::NormGate::silu_first, length == 7 ? -0.5f : -std::numeric_limits<float>::infinity(), true};
+            std::vector<StateView> vs;
+            std::vector<RowRun> runs;
+            for (size_t v = 0, end = 0; v < views; ++v) {
+                const size_t n = view_rows(v);
+                vs.push_back(StateView{st.get(), v, length == 2 ? v + views : v, length, n}), runs.push_back(RowRun{end += n, length + n});
+            }
+            g.delta_step(d, {raw.get(), 0}, C, rows, 0, vs.data(), views, backend::RowRuns{runs.data(), views}, Dtype::int8);
+            g.matmul({quant::GGML_TYPE_Q8_0, {reads.get(), 0}}, {out.get(), 0}, {y.get(), 0}, V, 32, rows, backend::RowRuns{runs.data(), views}, dt);
+            append(all, read(g, *out, rows * V));
+            append(all, read(g, *y, rows * 32));
+            append(all, read(g, st->layer(0), s0.size()));
+        }
+    return all;
+}
 
 // The down stack runs once per expert pick. Cover both short and long groups on the tile call.
 inline Floats expert_down(Backend& g, Op op, const Call& c) {
@@ -1152,6 +1192,7 @@ inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
         case Op::group_norm: return group_norms(g, (c.flags & gpu_plan::kFills) && nin > 1024 ? std::max(rows, (4 * compute_units + nout - 1) / nout) : rows, nin, nout);
         case Op::stream_mix: return stream_mixes(g, rows, nin, nout);
         case Op::stream_inject: return stream_injects(g, rows, nin, nout);
+        case Op::delta_product_step: return product_steps(g, rows, c.cols, nin, nout);
         case Op::hyper_expand: return stream_expands(g, rows, nin, nout);
         case Op::hyper_norm: return stream_norms(g, rows, nin, nout);
         case Op::rope_kv: return nout > 2 ? rope_writes(g, rows, nin, nout, false, 0, 0) : Floats{};

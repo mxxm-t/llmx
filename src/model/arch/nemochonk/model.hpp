@@ -536,8 +536,10 @@ private:
             s.b.copy_rows(rk, C, s.slot(proj_b), K, s.rows, K, false);
             s.b.copy_rows(rv, C, s.slot(proj_c), V, s.rows, V, false);
         }
-        recur(s);
-        s.b.gated_rms_norm(s.slot(out), s.slot(out), s.slot(gate), w[ssm_norm].slice(), s.rows, H, Dv, c.rms_eps, s.runs, backend::NormGate::silu_first);
+        // The products above wrote their slots, so the step is `projected`.
+        const backend::DeltaStep d{{{}, r, C}, {{}, s.slot(gate), H * Dv}, {{}, s.slot(alpha), H}, {{}, s.slot(beta), R * H},
+                                   w[ssm_conv1d].slice(), w[ssm_a].slice(), w[ssm_dt].slice(), w[ssm_norm].slice(), s.slot(conv), s.slot(out), c.rms_eps, backend::NormGate::silu_first, decay_floor(), true};
+        s.b.delta_step(d, h, E, s.rows, s.state_layer, s.states, s.n_views, s.runs, s.dtype);
     }
 
     // Sparse MQA: K, V and the normed index key stored, then unless `attend` is off the indexer's scores over every visible position, its top_k and attention over the picks (docs/NEMOCHONK.md, Sparse MQA).

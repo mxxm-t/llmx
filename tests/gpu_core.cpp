@@ -4220,6 +4220,19 @@ int main(int argc, char** argv) {
             };
         };
         takes("a delta step of one view of 2 rows at one V head of 128", step(2), "delta_step:1", "llmx_delta_step_split", "llmx_delta_step");
+        // A step that names no matrix and does not say its products ran is refused by the core and by the base, before any launch.
+        for (const bool base : {false, true}) {
+            const DeltaStep d{Projection{{}, {y.get(), 0}, C}, Projection{{}, {y.get(), 8 * C}, V}, Projection{{}, {y.get(), 8 * (C + V)}, 1}, Projection{{}, {y.get(), 8 * (C + V) + 8}, 1},
+                              {w.get(), 2 * E}, {w.get(), 4 * E}, {w.get(), 4 * E + 1}, {w.get(), 4 * E + 2}, {y.get(), 16 * (C + V)}, {y.get(), 24 * (C + V)}, 1e-6f, NormGate::silu};
+            const StateView view{st.get(), 0, 1, 3, 1};
+            const RowRun run{1, 4};
+            std::string said;
+            try {
+                if (base) b.Backend::delta_step(d, {x.get(), 0}, E, 1, 0, &view, 1, RowRuns{&run, 1}, Dtype::int8);
+                else b.delta_step(d, {x.get(), 0}, E, 1, 0, &view, 1, RowRuns{&run, 1}, Dtype::int8);
+            } catch (const std::runtime_error& e) { said = e.what(); }
+            require(said == "backend: a delta step without a product's matrix", "a delta step without its matrices is refused: " + said);
+        }
         // A Q4_K routed down at f16, which no walk build takes, joins its 2 entries' parts to the row four outputs a thread.
         BufferPtr q4 = b.alloc(2 * quant::row_bytes(quant::GGML_TYPE_Q4_K, 256, 64), Memory::device), ids = b.alloc(64, Memory::device);
         const auto combine = [&] {

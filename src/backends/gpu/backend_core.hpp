@@ -2592,9 +2592,42 @@ public:
         const Args args(o, xp, wp, st, tp, cc, slot, carried, chunk);
         launch(kCausalConvSilu, (unsigned)((C + kThreads - 1) / kThreads), (unsigned)chunks, args);
     }
+    // A delta step whose products already ran, in one launch of llmx_delta_product_step where the plan's row and the state's shape hold it: every slot but conv the base's bits.
+    bool product_step(const DeltaStep& d, size_t rows, size_t layer, const StateView* views, size_t n_views, RowRuns runs) {
+        if (!rows || !n_views || !views[0].storage || d.norm_gate != NormGate::silu_first || !(d.decay_floor < std::numeric_limits<float>::infinity())) return false;
+        const StateShape& sh = views[0].storage->shape();
+        const size_t H = sh.v_heads, Dv = sh.v_dim, C = sh.channels(), R = sh.steps;
+        if (sh.k_heads != H || !R || R > gpu_shape::kDeltaProductSteps || d.alpha.rows != H || d.beta.rows != R * H || d.gate.rows != size_mul(H, Dv) || d.qkv.rows != C) return false;
+        // The launch counts its blocks and a channel's weight bytes in 32 bits; the three launches serve what is past them.
+        const size_t blocks = size_mul(n_views, H);
+        if (C > UINT32_MAX / (kConvTaps * sizeof(float)) || blocks > INT32_MAX) return false;
+        const gpu_plan::Call call{{kAnyT, kAnyT, kAnyT}, n_views, sh.k_dim, Dv, most_rows(views, n_views)};
+        if (ask(gpu_plan::Op::delta_product_step, kDeltaProductRows, call).pick != gpu_plan::Pick::delta_product_one) return false;
+        if (check_state_views(views, n_views, layer) != rows) throw std::runtime_error(Api::prefix + "a delta step whose views do not cover its rows");
+        check_runs(rows, runs);
+        const StateStorage& ss = *views[0].storage;
+        const size_t V = size_mul(H, Dv), n = size_mul(rows, V);
+        const auto held = [&](const CSlice& c, size_t floats) { span(*c.buffer, c.offset * sizeof(float), size_mul(floats, sizeof(float))); };
+        held(d.qkv.out, size_mul(rows, C)), held(d.gate.out, n), held(d.alpha.out, size_mul(rows, H)), held(d.beta.out, size_mul(rows, R * H));
+        held(d.conv_w, size_mul(C, kConvTaps)), held(d.a, H), held(d.dt_bias, H), held(d.norm, V), held(d.out, n);
+        const std::vector<unsigned> tab = state_table(views, n_views);
+        StreamTwin t = stream_twin(d.out, rows, V, runs, Dv % 32 == 0);
+        float* o = f32(d.out);
+        const Args args(o, f32(CSlice(d.qkv.out)), f32(d.conv_w), f32(CSlice(d.alpha.out)), f32(CSlice(d.beta.out)), f32(d.a), f32(d.dt_bias), f32(Slice{&ss.layer(layer), 0}),
+                        (const unsigned*)pass_arg(tab.data(), tab.size() * sizeof(unsigned)), f32(CSlice(d.gate.out)), f32(d.norm), (unsigned)C, (unsigned)H, (unsigned)R, (unsigned long long)ss.slot_floats(layer),
+                        (unsigned long long)size_mul(H, sh.matrix_floats()), (float)(1.0 / std::sqrt((double)sh.k_dim)), kL2NormEps, d.eps, d.decay_floor, t.q, t.d, t.s, t.level, t.map, t.major);
+        launch_writing(plan(gpu_plan::Op::delta_product_step, kDeltaProductRows, call), {{o, n}}, kDeltaProductStep, (unsigned)blocks, 1, args);
+        keep(t.t, o, n);
+        return true;
+    }
     // Where delta_holds, the products and then one launch of llmx_delta_step (docs/src/backends-gpu.md, delta_step), every slot but conv the base's bits.
     void delta_step(const DeltaStep& d, CSlice mixed, size_t nin, size_t rows, size_t layer, const StateView* views, size_t n_views, RowRuns runs = {},
                     Dtype dtype = Dtype::f16) override {
+        if (d.projected) {
+            if (!product_step(d, rows, layer, views, n_views, runs)) Backend::delta_step(d, mixed, nin, rows, layer, views, n_views, runs, dtype);
+            return;
+        }
+        check_products(d);
         if (!delta_holds(d, nin, rows, layer, views, n_views, runs, dtype) || d.norm_gate == NormGate::silu_first || n_views == 0 ||
             views[0].storage->shape().steps != 1 || d.decay_floor != -std::numeric_limits<float>::infinity())
             return Backend::delta_step(d, mixed, nin, rows, layer, views, n_views, runs, dtype);

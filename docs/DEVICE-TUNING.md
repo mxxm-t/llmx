@@ -6157,3 +6157,63 @@ Every figure is READ from the compiled code of the gfx906 dot module unless it i
   READ from a build that still held them, toolkit 12.9 at sm_86, sm_90 and sm_120: the stream of 8 rows spilled 16 bytes on sm_86, at the 64 registers ptxas keeps to there, and nowhere else.
   The two stores stood before the loop over staged chunks of blocks, one load ran once a chunk and the other after the last, so none stood in the loop that sums.
   A CUDA port would start from that kernel; the file rows' stream it stands beside spills nothing there.
+
+## Mistral 5 Nano's delta product in one launch (2026-12-25, perf/nemochonk-delta-launch)
+
+`llmx_delta_product_step` runs the conv, the delta steps and the gated norm of up to 8 rows a view in one block a (view, head).
+Its first form normed each row at the end of its pass through the row loop, so the output's address, the twin's map and its pointers lived through the loop, and the block kept 16 scalars in VGPR lanes on gfx906.
+The norm, the output and the twin now come after the last row, the block forms one address and a lane adds 32-bit offsets, and the first loads are straight-line code.
+
+READ from the kernel compiled alone, first form -> now:
+
+| Target | VGPRs | Spilled SGPRs | Instructions | Row loop |
+|---|---:|---:|---:|---:|
+| gfx906 | 185 -> 166 | 16 -> 0 | 2166 -> 1854 | 1149 -> 588 |
+| gfx942 | 187 -> 172 | 35 -> 0 | 2395 -> 2160 | |
+| gfx90a | | 38 -> 0 | | |
+| gfx950 | | 35 -> 0 | | |
+
+- None of the old spills stood in the delta step loop; six lane reads a row fed the twin's map.
+- Held to 128 VGPRs, which two blocks a compute unit need, this kernel spills 34 on gfx906, so a block holds its compute unit alone past 60 blocks, views times heads (CALCULATED).
+
+MEASURED on one MI50 (2026-12-26, badd21ac6), median us a step of 15 rounds of 192 steps, with other weights read between steps; the bench's kernel is the product's, instruction for instruction:
+
+| Heads | Views | Rows a view | Three launches | One launch | Shared body | One-row build | Spread |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 6 | 1 | 1 | 21.16 | 12.76 | 12.87 | 12.76 | 0.01 |
+| 6 | 1 | 2 | 24.77 | 16.43 | 16.67 | 16.40 | 0.24 |
+| 6 | 1 | 4 | 30.78 | 23.12 | 23.32 | 23.23 | 0.13 |
+| 6 | 1 | 8 | 44.07 | 36.52 | 36.67 | 36.51 | 0.13 |
+| 6 | 4 | 1 | 22.65 | 13.29 | 13.29 | 13.27 | 0.08 |
+| 6 | 8 | 1 | 26.76 | 14.06 | 14.32 | 14.31 | 0.61 |
+| 24 | 1 | 1 | 22.54 | 13.24 | 13.47 | 13.25 | 0.09 |
+| 24 | 1 | 8 | 46.44 | 37.60 | 37.88 | 37.63 | 0.11 |
+| 24 | 2 | 1 | 26.69 | 14.18 | 14.00 | 14.11 | 0.96 |
+| 24 | 4 | 1 | 40.83 | 26.71 | 19.89 | 19.93 | 0.61 |
+| 24 | 8 | 1 | 66.61 | 50.59 | 37.02 | 38.13 | 0.18 |
+
+- The one launch wins in every cell, up to 8 rows a view, the most it takes.
+  The bound of 8 is where this bench stopped, not a crossover: at 6 heads and one view the gap is 7.7 us at 4 rows and 7.6 at 8, so longer views may gain too (issue 2981).
+- MEASURED in the model (2026-12-26), Nano MXFP4 at int8 on four MI50s at tensor width 4, `llmx serve`, exact numerics, 256 + 128 tokens unless a prompt length is named, two starts a program in mirrored order, 87f4f6de7 without the launch against 6148312c7 with it, median tok/s:
+
+  | Cell | Three launches | One launch |
+  |---|---:|---:|
+  | 1 user, reply | 90.4 | 94.6 |
+  | reply after 2048 tokens | 90.0 | 94.3 |
+  | reply after 16000 tokens | 71.1 | 73.3 |
+  | 2 users, one reply | 60.7 | 60.8 |
+  | 4 users, one reply | 44.4 | 45.7 |
+  | 8 users, one reply | 24.3 | 24.6 |
+  | 256-token prompt | 778.6 | 779.3 |
+  | 2048-token prompt | 896.0 | 879.9 |
+  | 16000-token prompt | 849.2 | 834.0 |
+
+  The reply gains 0.49 ms a token where the bench gives 0.27 at most over 32 layers (CALCULATED); the rest is not two launches a layer fewer to issue.
+  With one program and only the one launch switched on and off (2026-12-26, 4 starts each, one user, 2048 + 128 tokens) the reply goes 91.1 -> 94.5 tok/s, 0.40 ms a token, so up to 0.09 of the 0.49 may belong to the other program; two empty launches a layer cost 0.07 ms a token and six 0.25, 1.1 to 1.3 us each, so what is left is time of the three kernels on the card that the bench does not show.
+  The long prompts make the same launches in both programs (READ), and 394 kernels of the f32 module stand one page further in the second (READ), so six starts a program were timed (2026-12-26, one user, 2048 + 128 tokens, order mirrored three times), tok/s of the slowest, the median and the fastest start: prompt 863.5, 879.3 and 896.2 with three launches against 863.1, 881.2 and 895.9 with one, reply 89.7, 90.2 and 90.3 against 87.4, 94.4 and 95.0.
+  Both programs start at one of the same two levels, about 880 and 895 tok/s, so the one launch costs a prompt nothing and the 1.8% above is a start's level (issue 3037).
+  Starts 12 to 18 of the 24, all four programs among them, each had a round whose prompt read 8 to 14% slow, and they count.
+- Null: a build for one row alone (96 VGPRs, 1642 instructions) gains nothing at one view, and the same body written as a template for both (121 VGPRs, 1742 instructions) is 0.1 to 0.3 us slower there, so neither replaces the kernel.
+- Both win past 60 blocks: 6.8 us at 96 blocks and 12.5 to 13.6 at 192.
+  They hold at most 128 VGPRs, so two blocks share a compute unit, which fits the step but was not isolated.
+  Nano has 6 heads a member at tensor width 4, so 8 views are 48 blocks and never reach it; at width 2 they are 96.

@@ -626,6 +626,28 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   The change touches no device code and no CPU kernel, so no device gate or timing round runs; the Flash file's HF gate is the table above.
   The change lands by fast-forward.
 
+### Mistral 5 Nano's delta product in one launch (2026-12-25, branch perf/nemochonk-delta-launch)
+
+- **Goal:** the conv, the delta product and the gated norm of a decoded row run as one launch in place of three, with main's bits; the idea is AGY's, from V13.
+- **Done:** `Backend::delta_step` takes products that already ran (`DeltaStep::projected`; without it a step that lacks a matrix is refused), `nemochonk` calls it, and the GPU backends serve it with `llmx_delta_product_step` (the plan row `delta_product_step:0`); the plan twins compare output and state with the three launches bit for bit.
+  Under `--kernels generic` no row of the plan is live, so the conv, the delta rule and the norm run as three general kernels; `backend-rocm nemochonk` (`delta_paths`) and the `nemochonk` component on ROCm hold which path ran and its bits.
+  Compiled alone on gfx906 it takes 166 VGPRs with no spill, 1854 instructions and 588 in the row loop, where its first form took 185 with 16 spilled SGPRs, 2166 and 1149; on gfx942 172 with none against 187 with 35.
+  On one MI50 `backend-rocm nemochonk`, the plan and the twins pass at badd21ac6, and the launch beats the three at 1 to 8 rows a view, 12.8 us against 21.2 at one row of 6 heads (docs/DEVICE-TUNING.md), so `kDeltaProductViewRows` is 8, where the bench stopped and not where the three launches win (issue 2981).
+  All 13 ROCm targets build, `rocm-isa` and `rocm-isa-loops` pass, and `rocm_rows.tsv` has the kernel and its plan row.
+  On four MI50s every logit row, the greedy ids and 8 mixed requests of Nano MXFP4 equal main 92ca042bd's, and one user's reply goes from 90.4 to 94.6 tok/s (docs/DEVICE-TUNING.md).
+  Over six starts a program a 2048-token prompt reads at 879.3 -> 881.2 tok/s and the reply after it goes from 90.2 to 94.4.
+  This change lands by fast-forward together with PRs 2514, 2761 and 2789 and the test repair 3290 on 10c657614, where ROCm CTest passes 126 of 126 (15 skip without a card) and CPU and Vulkan CTest 138 of 138 (28 skip without a card).
+  The landing timing has Qwen4-35B-A3B Q8_0 at int8 on two MI50s at tensor width 2 under ROCm 7.2.1, one user, 1901 + 256 tokens, 32 and 16 fresh starts, the code below this group (a54f67c65, one file in two arms) -> the four together: reply 144.22 -> 144.09 tok/s (-0.10%, 95% -0.19 to +0.06), prompt 3567.31 -> 3566.41 (-0.01%, 95% -0.06 to +0.03), so nothing is slower there and nothing faster.
+  PR 2514 alone replies there at 144.70 tok/s, 0.42% above the four together; a run that moved only the kernel modules puts such a step on where the kernels lie in memory (+0.38% of +0.40%, 16 of 16 rounds) and shows none for their code (issues 2439 and 3239).
+  On landing group 4 (1fb7c650c), group 4 -> the four together, one user, ROCm, medians of fresh starts: the same cell at f16 replies at 101.40 -> 101.50 tok/s and reads at 2572.45 -> 2573.36.
+  Two earlier runs of the Q8_0 cell compared group 4 with the four together before the restack, 1901 + 256 tokens, group 4's file in two arms, and neither is a pass.
+  The first, 6 starts an arm on 26 December, was judged a loss: reply 144.09 and 144.34 -> 142.48 tok/s, prompt 3594.22 and 3595.87 -> 3582.99.
+  The second, a diagnosis of 6 starts an arm with 5 repeats each on 27 December, did not reproduce it: reply 145.71 and 146.08 -> 145.89 tok/s, prompt 3564.38 and 3563.91 -> 3564.61, forced reply 155.16 and 155.23 -> 154.99.
+  In the second run PR 2514 alone replied at 146.67 tok/s, faster than every other arm in all 6 rounds, which the first run does not show.
+  Mistral 5 Nano MXFP4 at int8 on four MI50s at tensor width 4, 2048 + 128 tokens: reply 77.85 -> 94.70 tok/s, prompt 852.40 -> 902.70. The greedy ids are equal in every arm.
+- **Left:** one body of at most 128 VGPRs past 60 blocks (issue 2952) and more than 8 rows a view (issue 2981) follow it.
+- **Gotchas:** it stands on perf/nemochonk-exact-parts. The slot `conv` is not written by the one launch, so a retract's rerun writes it in its own conv phase first.
+
 ### Three streams' expansion and collapse (2026-12-25, branch perf/nemochonk-exact-parts)
 
 - **Goal:** Mistral 5's hyper-connection steps, three streams wide, take less time with main's bits; the second part of AGY's branch V13, whose kernels these are.

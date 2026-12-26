@@ -128,7 +128,7 @@ END_SLACK = 64
 SHARES = "llmx_group_shares"
 FLUSHES = 2
 # The kernel that holds its whole state in registers, on the read targets that build it.
-HELD = ["llmx_attention_tile", "llmx_attention_tile64", "llmx_attention_tile_h", "llmx_attention_tile_h_few", "llmx_attention_tile256_h", "llmx_gated_delta_rule", "llmx_gated_delta_rule_short", "llmx_expert_look", "llmx_expert_seated", "llmx_route_step_bf16", "llmx_expert_guess_bf16", "llmx_hc_expand3", "llmx_hc_collapse_norm"]
+HELD = ["llmx_attention_tile", "llmx_attention_tile64", "llmx_attention_tile_h", "llmx_attention_tile_h_few", "llmx_attention_tile256_h", "llmx_gated_delta_rule", "llmx_gated_delta_rule_short", "llmx_expert_look", "llmx_expert_seated", "llmx_route_step_bf16", "llmx_expert_guess_bf16", "llmx_hc_expand3", "llmx_hc_collapse_norm", "llmx_delta_product_step"]
 # On those targets the delta product builds park the state write-back's scalar address in VGPR lanes across the stage loop, so only they may spill SGPRs there.
 HELD_LANES = ["llmx_gated_delta_product", "llmx_gated_delta_product_short"]
 HELD_TARGETS = ["gfx906", "gfx908", "gfx90a", "gfx942", "gfx950"]

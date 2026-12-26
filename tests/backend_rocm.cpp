@@ -11704,6 +11704,29 @@ void stream_rows(Backend& g) {
     if (failures == before) std::cout << "backend-rocm: three streams' expansion and prompt rows' collapse equal the generic kernels bit for bit\n";
 }
 
+// A delta step whose products already ran, at Nano's head widths: one launch for views of up to kDeltaProductViewRows rows on 64-lane waves, else and under the generic kernels the conv, the delta rule and the norm, all with the same bits.
+void delta_paths(Backend& g) {
+    const std::set<std::string> general = {"llmx_causal_conv_silu", "llmx_gated_delta_rule", "llmx_gated_delta_product", "llmx_gated_rms_norm_first"};
+    constexpr size_t most = gpu_shape::kDeltaProductViewRows;
+    for (const size_t rows : {size_t(1), most, most + 1}) {
+        plan_twins::Floats got[2];
+        for (const bool generic : {false, true}) {
+            const std::string at = std::to_string(rows) + " rows a view" + (generic ? " under the generic kernels" : " by default");
+            g.generic_kernels(generic);
+            (void)gpu_take_launches(g);
+            got[generic] = plan_twins::product_steps(g, 2, rows, 128, 64);
+            const std::map<std::string, size_t> ran = gpu_take_launches(g);
+            const bool one = !generic && rows <= most && gpu_caps(g).subgroup_size == 64;
+            require(ran.count("llmx_delta_product_step") == one, "the one launch of a delta step runs only where its row holds, " + at);
+            require(ran.count("llmx_causal_conv_silu") == !one, "the conv launches by itself only where the one launch does not run, " + at);
+            if (generic)
+                for (const std::string& k : general) require(ran.count(k), "the generic chain runs " + k + ", " + at);
+        }
+        g.generic_kernels(false);
+        require(got[0].size() == got[1].size() && std::memcmp(got[0].data(), got[1].data(), got[0].size() * 4) == 0, "a delta step gives the generic kernels' output and state, " + std::to_string(rows) + " rows a view");
+    }
+}
+
 // The nemochonk layers' ops against the CPU (nemochonk_checks.hpp), each build they add proven to run.
 void nemochonk(Backend& g) {
     q35::Pair p(g);
@@ -11712,6 +11735,7 @@ void nemochonk(Backend& g) {
     size_t values = nchk::check_ops(p, runs, true);
     const std::map<std::string, size_t> ran = gpu_take_launches(g);
     for (const char* k : {"llmx_gated_delta_product", "llmx_gated_delta_product_short", "llmx_gated_rms_norm_first_wave", "llmx_clamped_relu_sq", "llmx_route_biased_logit"}) require(ran.count(k), std::string("the nemochonk checks run ") + k);
+    delta_paths(g);
     const auto take = [&] { return gpu_take_launches(g); };
     values += nchk::check_clamped_relu_sq_twin(p, take) + nchk::check_bf16_group6(p, take);
     std::cout << "backend-rocm: nemochonk ops: " << values << " values against the CPU, " << runs << " device runs bit for bit across views, orders and passes; decay floor\n";

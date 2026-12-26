@@ -514,6 +514,10 @@ constexpr gpu_plan::Row kDeltaStepRows[] = {
     {gpu_plan::Pick::delta_split, {kAnyT, kAnyT, kAnyT}, {kDeltaStepSplit + 1}, 0, gpu_plan::kFills, gpu_plan::kFills, {}, {}, {64, kDeltaHead}, {2, kDeltaRows}, {}, {}, gpu_plan::Tier::bits, gpu_plan::v_blocks},
     {gpu_plan::Pick::delta_row_two, {kAnyT, kAnyT, kAnyT}, {kDeltaStepRowOcc2 + 1}, gpu_plan::kWave64, gpu_plan::kPastUnits, gpu_plan::kPastUnits, {0, kDeltaCounters / 2}, {kDeltaHead, kDeltaHead}, {kDeltaHead, kDeltaHead}, {1, 1}},
 };
+// The delta product between its conv and its norm in one launch, Nano's head widths; a prompt's rows keep the chain, which spreads a view's columns over more blocks.
+constexpr gpu_plan::Row kDeltaProductRows[] = {
+    {gpu_plan::Pick::delta_product_one, {kAnyT, kAnyT, kAnyT}, {kDeltaProductStep + 1}, gpu_plan::kWave64, 0, 0, {}, {128, 128}, {64, 64}, {1, gpu_shape::kDeltaProductViewRows}},
+};
 // Softmax routing a wave a row as sorted keys with llmx_moe_route's bits (mf_route), its experts whole groups of 64 up to mf_route's 8 a tree lane and its picks at most a 32-lane wave's.
 constexpr gpu_plan::Row kRouteKeyRows[] = {
     {gpu_plan::Pick::route_keys, {kAnyT, kAnyT, kAnyT}, {kMoeRouteKeys + 1}, 0, 0, 0, {}, {}, {64, 512}, {1, 32}, {}, {}, gpu_plan::Tier::bits, gpu_plan::expert_groups},
@@ -671,7 +675,7 @@ inline void tables(F&& f) {
     table<kHalfRows>(gpu_plan::Op::rows_half, f), table<kStepRows>(gpu_plan::Op::rows_steps, f), table<kColumnBuildRows>(gpu_plan::Op::rows_columns, f), table<kExactColRows>(gpu_plan::Op::exact_columns, f), table<kRoutedTileRows>(gpu_plan::Op::routed_tile, f);
     table<kConvRows>(gpu_plan::Op::conv_rows, f), table<kGluRows>(gpu_plan::Op::routed_glu, f), table<kRouteStepRows>(gpu_plan::Op::route_step, f), table<kSlotRows>(gpu_plan::Op::expert_slots, f);
     table<kNormRows>(gpu_plan::Op::norm_rows, f), table<kClipRows>(gpu_plan::Op::clip_rows, f), table<kQueryRows>(gpu_plan::Op::query_mix_rows, f), table<kQueryFewRows>(gpu_plan::Op::query_mix_few, f);
-    table<kDeltaRuleRows>(gpu_plan::Op::delta_rule, f), table<kDeltaStepRows>(gpu_plan::Op::delta_step, f);
+    table<kDeltaRuleRows>(gpu_plan::Op::delta_rule, f), table<kDeltaStepRows>(gpu_plan::Op::delta_step, f), table<kDeltaProductRows>(gpu_plan::Op::delta_product_step, f);
     table<kCombineRows>(gpu_plan::Op::moe_combine, f), table<kRouteKeyRows>(gpu_plan::Op::route_rows, f), table<kHcEntryPlan>(gpu_plan::Op::hyper_entry, f), table<kGateMixPlan>(gpu_plan::Op::gate_mix, f), table<kQueryNormPlan>(gpu_plan::Op::query_norm, f), table<kNormedProductPlan>(gpu_plan::Op::normed_product, f);
     table<kRopeKvPlan>(gpu_plan::Op::rope_kv, f), table<kRopeKvAuxPlan>(gpu_plan::Op::rope_kv_aux, f), table<kConvRingPlan>(gpu_plan::Op::conv_ring, f), table<kGroupSumPlan>(gpu_plan::Op::group_sum, f),
     table<kTileMixPlan>(gpu_plan::Op::tile_mix, f), table<kPairRows>(gpu_plan::Op::rows_pair, f);

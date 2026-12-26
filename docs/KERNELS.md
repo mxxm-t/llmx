@@ -539,6 +539,12 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 |---|---|---|---|---|
 | `llmx_hc_collapse_norm` | a row a block of 256 threads, four rows to a compute unit | rows from 8, stream width 1 to 3840 | exact | all |
 
+### Delta product from its conv to its gated norm (`delta_product_step`)
+
+| Kernel | What it does | When it is chosen | Result | Cards |
+|---|---|---|---|---|
+| `llmx_delta_product_step` | conv, delta steps and gated norm in one launch, a block a view and head | K head width 128, V head width 64, rows a view 1 to 8 | exact | AMD gfx9 |
+
 ## Kernels each weight type has
 
 `<t>` stands for the weight type in lower case, as `q4_k`; `{a,b}` stands for either.

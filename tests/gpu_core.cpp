@@ -142,6 +142,8 @@ struct FakeState {
     std::atomic<long> signals{0}, engine_copies{0}, engines_held{0};
     std::atomic<bool> late_signals{false};   // while set, a deferred engine keeps back the last count of each signal, as a device's word may be seen before the count of the copy that brought it
     std::atomic<long> signal_reads{0};   // the looks at a signal's count
+    std::atomic<long> ended_reads{0};    // those at a signal already destroyed
+    std::atomic<bool> slow_release{false};   // giving a copy engine back takes 20 ms, long enough for another thread to come to a lock held meanwhile
     std::atomic<bool> fail_copy{false};   // the next engine copy fails after it was taken, which leaves its signal below 0 for good, as HSA reports it
     std::atomic<bool> held_up{false};              // no stream of the greatest priority runs beside a waiting one
     std::atomic<size_t> high_waits{0};                      // the waiting streams the last stream of the greatest priority was chosen clear of
@@ -518,7 +520,10 @@ struct FakeApi {
         ++fake.engines_held;
         return {uint64_t(d.index) + 1, 1, to_host ? 1u : 2u, to_host, fake.shared_engine};
     }
-    static void engine_release(const CopyEngine& e) { fake.engines_held -= e.id != 0; }
+    static void engine_release(const CopyEngine& e) {
+        if (fake.slow_release) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        fake.engines_held -= e.id != 0;
+    }
     // The engine's copies run in order on its queue, each taking 1 from its signal once done.
     static Error engine_copy(const CopyEngine& e, void* dst, const void* src, size_t bytes, uint64_t signal) {
         const Fed fed;
@@ -553,8 +558,15 @@ struct FakeApi {
         return kSuccess;
     }
     static int64_t* signal_word(uint64_t s) { return reinterpret_cast<int64_t*>(s); }
+    // A destroyed signal keeps its memory and a count no signal has, so that a later look at it is seen (ended_reads).
+    static constexpr int64_t kEnded = INT64_MIN;
     static void signal_destroy(uint64_t s) {
-        delete reinterpret_cast<std::atomic<int64_t>*>(s);
+        static std::mutex m;
+        static std::vector<std::unique_ptr<std::atomic<int64_t>>> ended;
+        auto* const g = reinterpret_cast<std::atomic<int64_t>*>(s);
+        g->store(kEnded);
+        const std::lock_guard<std::mutex> lock(m);
+        ended.emplace_back(g);
         --fake.signals;
     }
     static void signal_set(uint64_t s, int64_t v) { reinterpret_cast<std::atomic<int64_t>*>(s)->store(v, std::memory_order_relaxed); }
@@ -564,7 +576,8 @@ struct FakeApi {
         if (fake.refuse_sync) ++fake.refused_syncs;
         else if (fake.deferred) pump();
         ++fake.signal_reads;
-        return reinterpret_cast<std::atomic<int64_t>*>(s)->load(std::memory_order_acquire);
+        const int64_t v = reinterpret_cast<std::atomic<int64_t>*>(s)->load(std::memory_order_acquire);
+        return v == kEnded ? ++fake.ended_reads, 0 : v;
     }
     static Error zero_async(void* dst, size_t bytes, Stream s) {
         if (unread) return kSuccess;
@@ -1525,6 +1538,29 @@ void behind_checks(Require require) {
     }
     left = nullptr;
     require(fake.signals == signals, "a copy nobody waited for kept a signal past its backend");
+    // A backend that goes with its expert ring, whose idle reader sends such a copy's pieces, closes the copies only once that reader has ended.
+    {
+        std::vector<uint8_t> much(64 * kPiece + kPage, 0x5c);
+        uint8_t* const from = (uint8_t*)(((uintptr_t)much.data() + kPage - 1) & ~uintptr_t(kPage - 1));
+        const long ended = fake.ended_reads;
+        {
+            auto core = make_core();
+            const BufferPtr host = core->wrap_host(from, 64 * kPiece), to = core->alloc(64 * kPiece, Memory::device);
+            core->sync();
+            const Backend::Piece piece{from, to.get(), 0, 64 * kPiece, host};
+            // The first pieces stay under way until the backend goes, so the rest are still queued then.
+            fake.late_signals = true;
+            left = core->copy_behind(&piece, 1, 0, false);
+            // Made after the copy, the ring's reader finds pieces to send from its start.
+            core->ready_frames(ExpertSlots{});
+            const long reads = fake.signal_reads;
+            require(left && pump_until([&] { return fake.signal_reads > reads + 20; }), "the expert ring's reader looks after no copy nobody waits for");
+            fake.slow_release = true, fake.late_signals = false;
+        }
+        fake.slow_release = false;
+        require(fake.ended_reads == ended, "the expert ring's reader read " + std::to_string(fake.ended_reads - ended) + " signals of a copy after they were destroyed");
+        left = nullptr;
+    }
     // Threads that queue, raise, cut and look while another lands and waits.
     {
         Rig r(frame, kSlots * kSlot);

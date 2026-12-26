@@ -4954,8 +4954,13 @@ struct LandBackend : PinDevice {
     std::deque<Flight> flying;
     std::vector<uint64_t> values;
     bool refuse = false;
+    std::atomic<bool> lost{false};   // the copy under way failed, which its word says only once somebody looks after the copies, as on a GPU
     std::atomic<uint64_t> given{0}, retired{0};
     bool lands() const override { return true; }
+    bool copies_go_on() override {
+        if (lost.exchange(false)) arrive(true);
+        return false;
+    }
     bool land(const Piece* pieces, size_t n, backend::Ticket after, backend::Buffer& words, size_t word_off, uint64_t value) override {
         if (!done(after)) return false;
         std::lock_guard<std::mutex> lock(m);
@@ -5100,6 +5105,22 @@ void stage_counts_what_landed(const Fixture& f) {
     room = 0;
     tier.refresh(true);
     require(drained(tier).held == 0 && dev.pins.whole, "a settled stage held a frame");
+    // The ring settles its stage once its reader has ended, so settling itself looks after a copy that failed.
+    room = (100 + 8) * frame();
+    tier.refresh(true);
+    warm_from(f, tier, 0, 3);
+    require(registered(tier, dev, 0, 3), "a frame was not registered");
+    tier.begin_pass(9, false);
+    stage.mail()->give(tier.guess(0, 3, 9, 1));
+    require(send(9), "a guess's first piece was not sent");
+    dev.lost = true;
+    std::atomic<bool> settled{false};
+    std::thread settles([&] { stage.settle(), settled = true; });
+    for (int i = 0; i < 5000 && !settled; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    const bool alone = settled;
+    if (!alone) dev.copies_go_on();
+    settles.join();
+    require(alone, "a stage whose last copy failed never settles");
 }
 
 // A ring over a device that copies ahead, with a tier of two layers whose second one's experts 0 to 3 are in registered frames, each stack where its file's page phase `lead` puts it; layer 1's router picks expert 2.

@@ -26,6 +26,7 @@
 #include <windows.h>
 #include <io.h>
 #else
+#include <csignal>
 #include <unistd.h>
 #endif
 
@@ -1632,6 +1633,11 @@ int main(int argc, char** argv) {
     const core::Utf8Args utf8_args(argc, argv);
 #if defined(_WIN32)
     SetConsoleOutputCP(CP_UTF8);
+#else
+    // Linux gives process 1 of a container no default action for a signal, so there a handler ends it, until serve sets its own.
+    if (::getpid() == 1) {
+        for (int sig : {SIGTERM, SIGINT}) std::signal(sig, [](int s) { ::_exit(128 + s); });
+    }
 #endif
     const std::string cmd = argc > 1 ? argv[1] : "";
     try {

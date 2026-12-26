@@ -5,6 +5,8 @@
 
 What the model commands share, `ExecOptions` and `open_model` among it, is in [model_command](cli-model_command.md).
 
+As process 1 of a container, `main` sets a handler for SIGTERM and SIGINT that exits with 128 plus the signal, since Linux gives process 1 no default action for them; anywhere else the default action stays, and `serve` sets its own handler while it serves.
+
 Thin command-line entry point. Only argument parsing and glue live here; format
 logic is in `format/`, quantization in `quant/`, inference in `inference/`, and
 the model in `model/`.

@@ -119,6 +119,8 @@ struct Placement {
     size_t join_rows = 0;
     // By device, whether it keeps no memory for a held pass's rows: they lie in the last slots of its expert pool while the pass has them (lay_rows, Model::open_room); empty keeps them in every device's arena.
     std::vector<char> lends;
+    // Per device, the bytes it keeps for its copies of what it guesses another device's layers from (cached_slots); the host guesses the layers whose copies pass them. Empty for no bound.
+    std::vector<size_t> guess_room;
     // What the device that keeps the most for held passes beyond a ubatch's keeps from the load on, in bytes: their rows, the steps' rows and scratch, and their lookups' staging.
     size_t held_kept = 0;
     // The rows a handoff buffer holds where a held pass crosses a buffer at a time (crosses_in_chunks); 0 keeps a ubatch.
@@ -1324,13 +1326,18 @@ public:
         if (width_ != 1) return;
         const auto tiered = [&](size_t l) { return l < caches_.size() && caches_[l].slots.tier; };
         std::map<std::pair<int, size_t>, backend::ExpertAhead> brought;  // by device and layer, what several layers of a device guess it from
+        std::vector<size_t> copied(devices_.size(), 0);   // what each device's copies take
+        std::vector<char> noted(devices_.size(), 0);
         // Whether layer `from`'s device takes the guess of layer `to`, appended to `into`.
         const auto make = [&](size_t from, size_t to, std::vector<backend::ExpertAhead>& into) {
             if (!tiered(from) || !tiered(to)) return false;
             const auto &here = devices_[(size_t)stream_device_[from]], &there = devices_[(size_t)stream_device_[to]];
+            const std::optional<backend::GuessShape>& shape = plan_.layers[to].guess;
+            if (!shape) return false;
             backend::ExpertAhead ahead, *const a = &ahead;
-            if (!arch_->foresee((int)to, caches_[to].row.data(), there->tables, *a)) return false;
-            const size_t nin = caches_[to].row.empty() ? 0 : plan_.residual / a->streams;
+            a->experts = shape->experts, a->streams = shape->streams;
+            arch_->foresee((int)to, caches_[to].row.data(), there->tables, *a);
+            const size_t nin = shape->nin;
             // The planner has every router a forecast may need before the first pass, as a prompt's is the one most of a run's reads are for.
             if (tier_->wants_router(caches_[to].slots.tier_layer)) {
                 backend::RouteRule rule{};
@@ -1345,17 +1352,27 @@ public:
                 const size_t guesses = a->guesses;
                 ahead = had->second, a->guesses = guesses;
             } else if (here != there) {
+                const std::array<size_t, 6> bytes = shape->copies();
+                const size_t d = (size_t)stream_device_[from];
+                size_t taken = copied[d];
+                for (const size_t n : bytes)
+                    if (n) taken = backend::size_add(taken, here->b->allocation_bytes(n));
+                if (d < place_.guess_room.size() && taken > place_.guess_room[d]) {
+                    if (!noted[d]) core::note("expert guesses: device %zu has no room beside its slots for the routers of later devices' layers, so the host guesses those layers", d);
+                    noted[d] = 1;
+                    return false;
+                }
+                copied[d] = taken;
                 const auto bring = [&](backend::CSlice& s, size_t bytes) {
-                    if (!s.buffer) return;
+                    if (!bytes) return;
                     std::vector<uint8_t> host(bytes);
                     there->b->read(*s.buffer, s.offset * sizeof(float), host.data(), bytes);
                     a->keep.push_back(here->b->alloc(bytes, backend::Memory::device));
                     here->b->write(*a->keep.back(), 0, host.data(), bytes);
                     s = {a->keep.back().get(), 0};
                 };
-                bring(a->router.data, backend::size_mul(a->experts, quant::row_bytes(a->router.type, nin)));
-                for (backend::CSlice* s : {&a->norm, &a->bias, &a->fn, &a->base, &a->scale})
-                    bring(*s, (s == &a->norm ? nin : s == &a->bias ? a->experts : s == &a->fn ? a->streams * plan_.residual : s == &a->base ? a->streams : 1) * sizeof(float));
+                size_t part = 0;
+                for (backend::CSlice* s : {&a->router.data, &a->norm, &a->bias, &a->fn, &a->base, &a->scale}) bring(*s, bytes[part++]);
                 brought.emplace(key, ahead);
             }
             a->layer = caches_[to].slots.tier_layer;

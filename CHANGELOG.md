@@ -278,6 +278,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - `serve` on ROCm no longer answers requests with an error after a rare refused launch, `hipErrorInvalidValue` ([backends-gpu](docs/src/backends-gpu.md)).
 - Inkling 2 on a tensor group of cards with 32-lane waves (R9700, NVIDIA) no longer replies from a sum it never read ([tensor split](docs/TENSOR-SPLIT.md)).
 
+- A card that guesses experts of the next card's layers counts the memory its copies take ([placement](docs/src/model-place.md)).
 - On Linux `serve` on two ROCm cards fails far less often at its start while another llmx process forms a group on them ([how](docs/ROCM.md#queue-watches)).
 - A start on several cards no longer ends when one card is late in the timing of their sums; it times them once more ([tensor split](docs/TENSOR-SPLIT.md)).
 - Tool parameters given as a `$ref` into their schema's `$defs` keep their types in function-format calls ([SERVER](docs/SERVER.md#tool-calls)).

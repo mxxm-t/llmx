@@ -138,6 +138,8 @@ struct LayerPlan {
     // A rerun (docs/SPECULATIVE.md, section 1) runs every state layer's update with no barrier between layers, which halves the cost of a partial rejection on a 27B, so it needs to know what an update writes and in what order.
     // The arena slots its state's update writes (Architecture::recur), which a rerun gives each layer a room of its own in, so no two layers write the same rows.
     std::vector<size_t> recur_writes;
+    // What an earlier layer's step guesses this one's experts from (Architecture::foresee), none where the architecture guesses none.
+    std::optional<backend::GuessShape> guess;
     // The phases of its state's update, each reading what the ones before it in the same layer wrote, so a rerun runs one phase of every layer, then the next (Step::phase).
     int recur_phases = 1;
     // Additional F32 values after the common recurrent state in each slot, held whole on every member of a tensor group.
@@ -690,8 +692,8 @@ public:
     // A layer that keeps no state has none, and a rerun reads the saved rows in place, where a plane holds the rows the mark has room for, given as Step::rows, the views giving the rows it runs.
     virtual void recur(const Step&) const {}
     virtual void ffn(const Step& s) const = 0;
-    // What a device needs to guess the experts of `layer` from an earlier point of the pass, the rule that picks them and its weights `w` and tables; false where the architecture has no such guess (backend::ExpertAhead).
-    virtual bool foresee(int, const Weight*, const std::vector<backend::BufferPtr>&, backend::ExpertAhead&) const { return false; }
+    // What a device needs to guess the experts of `layer` from an earlier point of the pass, the rule that picks them and its weights `w` and tables, for a layer whose plan has a shape for it (LayerPlan::guess).
+    virtual void foresee(int, const Weight*, const std::vector<backend::BufferPtr>&, backend::ExpertAhead&) const { throw std::logic_error("inference: this architecture guesses no experts"); }
     // On a tensor group whose partial rows are narrower than the residual (ModelPlan::partial), each member's part after the group's sum: Step::partial holds the summed rows, which it joins into Step::x as one device's part ends.
     // Step::joins names the part the sum closes.
     virtual void join(const Step&) const {}

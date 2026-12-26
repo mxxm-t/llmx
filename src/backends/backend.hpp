@@ -1,5 +1,6 @@
 #pragma once
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <cstddef>
@@ -333,6 +334,18 @@ struct MoeShared {
     Glu glu;
 };
 class ExpertTier;
+// The shape of what a layer's experts are guessed from: its router of `type`, `nin` values a stream to `experts` scores, and with `bias` a score's bias.
+struct GuessShape {
+    uint32_t type = 0;
+    size_t nin = 0, experts = 0, streams = 1;
+    bool bias = false;
+    // What a device that does not hold the layer copies of it, for the placement's count and the load alike: the bytes of the router, norm, bias, fn, base and scale (ExpertAhead), 0 for one the layer has not.
+    std::array<size_t, 6> copies() const {
+        const size_t f = sizeof(float), mixed = streams > 1 ? streams : 0;
+        return {size_mul(experts, quant::row_bytes(type, nin)), size_mul(nin, f), bias ? size_mul(experts, f) : 0, size_mul(size_mul(mixed * mixed, nin), f), mixed * f, mixed ? f : 0};
+    }
+};
+
 // What a step on this device needs to guess the experts of a coming layer from the residual it routes (kernels/f32_expert_guess.h): that layer's routing weights here, and the record's line in host memory.
 struct ExpertAhead {
     WeightView router;

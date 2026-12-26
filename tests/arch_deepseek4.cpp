@@ -924,6 +924,7 @@ void guesses_beside_held_rows() {
     require(each_holds(alone, X) && !alone.held_rows, "the first device does not hold every expert while no pass holds rows");
     require(p.held_rows > 0, "no pass holds rows");
     require(!each_holds(p, X, 0, 4) && each_holds(p, 1), "the held rows leave the first device every expert, or a layer no slot");
+    require(p.guess_room.at(1) == 0 && at.planned({first, second}, true).guess_room.at(1) == backend::ExpertTier::kAhead * GuessPlans::layer_bytes(), "the plan gives the first device's copies other than no room, or than theirs at their own size");
     require(at.filled({first, second}, mixer)[0] == 0, "a device with no room for its copies beside the held rows and its fewest slots made them");
     // With copies of their own size the same rooms and rows leave both, so it is the room that stops them above.
     require(at.planned({first, second}, true).held_rows > 0 && at.filled({first, second})[0] > 0, "a device with room for its copies beside the held rows made none");

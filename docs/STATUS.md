@@ -176,6 +176,13 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
 
+### What a card copies to guess the next card's experts comes off its slots (issue 2876)
+
+- **Goal:** the placement charges every device buffer the load makes for expert guesses across a device boundary, which main makes and charges nowhere.
+- **Done:** `GuessShape::copies` (`backends/backend.hpp`) gives the bytes to `guess_bytes` (`model/place.hpp`) and to `Model::foresee_experts` alike; the charge is the costliest four later layers elsewhere behind each run of a device's layers, since the slots decide which layers a guess passes, and the load copies nothing past it (`Placement::guess_room`). A device with no room for them beside its fewest slots makes none, and the host guesses those layers. A tensor group takes no experts on the CPU, so it has no tier and guesses none. Calculated for DeepSeek-V4.1-Flash with BF16 routers: 4281876 bytes a layer, four layers a boundary, 16.3 MiB on each card but the last, less than one expert of its MXFP4 file (18800640 bytes). No other architecture guesses on a device, so Qwen4-35B-A3B is charged nothing.
+- **Left:** the hosted run and the device gates of the head that lands. PR 2810 rounds F32 routers and adds the guess to qwen35moe: on this branch it sets `LayerPlan::guess` there, and what it charges for the routers goes into `guess_bytes`.
+- **Gotchas:** the charge is above what the load copies where the later layers' routers differ in type or fewer than four of those layers miss an expert, which costs a card at most the slots those bytes would hold, one on DeepSeek-V4.1-Flash. On four cards of 32 GB each card's ten layers miss far more than four layers' experts there, so the charge is what the load copies.
+
 ### Prompt attention keeps an unseen inf or NaN out of a row (2026-12-24, on the landing stack train/20261225 as one change with PR 2291, issue 2266, PR 2280)
 
 - **Goal:** a row of a prompt gives the same result whatever tokens after it, or before its window, the cache holds in its block, on ROCm, CUDA and Vulkan.

@@ -222,6 +222,9 @@ public:
             add(ffn_gate_shexp, Part::ffn, RoleKind::matrix, "ffn_gate_shexp.weight", E, F, 0, Stream::copy);
             add(ffn_up_shexp, Part::ffn, RoleKind::matrix, "ffn_up_shexp.weight", E, F, 0, Stream::copy);
             add(ffn_down_shexp, Part::ffn, RoleKind::matrix, "ffn_down_shexp.weight", F, E, 0, Stream::copy);
+            // The guess weighs the streams by the mixer's rows, which it reads as F32 alone.
+            if (tensors.view(tensors.at(pre + "hc_attn_fn.weight")).type == quant::GGML_TYPE_F32)
+                layer.guess = backend::GuessShape{tensors.view(tensors.at(pre + "ffn_gate_inp.weight")).type, size_t(E), size_t(X), size_t(HC), true};
             // The ops and modes each part issues beyond the common set, so a device without one refuses the layer at load and a stream destination without the FFN's keeps the layer at home.
             using backend::Op;
             const auto ops = [&](Part part, std::initializer_list<Op> list) {
@@ -520,13 +523,12 @@ private:
     }
 
     // The layer's router over the streams as its own attention's mixer weighs them, whose pre the FFN collapses with; an image's rows are guessed with the text's bias.
-    bool foresee(int layer, const Weight* w, const std::vector<backend::BufferPtr>& tables, backend::ExpertAhead& a) const override {
-        a.router = w[ffn_gate_inp].operand(), a.experts = size_t(cfg_.n_expert), a.streams = size_t(cfg_.hc_count);
+    void foresee(int layer, const Weight* w, const std::vector<backend::BufferPtr>& tables, backend::ExpertAhead& a) const override {
+        a.router = w[ffn_gate_inp].operand();
         a.norm = w[ffn_norm].slice();
         a.bias = cfg_.vision ? backend::CSlice{tables[engram_norms + cfg_.engram_layers.size() + size_t(layer)].get(), 0} : w[exp_probs_b].slice();
         a.fn = w[hc_attn_fn].slice(), a.base = w[hc_attn_base].slice(), a.scale = w[hc_attn_scale].slice();
         a.score = backend::RouteRule::Score::sqrt_softplus, a.eps = cfg_.rms_eps, a.mix_eps = cfg_.hc_eps, a.guesses = kGuesses;
-        return w[hc_attn_fn].type == quant::GGML_TYPE_F32;
     }
 
     // The rope tables a layer's rows turn with: the compressed layers' YaRN, else the window's.

@@ -897,17 +897,50 @@ inline size_t slots_beside_held(const ModelPlan& plan, const PlacementRequest& r
     return most + (most + kHeldShare - 3) / (kHeldShare - 1);
 }
 
+// The most a device of stage `st` copies of the layers on other devices whose experts it guesses itself (Model::foresee_experts).
+// A guess passes the layers with a slot for every expert, unknown before the slots are given, so each run of the stage counts the costliest ExpertTier::kAhead of all later layers elsewhere.
+inline size_t guess_bytes(const ModelPlan& plan, const PlacementRequest& request, const LayerSplit::Stage& st, const DeviceBudget& device) {
+    if (!device.guesses) return 0;
+    std::vector<char> own(plan.layers.size(), 0);
+    for (const auto& [f, c] : st.runs) std::fill_n(own.begin() + f, c, char(1));
+    std::vector<size_t> most;   // the costliest later layers elsewhere, the first the most
+    size_t all = 0, bytes = 0;
+    bool counted = false;       // whether a run counted all of them already
+    for (size_t l = plan.layers.size(); l-- > 0;) {
+        if (!ffn_on_host(request, plan.layers, l)) continue;
+        if (own[l]) {
+            if (!counted) bytes = std::min(all, std::accumulate(most.begin(), most.end(), bytes, backend::size_add));
+            counted = true;
+        } else if (const auto& g = plan.layers[l].guess; g && device.guesses(*g)) {
+            size_t cost = 0;
+            for (const size_t n : g->copies())
+                if (n) cost = backend::size_add(cost, device.allocated ? device.allocated(n) : n);
+            all = backend::size_add(all, cost);
+            most.insert(std::upper_bound(most.begin(), most.end(), cost, std::greater<size_t>()), cost);
+            if (most.size() > backend::ExpertTier::kAhead) most.pop_back();
+            counted = false;
+        }
+    }
+    return bytes;
+}
+
 // The slots each layer of experts on the CPU keeps on its mixer's device (Placement::expert_slots): what the split leaves the device, spread over its cached layers as it allocates them (DeviceBudget::resident).
 // A device of `lends` has no held rows charged to it, though they count in the choice of how many rows a pass holds (docs/src/model-place.md).
 inline std::vector<size_t> cached_slots(const ModelWeights& weights, const ModelPlan& plan, const PlacementRequest& request, const LayerSplit& split, const std::vector<DeviceBudget>& devices,
-                                        size_t most, size_t& held, size_t& step, size_t& join, const std::vector<char>& lends, std::optional<size_t> host = std::nullopt, size_t* kept = nullptr) {
+                                        size_t most, bool tiered, size_t& held, size_t& step, size_t& join, const std::vector<char>& lends, std::optional<size_t> host = std::nullopt, size_t* kept = nullptr,
+                                        std::vector<size_t>* guess_room = nullptr) {
     std::vector<size_t> slots(plan.layers.size(), 0);
     held = step = join = 0;
     if (kept) *kept = 0;
+    if (guess_room) guess_room->assign(split.stages.size(), SIZE_MAX);
     size_t expert = 0;
     const size_t cap = expert_slots(weights, plan, request, &expert);
     if (!cap) return slots;
     const size_t least = least_slots(plan, request, cap);
+    size_t experts = 0;
+    for (size_t l = 0; l < plan.layers.size(); ++l)
+        for (const Role& role : plan.layers[l].roles)
+            if (role.stream == Stream::window && ffn_on_host(request, plan.layers, l)) experts = std::max<size_t>(experts, role.experts);
     const auto layer_bytes = [&](const DeviceBudget& device, size_t n) {
         size_t b = 0;
         for (const Matrix& m : slot_matrices(weights, plan, request, expert, n)) b = backend::size_add(b, device.resident ? device.resident(m) : m.bytes);
@@ -919,12 +952,23 @@ inline std::vector<size_t> cached_slots(const ModelWeights& weights, const Model
             for (int l = f; l < f + c; ++l) layers += ffn_on_host(request, plan.layers, (size_t)l) ? 1 : 0;
         return layers;
     };
-    const auto room_of = [&](size_t d, size_t layers) {
+    const auto left = [&](size_t d, size_t layers, size_t taken) {
         const LayerSplit::Stage& st = split.stages[d];
         const size_t kept = backend::size_mul(layers, layer_bytes(devices[d], 1));
-        const size_t used = backend::size_add(backend::size_add(st.weights > kept ? st.weights - kept : 0, st.cache), st.other);
+        const size_t used = backend::size_add(backend::size_add(st.weights > kept ? st.weights - kept : 0, st.cache), backend::size_add(st.other, taken));
         return *devices[d].bytes > used ? *devices[d].bytes - used : 0;
     };
+    // What device d copies to guess other devices' layers; where the fewest slots do not fit beside it and what a pass holds it copies nothing and the host guesses those layers (Placement::guess_room).
+    std::vector<size_t> copies(split.stages.size(), 0);
+    for (size_t d = 0; tiered && d < split.stages.size(); ++d)
+        if (devices[d].bytes && cached(split.stages[d])) copies[d] = guess_bytes(plan, request, split.stages[d], devices[d]);
+    // What of that device d keeps beside `taken`: none where every expert has a slot, as nothing then comes through the host's tier.
+    const auto kept_copies = [&](size_t d, size_t layers, size_t taken) {
+        const auto fit = [&](size_t n, size_t beside) { return left(d, layers, backend::size_add(taken, beside)) >= backend::size_mul(layers, layer_bytes(devices[d], n)); };
+        return copies[d] && !(cap >= experts && fit(experts, 0)) && fit(least, copies[d]) ? copies[d] : 0;
+    };
+    // What device d has for its layers' slots beside `taken` and those copies.
+    const auto room_of = [&](size_t d, size_t layers, size_t taken = 0) { return left(d, layers, backend::size_add(taken, kept_copies(d, layers, taken))); };
     const size_t ubatch = (size_t)pass_ubatch(request.ubatch);
     // What a pass of `rows` holds on device d: its arena and scratch (held_bytes) and its layers' lookup staging (held_lookups).
     const auto held_on = [&](size_t d, size_t rows, size_t step_rows, bool lent = false) {
@@ -938,8 +982,9 @@ inline std::vector<size_t> cached_slots(const ModelWeights& weights, const Model
             if (!layers) continue;
             size_t n = cap, more = 0;   // the slots of every layer, and the layers that take one more of what the division leaves
             if (devices[d].bytes) {
-                const size_t all = room_of(d, layers), taken = rows ? backend::size_add(held_on(d, rows, step_rows, lends[d]), join_rows ? join_on(d, join_rows) : 0) : 0;
-                const size_t room = all > taken ? all - taken : 0;
+                const size_t taken = rows ? backend::size_add(held_on(d, rows, step_rows, lends[d]), join_rows ? join_on(d, join_rows) : 0) : 0;
+                const size_t room = room_of(d, layers, taken);
+                if (guess_room) (*guess_room)[d] = kept_copies(d, layers, taken);
                 n = std::min(cap, room / layers / expert);
                 while (n && backend::size_mul(layers, layer_bytes(devices[d], n)) > room) --n;
                 if (n && n < cap)
@@ -1184,6 +1229,7 @@ struct ExpertPlaces {
     size_t held = 0, step = 0, join = 0;
     size_t kept = 0;
     std::vector<char> lends;
+    std::vector<size_t> guess_room;
 };
 
 // With `tiered`, the host's tier behind the slots, every device lends whose pool has room for any count of held rows once the homes are spread; the slots of one that has not are placed again beside its rows.
@@ -1196,7 +1242,7 @@ inline ExpertPlaces place_experts(const ModelWeights& weights, const ModelPlan& 
     cover_positions(plan, covered_positions(whole, most));
     const size_t ubatch = (size_t)pass_ubatch(request.ubatch);
     for (bool settled = false; !settled;) {
-        out.slots = cached_slots(weights, plan, request, split, devices, most, out.held, out.step, out.join, out.lends, host, &out.kept);
+        out.slots = cached_slots(weights, plan, request, split, devices, most, tiered, out.held, out.step, out.join, out.lends, host, &out.kept, &out.guess_room);
         out.homes = expert_homes(plan, request, split, out.slots, out.share, out.cover);
         settled = true;
         Placement on = placement_for(split);
@@ -1989,6 +2035,8 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
         // The CPU of the experts is device 0 of the placement, before the split's.
         place.lends.assign(1, 0);
         place.lends.insert(place.lends.end(), at.lends.begin(), at.lends.end());
+        place.guess_room.assign(1, SIZE_MAX);
+        place.guess_room.insert(place.guess_room.end(), at.guess_room.begin(), at.guess_room.end());
         if (experts_mapped) plans_expert_tier(request, place);
         place.held_host = held_host(plan, request, split, devices, place.held_rows, (size_t)pass_ubatch(request.ubatch));
         if (chunks && place.held_rows) {

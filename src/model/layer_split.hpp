@@ -4,9 +4,12 @@
 #include <cstdint>
 #include <cstdio>
 #include <functional>
+#include <map>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 #include "backends/backend.hpp"
@@ -122,6 +125,7 @@ struct DeviceBudget {
     std::optional<size_t> allocation_limit;                               // the most one buffer may take there (Backend::allocation_limit)
     std::vector<char> serves;   // per device of the list, whether this one's crossings to it are ordered on the devices (Backend::handoff), with no host round trip
     bool visible_on_host = false;   // its host-visible buffers are host memory, off its own (Backend::visible_on_host)
+    std::function<bool(const backend::GuessShape&)> guesses = nullptr;    // whether it guesses a coming layer of that shape (Backend::takes_guess)
     size_t slot_stack_limit = SIZE_MAX;   // the most bytes of one slot stack it binds (Backend::slot_stack_limit)
     bool events = false;        // its handoffs order by events (Handoff::by_events), whose crossings decode cannot pay at every stage round
 };
@@ -184,6 +188,16 @@ inline std::vector<DeviceBudget> budgets_for(const std::vector<backend::BackendP
         budgets.back().allocation_limit = b->allocation_limit();
         budgets.back().visible_on_host = b->visible_on_host();
         budgets.back().slot_stack_limit = b->slot_stack_limit();
+        // Asked once a shape, as the backend counts each refusal.
+        budgets.back().guesses = [b = backends[d].get(), asked = std::make_shared<std::map<std::tuple<uint32_t, size_t, size_t, size_t>, bool>>()](const backend::GuessShape& g) {
+            const auto [at, fresh] = asked->try_emplace({g.type, g.nin, g.experts, g.streams}, false);
+            if (fresh) {
+                backend::ExpertAhead a;
+                a.router.type = g.type, a.experts = g.experts, a.streams = g.streams;
+                at->second = b->takes_guess(a, g.nin);
+            }
+            return at->second;
+        };
     }
     // Asked once at load, as the model asks for its own readers: a handoff from each device to every other, and which of them it serves.
     for (size_t d = 0; d < backends.size(); ++d) {

@@ -916,6 +916,16 @@ class ReferenceConsumer(unittest.TestCase):
                 elif scenario == "launch-error":
                     self.assertEqual(report["commands"][0]["status"], "launch-failed")
 
+    def test_program_past_its_limit_shows_its_last_lines(self):
+        code = "import sys, time; print('first case'); print('case 41 passed', flush=True); print('waits for \\xff', file=sys.stderr, flush=True); time.sleep(60)"
+        for options in ({}, {"encoding": "utf-8", "errors": "replace"}):
+            with self.subTest(options=options), self.assertRaises(AssertionError) as raised:
+                common.run_program([sys.executable, "-c", code], timeout=3, **options)
+            for part in ("after 3 s", "case 41 passed", "waits for"):
+                self.assertIn(part, str(raised.exception))
+        p = common.run_program([sys.executable, "-c", "print('done')"], timeout=60, encoding="utf-8")
+        self.assertEqual((p.returncode, p.stdout.strip()), (0, "done"))
+
     def test_live_timing_request_completion(self):
         import server
 

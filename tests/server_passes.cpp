@@ -1120,7 +1120,7 @@ struct Sim {
                 }
             }
             if (p.ids.empty()) {
-                // A free slot stays empty only when no request is ready: every decoder and prompt is in flight or sits the round out, or is a prompt in flight that cannot continue.
+                // A free slot stays empty only when no request is ready: every decoder and prompt is in flight, sits the round out, is or a prompt in flight that cannot continue.
                 for (const Req& r : active)
                     require(!ready(r) || (!r.decoding() && !left(r)) || r.cancel || (r.job && !jobs_run),
                             at + ": a free slot idled while a request was ready");
@@ -1421,6 +1421,9 @@ void rounds_by_hand() {
     require(st.advance.empty(), "a pass cut in at a stage recording a replies' pass");
     st = server::round_steps({{true, 3, 1, true, false}, {true, 4, 1, false, false}}, 2);
     require(st.advance.empty(), "a chunk pass cut in at a stage recording a chunk");
+    // A prompt's pass forms before the replies' next only once more than a lap of theirs went since its last, and never a chunk more than the round's.
+    require(!server::prompt_due(3, 3, 0, 5) && server::prompt_due(4, 3, 0, 5) && server::prompt_due(4, 3, 1, 5) && !server::prompt_due(9, 3, 2, 5) && !server::prompt_due(9, 0, 0, 2),
+            "prompt work due before the replies' pass");
 }
 
 // The logits rows by hand: runs follow the newest and wrap to row 0, come back oldest first, and a run given back early waits for the ones before it.
@@ -1656,7 +1659,7 @@ void pacing_by_hand() {
     }
 }
 
-// The service rule's policy by hand (docs/SERVER.md, The price table, The service rule, Prompt shares): depth bands, the price table's prices, the gap and packing, and each share rule's choice.
+// The service rule's policy by hand (docs/SERVER.md, The price table, The service rule, Prompt shares): depth bands, the price table's prices and its slice search, the gap and packing, and each share rule's choice.
 void service_by_hand() {
     require(server::depth_band(0) == 0 && server::depth_band(4095) == 0 && server::depth_band(4096) == 1 && server::depth_band(8191) == 1 && server::depth_band(8192) == 2 &&
                 server::depth_band(150000) == 6 && server::depth_band(262143) == 6 && server::depth_band(262144) == 7,
@@ -1772,6 +1775,9 @@ void service_by_hand() {
     const server::Layout apart = server::service_layout(4, 5, 4, layers(4), 125, wide_rows, slices(45, 9.6), 512, 2048, false), objective = server::service_layout(4, 5, 4, layers(4), 330, flat(4, 40), slices(45, 9.6), 512, 2048, false);
     require(apart.shared && apart.passes > 1 && apart.gap_ms == 320, "replies that cost by the row were packed past their half");
     require(!objective.shared && objective.passes == 1 && objective.gap_ms == 330, "a gap that holds the replies did not take the objective's layout");
+    // Beside a prompt read whole the replies have half of the stage it is in, so four of them go in one pass where a pass costs the same whatever its rows, and in two where it costs by the row, a third or fourth taking more of that stage.
+    require(server::held_passes(4, 5, flat(4, 40)) == std::pair<size_t, double>(1, 160) && server::held_passes(4, 5, wide_rows) == std::pair<size_t, double>(2, 320) && server::held_passes(4, 2, wide_rows).first == 1 && server::held_passes(1, 5, wide_rows).first == 1,
+            "the replies' passes beside a prompt read whole were not those of the shortest lap");
     // One reply at a lap of 100 ms, over the share's 62.5 and within the objective's 125: the share's layout stands where it brings a prompt's first token a second sooner, else the objective's.
     // On one slot at 0.6 ms a row the objective reads 32 rows a pass, 256 rows wait 0.6 s longer than under the share and 2048 rows 5 s; four stages at 45 ms more a slice show the same, and a slice of 200 ms holds no objective.
     for (size_t slots : {1, 5}) {

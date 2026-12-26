@@ -2142,12 +2142,12 @@ void expert_ring_checks(Require& require) {
             // The fake retires a submission when its event is asked, and a wave retires after its tag, so its event reads as not ready while the step runs.
             fake.not_ready_left = LONG_MAX;
             const auto began = Clock::now();
-            ExpertRing::run(p, [&](bool land) {
+            ExpertRing::run(p, [&](bool land, bool last) {
                 ops.push_back({'w', seqs.size()});
                 seqs.push_back(ring.next());
-                ring.request(b.submit(), seqs.back(), timed, seqs.size() == pulls.size(), land);
+                ring.request(b.submit(), seqs.back(), timed, last, land);
                 return uint64_t(seqs.size() - 1);
-            }, [&](uint64_t w) { ops.push_back({'p', size_t(w)}); }, [&](size_t, bool) {}, [&] { ops.push_back({'x', 0}); });
+            }, [&](uint64_t w) { ops.push_back({'p', size_t(w)}); }, [&](size_t, bool) {}, [&] { ops.push_back({'x', 0}); }, [] { return false; }, [] { return size_t(0); });
             const auto rest = [](int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); };
             uint64_t copying = 0, empty = 0, left = 0, ran = 0;
             bool products = false;

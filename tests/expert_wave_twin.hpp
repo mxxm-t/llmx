@@ -4,8 +4,10 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <random>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -41,7 +43,7 @@ inline void reference_step(std::vector<uint32_t>& pool, const backend::ExpertSlo
         if ((g & (kPicked | kDone)) == kPicked) return ~0ull;
         return (uint64_t(leaves ? 1 + (g >> kAdds) : !(g & kPicked) ? 1 : (g & kPulled) ? 2 : 3) << 32) | w[age + u];
     };
-    const auto wave = [&](bool) {
+    const auto wave = [&](bool, bool) {
         std::vector<uint32_t> wants;
         for (uint32_t e = 0; e < ne; ++e)
             if ((f[e] & (kPicked | kDone)) == kPicked && w[1 + e] == 0) wants.push_back(e);
@@ -69,7 +71,7 @@ inline void reference_step(std::vector<uint32_t>& pool, const backend::ExpertSlo
         for (size_t e = 0; e < ne; ++e)
             if (f[e] && w[1 + e]) f[e] |= kDone;
     };
-    backend::ExpertRing::run(plan, wave, [](uint64_t) {}, round, [] {});
+    backend::ExpertRing::run(plan, wave, [](uint64_t) {}, round, [] {}, [] { return false; }, [] { return size_t(0); });
     if (!leaves) return;
     std::vector<std::pair<uint32_t, uint32_t>> kept;   // what the step added to a picked expert's slot, and the slot
     for (size_t v = 0; v < view; ++v)
@@ -449,6 +451,146 @@ inline size_t lend_run(backend::Backend& g, backend::Dtype dtype, const std::fun
     reference_lend(w, a, one), reference_lend(w, b, two);
     same("after two lends queued together");
     return checks;
+}
+
+// A step of several rounds that lets a short step record after its waves, of its own layer or of its pool's other one: every step's rows have the bits they have alone, though a short one's experts take slots of the round.
+// It runs over its own view and then over one grown by most of the other layer's slots, as a held pass opens a layer (ExpertLend), and both layers' steps again once those went back.
+inline size_t paused(backend::Backend& g, backend::Dtype dtype, const std::function<void(bool, const std::string&)>& require) {
+    using backend::ExpertSlots;
+    const size_t nin = 256, ff = 64, ne = 64, k = 4, view = 24, slots = 2 * view, most = 32;
+    const uint32_t q8 = quant::GGML_TYPE_Q8_0;
+    const size_t stride[3] = {quant::row_bytes(q8, nin, ff), quant::row_bytes(q8, nin, ff), quant::row_bytes(q8, ff, nin)};
+    std::mt19937 rng(20261222);
+    // Each layer has weights of its own, so an expert read from a slot of the other layer shows.
+    std::vector<uint8_t> host[2][3];
+    for (auto& layer : host)
+        for (int i = 0; i < 3; ++i) {
+            layer[i].resize(ne * stride[i]);
+            // Q8_0 blocks: a half scale of 1/64, then 32 codes.
+            for (size_t b = 0; b < layer[i].size(); ++b) layer[i][b] = b % 34 == 0 ? 0x00 : b % 34 == 1 ? 0x24 : uint8_t(rng());
+        }
+    const size_t words = ExpertSlots::layer_words(ne);
+    ExpertSlots c[2];
+    backend::BufferPtr dst[3];
+    for (int i = 0; i < 3; ++i) dst[i] = g.alloc(slots * stride[i]);
+    for (uint32_t l = 0; l < 2; ++l) {
+        c[l].slots = slots, c[l].n_expert = ne, c[l].view = view, c[l].cover = 0.5;
+        c[l].tag = l, c[l].pool_at = (2 - l) * words;
+        for (uint32_t s = 0; s < view; ++s) c[l].dealt.push_back(uint32_t(l * view) + s);
+        for (int i = 0; i < 3; ++i) c[l].stack[i].dst = dst[i].get(), c[l].stack[i].host = host[l][i].data(), c[l].stack[i].stride = stride[i];
+    }
+    std::vector<uint32_t> fresh(c[0].words(), 0);
+    for (const ExpertSlots& l : c) {
+        const std::vector<uint32_t> own = l.fresh();
+        std::copy(own.begin(), own.begin() + (ptrdiff_t)words, fresh.begin() + (ptrdiff_t)(l.tag * words));
+    }
+    const backend::BufferPtr state = g.alloc(fresh.size() * 4), router = g.alloc(ne * nin * 4), bias = g.alloc(ne * 4);
+    for (ExpertSlots& l : c) l.state = {state.get(), l.tag * words}, l.state_owner = state;
+    const auto noise = [&](size_t n) {
+        std::vector<float> v(n);
+        for (float& x : v) x = float(int(rng() % 2001) - 1000) / 1000.0f;
+        return v;
+    };
+    const std::vector<float> r = noise(ne * nin), zero(most * nin, 0.0f);
+    g.write(*router, 0, r.data(), r.size() * 4);
+    g.write(*bias, 0, zero.data(), ne * 4);
+    struct Arm {
+        size_t rows;
+        backend::BufferPtr h, y, scores, ids, weights, gate, up, act;
+        std::vector<backend::RowRun> scratch;
+    };
+    const auto arm = [&](size_t rows) {
+        Arm a{rows, g.alloc(rows * nin * 4), g.alloc(rows * nin * 4), g.alloc(rows * ne * 4), g.alloc(rows * k * 4), g.alloc(rows * k * 4), g.alloc(rows * k * ff * 4), g.alloc(rows * k * ff * 4), g.alloc(rows * k * ff * 4), {}};
+        const std::vector<float> h = noise(rows * nin);
+        g.write(*a.h, 0, h.data(), h.size() * 4);
+        return a;
+    };
+    Arm whole = arm(most), brief[2] = {arm(3), arm(3)};
+    const auto record = [&](Arm& a, size_t layer, const backend::WavePause* pause) {
+        backend::MoeStep m{backend::Projection{{quant::GGML_TYPE_F32, {router.get(), 0}}, {a.scores.get(), 0}, ne}, k, backend::RouteRule::sigmoid({bias.get(), 0}, 1.0f, true),
+                           {a.ids.get(), 0}, {a.weights.get(), 0}, backend::Projection{{q8, {dst[0].get(), 0}}, {a.gate.get(), 0}, ff},
+                           backend::Projection{{q8, {dst[1].get(), 0}}, {a.up.get(), 0}, ff}, {q8, {dst[2].get(), 0}}, {a.act.get(), 0}, nullptr, nullptr, &a.scratch, {}, nullptr, &c[layer]};
+        m.pause = pause;
+        const backend::RowRun runs[1] = {{a.rows, 1}};
+        g.write(*a.y, 0, zero.data(), a.rows * nin * 4);
+        g.moe_step(m, {a.h.get(), 0}, {a.y.get(), 0}, nin, a.rows, {runs, 1}, dtype);
+    };
+    const auto rows = [&](const Arm& a) {
+        const backend::Ticket t = g.submit();
+        g.wait(t);
+        g.raise(t);
+        std::vector<float> v(a.rows * nin);
+        g.read(*a.y, 0, v.data(), v.size() * 4);
+        return v;
+    };
+    const auto same = [](const std::vector<float>& a, const std::vector<float>& b) { return std::memcmp(a.data(), b.data(), a.size() * 4) == 0; };
+    const auto empty = [&] { g.write(*state, 0, fresh.data(), fresh.size() * 4); };
+    const auto some = [](const std::vector<float>& a) { return std::any_of(a.begin(), a.end(), [](float x) { return x != 0; }); };
+    std::vector<float> wants[2], brief_want[2];
+    for (size_t l = 0; l < 2; ++l) {
+        empty();
+        record(whole, l, nullptr);
+        wants[l] = rows(whole);
+        empty();
+        record(brief[l], l, nullptr);
+        brief_want[l] = rows(brief[l]);
+    }
+    const std::vector<float>& want = wants[1];
+    require(some(want) && some(wants[0]) && some(brief_want[0]) && some(brief_want[1]), "a paused expert step's rows alone are all zero");
+    size_t pauses = 0;
+    const auto run = [&](const std::string& at, size_t layer = 1) {
+        size_t asked = 0, here = 0;
+        // A step whose waves never end fails below instead of running on.
+        const backend::WavePause pause{[&] { return ++asked < 64; },
+                                       [&] {
+                                           const size_t l = ++here % 2;
+                                           record(brief[l], l, nullptr);
+                                           return brief[l].rows;
+                                       }};
+        record(whole, layer, &pause);
+        require(same(rows(whole), wants[layer]), at + ": its rows differ from the step alone");
+        require(here >= 2 && asked < 64, at + ": " + std::to_string(here) + " pauses");
+        for (size_t l = 0; l < 2; ++l) require(same(rows(brief[l]), brief_want[l]), at + ": the rows of the step in its pauses differ from that step alone, on layer " + std::to_string(l));
+        pauses += here;
+    };
+    // A load with no slot filled, then one whose slots the runs before filled.
+    empty();
+    run("an expert step paused after its waves, its slots empty");
+    run("an expert step paused after its waves, its slots filled");
+    // A pass let in that fails ends the step, and the next steps run as ever.
+    const backend::WavePause fails{[] { return true; },
+                                   []() -> size_t { throw std::runtime_error("the pass let in failed"); }};
+    std::string failed;
+    try {
+        record(whole, 1, &fails);
+    } catch (const std::exception& e) {
+        failed = e.what();
+    }
+    g.wait(g.submit());
+    require(failed == "the pass let in failed", "a failed pass between two waves was not told: " + failed);
+    run("an expert step paused after its waves, after one whose pass let in failed");
+    // The first layer keeps as many slots as a row picks.
+    std::vector<uint32_t> lent;
+    for (uint32_t u = uint32_t(k); u < view; ++u) lent.push_back(u);
+    const auto lists = [&](size_t first) {
+        std::vector<backend::ExpertLend::List> l{{0, {}}, {1, {}}};
+        for (uint32_t u = 0; u < slots; ++u) l[u >= first].slots.push_back(u);
+        return l;
+    };
+    g.expert_lend(c[1], backend::ExpertLend{lent, lists(k)});
+    c[0].view = k, c[1].view = slots - k;
+    run("an expert step paused after its waves over lent slots");
+    run("an expert step paused after its waves over lent slots, filled");
+    run("an expert step of one wave a round paused between its rounds", 0);
+    g.expert_lend(c[0], backend::ExpertLend{lent, lists(view)});
+    c[0].view = c[1].view = view;
+    record(whole, 1, nullptr);
+    require(same(rows(whole), want), "an expert step after its lent slots went back: its rows differ from the step alone");
+    for (size_t l = 0; l < 2; ++l) {
+        record(brief[l], l, nullptr);
+        require(same(rows(brief[l]), brief_want[l]), "a short expert step after the lent slots went back: its rows differ from that step alone, on layer " + std::to_string(l));
+    }
+    return pauses;
 }
 
 }  // namespace wave_twin

@@ -2384,7 +2384,7 @@ void short_newcomer(const gguf::GGUFModel& weights, uint32_t vocab) {
     const bpe::Tokenizer tok(weights);
     const size_t pool = 32 * kBlock, ubatch = 512;
     Submitters seen;
-    // Devices whose decode kernels hold every reply in one pass, as a GPU's do, so the replies pack into one pass.
+    // Devices whose decode kernels hold every reply in one pass, as a GPU's do, so the replies pack into one pass and a slot formed while it flies has no prompt due.
     struct Wide : Slow {
         using Slow::Slow;
         size_t decode_columns() const override { return 64; }
@@ -2500,7 +2500,7 @@ void short_newcomer(const gguf::GGUFModel& weights, uint32_t vocab) {
         require(between <= slots, "a short newcomer under an unmet objective" + where + " missed " + std::to_string(between) + " replies' passes in a row between its rides, against the passes in flight");
         require(rides <= most_rides, "a short newcomer under an unmet objective" + where + " took " + std::to_string(rides) + " passes to read 85 rows, against " + std::to_string(most_rides) + ", the learning steps and the rest");
         std::cout << "server-passes-cpu: a quick newcomer" << where << ": at most " << most_passes << " other passes and " << most_rows << " rows of the long prompt a pass between two steps of a reply, against " << at_bound << std::endl;
-        // Between two steps of a reply, the passes in flight beside its own, none holding more of the long prompt than a step or twice the newcomer's largest slice, never the ubatch or the cut it reads alone.
+        // Between two steps of a reply, the passes in flight beside its own, none holding more of the long prompt than the chunk search gives it beside an unmet objective, never the ubatch or the cut it reads alone.
         require(most_passes <= slots - 1, "a reply saw " + std::to_string(most_passes) + " other passes retire between two steps beside a quick newcomer" + where + ", against the passes in flight beside its own");
         require(most_rows <= at_bound, "a pass between two steps of a reply held " + std::to_string(most_rows) + " rows of the long prompt beside a quick newcomer" + where + ", against " + std::to_string(at_bound) + ", a step or twice the newcomer's largest slice in steps");
     }

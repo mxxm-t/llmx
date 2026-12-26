@@ -6360,7 +6360,7 @@ void overlapped_waves_evict(const Fixture& f) {
                 size_t given = 0;
                 // One step takes experts 0 to 7 and the next 8 to 15, each at a slot that turns with the step.
                 const auto of = [&](size_t k) { return std::pair<uint32_t, uint32_t>(uint32_t((k + step) % kSlots), uint32_t(k + step % 2 * kSlots)); };
-                Ring::run({1, kSlots / kHalf}, [&](bool land) {
+                Ring::run({1, kSlots / kHalf}, [&](bool land, bool last) {
                     const uint64_t seq = ring.next();
                     const size_t from = given;
                     given += kHalf;
@@ -6374,7 +6374,7 @@ void overlapped_waves_evict(const Fixture& f) {
                         reinterpret_cast<std::atomic<uint32_t>*>(w + Ring::kTag)->store(uint32_t(seq), std::memory_order_release);
                     });
                     s.by_tag = true;
-                    ring.request(dev.submit(), seq, s, given == kSlots, land);
+                    ring.request(dev.submit(), seq, s, last, land);
                     return seq;
                 }, [&](uint64_t seq) {
                     stream.push_back([&, seq] {
@@ -6388,7 +6388,7 @@ void overlapped_waves_evict(const Fixture& f) {
                                 std::memcpy((uint8_t*)const_cast<void*>(dst[i]->host_ptr()) + slot * kStride[i], at & Ring::kInFrame ? tier.data() + (at & ~Ring::kInFrame) * tier.pitch() + s.shape.at[i] : (const uint8_t*)ring.entries(i).host_ptr() + at * kStride[i], kStride[i]);
                         }
                     });
-                }, [](size_t, bool) {}, [] {});
+                }, [](size_t, bool) {}, [] {}, [] { return false; }, [] { return size_t(0); });
                 for (const auto& op : stream) op();
                 for (size_t k = 0; k < kSlots; ++k)
                     for (int i = 0; i < 3; ++i) {

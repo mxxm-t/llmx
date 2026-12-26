@@ -3689,6 +3689,7 @@ void expert_wave_twins(Backend& g) {
     require(gpu_take_launches(g).count("llmx_expert_lend") == 1, "an expert lend twin did not run llmx_expert_lend");
     wave_twin::lend_run(g, Dtype::int8, require, true);
     require(gpu_take_launches(g).count("llmx_expert_keep") == 1, "a close that keeps experts did not run llmx_expert_keep");
+    for (Dtype dtype : {Dtype::f16, Dtype::int8}) wave_twin::paused(g, dtype, require);
 }
 
 

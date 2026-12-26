@@ -2735,6 +2735,17 @@ struct CachingDevice : SizedDevice {
     size_t prompt_rows(size_t, size_t) const override { return wide ? 2048 : 0; }
 };
 
+// A short prompt's rows beside a held pass are priced with what a cached step sets aside for them, beyond the reply rows the fit counts.
+void join_rows_priced() {
+    const infer::ModelPlan plan{};
+    const infer::LayerSplit::Stage stage{};
+    infer::DeviceBudget device{};
+    const size_t bare = infer::join_bytes(plan, stage, device, 256, 8);
+    device.priced = [](const backend::PassWidths& w) { return 1000 + 100 * w.apart_rows; };
+    require(infer::join_bytes(plan, stage, device, 256, 8) == bare + 248 * 100 && infer::join_bytes(plan, stage, device, 4, 8) == infer::join_bytes(plan, stage, infer::DeviceBudget{}, 4, 8),
+            "a joining prompt's rows are not priced where a cached step sets its round aside");
+}
+
 // Rows count as decode's by BatchEntry::reply, never by extent: a one-token prompt after a reply and a resume's tokens recomputed at extent 1 are a prompt's, with their bits, and a mixed pass counts the same in either order.
 void reply_rows_counted() {
     const auto file = tiny_qwen_moe(2, 1024, false);
@@ -6492,11 +6503,18 @@ void expert_schedule() {
         const auto in_slot = [&](size_t e) { return std::find(slot.begin(), slot.end(), e) != slot.end(); };
         const auto wanted = [&](size_t e) { return picked[e] && !done[e]; };
         const Ring::Plan p = Ring::plan(entries, experts, slots, half, full, leaves), other = Ring::plan(entries, experts, slots, half, false, leaves);
-        size_t rounds = 0, waves = 0, pulls = 0, first_products = SIZE_MAX, ran = 0, unlanded = 0;
+        // A third of the trials lets another pass in at random waves and a third wherever the step asks, which puts up to `taken` experts over slots of the view, a needed one's among them.
+        const int pauses = trial / 2 % 3;
+        const size_t taken = 1 + rng() % slots;
+        size_t rounds = 0, waves = 0, pulls = 0, first_products = SIZE_MAX, ran = 0, unlanded = 0, paused = 0, borders = 0, lasts = 0;
+        bool closed = false, ended = false;   // the step's last wave recorded, and a round run since the last wave
         std::vector<size_t> bring;
         Ring::run(
             p,
-            [&](bool land) {
+            [&](bool land, bool last) {
+                require(!closed, "expert schedule: a wave after the step's last");
+                require(waves < 3 * p.rounds * p.waves, "expert schedule: passes that always wait keep a step from its end");
+                closed = last, lasts += last, ended = false;
                 // llmx_expert_wave's choice: the wanted experts outside the slots in id order, each over a slot whose expert no round still needs; with `leaves` both by their entries, the fewest first.
                 size_t brought = 0;
                 unlanded += !land;
@@ -6519,21 +6537,32 @@ void expert_schedule() {
                 require(seq == ++pulls && seq <= waves, "expert schedule: a pull out of its wave's order");
             },
             [&](size_t, bool) {
-                ++rounds;
+                ++rounds, ended = true;
                 for (size_t e = 0; e < experts; ++e)
                     if (wanted(e) && in_slot(e)) done[e] = 1, unread[e] = 1, ++ran;
             },
             [&] {
                 if (first_products == SIZE_MAX) first_products = pulls;
                 std::fill(unread.begin(), unread.end(), char(0));
+            },
+            [&] { return pauses == 2 || (pauses && rng() % 2); },
+            [&] {
+                require(pulls == waves, "expert schedule: a pause with a wave outstanding");
+                ++paused, borders += ended;
+                for (size_t i = 0; i < taken; ++i) {
+                    const size_t e = rng() % experts;
+                    if (!in_slot(e)) slot[rng() % slots] = e;
+                }
+                return (taken + half - 1) / half;
             });
-        require(unlanded == p.rounds - 1 + p.held, "expert schedule: a wave the plan does not fix before a round's products was given no land, or one it fixes was given land");
+        require(closed && lasts == 1, "expert schedule: the step's last wave was not named as its last");
+        require(unlanded + borders == p.rounds - 1 + p.held && (pauses != 2 || borders == p.rounds - 1 + p.held), "expert schedule: a wave the plan does not fix before a round's products was given no land, one it fixes was given land, or a waiting pass was not let in between two rounds");
         require(pulls == waves && ran == experts - (size_t)std::count(picked.begin(), picked.end(), size_t(0)), "expert schedule: a picked expert outside every round, or a wave without its pull");
-        require(rounds == p.rounds + p.held && rounds <= other.rounds && waves == p.rounds * p.waves && waves <= other.rounds * other.waves + (leaves ? p.rounds - 1 : 0), "expert schedule: more rounds or waves than without full slots");
+        require(rounds == p.rounds + p.held && rounds <= other.rounds && (paused || (waves == p.rounds * p.waves && waves <= other.rounds * other.waves + (leaves ? p.rounds - 1 : 0))), "expert schedule: more rounds or waves than without full slots");
         require(p.held == (first_products == 0), "expert schedule: the held picks' products wait for a pull");
         if (full && !leaves && entries >= experts) require(p.held == (slots < experts) && p.rounds == (experts - slots + slots - 1) / slots, "expert schedule: full slots do not run first");
         require(full || !p.held, "expert schedule: slots that started empty ran first");
-        if (leaves && slots > p.waves * half) {
+        if (leaves && !paused && slots > p.waves * half) {
             std::vector<size_t> most = picked;
             std::sort(most.begin(), most.end(), std::greater<size_t>());
             for (size_t e = 0; e < experts; ++e) require(in_slot(e) || picked[e] <= most[slots - p.waves * half - 1], "expert schedule: a step that leaves its slots to a reply gave away one of its most picked experts");
@@ -6572,6 +6601,7 @@ int main() {
         tensor_widths();
         expert_host_default();
         reply_rows_counted();
+        join_rows_priced();
         reply_runs_cut();
         expert_schedule();
         routed_cut_floor();

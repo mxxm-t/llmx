@@ -1082,8 +1082,9 @@ VkResult stand_in_gap(const backend::VulkanBackend& b, bool receivers) {
     return VK_SUCCESS;
 }
 
-// What gives memory back in the gap: an idle buffer dropped, a retired one freed as a slot opens, an outgrown slot opened that retired before the close or in the gap, or an outgrown receivers' slot recorded.
-enum { kDroppedBuffer, kRetiredBuffer, kGrownSlot, kGrownSlotLate, kGrownReceivers, kGapRoutes };
+// What gives memory back in the gap: an idle buffer dropped by the member or by a second backend on its card, or a retired one freed as a slot opens.
+// Or an outgrown slot: one opened that retired before the close or in the gap, or a receivers' one recorded.
+enum { kDroppedBuffer, kDroppedBeside, kRetiredBuffer, kGrownSlot, kGrownSlotLate, kGrownReceivers, kGapRoutes };
 
 // Each route on either member leaves the sums right and in time; only a slot retired in the gap and the next batch's receivers wait for the gap's end (docs/src/backends-vulkan.md, Dropped buffers).
 // Each opens its devices anew, since the receivers wait for memory given back only where their own call maps some, as RADV's first on a queue does.
@@ -1106,6 +1107,9 @@ size_t check_gap_routes(size_t found) {
             backend::VulkanBackend* d[2] = {first.get(), second.get()};
             backend::VulkanBackend& b = *d[at];
             const std::shared_ptr<backend::Device>& dev = b.device();
+            // A backend of no group on the member's card, as a second model or a drafter there is.
+            const auto beside = route == kDroppedBeside ? std::make_unique<backend::VulkanBackend>(int(at)) : nullptr;
+            const std::shared_ptr<backend::Device>& dropper = beside ? beside->device() : dev;
             if (dev->exchange_host) {
                 std::cout << "vulkan-sum: skip the recording thread beside a close's queue calls, a host exchange's receivers running in the members' own streams\n";
                 return checks;
@@ -1144,8 +1148,8 @@ size_t check_gap_routes(size_t found) {
             const auto ran = [&] { return *static_cast<const volatile uint32_t*>(mark->mapped()) == 1; };
             if (route == kGrownSlotLate) b.copy(*mark, 0, *mark, 4, 4);
             c->sum_in_place(rows, 1);
-            const backend::TicketLedger* ledger = dev->tickets;
-            auto dropped = std::make_unique<backend::VulkanBuffer>(dev, 4096, false);
+            const backend::TicketLedger* ledger = dropper->tickets;
+            auto dropped = std::make_unique<backend::VulkanBuffer>(dropper, 4096, false);
             if (route == kRetiredBuffer) {
                 // Kept for a ticket of a ledger of its own, which the backend's has long passed.
                 backend::TicketLedger ahead;
@@ -1170,18 +1174,18 @@ size_t check_gap_routes(size_t found) {
                 // The driver submits what the gate held on a thread of its own, and only a submission before the reset can hold it up.
                 while (!ran() && std::chrono::steady_clock::now() < end) std::this_thread::yield();
             }
-            if (route == kDroppedBuffer) {
+            if (route == kDroppedBuffer || route == kDroppedBeside) {
                 // Without a ledger the drop counts as one of an idle device, which frees at once.
-                dev->watch(nullptr);
+                dropper->watch(nullptr);
                 dropped.reset();
-                dev->watch(ledger);
+                dropper->watch(ledger);
             } else if (route == kGrownReceivers) {
                 c->sum_in_place(rows, 1);
                 T::hand_over(*d[0]);
             } else {
                 b.copy(*to, 0, *from, 0, 4);
             }
-            const bool kept = dev->holds_graves();
+            const bool kept = dropper->holds_graves();
             const bool outlasted = gap.exchange(kGapLeft) == kGapLeft;
             T::drain(*d[0]);
             T::probe(nullptr);
@@ -1189,7 +1193,7 @@ size_t check_gap_routes(size_t found) {
             expect(stood, "the queue thread never reached the gap");
             if (gate) expect(ran(), "the main submission behind the gate never ran");
             expect(!c->gave_up(), "memory given back between a tagged batch's main submissions and its receivers' held the receivers until the sum gave up");
-            if (route == kDroppedBuffer || route == kRetiredBuffer) expect(kept, "a buffer was freed between a tagged batch's submissions");
+            if (route == kDroppedBuffer || route == kDroppedBeside || route == kRetiredBuffer) expect(kept, "a buffer was freed between a tagged batch's submissions");
             if (route == kGrownSlotLate || route == kGrownReceivers) expect(outlasted, "an outgrown command buffer was reset between a tagged batch's submissions");
             else expect(!outlasted, "the recording thread waited for a close's queue calls without need");
             std::vector<float> got(rows), want(rows);
@@ -1203,7 +1207,8 @@ size_t check_gap_routes(size_t found) {
                 expect(!std::memcmp(got.data(), want.data(), rows * sizeof(float)), "a tagged sum beside memory given back is not the oracle's");
                 d[m]->sync();
             }
-            expect(!dev->holds_graves(), "a buffer kept through a tagged batch's submissions was never given back");
+            if (beside) beside->sync();
+            expect(!dropper->holds_graves(), "a buffer kept through a tagged batch's submissions was never given back");
             if (gate) T::destroy(b, gate);
         }
     return checks;

@@ -16,6 +16,7 @@
 #include <iostream>
 #include <memory>
 #include <thread>
+#include <type_traits>
 #include <stdexcept>
 #include <new>
 
@@ -2314,6 +2315,81 @@ int failed_construction_checks() {
     return failures;
 }
 
+// The queue plan's probe over calls that do nothing, for a backend that opens on a card while a tagged batch's close holds its frees (issue 2500).
+template <class F> struct Quiet;
+template <class R, class... A> struct Quiet<R(VKAPI_PTR*)(A...)> {
+    static VKAPI_ATTR R VKAPI_CALL call(A...) {
+        if constexpr (!std::is_void_v<R>) return R{};
+    }
+};
+struct ProbeInHold {
+    static inline std::atomic<bool> stands{false}, built{false};
+    static inline std::atomic<int> resets{0}, destroys{0}, given_in_hold{0};
+    static VKAPI_ATTR void VKAPI_CALL families(VkPhysicalDevice, uint32_t* n, VkQueueFamilyProperties* out) {
+        *n = 1;
+        if (out) out[0] = VkQueueFamilyProperties{};
+    }
+    static VKAPI_ATTR VkResult VKAPI_CALL create(VkPhysicalDevice, const VkDeviceCreateInfo*, const VkAllocationCallbacks*, VkDevice* out) {
+        *out = reinterpret_cast<VkDevice>(uintptr_t(0x2500));
+        return VK_SUCCESS;
+    }
+    // The last object the probe makes before its first chain.
+    static VKAPI_ATTR VkResult VKAPI_CALL semaphore(VkDevice, const VkSemaphoreCreateInfo*, const VkAllocationCallbacks*, VkSemaphore*) {
+        built = true;
+        return VK_SUCCESS;
+    }
+    static VKAPI_ATTR VkResult VKAPI_CALL reset(VkCommandBuffer, VkCommandBufferResetFlags) {
+        ++resets;
+        given_in_hold += stands;
+        return VK_SUCCESS;
+    }
+    static VKAPI_ATTR void VKAPI_CALL destroy(VkDevice, const VkAllocationCallbacks*) {
+        ++destroys;
+        given_in_hold += stands;
+    }
+    static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL lookup(VkDevice, const char* name) {
+        const std::string n = name;
+        if (n == "vkCreateSemaphore") return (PFN_vkVoidFunction)semaphore;
+        if (n == "vkResetCommandBuffer") return (PFN_vkVoidFunction)reset;
+        if (n == "vkDestroyDevice") return (PFN_vkVoidFunction)destroy;
+        if (n == "vkGetBufferMemoryRequirements") return (PFN_vkVoidFunction)memory_requirements;
+        if (n == "vkCmdPushDescriptorSetKHR") return (PFN_vkVoidFunction)Quiet<PFN_vkCmdPushDescriptorSetKHR>::call;
+#define LLMX_QUIET(f) \
+        if (n == #f) return (PFN_vkVoidFunction)Quiet<PFN_##f>::call;
+        LLMX_VK_DEVICE_FUNCTIONS(LLMX_QUIET)
+#undef LLMX_QUIET
+        return nullptr;
+    }
+};
+int probe_in_hold_checks() {
+    using P = ProbeInHold;
+    calls = Calls{};
+    const auto dev = fake_device(Failure::none);
+    dev->fn.vkGetPhysicalDeviceQueueFamilyProperties = P::families;
+    dev->fn.vkCreateDevice = P::create;
+    dev->fn.vkGetDeviceProcAddr = P::lookup;
+    P::stands = true;
+    dev->hold_frees(true);
+    std::atomic<bool> done{false};
+    std::string error;
+    std::thread opens([&] {
+        try {
+            backend::QueueProbe probe(*dev, VkDeviceCreateInfo{}, {0});
+            probe.run({backend::QueueCell{}});
+        } catch (const std::exception& e) { error = e.what(); }
+        done = true;
+    });
+    while (!P::built && !done) std::this_thread::yield();
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    const bool waits = !done;
+    P::stands = false;
+    dev->hold_frees(false);
+    opens.join();
+    const bool ok = P::built && waits && !P::given_in_hold && P::resets > 0 && P::destroys == 1 && error.empty();
+    std::cout << "probe_in_hold waits=" << waits << " given_in_hold=" << P::given_in_hold << " resets=" << P::resets << " destroys=" << P::destroys << " " << error << (ok ? " PASS\n" : " FAIL\n");
+    return !ok;
+}
+
 int allocation_error_checks() {
     int failures = 0;
     for (const Failure failure : {Failure::allocate_device, Failure::allocate_host}) {
@@ -3372,6 +3448,8 @@ int main(int argc, char** argv) {
         if (calls.buffers || calls.memory || calls.maps || calls.bad_release) ++failures;
         failures += failed_construction_checks();
         cases += 2;
+        failures += probe_in_hold_checks();
+        ++cases;
         failures += probed_unit_checks();
         cases += 2;
         failures += device_need_checks();

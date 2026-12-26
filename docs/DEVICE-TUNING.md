@@ -5738,3 +5738,38 @@ Read from compiled code (AMD clang 22, gfx906 dot module, main e0b9b4593); no ca
 In `serve` on Qwen3.6-35B-A3B Q4_K_M at int8, 1, 2, 4 and 8 users reply at 134.3, 185.5, 213.9 and 247.0 tok/s on main, 133.2, 188.1, 220.2 and 250.6 with the rule, and 134.5, 187.7, 219.8 and 243.0 with `call`.
 
 Not taken yet, each read only: a sub-block's scale and min without a branch (`k45_scale_min`) removes the 17 branches of the Q4_K and Q5_K block loops, and a second run's distance as a constant on the pointer takes the tile copies' loop at 8 columns from 535 to 490.
+
+## The width of a held pass's mixer parts (2026-12-26, no gain that holds in a model, not landed)
+
+Branch spark38/parts-g3 396f8d377c, PR 2541: where experts are read from their file, a held pass's mixers run in parts of 512 rows under expert steps of the whole chunk, and the arena rows that saves become expert slots, 6158 -> 6274 of them for DeepSeek-V4.1-Flash-1214.
+The rule was set before the runs: the summed prompt time and the summed reply time are lower in both orders, and the reply after 1858 tokens is at most 1% slower in both.
+DeepSeek-V4.1-Flash-1214 MXFP4 at int8, ROCm, four MI50s, one user, no drafter, experts read from the disk, 20 GB for the process, 584b2abf03 -> 396f8d377c, one pair an order, equal text in every run:
+
+| prompt + reply, tokens | prompt tok/s, base first | prompt tok/s, change first | reply tok/s, base first | reply tok/s, change first |
+|---|---|---|---|---|
+| 311 + 256 | 7.77 -> 7.90 | 8.05 -> 8.10 | 5.99 -> 6.21 | 6.06 -> 6.36 |
+| 783 + 128 | 12.24 -> 12.50 | 12.69 -> 12.65 | 4.51 -> 4.56 | 4.61 -> 4.59 |
+| 1858 + 128 | 17.79 -> 17.99 | 19.28 -> 18.16 | 5.88 -> 5.85 | 6.10 -> 6.01 |
+| summed time, s | 208.4 -> 205.3 | 196.7 -> 202.6 | 92.9 -> 91.2 | 91.0 -> 89.4 |
+
+- Two lines of the rule fail: the summed prompt is 3.0% longer with the change first, and the reply after 1858 tokens is 0.5% and 1.5% slower.
+  The summed reply is shorter in both orders, most of it in the 311-token text.
+- The 1858-token prompt makes more expert reads in parts, 59209 -> 62098 and 59150 -> 62114, while the 311-token one makes fewer, 23674 -> 22828 and 23561 -> 22748; why was not found.
+- A prompt of 20061 tokens, on the older pair ef8ae3c85b -> 5ada8b5ddc with 6 GB of experts in host memory, shows no gain: prompt 102.09 -> 101.91 and 99.98 -> 101.26 tok/s, reply 3.52 -> 3.49 and 3.46 -> 3.64, the arm that ran first ahead in both pairs.
+- This judges this form on this setup and not the idea; several users, other models and other cards were not timed.
+- A new try needs one of these: the 1858-token prompt's additional reads explained and gone, the further slots won without narrower mixers, or a machine where the slots gained are a larger share of the experts.
+
+What the narrower mixers cost was measured with `bench -p 2048 --profile` on one MI50, ROCm, int8, everything on the card, at `--ubatch` 2048, 1024 and 512, which narrows the experts too; the kernels' device times tell the two apart.
+
+| model | rows | prompt tok/s | mixers and the rest, ms | experts, ms |
+|---|---|---|---|---|
+| Qwen3.6-35B-A3B Q4_K_M | 2048 | 2726, 2721 | 497, 498 | 258, 259 |
+| | 1024 | 2540, 2539 | 517, 518 | 297, 297 |
+| | 512 | 2253, 2252 | 559, 559 | 366, 366 |
+| DeepSeek-V4.1-Flash's 40 layers, 16 experts each, zero weights | 2048 | 532 | | |
+| | 1024 | 525 | | |
+| | 512 | 513 | | |
+
+- The first model's 512 row is calculated: the profile timed 4096 of 4794 ops, 1749.81 of the 2048 tokens, and is scaled by that.
+- Parts of 512 rows cost Qwen3.6-35B-A3B's mixers 61 ms for 2048 rows, 12 percent of them, or about 0.5 ms for each further part of a layer; DeepSeek's cost at most 1.2 ms each, its experts' narrower products included (calculated).
+- The experts' narrower steps cost the first model 38 ms for 40 further steps and 107 ms for 120, 0.96 and 0.89 ms each (calculated).

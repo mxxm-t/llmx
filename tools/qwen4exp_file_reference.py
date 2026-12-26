@@ -64,7 +64,8 @@ class Shards:
         self.max_decoded_bytes = max_decoded_bytes
         self.seen = set()
         self.largest_decode = 0
-        count = self.files[0].value("split.count", 1)
+        # A merged file is whole and holds a count of 0.
+        count = self.files[0].value("split.count", 1) or 1
         if count != len(self.files):
             raise ValueError("incomplete GGUF shard set")
         numbers = set()

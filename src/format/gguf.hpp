@@ -528,10 +528,12 @@ inline Split split_info(const GGUFModel& m) {
     if (!values[0] && !values[1] && !values[2]) return {};
     if (!values[0] || !values[1] || !values[2] ||
         values[0]->vtype != V_UINT16 || values[1]->vtype != V_UINT16 ||
-        values[2]->vtype != V_INT32 || !values[1]->u ||
-        values[0]->u >= values[1]->u || values[2]->i < 0)
+        values[2]->vtype != V_INT32 || values[2]->i < 0)
         throw std::runtime_error("invalid GGUF split metadata");
-    return {uint16_t(values[0]->u), uint16_t(values[1]->u), int32_t(values[2]->i), true};
+    // Merging a set leaves a count of 0 in the one file it writes, which is whole: a set of one.
+    const uint64_t count = std::max<uint64_t>(values[1]->u, 1);
+    if (values[0]->u >= count) throw std::runtime_error("invalid GGUF split metadata");
+    return {uint16_t(values[0]->u), uint16_t(count), int32_t(values[2]->i), true};
 }
 
 inline bool equal_value(const MetaValue& a, const MetaValue& b) {

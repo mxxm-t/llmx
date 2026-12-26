@@ -222,6 +222,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - Exact Vulkan tiled prompt attention reads prompts 2.1x faster on the R9700 at 16k depth ([tuning](docs/DEVICE-TUNING.md)).
 
 ### Fixed
+- A GGUF merged from shards, which says `split.count` 0, loads as the whole model it is ([GGUF](docs/src/format-gguf.md)).
 - A short prompt of a kind the server has not timed yet no longer waits behind a long one ([serving](docs/SERVER.md)).
 - On ROCm and CUDA, int8 prompts over F16, BF16 or FP8 weights stay finite at inputs of 65520 or more ([PRECISION](docs/PRECISION.md)).
 - DeepSeek-V4.1 with `--expert-cache` on a GPU no longer ends some starts with "size overflows" ([allocation units](docs/src/backends-backend.md)).

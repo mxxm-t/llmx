@@ -126,6 +126,8 @@ Sharded files require the complete typed `split.no` (uint16), `split.count`
 header through a validated stream, closing it once read. Model/tokenizer metadata is authoritative in the first
 shard, which may contain no tensors. Later shards may omit it; repeated keys
 must match exactly by type and value, except each file owns its own alignment.
+A `split.count` of 0 with `split.no` 0 is one whole file, as the reference's `gguf-split --merge` writes it: it keeps the first shard's keys and sets the count to 0.
+It reads as a count of 1: any file name is taken, no other shard is looked for, and `split.tensors.count` must still equal the file's tensors.
 Duplicate keys/tensors and mismatched indices/counts/totals fail before progress
 or payload allocation. Reading holds one file open at a time; once mapped, a
 set holds no descriptor on POSIX and two handles per shard on Windows.

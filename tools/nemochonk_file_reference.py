@@ -25,8 +25,6 @@ import sys
 import tempfile
 import time
 
-import numpy as np
-
 TOOLS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TOOLS.parent / "tests"))
 sys.path.insert(0, str(TOOLS))
@@ -179,6 +177,7 @@ def followed_run(args, margin_ulps=None):
         space = config["router_bias_space"]
         margin_ulps = MARGIN_ULPS[space] if margin_ulps is None else margin_ulps
         followers = {name: RouteFollower(torch, read_routes(Path(args.routes) / (name + ".routes")), margin_ulps, ROUTE_EPS, model.scale, space) for name in rows}
+    import numpy as np
     images = {name: torch.from_numpy(np.fromfile(path, np.float32).reshape(-1, config["dim"])) for name, path in (item.split("=", 1) for item in args.image_rows or [])}
     if set(images) - set(rows):
         raise SystemExit("--image-rows names no row of --ids: %s" % sorted(set(images) - set(rows)))
@@ -208,6 +207,7 @@ def run(args):
 def npy_bytes(tensor):
     """`tensor`'s F32 rows as a .npy file, which compare reads."""
     import io
+    import numpy as np
     buffer = io.BytesIO()
     np.save(buffer, tensor.contiguous().numpy().astype(np.float32, copy=False))
     return buffer.getvalue()

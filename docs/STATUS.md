@@ -722,6 +722,14 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   The 41 components of the second job took 723 s against 1835 s added up, with `deepseek4` alone 720 s of it, at a host load of 72 to 96; a planted failure of `version` ended the run red.
 - **Left:** moving `tools/landing_gate.py --shards` onto `--jobs`, which would balance its parts by what each really takes.
 
+### Vulkan replies under --profile by queue (2026-12-26, branch fix/vulkan-queue-plan-flip on main f4275474b, issue 3077)
+
+- **Goal:** explain two starts of 41 on an MI50 that replied 17% slower for their whole life.
+- **Done:** the loss is the cost of the timestamps of `bench --profile` on the compute family's queue, 3.0 us a launch against 0.3 on the graphics family's; without the flag every queue plan replies at the same rate on Qwen3-0.6B Q8_0, Qwen3-0.6B-FP8 and Qwen3-8B Q8_0.
+  docs/DEVICE-TUNING.md (What --profile costs on each Vulkan queue) has the table and the past records it touches, docs/VULKAN.md the rule. No code changes, and the queue plan's limits stay.
+- **Left:** the cost of the stamps in a tensor group or a layer split, and of the profile on ROCm, is not measured.
+- **Gotchas:** two profiled runs compare only where their `queue:` lines agree.
+
 ### Kernel plan: follow-ups
 
 - **Goal:** every backend chooses each faster kernel by a row of the kernel plan, with the generic path as its twin (`docs/src/backends-kernel_plan.md`).

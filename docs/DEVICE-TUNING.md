@@ -5970,3 +5970,48 @@ The whole model, Qwen4-35B-A3B Q8_0 through `serve` at f16 and tensor width 2 on
 | 1, 17458-token prompt | 1811.2 | 1814.5 | 90.9 | **100.7** | 26.8 | 23.1 |
 
 - One and two users gain what the step alone saves. Four and eight save more than the step alone, eight twice as much, and the run kept no record of its passes, so the cause is not known.
+
+## What --profile costs on each Vulkan queue (2026-12-26, issue 3077)
+
+`bench --profile` writes a timestamp before and after every launch for the whole run, so its tok/s carry the stamps.
+On an MI50 under RADV they cost about ten times as much on the compute family's queue as on the graphics family's, and a reply has 277 launches a token on Qwen3-0.6B and 346 on Qwen3-8B.
+Two timed starts of issue 3077 whose queue plan (docs/VULKAN.md, Queue plan) kept the compute family read 17% slower for that reason; without `--profile` every plan replies at the same rate.
+
+MEASURED: each plan forced by a diagnostic build (70a8f23d6 and its parent a607b6cb7 on main f4275474b, neither in the tree), default clocks, `bench -p 512`, 128 reply tokens (64 for 8B), four starts an arm in turned order (three for 8B), medians, one MI50 a table half (renderD136 for Q8_0, renderD135 for FP8), rig runs slowproc1/c and slowproc1/fp8c:
+
+| Model, at f16 | plan | reply tok/s, plain | reply tok/s, `--profile` | prompt tok/s, plain | `rms_norm_rows`, ms |
+|---|---|---|---|---|---|
+| Qwen3-0.6B Q8_0 | graphics family, matched | 371.5 [370.3, 372.3] | 359.5 [359.1, 359.8] | 9027 | 30.8 |
+| | compute family, full | 371.0 [369.7, 371.1] | 282.9 [282.7, 283.2] | 8979 | 54.5 |
+| | compute family, matched | 370.8 [370.6, 371.4] | 282.7 [282.5, 282.9] | 8968 | 54.8 |
+| Qwen3-0.6B-FP8 | graphics family, matched | 267.2 [266.4, 267.4] | 260.7 [260.5, 261.6] | 4106 | 30.8 |
+| | compute family, full | 266.2 [266.0, 266.9] | 217.8 [217.4, 218.3] | 4095 | 54.5 |
+| | compute family, matched | 267.1 [266.1, 267.5] | 217.5 [217.4, 218.1] | 4099 | 54.8 |
+| Qwen3-8B Q8_0 | graphics family, matched | 76.5 [76.4, 76.5] | 75.8 [75.6, 75.8] | 860 | 22.5 |
+| | compute family, full | 76.2 [76.0, 76.3] | 70.5 [70.4, 70.5] | 858 | 37.9 |
+
+- CALCULATED from the reply rates, the stamps of a launch cost 3.01 to 3.08 us on the compute family and 0.32 to 0.35 us on the graphics family, the same over the three models.
+- The plain rates agree with the single-card table of 2026-11-02, which has both queues level on Qwen3-0.6B Q8_0 (docs/STATUS-2026-11.md).
+- A tensor group or a layer split was not measured here.
+  The graphics family's gain on two by two cards stands as it was recorded: Qwen3.8-Flash-Next UD-Q4_K_XL at int8 on four MI50s, 52.06 and 51.99 -> 55.34 and 55.62 tok/s (docs/STATUS-2026-11.md, The Vulkan queue family and barrier form chosen per device by a startup probe).
+
+**The probe's readings.** Its mixed ratio for the graphics family depends on the clock: about 0.73 at the idle clock of 926 MHz and 0.62 to 0.65 once the card has clocked up, which happens 30 to 45 ms after the probe begins, about when it ends.
+A chain that runs on the other side of a clock step from the ones it is compared with reads up to 1.0, for one rep of about 3 ms.
+Over 266 starts on renderD131 and renderD136 (40 reps each) the median the probe uses read 0.609 to 0.736, and 4 of 10640 single reps passed 0.82, none twice in a row.
+The readings of 0.830 and 0.832 of the two starts did not come back, so what held them there is not known.
+
+**Past figures.** Until the queue plan landed (a70a2fa9f, November 2026) an MI50 ran on the compute family, so profiles from before it carry about 3 us a launch; no record names its queue, so this is READ from the dates.
+
+| Record | What the stamps do to it |
+|---|---|
+| docs/STATUS-2026-10.md, ROCm decode products (2026-10-30) | Vulkan's small kernels, "about 2.0 ms a token" and a norm of 0.71 ms, are too high; how far ROCm's 2.4 ms is behind them is not known until the cost of ROCm's own profile is measured |
+| docs/STATUS-2026-10.md, IQ4_XS and IQ4_NL decode profile (2026-10-20) | the row product's share of 76 to 77% is too low |
+| docs/STATUS-2026-10.md, Grouped RMSNorm in slices and Expert routing by slot count (2026-10-25) | both arms have the same launches, so the savings in ms stand and the ratios are larger than they say |
+| docs/STATUS-2026-09.md, Layer split phase 3, 32-row decode shares | the shares of the small kernels are somewhat high |
+| docs/STATUS-2026-10.md, The serving rework, step 0, the replay's default prices (2026-10-27), which `tests/server_passes.cpp` still takes as input | the profile names a kernel as Vulkan does, so its decode step of 12.0 to 13.1 ms and the fixed 46 ms of a chunk pass are too high by about 3 us a launch; the record gives no launch count, so by how much is not known, and only the replays use these prices |
+| prompt tiles and `delta_rule` over a prompt, all dates | launches of 100 us and more, so 3% at most |
+| MI50 records after the queue plan | 0.3 us a launch, unless a start kept the compute family; docs/STATUS-2026-11.md, Vulkan decode attention takes exact head-group builds, compares tok/s under `--profile` and names no queue |
+| The pipeline switch row of this page, 3.1 to 3.2 us on the compute-only queue | plain replies, which change pipelines on most launches, do not show such a cost; whether stamps are in that figure is not known |
+| Radeon VII and R9700 | other drivers, their stamps not measured; a Radeon VII keeps the compute family on most starts |
+
+A `bench --profile` prints its queue in the `queue:` line: compare two runs only where it is the same, and take tok/s from runs without the flag.

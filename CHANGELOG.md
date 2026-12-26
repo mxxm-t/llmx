@@ -86,6 +86,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 ### Changed
 
+- BF16 prompts on an MI50 are read faster: Qwen3-8B 120 to 226 tok/s at 14 tokens, 249 to 278 at 2000 ([tuning](docs/DEVICE-TUNING.md)).
 - DeepSeek-V4.1's DSpark drafter runs the output head only for the drafts asked for, so short drafts take less time ([DeepSeek-V4.1](docs/DEEPSEEK4.md)).
 - An expert cache fault now says what caused it, such as the error of the read that failed ([ring](docs/src/backends-expert_ring.md)).
 - One MI50, ROCm, f16, Q4_K_M: Qwen3.6-35B-A3B replies at 142.9 tok/s, was 118.6, Qwen4-35B-A3B at 90.2, was 79.7 ([tuning](docs/DEVICE-TUNING.md)).

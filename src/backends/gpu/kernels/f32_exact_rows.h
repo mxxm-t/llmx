@@ -450,77 +450,47 @@ extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_matmul_rows_stage
                                                                                       unsigned long long nrows, int add) {
     staged_rows<false>(W, X, Y, (int)nin, (int)nout, (int)nrows, add);
 }
-// Twelve outputs by eight prompt rows. Each lane keeps the same chain of inputs as exact_rows.
+// Twelve outputs by up to eight prompt rows. Each lane keeps the same chain of inputs as exact_rows.
 __device__ __forceinline__ float row_weight(unsigned short u) { return __uint_as_float((unsigned)u << 16); }
 __device__ __forceinline__ float row_weight(float v) { return v; }
-template <typename Word>
-__device__ __forceinline__ void rows12(const unsigned char* W, const float* X, float* Y, unsigned long long nin, unsigned long long nout, unsigned long long nrows, int add) {
-    constexpr int BO = 12, BR = 8, CHUNK = kThreads / 16;
-    __shared__ float lds[CHUNK][kThreads + 16];
-    const unsigned gx = gridDim.x, gy = gridDim.y;
-    const unsigned linear = blockIdx.y * gx + blockIdx.x;
-    constexpr unsigned kGroupO = 8;
-    const unsigned strip_blocks = kGroupO * gy;
-    const unsigned strip = linear / strip_blocks;
-    const unsigned rem = linear - strip * strip_blocks;
-    const unsigned strip_o = strip * kGroupO;
-    const unsigned strip_w = (strip_o + kGroupO <= gx) ? kGroupO : (gx - strip_o);
-    const unsigned long long o0 = (unsigned long long)(strip_o + (rem % strip_w)) * BO;
-    const unsigned long long r0 = (unsigned long long)(rem / strip_w) * BR;
-    const Word* wb = (const Word*)W;
+typedef float RowSums[kThreads + 16];
+// One block at its BR live rows. An output past the last reads the last weight row and is not stored.
+template <typename Word, int BR>
+__device__ __forceinline__ void rows12_block(RowSums* lds, const Word* W, const float* X, float* Y, unsigned long long o0, unsigned long long r0, unsigned long long nin, unsigned long long nout, int add) {
+    constexpr int BO = 12, CHUNK = kThreads / 16;
     const unsigned t = threadIdx.x;
-    const bool full_o = (o0 + BO <= nout);
-    const bool full_r = (r0 + BR <= nrows);
-
+    // The row bases are clamped here, once and in scalar registers, so a load in the loop adds only the lane's 32-bit byte offset.
+    const char *wb[BO], *xb[BR];
+    const int live = (int)nout - (int)o0;
+    const unsigned long long step = nin * sizeof(Word);
+#pragma unroll
+    for (int o = 0; o < BO; ++o) wb[o] = o ? wb[o - 1] + (o < live ? step : 0) : (const char*)(W + o0 * nin);
+#pragma unroll
+    for (int r = 0; r < BR; ++r) xb[r] = (const char*)(X + (r0 + r) * nin);
     float s[BO][BR];
 #pragma unroll
     for (int o = 0; o < BO; ++o)
 #pragma unroll
         for (int r = 0; r < BR; ++r) s[o][r] = 0.0f;
-
-    if (full_o && full_r) {
-        const Word* w0 = wb + o0 * nin + t;
-        const float* x0 = X + r0 * nin + t;
-        for (unsigned long long i = t; i < nin; i += kThreads) {
-            float v[BR];
+    // Every lane has a first input, as kernel_table.hpp holds each width these kernels take to kThreads and more, so the sums are zeroed once.
+    unsigned i = t;
+    do {
+        float v[BR], w[BO];
 #pragma unroll
-            for (int r = 0; r < BR; ++r) v[r] = x0[r * nin];
-            float w[BO];
+        for (int r = 0; r < BR; ++r) v[r] = *(const float*)(xb[r] + i * (unsigned)sizeof(float));
 #pragma unroll
-            for (int o = 0; o < BO; ++o) w[o] = row_weight(w0[o * nin]);
+        for (int o = 0; o < BO; ++o) w[o] = row_weight(*(const Word*)(wb[o] + i * (unsigned)sizeof(Word)));
 #pragma unroll
-            for (int o = 0; o < BO; ++o)
+        for (int o = 0; o < BO; ++o)
 #pragma unroll
-                for (int r = 0; r < BR; ++r) s[o][r] = fmaf(w[o], v[r], s[o][r]);
-            w0 += kThreads;
-            x0 += kThreads;
-        }
-    } else {
-        for (unsigned long long i = t; i < nin; i += kThreads) {
-            float v[BR];
-#pragma unroll
-            for (int r = 0; r < BR; ++r) {
-                const unsigned long long rr = r0 + r < nrows ? r0 + r : nrows - 1;
-                v[r] = X[rr * nin + i];
-            }
-            float w[BO];
-#pragma unroll
-            for (int o = 0; o < BO; ++o) {
-                const unsigned long long oo = o0 + o < nout ? o0 + o : nout - 1;
-                w[o] = row_weight(wb[oo * nin + i]);
-            }
-#pragma unroll
-            for (int o = 0; o < BO; ++o)
-#pragma unroll
-                for (int r = 0; r < BR; ++r) s[o][r] = fmaf(w[o], v[r], s[o][r]);
-        }
-    }
-
+            for (int r = 0; r < BR; ++r) s[o][r] = fmaf(w[o], v[r], s[o][r]);
+    } while ((i += kThreads) < (unsigned)nin);
     const int v = (int)(t >> 4), j = (int)(t & 15u);
 #pragma unroll
     for (int c0 = 0; c0 < BO * BR; c0 += CHUNK) {
 #pragma unroll
-        for (int c = 0; c < CHUNK; ++c) lds[c][t] = s[(c0 + c) / BR][(c0 + c) % BR];
+        for (int c = 0; c < CHUNK; ++c)
+            if (c0 + c < BO * BR) lds[c][t] = s[(c0 + c) / BR][(c0 + c) % BR];
         __syncthreads();
         const float* p = lds[v];
         float q[4];
@@ -532,15 +502,41 @@ __device__ __forceinline__ void rows12(const unsigned char* W, const float* X, f
         float a = (q[0] + q[2]) + (q[1] + q[3]);
 #pragma unroll
         for (int h = 8; h > 0; h >>= 1) a += shuffle_down(a, h, 16);
-        if (j == 0) {
+        if (j == 0 && c0 + v < BO * BR) {
             const unsigned long long o = o0 + (unsigned long long)((c0 + v) / BR);
             const unsigned long long b = r0 + (unsigned long long)((c0 + v) % BR);
-            if (o < nout && b < nrows) {
+            if (o < nout) {
                 float* y = Y + b * nout + o;
                 *y = add ? *y + a : a;
             }
         }
         __syncthreads();
+    }
+}
+template <typename Word>
+__device__ __forceinline__ void rows12(const unsigned char* W, const float* X, float* Y, unsigned long long nin, unsigned long long nout, unsigned long long nrows, int add) {
+    __shared__ RowSums lds[kThreads / 16];
+    const unsigned gx = gridDim.x, gy = gridDim.y;
+    const unsigned linear = blockIdx.y * gx + blockIdx.x;
+    constexpr unsigned kGroupO = 8;
+    const unsigned strip_blocks = kGroupO * gy;
+    const unsigned strip = linear / strip_blocks;
+    const unsigned rem = linear - strip * strip_blocks;
+    const unsigned strip_o = strip * kGroupO;
+    const unsigned strip_w = (strip_o + kGroupO <= gx) ? kGroupO : (gx - strip_o);
+    const unsigned long long o0 = (unsigned long long)(strip_o + (rem % strip_w)) * 12;
+    const unsigned long long r0 = (unsigned long long)(rem / strip_w) * kRowsIn;
+    const Word* wb = (const Word*)W;
+    // A last block of fewer rows runs a build of its own row count, with their products and folds alone.
+    if (nrows - r0 >= kRowsIn) return rows12_block<Word, kRowsIn>(lds, wb, X, Y, o0, r0, nin, nout, add);
+    switch (nrows - r0) {
+        case 1: return rows12_block<Word, 1>(lds, wb, X, Y, o0, r0, nin, nout, add);
+        case 2: return rows12_block<Word, 2>(lds, wb, X, Y, o0, r0, nin, nout, add);
+        case 3: return rows12_block<Word, 3>(lds, wb, X, Y, o0, r0, nin, nout, add);
+        case 4: return rows12_block<Word, 4>(lds, wb, X, Y, o0, r0, nin, nout, add);
+        case 5: return rows12_block<Word, 5>(lds, wb, X, Y, o0, r0, nin, nout, add);
+        case 6: return rows12_block<Word, 6>(lds, wb, X, Y, o0, r0, nin, nout, add);
+        default: return rows12_block<Word, 7>(lds, wb, X, Y, o0, r0, nin, nout, add);
     }
 }
 extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_matmul_rows_staged_bf16(const unsigned char* W, const float* X, float* Y, unsigned long long nin, unsigned long long nout,

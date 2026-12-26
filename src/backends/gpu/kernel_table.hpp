@@ -310,6 +310,13 @@ constexpr gpu_plan::Row kStagedRows[] = {
     {gpu_plan::Pick::staged_bf16, {(int)quant::GGML_TYPE_BF16, kAnyT, kAnyT}, {kRowsStagedBF16 + 1}, 0, 0, 0, {}, {2048, 2048}, {0, kRowsWideOut - 1}},
     {gpu_plan::Pick::staged_f32, {kF32T, kAnyT, kAnyT}, {kRowsF32x12 + 1}, 0, 0, 0, {65, ~0ull}, {2560, 2560}, {512, 512}},
 };
+// The twelve-output tiles read an input in every lane before they test the width (kernels/f32.gpu, rows12_block).
+constexpr bool staged_lanes_filled() {
+    for (const gpu_plan::Row& r : kStagedRows)
+        if ((r.need_kernels[0] == kRowsStagedBF16 + 1 || r.need_kernels[0] == kRowsF32x12 + 1) && r.nin.lo < kThreads) return false;
+    return true;
+}
+static_assert(staged_lanes_filled(), "a twelve-output tile takes rows of kThreads inputs or more");
 // The gfx906 set's Q4_K prompt tile for one projection, where it timed faster than the generic 8-bit tile: four boxes of file rows, then two of lt8 records, each from 16 rows (docs/DEVICE-TUNING.md, gfx906 kernel set).
 // A group stays generic, as the set launches once a projection, and a group mixing layouts runs a call a layout anyway, each of one projection.
 constexpr gpu_plan::Row kPromptTileRows[] = {

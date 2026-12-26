@@ -223,6 +223,15 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
 
+### BF16 prompts of any length on the MI50 (2026-12-27, branch perf/bf16-rest-rows on 7daf2e5645, issue 3105)
+
+- **Goal:** a BF16 prompt whose length is no multiple of 8 costs no more a token than one that is.
+- **Done:** `rows12` runs a build for each count of 1 to 8 rows and keeps its row bases in scalar registers, with the same bits; the figures are in [DEVICE-TUNING](DEVICE-TUNING.md), BF16 prompts of any length.
+- **Also:** `llmx_matmul_rows_f32_12` shares the code and takes 1.2% to 9.5% less time than before at every count timed from 65 to 128 rows.
+- **Measured:** Qwen3-8B BF16 reads a 14-token prompt at 120.3 to 226.1 tok/s and one of 2000 at 249.3 to 277.9 on one MI50, and one of 60 at 383.5 to 456.4 on two at tensor width 2, with the reply level and the same text.
+- **Checked:** `backend-rocm` passes on an MI50, and the ROCm suite there passed 45 of 47 components; `baseline` skipped, and `flags` failed on the start line about allocation units alone, which other processes on the card disturb and 8440ded07c repairs.
+- **Left:** `flags` on a card after the rebase onto a main with 8440ded07c, then the build, `rocm-isa`, CTest and the hosted run at the head that lands.
+
 ### The held checks of `arch-deepseek4` count the scheduler's decisions (issue 2272)
 
 - **Goal:** the four checks of the replies' share beside a held prompt go red for a fault of the scheduler alone, and not on a machine with too few free processors.

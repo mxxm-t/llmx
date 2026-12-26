@@ -5,6 +5,88 @@ It holds the measured device limits, the rules that turn those limits into kerne
 The study of one kernel source per op family for the GPU core and Vulkan, with its microbenchmarks and migration order, is [KERNEL-SOURCE-STUDY](KERNEL-SOURCE-STUDY.md).
 The backends' own designs stay in [ROCM](ROCM.md), [VULKAN](VULKAN.md), [CUDA](CUDA.md) and [DEVICE-EXECUTION](DEVICE-EXECUTION.md); their dated records stay in [STATUS](STATUS.md) and the monthly files beside it.
 
+## BF16 prompts of any length (2026-12-26)
+
+`llmx_matmul_rows_staged_bf16` takes a prompt's rows 8 at a time, and until this change a last block of fewer rows took a second loop.
+One MI50, ROCm, default clocks: a pass of the 252 BF16 products of Qwen3-8B (36 layers, 13.9 GB of cold weights) launched alone, medians of 9 rounds in rotated order.
+The outputs are equal bit for bit at every count of the tables.
+
+| rows | before, ms | a build for each row count, ms | and less work ahead of the loop, ms |
+|---:|---:|---:|---:|
+| 1 | 110.96 | 27.18 | 26.61 |
+| 4 | 111.42 | 30.47 | 29.57 |
+| 6 | 111.92 | 34.69 | 33.84 |
+| 8 | 44.46 | 38.38 | 37.43 |
+| 14 | 112.59 | 59.08 | 58.03 |
+| 30 | 163.66 | 115.15 | 113.39 |
+| 57 | 268.40 | 219.99 | 215.05 |
+| 64 | 253.46 | 230.97 | 227.59 |
+| 100 | 427.60 | 361.12 | 355.93 |
+| 128 | 499.20 | 455.79 | 448.69 |
+
+The old kernel run twice agrees within 0.2% at every count.
+
+What limited the partial block was the wait for memory, not its arithmetic and not the clamp, which the compiler had already moved out of the loop.
+Its 20 loads a step had 64-bit addresses in vector registers, and at 126 of 128 registers the last nine weight loads reused one, each behind a wait for the load before it: ten round trips to memory a step.
+The full block's loop had two round trips.
+With the row bases in scalar registers and one 32-bit offset a lane, all 20 loads are in flight at once and the address arithmetic is gone.
+
+| gfx906 loop | instructions a step | vector arithmetic | products | round trips to memory |
+|---|---:|---:|---:|---:|
+| before, partial block | 246 | 171 | 96 | 10 |
+| before, full block | 195 | 151 | 96 | 2 |
+| now, 8 rows | 155 | 112 | 96 | 1 |
+| now, 1 row | 57 | 28 | 12 | 1 |
+
+The kernel takes 120 vector registers in place of 126, with no spill and no scratch, and still runs two blocks a compute unit.
+
+`llmx_matmul_rows_f32_12` shares the code, and with the row builds alone it took up to 3% longer than before from 70 rows, except at 100, although its loop had gone from 181 to 141 instructions a step.
+The same launch over the 1728 F32 products of 2560 inputs by 512 outputs a pass, medians of 9:
+
+| rows | before, ms | a build for each row count, ms | and less work ahead of the loop, ms |
+|---:|---:|---:|---:|
+| 65 | 137.39 | 128.79 | 124.34 |
+| 68 | 140.25 | 134.43 | 130.52 |
+| 70 | 142.35 | 144.31 | 138.88 |
+| 72 | 144.17 | 146.65 | 141.21 |
+| 100 | 185.26 | 183.43 | 178.37 |
+| 127 | 232.17 | 237.62 | 228.54 |
+| 128 | 231.82 | 238.70 | 229.08 |
+
+The surplus was ahead of the loop, once a block, where a launch of short rows feels it.
+Three edits there, timed alone at 128 rows on top of a version that steps from one row base to the next (234.23 ms): the live outputs as a 32-bit count gave 234.81, the full block tested ahead of the switch 234.55, and a loop that tests its width at the end, so the 96 sums are zeroed once and not twice, 232.68.
+None of them alone reaches the old kernel, and together they give the last column.
+The place of the code is not the cause: the old kernel moved by five pages takes 231.64, and the new one moved by one and by three 228.90 and 228.99.
+The loop that tests at the end needs an input in every lane, so `kernel_table.hpp` refuses at compile time a row that gives either kernel a width under 256.
+Open: a step still waits for its own loads; reading the next step's ahead needs about 20 registers the kernel does not have at two blocks a compute unit.
+
+The kernels as the build makes them were timed once more against two copies of the old code, 9 rounds: every median is within 0.4% of the last columns above.
+BF16 takes 10% to 76% less time than before at each of 13 counts from 1 to 128 rows, and F32 1.2% to 9.5% less at each of 10 counts from 65 to 128.
+
+In the model: Qwen3-8B BF16 (15.3 GiB, dtype f16) on ROCm, `bench` with fixed prompt ids at default clocks, two rounds of 5 runs in A B B A order, d32e9fea01 (main 7daf2e5645 and the tests) against d7d6b4887f.
+Prompt tok/s, means of both rounds, which agree within 0.5% in every cell:
+
+| prompt tokens | one MI50, before | after | two MI50s at tensor width 2, before | after |
+|---:|---:|---:|---:|---:|
+| 14 | 120.3 | 226.1 (+88%) | 216.8 | 366.2 (+69%) |
+| 60 | 216.4 | 265.2 (+23%) | 383.5 | 456.4 (+19%) |
+| 64 | not timed | not timed | 431.6 | 477.5 (+11%) |
+| 128 | 253.3 | 280.1 (+11%) | 444.7 | 490.1 (+10%) |
+| 2000 | 249.3 | 277.9 (+11%) | not timed | not timed |
+
+Reply tok/s in the same runs, 4 tokens after the prompt (`bench`'s `tg-forced4`):
+
+| prompt tokens | one MI50, before | after | two MI50s at tensor width 2, before | after |
+|---:|---:|---:|---:|---:|
+| 14 | 44.5 | 44.5 | 80.9 | 81.6 |
+| 60 | 44.4 | 44.5 | 80.6 | 80.7 |
+| 64 | not timed | not timed | 80.5 | 80.6 |
+| 128 | 44.2 | 44.5 | 81.1 | 80.7 |
+| 2000 | 44.4 | 44.4 | not timed | not timed |
+
+The reply is level: it runs other kernels, whose compiled code the change leaves as it was, and the one cell that reads lower, two cards at 128 tokens, does so by 0.5%, where its two rounds before lie 1.8% apart.
+Both programs write the same greedy text of 64 tokens on one card and on two.
+
 ## One launch for routed Q4_K and shared Q8_0 (2026-12-18)
 
 On one MI50 the packed Q4_K gate and up reader processes ten expert

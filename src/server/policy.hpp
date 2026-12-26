@@ -1077,6 +1077,9 @@ struct QuickPrice {
     double most = 0;
     // Whether the prompt may ride the replies' pass of `replies_ms`: by its price, or to learn it while the least it costs still fits.
     bool rides(double replies_ms) const { return ms > 0 || least > 0 ? quick_prompt(ms > 0 ? ms : least, replies_ms) : true; }
+    // Whether one that rides, with rows in flight and `left` more, waits beside other prompts for them to land: its next rows fit such a ride or have no price yet, and a chunk's turn of `slice` rows would not finish it.
+    // More chunks' turns would read it a slice at a time, which teaches no price and keeps it from riding.
+    bool lands(size_t left, size_t slice, double replies_ms) const { return left > slice && (most <= 0 || quick_prompt(most, replies_ms)); }
 };
 // Each prompt's QuickPrice, `price` giving it for rows left at their class and band, read once for each, as remaining_work reads.
 template <class Price>

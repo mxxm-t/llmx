@@ -886,7 +886,8 @@ struct Sim {
     // New passes while a slot is free, by the service rule (form_service), each taking its logits rows and recording its first stage or leaving a host stage in `deferred`.
     void form(std::vector<std::pair<size_t, size_t>>& deferred) { form_service(deferred); }
 
-    // Whether a prompt in flight continues in a pass of its own, as the scheduler's continues: each of its passes holds it alone, has run the first stage and does not want its logits, formed in an earlier round, and nothing could not grow.
+    // Whether a prompt in flight continues in a pass of its own, as the scheduler's continues: each of its passes has run the first stage and does not want its logits, formed in an earlier round, and nothing could not grow.
+    // Each holds it alone here: the schedules form no replies' pass that carries a prompt's rows, behind which the scheduler continues one too.
     bool continuing(const Req& r) const {
         if (r.in.empty() || r.cancel || r.decoding() || std::any_of(active.begin(), active.end(), [](const Req& q) { return q.stalled; })) return false;
         for (size_t k : r.in)
@@ -2106,6 +2107,10 @@ void service_by_hand() {
     require(server::quick_prompt(380, 120) && !server::quick_prompt(381, 120) && !server::quick_prompt(0, 40), "a quick prompt was read wrongly");
     // One without a price rides to learn it, unless a measured slice shorter than its rows already takes them past the cap.
     require(server::QuickPrice{0, 16}.rides(120) && server::QuickPrice{0, 32, 380}.rides(120) && !server::QuickPrice{0, 32, 381}.rides(120) && !server::QuickPrice{381, 85, 40}.rides(120), "a prompt rode the replies' pass past the cap, or was kept from learning its price");
+    // With rows in flight it is held from the chunks' turns before any price and after its first, while the step after that fits, and neither past the cap nor where a turn's slice finishes it.
+    require(server::QuickPrice{0, 16}.lands(69, 16, 120) && server::QuickPrice{0, 32, 40, 80}.lands(69, 16, 120) && !server::QuickPrice{0, 32, 40, 381}.lands(69, 16, 120) &&
+                server::QuickPrice{44, 17, 44, 44}.lands(17, 16, 120) && !server::QuickPrice{44, 16, 44, 44}.lands(16, 16, 120) && !server::QuickPrice{0, 16}.lands(16, 16, 120),
+            "a prompt with rows in flight was held back wrongly");
     // An image's encode takes the pieces the chunk budget holds at a piece's measured time beside a replies' pass, one at least, and one before either is known.
     const double unpriced = std::numeric_limits<double>::infinity();
     require(server::encode_pieces(45, 15) == 3 && server::encode_pieces(45, 16) == 2 && server::encode_pieces(45, 55) == 1 && server::encode_pieces(0, 10) == 1 &&

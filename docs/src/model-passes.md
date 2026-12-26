@@ -116,7 +116,7 @@ reads saved inputs and performs no table lookup.
   slot, copying its tokens, and puts its sequences in flight; a sequence
   listed twice, a slot in use or beyond the reservation, and
   more rows or logits rows than reserved are refused before any work, and
-  so is a sequence already in flight unless it continues a prompt as prefill's chunks do (docs/MULTI-DEVICE.md, Prefill beside decode): alone in its pass, each of its passes in flight holding it alone and past its first stage, none wanting its logits and none under a mark; it starts at the first stage's committed length. And
+  so is a sequence already in flight unless it continues a prompt as prefill's chunks do (docs/MULTI-DEVICE.md, Prefill beside decode): alone in its pass, each of its passes in flight past its first stage, none wanting its logits and none under a mark; it starts at the first stage's committed length. And
   so is a pass whose sequences without a state slot outnumber the free
   ones, which takes none; a pass takes its slots last, so one whose plan
   fails to allocate takes none either.

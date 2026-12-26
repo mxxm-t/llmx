@@ -64,7 +64,7 @@ inline void Model::reserve_prompt(size_t rows) {
 }
 
 // Plan a pass in `slot` of a reserved context, its tokens copied and its wanting rows written from logits row `logits_base` on, its sequences in flight until end_pass or abort_pass; what it refuses changes nothing.
-// A sequence in flight continues its prompt only in a pass of its own, each of its passes in flight holding it alone, past its first stage and not wanting its logits (docs/MULTI-DEVICE.md, phase 4).
+// A sequence in flight continues its prompt only in a pass of its own, each of its passes in flight past its first stage and not wanting its logits (docs/MULTI-DEVICE.md, phase 4).
 inline void Model::begin_pass(ExecContext& ctx, size_t slot, const BatchEntry* entries, size_t n_entries, size_t logits_base, bool replies) {
     if (!ctx.slots) throw std::logic_error("inference: begin_pass needs a context reserved for passes");
     if (slot >= ctx.slots) throw std::logic_error("inference: a pass slot beyond the reservation");
@@ -97,7 +97,6 @@ inline void Model::begin_pass(ExecContext& ctx, size_t slot, const BatchEntry* e
         for (const Pass& o : ctx.passes)
             for (size_t i = 0; o.in_flight && i < o.entries.size(); ++i) {
                 if (o.entries[i].seq != q) continue;
-                if (o.entries.size() != 1) throw std::logic_error("inference: a sequence continued while its pass in flight holds other sequences");
                 if (!o.ran) throw std::logic_error("inference: a sequence continued before its pass in flight committed its first stage");
                 if (o.entries[i].want_logits) throw std::logic_error("inference: a sequence continued while its pass in flight wants its logits");
             }

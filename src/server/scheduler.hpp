@@ -1488,6 +1488,7 @@ private:
     };
 
     // The pass in slot k failed: it is abandoned with every other pass that holds one of its requests, those end with the error and give their blocks back, and the other passes in flight go on.
+    // Replies that carried its prompt's rows in another pass are formed again.
     void fail_pass(std::vector<std::shared_ptr<Request>>& active, size_t k, const std::string& what);
 
     // What becomes of a throw that left a round, the one place that decides it (docs/SERVER.md, the round); called in its catch, it throws on what ends the server.
@@ -1574,6 +1575,12 @@ private:
     // A continued prompt's later passes go with its earliest, so the passes are taken in formation order.
     void abort_all();
 
+    // Whether a replies' pass in flight carries rows of prompt r.
+    bool rides_now(const Request& r) const {
+        return std::any_of(slots_.begin(), slots_.end(), [&](const Slot& s) {
+            return s.live && s.decoders && std::any_of(s.members.begin(), s.members.end(), [&](const std::shared_ptr<Request>& m) { return m.get() == &r; });
+        });
+    }
     // Whether r, in flight, may continue its prompt or its job's ids in another pass of its own, as Model::begin_pass allows, after a slice formed in an earlier round (docs/MULTI-DEVICE.md, phase 4).
     // Not while a request could not grow, nor a cancelled request, nor a job while a request waits for its seat or room; the slot beyond the stages takes the replies meanwhile (docs/SERVER.md, The service rule).
     bool continues(const Request& r) const;

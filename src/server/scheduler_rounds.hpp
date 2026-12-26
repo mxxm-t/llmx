@@ -106,9 +106,9 @@ inline Scheduler::Plan Scheduler::plan(const std::vector<std::shared_ptr<Request
             p.quick_rows = cost[i].step;
             p.quick_fits = quick_prompt(cost[i].most, p.replies_ms);
         }
-        // Beside other prompts one with rows in flight waits for them to land where its next rows fit such a ride or have no price yet: more chunks' turns would read it a smallest slice at a time and keep it from riding.
-        const bool lands = rides && prompts[i]->seq_.in_flight() && (cost[i].most <= 0 || quick_prompt(cost[i].most, p.replies_ms));
-        if (!lands || (prompts.size() == 1 && p.order.empty())) p.order.push_back(prompts[i]);
+        // Beside other prompts, or behind a ride, one with rows in flight waits for them to land and rides, unless a chunk's turn finishes it (QuickPrice::lands).
+        const bool lands = rides && prompts[i]->seq_.in_flight() && cost[i].lands(views[i].remaining_rows, p.rows, p.replies_ms);
+        if (!lands || (prompts.size() == 1 && p.order.empty() && !rides_now(*prompts[i]))) p.order.push_back(prompts[i]);
         prompts.erase(prompts.begin() + (std::ptrdiff_t)i);
         views.erase(views.begin() + (std::ptrdiff_t)i);
         cost.erase(cost.begin() + (std::ptrdiff_t)i);
@@ -1135,7 +1135,8 @@ inline bool Scheduler::continues(const Request& r) const {
         if (!s.live) continue;
         const auto is = [&](const std::shared_ptr<Request>& m) { return m.get() == &r; };
         if (std::none_of(s.members.begin(), s.members.end(), is)) continue;
-        if (s.members.size() != 1 || !s.ran || !s.wanting.empty() || s.formed > formed_before_) return false;
+        // A replies' pass that carried its rows holds the replies too, and only their rows are drawn from.
+        if ((s.members.size() != 1 && !s.decoders) || !s.ran || std::any_of(s.wanting.begin(), s.wanting.end(), is) || s.formed > formed_before_) return false;
     }
     return true;
 }

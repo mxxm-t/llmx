@@ -1071,6 +1071,19 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   With the change 2 of 6 refusals in a sum and 18 of 22 in a close lose nothing, and the other 4 and 4 are told as given up.
 - **Left:** nothing.
 
+### A prompt's last rows go in the next chunk's turn (issue 2919, branch readrate38/tail, after issues 2255 and 2699)
+
+- **Goal:** a prompt whose rest one chunk's turn finishes is not held back from it while its rows in flight land.
+- **Done:** the hold is one rule in `src/server/policy.hpp` (`QuickPrice::lands`), which lets a prompt go where no more rows are left than the layout's slice.
+  Such a prompt also follows a replies' pass that carries its rows (`Scheduler::continues`, `Model::begin_pass`), where the turn went to the long prompt before; nothing waits for that pass to land.
+  A pass that fails behind such a replies' pass abandons it too, and its replies are formed again (`Scheduler::fail_pass`).
+- **Tests:** `server-passes` holds the rule; `server-passes-cpu` holds a 48-token newcomer beside a long prompt, the bits of a pass behind a ride and a failed one, 72 of 72 runs green on a CPU host and red without the change.
+  `placement` holds the model's side over two to four stages: what a slice behind a shared pass is refused, and what abandoning either takes along.
+- **Left:** CTest and the suite; ThreadSanitizer on `server-passes-cpu`; the suite on a device; the hosted run.
+  The random schedules of `server-passes` form no replies' pass that carries a prompt's rows (0 in 313652 rounds), so none follows or fails one; that and a replay of a newcomer whose row class is its own are issue 2920.
+  No test fails the middle one of two slices behind such a pass, where `Scheduler::fail_pass` takes both others along.
+- **Gotchas:** no speed was measured; the gain is at most the time a pass takes to land, on the first word of a short prompt beside another one and slow replies.
+
 ### Scoped correctness coverage and remaining HF work
 
 - **Goal:** keep independent HF ground truth and extend coverage where the roadmap requires it.

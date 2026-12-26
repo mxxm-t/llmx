@@ -141,6 +141,8 @@ inline void Scheduler::fail_pass(std::vector<std::shared_ptr<Request>>& active, 
     const bool again = slots_[k].ran < model_.stage_count() && std::any_of(members.begin(), members.end(), [](const std::shared_ptr<Request>& m) { return m->unproved_; });
     for (size_t j : gone) {
         record_.finish_slice_run(slots_[j].slice_run, true, false);
+        for (const auto& m : slots_[j].members)
+            if (std::find(members.begin(), members.end(), m) == members.end()) form_again(*m);
         vacate(j);
     }
     for (const auto& m : members) {

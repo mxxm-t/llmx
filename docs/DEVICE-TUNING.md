@@ -5527,6 +5527,31 @@ Calculated from the files' headers, what direct reads of all of a model's expert
 With blocks of 4 KiB, as ext4, XFS and NTFS have them, the same sum is under 0.1% for DeepSeek-V4.1-Flash and about 0.4% for the smallest matrix.
 How to set the records is in [MoE offload](EXPERT-OFFLOAD.md#experts-read-from-the-disk).
 
+## Lookup rows read beside a held prompt's experts (2026-12-26, null result, issue 2302 on bbef1d333)
+
+A held prompt waits for all rows of a lookup layer before that layer's first expert step.
+The change tried here read and gave the rows a part at a time, ran a mixer part and an expert step in turn, and kept a later table's reads as shallow as their time allowed.
+Measured with DeepSeek-V4.1-Flash-1214 MXFP4 at int8 under ROCm, layer split over four MI50s, experts and lookup tables on one pool of SATA SSDs, `serve` in a 20 GB container, one user, 16965 prompt tokens and 64 of a reply, equal texts, two runs an arm in the order change, base, base, change:
+
+| | Base | Change |
+|---|---|---|
+| Prompt, tok/s | 103.65, 104.74 | 101.20, 102.11 |
+| Reply, tok/s | 4.46, 4.24 | 4.34, 4.29 |
+| First pass on the card with the lookup layer, s | 28.2, 28.1 | 27.6, 25.0 |
+| First pass on the three later cards, s | 76.3, 74.4 | 80.2, 79.2 |
+| Disk idle while layers were held, s | 2.6, 3.1 | 1.4, 0.1 |
+| Experts read ahead of their layer | 4947, 5070 | 4810, 4779 |
+
+- The wait for rows was not idle time: the coming layers' experts are read ahead during it. At the same disk rate and the same bytes, the most the change could win is the disk's idle time, 1.9% of the prompt by calculation.
+- What the first card gained the later ones lost, since experts not read ahead for them were waited for there.
+- In the last run most rows came from the file cache, and the prompt was no faster for it; this shows little, since it spared the disk about 2 GB by calculation, about 1 s of the prompt's 163 and less than the runs differ by.
+- The pool gave 2% fewer bytes a second in the change's runs, also under layers without lookup rows; the cause is not known, and two runs an arm do not part it from the host's drift.
+- An earlier gain of 2.5% is not this change's alone: its second arm also held another change (PR 2275), it ran with 40 GB of host memory, and other programs read the same pool beside it, which made the base wait longer for its rows.
+- The case of 40 GB of host memory was not timed for this change alone. More memory means fewer expert reads and perhaps more idle disk: an `expert held` line of the unchanged program at 40 GB and this prompt length with the disk idle under 3% of the time settles it there too, and a larger share reopens the question.
+- With the model cut to 20 experts a layer, whose pace the disk does not set, one MI50 read the same prompt at 421.6 and 427.1 tok/s before and 418.3 and 440.7 after, so no case was found that a selection rule could keep.
+- Before two reads are overlapped, check that the disk is idle while one waits: the exit line `expert held` gives the time layers were held and how much of it the disk was busy.
+- Worth another try where the lookup tables lie on another disk than the experts.
+
 ## The end net's ask in three launches on one MI50 (2026-12-22, diskless39/on-need)
 
 The net ran as one block of 256 lanes a layer ([MOE-OFFLOAD](MOE-OFFLOAD.md), The end net). Each hidden value's row of 3 x 384 weights was read by one or two lanes, two or four weights a load, on one compute unit.

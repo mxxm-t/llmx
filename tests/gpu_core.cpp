@@ -107,6 +107,13 @@ struct FakeState {
     std::map<uintptr_t, size_t> sizes;
     std::vector<std::pair<size_t, long>> uncounted;   // bytes, and the readings that still miss them
     long late = 0;
+    // While `packs`, buffers of 4 bytes and of 1 MiB + 4 are placed and counted as HIP does on an MI50: the small ones in pages of 4 KiB of one block of 2 MiB, each large one in a block of its own.
+    // Another process then takes (or, below 0, gives back) `neighbour` bytes before each reading.
+    bool packs = false;
+    size_t page = 0;   // what device_page says
+    long long neighbour = 0, drift = 0;
+    std::vector<uint8_t> blocks;
+    std::map<uintptr_t, size_t> packed;   // the block each such buffer lies in
     std::atomic<bool> peers{false};   // whether the devices reach each other's memory
     std::atomic<long> readings{0};
     std::atomic<int> hold_reading{0};   // 1 holds the next reading at its start, which sets 2 and goes on at 0
@@ -266,6 +273,21 @@ std::string issued(const char* name, const void* args, size_t size) {
     return std::string(name) + "|" + std::string((const char*)args, size);
 }
 
+constexpr size_t kBlock = size_t(2) << 20;
+// A place as `packs` gives one, null for a buffer of another size.
+void* packed_place(size_t bytes) {
+    if (!fake.packs || (bytes != 4 && bytes != AllocationUnits::kLargeFrom + 4)) return nullptr;
+    if (fake.blocks.empty()) fake.blocks.resize(6 * kBlock);
+    const uintptr_t base = ((uintptr_t)fake.blocks.data() + kBlock - 1) / kBlock * kBlock;
+    for (size_t i = bytes == 4 ? 0 : 1; i < (bytes == 4 ? size_t(512) : size_t(5)); ++i)
+        if (const uintptr_t p = base + i * (bytes == 4 ? size_t(4096) : kBlock); fake.packed.emplace(p, bytes == 4 ? 0 : i).second) return (void*)p;
+    return nullptr;
+}
+size_t packed_bytes() {
+    std::set<size_t> held;
+    for (const auto& [p, block] : fake.packed) held.insert(block);
+    return held.size() * kBlock;
+}
 struct FakeApi {
     using Error = int;
     using Stream = int*;
@@ -346,7 +368,8 @@ struct FakeApi {
             std::lock_guard<std::mutex> lock(fake.ranges_m);
             if (fake.used + bytes > size_t(1) << 30) return kOutOfMemory;
         }
-        *p = unread ? std::malloc(bytes ? bytes : 1) : std::calloc(1, bytes ? bytes : 1);
+        *p = packed_place(bytes);
+        if (!*p) *p = unread ? std::malloc(bytes ? bytes : 1) : std::calloc(1, bytes ? bytes : 1);
         add_range(*p, bytes);
         fake.device_bytes += device_units(bytes ? bytes : 1);
         if (fake.counts) {
@@ -359,13 +382,14 @@ struct FakeApi {
     }
     static Error malloc_uncached(void** p, size_t bytes) { return malloc(p, bytes); }
     static unsigned* flush_word(const Device&) { return nullptr; }
+    static size_t device_page() { return fake.page; }
     static Error free(void* p) {
         fake.device_bytes -= device_units(drop_range(p));
         if (fake.counts) {
             std::lock_guard<std::mutex> lock(fake.ranges_m);
             if (const auto at = fake.sizes.find((uintptr_t)p); at != fake.sizes.end()) fake.uncounted.push_back({at->second, fake.late}), fake.sizes.erase(at);
         }
-        std::free(p);
+        if (!fake.packed.erase((uintptr_t)p)) std::free(p);
         --fake.memory;
         return kSuccess;
     }
@@ -433,6 +457,7 @@ struct FakeApi {
         *free = !sized ? size_t(1) << 30 : sized > live ? sized - live : 0;
         *total = sized ? sized : size_t(2) << 30;
         ++fake.readings;
+        if (fake.packs) *free = size_t((long long)(*free - packed_bytes()) - (fake.drift += fake.neighbour));
         if (int asked = 1; fake.hold_reading.compare_exchange_strong(asked, 2))
             while (fake.hold_reading) std::this_thread::yield();
         if (!fake.counts) return kSuccess;
@@ -2239,6 +2264,15 @@ int main(int argc, char** argv) {
         behind_checks(require);
         copy_back_checks(require);
         return failures ? 1 : 0;
+    }
+    // The allocation units a device is opened with, alone on it and beside another process that takes or gives back memory between the readings of free memory; first by a figure that counts this process alone.
+    struct Opened { size_t page; long long neighbour; };
+    for (const auto& [page, neighbour] : {Opened{0, 0}, Opened{kBlock, 0}, Opened{kBlock, 16ll << 20}, Opened{kBlock, 8ll << 20}, Opened{kBlock, 256ll << 10}, Opened{kBlock, -(16ll << 20)}}) {
+        fake.packs = true, fake.page = page, fake.neighbour = neighbour, fake.drift = 0;
+        const auto core = make_core();
+        fake.packs = false, fake.page = 0;
+        const size_t small = core->allocation_bytes(4), large = core->allocation_bytes(AllocationUnits::kLargeFrom + 4);
+        require(small == size_t(32) << 10 && large == kBlock, "units of 32 KiB and 2 MiB with another process taking " + std::to_string(neighbour) + " bytes a reading, pages of " + std::to_string(page) + ": " + std::to_string(small) + " and " + std::to_string(large));
     }
     expert_ring_checks(require);
     expert_fault_checks(require);

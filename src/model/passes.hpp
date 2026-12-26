@@ -321,16 +321,38 @@ inline const Pass& Model::retired_pass(ExecContext& ctx, size_t slot, size_t i) 
     if (i >= p.want) throw std::out_of_range("inference: no such logits row");
     devices_[(size_t)place_.output_device]->b->wait(p.sent);
     for (size_t m = 1; m < p.sent_members.size(); ++m) devices_[(size_t)place_.output_device + m]->b->wait(p.sent_members[m]);
-    devices_[(size_t)place_.output_device]->b->raise(p.sent);
-    for (size_t m = 1; m < p.sent_members.size(); ++m) devices_[(size_t)place_.output_device + m]->b->raise(p.sent_members[m]);
-    // Asked once a pass, behind every member of every group: the stages follow an earlier group through one member (receive), and a sum's word stands once each member's ticket has retired.
-    // Rows found whole then stay whole, whatever a later pass loses.
-    if (width_ > 1 && !p.sums_met) {
-        for (size_t d = 0; d < p.tickets.size(); ++d) devices_[d]->b->wait(p.tickets[d]);
-        if (sums_lost(ctx)) throw std::runtime_error("inference: a tensor group's sum gave up waiting for its peers, so no row of the passes in flight is read");
-        p.sums_met = true;
-    }
+    // Asked once a pass, behind every device: an earlier stage's fault is told by its own device alone, and a sum's word stands once each member's ticket has retired.
+    // Rows found whole then stay whole, whatever a later pass loses; it goes before raise, which empties a faulted expert cache while a stage may be recording there.
+    prove_pass(ctx, slot);
     return p;
+}
+
+// Waits for the pass on every device and throws where rows were lost since the last settle; else its histories' rows are whole up to its end, every earlier pass of theirs having retired before it.
+inline void Model::prove_pass(ExecContext& ctx, size_t slot) {
+    Pass& p = in_flight(ctx, slot);
+    if (p.rows_met) return;
+    for (size_t d = 0; d < p.tickets.size(); ++d) devices_[d]->b->wait(p.tickets[d]);
+    if (const Lost why = rows_lost(ctx); why != Lost::none) refuse_rows(why);
+    if (p.want) {
+        devices_[(size_t)place_.output_device]->b->raise(p.sent);
+        for (size_t m = 1; m < p.sent_members.size(); ++m) devices_[(size_t)place_.output_device + m]->b->raise(p.sent_members[m]);
+    }
+    p.rows_met = true;
+    for (size_t e = 0; e < p.entries.size(); ++e) p.entries[e].seq->whole_ = p.start[e] + p.entries[e].n;
+}
+
+// The proof of a pass that ends with no row of it read, which waits for nothing: as a history's next such pass ends, the one kept is whole if its tickets have retired and then no row is lost.
+// One is kept until that is seen, since a later one covers its rows as well.
+inline void Model::prove_unread(const ExecContext& ctx, const Pass& p) {
+    for (size_t e = 0; e < p.entries.size(); ++e) {
+        Sequence& s = *p.entries[e].seq;
+        if (s.unread_end_) {
+            if (!copies_retired(s.unread_) || rows_lost(ctx) != Lost::none) continue;
+            s.whole_ = std::max(s.whole_, s.unread_end_);
+        }
+        s.unread_ = p.tickets;
+        s.unread_end_ = p.start[e] + p.entries[e].n;
+    }
 }
 
 // Row i of the pass's wanting rows, in entry order, read in place; after an argmax pass the output device first copies the row into its place in the host-visible rows.
@@ -368,6 +390,7 @@ inline uint32_t Model::pass_argmax_id(ExecContext& ctx, size_t slot, size_t i) {
 inline void Model::end_pass(ExecContext& ctx, size_t slot) {
     Pass& p = in_flight(ctx, slot);
     if (p.ran < stages_.size()) throw std::logic_error("inference: a pass ends after its last stage, and abort_pass abandons one before");
+    if (!p.rows_met) prove_unread(ctx, p);
     release(p);
 }
 
@@ -565,7 +588,7 @@ inline void Model::begin(ExecContext& ctx, Pass& p, const BatchEntry* entries, s
     p.start.resize(n_entries);
     p.rows = rows;
     p.want = want;
-    p.sums_met = false;
+    p.rows_met = false;
     p.part_rows = held ? (size_t)ubatch_ : 0;
     p.step_rows = held && step_rows() < rows ? step_rows() : 0;
     // A pass whose wanting entries all read only their argmax keeps its logits rows on the output device, where that device can hold them.
@@ -632,6 +655,8 @@ inline void Model::begin(ExecContext& ctx, Pass& p, const BatchEntry* entries, s
         const BatchEntry& en = entries[e];
         const size_t len = history(*en.seq);
         p.start[e] = len;
+        entries[e].seq->whole_ = std::min(entries[e].seq->whole_, len);
+        entries[e].seq->unread_end_ = std::min(entries[e].seq->unread_end_, len);
         for (size_t b = 0; b < en.n; ++b) p.ids[r + b] = en.ids[b];
         positions(*en.seq, len, en.n, image_streams, p.pos.data() + r * (image_streams ? 3 : 1));
         // A pooled layer's groups these rows complete turn at their first rows' positions, which may lie in the history below the pass.
@@ -2132,6 +2157,7 @@ inline void Model::finish(ExecContext& ctx, const Pass& p) {
     ctx.argmax = p.argmax;
     ctx.backend = devices_[(size_t)place_.output_device]->b.get();
     ctx.ticket = p.sent;
+    ctx.faults = &faults_;
     ctx.member_waits.clear();
     for (size_t d = 0; width_ > 1 && d < p.tickets.size(); ++d)
         if (d != (size_t)place_.output_device) ctx.member_waits.push_back({devices_[d]->b.get(), p.tickets[d]});
@@ -2429,8 +2455,19 @@ inline void Model::join_groups(ExecContext& ctx, size_t rows) {
     ctx.collective_rows = std::max(ctx.collective_rows, rows);
 }
 
-inline bool Model::settle_sums(ExecContext& ctx, bool anew) {
-    const bool lost = sums_lost(ctx);
+inline Lost Model::settle_rows(ExecContext& ctx, bool anew) {
+    const bool faulted = faults_.any();
+    bool summed = false;
+    // A cache whose fault still stands is emptied here, or the next cached step would throw it at a request admitted since.
+    for (auto& [b, settled] : faults_.settled) {
+        if (b->faults() == settled) continue;
+        try {
+            if (const std::string why = b->clear_faults(); !why.empty()) std::fprintf(stderr, "inference: an expert cache starts empty after a fault: %s\n", why.c_str());
+            settled = b->faults();
+        } catch (const std::exception& e) {
+            std::fprintf(stderr, "inference: an expert cache was not emptied after a fault: %s\n", e.what());
+        }
+    }
     for (ExecContext* c : {&ctx, &ctx_, &ahead_ctx_, &again_ctx_}) {
         bool gave = false;
         for (auto& sum : c->collectives) {
@@ -2440,10 +2477,13 @@ inline bool Model::settle_sums(ExecContext& ctx, bool anew) {
             gave = true;
         }
         if (gave) join_groups(*c, c->collective_rows);
-        c->gave_up_settled = c->gave_up_before;
-        for (const auto& sum : c->collectives) c->gave_up_settled += sum && sum->gave_up();
+        // Each count is read once, so a sum that gives up as the caches are emptied is in the answer or left for the next.
+        uint64_t given = c->gave_up_before;
+        for (const auto& sum : c->collectives) given += sum && sum->gave_up();
+        summed = summed || given != c->gave_up_settled;
+        c->gave_up_settled = given;
     }
-    return lost;
+    return summed ? Lost::sum : faulted ? Lost::expert : Lost::none;
 }
 
 // The residual and each carried slot move between devices through host memory, `rows` rows from `base`, a region of handoff_rows rows a slot, a slot written only past layer `before` staying (docs/src/model-passes.md).

@@ -959,8 +959,8 @@ public:
             if (r.first <= t && t <= r.second) return true;
         return false;
     }
+    std::string clear_faults() override { return ExpertRing::clear(expert_ring_, *this); }
     void raise(Ticket t) override {
-        ExpertRing::raise(expert_ring_, *this, "vulkan: ");
         if (!submitter_ || !lost(t)) return;
         submitter_->raise();
         throw std::runtime_error("vulkan: the submission of these results failed");

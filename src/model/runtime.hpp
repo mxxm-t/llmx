@@ -245,6 +245,10 @@ private:
     };
     Mark mark_;
     std::vector<backend::Ticket> last_;
+    size_t whole_ = 0;                    // the rows known to be whole (Model::whole), the thread's that begins passes
+    // A pass that ended with no row of it read: its tickets and the end of its rows here, 0 for none (Model::prove_unread).
+    std::vector<backend::Ticket> unread_;
+    size_t unread_end_ = 0;
     // Its device work handed to the stages' threads (Model::retract with a Defer): the parts still to run, each device's ticket as its part submits, a part's failure, and the mark's hold, which goes back once every part has run.
     struct Deferred {
         std::mutex m;
@@ -424,7 +428,7 @@ struct Pass {
     mutable double lookup_ms = 0, sum_ms = 0;          // the last stage recorded: the host's waits for its lookup rows and in its tensor-group sums
     double receive_ms = 0, write_ms = 0;               // the last stage recorded: the host's wait for the residual's sending submission and its write of the rows into this stage's device
     std::vector<backend::Ticket> sent_members;         // on a tensor split, after the last stage each member of the head's group's, whose copies of its logits rows the pass's logits wait for
-    bool sums_met = false;                             // on a tensor split, every ticket of it has retired with no sum lost (Model::retired_pass)
+    bool rows_met = false;                             // every ticket of it has retired with no row lost (Model::retired_pass)
     bool in_flight = false;                            // a slot's pass between begin_pass and end_pass or abort_pass
     std::vector<backend::Ticket> tickets;              // per device, its stage's submission there, which its histories take as their last
     bool carried = false;                              // whether the pass wrote its entries' carried rows (Model::draft_context)
@@ -452,6 +456,21 @@ struct Pass {
     std::vector<Lookup> lookups;
     bool again = false;                                // each stage's layers run once before it over the experts in slots alone, which names their picks (Model::record_again)
     size_t lookup_rows = 0;                            // the rows each lookup scratch holds
+};
+
+// Why the rows of the passes in flight are given up (Model::rows_lost); a lost sum outranks an expert that never came.
+enum class Lost { none, expert, sum };
+inline const char* lost_text(Lost why) {
+    return why == Lost::sum ? "a tensor group's sum gave up waiting for its peers" : "an expert cache did not get an expert that a step picked";
+}
+[[noreturn]] inline void refuse_rows(Lost why) { throw std::runtime_error(std::string("inference: ") + lost_text(why) + ", so no row of the passes in flight is read"); }
+
+// Each device of a model with the count of its faults (Backend::faults) whose rows are all given up.
+struct DeviceFaults {
+    std::vector<std::pair<backend::Backend*, uint64_t>> settled;
+    bool any() const noexcept {
+        return std::any_of(settled.begin(), settled.end(), [](const auto& d) { return d.first->faults() != d.second; });
+    }
 };
 
 // Where a context's passes run, as plain data Model fills: an activation arena per device, host-visible handoff buffers on each device a crossing leaves, the logits rows on the output device, and the tickets of the submissions.
@@ -492,7 +511,7 @@ struct ExecContext {
             for (const auto& [b, t] : member_waits) b->wait(t);
             backend->raise(ticket);
             for (const auto& [b, t] : member_waits) b->raise(t);
-            raise_sums();
+            if (const Lost why = rows_lost(); why != Lost::none) refuse_rows(why);
             pending = false;
         }
     }
@@ -566,16 +585,15 @@ struct ExecContext {
     std::vector<backend::StateView> draft_states;   // per entry, a drafter's stage apart's views over its device's storage (Model::draft_context)
     // On a tensor split (Placement::width): per device, a group's collective on its first member, for the rows the arenas hold, and each member of the head's group its slice of the logits rows, which the first member gathers into logits_buf.
     std::vector<std::unique_ptr<backend::Collective>> collectives;
-    // The sums that gave up in this context (Collective::gave_up): those of collectives since replaced, and the count whose rows are all given up (Model::settle_sums).
+    // The sums that gave up in this context (Collective::gave_up): those of collectives since replaced, and the count whose rows are all given up (Model::settle_rows).
     uint64_t gave_up_before = 0, gave_up_settled = 0;
+    const DeviceFaults* faults = nullptr;   // the model's, set as a forward finishes
     bool sums_lost() const noexcept {
         uint64_t n = gave_up_before;
         for (const auto& c : collectives) n += c && c->gave_up();
         return n != gave_up_settled;
     }
-    void raise_sums() const {
-        if (sums_lost()) throw std::runtime_error("inference: a tensor group's sum gave up waiting for its peers, so no row of the passes in flight is read");
-    }
+    Lost rows_lost() const noexcept { return sums_lost() ? Lost::sum : faults && faults->any() ? Lost::expert : Lost::none; }
     size_t collective_rows = 0;
     // Per device of a group that runs routed experts, a row of zeros its routed step clears a member's partial rows from (Step::zero).
     std::vector<backend::BufferPtr> zeros;
@@ -907,6 +925,7 @@ public:
         for (auto& b : backends) {
             devices_.push_back(std::make_unique<Device>());
             devices_.back()->b = std::move(b);
+            faults_.settled.push_back({devices_.back()->b.get(), devices_.back()->b->faults()});
             devices_.back()->kv_local.assign(n_layer, -1);
             devices_.back()->state_local.assign(n_layer, -1);
         }
@@ -1962,13 +1981,22 @@ public:
         return paths;
     }
 
-    // Whether a sum gave up since the last settle_sums, in `ctx` or a context of the model's own: rows whose tickets have retired are whole where none did.
+    // Why rows not yet proved whole are given up, or none: a sum gave up or a device's expert cache faulted since the last settle_rows, whichever pass or request met it first.
+    // Rows whose tickets retired before that answer is none are whole; it only reads, so any device may be recording.
+    Lost rows_lost(const ExecContext& ctx) const noexcept { return sums_lost(ctx) ? Lost::sum : faults_.any() ? Lost::expert : Lost::none; }
+    // Whether every row of `s` was behind a pass whose rows were found whole (retired_pass), so it goes on when others are given up.
+    // A fork takes its source's proof with the rows, and one with a state of its own from host memory counts from its next pass read; a drafter's own rows are not in the answer, which cost acceptance and no id.
+    bool whole(const Sequence& s) const { return s.length() <= s.whole_; }
+    // The rows of `s` found whole, the length a holder retracts it to when the rest is given up.
+    size_t proved(const Sequence& s) const { return std::min(s.length(), s.whole_); }
+    // A holder found every row of `s` whole: the tickets behind them (written) had retired with none lost.
+    void vouch(Sequence& s) const { s.whole_ = s.length(); }
     bool sums_lost(const ExecContext& ctx) const noexcept { return ctx.sums_lost() || ctx_.sums_lost() || ahead_ctx_.sums_lost() || again_ctx_.sums_lost(); }
-    // On tensor groups, each device's ticket behind the last pass that wrote rows of `s`, for a holder that keeps them before a row was read: they are whole once all have retired (copies_retired) with no sum lost.
-    // Empty at width 1, which has no sum to lose.
-    std::vector<backend::Ticket> written(const Sequence& s) const { return width_ > 1 ? s.last_ : std::vector<backend::Ticket>{}; }
-    // With nothing in flight and every row not yet proved whole given up, later reads count from here; true where a sum had given up, and with `anew` its group joins its members again, so its sums are fast once more.
-    bool settle_sums(ExecContext& ctx, bool anew);
+    // Each device's ticket behind the last pass that wrote rows of `s`, for a holder that keeps them before a row was read: they are whole once all have retired (copies_retired) with none lost (rows_lost).
+    std::vector<backend::Ticket> written(const Sequence& s) const { return s.last_; }
+    // With nothing in flight and every row not yet proved whole given up, each faulted expert cache is emptied and later reads count from here.
+    // It returns what was lost, and rows_lost stays set where a cache could not be emptied; with `anew` a group whose sum gave up joins its members again, so its sums are fast once more.
+    Lost settle_rows(ExecContext& ctx, bool anew);
     void join_groups(ExecContext& ctx, size_t rows);
     // Each tensor group's count of sums by route (Collective::report), for --verbose.
     std::vector<std::string> sum_reports() const {
@@ -2070,6 +2098,11 @@ public:
     bool feeds() const;
     uint32_t pass_argmax_id(ExecContext& ctx, size_t slot, size_t i);
     void end_pass(ExecContext& ctx, size_t slot);
+    // Finds a pass's rows whole: it waits for the pass on every device and throws where rows were lost, once a pass.
+    // A read of a row asks it (retired_pass), and so does a caller that must know it of a pass it reads no row of.
+    void prove_pass(ExecContext& ctx, size_t slot);
+    // The same for a pass that ends unread, asked without a wait as its histories' next such pass ends (end_pass).
+    void prove_unread(const ExecContext& ctx, const Pass& p);
     std::vector<size_t> abort_pass(ExecContext& ctx, size_t slot);
     bool undoes_whole(ExecContext& ctx, size_t slot) const;
 
@@ -2943,6 +2976,7 @@ private:
     std::vector<size_t> draft_devices_;          // the devices its stages run on in stage order, each once, the head's where they run with it
     bool draft_apart_ = false;                   // some stage runs on a device other than the head's
     bool carry_undo_ = false;                    // an unpaired carried row beside entries layers on the head's device: a mark writes in place and a failed pass puts the row back (docs/src/model-history.md, mark)
+    DeviceFaults faults_;
     size_t stage_devices_ = 0;                   // the devices stages record on, fewer than the stages where a device runs several
     // The last draft's ids per member of the head's group, the last picks first, host visible, and each member's logits of its own vocabulary rows for every row of every step, on its device.
     std::vector<backend::BufferPtr> draft_ids_, draft_logits_;

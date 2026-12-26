@@ -28,6 +28,7 @@ inline Sequence Model::fork(const Sequence& src, size_t length) {
     f.length_.assign(stages_.size(), length);
     f.kv_.reserve(storages_.size());
     for (const KVSequence& kv : src.kv_) f.kv_.push_back(kv.fork(length));
+    f.whole_ = std::min(src.whole_, length);   // a row found whole is whole in every history that shares it
     f.last_ = src.last_;
     f.owner_ = this;
     f.media_ = carried(src, length);
@@ -50,6 +51,7 @@ inline void Model::reset(Sequence& s) {
 
 inline void Model::reread(Sequence& s) {
     settle(s, "a reset");
+    s.whole_ = s.unread_end_ = 0;
     s.deferred_.reset();
     rest(s);
     drop_mark(s);

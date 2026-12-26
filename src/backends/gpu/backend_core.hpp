@@ -1444,6 +1444,7 @@ public:
     bool is_beside(Ticket t) const noexcept { return t && slot_ticket_[t % kEvents].load(std::memory_order_acquire) == t && beside_slot_[t % kEvents]; }
     // Results read in place after wait(t): the first failure the device reported throws, then an expert cache fault.
     void raise(Ticket t) override;
+    std::string clear_faults() override { return ExpertRing::clear(ring_, *this); }
 
     void read(const Buffer& src_b, size_t off, void* dst, size_t bytes) override {
         const GpuBuffer<Api>& src = as_gpu<Api>(src_b);
@@ -8791,6 +8792,7 @@ private:
     void wait_copies(Copies& c) noexcept;
     // The device's results may be read: the calls whose words came have ended, no failure is latched and no expert pull faulted, or it throws.
     void raise_results();
+    void raise_copies();
     // With c.m held and the failure latched, gives the calls whose words have not come theirs with kLandFailed, then lets the copies behind a failed one go on; what a copy that may still run touches is kept until the backend goes.
     void fail_copies(Copies& c, bool running) noexcept;
     // land() past the Api's own refusal.

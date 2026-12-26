@@ -270,7 +270,7 @@ inline void GpuBackend<Api>::wait_device(Ticket t) {
 template <class Api>
 inline void GpuBackend<Api>::raise(Ticket t) {
     (void)t;
-    raise_results();
+    raise_copies();
 }
 
 template <class Api>
@@ -445,6 +445,13 @@ inline void GpuBackend<Api>::wait_landings() noexcept {
 
 template <class Api>
 inline void GpuBackend<Api>::raise_results() {
+    raise_copies();
+    ExpertRing::raise(ring_, *this, Api::prefix);
+}
+
+// What failed on the device itself; the expert ring's fault stays for whoever records (Backend::faults).
+template <class Api>
+inline void GpuBackend<Api>::raise_copies() {
     // A kernel ran on a landing's word before the engine counted its copies, one of which may have failed.
     core::poll([&] {
         watch_copies();
@@ -452,7 +459,6 @@ inline void GpuBackend<Api>::raise_results() {
         return std::none_of(land_.calls.begin(), land_.calls.end(), [](const Landing& l) { return !l.behind && l.there(); });
     });
     raise_failed();
-    ExpertRing::raise(ring_, *this, Api::prefix);
 }
 
 // Every refusal comes before the first copy, so the caller goes on without one; the mutex keeps a call apart from the backend's end and from a failure another thread reports.

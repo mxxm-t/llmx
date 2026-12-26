@@ -293,6 +293,21 @@ inline Reply collect(server::Request& r, bool may_fail = false) {
     return out;
 }
 
+// A device with the header word of an expert ring, which stands as a device's does until the ring is emptied.
+template <class Base>
+struct Faulted : Base {
+    std::atomic<uint32_t> stands{0};
+    template <class... A> explicit Faulted(A&&... a) : Base(std::forward<A>(a)...) { watch(); }
+    void watch() { this->ring_faults.watch(reinterpret_cast<const uint32_t*>(&stands), 1); }
+    std::string clear_faults() override {
+        if (!stands) return {};
+        this->ring_faults.meet();
+        stands = 0;
+        watch();
+        return "a planted fault";
+    }
+};
+
 // Whether the record's thread, which runs beside the scheduler's, has measured the first `passes` passes on every stage.
 // A case whose choices go by prices waits for it, so none depends on how soon that thread runs on a busy machine.
 inline bool prices_measured(const server::Scheduler& sched, size_t passes) {

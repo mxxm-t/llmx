@@ -650,10 +650,28 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Checks:** a change of a tool, its test and docs, so no runtime gate; the test runs on every hosted job that runs the suite with `--require-tools`, which install jinja2 for it; without jinja2 it is skipped, or fails under that flag and under `--gate`, as numpy's checks do.
 - **Left:** the input stays "not qualified"; what follows is decided on issue 2939.
 
+### A failed expert load ends the requests it touched (issue 3035, PR 3038, branch fix/expert-fault-owner)
+
+- **Goal:** no reply and no kept history holds rows computed from experts that never came, and a request whose rows are whole goes on.
+- **Done:** `Backend::faults` counts a device's ring faults apart from the ring, `Model::rows_lost` asks it beside the lost sums at every width and on every device of a pass, `Model::whole` tells a sequence whose rows are proved, and `Scheduler::recover` is the one place that ends or spares a request; `server-passes-cpu`, `expert-tier` and `gpu-core` plant it.
+  On the server stack a pass that reads such rows alone neither ends for the prompts behind it nor is joined (`Scheduler::enters`), which `arch-deepseek4` plants, and the cause of a fault that `settle_rows` empties is named on stderr.
+  On MI50s `backend-vulkan`, `backend-rocm` and the suite's `server` component pass on both backends, on one card and on a split of two by layers, and Qwen3-0.6B Q8_0 gives main's greedy ids on the CPU, Vulkan and ROCm.
+  A probe outside the tree (PR 3038) makes one expert load come 2.6 s late in a server on Vulkan, with the synthetic routed model on MI50s, 90 loads in turn:
+
+  | Program | Cards | Requests ended with an error | Of them requests the late load was not for | Replies that ended as if right with other ids |
+  |---|---|---|---|---|
+  | the change | 1 | 0 | 0 | 0 |
+  | the change | 2 by layers | 0 | 0 | 0 |
+  | the server stack without it | 2 by layers | 82 | 40 | 14 |
+
+- **Left:** the timing round against main on Qwen3.6-35B-A3B with experts in host memory, whose table goes into PR 3038 and the landing's record.
+  PR 2322's late loads read a history again at `recover` in place of the error.
+- **Gotchas:** a fork with a state of its own from host memory counts as unproved until its first row is read, so behind a fault such a request reads its unproved rows again alone, as a prompt whose chunks retired unread does; only a request whose pass alone faults ends, or a job that lost rows. A prompt's chunk is proved as a later one ends, so its last few chunks are read again and not the prompt. No test has a fault beside a restore from host memory that is still landing (issue 3086). A failed submission on an earlier stage's device is still asked of the output device alone (issue 3052).
+
 ### A tensor group's sum that gives up while requests are served (issue 2440, step 1 landed with land-20261225)
 
 - **Goal:** no reply and no kept history holds rows of a sum that gave up; first with an error, then by reading again.
-- **Done:** step 1: `Collective::gave_up` is true for good on the CPU's stand-in, ROCm, CUDA and Vulkan, `Model::sums_lost` compares it where rows are read or kept, and the scheduler ends the active requests with an error; a history kept before its last slice is done stays unchecked, with its copies, until that slice is done, and no pass waits for it; `server-passes-cpu`, `gpu-core`, `backend-rocm` and `backend-vulkan` plant it.
+- **Done:** step 1: `Collective::gave_up` is true for good on the CPU's stand-in, ROCm, CUDA and Vulkan, `Model::rows_lost` compares it where rows are read or kept, and the scheduler ends the active requests with an error; a history kept before its last slice is done stays unchecked, with its copies, until that slice is done, and no pass waits for it; `server-passes-cpu`, `gpu-core`, `backend-rocm` and `backend-vulkan` plant it.
   - `given_up_then_cancelled` cancels from inside the planted sum: its cancel from another thread came too late 12 times in 12 on the hosted Intel macOS runner, and its sums lay before the first whole block, where no history is kept.
 - **Left:** step 2 (active requests read again from row 0 without an error), step 3 (what is left of copies in host memory and on disk) and step 4 (the group joined anew).
   Reply speed lost on Vulkan tensor groups with the stack that holds step 1, cause open (issue 2502): one user on four cards 202.3 -> 197.2 tok/s and 8 users on two cards 670.3 -> 654.4 tok/s, in the record of land-20261225 ([STATUS-2026-12](STATUS-2026-12.md)).

@@ -2329,6 +2329,11 @@ void fault_at_told(const Fixture&) {
             if (&dst == told) told = nullptr, throw std::runtime_error("test: write of the exchange's copy failed");
             backend::CpuBackend::write(dst, off, src, bytes);
         }
+        uint32_t* late = nullptr;   // the word of a pull that faults as the device next drains
+        void sync() noexcept override {
+            backend::CpuBackend::sync();
+            if (late) *std::exchange(late, nullptr) = 1;
+        }
     } dev;
     backend::ExpertSlots c;
     c.n_expert = kExperts, c.slots = 2;
@@ -2344,14 +2349,31 @@ void fault_at_told(const Fixture&) {
     const backend::Buffer* const told = ring->reads_landed(1).told;
     require(told != nullptr, "a ring of a backend that lands has no copy of the exchange");
     ((uint32_t*)const_cast<void*>(ring->exchange_buffer().host_ptr()))[Ring::kFault] = 1;
+    require(dev.faults() == 1, "a fault that stands in the ring's header is not counted before it is thrown");
     dev.told = told;
     bool threw = false;
     try { Ring::raise(ring, dev, ""); } catch (const std::runtime_error&) { threw = true; }
+    require(dev.faults() == 1, "a fault is no longer counted once it was thrown");
     require(threw && !dev.told && w[1] == 2, "the recovery did not stop at the write of the exchange's copy");
     require(ring->faulted(), "a recovery that failed at the exchange's copy forgot the fault, with slots still naming experts that never came");
     // The next step may report the fault again; no step may be served over the map the recovery left.
     try { Ring::of(ring, dev, c, ""); } catch (const std::runtime_error&) { Ring::of(ring, dev, c, ""); }
     require(!w[1] && !w[c.owner_at() + 1] && !ring->faulted(), "the ring served a step over a state its recovery had not emptied");
+    const uint64_t met = dev.faults();
+    ((uint32_t*)const_cast<void*>(ring->exchange_buffer().host_ptr()))[Ring::kUnplaced] = 1;
+    require(dev.faults() == met + 1, "a ring emptied after a fault does not count the next one");
+    try { Ring::of(ring, dev, c, ""); } catch (const std::runtime_error&) {}
+    // A pull still in flight faults as the ring is drained to be made again for a wider expert.
+    w[1] = 2, w[c.owner_at() + 1] = 1;
+    dev.late = (uint32_t*)const_cast<void*>(ring->exchange_buffer().host_ptr()) + Ring::kFault;
+    for (int i = 0; i < 3; ++i) c.stack[i].stride = 2 * kStride[i];
+    threw = false;
+    try { Ring::of(ring, dev, c, ""); } catch (const std::runtime_error&) { threw = true; }
+    require(!dev.late && threw && dev.faults() == met + 2, "a fault met as the ring is made again for a wider expert is lost, with " + std::to_string(dev.faults() - met) + " of 2 counted");
+    Ring::of(ring, dev, c, "");
+    require(!w[1] && !ring->faulted(), "the wider ring serves a step over slots that name experts that never came");
+    ring.reset();
+    require(dev.faults() == met + 2, "a ring that is gone is still read for its faults, or its own are forgotten");
 }
 
 // A fault before a pool's second layer has run empties that layer's map and record too, so an expert its first wave then pulls shares no slot with one the load gave it.

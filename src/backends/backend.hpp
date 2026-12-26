@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <stdexcept>
 #include <memory>
+#include <mutex>
 #include <new>
 #include <functional>
 #include <initializer_list>
@@ -1310,6 +1311,34 @@ struct RowItem {
 // The most items one row product takes.
 inline constexpr size_t kRowItems = 6;
 
+// The faults of a device's expert ring, kept apart from the ring so any thread may ask while the recording thread empties or replaces it.
+class RingFaults {
+public:
+    // Those met and one that stands, which a word other than zero in the ring's header tells.
+    uint64_t count() const noexcept {
+        std::lock_guard<std::mutex> lock(m_);
+        for (size_t i = 0; i < n_; ++i)
+            if (reinterpret_cast<const std::atomic<uint32_t>*>(words_ + i)->load(std::memory_order_acquire)) return met_ + 1;
+        return met_;
+    }
+    // The ring's `n` words from here on; none before its memory goes.
+    void watch(const uint32_t* words, size_t n) noexcept {
+        std::lock_guard<std::mutex> lock(m_);
+        words_ = words, n_ = n;
+    }
+    // The fault that stands is thrown now: it stays counted, and its words are not read again until the ring is empty (watch).
+    void meet() noexcept {
+        std::lock_guard<std::mutex> lock(m_);
+        ++met_, n_ = 0;
+    }
+
+private:
+    mutable std::mutex m_;
+    const uint32_t* words_ = nullptr;
+    size_t n_ = 0;
+    uint64_t met_ = 0;
+};
+
 class Backend {
 public:
     virtual ~Backend() = default;
@@ -1535,6 +1564,12 @@ public:
     virtual void wait(Ticket t) noexcept = 0;
     // After wait(t), before reading in place what submission t wrote: throws where its call failed, so no result of a failed submission is read.
     virtual void raise(Ticket t) { (void)t; }
+    // Faults of the expert ring, which spoil the rows of every pass on the device since and not of one submission: those met and one that still stands.
+    // Any thread may ask, and a fault behind a retired ticket is in the answer (Model::rows_lost); raise(t) leaves it standing.
+    uint64_t faults() const noexcept { return ring_faults.count(); }
+    RingFaults ring_faults;
+    // A standing fault's ring emptied, on the recording thread or with none recording, with what caused it, empty where none stood; throws where that failed, the ring then serving no step.
+    virtual std::string clear_faults() { return {}; }
     // Whether submission t has retired, asked without waiting where the backend can tell; any thread may ask, as it may wait.
     // It may read not done for a retired ticket while another thread is still in wait(t), so a caller asks again rather than treating false as final.
     virtual bool done(Ticket t) noexcept {

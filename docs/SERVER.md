@@ -378,6 +378,7 @@ While replies' passes wait without a break, a held prompt's steps run until they
   Every stop puts at least one more prompt into the pass, so n prompts end it n - 1 times at most.
   A later look only finds less to gain, as W falls and d grows, so a prompt found waiting is not joined or read by a stop unless others come.
   F and c are the line through this server's own measured passes of prompt rows alone (`PriceTable::prompts_line`), a stage each; before one size measured is twice another the sums count rows, F as 0 and c as 1, and no pass ends.
+  Nor does one end, or is one joined, while a request reads rows again that an expert which never came had spoilt, since those passes hold that request alone.
   The next pass takes one ubatch beside replies that need every expert slot, and none ends for a prompt whose image is yet to be encoded, which that pass could not read.
   No pass is held for a tensor group, a pass with an image or a model whole on the cards, where nothing is asked.
   The server's log gives each new choice with its three sums.
@@ -835,8 +836,9 @@ Once its passes retire, the scheduler thread forgets what they counted (`Schedul
 A device's expert cache takes back what the load gave it (`Model::restore_homes`): a slot the warm-up gave another expert takes its home's bytes again, and the slots' state the load's, so the first request finds the slots a fresh load gives.
 The `serving` line, or `Ready for requests` on a terminal, follows the forget, so a client that waits for that line is served at once.
 A warm-up that fails ends the start with its error, but for one a tensor group's sum gave up in, as beside another program on the same devices: no request holds its rows, so it runs once more, said on stderr.
-The group is joined anew for that run (`Model::settle_sums`), so its sums stay fast; where one gives up again, the warm-up runs a third time and the group keeps the slow path.
+The group is joined anew for that run (`Model::settle_rows`), so its sums stay fast; where one gives up again, the warm-up runs a third time and the group keeps the slow path.
 A sum that gives up while requests are served ends every active request with an error, since rows behind it may be wrong, and no history of theirs is kept; later requests run on, the group on the slow path.
+An expert that could not be read, or came too late, ends with an error only the requests with rows not yet known to be whole; the others go on, and no kept history holds such rows.
 A request cancelled or paused inside its prompt has had no row read, and its last slice may still be queued: its history is kept at once but stays unchecked until that slice is done, and no pass waits for it.
 A request admitted while that slice is queued ends with the same error where the slice loses its sum, although none of its own rows were wrong.
 A request may continue an unchecked history, since a sum lost in it ends that request too; none of it goes to disk, and a lost sum drops it from the devices and from host memory.

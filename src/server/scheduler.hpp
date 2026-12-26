@@ -151,7 +151,7 @@ public:
         while (steady_from_ > 2 && model_.row_class(steady_from_ - 1) == model_.row_class(limit)) --steady_from_;
         // The cache's copies go to the stages' threads as items of no request, each reporting to its copy (Model::copy_out).
         cache_.on_defer([this](infer::Model::StageItem it) { defer_item(nullptr, std::move(it)); });
-        cache_.on_lost([this] { return model_.sums_lost(ctx_); });
+        cache_.on_lost([this] { return model_.rows_lost(ctx_) != infer::Lost::none; });
         cache_.open_disk(disk, [this] { cv_.notify_all(); });
     }
 
@@ -503,9 +503,9 @@ public:
                 if (active[i]->cancel_.load() && !active[i]->seq_.in_flight() && !active[i]->seq_.landing()) finish(active, i, "cancel");
                 else ++i;
             }
-            // A sum that gave up since the last round leaves no row in flight to trust; a request whose reply was already drawn has ended above.
-            // The last slice of a cancelled request may still be queued, so a request admitted beside it ends too where that slice loses its sum.
-            if (model_.sums_lost(ctx_)) fail_all(active, "a tensor group's sum gave up waiting for its peers");
+            // A sum that gave up or an expert cache that faulted since the last round leaves no row in flight to trust; a request whose reply was already drawn has ended above.
+            // The last slice of a cancelled request may still be queued, so a request admitted beside it ends too where that slice loses its rows.
+            if (const infer::Lost why = model_.rows_lost(ctx_); why != infer::Lost::none) recover(active, why);
             // Room is made and passes formed only in a free slot; a request in flight is never paused, parked or given room.
             if (free_slot() < slots_.size()) {
                 const Clock::time_point room_start = timed_ ? Clock::now() : Clock::time_point{};
@@ -764,7 +764,8 @@ private:
     // Under the lock, with nothing active or in flight once the warm-up ended: the expert caches take back the load's slots, and the record, the model and the scheduler forget what they counted (docs/SERVER.md, Warm-up).
     void forget_warm_up() {
         try {
-            warm_gave_up_ = model_.settle_sums(ctx_, !warm_gave_up_) || std::exchange(sums_failed_, false);
+            const bool failed = std::exchange(sums_failed_, false);
+            warm_gave_up_ = model_.settle_rows(ctx_, !warm_gave_up_) == infer::Lost::sum || failed;
             model_.restore_homes([this](infer::Model::StageItem it) { run_on(it.stage, it.run); });
         } catch (const std::exception& e) {
             warm_error_ = e.what();
@@ -858,6 +859,7 @@ private:
     // Prompt work is the clients' prompts, and with none waiting and no reply decoding the jobs', which so take only what no request wants (docs/SERVER.md, The service rule).
     struct Plan {
         bool overlap = false, priced = false, met = true, capped = false;
+        const Request* alone = nullptr;   // the one request that may take a row, behind an expert's fault (form_round)
         bool out = false;                 // the reply share's gap is longer than the objective's (Layout::shared), so its health counts the pass unmet whatever the layout met
         std::shared_ptr<Request> quick;   // while the objective is unmet, the shortest prompt that rides the replies' pass (quick_prompt), whole once its cost is measured
         size_t quick_rows = 0;            // its rows: all it lacks, or the learning step while its price is not yet known
@@ -1157,6 +1159,24 @@ private:
     // The round's new passes by the service rule, one in each free slot while a request is ready.
     // While both wait, on a split the replies go in the plan's passes and each other slot takes one prompt's chunk; on one pass in flight the chunk rides the replies' pass.
     void form_round(std::vector<std::shared_ptr<Request>>& active, std::vector<std::pair<size_t, size_t>>& host, bool drafts = true) {
+        // A request that lost rows behind an expert's fault reads them again in passes of its own, so a second fault names its request; the others wait for those few passes.
+        std::shared_ptr<Request> lone;
+        for (const auto& r : active) {
+            if (!reads_alone(*r)) continue;
+            if (r->seq_.in_flight()) return;
+            if (!lone) lone = r;
+        }
+        if (lone) {
+            if (flying()) return;
+            const size_t k = free_slot();
+            Plan own = plan({lone});
+            own.alone = lone.get();
+            if (form(k, active, host, Rows::all, own, 0, false) != Formed::nothing) {
+                if (!slots_[k].live) return form_round(active, host, drafts);
+                slots_[k].wait_ms = own.wait_ms;
+                return;
+            }
+        }
         const Plan p = plan(active);
         size_t replying = 0;
         for (const Slot& s : slots_) replying += s.live && s.decoders;
@@ -1230,7 +1250,8 @@ private:
         }
         for (size_t w = 0; w < o.wanting.size(); ++w) {
             const Request& r = *o.wanting[w];
-            if (r.job_ || !device_pick(r) || r.cancel_.load() || !r.finish_pending_.empty() || r.fed_void_ || !r.verify_.empty() || r.chained_at_ != SIZE_MAX || o.rows[w] != 1 ||
+            // A pass over rows read again alone runs with none behind it, whose fault would look like the request's second.
+            if (r.job_ || r.alone_to_ || !device_pick(r) || r.cancel_.load() || !r.finish_pending_.empty() || r.fed_void_ || !r.verify_.empty() || r.chained_at_ != SIZE_MAX || o.rows[w] != 1 ||
                 std::find(active.begin(), active.end(), o.wanting[w]) == active.end() || (int)r.gen_.size() + 2 > r.params_.max_tokens ||
                 !kGrowth.step(pools_, r.params_.until_limit, true, r.seq_.length(), r.need_).empty())
                 return;
@@ -1379,7 +1400,7 @@ private:
             f.first_row.push_back(f.want);
             f.want += e.every_logits ? e.n : 1;
         };
-        const auto ready = [](const Request& r) { return !r.seq_.in_flight() && !r.stalled_ && r.finish_pending_.empty(); };
+        const auto ready = [&plan](const Request& r) { return !r.seq_.in_flight() && !r.stalled_ && r.finish_pending_.empty() && (!plan.alone || plan.alone == &r); };
         // A pass abandoned since (leave_flight, take_back) may have taken a member's images back with its rows.
         for (const auto& r : active)
             if (!r->seq_.in_flight()) cache_.give_lost_media(*r);
@@ -2020,11 +2041,15 @@ private:
                 round_.sampling_ms += ms_since(start) - waited;
                 for (size_t n : f.rows) span_rows_ += n;
             }
+            // A pass over rows read again alone is proved here, whether or not a row of it was drawn, and only it is in flight.
+            if (std::any_of(f.members.begin(), f.members.end(), [](const std::shared_ptr<Request>& m) { return m->alone_to_ > 0; })) model_.prove_pass(ctx_, k);
         } catch (const std::exception& e) {
             const std::vector<size_t> taken = abandon(k);
             fail_pass(active, k, e.what(), taken);
             return;
         }
+        for (size_t e = 0; e < f.members.size(); ++e)
+            if (f.from[e] + f.rows[e] >= f.members[e]->alone_to_) f.members[e]->alone_to_ = 0;
         // A pass without logits retires once recorded, so while its prompt has the devices, or on one pass in flight, this thread waits for the pass before it to leave the last stage.
         // The devices keep this whole pass queued, and an arrival is seen before the prompt's other passes (docs/SERVER.md, The round).
         const bool waits = !f.want && (passes_ == 1 || !replying(active));
@@ -2936,6 +2961,8 @@ private:
     // The pass goes on where the next one could not read them all, for its rows or for an image yet to be encoded.
     bool enters(const std::vector<std::shared_ptr<Request>>& active) {
         for (const auto& r : active) r->joins_ = 0;
+        // Rows read again alone share no pass (form_round), so none is joined or ends for a pass that would read them with others.
+        if (std::any_of(active.begin(), active.end(), [](const std::shared_ptr<Request>& r) { return reads_alone(*r); })) return false;
         const size_t k = held_pass();
         if (k == SIZE_MAX || stopping()) return false;
         const Slot& f = slots_[k];
@@ -3057,6 +3084,13 @@ private:
     // A failed pass, which the model has abandoned, returned its requests' histories to where it found them: they end with the error and give their blocks back, while the other passes in flight go on.
     // A continued prompt's later passes go with it: those the model abandoned with it (`taken`, abort_pass's), and those it could not, a stage having failed, abandoned here.
     void fail_pass(std::vector<std::shared_ptr<Request>>& active, size_t k, const std::string& what, const std::vector<size_t>& taken = {}) {
+        // An expert that never came is no fault of this pass's requests alone.
+        if (model_.rows_lost(ctx_) == infer::Lost::expert) {
+            std::fprintf(stderr, "server: a pass failed behind an expert that never came (%s)\n", what.c_str());
+            std::vector<size_t> gone = taken;
+            gone.push_back(k);
+            return recover(active, infer::Lost::expert, gone);
+        }
         const std::vector<std::shared_ptr<Request>> members = slots_[k].members;
         // Rows restored from another build's files may have failed the pass, so it is formed again without them; one whose stages all ran may have given out tokens, so it is not.
         const bool again = slots_[k].ran < model_.stage_count() && std::any_of(members.begin(), members.end(), [](const std::shared_ptr<Request>& m) { return m->unproved_; });
@@ -3097,9 +3131,61 @@ private:
     void fail_all(std::vector<std::shared_ptr<Request>>& active, const std::string& what) {
         abort_all();
         for (size_t i = 0; i < active.size();) finish(active, i, "error", what);
-        // A kept history whose rows are not known to be whole goes too, so nothing holds a row behind a lost sum and later reads count the give-ups from here.
+        // A kept history whose rows are not known to be whole goes too, so nothing holds a lost row and later reads count from here.
         cache_.drop_unchecked();
-        sums_failed_ = model_.settle_sums(ctx_, false) || sums_failed_;
+        sums_failed_ = model_.settle_rows(ctx_, false) == infer::Lost::sum || sums_failed_;
+    }
+
+    // Rows in flight or not yet proved whole are lost (Model::rows_lost): the one place that decides what becomes of their requests (docs/src/server.md).
+    // `gone` are the slots whose passes the model has abandoned already.
+    void recover(std::vector<std::shared_ptr<Request>>& active, infer::Lost why, const std::vector<size_t>& gone = {}) {
+        const std::string what = infer::lost_text(why);
+        if (why == infer::Lost::sum) return fail_all(active, what);
+        // Each request that lost a pass, and the end of its last one's rows.
+        std::vector<std::pair<const Request*, size_t>> lost;
+        for (const Slot& s : slots_)
+            for (size_t e = 0; s.live && e < s.members.size(); ++e) lost.push_back({s.members[e].get(), s.from[e] + s.rows[e]});
+        for (const size_t k : gone) vacate(k);
+        abort_all();
+        for (size_t i = 0; i < active.size();) {
+            Request& r = *active[i];
+            size_t to = 0;
+            for (const auto& [m, end] : lost)
+                if (m == &r) to = std::max(to, end);
+            const bool named = to && r.alone_to_;   // its own pass, read alone, was in flight
+            // Rows of passes retired unproved, a prompt's chunks without logits, may hold the fault as well, so they are read again alone with the rows in flight.
+            if (!model_.whole(r.seq_)) to = std::max(to, r.seq_.length());
+            // A job that lost rows ends at once, since the replies would wait while it read them alone; only the next turn's reuse is lost.
+            if (named || (to && r.job_)) {
+                finish(active, i, "error", what);
+                continue;
+            }
+            if (to) r.alone_to_ = std::max(r.alone_to_, to);
+            ++i;
+        }
+        cache_.drop_unchecked();
+        // A sum that gave up as the passes were drained ends every request, and so does a cache that could not be emptied, which serves no step.
+        const infer::Lost drained = model_.settle_rows(ctx_, false);
+        sums_failed_ = sums_failed_ || drained == infer::Lost::sum;
+        if (drained == infer::Lost::sum) return fail_all(active, infer::lost_text(drained));
+        if (model_.rows_lost(ctx_) != infer::Lost::none) return fail_all(active, what);
+        for (size_t i = 0; i < active.size();) {
+            Request& r = *active[i];
+            r.fed_void_ = false;
+            try {
+                form_again(r);
+                // An unproved history goes back to its proved rows once the devices are drained and their faults met, so its wait throws no fault of another's.
+                // Under a proof of another build's files the same files would be restored again, so that proof ends and its history is read from its start (history_failed).
+                if (!model_.whole(r.seq_)) {
+                    if (r.unproved_) cache_.unprove(lines(), r);
+                    else model_.retract(r.seq_, model_.proved(r.seq_));
+                }
+            } catch (const std::exception& e) {
+                finish(active, i, "error", e.what());
+                continue;
+            }
+            ++i;
+        }
     }
 
     // The pass in slot k abandoned in the model, with every recorder idle first: abandoning a pass drains every device, and a device a recorder is recording on takes no call from this thread but a wait on a returned ticket.
@@ -3166,6 +3252,8 @@ private:
     uint32_t argmax_skip(const Request& r) const { return r.params_.ignore_eos && tok_.eos_id >= 0 ? (uint32_t)tok_.eos_id : UINT32_MAX; }
     // Whether r has work for a pass: a request always, a job while its cache lacks some of its ids.
     static bool working(const Request& r) { return !r.job_ || r.seq_.length() < r.prompt_.size(); }
+    // Whether r has rows lost behind an expert's fault in a pass of its own, or ready for one: the others' passes wait for it.
+    static bool reads_alone(const Request& r) { return r.alone_to_ && (r.seq_.in_flight() || (working(r) && !r.cancel_.load() && !r.stalled_ && r.finish_pending_.empty())); }
 
     // Before a pass, every uncapped decoding request not in flight whose next token would pass its reservation takes another step, the earliest admitted first, with what make_room gives it.
     // A request make_room cannot give it to, or whose plan would pause a request in flight, sits the pass out with its cache as it is (a stall) and asks again before the next; it is never paused for its own growth.
@@ -3448,6 +3536,8 @@ private:
             r->parked_ = cache_.park(active, lines(), i, history(*r));
             active_count_.store(requests(active));
         }
+        // A request whose client left ends as cancelled, though a fault or a failed pass was seen before its last pass let go of it; its rows went as after any error.
+        const std::string end = r->cancel_.load() && why == "error" ? "cancel" : why;
         // The line is written before the request ends, so a reply or a health read that follows the end follows its line too.
         r->stamp_end();
         ++finished_;
@@ -3456,7 +3546,7 @@ private:
         const Request::Timings t = r->timings();
         if (completion_) {
             completion_({r->id(), r->prompt_tokens(), r->reused(), r->gen_.size(), t,
-                         r->first_at_ != Clock::time_point{}, why.c_str(), err.c_str(),
+                         r->first_at_ != Clock::time_point{}, end.c_str(), err.c_str(),
                          *r, r->stalls_, r->pauses_, r->taken_back_, r->recomputed_});
         } else {
             char paused[128] = "", stalled[48] = "", late[64] = "";
@@ -3470,9 +3560,9 @@ private:
                          "%llu steps, %llu verifies, %llu drafted, %llu kept, %.2f ms a pass, %s%s%s%s%s\n",
                          r->prompt_tokens(), r->reused(), r->gen_.size(), t.prepared_ms, t.queued_ms, t.first_token_ms(), t.predicted_per_second(r->gen_.size()),
                          (unsigned long long)p.steps, (unsigned long long)p.verifies, (unsigned long long)p.drafted, (unsigned long long)p.kept, p.mean_ms(t),
-                         (err.empty() ? why : why + " (" + err + ")").c_str(), paused, stalled, late, restore_line(r->restore(), t).c_str());
+                         (err.empty() ? end : end + " (" + err + ")").c_str(), paused, stalled, late, restore_line(r->restore(), t).c_str());
         }
-        r->end(why, err);
+        r->end(end, end == why ? err : "");
     }
 
     // What a request's restores cost, for its line: the spans as their parts and remainders, adding to its time to first token, and the figures that overlap them; empty where it neither waited for a read nor restored.

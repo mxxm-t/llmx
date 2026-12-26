@@ -4935,7 +4935,9 @@ int main(int argc, char** argv) {
         state[2].reset();
         gone.reset();
         // A close that comes after a fault moves no expert and still records its lend, so the card's lists are the tier's; the fault is raised at the next read.
+        const uint64_t met = b.faults();
         exchange[ExpertRing::kFault] = 1;
+        require(b.faults() == met + 1, "a fault that stands on the device is not counted before a read meets it");
         // The server checks a pass's ticket on one thread while another records the device's next pass, so that check leaves the ring as it is (issue 3102).
         const size_t checked = fake.issued.size();
         std::string at_ticket;
@@ -4953,6 +4955,12 @@ int main(int argc, char** argv) {
             fault = e.what();
         }
         require(fault.find("found its experts unread") != std::string::npos, "a ring's fault was not raised at the next read");
+        b.raise(b.last_ticket());
+        require(b.faults() == met + 1, "a fault that a read has thrown is counted " + std::to_string(b.faults() - met) + " times");
+        require(b.clear_faults().empty(), "a ring with no fault standing gives the cause of one");
+        exchange[ExpertRing::kFault] = 1;
+        const std::string cause = b.clear_faults();
+        require(cause.find("found its experts unread") != std::string::npos && b.faults() == met + 2 && b.clear_faults().empty(), "a ring emptied without a throw gives as the fault's cause: " + cause);
         for (uint32_t l = 0; l < 3; ++l)
             for (uint32_t e = 0; e < ne; ++e) require(l == 2 ? tier.seated(l, e) == 0u : !tier.seated(l, e), "a fault did not empty the record of a live state's slots, or emptied a gone state's");
     }

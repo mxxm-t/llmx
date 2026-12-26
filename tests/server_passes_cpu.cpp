@@ -108,7 +108,7 @@ void replayed(const Make& one, const std::function<Make(size_t)>& split, const b
             server::Scheduler sched(*model, tok, kSeqs, 64, run.passes);
             sched.on_retire = [&passes](const server::Scheduler::Retired& t) { passes.push_back(t); };
             for (const Req& r : reqs) handles.push_back(sched.submit(r.prompt, params_of(r)));
-            std::thread runner([&] { sched.run(); });
+            Running runner(sched);
             try {
                 for (auto& h : handles) got.push_back(drain(*h));
             } catch (...) {
@@ -175,7 +175,7 @@ void slices(const Make& one, const std::function<Make(size_t)>& split, const bpe
             }
         };
         for (const Req& r : queued) handles.push_back(sched.submit(r.prompt, params_of(r)));
-        std::thread runner([&] { sched.run(); });
+        Running runner(sched);
         try {
             for (auto& h : handles) got.push_back(drain(*h));
             if (arriving) {
@@ -253,7 +253,7 @@ void short_beside_long(const std::function<Make(size_t)>& split, const Make& one
                 }
             };
             auto first = sched.submit(long_one.prompt, params_of(long_one));
-            std::thread runner([&] { sched.run(); });
+            Running runner(sched);
             Reply got_long, got_short;
             try {
                 got_long = drain(*first);
@@ -299,7 +299,7 @@ void in_place(const Make& one, const std::function<Make(size_t)>& split, const b
                 p.top_logprobs = 0;
                 handles.push_back(sched.submit(r.prompt, p));
             }
-            std::thread runner([&] { sched.run(); });
+            Running runner(sched);
             try {
                 for (auto& h : handles) got.push_back(drain(*h));
             } catch (...) {
@@ -338,7 +338,7 @@ Ended hooked_run(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, cons
         for (const Req& r : reqs) h.push_back(sched.submit(r.prompt, params_of(r)));
         size_t submits = 0;
         devices.back()->hook = [&] { hook(h, ++submits); };
-        std::thread runner([&] { sched.run(); });
+        Running runner(sched);
         try {
             for (auto& r : h) {
                 out.replies.push_back(collect(*r, true));
@@ -409,7 +409,7 @@ void failure_refused(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, 
     server::Scheduler sched(*model, tok, kSeqs, 64, 1, false, 0, nullptr, 0, true, {});
     const auto r = sched.submit(lone.prompt, params_of(lone));
     devices.back()->hook = [] { throw std::runtime_error("injected"); };
-    std::thread runner([&] { sched.run(); });
+    Running runner(sched);
     const std::string why = refused([&] { collect(*r); });
     sched.stop();
     runner.join();
@@ -483,7 +483,7 @@ void stopped(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, uint32_t
             for (const Req& r : four(vocab)) h.push_back(sched.submit(r.prompt, params_of(r)));
             size_t submits = 0;
             devices.front()->hook = [&] { if (++submits == 12) sched.stop(); };
-            std::thread runner([&] { sched.run(); });
+            Running runner(sched);
             runner.join();
             devices.front()->hook = nullptr;
             for (auto& r : h) {
@@ -520,7 +520,7 @@ void live_work(const Make& one, const std::function<Make(size_t)>& split, const 
                              !s.live.prefilled_tokens && !s.live.published_tokens, "short request was sampled before demand");
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
         };
-        std::thread runner([&] { sched.run(); });
+        Running runner(sched);
         server::Scheduler::LiveRequests final, repeated;
         try {
             drain(*h);
@@ -602,7 +602,7 @@ void live_work(const Make& one, const std::function<Make(size_t)>& split, const 
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
             }
         });
-        std::thread runner([&] { sched.run(); });
+        Running runner(sched);
         try {
             handles.push_back(sched.submit(first.prompt, params_of(first)));
             expected_output += drain(*handles.back()).size();
@@ -667,7 +667,7 @@ void live_work(const Make& one, const std::function<Make(size_t)>& split, const 
         saw_bound = true;
         for (size_t i = 1; i < waiting.size(); ++i) waiting[i]->cancel();
     };
-    std::thread runner([&] { bounded.run(); });
+    Running runner(bounded);
     try {
         drain(*waiting[0]);
         for (size_t i = 1; i < waiting.size(); ++i) {
@@ -976,7 +976,7 @@ void prompt_queue_bounded(const gguf::GGUFModel& weights, uint32_t vocab) {
             waited.push_back(last->waited);
         };
         auto r = sched.submit(long_one.prompt, params_of(long_one));
-        std::thread runner([&] { sched.run(); });
+        Running runner(sched);
         try {
             drain(*r);
         } catch (...) {
@@ -1038,7 +1038,7 @@ void prompt_rows_named(const gguf::GGUFModel& weights, uint32_t vocab) {
     std::vector<uint32_t> turn = first;
     turn.insert(turn.end(), more.begin(), more.end());
     size_t reused = 0;
-    std::thread runner([&] { sched.run(); });
+    Running runner(sched);
     try {
         drain(*sched.submit(first, params_of(Req{first, 2})));
         cpu->seen.clear();
@@ -1148,7 +1148,7 @@ void timed_groups(const gguf::GGUFModel& weights, uint32_t vocab) {
     {
         server::Scheduler sched(*model, tok, kSeqs, 64, 2, true);
         for (const Req& r : reqs) handles.push_back(sched.submit(r.prompt, params_of(r)));
-        std::thread runner([&] { sched.run(); });
+        Running runner(sched);
         try {
             for (auto& h : handles) got.push_back(drain(*h));
         } catch (...) {
@@ -1231,7 +1231,7 @@ void warm_after_give_up(const gguf::GGUFModel& weights, uint32_t vocab) {
         const int joined = plan.joined;
         plan.gives = std::max(gives, 0);
         plan.fails = gives < 0;
-        std::thread runner([&] { sched.run(); });
+        Running runner(sched);
         std::string error;
         Reply got;
         try {
@@ -1314,20 +1314,6 @@ void rows_asked_once(const gguf::GGUFModel& weights, uint32_t vocab) {
     ++checks;
 }
 
-// A device whose expert ring holds a fault as a device's does: it stands until a check of results takes it, whoever asks first, and `faults` counts those taken and the one that stands.
-template <class Base>
-struct Faulted : Base {
-    std::atomic<uint32_t> stands{0};
-    std::atomic<uint64_t> taken{0};
-    using Base::Base;
-    void raise(backend::Ticket t) override {
-        Base::raise(t);
-        if (!stands.exchange(0)) return;
-        ++taken;
-        throw std::runtime_error("cpu: an expert cache pull found its experts unread, or a step's experts outnumbered what its slots took; the cache starts empty");
-    }
-    uint64_t faults() const noexcept { return taken + stands; }
-};
 using RingFault = Faulted<backend::CpuBackend>;
 
 // While its fault stands the fake's sums come out negated, finite and wrong, as rows without their experts do.
@@ -1488,6 +1474,274 @@ void ring_fault_in_serving(const gguf::GGUFModel& weights, uint32_t vocab) {
     ++checks;
 }
 
+// A prompt whose expert can never be read, so each pass over its rows faults again: it ends with the error after a few tries, and the reply beside it and the prompt waiting behind it get their replies alone.
+// The fault is told as the pass's row is read, or thrown by a later layer of the same pass as it is recorded; the device relents after 64 faults, so an endless retry fails here and hangs nothing.
+void ring_fault_again(const gguf::GGUFModel& weights, uint32_t vocab, size_t checkpoints, const std::string& kind) {
+    const bpe::Tokenizer tok(weights);
+    const size_t pool = 32 * kBlock;
+    const Req lasting{prompt_of(4, 5, vocab), 40}, unread{prompt_of(3, 60, vocab), 6}, behind{prompt_of(7, 40, vocab), 6};
+    const std::vector<Reply> ref = alone(on(weights, [] { return cpus(1); }, 8, checkpoints), tok, pool, {lasting, unread, behind});
+    struct Unread : RingFault {
+        std::vector<uint32_t> key;
+        std::atomic<int> left{64};
+        std::atomic<bool> throws{false};
+        void embed(backend::Slice dst, backend::WeightView weight, size_t nin, size_t nrows, const uint32_t* ids, size_t count) override {
+            CpuBackend::embed(dst, weight, nin, nrows, ids, count);
+            if (std::search(ids, ids + count, key.begin(), key.end()) != ids + count && left > 0) --left, stands = 1;
+        }
+        void add(backend::Slice x, backend::CSlice y, size_t n) override {
+            if (stands && throws) {
+                clear_faults();
+                throw std::runtime_error("cpu: an expert cache pull found its experts unread; the cache starts empty");
+            }
+            CpuBackend::add(x, y, n);
+        }
+    };
+    std::string bad;
+    for (const size_t stages : {size_t(1), size_t(2)})
+        for (const bool throws : {false, true})
+            for (const bool beside : {false, true}) {
+                std::vector<std::shared_ptr<Unread>> devices;
+                auto model = on(weights, [&] {
+                    std::vector<backend::BackendPtr> v;
+                    for (size_t i = 0; i < stages; ++i) {
+                        devices.push_back(std::make_shared<Unread>());
+                        devices.back()->set_threads(1);
+                        // Four ids inside the prompt's third slice, so a hybrid history has rows to read again before it, and more than the replies beside it have rows in a pass.
+                        devices.back()->key = {unread.prompt.begin() + 36, unread.prompt.begin() + 40};
+                        for (const Req* r : {&lasting, &behind})
+                            require(std::search(r->prompt.begin(), r->prompt.end(), devices.back()->key.begin(), devices.back()->key.end()) == r->prompt.end(), "another prompt holds the ids whose expert is never read");
+                        devices.back()->throws = throws;
+                        v.push_back(devices.back());
+                    }
+                    return v;
+                }, 8, checkpoints)(pool, kUbatch);
+                server::Scheduler sched(*model, tok, kSeqs, 64, stages);
+                std::vector<std::pair<std::shared_ptr<server::Request>, const Reply*>> others;
+                if (beside) others.push_back({sched.submit(lasting.prompt, params_of(lasting)), &ref[0]});
+                const auto b = sched.submit(unread.prompt, params_of(unread));
+                if (beside) others.push_back({sched.submit(behind.prompt, params_of(behind)), &ref[2]});
+                Running runner(sched);
+                const std::string what = kind + ", " + std::to_string(stages) + " stages, " + (throws ? "thrown as recorded" : "told as read") + (beside ? ", beside others: " : ", alone: ");
+                collect(*b, true);
+                const int met = 64 - devices[0]->left;
+                if (b->finish() != "error" || !met || met > 4) bad += "\n" + what + "the prompt ended with " + b->finish() + " after " + std::to_string(met) + " faults";
+                for (const auto& [r, want] : others) {
+                    const Reply got = collect(*r, true);
+                    if (r->finish() != "length") bad += "\n" + what + "another request ended with " + r->finish() + " " + r->error();
+                    else try { same(*want, got, ""); } catch (const std::exception& e) { bad += "\n" + what + "another request's reply " + e.what(); }
+                }
+                sched.stop();
+                runner.join();
+            }
+    require(bad.empty(), bad);
+    ++checks;
+}
+void ring_fault_again_plain(const gguf::GGUFModel& weights, uint32_t vocab) { ring_fault_again(weights, vocab, 0, "plain"); }
+
+// A device that counts the prompt rows it embeds, chunks of more than one, and whose fault comes with the chunk that brings them to `at`.
+struct FaultAtRow : Spoiling<backend::CpuBackend> {
+    std::atomic<size_t> at{0}, rows{0}, after{0};   // `after` counts those behind the fault
+    std::atomic<bool> came{false};
+    void embed(backend::Slice dst, backend::WeightView weight, size_t nin, size_t nrows, const uint32_t* ids, size_t count) override {
+        CpuBackend::embed(dst, weight, nin, nrows, ids, count);
+        if (count < 2) return;
+        rows += count;
+        if (came) after += count;
+        if (at && rows >= at) at = 0, came = true, stands = 1;
+    }
+};
+std::function<std::vector<backend::BackendPtr>()> faults_at_row(std::vector<std::shared_ptr<FaultAtRow>>& devices, size_t stages) {
+    return [&devices, stages] {
+        std::vector<backend::BackendPtr> v;
+        for (size_t i = 0; i < stages; ++i) {
+            devices.push_back(std::make_shared<FaultAtRow>());
+            devices.back()->set_threads(1);
+            v.push_back(devices.back());
+        }
+        return v;
+    };
+}
+
+// A fault late in a long prompt, whose chunks are read by nobody: the prompt gets its reply and reads again the few chunks behind the last one known to be whole, never the prompt from its start.
+void ring_fault_late(const gguf::GGUFModel& weights, uint32_t vocab) {
+    const bpe::Tokenizer tok(weights);
+    const size_t pool = 32 * kBlock;
+    const Req req{prompt_of(3, 400, vocab), 6};
+    const std::vector<Reply> ref = alone(on(weights, [] { return cpus(1); }), tok, pool, {req});
+    std::string bad;
+    for (const size_t stages : {size_t(1), size_t(2)}) {
+        std::vector<std::shared_ptr<FaultAtRow>> devices;
+        auto model = on(weights, faults_at_row(devices, stages))(pool, kUbatch);
+        server::Scheduler sched(*model, tok, kSeqs, 64, stages);
+        const auto r = sched.submit(req.prompt, params_of(req));
+        devices[0]->rows = 0;
+        devices[0]->at = 340;
+        Running runner(sched);
+        const Reply got = collect(*r, true);
+        sched.stop();
+        runner.join();
+        const std::string what = "\n" + std::to_string(stages) + " stages: ";
+        const size_t rows = devices[0]->rows, again = rows - std::min(rows, req.prompt.size());
+        std::printf("an expert ring's fault late in a prompt of %zu, %zu stages: %zu rows read again\n", req.prompt.size(), stages, again);
+        if (devices[0]->at) bad += what + "the fault never came";
+        if (r->finish() != "length") bad += what + "the prompt ended with " + r->finish() + " " + r->error();
+        else try { same(ref[0], got, ""); } catch (const std::exception& e) { bad += what + e.what(); }
+        if (!again || again > 8 * (size_t)kUbatch) bad += what + std::to_string(again) + " rows were read again, of at most " + std::to_string(8 * kUbatch);
+    }
+    require(bad.empty(), bad);
+    ++checks;
+}
+
+// A fault in the middle of a job, which reads a conversation's next turn while nobody waits: the job ends and reads nothing again, and a request behind it gets its reply alone.
+void ring_fault_job(const gguf::GGUFModel& weights, uint32_t vocab) {
+    const bpe::Tokenizer tok(weights);
+    const size_t pool = 32 * kBlock;
+    const Req first{prompt_of(3, 20, vocab), 4}, other{prompt_of(5, 40, vocab), 6};
+    const std::vector<Reply> ref = alone(on(weights, [] { return cpus(1); }), tok, pool, {first, other});
+    std::string bad;
+    for (const size_t stages : {size_t(1), size_t(2)}) {
+        std::vector<std::shared_ptr<FaultAtRow>> devices;
+        auto model = on(weights, faults_at_row(devices, stages))(pool, kUbatch);
+        server::Scheduler sched(*model, tok, kSeqs, 64, stages);
+        const auto h = sched.submit(first.prompt, params_of(first));
+        Running runner(sched);
+        const std::string what = "\n" + std::to_string(stages) + " stages: ";
+        try {
+            std::vector<uint32_t> next = first.prompt;
+            for (const uint32_t id : ids_of(collect(*h, true))) next.push_back(id);
+            for (const uint32_t id : prompt_of(6, 400, vocab)) next.push_back(id);
+            devices[0]->rows = 0;
+            devices[0]->at = 200;
+            sched.follow(h, next, true);
+            within_a_minute([&] { return devices[0]->came && !devices[0]->stands && !sched.stats().jobs; }, "a job behind an expert ring's fault: the job never ended");
+            const size_t again = devices[0]->after;
+            if (sched.stats().reprefills) bad += what + "the job read its turn whole behind the fault";
+            // The chunks in flight as the fault came, at most.
+            if (again > 2 * (size_t)kUbatch) bad += what + "the job read " + std::to_string(again) + " rows behind the fault";
+            const auto o = sched.submit(other.prompt, params_of(other));
+            const Reply got = collect(*o, true);
+            if (o->finish() != "length") bad += what + "the request behind the job ended with " + o->finish() + " " + o->error();
+            else try { same(ref[1], got, ""); } catch (const std::exception& e) { bad += what + e.what(); }
+        } catch (...) {
+            sched.stop();
+            runner.join();
+            throw;
+        }
+        sched.stop();
+        runner.join();
+    }
+    require(bad.empty(), bad);
+    ++checks;
+}
+
+// A fault that outlives the request it belongs to and comes in the first pass of a later one that takes that request's rows, with and without a neighbour in flight: the rows were read whole before it, so every request gets its reply alone.
+void ring_fault_follow_up(const gguf::GGUFModel& weights, uint32_t vocab) {
+    const bpe::Tokenizer tok(weights);
+    const size_t pool = 32 * kBlock;
+    const Req first{prompt_of(3, 2 * kBlock + 40, vocab), 6}, lasting{prompt_of(4, 5, vocab), 40};
+    Req follow{first.prompt, 6};
+    for (const uint32_t id : prompt_of(6, 30, vocab)) follow.prompt.push_back(id);
+    const std::vector<Reply> ref = alone(on(weights, [] { return cpus(1); }), tok, pool, {first, follow, lasting});
+    struct Late : RingFault {
+        std::vector<uint32_t> key;
+        std::atomic<bool> armed{false};
+        void embed(backend::Slice dst, backend::WeightView weight, size_t nin, size_t nrows, const uint32_t* ids, size_t count) override {
+            CpuBackend::embed(dst, weight, nin, nrows, ids, count);
+            if (armed && std::search(ids, ids + count, key.begin(), key.end()) != ids + count) armed = false, stands = 1;
+        }
+    };
+    std::string bad;
+    for (const size_t stages : {size_t(1), size_t(2)})
+        for (const bool beside : {false, true}) {
+            std::vector<std::shared_ptr<Late>> devices;
+            auto model = on(weights, [&] {
+                std::vector<backend::BackendPtr> v;
+                for (size_t i = 0; i < stages; ++i) {
+                    devices.push_back(std::make_shared<Late>());
+                    devices.back()->set_threads(1);
+                    devices.back()->key = {first.prompt[2 * kBlock + 2], first.prompt[2 * kBlock + 3]};
+                    v.push_back(devices.back());
+                }
+                return v;
+            })(pool, kUbatch);
+            server::Scheduler sched(*model, tok, kSeqs, 64, stages);
+            Running runner(sched);
+            const auto a = sched.submit(first.prompt, params_of(first));
+            const Reply ra = collect(*a, true);
+            std::shared_ptr<server::Request> n;
+            devices[0]->armed = true;
+            if (beside) n = sched.submit(lasting.prompt, params_of(lasting));
+            const auto f = sched.submit(follow.prompt, params_of(follow));
+            const Reply rf = collect(*f, true), rn = n ? collect(*n, true) : Reply{};
+            sched.stop();
+            runner.join();
+            const std::string what = std::to_string(stages) + " stages" + (beside ? ", beside a reply: " : ": ");
+            const auto check = [&](const server::Request& r, const Reply& want, const Reply& got, const std::string& who) {
+                if (r.finish() != "length") bad += "\n" + what + who + " ended with " + r.finish() + " " + r.error();
+                else try { same(want, got, ""); } catch (const std::exception& e) { bad += "\n" + what + who + " " + e.what(); }
+            };
+            if (devices[0]->armed) bad += "\n" + what + "the fault never came, so the request read its shared rows again";
+            check(*a, ref[0], ra, "the first request");
+            check(*f, ref[1], rf, "another request, which takes its rows,");
+            if (n) check(*n, ref[2], rn, "another request, in flight beside it,");
+        }
+    require(bad.empty(), bad);
+    ++checks;
+}
+
+// A fault while requests are paused for room and read their rows again, at 12 places of the run: no reply ends whole with wrong ids, a paused request's kept rows included, and no fault is left standing.
+void ring_fault_paused(const gguf::GGUFModel& weights, uint32_t vocab) {
+    const bpe::Tokenizer tok(weights);
+    const size_t pool = 8 * kBlock;
+    const std::vector<Req> reqs = paused_load(vocab);
+    const std::vector<Reply> ref = alone(on(weights, [] { return cpus(1); }), tok, pool, reqs);
+    constexpr int kMany = 1 << 30, kPlaces = 12;
+    std::string bad;
+    for (const size_t stages : {size_t(1), size_t(2)}) {
+        size_t met = 0, pauses = 0, failed = 0;
+        int submissions = 0;
+        for (int place = -1; place < kPlaces; ++place) {
+            std::vector<std::shared_ptr<Spoils>> devices;
+            auto model = on(weights, [&] {
+                std::vector<backend::BackendPtr> v;
+                for (size_t i = 0; i < stages; ++i) {
+                    devices.push_back(std::make_shared<Spoils>());
+                    devices.back()->set_threads(1);
+                    v.push_back(devices.back());
+                }
+                return v;
+            })(pool, kUbatch);
+            server::Scheduler sched(*model, tok, kSeqs, 64, stages);
+            std::vector<std::shared_ptr<server::Request>> handles;
+            for (const Req& r : reqs) handles.push_back(sched.submit(r.prompt, params_of(r)));
+            devices[0]->at = place < 0 ? kMany : (int)((int64_t)submissions * place / kPlaces);
+            Running runner(sched);
+            std::vector<Reply> got;
+            for (const auto& h : handles) got.push_back(collect(*h, true));
+            const server::Scheduler::Stats stats = sched.stats();
+            sched.stop();
+            runner.join();
+            if (place < 0) submissions = kMany - devices[0]->at;
+            const std::string what = std::to_string(stages) + " stages, " + (place < 0 ? "no fault" : "place " + std::to_string(place)) + ", request ";
+            met += devices[0]->faults() > 0;
+            pauses += stats.pauses;
+            if (devices[0]->stands) bad += "\n" + what + "any: the fault still stands";
+            for (size_t i = 0; i < reqs.size(); ++i) {
+                if (handles[i]->finish() == "error" && place >= 0) {
+                    ++failed;
+                    continue;
+                }
+                try { same(ref[i], got[i], ""); } catch (const std::exception& e) { bad += "\n" + what + std::to_string(i) + ": " + e.what(); }
+            }
+        }
+        std::printf("a ring's fault beside paused requests, %zu stages: %zu met over %d submissions, %zu pauses, %zu requests ended\n", stages, met, submissions, pauses, failed);
+        require(met > kPlaces / 2 && pauses > 0, "too few faults were met or nothing paused on " + std::to_string(stages) + " stages");
+    }
+    require(bad.empty(), bad);
+    ++checks;
+}
+
 // Which sum of a server's tensor groups gives up, counted from 0 over every group, and on which member of its group.
 struct LateSum {
     std::atomic<int> at{-1}, met{0};
@@ -1599,6 +1853,64 @@ Make late_groups(const gguf::GGUFModel& weights, LateSum& plan, size_t groups, s
     }, 8, checkpoints, 0, 0, false, 2);
 }
 
+// A sum that gives up while the passes behind an expert's fault are drained is met as a lost sum: the reply in flight ends with the error though its rows were whole, and the prompt asked again gets its reply.
+void sum_lost_behind_ring_fault(const gguf::GGUFModel& weights, uint32_t vocab) {
+    const bpe::Tokenizer tok(weights);
+    const size_t pool = 32 * kBlock;
+    const Req lasting{prompt_of(4, 5, vocab), 30};
+    const Reply ref = alone(on(weights, [] { return cpus(2); }, 8, 0, 0, 0, false, 2), tok, pool, {lasting})[0];
+    // The host sees the sum's word only as the ring is emptied, the last step of the drain.
+    struct Drained : Faulted<LateMember> {
+        void wait(backend::Ticket) noexcept override {}
+        bool done(backend::Ticket) noexcept override { return true; }
+        void sync() noexcept override { CpuBackend::sync(); }
+        std::string clear_faults() override {
+            const std::string why = Faulted<LateMember>::clear_faults();
+            if (plan->gave) plan->seen = true;
+            return why;
+        }
+    };
+    int sums = 0;
+    for (int at = -1; at < sums; at += at < 0 ? 1 + sums / 2 : sums) {
+        LateSum plan;
+        plan.behind = 1 << 20;
+        std::vector<std::shared_ptr<Drained>> devices;
+        auto model = on(weights, [&] {
+            std::vector<backend::BackendPtr> v;
+            for (size_t i = 0; i < 2; ++i) {
+                devices.push_back(std::make_shared<Drained>());
+                devices.back()->set_threads(1);
+                devices.back()->plan = &plan;
+                v.push_back(devices.back());
+            }
+            return v;
+        }, 8, 0, 0, 0, false, 2)(pool, kUbatch);
+        plan.met = 0;
+        plan.then = [&] { devices[0]->stands = 1; };
+        plan.at = at;
+        server::Scheduler sched(*model, tok, kSeqs, 64, 1);
+        const auto a = sched.submit(lasting.prompt, params_of(lasting));
+        Running runner(sched);
+        const Reply first = collect(*a, true);
+        const std::string ended = a->finish();
+        const auto again = sched.submit(lasting.prompt, params_of(lasting));
+        const Reply second = collect(*again, true);
+        sched.stop();
+        runner.join();
+        if (at < 0) {
+            same(ref, first, "a reply over a group with no fault");
+            sums = plan.met / 2;
+            require(sums > 4, "a reply over a group met " + std::to_string(sums) + " sums");
+            continue;
+        }
+        require(plan.gave && plan.seen, "the sum planted behind an expert's fault was not met");
+        require(ended == "error", "a reply goes on behind a sum that gave up while an expert's fault was drained: it ended with " + ended);
+        require(again->finish() == "length", "the prompt asked again behind both ended with " + again->finish() + " " + again->error());
+        same(ref, second, "the prompt asked again behind both");
+    }
+    ++checks;
+}
+
 // A pass over two tensor groups, read as `generate` reads one, is refused whichever of its sums gave up on whichever member, the host seeing the word only by a wait for that member.
 void given_up_in_forward(const gguf::GGUFModel& weights, uint32_t vocab) {
     const std::vector<uint32_t> ids = prompt_of(3, 5, vocab);
@@ -1667,7 +1979,7 @@ void given_up_in_serving(const gguf::GGUFModel& weights, uint32_t vocab) {
             server::Scheduler sched(*model, tok, kSeqs, 64, passes);
             std::vector<std::shared_ptr<server::Request>> handles;
             for (const Req& r : reqs) handles.push_back(sched.submit(r.prompt, params_of(r)));
-            std::thread runner([&] { sched.run(); });
+            Running runner(sched);
             const std::string what = "sum " + std::to_string(at) + " of " + layout;
             for (size_t i = 0; i < reqs.size(); ++i) bad += wrong(*handles[i], i, what, errors);
             const int met = plan.met;
@@ -1693,8 +2005,8 @@ void given_up_in_serving(const gguf::GGUFModel& weights, uint32_t vocab) {
     ++checks;
 }
 
-// A request cancelled in its prompt behind a sum that gave up leaves no history: no row of it was read, and the host has yet to see the word.
-// The same prompt asked again gets its reply alone, and reuses the cancelled rows only where the sum held.
+// A request cancelled in its prompt behind a sum that gave up leaves no history, since no row of it was read.
+// It ends as cancelled whenever the host sees the word, and the same prompt asked again gets its reply alone and reuses the cancelled rows only where the sum held.
 void given_up_then_cancelled(const gguf::GGUFModel& weights, uint32_t vocab) {
     const bpe::Tokenizer tok(weights);
     const size_t pool = 32 * kBlock;
@@ -1717,10 +2029,10 @@ void given_up_then_cancelled(const gguf::GGUFModel& weights, uint32_t vocab) {
                 const auto h = sched.submit(req.prompt, params_of(req));
                 // The sum itself cancels the request, so its prompt is still being read, however slow the machine.
                 plan.then = [&] { h->cancel(); };
-                std::thread runner([&] { sched.run(); });
-                collect(*h);
+                Running runner(sched);
+                collect(*h, true);
                 const auto again = sched.submit(req.prompt, params_of(req));
-                const Reply got = collect(*again);
+                const Reply got = collect(*again, true);
                 sched.stop();
                 runner.join();
                 const std::string what = "a prompt cancelled with sum " + std::to_string(at) + " of " + std::to_string(groups) + " groups " + (lost ? "given up" : "held");
@@ -1764,7 +2076,7 @@ void cancelled_while_queued(const gguf::GGUFModel& weights, uint32_t vocab) {
             std::string ended;
             {
                 server::Scheduler sched(*model, tok, kSeqs, 64, 2, false, c >= copied ? size_t(1) << 30 : 0, nullptr, 0, true, keeps);
-                std::thread runner([&] { sched.run(); });
+                Running runner(sched);
                 // A first request grows the passes' buffers, for which a pass does wait.
                 collect(*sched.submit(prompt_of(8, kBlock + 2, vocab), params_of(first)));
                 // A stop writes nothing before the disk cache is made, which a busy disk holds up.
@@ -1779,14 +2091,14 @@ void cancelled_while_queued(const gguf::GGUFModel& weights, uint32_t vocab) {
                 h = sched.submit(first.prompt, params_of(first));
                 known.set_value();
                 // A round that waits for the slice would stand for good, so it goes on by itself in the end.
-                std::thread watch([&] {
+                Joined watch([&] {
                     for (const WaitEnd end(std::chrono::seconds(20)); !over && !end.passed();) std::this_thread::sleep_for(std::chrono::milliseconds(1));
                     if (!over) stuck = true;
                     plan.held = false;
                 });
                 collect(*h);
                 if (c == stopped) {
-                    std::thread late([&] {
+                    Joined late([&] {
                         std::this_thread::sleep_for(std::chrono::milliseconds(50));
                         over = true;
                     });
@@ -1852,7 +2164,7 @@ void boundary_behind_lost_sum(const gguf::GGUFModel& weights, uint32_t vocab) {
         // Two checkpoint slots, the longer history's and the asked one's own, so the boundary's state goes to host memory as its slice retires.
         auto model = late_groups(weights, plan, 2, 2)(pool, (int)kBlock);
         server::Scheduler sched(*model, tok, kSeqs, 64, 2, false, (size_t)1 << 30);
-        std::thread runner([&] { sched.run(); });
+        Running runner(sched);
         collect(*sched.submit(longer.prompt, params_of(longer)));
         plan.met = 0;
         plan.at = 0;
@@ -1921,7 +2233,7 @@ void timed_cpu(const gguf::GGUFModel& weights, uint32_t vocab) {
         {
             server::Scheduler sched(*model, tok, kSeqs, 64, stages, true);
             for (const Req& r : reqs) handles.push_back(sched.submit(r.prompt, params_of(r)));
-            std::thread runner([&] { sched.run(); });
+            Running runner(sched);
             try {
                 for (auto& h : handles) got.push_back(drain(*h));
                 stats = sched.stats();
@@ -1975,6 +2287,116 @@ struct DeviceIds : backend::CpuBackend {
     }
 };
 
+// A device whose fault comes in the pass begun as its `first`, and once more in the `second` begun after that one was dealt with, `then` run as it does.
+struct TwiceFaulted : Spoiling<DeviceIds> {
+    std::atomic<int> first{-1}, second{-1}, begun{0}, after{0}, settled{0};
+    std::function<void()> then;
+    TwiceFaulted() : Spoiling<DeviceIds>(std::make_shared<std::atomic<uint64_t>>(0), std::make_shared<std::atomic<uint64_t>>(0), int64_t(-1), UINT32_MAX) {}
+    void begin() {
+        const bool again = settled == 1 && ++after == second;
+        if (begun++ != first && !again) return;
+        stands = 1;
+        if (then && (again || second < 0)) then();
+    }
+    void embed(backend::Slice dst, backend::WeightView weight, size_t nin, size_t nrows, const uint32_t* ids, size_t count) override {
+        begin();
+        DeviceIds::embed(dst, weight, nin, nrows, ids, count);
+    }
+    void embed_ids(backend::Slice dst, backend::WeightView weight, size_t nin, size_t nrows, backend::CSlice ids, size_t count) override {
+        begin();
+        DeviceIds::embed_ids(dst, weight, nin, nrows, ids, count);
+    }
+    std::string clear_faults() override {
+        settled += stands ? 1 : 0;
+        return Spoiling<DeviceIds>::clear_faults();
+    }
+};
+std::unique_ptr<infer::Model> twice_faulted(const gguf::GGUFModel& weights, const std::shared_ptr<TwiceFaulted>& device) {
+    infer::ModelOptions options;
+    options.kv_tokens = 32 * kBlock;
+    options.argmax_rows = 64;
+    infer::PlacementRequest request;
+    request.names = {"device 0"};
+    request.ubatch = kUbatch;
+    return std::move(infer::place_model(infer::gguf_weights(weights), {device}, request, options).model);
+}
+
+// A reply alone on a device, whose passes are fed one behind another: a second fault comes in the third pass begun after the first, past the two rows at most that the first lost, so it is no fault of the rows read again and the reply goes on.
+void ring_fault_lone(const gguf::GGUFModel& weights, uint32_t vocab) {
+    const bpe::Tokenizer tok(weights);
+    const Req req{prompt_of(3, 5, vocab), 24};
+    server::Scheduler::Stats stats;
+    std::vector<uint32_t> want;
+    std::string bad;
+    for (const int first : {-1, 0, 1, 4, 9}) {
+        const auto device = std::make_shared<TwiceFaulted>();
+        auto model = twice_faulted(weights, device);
+        server::Scheduler sched(*model, tok, kSeqs, 64, 0);
+        const auto r = sched.submit(req.prompt, plain_params_of(req));
+        device->begun = 0;
+        device->first = first;
+        device->second = 3;
+        Running runner(sched);
+        const std::vector<uint32_t> got = ids_of(collect(*r, true));
+        stats = sched.stats();
+        sched.stop();
+        runner.join();
+        if (first < 0) {
+            want = got;
+            require(r->finish() == "length" && stats.fed > 0, "a reply alone on a device ended with " + r->finish() + " after " + std::to_string(stats.fed) + " fed passes");
+            continue;
+        }
+        const std::string what = "\nthe first fault in pass " + std::to_string(first) + ": ";
+        if (device->settled != 2) bad += what + std::to_string(device->settled) + " faults were dealt with, of 2";
+        if (r->finish() != "length") bad += what + "the reply ended with " + r->finish() + " " + r->error();
+        else if (got != want) bad += what + "the reply has other ids";
+    }
+    require(bad.empty(), bad);
+    ++checks;
+}
+
+// A client that leaves as a pass of its request faults, in the prompt or the reply, at the first fault or as the lost rows are read again: the pass's row is never drawn, and the same prompt sent again gets its reply alone.
+void ring_fault_left(const gguf::GGUFModel& weights, uint32_t vocab) {
+    const bpe::Tokenizer tok(weights);
+    const Req req{prompt_of(3, 2 * kBlock + 40, vocab), 8};
+    const int slices = (int)((req.prompt.size() + kUbatch - 1) / kUbatch);
+    std::vector<uint32_t> want;
+    std::string bad;
+    size_t left = 0;
+    for (const int first : {-1, 2, slices - 2, slices - 1, slices + 2})
+        for (const int second : {-1, 1}) {
+            if (first < 0 && second > 0) continue;
+            const auto device = std::make_shared<TwiceFaulted>();
+            auto model = twice_faulted(weights, device);
+            server::Scheduler sched(*model, tok, kSeqs, 64, 0);
+            const auto r = sched.submit(req.prompt, plain_params_of(req));
+            device->then = [&] { r->cancel(); };
+            device->begun = 0;
+            device->second = second;
+            device->first = first;
+            Running runner(sched);
+            const std::vector<uint32_t> one = ids_of(collect(*r, true));
+            const auto again = sched.submit(req.prompt, plain_params_of(req));
+            const std::vector<uint32_t> two = ids_of(collect(*again, true));
+            sched.stop();
+            runner.join();
+            if (first < 0) {
+                want = one;
+                require(r->finish() == "length" && two == want, "a prompt asked twice on a device with no fault gets two replies");
+                continue;
+            }
+            left += r->finish() != "length";
+            const std::string what = "\nthe client left at the " + std::string(second < 0 ? "first" : "second") + " fault, the first in pass " + std::to_string(first) + ": ";
+            if (r->finish() == "length") bad += what + "its request ran to its end";
+            if (device->stands) bad += what + "the fault still stands";
+            if (again->finish() != "length") bad += what + "the same prompt sent again ended with " + again->finish() + " " + again->error();
+            else if (two != want) bad += what + "the same prompt sent again has other ids";
+        }
+    require(bad.empty(), bad);
+    require(left == 8, "a client left in " + std::to_string(left) + " runs of 8");
+    ++checks;
+}
+
 // Greedy ignore_eos replies without log-probabilities take their tokens from the device's argmax ids on one device and on a layer split of two at P = 2, one device also feeding decode passes their ids; each reply is the CPU's.
 // An id the draw cannot take (the end token ignore_eos masks, or the invalid id of a row whose largest logit is not finite) reads its row back and draws from it, and a fed row whose id the draw did not take is void and computed again.
 void device_ids(const gguf::GGUFModel& file, uint32_t vocab) {
@@ -2001,7 +2423,7 @@ void device_ids(const gguf::GGUFModel& file, uint32_t vocab) {
         server::Scheduler sched(model, tok, kSeqs, 64, passes);
         std::vector<std::shared_ptr<server::Request>> handles;
         for (size_t i = 0; i < prompts.size(); ++i) handles.push_back(sched.submit(prompts[i], params[i]));
-        std::thread runner([&] { sched.run(); });
+        Running runner(sched);
         std::vector<std::vector<uint32_t>> got;
         try {
             for (auto& h : handles) {
@@ -2081,7 +2503,7 @@ void masked_end(const gguf::GGUFModel& file, uint32_t vocab) {
             s.ignore_eos = true;
             handles.push_back(sched.submit(p, s));
         }
-        std::thread runner([&] { sched.run(); });
+        Running runner(sched);
         std::vector<std::vector<uint32_t>> got;
         try {
             for (auto& h : handles) {
@@ -2246,7 +2668,7 @@ void fed_beside_held(const gguf::GGUFModel& weights, uint32_t vocab) {
     device->held = device->beside = 0;
     // No observer is set (on_retire), under which the device draws no ids.
     size_t before = 0, through = 0;
-    std::thread runner([&] { sched.run(); });
+    Running runner(sched);
     try {
         std::vector<std::shared_ptr<server::Request>> sent;
         for (size_t i = 0; i < kReplies; ++i) sent.push_back(sched.submit(reqs[i].prompt, plain_params_of(reqs[i])));
@@ -2386,7 +2808,7 @@ void reply_room(const gguf::GGUFModel& weights, uint32_t vocab) {
             require(sched.token_limit() == limit, what + "a request may hold " + std::to_string(sched.token_limit()));
             std::vector<std::shared_ptr<server::Request>> handles;
             for (const Req& r : asked) handles.push_back(sched.submit(r.prompt, params_of(r)));
-            std::thread runner([&] { sched.run(); });
+            Running runner(sched);
             try {
                 for (size_t i = 0; i < asked.size(); ++i) {
                     const std::string one = what + "a prompt of " + std::to_string(asked[i].prompt.size()) + " with a cap of " + std::to_string(asked[i].cap);
@@ -2480,8 +2902,8 @@ void boundary_fork_held(const gguf::GGUFModel& weights, uint32_t vocab) {
     server::Scheduler::Stats stats;
     {
         server::Scheduler sched(*model, tok, 4, 64, 0, false, (size_t)1 << 30, nullptr, 0, false, {});
-        std::thread runner([&] { sched.run(); });
-        device->scheduler = runner.get_id();
+        Running runner(sched);
+        device->scheduler = runner.thread.thread.get_id();
         try {
             // Two turns, each read again: the second's donor supersedes the first's, so an edit of the second turn forks the first turn's boundary with its state from host memory.
             std::vector<uint32_t> prompt = prompt_of(5, 300, vocab), first_next;
@@ -2589,7 +3011,7 @@ void shared_drafts(const gguf::GGUFModel& weights, uint32_t vocab) {
             together += !ended && decoding.size() == reqs.size();
         };
         for (const Req& r : reqs) handles.push_back(sched.submit(r.prompt, params_of(r)));
-        std::thread runner([&] { sched.run(); });
+        Running runner(sched);
         try {
             for (auto& h : handles) drain(*h);
         } catch (...) {
@@ -2712,7 +3134,7 @@ void short_newcomer(const gguf::GGUFModel& weights, uint32_t vocab) {
         };
         std::vector<std::shared_ptr<server::Request>> handles{sched.submit(a.prompt, params_of(a)), sched.submit(b.prompt, params_of(b))};
         if (beside) handles.push_back(sched.submit(slow.prompt, params_of(slow)));
-        std::thread runner([&] { sched.run(); });
+        Running runner(sched);
         try {
             // Once the objective has gone unmet beside the long prompt, or alone once the replies have taken a dozen passes and their pass is priced, the newcomer arrives.
             for (const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(60); beside ? sched.stats().service.objective.unmet == 0 || long_passes.load() < c.passes : retired.load() < 12;) {
@@ -2773,7 +3195,7 @@ void cold_start(const gguf::GGUFModel& weights, uint32_t vocab) {
         sched.on_retire = [&](const server::Scheduler::Retired& t) { retired.push_back(t); };
         auto a = sched.submit(reply.prompt, params_of(reply));
         auto b = sched.submit(prompt.prompt, params_of(prompt));
-        std::thread runner([&] { sched.run(); });
+        Running runner(sched);
         try {
             drain(*a);
             drain(*b);
@@ -2851,7 +3273,7 @@ void processor_stage(const gguf::GGUFModel& weights, uint32_t vocab, std::pair<d
         }
     };
     auto first_one = sched.submit(reply.prompt, params_of(reply));
-    std::thread runner([&] { sched.run(); });
+    Running runner(sched);
     Reply got, got_late;
     try {
         got = drain(*first_one);
@@ -2932,7 +3354,7 @@ void reply_share(const gguf::GGUFModel& weights, uint32_t vocab, double reply_ms
     };
     std::vector<std::shared_ptr<server::Request>> handles;
     for (const Req& r : replies) handles.push_back(sched.submit(r.prompt, params_of(r)));
-    std::thread runner([&] { sched.run(); });
+    Running runner(sched);
     std::vector<Reply> got;
     Reply got_late;
     try {
@@ -3015,7 +3437,7 @@ void share_held(const gguf::GGUFModel& weights, uint32_t vocab) {
         }
     };
     auto handle = sched.submit(reply.prompt, params_of(reply));
-    std::thread runner([&] { sched.run(); });
+    Running runner(sched);
     try {
         drain(*handle);
     } catch (...) {
@@ -3084,7 +3506,7 @@ void slow_replies_split(const gguf::GGUFModel& weights, uint32_t vocab, size_t c
         }
     };
     for (const Req& r : replies) handles.push_back(sched.submit(r.prompt, params_of(r)));
-    std::thread runner([&] { sched.run(); });
+    Running runner(sched);
     std::vector<Reply> got;
     Reply got_late;
     try {
@@ -3146,7 +3568,7 @@ void reply_share_short(const gguf::GGUFModel& weights, uint32_t vocab) {
     };
     std::vector<std::shared_ptr<server::Request>> handles;
     for (const Req& r : replies) handles.push_back(sched.submit(r.prompt, params_of(r)));
-    std::thread runner([&] { sched.run(); });
+    Running runner(sched);
     std::vector<Reply> got, got_shorts;
     try {
         for (auto& h : handles) got.push_back(drain(*h));
@@ -3212,7 +3634,7 @@ void chunk_own_class(const gguf::GGUFModel& weights, uint32_t vocab) {
     };
     std::vector<std::shared_ptr<server::Request>> handles;
     for (const Req& r : replies) handles.push_back(sched.submit(r.prompt, params_of(r)));
-    std::thread runner([&] { sched.run(); });
+    Running runner(sched);
     std::vector<Reply> got, got_prompts;
     try {
         for (auto& h : handles) got.push_back(drain(*h));
@@ -3253,7 +3675,7 @@ void passes_choice(const gguf::GGUFModel& weights, uint32_t vocab) {
         for (const Req& r : reqs) handles.push_back(sched.submit(r.prompt, params_of(r)));
         std::atomic<bool> done{false};
         size_t seen_most = 0;
-        std::thread runner([&] { sched.run(); });
+        Running runner(sched);
         std::thread sampler([&] {
             while (!done.load()) {
                 seen_most = std::max(seen_most, sched.stats().in_flight);
@@ -3320,7 +3742,7 @@ void equal_replies(const gguf::GGUFModel& weights, uint32_t vocab) {
                 worst = std::max(worst, hi - lo);
             };
             for (const Req& r : replies) handles.push_back(sched.submit(r.prompt, params_of(r)));
-            std::thread runner([&] { sched.run(); });
+            Running runner(sched);
             try {
                 for (auto& h : handles) drain(*h);
             } catch (...) {
@@ -3372,7 +3794,7 @@ void prompt_beside_replies(const gguf::GGUFModel& weights, uint32_t vocab) {
                 }
             };
             for (const Req& r : replies) handles.push_back(sched.submit(r.prompt, params_of(r)));
-            std::thread runner([&] { sched.run(); });
+            Running runner(sched);
             std::vector<Reply> got;
             Reply got_late;
             try {
@@ -3454,7 +3876,7 @@ void boundary_continued(const gguf::GGUFModel& weights, uint32_t vocab) {
         }, 3, 3, 0, 0, false, 1, host_memory);
         auto model = split(pool, kUbatch);
         server::Scheduler sched(*model, tok, 3, 64, passes, false, (size_t)1 << 30);
-        std::thread runner([&] { sched.run(); });
+        Running runner(sched);
         Reply reply;
         size_t reused = 0;
         server::Scheduler::Stats after_first, st;
@@ -3521,7 +3943,7 @@ void failed_chunk(const gguf::GGUFModel& weights, uint32_t vocab, size_t stages,
         };
         std::vector<std::shared_ptr<server::Request>> handles;
         for (const Req& r : reqs) handles.push_back(sched.submit(r.prompt, params_of(r)));
-        std::thread runner([&] { sched.run(); });
+        Running runner(sched);
         std::vector<Reply> got;
         for (auto& h : handles) got.push_back(collect(*h, true));
         sched.stop();
@@ -3539,6 +3961,12 @@ void failed_chunk(const gguf::GGUFModel& weights, uint32_t vocab, size_t stages,
     ++checks;
 }
 
+// Each case names itself on stderr, among the requests' lines, with what the cases before it printed.
+void begins(const std::string& name) {
+    std::cout << std::flush;
+    std::cerr << "server-passes-cpu: case " << name << std::endl;
+}
+
 int main() {
     try {
         // What a caller asks the fit for is what the scheduler reserves: a row a request and, where requests draft, a pass's draft rows, at most 64 and at most --draft-max a request, in each logits ring.
@@ -3546,73 +3974,131 @@ int main() {
         require(S::logits_a_pass(16, 0) == 16 && S::draft_rows(16, 0) == 0 && S::draft_rows(1, 3) == 3 && S::draft_rows(16, 3) == 48 && S::logits_a_pass(16, 3) == 64 &&
                     S::draft_rows(16, 31) == 64 && S::draft_rows(2, 31) == 62 && S::draft_rows(3, 31) == 64 && S::draft_rows(1, 63) == 63,
                 "the logits rows of a pass with and without drafts");
+        begins("given_up_in_forward");
         given_up_in_forward(served(kSplit), (uint32_t)kSplit.vocab);
+        begins("given_up_in_serving");
         given_up_in_serving(served(kSplit), (uint32_t)kSplit.vocab);
+        begins("given_up_then_cancelled");
         given_up_then_cancelled(served(kSplit), (uint32_t)kSplit.vocab);
+        begins("cancelled_while_queued");
         cancelled_while_queued(served(kSplit), (uint32_t)kSplit.vocab);
+        begins("boundary_behind_lost_sum");
         boundary_behind_lost_sum(served_hybrid(kHybridEven), (uint32_t)kHybridEven.vocab);
+        begins("given_up_before_growth");
         given_up_before_growth(served(kSplit), (uint32_t)kSplit.vocab);
         // One device plans a second pass where experts on the CPU have its slots, which they have without --expert-cache too.
         const auto slots = [](size_t passes, size_t devices, int cpu_moe, std::optional<uint64_t> expert_cache) { return server::load_shape(4, passes, devices, 0, cpu_moe, expert_cache).slots; };
         require(slots(0, 1, -1, std::nullopt) == 2 && slots(0, 1, 3, std::nullopt) == 2 && slots(0, 1, -1, uint64_t(8) << 30) == 2, "one device with a cache of experts, by default or by size, does not plan its second pass");
         require(slots(0, 1, 0, std::nullopt) == 1 && slots(0, 1, -1, 0) == 1 && slots(1, 1, -1, std::nullopt) == 1 && slots(0, 4, 0, std::nullopt) == 5, "a load without a cache of experts, or with --passes, plans other passes than before");
+        begins("reply_room");
         reply_room(served(kSplit), (uint32_t)kSplit.vocab);
+        begins("device_ids");
         device_ids(served(kSplit), (uint32_t)kSplit.vocab);
+        begins("masked_end");
         masked_end(served(kSplit), (uint32_t)kSplit.vocab);
+        begins("fed_chain");
         fed_chain(served(kSplit), (uint32_t)kSplit.vocab);
+        begins("ahead_chain");
         ahead_chain(served(kSplit), (uint32_t)kSplit.vocab);
+        begins("fed_beside_held");
         fed_beside_held(served_routed(kSplit), (uint32_t)kSplit.vocab);
+        begins("grouped");
         grouped(served(kSplit), (uint32_t)kSplit.vocab);
+        begins("routed_groups");
         routed_groups(served_routed(kSplit), (uint32_t)kSplit.vocab);
+        begins("grouped");
         grouped(served_hybrid(kHybridEven), (uint32_t)kHybridEven.vocab);
+        begins("drafted_groups");
         drafted_groups(served_hybrid(kHybridEven), (uint32_t)kHybridEven.vocab);
+        begins("chained_groups");
         chained_groups(served_hybrid(kHybridEven, true), (uint32_t)kHybridEven.vocab);
+        begins("timed_groups");
         timed_groups(served(kSplit), (uint32_t)kSplit.vocab);
+        begins("warm_after_give_up");
         warm_after_give_up(served(kSplit), (uint32_t)kSplit.vocab);
+        begins("rows_asked_once");
         rows_asked_once(served(kSplit), (uint32_t)kSplit.vocab);
         // Both run and say what they found before either ends the test.
         std::string faults;
-        for (const auto& [name, test] : {std::pair{"ring_fault_owned", &ring_fault_owned}, std::pair{"ring_fault_in_serving", &ring_fault_in_serving}}) {
+        for (const auto& [name, test] : {std::pair{"ring_fault_owned", &ring_fault_owned}, std::pair{"ring_fault_in_serving", &ring_fault_in_serving}, std::pair{"ring_fault_again", &ring_fault_again_plain}, std::pair{"sum_lost_behind_ring_fault", &sum_lost_behind_ring_fault}, std::pair{"ring_fault_follow_up", &ring_fault_follow_up}, std::pair{"ring_fault_late", &ring_fault_late}, std::pair{"ring_fault_job", &ring_fault_job}, std::pair{"ring_fault_paused", &ring_fault_paused}, std::pair{"ring_fault_lone", &ring_fault_lone}, std::pair{"ring_fault_left", &ring_fault_left}}) {
+            begins(name);
             try {
                 test(served(kSplit), (uint32_t)kSplit.vocab);
             } catch (const std::exception& e) {
                 faults += std::string(faults.empty() ? "" : "\n") + name + ": " + e.what();
             }
         }
+        begins("ring_fault_again, hybrid");
+        try {
+            ring_fault_again(served_hybrid(kHybridEven), (uint32_t)kHybridEven.vocab, 4, "hybrid");
+        } catch (const std::exception& e) {
+            faults += std::string(faults.empty() ? "" : "\n") + "ring_fault_again, hybrid: " + e.what();
+        }
         require(faults.empty(), faults);
+        begins("timed_cpu");
         timed_cpu(served(kSplit), (uint32_t)kSplit.vocab);
+        begins("recorded_stages");
         recorded_stages(served(kSplit), (uint32_t)kSplit.vocab);
+        begins("made_and_destroyed");
         made_and_destroyed(served(kSplit));
+        begins("equal_replies");
         equal_replies(served(kSplit), (uint32_t)kSplit.vocab);
+        begins("short_newcomer");
         short_newcomer(served(kSplit), (uint32_t)kSplit.vocab);
+        begins("prompt_queue_bounded");
         prompt_queue_bounded(served(kSplit), (uint32_t)kSplit.vocab);
+        begins("prompt_rows_named");
         prompt_rows_named(served(kSplit), (uint32_t)kSplit.vocab);
+        begins("passes_choice");
         passes_choice(served(kSplit), (uint32_t)kSplit.vocab);
+        begins("shared_drafts");
         shared_drafts(served_hybrid(kHybrid), (uint32_t)kHybrid.vocab);
+        begins("cold_start");
         cold_start(served(kSplit), (uint32_t)kSplit.vocab);
+        begins("processor_stage");
         processor_stage(served(kSplit), (uint32_t)kSplit.vocab, {32, 211}, {316, 1966});
         // Sixteen layers on the processor: a chunk the replies cut into between them would fit the gap, this one does not.
         const Shape deep{32, 64, 128, 4, 2, 16, 64};
+        begins("processor_stage");
         processor_stage(served(deep), (uint32_t)deep.vocab, {20, 40}, {20, 300});
+        begins("prompt_beside_replies");
         prompt_beside_replies(served(kSplit), (uint32_t)kSplit.vocab);
+        begins("failed_chunk");
         failed_chunk(served(kSplit), (uint32_t)kSplit.vocab, 1, 0);
+        begins("failed_chunk");
         failed_chunk(served(kSplit), (uint32_t)kSplit.vocab, 2, 0);
+        begins("failed_chunk");
         failed_chunk(served(kSplit), (uint32_t)kSplit.vocab, 2, 2);
+        begins("reply_share");
         reply_share(served(kSplit), (uint32_t)kSplit.vocab, 12.6);
+        begins("reply_share");
         reply_share(served(kSplit), (uint32_t)kSplit.vocab, 150);
+        begins("reply_share");
         reply_share(served(kSplit), (uint32_t)kSplit.vocab, 600);
+        begins("reply_share_short");
         reply_share_short(served(kSplit), (uint32_t)kSplit.vocab);
+        begins("chunk_own_class");
         chunk_own_class(served(kSplit), (uint32_t)kSplit.vocab);
+        begins("share_held");
         share_held(served(kSplit), (uint32_t)kSplit.vocab);
+        begins("slow_replies_split");
         for (size_t columns : {1, 16}) slow_replies_split(served(kSplit), (uint32_t)kSplit.vocab, columns);
+        begins("continued");
         continued(served(kSplit), (uint32_t)kSplit.vocab);
+        begins("boundary_continued");
         boundary_continued(served_hybrid(kHybrid), (uint32_t)kHybrid.vocab);
+        begins("fitted_reservation");
         fitted_reservation(served(kSplit));
+        begins("cases");
         cases(served(kSplit), (uint32_t)kSplit.vocab);
+        begins("stage_rounds");
         stage_rounds(served(kSplit), (uint32_t)kSplit.vocab);
+        begins("stage_rounds");
         stage_rounds(served_hybrid(kHybridEven), (uint32_t)kHybridEven.vocab);
         // A hybrid model, whose linear-attention layers keep a recurrent state, over the same cases: without checkpoint slots it keeps no donor, and a stage may hold only states.
+        begins("cases");
         cases(served_hybrid(kHybrid), (uint32_t)kHybrid.vocab);
+        begins("boundary_fork_held");
         boundary_fork_held(served_hybrid(kHybrid), (uint32_t)kHybrid.vocab);
         std::cout << "server-passes-cpu: " << checks << " checks pass\n";
         return 0;

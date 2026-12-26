@@ -360,6 +360,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 ### Changed
 
 - `serve` and `generate` share the model's one `SlicePeriods` record for pipelined prompt slicing ([slicing](docs/src/model-slicing.md)).
+- An expert that fails to load no longer leaves a wrong reply or ends requests it did not touch ([server](docs/SERVER.md)).
 - In `serve` a prompt whose pass fails on a GPU no longer ends the other requests with it ([server](docs/SERVER.md)).
 - Long prompts beside replies are read in larger pieces after one slow first piece ([server](docs/SERVER.md#the-service-rule)).
 - With `--expert-cache` on a GPU, replies after a long held prompt could change, as some experts' outputs were lost ([MoE offload](docs/MOE-OFFLOAD.md)).

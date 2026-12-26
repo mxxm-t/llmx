@@ -3682,7 +3682,7 @@ std::vector<Reply> replies(infer::Model& model, const bpe::Tokenizer& tok, const
 }
 
 // A tier device whose held steps and feed-forward steps past `short_rows` rows take `step_ms` each, so a long prompt stays at a stage for many groups, the held passes' and the others' counted apart.
-struct SlowHeld : LinkedCache {
+struct SlowHeld : Faulted<LinkedCache> {
     using Clock = std::chrono::steady_clock;
     // The feed-forward steps of the cards that share it, in the order they ended.
     struct Log {
@@ -3722,6 +3722,7 @@ struct SlowHeld : LinkedCache {
     size_t refused = 0, kept_back = 0;
     std::deque<double> pass_ms;         // what the last pass's short steps held the card for, one a layer
     double since_pass_ms = 0;           // and what the prompt has held it for since
+    std::atomic<uint32_t>& fault() { return Faulted<LinkedCache>::stands; }   // while it stands, a step's rows come out as without their experts, finite and wrong
     enum class Ask { none, asked, waits };
     inline static thread_local Ask ask = Ask::none;   // Model::share_met reads the times only where a pass waits
     // By the fine timer: a tick of Windows would make a wave of 1 ms as long as a short step of reply_ms.
@@ -3812,6 +3813,10 @@ struct SlowHeld : LinkedCache {
             if (pass_ms.size() > layers) pass_ms.pop_front();
         }
         LinkedCache::moe_step(m, h, y, nin, rows, runs, dtype);
+        if (fault()) {
+            float* const v = const_cast<float*>((const float*)y.buffer->host_ptr()) + y.offset;
+            for (size_t i = 0; i < nin * rows; ++i) v[i] = -v[i];
+        }
         if (!log) return;
         const std::lock_guard<std::mutex> own(log->m);
         log->ran.push_back({this, part, rows, begun, Clock::now()});
@@ -5039,6 +5044,82 @@ void joiner_beside_held(const std::string& path) {
             if (!right) failed += "\n  " + what + ": " + said + ", the first having lost " + std::to_string(lost.empty() ? 0.0 : lost[std::min(std::max<size_t>(stops, 1), lost.size()) - 1]) + " ms as the last stop was chosen";
             ++checks;
         }
+    }
+    // An expert that comes late beside the rule that ends a held pass for the prompts behind it (issue 3035): the fault comes once that pass was asked to end, or before, so its prompt is read again alone.
+    // Every reply is its reply alone, the fault ends nobody, and a pass read alone does not end for prompts that the next could not read with it.
+    for (const bool lone : {false, true}) {
+        const std::string what = lone ? "prompts behind one read alone after its expert came late" : "an expert that comes late as its pass is asked to end";
+        infer::PlacedModel placed = made(13 << 20, 64, 2, 1, 0, 8, 0, 16);
+        const std::shared_ptr<SlowHeld> card = cards[0];
+        card->step_ms = 0, card->plan = {8, 6}, card->reply_ms = 4, card->columns = 1, card->layers = card->ended = L;
+        const auto on_heap = std::make_unique<server::Scheduler>(*placed.model, tok, 8, 64, 2, false, 0, nullptr, 0, false);
+        server::Scheduler& sched = *on_heap;
+        sched.stage_ms = [](size_t, const server::PassWork& w) { return w.chunks.empty() ? 1.0 : 60000 + double(w.chunk_rows()); };
+        std::vector<Req> asks;
+        for (const uint32_t seed : {3, 11, 12, 13, 14}) asks.push_back({prompt_of(seed, 96, V), 4});
+        if (!lone) asks.pop_back();
+        std::mutex m;
+        std::condition_variable cv;
+        bool armed = false, planted = false, stood = false, let = false;   // `stood`: the pass the others come behind is in its first layer, until `let`
+        size_t chosen = 0;                                                 // the stops the scheduler chose
+        card->on_held = [&] {
+            std::unique_lock<std::mutex> lk(m);
+            if (!armed || let) return;
+            if (lone && !planted) card->fault() = 1, planted = true;
+            if (card->fault()) return;
+            stood = true;
+            cv.wait(lk, [&] { return let; });
+        };
+        sched.on_enter = [&](uint64_t, const server::EnterAsk&, const server::Enter& choice) {
+            const std::lock_guard<std::mutex> lk(m);
+            if (!armed || !choice.stop) return;
+            ++chosen;
+            if (!planted) card->fault() = 1, planted = true;
+            let = true;
+            cv.notify_all();
+        };
+        const auto now = [&](const bool& flag) { const std::lock_guard<std::mutex> lk(m); return flag; };
+        const auto go = [&] {
+            const std::lock_guard<std::mutex> lk(m);
+            armed = false, let = true;
+            cv.notify_all();
+        };
+        std::thread runner([&] { sched.run(); });
+        std::vector<Reply> got;
+        size_t stops = 0;
+        try {
+            for (const size_t rows : {80, 208}) collect(*sched.submit(prompt_of(rows == 80 ? 30 : 31, rows, V), params({{}, 1})));
+            within_a_minute([&] { return sched.stats().active == 0 && prices_measured(sched, 2); }, what + ": the prompts read alone were never measured");
+            require(prompts_priced(sched), what + ": two sizes measured give no price");
+            {
+                const std::lock_guard<std::mutex> lk(m);
+                armed = true;
+            }
+            std::vector<std::shared_ptr<server::Request>> sent{sched.submit(asks[0].prompt, params(asks[0]))};
+            within_a_minute([&] { return now(stood); }, what + ": the first never stood in its first layer");
+            for (size_t i = 1; i < 4; ++i) sent.push_back(sched.submit(asks[i].prompt, params(asks[i])));
+            if (lone) {
+                // The round that admits the three asks whether the pass ends, and the last prompt, sent once they are in, is admitted in a later one, so the pass is let go on only after that choice.
+                within_a_minute([&] { return now(let) || sched.stats().active == 4; }, what + ": the three were never admitted behind it");
+                sent.push_back(sched.submit(asks[4].prompt, params(asks[4])));
+                within_a_minute([&] { return now(let) || sched.stats().active == 5; }, what + ": the last was never admitted behind it");
+                go();
+            } else within_a_minute([&] { return now(planted); }, what + ": the pass was never asked to end");
+            for (const auto& r : sent) got.push_back(collect(*r));
+            stops = sched.stats().prompt_stops;
+        } catch (...) {
+            go();
+            sched.stop();
+            runner.join();
+            throw;
+        }
+        sched.stop();
+        runner.join();
+        for (size_t i = 0; i < got.size(); ++i) same(alone(asks[i]), got[i], what + ", request " + std::to_string(i));
+        const std::string said = std::to_string(chosen) + " stops chosen, " + std::to_string(stops) + " passes stopped and " + std::to_string(card->faults()) + " faults";
+        std::cout << "arch-deepseek4: " << what << ": " << said << "\n";
+        if (card->faults() != 1 || card->fault() || (chosen > 0) == lone || stops > chosen) failed += "\n  " + what + ": " + said;
+        ++checks;
     }
     // An idle server's first prompt waits for one received before it was submitted, and one pass reads both; it waits as long as the older of the two has been underway and no longer, and for none received later (Scheduler::gather).
     // Nor does it wait where no sequence is free for another.

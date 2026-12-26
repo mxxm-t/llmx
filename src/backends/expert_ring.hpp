@@ -29,7 +29,7 @@ namespace backend {
 // A wave writes a pull's pair with its need as the second word, 1 where a reply's row picked the expert, and the reader writes the ring entry there once ExpertTier::take has read it.
 class ExpertRing {
 public:
-    static constexpr size_t kFault = 0, kUnplaced = 1;
+    static constexpr size_t kFault = 0, kUnplaced = 1, kFaultWords = 2;   // the header's first words, each set while a fault of its kind stands
     static constexpr size_t kTicket = 0, kPulls = 2, kTag = 3, kPairs = 4;
     static constexpr size_t kBack = 4;               // a half's 64-bit word in the header, its wave's seq once its copies back have ended (Held)
     static constexpr size_t kHalf = 8;               // experts a wave, half the ring's entries
@@ -118,8 +118,10 @@ public:
             ring_[i] = (uint8_t*)const_cast<void*>(mem_[i]->host_ptr());
         }
         reader_ = std::thread([this] { read(); });
+        b.ring_faults.watch(exchange_, kFaultWords);
     }
     ~ExpertRing() {
+        b_.ring_faults.watch(nullptr, 0);
         {
             std::lock_guard<std::mutex> lock(m_);
             stop_ = true;
@@ -674,10 +676,16 @@ public:
         return ok;
     }
 
-    // A fault from a pull or a short round, thrown once the device is idle by the backend's next check of its results or by the next cached step.
-    // It leaves slots claiming experts whose bytes never came, so every live state the ring served takes its load's words first, with every slot empty.
+    // A fault from a pull or a short round, thrown once the device is idle by the backend's next read or by the next cached step.
     static void raise(const std::unique_ptr<ExpertRing>& ring, Backend& b, const std::string& prefix) {
-        if (!ring || !ring->faulted()) return;
+        if (const std::string why = clear(ring, b); !why.empty()) throw std::runtime_error(prefix + why + "; the cache starts empty");
+    }
+    // The cause of a fault that stood, whose ring starts empty from here, or nothing where none did.
+    // It leaves slots claiming experts whose bytes never came, so every live state the ring served takes its load's words first, with every slot empty.
+    static std::string clear(const std::unique_ptr<ExpertRing>& ring, Backend& b) {
+        if (!ring || !ring->faulted()) return {};
+        // Counted before the words are zeroed, so a reader on another thread never finds the fault neither standing nor met.
+        b.ring_faults.meet();
         b.sync();
         ring->drain();
         const std::string why = ring->cause();
@@ -705,29 +713,30 @@ public:
         }
         b.sync();
         ring->emptying_ = false;
-        throw std::runtime_error(prefix + why + "; the cache starts empty");
+        b.ring_faults.watch(ring->exchange_, kFaultWords);
+        return why;
     }
     // The device's ring for `c`'s step, made at its first cached step and again for a wider expert, the layers it served kept.
     static ExpertRing& of(std::unique_ptr<ExpertRing>& ring, Backend& b, const ExpertSlots& c, const std::string& prefix) {
         raise(ring, b, prefix);
-        // Pulls compare the seq's low word, so the ring starts over long before it wraps.
-        if (ring && ring->seq_ >= kSeqLimit) {
-            b.sync();
-            ring->reset();
-        }
         const ExpertShape shape = c.shape();
         bool fits = ring != nullptr;
         for (size_t i = 0; i < ExpertShape::kMost && fits; ++i) fits = shape.stride[i] <= ring->entry_[i];
+        // Pulls compare the seq's low word, so the ring starts over long before it wraps.
+        const bool wraps = ring && ring->seq_ >= kSeqLimit;
+        if (ring && (wraps || !fits)) {
+            // A pull still in flight tells its fault as it drains, and its word goes with the ring's.
+            b.sync();
+            ring->drain();
+            raise(ring, b, prefix);
+        }
+        if (wraps) ring->reset();
         if (!fits) {
             size_t entry[3];
             std::vector<State> states;
             const bool emptied = ring && ring->emptied_;
             for (size_t i = 0; i < ExpertShape::kMost; ++i) entry[i] = std::max(ring ? ring->entry_[i] : 0, shape.stride[i]);
-            if (ring) {
-                b.sync();
-                ring->drain();
-                states = std::move(ring->states_);
-            }
+            if (ring) states = std::move(ring->states_);
             ring.reset();
             ring = std::make_unique<ExpertRing>(b, kHalf, entry);
             for (State& s : states) s.guessed = false;

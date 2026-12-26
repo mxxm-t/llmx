@@ -236,6 +236,7 @@ private:
     std::function<ImageSteps(size_t)> encode_;
     size_t media_next_ = 0;
     uint32_t last_id_ = 0;
+    size_t alone_to_ = 0;   // behind an expert that never came, the end of the rows it lost: its passes run alone until its history is whole up to there, and one that faults ends it (recover); 0 for none
     bool fed_void_ = false;        // its row in the fed pass in flight is void: the pass before gave it no usable id there, or it ended (docs/SERVER.md, Fed decode)
     // Drafting (docs/SPECULATIVE.md, section 3): its record, the draft its own history gave ahead of the proposer, and the verify its pass in flight carries, its last pick then the drafts, empty for a decode entry.
     infer::spec::Record record_;

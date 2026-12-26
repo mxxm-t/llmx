@@ -3019,6 +3019,7 @@ const state = {
   events: [],
   startup: null,
   startupObservedAt: null,
+  waiting: null,
   collector: null,
   seq: 0,
   lastSuccess: null,
@@ -4648,7 +4649,7 @@ function renderChart(samples, stamp, config, events, motion = null, telemetryAva
     format, top: T, bottom: H - B, height: H - T - B};
   updateChartScaleNode(scaleEntry, performance.now());
   if (motion?.animate && scale.startCap !== scale.targetCap) chartScaleNodes.add(scaleEntry);
-  const eventColors = { restart: 'var(--red)', disconnect: 'var(--amber)', recovery: 'var(--cyan)' };
+  const eventColors = { restart: 'var(--red)', disconnect: 'var(--amber)', recovery: 'var(--cyan)', waiting: 'var(--red)' };
   events.filter(event => event.t >= start && event.t <= end && eventColors[event.kind]).forEach(event => {
     const marker = svgNode('g');
     marker.append(svgNode('title', {}, event.kind + ': ' + event.message + ' / ' + new Date(event.t * 1000).toLocaleTimeString()),
@@ -4855,12 +4856,15 @@ function renderStatus() {
   const stale = !state.ok || (age !== null && age > Math.max(10, state.interval * 3));
   const status = $('connection');
   const startup = currentStartup();
+  const waiting = state.error ? null : state.waiting;
     status.className = 'live ' + (startup?.status === 'failed' ? 'bad' : startup ? '' : state.ok && !stale ? 'good': state.received ? 'bad': '');
   txt('connection-text', startup ? startup.status === 'failed' ? 'Startup failed' : 'Server starting' :
-    !state.received ? 'Connecting': state.ok && !stale ? 'Live telemetry': state.lastSuccess ? 'Telemetry stale': 'Disconnected');
+    waiting ? 'Device not answering' : !state.received ? 'Connecting': state.ok && !stale ? 'Live telemetry': state.lastSuccess ? 'Telemetry stale': 'Disconnected');
   const messages = [];
   if (state.paused) messages.push('View paused. Collection continues in the background. Resume to see the latest samples.');
   if (startup) messages.push(startup.status === 'failed' ? 'The reachable server reports a startup failure.' : 'The server has not started serving yet. Inference rates are paused.');
+  else if (waiting) messages.push('The server is up, but its device ' + waiting.device + ' has not answered for ' + duration(waiting.waited_s) + '. ' +
+    (state.lastSuccess ? 'Showing the last successful health response.' : 'No successful health response yet.'));
   else if (state.received && stale) messages.push((state.lastSuccess ? 'Showing the last successful health response. ': 'No successful health response yet. ') + (state.error || 'Waiting for fresh telemetry.'));
   txt('notice', messages.join(' '));
   $('notice').classList.toggle('show', messages.length > 0);
@@ -4901,6 +4905,7 @@ function applyHistory(data) {
       resetLiveRequestSample();
       state.startup = null;
       state.startupObservedAt = null;
+      state.waiting = null;
       state.liveRequests = {available: null, items: [], total: null, omitted: null};
     }
     state.collector = data.collector_id;
@@ -4912,6 +4917,7 @@ function applyHistory(data) {
     state.latest = data.latest && typeof data.latest === 'object' ? data.latest: null;
     state.startup = data.startup && typeof data.startup === 'object' ? data.startup : null;
     state.startupObservedAt = number(data.startup_observed_at) ? data.startup_observed_at : null;
+    state.waiting = data.waiting && typeof data.waiting === 'object' ? data.waiting : null;
     const fresh = Array.isArray(data.samples) ? data.samples: [];
     for (const s of fresh) {
       if (Number.isInteger(s.seq) && s.seq > state.seq && number(s.t) && s.metrics && typeof s.metrics === 'object') {

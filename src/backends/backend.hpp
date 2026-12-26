@@ -18,6 +18,7 @@
 #include <utility>
 #include <vector>
 #include "backends/expert_shape.hpp"
+#include "backends/long_waits.hpp"
 #include "core/checked.hpp"
 #include "quant/model_formats.hpp"
 #include "quant/types.hpp"
@@ -1596,6 +1597,8 @@ public:
     // Retirement cannot throw, since callers release storage afterward, and a backend is one thread's: every call is by the recording thread, but wait(t) of a submitted ticket may come from another (docs/SERVER.md, the round).
     // A group's queue calls may be made on a thread of their own, which a ticket is waited for on first; a ticket whose call failed there retires without its work.
     virtual void wait(Ticket t) noexcept = 0;
+    // The waits that last past their limit, which any thread may ask while they go on.
+    LongWaits long_waits;
     // After wait(t), before reading in place what submission t wrote: throws where its call failed, so no result of a failed submission is read.
     virtual void raise(Ticket t) { (void)t; }
     // Faults of the expert ring, which spoil the rows of every pass on the device since and not of one submission: those met and one that still stands.

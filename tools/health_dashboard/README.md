@@ -163,6 +163,10 @@ The Runtime configuration card shows the effective RoPE policy, factor, original
 - Missing metrics remain unavailable. Upstream failure keeps the last good
   snapshot with a stale indication. Server resets and counter decreases break
   derived rates instead of creating negative spikes.
+- An HTTP 503 health body with `status: waiting` means the server is up and a
+  device does not answer ([SERVER](../../docs/SERVER.md), A device that does not
+  answer). The page names the device and the seconds waited, keeps the last good
+  snapshot as stale and records the start and the end of the wait as events.
 - A valid HTTP 503 health body with `status: starting` or `status: failed` is
   shown separately from operational telemetry. Startup records do not enter
   inference samples; the first ready sample after startup breaks rate windows.

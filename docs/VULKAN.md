@@ -176,7 +176,7 @@ option is on, one translation unit with a header per concern beside it
 - **Command recording.** Every op appends a dispatch, or a copy, to the
   open command buffer. `submit()` ends it, submits it with a timeline
   semaphore signal of the next ticket value, advances to the next ring slot, and
-  returns the ticket. `wait(t)` is `vkWaitSemaphores` on that value;
+  returns the ticket. `wait(t)` is `vkWaitSemaphores` on that value, a second at a time;
   `sync()` submits any open commands and waits on the latest ticket;
   retirement failure aborts because callers rely on it before freeing storage.
   Command buffers are a ring of 16; one is reused once its ticket has retired.

@@ -417,6 +417,34 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** the pass that reads the short prompt in the slow-device case is outside the count until issue 3243 is repaired; the change that lands second takes out `to_come < all` in the test and the sentence in `docs/TESTS.md` that excepts it.
 - **Gotchas:** a pass late by time alone shows only in `--held-strict`, so each landing that touches the scheduler runs it with free processors or at a high CPU weight.
 
+### A wait on a device that does not end is told (2026-12-26, PR 3126, issue 3106)
+
+- **Goal:** a device whose queue stops without an error shows in the log and in `/v1/health`, where llmx said nothing and the health stayed "ok".
+- **Done:** `LongWaits` (`src/backends/long_waits.hpp`) holds the limit, 120 s, and the text; ROCm's and CUDA's ticket wait and Vulkan's timeline waits use it, and `/v1/health` answers 503 with the device while a wait is past the limit. A health poll that waits for the scheduler's lock asks the devices and whether its client has left every 2 ms, so it is answered at the limit and does not keep its connection. `gpu-core` holds the lines on a stalled stream of the stand-in runtime, `server-held` the health over a stand-in card. The health dashboard and the chat Monitor take the 503 as a server that is up and name the device beside the last sample.
+- **Left:** the landing gates. No card has been stopped to see the line on real hardware.
+- **Gotchas:** a wait never throws and never ends the process; ending it stays open in issue 3106 until a real case shows that such a wait does not come back. The runtime's blocking calls, `pace` among them, say nothing yet. A new submission still waits for the scheduler's lock as long as the stopped round holds it, and keeps its connection meanwhile (docs/SERVER.md, A device that does not answer).
+- **Measured (2026-12-27):** `bench` of three programs built alike on MI50s, tok/s at the median of 6 rounds in turned order: main f4275474b2, the level d4a9d4228d this change stood on, and the change at 7100e87ff9, not at the head that lands. A second card is `--tensor-width 2`. Greedy text of 64 tokens is equal in the three.
+
+  | Q8_0 model, prompt + reply tokens | layout | prompt: main / level / change | reply: main / level / change |
+  |---|---|---|---|
+  | Qwen3-0.6B, 512 + 256 | ROCm, one MI50 | 10924.0 / 11064.2 / 11063.2 | 438.7 / 442.1 / 442.1 |
+  | Qwen3-0.6B, 512 + 256 | Vulkan, one MI50 | 8757.3 / 8701.4 / 8693.5 | 363.5 / 363.5 / 362.6 |
+  | Qwen3-0.6B, 512 + 256 | Vulkan, two MI50s | 10649.4 / 10474.1 / 10529.9 | 310.0 / 305.1 / 306.8 |
+  | Qwen3-8B, 2048 + 128 | ROCm, one MI50 | 893.5 / 895.2 / 894.8 | 67.5 / 67.5 / 67.5 |
+  | Qwen3-8B, 2048 + 128 | Vulkan, one MI50 | 767.8 / 766.3 / 769.8 | 69.6 / 69.6 / 69.6 |
+  | Qwen3-8B, 2048 + 128 | Vulkan, two MI50s | 1263.0 / 1262.1 / 1261.2 | 105.4 / 105.5 / 105.3 |
+
+  Against its level the change is within 0.5% either way; the 0.6B prompt on Vulkan is slower than main at the level already, which issue 3467 takes up.
+
+  PRs 3346 and 3126 together (7e26a3aa76) against their base af5ce6fc06, Qwen3-0.6B Q8_0, 512 + 256, Vulkan on MI50s, tok/s at the median of 8 rounds in turned order (27 Dec, rig layout10-vk1 and -vk2):
+
+  | layout | prompt: base / PRs | reply: base / PRs |
+  |---|---|---|
+  | one MI50 | 8728.9 / 8718.8 (-0.14%, slower in 7 of 8) | 362.5 / 362.1 (-0.15%, slower in 5 of 8) |
+  | two MI50s, `--tensor-width 2` | 10561.0 / 10528.2 (-0.12%, slower in 4 of 8) | 312.4 / 308.9 (-1.45%, slower in 6 of 8) |
+
+  The percentages are medians of the paired rounds. The rule written before the run calls the PRs slower where that median is over 2% worse and at least 7 of 8 rounds are, so no cell is a loss by it; the reply on two cards is the largest difference, its cause is not known, and the rule does not name it noise.
+
 ### Prompt attention keeps an unseen inf or NaN out of a row (2026-12-24, on the landing stack train/20261225 as one change with PR 2291, issue 2266, PR 2280)
 
 - **Goal:** a row of a prompt gives the same result whatever tokens after it, or before its window, the cache holds in its block, on ROCm, CUDA and Vulkan.

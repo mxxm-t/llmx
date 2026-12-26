@@ -154,6 +154,7 @@ inline void GpuBackend<Api>::wait(Ticket t) noexcept {
     // Polls the event and never synchronises on it, which spins a host thread for the whole wait (docs/src/backends-gpu.md, Host waits).
     typename Api::Error e;
     const auto start = std::chrono::steady_clock::now();
+    LongWaits::Wait waiting(long_waits, "submission", t, start);
     const std::chrono::microseconds expect(wait_us_.load(std::memory_order_relaxed));
     const bool ring = has_ring_.load(std::memory_order_relaxed);
     size_t looks = 0;
@@ -162,7 +163,9 @@ inline void GpuBackend<Api>::wait(Ticket t) noexcept {
         slept = true;
         // The device may wait for the word of a landing or of copies back, which never comes where the engine stopped, so the wait looks at the calls now and then.
         if (ring && ++looks % 1024 == 0) watch_copies();
-        const auto nap = wait_nap(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start), expect);
+        const auto now = std::chrono::steady_clock::now();
+        waiting.look(now);
+        const auto nap = wait_nap(std::chrono::duration_cast<std::chrono::microseconds>(now - start), expect);
         if (nap.count()) core::nap(nap);
         else std::this_thread::yield();
     }

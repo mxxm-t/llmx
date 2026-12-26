@@ -410,7 +410,15 @@ private:
 
     // The statistics, grouped as docs/SERVER.md has them: what is true now beside what has been counted since the server started.
     void health(http::Connection& c) {
-        const Scheduler::Stats s = sched_.stats();
+        // Asked before the scheduler's lock and again while the poll waits for it, since a round that waits on the device may hold it.
+        infer::Model::LongWait w = model_.long_wait();
+        std::optional<Scheduler::Stats> got;
+        // A poll whose client has left ends too, so it gives its place among the pending connections back.
+        if (!w.seconds) got = sched_.stats([&] { return (w = model_.long_wait()).seconds > 0 || c.peer_closed(); });
+        if (w.seconds > 0)
+            return c.respond(503, "application/json", "{\"status\":\"waiting\",\"waiting\":{\"device\":" + jmini::quote(w.device) + ",\"waited_s\":" + std::to_string((uint64_t)w.seconds) + "}}");
+        if (!got) return;
+        const Scheduler::Stats& s = *got;
         const auto n = [](uint64_t v) { return std::to_string(v); };
         // The cache's moves by kind (Scheduler::moved).
         const auto moves = [&](const Scheduler::Stats& st) {

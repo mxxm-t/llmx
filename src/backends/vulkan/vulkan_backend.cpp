@@ -193,6 +193,7 @@ class VulkanBackend final : public Backend {
 public:
     explicit VulkanBackend(int index, bool diagnostics = false) : dev_(std::make_shared<Device>()), timed_(diagnostics) {
         dev_->open(index, diagnostics, forced_queue_plan());
+        long_waits.device = "vulkan:" + std::to_string(index);
         Device& d = *dev_;
         Fn& fn = d.fn;
 
@@ -734,12 +735,7 @@ public:
         if (!queued) {
             // A host signal must stay below every pending one, so the copies before it run first.
             const uint64_t before = s.ticket - 1;
-            VkSemaphoreWaitInfo wi{};
-            wi.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO;
-            wi.semaphoreCount = 1;
-            wi.pSemaphores = &copy_timeline_;
-            wi.pValues = &before;
-            (void)dev_->fn.vkWaitSemaphores(dev_->device, &wi, UINT64_MAX);
+            (void)wait_timeline(copy_timeline_, before, "copy submission");
             VkSemaphoreSignalInfo si{};
             si.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO;
             si.semaphore = copy_timeline_;
@@ -769,12 +765,7 @@ public:
     void copies_done(uint64_t value) noexcept {
         if (!value) return;
         if (submitter_ && value > copy_made_.load(std::memory_order_acquire)) submitter_->until([&] { return copy_made_.load(std::memory_order_acquire) >= value; });
-        VkSemaphoreWaitInfo wi{};
-        wi.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO;
-        wi.semaphoreCount = 1;
-        wi.pSemaphores = &copy_timeline_;
-        wi.pValues = &value;
-        if (dev_->fn.vkWaitSemaphores(dev_->device, &wi, UINT64_MAX) != VK_SUCCESS) {
+        if (wait_timeline(copy_timeline_, value, "copy submission") != VK_SUCCESS) {
             core::note("vulkan: waiting on %s's copies failed; the device is lost", dev_->caps.device.c_str());
             core::flush_notes();
             std::abort();
@@ -899,12 +890,7 @@ public:
             std::this_thread::sleep_for(std::chrono::milliseconds(lead));
             hold_release();
             const bool late = host_late(queued, kHoldMs);
-            VkSemaphoreWaitInfo wi{};
-            wi.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO;
-            wi.semaphoreCount = 1;
-            wi.pSemaphores = &hold_.timeline;
-            wi.pValues = &hold_.last;
-            check(dev_->fn.vkWaitSemaphores(dev_->device, &wi, UINT64_MAX), "vkWaitSemaphores");
+            check(wait_timeline(hold_.timeline, hold_.last, "queue hold"), "vkWaitSemaphores");
             if (word[1].load() == hold_.seq) {
                 if (!late) return Sight::misses;
             } else if (word[2].load() >= hold_.ticks / kHoldMs) {
@@ -1058,14 +1044,7 @@ public:
         auto queue_hold = [this, i, value, seq, timed = hold_.load ? 3u : 1u, pipeline = k.pipeline, layout = k.layout] {
             // The slot's last hold queued, read where the calls are made, so a hold given up after a failure is not waited for.
             const uint64_t before = hold_.queued[i];
-            if (before) {
-                VkSemaphoreWaitInfo wi{};
-                wi.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO;
-                wi.semaphoreCount = 1;
-                wi.pSemaphores = &hold_.timeline;
-                wi.pValues = &before;
-                check(dev_->fn.vkWaitSemaphores(dev_->device, &wi, UINT64_MAX), "vkWaitSemaphores");
-            }
+            if (before) check(wait_timeline(hold_.timeline, before, "queue hold"), "vkWaitSemaphores");
             VkCommandBuffer cmd = hold_.cmds[i];
             // Outside the card's FreeGate: every recording is the same one dispatch, so none outgrows the buffer and the reset frees nothing.
             check(dev_->fn.vkResetCommandBuffer(cmd, 0), "vkResetCommandBuffer");
@@ -1126,6 +1105,19 @@ public:
     // Whether a wait or a poll has found it done, asking the driver nothing.
     bool settled(Ticket t) const noexcept { return tickets_.settled(t); }
 
+    // The host's wait until `timeline` reaches `value`, asked in slices of a second so that one past its limit is told (LongWaits); a wait that ends within the first is one call.
+    VkResult wait_timeline(VkSemaphore timeline, uint64_t value, const char* what) noexcept {
+        VkSemaphoreWaitInfo wi{};
+        wi.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO;
+        wi.semaphoreCount = 1;
+        wi.pSemaphores = &timeline;
+        wi.pValues = &value;
+        LongWaits::Wait waiting(long_waits, what, value);
+        VkResult r;
+        while ((r = dev_->fn.vkWaitSemaphores(dev_->device, &wi, 1000000000ull)) == VK_TIMEOUT) waiting.look();
+        return r;
+    }
+
     // noexcept by contract: a device that cannot report its work finished has been lost, and nothing here can act on that.
     void wait_for(Ticket t) noexcept {
         if (tickets_.settled(t)) return;
@@ -1135,12 +1127,7 @@ public:
             t = std::min(t, good_ticket_.load(std::memory_order_acquire));
             if (tickets_.settled(t)) return;
         }
-        VkSemaphoreWaitInfo wi{};
-        wi.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO;
-        wi.semaphoreCount = 1;
-        wi.pSemaphores = &timeline_;
-        wi.pValues = &t;
-        const VkResult r = dev_->fn.vkWaitSemaphores(dev_->device, &wi, UINT64_MAX);
+        const VkResult r = wait_timeline(timeline_, t, "submission");
         if (r != VK_SUCCESS) {
             core::note("vulkan: waiting on %s failed with %s; the device is lost",
                          dev_->caps.device.c_str(), vk_result_name(r));

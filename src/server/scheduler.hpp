@@ -377,60 +377,22 @@ public:
         LiveRequests live{};
         ServiceRecord::Snapshot service{};        // the service record (docs/SERVER.md, The price table)
     };
+    // The service record is copied under its own lock alone, before the scheduler's, so a health poll never holds the round.
     Stats stats() const {
-        // The service record is copied under its own lock alone, before the scheduler's, so a health poll never holds the round.
         ServiceRecord::Snapshot service = record_.snapshot();
         std::lock_guard<std::mutex> lk(m_);
-        Stats s{active_count_.load(), queue_.size(), 0, 0, 0, (size_t)pauses_, paused_count_.load(), stalls_, waits_, recomputed_, 0, checkpoints_.load(), slots_.size(), in_flight_.load(), samplers_.threads(), {}, {},
-                timed_, timing_};
-        cache_.fill(s);
-        for (size_t p = 0; p < s.reserved.size(); ++p) {
-            const size_t held = p < s.donor_blocks.size() ? s.donor_blocks[p] : 0;
-            s.kv_tokens = std::max(s.kv_tokens, (s.reserved[p] - held) * pools_.block_tokens[p]);
-            s.kv_donor_tokens = std::max(s.kv_donor_tokens, held * pools_.block_tokens[p]);
+        return read_stats(std::move(service));
+    }
+    // The same for a caller that may give up: while a round holds the lock `leave` is asked every kStatsStep, and nothing comes back once it says so.
+    std::optional<Stats> stats(const std::function<bool()>& leave) const {
+        ServiceRecord::Snapshot service = record_.snapshot();
+        std::unique_lock<std::mutex> lk(m_, std::try_to_lock);
+        while (!lk.owns_lock()) {
+            if (leave()) return std::nullopt;
+            std::this_thread::sleep_for(kStatsStep);
+            (void)lk.try_lock();
         }
-        s.finished = finished_.load();
-        s.prompt_passes = prompt_passes_.load();
-        s.argmax_rows = argmax_rows_.load();
-        s.argmax_ids = argmax_ids_.load();
-        s.argmax_reads = argmax_reads_.load();
-        s.fed = fed_.load();
-        s.continued = continued_.load();
-        s.rule_replies = rule_replies_.load();
-        s.rule_chunks = rule_chunks_.load();
-        s.rule_mixed = rule_mixed_.load();
-        s.rule_jobs = rule_jobs_.load();
-        s.prompt_tokens = prompt_total_.load();
-        s.generated_tokens = generated_total_.load();
-        s.prefilled_tokens = prefilled_total_.load();
-        s.published_tokens = published_total_.load();
-        s.draft_failures = draft_failures_.load();
-        s.holds = holds_.load();
-        s.stage_waits = stage_waits_.load();
-        const auto pacing = model_.pacing();
-        s.paces = pacing.paces;
-        s.idle_paces = pacing.idle;
-        s.queued_mean = pacing.paces ? (double)pacing.queued / (double)pacing.paces : 0.0;
-        s.queued_max = pacing.most_queued;
-        s.urgent_taken = urgent_taken_.load();
-        s.urgent_refused = urgent_refused_.load();
-        s.job_stops = job_stops_.load();
-        s.job_stop_rows = job_stop_rows_.load();
-        s.prompt_stops = prompt_stops_.load();
-        s.prompt_stop_rows = prompt_stop_rows_.load();
-        s.yields = yields_.load();
-        s.turns_without_memory = turns_without_memory_.load();
-        s.host_limit = host_cap_;
-        // Every source's by position, and the requests' own histories' apart.
-        tally_.tally(infer::spec::Source::lookup, s.own_drafted, s.own_kept);
-        tally_.tally(infer::spec::Source::proposer, s.drafted, s.kept);
-        s.by_source.assign({tally_.proposer, tally_.lookup[0], tally_.lookup[1], tally_.lookup[2], tally_.lookup[3]});
-        if (s.drafted.size() < s.own_drafted.size()) s.drafted.resize(s.own_drafted.size()), s.kept.resize(s.own_drafted.size());
-        for (size_t i = 0; i < s.own_drafted.size(); ++i) s.drafted[i] += s.own_drafted[i], s.kept[i] += s.own_kept[i];
-        s.live = live_;
-        live_requested_ = true;
-        s.service = std::move(service);
-        return s;
+        return read_stats(std::move(service));
     }
 
     // The loop, in the caller's thread, until stop(): rounds over the model's pass API with up to slots_.size() passes in flight (docs/SERVER.md, the round).
@@ -771,6 +733,61 @@ public:
 
 private:
     using Clock = std::chrono::steady_clock;
+
+    static constexpr std::chrono::milliseconds kStatsStep{2};
+    // Under the lock.
+    Stats read_stats(ServiceRecord::Snapshot service) const {
+        Stats s{active_count_.load(), queue_.size(), 0, 0, 0, (size_t)pauses_, paused_count_.load(), stalls_, waits_, recomputed_, 0, checkpoints_.load(), slots_.size(), in_flight_.load(), samplers_.threads(), {}, {},
+                timed_, timing_};
+        cache_.fill(s);
+        for (size_t p = 0; p < s.reserved.size(); ++p) {
+            const size_t held = p < s.donor_blocks.size() ? s.donor_blocks[p] : 0;
+            s.kv_tokens = std::max(s.kv_tokens, (s.reserved[p] - held) * pools_.block_tokens[p]);
+            s.kv_donor_tokens = std::max(s.kv_donor_tokens, held * pools_.block_tokens[p]);
+        }
+        s.finished = finished_.load();
+        s.prompt_passes = prompt_passes_.load();
+        s.argmax_rows = argmax_rows_.load();
+        s.argmax_ids = argmax_ids_.load();
+        s.argmax_reads = argmax_reads_.load();
+        s.fed = fed_.load();
+        s.continued = continued_.load();
+        s.rule_replies = rule_replies_.load();
+        s.rule_chunks = rule_chunks_.load();
+        s.rule_mixed = rule_mixed_.load();
+        s.rule_jobs = rule_jobs_.load();
+        s.prompt_tokens = prompt_total_.load();
+        s.generated_tokens = generated_total_.load();
+        s.prefilled_tokens = prefilled_total_.load();
+        s.published_tokens = published_total_.load();
+        s.draft_failures = draft_failures_.load();
+        s.holds = holds_.load();
+        s.stage_waits = stage_waits_.load();
+        const auto pacing = model_.pacing();
+        s.paces = pacing.paces;
+        s.idle_paces = pacing.idle;
+        s.queued_mean = pacing.paces ? (double)pacing.queued / (double)pacing.paces : 0.0;
+        s.queued_max = pacing.most_queued;
+        s.urgent_taken = urgent_taken_.load();
+        s.urgent_refused = urgent_refused_.load();
+        s.job_stops = job_stops_.load();
+        s.job_stop_rows = job_stop_rows_.load();
+        s.prompt_stops = prompt_stops_.load();
+        s.prompt_stop_rows = prompt_stop_rows_.load();
+        s.yields = yields_.load();
+        s.turns_without_memory = turns_without_memory_.load();
+        s.host_limit = host_cap_;
+        // Every source's by position, and the requests' own histories' apart.
+        tally_.tally(infer::spec::Source::lookup, s.own_drafted, s.own_kept);
+        tally_.tally(infer::spec::Source::proposer, s.drafted, s.kept);
+        s.by_source.assign({tally_.proposer, tally_.lookup[0], tally_.lookup[1], tally_.lookup[2], tally_.lookup[3]});
+        if (s.drafted.size() < s.own_drafted.size()) s.drafted.resize(s.own_drafted.size()), s.kept.resize(s.own_drafted.size());
+        for (size_t i = 0; i < s.own_drafted.size(); ++i) s.drafted[i] += s.own_drafted[i], s.kept[i] += s.own_kept[i];
+        s.live = live_;
+        live_requested_ = true;
+        s.service = std::move(service);
+        return s;
+    }
 
     // A request of `prompt`, held to what fits (prompt_room) and to its images lying in it in order, before it is queued.
     // A request without a cap, or with one past the room its prompt leaves, has that room as its max_tokens and reserves its blocks as it grows.

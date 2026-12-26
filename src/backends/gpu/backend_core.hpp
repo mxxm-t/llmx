@@ -163,6 +163,7 @@ public:
     // With `timing` (make_backend's diagnostics), flush times each kernel, copy and fill for kernel_times.
     GpuBackend(int index, bool timing) : dev_(Api::device(index)), timing_(timing) {
         graves_->tickets = &tickets_;
+        long_waits.device = ordinal();
         Api::check(Api::set_device(index), "set_device");
         // The streams in the order docs/ROCM.md, Streams gives, so that each takes the hardware queue that order counts on.
         open_stream(stream_);

@@ -1538,6 +1538,17 @@ public:
     // The waiting pass recorded between two groups of the stage open in `slot`: at once in a chunk's stage, which is short, and in a held pass's where it has had its share since the last one.
     void pass_between(ExecContext& ctx, size_t slot, const Between& between);
     void pace_pass_stage(ExecContext& ctx, size_t slot, double wait_ms);
+    // The device whose wait past its limit has lasted longest (Backend::long_waits), 0 seconds while none has one; any thread may ask, and no lock is taken.
+    struct LongWait {
+        std::string device;
+        double seconds = 0;
+    };
+    LongWait long_wait() const {
+        LongWait out;
+        for (const auto& d : devices_)
+            if (const double s = d->b->long_waits.seconds(); s > out.seconds) out = {d->b->long_waits.device, s};
+        return out;
+    }
     using Pacing = StageClock::Pacing;
     Pacing pacing() const { return clock_.pacing(); }
     // The host's own time recording a replies' stage s whole, without its waits for the residual, lookup rows and sums (pace_pass_stage, docs/SERVER.md, The service rule).

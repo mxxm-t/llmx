@@ -661,13 +661,7 @@ private:
 
     bool wait_received(size_t t, uint64_t value) noexcept {
         if (!value || inline_) return true;
-        const Device& d = *members_[t]->device();
-        VkSemaphoreWaitInfo wi{};
-        wi.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO;
-        wi.semaphoreCount = 1;
-        wi.pSemaphores = &rtimeline_[t];
-        wi.pValues = &value;
-        return d.fn.vkWaitSemaphores(d.device, &wi, UINT64_MAX) == VK_SUCCESS;
+        return members_[t]->wait_timeline(rtimeline_[t], value, "receive") == VK_SUCCESS;
     }
 
     // Member t's control word 0, the generation of its last aborted batch, 0 where none aborted; a lost device reads as aborted.

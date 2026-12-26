@@ -69,6 +69,12 @@ def _nonnegative_number(value):
 
 def parse_health_response(data, http_status=200):
     obj = _decode_health(data)
+    if http_status == 503 and obj.get("status") == "waiting":
+        waiting = obj.get("waiting")
+        if (not isinstance(waiting, dict) or not isinstance(waiting.get("device"), str) or
+                not waiting["device"] or not _nonnegative_number(waiting.get("waited_s"))):
+            raise ValueError("waiting health response needs a device and its seconds")
+        return obj
     if not isinstance(obj.get("server"), dict) or not isinstance(obj.get("requests"), dict):
         raise ValueError("health response needs server and requests objects")
     if http_status == 200 and obj.get("status") == "ok":
@@ -148,6 +154,7 @@ class Collector:
         self.startup = None
         self.startup_observed_at = None
         self.startup_seen_since_ready = False
+        self.waiting = None
         self.last_success = None
         self.error = None
         self.identity = None
@@ -190,6 +197,7 @@ class Collector:
             with self.lock:
                 self.startup = None
                 self.startup_observed_at = None
+                self.waiting = None
                 self.error = str(exc)[:240] or "upstream unavailable"
                 if not self.was_down:
                     self.events.append({"t": now, "kind": "disconnect", "message": "Health source disconnected"})
@@ -203,9 +211,18 @@ class Collector:
             with self.lock:
                 if self.was_down:
                     self.events.append({"t": now, "kind": "recovery", "message": "Health source recovered"})
-                self.startup = health
-                self.startup_observed_at = now
-                self.startup_seen_since_ready = True
+                if health["status"] == "waiting":
+                    waiting = health["waiting"]
+                    if self.waiting is None or self.waiting["device"] != waiting["device"]:
+                        self.events.append({"t": now, "kind": "waiting", "message": waiting["device"][:80] + " does not answer"})
+                    self.waiting = waiting
+                    self.startup = None
+                    self.startup_observed_at = None
+                else:
+                    self.waiting = None
+                    self.startup = health
+                    self.startup_observed_at = now
+                    self.startup_seen_since_ready = True
                 self.error = None
                 self.was_down = False
                 self.revision += 1
@@ -224,6 +241,8 @@ class Collector:
                 )
             if self.was_down:
                 self.events.append({"t": now, "kind": "recovery", "message": "Health source recovered"})
+            if self.waiting is not None:
+                self.events.append({"t": now, "kind": "recovery", "message": self.waiting["device"][:80] + " answers again"})
             if reset and self.identity is not None:
                 self.events.append({"t": now, "kind": "restart", "message": "Server identity or uptime changed"})
             self.seq += 1
@@ -232,6 +251,7 @@ class Collector:
             self.startup = None
             self.startup_observed_at = None
             self.startup_seen_since_ready = False
+            self.waiting = None
             self.last_success = now
             self.identity = current_identity
             self.error = None
@@ -272,10 +292,11 @@ class Collector:
             return {
                 "collector_id": self.collector_id,
                 "revision": self.revision,
-                "ok": self.error is None and self.latest is not None and self.startup is None,
+                "ok": self.error is None and self.latest is not None and self.startup is None and self.waiting is None,
                 "error": self.error,
                 "startup": self.startup,
                 "startup_observed_at": self.startup_observed_at,
+                "waiting": self.waiting,
                 "interval_s": self.interval_s,
                 "retention_s": self.retention_s,
                 "last_success": self.last_success,

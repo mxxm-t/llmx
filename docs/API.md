@@ -147,7 +147,9 @@ curl -H 'Content-Type: application/json' -H "Authorization: Bearer $KEY" -d '{"t
 
 `/v1/live` answers `{"status": "ok"}` from the HTTP layer without a key and without asking the scheduler, during the start too, for a liveness probe that must not wait.
 `/v1/health` needs a key and reads the scheduler's counters under its lock, so a reply may wait up to the time of one stage; poll it with a longer timeout.
+
 The server listens before it loads its model: while it starts, `/v1/health` answers 503 with `"status": "starting"` and a `startup` object of the phases it has reached, their seconds and the weights' bytes read, `/v1/live` answers 200 and every other route 503 `the server is starting`; once it serves, `startup` stays with every phase done.
+While a device has not answered for two minutes `/v1/health` answers 503 with `{"status": "waiting", "waiting": {"device": "rocm:0", "waited_s": 130}}` alone, and as before once the device answers ([SERVER](SERVER.md), A device that does not answer).
 Its groups (`server`, `startup`, `topology`, `experts`, `precision`, `rope`, `requests`, `work`, `reuse`, `pressure`, `reread`, `drafting`, `passes`, `service`, and `timing` under `--timing`) put what is true now under `now` and counters that rise from zero at start under `since_start`, which leave out the start's own warm-up, with the unit in the name (`_bytes`, `_tokens`, `_ms`, `_s`).
 A server without a disk tier or a drafter still prints the fields, as zeros, `false` and an empty list.
 Every field is described with the reply in full (The health reply in full, below).

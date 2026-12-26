@@ -349,6 +349,13 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** no NVIDIA card has run the check, which `backend-cuda` holds.
 - **Gotchas:** a NaN alone in a block does not reach the scores: `model_format_qdq` rounds it to code 0 on every backend, as FP4 has no NaN (docs/PRECISION.md).
 
+### A layout's score counts its chunk passes once (issue 2476, branch orphan2/3025, PR 3025)
+
+- **Goal:** `pipeline_layout` weighs what the prompts get against what a reply gets as docs/SERVER.md says, the score's lap already being over the chunk passes.
+- **Done:** the score is rows a lap a step; over 4320 price points it changes 5, all on four stages, each from one replies' pass and four chunks to two and three (calculated before H and I).
+- **Tests:** `server-passes` holds one of those points by hand.
+- **Left:** CTest and the suite; `serve` on four MI50s with 4 and 8 replies beside a 2048-token question; the hosted run.
+
 ### What a kernel's place costs, and the synthetic model's wide heads (2026-12-28, branch pageshift11/keepers, issue 2439)
 
 - **Goal:** keep what the block of a reply step's kernels (PR 3172, not landed) found: the kernel its lists missed, the figures, and the tests that do not need the block.

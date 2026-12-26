@@ -950,7 +950,7 @@ Layout pipeline_layout(size_t decoders, size_t slots, size_t stages, const std::
             // Riding, a pass is met wherever the replies' pass leaves a budget.
             const bool met = budget > 0 && (riding || step <= gap_ms);
             // Chunk rows a millisecond of the lap for each millisecond of the reply's step: what the prompts get times what a reply gets, so a wider slice wins only while it buys the prompts more than it costs the replies, in proportion.
-            const double score = (double)(c * rows) / lap / step;
+            const double score = (double)rows / lap / step;
             const bool better = met != best.met ? met : met ? score > best_score || (score == best_score && lap < best_lap) : !best.passes || lap < best_lap;
             if (better) {
                 // A met layout's budget is its slice's stage time, so the chunks formed by it are that slice; unmet or riding, the bound itself.

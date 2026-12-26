@@ -305,6 +305,29 @@ inline bool prompts_priced(const server::Scheduler& sched) {
     return std::all_of(stages.begin(), stages.end(), [](const server::StageRecord& s) { return s.prices.prompts_line().has_value(); });
 }
 
+// A thread joined on every way out of its scope, so a check that throws beside it reports and does not end the program.
+struct Joined {
+    std::thread thread;
+    explicit Joined(std::function<void()> f) : thread(std::move(f)) {}
+    Joined(const Joined&) = delete;
+    Joined& operator=(const Joined&) = delete;
+    ~Joined() { join(); }
+    void join() {
+        if (thread.joinable()) thread.join();
+    }
+};
+
+// The scheduler's thread, stopped and joined the same way.
+struct Running {
+    server::Scheduler& sched;
+    Joined thread;
+    explicit Running(server::Scheduler& s) : sched(s), thread([&s] { s.run(); }) {}
+    ~Running() {
+        if (thread.thread.joinable()) sched.stop();
+    }
+    void join() { thread.join(); }
+};
+
 // A reply's token ids.
 inline std::vector<uint32_t> ids_of(const Reply& r) {
     std::vector<uint32_t> ids;

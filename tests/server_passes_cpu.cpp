@@ -1314,6 +1314,180 @@ void rows_asked_once(const gguf::GGUFModel& weights, uint32_t vocab) {
     ++checks;
 }
 
+// A device whose expert ring holds a fault as a device's does: it stands until a check of results takes it, whoever asks first, and `faults` counts those taken and the one that stands.
+template <class Base>
+struct Faulted : Base {
+    std::atomic<uint32_t> stands{0};
+    std::atomic<uint64_t> taken{0};
+    using Base::Base;
+    void raise(backend::Ticket t) override {
+        Base::raise(t);
+        if (!stands.exchange(0)) return;
+        ++taken;
+        throw std::runtime_error("cpu: an expert cache pull found its experts unread, or a step's experts outnumbered what its slots took; the cache starts empty");
+    }
+    uint64_t faults() const noexcept { return taken + stands; }
+};
+using RingFault = Faulted<backend::CpuBackend>;
+
+// While its fault stands the fake's sums come out negated, finite and wrong, as rows without their experts do.
+template <class Base>
+struct Spoiling : Faulted<Base> {
+    using Faulted<Base>::Faulted;
+    void add(backend::Slice x, backend::CSlice y, size_t n) override {
+        Base::add(x, y, n);
+        float* const v = const_cast<float*>((const float*)x.buffer->host_ptr()) + x.offset;
+        for (size_t i = 0; this->stands && i < n; ++i) v[i] = -v[i];
+    }
+};
+// Its fault comes at its submission `at`, counted down.
+struct Spoils : Spoiling<backend::CpuBackend> {
+    std::atomic<int> at{-1};
+    backend::Ticket submit() override {
+        if (at >= 0 && at-- == 0) stands = true;
+        return CpuBackend::submit();
+    }
+};
+
+// A ring's fault belongs to the rows computed behind it, not to whoever asks first (issue 3035): a prompt chunk without logits ends unasked, and another sequence's read takes the fault.
+// The chunk's sequence is then refused at its next read, a row found whole before the fault stays readable, and on two stages a fault of the first stage's device is met before a row is given out.
+void ring_fault_owned(const gguf::GGUFModel& weights, uint32_t vocab) {
+    std::string found;
+    const auto expect = [&](bool ok, const std::string& what) {
+        if (!ok) found += (found.empty() ? "" : "; ") + what;
+    };
+    const std::vector<uint32_t> ids = prompt_of(3, 8, vocab);
+    for (const size_t stages : {size_t(1), size_t(2)}) {
+        const std::string what = stages == 1 ? "one device: " : "two stages: ";
+        std::vector<std::shared_ptr<RingFault>> devices;
+        auto model = on(weights, [&devices, stages] {
+            std::vector<backend::BackendPtr> v;
+            for (size_t i = 0; i < stages; ++i) {
+                devices.push_back(std::make_shared<RingFault>());
+                devices.back()->set_threads(1);
+                v.push_back(devices.back());
+            }
+            return v;
+        })(32 * kBlock, kUbatch);
+        require(model->stage_count() == stages, what + "the model has " + std::to_string(model->stage_count()) + " stages");
+        infer::ExecContext ctx;
+        // One device takes one pass in flight, so every pass of it runs in slot 0.
+        model->reserve_passes(ctx, stages, kUbatch, 4);
+        infer::Sequence a = model->make_sequence(), b = model->make_sequence(), c = model->make_sequence();
+        // Whether the pass ran and its row came out; a refusal at any call of the pass counts as one.
+        const auto read = [&](size_t slot) {
+            try {
+                const float* v = model->pass_logits(ctx, slot, 0);
+                return std::all_of(v, v + vocab, [](float x) { return std::isfinite(x); });
+            } catch (const std::runtime_error&) {
+                return false;
+            }
+        };
+        const auto run = [&](size_t slot, infer::Sequence& s, size_t from, size_t n, bool logits) {
+            try {
+                infer::BatchEntry e{&s, ids.data() + from, n, logits};
+                model->begin_pass(ctx, slot, &e, 1, slot * 2);
+                for (size_t st = 0; st < model->stage_count(); ++st) model->run_pass_stage(ctx, slot, st);
+                return true;
+            } catch (const std::runtime_error&) {
+                return false;
+            }
+        };
+        if (stages == 2) {
+            // The first stage's device has the fault, and the row is read from the second's.
+            devices[0]->stands = true;
+            expect(!(run(0, a, 0, 4, true) && read(0)), what + "a row computed behind a fault of the first stage's device is given out");
+            // The same read as generate reads a pass, whose last token no later pass checks.
+            devices[0]->stands = true;
+            infer::ExecContext alone;
+            infer::Sequence d = model->make_sequence();
+            const infer::BatchEntry entry{&d, ids.data(), 4, true};
+            bool out = true;
+            try {
+                model->forward(alone, &entry, 1);
+                alone.logits(0);
+            } catch (const std::runtime_error&) {
+                out = false;
+            }
+            expect(!out, what + "a row read alone behind a fault of the first stage's device is given out");
+            ++checks;
+            continue;
+        }
+        require(run(0, c, 0, 4, true) && read(0), what + "a pass before any fault is refused");
+        devices[0]->stands = true;
+        expect(read(0), what + "a row found whole before the fault is refused after it");
+        model->end_pass(ctx, 0);
+        devices[0]->stands = true;
+        require(run(0, a, 0, 4, false), what + "a prompt chunk without logits did not run");
+        model->end_pass(ctx, 0);
+        expect(!(run(0, b, 0, 4, true) && read(0)), what + "the next read after a fault is not refused");
+        model->abort_pass(ctx, 0);
+        expect(!(run(0, a, 4, 4, true) && read(0)), what + "the sequence whose chunk had the fault reads its next chunk's row once another sequence's read took the fault");
+        ++checks;
+    }
+    require(found.empty(), found);
+}
+
+// A server's requests around a fault of an expert ring that comes in one request's prompt (issue 3035): whoever's rows it touched reads them again, so every request gets its reply alone.
+// One fault ends nobody, since only a second one names its request, and the prompt asked again takes no history the fault spoilt.
+void ring_fault_in_serving(const gguf::GGUFModel& weights, uint32_t vocab) {
+    const bpe::Tokenizer tok(weights);
+    const size_t pool = 32 * kBlock;
+    const Req lasting{prompt_of(4, 5, vocab), 60}, spoilt{prompt_of(3, 200, vocab), 6}, after{prompt_of(5, 40, vocab), 6};
+    const std::vector<Reply> ref = alone(on(weights, [] { return cpus(1); }), tok, pool, {lasting, spoilt, after});
+    size_t met_all = 0, unsettled_all = 0;
+    std::string first;
+    for (const size_t stages : {size_t(1), size_t(2)})
+        for (size_t passes = 1; passes <= stages; ++passes) {
+            size_t met = 0, unsettled = 0, wrong = 0, ended = 0;   // replies that end whole with wrong ids, and requests the fault ended
+            for (size_t device = 0; device < stages; ++device)
+                for (int at = 0; at < 24; ++at) {
+                    std::vector<std::shared_ptr<Spoils>> devices;
+                    auto model = on(weights, [&] {
+                        std::vector<backend::BackendPtr> v;
+                        for (size_t i = 0; i < stages; ++i) {
+                            devices.push_back(std::make_shared<Spoils>());
+                            devices.back()->set_threads(1);
+                            v.push_back(devices.back());
+                        }
+                        return v;
+                    })(pool, kUbatch);
+                    server::Scheduler sched(*model, tok, kSeqs, 64, passes);
+                    const auto a = sched.submit(lasting.prompt, params_of(lasting)), b = sched.submit(spoilt.prompt, params_of(spoilt));
+                    devices[device]->at = at;
+                    Running runner(sched);
+                    const Reply ra = collect(*a, true), rb = collect(*b, true);
+                    const bool faulted = devices[device]->faults() > 0;
+                    devices[device]->at = -1;
+                    const auto c = sched.submit(after.prompt, params_of(after)), d = sched.submit(spoilt.prompt, params_of(spoilt));
+                    const Reply rc = collect(*c, true), rd = collect(*d, true);
+                    sched.stop();
+                    runner.join();
+                    met += faulted;
+                    unsettled += devices[device]->stands;
+                    const auto check = [&](const server::Request& r, const Reply& want, const Reply& got, const std::string& who) {
+                        std::string bad;
+                        if (r.finish() != "length") ++ended, bad = "ended with " + r.finish() + " " + r.error();
+                        else {
+                            try { same(want, got, ""); } catch (const std::exception& e) { ++wrong, bad = e.what(); }
+                        }
+                        if (!bad.empty() && first.empty()) first = who + ", fault at submission " + std::to_string(at) + " of device " + std::to_string(device) + ", " + std::to_string(stages) + " stages at P = " + std::to_string(passes) + ": " + bad;
+                    };
+                    check(*a, ref[0], ra, "the request beside it");
+                    check(*b, ref[1], rb, "the request with the fault");
+                    check(*c, ref[2], rc, "the request after it");
+                    check(*d, ref[1], rd, "the prompt asked again");
+                }
+            std::printf("an expert ring's fault in serving, %zu stages at P = %zu: %zu met, %zu replies end whole with wrong ids, %zu requests ended, %zu faults left standing\n", stages, passes, met, wrong, ended, unsettled);
+            require(met > 0, "no planted fault of an expert ring was met on " + std::to_string(stages) + " stages at P = " + std::to_string(passes));
+            met_all += met;
+            unsettled_all += unsettled;
+        }
+    require(first.empty(), first);
+    require(!unsettled_all, std::to_string(unsettled_all) + " of " + std::to_string(met_all) + " faults still stand after the requests that followed them");
+    ++checks;
+}
+
 // Which sum of a server's tensor groups gives up, counted from 0 over every group, and on which member of its group.
 struct LateSum {
     std::atomic<int> at{-1}, met{0};
@@ -3396,6 +3570,16 @@ int main() {
         timed_groups(served(kSplit), (uint32_t)kSplit.vocab);
         warm_after_give_up(served(kSplit), (uint32_t)kSplit.vocab);
         rows_asked_once(served(kSplit), (uint32_t)kSplit.vocab);
+        // Both run and say what they found before either ends the test.
+        std::string faults;
+        for (const auto& [name, test] : {std::pair{"ring_fault_owned", &ring_fault_owned}, std::pair{"ring_fault_in_serving", &ring_fault_in_serving}}) {
+            try {
+                test(served(kSplit), (uint32_t)kSplit.vocab);
+            } catch (const std::exception& e) {
+                faults += std::string(faults.empty() ? "" : "\n") + name + ": " + e.what();
+            }
+        }
+        require(faults.empty(), faults);
         timed_cpu(served(kSplit), (uint32_t)kSplit.vocab);
         recorded_stages(served(kSplit), (uint32_t)kSplit.vocab);
         made_and_destroyed(served(kSplit));

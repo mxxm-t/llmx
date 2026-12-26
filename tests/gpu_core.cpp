@@ -4936,6 +4936,11 @@ int main(int argc, char** argv) {
         gone.reset();
         // A close that comes after a fault moves no expert and still records its lend, so the card's lists are the tier's; the fault is raised at the next read.
         exchange[ExpertRing::kFault] = 1;
+        // The server checks a pass's ticket on one thread while another records the device's next pass, so that check leaves the ring as it is (issue 3102).
+        const size_t checked = fake.issued.size();
+        std::string at_ticket;
+        try { b.raise(b.last_ticket()); } catch (const std::exception& e) { at_ticket = e.what(); }
+        require(at_ticket.empty() && exchange[ExpertRing::kFault] == 1 && ran(checked).empty(), "a check of a retired ticket emptied the ring of a device another thread may be recording on: " + at_ticket);
         const size_t faulted = fake.issued.size();
         b.expert_lend(es[0], close);
         (void)b.submit();

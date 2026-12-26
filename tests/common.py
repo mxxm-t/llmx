@@ -236,10 +236,20 @@ def strip_share_notes(err):
     return _SHARE_NOTE.sub("", err)
 
 
+def run_program(command, timeout=None, **options):
+    """Run a program to its end and return it with its output captured; one still running after `timeout` seconds is ended and fails with its last output lines, which tell a slow program from a stuck one."""
+    try:
+        return subprocess.run(command, capture_output=True, timeout=timeout, **options)
+    except subprocess.TimeoutExpired as late:
+        # POSIX hands the captured part over as bytes even where the run asked for text.
+        text = [part.decode("utf-8", "replace") if isinstance(part, bytes) else part or "" for part in (late.stdout, late.stderr)]
+        last = ["%s: %s" % (name, line) for name, part in zip(("stdout", "stderr"), text) for line in part.splitlines()[-20:]]
+        raise AssertionError("%s still ran after %g s; its last lines:\n%s" % (" ".join(map(str, command)), timeout, "\n".join(last) or "(none)")) from None
+
+
 def run_process(args, input=None, cache=None, text=False, timeout=None):
     """Run the llmx CLI from the repository root with the configured device flags and `input` on stdin, returning the finished process; its output is bytes unless `text`."""
-    p = subprocess.run([exe_path()] + device_args(args, cache), input=input, capture_output=True,
-                       encoding="utf-8" if text else None, cwd=ROOT, timeout=timeout)
+    p = run_program([exe_path()] + device_args(args, cache), timeout, input=input, encoding="utf-8" if text else None, cwd=ROOT)
     p.stderr = strip_share_notes(p.stderr)
     return p
 

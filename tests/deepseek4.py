@@ -17,7 +17,6 @@ import hashlib
 import json
 import os
 import re
-import subprocess
 import tempfile
 import time
 
@@ -44,6 +43,10 @@ def tool_path(name="llmx-arch-deepseek4-test"):
     return os.path.join(os.path.dirname(common.exe_path()), name + (".exe" if os.name == "nt" else ""))
 
 
+def run_tool(command, timeout=600):
+    return common.run_program(command, timeout, encoding="utf-8", errors="replace")
+
+
 # The scratch check of the one device's backend test (docs/TESTS.md, backend-rocm-scratch and vulkan-scratch) on `path`.
 def check_scratch(path, require):
     devices = os.environ.get("LLMX_DEVICE", "cpu").split(",")
@@ -56,7 +59,7 @@ def check_scratch(path, require):
         assert not require, "deepseek4: %s not found beside the executable" % tool
         print("deepseek4: scratch not checked - %s not found beside the executable" % tool)
         return
-    p = subprocess.run([tool, tools[kind][1], path, index], capture_output=True, encoding="utf-8", errors="replace", timeout=600)
+    p = run_tool([tool, tools[kind][1], path, index])
     if p.returncode == 77 and "scratch: SKIP" in p.stdout:
         print("deepseek4: scratch not checked - %s reports no memory usage" % devices[0])
         return
@@ -474,25 +477,16 @@ def real_pair(require):
         assert not require, "deepseek4: %s not found beside the executable" % tool
         print("deepseek4: the real DFly2 pair not checked - %s not found beside the executable" % tool)
         return
-    q = subprocess.run([tool, GOLDEN, "--pair"] + files, capture_output=True, encoding="utf-8", errors="replace", timeout=600)
+    q = run_tool([tool, GOLDEN, "--pair"] + files)
     assert q.returncode == 0, "deepseek4: the real DFly2 pair: %s%s" % (q.stdout, q.stderr)
     print("\n".join("deepseek4: " + line.split(": ", 1)[1] for line in q.stdout.splitlines() if line.startswith("arch-deepseek4: ")))
 
 
-def run_tool(command):
-    """The test program's run; one past ten minutes fails with the last lines it printed, which name the case it was in."""
-    try:
-        return subprocess.run(command, capture_output=True, encoding="utf-8", errors="replace", timeout=600)
-    except subprocess.TimeoutExpired as e:
-        said = [(t or b"").decode("utf-8", "replace") if not isinstance(t, str) else t for t in (e.stdout, e.stderr)]
-        raise AssertionError("deepseek4: %s not done in %d s; it last printed: %s" % (" ".join(command[2:3] + [a for a in command[4:] if a.isdigit()]), e.timeout, " / ".join("\n".join(t.splitlines()[-5:]) for t in said))) from None
-
-
-def tool_parts(tool, mode, fork, at_once):
+def tool_parts(tool, mode, fork, at_once, timeout=600):
     """The output of the tool's `mode` cases, run in parts, `at_once` beside each other after the first; each part counts the cases of all, and those that ran must add up to them."""
     def one(part):
         begun = time.monotonic()
-        p = run_tool([tool, GOLDEN, "--" + mode, fork, str(part)])
+        p = run_tool([tool, GOLDEN, "--" + mode, fork, str(part)], timeout)
         assert p.returncode == 0, "deepseek4: %s cases on the writer's file, part %d: %s%s" % (mode, part, p.stdout, p.stderr)
         count = re.search(r"^arch-deepseek4: %s part %d of (\d+) ran (\d+) of (\d+) cases, in seconds([ \d.]*)$" % (mode, part), p.stdout, re.M)
         assert count, "deepseek4: %s part %d does not say which cases it ran: %s" % (mode, part, p.stdout)
@@ -559,7 +553,8 @@ def run(require=False):
             assert not require, "deepseek4: %s not found beside the executable" % tool
             print("deepseek4: the C++ list not compared - %s not found beside the executable" % tool)
             return True
-        file = tool_parts(tool, "gguf", fork, 2)
+        # The parts wait for the disk, and all of them take 2474 s with every flush 35 s long; which of their own waits end before the hour is in docs/TESTS.md.
+        file = tool_parts(tool, "gguf", fork, 2, timeout=3600)
         held = tool_parts(tool, "held", fork, 1)   # one after another, as their cards take planted times
         print("deepseek4: the writer's fork file holds the arch-deepseek4 test's keys and tensors")
         q = run_tool([tool, DSPARK, "--dspark", fork, sidecar])

@@ -3309,6 +3309,62 @@ void boundary_continued(const gguf::GGUFModel& weights, uint32_t vocab) {
     }
 }
 
+// A first stage recorded as its pass forms, as a device's is, fails with a long prompt's chunk: that pass's requests end with its error, and the round's next pass is formed without them.
+// Of two long prompts, on one device and on two, the one the pass did not hold runs whole, and so do `replies` replies beside a long prompt on two.
+void failed_chunk(const gguf::GGUFModel& weights, uint32_t vocab, size_t stages, size_t replies) {
+    struct Refuses : Slow {
+        std::atomic<size_t> chunks{0};
+        using Slow::Slow;
+        void embed(backend::Slice dst, backend::WeightView weight, size_t nin, size_t nrows, const uint32_t* ids, size_t n) override {
+            if (n > 8 && ++chunks == 3) throw std::runtime_error("injected");
+            Slow::embed(dst, weight, nin, nrows, ids, n);
+        }
+    };
+    const std::string what = "a failed chunk on " + std::to_string(stages) + " devices beside " + (replies ? std::to_string(replies) + " replies" : "a long prompt");
+    const bpe::Tokenizer tok(weights);
+    // The pool is as long as the model's context, so a prompt can take all of it, and holds every request at once.
+    const size_t pool = 16 * kBlock;
+    std::vector<Req> reqs{{prompt_of(49, 800, vocab), 2}};
+    if (!replies) reqs.push_back({prompt_of(50, 900, vocab), 2});
+    for (size_t i = 0; i < replies; ++i) reqs.push_back({prompt_of(uint32_t(47 + i), 4, vocab), 60});
+    const std::vector<Reply> want = alone(on(weights, [] { return cpus(1); }), tok, pool, reqs);
+    Submitters seen;
+    const auto first = std::make_shared<Refuses>(&seen, 2);
+    // At a ubatch of one smallest slice two long prompts share no pass.
+    const auto model = on(weights, [&] {
+        std::vector<backend::BackendPtr> devices{first};
+        while (devices.size() < stages) devices.push_back(std::make_shared<Slow>(&seen, 2));
+        return devices;
+    })(pool, replies ? 512 : 16);
+    size_t errors = 0;
+    {
+        server::Scheduler sched(*model, tok, kSeqs, 64, 0);
+        // At 70 ms a stage beside replies the objective is unmet, so chunks and replies take passes of their own.
+        sched.stage_ms = [](size_t, const server::PassWork& w) {
+            size_t rows = w.decode_rows;
+            for (const auto& c : w.chunks) rows += c.rows;
+            return 70.0 + 0.05 * (double)rows;
+        };
+        std::vector<std::shared_ptr<server::Request>> handles;
+        for (const Req& r : reqs) handles.push_back(sched.submit(r.prompt, params_of(r)));
+        std::thread runner([&] { sched.run(); });
+        std::vector<Reply> got;
+        for (auto& h : handles) got.push_back(collect(*h, true));
+        sched.stop();
+        runner.join();
+        for (size_t i = 0; i < reqs.size(); ++i) {
+            const std::string which = what + ", request " + std::to_string(i);
+            const bool fell = handles[i]->finish() == "error";
+            require(fell ? handles[i]->error() == "injected" : handles[i]->finish() == "length", which + " ended with " + handles[i]->finish() + " " + handles[i]->error());
+            errors += fell;
+            if (!fell) same(want[i], got[i], which);
+        }
+    }
+    require(errors == 1, what + ": " + std::to_string(errors) + " requests ended with the chunk's error, against 1");
+    whole_pool_free(*model, pool, vocab, what);
+    ++checks;
+}
+
 int main() {
     try {
         // What a caller asks the fit for is what the scheduler reserves: a row a request and, where requests draft, a pass's draft rows, at most 64 and at most --draft-max a request, in each logits ring.
@@ -3355,6 +3411,9 @@ int main() {
         const Shape deep{32, 64, 128, 4, 2, 16, 64};
         processor_stage(served(deep), (uint32_t)deep.vocab, {20, 40}, {20, 300});
         prompt_beside_replies(served(kSplit), (uint32_t)kSplit.vocab);
+        failed_chunk(served(kSplit), (uint32_t)kSplit.vocab, 1, 0);
+        failed_chunk(served(kSplit), (uint32_t)kSplit.vocab, 2, 0);
+        failed_chunk(served(kSplit), (uint32_t)kSplit.vocab, 2, 2);
         reply_share(served(kSplit), (uint32_t)kSplit.vocab, 12.6);
         reply_share(served(kSplit), (uint32_t)kSplit.vocab, 150);
         reply_share(served(kSplit), (uint32_t)kSplit.vocab, 600);

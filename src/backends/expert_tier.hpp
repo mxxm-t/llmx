@@ -364,7 +364,7 @@ public:
         for (Slot& S : slot)
             if (S.layer == layer) unseat(S);
         for (size_t s = 0; s < cards.size() && s < L.list.size(); ++s)
-            if (Slot& S = slot[L.list[s]]; cards[s] < L.frame.size()) S.layer = layer, S.expert = cards[s], S.seated = true, L.since[cards[s]] = L.pulls;
+            if (Slot& S = slot[L.list[s]]; cards[s] < L.frame.size()) S.layer = layer, S.expert = cards[s], S.seated = true, S.came = Came::load, L.since[cards[s]] = L.pulls;
         for (uint32_t r = 0; r < kTurnRows; ++r) hear(L, r, false);
         start_over(L);
     }
@@ -750,6 +750,7 @@ public:
             const uint32_t e = pairs[2 * p] & 0xffffu, s = pairs[2 * p] >> 16;
             const bool need = pairs[2 * p + 1] != 0, stays = pairs[2 * p + 1] & kInSlot;
             uses[p] = {};
+            Came unkept, *came = &unkept;
             if (e >= L.frame.size()) continue;
             if (std::vector<Slot>& slot = pools_[L.pool].slots; s < slot.size()) {
                 // The slot a close's pull leaves goes empty.
@@ -757,7 +758,7 @@ public:
                 Slot& S = slot[s];
                 unseat(S);
                 if (backs && S.expert != kNoExpert) taken_.push_back({p, S.layer, S.expert});
-                S.layer = layer, S.expert = e;
+                S.layer = layer, S.expert = e, S.came = stays ? Came::slot : Came::file, came = &S.came;
                 if (S.wiped > wave.serial) S.expert = kNoExpert, S.passed = true;
                 if (S.moved > wave.serial) stays ? ++counts_.stayed_moved : (++L.moved_pulls, ++counts_.moved_pulls);
                 else S.seated = true, L.since[e] = L.pulls;
@@ -780,6 +781,7 @@ public:
                     continue;
                 }
                 ++F.pins, uses[p] = {at(f - 1), false, joined}, uses[p].waited = joined, ask(f - 1);
+                *came = joined ? Came::joined : F.ahead ? Came::guess : Came::frame;
                 counts_.hits += !joined;
                 counts_.ahead_joined += F.ahead && joined;
                 spend(F, true);
@@ -809,7 +811,7 @@ public:
             slot_[g] = {layer, e, 1, true, true, held};
             slot_[g].reply = reply;
             L.frame[e] = uint32_t(g + 1);
-            ++counts_.fills, uses[p] = {at(g), true}, ask(g);
+            ++counts_.fills, uses[p] = {at(g), true}, ask(g), *came = Came::fill;
         }
         double least = -1;
         for (const Gone& g : taken_) {
@@ -1573,6 +1575,22 @@ public:
         const uint32_t f = layers_.at(layer).frame.at(e);
         return f && !slot_[f - 1].filling ? at(f - 1) : nullptr;
     }
+    // Where the last pull into a pool's slot had its expert's bytes: none since the load, another slot, a frame in memory, one a guess read ahead, one whose read ahead it joined, one it filled from the file, or the file past the tier.
+    enum class Came : uint8_t { load, slot, frame, guess, joined, fill, file };
+    // That of `layer`'s expert `e` in its pool's slot `s`, or nothing where the tier's record has another expert there (tools/slot_check.hpp).
+    std::optional<Came> came(uint32_t layer, size_t s, uint32_t e) const {
+        std::lock_guard<std::mutex> lock(m_);
+        const std::vector<Slot>& slot = pools_[layers_.at(layer).pool].slots;
+        if (s >= slot.size() || slot[s].layer != layer || slot[s].expert != e) return std::nullopt;
+        return slot[s].came;
+    }
+    // Calls f(layer, expert, frame) for each frame whose expert is whole, with no pass under way, since it holds the tier's lock.
+    template <class F>
+    void each_frame(F&& f) const {
+        std::lock_guard<std::mutex> lock(m_);
+        for (size_t i = 0; i < slot_.size(); ++i)
+            if (slot_[i].used && !slot_[i].filling) f(slot_[i].layer, slot_[i].expert, (const uint8_t*)at(i));
+    }
     // A frame for `layer`'s expert `e` at the load, which the caller fills before any pass: inside the budget and taking no other expert's, else null.
     uint8_t* warm(uint32_t layer, uint32_t e) {
         std::lock_guard<std::mutex> lock(m_);
@@ -1696,6 +1714,7 @@ private:
         uint64_t moved = 0;  // the pool's serial at its last lend or return
         uint64_t wiped = 0;  // the pool's serial as it last went to a pass's rows (lend_room), before which no wave's expert is still there
         bool passed = false;  // such a wave took it since
+        Came came = Came::load;
     };
     struct Pool {
         std::vector<Slot> slots;

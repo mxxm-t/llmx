@@ -1882,6 +1882,7 @@ public:
         size_t offset, bytes, layer, slot, expert, stack;
         bool landed;
         std::function<void(uint8_t*)> from_file;   // reads the same bytes from the file
+        const backend::ExpertRing::Source* source; // the layer's shape, files and tier, during the call
     };
     size_t slot_devices() const { return devices_.size(); }
     // Calls `each` for every stack in the slots of device `d` whose experts are read from the file, with no pass under way; a layer with a slot for every expert is left out.
@@ -1900,7 +1901,7 @@ public:
                 const size_t e = (owner[s] & 0xffffu) - 1;
                 for (size_t i = 0; i < source.shape.stacks; ++i) {
                     const size_t n = source.shape.stride[i];
-                    each(SlotStack{&b, c.stack[i].dst, s * n, n, l, s, e, i, owner[s] != home[c.owner_at() + s], [&source, i, e, n](uint8_t* to) { backend::ExpertRing::copy_expert(source, i, e, 0, to, n); }});
+                    each(SlotStack{&b, c.stack[i].dst, s * n, n, l, s, e, i, owner[s] != home[c.owner_at() + s], [&source, i, e, n](uint8_t* to) { backend::ExpertRing::copy_expert(source, i, e, 0, to, n); }, &source});
                 }
             }
         }

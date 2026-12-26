@@ -20,6 +20,7 @@
 #include "core/nap.hpp"
 #include "format/file_reader.hpp"
 #include "format/read_queue.hpp"
+#include "cut_reads.hpp"
 
 namespace {
 
@@ -121,6 +122,30 @@ void reads_go_around(const format::FileReader& file, const std::vector<uint8_t>&
     for (auto& t : to) ids.push_back(q.submit(Queue::Class::prompt, file, 0, t.data(), t.size(), [](bool) {}));
     for (const Queue::Id id : ids) q.wait(id);
     require(q.link().peak() <= 8, "more pieces were read at once than a prompt's depth");
+}
+
+// Reads the system cuts short inside a granule, what they withhold spoiled: every byte is the file's by the time `done` runs, for reads in step with their pages and through a window (issue 2286).
+void cut_reads_land_whole(const std::string& path, const std::vector<uint8_t>& bytes, size_t granule) {
+    for (const bool direct : {false, true}) {
+        if (direct && !granule) continue;
+        format::FileReader file(path, direct);
+        CutReads cut(file);
+        const size_t page = core::page_size(), g = std::max(granule, page), len = 7 * g - 700;
+        require(bytes.size() > g + 4064 + len, "the fixture is too short for the cut reads");
+        core::HostPages mem(8 * g + 2 * page);
+        Queue q(2, 8, 4 * g, false);
+        for (const size_t from : {size_t(0), size_t(288), size_t(1312), size_t(3584), size_t(3808)})
+            for (const size_t to : {from % page, size_t(0), size_t(64), size_t(2784)})
+                for (int round = 0; round < 8; ++round) {
+                    std::memset(mem.data(), 0x5A, mem.size());
+                    bool good = false, whole = false;
+                    q.wait(q.submit(Queue::Class::demand, file, g + from, mem.data() + to, len, [&](bool ok) {
+                        good = ok, whole = std::equal(mem.data() + to, mem.data() + to + len, bytes.begin() + (std::ptrdiff_t)(g + from));
+                    }));
+                    require(good && whole, "a read cut short was published without its file's bytes, from " + std::to_string(from) + " past a granule to " + std::to_string(to) + " past a page" + (direct ? ", direct" : ""));
+                }
+        require(cut.cuts > 100, "the reads were not cut short");
+    }
 }
 
 // Memory the system reads no file into directly, as a device's mapped memory, still gets every byte: the refused pieces go through the thread's window and count as copied.
@@ -550,6 +575,7 @@ int main(int argc, char** argv) {
         const std::vector<uint8_t> wide = make_file(dir / "wide.bin", 16 * block);
         reads_go_around(format::FileReader((dir / "wide.bin").u8string()), wide, granule);
         refused_memory_reads_through_the_window((dir / "wide.bin").u8string(), wide, granule);
+        cut_reads_land_whole((dir / "wide.bin").u8string(), wide, granule);
         pull_never_waits_for_a_prompt(file);
         pull_never_waits_for_a_guess(file);
         classes_order_pieces(file);

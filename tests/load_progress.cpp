@@ -6,6 +6,7 @@
 #include <fstream>
 #include <functional>
 #include <iostream>
+#include <mutex>
 #include <numeric>
 #include <optional>
 #include <sstream>
@@ -14,6 +15,7 @@
 #include "format/gguf.hpp"
 #include "inference/load.hpp"
 #include "loading_backend.hpp"
+#include "cut_reads.hpp"
 #include "slot_check.hpp"
 #include "tiny_qwen.hpp"
 
@@ -136,6 +138,8 @@ std::vector<infer::LoadMode> load_modes(const std::string& path, const std::stri
                 "a direct load was not refused, naming its file, where direct reads are not taken");
         return {infer::LoadMode::automatic, infer::LoadMode::mapped};
     }
+    static std::once_flag said;
+    std::call_once(said, [] { std::cout << "load progress: the direct mode reads around the file cache here\n"; });
     return {infer::LoadMode::automatic, infer::LoadMode::mapped, infer::LoadMode::direct};
 }
 
@@ -1160,6 +1164,7 @@ void made_experts_checks(const std::string& path) {
         std::optional<size_t> memory_available() const override { return size_t(1) << 28; }
         size_t memory_kept(size_t) const override { return 0; }
     };
+    CutReads cut;
     for (const infer::LoadMode mode : {infer::LoadMode::automatic, infer::LoadMode::mapped})
         for (const bool made : {false, true}) {
             auto loaded = std::make_unique<infer::LoadedModel>();
@@ -1182,7 +1187,12 @@ void made_experts_checks(const std::string& path) {
             request.ubatch = 2;
             request.cpu_moe = -1;
             request.expert_cache = layers * cap * expert;
+            // Every reader the load opens has its reads cut short, what they withhold spoiled, and the check after it reads whole.
+            const uint64_t cuts_before = cut.cuts;
+            cut.on = true;
             loaded = infer::detail::load_weights(std::move(loaded), std::move(weights), {std::make_shared<RoomyDevice>()}, request, options, {}, mode, false);
+            cut.on = false;
+            require(made || mode == infer::LoadMode::mapped || cut.cuts != cuts_before, "no read of a load was cut short");
             const bool lends = loaded->plan.find("in expert slots of 1 devices") != std::string::npos;
             require(loaded->plan.find("held rows: ") != std::string::npos, ("a load beside an expert cache holds no rows:\n" + loaded->plan).c_str());
             require(lends == !made, ((made ? "experts made at the load are lent for:\n" : "experts read from their file lend no slots:\n") + loaded->plan).c_str());
@@ -1205,6 +1215,30 @@ void made_experts_checks(const std::string& path) {
                 require(changed.wrong == 1 && changed.compared() == first.compared() && said.str().find("slot " + std::to_string(at.slot) + " expert " + std::to_string(at.expert) + " stack 1 (loaded): 1 of ") != std::string::npos,
                         ("one changed byte in a slot is not found and named:\n" + said.str()).c_str());
                 at.device->write(*at.buffer, at.offset + 5, &byte, 1);
+                // Bytes of another expert in the slot are named with their place in the file.
+                std::vector<uint8_t> own(at.bytes), planted(at.bytes);
+                at.device->read(*at.buffer, at.offset, own.data(), own.size());
+                planted = own;
+                for (size_t k = 64; k < 96; ++k) planted[k] = uint8_t(own[k + 4] ^ (k & 1 ? 0 : 0x5a));
+                at.device->write(*at.buffer, at.offset, planted.data(), planted.size());
+                said.str("");
+                require(slot_check::run(*loaded->model, loaded->file.files, table, said).wrong == 1, "planted bytes in a slot are not found");
+                for (const char* const part : {"wrong ranges: [64, ", "modulo 512 ", "reads cut short in this process: ", " 64 slot ", " 64 file ", "wrong bytes lie 0 times in the layer's experts in the file"})
+                    require(said.str().find(part) != std::string::npos, (std::string("a wrong slot's report lacks \"") + part + "\":\n" + said.str()).c_str());
+                std::copy(own.begin() + 4, own.begin() + 68, planted.begin() + 64);
+                std::copy(own.begin(), own.begin() + 64, planted.begin());
+                std::copy(own.begin() + 128, own.end(), planted.begin() + 128);
+                at.device->write(*at.buffer, at.offset, planted.data(), planted.size());
+                said.str("");
+                require(slot_check::run(*loaded->model, loaded->file.files, table, said).wrong == 1 && said.str().find("wrong bytes are also at file expert ") != std::string::npos, ("bytes of another place of the file are not named:\n" + said.str()).c_str());
+                // A read of the whole layer that fails leaves the rest of the report.
+                said.str("");
+                cut.most = at.bytes;
+                const size_t still = slot_check::run(*loaded->model, loaded->file.files, table, said).wrong;
+                cut.most = SIZE_MAX;
+                for (const char* const part : {"wrong ranges: [", " slot ", "is not looked through from byte 0 on, since a read of the file failed: it ended early", "times in the tier"})
+                    require(still == 1 && said.str().find(part) != std::string::npos, (std::string("a wrong slot's report beside a failed read lacks \"") + part + "\":\n" + said.str()).c_str());
+                at.device->write(*at.buffer, at.offset, own.data(), own.size());
                 std::filesystem::last_write_time(std::filesystem::u8path(path), std::filesystem::last_write_time(std::filesystem::u8path(path)) + std::chrono::seconds(2));
                 bool refused = false;
                 try { slot_check::run(*loaded->model, loaded->file.files, table, said); } catch (const std::runtime_error&) { refused = true; }

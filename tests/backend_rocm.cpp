@@ -4692,16 +4692,64 @@ void copies_behind(Backend& g) {
     const uint32_t which = 0;
     uint8_t* const host = frame + kBytes;
     std::vector<double> back;
-    bool came = true;
+    bool came = true, same = true;
     for (uint64_t r = 1; r <= 30 && came; ++r) {
         std::memset(host, 0, kBytes);
         const auto t0 = Clock::now();
         came = g.queue_expert_slots(slots, &which, &host, shapes, 1, filled) && g.ticket_expert_slots(*words, 8, r);
         while (came && word(8) != r) came = since(t0) < 5e6;
         back.push_back(since(t0));
-        came = came && !std::memcmp(host, frame, kBytes);
+        same = same && !std::memcmp(host, frame, kBytes);
     }
-    require(came, "copies behind: a slot's copy back was refused, did not come or brought other bytes");
+    require(came, "copies behind: a slot's copy back was refused or did not come");
+    require(same, "copies behind: a slot's copy back brought other bytes");
+    // Slots a kernel wrote last, small enough to lie whole in the device's cache, which an engine reads and writes past (issue 2286).
+    // Behind the kernel's ticket slot 0 comes back with the kernel's values, and slot 1 keeps the bytes a landing brings when the cache is written back after it; 100 rounds behind an older ticket tell whether this device shows the difference.
+    constexpr size_t kInCache = 256 * 1024, kFloats = kInCache / sizeof(float), kEarly = 100, kRounds = 5000;
+    backend::ExpertSlots two;
+    two.slots = 2, two.stack[0].dst = to.get(), two.stack[0].stride = kInCache;
+    const backend::ExpertShape in_cache = two.shape();
+    const backend::ExpertShape* const both[2] = {&in_cache, &in_cache};
+    const uint32_t from[2] = {0, 1};
+    uint8_t* const ends[2] = {host, host + kInCache};
+    std::vector<float> fill(2 * kFloats, 1.0f);
+    const BufferPtr ones = g.alloc(2 * kInCache);
+    g.write(*ones, 0, fill.data(), 2 * kInCache);
+    std::fill(fill.begin(), fill.end(), 0.0f);
+    g.write(*to, 0, fill.data(), 2 * kInCache);
+    Ticket last = g.submit();
+    g.wait(last);
+    size_t wrong[2][2] = {}, rounds = 0;
+    came = true;
+    const auto until = [&](size_t at) {
+        const auto t0 = Clock::now();
+        while (came && word(at) != v) came = since(t0) < 5e6;
+    };
+    for (uint64_t r = 1; r <= kEarly + kRounds && came; ++r) {
+        const bool early = r <= kEarly;
+        const Ticket old = last;
+        g.add({to.get(), 0}, {ones.get(), 0}, 2 * kFloats);
+        if (early) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        else last = g.submit();
+        while (!early && !g.done(last)) {}
+        const uint8_t* const lands = frame + 4096 * (r % 64);
+        const Backend::Piece piece{lands, to.get(), kInCache, kInCache, pin};
+        ++v;
+        came = g.queue_expert_slots(two, from, ends, both, 1, early ? old : last) && g.ticket_expert_slots(*words, 8, v) && g.land(&piece, 1, early ? old : last, *words, 0, v);
+        until(8), until(0);
+        const float* const got = (const float*)host;
+        wrong[early][0] += std::any_of(got, got + kFloats, [&](float x) { return x != float(r); });
+        // The next submission writes the cache back, and the copy back then reads what memory holds.
+        g.add({stage.get(), 0}, {stage.get(), 0}, 16);
+        last = g.submit(), g.wait(last), ++v;
+        came = came && g.queue_expert_slots(two, from + 1, ends + 1, both, 1, last) && g.ticket_expert_slots(*words, 8, v);
+        until(8);
+        wrong[early][1] += std::memcmp(host + kInCache, lands, kInCache) != 0;
+        rounds += came && !early;
+    }
+    std::printf("backend-rocm: slots in the device's cache: behind their ticket %zu of %zu copied back and %zu landed wrong, before it %zu and %zu of %zu\n", wrong[0][0], rounds, wrong[0][1], wrong[1][0], wrong[1][1], kEarly);
+    require(came, "copies behind: a copy of a slot in the device's cache was refused or did not come");
+    require(!wrong[0][0] && !wrong[0][1], "copies behind: the ticket of the kernel that wrote a slot does not prove its bytes in memory");
     g.wait_expert_slots();
     const auto lands = g.take_kernel_paths().lands;
     const auto rate = [&](const std::vector<double>& us) { return double(kBytes) / 1e3 / median(us); };

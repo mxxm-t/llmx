@@ -9,6 +9,7 @@
 #include <fstream>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <ostream>
 #include <sstream>
 #include <stdexcept>
@@ -39,6 +40,95 @@ inline uint64_t hash(const uint8_t* p, size_t n) {
     for (; i < n; ++i) h = mix(h ^ p[i]);
     for (const uint64_t v : lane) h = mix(h ^ v);
     return h;
+}
+
+// The wrong stacks of one check whose bytes are printed and looked for, since a layer's stacks and the tier are read whole for each.
+constexpr size_t kDescribed = 4;
+
+// Calls found(position) wherever `needle` lies in `hay`.
+template <class F> void each_match(const uint8_t* hay, size_t n, const uint8_t* needle, size_t m, F&& found) {
+    if (m > n) return;
+    for (const uint8_t *p = hay, *end = hay + (n - m) + 1; p < end && (p = (const uint8_t*)std::memchr(p, needle[0], size_t(end - p))); ++p)
+        if (!std::memcmp(p, needle, m)) found(size_t(p - hay));
+}
+
+// What tells the source of a wrong stack's bytes `got`: their place in the file, the way the slot was last filled, the tier's own copy, both sides' bytes, and where else the wrong ones lie (docs/TESTS.md, model-logits).
+inline std::string describe(const infer::Model::SlotStack& s, const std::vector<uint8_t>& got, const std::vector<uint8_t>& want, size_t first, size_t last) {
+    using Tier = backend::ExpertTier;
+    static constexpr const char* kCame[] = {"the load", "another slot", "a frame in memory", "a frame read on a guess", "a read ahead it joined", "a frame filled from the file", "the file past the tier"};
+    const backend::ExpertRing::Source& src = *s.source;
+    std::ostringstream out;
+    const std::string line = "slot-check:   ";
+    uint64_t at = 0;
+    src.shape.runs(s.stack, first, 1, [&](size_t from, size_t, size_t) { at = src.file_at[s.stack] + s.expert * src.shape.part[s.stack].whole + from; });
+    out << line << "file " << src.file[s.stack]->path() << " offset " << at << ", modulo 512 " << at % 512 << ", 4096 " << at % 4096 << ", 1 MiB " << at % (size_t(1) << 20) << "\n";
+    const std::optional<Tier::Came> came = src.tier ? src.tier->came(src.tier_layer, s.slot, uint32_t(s.expert)) : std::nullopt;
+    const uint8_t* const frame = src.tier ? src.tier->holds(src.tier_layer, uint32_t(s.expert)) : nullptr;
+    out << line << "last filled from " << (came ? kCame[size_t(*came)] : "a place not recorded") << "; the tier's frame: " << (!frame ? "none" : std::memcmp(frame + src.shape.at[s.stack], want.data(), s.bytes) ? "wrong" : "right")
+        << "; reads cut short in this process: " << format::FileReader::cut_reads() << "\n";
+    out << line << "wrong ranges:";
+    size_t ranges = 0;
+    for (size_t i = first; i <= last; ++i) {
+        if (got[i] == want[i]) continue;
+        size_t end = i + 1;
+        for (size_t k = end; k <= last && k < end + 16; ++k)
+            if (got[k] != want[k]) end = k + 1;
+        if (++ranges <= 16) out << " [" << i << ", " << end << ")";
+        i = end;
+    }
+    out << (ranges > 16 ? " and " + std::to_string(ranges - 16) + " more" : "") << "\n";
+    const size_t from = (first > 256 ? first - 256 : 0) / 32 * 32, to = std::min(s.bytes, last + 257);
+    const auto hex = [&](const std::vector<uint8_t>& b, size_t i) {
+        for (size_t k = i; k < std::min(i + 32, to); ++k) out << "0123456789abcdef"[b[k] >> 4] << "0123456789abcdef"[b[k] & 15];
+        out << "\n";
+    };
+    for (size_t i = from; i < to; i += 32) {
+        // Of a long range its two ends.
+        if (to - from > 2048 && i >= from + 1024 && i + 1024 < to) continue;
+        out << line << i << " slot ", hex(got, i);
+        if (std::memcmp(got.data() + i, want.data() + i, std::min(size_t(32), to - i))) out << line << i << " file ", hex(want, i);
+    }
+    const uint8_t* const needle = got.data() + first;
+    const size_t m = std::min(last + 1 - first, size_t(256));
+    if (std::all_of(needle, needle + m, [&](uint8_t b) { return b == needle[0]; })) {
+        out << line << "the first " << m << " wrong bytes are all " << int(needle[0]) << "\n";
+        return out.str();
+    }
+    if (m < 8) {
+        out << line << "too few wrong bytes to look for\n";
+        return out.str();
+    }
+    size_t files = 0, frames = 0;
+    const auto found = [&](size_t& n, const std::string& where) {
+        if (++n <= 8) out << line << "the first " << m << " wrong bytes are also at " << where << "\n";
+    };
+    std::vector<uint8_t> window;
+    for (size_t i = 0; i < src.shape.stacks; ++i) {
+        if (!src.shape.stride[i]) continue;
+        const size_t whole = src.shape.part[i].whole, all = src.slots->n_expert * whole, piece = size_t(4) << 20;
+        for (size_t pos = 0; pos < all; pos += piece) {
+            window.resize(std::min(piece + m - 1, all - pos));
+            // The slot is wrong whatever this read gives, so its report goes on without the stack's rest.
+            size_t came_in = 0;
+            std::string why = "it ended early";
+            try {
+                came_in = src.file[i]->read(src.file_at[i] + pos, window.data(), window.size());
+            } catch (const std::exception& e) {
+                why = e.what();
+            }
+            if (came_in != window.size()) {
+                out << line << "stack " << i << " is not looked through from byte " << pos << " on, since a read of the file failed: " << why << "\n";
+                break;
+            }
+            each_match(window.data(), window.size(), needle, m, [&](size_t k) { found(files, "file expert " + std::to_string((pos + k) / whole) + " stack " + std::to_string(i) + " byte " + std::to_string((pos + k) % whole)); });
+        }
+    }
+    if (src.tier)
+        src.tier->each_frame([&](uint32_t l, uint32_t e, const uint8_t* f) {
+            each_match(f, src.tier->frame(), needle, m, [&](size_t k) { found(frames, "tier layer " + std::to_string(l) + " expert " + std::to_string(e) + " frame byte " + std::to_string(k)); });
+        });
+    out << line << "the first " << m << " wrong bytes lie " << files << " times in the layer's experts in the file and " << frames << " times in the tier\n";
+    return out.str();
 }
 
 // Compares every expert in a device slot of `model` with the files it was read from, a thread a device, and prints each difference to `out`.
@@ -91,12 +181,15 @@ inline Counts run(const infer::Model& model, const std::vector<std::string>& fil
                     lock.lock();
                     known[key] = filed;
                     if (same) return;
-                    ++n.wrong;
+                    const bool full = ++n.wrong <= kDescribed;
+                    lock.unlock();
                     size_t first = s.bytes, last = 0, bytes = 0;
                     for (size_t i = 0; i < s.bytes; ++i)
                         if (got[i] != want[i]) first = std::min(first, i), last = i, ++bytes;
+                    const std::string more = full ? describe(s, got, want, first, last) : std::string();
+                    lock.lock();
                     out << "slot-check: WRONG device " << d << " layer " << s.layer << " slot " << s.slot << " expert " << s.expert << " stack " << s.stack << (s.landed ? " (landed)" : " (loaded)") << ": " << bytes << " of " << s.bytes
-                        << " bytes, " << first << " to " << last << "; read again: " << (second ? "right" : "wrong") << ", " << (third ? "right" : "wrong") << "\n";
+                        << " bytes, " << first << " to " << last << "; read again: " << (second ? "right" : "wrong") << ", " << (third ? "right" : "wrong") << "\n" << more;
                 });
             } catch (...) {
                 std::lock_guard<std::mutex> lock(mu);

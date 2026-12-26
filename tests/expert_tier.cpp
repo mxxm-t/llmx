@@ -34,6 +34,7 @@
 #include "backends/expert_tier.hpp"
 #include "core/job_threads.hpp"
 #include "format/file_reader.hpp"
+#include "cut_reads.hpp"
 
 // Whether this thread's allocations fail, for the calls that must end a pass with no memory left.
 thread_local bool no_memory = false;
@@ -5263,6 +5264,233 @@ void route_head_two_passes(const Fixture& f) {
     }
 }
 
+// A device whose copies back land late: each reads its slot only when its wave lands, and its frame is spoiled until then.
+struct LateDevice final : backend::CpuBackend {
+    struct Back {
+        uint32_t slot;
+        uint8_t* to;
+    };
+    std::vector<uint8_t> slots[3];
+    std::vector<Back> asked;  // the last wave's
+    std::shared_ptr<void> pin_frame(void* memory, size_t) override {
+        return std::shared_ptr<void>(memory, [](void*) {});
+    }
+    bool queue_expert_slots(const backend::ExpertSlots&, const uint32_t* from, uint8_t* const* dst, const backend::ExpertShape* const*, size_t n, backend::Ticket) override {
+        for (size_t p = 0; p < n; ++p) std::memset(dst[p], 0xC3, backend::ExpertShape(kStride).end), asked.push_back({from[p], dst[p]});
+        return true;
+    }
+};
+
+// Random waves of two layers that lend each other slots of one pool, up to three open at once, whose copies back land late and in order (issue 2286).
+// Every pull, every frame the tier gives out and every slot is compared whole with the file, so a frame given out before its copy landed, or a copy under another expert's name, fails.
+void late_copies_back_hold_the_file(const Fixture& f) {
+    constexpr uint32_t kSlots = 10, kNone = ~0u;
+    const backend::ExpertShape shape(kStride);
+    uint32_t x = 20261227;
+    const auto next = [&x] { return x = x * 1664525u + 1013904223u, x >> 8; };
+    Tier t(shape.end, 2 * kExperts, 0, [] { return std::optional<size_t>(9 * frame()); }, reads());
+    const std::vector<double> even(kExperts, 1.0);
+    t.add_layer(kExperts, 5, shape, {}, of_rows(even), 0, {0, 1, 2, 3, 4}), t.add_layer(kExperts, 5, shape, {}, of_rows(even), 0, {5, 6, 7, 8, 9});
+    LateDevice dev;
+    require(place(t, dev), "the late device registers no frames");
+    for (int i = 0; i < 3; ++i) dev.slots[i].resize(kSlots * kStride[i]);
+    const auto right = [&](const uint8_t* p, uint32_t l, uint32_t e, int i) { return !std::memcmp(p, f.bytes.data() + f.at(int(l), i) + e * kStride[i], kStride[i]); };
+    struct Fill {
+        uint32_t slot, layer, expert;
+    };
+    struct Open {
+        std::unique_ptr<Reader> r;
+        std::vector<LateDevice::Back> backs;
+        std::vector<Fill> fills;
+    };
+    std::deque<Open> open;
+    std::vector<Fill> in(kSlots, Fill{kNone, 0, 0});  // what each slot holds on the device
+    const backend::ExpertSlots none;
+    std::vector<uint8_t> backed(2 * kExperts, 0);     // the experts whose frame a copy back filled
+    uint64_t landed = 0, beside = 0, again = 0, moved = 0, pass = 0;
+    const auto frames_right = [&] {
+        for (uint32_t l = 0; l < 2; ++l)
+            for (uint32_t e = 0; e < kExperts; ++e)
+                if (const uint8_t* const at = t.holds(l, e))
+                    for (int i = 0; i < 3; ++i) require(right(at + shape.at[i], l, e, i), "a frame was given out without its expert's bytes, with " + std::to_string(open.size()) + " waves open");
+    };
+    const auto land = [&] {
+        Open& o = open.front();
+        for (const LateDevice::Back& b : o.backs)
+            for (int i = 0; i < 3; ++i) std::memcpy(b.to + shape.at[i], dev.slots[i].data() + b.slot * kStride[i], kStride[i]);
+        for (const LateDevice::Back& b : o.backs) backed[in[b.slot].layer * kExperts + in[b.slot].expert] = 1;
+        for (size_t p = 0; p < o.fills.size(); ++p) {
+            for (int i = 0; i < 3; ++i) std::memcpy(dev.slots[i].data() + o.fills[p].slot * kStride[i], o.r->ring[i].data() + p * kStride[i], kStride[i]);
+            in[o.fills[p].slot] = o.fills[p];
+        }
+        landed += o.backs.size(), beside += open.size() > 1 ? o.backs.size() : 0;
+        o.r->held.release();
+        open.pop_front();
+        frames_right();
+    };
+    const auto wave = [&](uint32_t l) {
+        Open o{std::make_unique<Reader>(f, &t), {}, {}};
+        std::vector<uint32_t> pairs;
+        const std::vector<uint32_t> list = t.list(l);
+        for (size_t p = 0, n = 1 + next() % 2; p < n; ++p) {
+            const uint32_t s = list[next() % list.size()], e = next() % kExperts;
+            const auto taken = [&](const Fill& q) { return q.slot == s || (q.layer == l && q.expert == e); };
+            // A slot or an expert of a wave still open is no later wave's to take, as on the device.
+            if (t.seated(l, e) || std::any_of(o.fills.begin(), o.fills.end(), taken) || std::any_of(open.begin(), open.end(), [&](const Open& w) { return std::any_of(w.fills.begin(), w.fills.end(), taken); })) continue;
+            o.fills.push_back({s, l, e}), pairs.push_back(s << 16 | e), pairs.push_back(1);
+            again += backed[l * kExperts + e] && t.holds(l, e), moved += in[s].slot != kNone && in[s].layer != l;
+        }
+        if (o.fills.empty()) return;
+        for (const Fill& q : o.fills)
+            if (!t.holds(l, q.expert)) backed[l * kExperts + q.expert] = 0;
+        t.tick(Tier::kPick), t.pick(l, pairs.data(), o.fills.size());
+        Ring::Source s = o.r->source(int(l), true, l);
+        s.shape = shape, s.back = &dev, s.slots = &none, s.serial = t.serial(l);
+        uint8_t* const to[3] = {o.r->ring[0].data(), o.r->ring[1].data(), o.r->ring[2].data()};
+        dev.asked.clear();
+        copy_wave(s, pairs.data(), o.fills.size(), to, 0, o.r->pool, o.r->held, o.r->paths);
+        for (size_t p = 0; p < o.fills.size(); ++p)
+            for (int i = 0; i < 3; ++i) require(right(to[i] + p * kStride[i], l, o.fills[p].expert, i), "a pull beside a late copy back brought other bytes");
+        o.backs = dev.asked;
+        open.push_back(std::move(o));
+        frames_right();
+    };
+    for (int step = 0; step < 3000; ++step) {
+        if (const uint32_t l = next() % 2; next() % 8 == 0 && !t.lend_to(++pass, l, 2, 2).empty()) {
+            for (int w = 0; w < 3; ++w) wave(next() % 4 ? l : 1 - l);
+            t.give_back(pass, l);
+        } else wave(l);
+        while (open.size() > next() % 4) land();
+    }
+    while (!open.empty()) land();
+    for (const Fill& q : in)
+        for (int i = 0; q.slot != kNone && i < 3; ++i) require(right(dev.slots[i].data() + q.slot * kStride[i], q.layer, q.expert, i), "a slot does not hold its expert's bytes");
+    require(landed > 100 && beside > 50 && again > 20 && moved > 20, "the late copies back did not take every path: " + std::to_string(landed) + " landed, " + std::to_string(beside) + " beside an open wave, " + std::to_string(again) + " pulls of their frames, " + std::to_string(moved) + " pulls into another layer's slot");
+    std::cout << "expert tier: " << landed << " late copies back, " << beside << " of them beside an open wave, " << again << " pulls from their frames, " << moved << " pulls into another layer's slot\n";
+}
+
+// Random waves of three layers in two pools over few frames, of replies and of held prompts whose stream reads ahead, with lends and returns between them and every read cut short (issue 2498).
+// A device model copies each pull's bytes where its entry word says, at once or, from a frame, as late as the frame is released, and every byte of each slot is compared with the file as it lands and as a later wave reads it.
+void random_slots_hold_the_file(const std::filesystem::path& dir) {
+    constexpr size_t kLayers = 3, kOf = 12, kSlots = 5, kStart = 1312, stride[3] = {12288, 8192, 20480};
+    constexpr size_t kLayer = kOf * (stride[0] + stride[1] + stride[2]);
+    std::vector<uint8_t> bytes(kStart + kLayers * kLayer + 700);
+    uint32_t x = 20261226;
+    const auto next = [&x] { return x = x * 1664525u + 1013904223u, x >> 8; };
+    for (uint8_t& b : bytes) b = uint8_t(next());
+    const std::filesystem::path path = dir / "random-experts.bin";
+    write_file(path, bytes);
+    const auto at = [&](size_t l, int i) { return kStart + l * kLayer + kOf * (i > 0 ? stride[0] : 0) + kOf * (i > 1 ? stride[1] : 0); };
+    std::unique_ptr<format::FileReader> file;
+    try {
+        file = std::make_unique<format::FileReader>(path.u8string(), true);
+    } catch (const format::DirectUnavailable&) {
+        file = std::make_unique<format::FileReader>(path.u8string());
+    }
+    CutReads cut(*file);
+    const size_t phase[3] = {kStart, kStart, kStart};
+    const backend::ExpertShape shape(stride, {}, 0, phase);
+    format::ReadQueue queue(4, 8, 2 * std::max(file->granule(), core::page_size()), false);
+    const size_t most = 9 * Tier::whole_pages(shape.end);
+    core::JobThreads pool{3};
+    uint64_t in_frame = 0, in_ring = 0, late = 0;
+    const auto right = [&](const uint8_t* p, uint32_t l, uint32_t e, int i) { return !std::memcmp(p, bytes.data() + at(l, i) + e * stride[i], stride[i]); };
+    for (const bool in_place : {false, true}) {
+        Tier tier{shape.end, kLayers * kOf, 0, [most] { return std::optional<size_t>(most); }, queue};
+        const format::FileReader* const files[3] = {file.get(), file.get(), file.get()};
+        for (uint32_t l = 0; l < kLayers; ++l) {
+            tier.add_layer(kOf, kSlots, shape, {}, {}, l == 2 ? 0 : ~size_t(0));
+            const uint64_t from[3] = {at(l, 0), at(l, 1), at(l, 2)};
+            tier.source(l, files, from);
+        }
+        struct Reading {
+            uint8_t* frame;
+            uint32_t layer, expert;
+        };
+        std::vector<Reading> reading;  // the frames a device still reads
+        const auto land = [&](size_t left) {
+            while (reading.size() > left) {
+                const Reading r = reading[next() % reading.size()];
+                for (int i = 0; i < 3; ++i) require(right(r.frame + shape.at[i], r.layer, r.expert, i), "a frame lost its expert's bytes while a device read it");
+                reading.erase(std::find_if(reading.begin(), reading.end(), [&](const Reading& o) { return o.frame == r.frame && o.layer == r.layer && o.expert == r.expert; }));
+                tier.release(&r.frame, 1), ++late;
+            }
+        };
+        std::vector<uint8_t> ring[3];
+        for (int i = 0; i < 3; ++i) ring[i].resize(4 * stride[i]);
+        uint8_t* const to[3] = {ring[0].data(), ring[1].data(), ring[2].data()};
+        uint64_t pass = 0;
+        const auto wave = [&](uint32_t l, uint64_t held, bool last) {
+            Ring::Source s{};
+            s.shape = shape, s.tier = &tier, s.tier_layer = l, s.pass = held, s.held = held != 0, s.close = last, s.one_row = s.reply = !held, s.serial = tier.serial(l);
+            s.place = in_place && tier.registrar(typeid(int), [](void*, size_t) { return std::make_shared<int>(0); });
+            for (int i = 0; i < 3; ++i) s.file[i] = file.get(), s.file_at[i] = at(l, i);
+            std::vector<uint32_t> pairs, experts;
+            for (size_t p = 0, n = 1 + next() % 4; p < n; ++p) {
+                const uint32_t e = next() % kOf;
+                if (std::find(experts.begin(), experts.end(), e) != experts.end()) continue;
+                experts.push_back(e), pairs.push_back(uint32_t(experts.size() - 1) << 16 | e), pairs.push_back(held ? 0u : 1u);
+            }
+            for (int i = 0; i < 3; ++i) std::memset(ring[i].data(), 0x5A, ring[i].size());
+            Ring::Held kept;
+            Ring::Paths paths;
+            copy_wave(s, pairs.data(), experts.size(), to, 0, pool, kept, paths);
+            for (size_t p = 0; p < experts.size(); ++p) {
+                const uint32_t word = pairs[2 * p + 1];
+                const bool frame = (word & Ring::kInFrame) != 0;
+                uint8_t* const f = frame ? tier.at(word & ~Ring::kInFrame) : nullptr;
+                for (int i = 0; i < 3; ++i) require(right(frame ? f + shape.at[i] : to[i] + word * stride[i], l, experts[p], i), "a wave's pull was published without its expert's bytes");
+                const auto came = tier.came(l, p, experts[p]);
+                require(came && *came != Tier::Came::load && *came != Tier::Came::slot, "the tier does not say where a pull's bytes came from");
+                if (frame) reading.push_back({f, l, experts[p]}), ++in_frame;
+                else ++in_ring;
+            }
+            kept.frames.clear();
+        };
+        for (int step = 0; step < 400; ++step) {
+            if (next() % 3) {
+                wave(next() % kLayers, 0, false);
+            } else {
+                tier.begin_pass(++pass, true);
+                tier.expect(pass);
+                std::vector<uint32_t> lent;
+                for (uint32_t l = 0; l < kLayers; ++l) {
+                    if (next() % 2 && !tier.lend_to(pass, l, 2, 1).empty()) lent.push_back(l);
+                    for (size_t w = 0, n = 1 + next() % 3; w < n; ++w) wave(l, pass, w + 1 == n);
+                    tier.close(pass, l);
+                    if (next() % 4 == 0) wave(next() % kLayers, 0, false);
+                    land(3);
+                }
+                for (const uint32_t l : lent) tier.give_back(pass, l);
+                tier.end_pass(pass);
+            }
+            land(next() % 4);
+        }
+        land(0);
+        // What stayed in the tier is whole too.
+        for (uint32_t l = 0; l < kLayers; ++l)
+            for (uint32_t e = 0; e < kOf; ++e)
+                if (const uint8_t* const f = tier.holds(l, e))
+                    for (int i = 0; i < 3; ++i) require(right(f + shape.at[i], l, e, i), "a frame of the tier does not hold its expert's bytes");
+    }
+    require(cut.cuts > 1000 && in_ring && in_frame && late, "the random waves did not take every path: " + std::to_string(cut.cuts) + " cuts, " + std::to_string(in_ring) + " pulls from the ring, " + std::to_string(in_frame) + " in frames, " + std::to_string(late) + " released late");
+    // The pull with no tier, from the host's own reads.
+    format::FileReader plain(path.u8string());
+    CutReads some(plain);
+    Ring::Source s{};
+    s.shape = shape;
+    for (int i = 0; i < 3; ++i) s.file[i] = &plain, s.file_at[i] = at(1, i);
+    std::vector<uint8_t> got(stride[2]);
+    for (int round = 0; round < 8; ++round)
+        for (int i = 0; i < 3; ++i)
+            for (size_t e = 0; e < kOf; ++e) {
+                Ring::copy_expert(s, size_t(i), e, 0, got.data(), stride[i]);
+                require(right(got.data(), 1, uint32_t(e), i), "an expert read in cut pieces is not its file's bytes");
+            }
+    require(some.cuts > 100, "copy_expert's reads were not cut short");
+    std::cout << "expert tier: random waves read " << (file->direct() ? "around the file cache on a granule of " + std::to_string(file->granule()) + " bytes" : "through the file cache") << "\n";
+}
+
 // A group's members' shares of one expert (backend::ExpertShape): a down matrix cut by columns and a gate and an up cut by rows, at widths 1, 2 and 4, against the bytes picked one by one.
 void shares_cover_an_expert() {
     using backend::ExpertShape;
@@ -6227,6 +6455,7 @@ int main(int argc, char** argv) {
         std::filesystem::create_directories(dir);
         const Fixture f = make_file(dir);
         shares_cover_an_expert();
+        random_slots_hold_the_file(dir);
         reuse_reads_no_file(f);
         hot_outranks_cold(f);
         need_counts_every_pick();
@@ -6309,6 +6538,7 @@ int main(int argc, char** argv) {
         open_layer_spares_layers_ahead(f);
         close_keeps_needed_experts(f);
         close_copies_needed_experts(f);
+        late_copies_back_hold_the_file(f);
         close_beside_others(f);
         close_leaves_experts(f);
         room_names_nothing(f);

@@ -224,6 +224,14 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Done:** the reader keeps the error of the first wave it fails, and the fault tells a failed read, a wait that ended too early and too many picks apart; `moe::check_pool_fault` holds the first and `gpu-core` all three texts. The server writes the text to stderr and answers a client with its fixed message (`failure_json`), so the file's path stays on the host.
 - **Left:** the landing gates; `backend-vulkan --routing` and `backend-rocm step` pass on an MI50. The Vulkan wait's 2 s bound itself is the next change of issue 2880.
 
+### Wrong bytes in an expert slot (2026-12-26, branch fix/slot-check-origin on main f4275474b, issues 2286 and 2498)
+
+- **Goal:** find why a slot once held 224 bytes that are not its expert's, and repair it.
+- **Done:** the slot check of `llmx-model-logits` prints what tells the source of wrong bytes, and `file-reader`, `read-queue`, `load-progress` and `expert-tier` read with system reads cut short whose withheld bytes are spoiled ([TESTS](TESTS.md)).
+  `expert-tier` also has copies back that land late, and `backend-rocm` holds a copy back to the ticket of the kernel that wrote its slot.
+- **Left:** the cause.
+- **Gotchas:** a read the system cuts short has already written what it withholds, so a test that only clips the count passes without the retry.
+
 ### Expert places while replies run (2026-12-24, landed with land-20261225, PR 2474)
 
 - **Goal:** the memory a wide prompt pass needs holds experts while no such pass runs, so replies read fewer experts from disk.

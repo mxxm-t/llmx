@@ -2,6 +2,7 @@
 // A file read at given offsets into the caller's memory, by several threads at once, through the file cache or around it (docs/src/format-file_reader.md).
 // The loader streams weights through it in large reads in file order, where a mapping would fault them in a page at a time.
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -174,8 +175,12 @@ public:
     static constexpr int kShortReads = 4;
     // Test hook: called before each system read with its offset and length; a nonzero return is taken as that read's system error and nothing is read.
     std::function<unsigned long(uint64_t offset, size_t bytes)> fault;
-    // Test hook: the most bytes a system read of `bytes` at `offset` gives, as one the system cut short.
-    std::function<size_t(uint64_t offset, size_t bytes)> gives;
+    // Test hook: the `gives` of every reader opened while it is set, for the readers a load opens itself.
+    static inline std::function<size_t(uint64_t offset, uint8_t* dst, size_t bytes)> gives_next;
+    // Test hook: the most bytes a system read of `bytes` at `offset` into `dst` gives, as one the system cut short; it may overwrite what it withholds, which the read has already written.
+    std::function<size_t(uint64_t offset, uint8_t* dst, size_t bytes)> gives = gives_next;
+    // The system reads of this process that gave fewer bytes than were asked and the file has there, for a check of what it read (tools/slot_check.hpp).
+    static uint64_t cut_reads() { return cut_reads_.load(std::memory_order_relaxed); }
 
     // Read up to `bytes` from `offset` into `dst` and return how many were read, fewer only at the end of the file, or throw MemoryRefused where the system refuses the read into this memory.
     // A direct read must start and end on granule() and land on a page; one that does not is a caller's error, since some file systems would serve it through their cache instead of refusing it.
@@ -185,7 +190,8 @@ public:
         size_t done = 0;
         for (int stuck = 0; done < bytes;) {
             size_t n = read_some(offset + done, (uint8_t*)dst + done, bytes - done);
-            if (gives) n = std::min(n, gives(offset + done, bytes - done));
+            if (gives) n = std::min(n, gives(offset + done, (uint8_t*)dst + done, bytes - done));
+            if (n < bytes - done && n < size_t(1) << 30 && offset + done + n < size_) cut_reads_.fetch_add(1, std::memory_order_relaxed);
             if (!n) break;
             done += n;
             stuck = n < granule_ ? stuck + 1 : 0;
@@ -268,6 +274,7 @@ private:
 #endif
     }
 
+    static inline std::atomic<uint64_t> cut_reads_{0};
     std::string path_;
     bool direct_ = false;
     uint64_t size_ = 0;

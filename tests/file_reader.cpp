@@ -61,12 +61,20 @@ void cut_short(const std::filesystem::path& path, const std::vector<uint8_t>& bi
     const auto run = [&](const std::vector<uint64_t>& cuts, const std::vector<uint64_t>& offsets) {
         std::vector<uint64_t> at;
         std::memset(buf.data(), 0, bytes);
-        r.gives = [&](uint64_t offset, size_t n) { at.push_back(offset); return at.size() <= cuts.size() ? (size_t)cuts[at.size() - 1] : n; };
+        r.gives = [&](uint64_t offset, uint8_t* dst, size_t n) {
+            at.push_back(offset);
+            const size_t cut = at.size() <= cuts.size() ? (size_t)cuts[at.size() - 1] : n;
+            // What is withheld was read already, so it is spoiled: only a later read makes it right.
+            for (size_t k = cut; k < n; ++k) dst[k] = uint8_t(~big[(size_t)offset + k]);
+            return cut;
+        };
+        const uint64_t before = format::FileReader::cut_reads();
         const size_t got = r.read(0, buf.data(), bytes);
         r.gives = nullptr;
         const std::string what = "a read of " + path.u8string() + " first cut to " + std::to_string(cuts[0]) + " bytes";
         require(got == bytes && std::memcmp(buf.data(), big.data(), bytes) == 0, what + " does not give the file's bytes");
         require(at == offsets, what + " went on at another offset");
+        require(format::FileReader::cut_reads() == before + cuts.size(), what + " is not counted a cut at a time");
     };
     run({g, g}, {0, g, 2 * g});
     if (!r.direct()) {
@@ -76,9 +84,11 @@ void cut_short(const std::filesystem::path& path, const std::vector<uint8_t>& bi
     }
     run({g + part, g + part}, {0, g, 2 * g});
     run({part, part}, {0, 0, 0});
+    // The bytes of issue 2286 are [3584, 3808) of a granule of 4096.
+    for (const uint64_t cut : {uint64_t(288), uint64_t(3584), uint64_t(3808)}) run({g + cut, cut}, {0, g, g});
     // Reads that end inside their first granule count in a row only: these are as many as end a read, with a whole granule between them.
     run({part, part, g, part, part}, {0, 0, 0, g, g, g});
-    r.gives = [&](uint64_t, size_t) { return (size_t)part; };
+    r.gives = [&](uint64_t, uint8_t*, size_t) { return (size_t)part; };
     require(r.read(0, buf.data(), bytes) == part, "a direct read that gets no further does not end");
     r.gives = nullptr;
 }

@@ -234,6 +234,19 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** the cause.
 - **Gotchas:** a read the system cuts short has already written what it withholds, so a test that only clips the count passes without the retry.
 
+### The fused MoE step of Q8_0 experts at f16 (branch fused17/q8-step16 on fused13/f16-step-g4, issue 2869)
+
+- **Goal:** Qwen4-35B-A3B Q8_0 at the default f16 replies through the fused step's three launches on ROCm gfx906, as it does at int8, with the bits of the base's ops.
+- **Done:** `llmx_moe_step_up_q8_0_walk4`, `llmx_moe_step_down_q8_0_walk1` and `_walk1_short`, whose rows take the one-column walk of kernels/int16.gpu, so their bits are the base's 16-bit rows' (`docs/src/backends-gpu.md`, moe_step). `fused_step` takes Q8_0 experts with a Q8_0 shared one at f16 where h is 2048 wide and the down at most 512.
+  Before the builds, the base's launches took 96.7 us a step of one row at a feed-forward width of 512 and 72.9 at 256 on one MI50, and the int8 step saved 20.7 and 29.2 us over its own base (measured, Q8_0 throughout, 8 of 256 experts).
+  The step takes 49.8 us in place of 72.9 at 256 and 73.8 in place of 98.8 at 512 for one row on one MI50, and wins at every count timed, from 1 to 39 rows (`docs/DEVICE-TUNING.md`, The fused MoE step of Q8_0 experts at f16).
+  Q8_0 experts in expert slots at f16 take the lookup and the same builds, which `backend-rocm` checks by the kernels' names and the bits at one and three rows (`docs/TESTS.md`).
+  `gpu-core` and `rocm-isa` pass on every ROCm target, and `backend-rocm`'s step tests pass on one MI50 and fail at the test commit for the missing launches alone.
+  Qwen4-35B-A3B Q8_0 at f16 and tensor width 2 on two MI50s gives the base's logits byte for byte at c9dee5ea79: a 243-token prompt in batches and one token at a time, and 64 greedy tokens; a 48-token reply took both new kernels in all 1880 steps of each card.
+  There `serve` replies to one user at 107.5 tok/s in place of 97.3, to 2, 4 and 8 users at 166.6, 267.0 and 350.4 in place of 147.7, 239.4 and 324.6, and after a 17458-token prompt at 100.7 in place of 90.9, with equal texts and prompts within 0.6% (measured, base 2a4ca6eb77, four servers an arm).
+- **Left:** a down block of 32 rows from 8 rows of 512 values on, which takes 3.2 to 7.1% off a step there but loses 5% at 2 rows, and one row loop for the walk builds, which changes their compiled code (issue 2996).
+- **Gotchas:** the half-block order of the int8 builds does not give the 16-bit rows' bits. A K-quant expert with a Q8_0 shared one, and h of 2560 values, stay refused at f16.
+
 ### The fused MoE step at f16 (2026-12-25, branch fused6/f16-step, PR 2570, issue 2443)
 
 - **Goal:** a decode step of Qwen3.6-35B-A3B at the default f16 runs as the fused step's three launches on ROCm gfx906, with the bits of the base's ops, and replies faster.
@@ -278,7 +291,7 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   Other jobs ran on the host all the time, which was 24 to 60% busy during the replies in both arms; the card ran at its default clocks, which were not recorded.
   An earlier run of two replies an arm on another MI50 had read 77.83 and 79.69 tok/s for main and 68.08 and 89.28 for the change; its log shows the same launches, no fallback and equal ids for both replies of the change, so the slow one did not miss the fused step, and its cause was not found.
 - **Compiled code:** against 6e3ab9a24 gfx906 gains three kernels of 773 to 843 instructions and no other kernel of any of the 13 targets changes but in its distances to constants; `rocm_rows.tsv` holds the three and their plan rows.
-- **Left:** the cause of the prompt loss above (issue 2829); 16-bit builds for Q8_0 experts, which the step refuses at f16 (issue 2869).
+- **Left:** the cause of the prompt loss above (issue 2829).
 - **Gotchas:** the row limit reads the gate type's break-even alone, so from 40 rows at 8 of 256 experts the base groups a Q6_K down while the fused step still runs.
   The two-block Q6_K down keeps two chains and the row's cluster of 32; the 256-input Q6_K down and the int8 calls take their existing builds.
 

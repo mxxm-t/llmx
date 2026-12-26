@@ -1505,6 +1505,93 @@ extern "C" __global__ void __launch_bounds__(256) llmx_moe_step_down_q8_0_g(MfDo
     code_keep(pf);
 }
 GPU_CODE_STOP(llmx_moe_step_down_q8_0_g_stop)
+namespace {
+// The f16 class's builds for Q8_0 experts with a Q8_0 shared one, whose rows take the one-column walk (kernels/int16.gpu, walk_load), so their bits are the base's 16-bit rows'.
+// Gate and up of one entry's 32 outputs, H passes a row of H * 512 inputs and W waves a block: a wave keeps h's byte planes for its 64 / W rows, and the next row's weights load before this row's dots.
+template <int H, unsigned W>
+__device__ inline void walk_gate_up(const MfGateUpS& as, unsigned slice, unsigned y) {
+    constexpr unsigned NB = H * 16, RB = NB * kQ8, PARTS = NB * 4, N = 64 / W;
+    __shared__ float sv[64];
+    const MfGateUp& a = as.g;
+    const unsigned c0 = slice * 32;
+    const bool sh = y < as.s.rows;
+    RowCall rc;
+    unsigned long long col;
+    if (sh) rc = as.s.sc, col = y;
+    else if (!routed_entry(a.rc, rc, col, y)) return;
+    const unsigned ff = (unsigned)rc.nout[0];
+    const Row rg = row_of(rc, first_lane(c0), RB), ru = row_of(rc, first_lane(ff + c0), RB);
+    const unsigned lane = threadIdx.x % 64, wave = first_lane(threadIdx.x / 64);
+    // Pointers and not the rows themselves, since a choice between two structs would put both on the stack.
+    const unsigned char *const wg = rg.w, *const wu = ru.w;
+    float *const yg = rg.y + (sh ? y * rg.nout : 0), *const yu = ru.y + (sh ? y * ru.nout : 0);
+    WalkTwin<H> t;
+    walk_twin<H>(t, (const short*)(sh ? as.s.sq : a.q) + col * NB * 32, (sh ? as.s.sdx : a.dx) + col * NB, lane, PARTS);
+    const auto row = [&](unsigned r) {
+        const unsigned lr = r * W + wave;
+        return lr < 32 ? wg + lr * RB : wu + (lr - 32) * RB;
+    };
+    WalkRow<H> b[2];
+    walk_load<H>(b[0], row(0), lane, PARTS);
+#pragma unroll
+    for (unsigned r = 0; r < N; ++r) {
+        if (r + 1 < N) walk_load<H>(b[(r + 1) % 2], row(r + 1), lane, PARTS);
+        // Without it the compiler moves these loads behind this row's dots, and a wave waits a round trip a row.
+        schedule_barrier();
+        const float v = wave_sum(walk_dot<H>(b[r % 2], t, lane, PARTS));
+        if (lane == 0) {
+            const unsigned lr = r * W + wave;
+            (lr < 32 ? yg : yu)[lr % 32] = v;
+            sv[lr] = v;
+        }
+    }
+    __syncthreads();
+    if (threadIdx.x < 32) {
+        const unsigned l = threadIdx.x;
+        const float g = sv[l], u = sv[32 + l];
+        float v = g / (1.0f + expf(-g)) * u;
+        if (sh) v = v * (1.0f / (1.0f + expf(-as.s.rg[y])));
+        const unsigned long long i = (sh ? (unsigned long long)y : a.rc.first + y) * ff + c0 + l;
+        // The outputs are picked by adding differences, as row_of does, since a choice between the two calls' fields is an indexed load from the stack.
+        const auto pick = [&](const void* shared, const void* routed) { return (unsigned long long)routed + (sh ? (unsigned long long)shared - (unsigned long long)routed : 0); };
+        ((float*)pick(as.s.sact, a.act))[i] = v;
+        (void)twin_value<short, TwinMax<short>::value>(v, twin_amax(v), (short*)pick(as.s.stq, a.aq) + i, (float*)pick(as.s.std_, a.ad) + i / 32, (int)l);
+    }
+}
+// The down of RB output rows, wave j entry j's and wave k the shared expert's, so a wave reads one twin for all its rows.
+// A row of at most half a wave's parts takes half a wave, two rows a step, the absent half's +0 added as the whole wave's tree adds it.
+template <unsigned RB, bool Half>
+__device__ inline void walk_down(const MfDown& a) {
+    constexpr unsigned KM = 10, S = Half ? 2 : 1, N = RB / S;
+    __shared__ float part[RB * KM];
+    __shared__ float shv[RB];
+    __shared__ unsigned sid[KM];
+    __shared__ float swt[KM];
+    const unsigned nb = (unsigned)a.nin / 32, parts = nb * 4, row_bytes = nb * kQ8, k = a.k, o0 = blockIdx.y * RB, xr = blockIdx.x;
+    const unsigned lane = threadIdx.x % (64 / S), upper = threadIdx.x % 64 / (64 / S), j = first_lane(threadIdx.x / 64);
+    const unsigned long long first = a.rc.first + (unsigned long long)xr * k;
+    const float y0 = threadIdx.x < RB ? a.y0[xr * a.y0s + o0 + threadIdx.x] : 0.0f;
+    if (threadIdx.x < k) sid[threadIdx.x] = a.rc.ids[first + threadIdx.x], swt[threadIdx.x] = a.weights[first + threadIdx.x];
+    const bool sh = j == k;
+    const unsigned id = sh ? 0 : first_lane(a.rc.ids[first + j]);
+    if (sh || id < a.rc.n_expert) {
+        const unsigned char* w = sh ? row_of(a.sc, first_lane(o0), row_bytes).w : a.rc.c.w[0] + id * a.rc.stride[0] + (unsigned long long)o0 * row_bytes;
+        WalkTwin<1> t;
+        walk_twin<1>(t, sh ? (const short*)a.sq + (unsigned long long)xr * a.nin : (const short*)a.aq + (first + j) * a.nin, sh ? a.sdx + (unsigned long long)xr * nb : a.ad + (first + j) * nb, lane, parts);
+        WalkRow<1> b[2];
+        walk_load<1>(b[0], w + upper * row_bytes, lane, parts);
+#pragma unroll
+        for (unsigned r = 0; r < N; ++r) {
+            if (r + 1 < N) walk_load<1>(b[(r + 1) % 2], w + ((r + 1) * S + upper) * row_bytes, lane, parts);
+            schedule_barrier();
+            const float v = walk_dot<1>(b[r % 2], t, lane, parts), s = Half ? wave_sum(v + 0.0f, 16) : wave_sum(v);
+            if (lane == 0) (sh ? shv[r * S + upper] : part[(r * S + upper) * KM + j]) = s;
+        }
+    }
+    __syncthreads();
+    down_sum<RB, KM>(a, xr, o0, y0, sid, swt, part, shv);
+}
+} // namespace
 // The f16 class's builds of the K-quants, the types a fixture reaches: the int16 twin of h and of the acts, staged at two bytes a value (kernel_table.hpp TwinKernels step_up16).
 LLMX_STEP(q4_k16, rq::Q4_K, short)
 LLMX_STEP(q5_k16, rq::Q5_K, short)
@@ -1529,4 +1616,19 @@ GPU_CODE_STOP(llmx_moe_step_down_q6_k16_512_stop)
     GPU_CODE_STOP(llmx_moe_step_down1_##name##_stop)
 LLMX_STEP_DOWN1(q4_k16, rq::Q4_K)
 LLMX_STEP_DOWN1(q5_k16, rq::Q5_K)
+extern "C" __global__ void __launch_bounds__(gpu_shape::kStepWalkWaves * 64) llmx_moe_step_up_q8_0_walk4(MfGateUpS a LLMX_SEEN) {
+    LLMX_STEP_CODE(llmx_moe_step_up_q8_0_walk4_stop);
+    walk_gate_up<gpu_shape::kStepWalkIn / 512, gpu_shape::kStepWalkWaves>(a, blockIdx.y, blockIdx.x);
+    code_keep(pf);
+}
+GPU_CODE_STOP(llmx_moe_step_up_q8_0_walk4_stop)
+#define LLMX_STEP_WALK_DOWN(name, Half)                                                                    \
+    extern "C" __global__ void __launch_bounds__(704) llmx_moe_step_down_q8_0_##name(MfDown a LLMX_SEEN) { \
+        LLMX_STEP_CODE(llmx_moe_step_down_q8_0_##name##_stop);                                            \
+        walk_down<gpu_shape::kStepWalkDownRows, Half>(a);                                                 \
+        code_keep(pf);                                                                                    \
+    }                                                                                                     \
+    GPU_CODE_STOP(llmx_moe_step_down_q8_0_##name##_stop)
+LLMX_STEP_WALK_DOWN(walk1, false)
+LLMX_STEP_WALK_DOWN(walk1_short, true)
 #endif

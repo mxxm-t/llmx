@@ -87,6 +87,8 @@ pick | moe_up_mxfp4 | gate and up of MXFP4 experts, 16 lanes over two rows, with
 pick | moe_down_mxfp4 | the down of MXFP4 experts, 16 lanes over two rows, with the combine and the Q8_0 shared down
 pick | moe_up_q8n | reads a row's 64 blocks in one load, two rows a wave
 pick | moe_up_q4_640 | ten Q4_K experts with 640 gate and up outputs
+pick | moe_up_q8_walk | 16-bit gate and up of Q8_0 experts, a wave a row, the input held as byte planes
+pick | moe_down_q8_walk | 16-bit down of Q8_0 experts, a wave a picked expert
 pick | moe_down_rows1 | one lane group a row
 pick | moe_down_q8p16 | 16 lanes a picked expert
 pick | moe_down_q8_640 | four outputs a block with ten picks
@@ -271,6 +273,7 @@ family | MoE step in three launches | router scores and the shared expert's gate
 family | MoE step in three launches | the experts' gate and up products; _c2 and _c4 split a wider row in 2 or 4 sums, _w runs wider blocks on a large launch, launched only where the plan row moe_step:0 takes the step and never under --kernels generic | llmx_moe_step_up_<t>{,_c2,_c4}{,_w}
 family | MoE step in three launches | the experts' down product and the weighted sum, launched only where the plan row moe_step:0 takes the step and never under --kernels generic | llmx_moe_step_down_<t>{,_c2,_c4}
 family | MoE step in three launches | the same two at 16-bit activations, launched only where the plan row moe_step:0 takes the step and never under --kernels generic | llmx_moe_step_up_<t>16{,_c2,_c4}{,_w} llmx_moe_step_down_<t>16{,_c2,_c4}
+family | MoE step in three launches | the same two of Q8_0 experts at 16-bit activations, a wave a row, launched only where the plan row moe_step:0 takes the step and never under --kernels generic | llmx_moe_step_up_q8_0_walk4 llmx_moe_step_down_q8_0_walk1
 
 base | Adding, copying and scaling values | adds one buffer to another, copies bytes, copies or adds rows, adds a bias | llmx_add llmx_copy llmx_copy_beside llmx_copy_host llmx_copy_rows llmx_add_bias
 base | Activation functions and gates | SiLU product, GELU, sigmoid product, scaled SiLU, soft cap, clamped squared ReLU, tanh gates and the join of rows of logits | llmx_silu_mul llmx_gelu llmx_sigmoid_mul llmx_silu_scaled llmx_softcap llmx_clamped_relu_sq llmx_tanh_gate_mix llmx_tanh_gate_add llmx_sigmoid_gate_rows llmx_column_softplus

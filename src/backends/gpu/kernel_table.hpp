@@ -90,7 +90,7 @@ struct TwinKernels {
 };
 constexpr auto with_step = [](TwinKernels t, Kernel up, Kernel down) { t.step_up = up, t.step_down = down; return t; };
 constexpr auto with_step16 = [](TwinKernels t, Kernel up, Kernel down) { t.step_up16 = up, t.step_down16 = down; return t; };
-constexpr TwinKernels kQ8Twins = with_step(TwinKernels{{{kRows16x1, kRows16x2, kRows16x4, kRows16x8, kRows16x16},
+constexpr TwinKernels kQ8Twins = with_step16(with_step(TwinKernels{{{kRows16x1, kRows16x2, kRows16x4, kRows16x8, kRows16x16},
                                       {kRows8x1, kRows8x2, kRows8x4, kRows8x8, kRows8x16},
                                       {kHalf8x1, kHalf8x2, kHalf8x4, kHalf8x8, kHalf8x16}},
                                      {{2, 2, 2, 2, 2}, {2, 2, 2, 2, 4}, {1, 2, 2, 2, 2}},
@@ -113,7 +113,7 @@ constexpr TwinKernels kQ8Twins = with_step(TwinKernels{{{kRows16x1, kRows16x2, k
                                      1,
                                      false,
                                      nullptr,
-                                     false}, kMoeStepUpQ8, kMoeStepDownQ8);
+                                     false}, kMoeStepUpQ8, kMoeStepDownQ8), kMoeStepUpQ8Walk, kMoeStepDownQ8Walk);
 // A K-type's twins from its first kernel, its set in LLMX_KTYPE's order (kernels/int16.gpu), which the static_assert below holds.
 constexpr auto k_twins = [](Kernel first, float group_from16, float group_from8, size_t up_from16, size_t up_from8, size_t down_from16, size_t down_from8, size_t block_values, unsigned row_lanes, bool k45) {
     const auto k = [first](int i) { return static_cast<Kernel>(first + i); };
@@ -353,6 +353,7 @@ constexpr gpu_plan::Row kStepUpRows[] = {
      gpu_plan::kInt8 | gpu_plan::kTypedShared, gpu_plan::kInt8, {}, {2560, 2560}, {640, 640}, {10, 10}},
     {gpu_plan::Pick::expert_rows, {kQ4KT, kQ8T, kQ8T}, {kQ4PairUp + 1}, gpu_plan::kWave64 | gpu_plan::kDotModule, gpu_plan::kInt8, gpu_plan::kInt8, {1, 63}, {2560, 2560}, {640, 640}, {10, 10}, {}, {}, gpu_plan::Tier::bits, nullptr, kLayoutQ4Pair},
     {gpu_plan::Pick::moe_up_mxfp4, {kMXFP4T, kQ8T, kQ8T}, {kMoeStepUpMXFP4 + 1}, gpu_plan::kWave64, gpu_plan::kInt8, gpu_plan::kInt8, {1, 1}, {0, gpu_shape::kStepMxIn}, {0, gpu_shape::kStepMxFf}, {1, gpu_shape::kStepMxPicks}},
+    {gpu_plan::Pick::moe_up_q8_walk, {kQ8T, kQ8T, kQ8T}, {kMoeStepUpQ8Walk + 1}, gpu_plan::kWave64 | gpu_plan::kDotModule, gpu_plan::kInt8, 0, {}, {gpu_shape::kStepWalkIn, gpu_shape::kStepWalkIn}},
 };
 // The step's down by its type, its width being the feed-forward one and its columns the picks.
 constexpr gpu_plan::Row kStepDownRows[] = {
@@ -370,6 +371,8 @@ constexpr gpu_plan::Row kStepDownRows[] = {
     {gpu_plan::Pick::moe_down_rows1, {(int)quant::GGML_TYPE_Q5_K, kAnyT, kAnyT}, {kMoeStepDown1Q5K16 + 1}, gpu_plan::kWave64 | gpu_plan::kDotModule, gpu_plan::kInt8 | gpu_plan::kTypedShared, gpu_plan::kTypedShared, {}, {256, 256}, {}, {}, {}, {}, gpu_plan::Tier::bits, gpu_plan::down_blocks},
     {gpu_plan::Pick::moe_down_q6_512, {kQ6KT, kQ6KT, kAnyT}, {kMoeStepDownQ6K16512 + 1}, gpu_plan::kWave64 | gpu_plan::kDotModule,
      gpu_plan::kInt8 | gpu_plan::kTypedShared, gpu_plan::kTypedShared, {}, {512, 512}, {}, {1, kStepPicks}},
+    {gpu_plan::Pick::moe_down_q8_walk, {kQ8T, kQ8T, kAnyT}, {kMoeStepDownQ8WalkShort + 1}, gpu_plan::kWave64 | gpu_plan::kDotModule, gpu_plan::kInt8, 0, {}, {0, gpu_shape::kStepWalkDownIn / 2}, {}, {1, kStepPicks}},
+    {gpu_plan::Pick::moe_down_q8_walk, {kQ8T, kQ8T, kAnyT}, {kMoeStepDownQ8Walk + 1}, gpu_plan::kWave64 | gpu_plan::kDotModule, gpu_plan::kInt8, 0, {}, {gpu_shape::kStepWalkDownIn / 2 + 1, gpu_shape::kStepWalkDownIn}, {}, {1, kStepPicks}},
 };
 // The expert-grouped step of several rows by the experts', the shared expert's and the route's types, its outputs being the feed-forward width.
 constexpr gpu_plan::Row kStepGroupRows[] = {

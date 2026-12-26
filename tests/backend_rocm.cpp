@@ -3922,7 +3922,7 @@ void expert_guess_resident(Backend& g) {
 struct MxStep {
     size_t nin, ff, k;
 };
-// `type` is those other precisions' experts and `width` their feed-forward width; Q8_0 throughout at f16 takes the walk's builds.
+// `type` and `width` are the experts' type and feed-forward width at any dtype but int8, where the case has its own.
 void expert_look_bits(Backend& g, size_t rows, size_t k, const MxStep* mx = nullptr, Dtype dtype = Dtype::int8, uint32_t type = quant::GGML_TYPE_Q4_K, size_t width = 512) {
     if (!(rocm_device(used[0]).arch.rfind("gfx906", 0) == 0 && rocm_device(used[0]).caps.subgroup_size == 64)) return;
     // Each stack's expert is 255 whole pages of 4 KiB, so the tier case's files can set every stack a page phase of its own; nin stays 2560, off the 2048 of llmx_moe_step_up_q8_0_n.

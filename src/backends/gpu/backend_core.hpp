@@ -5822,7 +5822,7 @@ public:
         // A shared expert of the routed types takes the routed rows' kernels on its dense call (fused_step); a Q8_0 one its half-block rows.
         const bool typed = s.gate.weight.type == gt && gt != quant::GGML_TYPE_Q8_0;
         const Proj sp[2] = {{bytes(s.gate.weight.data), f32(s.gate.out), ff}, {bytes(s.up.weight.data), f32(s.up.out), ff}};
-        const RowCall sc = row_call(sp, 2, 0, typed ? *gk.twin : row_form(kQ8Twins, nin, true), nin);
+        const RowCall sc = row_call(sp, 2, 0, typed ? *gk.twin : row_form(kQ8Twins, nin, int8), nin);
         const StepUp u{gc, hq, hd, nin, act, aq, ad, sc, hq, hd, nin, f32(s.act), rg, sq, sd, (unsigned)rows, typed ? 1u : 0u};
         // Q8_0's gate and up 2048 wide with a Q8_0 shared expert take two rows a wave in one load (docs/src/backends-gpu.md, moe_step).
         const uint16_t step_flags = (uint16_t)((int8 ? gpu_plan::kInt8 : 0) | (typed ? gpu_plan::kTypedShared : 0));
@@ -5832,16 +5832,20 @@ public:
             throw std::logic_error("missing gate and up reader for packed experts");
         const bool q8n = up_rule.pick == gpu_plan::Pick::moe_up_q8n;
         const bool q4 = up_rule.pick == gpu_plan::Pick::moe_up_q4_640;
-        const Kernel up = ungated ? kMoeStepUpMXFP4 : layout == kLayoutQ4Pair ? kQ4PairUp : layout ? kExp80Up : q4 ? kMoeStepUpQ4K640 : q8n ? kMoeStepUpQ8N : step_up_kernel(int8 ? gk.twin->step_up : gk.twin->step_up16, step_chains(*gk.twin, nin), ff / 32 * (entries + rows));
+        const bool q8w = up_rule.pick == gpu_plan::Pick::moe_up_q8_walk;
+        // Q8_0's f16 builds have grids of their own, so no row of the plan may leave such a step to the family's launch.
+        const bool q8_f16 = gt == quant::GGML_TYPE_Q8_0 && !int8;
+        if (q8_f16 && !q8w) throw std::logic_error(Api::prefix + "a Q8_0 step at f16 without its gate and up build");
+        const Kernel up = ungated ? kMoeStepUpMXFP4 : q8w ? kMoeStepUpQ8Walk : layout == kLayoutQ4Pair ? kQ4PairUp : layout ? kExp80Up : q4 ? kMoeStepUpQ4K640 : q8n ? kMoeStepUpQ8N : step_up_kernel(int8 ? gk.twin->step_up : gk.twin->step_up16, step_chains(*gk.twin, nin), ff / 32 * (entries + rows));
         const StepUpGlu ug{u, {m.glu.limit, s.glu.limit}, {m.glu.up_limit, s.glu.up_limit}, {glu_form(m.glu), glu_form(s.glu)}};
-        launch_step(up_rule.id ? up_rule : fused, up, (unsigned)(entries + rows), (unsigned)(ff / 32), ungated ? Args(ug) : Args(u));
+        launch_step(up_rule.id ? up_rule : fused, up, (unsigned)(entries + rows), (unsigned)(ff / 32), ungated ? Args(ug) : Args(u), q8w ? gpu_shape::kStepWalkWaves * 64 : kThreads);
         keep_twin({act, entries * ff, int8, am, act_slot});
         const TypeKernels& dk = *type_kernels(m.down.type);
         const Projection dn{m.down, Slice{moe_out_.get(), 0}, nin};
         const RoutedCall dc = routed_call(&dn, 1, ff, *dk.twin, pick, 1, held);
         const bool striped = exp20(m.down.data);
         const Proj sdn{bytes(s.down.data), f32(y), nin};
-        const RowCall dsc = row_call(&sdn, 1, 0, typed ? *dk.twin : row_form(kQ8Twins, ff, true), ff);
+        const RowCall dsc = row_call(&sdn, 1, 0, typed ? *dk.twin : row_form(kQ8Twins, ff, int8), ff);
         const float* y0 = m.zero ? (const float*)as_gpu<Api>(*m.zero).data() : f32(y);
         const StepDown d{dc, aq, ad, ff, f32(m.weights), f32(y), (unsigned)k, typed ? 1u : 0u, dsc, sq, sd, ff, y0, m.zero ? 0 : nin};
         // At int8, Q4_K's and Q6_K's one-block rows with a typed shared expert take a thread a row (kernels/int16_moe_step.h, down_rows1), which holds the block's 8 or 16 lanes, so the cluster is at least those.
@@ -5858,12 +5862,16 @@ public:
         // The fixed build assumes consecutive Q5_1 expert matrices. A view with a longer stride keeps the ordinary two-chain build.
         const bool q51 = down.pick == gpu_plan::Pick::moe_down_q51_640 && dc.c.cluster == 32 && !dc.first && dc.stride[0] == 2560 * (640 / 32) * 24;
         const bool q6_512 = down.pick == gpu_plan::Pick::moe_down_q6_512 && dc.c.cluster == 32 && dsc.cluster == 32;
-        if (rows1 || q8p16 || q8_640 || q51 || q6_512 || ungated) took(down);
+        // Q8_0's at f16 take a wave an entry and one for the shared expert (kernels/int16_moe_step.h, walk_down).
+        const bool q8d = down.pick == gpu_plan::Pick::moe_down_q8_walk;
+        if (q8_f16 && !q8d) throw std::logic_error(Api::prefix + "a Q8_0 step at f16 without its down build");
+        if (rows1 || q8p16 || q8_640 || q51 || q6_512 || q8d || ungated) took(down);
         if (ungated) launch_step(down, kMoeStepDownMXFP4, (unsigned)rows, (unsigned)(nin / gpu_shape::kStepMxDownRows), Args(d));
         else if (rows1 && !int8) launch_step(down, down1, (unsigned)rows, (unsigned)(nin / gpu_shape::kStepDown1Rows), Args(d));
         else if (rows1) launch_step(down, down1, (unsigned)rows, (unsigned)(nin / 64), Args(d), (unsigned)(k + 1) * 64);
         else if (q8p16) launch_step(down, kMoeStepDownQ8P16, (unsigned)rows, (unsigned)(nin / 8), Args(d), 320);
         else if (q8_640) launch_step(down, striped ? kExp20Down : kMoeStepDownQ8640, (unsigned)rows, (unsigned)(nin / 4), Args(d));
+        else if (q8d) launch_step(down, ff * 2 <= gpu_shape::kStepWalkDownIn ? kMoeStepDownQ8WalkShort : kMoeStepDownQ8Walk, (unsigned)rows, (unsigned)(nin / gpu_shape::kStepWalkDownRows), Args(d), (unsigned)(k + 1) * 64);
         else if (q51) launch_step(down, kMoeStepDownQ51640, (unsigned)rows, (unsigned)(nin / 8), Args(d));
         else if (q6_512) launch_step(down, kMoeStepDownQ6K16512, (unsigned)rows, (unsigned)(nin / 8), Args(d));
         else launch_step(fused, step_build(int8 ? dk.twin->step_down : dk.twin->step_down16, step_chains(*dk.twin, ff)), (unsigned)rows, (unsigned)(nin / 8), Args(d));
@@ -5994,8 +6002,10 @@ public:
         // The shared expert in Q8_0, or of the routed lane_row types, whose down stages its act after the k entries' (kernels/int16_moe_step.h, down).
         const bool q8_shared = s.gate.weight.type == quant::GGML_TYPE_Q8_0 && s.up.weight.type == quant::GGML_TYPE_Q8_0 && s.down.type == quant::GGML_TYPE_Q8_0;
         const bool typed = s.gate.weight.type == gt && s.up.weight.type == gt && s.down.type == dt && gk->twin->row_lanes && dk->twin->row_lanes && (m.k + 1) * ff <= kStepPicks * kStepFf;
-        // A Q8_0 shared expert's half-block rows have no int16 form, so the f16 class takes the typed one alone.
-        if (int8 ? !q8_shared && !typed : !typed) return kWhyShared;
+        // At f16 a Q8_0 shared expert runs under Q8_0 experts alone, whose walks its rows take, at the one input width and down widths those are built for.
+        const bool walk = !int8 && q8_shared && gt == quant::GGML_TYPE_Q8_0 && dt == gt;
+        if (!typed && !(int8 ? q8_shared : walk)) return kWhyShared;
+        if (walk && (nin != gpu_shape::kStepWalkIn || ff > gpu_shape::kStepWalkDownIn)) return kWhyShape;
         const Kernel up = int8 ? gk->twin->step_up : gk->twin->step_up16, down = int8 ? dk->twin->step_down : dk->twin->step_down16;
         // The type's fused builds (TwinKernels step_up, step_down), whose rows take whole blocks on the routed product's cluster, at most the chains a lane of 16 holds (kernels/int16_hc.h, lane_row).
         if (up == kKernels || down == kKernels) return kWhyTypes;

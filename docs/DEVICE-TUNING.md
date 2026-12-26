@@ -5896,3 +5896,77 @@ Median us of the down alone, 8 picks, Qwen3.6-35B-A3B Q4_K_M's layer 0 with synt
 
 All 96 output checks matched, and a scalar replay matched the first spread case.
 The fixed version won 640 of 640 pairs, with CPU activity flagged on all of them, disk on 83 and clocks on 31; all are included.
+
+## The fused MoE step of Q8_0 experts at f16 (2026-12-26, issue 2869)
+
+One layer's decode step of Qwen4-35B-A3B's shape on one MI50, f16, 8 of 256 experts, Q8_0 experts and shared expert, F32 router and row gate, cold picks over 4 layers of whole banks: the base's ops against the fused step's three launches, us, median of 3 rounds an arm (MEASURED at 63e9fcf581, host load 26).
+
+| Rows | ff 256, base | 4 waves, 16 rows | 8 waves, 8 rows | 4 waves, 32 rows | ff 512, base | 4 waves, 16 rows | 8 waves, 8 rows | 4 waves, 32 rows |
+|---|---|---|---|---|---|---|---|---|
+| 1 | 72.9 | 51.2 | 53.4 | 52.3 | 98.7 | 75.6 | 77.8 | 75.1 |
+| 2 | 108.9 | 73.5 | 78.4 | 75.9 | 159.6 | 120.0 | 125.0 | 125.6 |
+| 4 | 148.3 | 116.4 | 128.1 | 117.0 | 251.7 | 209.7 | 220.9 | 209.9 |
+| 8 | 235.9 | 220.9 | 239.6 | 223.6 | 445.6 | 406.6 | 439.1 | 391.1 |
+
+- The arms are the waves of a gate and up block and the output rows of a down block (`kernels/shapes.h`, `kStepWalkWaves` and `kStepWalkDownRows`). The same three programs' int8 steps, whose kernels do not differ, stay within 1.2% of each other, so a smaller difference than that says nothing.
+- 8 waves and 8 rows lose in every cell, and to the base at 8 rows of 256 values. 32 down rows win only at 8 rows of 512 values, by 3.8%, and lose 4.7% at 2.
+- The next row's loads have to stay ahead of this row's dots. READ from the gfx906 object: without `schedule_barrier` after them the compiler moved them behind the dots, one row in flight a wave. With it a gate and up row is 8 loads and 24 dots, and its waits stop at `vmcnt(8)`, the next row's 8 loads still under way; a down row is 2 loads and 6 dots and stops at `vmcnt(2)`.
+- The base's walk with the combine (`q8_0_walk_combine`) needs no such barrier. READ: the compiler issues the loads of the row two ahead right after a row's dots, so a whole row is under way at each of its waits.
+- A choice between two pointers that both lie in the kernel's arguments became an indexed load from the stack: 40 bytes a lane, 8 stores at the start and 4 loads at the end of a gate and up block (READ). Adding the difference, as `row_of` does, avoids it: no stack and no spill at 65 registers (READ), and 2.5 to 4.9% off a step (the table below).
+
+The same step at 1 to 39 rows, the last count the fused step takes at this shape, in four rounds an arm over one MI50 (MEASURED 2026-12-26, host load 20 to 24, us, medians, ranges within 2%).
+"Stack" is the first table's 4 waves and 16 rows, "no stack" adds the difference as above and is the build that stays, "64 registers" also holds the gate and up block to four waves a SIMD, and "32 rows" is that build with 32 down rows a block.
+
+| ff | Rows | base | stack | no stack | 64 registers | 64 registers, 32 rows |
+|---|---|---|---|---|---|---|
+| 256 | 1 | 72.9 | 51.5 | **49.8** | 52.4 | 53.3 |
+| 256 | 2 | 109.0 | 73.5 | **71.5** | 75.6 | 77.9 |
+| 256 | 4 | 148.6 | 116.8 | **112.3** | 124.8 | 125.0 |
+| 256 | 8 | 233.9 | 222.0 | **211.1** | 232.4 | 235.4 |
+| 256 | 12 | 347.4 | 313.6 | **298.8** | 326.7 | 336.6 |
+| 256 | 16 | 432.4 | 407.6 | **387.7** | 422.5 | 421.4 |
+| 256 | 24 | 629.8 | 603.7 | **574.8** | 622.7 | 601.3 |
+| 256 | 32 | 807.0 | 801.9 | **763.1** | 826.4 | 792.5 |
+| 256 | 39 | 984.7 | 973.0 | **926.2** | 1002.8 | 954.6 |
+| 512 | 1 | 98.8 | 75.7 | **73.8** | 78.0 | 77.5 |
+| 512 | 2 | 159.1 | 119.5 | **115.2** | 127.0 | 132.9 |
+| 512 | 4 | 249.1 | 209.4 | **199.7** | 221.9 | 222.4 |
+| 512 | 8 | 442.0 | 408.3 | **389.3** | 427.4 | 411.6 |
+| 512 | 12 | 664.3 | 606.5 | **579.0** | 629.8 | 599.9 |
+| 512 | 16 | 853.5 | 778.4 | **742.1** | 802.5 | 779.4 |
+| 512 | 24 | 1258.7 | 1147.4 | **1093.1** | 1179.0 | 1133.3 |
+| 512 | 32 | 1683.4 | 1546.7 | **1474.7** | 1586.0 | 1492.5 |
+| 512 | 39 | 2016.2 | 1895.1 | **1809.2** | 1942.7 | 1816.0 |
+
+- The build without the stack is the fastest arm in every cell and beats the base in every cell, by 32% at one row of 256 values down to 5% at 32, so the step needs no row limit of its own.
+- Holding the block to 64 registers loses 5.2 to 11.1%. READ: one register too few makes the compiler spill 6 of them, 28 bytes a lane, and it reloads them inside the walk, which costs more than the fourth wave a SIMD gives.
+- 32 down rows, timed here only beside those spills, win from 8 rows on at 512 values, by 2.9 to 6.5%, and from 24 rows on at 256, and lose at 2 rows.
+- The int8 steps of the four programs, whose kernels do not differ, stay within 0.6% of each other at the median.
+
+32 down rows a block without the spills, against the build that stays (MEASURED 2026-12-26, one MI50, four rounds an arm, us, medians, host load 23):
+
+| Rows | ff 256, 16 rows | ff 256, 32 rows | ff 512, 16 rows | ff 512, 32 rows |
+|---|---|---|---|---|
+| 1 | 49.8 | 50.3 | 73.9 | 73.4 |
+| 2 | 71.7 | 73.7 | 115.3 | 121.5 |
+| 4 | 112.3 | 112.8 | 199.6 | 200.4 |
+| 8 | 211.8 | 214.9 | 389.6 | 372.9 |
+| 12 | 298.4 | 308.6 | 578.6 | 548.0 |
+| 16 | 386.2 | 384.8 | 739.1 | 715.2 |
+| 24 | 572.3 | 550.0 | 1089.1 | 1042.2 |
+| 32 | 758.1 | 721.8 | 1471.8 | 1376.2 |
+| 39 | 922.9 | 870.6 | 1802.2 | 1674.3 |
+
+- They win from 8 rows of 512 values and 16 rows of 256 on, and lose 5% at 2 rows of 512, so they need a row limit. Issue 2996 has that build, which is not in the tree.
+
+The whole model, Qwen4-35B-A3B Q8_0 through `serve` at f16 and tensor width 2 on two MI50s, 500-token prompts, 256-token replies, greedy (MEASURED 2026-12-26, four servers an arm in turn, medians, all users together, texts equal):
+
+| Users | Prompt tok/s, base | Prompt tok/s, step | Reply tok/s, base | Reply tok/s, step | Saved a layer and pass, us (calculated from the replies) | The same from the table above, ff 256, us |
+|---|---|---|---|---|---|---|
+| 1 | 1741.2 | 1745.2 | 97.3 | **107.5** | 24.4 | 23.1 |
+| 2 | 1545.3 | 1551.6 | 147.7 | **166.6** | 38.4 | 37.5 |
+| 4 | 1161.6 | 1165.3 | 239.4 | **267.0** | 43.2 | 36.3 |
+| 8 | 948.7 | 943.0 | 324.6 | **350.4** | 45.4 | 22.8 |
+| 1, 17458-token prompt | 1811.2 | 1814.5 | 90.9 | **100.7** | 26.8 | 23.1 |
+
+- One and two users gain what the step alone saves. Four and eight save more than the step alone, eight twice as much, and the run kept no record of its passes, so the cause is not known.

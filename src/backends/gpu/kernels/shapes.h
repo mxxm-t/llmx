@@ -16,6 +16,8 @@ constexpr bool quad_rows(unsigned cluster, unsigned long long blocks) { return c
 constexpr unsigned kStepMxIn = 5120, kStepMxPicks = 6, kStepMxFf = 2304, kStepMxDownRows = 16;
 // The output rows a block of the fused step's f16 down takes of a one-block row (int16_moe_step.h, LLMX_STEP_DOWN1).
 constexpr unsigned kStepDown1Rows = 16;
+// The fused step's 16-bit walks of Q8_0 rows (int16_moe_step.h, walk_gate_up and walk_down): the inputs and the waves a block of gate and up, and the output rows a block of the down, whose rows hold at most a wave's parts.
+constexpr unsigned kStepWalkIn = 2048, kStepWalkWaves = 4, kStepWalkDownRows = 16, kStepWalkDownIn = 512;
 // The passes of 64 lanes, eight values a lane, of the one-column 16-bit Q8_0 walk builds (kernels/int16.gpu, q8_0_walk): 2, 3 or 5 for a row whose width reaches the build's last pass, else 0.
 // The builds hold gfx9's dot4 path, and gfx9 is where waves have 64 lanes.
 constexpr unsigned walk_passes(unsigned wave, unsigned long long nin) {

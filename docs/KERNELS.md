@@ -127,6 +127,7 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 | `llmx_moe_step_up_q4_k_640` | ten Q4_K experts with 640 gate and up outputs | Q4_K and Q8_0 weights, at --dtype int8, not a shared expert using the routed low-bit kernels, input width 2560, feed-forward width 640, experts picked per row 10 | exact | gfx906 |
 | `llmx_q4pair_up` | reads packed expert weights | Q4_K and Q8_0 weights, at --dtype int8, input rows 1 to 63, input width 2560, feed-forward width 640, experts picked per row 10, paired experts in the four-row Q4_K layout | exact | gfx906 |
 | `llmx_moe_step_up_mxfp4` | gate and up of MXFP4 experts, 16 lanes over two rows, with their GLU, and the Q8_0 shared expert's | MXFP4 and Q8_0 weights, at --dtype int8, input rows 1, input width up to 5120, feed-forward width up to 2304, experts picked per row 1 to 6 | exact | gfx906 |
+| `llmx_moe_step_up_q8_0_walk4` | 16-bit gate and up of Q8_0 experts, a wave a row, the input held as byte planes | Q8_0 weights, not at --dtype int8, input width 2048 | exact | gfx906 |
 
 ### MoE step: the experts' down product and the weighted sum (`moe_down`)
 
@@ -142,6 +143,8 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 | `llmx_moe_step_down1_q4_k16` | one lane group a row | Q4_K weights, not at --dtype int8, a shared expert using the routed low-bit kernels, feed-forward width 256, outputs in whole blocks of 64 | exact | gfx906 |
 | `llmx_moe_step_down1_q5_k16` | one lane group a row | Q5_K weights, not at --dtype int8, a shared expert using the routed low-bit kernels, feed-forward width 256, outputs in whole blocks of 64 | exact | gfx906 |
 | `llmx_moe_step_down_q6_k16_512` | two Q6_K blocks a row with a Q6_K shared expert | Q6_K weights, not at --dtype int8, a shared expert using the routed low-bit kernels, feed-forward width 512, experts picked a row 1 to 10 | exact | gfx906 |
+| `llmx_moe_step_down_q8_0_walk1_short` | 16-bit down of Q8_0 experts, a wave a picked expert | Q8_0 weights, not at --dtype int8, feed-forward width up to 256, experts picked a row 1 to 10 | exact | gfx906 |
+| `llmx_moe_step_down_q8_0_walk1` | 16-bit down of Q8_0 experts, a wave a picked expert | Q8_0 weights, not at --dtype int8, feed-forward width 257 to 512, experts picked a row 1 to 10 | exact | gfx906 |
 
 ### MoE step of several rows, grouped by expert (`moe_grouped`)
 
@@ -592,6 +595,7 @@ The integer types are those with 16-bit and 8-bit activation kernels: Q8_0, Q4_K
 | `llmx_moe_step_up_<t>{,_c2,_c4}{,_w}` | the experts' gate and up products; _c2 and _c4 split a wider row in 2 or 4 sums, _w runs wider blocks on a large launch, launched only where the plan row moe_step:0 takes the step and never under --kernels generic | Q8_0, Q4_K, Q5_K, Q6_K, Q5_0, Q4_0, Q4_1, Q5_1 | gfx906 |
 | `llmx_moe_step_down_<t>{,_c2,_c4}` | the experts' down product and the weighted sum, launched only where the plan row moe_step:0 takes the step and never under --kernels generic | Q8_0, Q4_K, Q5_K, Q6_K, Q5_0, Q4_0, Q4_1, Q5_1 | gfx906 |
 | `llmx_moe_step_up_<t>16{,_c2,_c4}{,_w}`<br>`llmx_moe_step_down_<t>16{,_c2,_c4}` | the same two at 16-bit activations, launched only where the plan row moe_step:0 takes the step and never under --kernels generic | Q4_K, Q5_K, Q6_K | gfx906 |
+| `llmx_moe_step_up_q8_0_walk4`<br>`llmx_moe_step_down_q8_0_walk1` | the same two of Q8_0 experts at 16-bit activations, a wave a row, launched only where the plan row moe_step:0 takes the step and never under --kernels generic | - | gfx906 |
 
 ## Every other kernel
 

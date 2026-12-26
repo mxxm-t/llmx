@@ -41,6 +41,10 @@ def startup_health(status="starting", uptime=1):
     }
 
 
+def waiting_health(device="rocm:0", waited_s=130):
+    return {"status": "waiting", "waiting": {"device": device, "waited_s": waited_s}}
+
+
 class HealthTests(unittest.TestCase):
     def test_schema_and_nonfinite_rejection(self):
         for raw in (
@@ -61,6 +65,17 @@ class HealthTests(unittest.TestCase):
         ):
             with self.subTest(status=status, raw=raw), self.assertRaises(ValueError):
                 server.parse_health_response(raw, status)
+        self.assertEqual(server.parse_health_response(json.dumps(waiting_health()).encode(), 503)["waiting"]["device"], "rocm:0")
+        for status, body in (
+            (200, waiting_health()),
+            (503, {"status": "waiting"}),
+            (503, waiting_health(device="")),
+            (503, waiting_health(device=7)),
+            (503, waiting_health(waited_s=-1)),
+            (503, waiting_health(waited_s="130")),
+        ):
+            with self.subTest(status=status, body=body), self.assertRaises(ValueError):
+                server.parse_health_response(json.dumps(body).encode(), status)
         with self.assertRaisesRegex(ValueError, "exceeds 1 MiB"):
             server.parse_health(b" " * (server.MAX_BODY + 1))
 
@@ -88,6 +103,42 @@ class HealthTests(unittest.TestCase):
         self.assertTrue(recovered["ok"])
         self.assertIsNone(recovered["error"])
         self.assertEqual([event["kind"] for event in recovered["events"]], ["disconnect", "recovery"])
+
+    def test_waiting_device_is_a_server_that_is_up(self):
+        answers = [health(10), (503, waiting_health(waited_s=121)), (503, waiting_health(waited_s=123)), health(140),
+                   (503, waiting_health("vulkan:1")), ValueError("offline"), health(300)]
+
+        def fetch():
+            item = answers.pop(0)
+            if isinstance(item, Exception):
+                raise item
+            return item
+
+        collector = server.Collector("http://unused", fetch=fetch)
+        self.assertTrue(collector.poll_once())
+        ready = collector.snapshot()
+        self.assertIsNone(ready["waiting"])
+        self.assertTrue(collector.poll_once())
+        self.assertTrue(collector.poll_once())
+        waiting = collector.snapshot()
+        self.assertFalse(waiting["ok"])
+        self.assertIsNone(waiting["error"])
+        self.assertIsNone(waiting["startup"])
+        self.assertEqual(waiting["waiting"], {"device": "rocm:0", "waited_s": 123})
+        for kept in ("latest", "last_success", "samples"):
+            self.assertEqual(waiting[kept], ready[kept])
+        self.assertTrue(collector.poll_once())
+        after = collector.snapshot()
+        self.assertTrue(after["ok"])
+        self.assertIsNone(after["waiting"])
+        self.assertFalse(after["samples"][-1]["reset"])
+        self.assertEqual([(event["kind"], event["message"]) for event in after["events"]],
+                         [("waiting", "rocm:0 does not answer"), ("recovery", "rocm:0 answers again")])
+        self.assertTrue(collector.poll_once())
+        self.assertFalse(collector.poll_once())
+        self.assertIsNone(collector.snapshot()["waiting"])
+        self.assertTrue(collector.poll_once())
+        self.assertEqual([event["kind"] for event in collector.snapshot()["events"]][2:], ["waiting", "disconnect", "recovery"])
 
     def test_reset_and_bounded_history(self):
         values = [health(10), health(11), health(2), health(3, model="other")]

@@ -1,11 +1,14 @@
 // The server beside a held prompt (docs/SERVER.md, docs/SPECULATIVE.md): drafter chains between the held pass's layers, and which requests an idle server's first pass waits for, through the routes that send them.
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <future>
 #include <iostream>
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <utility>
@@ -32,10 +35,27 @@ struct HeldCard : SteppedCache {
     size_t let_in = 0, changed = 0;   // the times one was, and those the paused step's input rows had other bytes after
     std::atomic<size_t> chains_in{0}; // the routed steps of a drafter's block meanwhile
     bool pausing = false;
+    std::atomic<bool> stuck{false};   // a routed step waits, as on a device that does not answer, until it is cleared
+    enum class Caught { none, next, held, timed };
+    std::atomic<Caught> caught{Caught::none};   // the next ticket wait of the thread `round` is held, and timed as a device's own wait is once the test says so
+    std::thread::id round;                      // set before `caught`
+    void wait(backend::Ticket t) noexcept override {
+        Caught next = Caught::next;
+        if (caught == next && std::this_thread::get_id() == round && caught.compare_exchange_strong(next, Caught::held)) {
+            while (caught == Caught::held) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            backend::LongWaits::Wait waiting(long_waits, "submission", t);
+            for (; caught == Caught::timed; std::this_thread::sleep_for(std::chrono::milliseconds(1))) waiting.look();
+        }
+        SteppedCache::wait(t);
+    }
     void moe_step(const backend::MoeStep& m, backend::Slice h, backend::Slice y, size_t nin, size_t rows, backend::RowRuns runs, backend::Dtype dtype) override {
         held.push_back(rows > kUbatch);
         if (rows > kUbatch) by = std::this_thread::get_id(), std::this_thread::sleep_for(held_ms);
         chains_in += pausing && !m.slots;
+        if (stuck) {
+            backend::LongWaits::Wait waiting(long_waits, "submission", 1);
+            for (; stuck; std::this_thread::sleep_for(std::chrono::milliseconds(1))) waiting.look();
+        }
         for (size_t i = 0; m.pause && m.held != backend::HeldStep::none && i < waves; ++i) {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
             if (!m.pause->due()) continue;
@@ -89,7 +109,7 @@ struct Fixture {
     bpe::Tokenizer tok{file};
     std::shared_ptr<HeldCard> card;   // of the last stage
 
-    infer::PlacedModel placed(bool drafter, size_t stages = 1) {
+    infer::PlacedModel placed(bool drafter, size_t stages = 1, size_t checkpoints = 0) {
         size_t expert_bytes = 0;
         for (const auto& t : w.tensors)
             if (t.name.rfind("blk.0.", 0) == 0 && t.name.find("_exps") != std::string::npos) expert_bytes += t.bytes;
@@ -113,6 +133,7 @@ struct Fixture {
         options.kv_k = options.kv_v = backend::KVType::f32;
         options.kv_tokens = 2048;
         options.state_slots = kSeqs;
+        options.checkpoint_slots = checkpoints;
         options.argmax_rows = 2 * kSeqs;
         if (drafter) request.draft_rows = server::Scheduler::draft_rows(kSeqs, kDrafts), options.mark_rows = kDrafts + 1, options.mark_slots = server::draft_marks(kSeqs, infer::spec::kVerifyRows);
         infer::PlacedModel out = infer::place_model(w, cards, request, options);
@@ -417,6 +438,120 @@ void lone_request(Fixture& f) {
     ++checks;
 }
 
+// A server's scheduler and routes with a client of the health route.
+struct Polled {
+    server::Config cfg;
+    const chat::ChatFormat format = chat::chat_format("{% for m in messages %}{{ m['role'] }}{% endfor %}", "", "");
+    server::Scheduler sched;
+    server::Api api;
+    http::Listener listener{"127.0.0.1", 0};
+    std::atomic<bool> asked{false};   // a poll is in the route
+    Polled(infer::Model& model, const bpe::Tokenizer& tok) : cfg(config()), sched(model, tok, kSeqs, 64, 2, false, 0, nullptr, 0, false), api(model, tok, format, sched, cfg) {}
+    static server::Config config() {
+        server::Config c;
+        c.max_seqs = kSeqs;
+        return c;
+    }
+    // The route's answer, or nothing for a client that has `left` before the route is asked.
+    std::string health(bool left = false) {
+        std::optional<Client> client(std::in_place, listener.port());
+        {
+            http::Connection c = listener.accept();
+            if (left) client.reset();
+            http::Request r;
+            r.method = "GET", r.path = "/v1/health";
+            asked = true;
+            api.handle(c, r, [] {});
+        }
+        std::string got;
+        char part[4096];
+        for (int n; client && got.find("}") == std::string::npos && (n = (int)::recv(client->s, part, sizeof(part), 0)) > 0;) got.append(part, size_t(n));
+        return got;
+    }
+};
+
+// Whether a health reply has the status and the word for it.
+bool health_is(const std::string& reply, const char* status, const char* word) {
+    return reply.rfind(std::string("HTTP/1.1 ") + status, 0) == 0 && reply.find(std::string("{\"status\":\"") + word + "\"") != std::string::npos;
+}
+
+// While a pass waits on its card past the limit the health route answers 503 with the card's name, and 200 again once the wait has ended, with the reply whole.
+void stuck_card(Fixture& f) {
+    infer::PlacedModel placed = f.placed(false);
+    f.card->long_waits.device = "card:7";
+    f.card->long_waits.limit = std::chrono::milliseconds(20);
+    Polled server(*placed.model, f.tok);
+    Runs runs{server.sched};
+    // Cleared before the scheduler is joined, also where a check throws.
+    struct Clear {
+        HeldCard& card;
+        ~Clear() { card.stuck = false; }
+    } clear{*f.card};
+    const std::string before = server.health();
+    f.card->stuck = true;
+    const Req r{prompt_of(5, 2 * kUbatch, uint32_t(tiny35::VOCAB)), 2};
+    const auto reply = server.sched.submit(r.prompt, plain_params_of(r), std::numeric_limits<size_t>::max(), 0, Clock::now());
+    for (const Clock::time_point until = Clock::now() + std::chrono::seconds(20); !f.card->long_waits.seconds() && Clock::now() < until;) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    const std::string during = server.health();
+    f.card->stuck = false;
+    collect(*reply);
+    const std::string after = server.health();
+    require(health_is(before, "200", "ok"), "the health is not ok before a card is stuck: " + before);
+    require(health_is(during, "503", "waiting") && during.find("\"waiting\":{\"device\":\"card:7\",\"waited_s\":") != std::string::npos, "the health does not name the card that does not answer: " + during);
+    require(health_is(after, "200", "ok"), "the health is not ok after the wait ended: " + after);
+    ++checks;
+}
+
+// While a round holds the scheduler's lock and waits on its card, a health poll that came before the limit is answered 503 once the limit has passed, and one whose client has left ends before it.
+void stuck_round(Fixture& f) {
+    for (const bool left : {true, false}) {
+        infer::PlacedModel placed = f.placed(false, 1, kSeqs);
+        HeldCard& card = *f.card;
+        card.long_waits.device = "card:7";
+        if (!left) card.long_waits.limit = std::chrono::seconds(1);
+        Polled server(*placed.model, f.tok);
+        Runs runs{server.sched};
+        std::future<std::string> poll;
+        // Let go before the poll and the scheduler are joined, also where a check throws.
+        struct Go {
+            HeldCard& card;
+            ~Go() { card.stuck = false, card.caught = HeldCard::Caught::none; }
+        } end{card};
+        // Every request leaves a donor of a block, twice as many as are kept, so rounds drop donors, which waits for the card under the lock (Model::settle).
+        // None gets past its first routed step before all are queued and the card catches the round's waits.
+        card.stuck = true;
+        std::vector<std::shared_ptr<server::Request>> replies;
+        for (uint32_t i = 0; i < 2 * kSeqs; ++i) {
+            const Req r{prompt_of(3 + i, 10 * kUbatch, uint32_t(tiny35::VOCAB)), 2};
+            replies.push_back(server.sched.submit(r.prompt, plain_params_of(r), std::numeric_limits<size_t>::max(), 0, Clock::now()));
+        }
+        card.round = runs.thread.get_id();
+        card.caught = HeldCard::Caught::next;
+        card.stuck = false;
+        // A caught wait is the one looked for where the lock stays taken: a recorder gives it back between two tries, and a round stopped in this wait does not.
+        bool holds = false;
+        for (const Clock::time_point until = Clock::now() + std::chrono::seconds(60); !holds && Clock::now() < until; std::this_thread::sleep_for(std::chrono::milliseconds(1))) {
+            if (card.caught != HeldCard::Caught::held) continue;
+            int tries = 0;
+            holds = !server.sched.stats([&] { return ++tries > 50; });
+            if (!holds) card.caught = HeldCard::Caught::next;
+        }
+        require(holds, "no round waited on its card while it held the scheduler's lock");
+        poll = std::async(std::launch::async, [&] { return server.health(left); });
+        // The wait's time starts once the poll is in the route.
+        while (!server.asked && poll.wait_for(std::chrono::milliseconds(1)) != std::future_status::ready) {}
+        card.caught = HeldCard::Caught::timed;
+        const bool ended = poll.wait_for(std::chrono::seconds(20)) == std::future_status::ready;
+        card.caught = HeldCard::Caught::none;
+        poll.wait();
+        for (const auto& r : replies) collect(*r);
+        require(ended, left ? "a health poll whose client has left keeps its place while a round holds the lock" : "a health poll from before the limit is not answered once the limit has passed");
+        const std::string got = poll.get();
+        require(left || (health_is(got, "503", "waiting") && got.find("\"device\":\"card:7\"") != std::string::npos), "a health poll from before the limit does not name the card: " + got);
+        ++checks;
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -427,6 +562,8 @@ int main() {
         sent_together(f);
         image_first(f);
         lone_request(f);
+        stuck_card(f);
+        stuck_round(f);
         std::cout << "server-held: " << checks << " checks pass\n";
         return 0;
     } catch (const std::exception& e) {

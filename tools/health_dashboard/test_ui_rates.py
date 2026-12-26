@@ -1119,6 +1119,15 @@ state.ok = false;
 renderStatus();
 check('offline queue keeps its count and identifies the last sample',
   capacity() === 'LAST SAMPLE' && $('queued-capacity').textContent.startsWith('2 /'));
+state.waiting = {device: '<b>rocm:0</b>', waited_s: 130};
+renderStatus();
+check('a waiting device is named beside the last sample', $('connection-text').textContent === 'Device not answering' &&
+  $('notice').textContent.includes('<b>rocm:0</b> has not answered for 2m 10s') && !$('notice').querySelector('b') && capacity() === 'LAST SAMPLE');
+state.error = 'collector unavailable';
+renderStatus();
+check('an unreachable source hides the waiting device', $('connection-text').textContent === 'Telemetry stale' && !$('notice').textContent.includes('rocm:0'));
+state.error = null;
+state.waiting = null;
 state.ok = true;
 state.lastSuccess = now - 30;
 renderStatus();
@@ -1171,7 +1180,7 @@ document.querySelector('#rate-test-results').textContent = JSON.stringify(outcom
             with self.subTest(width=width):
                 script = cases.replace("TEST_WIDTH", str(width))
                 document = source.replace("</body>", "<pre id='rate-test-results'></pre><script>" + script + "</script></body>")
-                self.assertEqual(len(self.run_browser(document, width)), 29)
+                self.assertEqual(len(self.run_browser(document, width)), 31)
 
     def test_image_encode_progress_rendering(self):
         source = without_stream_start(HTML_FILE.read_text(encoding="utf-8"))

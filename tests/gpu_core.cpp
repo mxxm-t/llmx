@@ -3087,6 +3087,51 @@ int main(int argc, char** argv) {
             hold.drop();
         }
 
+        // A wait past its limit goes on: one line names the device and the ticket and comes again as the wait has doubled, any thread reads that it lasts, and its end is told.
+        {
+            std::mutex said_m;
+            std::vector<std::string> said;
+            core::LiveLine shown = core::hold_live_line([&](const std::string& line) {
+                std::lock_guard<std::mutex> lock(said_m);
+                said.push_back(line);
+            });
+            const auto lines = [&] {
+                std::lock_guard<std::mutex> lock(said_m);
+                return said;
+            };
+            // At the limit a device has, which no thread held up on a loaded host reaches.
+            b.copy(*other, 0, *buf, 0, 1024 * sizeof(float));
+            b.wait(b.submit());
+            const bool quiet = lines().empty() && b.long_waits.seconds() == 0;
+            b.long_waits.limit = std::chrono::milliseconds(20);
+            b.copy(*other, 0, *buf, 0, 1024 * sizeof(float));
+            fake.stalled = fake.copy_stream.load();
+            const auto stuck = b.submit();
+            // Two threads wait for it, and one of them writes the lines.
+            std::atomic<int> ended{0};
+            std::thread waiters[2];
+            for (std::thread& w : waiters) w = std::thread([&] { b.wait(stuck), ++ended; });
+            const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+            while (lines().size() < 3 && std::chrono::steady_clock::now() < until) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            const std::vector<std::string> during = lines();
+            const double lasted = b.long_waits.seconds();
+            const int early = ended;
+            fake.stalled = nullptr;
+            for (std::thread& w : waiters) w.join();
+            const std::vector<std::string> after = lines();
+            const double left = b.long_waits.seconds();
+            core::hold_live_line(std::move(shown));
+            b.long_waits.limit = backend::LongWaits::kLimit;
+            const std::string name = "fake:0: the wait for submission " + std::to_string(stuck) + " ";
+            require(quiet, "a wait within its limit says nothing");
+            require(during.size() >= 3 && !early, "a wait past its limit goes on and says so again");
+            for (const std::string& line : during) require(line.rfind(name + "has not ended after ", 0) == 0, "a long wait's line names the device and the ticket: " + line);
+            // Looks at 20, 40 and 80 ms or later; two tellers would have written 3 lines by 40 ms.
+            require(lasted >= 0.08, "a long wait is told as it has doubled, by one of its waiters, and any thread reads how long it has lasted");
+            require(left == 0, "a wait that ended is not read as lasting");
+            require(std::any_of(after.begin(), after.end(), [&](const std::string& line) { return line.rfind(name + "ended after ", 0) == 0; }), "a long wait's end is told");
+        }
+
         // A refused allocation is an error that names the backend and the call.
         fake.refuse_malloc = true;
         bool named = false;

@@ -240,7 +240,14 @@ public:
         (void)Api::set_device(dev_.index);
         watch_copies();
         sync_stream<Api>(stream_);
-        if (host_stream_) sync_stream<Api>(host_stream_);
+        for (typename Api::Stream s : {host_stream_, beside_stream_, copy_stream_})
+            if (s) sync_stream<Api>(s);
+        // The streams may wait on words the ring's threads store, so it stops only once they drained.
+        // The main ring's jobs may wait on the beside ring's, which drains first.
+        if (beside_ring_) beside_ring_->stop();
+        if (host_ring_) host_ring_->stop();
+        // The expert ring's reader looks after the copies until it ends, so they close behind it.
+        ring_.reset();
         for (Copies* c : {&land_, &back_}) {
             const std::lock_guard<std::mutex> lock(c->m);
             c->closed = true;
@@ -253,12 +260,7 @@ public:
             }
         }
         for (auto* s : {&beside_stream_, &copy_stream_})
-            if (*s) sync_stream<Api>(*s), (void)Api::stream_destroy(*s), *s = nullptr;
-        // The streams may wait on words the ring's threads store, so it stops only once they drained.
-        // The main ring's jobs may wait on the beside ring's, which drains first.
-        if (beside_ring_) beside_ring_->stop();
-        if (host_ring_) host_ring_->stop();
-        ring_.reset();
+            if (*s) (void)Api::stream_destroy(*s), *s = nullptr;
         {
             std::lock_guard<std::mutex> lock(graves_->m);
             graves_->tickets = nullptr;

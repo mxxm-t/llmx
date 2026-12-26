@@ -13,7 +13,8 @@ It belongs to a device's expert ring ([backends-expert_ring](backends-expert_rin
 - `meet(tier, layer, pass, counts, take)` is the step's first wave: the pieces that have landed by then count, the one under way does not, and no more are sent.
   Where the wave pulls the guessed expert, its entry word gets `kInStage` and the half's staged word the landed length, and the pull copies that first part from the staging buffer and the rest from the frame.
   A demand copy therefore never waits for a guess, and a guess that landed in part still saves that part.
-- The frame stays held until the guess's last piece has landed, whether the guess was right or not; `settle`, which the ring's `drain` calls, waits for that piece.
+- The frame stays held until the guess's last piece has landed, whether the guess was right or not; `settle`, which the ring's `drain` and its end call, waits for that piece.
+  The reader has ended by the ring's end, so `settle` itself looks after the copies while it waits (`Backend::copies_go_on`): the word of a copy that failed is stored only by such a look.
 - A copy the backend refuses issued nothing: the guess ends with what had landed and is not tried again.
 - Each piece's word has a value of its own and is compared for equality, so a word left from an earlier copy never counts for a later one.
 - `ExpertSlots::RingCounts` takes the guesses begun, refused, used whole or in part and wrong, and the bytes used, landed in vain and still under way at the wave, which `--verbose` prints as the `expert guesses:` line.

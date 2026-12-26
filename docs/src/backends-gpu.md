@@ -706,6 +706,7 @@ What the kernels' comments leave out, file by file and in file order: their layo
   Each call it copies counts as `by_kernel` in the record of the landings, beside its outcome; a device without signals (Windows, CUDA) or whose first launch is refused has no ring, and `land` refuses as `unsupported`.
   A copy an engine failed leaves its signal below 0, and `take` refuses every call after it; a kernel's copy fails only with its device.
   Asking whether the ring failed or a call ended (`failed`, `left`, `done`) changes nothing.
+  The backend's end drains its streams, ends the host rings and then the expert ring, whose reader looks at the signals as long as it runs, and closes the copy rings only after that.
   A ring that failed keeps its slots and signals past the backend's end, since a signal at 0 no longer proves that the copies beside the failed one ended.
   `CopyEngines` counts the rings of the process on each engine and gives each ring the highest free engine of its direction no other is on, so the two directions run at once; past the last it shares the highest, which is free again once every ring on it let go.
   An engine reads and writes memory past the device's L2, and the end of a kernel does not write L2 back; the end of its submission does. So a copy to the host names the submission that last wrote its bytes, and a copy to the device the last that read or wrote them.

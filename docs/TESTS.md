@@ -1795,6 +1795,8 @@ It plants one in a served sum as well: `gave_up` tells it each time it is asked,
 `gpu-core` holds that the expert ring's reader sends the later pieces while no wave comes.
 `gpu-core`'s checks of memory a driver counts late run on a clock of the fake device that moves 0.5 ms with each reading (`FakeApi::Clock`), with two allocations of 200 ms among them, so a slow host or ThreadSanitizer does not end a wait early.
 `gpu-core` opens a fake device that places buffers as HIP does on an MI50, alone and beside another process that takes 16 MiB, 8 MiB or 256 KiB, or gives back 16 MiB, before each reading of free memory: the allocation units must be 32 KiB and 2 MiB each time (issue 3123).
+`gpu-core-copies` also ends a backend whose expert ring still sends such a copy, and no signal may be looked at after it was destroyed.
+`expert-tier` settles a stage whose last copy failed with nobody else to look after it, which must end.
 `gpu-core` repacks three Q4_K matrices under a load's repack budget while the stream still holds the packs, so no replaced rows are free: on a fake device sized for one pack at a time all three must be repacked, and with memory to spare no pack may wait for the one before it.
 `gpu-core` holds the text of each expert cache fault over its fake device: a read the system refused gives its file, length, offset and error, and a pull whose wait ended first and picks that outnumber the slots are each told by their own text; the slow reader itself needs a card and is not run there.
 

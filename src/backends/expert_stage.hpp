@@ -107,10 +107,10 @@ public:
         }
         over_ = true, landed();
     }
-    // Waits for the piece in flight and lets every guess go, for a reader that is idle; the call's word always comes (Backend::land).
+    // Waits for the piece in flight and lets every guess go, for a reader that is idle or has ended; a failed copy's word comes only once somebody looks after the copies (Backend::copies_go_on).
     void settle() {
         mail_->give({});
-        while (!landed()) std::this_thread::yield();
+        while (!landed()) b_.copies_go_on(), std::this_thread::yield();
         guess_ = {}, over_ = false;
     }
 

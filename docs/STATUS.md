@@ -230,6 +230,14 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
 
+### The expert ring ends before the copy rings close (2026-12-27, branch fix/ring-ends-before-copies, issue 2865, PR 3192)
+
+- **Goal**: a backend that goes with copies under way reads no signal after it was destroyed, and its expert ring's end never waits for the word of a failed copy.
+- **Done**: `~GpuBackend` drains its streams, ends the host rings and the expert ring, then closes the copy rings; `ExpertStage::settle` looks after the copies while it waits. Tests in `gpu-core-copies` and `expert-tier`, a commit before the change. No product path is known to reach either fault, as a model drains the ring before its backend goes.
+- **Checked**: both tests fail on the test commit and pass on the change (CPU build, fake device).
+- **Left**: the ROCm suite on a card and the hosted run of the head that lands.
+- **Gotchas**: the streams drain while the reader still runs, as pulls wait on words it stores.
+
 ### The held checks of `arch-deepseek4` count the scheduler's decisions (issue 2272)
 
 - **Goal:** the four checks of the replies' share beside a held prompt go red for a fault of the scheduler alone, and not on a machine with too few free processors.

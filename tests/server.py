@@ -4,6 +4,7 @@ import json
 import math
 import os
 import re
+import shutil
 import signal
 import socket
 import subprocess
@@ -3275,18 +3276,37 @@ def assert_fresh(health):
     assert all(q["count"] == 0 for q in service["requests"].values()), service["requests"]
 
 
-def check_startup(model, directory):
+def own_process_space():
+    """The command before another that makes it process 1 of a namespace of its own, as in a container, or [] where the machine gives none."""
+    if sys.platform != "linux" or not shutil.which("unshare"):
+        return []
+    # Root needs no user namespace, which some machines refuse.
+    for user in ([], ["--user", "--map-root-user"]):
+        space = ["unshare"] + user + ["--pid", "--fork", "--kill-child"]
+        if subprocess.run(space + ["true"], capture_output=True).returncode == 0:
+            return space
+    return []
+
+
+def signal_first(proc, sig):
+    """Sends `sig` to the process 1 that a command of own_process_space started, which waits for it."""
+    with open("/proc/%d/task/%d/children" % (proc.pid, proc.pid)) as f:
+        os.kill(int(f.read().split()[0]), sig)
+
+
+def check_startup(model, directory, space):
     """The server listens before it loads (docs/SERVER.md, Startup): with a model whose path is a pipe nothing writes yet, its load waits in reading the metadata, and /v1/health answers 503 with the start's record, the devices done and the metadata running, the server's and the requests' objects in their shapes, /v1/live answers 200, and every other route answers 503 in its clients' shape.
     SIGTERM then ends it within seconds and nothing listens on its port; a pipe given bytes that are no model ends the load, and the server exits nonzero with the error.
     A server that loads its model keeps the record once it serves: every phase in its load mode's order done, the weights' bytes all read and each file streamed named, and the phase ready."""
     if sys.platform == "win32":
         return False
-    for ending in ("signal", "fault"):
-        pipe = os.path.join(directory, "startup-%s.gguf" % ending)
+    for ending in ("signal", "fault") + (("SIGTERM to process 1", "SIGINT to process 1") if space else ()):
+        pipe = os.path.join(directory, "startup-%s.gguf" % ending.replace(" ", "-"))
         os.mkfifo(pipe)
         port = common.free_port()
         log = tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace")
-        proc = subprocess.Popen([common.exe_path()] + common.device_args(["serve", pipe, "--no-auth"], "f32") + ["--host", "127.0.0.1", "--port", str(port)],
+        first = ending.endswith("process 1")
+        proc = subprocess.Popen((space if first else []) + [common.exe_path()] + common.device_args(["serve", pipe, "--no-auth"], "f32") + ["--host", "127.0.0.1", "--port", str(port)],
                                 stdout=log, stderr=subprocess.STDOUT)
         try:
             deadline = time.time() + 60
@@ -3319,6 +3339,14 @@ def check_startup(model, directory):
                 proc.wait(timeout=10)
                 assert time.time() - began < 10 and proc.returncode != 0, proc.returncode
                 assert starting_health(port) is None, "a server stopped while it starts still listens"
+            elif first:
+                sig = getattr(signal, ending.split()[0])
+                signal_first(proc, sig)
+                try:
+                    status = proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    raise AssertionError("a %s does nothing while the server starts" % ending)
+                assert status == 128 + sig, (ending, status)
             else:
                 # The server may close its end once the first bytes show no model, before the write is flushed (macOS), which is no failure of the check.
                 try:
@@ -3364,10 +3392,10 @@ def check_startup(model, directory):
     return True
 
 
-def check_log_held(model, cut=False):
+def check_log_held(model, cut=False, space=()):
     """A stderr that takes nothing holds no reply (docs/SERVER.md, The log): behind a pipe nobody reads once the server is up, requests one after another write more lines than it holds, and each still gets its reply.
     Read again at last, the pipe gives every line in order; where the system has SIGTERM the stop comes first, with the pipe still full, and the server leaves nothing unwritten and exits with 0.
-    With `cut` a second SIGTERM comes in place of a reader, and ends the server as SIGTERM ends any process, which Popen gives as -15.
+    With `cut` a second SIGTERM comes in place of a reader, and ends the server as SIGTERM ends any process, which Popen gives as -15; under `space`, own_process_space's command, the server is process 1, which no default action ends, and must exit with 128 plus the signal.
     Returns the requests, the bytes of their lines and whether the stop was checked."""
     holds = 1 << 16 if sys.platform == "darwin" else 4096
     read, write = os.pipe()
@@ -3387,7 +3415,7 @@ def check_log_held(model, cut=False):
     reader = threading.Thread(target=start, daemon=True)
     reader.start()
     try:
-        proc, port, log = common.start_server([common.exe_path()] + common.device_args(["serve", model, "--max-seqs", "2"] + common.pool_args(model), "f32"), stderr=write)
+        proc, port, log = common.start_server(list(space) + [common.exe_path()] + common.device_args(["serve", model, "--max-seqs", "2"] + common.pool_args(model), "f32"), stderr=write)
     finally:
         os.close(write)
     up.set()
@@ -3406,8 +3434,9 @@ def check_log_held(model, cut=False):
         reader.join(60)
         assert not reader.is_alive(), "no line reached the pipe after the start"
         stops = sys.platform != "win32"
+        stop = (lambda: signal_first(proc, signal.SIGTERM)) if space else (lambda: proc.send_signal(signal.SIGTERM))
         if stops:
-            proc.send_signal(signal.SIGTERM)
+            stop()
         if cut:
             until = time.time() + 60
             while proc.poll() is None and time.time() < until:
@@ -3419,12 +3448,15 @@ def check_log_held(model, cut=False):
             # The listener is closed; a moment later only the log is left to wait for.
             time.sleep(1)
             assert proc.poll() is None, "a server whose stderr was full at SIGTERM ended with %d before a second one" % proc.returncode
-            proc.send_signal(signal.SIGTERM)
+            stop()
             try:
                 status = proc.wait(timeout=60)
             except subprocess.TimeoutExpired:
                 raise AssertionError("a second SIGTERM did nothing for 60 s to a server that waits for a stderr nobody reads") from None
-            assert status == -signal.SIGTERM, "a second SIGTERM with stderr full ended the server with %d, not by the signal" % status
+            if space:
+                assert status == 128 + signal.SIGTERM, "a second SIGTERM with stderr full ended the server as process 1 with %d" % status
+            else:
+                assert status == -signal.SIGTERM, "a second SIGTERM with stderr full ended the server with %d, not by the signal" % status
             return len(prompts), 0, True
         first = len(b"".join(started))
         text = b"".join(started)
@@ -3870,9 +3902,11 @@ def run(require=False):
         print("server: two models of three shards that share their first shard and differ in their tensors have different disk identities, each naming every file's digest  [ok]")
         check_rope(model, directory)
         print("server: synthetic F32 model under --yarn 2, /v1/health's rope, its greedy reply equal to the CLI's, its logits unlike the unscaled rope's and a disk identity of its own for each rope  [ok]")
-        if check_startup(model, directory):
+        space = own_process_space()
+        if check_startup(model, directory, space):
             print("server: a server whose model is a pipe answers /v1/health with 503 and its start's record while it reads the metadata, every other route 503, "
                   "a SIGTERM ending it within seconds and a fault in the file ending it nonzero, and a server that serves keeps its record, every phase done  [ok]")
+            print("server: SIGTERM and SIGINT end a starting server that is process 1  [ok]" if space else "server: SKIP the signals to process 1 - no process namespace of its own here")
         else:
             print("server: SKIP the startup checks - no pipes or SIGTERM on Windows")
         requests, unread, stopped = check_log_held(model)
@@ -3881,6 +3915,9 @@ def run(require=False):
         if stopped:
             check_log_held(model, cut=True)
             print("server: a second SIGTERM ends a server that waits for a stderr nobody reads, by the signal  [ok]")
+            if space:
+                check_log_held(model, cut=True, space=space)
+                print("server: a second SIGTERM ends such a server as process 1 too  [ok]")
         if check_disk_exit(model):
             print("server: synthetic F32 model, a disk tier's directory gone after SIGTERM, a killed server's swept by the next, a kept one adopted, and a tier past the free space or without a host tier refused  [ok]")
         else:

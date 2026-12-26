@@ -413,6 +413,15 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   Q8_0's logit error and both of Q4_K's calibrated errors are larger than plain F16's, so neither tile meets all of Calibrated defaults.
 - **Gotchas:** HF's sums depend on its thread count: at 8 threads no target of Q4_K_M's `raw` keeps the NLL it has at 6.
 
+### The 16k chat input of Qwen4-35B-A3B (2026-12-26, branch fix/chat-prompt-generation-tag, issue 2939)
+
+- **Goal:** a chat input made as [PRECISION](PRECISION.md), The chat input of the 16k check, asks, on which the matrix tiles' path and the default path are then held.
+- **Done:** `tools/chat_depth_input.py` failed on Qwen4's template, whose `{% generation %}` tag jinja2 does not know, and now renders the tag's body as Transformers does; `reference-consumer` holds it to a text Transformers 5.26.0.dev0 rendered.
+  Both prompts were tried on the released Q8_0 file and neither qualifies.
+  All 8 seeds of prompt 0 end before id 16,383, and the reference reads prompt 1's fit reply at a mean NLL of 1.0066 against 2.4088 on the raw input, 0.418 where the band asks for 0.5 to 2.
+- **Checks:** a change of a tool, its test and docs, so no runtime gate; the test runs on every hosted job that runs the suite with `--require-tools`, which install jinja2 for it; without jinja2 it is skipped, or fails under that flag and under `--gate`, as numpy's checks do.
+- **Left:** the input stays "not qualified"; what follows is decided on issue 2939.
+
 ### A tensor group's sum that gives up while requests are served (issue 2440, step 1 landed with land-20261225)
 
 - **Goal:** no reply and no kept history holds rows of a sum that gave up; first with an error, then by reading again.

@@ -51,9 +51,18 @@ class Renderer:
 
     def __init__(self, gguf, exe):
         import jinja2
+        import jinja2.ext
         import jinja2.sandbox
+
+        class Generation(jinja2.ext.Extension):
+            """`{% generation %}` marks the assistant's text for training masks and renders its body as it stands, in a scope of its own, as Transformers does."""
+            tags = {"generation"}
+
+            def parse(self, parser):
+                line = next(parser.stream).lineno
+                return jinja2.nodes.Scope(parser.parse_statements(["name:endgeneration"], drop_needle=True), lineno=line)
         meta = spec_decode.GGUF(gguf).metadata
-        env = jinja2.sandbox.ImmutableSandboxedEnvironment(trim_blocks=True, lstrip_blocks=True, extensions=["jinja2.ext.loopcontrols"])
+        env = jinja2.sandbox.ImmutableSandboxedEnvironment(trim_blocks=True, lstrip_blocks=True, extensions=[Generation, "jinja2.ext.loopcontrols"])
         env.filters["tojson"] = lambda x, **_: json.dumps(x, ensure_ascii=False)
         self.gguf, self.exe, self.template = gguf, exe, env.from_string(meta["tokenizer.chat_template"][1])
         token = lambda key: meta["tokenizer.ggml.tokens"][1][1][meta[key][1]] if key in meta else ""

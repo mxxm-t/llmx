@@ -23,8 +23,8 @@ This page lists what each platform needs, the commands, where the binary lands a
 - **git**, for the build identifier that `llmx --version` prints, and for the tests' `dead-code` and `docs` components, which in a git checkout read the files git tracks and the new ones it does not ignore.
   Without git, or in a tree that is not a git checkout, the build still works and reports `0.3.0+unknown`, and in a tree that is not a git checkout those two components read the files at the root and under `src`, `tests`, `tools`, `docs`, `cmake`, `docker` and `.github`.
 - **Python 3**, only to run the tests.
-  The suite runs with its standard library, but full raw-block decoder coverage also needs NumPy; without it those checks skip, or fail with `--require-tools`.
-  CI runs Python 3.12 and installs NumPy.
+  The suite runs with its standard library, but full raw-block decoder coverage also needs NumPy and one check of a chat prompt Jinja2; without them those checks skip, or fail with `--require-tools`.
+  CI runs Python 3.12 and installs both.
   CTest's compiled-code checks `cuda-sass`, `rocm-isa` and `rocm-isa-loops` and its check of the Vulkan kernels' write sets, `vulkan-write-sets`, run Python scripts too; a build host without Python 3 still configures, builds the tests and lists those four as disabled.
 - **curl 8.4 or later** at run time, only for `llmx pull`, which runs curl as a child process to download models.
   On Windows that is the `curl.exe` in the Windows system directory, and elsewhere the first `curl` on the `PATH`.

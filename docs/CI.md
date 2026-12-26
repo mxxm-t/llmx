@@ -194,6 +194,7 @@ The native `iq4-nl` test adds independent IQ4_NL/IQ4_XS finite-scale/code decodi
 The `iq4-xs` component covers dense tied/untied and MoE raw-block fixtures in ordinary and tensor-split shapes, with whole 256-value blocks in each shard at widths two and four. It shares the deterministic builder and pinned HF generator with the existing block formats. Full-vocabulary logits and reset-window NLL use the F32 bounds of 2e-5 and 1e-5 when completed matrix paths are F32, subject only to the exact IQ4_XS split-MoE fixture-identity exception documented in PRECISION. The IQ4_XS CLI fixture consumer passes its golden identity; device-reference and raw-capture consumers remain strict for IQ4_XS. Narrower paths use the independently frozen `iq4-xs` family budget. Non-F32 KV requests skip. Current qualification status is recorded in STATUS. No hosted job regenerates the HF JSON.
 Its `raw-blocks` component checks the spec decoders themselves, those of F16, BF16, IQ4_NL, IQ2_S, IQ3_S, IQ4_XS, MXFP4, Q2_K and Q3_K included, against values computed from each format's fields and the sign each zero takes.
 Every job that runs the suite with `--require-tools` installs numpy 2.4.3 first, so raw-blocks also holds the spec decoders' numpy form, which makes the file-exact references and the MXFP4 fixture, to the pure form, and fails rather than skips without numpy.
+Those jobs install jinja2 3.1.6 and the markupsafe 3.0.3 it needs beside it, with which `reference-consumer` renders a chat template through `tools/chat_depth_input.py`; without jinja2 that one test is skipped, or fails under the flag.
 The suite itself needs only the standard library, and without numpy and that flag raw-blocks skips those checks and says so.
 The combined five-job workflow first ran on published runtime `08351b0`.
 [Run 35512421834](https://github.com/mxxm-t/llmx/actions/runs/35512421834)
@@ -272,7 +273,7 @@ It runs where it is started: the containers, cards, locks and models are the cal
 The build directory must hold `llmx` and all its tools, and the binary must report `--revision` from a clean tree.
 `cuda-sass` reads only the targets a build compiles, and a kernel may spill on one of them alone, so `ctest:ctest-cuda` refuses a build without sm_86 or without sm_120, the targets of the cards llmx is timed on.
 The step `docs` and a suite step that runs it need a full clone: without git history, or with a shallow one, a check that compares commits can pass on nothing, so the gate fails (docs/TESTS.md, The skip rule).
-The image needs Python with numpy, git that reads the tree (`safe.directory` where it is mounted), and CTest 3.21 or later for the steps that run it.
+The image needs Python with numpy and jinja2, git that reads the tree (`safe.directory` where it is mounted), and CTest 3.21 or later for the steps that run it.
 
 | Step | Device | What it runs |
 |---|---|---|

@@ -2532,6 +2532,11 @@ void service_by_hand() {
     require(work == std::vector<double>{1050, 1050, 900, 750}, "the prompts' work left was not priced by one reading for each row class and depth band");
     require(server::next_prompt({{work[0], 0, 600}, {work[1], 0, 600}}, 10000) == 0, "the newer of two equal prompts went first");
     require(server::remaining_work({{600, 0, 0}}, [](size_t, size_t) { return 0.0; }) == std::vector<double>{600}, "a prompt without a price was not weighed by its rows");
+    // A row of 0.05 ms puts 1200 rows at 60, so a newcomer of a class not yet measured must not be weighed as if its row took 1 ms: it takes the dearest price of those waiting.
+    const auto known = [](size_t cls, size_t) { return cls == 1 ? 0.05 : cls == 2 ? 0.5 : 0.0; };
+    const std::vector<double> mixed = server::remaining_work({{1200, 1, 0}, {85, 3, 0}}, known);
+    require(server::next_prompt({{mixed[0], 0, 1200}, {mixed[1], 0, 85}}, 10000) == 1, "a short prompt of a class without a price went behind a long one with a price");
+    require(server::remaining_work({{100, 3, 0}, {1000, 1, 0}, {100, 2, 0}}, known) == std::vector<double>{50, 50, 50}, "a prompt without a price did not take the dearest price of those waiting");
     // The quick rule's price by the same reading: a measure taken between two equal prompts once let the newer be quick where the older was not.
     double slice = 600;
     const std::vector<server::QuickPrice> quick = server::quick_prices({{80, 1, 2}, {80, 1, 2}, {80, 1, 3}, {80, 2, 2}, {90, 1, 2}, {80, 1, 2}}, [&](const server::RemainingRows& q) { return server::QuickPrice{slice -= 100, q.rows}; });

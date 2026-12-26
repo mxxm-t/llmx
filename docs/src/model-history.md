@@ -109,6 +109,8 @@ The blocks, slots and holds these operations move are `model/kv_cache.hpp`'s ([K
   copies, so the server's disk tier reads an entry back into them.
   `host_fresh(length)` counts the slabs such a copy would allocate anew now, each device's need past its own idle slabs, which is what the server bounds an idle step's allocations by.
   `host_copy_fits(length, limit, freed)` says whether a copy would get its slabs now, as `alloc_host` takes them (`copy_slabs`), with `freed` idle slabs more on each device from the copies released first, its fresh slabs within the reserve read as if the idle slabs freed for the limit were given back: it fits, is past the limit, or the host lacks the memory; the server's `host_room` asks it before a copy is kept.
+  `host_slabs(h)` gives the slabs of each device a copy gives back once released, with those its stages have yet to make, which `release_host` waits for.
+  Where a stage fails to make one, the copy gives back fewer than counted, and the better copy may be refused too, its history then being read again.
   `wait_host(host)` waits for the copies into and out of a copy's slabs, so
   the host can read its bytes, as the server's disk tier does before it
   writes them to a file.

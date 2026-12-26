@@ -1659,6 +1659,7 @@ public:
     size_t host_fresh(size_t length) const;
     enum class HostFit { fits, limit, memory };
     HostFit host_copy_fits(size_t length, size_t limit, const std::vector<size_t>& freed) const;
+    static std::vector<size_t> host_slabs(const HostHistory& h);
     void save_host(Sequence& s, size_t length, HostHistory& out, size_t limit, bool blocks = true, const Defer& defer = {}, bool beside = false);
     void save_host_blocks(Sequence& s, size_t first, size_t length, HostHistory& out, size_t limit, const Defer& defer = {});
     bool host_settle(const HostHistory& h, bool wait) noexcept;

@@ -531,8 +531,9 @@ inline Cache::HostRoom Cache::host_room(size_t n, const Rank& mine, size_t tails
             parked += h.held;
             return;
         }
-        if (freed.size() < h.slabs.size()) freed.resize(h.slabs.size(), 0);
-        for (size_t k = 0; k < h.slabs.size(); ++k) freed[k] += h.slabs[k].size();
+        const std::vector<size_t> slabs = infer::Model::host_slabs(h);
+        if (freed.size() < slabs.size()) freed.resize(slabs.size(), 0);
+        for (size_t k = 0; k < slabs.size(); ++k) freed[k] += slabs[k];
     };
     const auto short_of = [&] { return held + bytes > host_cap_; };
     bool outranked = false;

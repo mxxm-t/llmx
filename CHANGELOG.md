@@ -276,6 +276,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - A Vulkan GPU no longer loses its expert cache because the host answered one check at the start late ([Vulkan backend](docs/src/backends-vulkan.md)).
 - A short prompt of a kind the server has not timed yet no longer waits behind a long one ([serving](docs/SERVER.md)).
 - On Vulkan, an MXFP4 mixture's extreme values no longer round by which experts are on the card ([Vulkan](docs/src/backends-vulkan.md)).
+- A conversation is no longer lost from full host memory while another's copy is still being made ([serving](docs/SERVER.md)).
 - On ROCm and CUDA, int8 prompts over F16, BF16 or FP8 weights stay finite at inputs of 65520 or more ([PRECISION](docs/PRECISION.md)).
 - `--profile` and `serve --timing` on ROCm or CUDA tensor groups no longer risk a sum that stands 30 s and fails ([GPU kernels](docs/src/backends-gpu.md)).
 - DeepSeek-V4.1 with `--expert-cache` on a GPU no longer ends some starts with "size overflows" ([allocation units](docs/src/backends-backend.md)).

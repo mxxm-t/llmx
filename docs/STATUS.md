@@ -606,6 +606,13 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   The protocol was fixed before their ids existed and draws no further prompt; no limit was made and llmx read neither.
 - **Left:** the input stays "not qualified"; another way needs a new protocol and the project owner's word (issue 2939).
 
+### A copy still being made gives its host memory to a better one (issue 3169)
+
+- **Goal:** a conversation that came back keeps its copy in a full host tier also where the copy it replaces has no slab yet.
+- **Done:** `Cache::host_room` counts the slabs a dropped entry's stages have yet to make (`Model::host_slabs`), where it counted none and refused the better copy; `copy_over_pending` in `server-resume` holds it.
+  The drop waits for that slab on the scheduler's thread, as every drop of such an entry does; handing it over on the stage's thread would save the wait and is an issue of its own.
+- **Left:** the landing gates.
+
 ### A tensor group's sum that gives up while requests are served (issue 2440, step 1 landed with land-20261225)
 
 - **Goal:** no reply and no kept history holds rows of a sum that gave up; first with an error, then by reading again.

@@ -347,6 +347,13 @@ inline size_t Model::host_fresh(size_t length) const {
     return fresh;
 }
 
+// The slabs of each device a copy gives back once released, those its stages have yet to make included, which release_host waits for.
+inline std::vector<size_t> Model::host_slabs(const HostHistory& h) {
+    std::vector<size_t> n(h.slabs.size(), 0);
+    for (size_t i = 0; i < n.size(); ++i) n[i] = h.slabs[i].size() + (h.pending && i < h.pending->wanted.size() ? h.pending->wanted[i] : 0);
+    return n;
+}
+
 // Whether a whole copy of `length` tokens would get its slabs now, as alloc_host takes them under `limit`, with `freed` idle slabs more on each device.
 // Fresh slabs must leave the host's reserve, read as if the idle slabs freed for the limit were given back.
 inline Model::HostFit Model::host_copy_fits(size_t length, size_t limit, const std::vector<size_t>& freed) const {

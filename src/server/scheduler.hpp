@@ -1191,6 +1191,8 @@ private:
             // The undo may have turned a reply into a prompt that this plan's order does not hold, so the round is planned once more, now without drafts.
             if (formed == Formed::undone) return form_round(active, host, false);
             if (formed == Formed::nothing) return;
+            // A pass that failed as it was formed has ended requests this plan names, so the round is planned again without them.
+            if (!slots_[k].live) return form_round(active, host, drafts);
             slots_[k].wait_ms = p.wait_ms;
             if (slots_[k].decoders && p.quick) quick_turn_ = rows != Rows::quick;
             replying += slots_[k].decoders > 0;

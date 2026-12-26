@@ -8884,6 +8884,8 @@ private:
     void note_held_up(const Copies& c) {
         if (c.ring.held_up() && !std::exchange(noted_held_up_, true)) core::note("%severy stream for copies beside the work stands still while the work waits, so the kernels read experts from host memory in place", Api::prefix.c_str());
     }
+    // The reader's most calls under way: two waves' early calls and last ones, a guess's piece and the queued copies' pieces.
+    static_assert(CopyRing<Api>::kCalls > 2 * (ExpertRing::Landing::kWords + 1) + 1 + CopyRing<Api>::kUnderWay, "a landing could be refused for want of a slot");
     // One call of `copies` copies on back_, which `issue` queues, `l` holding its word where it has one; false with none queued where there is no room or the device failed.
     // A call that failed part way stays among the calls, so wait_expert_slots covers the copies that did go.
     template <class Issue>
@@ -8893,6 +8895,7 @@ private:
         if (!back_.ring || back_.closed || device_failed() || sweep_copies(back_, gone)) return false;
         Api::check(Api::set_device(dev_.index), "set_device");
         back_.calls.reserve(back_.calls.size() + 1), back_.stranded.reserve(back_.stranded.size() + back_.calls.size() + 1);
+        // back_ needs no bound of its calls: refused copies back only lose the experts they would have kept.
         if (!back_.ring.take(l.copies, copies)) return false;
         const typename Api::Error e = issue(l.copies);
         if (e != Api::kSuccess) back_.ring.skip(l.copies);

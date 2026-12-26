@@ -231,6 +231,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - Exact Vulkan tiled prompt attention reads prompts 2.1x faster on the R9700 at 16k depth ([tuning](docs/DEVICE-TUNING.md)).
 
 ### Fixed
+- On Linux with two or more AMD cards, memory just allocated is no longer lost to a free of host memory beside it ([ROCm](docs/ROCM.md#host-memory)).
 - A GGUF merged from shards, which says `split.count` 0, loads as the whole model it is ([GGUF](docs/src/format-gguf.md)).
 - A second model on a Vulkan tensor group's card can no longer hold up the group's sums by freeing memory ([Vulkan](docs/src/backends-vulkan.md)).
 - A log that takes nothing for a while, such as a full pipe or a stalled disk, no longer stops `serve`'s replies ([server](docs/SERVER.md#the-log)).

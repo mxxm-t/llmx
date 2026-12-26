@@ -550,7 +550,8 @@ inline void GpuBackend<Api>::send_behind() noexcept {
             const bool waited = std::any_of(land_.calls.begin(), land_.calls.end(), [](const Landing& o) { return !o.behind; });
             Landing l;
             l.behind = land_.ring.next(waited);
-            if (!l.behind) break;
+            // With no slot free it stays queued, for the look after a call has ended.
+            if (!l.behind || land_.ring.full()) break;
             land_.calls.reserve(land_.calls.size() + 1), room_to_strand(1);
             set = set || Api::set_device(dev_.index) == Api::kSuccess;
             if (!set || !land_.ring.take(l.copies, 1)) {

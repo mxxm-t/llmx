@@ -335,6 +335,26 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** the arena below a ubatch (branch spark17/parts) and the scratch in lent slots; the experts of the slots a prompt borrows kept by need.
 - **Gotchas:** a slot belongs in `lookup_slots` only where the mixer writes none of its other slots before the lookup is done.
 
+### ROCm allocates nothing while host memory is freed (2026-12-26, branch fix/rocm-host-free-alone, issue 3140)
+
+- **Goal:** a fresh device allocation is not lost to the runtime's free of host memory on another thread, which `backend-rocm` may have met once as `zero_async failed with hipErrorInvalidValue`.
+- **Done:** allocations and host registrations share a lock that a host free holds alone (`docs/ROCM.md`, Host memory); `backend-rocm` holds a host free open and requires allocations to wait, the one of a device's opening too (`host_frees_alone`).
+  A copy ring makes its value slots as it opens and refuses a call past them, so the expert reader never allocates while a pull waits for its word, and a queued copy waits for a free slot; `gpu-core-copies` holds both.
+- **Measured, two MI50s:** `backend-rocm` passes whole, and without the lock `host_frees` fails for an allocation of device memory, one of host memory and one of a device's opening.
+- **Measured, speed on two MI50s:** Qwen3.6-35B-A3B Q4_K_M at int8 under `serve` at tensor width 2, base d4a9d4228d to change, medians of 6 alternating rounds; no host memory is freed while a request runs, and no allocation waited.
+  Under `src/backends` the commits between that base and this one change Vulkan, and for ROCm and CUDA only the memory units a backend reads once as it opens.
+
+  | requests | prompt tok/s | reply tok/s |
+  |---|---|---|
+  | 1 | 2597.5 -> 2596.3 | 188.7 -> 188.5 |
+  | 4 | 2777.7 -> 2777.4 | 260.7 -> 260.8 |
+  | 1, prompt of 16k tokens | 2167.8 -> 2167.8 | 175.5 -> 175.5 |
+
+- **Left:** the whole `backend-rocm`, the CPU suite and the ROCm suite on this base, and the hosted run of the head that lands.
+- **Gotchas:** an allocation that meets a host free waits for the work queued on that free's device.
+  The lock is not known to repair anything on Windows: the fault did not show on two R9700s, and the failed starts of issue 2956 there had no allocation beside a host free.
+  Sums of members that time their work (`--profile`, `serve --timing`) need issue 2916's repair (PR 2918), which lands with this change: a free between two members' parts holds the second one up.
+
 ### The end net: a prompt's picks say which experts its reply needs (2026-12-23, PR 2292)
 - **Goal:** the experts a reply needs stay on the card and in host memory as its prompt ends, chosen by a small net over the prompt's own picks, with a prompt no slower ([MOE-OFFLOAD](MOE-OFFLOAD.md), The end net).
 - **Depends on:** the ranking by running requests (Experts ranked by what the running requests pick, below), whose rows its answers join, and the route head file.

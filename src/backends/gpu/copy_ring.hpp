@@ -76,6 +76,7 @@ class CopyRing {
 public:
     using Error = typename Api::Error;
     static constexpr size_t kNone = ~size_t(0);
+    static constexpr size_t kCalls = 512;   // the most calls under way, each with a value slot, a page of host memory in all
     // A call under way: the value slot its word is copied from, and which signal counts its copies down.
     struct Call {
         size_t slot = kNone, signal = kNone, copies = 0, issued = 0;
@@ -134,10 +135,12 @@ public:
     // Whether its copies write the device's memory past the cache the kernels read through, as an engine's do and the copy kernel's do not.
     bool past_cache() const { return engine_.id != 0; }
 
-    // Arms a call of `copies` copies, its word among them where it has one, with room made for its end, so nothing allocates once a copy runs; false where the host refuses memory or a signal, or a copy failed.
+    // Whether kCalls are under way, which is over as soon as one of them ends.
+    bool full() const { return free_.empty(); }
+    // Arms a call of `copies` copies, its word among them where it has one, with room made for its end, so nothing allocates once a copy runs; false where kCalls are under way, the host refuses a signal, or a copy failed.
+    // It asks the Api for no memory: the device may already wait for the call, and an allocation may wait for the device (docs/ROCM.md, Host memory).
     bool take(Call& c, size_t copies) {
-        if (failed()) return false;
-        if (free_.empty() && !add_values()) return false;
+        if (failed() || full()) return false;
         if (idle_.empty()) {
             uint64_t g = 0;
             signals_.reserve(signals_.size() + 1), idle_.reserve(signals_.size() + 1);
@@ -264,12 +267,12 @@ public:
         if (!engine_.device) return;
         if (all_ended) {
             for (const Signal& g : signals_) Api::signal_destroy(g.at);
-            for (uint64_t* b : blocks_) free(b);
+            if (values_) free(values_);
         }
-        signals_.clear(), idle_.clear(), blocks_.clear(), free_.clear();
+        signals_.clear(), idle_.clear(), free_.clear();
         if (all_ended && stream_) (void)Api::stream_destroy(stream_);
         if (all_ended && turns_) (void)Api::free(turns_);
-        stream_ = {}, turns_ = nullptr;
+        stream_ = {}, turns_ = nullptr, values_ = nullptr;
         Api::engine_release(engine_);
         engine_ = {};
     }
@@ -282,7 +285,6 @@ private:
         if (e == Api::kSuccess) stream_ = s;
         return e == Api::kSuccess;
     }
-    static constexpr size_t kValues = 512;   // value slots a block, a page of host memory
     // A signal and the count at which its call has ended: its copies that were never taken (skip).
     struct Signal {
         uint64_t at;
@@ -298,8 +300,11 @@ private:
             }
         return true;
     }
-    // A copy between two values of its call's block, waited for.
+    // Makes the value slots, then a copy between two of them, waited for.
     bool first() {
+        if (Api::host_malloc((void**)&values_, kCalls * sizeof(uint64_t), true) != Api::kSuccess) return values_ = nullptr, false;
+        free_.resize(kCalls);
+        for (size_t i = 0; i < kCalls; ++i) free_[i] = i;
         Call c;
         if (!take(c, 1)) return false;
         const Error e = copy(c, value(c.slot ^ 1), value(c.slot), sizeof(uint64_t));
@@ -308,16 +313,7 @@ private:
         if (failed()) return false;
         return give(c), true;
     }
-    uint64_t* value(size_t slot) const { return blocks_[slot / kValues] + slot % kValues; }
-    bool add_values() {
-        void* host = nullptr;
-        const size_t first = blocks_.size() * kValues;
-        blocks_.reserve(blocks_.size() + 1), free_.reserve(first + kValues);
-        if (Api::host_malloc(&host, kValues * sizeof(uint64_t), true) != Api::kSuccess) return false;
-        blocks_.push_back((uint64_t*)host);
-        for (size_t i = 0; i < kValues; ++i) free_.push_back(first + i);
-        return true;
-    }
+    uint64_t* value(size_t slot) const { return values_ + slot; }
 
     std::deque<std::shared_ptr<Backend::Behind>> needed_, guesses_;   // in the order asked
     unsigned pieces_ = 0;                                              // of either under way
@@ -327,7 +323,7 @@ private:
     bool held_up_ = false;
     unsigned waves_ = 0, turn_ = 0;
     unsigned* turns_ = nullptr;
-    std::vector<uint64_t*> blocks_;
+    uint64_t* values_ = nullptr;
     std::vector<size_t> free_;        // value slots no call holds, with room for every slot
     std::vector<Signal> signals_;     // every signal made
     std::vector<size_t> idle_;        // signals no call holds, with room for every signal

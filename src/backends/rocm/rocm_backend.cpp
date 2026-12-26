@@ -12,6 +12,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <map>
+#include <mutex>
+#include <shared_mutex>
 #include <string>
 #include <thread>
 
@@ -227,9 +229,15 @@ struct HipApi {
     static void check(Error e, const char* what) { hip_check(e, what); }
     static const char* error_name(Error e) { return hip().hipGetErrorName(e); }
     static Error set_device(int index) { return hip().hipSetDevice(index); }
-    static Error malloc(void** p, size_t bytes) { return hip().hipMalloc(p, bytes); }
+    static Error malloc(void** p, size_t bytes) {
+        std::shared_lock<std::shared_mutex> made(host_frees());
+        return hip().hipMalloc(p, bytes);
+    }
     // Device memory the host's caches do not hold, so a peer's writes to it are seen without a flush (the collective's staging).
-    static Error malloc_uncached(void** p, size_t bytes) { return hip().hipExtMallocWithFlags(p, bytes, hipDeviceMallocUncached); }
+    static Error malloc_uncached(void** p, size_t bytes) {
+        std::shared_lock<std::shared_mutex> made(host_frees());
+        return hip().hipExtMallocWithFlags(p, bytes, hipDeviceMallocUncached);
+    }
     // The device's HDP flush register, whose write drops the cache peers' reads of its memory pass through, so a draw slot the device rewrites reads new (kernels/f32.gpu, group_flush).
     static unsigned* flush_word(const Device& d) { return d.hdp_flush; }
     static Error free(void* p) { return hip().hipFree(p); }
@@ -239,11 +247,20 @@ struct HipApi {
 #else
     static constexpr size_t device_page() { return size_t(2) << 20; }
 #endif
-    static Error host_malloc(void** p, size_t bytes, bool coherent) { return hip().hipHostMalloc(p, bytes, coherent ? hipHostMallocCoherent : hipHostMallocDefault); }
-    static Error host_free(void* p) { return hip().hipHostFree(p); }
+    static Error host_malloc(void** p, size_t bytes, bool coherent) {
+        std::shared_lock<std::shared_mutex> made(host_frees());
+        return hip().hipHostMalloc(p, bytes, coherent ? hipHostMallocCoherent : hipHostMallocDefault);
+    }
+    static Error host_free(void* p) {
+        std::unique_lock<std::shared_mutex> alone(host_frees());
+        return hip().hipHostFree(p);
+    }
     static Error host_device_pointer(void** device, void* host) { return hip().hipHostGetDevicePointer(device, host, 0); }
     // hipHostRegisterDefault maps the range for every device, which a second card's in-place pulls of frames the first registered rely on (backend-rocm expert-frames).
-    static Error host_register(void* p, size_t bytes) { return hip().hipHostRegister(p, bytes, hipHostRegisterDefault); }
+    static Error host_register(void* p, size_t bytes) {
+        std::shared_lock<std::shared_mutex> made(host_frees());
+        return hip().hipHostRegister(p, bytes, hipHostRegisterDefault);
+    }
     static Error host_unregister(void* p) { return hip().hipHostUnregister(p); }
     static Error mem_info(size_t* free, size_t* total) { return hip().hipMemGetInfo(free, total); }
     // HIP itself copies up to this size with a kernel, which its queue orders.

@@ -31,6 +31,7 @@
 #include <cstdlib>
 #include <mutex>
 #include <set>
+#include <shared_mutex>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -171,6 +172,12 @@ inline HipFn& hip() {
     return fn;
 }
 
+// Held by a host free and shared by every allocation of the process: HIP frees host memory once for each device, and the calls after the first release whatever was made at its address meanwhile (docs/ROCM.md, Host memory).
+inline std::shared_mutex& host_frees() {
+    static std::shared_mutex m;
+    return m;
+}
+
 #if !defined(_WIN32)
 // The HSA runtime HIP itself runs on, whose copies on one copy engine follow one another in its ring with no stream step between them (docs/ROCM.md, Streams).
 #define LLMX_HSA_FUNCTIONS(X) \
@@ -241,7 +248,10 @@ private:
     static bool make_queues(const HipFn& hip, int priority) {
         const std::vector<char> from(64 << 10);
         void* block = nullptr;
-        if (hip.hipMalloc(&block, 4 << 20) != hipSuccess) return false;   // past the runtime's block for small allocations, which would hide those that probe_memory counts
+        {
+            std::shared_lock<std::shared_mutex> made(host_frees());
+            if (hip.hipMalloc(&block, 4 << 20) != hipSuccess) return false;   // past the runtime's block for small allocations, which would hide those that probe_memory counts
+        }
         char* const to = static_cast<char*>(block);
         hipStream_t streams[kQueues] = {};
         bool all = true;

@@ -331,6 +331,19 @@ Without the held gap main served in 8 of 8 starts, which does not say how often 
 A client that connects in that time waits in the listener's queue.
 The `hip-first-call` test holds the order for `serve`.
 
+## Host memory
+
+HIP keeps host memory in a context of every device, and `hipHostFree` frees it once for each of them (the function svmFree of a context in ROCm's own source, clr `rocclr/platform/context.cpp`, tag rocm-7.2.1).
+The first of those calls gives the address back, and each later one looks the address up again and releases whatever it finds there.
+So with two or more devices visible to HIP, whether llmx uses them or not, memory another thread allocates at that address in between is released with it: its next fill is refused with `hipErrorInvalidValue`, and work already queued on it uses memory that is gone.
+That is measured on Linux: 195 of 195 allocations made there between the frees of two MI50s were lost.
+On Windows it did not show: 6669 allocations on two R9700s landed at an address whose host free had not returned, and none was lost, so the lock is not known to repair anything there.
+The graves thread frees dropped host memory beside the recording thread, so a lock keeps the two apart, process wide (`host_frees`, `rocm_runtime.hpp`): a host free holds it alone, and the ROCm Api's allocations and registrations and the block that `QueueWatches::open` makes share it.
+An allocation that meets a host free waits for it, which may take as long as the work queued on the free's device; allocations beside each other and frees of device memory wait for nothing new.
+So no host action a device already waits for may allocate: a group's flush keeps frees out (`sum_fence`), a host ring's job and a wave's request are queued before the wait for them is launched, and a copy ring makes its slots as it opens.
+A free of device memory needs no such lock, since its context holds one device.
+The lock goes with the first ROCm release whose host free takes the address off its list once.
+
 ## Process exit
 
 A process that opened the HIP runtime ends from an `on_exit` hook that `hip()` in `src/backends/rocm/rocm_runtime.hpp` registers once `hipInit` succeeds: it flushes C stdio and calls `_exit` with the exit status, so HIP's own teardown never runs and the kernel reclaims the device.

@@ -270,6 +270,96 @@ void scale_products(backend::Backend& b) {
     }
     record_dispatches(b); ++cases;
 }
+// Codes of zero at a scale byte up to 252, or inputs of zero, leave a row the bits of the same block at an ordinary scale.
+// An infinite input beside such a block reaches its own column alone.
+std::vector<std::string> zero_faults;
+void zero_blocks(backend::Backend& b, size_t width, size_t rows, size_t cols, bool routed) {
+    const size_t experts = routed ? 3 : 1, count = cols * (routed ? 2 : 1), blocks = width / 32, gone = blocks / 2;
+    std::vector<uint8_t> full(rows * experts * blocks * 17);
+    for (size_t k = 0; k < full.size() / 17; ++k) {
+        full[17 * k] = uint8_t(118 + k % 5);
+        for (size_t j = 0; j < 16; ++j) full[17 * k + 1 + j] = uint8_t(k * 19 + j * 37 + k / 7);
+    }
+    std::vector<float> x(cols * width);
+    for (size_t i = 0; i < x.size(); ++i) x[i] = std::sin(float(i % 8191) * .37f) * (1.0f + float(i % 5));
+    std::vector<uint32_t> ids(count);
+    for (size_t i = 0; i < count; ++i) ids[i] = uint32_t((i / 2 + i % 2) % experts);
+    const std::vector<float> probabilities(count, .5f);
+    auto ib = b.adopt(ids.data(), ids.size() * 4), pb = b.adopt(probabilities.data(), probabilities.size() * 4);
+    std::vector<float> finite, infinite;
+    size_t wrong = 0;
+    std::string first;
+    // Scale 119 is the reference; -1 keeps the codes and clears the inputs. Every third row is zero throughout, as a pruned expert's rows are.
+    for (const auto& [scale, endless] : std::initializer_list<std::pair<int, bool>>{{119, false}, {0, false}, {1, false}, {64, false}, {189, false}, {252, false}, {-1, false}, {119, true}, {0, true}, {252, true}}) {
+        auto w = full;
+        auto in = x;
+        for (size_t row = 0; row < rows * experts; ++row)
+            for (size_t k = 0; k < blocks; ++k) {
+                uint8_t* block = w.data() + (row * blocks + k) * 17;
+                const bool whole = row % 3 == 1;
+                if (!whole && (k != gone || scale < 0)) continue;
+                block[0] = uint8_t(scale < 0 ? 119 : scale);
+                for (size_t j = 1; j < 17; ++j) block[j] = j % 2 ? 0x80 : 0x08;
+            }
+        if (scale < 0) for (size_t c = 0; c < cols; ++c) std::fill_n(in.begin() + c * width + gone * 32, 32, 0.0f);
+        if (endless) in[gone * 32 + 3] = std::numeric_limits<float>::infinity();
+        const size_t outputs = count * rows;
+        std::vector<float> y(outputs);
+        auto wb = b.adopt(w.data(), w.size()), xb = b.adopt(in.data(), in.size() * 4), yb = b.alloc(outputs * 4);
+        const backend::RowRun run{cols, cols == 1 ? 1 : cols};
+        if (routed) b.matmul_experts({{{type, input(wb)}, {yb.get(), 0}, rows}}, input(xb), width, cols, {input(ib), input(pb), 2, experts}, {&run, 1}, policy);
+        else b.matmul({type, input(wb)}, input(xb), {yb.get(), 0}, width, rows, cols, {&run, 1}, policy);
+        b.read(*yb, 0, y.data(), outputs * 4);
+        record_dispatches(b);
+        if (finite.empty()) finite = y;
+        if (endless && infinite.empty()) infinite = y;
+        for (size_t i = 0; i < outputs; ++i) {
+            const bool reached = endless && i / rows / (routed ? 2 : 1) == 0;
+            const float want = reached ? infinite[i] : finite[i];
+            if (bits(y[i]) == bits(want) || (reached && std::isnan(y[i]) && std::isnan(want))) continue;
+            if (!wrong++) first = "scale " + std::to_string(scale) + (endless ? " with an infinite input" : "") + " output " + std::to_string(i / rows) + ',' + std::to_string(i % rows) + " want " + std::to_string(want) + " got " + std::to_string(y[i]);
+        }
+        checked += outputs; ++cases;
+    }
+    if (wrong) zero_faults.push_back("policy " + std::to_string(int(policy)) + " width " + std::to_string(width) + " cols " + std::to_string(cols) + (routed ? " routed" : " dense") + ": " + std::to_string(wrong) + " outputs, first " + first);
+}
+// One code that is not zero in a block whose scale needs the wide sum, at every place of the block, so each of a tile's threads in turn is the only one of its row to read it.
+// The five products of 2^-152 round to zero one by one, and to the smallest float together.
+std::vector<std::string> lone_faults;
+std::set<std::string> lone_tiles;
+void lone_code(backend::Backend& b, size_t rows, size_t cols, bool routed) {
+    constexpr size_t width = 160, blocks = width / 32;
+    const size_t experts = routed ? 3 : 1, count = cols * (routed ? 2 : 1);
+    std::vector<uint8_t> w(rows * experts * blocks * 17, 0);
+    for (size_t row = 0; row < rows * experts; ++row)
+        for (size_t k = 0; k < blocks; ++k) w[(row * blocks + k) * 17 + 1 + row % 16] = row % 32 < 16 ? 0x01 : 0x10;
+    const std::vector<float> x(cols * width, std::ldexp(1.0f, -24)), probabilities(count, .5f);
+    std::vector<uint32_t> ids(count);
+    for (size_t i = 0; i < count; ++i) ids[i] = uint32_t((i / 2 + i % 2) % experts);
+    std::vector<float> y(count * rows);
+    auto wb = b.adopt(w.data(), w.size()), xb = b.adopt(x.data(), x.size() * 4), yb = b.alloc(y.size() * 4);
+    auto ib = b.adopt(ids.data(), ids.size() * 4), pb = b.adopt(probabilities.data(), probabilities.size() * 4);
+    record_dispatches(b);
+    const backend::RowRun run{cols, 1024};   // columns of a long prompt, which take the tile however few the call holds
+    if (routed) b.matmul_experts({{{type, input(wb)}, {yb.get(), 0}, rows}}, input(xb), width, cols, {input(ib), input(pb), 2, experts}, {&run, 1}, policy);
+    else b.matmul({type, input(wb)}, input(xb), {yb.get(), 0}, width, rows, cols, {&run, 1}, policy);
+    b.read(*yb, 0, y.data(), y.size() * 4);
+    std::string kernels;
+    for (const auto& item : b.kernel_times().kernels) {
+        dispatched.insert(item.first);
+        if (item.first.rfind("matmul_tile", 0) == 0) kernels += ' ' + item.first, lone_tiles.insert(item.first);
+    }
+    record_dispatches(b);
+    std::set<size_t> places;
+    for (size_t i = 0; i < y.size(); ++i)
+        if (bits(y[i]) != bits(std::numeric_limits<float>::denorm_min())) places.insert((routed ? ids[i / rows] * rows + i % rows : i % rows) % 32);
+    if (!places.empty()) {
+        std::string list;
+        for (size_t place : places) list += ' ' + std::to_string(place);
+        lone_faults.push_back("policy " + std::to_string(int(policy)) + " rows " + std::to_string(rows) + " cols " + std::to_string(cols) + (routed ? " routed" : " dense") + kernels + ": places" + list);
+    }
+    checked += y.size(); ++cases;
+}
 void embedding(backend::Backend& b) {
     std::vector<uint8_t> w(256 * 17);
     for (unsigned e = 0; e < 256; ++e) {
@@ -296,6 +386,12 @@ int main() {
             policy = dtype;
             matrix_paths.clear();
             scale_products(*b);
+            for (size_t width : {160u, 2048u, 4096u})
+                for (size_t cols : {1u, 3u, 16u, 65u})
+                    for (bool routed : {false, true}) zero_blocks(*b, width, 67, cols, routed);
+            // The dense calls grow from the lowest tile to the tallest, and the routed one's few entries an expert take the narrow build.
+            for (size_t rows : {32u, 256u, 512u, 4096u}) lone_code(*b, rows, 1024, false);
+            lone_code(*b, 67, 3, true);
             split_range(*b);
             for (size_t width : {32u, 160u, 544u, 4096u})
                 for (size_t rows : {1u, 7u, 67u})
@@ -318,6 +414,13 @@ int main() {
                 : std::vector<std::string>{dtype == backend::Dtype::bf16 ? "bf16" : "f32"};
             require(paths == expected, "MXFP4 policy witness differs");
         }
+        for (const auto& fault : zero_faults) std::cerr << "zero blocks: " << fault << '\n';
+        require(zero_faults.empty(), "an MXFP4 block of zeros changed its row's sum");
+        for (const auto& fault : lone_faults) std::cerr << "lone code: " << fault << '\n';
+        require(lone_faults.empty(), "an MXFP4 row lost the wide sum one of its codes needs");
+        for (const std::string tile : {"matmul_tile_mxfp4", "matmul_tile_mxfp4_bf16"})
+            require((lone_tiles.count(tile) || lone_tiles.count(tile + "_small")) && lone_tiles.count(tile + "_tall"), "the lone codes missed a low or a tall MXFP4 tile");
+        require(lone_tiles.count("matmul_tile_mxfp4_narrow") && lone_tiles.count("matmul_tile_mxfp4_narrow_bf16"), "the lone codes missed the narrow MXFP4 tile");
         require(dispatched.count("embed_mxfp4") != 0, "MXFP4 embedding was not dispatched");
         require(dispatched.count("matmul_reduce_mxfp4") != 0, "MXFP4 wide partial reduction was not dispatched");
         const auto& profile = backend::vulkan_device_profile(*b);

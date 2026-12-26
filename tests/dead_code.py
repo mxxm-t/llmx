@@ -1296,10 +1296,10 @@ def program_findings(texts):
             programs.add(name)
             if any(blocks):
                 device.add(name)
-    listed = re.search(r"add_dependencies\(llmx-suite\s([^)]*)\)", cmake)
+    listed = re.findall(r"add_dependencies\(llmx-suite\s([^)]*)\)", cmake)
     if not listed:
         raise Layout("cmake/tests.cmake no longer lists what llmx-suite builds")
-    built, asked = set(listed.group(1).split()), {"llmx": "tests/run_tests.py"}
+    built, asked = set(" ".join(listed).split()), {"llmx": "tests/run_tests.py"}
     for path in suite_modules(texts):
         if path == "tests/dead_code.py":   # it names programs to plant them, and runs none
             continue
@@ -1842,7 +1842,7 @@ def self_test(texts, found, listed):
                               "\n`tests/planted.cpp` was built by hand.\n"), [
             ("an unbuilt test source a record names", ("file", "tests/planted.cpp", "unreached"))]),
         (program_findings, dict(texts, **{"cmake/tests.cmake": texts["cmake/tests.cmake"].replace(" llmx-arch-nemochonk-test", "").replace(
-            "add_dependencies(llmx-suite llmx ", "add_dependencies(llmx-suite llmx llmx-json-test ")}), [
+            "add_dependencies(llmx-suite llmx-cli-cases", "add_dependencies(llmx-suite llmx-json-test llmx-cli-cases")}), [
             ("a program a component runs that the suite's job does not build", ("program", "cmake/tests.cmake", "llmx-arch-nemochonk-test")),
             ("a program the suite's job builds that no component runs", ("program", "cmake/tests.cmake", "llmx-json-test"))]),
     ]

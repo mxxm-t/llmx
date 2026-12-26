@@ -5,6 +5,7 @@ import os
 import re
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -775,6 +776,62 @@ def check_lost_output(model):
     return len(commands), len(ways) + 1
 
 
+def check_run_cases_crash():
+    """A command that crashes the shared process gets its own signal and output so far, and every command after it still runs; a crash after the last command fails the call.
+    A stand-in for llmx-cli-cases crashes on the word crash, and as it ends after the word late."""
+    if os.name == "nt":
+        return
+    with tempfile.TemporaryDirectory(prefix="llmx_crash_") as d:
+        tool = os.path.join(d, "llmx-cli-cases")
+        with open(tool, "w", encoding="utf-8") as f:
+            f.write("#!%s\n" % sys.executable + """import os, signal, sys
+at = lambda k, end: open("%s/%d.%s" % (sys.argv[1], k, end), "w")
+for k, line in enumerate(iter(sys.stdin.buffer.readline, b"")):
+    words = [bytes(iter(lambda: sys.stdin.buffer.read(1)[0], 0)).decode() for _ in range(int(line))]
+    with at(k, "out") as out:
+        out.write("ran " + words[0])
+    if words[0] == "crash":
+        os.kill(os.getpid(), signal.SIGKILL)
+    with at(k, "err") as err:
+        err.write("said " + words[0])
+    with at(k, "rc") as rc:
+        rc.write("3")
+if words[0] == "late":
+    os.kill(os.getpid(), signal.SIGKILL)
+""")
+        os.chmod(tool, 0o755)
+        real, common.exe_path = common.exe_path, lambda: os.path.join(d, "llmx")
+        try:
+            got = [(p.returncode, p.stdout) for p in common.run_cases([[w] for w in ("a", "crash", "b", "crash", "crash", "c")])]
+            try:
+                late = "passed: %s" % common.run_cases([["a"], ["late"]])
+            except AssertionError as e:
+                late = str(e)
+        finally:
+            common.exe_path = real
+    want = [(3, "ran a"), (-9, "ran crash"), (3, "ran b"), (-9, "ran crash"), (-9, "ran crash"), (3, "ran c")]
+    assert got == want, "commands beside crashing ones gave %s, not %s" % (got, want)
+    assert "ended with -9 after its last command, late: said late" in late, "a crash as the shared process ends " + late
+    print("cli: a command that crashes the shared process hides none after it, and a crash as that process ends is seen  [ok]")
+
+
+def check_run_cases(model, require):
+    """common.run_cases gives each command the status and output a process of its own gives it, after a refused command and after --verbose too."""
+    if not common.cases_tool():
+        assert not (require and sys.platform == "linux"), "cli: llmx-cli-cases is not beside the executable, and --require-tools asks for it"
+        print("cli: several commands in one process skipped (llmx-cli-cases is not beside the executable)" if sys.platform == "linux" else "cli: run_cases starts a process a command on this system  [ok]")
+        return
+    logits = ["logits", model, "ab", "--top", "3"]
+    commands = [logits, logits + ["--verbose"], ["logits", "missing.gguf", "ab"], ["logits", model, "ab", "--no-such-flag"], logits, ["tokenize", model, ""], ["perplexity", model, "abababab", "-c", "4"]]
+    alone = [common.run_process(args, text=True) for args in commands]
+    assert [p.returncode for p in alone] == [0, 0, 1, 2, 0, alone[5].returncode, 0], [p.returncode for p in alone]
+    for args, a, b in zip(commands, alone, common.run_cases(commands)):
+        assert (a.returncode, a.stdout) == (b.returncode, b.stdout), "%s in one process gave %s, alone %s" % (args, b, a)
+        # Lines with a time or a rate differ from run to run, so stderr is compared with its digits blanked.
+        assert re.sub(r"[0-9.]+", "#", a.stderr) == re.sub(r"[0-9.]+", "#", b.stderr), "%s in one process said %s, alone %s" % (args, b.stderr, a.stderr)
+    print("cli: %d commands in one process give the status and output each gives alone  [ok]" % len(commands))
+
+
 def check_verbose_frame():
     """`common.generate_text` finds a reply between every line `generate --verbose` can print after it, in the order the CLI prints them, and the lines named here are those its source prints."""
     lines = ["kv: allocated 8 bytes, peak 8 bytes, used 8 bytes, recurrent state 4 bytes f32", "lookup storage: layer 0=host", "lookup reads: kept 9, restarted 0, late 0",
@@ -798,10 +855,12 @@ def check_verbose_frame():
         assert common.generate_text(framed + "".join(line + "\n" for line in kept).encode()) == text, kept
 
 
-def run():
+def run(require=False):
     check_verbose_frame()
     with tempfile.TemporaryDirectory(prefix="llmx_cli_") as directory:
         model = f32.write_model(os.path.join(directory, "tiny-f32.gguf"), f32.tensors(False))
+        check_run_cases_crash()
+        check_run_cases(model, require)
         check_device(model)
         check_dtype(model)
         devices = check_expert_flags(model)

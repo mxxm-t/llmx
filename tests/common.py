@@ -254,6 +254,42 @@ def run_process(args, input=None, cache=None, text=False, timeout=None):
     return p
 
 
+def cases_tool():
+    """The path of llmx-cli-cases beside the executable, or None where it is not."""
+    tool = os.path.join(os.path.dirname(os.path.abspath(exe_path())), "llmx-cli-cases")
+    return tool if os.path.exists(tool) else None
+
+
+def run_cases(commands, cache=None):
+    """Each of `commands` as run_process(..., text=True) finishes it, all in one process where the build has llmx-cli-cases beside the executable (docs/TESTS.md, Several commands in one process).
+    A command that ends that process gets its exit status, and the ones after it a process of their own; a check of the start itself uses run_process."""
+    tool = cases_tool()
+    if not tool:
+        return [run_process(args, cache=cache, text=True) for args in commands]
+    left, done = [device_args(args, cache) for args in commands], []
+    while left:
+        with tempfile.TemporaryDirectory(prefix="llmx_cases_") as directory:
+            def said(name):
+                path = os.path.join(directory, name)
+                if not os.path.exists(path):
+                    return ""
+                with open(path, encoding="utf-8") as f:
+                    return f.read()
+            fed = b"".join(b"%d\n" % len(args) + b"".join(os.fsencode(a) + b"\0" for a in args) for args in left)
+            p = subprocess.run([tool, directory], input=fed, capture_output=True, cwd=ROOT)
+            for k, args in enumerate(left):
+                rc = said("%d.rc" % k)
+                assert rc or p.returncode, "llmx-cli-cases ended without running " + " ".join(args)
+                done.append(subprocess.CompletedProcess(args, int(rc) if rc else p.returncode, said("%d.out" % k),
+                                                        strip_share_notes(said("%d.err" % k)) + ("" if rc else p.stderr.decode(errors="replace"))))
+                if not rc:
+                    break
+            # Every command has its status, so what ended the process otherwise is a crash as it ends, which a process a command would show too.
+            assert not rc or p.returncode == 0, "llmx-cli-cases ended with %d after its last command, %s: %s" % (p.returncode, " ".join(args), (done[-1].stderr + p.stderr.decode(errors="replace"))[-2000:])
+            left = left[k + 1:]
+    return done
+
+
 def other_names(path):
     """Names for the file at `path`: its own, one through its parent folder, a hard link, one through a linked folder and, off Windows, a symbolic link; the links are made beside the file's folder."""
     folder, name = os.path.split(path)
@@ -808,11 +844,15 @@ def hf_execution(stderr, family=None, fixture=None):
     return hf_bounds(record["dtype"], record["devices"], family, fixture)
 
 
-def run_hf(args, family=None, fixture=None):
-    """A successful diagnostic command with f32 caches, its stdout and witnessed logit/NLL bounds."""
-    p = run_process(args, cache="f32", text=True)
+def hf_result(p, family=None, fixture=None):
+    """A finished diagnostic command's stdout and witnessed logit/NLL bounds; it must have succeeded."""
     assert p.returncode == 0, "HF diagnostic failed: " + p.stdout + p.stderr
     return p.stdout, hf_execution(p.stderr, family, fixture)
+
+
+def run_hf(args, family=None, fixture=None):
+    """A successful diagnostic command with f32 caches, its stdout and witnessed logit/NLL bounds."""
+    return hf_result(run_process(args, cache="f32", text=True), family, fixture)
 
 
 def check_hf_fixture(name, model, cases, perplexity, text, ubatches, placements=((),), *, family=None, fixture=None, flags=()):
@@ -821,16 +861,21 @@ def check_hf_fixture(name, model, cases, perplexity, text, ubatches, placements=
     Returns the largest logit error and the number of logit comparisons."""
     worst, worst_nll, count = 0.0, 0.0, 0
     logit_bounds, nll_bounds = set(), set()
+    runs = []
     for threads in (1, 4):
         for ubatch in ubatches:
             for case, placement in ((c, p) for c in cases for p in placements if threads == 4 or not p):
-                out, bounds = run_hf(["logits", model, case["text"], "--top", str(len(case["logits"])),
-                                      "--threads", str(threads), "--ubatch", str(ubatch)] + list(placement) + list(flags), family=family, fixture=fixture)
-                worst = max(worst, hf_logit_error(name, dict(zip(*parse_logits(out))), case["logits"], bound=bounds["logit"]))
-                logit_bounds.add(bounds["logit"])
-                count += 1
+                runs.append((case, ["logits", model, case["text"], "--top", str(len(case["logits"])),
+                                    "--threads", str(threads), "--ubatch", str(ubatch)] + list(placement) + list(flags)))
         for case in perplexity:
-            out, bounds = run_hf(["perplexity", model, text, "--threads", str(threads), "-c", str(case["context"])] + list(flags), family=family, fixture=fixture)
+            runs.append((case, ["perplexity", model, text, "--threads", str(threads), "-c", str(case["context"])] + list(flags)))
+    for (case, args), p in zip(runs, run_cases([args for _, args in runs], cache="f32")):
+        out, bounds = hf_result(p, family, fixture)
+        if args[0] == "logits":
+            worst = max(worst, hf_logit_error(name, dict(zip(*parse_logits(out))), case["logits"], bound=bounds["logit"]))
+            logit_bounds.add(bounds["logit"])
+            count += 1
+        else:
             error = abs(float(perplexity_fields(out)["mean NLL"]) - case["mean_nll"])
             assert math.isfinite(error) and error < bounds["nll"], "%s/HF NLL error: %.8f (bound %.8f)" % (name, error, bounds["nll"])
             worst_nll = max(worst_nll, error)

@@ -274,7 +274,7 @@ def main():
                   ("docs", docs_check.run),
                   ("arch-boundary", arch_boundary.run),
                   ("version", version.run),
-                  ("cli", cli.run),
+                  ("cli", lambda: cli.run(require=args.require_tools)),
                   ("flags", flags.run),
                   ("reference-generator", lambda: reference_generator.run(require=args.require_tools)),
                   ("reference-consumer", lambda: reference_consumer.run(require=args.require_tools)),

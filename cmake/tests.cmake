@@ -186,6 +186,17 @@ llmx_program(llmx-shape-bench tools/shape_bench.cpp LINK llmx-backends)
 llmx_program(llmx-route-probe tools/route_probe.cpp LINK llmx-backends)
 # Not a CTest: a model's MTP blocks split out into a drafter file beside it or embedded back, bytes unchanged; the suite's `drafters` component runs it on tiny fixtures (docs/SPECULATIVE.md, step 6).
 llmx_program(llmx-drafter-pack tools/drafter_pack.cpp)
+# Not a CTest: the suite runs many commands in one process with it (docs/TESTS.md, Several commands in one process).
+# It links the object file of llmx, whose one source is src/cli/main.cpp, with main renamed to llmx_main, so the CLI is compiled once; objcopy cannot rename it in the object of a link-time optimized build.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_OBJCOPY AND NOT CMAKE_INTERPROCEDURAL_OPTIMIZATION)
+    set(cli_object ${CMAKE_CURRENT_BINARY_DIR}/generated/llmx_cli.o)
+    add_custom_command(OUTPUT ${cli_object}
+        COMMAND ${CMAKE_OBJCOPY} --redefine-sym main=llmx_main $<TARGET_OBJECTS:llmx> ${cli_object}
+        DEPENDS llmx $<TARGET_OBJECTS:llmx>
+        VERBATIM)
+    llmx_program(llmx-cli-cases tools/cli_cases.cpp LINK llmx-backends)
+    target_sources(llmx-cli-cases PRIVATE ${cli_object})
+endif()
 llmx_program(llmx-model-logits tools/model_logits.cpp LINK llmx-backends)
 
 
@@ -529,5 +540,8 @@ if(TARGET llmx-fake-hip)
     add_dependencies(llmx-ctests llmx llmx-fake-hip)
 endif()
 add_custom_target(llmx-suite)
+if(TARGET llmx-cli-cases)
+    add_dependencies(llmx-suite llmx-cli-cases)
+endif()
 add_dependencies(llmx-suite llmx llmx-cpu-f32-check llmx-split-check llmx-encode-image llmx-decode-probe llmx-route-probe llmx-drafter-pack llmx-model-logits
     llmx-arch-deepseek4-test llmx-arch-nemochonk-test llmx-arch-qwen4exp-test llmx-qwen4exp-model-test llmx-server-spec-test)

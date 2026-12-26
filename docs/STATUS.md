@@ -135,6 +135,7 @@ The records, each change's block as it landed or was measured and each landing s
 | Workspace pending Save/Open ownership and keyboard exit | Done |
 | Tool approval scope and argument visibility | Done |
 | Streamed Markdown block preservation | Done |
+| Fewer starts of llmx in the suite (issue 3011) | Done for the HF fixture checks: `common.check_hf_fixture` runs its commands in one process ([TESTS](TESTS.md#several-commands-in-one-process)). On an MI50 the components `q5-0`, `iq4-nl`, `iq1` and `tq1-0` take 264 s of processor time together in place of 362 s, one round measured at head 873e672868, before the tool linked llmx's own object, with the same result lines and no skip; Windows and macOS keep a process a command. The `cli` component holds it on hosted runners; the figures are by hand, since no hosted runner has the card. |
 | Layered restructure                      | Done     |
 | Build config (config.hpp + CMake + build.bat) | Done |
 | Test suite (roundtrip / perf / tokenizer)| Done     |

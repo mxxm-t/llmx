@@ -1501,10 +1501,10 @@ class MXFP4Consumer(unittest.TestCase):
         self.assertEqual(common.hf_execution(witness, "iq4-xs", golden), expected)
         with self.assertRaises(AssertionError):
             common.hf_logit_error("XS split MoE", {0: expected["logit"] * 1.01}, [0.0], bound=expected["logit"])
-        def result(args, **kwargs):
+        def result(args):
             out = "tokens: 1\n0 0.00005\n" if args[0] == "logits" else "mean NLL: 1.000005\n"
             return subprocess.CompletedProcess(args, 0, out, witness)
-        with patch.object(common, "run_process", side_effect=result), contextlib.redirect_stdout(io.StringIO()):
+        with patch.object(common, "run_cases", side_effect=lambda commands, **kwargs: [result(args) for args in commands]), contextlib.redirect_stdout(io.StringIO()):
             args = ("XS split MoE", "model", [{"text": "a", "logits": [0.0]}], [{"context": 4, "mean_nll": 1.0}], "a", (1,))
             self.assertEqual(common.check_hf_fixture(*args, family="iq4-xs", fixture=golden), (5e-5, 2))
             with self.assertRaises(AssertionError):
@@ -1566,12 +1566,12 @@ class MXFP4Consumer(unittest.TestCase):
     def test_cli_witness_controls_fixture_bounds(self):
         def run(dtype, paths, logit, nll, vocab=1):
             record = "matrix-paths: " + json.dumps({"dtype": dtype, "devices": paths}) + "\n"
-            def command(args, **kwargs):
+            def command(args):
                 if args[0] == "logits":
                     self.assertEqual(args[args.index("--top") + 1], str(vocab))
                 out = "".join("%d %.9f\n" % (i, logit) for i in range(vocab)) if args[0] == "logits" else "mean NLL: %.9f\n" % nll
                 return subprocess.CompletedProcess(args, 0, out, record)
-            with patch.object(common, "run_process", side_effect=command):
+            with patch.object(common, "run_cases", side_effect=lambda commands, **kwargs: [command(args) for args in commands]):
                 return common.check_hf_fixture("fixture", "model", [{"text": "a", "logits": [0.0] * vocab}],
                                                [{"context": 16, "mean_nll": 0.0}], "text", [1])
         for dtype in ("f32", "f16", "bf16"):

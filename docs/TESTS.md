@@ -3015,6 +3015,17 @@ With the Q8_0 fixture on a pool of 2048 tokens, so that a kept window is past th
   A run downloads the gate's models and `--all` every pinned model, and `--key` prints the HF job's cache key, a hash of the gate's pins that a model pinned ahead of the gate leaves as it is and a new pin of a gate model changes.
   It is not a `run_tests.py` component; CI runs it as a step of its own (`docs/CI.md`).
 
+## Several commands in one process
+
+On a device most of a component's CPU time can be starts of llmx, so a check that compares outputs and not the start itself gives its commands to `common.run_cases` in place of one `common.run_process` each.
+It runs them through `llmx-cli-cases` (`tools/cli_cases.cpp`) beside `--exe`, which calls the CLI's own `main` once a command: each command reads its flags, opens its device, loads its model and frees both as a process of its own does, and has its own exit status, stdout and stderr.
+A command that ends the process gets that exit status, and the commands after it run in a new one; a process that crashes as it ends, after its last command, fails the call.
+The tool links the object file of `llmx`, whose `main` the build renames with `objcopy`, so the CLI is compiled once: a second compile took 268 s of processor time without a cache, where four device components save 98 s.
+It is built on Linux only, since MSVC and Apple's toolchain have no `objcopy`, and not with `CMAKE_INTERPROCEDURAL_OPTIMIZATION`, whose objects hold no machine code to rename.
+Without it, as on Windows, on macOS and with a `build.bat` binary, each command is a process, with the same checks; on Linux `--require-tools` fails the `cli` component when it is missing.
+A command given to it must not read stdin, and a new switch that a CLI flag sets for the whole process is put back in the tool after each command, as `--verbose` is.
+`common.check_hf_fixture` runs its fixture's commands this way; the `cli` component holds `run_cases` to the status and output each command gives alone, and with a stand-in that crashes, to running every command after a crash.
+
 ## Matrix-path witnesses
 
 The shared tiny-HF consumer reads exactly one completed `matrix-paths:` JSON record from logits/perplexity stderr. It refuses missing, repeated, malformed or unqualified paths and applies the frozen bounds of the actual execution; an all-F32 measurement keeps 2e-5 logits and 1e-5 NLL, except for the user-approved exact-identity IQ4_XS split-MoE fixture allowance documented in `docs/PRECISION.md`. The shared dense, MoE, MXFP4, sharded and Qwen3.5 checks, F32 fixture row checks and gated Q8 MoE continuation use this owner. The server MXFP4 check independently validates a full CLI row at that witnessed bound, then requires each checked server logprob to match its log-softmax within six-decimal CLI output and F32 rounding before comparing it with HF. This is a composition through numerical equivalence, not a server kernel witness. Concurrent and streamed values must still equal the requests run alone; a static health catalog never chooses the bound. The former weight-based MXFP4 allowance is removed.

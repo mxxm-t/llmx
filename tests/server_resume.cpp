@@ -5625,7 +5625,7 @@ void disk_age(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab) {
 }
 
 // What the age limit leaves in memory is worth nothing (docs/design/DISK-TIER.md, Age), each finding a line of its own, so one run shows every fault.
-// The turns after the limit must stay within it themselves, so a runner too slow for one limit repeats that part under a longer one.
+// What each part looks at must itself come within the limit, so a run too slow for one limit shows nothing and is done again under a longer one.
 void disk_age_memory(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab) {
     using Clock = std::chrono::steady_clock;
     const std::string what = "memory past the age limit";
@@ -5634,8 +5634,9 @@ void disk_age_memory(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab
         if (!good) found += "\n  " + text;
     };
     const auto turn = [&](uint32_t seed) { return Req{prompt_of(seed, 300, vocab), 20}; };
-    // Turns `seeds` on a server under a limit of `limit` seconds, their copies left to pass it and their files to go, then `then` on the same server.
+    // Turns `seeds` on a server under a limit of `limit` seconds, their copies left to pass it and their files to go, then `then` on the same server; false where the run was too slow for the limit.
     const auto aged = [&](const char* name, size_t context, size_t seats, size_t cap, bool keep, uint64_t limit, uint32_t seeds, const auto& then) {
+        bool judged = false;
         DiskRoot disk(name);
         server::DiskOptions options = disk.options(uint64_t(1) << 30);
         options.max_age = limit;
@@ -5654,8 +5655,9 @@ void disk_age_memory(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab
                 drain(*sched.submit(r.prompt, params_of(r)));
             }
             std::this_thread::sleep_until(Clock::now() + std::chrono::seconds(limit + 2));
-            within_disk_wait([&] { return sched.stats().moves[(size_t)server::Move::disk_removed] >= 1 && !sched.stats().disk_in_flight; }, what + ": a file written and deleted, and no write in flight");
-            then(sched, disk);
+            // Past the limit no write starts, so this comes even where no write ended whole, which shows nothing under this limit; a file still there would pass for a fresh one below.
+            within_disk_wait([&] { const auto st = sched.stats(); return !st.disk_in_flight && !st.disk_entries; }, what + ": no write in flight and no file left");
+            judged = sched.stats().moves[(size_t)server::Move::disk_removed] >= 1 && then(sched, limit);
             ledger(sched.stats(), *model, what);
         } catch (...) {
             sched.stop();
@@ -5665,16 +5667,25 @@ void disk_age_memory(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab
         sched.stop();
         runner.join();
         if (keep) finding(disk.files(".kv").empty(), "a stop kept " + std::to_string(disk.files(".kv").size()) + " files of a history past the limit for the next server");
+        return judged;
+    };
+    // One part under each limit in turn until a run came within it, which one must.
+    const auto part = [&](const char* name, size_t context, size_t seats, size_t cap, bool keep, uint32_t seeds, const auto& then) {
+        for (const uint64_t limit : {6, 30, 120})
+            if (aged(name, context, seats, cap, keep, limit, seeds, then)) return;
+        require(false, what + ", " + name + ": no run came within its limit, the longest two minutes" + found);
     };
     const auto writes = [](const server::Scheduler::Stats& s) { return s.moves[(size_t)server::Move::write_started]; };
-    // The first of `turns` fresh turns asked again, whether it was served from the tier it was left in; false where the runner took longer than the limit.
+    // The first of `turns` fresh turns asked again, whether it was served from the tier it was left in; false where that took longer than the limit.
+    // `each` runs after every turn with `late`, whether the limit is reached: what it waits for may be gone with the limit, so its wait ends there too.
     const auto fresh = [&](server::Scheduler& sched, uint32_t turns, uint64_t limit, const auto& each, const auto& last) {
-        const auto start = Clock::now();
+        const auto late = [end = Clock::now() + std::chrono::seconds(limit - 1)] { return Clock::now() >= end; };
         Req again;
         for (uint32_t k = 0; k < turns; ++k) {
             const Req r = turn(60 + k);
             const Reply reply = drain(*sched.submit(r.prompt, params_of(r)));
-            each(k);
+            each(k, late);
+            if (late()) return false;
             if (k) continue;
             again.prompt = r.prompt;
             for (uint32_t id : ids_of(reply)) again.prompt.push_back(id);
@@ -5685,46 +5696,40 @@ void disk_age_memory(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab
         const auto before = sched.stats();
         const auto h = sched.submit(again.prompt, params_of(again));
         drain(*h);
-        if (Clock::now() - start >= std::chrono::seconds(limit - 1)) return false;
+        if (late()) return false;
         last(before, sched.stats(), h->reused());
         return true;
     };
-    const std::vector<uint64_t> limits = {6, 30, 120};
     // A host tier full of such copies: three fresh ones take their room, none of them has to be written for it, and the first is promoted from host memory.
-    bool judged = false;
-    for (size_t i = 0; i < limits.size() && !judged; ++i)
-        aged("age-host", 2048, 1, 4 * ((size_t)64 << 20), false, limits[i], 6, [&](server::Scheduler& sched, DiskRoot&) {
-            const size_t written = writes(sched.stats());
-            judged = fresh(sched, 4, limits[i], [](uint32_t) {}, [&](const server::Scheduler::Stats& before, const server::Scheduler::Stats& after, size_t reused) {
-                finding(writes(before) == written, "host memory: " + std::to_string(writes(before) - written) + " writes started for three fresh copies beside copies past the limit");
-                finding(after.host_hits == before.host_hits + 1 && after.disk_hits == before.disk_hits && reused >= 256,
-                        "host memory: a fresh copy came back with " + std::to_string(reused) + " tokens reused, " + std::to_string(after.host_hits - before.host_hits) + " promotions and " +
-                            std::to_string(after.disk_hits - before.disk_hits) + " reads from disk");
-            });
-        });
-    require(judged, what + ": the fresh turns beside a full host tier took longer than every limit");
-    // Donors no host tier can keep: a request takes the room of one past the limit without a wait for its write, and such a donor goes before a fresh one whose files are whole.
-    judged = false;
-    for (size_t i = 0; i < limits.size() && !judged; ++i)
-        aged("age-donor", 1024, 4, (size_t)1 << 16, false, limits[i], 2, [&](server::Scheduler& sched, DiskRoot&) {
-            const size_t waits = sched.stats().room_waits;
-            size_t waited = 0;
-            const auto each = [&](uint32_t k) {
-                if (!k) waited = sched.stats().room_waits - waits;
-                within_disk_wait([&] { return sched.stats().disk_entries > k && !sched.stats().disk_in_flight; }, what + ": a fresh donor written");
-            };
-            judged = fresh(sched, 2, limits[i], each, [&](const server::Scheduler::Stats& before, const server::Scheduler::Stats& after, size_t reused) {
-                finding(!waited, "devices: a request waited for the write of a donor past the limit");
-                finding(after.disk_hits == before.disk_hits && reused >= 256, "devices: a fresh donor came back with " + std::to_string(reused) + " tokens reused and " +
-                                                                                std::to_string(after.disk_hits - before.disk_hits) + " reads from disk");
-            });
-        });
-    require(judged, what + ": the fresh turns beside donors past the limit took longer than every limit");
-    // A donor an idle server under keep wrote: its file goes with the limit and is not written again within another one, nor at the stop.
-    aged("age-keep", 2048, 1, 4 * ((size_t)64 << 20), true, 5, 1, [&](server::Scheduler& sched, DiskRoot&) {
+    part("age-host", 2048, 1, 4 * ((size_t)64 << 20), false, 6, [&](server::Scheduler& sched, uint64_t limit) {
         const size_t written = writes(sched.stats());
-        std::this_thread::sleep_for(std::chrono::seconds(8));
-        finding(writes(sched.stats()) == written, "devices: " + std::to_string(writes(sched.stats()) - written) + " writes started in eight idle seconds for a donor past the limit");
+        return fresh(sched, 4, limit, [](uint32_t, const auto&) {}, [&](const server::Scheduler::Stats& before, const server::Scheduler::Stats& after, size_t reused) {
+            finding(writes(before) == written, "host memory: " + std::to_string(writes(before) - written) + " writes started for three fresh copies beside copies past the limit");
+            finding(after.host_hits == before.host_hits + 1 && after.disk_hits == before.disk_hits && reused >= 256,
+                    "host memory: a fresh copy came back with " + std::to_string(reused) + " tokens reused, " + std::to_string(after.host_hits - before.host_hits) + " promotions and " +
+                        std::to_string(after.disk_hits - before.disk_hits) + " reads from disk");
+        });
+    });
+    // Donors no host tier can keep: a request takes the room of one past the limit without a wait for its write, and such a donor goes before a fresh one whose files are whole.
+    part("age-donor", 1024, 4, (size_t)1 << 16, false, 2, [&](server::Scheduler& sched, uint64_t limit) {
+        const size_t waits = sched.stats().room_waits;
+        size_t waited = 0;
+        const auto each = [&](uint32_t k, const auto& late) {
+            if (!k) waited = sched.stats().room_waits - waits;
+            within_disk_wait([&] { return late() || (sched.stats().disk_entries > k && !sched.stats().disk_in_flight); }, what + ": a fresh donor written");
+        };
+        return fresh(sched, 2, limit, each, [&](const server::Scheduler::Stats& before, const server::Scheduler::Stats& after, size_t reused) {
+            finding(!waited, "devices: a request waited for the write of a donor past the limit");
+            finding(after.disk_hits == before.disk_hits && reused >= 256, "devices: a fresh donor came back with " + std::to_string(reused) + " tokens reused and " +
+                                                                            std::to_string(after.disk_hits - before.disk_hits) + " reads from disk");
+        });
+    });
+    // A donor an idle server under keep wrote: its file goes with the limit and is not written again within another one, nor at the stop.
+    part("age-keep", 2048, 1, 4 * ((size_t)64 << 20), true, 1, [&](server::Scheduler& sched, uint64_t limit) {
+        const size_t written = writes(sched.stats());
+        std::this_thread::sleep_for(std::chrono::seconds(limit + 2));
+        finding(writes(sched.stats()) == written, "devices: " + std::to_string(writes(sched.stats()) - written) + " writes started in " + std::to_string(limit + 2) + " idle seconds for a donor past the limit");
+        return true;
     });
     require(found.empty(), what + ":" + found);
     std::cout << "server-resume: " << what << ": fresh copies and donors stay, nothing past the limit is written or waited for" << std::endl;

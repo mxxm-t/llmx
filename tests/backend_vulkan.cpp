@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <exception>
 #include <iostream>
 #include <limits>
 #include <map>
@@ -5030,16 +5031,23 @@ void check_reply_need(backend::Backend& b) {
     const backend::BackendPtr fresh = backend::make_vulkan_backend(g_device, false), other = backend::make_vulkan_backend(g_device, false);
     std::atomic<bool> stop{false};
     std::atomic<size_t> made{0};
+    std::exception_ptr churned, checked;
+    // Weight storage goes as it is dropped, where `alloc` would keep each buffer in the open batch, which nothing here submits, until no memory is left.
     std::thread churn([&] {
-        while (!stop) other->alloc(size_t(8) << 20), ++made;
+        try {
+            while (!stop) other->alloc_weight(size_t(8) << 20), ++made;
+        } catch (...) {
+            churned = std::current_exception();
+        }
     });
     try {
         moe::check_reply_need(*fresh, matrix, need, "backend-vulkan beside freed memory", true, [&] { return backend::vulkan_hold_saves(*fresh); });
     } catch (...) {
-        stop = true, churn.join();
-        throw;
+        checked = std::current_exception();
     }
     stop = true, churn.join();
+    if (checked) std::rethrow_exception(checked);
+    if (churned) std::rethrow_exception(churned);
     std::cout << "backend-vulkan: copies back beside " << made << " buffers of another backend made and freed\n";
 }
 

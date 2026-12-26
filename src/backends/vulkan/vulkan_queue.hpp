@@ -54,24 +54,6 @@ inline std::vector<uint32_t> queue_candidates(const std::vector<VkQueueFamilyPro
     return out;
 }
 
-// The queue for copies beside the work's one queue, of family `work`, and a receiver's, of family `receive` where there is one (docs/VULKAN.md, The copy queue).
-struct CopyQueue {
-    uint32_t family = UINT32_MAX, index = 0;   // no queue where there is no family
-    bool engines = false;                      // a transfer-only family's, whose engines take no compute units
-};
-// A transfer-only family's queue, else a further one of the work's family, else one of the other compute family, as RADV shows an MI50 one queue of the graphics family and four of compute.
-inline CopyQueue choose_copy_queue(const std::vector<VkQueueFamilyProperties>& families, uint32_t work, uint32_t receive = UINT32_MAX) {
-    for (uint32_t i = 0; i < families.size(); ++i)
-        if ((families[i].queueFlags & (VK_QUEUE_TRANSFER_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_GRAPHICS_BIT)) == VK_QUEUE_TRANSFER_BIT && families[i].queueCount) return {i, 0, true};
-    std::vector<uint32_t> order = queue_candidates(families);
-    order.insert(order.begin(), work);
-    for (uint32_t f : order) {
-        const uint32_t taken = uint32_t(f == work) + uint32_t(f == receive);
-        if (families[f].queueCount > taken) return {f, taken, false};
-    }
-    return {};
-}
-
 // The rule, with cells[base] today's pair: another cell is eligible only if its one-pipeline ratio is at most 1 + margin and its mixed ratio at most 1 - margin.
 // The eligible cell with the smallest mixed ratio is chosen; with none eligible today's pair stays, so a near tie chooses alike on every start and on identical cards.
 inline size_t choose_queue_plan(const std::vector<QueueCell>& cells, size_t base, double margin = kQueueMargin) {
@@ -593,6 +575,10 @@ inline void Device::open(int index, bool diagnostics, const std::optional<QueueP
     fn.vkGetPhysicalDeviceQueueFamilyProperties(d.physical, &family_total, qf.data());
     const std::vector<uint32_t> candidates = queue_candidates(qf);
     if (candidates.empty()) throw VulkanUnavailable("vulkan: " + d.caps.device + " has no compute queue");
+    // A transfer-only family copies on its own engines, so a sum's copies beside the work take none of its compute units.
+    int transfer = -1;
+    for (uint32_t i = 0; i < family_total && transfer < 0; ++i)
+        if ((qf[i].queueFlags & (VK_QUEUE_TRANSFER_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_GRAPHICS_BIT)) == VK_QUEUE_TRANSFER_BIT && qf[i].queueCount) transfer = (int)i;
 
     VkPhysicalDeviceVulkan12Features f12{};
     f12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
@@ -804,14 +790,15 @@ inline void Device::open(int index, bool diagnostics, const std::optional<QueueP
     d.matched_barriers = plan.first.matched;
     d.radv = drv.driverID == VK_DRIVER_ID_MESA_RADV;
     d.queue_report = plan.second;
-    // Queues: the chosen family's, the receive family's and the copy queue (choose_copy_queue).
+    // Queues: the chosen family's (two where it has them and no transfer-only family exists, the second being the copy queue), the receive family's, and the transfer-only family's copy queue.
     const float priority[2] = {1.0f, 1.0f};
     VkDeviceQueueCreateInfo qi[3] = {};
     qi[0].sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
     qi[0].queueFamilyIndex = d.queue_family;
-    qi[0].queueCount = 1;
+    qi[0].queueCount = transfer < 0 && qf[d.queue_family].queueCount > 1 ? 2 : 1;
     qi[0].pQueuePriorities = priority;
     qi[1] = qi[2] = qi[0];
+    qi[1].queueCount = qi[2].queueCount = 1;
     di.queueCreateInfoCount = 1;
     d.families[0] = d.queue_family;
     d.family_count = 1;
@@ -821,16 +808,9 @@ inline void Device::open(int index, bool diagnostics, const std::optional<QueueP
             d.families[d.family_count++] = c;
             qi[di.queueCreateInfoCount++].queueFamilyIndex = c;
         }
-    const CopyQueue copy = choose_copy_queue(qf, d.queue_family, d.receive_family);
-    if (copy.family != UINT32_MAX) {
-        d.copy_family = copy.family, d.copy_engines = copy.engines;
-        uint32_t i = 0;
-        while (i < di.queueCreateInfoCount && qi[i].queueFamilyIndex != copy.family) ++i;
-        if (i == di.queueCreateInfoCount) {
-            qi[di.queueCreateInfoCount++].queueFamilyIndex = copy.family;
-            d.families[d.family_count++] = copy.family;
-        }
-        qi[i].queueCount = copy.index + 1;
+    if (transfer >= 0) {
+        qi[di.queueCreateInfoCount++].queueFamilyIndex = (uint32_t)transfer;
+        if (d.receive_family != UINT32_MAX) d.families[d.family_count++] = (uint32_t)transfer;
     }
     di.pQueueCreateInfos = qi;
     check(fn.vkCreateDevice(d.physical, &di, nullptr, &d.device), "vkCreateDevice");
@@ -871,7 +851,9 @@ inline void Device::open(int index, bool diagnostics, const std::optional<QueueP
         throw std::runtime_error("vulkan: the device has no vkCmdPushDescriptorSetKHR");
     fn.vkGetDeviceQueue(d.device, d.queue_family, 0, &d.queue);
     if (d.receive_family != UINT32_MAX && d.exchange) fn.vkGetDeviceQueue(d.device, d.receive_family, 0, &d.receive_queue);
-    if (copy.family != UINT32_MAX) fn.vkGetDeviceQueue(d.device, copy.family, copy.index, &d.copy_queue);
+    d.copy_family = transfer < 0 ? d.queue_family : (uint32_t)transfer;
+    if (transfer >= 0) fn.vkGetDeviceQueue(d.device, d.copy_family, 0, &d.copy_queue);
+    else if (qi[0].queueCount > 1) fn.vkGetDeviceQueue(d.device, d.queue_family, 1, &d.copy_queue);
 }
 
 } // namespace

@@ -84,7 +84,6 @@ inline uint32_t float_control_support(const VkPhysicalDeviceFloatControlsPropert
     X(vkDestroySemaphore) \
     X(vkWaitSemaphores) \
     X(vkGetSemaphoreCounterValue) \
-    X(vkQueueWaitIdle) \
     X(vkSignalSemaphore) \
     X(vkCreateBuffer) \
     X(vkDestroyBuffer) \
@@ -226,14 +225,12 @@ struct Device {
     VkPhysicalDevice physical = VK_NULL_HANDLE;
     VkDevice device = VK_NULL_HANDLE;
     VkQueue queue = VK_NULL_HANDLE;
-    VkQueue copy_queue = VK_NULL_HANDLE;   // for copies beside the work, of expert slots and of a tensor group's sums: a transfer-only family's queue, else a further one of a compute family, else none
+    VkQueue copy_queue = VK_NULL_HANDLE;   // for a tensor group's sum copies beside the work (VulkanBackend::copy_beside): a transfer-only family's queue, else a second queue of the family, else none
     uint32_t queue_family = 0;
     bool matched_barriers = false; // the queue plan's barrier form (QueuePlan)
     bool radv = false;             // Mesa RADV, the driver whose barrier behaviour tagged_push's weak barriers rely on
     std::string queue_report;      // the probe's cells and choice, or why it fell back, for --verbose
     uint32_t copy_family = 0;              // copy_queue's family
-    bool copy_engines = false;             // whether copy_queue is a transfer-only family's, whose engines take no compute units
-    std::mutex copy_queue_m;               // held for each submission on copy_queue, which the sums' thread and the copies of expert slots share
     VkPhysicalDeviceProperties props{};
     VkPhysicalDeviceMemoryProperties memory{};
     size_t allocation_limit = SIZE_MAX;   // the largest one buffer may be: maxMemoryAllocationSize, and maxBufferSize where maintenance4 states it
@@ -299,16 +296,13 @@ struct Device {
     // The queue of the other compute family among queue_candidates, where a tensor group's persistent receivers run beside the senders; null with one candidate, which turns the tagged route off.
     uint32_t receive_family = UINT32_MAX;
     VkQueue receive_queue = VK_NULL_HANDLE;
-    uint32_t families[3] = {};   // the queue family, the receive family and the copy family, which every buffer is shared by where there is more than one (share)
+    uint32_t families[3] = {};   // the queue family, the receive family and a transfer-only copy family, which every buffer is shared by where a receive family exists (share)
     uint32_t family_count = 1;
 
-    // Buffers are concurrent over every family a queue of the device is in: receivers use a member's rows, control words and tagged rows that its stream uses too, and a copy family reads expert slots.
-    bool shares() const { return family_count > 1; }
-    // Whether a tensor group's sums copy on copy_queue: not where it is the other compute family's, which no group has been timed on.
-    bool sums_beside() const { return copy_queue && (copy_engines || copy_family == queue_family); }
+    // Buffers of a device with a receive queue are concurrent over every family a queue of the device is in, since the receivers there use a member's rows, control words and tagged rows that its stream uses too.
     void share(VkBufferCreateInfo& bi) const {
         bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-        if (!shares()) return;
+        if (receive_family == UINT32_MAX) return;
         bi.sharingMode = VK_SHARING_MODE_CONCURRENT;
         bi.queueFamilyIndexCount = family_count;
         bi.pQueueFamilyIndices = families;

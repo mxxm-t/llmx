@@ -531,7 +531,6 @@ struct ExpertSlots {
         std::atomic<uint64_t> in_frame{0}, no_frame{0}, late{0}, unpinned{0}, no_place{0};
         // The pulls whose frame Backend::land copied into the slot, a path of its own, then those of in_frame it did not: the backend has no copy engine for it, products still read the wave's slots, the wave copies slots back, or land() refused.
         std::atomic<uint64_t> landed{0}, land_engine{0}, land_order{0}, land_back{0}, land_refused{0};
-        std::atomic<uint64_t> behind_backs{0};  // the waves whose copies back had not ended with their reads, so that the device wrote their ticket behind those
         std::atomic<uint64_t> land_early{0};  // the stacks landed while their wave's other reads still ran
         std::atomic<uint64_t> land_queued{0}, land_ahead{0};  // the bytes queued by Backend::copy_behind while the wave before still read, and those of them issued before the card waited for their wave
         // The pulls of the first and the last kEnds one-row steps, and of them those the tier served; a last step's entry counts where `at` names it, its number from 1 (ExpertRing::Source::nth).
@@ -550,7 +549,7 @@ struct ExpertSlots {
         void clear() {
             for (auto& a : at) a.store(0, std::memory_order_relaxed);
             for (auto* c : {&first_pulled, &first_kept, &waves, &pulled, &wait_ns, &read_ns, &bytes, &kept, &one_steps, &one_pulled, &one_kept, &one_read_ns, &copy_ns, &disk_ns, &mixed, &held_ns, &look_steps, &look_back, &asked, &judged, &ahead, &ahead_refused, &ahead_whole, &ahead_part, &ahead_wrong, &ahead_used, &ahead_unused, &ahead_late, &in_frame, &no_frame, &late, &unpinned,
-                       &no_place, &landed, &land_engine, &land_order, &land_back, &land_refused, &behind_backs, &land_early, &land_queued, &land_ahead, &pull_wait_ns, &empty_wait_ns, &after_ns, &rest_pulled})
+                       &no_place, &landed, &land_engine, &land_order, &land_back, &land_refused, &land_early, &land_queued, &land_ahead, &pull_wait_ns, &empty_wait_ns, &after_ns, &rest_pulled})
                 c->store(0, std::memory_order_relaxed);
         }
     };
@@ -1885,7 +1884,7 @@ public:
     // Writes lend `d` into the pool of cached layer `c` in one launch on the device's queue, after every step recorded before it; only a backend that caches experts is asked.
     virtual void expert_lend(const ExpertSlots&, const ExpertLend&) { throw std::logic_error("expert_lend on a backend without an expert cache"); }
     // A registration of a host tier's frame that this device's expert pull reads in place at its host address, held until the handle goes, or null where the device copies it through the ring (ExpertTier::take).
-    // Dropping the handle waits at most for a submission whose work is done to be reported ended: the tier lets a frame go only once no pull reads it and no copy writes it.
+    // Dropping the handle waits for no device work: the tier lets a frame go only once no pull reads it.
     virtual std::shared_ptr<void> pin_frame(void* memory, size_t bytes) {
         (void)memory, (void)bytes;
         return nullptr;

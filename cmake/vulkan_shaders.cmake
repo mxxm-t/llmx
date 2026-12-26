@@ -269,7 +269,6 @@ set(LLMX_VK_MODULES
     expert_wave
     expert_pull
     expert_round
-    copy_beside
     expert_lend
     expert_keep
     expert_seen

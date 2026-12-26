@@ -1,7 +1,6 @@
 #pragma once
 // The routed step (Backend::moe_step) in tests: a CPU backend counting the steps a model takes, a step's weights, inputs and outputs, run through a backend's op or its base sequence, and a device cache's need from reply rows.
 #include <algorithm>
-#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstring>
@@ -429,13 +428,10 @@ struct RemoveStacks {
     }
 };
 
-// Holds a backend's copies of slots back until the handle goes (vulkan_hold_saves), or gives null where it cannot.
-using HoldSaves = std::function<std::shared_ptr<void>()>;
-
 // Need from a step's reply rows under a full host tier (ExpertRing::source, llmx_expert_mark, llmx_expert_wave): prompt steps fill the tier, and later ones, whose waves reuse ring halves the reader wrote, push no expert out.
-// With `backs` the device copies the slots its waves give away back into the tier's frames, and `swaps` more steps each give all 8 slots away (docs/TESTS.md).
-inline void reply_need(backend::Backend& g, const Matrix& matrix, const std::function<void(bool, const std::string&)>& require, const std::string& who, bool backs, size_t ff = 128, size_t swaps = 0, const HoldSaves& hold = {}) {
-    const size_t nin = 512, ne = 64, k = 4, few = 8, rows = 2, frames = 8, cols = 10;
+// With `backs` the device copies the slots its waves give away back into the tier's frames (docs/TESTS.md).
+inline void reply_need(backend::Backend& g, const Matrix& matrix, const std::function<void(bool, const std::string&)>& require, const std::string& who, bool backs) {
+    const size_t nin = 512, ne = 64, k = 4, ff = 128, few = 8, rows = 2, frames = 8, cols = 10;
     const uint32_t q8 = quant::GGML_TYPE_Q8_0;
     // Input column c picks the experts of picks[c], a row reading column c alone, so each step names its own pull set.
     const uint32_t picks[cols][4] = {{8, 9, 10, 11}, {12, 13, 14, 15}, {16, 17, 18, 19}, {20, 21, 22, 23}, {24, 25, 26, 27}, {28, 29, 30, 31},
@@ -540,7 +536,7 @@ inline void reply_need(backend::Backend& g, const Matrix& matrix, const std::fun
         const backend::ExpertTier::Counts n = tier.counts();
         const uint64_t d[3] = {n.fills - was.fills, n.passed - was.passed, n.evicted - was.evicted};
         was = n;
-        if (!swaps) std::cout << who << ": reply need, " << what << ": " << d[0] << " filled, " << d[1] << " passed, " << d[2] << " evicted\n";
+        std::cout << who << ": reply need, " << what << ": " << d[0] << " filled, " << d[1] << " passed, " << d[2] << " evicted\n";
         return std::vector<uint64_t>{d[0], d[1], d[2]};
     };
     const auto holds = [&](const uint32_t (&set)[4]) {
@@ -609,103 +605,13 @@ inline void reply_need(backend::Backend& g, const Matrix& matrix, const std::fun
         mixed(8, 9, 0, 32, 6, "mixed step, reply row first");
         const backend::ExpertTier::Counts n = tier.counts();
         require(n.kept + n.unneeded + n.unregistered + n.ruled + n.busy + n.outranked + n.lost == n.left && n.unregistered == 0 && n.lost == 0 && n.stranded == 0, "copy back: a leaver is not counted once, or one found no registered frame");
-        // The same steps behind copies of all 8 slots, eight times over, that outlast the wave's reads, so the device writes the ticket behind them and the pull waits there.
-        // A pull that went on early leaves its new experts in those copies.
-        const auto behind_copies = [&] {
-            constexpr size_t kTimes = 8;
-            const backend::ExpertShape shape = slots.shape();
-            core::HostPages memory(kTimes * few * frame);
-            const std::shared_ptr<void> pin = g.pin_frame(memory.data(), memory.size());
-            require(pin != nullptr, "copy back: memory for the copies was not registered");
-            std::vector<uint32_t> which(few);
-            std::vector<uint8_t*> to(few);
-            const std::vector<const backend::ExpertShape*> shapes(few, &shape);
-            for (size_t s = 0; s < few; ++s) which[s] = uint32_t(s);
-            std::vector<uint8_t> want[3];
-            for (int i = 0; i < 3; ++i) want[i].resize(few * stride[i]);
-            const uint64_t before = counts.behind_backs, saved = tier.counts().kept;
-            uint64_t due = 0;   // steps with a leaver copied back
-            // The leavers a wave chose to copy back, counted as it takes its frames, where `kept` waits for their release.
-            const auto chosen = [&] {
-                const backend::ExpertTier::Counts c = tier.counts();
-                return c.left - c.unneeded - c.unregistered - c.ruled - c.busy - c.outranked;
-            };
-            for (size_t i = 0; i < 24; ++i) {
-                for (int s = 0; s < 3; ++s) g.read(*dst[s], 0, want[s].data(), want[s].size());
-                std::memset(memory.data(), 0x11, memory.size());
-                const backend::Ticket at = g.submit();
-                g.wait(at);
-                // Where a check or call throws, the copies end before their frames go; the gate, declared later, has opened by then.
-                const std::unique_ptr<backend::Backend, void (*)(backend::Backend*)> drained(&g, [](backend::Backend* b) {
-                    try {
-                        b->wait_expert_slots();
-                    } catch (...) {
-                    }
-                });
-                std::shared_ptr<void> gate = hold();
-                require(gate != nullptr, "copy back: the copies of the slots cannot be held");
-                for (size_t t = 0; t < kTimes; ++t) {
-                    for (size_t s = 0; s < few; ++s) to[s] = memory.data() + (t * few + s) * frame;
-                    require(g.queue_expert_slots(slots, which.data(), to.data(), shapes.data(), few, at), "copy back: copies of the slots before a step were refused");
-                }
-                const size_t c = i % 3 * 2;
-                const uint64_t was_behind = counts.behind_backs, was_chosen = chosen();
-                {
-                    // The copies stay held until the wave has queued its word behind them, and 10 ms more, in which a pull that does not wait overwrites slots they have yet to read.
-                    std::atomic<bool> over{false}, untouched{false};
-                    std::thread opener([&, gate = std::move(gate)]() mutable {
-                        const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-                        while (!over && counts.behind_backs == was_behind && std::chrono::steady_clock::now() < end) std::this_thread::sleep_for(std::chrono::microseconds(50));
-                        if (!over) std::this_thread::sleep_for(std::chrono::milliseconds(10));
-                        untouched = memory.data()[0] == 0x11 && !std::memcmp(memory.data(), memory.data() + 1, memory.size() - 1);
-                        gate.reset();
-                    });
-                    const std::unique_ptr<std::thread, void (*)(std::thread*)> joined(&opener, [](std::thread* t) { if (t->joinable()) t->join(); });
-                    const std::unique_ptr<std::atomic<bool>, void (*)(std::atomic<bool>*)> ended(&over, [](std::atomic<bool>* o) { *o = true; });
-                    run(c, c + 1, -1, "copy back, swap " + std::to_string(i + 1) + " behind other copies");
-                    over = true;
-                    opener.join();
-                    require(untouched, "copy back: copies of the slots ran while they were held, swap " + std::to_string(i + 1));
-                }
-                g.wait_expert_slots();
-                const bool waited = counts.behind_backs != was_behind;
-                const uint64_t copied = chosen() - was_chosen;
-                due += copied != 0;
-                require(waited || !copied, "copy back: a pull took slots whose copies back were held, without a word to wait for, swap " + std::to_string(i + 1));
-                if (!waited && !copied) continue;   // no leaver took a frame, so the pull had nothing to wait for
-                for (size_t t = 0; t < kTimes; ++t)
-                    for (size_t s = 0; s < few; ++s)
-                        for (int k = 0; k < 3; ++k)
-                            require(std::memcmp(memory.data() + (t * few + s) * frame + shape.at[k], want[k].data() + s * stride[k], stride[k]) == 0, "copy back: a pull overwrote slot " + std::to_string(s) + " before its copies had ended, swap " + std::to_string(i + 1));
-            }
-            held("swaps behind other copies", {}, from(8, 40));
-            const uint64_t behind = counts.behind_backs - before;
-            std::cout << who << ": " << behind << " of 24 pulls waited on the device for a word behind copies back held until then, " << due << " had some, " << tier.counts().kept - saved << " experts saved by them\n";
-            require(behind != 0, "copy back: no pull waited on the device for its copies back");
-        };
-        // Three sets of 8 in turn. A pull waits as long as the copies of its 8 leavers take; one that misses their word is refused, and the step throws.
-        const auto began = std::chrono::steady_clock::now();
-        for (size_t i = 0; i < swaps; ++i) {
-            const size_t c = i % 3 * 2;
-            run(c, c + 1, -1, "copy back, swap " + std::to_string(i + 1));
-        }
-        if (swaps) {
-            held("swaps", {}, from(8, 40));
-            const uint64_t kept = tier.counts().kept - n.kept;
-            require(kept >= swaps, "copy back: the swaps' pulls waited for " + std::to_string(kept) + " copies alone");
-            std::cout << who << ": " << swaps << " pulls saw the word behind " << kept << " copies of " << slots.shape().bytes << " bytes, "
-                      << std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count() / double(swaps) << " ms a step\n";
-            behind_copies();
-        }
     }
 }
 
-inline void check_reply_need(backend::Backend& g, const Matrix& matrix, const std::function<void(bool, const std::string&)>& require, const std::string& who, bool copies_back = false, const HoldSaves& hold = {}) {
+inline void check_reply_need(backend::Backend& g, const Matrix& matrix, const std::function<void(bool, const std::string&)>& require, const std::string& who, bool copies_back = false) {
     if (!g.caches_experts()) return;
     reply_need(g, matrix, require, who, false);
-    if (!copies_back) return;
-    reply_need(g, matrix, require, who, true);
-    if (hold) reply_need(g, matrix, require, who, true, 1024, 48, hold);
+    if (copies_back) reply_need(g, matrix, require, who, true);
 }
 
 // A read that fails before a pool's second layer has run: the step throws at its next read, and after it each expert either layer maps has its own bytes in its slot and every step the bits of the experts all on the device.

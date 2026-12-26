@@ -206,9 +206,8 @@ inline BufferPtr VulkanBackend::alloc_weight(size_t bytes) {
 }
 
 // Host memory the device imports and copies from in place, where the device imports host memory and `memory` and `bytes` are on its alignment; null otherwise, and where the import fails, so the caller writes through staging instead.
-template <class Made>
-std::shared_ptr<Made> import_host(const std::shared_ptr<Device>& dev, void* memory, size_t bytes) {
-    const Device& d = *dev;
+inline BufferPtr VulkanBackend::wrap_host(void* memory, size_t bytes) {
+    const Device& d = *dev_;
     const size_t align = d.host_import_align;
     if (!d.host_pointer_props || !memory || !bytes || (uintptr_t)memory % align || bytes % align) return nullptr;
     VkMemoryHostPointerPropertiesEXT hp{};
@@ -216,12 +215,11 @@ std::shared_ptr<Made> import_host(const std::shared_ptr<Device>& dev, void* memo
     if (d.host_pointer_props(d.device, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT, memory, &hp) != VK_SUCCESS || !hp.memoryTypeBits)
         return nullptr;
     try {
-        return std::make_shared<Made>(dev, memory, bytes, hp.memoryTypeBits, true);
+        return std::make_shared<VulkanBuffer>(dev_, memory, bytes, hp.memoryTypeBits, true);
     } catch (const std::exception&) {
         return nullptr;
     }
 }
-inline BufferPtr VulkanBackend::wrap_host(void* memory, size_t bytes) { return import_host<VulkanBuffer>(dev_, memory, bytes); }
 
 // alloc_weight's storage filled in chunks through staging, for a weight the model adopts as it is built.
 inline BufferPtr VulkanBackend::adopt(const void* src, size_t bytes) {

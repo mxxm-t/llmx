@@ -148,8 +148,7 @@ inline void VulkanBackend::keep_experts(const ExpertSlots& c, const ExpertLend& 
     if (!expert_ring_ || expert_ring_->faulted()) return;
     ExpertRing& ring = *expert_ring_;
     const size_t chunks = ring.stacks(c, "vulkan: ", [](size_t, const ExpertSlots::Stack&, size_t) {}), base = c.pool_from(), at = base + c.lend_at();
-    ExpertRing::Source src = ExpertRing::closing(c, d);
-    if (copies_back(c)) src.back = this;
+    const ExpertRing::Source src = ExpertRing::closing(c, d);
     ring.close(c, d, [&](bool) {
         const uint64_t seq = ring.next();
         const uint32_t kc[16] = {u32(at + 1), u32(d.slots.size()), u32(at + d.own_at(c)), u32(d.own(c).size()), u32(at + d.need_at()), u32(ring.half()), uint32_t(seq), u32(base + c.owner_at()), u32(base + c.age_at()), u32(base + c.counts_at()), u32(base + c.picks_at()), u32(ring.half_at(seq)), c.tag, u32(base), u32(ExpertSlots::layer_words(c.n_expert)), u32(c.n_expert)};
@@ -157,77 +156,6 @@ inline void VulkanBackend::keep_experts(const ExpertSlots& c, const ExpertLend& 
         ring.request(submit(), seq, src);
         return seq;
     }, [&](uint64_t seq) { ring_pull(ring, c, chunks, seq); });
-}
-
-// The ring of a tiered layer and what copies its slots back: on a transfer family by its engines, on a compute queue by a kernel of few workgroups, as the driver's own copy there holds up the work.
-// An import is one device's, so each gives the tier its own registrar; where one cannot import the frames, or no queue is left beside the work's, nothing is copied back (ExpertTier::Counts::uncopied).
-inline void VulkanBackend::ready_frames(const ExpertSlots& c) {
-    ExpertRing::of(expert_ring_, *this, c, "vulkan: ");
-    if (!dev_->copy_queue || !dev_->host_pointer_props || !c.tier) return;
-    // There before the tier's thread may ask for a frame, and one queue for every tier of the backend, as a drafter's model may bring its own.
-    const bool first = !saves_;
-    try {
-        if (first) saves_ = std::make_shared<SaveQueue>(*this, timeline_, dev_->copy_engines ? nullptr : &kernel(K_COPY_BESIDE));
-    } catch (const std::exception&) {
-        return;
-    }
-    const bool takes = c.tier->registrar(typeid(*this), [this](void* memory, size_t bytes) { return pin_frame(memory, bytes); }, this);
-    // A new tier may lie where an ended one lay, so the answer replaces the one before.
-    saved_tiers_.erase(std::remove(saved_tiers_.begin(), saved_tiers_.end(), c.tier), saved_tiers_.end());
-    if (takes) saved_tiers_.push_back(c.tier);
-    else if (first) saves_.reset();
-}
-// Whether the waves of `c` copy their leavers back: its tier registers its frames through this device, and each expert lies in whole 16-byte units, as the copy kernel takes them.
-inline bool VulkanBackend::copies_back(const ExpertSlots& c) const {
-    if (!saves_ || std::find(saved_tiers_.begin(), saved_tiers_.end(), c.tier) == saved_tiers_.end()) return false;
-    const ExpertShape shape = c.shape();
-    for (size_t i = 0; i < shape.stacks; ++i)
-        if (shape.at[i] % 16 || shape.stride[i] % 16) return false;
-    return true;
-}
-inline std::shared_ptr<void> VulkanBackend::pin_frame(void* memory, size_t bytes) { return saves_ ? saves_->pin(memory, bytes) : nullptr; }
-inline bool VulkanBackend::queue_expert_slots(const ExpertSlots& c, const uint32_t* slots, uint8_t* const* dst, const ExpertShape* const* shapes, size_t n, Ticket after) {
-    std::vector<SaveQueue::Copy> copies;
-    if (!saves_) return false;
-    for (size_t p = 0; p < n; ++p) {
-        if (slots[p] >= c.slots) throw std::logic_error("vulkan: queue_expert_slots outside the slots");
-        const SaveQueue::Place to = saves_->place(dst[p]);
-        // An import made since the wave could keep its copy behind an unmap that waits for the wave's pull, which waits for the copy; the wave loses its copies instead (ExpertTier::Counts::lost).
-        if (!to.frame || to.frame->since >= after) return false;
-        for (size_t i = 0; i < shapes[p]->stacks; ++i) {
-            const size_t bytes = shapes[p]->stride[i], off = slots[p] * c.stack[i].stride;
-            if (!bytes) continue;
-            const VulkanBuffer& from = as_vulkan(*c.stack[i].dst);
-            span(from, off, bytes);
-            copies.push_back({from.handle(), to.frame, off, to.off + shapes[p]->at[i], bytes});
-        }
-    }
-    return copies.empty() || saves_->copy(copies, after);
-}
-inline bool VulkanBackend::ticket_expert_slots(const Buffer& words, size_t at, uint64_t value) {
-    if (at % sizeof(uint64_t) || at + sizeof(uint64_t) > words.size()) throw std::logic_error("vulkan: ticket_expert_slots outside its buffer");
-    return saves_ && saves_->word(as_vulkan(words).handle(), at, value);
-}
-inline void VulkanBackend::wait_expert_slots() {
-    if (saves_ && !saves_->wait()) throw std::runtime_error("vulkan: a copy of a slot back to host memory failed or did not end within 10 s");
-}
-inline bool VulkanBackend::copies_failed() { return saves_ && saves_->failed(); }
-inline std::string VulkanBackend::slot_saves() {
-    if (!dev_->copy_queue || !dev_->host_pointer_props || !caches_experts()) return "";
-    return std::string(dev_->copy_engines ? "a transfer queue's engines" : dev_->copy_family == dev_->queue_family ? "a kernel on a second queue of the work's family" : "a kernel on a queue of the other compute family") + ", a pull waiting with " + (hold_.load ? "a volatile load" : "an atomic");
-}
-// Holds the copies submitted from here on until the handle goes, for the tests.
-inline std::shared_ptr<void> VulkanBackend::hold_saves() {
-    if (!saves_) return nullptr;
-    SaveQueue& q = *saves_;
-    const std::lock_guard<std::mutex> lock(q.m_);
-    if (!q.gate_) q.gate_ = SaveQueue::timeline(*dev_);
-    return std::shared_ptr<void>(&q, [&q, value = ++q.held_](void*) {
-        VkSemaphoreSignalInfo si{};
-        si.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO;
-        si.semaphore = q.gate_, si.value = value;
-        (void)q.dev_->fn.vkSignalSemaphore(q.dev_->device, &si);
-    });
 }
 
 // One dispatch in queue order after every wave, pull and round of the pool's layers; the pool binds from its first layer's state.
@@ -271,8 +199,7 @@ inline void VulkanBackend::cached_step(const MoeStep& m, Slice h, Slice y, size_
     ExpertRing& ring = ExpertRing::of(expert_ring_, *this, c, "vulkan: ");
     const size_t chunks = ring.stacks(c, "vulkan: ", [](size_t, const ExpertSlots::Stack&, size_t) {});
     const ExpertRing::Adds adds = ExpertRing::adds_of(rows, runs);
-    ExpertRing::Source src = ExpertRing::source(c, rows, adds, m.held, m.pass);
-    if (copies_back(c)) src.back = this;
+    const ExpertRing::Source src = ExpertRing::source(c, rows, adds, m.held, m.pass);
     const ExpertRing::Plan planned = ring.plan(entries, c, src);
     size_t waves_left = planned.all();
     // The routing the step without the cache takes: the fused route where that step fuses, else the base's.

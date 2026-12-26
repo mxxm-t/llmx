@@ -1553,7 +1553,7 @@ public:
             // Guesses copied ahead over all layers, in the order the line gives them.
             uint64_t ahead[8] = {};
             size_t slots = 0, whole = 0;
-            uint64_t queued = 0, sent = 0, asked = 0, judged = 0, behind = 0;
+            uint64_t queued = 0, sent = 0, asked = 0, judged = 0;
             uint64_t ends[4]{};  // the first one-row steps' pulls and those the tier served, then the last ones' (RingCounts::add_ends)
             const auto line = [](const std::string& what, size_t slots, const Sum& s, uint64_t steps) {
                 core::note("expert cache%s: %zu slots, %llu picked experts in slots, %llu pulled, hit rate %.1f%%, %llu waves, %.1f ms waiting for waves, %.1f ms reading %.1f MiB, "
@@ -1579,7 +1579,7 @@ public:
                     s.look += r.look_steps.load(), s.back += r.look_back.load();
                     size_t i = 0;
                     for (const auto* n : {&r.ahead, &r.ahead_whole, &r.ahead_part, &r.ahead_wrong, &r.ahead_refused, &r.ahead_used, &r.ahead_unused, &r.ahead_late}) ahead[i++] += n->load();
-                    queued += r.land_queued.load(), sent += r.land_ahead.load(), behind += r.behind_backs.load(), asked += r.asked.load(), judged += r.judged.load();
+                    queued += r.land_queued.load(), sent += r.land_ahead.load(), asked += r.asked.load(), judged += r.judged.load();
                     ends[0] += r.first_pulled.load(), ends[1] += r.first_kept.load();
                     for (size_t i = 0; i < r.kEnds; ++i)
                         if (const uint64_t at = r.at[i].load(); at && at + r.kEnds > r.one_steps.load()) ends[2] += r.last_pulled[i].load(), ends[3] += r.last_kept[i].load();
@@ -1600,7 +1600,6 @@ public:
                 core::note("expert cache: %.2f experts pulled a token over the first %.0f one-row steps, %.2f of them past the tier; %.2f and %.2f over the last %.0f", double(ends[0]) / n, n, double(ends[0] - ends[1]) / n, double(ends[2]) / n, double(ends[2] - ends[3]) / n, n);
             }
             if (queued) core::note("expert cache: %.1f MiB queued to slots while the wave before still read, %.1f MiB of it sent before the card waited", double(queued) / 1048576.0, double(sent) / 1048576.0);
-            if (behind) core::note("expert cache: %llu waves whose card waited for their copies back past their reads", (unsigned long long)behind);
             if (whole) core::note("expert cache: %zu layers whole in slots ran as layers on their device", whole);
             if (end_net_)
                 core::note("expert cache: the route head's end net was asked at %llu layers' prompt ends, %llu of them weighed by the prompt's second half, and %llu prompts ran without it, every request's row taken", (unsigned long long)asked, (unsigned long long)judged, (unsigned long long)net_without_.load());
@@ -1611,7 +1610,6 @@ public:
                            t.used, t.seated, double(t.held * t.frame) / double(size_t(1) << 30), double(t.budget) / double(size_t(1) << 30), (unsigned long long)t.warmed, (unsigned long long)t.hits, (unsigned long long)t.met_filling, (unsigned long long)t.fills,
                            (unsigned long long)t.passed, (unsigned long long)t.evicted, (unsigned long long)t.kept, (unsigned long long)t.left, (unsigned long long)t.outranked, (unsigned long long)t.unneeded, (unsigned long long)t.busy, (unsigned long long)t.ruled, (unsigned long long)t.unregistered,
                            (unsigned long long)t.lost, (unsigned long long)t.back_syncs, (unsigned long long)t.stranded, (unsigned long long)t.dropped, (unsigned long long)t.pinned, (unsigned long long)t.refused, (unsigned long long)t.other_kind, (unsigned long long)t.unstarted, t.registering_ms, t.giving_back_ms, double(tier_->large_page_bytes().value_or(0)) / double(size_t(1) << 30));
-                if (t.uncopied) core::note("expert tier: %llu experts left a card that copies nothing back, so a later pull reads them from the disk", (unsigned long long)t.uncopied);
                 core::note("expert tier's room: %.2f GiB left to the host, whose other uses take and return %.0f MiB of it; the lookup rows kept take %.2f GiB, at most %.2f", double(t.reserve) / double(size_t(1) << 30),
                            double(t.swing) / 1048576.0, double(over_lookup_tables([](const WeightRows& r) { return r.store_taken(); })) / double(size_t(1) << 30), double(lookup_store_bytes()) / double(size_t(1) << 30));
                 if (t.turns) core::note("expert requests: %llu ranked the host's experts, %llu of them without a row of picks of their own and %llu from their conversation's last ones", (unsigned long long)t.turns, (unsigned long long)t.turns_shared, (unsigned long long)t.turns_on);

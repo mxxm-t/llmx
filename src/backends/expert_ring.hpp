@@ -1259,7 +1259,6 @@ private:
         if (!ended && !landed && !o.failed) {
             try {
                 streamed = r.s.back->ticket_expert_slots(*xchg_, (half_at(r.seq) + kTicket) * sizeof(uint32_t), r.seq);
-                if (streamed && r.s.counts) r.s.counts->behind_backs.fetch_add(1, std::memory_order_relaxed);
             } catch (const std::exception&) {
             }
         }

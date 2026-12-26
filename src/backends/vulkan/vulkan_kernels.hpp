@@ -198,7 +198,6 @@ namespace {
     X(K_EXPERT_WAVE, "expert_wave", kSpvExpertWave, sizeof(kSpvExpertWave), 2, nullptr) \
     X(K_EXPERT_PULL, "expert_pull", kSpvExpertPull, sizeof(kSpvExpertPull), 4, kExpertPullCounts) \
     X(K_EXPERT_ROUND, "expert_round", kSpvExpertRound, sizeof(kSpvExpertRound), 4, nullptr) \
-    X(K_COPY_BESIDE, "copy_beside", kSpvCopyBeside, sizeof(kSpvCopyBeside), 2, nullptr) \
     X(K_EXPERT_LEND, "expert_lend", kSpvExpertLend, sizeof(kSpvExpertLend), 1, nullptr) \
     X(K_EXPERT_KEEP, "expert_keep", kSpvExpertKeep, sizeof(kSpvExpertKeep), 2, nullptr) \
     X(K_EXPERT_SEEN, "expert_seen", kSpvExpertSeen, sizeof(kSpvExpertSeen), 2, nullptr) \

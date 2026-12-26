@@ -6672,7 +6672,7 @@ private:
         int add = accumulate;
         gpu_plan::Choice stood;
         const Kernel tile = prompt_tile(kinds, weight, w, x, nin, nbatch, runs, dtype, &stood);
-        if (tile != kKernels) return half_product(kinds, tile, weight, w, x, y, nin, nout, nbatch, add, runs, !as_gpu<Api>(*X.buffer).host_ptr(), took(gpu_plan::Op::prompt_stand_in, stood));
+        if (tile != kKernels) return half_product(kinds, tile, weight, w, x, y, nin, nout, nbatch, add, runs, !as_gpu<Api>(*X.buffer).host_ptr(), took(gpu_plan::Op::prompt_stand_in, stood), dtype == Dtype::int8);
         if (const Ruled cols = on_columns(kinds, nbatch, nin); cols.id) {
             const Proj one[1] = {{w, y, nout}};
             exact_columns(kinds, cols, one, 1, x, nin, nbatch, add, &weight);
@@ -6737,7 +6737,7 @@ private:
     // A call's prompt runs on the type's half tile, which rounds the activations to binary16 and sums in F32, or its wide tile on F32 inputs, and its decode columns on the exact product, so a column keeps its bits in any call.
     // The wide tile splits the inner dimension by the run's extent, as the twins' tile does (tile), so adjacent runs share a launch only where their splits agree.
     void half_product(const TypeKernels& kinds, Kernel tile, const WeightView& weight, const uint8_t* w, const float* x, float* y, size_t nin, size_t nout, size_t nbatch, int add, RowRuns runs,
-                      bool keep, const Ruled& stood) {
+                      bool keep, const Ruled& stood, bool ranged) {
         const RowRun whole[1] = {{nbatch, nbatch == 1 ? size_t(1) : size_t(2)}};
         const RowRuns all = runs.n ? runs : RowRuns{whole, 1};
         unsigned long long ni = nin, no = nout;
@@ -6762,7 +6762,7 @@ private:
                 tiled = true;
             } else if (brain) {
                 // Columns past the column kernel's rows take the tile, whose bits they have.
-                tile_launch(kinds, tile, weight, w, x + begin * nin, yr, nin, nout, rows, add, keep);
+                tile_launch(kinds, tile, weight, w, x + begin * nin, yr, nin, nout, rows, add, keep, ranged);
                 tiled = true;
             } else if (const Ruled cols = column ? on_columns(kinds, rows, nin) : Ruled{}; cols.id) {
                 const Proj one[1] = {{w, yr, nout}};
@@ -6790,7 +6790,7 @@ private:
                 }
                 wide = true;
             } else {
-                tile_launch(kinds, tile, weight, w, x + begin * nin, yr, nin, nout, rows, add, keep);
+                tile_launch(kinds, tile, weight, w, x + begin * nin, yr, nin, nout, rows, add, keep, ranged);
                 tiled = true;
             }
             begin = end;
@@ -6800,9 +6800,10 @@ private:
         if (tiled) record_matrix_path(tile == kBF16TileBF16 ? MatrixPath::bf16_mma : tile == kBF16Tile ? MatrixPath::f16_mma : MatrixPath::f16);
         if (exact || wide) record_matrix_path(MatrixPath::f32);
     }
-    void tile_launch(const TypeKernels& kinds, Kernel tile, const WeightView& weight, const uint8_t* w, const float* x, float* y, size_t nin, size_t nout, size_t rows, int add, bool keep) {
+    // `ranged` is int8's, whose inputs keep their range: a half tile forms the sums of a row binary16 cannot hold again from F32 inputs; at f16 that overflow is the dtype's own (docs/PRECISION.md, section 5).
+    void tile_launch(const TypeKernels& kinds, Kernel tile, const WeightView& weight, const uint8_t* w, const float* x, float* y, size_t nin, size_t nout, size_t rows, int add, bool keep, bool ranged = false) {
         TileCall c{};
-        c.w[0] = w, c.y[0] = y, c.nout[0] = nout, c.nproj = 1, c.nin = nin, c.nrows = rows, c.add = add, c.kper = (unsigned)(nin / 32), c.parts = 1;
+        c.w[0] = w, c.y[0] = y, c.nout[0] = nout, c.nproj = 1, c.nin = nin, c.nrows = rows, c.add = add, c.kper = (unsigned)(nin / 32), c.parts = 1, c.ranged = ranged;
         // The BF16 tile reads X's BF16 twin over whole blocks of kTileRows rows on kBF16TileThreads threads (kernels/int16.gpu, bf16_tile_twin).
         const bool brain = tile == kBF16TileBF16;
         const unsigned row_tiles = (unsigned)((rows + kTileRows - 1) / kTileRows);
@@ -6943,13 +6944,13 @@ private:
         unsigned nproj, pad0;
         unsigned long long nin, nrows;
         int add;
-        unsigned kper, parts, pad1;
+        unsigned kper, parts, ranged;
         float* partials;
         unsigned xrow, xblock;
         const void* xs;
         const float* f[kTileProj];
     };
-    static_assert(sizeof(TileCall) == 280 && offsetof(TileCall, nin) == 176 && offsetof(TileCall, partials) == 208 && offsetof(TileCall, xblock) == 220 && offsetof(TileCall, xs) == 224 && offsetof(TileCall, f) == 232,
+    static_assert(sizeof(TileCall) == 280 && offsetof(TileCall, nin) == 176 && offsetof(TileCall, ranged) == 204 && offsetof(TileCall, partials) == 208 && offsetof(TileCall, xblock) == 220 && offsetof(TileCall, xs) == 224 && offsetof(TileCall, f) == 232,
                   "TileCall is the kernel's layout");
     // The host's copy of a column call (kernels/f32.gpu, ColsCall), field for field.
     struct ColsCall {

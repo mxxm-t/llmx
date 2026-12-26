@@ -894,6 +894,7 @@ struct TileCall {
     unsigned long long nin, nrows;
     int add;
     unsigned kper, parts;
+    unsigned ranged;         // whether a half tile forms a sum left without a finite value again from its F32 inputs (half_again)
     float* partials;
     unsigned xrow, xblock;   // the twin's blocks from one row to the next and from one block to the next (TwinMap, kernels/f32.gpu)
     const void* xs;          // the twin's half sums from the call's first row (kernels/quant.h, twin_sums)
@@ -1475,6 +1476,42 @@ __device__ void q8_0_thin(const TileCall& c, const short* q, const float* dx, co
     }
 }
 
+// Whether a half tile's output v has no finite value: an input binary16 rounds to infinity leaves every sum of its own row infinite or NaN, a zero weight included, and touches no other row.
+__device__ __forceinline__ bool half_past(float v) { return (__float_as_uint(v) & 0x7f800000u) == 0x7f800000u; }
+__device__ inline unsigned f8_half(unsigned c);
+// The weight types half_again reads, each widened exactly.
+struct HalfF16 { using T = unsigned short; static __device__ __forceinline__ float at(T w) { return __half2float(__ushort_as_half(w)); } };
+struct HalfBF16 { using T = unsigned short; static __device__ __forceinline__ float at(T w) { return __uint_as_float((unsigned)w << 16); } };
+struct HalfF8 { using T = unsigned char; static __device__ __forceinline__ float at(T w) { return __half2float(__ushort_as_half((unsigned short)f8_half(w))); } };
+// One output of a half tile formed again from its inputs as they were given, block b of 128 scaled by grid[b] where there is a grid; in double, since behind one large product an F32 chain rounds every later term against it.
+// A tile runs it once its sums are stored, called on CUDA and inline on ROCm, the forms that leave its loop as it is without a repair (docs/DEVICE-TUNING.md, A repair behind the half tiles' loop).
+#if defined(__HIP__)
+#define LLMX_HALF_AGAIN __forceinline__
+#else
+#define LLMX_HALF_AGAIN __noinline__
+#endif
+template <class W>
+__device__ LLMX_HALF_AGAIN void half_again(const unsigned char* w, const float* x, const float* grid, unsigned long long nin, float* y, int add) {
+    const typename W::T* q = (const typename W::T*)w;
+    double sum = 0.0, part = 0.0;
+#pragma unroll 1
+    for (unsigned long long k = 0; k < nin; ++k) {
+        part = fma((double)W::at(q[k]), (double)x[k], part);
+        if (grid && k % 128 == 127) sum = fma(part, (double)grid[k / 128], sum), part = 0.0;
+    }
+    const float v = (float)(grid ? sum : part);
+    *y = add ? *y + v : v;
+}
+#undef LLMX_HALF_AGAIN
+// The 32-value steps of a half tile's loop, on CUDA kept in a register: with the repair behind the loop ptxas forms them again inside it on sm_120.
+__device__ __forceinline__ unsigned long long half_steps(unsigned long long nin) {
+    unsigned long long steps = nin / 32;
+#if !defined(__HIP__)
+    asm volatile("" : "+l"(steps));
+#endif
+    return steps;
+}
+
 // The F16 class's prompt tile for F16 weights, 64 or 128 outputs by 64 rows: activations rounded to binary16 as they are staged, summed in F32 by half dots in k order through a peeled two-stage loop (docs/src/backends-gpu.md).
 // A row's sums depend on nin alone, so a row keeps its bits wherever the tile falls and at either height (backend_core.hpp, half_product).
 template <int OUTS = kTileOut>
@@ -1482,7 +1519,7 @@ __device__ void f16_tile(const TileCall& c, const float* X) {
     static_assert(OUTS == kTileOut || OUTS == kTileOutTall, "f16_tile takes 64 or 128 outputs");
     constexpr bool TALL = OUTS == kTileOutTall;
     constexpr int ROWS = kTileRows, WORDS = 16, MO = TALL ? 8 : 4;   // a step's 32 values as 16 words of two halves
-    const unsigned long long nout = c.nout[0], nrows = c.nrows, nin = c.nin, steps = nin / 32;
+    const unsigned long long nout = c.nout[0], nrows = c.nrows, nin = c.nin, steps = half_steps(nin);
     __shared__ __attribute__((aligned(16))) unsigned wq[2][WORDS][OUTS];
     __shared__ __attribute__((aligned(16))) unsigned xw[2][WORDS][ROWS];
     const int t = threadIdx.x, tr = t / 16, tc = t % 16;   // outputs tr * MO.., rows tc * 4..
@@ -1556,13 +1593,38 @@ __device__ void f16_tile(const TileCall& c, const float* X) {
         if (k + 1 < steps) store(s ^ 1);
         __syncthreads();
     }
+    unsigned past = 0;
+#if !defined(__HIP__)
+    // CUDA marks before the first store, which leaves its loop no longer than without a repair.
+#pragma unroll
     for (int j = 0; j < 4; ++j)
+#pragma unroll
+        for (int i = 0; i < MO; ++i) {
+            const unsigned long long oo = (unsigned long long)blockIdx.x * OUTS + tr * MO + i, bb = (unsigned long long)blockIdx.y * ROWS + tc * 4 + j;
+            if (oo >= nout || bb >= nrows) continue;
+            if (half_past(acc[i][j])) past |= 1u << (j * MO + i);
+        }
+    if (!c.ranged) past = 0;
+#endif
+#pragma unroll
+    for (int j = 0; j < 4; ++j)
+#pragma unroll
         for (int i = 0; i < MO; ++i) {
             const unsigned long long oo = (unsigned long long)blockIdx.x * OUTS + tr * MO + i, bb = (unsigned long long)blockIdx.y * ROWS + tc * 4 + j;
             if (oo >= nout || bb >= nrows) continue;
             float* y = c.y[0] + bb * nout + oo;
-            *y = c.add ? *y + acc[i][j] : acc[i][j];
+#if defined(__HIP__)
+            if (c.ranged && half_past(acc[i][j])) past |= 1u << (j * MO + i);
+#else
+            if (past >> (j * MO + i) & 1) continue;
+#endif
+            else *y = c.add ? *y + acc[i][j] : acc[i][j];
         }
+    for (; past; past &= past - 1) {
+        const int n = __ffs(past) - 1;
+        const unsigned long long oo = (unsigned long long)blockIdx.x * OUTS + tr * MO + n % MO, bb = (unsigned long long)blockIdx.y * ROWS + tc * 4 + n / MO;
+        half_again<HalfF16>(c.w[0] + oo * nin * 2, X + bb * nin, nullptr, nin, c.y[0] + bb * nout + oo, c.add);
+    }
 }
 
 // The prompt tile for F32 weights, or BF16 weights widened exactly as they are staged (BF16W), f16_tile's 64 outputs by 64 rows with F32 inputs, each output an fma chain in k order over its part [kbeg, kend) of the blocks.
@@ -1691,7 +1753,7 @@ __device__ __forceinline__ unsigned bf16_pair(float lo, float hi) { return bf16_
 // Each group's product of 8 values starts from zero and is added to the F32 sum in k order, so a row's bits depend on nin alone (docs/CUDA.md, BF16 prompt tile).
 __device__ void bf16_tile(const TileCall& c, const float* X) {
     constexpr int OUTS = kTileOut, ROWS = kTileRows, WORDS = 32, PAD = WORDS + 4;   // a stage row holds a step's 32 values as TF32 words, padded so the fragment loads of a warp take 32 banks
-    const unsigned long long nout = c.nout[0], nrows = c.nrows, nin = c.nin, steps = nin / 32;
+    const unsigned long long nout = c.nout[0], nrows = c.nrows, nin = c.nin, steps = half_steps(nin);
     __shared__ __attribute__((aligned(16))) unsigned ws[2][OUTS * PAD];
     __shared__ __attribute__((aligned(16))) unsigned xs[2][ROWS * PAD];
     const int t = threadIdx.x, r = t / 4, seg = t % 4, at = WORDS / 4 * seg;   // weight row and activation row r staged, values 8 * seg.. at word at
@@ -1745,13 +1807,32 @@ __device__ void bf16_tile(const TileCall& c, const float* X) {
         if (k + 1 < steps) store(s ^ 1);
         __syncthreads();
     }
+    unsigned past = 0;
+    // CUDA marks before the first store, which leaves its loop no longer than without a repair.
+#pragma unroll
     for (int n = 0; n < 4; ++n)
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            const unsigned long long oo = (unsigned long long)blockIdx.x * OUTS + 16 * mt + g + 8 * (i / 2), bb = (unsigned long long)blockIdx.y * ROWS + nb + 8 * n + 2 * q + i % 2;
+            if (oo >= nout || bb >= nrows) continue;
+            if (half_past(acc[n][i])) past |= 1u << (4 * n + i);
+        }
+    if (!c.ranged) past = 0;
+#pragma unroll
+    for (int n = 0; n < 4; ++n)
+#pragma unroll
         for (int i = 0; i < 4; ++i) {
             const unsigned long long oo = (unsigned long long)blockIdx.x * OUTS + 16 * mt + g + 8 * (i / 2), bb = (unsigned long long)blockIdx.y * ROWS + nb + 8 * n + 2 * q + i % 2;
             if (oo >= nout || bb >= nrows) continue;
             float* y = c.y[0] + bb * nout + oo;
-            *y = c.add ? *y + acc[n][i] : acc[n][i];
+            if (past >> (4 * n + i) & 1) continue;
+            else *y = c.add ? *y + acc[n][i] : acc[n][i];
         }
+    for (; past; past &= past - 1) {
+        const int p = __ffs(past) - 1, n = p / 4, i = p % 4;
+        const unsigned long long oo = (unsigned long long)blockIdx.x * OUTS + 16 * mt + g + 8 * (i / 2), bb = (unsigned long long)blockIdx.y * ROWS + nb + 8 * n + 2 * q + i % 2;
+        half_again<HalfBF16>(c.w[0] + oo * nin * 2, X + bb * nin, nullptr, nin, c.y[0] + bb * nout + oo, c.add);
+    }
 }
 
 // The BF16 twin bf16_cols and bf16_tile_twin read: X's rows rounded to BF16 (bf16_pair), in mma_bf16's B fragment order, one 8-byte word pair a lane a group and 8-row tile.
@@ -2125,13 +2206,38 @@ __device__ void f8_tile(const TileCall& c, const float* X, const float* grid, un
         if (k + 1 < steps) store(s ^ 1);
         __syncthreads();
     }
+    unsigned past = 0;
+#if !defined(__HIP__)
+    // CUDA marks before the first store, which leaves its loop no longer than without a repair.
+#pragma unroll
     for (int j = 0; j < 4; ++j)
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            const unsigned long long oo = (unsigned long long)blockIdx.x * OUTS + tr * 4 + i, bb = (unsigned long long)blockIdx.y * ROWS + tc * 4 + j;
+            if (oo >= nout || bb >= nrows) continue;
+            if (half_past(acc[i][j])) past |= 1u << (4 * j + i);
+        }
+    if (!c.ranged) past = 0;
+#endif
+#pragma unroll
+    for (int j = 0; j < 4; ++j)
+#pragma unroll
         for (int i = 0; i < 4; ++i) {
             const unsigned long long oo = (unsigned long long)blockIdx.x * OUTS + tr * 4 + i, bb = (unsigned long long)blockIdx.y * ROWS + tc * 4 + j;
             if (oo >= nout || bb >= nrows) continue;
             float* y = c.y[0] + bb * nout + oo;
-            *y = c.add ? *y + acc[i][j] : acc[i][j];
+#if defined(__HIP__)
+            if (c.ranged && half_past(acc[i][j])) past |= 1u << (4 * j + i);
+#else
+            if (past >> (4 * j + i) & 1) continue;
+#endif
+            else *y = c.add ? *y + acc[i][j] : acc[i][j];
         }
+    for (; past; past &= past - 1) {
+        const int n = __ffs(past) - 1;
+        const unsigned long long oo = (unsigned long long)blockIdx.x * OUTS + tr * 4 + n % 4, bb = (unsigned long long)blockIdx.y * ROWS + tc * 4 + n / 4;
+        half_again<HalfF8>(c.w[0] + oo * nin, X + bb * nin, n % 4 < 2 ? (n % 2 ? g[1] : g[0]) : (n % 2 ? g[3] : g[2]), nin, c.y[0] + bb * nout + oo, c.add);
+    }
 }
 
 // The twin products of the K-quants, Q4_0, Q4_1, Q5_0, Q5_1 and IQ4_NL: a lane takes eight values of one 32-value sub-block, whose term is ds * dot(q, x) - dm * sum(x) over the twin's integers.

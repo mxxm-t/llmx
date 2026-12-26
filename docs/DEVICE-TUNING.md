@@ -5798,3 +5798,53 @@ What the narrower mixers cost was measured with `bench -p 2048 --profile` on one
 - The first model's 512 row is calculated: the profile timed 4096 of 4794 ops, 1749.81 of the 2048 tokens, and is scaled by that.
 - Parts of 512 rows cost Qwen3.6-35B-A3B's mixers 61 ms for 2048 rows, 12 percent of them, or about 0.5 ms for each further part of a layer; DeepSeek's cost at most 1.2 ms each, its experts' narrower products included (calculated).
 - The experts' narrower steps cost the first model 38 ms for 40 further steps and 107 ms for 120, 0.96 and 0.89 ms each (calculated).
+
+## A repair behind the half tiles' loop (2026-12-26, issue 2768)
+
+At int8 the half tiles form an output again whose row holds an input past binary16's range. That code never runs for ordinary rows, yet where it stands decides what the compiler makes of the loop before it.
+Read from the compiled code of the half tiles alone, cut out of `int16.gpu`, against the same tiles without a repair: `llmx_f16_tile`, `llmx_f16_tile_tall` and `llmx_f8_e4m3_tile` on 13 ROCm targets (39 loops), and those with `llmx_bf16_tile` on 8 CUDA targets.
+
+| Form | ROCm loops with the same opcodes | shorter | longer | CUDA stack frame |
+|---|---|---|---|---|
+| Repair inside the store loop | 24 | 5 | 10 | 64 or 128 bytes on sm_100 and sm_120 |
+| Marks in the store loop, repair after it as a called function | 26 | 7 | 5 | 32 bytes for FP8, 128 for the tall tile on sm_100 and sm_120 |
+| The same inline, row's grid pointer picked by selects, store loops unrolled (kept, on ROCm) | 27 | 12 | 0 | none, but FP8's loop changes |
+| The same as a called function | not kept | | | none, 3 of 30 loops longer by 1 to 5 instructions |
+| Marks before the first store, the repair called, the step count held in a register (kept, on CUDA) | not kept | | | none, 0 of 30 loops longer |
+| No repair, the two store loops exchanged | 22 | 2 | 10 | none |
+
+- Shorter and longer count the loop's vector instructions; a loop missing from a row differs in scalar instructions alone. They are all on RDNA3 and gfx12, whose pairs of instructions follow the register numbers the compiler happens to give; the last row shows that any edit after the loop moves them. gfx906, gfx908, gfx90a, gfx942, gfx950 and gfx1030 keep the opcodes in the kept form.
+- VGPRs are equal in every row of the table on ROCm, with no spill and no scratch. SGPRs rise by 6 to 12 on gfx9 and by 1 to 8 on the others, which costs no wave: the VGPRs of these tiles bound the waves first (calculated).
+- On CUDA (sm_70 to sm_120, 30 loops with BF16's) the kept form leaves 19 loops as long as without a repair and makes 11 shorter by 2 to 6 of 192 to 1101 instructions, with the same arithmetic, loads, stores and barriers in each. What falls is integer address arithmetic and moves, and some shifts and adds become `IMAD`. Registers rise by 2 and 5 for BF16 on sm_100 and sm_120 and nowhere else.
+- What made CUDA's loops longer was read on sm_120: with the repair behind the loop ptxas read the row length and shifted it again on every step instead of keeping the step count. An empty `asm` on the count stops that, and marking before the first store takes back the 4 instructions on sm_90 and 1 on sm_70.
+- One store function shared by the three tiles, their positions passed as lambdas, gave longer BF16 loops on sm_100 and sm_120 (3 and 4) and other code on every ROCm target, so each tile keeps its own store loops and shares `half_again` alone.
+- No CUDA form has been timed.
+
+Measured on one MI50, int8 prompts whose rows are all ordinary, over 2560 x 2560 weights, median ms of a launch over 4 rounds of 4 cells, main's kernels (92ca042bd) -> with the repair, from one host program at three places of the kernels in the module.
+The last line pairs the two builds whose tall F16 and F8_E4M3 tiles start at the same address.
+
+| Kernels' place | F16, 512 rows, run 1 | F16, run 2 | F8_E4M3, 512 rows, run 1 | F8_E4M3, run 2 | F16, 128 rows (`llmx_f16_tile`), run 2 |
+|---|---|---|---|---|---|
+| as built | 0.5025 -> 0.5030 | 0.4965 -> 0.4955 | 0.7680 -> 0.7725 | 0.7620 -> 0.7640 | 0.1900 -> 0.1885 |
+| 4 KB of padding before them | 0.5030 -> 0.5030 | 0.4955 -> 0.4960 | 0.7690 -> 0.7720 | 0.7620 -> 0.7640 | 0.1910 -> 0.1885 |
+| 10 KB | 0.5040 -> 0.5040 | 0.4955 -> 0.4960 | 0.7700 -> 0.7720 | 0.7620 -> 0.7660 | 0.1885 -> 0.1880 |
+| same address | 0.5040 -> 0.5030 | 0.4955 -> 0.4960 | 0.7700 -> 0.7720 | 0.7620 -> 0.7640 | not at one address |
+
+- F16 is level: -0.2 to +0.1%, inside main's own spread. The 128-row tile spreads 4% in main and shows no loss.
+- F8_E4M3 is 0.3 to 0.6% slower at every place in both runs, and as much with the repair switched off (`TileCall::ranged` 0), so its changed code costs that and not a repair. In run 2 one place (0.766) stands above main's spread of 0.759 to 0.764.
+- An ordinary launch right behind a repair launch took 9 to 10% longer over F16 and 8 to 9% over F8_E4M3 in both runs, about 0.06 ms. It is ONE launch: the second is level again (0.560, 0.502, 0.495 ms over F16, 0.830, 0.769, 0.766 over F8_E4M3).
+  The repair is not its cause: main's kernels pay the same on the first launch after the host waited 41 ms for a queue of ordinary ones (0.574 to 0.577 and 0.828 to 0.833 ms), and a repair of 2.8 ms costs the next launch as much as one of 41 ms.
+  It is close to a fixed time, 0.04 to 0.07 ms at 256 and at 512 rows, and the core clock reads about 1720 MHz through the repair, so neither that clock nor the kernel's code explains it. What is left is the start or the end of a launch after a long wait of the host; which of the two was not separated.
+- After a pause of 41 ms with nothing on the card the first 10 to 18 launches are 15% slower, on main too: the core clock has fallen to about 922 MHz. A timing that lets the card stand still between launches measures that.
+
+What a prompt pays when a row is past the range, same card and shape, main -> repair, three rounds:
+
+| Rows past the range | F16 | F8_E4M3 |
+|---|---|---|
+| 1 | 0.497 -> 2.82 | 0.767 -> 3.34 |
+| 8, one a tile | 0.495 -> 5.49 | 0.763 -> 9.66 |
+| 512 | 0.495 -> 41.4 | 0.763 -> 47.8 |
+
+- So each matrix product that meets such rows adds 2.3 ms for one row, up to 41 to 47 ms where all 512 are past the range.
+- With rows past the range main's time buys infinite sums, so those rows are the price of a right answer and not a loss against main.
+- An array indexed at run time after the loop (`acc[i][j]` in a store loop left rolled, a table of four pointers) puts the whole array on the stack on CUDA. Unrolled store loops and a pointer picked by selects take the frame away.

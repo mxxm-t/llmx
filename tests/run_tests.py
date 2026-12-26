@@ -94,7 +94,7 @@ def main():
     parser.add_argument("--no-perf-floor", action="store_true", help="report timings without workstation-specific floors")
     parser.add_argument("--require-baseline", action="store_true", help="fail if any gate model pinned in tests/data/fixtures.json is absent")
     parser.add_argument("--require-tools", action="store_true",
-                        help="fail, rather than skip, when a tool a component runs is not beside --exe, or numpy, which raw-blocks checks the spec decoders' numpy form with, is not installed")
+                        help="fail, rather than skip, when a tool a component runs is not beside --exe, or numpy, which raw-blocks checks the spec decoders' numpy form with, or jinja2, which reference-consumer renders a chat prompt with, is not installed")
     parser.add_argument("--require-device-types", default=None, metavar="NAMES",
                         help="fail instead of skipping unsupported weight types named here, comma separated, e.g. Q8_0,Q4_K; does not require a component to exercise them")
     parser.add_argument("--device", default=None, help="run every command that takes --device on this backend, e.g. vulkan:0")

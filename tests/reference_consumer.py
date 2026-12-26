@@ -90,6 +90,7 @@ class LongContextConsumer(unittest.TestCase):
 
 class ChatDepthConsumer(unittest.TestCase):
     """The two steps that make a 16k chat input: tools/chat_depth_input.py's prompt and the rule by which tools/chat_depth_reply.py takes a reply."""
+    require_jinja2 = False
 
     def setUp(self):
         with patch.object(sys, "path", [str(Path(common.ROOT) / "tools"), *sys.path]):
@@ -113,6 +114,28 @@ class ChatDepthConsumer(unittest.TestCase):
         self.assertEqual(ids[-1], Words().ids("[assistant]")[0])
         self.assertEqual(trees[-1], "t3")
         self.assertTrue(self.input.TOKENS - 1000 <= len(ids) <= self.input.TOKENS - self.input.SCORED - self.input.LEAD)
+
+    def need_jinja2(self):
+        """Skips a check that renders a template where jinja2 is not installed, or fails it under --require-tools."""
+        if not importlib.util.find_spec("jinja2"):
+            (self.fail if self.require_jinja2 else self.skipTest)("jinja2, which renders the prompt, is not installed")
+
+    def test_missing_jinja2_is_a_skip_only_where_it_is_not_required(self):
+        with patch.object(importlib.util, "find_spec", return_value=None):
+            for required, outcome in ((False, unittest.SkipTest), (True, AssertionError)):
+                with patch.object(ChatDepthConsumer, "require_jinja2", required), self.assertRaisesRegex(outcome, "jinja2"):
+                    self.need_jinja2()
+
+    def test_prompt_renders_the_generation_tag(self):
+        """Qwen4's template marks the assistant's text with it; the expected text is what Transformers 5.26.0.dev0 renders."""
+        self.need_jinja2()
+        template = ("{{ bos_token }}{% for m in messages %}{% set mark = 'out' %}[{{ m.role }}]"
+                    "{% if m.role == 'assistant' %} {%- generation %}\n{% set mark = 'in' %} {{ m.content }}{{ eos_token }}{{ mark }}{%- endgeneration %}\n{% else %}{{ m.content }}{% endif %}<{{ mark }}>{% endfor %}")
+        metadata = {"tokenizer.chat_template": (8, template), "tokenizer.ggml.tokens": (9, (8, ["<s>", "</s>"])),
+                    "tokenizer.ggml.bos_token_id": (4, 0), "tokenizer.ggml.eos_token_id": (4, 1)}
+        with patch.object(self.input.spec_decode, "GGUF", return_value=unittest.mock.Mock(metadata=metadata)):
+            text = self.input.Renderer("model.gguf", "llmx").text([{"role": "user", "content": "hi"}, {"role": "assistant", "content": "a < b"}])
+        self.assertEqual(text, "<s>[user]hi<out>[assistant] a < b</s>in<out>")
 
     def test_unfit_replies(self):
         prompt, whole = list(range(1000, 1400)), list(range(2000, 2648))
@@ -1663,6 +1686,7 @@ class MXFP4Consumer(unittest.TestCase):
 def run(require=False):
     import qwen4exp_fixture
     qwen4exp_fixture.Qwen4ExpFixtureTests.require_native = require
+    ChatDepthConsumer.require_jinja2 = require
     suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
     suite.addTests(unittest.defaultTestLoader.loadTestsFromModule(qwen4exp_fixture))
     return common.run_unittests("reference-consumer", suite)

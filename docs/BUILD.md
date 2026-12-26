@@ -421,7 +421,7 @@ python3 tests/run_tests.py --exe build/llmx --no-perf-floor
 - `--dtype auto|f32|f16|bf16|int8` sends that dtype to every model command that does not select its own; the HF checks read which matrix paths ran and hold them to the bound of the arithmetic that ran.
 - `--only baseline` runs just the named components, comma separated for several.
 - Real-model checks skip when their models are absent; `tools/fetch_test_models.py` downloads the pinned models they use, and `--require-baseline` makes a missing one fail the suite.
-- `raw-blocks` checks the spec decoders' numpy form only where numpy is installed and otherwise skips those checks; `--require-tools`, which CI passes, makes that a failure.
+- `raw-blocks` checks the spec decoders' numpy form only where numpy is installed and otherwise skips those checks, as `reference-consumer` does its rendering of a chat prompt without jinja2; `--require-tools`, which CI passes, makes either a failure.
 - In a Vulkan build without a usable device, CTest reports `backend-vulkan`, `vulkan-lifetime`, `vulkan-float-controls-device` and `vulkan-quantization` as skipped.
   `vulkan-float-controls` runs without a device.
   With a usable device, `vulkan-float-controls-device` submits the intercepted shader words to real `vkCreateShaderModule` and destroys each module; it does not create pipelines or execute shaders.

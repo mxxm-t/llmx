@@ -3062,8 +3062,6 @@ void trim_stops_write(const Make& make, const bpe::Tokenizer& tok, uint32_t voca
         const std::string what = std::string("a finished donor trimmed ") + (in_flight ? "while its write is in flight" : "once its write is whole");
         DiskRoot disk(in_flight ? "trim-write" : "trim-written");
         server::DiskOptions options = disk.options(uint64_t(1) << 30);
-        // The job waits for the whole file's read of its 512 rows however slowly the runner reads, so it forks them rather than reading them again beside the read's donor.
-        options.read_wait = kDiskWait;
         const auto hold = WriteHold::on(options, in_flight);
         const auto let_go = [hold] { hold->let_go(); };
         const Req first{prompt_of(5, 600, vocab), 200};
@@ -3870,10 +3868,10 @@ void disk_read_waits(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab
     }
 }
 
-// A read past its bound (docs/design/DISK-TIER.md, Restore): the read's bound is 100 ms (DiskOptions::read_wait), far less than a read held two seconds a chunk, whatever the runner computes a row in.
-// So the follow-up is admitted without the read, computes its history and ends before the read could, with its reply alone; the read is seen still in flight at the follow-up's last sampled pass, from the scheduler's thread.
-void disk_read_bound(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab) {
-    const std::string what = "a read past its bound";
+// A read held past its bound, 100 ms or, `measured`, the time its rows take to compute, but shorter than kWaitBound (docs/design/DISK-TIER.md, Restore).
+// The follow-up is admitted without it and ends with its reply alone while the read is still in flight at its last sampled pass.
+void disk_read_bound(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab, bool measured) {
+    const std::string what = measured ? "a read past the time its rows take to compute" : "a read past its bound";
     DiskRoot disk("bound");
     auto model = make(2048, 0);
     Demoted d;
@@ -3883,8 +3881,9 @@ void disk_read_bound(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab
     server::Scheduler::Stats stats, at_end;
     bool ended = false;
     {
-        server::DiskOptions options = disk.options(uint64_t(1) << 30, std::chrono::milliseconds(2000));
+        server::DiskOptions options = disk.options(uint64_t(1) << 30, std::chrono::milliseconds(measured ? 6000 : 2000));
         options.read_wait = std::chrono::milliseconds(100);
+        if (measured) options.read_wait.reset();
         server::Scheduler sched(*model, tok, 1, 64, 0, false, 4 * ((size_t)64 << 20), nullptr, 0, false, options);
         std::mutex m;
         std::shared_ptr<server::Request> h;
@@ -4021,7 +4020,6 @@ void stop_keeps_job(const gguf::GGUFModel& weights, uint32_t vocab, bool lone) {
     DiskRoot disk(lone ? "stop-job-lone" : "stop-job");
     server::DiskOptions options = disk.options(uint64_t(1) << 30);
     options.keep = true;
-    options.read_wait = kDiskWait;
     {
         auto gate = std::make_shared<HeldAttention>();
         gate->set_threads(1);
@@ -4102,7 +4100,6 @@ void stop_keeps_request(const gguf::GGUFModel& weights, uint32_t vocab, bool lon
     DiskRoot disk(lone ? "stop-request-lone" : "stop-request");
     server::DiskOptions options = disk.options(uint64_t(1) << 30);
     options.keep = true;
-    options.read_wait = kDiskWait;
     {
         auto gate = std::make_shared<HeldAttention>();
         gate->set_threads(1);
@@ -4801,7 +4798,6 @@ void restart_without_host_memory(const gguf::GGUFModel& weights, const bpe::Toke
     DiskRoot disk("streamed");
     server::DiskOptions options = disk.options(uint64_t(1) << 30);
     options.keep = true;
-    options.read_wait = kDiskWait;
     // A file longer than the turn's use of it: the conversation keeps 384 rows, of which the turn shares 256, so the stream reads the rest of the file and sends none of it.
     const Req first{prompt_of(10, fault == Streamed::partial ? 400 : 300, vocab), 20};
     Reply reply;
@@ -5515,8 +5511,6 @@ void disk_kept(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab, size
     DiskRoot disk("kept");
     server::DiskOptions options = disk.options(uint64_t(1) << 30);
     options.keep = true;
-    // Its reads are waited for whatever this runner computes a row in: a read beyond the host tier streams to the devices, slower on the tiny model than computing its rows.
-    options.read_wait = kDiskWait;
     // Beyond the host tier each conversation is written as its turn ends, but one the donor count gives up for the next before its write is whole is not waited for (it did not come back), so at least the last is kept.
     const size_t kept = beyond ? 1 : 3;
     std::vector<Req> turns;
@@ -6799,7 +6793,6 @@ void boundary_is_not_a_history(const gguf::GGUFModel& mixed, Behind arm) {
     DiskRoot disk("behind-boundary");
     server::DiskOptions options = disk.options(uint64_t(1) << 30);
     options.keep = true;
-    options.read_wait = kDiskWait;
     // The other request and the follow-up count on a write, which the server waits 15 s for (kWaitBound).
     disk.wait_long(options, kDiskWait);
     options.idle = std::chrono::seconds(1);
@@ -7223,7 +7216,8 @@ int main(int argc, char** argv) {
             recorder_rule(weights, tok, vocab, 2);
             recorder_rule(weights, tok, vocab, 1);
             disk_read_waits(one, tok, vocab);
-            disk_read_bound(one, tok, vocab);
+            disk_read_bound(one, tok, vocab, false);
+            disk_read_bound(one, tok, vocab, true);
             disk_stop_making(one, tok, vocab);
             disk_flush(one, tok, vocab);
             disk_stop_digest(one, tok);

@@ -911,7 +911,6 @@ void job_recalled(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, con
     server::DiskOptions options = disk.options(uint64_t(1) << 30);
     options.keep = true;
     options.idle = std::chrono::hours(1);
-    options.read_wait = kDiskWait;
     // `kDiskWait` for the file of what the job read, where the server waits 15 s (kWaitBound): past it the other request takes that history's room and its rows are gone.
     disk.wait_long(options, kDiskWait);
     options.fault = [gate](const char* step) {

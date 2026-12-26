@@ -1042,7 +1042,7 @@ struct CollectiveCalls {
     std::atomic<int> late_submit{0};   // the member, from 1, whose next queue call is made only 200 ms after the one fail_submit fails
     std::atomic<bool> premature{false};   // set on the recording thread by a destroy, on the queue thread by a submit
     std::vector<std::pair<size_t, VkSemaphore>> submitted_semaphores;   // per member, those a queue call waited on or signalled and that still live
-    std::vector<std::pair<size_t, VkSemaphore>> dropped_semaphores;   // per member, those destroyed whose handle no later semaphore took
+    std::vector<std::pair<size_t, VkSemaphore>> dropped_semaphores;   // per member, those destroyed, which the driver keeps until the trace ends so that it hands no handle out twice
     // Trace only shared inbox/gather payloads. These are actual Vulkan calls, not
     // an assumed barrier count: aliases are paired through their exported fd.
     enum class Op { write, barrier, read };
@@ -1122,6 +1122,7 @@ struct CollectiveCalls {
 #endif
             dev->get_memory_fd = memory_fd[i];
         }
+        for (const auto& [i, s] : dropped_semaphores) original[i].vkDestroySemaphore(backend::VulkanLifetimeTest::device(*members[i])->device, s, nullptr);
         collective_calls = nullptr;
     }
     size_t index(VkDevice d) const {
@@ -1260,15 +1261,10 @@ struct CollectiveCalls {
         if (q.fail_create && ++q.creates == q.fail_create) return VK_ERROR_OUT_OF_HOST_MEMORY;
         const size_t i = q.index(d);
         const VkResult r = q.original[i].vkCreateSemaphore(d, info, alloc, out);
-        if (r == VK_SUCCESS) {
-            ++q.live;
-            std::lock_guard<std::mutex> lock(q.trace_mutex);
-            auto& gone = q.dropped_semaphores;
-            gone.erase(std::remove(gone.begin(), gone.end(), std::pair<size_t, VkSemaphore>{i, *out}), gone.end());
-        }
+        if (r == VK_SUCCESS) ++q.live;
         return r;
     }
-    static VKAPI_ATTR void VKAPI_CALL destroy(VkDevice d, VkSemaphore s, const VkAllocationCallbacks* alloc) {
+    static VKAPI_ATTR void VKAPI_CALL destroy(VkDevice d, VkSemaphore s, const VkAllocationCallbacks*) {
         auto& q = *collective_calls;
         const std::pair<size_t, VkSemaphore> key{q.index(d), s};
         bool named = backend::VulkanLifetimeTest::waits_on(*q.members[key.first], s);
@@ -1282,7 +1278,6 @@ struct CollectiveCalls {
         for (auto* b : q.members)
             if (named && !backend::VulkanLifetimeTest::idle(*b)) q.premature = true;
         --q.live;
-        q.original[key.first].vkDestroySemaphore(d, s, alloc);
     }
     static VKAPI_ATTR VkResult VKAPI_CALL submit(VkQueue queue, uint32_t n, const VkSubmitInfo* info, VkFence fence) {
         auto& q = *collective_calls;
@@ -1968,25 +1963,41 @@ int collective_checks() {
         if (!ok) ++failures;
     }
     {
-        // The trace itself: a queue call naming a semaphore destroyed before it is caught, the call refused here so no driver sees the handle.
+        // The trace itself, beside open work of a member: a semaphore no queue call named may go, one a call named may not, and a call naming one that went is caught.
+        // Both calls are refused here, so no driver sees the handles.
         CollectiveCalls q(vk);
         const auto dev = backend::VulkanLifetimeTest::device(*vk[0]);
+        const std::vector<float> ones(256, 1.0f);
+        const auto x = members[0]->alloc(ones.size() * sizeof(float)), y = members[0]->alloc(ones.size() * sizeof(float));
+        members[0]->write(*x, 0, ones.data(), ones.size() * sizeof(float));
+        members[0]->write(*y, 0, ones.data(), ones.size() * sizeof(float));
+        members[0]->add({x.get(), 0}, {y.get(), 0}, ones.size());
+        const bool open = !backend::VulkanLifetimeTest::idle(*vk[0]);
         VkSemaphoreCreateInfo ci{};
         ci.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
-        VkSemaphore s = VK_NULL_HANDLE;
-        bool quiet = false, refused = false;
-        if (dev->fn.vkCreateSemaphore(dev->device, &ci, nullptr, &s) == VK_SUCCESS) {
-            dev->fn.vkDestroySemaphore(dev->device, s, nullptr);
-            quiet = !q.premature;
+        VkSemaphore unnamed = VK_NULL_HANDLE, named = VK_NULL_HANDLE;
+        const auto refused = [&](VkSemaphore s) {
             VkSubmitInfo si{};
             si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
             si.waitSemaphoreCount = 1;
             si.pWaitSemaphores = &s;
             q.fail_submit_call = q.submit_calls + 1;
-            refused = dev->fn.vkQueueSubmit(dev->queue, 1, &si, VK_NULL_HANDLE) != VK_SUCCESS;
+            return dev->fn.vkQueueSubmit(dev->queue, 1, &si, VK_NULL_HANDLE) != VK_SUCCESS;
+        };
+        bool quiet = false, early = false, later = false, made = false, stopped = false;
+        if (dev->fn.vkCreateSemaphore(dev->device, &ci, nullptr, &unnamed) == VK_SUCCESS && dev->fn.vkCreateSemaphore(dev->device, &ci, nullptr, &named) == VK_SUCCESS) {
+            made = true;
+            dev->fn.vkDestroySemaphore(dev->device, unnamed, nullptr);
+            quiet = !q.premature;
+            stopped = refused(named);
+            dev->fn.vkDestroySemaphore(dev->device, named, nullptr);
+            early = q.premature.exchange(false);
+            stopped = refused(unnamed) && stopped;
+            later = q.premature;
         }
-        const bool ok = quiet && refused && q.premature && q.live == 0;
-        std::cout << "collective_trace unnamed_drop_quiet=" << quiet << " later_call_caught=" << q.premature << (ok ? " PASS\n" : " FAIL\n");
+        vk[0]->sync();
+        const bool ok = open && made && quiet && stopped && early && later && q.live == 0;
+        std::cout << "collective_trace open_work=" << open << " unnamed_drop_quiet=" << quiet << " named_drop_caught=" << early << " later_call_caught=" << later << (ok ? " PASS\n" : " FAIL\n");
         if (!ok) ++failures;
     }
     {

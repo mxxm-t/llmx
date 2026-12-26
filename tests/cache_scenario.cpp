@@ -474,8 +474,6 @@ void production(const Make& make, const bpe::Tokenizer& tok, uint32_t v, const s
     server::DiskOptions options = disk.options(uint64_t(1) << 30);
     options.keep = true;
     options.idle = std::chrono::hours(1);
-    // A read is waited for whatever this runner computes a row in, so a slow runner computes no row a read gives; the bound itself is disk_read_bound's case in server-resume.
-    options.read_wait = kDiskWait;
     // So is a write, for a time only one that never ends reaches: a loaded disk held one past the constant's 15 s (issue 2131), and the constant's bound is slow_write_wait's case.
     disk.wait_long(options, kDiskWait);
     auto model = make(kPool, 64);
@@ -705,8 +703,6 @@ void restore_beside_donor(const Make& make, const bpe::Tokenizer& tok, uint32_t 
     server::DiskOptions options = disk.options(uint64_t(1) << 30);
     options.keep = true;
     options.idle = std::chrono::hours(1);
-    // A read is waited for whatever this runner computes a row in, so a slow runner computes no row a read gives; the bound itself is disk_read_bound's case in server-resume.
-    options.read_wait = kDiskWait;
     const Req first{prompt_of(5, 1100, v), (int)kReply}, other{prompt_of(9, 900, v), (int)kOtherReply};
     std::vector<uint32_t> next = first.prompt;
     size_t reused = 0;
@@ -755,7 +751,6 @@ void slow_write_wait(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, 
     DiskRoot disk(capped ? "slow-write-capped" : "slow-write");
     server::DiskOptions options = disk.options(uint64_t(1) << 30, capped ? std::chrono::milliseconds(std::chrono::minutes(5)) : std::chrono::milliseconds(5000));
     options.idle = std::chrono::hours(1);
-    options.read_wait = kDiskWait;
     options.wait = std::chrono::milliseconds(100);
     // The cap by recomputing is the test's, so this runner's speed cannot reach it, or reaches it at once.
     options.recompute_row_ms = capped ? 0.001 : 200.0;
@@ -811,7 +806,6 @@ void first_write_wait(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok,
     const Req first{prompt_of(5, 1100, v), 4}, other{prompt_of(9, 1000, v), 4};
     server::DiskOptions options = disk.options(uint64_t(1) << 30, std::chrono::milliseconds(3000));
     options.idle = std::chrono::hours(1);
-    options.read_wait = kDiskWait;
     options.wait = std::chrono::milliseconds(1500);
     options.recompute_row_ms = 200.0;
     options.fault = [](const char* step) { return std::string(step) == "probe"; };
@@ -868,7 +862,6 @@ void other_write_wait(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok,
     DiskRoot disk(cheap ? "other-write-cheap" : "other-write");
     server::DiskOptions options = disk.options(uint64_t(1) << 30);
     options.idle = std::chrono::hours(1);
-    options.read_wait = kDiskWait;
     if (!unset) options.wait = std::chrono::milliseconds(100);
     options.recompute_row_ms = mode == OtherWrite::flushes ? 215.0 : !cheap ? 500.0 : mode == OtherWrite::cheap ? 0.001 : mode == OtherWrite::cheaper ? 2.0 : 120.0;
     std::promise<void> go;
@@ -1013,8 +1006,6 @@ void pool_past_context(const Make& make, const bpe::Tokenizer& tok, uint32_t v) 
     server::DiskOptions options = disk.options(uint64_t(1) << 30);
     options.keep = true;
     options.idle = std::chrono::hours(1);
-    // A read is waited for whatever this runner computes a row in, so a slow runner computes no row a read gives; the bound itself is disk_read_bound's case in server-resume.
-    options.read_wait = kDiskWait;
     const Req first{prompt_of(5, 1100, v), (int)kReply};
     std::vector<uint32_t> next = first.prompt;
     size_t reused = 0;
@@ -1122,8 +1113,6 @@ void restart(const Make& make, const bpe::Tokenizer& tok, uint32_t v, bool leave
         }
         hold->cv.notify_all();
     };
-    // A read is waited for whatever this runner computes a row in, so the leg counts reads and not a race with the bound.
-    options.read_wait = kDiskWait;
     const Req one{prompt_of(21, 600, v), (int)kReply}, two{prompt_of(31, 600, v), (int)kReply};
     std::vector<uint32_t> ids_one, ids_two;
     {
@@ -1203,7 +1192,6 @@ void beyond_the_host_tier(const Make& make, const bpe::Tokenizer& tok, uint32_t 
     server::DiskOptions options = disk.options(uint64_t(1) << 30);
     options.keep = true;
     options.idle = written ? std::chrono::milliseconds(0) : std::chrono::milliseconds(std::chrono::hours(1));
-    options.read_wait = kDiskWait;
     disk.wait_long(options, kDiskWait);
     const Req turn{prompt_of(41, 700, v), 20}, other{prompt_of(42, 500, v), 20};
     auto model = make(1024, 64);
@@ -1331,7 +1319,6 @@ void last_block(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, uint3
     server::DiskOptions options = disk.options(uint64_t(1) << 30);
     options.keep = true;
     options.idle = std::chrono::hours(1);
-    options.read_wait = kDiskWait;
     disk.wait_long(options, kDiskWait);
     options.fault = [gate](const char* step) {
         std::unique_lock<std::mutex> lk(gate->m);
@@ -1441,7 +1428,6 @@ void jobs_passed_over(const gguf::GGUFModel& weights, const Make& make, const bp
         DiskRoot disk("scenario-pass-read");
         server::DiskOptions options = disk.options(uint64_t(1) << 30);
         options.keep = true;
-        options.read_wait = kDiskWait;
         struct Hold {
             std::mutex m;
             std::condition_variable cv;

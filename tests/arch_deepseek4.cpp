@@ -2964,7 +2964,6 @@ void server_losses(const std::string& fork) {
     for (const int planted : {0, 1, 2}) {
         DiskRoot disk("picks");
         server::DiskOptions options = disk.options(uint64_t(1) << 30);
-        options.read_wait = kDiskWait;
         options.keep = true;
         options.idle = std::chrono::seconds(1);
         options.build = server::build_facts();

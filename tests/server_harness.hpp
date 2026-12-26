@@ -665,6 +665,8 @@ struct DiskRoot {
         o.floor = 0;
         o.files = infer::read_model(model).files;
         o.pace = pace;
+        // A read is waited for however slow the runner is; disk_read_bound (server-resume) clears this and holds the product's bound.
+        o.read_wait = kDiskWait;
         return o;
     }
     // `o` with a wait of `wait` for a restore or a save that this runner's speed never ends: a tiny model computes its rows again in milliseconds, which caps the wait and how long a disk may stand still.

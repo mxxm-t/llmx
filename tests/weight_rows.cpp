@@ -501,6 +501,38 @@ void prefetch_checks(const std::filesystem::path& dir) {
     save(path, v1);
 #endif
 
+    // Where the store has room for the whole table, one prefetch reads every row asked for, more than half of the slots too.
+    {
+        const size_t few = 8;
+        const std::vector<uint8_t> bytes = payload(few, row_bytes);
+        const auto short_path = dir / "weight-rows-prefetch-short.bin";
+        save(short_path, bytes);
+        const infer::WeightRows whole(quant::GGML_TYPE_Q8_0, 160, few, {{std::make_shared<const format::FileReader>(short_path.u8string()), 0, bytes.size()}});
+        whole.hold(infer::WeightRows::store_bytes_for(few, row_bytes));
+        const std::vector<uint32_t> all{0, 1, 2, 3, 4, 5, 6, 7};
+        whole.prefetch(all.data(), all.size());
+        require(whole.wait_prefetch(kPrefetchWait), "background prefetch did not finish");
+        const size_t read = whole.store_taken();
+        whole.prefetch(all.data(), all.size());
+        require(whole.wait_prefetch(kPrefetchWait), "background prefetch did not finish");
+        require(whole.store_taken() == read, "a prefetch of a table its store has room for left rows out: " + std::to_string(read) + " bytes, then " + std::to_string(whole.store_taken()));
+    }
+    // A prefetch of rows the one under way reads too leaves it to end, as a prompt's first slice asks for its next one's rows while the load's read of them all goes on.
+    {
+        const size_t many = 60000;
+        const std::vector<uint8_t> bytes = payload(many, row_bytes);
+        const auto long_path = dir / "weight-rows-prefetch-long.bin";
+        save(long_path, bytes);
+        const infer::WeightRows whole(quant::GGML_TYPE_Q8_0, 160, many, {{std::make_shared<const format::FileReader>(long_path.u8string()), 0, bytes.size()}});
+        whole.hold(infer::WeightRows::store_bytes_for(many, row_bytes));
+        std::vector<uint32_t> all;
+        for (uint32_t r = 0; r < many; r += 3) all.push_back(r);
+        whole.prefetch(all.data(), all.size());
+        whole.prefetch(all.data() + 8, 8);
+        require(whole.wait_prefetch(kPrefetchWait), "background prefetch did not finish");
+        require(whole.store_taken() >= all.size() * row_bytes, "a prefetch of rows already being read ahead cut that read off");
+    }
+
     // Supersede + hold(0) / hold_all() drain cleanly and disable prefetch.
     table.prefetch(wave1.data(), wave1.size());
     table.hold(0);

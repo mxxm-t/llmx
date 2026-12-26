@@ -1083,6 +1083,30 @@ void loader_checks(const std::string& path, const std::string& device, const std
             const backend::BackendPtr backend = test_backend(device);
             // `auto` holds the small table in host memory beside a device with memory of its own, and keeps it on a device whose memory is the host's.
             const bool own_memory = !backend->is_cpu() && !backend->memory_is_host();
+            // A table read from its file has every row of a prompt the load was given before any pass, however few tokens a pass takes, and none of a load given none.
+            if (storage == infer::LookupStorage::file) {
+                const auto taken = [&](const std::vector<uint32_t>* first, int ubatch) {
+                    infer::PlacementRequest passes = request;
+                    passes.ubatch = ubatch;
+                    const auto opened = infer::load_model(path, {test_backend(device)}, passes, model_options(), {}, mode, {},
+                                                          [&](const infer::LoadedModel&) { return infer::LoadHistory{prompt.size() + 1, first}; });
+                    opened->model->over_lookup_tables([](const infer::WeightRows& t) {
+                        if (!t.wait_prefetch(std::chrono::seconds(60))) throw std::runtime_error("loader: the first rows' read did not end");
+                        return size_t(0);
+                    });
+                    const size_t held = opened->model->over_lookup_tables([](const infer::WeightRows& t) { return t.store_taken(); });
+                    if (first) {
+                        infer::Sequence seq = opened->model->make_sequence();
+                        opened->model->prefill(seq, *first);
+                        if (opened->model->over_lookup_tables([](const infer::WeightRows& t) { return t.store_taken(); }) != held)
+                            throw std::runtime_error("loader: the prompt read a lookup row its load had not");
+                    }
+                    return held;
+                };
+                const size_t cold = taken(nullptr, 1), warm = taken(&prompt, int(prompt.size()));
+                if (warm < cold + table_row_bytes) throw std::runtime_error("loader: the load read no lookup rows of its prompt");
+                if (taken(&prompt, 1) != warm) throw std::runtime_error("loader: the load read the lookup rows of its first pass alone");
+            }
             loaded = infer::load_model(path, {backend}, request, model_options(), progress, mode);
             if (!loaded->tok) throw std::runtime_error("loader: missing tokenizer");
             // A host table is read through its WeightRows from the whole table in host memory, as a file table from its file, so both stage their rows.

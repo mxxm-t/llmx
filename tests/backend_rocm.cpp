@@ -5025,7 +5025,7 @@ void streams_check() {
         const auto t0 = Clock::now();
         const auto since = [&] { return std::chrono::duration<double, std::milli>(Clock::now() - t0).count(); };
         queued = g.queue_expert_slots(slots, which, to, shapes, kSlots, filled) && g.ticket_expert_slots(*words, 24, rounds);
-        // Without a copy engine nothing lands, and the copies back alone must come.
+        // Where the backend lands nothing, the copies back alone must come.
         taken = queued && (!g.lands() || g.land(&p, 1, 0, *words, 16, rounds));
         while (taken && g.lands() && word->load(std::memory_order_acquire) != rounds) taken = since() < 5000.0;
         first = !g.lands() || (taken && back_word->load(std::memory_order_acquire) != rounds);

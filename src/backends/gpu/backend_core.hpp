@@ -41,6 +41,7 @@
 #include <thread>
 #include <type_traits>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 #if defined(_MSC_VER)
 #include <intrin.h>
@@ -982,7 +983,7 @@ public:
             stage_.slots[s] = std::make_shared<GpuBuffer<Api>>(kStageBytes, true, graves_);
         }
         if constexpr (Api::lands)
-            if (!land_.ring) (void)land_.ring.open(dev_, false, kernels_[kCopyBeside]);
+            if (!land_.ring) open_by_kernel(land_, false);
         if (Api::early_copies || Api::holds_copies(dev_))
             for (const bool to_host : {false, true}) copy_groups_[to_host] = CopyRing<Api>::copy_waves(Api::link_rate(dev_), to_host);
         host_ring_ = std::make_unique<HostRing<Api>>(graves_);
@@ -5408,9 +5409,19 @@ public:
         has_ring_.store(true, std::memory_order_relaxed);
         if constexpr (Api::lands) {
             if (!in_frames(c)) return;
-            const std::lock_guard<std::mutex> lock(back_.m);
             Api::check(Api::set_device(dev_.index), "set_device");
-            if (!back_.ring && !back_.ring.open(dev_, true, &land_.ring)) (void)back_.ring.open(dev_, true, kernels_[kCopyBeside]);
+            bool engine = false;
+            {
+                const std::lock_guard<std::mutex> lock(back_.m);
+                if (back_.ring || back_.ring.held_up()) return;
+                engine = back_.ring.open(dev_, true, &land_.ring);
+            }
+            if (engine && !land_.ring.by_kernel()) return;
+            // A step here waits on the stream beside too, so where a kernel copies it is made now and the rings run clear of it.
+            if (!host_stream_) open_stream(host_stream_);
+            move_ring(land_);
+            const std::lock_guard<std::mutex> lock(back_.m);
+            if (!engine) open_by_kernel(back_, true);
         } else (void)in_frames(c);
     }
     // The word is written through device_ptr(), the address the pull waits on, which may differ from the host's.
@@ -8835,7 +8846,7 @@ private:
         // The word is at the value or past it, as its owner may put a later one there; the copies behind a word are their signals' to speak for.
         bool there() const { return !word || (host_load(word) & ~kLandFailed) >= value; }
     };
-    enum class Land : uint8_t { landed, failed, unsupported, call, piece, after, word, value, closed, room, copy, engine_shared, by_kernel, behind, kKinds };
+    enum class Land : uint8_t { landed, failed, unsupported, call, piece, after, word, value, closed, room, copy, engine_shared, by_kernel, behind, held_up, kKinds };
     // One direction's copies beside the streams: the ring they go on and the calls whose copies had not all ended at the last look, land()'s in land_ and those of expert slots back to host memory in back_.
     struct Copies {
         CopyRing<Api> ring;
@@ -8847,6 +8858,32 @@ private:
         bool closed = false;
         bool lost = false;       // a call was given up whose copies had not all ended well
     };
+    // This backend's streams whose work can wait for a copy beside them, or for work that does.
+    std::vector<typename Api::Stream> waiting_streams() const {
+        std::vector<typename Api::Stream> s{stream_};
+        for (const auto x : {host_stream_, beside_stream_})
+            if (x) s.push_back(x);
+        return s;
+    }
+    // Why `land` has no ring to copy on.
+    Land no_ring() const { return land_.ring.held_up() ? Land::held_up : Land::unsupported; }
+    // The ring whose copies c's should not stand behind, which was given its stream first.
+    const CopyRing<Api>* ring_beside(const Copies& c) const { return &c == &back_ ? &land_.ring : nullptr; }
+    void open_by_kernel(Copies& c, bool to_host) {
+        (void)c.ring.open(dev_, to_host, kernels_[kCopyBeside], waiting_streams(), ring_beside(c));
+        note_held_up(c);
+    }
+    // After a stream was added to waiting_streams.
+    void move_ring(Copies& c) {
+        if (!c.ring.by_kernel()) return;
+        wait_copies(c);
+        const std::lock_guard<std::mutex> lock(c.m);
+        c.ring.move(waiting_streams(), ring_beside(c));
+        note_held_up(c);
+    }
+    void note_held_up(const Copies& c) {
+        if (c.ring.held_up() && !std::exchange(noted_held_up_, true)) core::note("%severy stream for copies beside the work stands still while the work waits, so the kernels read experts from host memory in place", Api::prefix.c_str());
+    }
     // One call of `copies` copies on back_, which `issue` queues, `l` holding its word where it has one; false with none queued where there is no room or the device failed.
     // A call that failed part way stays among the calls, so wait_expert_slots covers the copies that did go.
     template <class Issue>
@@ -8894,10 +8931,11 @@ private:
     // Under land_.m: `change`, a look at the calls, then what has room; says whether a queued copy is left and gives `at` how `b` stands then.
     template <class Change>
     bool turn_behind(const Change& change, const Behind* b = nullptr, BehindAt* at = nullptr);
+    bool noted_held_up_ = false;
     Copies land_, back_;   // land_'s ring open where the Api names a copy engine, back_'s at load by ready_frames before any step, so a step asks for it with no lock
     // What land() did with each call since take_kernel_paths last read it: landed, failed after its first copy, or refused by its reason.
     // Beside their outcome, engine_shared counts those of either direction on an engine another ring held as this one took it, by_kernel those that a kernel copies for want of an engine, and behind the pieces of queued copies.
-    static constexpr const char* kLandNames[] = {"landed", "failed", "unsupported", "call", "piece", "after", "word", "value", "closed", "room", "copy", "engine_shared", "by_kernel", "behind"};
+    static constexpr const char* kLandNames[] = {"landed", "failed", "unsupported", "call", "piece", "after", "word", "value", "closed", "room", "copy", "engine_shared", "by_kernel", "behind", "held_up"};
     static_assert(std::size(kLandNames) == (size_t)Land::kKinds);
     std::atomic<size_t> lands_[(size_t)Land::kKinds]{};
     std::mutex failed_mu_;

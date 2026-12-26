@@ -355,11 +355,18 @@ A ROCm backend opens its streams in one order, so that each takes the hardware q
 |---|---|---|
 | `stream_`, the device's work | normal | with the backend |
 | `beside_stream_`, a tensor group's lanes | normal | when the group is made |
-| `host_stream_`, the copies between `begin_beside` and `submit_beside` | normal | at the first `begin_beside` |
+| `host_stream_`, the copies between `begin_beside` and `submit_beside` | normal | at the first `begin_beside`; with the first tiered layer where a ring has no copy engine |
 | `land_.ring`'s and `back_.ring`'s, copies beside the work, only without a copy engine for the direction | greatest | with the backend; with the first tiered layer |
 | `copy_stream_`, sums by copies | normal | never on ROCm, whose sums do not copy (`copy_sums` is false) |
 
-So a device with copy engines has no stream of the greatest priority, and its streams of normal priority stay inside HIP's default of 4 hardware queues a device; those of the greatest priority get hardware queues apart from them.
+So a device with copy engines has no stream of the greatest priority, and its streams of normal priority stay inside HIP's default of 4 hardware queues a device; those of the greatest priority get hardware queues apart from them on ROCm 7.2.
+ROCm 10 ignores a stream's priority unless told otherwise (`DEBUG_HIP_IGNORE_STREAM_PRIORITY`, read in its source), so there every stream takes one of the same 4 queues.
+A hardware queue of its own is not enough for a copy the work waits for: while a stream waits for a host word, the compute pipe of its queue runs no other queue, of whatever priority (Measurements of 2026-12-26, below).
+So `stream_create_high` holds the backend's streams that wait, tries up to 8 streams of the greatest priority with a small kernel each, and gives the ring the first whose kernel ends meanwhile, which relies on no order of queues and on no priority.
+`back_.ring`'s stream is asked to run beside `land_.ring`'s too, since a landing on the same queue would wait for the copies back before it; where only a shared one runs beside the streams that wait, it is taken.
+`host_stream_`, made with the first tiered layer there, and a tensor group's `beside_stream_` join those that wait, so when one is made the rings move to streams chosen again.
+A backend with no tiered layer makes no `host_stream_` for its rings, since nothing there is copied back and nothing waits on it.
+Where none of the 8 runs, the ring stays shut with one line a backend on stderr, every landing asked for counts as `held_up`, no slot is copied back, and the kernels read the experts from host memory in place, which waits for no other stream.
 `host_stream_` opens at its first use, since a device has four compute pipes and a stream that waits can hold the others of its pipe: with a second stream a backend, ranks sharing one card would meet on a pipe from the third on (`backend-rocm-sixteen`), while a group on cards of its own has one rank a card.
 
 `Backend::land` (docs/src/backends-gpu.md) copies on an SDMA engine where HIP runs over the HSA runtime: the backend opens `libhsa-runtime64.so.1`, finds the device's GPU agent by its PCI domain and bus, device and function, and takes the copy engine between the host and that agent that the fewest rings of the process hold, of those an idle one and then the highest, since HIP takes the lowest for its own copies; where every engine is held, it shares one, and each call on it counts as `engine_shared`.
@@ -367,7 +374,7 @@ The status of idle engines is a snapshot, so a busy one is still taken where few
 The copies of expert slots back to host memory take an engine of their own the same way, for the direction to the host and the backend's landing engine last, when a device with an expert cache loads its first tiered layer.
 The pieces and then one 8-byte copy, from a pinned value slot to the word, go on that engine by `hsa_amd_memory_async_copy_on_engine` with SDMA forced and no dependency signal.
 One engine's ring runs its copies in order, each ending with its completion write, so the word's copy starts after its pieces' have ended; a dependency signal is not used there, since a copy waiting on one waits for the runtime's host side.
-Where the runtime cannot be opened, gives no engine, `HSA_ENABLE_SDMA` is 0 (where ROCr runs the copies as blit kernels), the link between the device and the host's first memory pool lacks 64-bit atomics on a hop (where ROCr counts a signal down from the host, so two copies under way on one signal could both write the same count), or the engine refuses the first copy at load, the ring copies by a kernel of its own on a stream of the greatest priority (docs/src/backends-gpu.md, Copy rings); only without the runtime itself is `lands` false and nothing copied back.
+Where the runtime cannot be opened, gives no engine, `HSA_ENABLE_SDMA` is 0 (where ROCr runs the copies as blit kernels), the link between the device and the host's first memory pool lacks 64-bit atomics on a hop (where ROCr counts a signal down from the host, so two copies under way on one signal could both write the same count), or the engine refuses the first copy at load, the ring copies by a kernel of its own on a stream of the greatest priority (docs/src/backends-gpu.md, Copy rings); only without the runtime itself, or where every stream for such a ring stands still behind the waiting ones (above), is `lands` false and nothing copied back.
 ROCr's own copies (`hsa_amd_memory_async_copy`) are not used there, since they can stand still behind a waiting stream (Measurements of 2026-12-22, below).
 MEASURED on one MI50 with experts of 2.6 MB, ROCr's copies without an engine cost the kernels beside them 173 to 198 us an expert landed and 392 to 396 us an expert copied back, against 2 to 13 us on an engine and about 200 us for a kernel that reads the frame in place.
 With experts of 18.8 MB a copy back without an engine costs those kernels 3.3 to 3.4 ms, against 0.03 to 0.14 ms on one, and a landing 1.2 to 1.3 ms, against 0.03 ms on one and 1.33 ms for the read in place; the read from disk a copy back may save takes about 13 ms.
@@ -444,6 +451,31 @@ Whether work on another hardware queue ends while a stream waits for a host word
 
 The period of 4 is that of the compute pipes, so ROCr's copy stands still on the pipe of a waiting queue, while a kernel on the ring's own stream runs there too.
 In llmx the runtime's chained copies back stood still in 3 of 3 runs of backend-rocm's `queues`.
+
+### Measurements of 2026-12-26
+
+MEASURED on one MI50 with ROCm 7.2.1 and `HSA_ENABLE_SDMA=0`: 4 streams of normal priority (n0 to n3), then 4 of the greatest (h0 to h3), each on a hardware queue of its own; one stream waits for a host word and another gets a 1 MiB fill.
+
+| the stream that waits | the fill does not end within 250 ms | ends within 0.3 ms |
+|---|---|---|
+| n0, n1, n2 or n3 | on h0, h1, h2 or h3, in that order | on the other 6 |
+| h0, h1, h2 or h3 | on n0, n1, n2 or n3, in that order | on the other 6 |
+
+It is the same with a kernel or an event behind the wait, and with the streams of the greatest priority made first; with 3 normal streams the pairs move by one (n0 with h1), so what counts is the place in the order the queues were made, modulo the 4 pipes, and not the priority.
+The driver's table of queues (`/sys/kernel/debug/kfd/hqds`) showed the backend's `stream_` and the landing's stream in two queues of pipe 0 while a landing stood still.
+`QueueWatches` makes 4 queues of each priority and HIP then gives a new stream the last of them, so the two met on one pipe in every process.
+With two backends of one process on one card the second one's copies back first took the hardware queue of its own landings, as HIP gives the least used queue and the first backend's rings held the other two (HIP's log).
+A landing of 1 MiB beside 64 MiB copied back, `backend-rocm land` without copy engines on one MI50:
+
+| image | the copies back share the landings' queue | the landing's word |
+|---|---|---|
+| ROCm 7.2.1 | yes | 5.1 to 5.6 ms, behind the 64 MiB in each of 20 rounds, in 4 of 4 runs |
+| ROCm 10.1 | no | 0.27 ms, round 1 |
+| ROCm 7.2.1, the copies back asked to run beside the landings | no | 0.15 to 0.23 ms, round 1, in 4 of 4 runs |
+
+With copy engines none of this runs: one user of Qwen3.6-35B-A3B Q4_K_M at f16 with all experts in host memory on one MI50, a prompt of 629 tokens and a reply of 128, reads at 83.8 -> 87.3 tok/s and writes at 20.2 -> 21.4 tok/s (medians of 5 rounds in turns, 92ca042bd5 against d94d1c727), a difference of the machine, since both programs run the same copies.
+
+The table of 2026-12-22 has a kernel run in all orders, which this contradicts for a queue on the pipe of the waiting one; why that probe did not meet it is not known.
 
 ## Collective design and proof
 

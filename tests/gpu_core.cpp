@@ -141,6 +141,9 @@ struct FakeState {
     std::atomic<bool> late_signals{false};   // while set, a deferred engine keeps back the last count of each signal, as a device's word may be seen before the count of the copy that brought it
     std::atomic<long> signal_reads{0};   // the looks at a signal's count
     std::atomic<bool> fail_copy{false};   // the next engine copy fails after it was taken, which leaves its signal below 0 for good, as HSA reports it
+    std::atomic<bool> held_up{false};              // no stream of the greatest priority runs beside a waiting one
+    std::atomic<size_t> high_waits{0};                      // the waiting streams the last stream of the greatest priority was chosen clear of
+    std::atomic<int*> high_apart{nullptr}, high{nullptr};   // the ring's stream it was to run beside, and itself
     std::atomic<bool> refuse_copy_kernel{false};   // the launches of a ring without an engine refused
     std::atomic<long> kernel_copies{0};   // the copies such a ring launched
     std::atomic<bool> refuse_engine{false}, shared_engine{false};   // every engine copy refused, and engines another backend holds too
@@ -564,7 +567,12 @@ struct FakeApi {
         ++fake.streams;
         return kSuccess;
     }
-    static Error stream_create_high(Stream* s) { return stream_create(s); }
+    static Error stream_create_high(Stream* s, const std::vector<Stream>& waits, Stream apart) {
+        if (fake.held_up || std::count(waits.begin(), waits.end(), nullptr)) return kNotReady;
+        const Error e = stream_create(s);
+        fake.high_waits = waits.size(), fake.high_apart = apart, fake.high = *s;
+        return e;
+    }
     static Error stream_destroy(Stream s) {
         {
             std::lock_guard<std::mutex> lock(fake.ranges_m);
@@ -1545,6 +1553,14 @@ void land_checks(Require require) {
             require(fake.signals == signals_before && fake.engines_held == held, why + "kept a signal or its hold");
         }
         require(hosts[0] == hosts[1], "an engine that refused its first copy kept host memory");
+        {
+            fake.engines = false, fake.held_up = true;
+            Rig r(frame, kBytes);
+            fake.engines = true, fake.held_up = false;
+            require(!r.core->lands() && !r.land({r.piece(frame, 0, 16)}, 1) && r.word() == 0, "a device with no stream clear of the waiting ones took a landing");
+            const auto record = r.core->take_kernel_paths().lands;
+            require(record.size() == 1 && record.count("held_up") && record.at("held_up") == 1, "a landing with no stream clear of the waiting ones was not counted as held_up");
+        }
         // Without an engine, or with one that refuses its first copy, a kernel on the ring's own stream lands the call and is counted.
         for (const bool named : {false, true}) {
             fake.engines = named, fake.refuse_engine = named;
@@ -1568,7 +1584,7 @@ void land_checks(Require require) {
                 return fake.functions[current_device].insert("llmx_copy_beside").first->c_str();
             }();
             CopyRing<FakeApi> ring;
-            require(ring.open(device, false, kernel) && !FakeApi::host_malloc(&from, 64, true) && !FakeApi::malloc(&to, 64), "a ring without an engine does not open");
+            require(ring.open(device, false, kernel, {}) && !FakeApi::host_malloc(&from, 64, true) && !FakeApi::malloc(&to, 64), "a ring without an engine does not open");
             fake.deferred = true;
             typename CopyRing<FakeApi>::Call call;
             bool taken = ring.take(call, 3) && !ring.copy(call, to, from, 32);
@@ -1587,6 +1603,16 @@ void land_checks(Require require) {
             (void)FakeApi::stream_sync(fake.copy_stream);
             require(taken && ring.done(next) && fake.signals == made, "the signal of a call cut short does not serve the next one");
             ring.give(next);
+            // A ring moved clear of one more waiting stream copies on as before; with none clear of it the ring is shut and says why.
+            const long open = fake.streams;
+            ring.move({});
+            taken = ring.take(next, 1) && !ring.copy(next, to, from, 32) && !FakeApi::stream_sync(fake.copy_stream);
+            require(taken && ring.done(next) && fake.streams == open && !ring.held_up(), "a ring that moved to another stream does not copy, or kept the one before");
+            ring.give(next);
+            fake.held_up = true;
+            ring.move({});
+            fake.held_up = false;
+            require(!ring && ring.held_up() && fake.streams == open - 1, "a ring with no stream clear of the waiting ones stays open");
             ring.close(true, [](void* p) { (void)FakeApi::host_free(p); });
             (void)FakeApi::host_free(from), (void)FakeApi::free(to);
             fake.engines = true, fake.deferred = deferred;
@@ -1970,6 +1996,18 @@ void land_checks(Require require) {
 // Its slots and signals stay with the process, counted while no other backend lives, whose thread frees what was dropped before at any time.
 template <typename Require>
 void copy_back_checks(Require require) {
+    {
+        // Landings on an engine and copies back by a kernel, as where the engine refuses that direction: the stream beside is made first, so it is among those that wait.
+        BackendPtr own = make_core();
+        format::ReadQueue reads;
+        ExpertTier tier(4096, 1, 0, [] { return std::optional<size_t>(size_t(1) << 30); }, reads);
+        ExpertSlots c;
+        c.tier = &tier, c.tier_layer = tier.add_layer(1, 1, c.shape(), {}, {});
+        fake.refuse_engine = true, fake.high_waits = 0;
+        own->ready_frames(c);
+        fake.refuse_engine = false;
+        require(own->lands() && fake.high_waits == 2 && !fake.high_apart.load(), "copies back by a kernel beside an engine's landings were not kept clear of both streams that wait");
+    }
     for (const bool engines : {true, false}) {
         fake.engines = engines;
         const long signals = fake.signals, host = fake.host;
@@ -1983,7 +2021,9 @@ void copy_back_checks(Require require) {
         ExpertSlots c;
         c.slots = 1, c.tier = &tier, c.stack[0].dst = dst.get(), c.stack[0].stride = stride;
         c.tier_layer = tier.add_layer(1, 1, c.shape(), {}, {});
+        const size_t alone = fake.high_waits;
         own->ready_frames(c);
+        require(engines || (alone == 1 && fake.high_waits == 2 && fake.high_apart && fake.high_apart != fake.high), "the copies back by a kernel were not asked for a stream beside the landings' and clear of both streams that wait");
         own->wait(own->submit());
         const uint32_t slot = 0;
         uint8_t* const to = frame.data();

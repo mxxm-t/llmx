@@ -373,6 +373,24 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** `call` in every build against the rule, by the figures of the landing record ([STATUS-2026-12](STATUS-2026-12.md)); the two arms not taken yet.
 - **Gotchas:** only the gfx906 dot module changes. Q8_0 runs none of these builds, so its serving is a control.
 
+### Landings without copy engines (halfwords3/ring-queue, issue 2934)
+
+- **Goal:** with `HSA_ENABLE_SDMA=0`, or on a device that gives no copy engine, a landing never waits for a stream that waits for it.
+- **Done:** the cause (the landing's stream and the backend's own lay on one compute pipe, [ROCM](ROCM.md), Measurements of 2026-12-26); `stream_create_high` takes a stream seen to run while the backend's streams wait, `CopyRing::move` chooses again when a tiered layer or a tensor group adds one, the copies back take a stream that also runs beside the landings' where there is one, and with none left the ring is shut and counts `held_up`. A device with copy engines runs none of this.
+- **Red before (2026-12-26, MI50, ROCm 7.2.1):** `backend-rocm queues` with `HSA_ENABLE_SDMA=0` fails on main f4275474b2, and Qwen3.6-35B-A3B Q4_K_M with `--cpu-moe --expert-cache 5gb --expert-host 2gb` gave no token of a 629-token prompt's reply within 150 s, against 11.4 s for the prompt with engines.
+- **Green (2026-12-26, ROCm 7.2.1, one MI50 unless said, code of this change):** without engines `backend-rocm` `land` and `queues` pass in 14 of 14 runs each; both pass once with engines, `queues` once each way on two MI50s, and both once without engines on ROCm 10.1.
+  Qwen3.6-35B-A3B Q4_K_M as above reads the 629-token prompt and writes 64 tokens without engines, with the ids of the run with engines and no landing `held_up`.
+- **Speed with engines (2026-12-26, one MI50, ROCm 7.2.1, at d94d1c727 against its base 92ca042bd5):** Qwen3.6-35B-A3B Q4_K_M at f16 with `--cpu-moe --expert-cache 5gb --expert-host 14gb`, one user, a prompt of 629 tokens and a reply of 128, medians of 5 rounds in turns: prompt 83.8 -> 87.3 tok/s, reply 20.2 -> 21.4 tok/s, ids equal in all 11 runs.
+  The records show copies by the engines alone, so none of the new stream code ran and the difference is the machine's.
+  The change's round 2 read at 32.3 tok/s and wrote at 12.6; its weights had already loaded in 8.3 s in place of 3.1 to 3.7, before any copy of an expert, and the round is in the medians.
+- **Gate (2026-12-27, at aa86a25f6b, this change and the test repair of issue 2964 on d4a9d4228d):** of the 127 CTests of a ROCm build 110 pass on a machine without a card and 17 skip there, and the CPU suite passes 58 of its 59 components, `baseline` skipped for want of its model.
+  On one MI50 with ROCm 7.2.1, 16 of those 17 pass, `backend-rocm` whole in 833 s and `queues` and `land` without engines among them; the other, `server-resume-device`, has cases for Vulkan alone and skips in every ROCm build.
+  `backend-rocm-sixteen` with `HSA_ENABLE_SDMA=0` passes in 4 of 4 runs there.
+  The ROCm suite ran on one MI50 at d94d1c727 alone: 46 of 47 components pass, `baseline` skipped.
+- **Left:** those CTests on an MI50 again at the head that lands where the commits below it change the GPU backends' code, and the hosted run; no gate runs a model without engines.
+- **Gotchas:** the streams of another backend of the process on the same card are not asked about, as only tests put two there.
+  `backend-rocm sixteen` without engines gives up at 3 or 4 ranks on one card on main f4275474b (6 of 7 runs) as on this change (6 of 9), so it decides nothing here (issue 2964); no CTest runs it so.
+
 ### A landed wave's words in device memory (perf/expert-pull-near, issue 2453)
 
 - **Goal:** `llmx_expert_pull` reads no host memory for the experts the copy engine has landed.
@@ -382,7 +400,6 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** the scheduler's price of a pass that pulls experts (issue 2910, on main too), by which the replies take more than their half of the time beside a prompt.
 - **Test repaired (issue 2893):** `backend-rocm` gave the first landing of a half's words ticket 0, so the zeros of the fresh buffer could go over them, in about 1 of 7 runs on two MI50s; it now waits for them. The ring's own landing of these words follows the wave's ticket, which is behind the zeros (read).
 - **Test repaired (issue 2893):** the same check could stand still: the buffers of its half of 8 were freed while its next pull held the stream, `hipFree` waited for that stream and the check's next launch for `hipFree`, seen in the stacks of runs on two MI50s; it now settles those drops first. The ring does not meet this where a copy engine makes its landings: a pull is recorded only once its wave is submitted and the reader has its request, and the reader's own calls return while `hipFree` or `hipHostFree` waits for the held stream, the query of a wave still pending included (160 rounds on one MI50, issue 2931).
-- **Open, on main too (issue 2934):** without copy engines (`HSA_ENABLE_SDMA=0`) a landing does not come while the main stream is held, a free beside it or not, so `backend-rocm` `queues` fails there on three MI50s; the cause is not known, and no model was run that way.
 - **Open, on main too (issue 2893):** `ExpertStage` gives the first guess after a load ticket 0, so the zeros of its staging buffers could go over that guess (read, not seen in a run); this change does not widen it, and PR 2278 replaces the stage.
 - **Gotchas:** a block that copies must read the ticket in the exchange before its pair, or a failed ticket beside fresh words copies; `land` refuses a piece in any pinned allocation other than its word's, since only registered memory is in the table it asks.
 

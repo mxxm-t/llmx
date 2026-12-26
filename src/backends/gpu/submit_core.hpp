@@ -466,7 +466,7 @@ template <class Api>
 inline bool GpuBackend<Api>::land(const Piece* pieces, size_t n, Ticket after, Buffer& words, size_t word_off, uint64_t value) {
     if constexpr (Api::lands)
         if (land_.ring) return land_on(pieces, n, after, words, word_off, value);
-    return lands_[(size_t)Land::unsupported].fetch_add(1, std::memory_order_relaxed), false;
+    return lands_[(size_t)no_ring()].fetch_add(1, std::memory_order_relaxed), false;
 }
 
 template <class Api>
@@ -598,7 +598,7 @@ inline Backend::BehindPtr GpuBackend<Api>::copy_behind(const Piece* pieces, size
     const auto no = [this](Land k) { return lands_[(size_t)k].fetch_add(1, std::memory_order_relaxed), nullptr; };
     if constexpr (!Api::lands) return no(Land::unsupported);
     else {
-        if (!land_.ring) return no(Land::unsupported);
+        if (!land_.ring) return no(no_ring());
         if (!n) return no(Land::call);
         auto b = std::make_shared<Behind>();
         if (const Land why = parts_of(pieces, n, after, nullptr, b->parts, b->on); why != Land::landed) return no(why);
@@ -1053,6 +1053,8 @@ inline typename Api::Stream GpuBackend<Api>::sum_stream(bool copies) {
     if (!s) {
         Api::check(Api::set_device(dev_.index), "set_device");
         open_stream(s);
+        if constexpr (Api::lands)
+            if (!copies) move_ring(land_), move_ring(back_);
     }
     return s;
 }

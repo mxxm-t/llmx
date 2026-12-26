@@ -236,6 +236,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - A log that takes nothing for a while, such as a full pipe or a stalled disk, no longer stops `serve`'s replies ([server](docs/SERVER.md#the-log)).
 - A second SIGTERM or Ctrl-C ends `serve` at once in a container too, where llmx is process 1 ([server](docs/SERVER.md#the-log)).
 - In a container, `docker stop` or Ctrl-C ends llmx at once while it loads, pulls or generates ([server](docs/SERVER.md#startup)).
+- ROCm without copy engines (`HSA_ENABLE_SDMA=0`): experts copied from host memory no longer stand still ([ROCM](docs/ROCM.md#streams)).
 - A short prompt of a kind the server has not timed yet no longer waits behind a long one ([serving](docs/SERVER.md)).
 - On ROCm and CUDA, int8 prompts over F16, BF16 or FP8 weights stay finite at inputs of 65520 or more ([PRECISION](docs/PRECISION.md)).
 - DeepSeek-V4.1 with `--expert-cache` on a GPU no longer ends some starts with "size overflows" ([allocation units](docs/src/backends-backend.md)).

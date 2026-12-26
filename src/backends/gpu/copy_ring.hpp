@@ -97,21 +97,29 @@ public:
         }
         return false;
     }
-    // Without a copy engine: `copy` (llmx_copy_beside) makes the copies on a stream of the greatest priority, whose hardware queue no waiting stream shares.
-    // False where the runtime tells of no end (no signals), has no such priority, or refuses the stream or the first copy.
-    bool open(const typename Api::Device& device, bool to_host, typename Api::Function copy) {
+    // Without a copy engine: `copy` (llmx_copy_beside) makes the copies on a stream of the greatest priority that runs while the streams of `waits` stand and, where one does, beside the copies of `beside` (Api::stream_create_high).
+    // False where the runtime tells of no end (no signals), has no such priority or stream (held_up), or refuses the stream or the first copy.
+    bool open(const typename Api::Device& device, bool to_host, typename Api::Function copy, const std::vector<typename Api::Stream>& waits, const CopyRing* beside = nullptr) {
         engine_ = Api::copy_engine(device, to_host, 0, false);
         Api::engine_release(engine_);
         engine_.id = 0, engine_.shared = false;
         if (!engine_.device || !copy) return engine_ = {}, false;
         copy_ = copy, waves_ = copy_waves(engine_.link, to_host), turn_ = 0;
-        const bool ready = Api::stream_create_high(&stream_) == Api::kSuccess && Api::malloc((void**)&turns_, sizeof(unsigned)) == Api::kSuccess &&
+        const bool ready = make_stream(waits, beside) && Api::malloc((void**)&turns_, sizeof(unsigned)) == Api::kSuccess &&
                            Api::zero_async(turns_, sizeof(unsigned), stream_) == Api::kSuccess && first();
         if (!ready) {
             if (stream_) (void)Api::stream_sync(stream_);
             close(true, [](void* p) { (void)Api::host_free(p); });
         }
         return ready;
+    }
+    // Puts a ring that copies by the kernel on a stream clear of `waits`, a longer list than it was opened with, once its copies ended; where there is none the ring closes (held_up).
+    void move(const std::vector<typename Api::Stream>& waits, const CopyRing* beside = nullptr) {
+        if (!ended(std::chrono::seconds(10))) throw std::runtime_error(Api::prefix + "the copies beside the streams did not end within 10 s");
+        const typename Api::Stream old = stream_;
+        if (make_stream(waits, beside)) return (void)Api::stream_destroy(old);
+        stream_ = old;
+        close(true, [](void* p) { (void)Api::host_free(p); });
     }
     // The workgroups that keep a link of `link` MB/s full: 2 a GB/s to the device and 1 to the host, where more in flight slow each other down; measured on one card (docs/ROCM.md, Streams), and an unknown link counts as 16 GB/s, a guess.
     static unsigned copy_waves(uint32_t link, bool to_host) {
@@ -121,6 +129,8 @@ public:
     explicit operator bool() const { return engine_.device != 0; }
     bool shared() const { return engine_.shared; }
     bool by_kernel() const { return stream_ != nullptr; }
+    // Whether the ring is shut because each stream it could copy on stands still behind a waiting one.
+    bool held_up() const { return held_up_; }
     // Whether its copies write the device's memory past the cache the kernels read through, as an engine's do and the copy kernel's do not.
     bool past_cache() const { return engine_.id != 0; }
 
@@ -265,6 +275,13 @@ public:
     }
 
 private:
+    bool make_stream(const std::vector<typename Api::Stream>& waits, const CopyRing* beside) {
+        typename Api::Stream s{};
+        const Error e = Api::stream_create_high(&s, waits, beside ? beside->stream_ : nullptr);
+        held_up_ = e == Api::kNotReady;
+        if (e == Api::kSuccess) stream_ = s;
+        return e == Api::kSuccess;
+    }
     static constexpr size_t kValues = 512;   // value slots a block, a page of host memory
     // A signal and the count at which its call has ended: its copies that were never taken (skip).
     struct Signal {
@@ -307,6 +324,7 @@ private:
     CopyEngine engine_;
     typename Api::Function copy_{};   // the copy kernel, its stream, its workgroups a copy, and their turns so far, on the device and as issued here
     typename Api::Stream stream_{};
+    bool held_up_ = false;
     unsigned waves_ = 0, turn_ = 0;
     unsigned* turns_ = nullptr;
     std::vector<uint64_t*> blocks_;

@@ -7,10 +7,13 @@
 #include "backends/rocm/rocm_runtime.hpp"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <map>
 #include <string>
+#include <thread>
 
 // The kernel modules, linked in by llmx_embed_modules (cmake/embed_modules.cmake).
 extern "C" const unsigned char llmx_rocm_f32_module[], llmx_rocm_int16_module[];
@@ -271,13 +274,62 @@ struct HipApi {
         QueueWatches::get().open(hip(), priority);
 #endif
     }
-    // At the device's greatest priority, which HIP serves from hardware queues apart from those the other streams share (docs/ROCM.md, Streams); refused where the device has one priority, since a waiting stream could share the queue.
-    static Error stream_create_high(Stream* s) {
+    // A stream of the device's greatest priority seen to run a kernel while every stream of `waits` stands and, where one does, while `apart` stands too (docs/ROCM.md, Streams).
+    // kNotReady where none runs beside `waits`; refused where the device has one priority.
+    static Error stream_create_high(Stream* s, const std::vector<Stream>& waits, Stream apart) {
         int least = 0, greatest = 0;
         if (const Error e = hip().hipDeviceGetStreamPriorityRange(&least, &greatest); e != hipSuccess) return e;
         if (least == greatest) return hipErrorNotSupported;
         open_queues(greatest);
-        return hip().hipStreamCreateWithPriority(s, hipStreamNonBlocking, greatest);
+        // Word 0 lets `waits` go and word 1 `apart`; then one a held stream, whose work before its wait has ended, and one a stream tried, which ran.
+        constexpr size_t kTries = 8;   // HIP gives each its least used of 4 hardware queues, so these meet every one even where rings hold some
+        std::vector<Stream> held = waits;
+        if (apart) held.push_back(apart);
+        const size_t ran_at = 2 + held.size(), n_words = ran_at + kTries;
+        uint64_t* words = nullptr;
+        void* cell = nullptr;
+        Error e = host_malloc((void**)&words, n_words * sizeof(uint64_t), true);
+        if (e == kSuccess) e = malloc(&cell, sizeof(int));
+        if (e != kSuccess) return (void)(words && host_free(words)), e;
+        std::fill_n(words, n_words, 0);
+        const auto seen = [&](size_t i, std::chrono::milliseconds limit) {
+            const auto t0 = std::chrono::steady_clock::now();
+            while (reinterpret_cast<const std::atomic<uint64_t>*>(words + i)->load(std::memory_order_acquire) != 1)
+                if (std::chrono::steady_clock::now() - t0 > limit) return false;
+            return true;
+        };
+        const auto let_go = [&](size_t i) { reinterpret_cast<std::atomic<uint64_t>*>(words + i)->store(1, std::memory_order_release); };
+        // Each stream has done its work before the first of them waits, since two of them can share a pipe or a queue.
+        for (size_t i = 0; i < held.size() && e == kSuccess; ++i) e = write_word(held[i], words + 2 + i, 1);
+        for (size_t i = 0; i < held.size() && e == kSuccess; ++i)
+            if (!seen(2 + i, std::chrono::seconds(10))) e = hipErrorLaunchTimeOut;
+        for (size_t i = 0; i < held.size() && e == kSuccess; ++i) e = wait_word(held[i], words + (i < waits.size() ? 0 : 1), 1);
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));   // so that each stream stands at its wait
+        // The streams that did not run stay until the end, so that HIP gives the next one another hardware queue.
+        std::vector<Stream> tried;
+        size_t ran = kTries;
+        const std::chrono::milliseconds limit(50);
+        for (size_t n = 0; ran == kTries && n < kTries && e == kSuccess; ++n) {
+            Stream c = nullptr;
+            e = hip().hipStreamCreateWithPriority(&c, hipStreamNonBlocking, greatest);
+            if (e != kSuccess) break;
+            tried.push_back(c);
+            e = zero_async(cell, sizeof(int), c);
+            if (e == kSuccess) e = write_word(c, words + ran_at + n, 1);
+            if (e == kSuccess && seen(ran_at + n, limit)) ran = n;
+        }
+        // With `apart` let go, a stream that stood behind it alone runs now.
+        let_go(1);
+        for (size_t n = 0; apart && ran == kTries && n < tried.size() && e == kSuccess; ++n)
+            if (seen(ran_at + n, limit)) ran = n;
+        let_go(0);
+        if (e == kSuccess && ran == kTries) e = kNotReady;
+        for (const auto& all : {held, tried})
+            for (const Stream x : all) (void)stream_sync(x);
+        if (e == kSuccess) *s = tried[ran], tried.erase(tried.begin() + (std::ptrdiff_t)ran);
+        for (const Stream x : tried) (void)stream_destroy(x);
+        (void)free(cell), (void)host_free(words);
+        return e;
     }
     static Error stream_destroy(Stream s) { return hip().hipStreamDestroy(s); }
     // A Windows driver can keep the launch queued while the host polls a mapped word.

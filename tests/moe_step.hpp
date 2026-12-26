@@ -715,7 +715,7 @@ inline void check_pool_fault(backend::Backend& g, const Matrix& matrix, const st
         } catch (const std::exception& e) {
             fault = e.what();
         }
-        require(fault.find("found its experts unread") != std::string::npos, "a step whose experts' file is cut short does not throw at its next read");
+        require(fault.find("found its experts unread, a wave having failed: ") != std::string::npos, ("a step whose experts' file is cut short does not throw at its next read, or not with the read's error: " + fault).c_str());
         if (closes) {
             g.read(*state, 0, words.data(), words.size() * 4);
             for (size_t u = 0; u < 2 * few; ++u) require(words[2 * layer + u] == 0, "slot " + std::to_string(u) + " keeps an owner " + at);

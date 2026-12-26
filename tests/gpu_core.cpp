@@ -2015,6 +2015,49 @@ void copy_back_checks(Require require) {
     fake.engines = true;
 }
 
+// The fault a ring throws names what caused it: a refused read with its file and the system's error, a pull whose wait ended first, or picks that outnumbered the slots.
+template <typename Require>
+void expert_fault_checks(Require& require) {
+    const std::string path = "gpu_core_expert_fault.tmp";
+    try {
+        auto core = make_core();
+        Backend& b = *core;
+        const size_t entry[3] = {16, 16, 16};
+        std::unique_ptr<ExpertRing> ring = std::make_unique<ExpertRing>(b, ExpertRing::kHalf, entry);
+        uint32_t* const xchg = (uint32_t*)const_cast<void*>(ring->exchange_buffer().host_ptr());
+        const auto raised = [&] {
+            try {
+                ExpertRing::raise(ring, b, "gpu-core: ");
+            } catch (const std::exception& e) {
+                return std::string(e.what());
+            }
+            return std::string("nothing");
+        };
+        std::ofstream(path, std::ios::binary) << std::string(3 * 16, 'x');
+        format::FileReader file(path);
+        file.fault = [](uint64_t, size_t) { return 5ul; };
+        ExpertRing::Source s{};
+        s.shape = ExpertShape({16, 16, 16});
+        for (int i = 0; i < 3; ++i) s.file[i] = &file;
+        uint32_t* const w = xchg + ring->half_at(1);
+        w[ExpertRing::kPulls] = 1, w[ExpertRing::kTag] = 1;
+        ring->request(b.submit(), 1, s);
+        ring->drain();
+        const std::string read = raised();
+        require(read.find("a wave having failed: cannot read file: " + path + ": 16 bytes at offset 0: ") != std::string::npos && read.find("(error 5)") != std::string::npos, "a refused read's fault does not give its file and the system's error: " + read);
+        xchg[ExpertRing::kFault] = 1;
+        const std::string early = raised();
+        require(early.find("its wait having ended before the host had read them") != std::string::npos, "a pull that faulted alone is not told apart from a failed read: " + early);
+        xchg[ExpertRing::kUnplaced] = 1;
+        const std::string most = raised();
+        require(most.find("gpu-core: a step's experts outnumbered what its slots took; ") != std::string::npos, "picks that outnumber the slots are not named: " + most);
+        require(raised() == "nothing", "a ring that started over still throws");
+    } catch (const std::exception& e) {
+        require(false, std::string("the expert fault checks run without throwing: ") + e.what());
+    }
+    std::remove(path.c_str());
+}
+
 // A wave that failed releases the stream that waits for its ticket, under a ticket the pull refuses, and faults the ring, which then takes no wave until it starts over.
 template <typename Require>
 void expert_ring_checks(Require& require) {
@@ -2200,6 +2243,7 @@ int main(int argc, char** argv) {
         return failures ? 1 : 0;
     }
     expert_ring_checks(require);
+    expert_fault_checks(require);
     // Q4_K matrices repacked under a load's repack budget while the stream still holds the packs, so no replaced rows are free yet.
     {
         const unsigned saved_wave = fake.wave;

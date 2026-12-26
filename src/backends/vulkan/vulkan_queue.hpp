@@ -129,8 +129,11 @@ public:
         si.pNext = &ti;
         check(fn_.vkCreateSemaphore(dev_, &si, nullptr, &done_), "vkCreateSemaphore");
     }
+    // Another Device of the process may have a close standing on the card.
     void release() {
-        if (!dev_) return;
+        if (dev_) d_.gate->give_back([this] { destroy(); });
+    }
+    void destroy() {
         for (Family& f : fams_) {
             for (VkBuffer b : f.buf)
                 if (b) fn_.vkDestroyBuffer(dev_, b, nullptr);
@@ -315,7 +318,8 @@ private:
         Family& f = *fp;
         const VkBuffer x = f.buf[0], y = f.buf[1], z = f.buf[2], w = f.buf[3];
         const VkCommandBuffer c = f.cmd;
-        check(fn_.vkResetCommandBuffer(c, 0), "vkResetCommandBuffer");
+        // A reset frees what the last chain outgrew, so it waits a hold out, before anything is timed.
+        d_.gate->give_back([&] { check(fn_.vkResetCommandBuffer(c, 0), "vkResetCommandBuffer"); });
         VkCommandBufferBeginInfo bi{};
         bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
         bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -536,6 +540,9 @@ inline void Device::open(int index, bool diagnostics, const std::optional<QueueP
     ids.pNext = p2.pNext;
     p2.pNext = &ids;
     fn.vkGetPhysicalDeviceProperties2(d.physical, &p2);
+    FreeGate::Card card;
+    std::copy(std::begin(ids.deviceUUID), std::end(ids.deviceUUID), card.begin());
+    d.join(card);
     if (ids.deviceLUIDValid) std::memcpy(d.luid, ids.deviceLUID, sizeof(d.luid));
     d.allocation_limit = (size_t)m3.maxMemoryAllocationSize;
     if (has_maintenance4) d.allocation_limit = std::min(d.allocation_limit, (size_t)m4.maxBufferSize);

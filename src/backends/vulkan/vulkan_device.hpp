@@ -9,6 +9,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <list>
+#include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <stdexcept>
@@ -217,6 +219,42 @@ struct Loader {
 
 struct QueuePlan;   // vulkan_queue.hpp
 
+struct Device;
+
+// Keeps a card's memory from being given back while a tagged batch's queue calls stand, for every Device of this process on the card (docs/src/backends-vulkan.md, Dropped buffers).
+struct FreeGate {
+    using Card = std::array<uint8_t, VK_UUID_SIZE>;
+    std::mutex m;
+    std::condition_variable ended;
+    size_t holds = 0;   // closes that stand
+    std::vector<Device*> devices;   // the card's, whose graves `m` guards
+
+    void hold(bool on) noexcept {
+        {
+            std::lock_guard<std::mutex> lock(m);
+            if (on) ++holds;
+            else --holds;
+        }
+        if (!on) ended.notify_all();
+    }
+    // Waits every hold out, then runs `free` while none can begin.
+    template <class F> void give_back(F&& free) {
+        std::unique_lock<std::mutex> lock(m);
+        ended.wait(lock, [this] { return !holds; });
+        free();
+    }
+    // The gate of the card a driver names `card` (deviceUUID), made with its first Device and gone with its last.
+    static std::shared_ptr<FreeGate> of(const Card& card) {
+        static std::mutex guard;
+        static std::map<Card, std::weak_ptr<FreeGate>> gates;
+        std::lock_guard<std::mutex> lock(guard);
+        std::weak_ptr<FreeGate>& known = gates[card];
+        std::shared_ptr<FreeGate> gate = known.lock();
+        if (!gate) known = gate = std::make_shared<FreeGate>();
+        return gate;
+    }
+};
+
 // The device and everything a buffer needs to free itself; buffers share it, so the device outlives the last buffer.
 struct Device {
     Loader loader;
@@ -329,9 +367,9 @@ struct Device {
     // A dropped buffer's objects, held while work recorded before the drop may still read them, since ops bind raw handles (docs/src/backends-vulkan.md, Dropped buffers).
     // `own` is the one grave the buffer was made with, so a drop needs no host memory.
     void bury(std::list<Grave>& own, VkBuffer buffer, VkDeviceMemory memory, bool mapped) noexcept {
-        std::lock_guard<std::mutex> lock(graves_m);
+        std::lock_guard<std::mutex> lock(gate->m);
         Ticket after = 0;
-        bool held = frees_held;
+        bool held = gate->holds != 0;
         if (tickets) {
             // The flag first: a submission takes its ticket before it clears the flag, so a cleared flag is read with that ticket counted.
             const bool open = recording.load(std::memory_order_acquire);
@@ -345,21 +383,40 @@ struct Device {
         }
         free_buffer(buffer, memory, mapped);
     }
-    // While held, nothing gives device memory back: amdgpu unmaps it only after every submission made before, and a later submission may wait for that unmap (docs/src/backends-vulkan.md, Dropped buffers).
+    // While held, nothing of this process gives the card's memory back: amdgpu unmaps it only after every submission made before, and a later submission may wait for that unmap (docs/src/backends-vulkan.md, Dropped buffers).
     // Taken around a tagged batch's main submissions and its receivers', which the main ones wait for.
-    void hold_frees(bool on) noexcept {
-        {
-            std::lock_guard<std::mutex> lock(graves_m);
-            frees_held = on;
-        }
-        if (!on) frees_cv.notify_all();
+    void hold_frees(bool on) noexcept { gate->hold(on); }
+    // Shares the gate of the card a driver names `card` with this process's other Devices on it.
+    void join(const FreeGate::Card& card) {
+        gate = FreeGate::of(card);
+        std::lock_guard<std::mutex> lock(gate->m);
+        gate->devices.push_back(this);
     }
     // Frees the held buffers whose covering ticket has retired, and says whether there were any; while frees are held it leaves them, or with `wait` waits the hold out.
     bool free_graves(bool wait = false) noexcept {
-        std::unique_lock<std::mutex> lock(graves_m);
-        if (wait) frees_cv.wait(lock, [this] { return !frees_held; });
-        if (frees_held) return false;
-        const Ticket done = tickets ? tickets->done() : ~Ticket(0);
+        std::unique_lock<std::mutex> lock(gate->m);
+        if (wait) gate->ended.wait(lock, [this] { return !gate->holds; });
+        return !gate->holds && free_retired(tickets ? tickets->done() : ~Ticket(0));
+    }
+    // The same for every Device on the card, since a backend that dropped a buffer in a hold and then stays idle frees nothing itself; with nothing held it returns at once.
+    bool free_card_graves(bool wait = false) noexcept {
+        std::unique_lock<std::mutex> lock(gate->m);
+        const auto kept = [this] { return std::any_of(gate->devices.begin(), gate->devices.end(), [](const Device* d) { return !d->graves.empty(); }); };
+        if (wait) gate->ended.wait(lock, [&] { return !gate->holds || !kept(); });
+        if (gate->holds) return false;
+        bool freed = false;
+        for (Device* d : gate->devices) freed |= !d->graves.empty() && d->free_retired(d->reached());
+        return freed;
+    }
+    // The last ticket the card has finished, asked of the driver, since the ledger of a backend that stays idle knows only what its own last wait saw; under the gate's lock.
+    Ticket reached() const noexcept {
+        if (!tickets) return ~Ticket(0);
+        uint64_t value = 0;
+        if (!timeline || fn.vkGetSemaphoreCounterValue(device, timeline, &value) != VK_SUCCESS) return tickets->done();
+        return std::max<Ticket>(value, tickets->done());
+    }
+    // Under the gate's lock, no hold standing.
+    bool free_retired(Ticket done) noexcept {
         const size_t before = graves.size();
         graves.remove_if([&](const Grave& g) {
             if (g.after > done) return false;
@@ -370,42 +427,48 @@ struct Device {
     }
     // Frees at once a buffer no work names, once no hold stands.
     void free_unheld(VkBuffer buffer, VkDeviceMemory memory, bool mapped) noexcept {
-        std::unique_lock<std::mutex> lock(graves_m);
-        frees_cv.wait(lock, [this] { return !frees_held; });
-        free_buffer(buffer, memory, mapped);
+        gate->give_back([&] { free_buffer(buffer, memory, mapped); });
     }
     // Resets a command buffer whose work has retired, which frees the memory the driver took as the last recording outgrew it; while frees are held it refuses, or with `wait` waits the hold out.
     bool reset(VkCommandBuffer cmd, bool wait) {
-        std::unique_lock<std::mutex> lock(graves_m);
-        if (wait) frees_cv.wait(lock, [this] { return !frees_held; });
-        if (frees_held) return false;
+        std::unique_lock<std::mutex> lock(gate->m);
+        if (wait) gate->ended.wait(lock, [this] { return !gate->holds; });
+        if (gate->holds) return false;
         check(fn.vkResetCommandBuffer(cmd, 0), "vkResetCommandBuffer");
         return true;
     }
     bool holds_graves() noexcept {
-        std::lock_guard<std::mutex> lock(graves_m);
+        std::lock_guard<std::mutex> lock(gate->m);
         return !graves.empty();
     }
     // The backend's ledger, read by drops from any thread; null before the backend records and once it is idle, so a drop frees at once.
-    void watch(const TicketLedger* ledger) {
-        std::lock_guard<std::mutex> lock(graves_m);
+    // `signals` is the semaphore whose value is the last ticket finished.
+    void watch(const TicketLedger* ledger, VkSemaphore signals = VK_NULL_HANDLE) {
+        std::lock_guard<std::mutex> lock(gate->m);
         tickets = ledger;
+        timeline = signals;
     }
     std::atomic<bool> recording{false};   // the backend has a command buffer open, whose ticket a drop also waits for
-    std::mutex graves_m;
-    std::condition_variable frees_cv;
-    bool frees_held = false;
+    std::shared_ptr<FreeGate> gate = std::make_shared<FreeGate>();   // the card's, from open() on, whose lock also guards the graves
     std::list<Grave> graves;
     const TicketLedger* tickets = nullptr;
+    VkSemaphore timeline = VK_NULL_HANDLE;
 
     // Opens device `index` of the loader's list under the queue plan `forced` or else the probed one; defined after plan_queue in vulkan_queue.hpp.
     void open(int index, bool diagnostics, const std::optional<QueuePlan>& forced);
 
     // Guarded per handle: construction can fail between creating a handle and loading its destroy function.
     ~Device() {
+        {
+            std::lock_guard<std::mutex> lock(gate->m);
+            gate->devices.erase(std::remove(gate->devices.begin(), gate->devices.end(), this), gate->devices.end());
+        }
         if (device && fn.vkDestroyDevice) {
             if (fn.vkDeviceWaitIdle) fn.vkDeviceWaitIdle(device);
-            fn.vkDestroyDevice(device, nullptr);
+            // What was dropped while another Device's close stood goes here, its work done.
+            watch(nullptr);
+            free_graves(true);
+            gate->give_back([&] { fn.vkDestroyDevice(device, nullptr); });
         }
         if (instance && fn.vkDestroyInstance) fn.vkDestroyInstance(instance, nullptr);
     }

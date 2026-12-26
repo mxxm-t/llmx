@@ -564,7 +564,7 @@ public:
     }
 
 private:
-    // The members give no memory back from the first main submission of a close to its last receivers' (Device::hold_frees).
+    // The members' cards give no memory back from the first main submission of a close to its last receivers' (Device::hold_frees).
     struct FreesHeld {
         const std::vector<VulkanBackend*>& backs;
         explicit FreesHeld(const std::vector<VulkanBackend*>& b) : backs(b) {
@@ -1024,7 +1024,7 @@ private:
         release();
         for (size_t t = 0; t < pools_.size(); ++t) {
             const Device& d = *members_[t]->device();
-            if (pools_[t]) d.fn.vkDestroyCommandPool(d.device, pools_[t], nullptr);
+            if (pools_[t]) d.gate->give_back([&] { d.fn.vkDestroyCommandPool(d.device, pools_[t], nullptr); });
             if (t < rtimeline_.size()) d.fn.vkDestroySemaphore(d.device, rtimeline_[t], nullptr);
         }
         pools_.clear();

@@ -735,6 +735,17 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** the cost of the stamps in a tensor group or a layer split, and of the profile on ROCm, is not measured.
 - **Gotchas:** two profiled runs compare only where their `queue:` lines agree.
 
+### Frees beside a tensor group's sum are held for the whole card (2026-12-26, branch fix/vulkan-card-free-gate, issue 2500)
+
+- **Goal:** a second backend on a tensor group's Vulkan card, such as another model or a drafter, cannot hold up the group's sum by freeing memory between the sum's submissions.
+- **Done:** every `Device` of the process on one card shares one `FreeGate`, which counts the closes that stand; buffers, command buffer resets, pools, pipelines, devices and each chain of the queue plan's probe wait for it (docs/src/backends-vulkan.md, Dropped buffers).
+  A backend short of memory also frees what an idle one on the card dropped in a hold.
+  `vulkan-buffer` holds the shared gate, what an idle backend left behind finished work and a probe that opens in a hold over the fake API, and `vulkan-sum` drops a buffer of a second backend in the gap.
+- **Left:** `vulkan-sum` and `vulkan-lifetime` on two MI50s, without and with the change.
+- **Gotchas:** a backend that goes while a close is due holds the gate for as long as its pools and pipelines take to destroy, so that close starts later.
+  Whatever frees memory waits for a moment without any hold on the card, and two groups with members on one card leave fewer of those; nothing bounds that wait.
+  A backend short of memory frees what another on the card dropped only once the card has finished that work: it does not wait for it, and a drop behind a command buffer the other left open stays until that is submitted.
+
 ### Kernel plan: follow-ups
 
 - **Goal:** every backend chooses each faster kernel by a row of the kernel plan, with the generic path as its twin (`docs/src/backends-kernel_plan.md`).

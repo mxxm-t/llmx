@@ -459,9 +459,14 @@ Ops bind a buffer's raw handle and keep no reference to it, so a buffer dropped 
 Each buffer makes its place in that list as it is made, so a drop takes no host memory and cannot fail into an early free.
 The backend frees the retired ones (`free_graves`) when it reopens a ring slot, in `sync` and `memory_available`, and all of them at teardown, after which a drop frees at once, as it does before the constructor ends.
 A tagged batch's close holds every free on its members from the first main submission to the last receivers' (`hold_frees`), so a drop there is kept and `free_graves` leaves what it has for the next call.
+The hold is the card's and not the `Device`'s: every `Device` of the process on one card (by `deviceUUID`) shares its `FreeGate`, since the driver keeps one address space a card and process, and a second model or a drafter that freed there would hold the group's sum the same way (issue 2500).
+Pools, pipelines and the device itself wait out a hold too (`FreeGate::give_back`), and so does the queue plan's probe of a backend opening on the card, before it resets its command buffer for each chain and as it goes; a close that begins meanwhile waits for them, which a card meets only as a backend opens or goes.
+A backend that dropped a buffer in a hold and then stays idle frees nothing itself, so `memory_available`, and `make_buffer` where the device is out of memory, free what every `Device` on the card holds and no work reads (`free_card_graves`).
+They ask the driver how far each such `Device`'s work has come (`Device::reached`), since an idle backend's ledger knows only what its own last wait saw; they do not wait for another backend's work, and what was dropped behind a command buffer still open stays.
 A submission needs such an update where its own call maps memory, as the first on a queue does: RADV makes that queue's preamble command buffers inside it.
 A buffer whose construction fails has no work to wait for, so it goes at once, but only after a hold's end where one stands (`free_unheld`).
 The hold covers command buffer resets too (`Device::reset`): RADV's reset unmaps the stream and upload buffers that the slot's last recording outgrew.
+Only the command buffers of the hold kernel (`shaders/hold.comp`) are reset outside it: each recording is the same one dispatch, so none outgrows its buffer and the reset frees nothing.
 Before a close hands its submissions over, each member resets the coming slots of its rings whose work has retired (`reset_ahead`), so the slot opened right after it, mostly while the hold stands, needs no reset.
 Two resets can still wait for the end of a hold, a few queue calls long: a slot that retired only after that, when the recording thread is a whole ring ahead of the device, and the next batch's receivers, whose queue calls the same thread makes after the ones held for.
 Neither keeps a device waiting, and a reset let through there would hold the sum up for its whole bound.

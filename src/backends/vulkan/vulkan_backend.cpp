@@ -221,7 +221,7 @@ public:
         }
         plan_rows();
         // From here a dropped buffer waits for the work recorded before the drop; the probe's buffers went at once.
-        dev_->watch(&tickets_);
+        dev_->watch(&tickets_, timeline_);
     }
 
     ~VulkanBackend() override {
@@ -232,23 +232,26 @@ public:
         expert_ring_.reset();
         d.fn.vkDeviceWaitIdle(d.device);
         dev_->watch(nullptr);
-        dev_->free_graves();
         for (auto& p : pending_) p.clear();
         for (auto& a : arena_) a.buffer.reset();
-        for (auto& variants : role_free_)
-            for (VkPipeline p : variants) if (p) d.fn.vkDestroyPipeline(d.device, p, nullptr);
-        for (auto& variants : kernels_)
-            for (Kernel& k : variants) destroy_kernel(k);
-        for (VkQueryPool q : queries_) d.fn.vkDestroyQueryPool(d.device, q, nullptr);
-        if (busy_pool_) d.fn.vkDestroyQueryPool(d.device, busy_pool_, nullptr);
         staging_.reset();
-        if (timeline_) d.fn.vkDestroySemaphore(d.device, timeline_, nullptr);
-        if (copy_timeline_) d.fn.vkDestroySemaphore(d.device, copy_timeline_, nullptr);
-        if (copy_pool_) d.fn.vkDestroyCommandPool(d.device, copy_pool_, nullptr);
         hold_.word.reset();
-        if (hold_.timeline) d.fn.vkDestroySemaphore(d.device, hold_.timeline, nullptr);
-        if (hold_.pool) d.fn.vkDestroyCommandPool(d.device, hold_.pool, nullptr);
-        if (pool_) d.fn.vkDestroyCommandPool(d.device, pool_, nullptr);
+        dev_->free_graves(true);
+        // Pools and pipelines hold device memory too, which another Device's close on the card must not see given back.
+        d.gate->give_back([&] {
+            for (auto& variants : role_free_)
+                for (VkPipeline p : variants) if (p) d.fn.vkDestroyPipeline(d.device, p, nullptr);
+            for (auto& variants : kernels_)
+                for (Kernel& k : variants) destroy_kernel(k);
+            for (VkQueryPool q : queries_) d.fn.vkDestroyQueryPool(d.device, q, nullptr);
+            if (busy_pool_) d.fn.vkDestroyQueryPool(d.device, busy_pool_, nullptr);
+            if (timeline_) d.fn.vkDestroySemaphore(d.device, timeline_, nullptr);
+            if (copy_timeline_) d.fn.vkDestroySemaphore(d.device, copy_timeline_, nullptr);
+            if (copy_pool_) d.fn.vkDestroyCommandPool(d.device, copy_pool_, nullptr);
+            if (hold_.timeline) d.fn.vkDestroySemaphore(d.device, hold_.timeline, nullptr);
+            if (hold_.pool) d.fn.vkDestroyCommandPool(d.device, hold_.pool, nullptr);
+            if (pool_) d.fn.vkDestroyCommandPool(d.device, pool_, nullptr);
+        });
     }
 
     // A compiled kernel's name, a row kernel's builds other than the wide one marked by their columns or as grouped.
@@ -701,7 +704,7 @@ public:
     }
     // Copies recorded and never prepared, after a failed sum, given up with the ranges handed over for them; the members have drained, so no queue still reads either.
     void copies_abandon() noexcept {
-        if (copy_open_) (void)dev_->fn.vkResetCommandBuffer(copy_ring_[copy_index_], 0);
+        if (copy_open_) dev_->gate->give_back([&] { (void)dev_->fn.vkResetCommandBuffer(copy_ring_[copy_index_], 0); });   // another group may hold the card
         copy_open_ = false;
         handed_.clear();
         given_back_.clear();
@@ -838,8 +841,10 @@ public:
         } catch (...) {
             word.reset();
             if (timeline) fn.vkDestroySemaphore(dev_->device, timeline, nullptr);
-            if (cmds[0]) fn.vkFreeCommandBuffers(dev_->device, pool, kHolds, cmds);
-            if (pool) fn.vkDestroyCommandPool(dev_->device, pool, nullptr);
+            dev_->gate->give_back([&] {
+                if (cmds[0]) fn.vkFreeCommandBuffers(dev_->device, pool, kHolds, cmds);
+                if (pool) fn.vkDestroyCommandPool(dev_->device, pool, nullptr);
+            });
             throw;
         }
         std::copy(cmds, cmds + kHolds, hold_.cmds);
@@ -1019,6 +1024,7 @@ public:
                 check(dev_->fn.vkWaitSemaphores(dev_->device, &wi, UINT64_MAX), "vkWaitSemaphores");
             }
             VkCommandBuffer cmd = hold_.cmds[i];
+            // Outside the card's FreeGate: every recording is the same one dispatch, so none outgrows the buffer and the reset frees nothing.
             check(dev_->fn.vkResetCommandBuffer(cmd, 0), "vkResetCommandBuffer");
             VkCommandBufferBeginInfo bi{};
             bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;

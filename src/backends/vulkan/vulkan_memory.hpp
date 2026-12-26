@@ -16,7 +16,7 @@ namespace {
 
 // What the device-local heap can still take: the driver's budget, at most the ceiling the heap stated when it was last full (Device::ceiling), less what is in use; without the budget extension the heap's size, which overstates.
 inline std::optional<size_t> VulkanBackend::memory_available() const {
-    dev_->free_graves();
+    dev_->free_card_graves();
     const VkPhysicalDeviceMemoryBudgetPropertiesEXT budget = dev_->heap_budget();
     size_t free = 0;
     for (uint32_t h = 0; h < dev_->memory.memoryHeapCount; ++h) {
@@ -175,14 +175,13 @@ inline size_t VulkanBackend::resident_bytes(uint32_t type, size_t nin, size_t ro
     return alloc_bytes(bytes) + (product && pads_f32(type, nin) ? alloc_bytes(rows * (nin + kF32Pad) * sizeof(float)) : 0);
 }
 
-// A new buffer; where the device is out of memory, made again once the dropped buffers held for submitted work are freed, which waits for that work.
+// A new buffer; where the device is out of memory, made again once the dropped buffers held for submitted work are freed, which waits for that work, and those another backend on the card left behind.
 inline std::shared_ptr<VulkanBuffer> VulkanBackend::make_buffer(size_t bytes, bool host_visible, bool uncached) {
     try {
         return std::make_shared<VulkanBuffer>(dev_, bytes, host_visible, uncached);
     } catch (const AllocationError&) {
-        if (!dev_->holds_graves()) throw;
-        wait(tickets_.last());
-        if (!dev_->free_graves(true)) throw;
+        if (dev_->holds_graves()) wait(tickets_.last());
+        if (!dev_->free_card_graves(true)) throw;
         return std::make_shared<VulkanBuffer>(dev_, bytes, host_visible, uncached);
     }
 }

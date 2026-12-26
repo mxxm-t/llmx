@@ -2150,7 +2150,7 @@ VKAPI_ATTR VkResult VKAPI_CALL create_buffer(VkDevice, const VkBufferCreateInfo*
     return VK_SUCCESS;
 }
 VKAPI_ATTR void VKAPI_CALL destroy_buffer(VkDevice, VkBuffer, const VkAllocationCallbacks*) {
-    if (--calls.buffers != 0) calls.bad_release = true;
+    if (--calls.buffers < 0) calls.bad_release = true;
 }
 VKAPI_ATTR void VKAPI_CALL memory_requirements(VkDevice, VkBuffer, VkMemoryRequirements* out) {
     *out = VkMemoryRequirements{calls.allocation_bytes, 4, calls.memory_types};
@@ -2166,7 +2166,8 @@ VKAPI_ATTR VkResult VKAPI_CALL allocate_memory(VkDevice, const VkMemoryAllocateI
     return VK_SUCCESS;
 }
 VKAPI_ATTR void VKAPI_CALL free_memory(VkDevice, VkDeviceMemory, const VkAllocationCallbacks*) {
-    if (calls.buffers || calls.maps || --calls.memory != 0) calls.bad_release = true;
+    // Each buffer goes before its memory, so fewer buffers than allocations live here.
+    if (calls.buffers >= calls.memory-- || calls.maps) calls.bad_release = true;
 }
 VKAPI_ATTR VkResult VKAPI_CALL bind_memory(VkDevice, VkBuffer, VkDeviceMemory, VkDeviceSize) {
     return calls.failure == Failure::bind ? VK_ERROR_OUT_OF_DEVICE_MEMORY : VK_SUCCESS;
@@ -2387,6 +2388,73 @@ int probe_in_hold_checks() {
     opens.join();
     const bool ok = P::built && waits && !P::given_in_hold && P::resets > 0 && P::destroys == 1 && error.empty();
     std::cout << "probe_in_hold waits=" << waits << " given_in_hold=" << P::given_in_hold << " resets=" << P::resets << " destroys=" << P::destroys << " " << error << (ok ? " PASS\n" : " FAIL\n");
+    return !ok;
+}
+
+// Two Devices of one card keep what either drops while either's close stands, each frees what the other left, and one on another card frees at once (issue 2500).
+int shared_card_checks() {
+    calls = Calls{};
+    backend::FreeGate::Card card{}, elsewhere{};
+    card[0] = 1;
+    elsewhere[0] = 2;
+    const auto group = fake_device(Failure::none), beside = fake_device(Failure::none), other = fake_device(Failure::none);
+    group->join(card);
+    beside->join(card);
+    other->join(elsewhere);
+    auto kept = std::make_unique<backend::VulkanBuffer>(beside, 64, false), freed = std::make_unique<backend::VulkanBuffer>(other, 64, false);
+    group->hold_frees(true);
+    beside->hold_frees(true);
+    freed.reset();
+    const bool apart = calls.memory == 1 && !other->holds_graves();
+    kept.reset();
+    // The first of two closes that stand on the card at once ends, and the other still holds.
+    beside->hold_frees(false);
+    const bool held = beside->holds_graves() && !beside->free_graves() && !group->free_card_graves() && calls.memory == 1;
+    group->hold_frees(false);
+    // `beside` stays idle, so a Device that runs out of memory on the card frees what it left, and with nothing left it waits for no hold.
+    bool after = !group->free_graves() && !other->free_card_graves(true) && calls.memory == 1;
+    after = after && group->free_card_graves(true) && !beside->holds_graves() && !calls.memory && !calls.buffers && !calls.bad_release;
+    group->hold_frees(true);
+    after = after && !group->free_card_graves(true);
+    group->hold_frees(false);
+    const bool ok = apart && held && after;
+    std::cout << "shared_card apart=" << apart << " held=" << held << " after=" << after << (ok ? " PASS\n" : " FAIL\n");
+    return !ok;
+}
+
+// What a Device dropped behind its last work goes once the card has finished that work, though its backend stays idle and never waits; work unfinished, not submitted or on a device that gives no count keeps it (issue 2500).
+uint64_t card_reached = 0;
+VkResult card_answers = VK_SUCCESS;
+VKAPI_ATTR VkResult VKAPI_CALL card_counter(VkDevice, VkSemaphore, uint64_t* value) {
+    *value = card_reached;
+    return card_answers;
+}
+int idle_work_checks() {
+    calls = Calls{};
+    backend::FreeGate::Card card{};
+    card[0] = 3;
+    const auto idle = fake_device(Failure::none), asks = fake_device(Failure::none);
+    idle->join(card);
+    asks->join(card);
+    backend::TicketLedger ledger;
+    ledger.take();
+    idle->fn.vkGetSemaphoreCounterValue = card_counter;
+    idle->watch(&ledger, (VkSemaphore)(uintptr_t)3);
+    std::make_unique<backend::VulkanBuffer>(idle, 64, false).reset();
+    card_reached = 0;
+    const bool running = !asks->free_card_graves(true) && idle->holds_graves() && calls.memory == 1;
+    card_reached = 1;
+    card_answers = VK_ERROR_DEVICE_LOST;
+    const bool lost = !asks->free_card_graves(true) && calls.memory == 1;
+    card_answers = VK_SUCCESS;
+    const bool finished = asks->free_card_graves(true) && !idle->holds_graves() && !calls.memory;
+    idle->recording = true;
+    std::make_unique<backend::VulkanBuffer>(idle, 64, false).reset();
+    const bool open = !asks->free_card_graves(true) && calls.memory == 1;
+    idle->recording = false;
+    idle->watch(nullptr);
+    const bool ok = running && lost && finished && open && idle->free_graves() && !calls.memory && !calls.buffers && !calls.bad_release;
+    std::cout << "idle_work running=" << running << " lost=" << lost << " finished=" << finished << " open=" << open << (ok ? " PASS\n" : " FAIL\n");
     return !ok;
 }
 
@@ -3449,7 +3517,9 @@ int main(int argc, char** argv) {
         failures += failed_construction_checks();
         cases += 2;
         failures += probe_in_hold_checks();
-        ++cases;
+        failures += shared_card_checks();
+        failures += idle_work_checks();
+        cases += 3;
         failures += probed_unit_checks();
         cases += 2;
         failures += device_need_checks();

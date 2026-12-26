@@ -6015,3 +6015,67 @@ The readings of 0.830 and 0.832 of the two starts did not come back, so what hel
 | Radeon VII and R9700 | other drivers, their stamps not measured; a Radeon VII keeps the compute family on most starts |
 
 A `bench --profile` prints its queue in the `queue:` line: compare two runs only where it is the same, and take tok/s from runs without the flag.
+
+## Bodies for the sparse values tiles without scratch on one MI50 (2026-12-26, null result, issue 2530)
+
+`llmx_sparse_values_tile` and `llmx_sparse_values_tile_terms` hold 24 bytes of scratch a lane on gfx906, `llmx_sparse_values_tile32` 20 and `llmx_sparse_values_tile32_terms` none.
+Only DeepSeek-V4.1-Flash and its drafters launch them, from 8 rows a call on.
+Each body below replaced the staging of `sparse_values_tile` alone, in a whole F32 module with the product's flags at 92ca042bd, whose tile code is main's, and gave main's bits in all 34 cells.
+
+- split stores the scores before it decodes, and holds one read's 8 values at a time.
+- reg keeps the loop over an F32 row's 8 values rolled.
+- direct reads a whole F32 row's 8 columns as plain loads.
+- splitdirect is split and direct together, and mix is split with direct's read in the 32-head builds alone.
+- Two removal arms, whose outputs are wrong by design, size the parts: nofb leaves the read of F32 rows out, and nodec also stages the stored bytes in place of their decoded values.
+
+MEASURED, us a launch on one MI50 (gfx906, ROCm), medians of 11 rounds with the arms in turn, heads 512 wide.
+Native rows are 128 window rows in FP8 and 512 pooled rows in FP4, the F32 cells hold the same 640 rows in F32, the tail is 16 F32 rows after 640 native ones, and the gated cells are 16 F32 rows alone.
+A second pass gave each figure again within 2%, those with a gate within 5%.
+
+| Cell, heads x rows | main | split | reg | direct | splitdirect | mix | nofb | nodec |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| native, 64 x 8 | 183.7 | 178.4 | 175.4 | 174.3 | 173.4 | 178.3 | 171.0 | 162.7 |
+| native, 64 x 32 | 386.1 | 379.1 | 369.9 | 369.7 | 371.4 | 379.2 | 364.0 | 342.3 |
+| native, 64 x 128 | 1052.3 | 1031.3 | 1015.5 | 1015.9 | 1023.7 | 1030.5 | 1004.9 | 934.2 |
+| native, 32 x 8 | 198.2 | 192.2 | 196.2 | 199.0 | 197.0 | 196.9 | 193.0 | 167.6 |
+| native, 32 x 32 | 284.7 | 275.3 | 282.2 | 282.4 | 279.5 | 279.9 | 277.4 | 252.1 |
+| native, 32 x 128 | 710.3 | 690.9 | 704.8 | 710.2 | 705.2 | 704.7 | 692.9 | 623.3 |
+| F32, 64 x 8 | 212.7 | 212.7 | 248.1 | 167.4 | 168.1 | 212.9 | 140.0 | 142.1 |
+| F32, 64 x 128 | 1449.4 | 1300.5 | 1756.2 | 952.8 | 964.3 | 1300.3 | 844.5 | 835.9 |
+| F32, 32 x 8 | 271.1 | 267.5 | 348.1 | 197.0 | 193.5 | 193.5 | 147.5 | 145.2 |
+| F32, 32 x 128 | 1209.2 | 900.9 | 1576.8 | 658.9 | 641.6 | 637.9 | 543.4 | 533.8 |
+| native and F32 tail, 64 x 8 | 194.9 | 194.3 | 184.6 | 180.2 | 183.4 | 192.8 | 177.9 | 167.9 |
+| native and F32 tail, 64 x 32 | 413.7 | 412.2 | 396.6 | 387.9 | 391.9 | 408.8 | 380.3 | 355.5 |
+| F32 with a gate, 64 x 8 | 39.8 | 39.6 | 41.4 | 37.5 | 37.7 | 40.0 | 36.3 | 36.2 |
+| F32 with a gate, 64 x 32 | 97.3 | 95.5 | 97.6 | 91.4 | 93.6 | 93.9 | 90.6 | 92.7 |
+
+| Scratch a lane on gfx906, bytes | main | split | direct | splitdirect | mix |
+|---|---:|---:|---:|---:|---:|
+| `llmx_sparse_values_tile` | 24 | 0 | 8 | 8 | 0 |
+| `llmx_sparse_values_tile_terms` | 24 | 0 | 8 | 8 | 0 |
+| `llmx_sparse_values_tile32` | 20 | 12 | 0 | 0 | 0 |
+| `llmx_sparse_values_tile32_terms` | 0 | 0 | 0 | 0 | 0 |
+
+**Verdict.** The rule, frozen before the first timing, takes a body only if no cell is slower than the spread of two controls over all cells, main timed twice and main at other addresses, and every native cell of 64 and 32 heads is faster than that spread, in both passes.
+No body is taken, and none is timed again for the native rows.
+The spread was 0.964 to 1.009 of main in one pass and 0.969 to 1.024 in the other, its lower edge set by main at another address in one cell, F32 with a gate at 64 heads and 32 rows.
+splitdirect took 0.944 to 0.996 of main's time in the native cells of 64 and 32 heads and mix 0.971 to 0.995, so neither passes that edge everywhere, and neither is slower than the spread in any cell.
+In the native cells alone the controls stay within 0.3% of main, so the small savings are probably real; the rule was not written to take them.
+
+**What limits the native rows.** The scratch does not: in `llmx_sparse_values_tile32` all of it is written before the loop over the kept rows, and mix, which holds none, saves 0.5 to 2.9%.
+The two parts these bodies touch are small: leaving the F32 read out saves 2 to 7% of the kernel, and leaving out the decoding as well 11 to 15%, so the decoding is 4 to 7% at 64 heads and 9 to 13% at 32 (CALCULATED from the two arms).
+The other 85 to 89% is the scores' exponentials, the shared-memory staging and the products; no arm removed one of those, so which of them limits the kernel is not known.
+
+**What another try needs.** DeepSeek-V4.1-Flash cut to 20 layers reads a 744-token prompt at 493 tok/s on one MI50, so 128 rows take about 260 ms.
+CALCULATED for 20 launches of 64 heads by 128 rows, as if every layer read all 640 rows: the kernel takes 21 ms of those, splitdirect would save 0.6 ms, and a body with no decoding and no F32 read at all 2.4 ms, under 1% of the prompt's time.
+So a new body pays only if it cuts the staging or the products, and an arm that removes each of them comes first.
+
+**The F32 rows.** direct's read takes a fifth to nearly a half off the cells of F32 rows alone without a gate, and 6 to 8% off those with a gate or with native rows before the F32 ones, seen after the fact and not claimed by the rule.
+READ from the code, F32 rows reach these kernels in two ways.
+- A cache of F32 rows needs `--cache-type-k f32 --cache-type-v f32`: the model's cache is `native` unless both flags say otherwise, f16 is refused, and nothing falls back to F32.
+  Its outputs are `native`'s, its rows are larger, and main's kernel already takes 1052.3 us on native rows where it takes 1449.4 on F32 ones, so whoever wants the speed leaves the flags out.
+- The DFly2 drafter reads its block's keys in F32 at the default cache type, as a tail in its 3 stages and with a gate in each correction pass.
+  A block is 6 rows, so one request takes the few-row kernels, and the tiles run only where two or more requests draft at once; a tensor group refuses that drafter, so the 32-head builds never see those calls.
+  CALCULATED at 32 rows, splitdirect would save at most 3 x 21.8 us in the stages and 5 x 3.7 us in the corrections, under 0.1 ms a drafted pass, where a plain pass takes about 37 ms (26.7 tok/s on ten MI50s): no tok/s run can show it.
+
+Another try on the F32 rows pays if a model that llmx serves by default keeps F32 rows for these kernels.

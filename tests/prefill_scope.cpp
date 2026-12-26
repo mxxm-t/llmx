@@ -59,7 +59,7 @@ void check_contract() {
     for (int threads : {1, 6, 4, 6}) {
         cpu.set_threads(threads);
         std::vector<std::thread::id> before(size_t(threads), caller), after = before;
-        cpu.run_parallel([&](int w) { before[size_t(w)] = std::this_thread::get_id(); });
+        cpu.run_on_workers([&](int w) { before[size_t(w)] = std::this_thread::get_id(); });
         calls = 0;
         cpu.run_prefill([&] {
             ++calls;
@@ -74,7 +74,7 @@ void check_contract() {
             catch (const std::runtime_error&) { changed = true; }
             require(nested && inner_calls == 0, "nested callback ran");
             require(changed && cpu.threads_available() == threads, "active thread count changed");
-            cpu.run_parallel([&](int w) { after[size_t(w)] = std::this_thread::get_id(); });
+            cpu.run_on_workers([&](int w) { after[size_t(w)] = std::this_thread::get_id(); });
         });
         require(calls == 1 && before == after, "scope count or worker identities changed");
         ++contracts;

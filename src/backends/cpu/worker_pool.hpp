@@ -12,11 +12,11 @@ inline void CpuBackend::run_prefill(const std::function<void()>& work) {
         detail::PrefillPlacement placement(threads_);
         auto finish = [&](std::exception_ptr error) {
             if (placement.needs_restore()) {
-                try { run_parallel([&](int w) { placement.restore(w); }); }
+                try { run_on_workers([&](int w) { placement.restore(w); }); }
                 catch (...) {
                     // A retry may repair scheduling, but cannot erase the checked failure.
                     auto cleanup_error = std::current_exception();
-                    try { run_parallel([&](int w) { placement.restore(w); }); }
+                    try { run_on_workers([&](int w) { placement.restore(w); }); }
                     catch (...) {}
                     std::rethrow_exception(cleanup_error);
                 }
@@ -25,7 +25,7 @@ inline void CpuBackend::run_prefill(const std::function<void()>& work) {
         };
         try {
             if (placement.enabled())
-                run_parallel([&](int w) { placement.apply(w); });
+                run_on_workers([&](int w) { placement.apply(w); });
         } catch (...) { finish(std::current_exception()); }
         if (placement.enabled() && !placement.applied()) finish(nullptr);
         try { work(); }
@@ -40,6 +40,11 @@ inline void CpuBackend::run_prefill(const std::function<void()>& work) {
 
 template <class F>
 inline void CpuBackend::run_parallel(F&& fn) {
+    tasks((size_t)threads_, [&](size_t part) { fn((int)part); });
+}
+
+template <class F>
+inline void CpuBackend::run_on_workers(F&& fn) {
     held();
     if (threads_ <= 1) { fn(0); return; }
     if (pool_.empty()) start_pool();

@@ -150,10 +150,15 @@ public:
 
     void run_prefill(const std::function<void()>& work) override;
 
-    // Run fn(0..threads_-1) across the pool: worker 0 is the calling thread, so a single-threaded backend never touches the pool at all.
-    // The first dispatch at a count starts the pool (a failed start fails this dispatch before any participant runs, and the next tries again), and it blocks until every participant has returned, so the job is referenced, not copied.
+    // Run fn(0..threads_-1), each part once, on the caller and whichever workers come before the parts run out, so a worker still waiting for a CPU holds nothing up.
+    // One thread may run several parts in a row, so no part may wait for another one (docs/src/backends-cpu.md).
     template <class F>
     void run_parallel(F&& fn);
+
+    // Run fn(0..threads_-1) with fn(w) on worker w's own thread, for what belongs to a thread, such as its CPUs; worker 0 is the calling thread.
+    // The first dispatch at a count starts the pool (a failed start fails this dispatch before any participant runs, and the next tries again), and it blocks until every participant has returned, so the job is referenced, not copied.
+    template <class F>
+    void run_on_workers(F&& fn);
 
     // Run fn, a loop over shared tasks that ignores its participant index, on the caller and whichever workers enter before the caller's own loop ends.
     // The dispatch waits for entrants only, so a worker still in the run queue never stalls it; the gate word holds the epoch, an open bit and the entrant count.

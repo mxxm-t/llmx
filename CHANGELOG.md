@@ -93,6 +93,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - One MI50, ROCm, f16, Q4_K_M: Qwen3.6-35B-A3B replies at 142.9 tok/s, was 118.6, Qwen4-35B-A3B at 90.2, was 79.7 ([tuning](docs/DEVICE-TUNING.md)).
 - Two MI50s, ROCm, f16, Qwen4-35B-A3B Q8_0: one user's reply 107.5 tok/s, was 97.3, 8 users' 350.4, was 324.6 ([tuning](docs/DEVICE-TUNING.md)).
 - `--expert-cache`: a long prompt's answer ends 1.1 to 1.3 s sooner, its first 16 tokens up to 0.19 s later (Qwen3.6-35B-A3B, MI50, [figures](docs/STATUS.md)).
+- On a computer busy with other work, a model on the CPU no longer waits in a step for a thread that has not started its part ([how](docs/src/backends-cpu.md)).
 - DeepSeek-V4.1-Flash with experts on disk keeps 157 more on four MI50s, so a request reads 2.2 to 4.9% fewer bytes ([figures](docs/STATUS.md)).
 - `--tensor-width` starts faster and with less host memory: one short request on four MI50s took 29 s in all, not 188 ([Several GPUs](docs/SEVERAL-GPUS.md)).
 - Vulkan says which capability a card lacks when a tensor group sums by fences ([Vulkan](docs/src/backends-vulkan.md)).

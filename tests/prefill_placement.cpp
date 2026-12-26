@@ -108,7 +108,7 @@ static void require(bool ok, const char* text) { if (!ok) throw std::runtime_err
 using Masks = std::vector<std::pair<WORD, DWORD_PTR>>;
 static Masks masks(backend::CpuBackend& cpu) {
     Masks result(size_t(cpu.threads_available()));
-    cpu.run_parallel([&](int w) {
+    cpu.run_on_workers([&](int w) {
         GROUP_AFFINITY a{};
         require(hooks::raw_thread(GetCurrentThread(), &a), "raw thread query");
         result[size_t(w)] = {a.Group, a.Mask};
@@ -116,14 +116,14 @@ static Masks masks(backend::CpuBackend& cpu) {
     return result;
 }
 static void reset(backend::CpuBackend& cpu, hooks::Mode mode) {
-    cpu.run_parallel([](int w) { hooks::reset_thread(w); });
+    cpu.run_on_workers([](int w) { hooks::reset_thread(w); });
     hooks::mode = mode;
     hooks::applies = 0; hooks::restores = 0; hooks::apply_ok = 0;
     hooks::restore_ok = 0; hooks::failed_restores = 0;
 }
 static void rescue(backend::CpuBackend& cpu, const Masks& original) {
     hooks::mode = hooks::Normal;
-    cpu.run_parallel([&](int w) {
+    cpu.run_on_workers([&](int w) {
         require(hooks::raw_set(GetCurrentThread(), original[size_t(w)].second) != 0, "manual rescue failed");
         hooks::reset_thread(w);
     });
@@ -177,7 +177,7 @@ struct BodyError { int worker; };
 
 static void lifecycle() {
     backend::CpuBackend cpu; cpu.set_threads(6);
-    if (hooks::simulated) cpu.run_parallel([](int) { hooks::simulated_mask = hooks::all_logical(); });
+    if (hooks::simulated) cpu.run_on_workers([](int) { hooks::simulated_mask = hooks::all_logical(); });
     RescueMasks cleanup(cpu);
     const Masks original = masks(cpu); Masks bound;
     reset(cpu, hooks::Normal);
@@ -261,7 +261,7 @@ static void lifecycle() {
 
 static void fallback(const std::string& name) {
     backend::CpuBackend cpu; cpu.set_threads(6);
-    if (hooks::simulated) cpu.run_parallel([](int) {
+    if (hooks::simulated) cpu.run_on_workers([](int) {
         hooks::simulated_mask = hooks::all_logical();
     });
     RescueMasks cleanup(cpu);

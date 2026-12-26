@@ -35,7 +35,12 @@ A compile without them stops at one `#error` at the top of the header.
   Concurrent or recursive submissions remain unsupported.
 - `tasks`, the dispatch of shared tasks that `moe_step` and the expert products use, runs through `run_entrants`: the caller takes tasks until none are left, closes the job's gate and waits only for the workers that entered, so a worker still in the run queue of a busy host does not hold the step; a worker that wakes after the gate closed leaves the job alone.
   The gate word holds the dispatch's epoch beside the open bit and the entrant count, so a worker late by a whole dispatch cannot enter a later one with the earlier job.
-  `run_parallel` keeps waiting for every participant, since its callers split work by participant index.
+- `run_parallel` hands out one part a thread through `tasks`, since its callers split work by that count: whichever thread comes next takes the next part, and the caller runs what no worker has begun.
+  A worker that has no CPU yet therefore holds nothing up; a part a worker has begun does, until that worker gets its CPU back.
+  The parts and their bounds do not depend on who runs them, so the results are the same bits.
+  A part that throws ends its thread's loop, so other parts of that failed dispatch may not run.
+  No part may wait for another one, since one thread may run several in a row; the barriers of the tests take as many threads as there are parts, so each thread runs one.
+- `run_on_workers` runs part w on worker w's own thread and waits for every worker; `run_prefill` sets and restores the threads' CPUs through it.
 - `set_threads(0)` leaves the current pool unchanged, including inside a prefill scope.
 - `submit` counts tickets, the ops having run at issue, and keeps the time each submission held the CPU, from its first dispatch, `write` or `copy` to the submit, in a ring of 256 for `busy_ms`; the host's waits on other devices come before that first op and stay outside it. The ticket and the ring's slots are atomic, since the prefill's completion lane and the server's service record ask `busy_ms` from their own threads.
   `busy_ms(a, b)` reads the running totals at tickets `a` and `b` and answers only while `a` is at most 254 tickets behind the last: the next submit writes the slot 255 behind before its ticket shows, so a pair that far back could read a rewritten total with both ticket checks passing.

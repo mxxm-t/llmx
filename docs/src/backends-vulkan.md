@@ -267,8 +267,9 @@ The real-device `vulkan-lifetime` check uses its existing private test friend to
 - `wrap_host` imports the caller's host memory as device memory
   (`VK_EXT_external_memory_host`, enabled where the device offers it with an
   import alignment) into a buffer that copies and `copy_rows` read. Memory whose
-  address or size is off that alignment, and an import the driver refuses,
-  give null, so the caller writes through staging instead. The Radeon VII
+  address or size is off that alignment, an import the driver refuses and one
+  it offers no host-coherent type for give null, so the caller writes through
+  staging instead; nothing flushes or invalidates an import. The Radeon VII
   and the MI50s take it at 4096 bytes, one page, so a streamed load's ring
   slots import as they are.
   The same import with `storage` set also makes a buffer kernels bind, as a tensor group's host-memory inbox is bound by its sum.

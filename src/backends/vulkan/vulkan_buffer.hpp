@@ -220,7 +220,7 @@ public:
         check(dev_->get_memory_fd(dev_->device, &gi, &fd), "vkGetMemoryFdKHR");
         return fd;
     }
-    // A copy source or destination over host memory the device reads and writes in place: `memory` imported as device memory of a type among `types`, both it and `bytes` on the import alignment.
+    // A copy source or destination over host memory the device reads and writes in place: `memory` imported as device memory of a coherent type among `types`, both it and `bytes` on the import alignment.
     // With `storage` kernels bind it too, as a tensor group's inbox in host memory is bound by its sum.
     VulkanBuffer(std::shared_ptr<Device> dev, void* memory, size_t bytes, uint32_t types, bool storage = false)
         : dev_(std::move(dev)), size_(bytes) {
@@ -246,7 +246,7 @@ public:
             ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
             ai.pNext = &hi;
             ai.allocationSize = bytes;
-            ai.memoryTypeIndex = dev_->memory_type(req.memoryTypeBits & types, 0, VK_MEMORY_PROPERTY_HOST_CACHED_BIT, 0);
+            ai.memoryTypeIndex = dev_->memory_type(req.memoryTypeBits & types, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, VK_MEMORY_PROPERTY_HOST_CACHED_BIT, 0);
             check(dev_->fn.vkAllocateMemory(dev_->device, &ai, nullptr, &memory_), "vkAllocateMemory");
             check(dev_->fn.vkBindBufferMemory(dev_->device, buffer_, memory_, 0), "vkBindBufferMemory");
         } catch (...) {

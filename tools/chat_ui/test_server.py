@@ -12,6 +12,7 @@ from unittest import mock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import install_pdf_reader
+import test_no_flush  # its commits do not flush
 import server as chat_server
 import monitor as chat_monitor
 from server import Application, Server

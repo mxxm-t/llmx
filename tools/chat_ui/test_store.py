@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from unittest import mock
 
 from store import SCHEMA_VERSION, Store
+import test_no_flush  # its commits do not flush
 
 
 class StorePersistenceTests(unittest.TestCase):

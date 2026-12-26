@@ -11,6 +11,7 @@ from base64 import b64encode
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from server import Application, Server
+import test_no_flush  # its commits do not flush
 
 
 def health():

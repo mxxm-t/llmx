@@ -10,6 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from engine import PHOTO_SEARCH_UNSEEN, PHOTO_UNSEEN, VISION_PROBE, Control, Engine
 from upstream import UpstreamHTTPError
 from store import Store
+import test_no_flush  # its commits do not flush
 
 
 class FakeUpstream(BaseHTTPRequestHandler):

@@ -57,6 +57,7 @@ On Linux, `docker/up.sh` runs against a stand-in `docker` that records its calls
 
 The standalone [chat companion](../tools/chat_ui/README.md) is checked with
 `python -X utf8 -m unittest discover -s tools/chat_ui -v`. A browser test opens Chat before a model is available, types a draft and checks that Chat recovers without a reload, stops retrying and never submits the draft.
+The tests open their chat databases without flushes (`tools/chat_ui/test_no_flush.py`), so a slow disk does not use up their limits of 1 to 5 s; the product keeps SQLite's own.
 The Workspace checks
 cover named project persistence, version conflicts, missing files and coherent
 file snapshots. Chrome creates a project and applies it to saved and temporary

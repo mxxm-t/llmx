@@ -230,6 +230,12 @@ struct HipApi {
     // The device's HDP flush register, whose write drops the cache peers' reads of its memory pass through, so a draw slot the device rewrites reads new (kernels/f32.gpu, group_flush).
     static unsigned* flush_word(const Device& d) { return d.hdp_flush; }
     static Error free(void* p) { return hip().hipFree(p); }
+    // The pages Linux's driver counts a card's memory in, for every process on it; 0 on Windows, where HIP's free figure is taken as this process's own (docs/src/backends-gpu.md, Memory).
+#if defined(_WIN32)
+    static constexpr size_t device_page() { return 0; }
+#else
+    static constexpr size_t device_page() { return size_t(2) << 20; }
+#endif
     static Error host_malloc(void** p, size_t bytes, bool coherent) { return hip().hipHostMalloc(p, bytes, coherent ? hipHostMallocCoherent : hipHostMallocDefault); }
     static Error host_free(void* p) { return hip().hipHostFree(p); }
     static Error host_device_pointer(void** device, void* host) { return hip().hipHostGetDevicePointer(device, host, 0); }

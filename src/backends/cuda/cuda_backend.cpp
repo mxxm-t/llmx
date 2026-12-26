@@ -107,6 +107,7 @@ struct CudaApi {
     static unsigned* flush_word(const Device&) { return nullptr; }
     static Error free(void* p) { return cu().cuMemFree(dptr(p)); }
     // Pinned host memory is coherent unless write-combined, so both kinds are one allocation, mapped for every context.
+    static constexpr size_t device_page() { return size_t(2) << 20; }   // the pages the driver takes a card's memory in, for every process on it
     static Error host_malloc(void** p, size_t bytes, bool) { return cu().cuMemHostAlloc(p, bytes, CU_MEMHOSTALLOC_PORTABLE | CU_MEMHOSTALLOC_DEVICEMAP); }
     static Error host_free(void* p) { return cu().cuMemFreeHost(p); }
     static Error host_device_pointer(void** device, void* host) {

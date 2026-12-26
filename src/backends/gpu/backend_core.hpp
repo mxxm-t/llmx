@@ -6531,16 +6531,24 @@ private:
     }
     // The bytes hipMalloc takes for `bytes`, at the units probe_memory read: whole words, then its pages.
     size_t alloc_bytes(size_t bytes) const { return graves_->units.rounded((bytes + 3) & ~size_t(3)); }
-    // The allocation units from free-memory readings around fresh allocations, and the runtime's private scratch from the kernels' private bytes a lane, read once at construction.
+    // The allocation units from fresh allocations, and the runtime's private scratch from the kernels' private bytes a lane, read once at construction.
+    // Where the free figure also moves with other processes the allocations count by the pages they lie in (Api::device_page), else by the figure's fall.
     void probe_memory() {
         const auto taken = [&](size_t bytes, size_t n) -> size_t {
+            const size_t page = Api::device_page();
             size_t before = 0, after = 0, total = 0, made = 0;
             std::vector<void*> p(n, nullptr);
-            if (Api::mem_info(&before, &total) != Api::kSuccess) return 0;
+            if (!page && Api::mem_info(&before, &total) != Api::kSuccess) return 0;
             while (made < n && Api::malloc(&p[made], bytes) == Api::kSuccess) ++made;
-            const bool read = Api::mem_info(&after, &total) == Api::kSuccess;
-            for (size_t i = 0; i < made; ++i) free_memory<Api>(p[i], Grave::device);
-            return read && made == n && before > after ? (before - after) / n : 0;
+            const bool read = page || Api::mem_info(&after, &total) == Api::kSuccess;
+            std::set<uintptr_t> pages;
+            for (size_t i = 0; i < made; ++i) {
+                if (page)
+                    for (uintptr_t at = (uintptr_t)p[i] / page; at <= ((uintptr_t)p[i] + bytes - 1) / page; ++at) pages.insert(at);
+                free_memory<Api>(p[i], Grave::device);
+            }
+            if (!read || made < n) return 0;
+            return (page ? pages.size() * page : before - std::min(before, after)) / n;
         };
         if (const std::string moved = graves_->units.probe(taken); !moved.empty()) core::note_detail("%s: %s", ordinal().c_str(), moved.c_str());
         int most = 0;

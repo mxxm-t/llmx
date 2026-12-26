@@ -1005,6 +1005,48 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   `llmx_hc_mix_q8c` runs 5 to 15 columns on two teams of blocks (issue 1250): Qwen4-35B-A3B Q8_0 at int8 serves 12 users 1.0 to 1.9% faster over four rounds on two MI50s, and 1, 4 and 8 users level ([device tuning](DEVICE-TUNING.md#two-teams-of-down-and-up-blocks-in-llmx_hc_mix_q8c-on-one-mi50-2026-12-25-issue-1250)).
 - **Gotchas:** a build of the generic body at another block count is the op's own blocking and no row; a row is chosen from what is constant for the loaded model on the device, never from what ran before.
 
+### A prompt is read beside two replies on two stages (issue 3014, branch readrate45/chunk-turn, on issue 2919's)
+
+- **Goal:** a prompt's chunk always has a turn at every stage of a split, however the replies are packed.
+- **Done:** `pipeline_layout` asks `leaves_turns` of every packing, where it asked under the reply share's gap alone.
+  Two replies' passes that fit the objective's gap one behind the other kept the second of two stages, and a prompt whose slice had no price yet waited there until a reply ended.
+  A slot no prompt can use goes to the replies past the packing only while that leaves a chunk in flight its turns, by the same `leaves_turns` with the prices of the replies' pass, and before the first prices with the stages counted as equal.
+  The last chunk in flight keeps them too once no prompt is left to read.
+  Over three and four stages whose second takes ten times the others, beside six replies, a prompt's last chunk began there behind up to 578 of their passes with the stages counted as equal and begins behind 5 at most by the prices; with two held prompts at once 16 of the replies' 32 passes had another in flight and 31 have now (measured in `server-held`, stand-in cards, told prices).
+  While a reply cannot grow no prompt goes on, so the slot went to a second replies' pass; the two kept the chunk from the second stage, and the stalled reply waited for the chunk's blocks until another reply ended.
+  Beside a prompt read whole the rule holds only while its pass waits for a stage, and there it holds for the planned replies' passes too: over two stages with replies 10 ms a step slower at the second, the held pass began behind 945 of theirs without it and begins behind 2 with it (measured in `server-held`, stand-in cards).
+- **Tests:** `server-passes` holds the layout by hand and replays a 3000-token prompt beside two replies; `server-passes-cpu` holds the stalled reply in the scheduler itself, and `server-held` two replies beside held prompts.
+- **Measured (serve, 27 Dec 2026, ee8b6e98a5 between two runs of its base d4a9d4228d, default dtype, layer split):** a pass wants a question's first word at most 3% later than the mean of the base's two runs and the replies' tok/s at 97% of theirs at least.
+  Qwen3.8-27B Q8_0 on two MI50s meets it in every case: beside two replies a 512-token question is read at 250 -> 261 tok/s while each reply writes 2.56 -> 3.06, beside four at 322 -> 318 and 3.46 -> 4.03; 2048 tokens read level beside two, four and eight.
+  With `--kernels generic` the replies write 3 to 9% faster beside two and four, but 2048 tokens miss it: beside four they read at 341 -> 326 tok/s, inside the spread of the base's own runs (324 and 358), and beside eight at 308 -> 293 with the replies at 3.68 -> 3.50, outside it.
+  Qwen3.6-35B-A3B Q4_K_M on three MI50s with its experts in host memory misses it in five of six cases beside replies, and one pass stood 5.6 s at the first stage; no record of the driver's queue stops covers that run.
+  Beside three replies its 512-token question reads at 218 -> 341 tok/s and each reply writes 18.3 -> 13.8, half of its speed alone, which is the reply share's default.
+- **Measured again (27 Dec 2026, the same programs, three runs of each case that missed):** with experts in host memory at `--passes 5` a reply stood still for 0.3 s or more in 4 of 7 runs of the change and in 1 of 10 of the base; in the matched run fixed for it, 4 runs each, it did in one of each.
+  Both stalls of the matched run are the driver's and not the change's: it kept the server's queues on all three cards stopped for 546 of the 593 ms in which the replies stood still, and for 571 of the 616 ms in the base's run.
+  Those stops came while the host moved 11503 and 39282 memory pages; one more question had 85 ms of stops and 5026 pages, and the other 13 had no stop and no page moved (measured with a watch on the driver's queue events, issue 3393).
+  Qwen3.8-27B Q8_0 with `--kernels generic`, 2048 tokens beside eight replies, reads at 308 -> 293 tok/s with each reply at 3.70 -> 3.50 in 3 of 3 runs, though both lay the round out alike: one replies' pass of eight rows, 14 chunks and 21 to 22 replies' passes.
+  The change reads five chunks of 144 rows at about 360 ms a stage where the base reads 112 and 128 rows at about 270.
+  No chunk of 144 rows had been measured there, so the cost line prices it, and the chunk's budget decides whether it is tried.
+  The base sends one more replies' pass of four rows beside the first chunk, 35.3 ms at the second stage in place of 37.5, which lowers the replies' share's gap from 150.1 to 147.7 ms and the chunk's budget by about 19 ms.
+  Beside prices planted from that run `service_layout` takes 4384 ms of stage time for the question at one gap and 4634 at the other (calculated, +5.7%); that part of the rule reads the same in the base.
+  Counting a size's reads in flight against `kSliceTries` saves 1 ms of that, and one read of a size at a time costs the question that reads none 2% more, so neither is in.
+- **Asked three times on one server (27 Dec 2026, the same programs, Qwen3.8-27B Q8_0 on two MI50s, layer split, `--kernels generic`, 2048 tokens beside eight replies, mean of three servers each, base -> change):**
+
+  | question after the start | first word, s | each reply, tok/s |
+  |---|---|---|
+  | first | 7.00 -> 7.13 | 3.67 -> 3.62 |
+  | second | 7.19 -> 6.86 | 3.80 -> 4.01 |
+  | third | 6.98 -> 6.87 | 3.92 -> 4.00 |
+
+  The first question after a start is 1 to 2% slower with the change: it reads four or five chunks of 144 rows, whose price no pass had measured yet, and later questions read 128 rows at a time.
+  That cost comes once for each size at a row class and depth band, so a server can pay it again for a much longer prompt.
+  The base pays for the same size later: its second or third question read four or five chunks of 144 rows in each of its three servers.
+  The three questions together wait 21.2 s for their first words with the base and 20.9 s with the change (calculated from the means).
+- **Sizes without a measured price:** taking one only where its gain over the rows left pays for its three reads shortens the first question on one simulated machine, 4530 -> 4484 ms, and lengthens every question on the other, 4386 -> 4403 ms for the first.
+  Asking it to pay for one read gives 4530 -> 4513 and 4386 -> 4389 ms, so neither rule is in (simulated, 2048 rows, two stages, `service_layout`'s own prices).
+- **Beside PR 3381:** both carry `leaves_turns`, `prompt_waits`, `Plan::stages_ms` and the two waits of `form_round` word for word, so the one that lands second drops them; the planned passes' condition in `form_round`, `turns || !holds_beside()`, is this block's alone.
+- **Left:** the whole CTest and the suites, on the CPU and on a device; the hosted run.
+
 ### Scoped correctness coverage and remaining HF work
 
 - **Goal:** keep independent HF ground truth and extend coverage where the roadmap requires it.

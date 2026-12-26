@@ -302,6 +302,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - In a container, `docker stop` or Ctrl-C ends llmx at once while it loads, pulls or generates ([server](docs/SERVER.md#startup)).
 - ROCm without copy engines (`HSA_ENABLE_SDMA=0`): experts copied from host memory no longer stand still ([ROCM](docs/ROCM.md#streams)).
 - A Vulkan GPU no longer loses its expert cache because the host answered one check at the start late ([Vulkan backend](docs/src/backends-vulkan.md)).
+- A prompt beside two or more replies on a layer split is read while they write, where it could wait until one ended ([serving](docs/SERVER.md)).
 - A short prompt beside a long one and slow replies reads its last rows ahead of the next part of the long one ([serving](docs/SERVER.md)).
 - A short prompt of a kind the server has not timed yet no longer waits behind a long one ([serving](docs/SERVER.md)).
 - On Vulkan, an MXFP4 mixture's extreme values no longer round by which experts are on the card ([Vulkan](docs/src/backends-vulkan.md)).

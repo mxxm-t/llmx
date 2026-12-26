@@ -926,6 +926,7 @@ private:
         size_t quick_rows = 0;            // its rows: all it lacks, or the learning step while its price is not yet known
         bool quick_fits = false;          // whether those rows and the replies' pass are known to fit within the step gap's cap
         double replies_ms = 0;
+        std::vector<double> stages_ms;    // each stage's price of one of the replies' passes, by which they leave a prompt its turns (leaves_turns), 0 while unmeasured
         size_t packed = 0, share = 0, limit = 0;
         size_t rotation = 1;   // the replies' passes in rotation, which a pass's price takes its stages' sum over (ServiceRecord::combine)
         double budget_ms = std::numeric_limits<double>::infinity(), gap_ms = 0;
@@ -1401,6 +1402,12 @@ private:
         for (size_t k = 0; k < slots_.size(); ++k)
             if (&slots_[k] != own && slots_[k].live && slots_[k].ran < model_.stage_count() && model_.pass_held(ctx_, k)) return model_.apart_rows(ctx_);
         return 0;
+    }
+    // Whether a prompt's pass in flight still needs a turn at a stage the replies' passes take first.
+    // A held one lets them in between its waves where it is recorded, so there neither it nor a pass that waits behind it does.
+    bool prompt_waits() const {
+        const auto held_at = [&](size_t s) { return holds_beside() && std::any_of(slots_.begin(), slots_.end(), [&](const Slot& o) { return o.live && o.recording && !o.replies && o.ran == s; }); };
+        return std::any_of(slots_.begin(), slots_.end(), [&](const Slot& s) { return s.live && !s.replies && s.ran < model_.stage_count() && !held_at(s.ran); });
     }
     // The slot of the held pass formed last, SIZE_MAX where none is held; those before it are past the first stage or end sooner.
     size_t held_pass() const {

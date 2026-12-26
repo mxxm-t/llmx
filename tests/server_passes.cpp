@@ -934,6 +934,7 @@ struct Sim {
         size_t packed = server::packed_passes(decoders, v.columns, P), packed_share = server::packed_share(decoders, packed), slice_rows = 0;
         // The round's layout once the replies' pass is measured, as the scheduler forms it; the replays' replies take a token a step.
         bool met = true, shared = false, priced = false;
+        std::vector<double> replies_at(S, 0.0);   // each stage's price of a replies' pass
         double replies_ms = 0, turn_ms = 0, chunk_ms = 0, owes = 0;
         const auto first = std::find_if(active.begin(), active.end(), [&](const Req& q) { return !q.job && !q.decoding() && left(q) && !q.cancel; });
         std::vector<uint64_t> reply_ids, prompt_ids;
@@ -969,6 +970,7 @@ struct Sim {
                 priced = true;
                 packed = l.passes;
                 packed_share = server::packed_share(decoders, packed);
+                replies_at = decode(packed_share);
                 slice_rows = l.rows;
                 v.budget_ms = l.budget_ms;
                 owes = l.owes;
@@ -1018,6 +1020,9 @@ struct Sim {
             }
             // Cold, until the replies' pass is priced: on one pass the replies go alone first, and a chunk is one small step.
             const bool cold = overlap && v.tables.size() == S && !priced;
+            const bool chunk_in_flight = std::any_of(slots.begin(), slots.end(), [](const Pass& q) { return q.live && !q.decoders; });
+            const bool more_replies = !chunk_in_flight || server::leaves_turns(replies_at, replying + 1);
+            if (overlap && P > 1 && prompts.empty() && replying >= packed && !more_replies) return;
             const bool replies_pass = (overlap && P > 1 && !ready_now.empty() && (replying < packed || prompts.empty())) || (cold && P == 1 && !ready_now.empty());
             const bool chunk_pass = overlap && P > 1 && !replies_pass;
             // The replies go alone until they have had the time a chunk owes them (Layout::owes).

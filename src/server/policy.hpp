@@ -887,8 +887,12 @@ inline double replies_lap(const std::vector<double>& d, size_t passes) {
     for (double ms : d) own += ms, slowest = std::max(slowest, ms);
     return std::max(own, (double)passes * slowest);
 }
-// Whether `passes` replies' passes leave a chunk a turn at every stage: they go ahead of it there, so together they must not keep the slowest busy, and one pass leaves it the time it spends at the others.
-inline bool leaves_turns(const std::vector<double>& d, size_t passes) { return passes < 2 || replies_lap(d, passes) > (double)passes * *std::max_element(d.begin(), d.end()); }
+// Whether `passes` replies' passes leave a prompt's pass a turn at every stage: they go ahead of it there, so together they must not keep the slowest busy, and one pass leaves it the time it spends at the others.
+// Before any stage has a price they count as equal, where as many passes as stages take every turn.
+inline bool leaves_turns(const std::vector<double>& d, size_t passes) {
+    const double slowest = d.empty() ? 0 : *std::max_element(d.begin(), d.end());
+    return passes < 2 || (slowest > 0 ? replies_lap(d, passes) > (double)passes * slowest : passes < d.size());
+}
 // The best scored layout of `slots` passes on `stages` stages of `layers` layers each, 0 where a chunk holds the stage, whose reply step is within `gap_ms` (docs/SERVER.md, The service rule), the replies priced by their lap where `shared`.
 // `decode(w)` gives each stage's price of w decode rows, `price(n)` a slice of n rows' slowest stage price, or riding, its pass's, 0 while unpriced, `most` the largest slice, `host` each stage's replies' recording.
 template <class Decode, class Price>
@@ -911,7 +915,7 @@ Layout pipeline_layout(size_t decoders, size_t slots, size_t stages, const std::
             if (!whole(s)) fewest = std::min(fewest, s < layers.size() ? layers[s] : size_t(1));
         }
         const double replies = shared ? replies_lap(d, r) : (double)r * own;
-        if ((shared ? replies : own) > gap_ms || (shared && !leaves_turns(d, r))) continue;
+        if ((shared ? replies : own) > gap_ms || !leaves_turns(d, r)) continue;
         const size_t met_at = shared ? c : S;
         const double allowed = infer::stage_wait_ms(gap_ms, 1, replies, met_at);
         for (size_t s = 0; s < d.size(); ++s) {

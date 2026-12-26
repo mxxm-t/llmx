@@ -87,6 +87,8 @@ inline Scheduler::Plan Scheduler::plan(const std::vector<std::shared_ptr<Request
     }
     p.limit = passes_in_flight(passes_, S, p.overlap, p.packed);
     p.share = packed_share(decoders, p.packed);
+    // Where a prompt's pass waits no held one is recorded, so the prices are those without one beside them.
+    p.stages_ms = decode_prices(band, p.share);
     if (p.priced) {
         p.replies_ms = replies_price(band, p.share);
         p.turn_ms = replies_turn(band, p.share, p.packed);
@@ -332,8 +334,11 @@ inline void Scheduler::form_round(std::vector<std::shared_ptr<Request>>& active,
         const bool due = recorders_[0] && !first_stage_held() && prompt_due(replies_since_prompt_, p.packed, flights_live() - std::min(flights_live(), replying), p.limit);
         // Under the reply share the replies go alone after each chunk until they have had their time.
         const bool owed = p.overlap && p.priced && debt_.due(p.turn_ms);
+        // Whether one replies' pass more leaves the prompt passes that wait for a stage their turn there; without a prompt left to read, the last ones in flight still need it.
+        const bool turns = leaves_turns(p.stages_ms, replying + 1) || !prompt_waits();
+        if (!p.overlap && !turns && ready_decoders(active)) return;
         if (p.overlap && passes_ > 1) {
-            rows = replies_first(due, owed, replying, p.packed) && ready_decoders(active) ? Rows::generated : Rows::prompt;
+            rows = replies_first(due, owed, replying, p.packed) && (turns || !holds_beside()) && ready_decoders(active) ? Rows::generated : Rows::prompt;
             if (owed && rows == Rows::prompt && replying) return;
         }
         // Cold, on one pass in flight the replies go alone first, so their pass is measured before a chunk rides it.
@@ -345,8 +350,9 @@ inline void Scheduler::form_round(std::vector<std::shared_ptr<Request>>& active,
         room = join_rows();
         if (held(rows)) return;
         Formed formed = form(k, active, host, rows, p, room, drafts);
-        // A slot no prompt can use goes to the replies, but beside a prompt read whole they wait for their pass in flight, as each pass more takes from their share of the stage (held_passes).
-        const bool wait = p.priced && holds_beside() && replying >= p.packed;
+        // A slot no prompt can use goes to the replies, unless their passes would then keep a chunk in flight from a stage.
+        // Beside a prompt read whole they wait for their pass in flight, as each pass more takes from their share of the stage (held_passes).
+        const bool wait = (p.priced && holds_beside() && replying >= p.packed) || !turns;
         if (formed == Formed::nothing && rows == Rows::prompt && !wait && !held(riding(Rows::generated))) formed = form(k, active, host, rows = riding(Rows::generated), p, room, drafts);
         // The undo may have turned a reply into a prompt that this plan's order does not hold, so the round is planned once more, now without drafts.
         if (formed == Formed::undone) return form_round(active, host, false);

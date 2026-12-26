@@ -6079,3 +6079,27 @@ READ from the code, F32 rows reach these kernels in two ways.
   CALCULATED at 32 rows, splitdirect would save at most 3 x 21.8 us in the stages and 5 x 3.7 us in the corrections, under 0.1 ms a drafted pass, where a plain pass takes about 37 ms (26.7 tok/s on ten MI50s): no tok/s run can show it.
 
 Another try on the F32 rows pays if a model that llmx serves by default keeps F32 rows for these kernels.
+
+## How many graph runs a ROCm device keeps (2026-12-23, kept at 64, issue 2105)
+
+The question: `serve` builds a graph exec about once in 21 runs on Qwen3-0.6B, so would keeping more than `kRuns` (64) execs make it faster?
+It would not: with 256 kept, the builds fall by 62% and the tok/s stay where they are, so the bound stays.
+
+Measured on one MI50 under ROCm, 1d8771f2d2 with a count of the runs and the bound taken from the environment, `serve` with its defaults and `tools/server_load.py` at 1, 4 and 8 users: 24 requests a level of 64 to 1024 prompt tokens and 128-token replies, greedy, each level twice.
+One server a row, started in the order of the table, so the arms were not turned.
+Reply tok/s are all users together, the mean of the two rounds; the seconds are the six rounds' sum without the warm-up, which the counts include.
+
+| Model | Kept | Runs | Found | Built | Evicted | Build ms | Seconds | 1 user | 4 users | 8 users |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Qwen3-0.6B Q8_0 | 64 | 44160 | 38978 | 2116 | 2052 | 830 | 33.8 | 365.9 | 671.3 | 779.4 |
+| Qwen3-0.6B Q8_0 | 128 | 44225 | 39791 | 1857 | 1729 | 746 | 33.9 | 365.7 | 671.7 | 770.3 |
+| Qwen3-0.6B Q8_0 | 256 | 44200 | 42346 | 796 | 540 | 321 | 33.7 | 367.9 | 674.8 | 776.0 |
+| Qwen3.5-9B Q4_K_M | 64 | 56108 | 54123 | 897 | 833 | 318 | 249.9 | 60.9 | 82.4 | 82.6 |
+| Qwen3.5-9B Q4_K_M | 128 | 56097 | 54363 | 798 | 670 | 346 | 250.4 | 60.9 | 82.0 | 82.5 |
+| Qwen3.5-9B Q4_K_M | 256 | 56536 | 55468 | 507 | 251 | 189 | 250.0 | 60.9 | 82.1 | 82.9 |
+
+- The runs neither found nor built were seen for the first time or not admitted by a full cache, and launched without an exec.
+- Building takes 2.5% of the time on the 0.6B and 0.1% on the 9B (calculated, an upper bound, since the build time includes the warm-up's).
+- 256 kept save 0.5 s of building on the 0.6B, but the six rounds end only 0.1 s sooner, and two rounds of one level differ by up to 1.4%.
+- The evictions come from more than 64 different runs coming back: with 256 kept they fall from 2052 to 540.
+- 256 execs would hold 512 MiB of device memory in place of 128 (calculated, 2 MiB an exec).

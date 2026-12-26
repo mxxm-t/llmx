@@ -13,7 +13,10 @@ The records, each change's block as it landed or was measured and each landing s
 | Kernel plan, F1 to F12 (`docs/src/backends-kernel_plan.md`) | Done; the plan's follow-up issues are open (Kernel plan: follow-ups, below) |
 | Free host memory on macOS (issue 2372) | Done: `core::system_memory_available()` reads the page counts, so a cache and the experts' tier are fitted there as on Linux; CTest `host-memory` and the suite's `cli` hold it in the hosted macOS job. |
 | `dead_code.py --linked` names the file that defines a `constexpr` function (issue 1399) | Done: `source_of` takes a definition, not a call in an initializer list, so the two listed Vulkan build id findings go; the suite's `dead-code` self-test holds it. |
-| Starts of `--cpu-moe --expert-cache` that end with "size overflows" (issue 2878) | Repaired: `AllocationUnits::probe` holds the small unit to the large one, and a size refusal names its operands; `placement` holds it on hosted runners. Left: starts on four MI50s with the repaired program |
+| Questions beside slow replies (issues 2255 and 2699) | Done: `service_layout` gives a waiting question its slice in every round the replies' gap allows, and a price already ruled out is not learned; `server-passes`, `server-passes-cpu` and `server-resume` hold it |
+| Chats past `--disk-cache-max-age` in host memory (issue 2671) | Done: they are not written again, rank as ones whose going loses nothing, and no request waits for them; `server-resume` holds it |
+| Vulkan buffers dropped while the host is out of memory (PR 2578) | Done: a dropped buffer has its place among the held ones from the start; `vulkan-lifetime` holds it on Mesa's software device in the hosted Vulkan job |
+| Starts of `--cpu-moe --expert-cache` that end with "size overflows" (issue 2878) | Repaired: `AllocationUnits::probe` holds the small unit to the large one, and a size refusal names its operands; `placement` holds it on hosted runners, and 8 of 8 starts of DeepSeek-V4.1-Flash on four MI50s pass placement, where main failed 3 of 4 |
 | Vulkan device tests on Windows and over three cards (issues 2845, 2846, 2847, 2859, 2875) | Done, tests only: `vulkan-quantization`, `vulkan-sum` and `vulkan-lifetime --queue` pass twice on two R9700s under Windows (2026-12-25), and `vulkan-lifetime --queue` passes over two, three and four MI50s, where its check of a failed second exchange takes three cards; both run by hand, since no hosted job has a device |
 | A refused Vulkan tagged route says why (issue 1186) | Done: one note names the device and each capability it lacks, on the dma-buf route too; `vulkan-sum` holds it, passed by hand on two MI50s, since no hosted runner has a device. |
 | A start whose warm-up meets a late tensor group sum (issue 2351) | Done: `llmx serve --tensor-width` runs the warm-up again on a group joined anew, and after a second give-up on the slow path. `server-passes-cpu`, `gpu-core`, `backend-rocm` and `backend-vulkan` plant it; greedy text of Qwen3-0.6B Q8_0 equals main's on the CPU, one MI50 and two at width 2. Landed with land-20261225 |
@@ -171,20 +174,12 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
 
-### What the disk cache's age limit leaves in memory (issue 2671, branch fix/aged-copy-rewrite)
-
-- **Goal:** a chat unused past `--disk-cache-max-age` costs a running server nothing: no write, no wait, no room a newer chat needs.
-- **Done:** a copy past the limit was written with its old last use, deleted by the next sweep and written again, about 300 times in one slow-disk run of `server-resume-cache`; a device donor under `--disk-cache-keep` was written again once per limit, since its write took the time of the write as its last use. `DiskTier::write_next` writes nothing past the limit, a donor's write carries the donor's own last use, `Cache::rank` puts what is past the limit in class 0 on the devices and in host memory, `write_ahead` leaves it out of the unwritten bytes, and no request waits for its write. A stop names what it leaves for that reason.
-- **Tests:** `server-resume-cache`, the age limit and memory past the age limit (`docs/TESTS.md`).
-- **Left:** the landing gates of a server change.
-- **Gotchas:** it stands on the branch fix/disk-wait-tests, whose waits its tests use.
-
 ### Prompt attention keeps an unseen inf or NaN out of a row (2026-12-24, on the landing stack train/20261225 as one change with PR 2291, issue 2266, PR 2280)
 
 - **Goal:** a row of a prompt gives the same result whatever tokens after it, or before its window, the cache holds in its block, on ROCm, CUDA and Vulkan.
 - **Done:** on ROCm and CUDA the shared tile template (128 and 256 wide, f16 and f32 caches), the gfx906 assembly tile and both relative tiles, and the matrix tile of `--numerics relaxed` (`llmx_attention_tile_mma`); on Vulkan `attention_tile` and `attention_tile_lanes` in every build and the relative tile; tests on all of them.
 - **Measured:** backend-rocm and backend-vulkan, each whole on one MI50, pass, and backend-cuda on one RTX 3090 has no failure that main lacks; speeds are in docs/DEVICE-TUNING.md (Prompt attention for calls of few rows).
-- **Left:** backend-rocm's `tiles` on an R9700 at this head, whose second run differs from the one that passed there (e48fa49a7), and the landing gates; Vulkan's matrix tile of `--numerics relaxed` keeps main's code, since the repair tried there gave NaN for every prompt on an R9700 under Windows (issue 2416).
+- **Left:** backend-rocm's `tiles` on an R9700 at this head, whose second run differs from the one that passed there (e48fa49a7); Vulkan's matrix tile of `--numerics relaxed` keeps main's code, since the repair tried there gave NaN for every prompt on an R9700 under Windows (issue 2416).
 - **Gotchas:** the keys never leaked, since a masked score is set to -inf by selection; the shared tile and ROCm's matrix tile run main's loop and only a block, or a wave, whose outputs hold an inf or NaN (the matrix tile: a NaN) runs again, with an inf or NaN of a token after some rows held out and added to the rows that see it, since a test in the loop cost 1 to 8% on the matrix tile and 5% on an MI50's shared tile, while the gfx906 assembly skips its token and adds the zeros of finite ones where a sum is exactly -0, the relative tiles and Vulkan's tiles skip every unseen token; a tile of finite values still adds main's 0 * x, which can turn a sum of exactly -0 into +0 and changes no other bit, so an inf after a row can still change the sign of a zero in it; a check with a weight of 0 alone would also excuse a seen token whose weight underflows.
 
 ### Prompt attention for calls of few rows (2026-12-24, one change with PR 2280, issue 2256, PR 2291)
@@ -192,14 +187,8 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Goal:** a short new turn behind a long chat uses the whole card.
 - **Done:** `llmx_attention_tile_h_few` on gfx9 and gfx12 and `llmx_attention_tile_h_mid` on gfx12, picked in the kernel plan by the call's blocks a compute unit; bits equal to the full tile's from 33 to 98 rows; on one R9700 (ROCm, f16) Qwen3-8B Q8_0 reads a turn of 16 tokens after 16000 at 110.5 -> 244.4 tok/s, one of 192 at 872.1 -> 984.7 and a 16080-token prompt at 1848.2 -> 1898.8, its reply at 52.6 -> 52.5 (docs/DEVICE-TUNING.md, Prompt attention for calls of few rows).
 - **Measured:** on one MI50 at f16 Qwen3-8B Q8_0 reads 16 new tokens after 16000 at 68.0 -> 83.5 tok/s and 40 after 2000 at 321.1 -> 338.7, and 256 tokens with no history at 879.0 -> 877.8; its reply after 16080 is 33.56 -> 33.60 and that of Qwen3.6-35B-A3B Q4_K_M after 2005 is 114.2 -> 113.4, with equal ids.
-- **Left:** a control run that tells code placement from spread in the mixture model's reply; on an R9700 `tiles` at this head and the short turns under `--numerics relaxed`; the landing gates.
+- **Left:** a control run that tells code placement from spread in the mixture model's reply; on an R9700 `tiles` at this head and the short turns under `--numerics relaxed`.
 - **Gotchas:** the limits count units as the runtime reports them, 32 on an R9700; a change of the block shape is timed at the 2048 rows of a full pass too; of gfx9 only the MI50 is measured, so gfx90a and gfx942 take its limit with equal bits and a time nobody read.
-
-### A dropped Vulkan buffer never goes while work still uses it (2026-12-25, branch evict26/vk-bury on train/20261225)
-
-**Goal:** `Device::bury` freed a dropped buffer at once when its list could not grow for want of host memory, though queued work still named the buffer.
-**Done:** each buffer makes its place in the list as it is made, so a drop takes no host memory (`docs/src/backends-vulkan.md`, Dropped buffers). `vulkan-lifetime`'s `queue_case=9` drops 64 buffers under open work, each with the next host allocation set to fail; it intercepts the transfers, so a fault there reaches no driver.
-**Left:** nothing. No report of the fault from a user is known.
 
 ### Expert places while replies run (2026-12-24, landed with land-20261225, PR 2474)
 
@@ -268,14 +257,14 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 - **Goal:** a request that needs the room of a history not yet on disk waits neither longer than computing that history again takes nor for a disk that stands still.
 - **Done:** `Cache::waits_for_room` works its end out anew each round through `room_wait_ms` and `standstill_ms` (step 8 of [CACHE-PLAN](CACHE-PLAN.md)): within the cost of the rows the next turn would compute again, a write is waited for until nothing has reached the disk for the longest of 5 s, a tenth of that cost and four chunks at the measured rate, a last flush 1.5 times its bytes, all from the store's last move. `cache-scenario` has the cheap history, the write and the flush that stand still, and flushes of 6 s that lose nothing; `disk-store` holds that a file's flush that ended counts as a move before its directory's.
-- **Left:** the gates, a timing of the waiting request's first token and of the history's next turn, and the hosted run. Lands after PR 2563, on which it stands, and PR 2511, whose tests give their waits `DiskOptions::wait` and then take `DiskRoot::wait_long`.
+- **Left:** a timing of the waiting request's first token and of the history's next turn. PR 2511's tests give their waits `DiskOptions::wait` and then take `DiskRoot::wait_long`.
 - **Gotchas:** a tiny model's history costs milliseconds, so a test that needs the wait gives `DiskOptions::wait` and `recompute_row_ms` together (`DiskRoot::wait_long`).
 
 ### Reply rows place their twin in 32 bits (2026-12-25, branch perf/reply-lane-reads on main e0b9b4593, issue 2543)
 
 - **Goal:** the int8 replies of several users decode faster on gfx906: the row builds of `k_rows` spend fewer instructions a block, with the same bits.
 - **Done:** the cause, the change and the compiled counts ([device tuning](DEVICE-TUNING.md), Reply rows' twin addresses); every build takes the shortest place but where that costs its type a wave at its columns (`twin_place`), so 359 builds change, all with a shorter block loop and none with fewer waves (read); `rocm-isa` holds the Q4_K and MXFP4 builds to the loads and 27 others to their waves; the host refuses a call whose twin passes 4 GiB (`twin_span`).
-- **Left:** the card: `call` in every build against the rule, which goes if `call` is not slower; bits, the kernels at 1 to 16 columns, Q3_K at 1024 inputs (one block step) and Q6_K, where `call` costs a wave, then serving 1, 2, 4 and 8 users on Qwen3.6-35B-A3B Q4_K_M; the CTests and suites of the head that lands; the two arms not taken yet.
+- **Left:** `call` in every build against the rule, by the figures of the landing record ([STATUS-2026-12](STATUS-2026-12.md)); the two arms not taken yet.
 - **Gotchas:** only the gfx906 dot module changes. Q8_0 runs none of these builds, so its serving is a control.
 
 ### A landed wave's words in device memory (perf/expert-pull-near, issue 2453)
@@ -610,92 +599,6 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Done:** F1 to F12 landed; their blocks are the records headed Kernel plan in [STATUS-2026-12](STATUS-2026-12.md), F10 step 4 was decided as no row (issue 1343), and F11 is the plan's description in that page.
 - **Left:** issue 1519, `llmx_hc_entry_row` takes a row (since PR 1681 its check reads the shape line); issues 1184 and 1745, a fusion or a fold set by what ran before (PR 1746 for 1184); issue 1423, `rows_staged:3` to `rows_staged:5` without a model caller; issue 1494, the attention tile's row counts in `shapes.glsl`; issue 1329, the gfx942 spill.
 - **Gotchas:** a build of the generic body at another block count is the op's own blocking and no row; a row is chosen from what is constant for the loaded model on the device, never from what ran before.
-
-### A question beside slow replies (issue 2255, branch readrate13/first-word-land)
-
-- **Goal:** a new question gets its first token soon beside running replies, whose speed outranks a gain of less than a second in that first token.
-- **Done:** `service_layout` in `src/server/policy.hpp` is the one rule of the round for the scheduler and the replay of `server-passes`: a reply's step beside a question lasts the objective's gap or twice the replies' shortest lap, whichever is longer, so a question reads in every round however slow the replies are. Where twice the lap is the longer, the objective's layout stands while it costs the waiting prompts less than `kFirstWordMs`, 1 s; the share once chosen holds until the replies or the waiting prompts are others (`ShareHold`).
-  On main, replies whose pass outlasts the gap left a question unread but for one chunk each 10 s.
-  The slice search, `chunk_plan`, `chunk_budget` and `share_holds` are gone.
-  Where even the smallest slice stretches a step past the gap, the replies go alone after each chunk until they have had what keeps the gap on average (`Layout::owes`, `ReplyDebt`), on one pass in flight as on a split, and a stage on the processor is priced as it runs, a chunk whole.
-  Without that a reply beside a processor's stage kept 15% of its rate (below).
-  A short newcomer beside a long prompt rides the replies' passes from its first measured step on, where that step fits the step gap's cap at the most it can cost (`QuickPrice::most`), and one with rows in flight that could ride next waits for them to land rather than take more chunks' turns.
-  Before that it could be sent to the chunks' turns, 16 rows at a time, whichever pass retired first: six passes for 85 rows in 77 of 120 runs of `short_newcomer`, and up to four replies' passes between two of them.
-  `server-passes`, `server-passes-cpu` and `server-resume` hold it (docs/TESTS.md).
-- **Measured, the case of the issue** (Qwen3.8-27B Q8_0, f16, ROCm, one MI50 and the processor with 4 threads, `--layer-shares 3,1`, one reply, a question of 512 tokens; `llmx serve`, main at bbef1d333 against the change at e0d9a3900, whose code is this one's; order main, change, change, main; prompt speeds are the prompt's tokens over the time to the first word, calculated, so they hold the queue and the first decode):
-
-  | | main | change |
-  |---|---|---|
-  | first word of the question | none within 220 s, twice | 105.6 and 108.8 s |
-  | the question's prompt tokens / time to first word | < 2.33 tok/s | 4.8 and 4.7 tok/s |
-  | the reply before the question | 2.84 and 2.84 tok/s | 2.73 and 2.98 tok/s |
-  | the reply beside it | 2.25 and 2.51 tok/s | 1.51 and 1.41 tok/s |
-  | the reply's longest gap beside it | 4.54 and 3.94 s | 3.75 and 3.92 s |
-
-  The reply's lower speed is the price of the question being read at all.
-  On the processor alone the question pays instead: Qwen3-0.6B Q8_0 beside 3 replies has its first word at 9.6 -> 15.5 s, each reply at 3.5 -> 4.7 tok/s (the last table of this block).
-  Before the replies were owed time (6cb19d313) the first word came at 72.4 and 83.5 s with the reply at 0.44 and 0.38 tok/s: a slice of 16 rows, priced right at 1966 ms and measured at 1948, in each of 60 rounds the rule knew to be past its 737 ms gap.
-- **Measured, the same file whole on two MI50s** (`--layer-shares 1,1`, the same builds and order, both runs of each): level with main, whose layout the replies' lap of 46 ms keeps.
-
-  | question beside | first word s, main | change | prompt tokens / time to first word, tok/s, main | change | each reply tok/s, main | change | longest gap s, main | change |
-  |---|---|---|---|---|---|---|---|---|
-  | 256 tokens, 1 reply | 0.94, 1.00 | 0.99, 0.93 | 272, 256 | 259, 275 | 9.6, 6.0 | 6.1, 9.7 | 0.29, 0.73 | 0.73, 0.29 |
-  | 2048 tokens, 1 reply | 5.49, 5.42 | 5.49, 5.42 | 373, 378 | 373, 378 | 5.1, 4.8 | 5.1, 4.8 | 0.77, 0.76 | 0.76, 0.76 |
-  | 7000 tokens, 1 reply | 18.64, 17.99 | 18.87, 18.27 | 376, 389 | 371, 383 | 4.3, 3.9 | 4.2, 3.9 | 1.04, 1.05 | 1.04, 1.04 |
-  | 2048 tokens, 3 replies | 6.80, 7.05 | 6.80, 6.82 | 301, 290 | 301, 300 | 5.0, 5.8 | 5.1, 5.1 | 0.98, 0.97 | 0.96, 0.97 |
-
-  The 256-token cell falls into one of two courses on both builds, once each.
-  Without a question each reply runs at 22.8 to 23.0 tok/s alone and 21.4 to 21.9 beside two others on both, but for one window of 10 s at 18.4 on main.
-  An earlier build (834f72e2a) was level with main 4ebd2e063 beside three replies at 256 tokens too: first word 1.00 and 0.89 s against 0.94 and 1.01.
-- **Measured** (main 4ebd2e063 against this change at 6cb19d313, `llmx serve`; texts equal on the cards, not compared on the processor; main's later commits touch no server code):
-
-  | model, dtype, device, layout | beside | first word s | each reply tok/s |
-  |---|---|---|---|
-  | Qwen3-0.6B Q8_0, f16, one MI50, ROCm | 1 reply, 2048 tokens | 0.43 -> 0.43 | 375.1 -> 374.5 |
-  | the same | 4 replies | 0.43 -> 0.43 | 260.1 -> 260.1 |
-  | Qwen3.5-0.8B Q4_K_M, one MI50, ROCm | 1 reply | 0.49 -> 0.49 | 300.2 -> 306.2 |
-  | the same | 4 replies | 0.49 -> 0.49 | 185.2 -> 185.8 |
-  | Qwen3-0.6B Q8_0, f16, two MI50s, ROCm, layer split | 1 reply | 0.24 -> 0.23 | 311.1 -> 308.2 |
-  | the same | 4 replies | 0.20 -> 0.19 | 301.3 -> 301.8 |
-  | Qwen3-0.6B Q8_0, f16, processor, 2 threads | 1 reply, 512 tokens | 11.7 -> 11.4 | - |
-  | the same | 3 replies of 7 to 13 tok/s alone | 9.6 -> 15.5 | 3.5 -> 4.7 |
-
-  The last row is the price of the rule: on one device, replies of about 8 to 16 tokens a second had less than their half on main, and now have it at the cost of the question's first word.
-- **Gates:** CTest and the suite are green at e0d9a3900 (ROCm build on the build server), and so is the `server` component on an MI50, whose ids and the processor's equal main's; `server-resume`, `server-passes` and `server-passes-cpu` are green on this code and red with a planted fault or without the change.
-- **Left:** the hosted run.
-  Issues of their own: a processor stage on its own thread, which would let a reply in between its layer groups (2475), and `pipeline_layout`'s score, which counts the chunk passes twice on a split (2476).
-  On four MI50s with experts in host memory (`cut20` of DeepSeek-V4.1-Flash, three replies) the change keeps main's layout, since twice the replies' lap is within the objective's gap: a 2048-token question's first word at 51 and 52 s on main, 51 and 54 s with it, each reply 6.5 to 7.0 tok/s on both.
-- **Gotchas:** on a layer split a reply with a lap well below 62.5 ms has only the objective's floor beside a question, by calculation 23% of its own rate where a chunk's fixed cost is high (issue 2262).
-
-### A price that a measured slice already rules out (issue 2699, branch readrate31/quick on readrate13/first-word-land)
-
-- **Goal:** a reply beside a question is not held for a pass that only learns a price.
-- **Done:** the quick rule lets a prompt of unknown price ride the replies' pass only while the largest slice measured below its rows fits the step gap's cap with that pass (`QuickPrice::rides`), for the scheduler and the replay of `server-passes`; `server-passes-cpu` holds it.
-- **Measured before the change** (Qwen3.8-27B Q8_0, f16, ROCm, one MI50 and the processor, `--layer-shares 3,1`, one reply, a question of 512 tokens): the reply's longest gap, 3.71 and 3.66 s with issue 2255's change and 3.74 s on main 4ebd2e063, is one pass of the reply and 32 rows, 244 ms on the card and 3466 ms on the processor, where the first 16 rows had taken 1.8 s.
-- **Measured with the change** (the same cell, `llmx serve`, issue 2255's change at e0d9a3900 against this one on it at eb5e77bab, order before, change, change, before; prompt speeds calculated from the first word):
-
-  | | before | change |
-  |---|---|---|
-  | the reply's longest gap beside the question | 4.12 and 3.65 s | 2.43 and 2.23 s |
-  | first word of the question | 116.1 and 104.6 s | 113.6 and 109.7 s |
-  | the question's prompt | 4.4 and 4.9 tok/s | 4.5 and 4.7 tok/s |
-  | the reply before the question | 2.76 and 3.18 tok/s | 2.91 and 3.09 tok/s |
-  | the reply beside it | 1.34 and 1.58 tok/s | 1.56 and 1.58 tok/s |
-
-  The change's runs form no pass of the reply and prompt rows together (`rule_mixed` 1 before, none after).
-- **Measured on two MI50s without the processor** (the same file, builds and order, `--layer-shares 1,1`): no difference beyond the runs' spread, since the two runs of the build before the change differ by up to 19% in the first word.
-
-  | question beside | first word s, before | change | each reply tok/s beside it, before | change | longest gap s, before | change |
-  |---|---|---|---|---|---|---|
-  | 256 tokens, 1 reply | 0.95, 0.96 | 1.03, 1.00 | 9.5, 9.4 | 5.8, 10.0 | 0.28, 0.28 | 0.75, 0.29 |
-  | 2048 tokens, 1 reply | 6.82, 7.05 | 7.16, 7.27 | 7.8, 7.9 | 8.1, 8.3 | 0.32, 0.32 | 0.32, 0.32 |
-  | 7000 tokens, 1 reply | 20.35, 24.27 | 22.40, 24.85 | 5.5, 6.9 | 6.3, 7.3 | 0.53, 1.01 | 1.07, 1.07 |
-  | 2048 tokens, 3 replies | 7.18, 7.91 | 8.09, 8.10 | 5.5, 5.7 | 6.3, 6.1 | 0.94, 0.90 | 0.76, 0.84 |
-
-  On the mean of two runs the first word is 4 to 7% later with the change and, but for the 256-token cell, the replies beside it 4 to 11% faster; the first of the four runs was the fastest without a question too (three replies at 20.3 to 21.7 tok/s against 18.4 to 21.4).
-  The 256-token cell has the two courses issue 2255's table shows on main too, 0.28 and 0.75 s.
-- **Left:** CTest and the suite; the hosted run. The chunk that holds the processor's stage whole is issue 2475.
-- **Gotchas:** a first measure that a cold start made slow keeps a prompt from riding until its chunks have measured the slice again.
 
 ### Scoped correctness coverage and remaining HF work
 

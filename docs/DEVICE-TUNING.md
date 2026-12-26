@@ -5710,4 +5710,16 @@ Read from compiled code (AMD clang 22, gfx906 dot module, main e0b9b4593); no ca
 | `llmx_mxfp4_routed8_g4` | 264 -> 237 | 2770 -> 2718 | 80 -> 77 | 18 -> 12 |
 | `llmx_mxfp4_routed8_g8` | 401 -> 341 | 5377 -> 5258 | 84 -> 82 | 29 -> 21 |
 
+`call` in every build loses to the rule on one MI50, so the rule stays (measured, kernel time of a pass, three runs an arm in turned order, limit 1% set before the runs):
+
+| Model, type, rows | main, us | the rule, us | `call`, us | `call` against the rule |
+|---|---:|---:|---:|---:|
+| Qwen3-0.6B Q3_K_M, f16, 4 | 7067 | 7057 | 7153 | +1.4% |
+| Qwen3-0.6B Q3_K_M, f16, 8 | 10758 | 10452 | 10453 | 0.0% |
+| Qwen3-0.6B Q3_K_M, int8, 8 | 8330 | 8261 | 8831 | +6.9% |
+| Qwen3.6-35B-A3B Q4_K_M, f16, 4 | 21473 | 20893 | 20965 | +0.3% |
+| Qwen3.6-35B-A3B Q4_K_M, int8, 8 | 24164 | 24048 | 24384 | +1.4% |
+
+In `serve` on Qwen3.6-35B-A3B Q4_K_M at int8, 1, 2, 4 and 8 users reply at 134.3, 185.5, 213.9 and 247.0 tok/s on main, 133.2, 188.1, 220.2 and 250.6 with the rule, and 134.5, 187.7, 219.8 and 243.0 with `call`.
+
 Not taken yet, each read only: a sub-block's scale and min without a branch (`k45_scale_min`) removes the 17 branches of the Q4_K and Q5_K block loops, and a second run's distance as a constant on the pointer takes the tile copies' loop at 8 columns from 535 to 490.

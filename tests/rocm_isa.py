@@ -670,6 +670,34 @@ def ahead_finding(dis, ahead=MERGE_AHEAD):
     return None if most >= ahead else "at most %d global loads in flight in a loop, want %d" % (most, ahead)
 
 
+def block_rows_finding(dis, outs=12, most=8):
+    """None when the staged rows hold a weight loop for each row count of a block up to `most`, each with that many products an output and every load off a scalar base and ahead of the first wait, else what is wrong."""
+    rows = [(int(m.group(2), 16), m.group(1).strip()) for m in (INS.search(l) for l in dis.splitlines()) if m]
+    at = {a: i for i, (a, _) in enumerate(rows)}
+    held, wrong = set(), []
+    for i, (addr, text) in enumerate(rows):
+        op, _, rest = text.partition(" ")
+        if not op.startswith("s_cbranch"):
+            continue
+        n = int(rest.split()[0])
+        to = at.get(addr + 4 + 4 * (n - 65536 * (n >= 32768)))
+        if to is None or to > i:
+            continue
+        body = [t for _, t in rows[to:i + 1]]
+        weights, inputs = (sum(t.startswith(k) for t in body) for k in (("global_load_ushort", "global_load_short"), "global_load_dword "))
+        if not weights:
+            continue
+        products = sum(t.startswith(("v_fma_f32", "v_fmac_f32", "v_mac_f32")) for t in body)
+        moving = sum(t.startswith("global_load") and not re.search(r", s\[\d+:\d+\]", t) for t in body)
+        waits = [t.startswith("s_waitcnt") for t in body]
+        late = sum(t.startswith("global_load") for t in body[waits.index(True) if any(waits) else 0:])
+        if weights != outs or products != outs * inputs or moving or late:
+            wrong.append("a loop of %d weights, %d inputs and %d products with %d loads off a vector address and %d behind a wait" % (weights, inputs, products, moving, late))
+        held.add(inputs)
+    missing = sorted(set(range(1, most + 1)) - held)
+    return "; ".join(wrong + ["no loop for %s rows" % ", ".join(map(str, missing))] * bool(missing)) or None
+
+
 def regs(text):
     """The vector and scalar registers a text names, each as its kind and number."""
     return {(k, i) for k, one, lo, hi in REG.findall(text) for i in (range(int(lo), int(hi) + 1) if lo else [int(one)])}
@@ -880,6 +908,16 @@ def planted():
     one = ["global_load_dword v1, v[2:3], off", "s_waitcnt vmcnt(0)", "v_fmac_f32_e32 v4, v1, v5"]
     four = ["global_load_dword v%d, v[2:3], off offset:%d" % (10 + j, 1032 * j) for j in range(4)] + ["s_waitcnt vmcnt(3)", "v_fmac_f32_e32 v4, v10, v5", "s_waitcnt vmcnt(0)"]
     four12 = [t.replace("dword", "b32") for t in four[:4]] + ["s_wait_loadcnt 0x3", "v_fmac_f32_e32 v4, v10, v5", "s_wait_loadcnt 0x0"]
+    def block(r, load="v1, s[%d:%d]", drop=0):
+        return ["global_load_ushort v2, " + load % (2 * o, 2 * o + 1) for o in range(12)] + ["global_load_dword v3, " + load % (2 * x, 2 * x + 1) for x in range(r)] + ["s_waitcnt vmcnt(0)"] + ["v_fmac_f32_e32 v4, v2, v3"] * (12 * r - drop)
+    def blocks(*bodies):
+        # The loops one after another, each at an address of its own.
+        return "".join(re.sub(r"// *([0-9A-Fa-f]+):", lambda m: "// %012X:" % (int(m.group(1), 16) + 0x2000 * i), loop(*b)) for i, b in enumerate(bodies))
+    every = [block(r) for r in range(1, 9)]
+    for name, text, fails in (("block rows", blocks(*every), False), ("block rows without 3", blocks(*every[:2], *every[3:]), True), ("block rows full alone", blocks(every[7]), True),
+                              ("block rows off a vector", blocks(*every[:5], block(6, "v[%d:%d], off"), *every[6:]), True), ("block rows short a product", blocks(*every[:7], block(8, drop=1)), True), ("block rows behind a wait", blocks(*every[:3], ["s_waitcnt vmcnt(0)"] + block(4), *every[4:]), True), ("block rows no wait", blocks(*every[:7], [t for t in block(8) if "waitcnt" not in t]), True), ("block rows no loop", "", True)):
+        if (block_rows_finding(text) is not None) != fails:
+            bad.append(name)
     ahead = {"ahead one": (loop(*one), True), "ahead four": (loop(*four), False), "ahead four gfx12": (loop(*four12), False),
              "ahead waited each": (loop(*[x for t in four12[:4] for x in (t, "s_wait_loadcnt 0x0")]), True), "ahead combined waits": (loop(*[x for t in four12[:4] for x in (t, "s_wait_loadcnt_dscnt 0x0")]), True),
              "ahead combined wait": (loop(*four12[:4], "s_wait_loadcnt_dscnt 0x300", "v_fmac_f32_e32 v4, v10, v5"), False),
@@ -1650,6 +1688,8 @@ def main():
                 fails += 1
         # The cache instructions read here are gfx906's.
         shared = [(SHARED, lambda d, s, n: shared_finding(d), "waits about the q slots and the counter")] if t == "gfx906" else []
+        # The staged BF16 rows are built for gfx906 alone (kernels/f32.gpu, rows12).
+        blocks = [("llmx_matmul_rows_staged_bf16", lambda d, s, n: block_rows_finding(d), "a loop for each count of rows, its loads off scalar bases and in flight together")] if t == "gfx906" else []
         early = [(EARLY, lambda d, s, n: early_finding(d), "code prefetch before the first vector load")]
         merge = [(MERGE, lambda d, s, n: ahead_finding(d), "%d split values read in flight" % MERGE_AHEAD)]
         split_spill = [("llmx_delta_step_split", lambda d, s, n: spill_finding(notes, "llmx_delta_step_split"), "no scratch and no spill")]
@@ -1659,7 +1699,7 @@ def main():
         # A target of 32-lane waves builds picks of up to 16 keys a lane, far past the lines its prefetch reads.
         route_caps = [(k, ROUTE_SCORED_CAP if k == ROUTE_SCORED else ROUTE_CAP) for k in ROUTE_STEPS if t in HELD_TARGETS]
         route_size = [(k, (lambda d, s, n, cap=cap: None if n <= cap else "%d bytes, past the prefetch's %d" % (n, cap)), "code inside the prefetch's cap") for k, cap in route_caps]
-        for kernel, check, good in prefetching + route_size + early + merge + split_spill + shared_spill + step_spill + row + [(SHARES, lambda d, s, n: flush_finding(d), "%d flushes read back" % FLUSHES)] + shared:
+        for kernel, check, good in prefetching + route_size + early + merge + split_spill + shared_spill + step_spill + row + [(SHARES, lambda d, s, n: flush_finding(d), "%d flushes read back" % FLUSHES)] + shared + blocks:
             fails += read_kernel(tool, co, sym, t, kernel, check, good)
         # The int16 modules: the dot module is built for gfx906 alone, and a build that lists gfx906 must hold it.
         for file in TILE_BUNDLES:

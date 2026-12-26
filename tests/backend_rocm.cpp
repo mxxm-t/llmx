@@ -2293,13 +2293,40 @@ void staged_rows_bits(Backend& g) {
             launches += l.count("llmx_matmul_rows_staged_bf16");
         }
     }
-    // The F32 scalar tile ends in eight live outputs. Include a partial row block and the first row count it takes.
+    // Every count of rows in the last row block, with a last output block of one and of twelve, against the one-row products; rows past the call keep what they held.
+    for (const size_t nout : {size_t(37), size_t(48)}) {
+        constexpr size_t width = 2304, most = 65, room = 72;
+        const std::vector<float> wv = row_classes::values(width * nout, uint32_t(102 + nout)), xv = row_classes::values(width * most, 103), initial = row_classes::values(nout * room, 104);
+        std::vector<uint8_t> raw(wv.size() * 2);
+        for (size_t i = 0; i < wv.size(); ++i) std::memcpy(raw.data() + 2 * i, reinterpret_cast<const char*>(&wv[i]) + 2, 2);
+        auto wb = g.adopt(raw.data(), raw.size()), xb = g.adopt(xv.data(), xv.size() * 4), yb = g.alloc(nout * room * 4), rb = g.alloc(nout * most * 4);
+        const WeightView wt{quant::GGML_TYPE_BF16, {wb.get(), 0}};
+        for (size_t r = 0; r < most; ++r) g.matmul(wt, {xb.get(), r * width}, {rb.get(), r * nout}, width, nout, 1, {}, Dtype::f32);
+        const std::vector<float> one = read(g, *rb, nout * most);
+        for (size_t n = 1; n <= most; n == 17 ? n = 57 : ++n)
+            for (const bool add : {false, true}) {
+                std::vector<float> want = initial;
+                for (size_t i = 0; i < nout * n; ++i) want[i] = add ? initial[i] + one[i] : one[i];
+                g.write(*yb, 0, initial.data(), initial.size() * 4);
+                gpu_take_launches(g);
+                if (add) g.matmul_add(wt, {xb.get(), 0}, {yb.get(), 0}, width, nout, n, {}, Dtype::f32);
+                else g.matmul(wt, {xb.get(), 0}, {yb.get(), 0}, width, nout, n, {}, Dtype::f32);
+                const auto l = gpu_take_launches(g);
+                const std::string what = "a BF16 exact product of " + std::to_string(n) + " rows by " + std::to_string(nout) + " outputs" + (add ? ", added" : "");
+                require(l.count("llmx_matmul_rows_staged_bf16") == size_t(built && n > 1 && !profile.exact_on_columns(n)), what + " takes the expected kernel");
+                const std::vector<float> got = read(g, *yb, want.size());
+                require(std::memcmp(got.data(), want.data(), want.size() * 4) == 0, what + " is its one-row products' bits and leaves the rows past them");
+                ++cases;
+                launches += l.count("llmx_matmul_rows_staged_bf16");
+            }
+    }
+    // The F32 scalar tile ends in eight live outputs. The counts from the first it takes leave 1 to 7 rows in the last block, and 128 fills it.
     {
         constexpr size_t width = 2560, outputs = 512, limit = 128;
         const auto weights = row_classes::values(width * outputs, 99), inputs = row_classes::values(width * limit, 100), initial = row_classes::values(outputs * limit, 101);
         auto wb = g.adopt(weights.data(), weights.size() * 4), input = g.adopt(inputs.data(), inputs.size() * 4), out = g.alloc(initial.size() * 4);
         const WeightView wt{quant::GGML_TYPE_F32, {wb.get(), 0}};
-        for (size_t n : {size_t(64), size_t(65), limit})
+        for (size_t n = 64; n <= limit; n == 71 ? n = limit : ++n)
             for (bool add : {false, true}) {
                 std::vector<float> want;
                 for (bool generic : {true, false}) {

@@ -6835,14 +6835,15 @@ void scratch_reserved(const std::string& file, int index) {
     };
     const auto make = [index] { return make_rocm_backend(index); };
     const std::string name = "rocm:" + std::to_string(index);
-    std::string why;
     const gguf::GGUFModel qwen3 = infer::synthetic_model({2, 1024, 1024, 8, 2, 128, 8192, 20261111u});
-    require(scratch_growth::held(infer::gguf_weights(qwen3), make, name, used, true, why), "Qwen3: " + why);
+    const std::string why = scratch_growth::failure(infer::gguf_weights(qwen3), make, name, used, true);
+    require(why.empty(), "Qwen3: " + why);
     attention_rows_held(make, used);
     if (file.empty()) return;
     gguf::GGUFModel m = gguf::read_gguf(file);
     gguf::map_payload(m);
-    require(scratch_growth::held(infer::gguf_weights(m), make, name, used, false, why), file + ": " + why);
+    const std::string file_why = scratch_growth::failure(infer::gguf_weights(m), make, name, used, false);
+    require(file_why.empty(), file + ": " + file_why);
 }
 
 // Whether the device's f16 cache takes the 256-wide prompt tile that stages halves, which the module builds for wave64 alone (kernels/f32.gpu, llmx_attention_tile256_h); every target builds the 128-wide one.

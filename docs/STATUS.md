@@ -200,6 +200,23 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** a control run that tells code placement from spread in the mixture model's reply; on an R9700 `tiles` at this head and the short turns under `--numerics relaxed`.
 - **Gotchas:** the limits count units as the runtime reports them, 32 on an R9700; a change of the block shape is timed at the 2048 rows of a full pass too; of gfx9 only the MI50 is measured, so gfx90a and gfx942 take its limit with equal bits and a time nobody read.
 
+### The scratch check reads the memory after every pass (2026-12-26, branch fix/scratch-check-reads on group3f, issue 2947)
+
+- **Seen (measured, one MI50, Vulkan):** the one-row control of `vulkan-scratch` read no growth in 1 of 36 starts of three programs, and once in the suite's `deepseek4`, in place of 37027840 bytes.
+- **Cause (measured with a trace, 22 controls):** in 2 of them the polling thread made no reading before the passes ended, while readings on the thread that runs the passes gave 37027840.
+  A growth of the fitted model would have been missed the same way, so the check could also pass wrongly.
+- **Repair:** `tests/scratch_growth.hpp` reads the memory after each stage and each pass too; the poll stays for what a pass takes and gives back within itself, which a poll that does not run still misses.
+- **Bound:** the fitted model must grow by less than half of its one-row control, besides no more than `memory_kept`: on Vulkan that is 96 MiB where the whole control grows 35 MiB, so a scratch buffer the fit forgot passed.
+  Recorded growth stays under it: 0 against 37027840 bytes on RADV, 0 against 31457280 on ROCm, where an earlier record has 8388608 against 48234496, and 327680 against 35323904 on the Radeon VII's Windows driver before this change; no other driver is measured.
+- **Second run:** where the half rule fails, a second fitted run on a fresh backend, held to both bounds, decides, since a pool a driver takes once a process falls on the first run alone, while scratch the fit forgot grows again.
+- **Reason:** the shared check returns why it failed, empty where it holds; `backend-rocm-scratch` built its message before the check had filled it and printed `FAIL Qwen3: ` alone.
+- **Skip:** `vulkan-scratch` exits 77 on a device that reports no heap usage, so CTest shows a skip where it showed a pass, and the suite's `deepseek4` says that it did not check.
+- **Measured (one MI50, at 0be774cc0b, before the second run and the returned reason):** 20 plain Vulkan and 10 plain ROCm starts green; with the poll held back past the passes the old check red and the new one green; with a growth planted 1 MiB (ROCm 4 MiB) past the bound the old check green and the new one red, and the same under it green.
+- **Measured (one MI50, both backends, this check):** plain starts green; a growth past the bound in every fitted run red with its reason, 19562496 bytes of 18513920 allowed on Vulkan and 20971520 of 15728640 on ROCm; the same in the first fitted run alone green, where the check without the second run is red; a growth past `memory_kept` red with its reason.
+  A second fitted run that grows past a `memory_kept` set to 0 is red with its reason, 1048576 bytes on Vulkan and 4194304 on ROCm, where the check that held the first run alone to it is green.
+- **Gotcha:** the first `vulkan-scratch` start on an empty shader cache builds 1626 pipelines and takes 138 to 181 s on an MI50 machine, later starts 2 to 4 s; it prints nothing until they are built, so a limit under CTest's 300 s looks like a hang.
+- **Left:** the landing gates.
+
 ### Expert places while replies run (2026-12-24, landed with land-20261225, PR 2474)
 
 - **Goal:** the memory a wide prompt pass needs holds experts while no such pass runs, so replies read fewer experts from disk.

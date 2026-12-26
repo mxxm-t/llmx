@@ -304,7 +304,7 @@ int scratch_copy_checks() {
 }
 
 // The scratch a fit prices holds every pass of its widths on a synthetic Qwen3 and on a GGUF `file` when given, as backend-rocm-scratch checks on ROCm (docs/TESTS.md).
-// The device-local heap's usage, which counts the driver's own allocations beside the backend's buffers, rises through a server's passes by no more than the backend keeps.
+// The device-local heap's usage, which counts the driver's own allocations beside the backend's buffers, rises through a server's passes by no more than the backend keeps; returns the exit status, 77 where the device reports no usage.
 int scratch_checks(const std::string& file, int index) {
     std::shared_ptr<backend::Device> dev;
     const auto make = [&] {
@@ -315,7 +315,7 @@ int scratch_checks(const std::string& file, int index) {
     make();
     if (!dev->memory_budget) {
         std::cout << "scratch: SKIP - the device reports no heap usage (VK_EXT_memory_budget)\n";
-        return 0;
+        return 77;
     }
     const auto used = [&] {
         VkPhysicalDeviceMemoryBudgetPropertiesEXT budget{};
@@ -329,7 +329,6 @@ int scratch_checks(const std::string& file, int index) {
             if (mp.memoryProperties.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) most = std::max(most, (size_t)budget.heapUsage[h]);
         return most;
     };
-    std::string why;
     int failures = 0;
     // Every pipeline a pass can make lazily, the first of each kernel and its other builds, grows the heap together by no more than the backend keeps.
     {
@@ -370,7 +369,7 @@ int scratch_checks(const std::string& file, int index) {
     const std::string name = "vulkan:" + std::to_string(index);
     const auto passes = std::chrono::steady_clock::now();
     const gguf::GGUFModel qwen3 = infer::synthetic_model({2, 1024, 1024, 8, 2, 128, 8192, 20261111u});
-    if (!scratch_growth::held(infer::gguf_weights(qwen3), make, name, used, true, why)) {
+    if (const std::string why = scratch_growth::failure(infer::gguf_weights(qwen3), make, name, used, true); !why.empty()) {
         std::cout << "scratch: Qwen3: " << why << " FAIL\n";
         ++failures;
     }
@@ -378,13 +377,13 @@ int scratch_checks(const std::string& file, int index) {
     if (!file.empty()) {
         gguf::GGUFModel m = gguf::read_gguf(file);
         gguf::map_payload(m);
-        if (!scratch_growth::held(infer::gguf_weights(m), make, name, used, false, why)) {
+        if (const std::string why = scratch_growth::failure(infer::gguf_weights(m), make, name, used, false); !why.empty()) {
             std::cout << "scratch: " << file << ": " << why << " FAIL\n";
             ++failures;
         }
     }
     std::cout << (failures ? "vulkan scratch: FAIL\n" : "vulkan scratch: PASS\n");
-    return failures;
+    return failures ? 1 : 0;
 }
 
 int dictionary_checks() {
@@ -3217,7 +3216,7 @@ int main(int argc, char** argv) {
         // `--hold [DEVICE]`: the hold timing checks alone, on Vulkan device DEVICE, 0 when not given.
         if ((argc == 2 || argc == 3) && std::string(argv[1]) == "--hold") return hold_timing_checks(argc == 3 ? std::atoi(argv[2]) : 0) ? 1 : 0;
         // `--scratch [FILE [DEVICE]]`: a fitted model's passes grow no device memory past what its fit priced and its backend keeps, on FILE too when given.
-        if (argc >= 2 && argc <= 4 && std::string(argv[1]) == "--scratch") return scratch_checks(argc > 2 ? argv[2] : "", argc > 3 ? std::atoi(argv[3]) : 0) ? 1 : 0;
+        if (argc >= 2 && argc <= 4 && std::string(argv[1]) == "--scratch") return scratch_checks(argc > 2 ? argv[2] : "", argc > 3 ? std::atoi(argv[3]) : 0);
         // `--tile-split [DEVICE]`: the split tiled attention checks alone, on Vulkan device DEVICE, 0 when not given.
         if ((argc == 2 || argc == 3) && std::string(argv[1]) == "--tile-split") {
             const int device = argc == 3 ? std::atoi(argv[2]) : 0;

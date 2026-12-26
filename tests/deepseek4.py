@@ -54,6 +54,9 @@ def check_scratch(path, require):
         print("deepseek4: scratch not checked - %s not found beside the executable" % tool)
         return
     p = subprocess.run([tool, tools[kind][1], path, index], capture_output=True, encoding="utf-8", errors="replace", timeout=600)
+    if p.returncode == 77 and "scratch: SKIP" in p.stdout:
+        print("deepseek4: scratch not checked - %s reports no memory usage" % devices[0])
+        return
     shared = " - another process shares the card and the check reads the whole card's memory, so run this component alone on it" if "is shared with another process" in p.stderr else ""
     assert p.returncode == 0, "deepseek4: the scratch check failed on %s%s: %s%s" % (devices[0], shared, p.stdout[-2000:], p.stderr[-2000:])
     grew = [line for line in p.stdout.splitlines() if line.startswith("scratch fitted")]

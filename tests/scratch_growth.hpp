@@ -21,7 +21,7 @@ struct Growth {
 };
 
 // The passes a server runs, from a thread that `used` polls about every millisecond: a prompt in ubatches of 64 and eight passes of 64 sequences, the prompt's among them.
-// `low` builds the model with its scratch made for one row, the control that shows the poll sees a pass's scratch.
+// `low` builds the model with its scratch made for one row, the control that shows the readings see a pass's scratch.
 inline Growth passes(const infer::ModelWeights& w, const backend::BackendPtr& b, const std::string& name, bool low, const std::function<size_t()>& used) {
     const infer::ModelPlan plan = infer::plan_model(w);
     const size_t context = plan.context_length, prompt = std::min<size_t>(1024, context / 2) / 64 * 64, vocab = plan.vocab;
@@ -57,10 +57,14 @@ inline Growth passes(const infer::ModelWeights& w, const backend::BackendPtr& b,
     const size_t start = used();
     std::atomic<bool> stop{false};
     std::atomic<size_t> most{start};
+    const auto read = [&] {
+        const size_t u = used();
+        size_t m = most.load();
+        while (u > m && !most.compare_exchange_weak(m, u)) {}
+    };
     std::thread poll([&] {
         while (!stop.load()) {
-            const size_t u = used();
-            if (u > most.load()) most = u;
+            read();
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
     });
@@ -76,8 +80,13 @@ inline Growth passes(const infer::ModelWeights& w, const backend::BackendPtr& b,
     // A pass of the reserved context, its stages in a row.
     const auto pass = [&](const infer::BatchEntry* entries, size_t n) {
         model->begin_pass(ctx, 0, entries, n, 0);
-        for (size_t st = 0; st < model->stage_count(); ++st) model->run_pass_stage(ctx, 0, st);
+        // A busy machine may run the poll late, so the pass reads too: after a stage, where a buffer it outgrew may still stand beside its successor, and at its end.
+        for (size_t st = 0; st < model->stage_count(); ++st) {
+            model->run_pass_stage(ctx, 0, st);
+            read();
+        }
         model->end_pass(ctx, 0);
+        read();
     };
     for (size_t at = 0; at < ids.size(); at += 64) {
         infer::BatchEntry e{&seqs[0], &ids[at], 64, at + 64 == ids.size()};
@@ -104,21 +113,22 @@ inline Growth passes(const infer::ModelWeights& w, const backend::BackendPtr& b,
     return g;
 }
 
-// The fitted model grows its device by no more than the backend keeps; the one-row control must grow past the fitted model, unless `control` is false for a model too small to show it.
-inline bool held(const infer::ModelWeights& w, const std::function<backend::BackendPtr()>& make, const std::string& name, const std::function<size_t()>& used,
-                 bool control, std::string& why) {
+// Why the fitted model fails, empty where it holds: it grows its device by no more than the backend keeps and by less than half of what the one-row control grows, since `kept` alone may exceed all of a small model's scratch.
+// Where the half fails, a second fitted run, held to both, decides, since what a driver takes once a process falls on the first run alone; `control` is false for a model too small to show growth.
+[[nodiscard]] inline std::string failure(const infer::ModelWeights& w, const std::function<backend::BackendPtr()>& make, const std::string& name, const std::function<size_t()>& used, bool control) {
+    const auto past_kept = [](const Growth& g) -> std::string {
+        if (g.grew <= g.kept) return {};
+        return "a model's passes grew its device memory by " + std::to_string(g.grew) + " bytes, past the " + std::to_string(g.kept) + " its backend keeps beside the priced scratch";
+    };
     const Growth fitted = passes(w, make(), name, false, used);
-    if (fitted.grew > fitted.kept) {
-        why = "a model's passes grew its device memory by " + std::to_string(fitted.grew) + " bytes, past the " + std::to_string(fitted.kept) + " its backend keeps beside the priced scratch";
-        return false;
-    }
-    if (!control) return true;
+    if (const std::string why = past_kept(fitted); !why.empty() || !control) return why;
     const Growth low = passes(w, make(), name, true, used);
-    if (low.grew <= fitted.grew) {
-        why = "a model whose scratch was made for one row grew no more through its passes than the fitted one, so the poll does not see a pass's scratch";
-        return false;
-    }
-    return true;
+    const size_t half = low.grew - low.grew / 2;
+    if (fitted.grew < half) return {};
+    const Growth again = passes(w, make(), name, false, used);
+    if (again.grew < half) return past_kept(again);
+    return "a model's passes grew its device memory by " + std::to_string(fitted.grew) + " bytes and by " + std::to_string(again.grew) + " in a second run, not under half of the " + std::to_string(low.grew) +
+           " it grew with its scratch made for one row: the fit left out scratch, or the readings do not see a pass's";
 }
 
 }  // namespace scratch_growth

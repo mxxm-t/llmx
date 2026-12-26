@@ -364,17 +364,19 @@ def server_key(command):
     return None
 
 
-def start_server(command, wait=120):
+def start_server(command, wait=120, stderr=subprocess.STDOUT):
     """Start `command`, an `llmx serve` command line, on a free loopback port and return (process, port, log) once /v1/health answers ok.
-    The server logs a line per request, so its output goes to a temporary file: a pipe nobody reads would fill and block it."""
+    The server logs a line per request, so its output goes to a temporary file: a pipe nobody reads would fill. A check of that very pipe gives it as `stderr`."""
     port = free_port()
     # The log names the model by its file name, which on Linux can hold bytes that are not UTF-8, so reading it back replaces them rather than raising in place of the real error.
-    log = tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace")
+    log = tempfile.NamedTemporaryFile(mode="w+", encoding="utf-8", errors="replace")
     # Auth is on unless a command names its keys or asks for none, so a server of the suite serves its checks without a key.
     auth = [] if any(flag in command for flag in ("--api-key-file", "--no-auth")) else ["--no-auth"]
     key = server_key(command)
-    proc = subprocess.Popen(list(command) + ["--host", "127.0.0.1", "--port", str(port)] + auth,
-                            stdout=log, stderr=subprocess.STDOUT)
+    # The server writes through an opening of its own, so a check that seeks to read the log does not move where a line written meanwhile lands; Windows opens such a file twice only with O_TEMPORARY.
+    with open(log.name, "wb", opener=lambda path, flags: os.open(path, flags | getattr(os, "O_TEMPORARY", 0))) as output:
+        proc = subprocess.Popen(list(command) + ["--host", "127.0.0.1", "--port", str(port)] + auth,
+                                stdout=output, stderr=stderr)
     # Anything that ends the wait without a healthy server, a health reply that is not UTF-8 or not JSON included, stops the server before it goes up to the caller.
     try:
         deadline = time.time() + wait

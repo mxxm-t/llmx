@@ -46,6 +46,18 @@ class Server:
         self.proc, self.port, self.log = common.start_server([common.exe_path()] + command)
         Server.live.add(self)
 
+    def log_lines(self):
+        """The log's lines once it holds the line of every request that has ended: a line is queued before its request ends and written by a thread of its own (docs/SERVER.md, The log), so each earlier line is there too."""
+        ended = self.get("/v1/health")["requests"]["since_start"]["finished"]
+        deadline = time.time() + 120
+        while True:
+            self.log.seek(0)
+            lines = self.log.read().rpartition("\n")[0].splitlines()   # whole lines alone
+            if sum(line.startswith("request:") for line in lines) >= ended:
+                return lines
+            assert time.time() < deadline, "the log holds fewer request lines than the %d requests that ended: %s" % (ended, lines[-20:])
+            time.sleep(0.01)
+
     def get(self, path):
         with urllib.request.urlopen("http://127.0.0.1:%d%s" % (self.port, path), timeout=30) as r:
             result = json.loads(r.read().decode("utf-8"))
@@ -354,8 +366,7 @@ REQUEST_PASSES = re.compile(r"tok/s, (\d+) steps, (\d+) verifies, (\d+) drafted,
 
 def last_request_passes(srv):
     """The last request line's passes: steps, verifies, drafted, kept and the mean pass in milliseconds."""
-    srv.log.seek(0)
-    lines = [line for line in srv.log.read().splitlines() if line.startswith("request:")]
+    lines = [line for line in srv.log_lines() if line.startswith("request:")]
     assert lines, "no request line"
     m = REQUEST_PASSES.search(lines[-1])
     assert m, lines[-1]
@@ -1983,8 +1994,7 @@ def check_message_ends(model):
     reply = REASONING_REPLY.decode()
 
     def cut_lines(srv):
-        srv.log.seek(0)
-        return [line for line in srv.log.read().splitlines() if line.startswith("server: a prompt of")]
+        return [line for line in srv.log_lines() if line.startswith("server: a prompt of")]
 
     def chat(template, tools, lead=True, turns=6):
         f32.write_model(model, reasoning_tensors(), template, f32.VOCAB - 1, config=REASONING_CONFIG, control=(f32.VOCAB - 1,))
@@ -2018,8 +2028,7 @@ def check_message_ends(model):
             assert (status == 400 and "No user query found in messages." in err["error"]) == template.startswith(NEEDS_USER), (status, err)
             status, got = srv.post("/v1/chat/completions", {"messages": messages, "max_tokens": 4, "temperature": 0})
             assert status == 200 and got["timings"]["prepared_ms"] >= 0, got
-            srv.log.seek(0)
-            [request] = [line for line in srv.log.read().splitlines() if line.startswith("request:")][-1:]
+            [request] = [line for line in srv.log_lines() if line.startswith("request:")][-1:]
             timed = re.search(r"(\d+) ms preparing, (\d+) ms queued, (\d+) ms to first token", request)
             assert timed and int(timed.group(3)) >= int(timed.group(1)) + int(timed.group(2)) - 1, request
         finally:
@@ -3049,8 +3058,7 @@ def check_job_wait_said_once(model):
         post_ok(srv, "/v1/chat/completions", body(0))
         srv.wait(lambda h: h["reread"]["now"]["jobs"] == 0 and h["reread"]["since_start"]["jobs"] >= 1, "the first reply was not read again", 60)
         post_ok(srv, "/v1/chat/completions", body(1))
-        srv.log.seek(0)
-        said = [line for line in srv.log.read().splitlines() if "waits for spare room" in line]
+        said = [line for line in srv.log_lines() if "waits for spare room" in line]
     finally:
         srv.close()
     assert len(said) == 1, said
@@ -3354,6 +3362,88 @@ def check_startup(model, directory):
     finally:
         srv.close()
     return True
+
+
+def check_log_held(model, cut=False):
+    """A stderr that takes nothing holds no reply (docs/SERVER.md, The log): behind a pipe nobody reads once the server is up, requests one after another write more lines than it holds, and each still gets its reply.
+    Read again at last, the pipe gives every line in order; where the system has SIGTERM the stop comes first, with the pipe still full, and the server leaves nothing unwritten and exits with 0.
+    With `cut` a second SIGTERM comes in place of a reader, and ends the server as SIGTERM ends any process, which Popen gives as -15.
+    Returns the requests, the bytes of their lines and whether the stop was checked."""
+    holds = 1 << 16 if sys.platform == "darwin" else 4096
+    read, write = os.pipe()
+    if sys.platform.startswith("linux"):
+        import fcntl
+        fcntl.fcntl(write, getattr(fcntl, "F_SETPIPE_SZ", 1031), holds)
+    up, started = threading.Event(), []
+
+    def start():
+        # What the start writes is read; the read that waits as the server comes up takes one piece more, and then nobody reads.
+        while not up.is_set():
+            piece = os.read(read, 65536)
+            if not piece:
+                break
+            started.append(piece)
+
+    reader = threading.Thread(target=start, daemon=True)
+    reader.start()
+    try:
+        proc, port, log = common.start_server([common.exe_path()] + common.device_args(["serve", model, "--max-seqs", "2"] + common.pool_args(model), "f32"), stderr=write)
+    finally:
+        os.close(write)
+    up.set()
+    prompts, late = [], threading.Timer(300, proc.kill)
+    try:
+        for i in range(holds // 64):
+            body = json.dumps({"prompt": "a" * (1 + i % 7), "max_tokens": 1, "temperature": 0}).encode()
+            request = urllib.request.Request("http://127.0.0.1:%d/v1/generate" % port, data=body, headers={"Content-Type": "application/json"})
+            try:
+                with urllib.request.urlopen(request, timeout=120) as r:
+                    prompts.append(json.loads(r.read().decode("utf-8"))["prompt_tokens"])
+            except TimeoutError:
+                raise AssertionError("request %d had no reply for 120 s while nobody read the server's stderr, a pipe of %d bytes: the log held the scheduler" % (i + 1, holds)) from None
+        # From here on only a server that never ends its log could hold the reads below, and the timer ends it.
+        late.start()
+        reader.join(60)
+        assert not reader.is_alive(), "no line reached the pipe after the start"
+        stops = sys.platform != "win32"
+        if stops:
+            proc.send_signal(signal.SIGTERM)
+        if cut:
+            until = time.time() + 60
+            while proc.poll() is None and time.time() < until:
+                try:
+                    socket.create_connection(("127.0.0.1", port), timeout=5).close()
+                except OSError:
+                    break
+                time.sleep(0.05)
+            # The listener is closed; a moment later only the log is left to wait for.
+            time.sleep(1)
+            assert proc.poll() is None, "a server whose stderr was full at SIGTERM ended with %d before a second one" % proc.returncode
+            proc.send_signal(signal.SIGTERM)
+            try:
+                status = proc.wait(timeout=60)
+            except subprocess.TimeoutExpired:
+                raise AssertionError("a second SIGTERM did nothing for 60 s to a server that waits for a stderr nobody reads") from None
+            assert status == -signal.SIGTERM, "a second SIGTERM with stderr full ended the server with %d, not by the signal" % status
+            return len(prompts), 0, True
+        first = len(b"".join(started))
+        text = b"".join(started)
+        while stops or len(re.findall(rb"^request: .*\n", text, re.M)) < len(prompts):
+            piece = os.read(read, 65536)
+            if not piece:
+                break
+            text += piece
+        status = proc.wait(timeout=60) if stops else 0
+        assert status == 0, "a server whose stderr was full at SIGTERM exited with %d" % status
+        said = [int(n) for n in re.findall(rb"^request: (\d+) prompt tokens .*\n", text, re.M)]
+        assert said == prompts, "the log's request lines are not the requests in order: %s, not %s" % (said, prompts)
+        assert len(text) - first > holds, "the lines nobody read, %d bytes, do not fill the pipe" % (len(text) - first)
+        return len(prompts), len(text) - first, stops
+    finally:
+        late.cancel()
+        common.stop_server(proc, log)
+        reader.join(60)
+        os.close(read)
 
 
 def check_disk_exit(model):
@@ -3785,6 +3875,12 @@ def run(require=False):
                   "a SIGTERM ending it within seconds and a fault in the file ending it nonzero, and a server that serves keeps its record, every phase done  [ok]")
         else:
             print("server: SKIP the startup checks - no pipes or SIGTERM on Windows")
+        requests, unread, stopped = check_log_held(model)
+        print("server: %d requests, each with its reply behind a stderr pipe nobody reads, %d bytes of log past what it holds, every line there in order once read%s  [ok]"
+              % (requests, unread, ", after a SIGTERM the full pipe did not cut short" if stopped else ""))
+        if stopped:
+            check_log_held(model, cut=True)
+            print("server: a second SIGTERM ends a server that waits for a stderr nobody reads, by the signal  [ok]")
         if check_disk_exit(model):
             print("server: synthetic F32 model, a disk tier's directory gone after SIGTERM, a killed server's swept by the next, a kept one adopted, and a tier past the free space or without a host tier refused  [ok]")
         else:

@@ -9860,6 +9860,7 @@ decltype(HipFn::hipEventQuery) event_query_real = nullptr;
 std::thread::id graves_thread;   // the thread whose wait the hook took
 std::thread::id caller_thread;   // the test's own thread, whose waits the check leaves alone
 hipFunction_t sum_kernel = nullptr;   // member 0's sum kernel, noted from one sum launched alone
+std::atomic<int> sum_late{0};   // member 0's sums launched after the free's wait ran out
 std::set<void*> sum_graphs, sum_execs;   // the graphs being built and the execs that hold it
 std::atomic<int> wait_at{0};   // the graves thread's armed wait: 1 given to HIP, 2 back from it
 hipStream_t sum_stream = nullptr;   // member 0's stream, noted with its sum kernel
@@ -9908,6 +9909,7 @@ hipError_t sum_noted(hipFunction_t k, unsigned gx, unsigned gy, unsigned gz, uns
 hipError_t launch_behind_sum(hipFunction_t k, unsigned gx, unsigned gy, unsigned gz, unsigned tx, unsigned ty, unsigned tz, unsigned shared, hipStream_t s, void** args, void** extra) {
     const bool mine = free_device == used[0];
     if (mine && free_phase.load() >= 3) ++kernels_behind_sum;
+    if (mine && k == sum_kernel && free_phase.load() == 5) ++sum_late;
     const hipError_t e = real_launch(k, gx, gy, gz, tx, ty, tz, shared, s, args, extra);
     if (mine && k == sum_kernel) sum_issued();
     return e;
@@ -10137,6 +10139,7 @@ void held_sums() {
         free_real = f.hipFree;
         f.hipFree = free_behind_launch;
         f.hipModuleLaunchKernel = launch_behind_sum;
+        sum_late.store(0);
         free_phase.store(1);
         dropped.reset();
         group[0]->submit();
@@ -10154,11 +10157,14 @@ void held_sums() {
         f.hipFree = free_real;
         const int phase = free_phase.exchange(0);
         free_target = nullptr;
+        const bool noted = sum_kernel != nullptr;
         sum_kernel = nullptr;
         kernels_behind_sum.store(0);
         require(entered, "lane sums: member 0's graves thread never freed the dropped buffer, so a free between a lane's launches is not checked");
+        require(noted, "lane sums: the free check noted no sum kernel on member 0, so its trigger never fired");
         require(!threw && s < 5.0, "a lane's sum beside with a free on member 0's graves thread " + std::string(threw ? "gave up" : "waited") + " after " + std::to_string(s) + " s (free phase " + std::to_string(phase) + "): the free held member 1's launch behind member 0's part");
         require(phase == 5, "lane sums: member 0's part launched while its graves thread's free was in its hook (free phase " + std::to_string(phase) + "): the lane's launches did not wait for the free");
+        require(sum_late.load() > 0, "lane sums: member 0 launched no sum after the free's wait ran out, so the free check's trigger matched nothing");
         require(bits(group_sums::oracle(cs, false)), "a lane's sum beside with a free on a graves thread is not the oracle's");
     }
     // A wait for member 0's work on its graves thread that starts once member 0's part of a held sum is out never holds member 0's next launch behind that sum, whose peer part the host has not issued.

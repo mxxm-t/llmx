@@ -27,6 +27,7 @@
 #include <cstring>
 #include <exception>
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <string>
@@ -1452,6 +1453,86 @@ struct Bits {
     Require require;
 
     void exact_close(const std::vector<float>& got, const DoubleSums& d, const std::string& what) const { require(twin_checks::exact_close(got, d), what); }
+
+    // An int8 prompt row holding a value binary16 rounds to infinity meets the F32 bound on its own inputs, and every other row of the call keeps its f16 bits (docs/PRECISION.md, section 5).
+    void half_range(Backend& g, bool bf16_tile) {
+        const size_t cu = std::max<size_t>(1, caps.compute_units), tall_rows = std::max<size_t>(2, (cu + 5) / 6) * 64;
+        struct Shape { int type; const char* tile; size_t nin, nout, rows; };
+        std::vector<Shape> shapes = {{quant::GGML_TYPE_F16, "llmx_f16_tile", 96, 65, 130}, {quant::GGML_TYPE_F16, "llmx_f16_tile_tall", 64, 641, tall_rows}, {quant::GGML_TYPE_F8_E4M3, "llmx_f8_e4m3_tile", 256, 65, 130}};
+        if (bf16_tile) shapes.push_back({quant::GGML_TYPE_BF16, "llmx_bf16_tile", 96, 65, 130});
+        // A model's width: one F32 chain over 2560 inputs behind a product past the range leaves the bound.
+        for (size_t i = 0, n = shapes.size(); i < n; ++i) shapes.push_back(shapes[i]), shapes.back().nin = 2560;
+        for (const Shape& s : shapes) {
+            const bool f8 = s.type == quant::GGML_TYPE_F8_E4M3;
+            const size_t nin = s.nin, nout = s.nout, bytes = f8 ? 1 : 2;
+            std::vector<uint8_t> w(nin * nout * bytes);
+            std::vector<float> wf(nin * nout), grid(nout * nin / 128 + 1);
+            const std::vector<float> wv = row_classes::values(wf.size(), 77u, 0.05f);
+            for (size_t i = 0; i < grid.size(); ++i) grid[i] = 0.01f * float(1 + i % 7);
+            for (size_t i = 0; i < wf.size(); ++i) {
+                if (f8) {
+                    const unsigned code = i % 5 ? unsigned(i * 37 % 0x70) | unsigned(i % 2) << 7 : 0u, e = code >> 3 & 15, m = code & 7;
+                    const float v = e ? std::ldexp(1.0f + float(m) / 8, int(e) - 7) : std::ldexp(float(m), -9);
+                    w[i] = uint8_t(code), wf[i] = (code & 0x80 ? -v : v) * grid[i / nin * (nin / 128) + i % nin / 128];
+                    continue;
+                }
+                const bool brain = s.type == quant::GGML_TYPE_BF16;
+                const float v = i % 5 ? wv[i] : 0.0f;
+                const uint16_t h = brain ? f32_to_bf16(v) : f32_to_f16(v);
+                w[2 * i] = uint8_t(h), w[2 * i + 1] = uint8_t(h >> 8), wf[i] = brain ? bf16_to_f32(h) : f16_to_f32(h);
+            }
+            const float inf = std::numeric_limits<float>::infinity(), nan = std::numeric_limits<float>::quiet_NaN();
+            const std::vector<std::pair<size_t, std::vector<float>>> ends = {{1, {65504.0f}}, {4, {65519.0f}}, {9, {65520.0f}}, {17, {-1e5f}}, {33, {1e30f}}, {63, {65504.0f, 65519.0f, -65520.0f, 1e5f, 1e30f}},
+                                                                             {64, {inf}}, {70, {-inf}}, {71, {nan}}, {s.rows - 1, {-65520.0f}}};
+            std::vector<float> x = row_classes::values(nin * s.rows, 91u);
+            std::vector<char> past(s.rows), special(s.rows);
+            for (const auto& e : ends)
+                for (size_t i = 0; i < e.second.size(); ++i) {
+                    const float v = e.second[i];
+                    x[e.first * nin + (e.first * 7 + i * 11) % nin] = v;
+                    if (!(std::fabs(v) < 65520.0f)) past[e.first] = 1;
+                    if (!std::isfinite(v)) special[e.first] = 1;
+                }
+            auto wb = g.adopt(w.data(), w.size()), xb = g.adopt(x.data(), x.size() * 4), fb = g.adopt(grid.data(), grid.size() * 4), yb = g.alloc(nout * s.rows * 4);
+            WeightView wt{(uint32_t)s.type, {wb.get(), 0}};
+            if (f8) wt.scales = {fb.get(), 0}, wt.scale_count = nout * nin / 128;
+            const std::string at = std::string(s.tile) + " over " + std::to_string(s.rows) + " rows of " + std::to_string(nin);
+            const auto run = [&](Dtype dt) {
+                g.matmul(wt, {xb.get(), 0}, {yb.get(), 0}, nin, nout, s.rows, {}, dt);
+                return read(g, *yb, nout * s.rows);
+            };
+            launches(g);
+            const std::vector<float> got = run(Dtype::int8);
+            require(launches(g).count(s.tile) == 1, at + ": the int8 prompt takes the half tile");
+            const std::vector<float> half = run(Dtype::f16), full = run(Dtype::f32);
+            const std::vector<float> y0 = row_classes::values(got.size(), 13u);
+            g.write(*yb, 0, y0.data(), y0.size() * 4);
+            g.matmul_add(wt, {xb.get(), 0}, {yb.get(), 0}, nin, nout, s.rows, {}, Dtype::int8);
+            const std::vector<float> added = read(g, *yb, got.size());
+            for (size_t r = 0; r < s.rows; ++r) {
+                const std::string row = at + ", row " + std::to_string(r);
+                const auto begin = got.begin() + std::ptrdiff_t(r * nout);
+                const std::vector<float> mine(begin, begin + std::ptrdiff_t(nout));
+                if (!past[r]) {
+                    require(std::memcmp(mine.data(), &half[r * nout], nout * 4) == 0, row + " in binary16's range keeps its f16 bits");
+                } else if (special[r]) {
+                    bool same = true;
+                    for (size_t o = 0; o < nout; ++o) same = same && (std::isnan(mine[o]) ? std::isnan(full[r * nout + o]) : mine[o] == full[r * nout + o]);
+                    require(same, row + " with an infinity or a NaN gives the F32 product's kinds");
+                    continue;
+                } else {
+                    const std::vector<float> xr(x.begin() + std::ptrdiff_t(r * nin), x.begin() + std::ptrdiff_t((r + 1) * nin));
+                    const DoubleSums want = double_sums(wf, xr, nin, nout);
+                    exact_close(mine, want, row + " past binary16's range against the double sum on F32 inputs");
+                    g.matmul(wt, {xb.get(), r * nin}, {yb.get(), 0}, nin, nout, 1, {}, Dtype::int8);
+                    exact_close(read(g, *yb, nout), want, row + " alone, on the row path");
+                }
+                bool sums = true;
+                for (size_t o = r * nout; o < (r + 1) * nout; ++o) sums = sums && added[o] == y0[o] + got[o];
+                require(sums, row + " of an added call adds the plain outputs");
+            }
+        }
+    }
 
     // Prompt tiles for 16-bit weights: outputs stay within the F32 bound of double sums over binary16 inputs.
     // Without bf16_tile, BF16 keeps exact rows by default and uses wide_tile only under relaxed numerics.

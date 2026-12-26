@@ -346,6 +346,7 @@ void types(const CudaDevice& d, Backend& g, Backend& cpu) {
     twin_checks::Bits bits{d.caps, gpu_profile, gpu_take_launches, [](bool ok, const std::string& what) { if (!ok) require(false, what); }};
     const int before = failures;
     guarded("half_tile", [&] { bits.half_tile(g, true); });
+    guarded("half_range", [&] { bits.half_range(g, true); });
     guarded("q8_decode_bits", [&] { bits.q8_decode_bits(g); });
     guarded("q8_columns_bits", [&] { bits.q8_columns_bits(g); });
     guarded("mxfp4_decode_bits", [&] { bits.mxfp4_decode_bits(g); });

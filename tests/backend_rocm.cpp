@@ -715,6 +715,7 @@ void tile_checks(Backend& g) {
     profile.stand_in_rows_from = 2;
     g.relaxed_numerics(false);
     bits(g).half_tile(g, false, false);
+    bits(g).half_range(g, false);
     g.relaxed_numerics(true);
     bits(g).half_tile(g, false, true);
     g.relaxed_numerics(false);

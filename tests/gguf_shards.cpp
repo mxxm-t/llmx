@@ -279,6 +279,22 @@ int main(int argc, char** argv) {
         accepted(plain, {quant, scalar});
         save(plain, encode(split(0, 1, 1), {scalar}));
         require(accepted(plain, {scalar}).kv.empty(), "one-part split bookkeeping retained");
+        // A merge leaves split.count 0 in the one file it writes: whole under any name, no other shard looked for, its tensors still counted.
+        auto merged_meta = split(0, 0, 2);
+        merged_meta.push_back(string_value("general.architecture", "qwen3"));
+        const auto merged = directory / "merged.gguf";
+        const auto rewritten = directory / "rewritten.gguf";
+        save(merged, encode(merged_meta, {quant, scalar}));
+        {
+            const auto whole = accepted(merged, {quant, scalar}, {merged, merged});
+            require(whole.kv.size() == 1, "merged file's split bookkeeping retained");
+            gguf::write_gguf(whole, rewritten.string());
+        }
+        require(accepted(rewritten, {quant, scalar}).kv.size() == 1, "a merged file's rewrite changed its metadata");
+        for (int tensors : {1, 3}) {
+            save(merged, encode(split(0, 0, tensors), {quant, scalar}));
+            rejected(merged, "GGUF split tensor count mismatch");
+        }
 
         for (int missing = 0; missing < 3; ++missing) {
             auto metadata = split(0, 2, 3);
@@ -292,7 +308,7 @@ int main(int argc, char** argv) {
             save(first, encode(metadata, {quant}));
             rejected(first, "invalid GGUF split metadata");
         }
-        for (auto values : {split(0, 0, 3), split(2, 2, 3), split(0, 2, -1)}) {
+        for (auto values : {split(1, 0, 1), split(0, 0, -1), split(1, 1, 1), split(2, 2, 3), split(0, 2, -1)}) {
             save(first, encode(values, {quant}));
             rejected(first, "invalid GGUF split metadata");
         }

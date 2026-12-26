@@ -99,6 +99,11 @@ class ShardStorage(unittest.TestCase):
                     file_reference.Shards([first, second], 4).read("a")
             with self.assertRaisesRegex(ValueError, "incomplete"):
                 file_reference.Shards([first], 16)
+            merged = root / "merged.gguf"
+            spec_decode.write_gguf(merged, dict(metadata, **{"split.count": (4, 0)}), [tensor, ("b", *tensor[1:])])
+            self.assertEqual(len(file_reference.Shards([merged], 16).tensors), 2)
+            with self.assertRaisesRegex(ValueError, "incomplete"):
+                file_reference.Shards([merged, second], 16)
             bad = dict(tail, **{"general.architecture": (spec_decode.STRING, "qwen3")})
             spec_decode.write_gguf(second, bad, [("b", *tensor[1:])])
             with self.assertRaisesRegex(ValueError, "metadata differs"):

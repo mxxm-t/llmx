@@ -597,7 +597,7 @@ The pull's read beside a `brief` one is held in its end well past the forecast's
 `read-queue` also reads through a file whose system reads are cut short inside a granule, what they withhold spoiled, in step with the pages and through a window, and compares every byte as `done` runs; `load-progress` loads a model that way and compares its expert slots with the file.
 `hub-manifest` checks SHA-1 and SHA-256 against standard vectors and, where the CPU has the SHA extensions, their compression against the portable code's over 1 to 33 random blocks.
 
-`gguf-shards` covers complete shard sets, metadata-only first shards (one ending at its header, unpadded), exact
+`gguf-shards` covers complete shard sets, a merged file whose `split.count` is 0 (read whole and rewritten without split keys, refused with another `split.no` or a wrong tensor count), metadata-only first shards (one ending at its header, unpadded), exact
 payloads and the shard each tensor's span names (a zero-sized tensor that ends
 a shard included), also after the payload is released, inconsistent metadata,
 duplicate tensor names, truncation before reading, a size that changes between reading and

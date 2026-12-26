@@ -21,6 +21,7 @@
 #include <vector>
 #include "core/json.hpp"
 #include "config.hpp"
+#include "core/notes.hpp"
 #include "core/utf8.hpp"
 #include "format/file_digest.hpp"
 #include "inference/chat.hpp"
@@ -178,7 +179,7 @@ inline std::string unauthorized_json(bool compat) {
 
 // A 500's body: the server's own failure is one fixed message in the route's shape, and the exception's text goes to stderr alone, where no client reads it.
 inline std::string failure_json(const std::string& what, bool compat) {
-    std::fprintf(stderr, "server: a request failed: %s\n", what.c_str());
+    core::note("server: a request failed: %s", what.c_str());
     return error_json("the server failed to answer the request", compat);
 }
 
@@ -856,7 +857,7 @@ private:
                 const std::string bytes = image_bytes(url);
                 try {
                     const infer::PreparedImage e = infer::prepare_image(*cfg_.vision, bytes, &cfg_.vision_identity);
-                    std::fprintf(stderr, "server: an image of grid %ux%u, %zu rows: decoded in %.1f ms, resized in %.1f ms, hashed in %.1f ms\n", e.grid_h, e.grid_w, e.tokens,
+                    core::note("server: an image of grid %ux%u, %zu rows: decoded in %.1f ms, resized in %.1f ms, hashed in %.1f ms", e.grid_h, e.grid_w, e.tokens,
                                  e.decode_ms, e.resize_ms, e.digest_ms);
                     out.prepared.emplace(url, e);
                 } catch (const std::exception& e) {
@@ -1549,7 +1550,7 @@ private:
         shifted_tokens_ += f.tokens;
         const std::string messages = f.messages ? ", " + std::to_string(f.messages) + " messages" : std::string();
         const std::string renders = f.renders ? ", its messages' ends found in " + std::to_string(f.renders) + " render" + (f.renders == 1 ? "" : "s") : std::string();
-        std::fprintf(stderr, "server: a %s of %zu tokens cut to %zu to fit %zu, %zu tokens dropped%s%s%s\n", reply.empty() ? "prompt" : "reply's history", n, ids.size(), limit, f.tokens,
+        core::note("server: a %s of %zu tokens cut to %zu to fit %zu, %zu tokens dropped%s%s%s", reply.empty() ? "prompt" : "reply's history", n, ids.size(), limit, f.tokens,
                      messages.c_str(), renders.c_str(), f.at_marker ? "" : ", not at a turn's end");
         return f;
     }
@@ -1582,7 +1583,7 @@ private:
                               [vision, e, began]() -> std::shared_ptr<const std::vector<float>> {
                                   auto rows = e->rows();
                                   if (rows)
-                                      std::fprintf(stderr, "server: an image of %zu rows encoded in %zu pieces, %.1f ms from its first piece to its rows\n",
+                                      core::note("server: an image of %zu rows encoded in %zu pieces, %.1f ms from its first piece to its rows",
                                                    rows->size() / vision->encoder->plan().out_width, e->pieces(),
                                                    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - *began).count());
                                   return rows;
@@ -1685,7 +1686,7 @@ private:
             Fitted f;
             try { f = fit(body, route, params, prompt, history, images, reply); }
             catch (const BadRequest& e) {
-                std::fprintf(stderr, "server: a reply of %zu tokens ends at the limit, since %s\n", gen.size(), e.what());
+                core::note("server: a reply of %zu tokens ends at the limit, since %s", gen.size(), e.what());
                 return false;
             }
             if (!f.cut) return false;
@@ -1903,11 +1904,17 @@ inline BOOL WINAPI on_console(DWORD) {
     return TRUE;
 }
 #else
-inline void on_signal(int) {
-    // Either signal ends the process from here on, whichever came first.
-    ::signal(SIGTERM, SIG_DFL);
-    ::signal(SIGINT, SIG_DFL);
-    if (http::Listener* l = signalled_listener().load()) l->request_close();
+inline void on_signal(int sig) {
+    if (http::Listener* l = signalled_listener().exchange(nullptr)) return l->request_close();
+    // Once one came, either ends the process by its default action, so a shell or a service manager sees the signal itself.
+    ::signal(sig, SIG_DFL);
+    sigset_t own;
+    sigemptyset(&own);
+    sigaddset(&own, sig);
+    ::pthread_sigmask(SIG_UNBLOCK, &own, nullptr);
+    ::raise(sig);
+    // Reached by process 1 of a container alone, for which Linux skips the default action.
+    ::_exit(128 + sig);
 }
 #endif
 // While it lives, the first such signal stops the listener, as closing it does, so the server exits cleanly; the next ends the process.
@@ -2139,17 +2146,21 @@ inline Prepared prepare(const Config& cfg, const std::string& model_path, const 
 }
 
 // Serve the routes on `front` until its listener is closed, or a signal stops it (detail::StopOnSignal): the scheduler on its own thread.
-// The passes are warmed (Scheduler::warm) before the routes are served, and `serving` is written once they are, so a client that reads it is served at once.
+// The passes are warmed (Scheduler::warm) before the routes are served, and `serving`, a line without its end, is written once they are, so a client that reads it is served at once.
 inline void serve(infer::Model& model, const bpe::Tokenizer& tok, const chat::ChatFormat& format,
                   const Config& cfg, Front& front, const std::string& serving, void (*ready)(size_t, size_t, size_t) noexcept = nullptr,
                   Scheduler::CompletionReport completion = nullptr) {
     front.startup().begin("warm");
+    // Ends after the log, so a second signal ends a wait for a stderr that takes nothing.
+    std::optional<detail::StopOnSignal> stop_on_signal;
+    // Outlives every thread that serves, so no pass, reply or connection waits for stderr.
+    const core::NoteWriter log;
     Scheduler sched(model, tok, cfg.max_seqs, cfg.max_queue, cfg.passes, cfg.timing,
                     cfg.host_cache_bytes.value(), cfg.proposer, cfg.draft_max, true, cfg.disk,
                     cfg.ctx_size, {}, completion, cfg.context_shift);
     const Scheduler::Stats started = sched.stats();
     if (!ready)
-        std::fprintf(stderr, "server: up to %zu pass%s in flight over %zu stage%s, %zu sampling thread%s beside the scheduler's\n", started.passes,
+        core::note("server: up to %zu pass%s in flight over %zu stage%s, %zu sampling thread%s beside the scheduler's", started.passes,
                      started.passes == 1 ? "" : "es", model.stage_count(), model.stage_count() == 1 ? "" : "s", started.samplers,
                      started.samplers == 1 ? "" : "s");
     Api api(model, tok, format, sched, cfg, &front.startup(), &front.unauthorized());
@@ -2162,10 +2173,10 @@ inline void serve(infer::Model& model, const bpe::Tokenizer& tok, const chat::Ch
         throw;
     }
     front.startup().begin("ready");
-    const detail::StopOnSignal stop_on_signal(front.listener());
+    stop_on_signal.emplace(front.listener());
     front.startup().ready();
     front.publish(&api);
-    std::fputs(serving.c_str(), stderr);
+    if (!serving.empty()) core::note("%s", serving.c_str());
     if (ready) ready(started.passes, model.stage_count(), started.samplers);
     front.wait();
     sched.stop();

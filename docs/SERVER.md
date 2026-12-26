@@ -127,6 +127,7 @@ stage threads      one for each tensor group's stage while several passes
 sampling threads   up to four, the scheduler's own: they draw a retiring
                    pass's rows beside the scheduler thread and touch
                    nothing else
+log thread         writes the lines the others queue to stderr
 ```
 
 A `Request` carries the prompt ids, the sampling parameters, a `Sequence`, the stop conditions and a channel: a mutex, a condition variable and a deque of sampled tokens that the connection thread drains, each an id with, for a request that asks for log-probabilities, the logits row they come from or the values themselves (`Request::Token`, Log-probabilities below).
@@ -137,6 +138,14 @@ So a client that shuts only its sending side after the request is taken as gone,
 A client taken as gone gets no answer, not even an error: its request is cancelled and the connection closes, so a client that shut only its sending side and still reads sees the end of the connection.
 The scheduler sees the flag at its next round: a queued or paused request ends wherever it waits, and an active one not in flight ends there, its history kept as a donor as a finished request's is.
 One in flight completes its pass and is not sampled, since no one reads its token, and ends once that pass has retired, its cache consistent, so its history is kept as a donor too; a reset returns its blocks only once the last pass that read them has retired.
+
+### The log
+
+Every line the server writes while it serves goes through `core::note` ([notes](src/core-notes.md)), which queues it for the log thread, so a stderr that takes nothing (a full pipe, a held terminal, a stalled disk behind a redirected log) holds no pass, no reply and no connection.
+The lines come out in the order they were queued, a request's line before those of anything that follows its reply, though a reader of the log may see it a moment after the reply.
+The queue holds 1 MiB beside the piece being written; past that lines are dropped, and one line in their place says how many.
+The end of `serve`, an error included, and `std::terminate` wait until everything queued is written, however long stderr takes; after a first signal a second one ends that wait too, also where llmx is process 1, as in the release images.
+A process ended from outside (SIGKILL, the second signal) or by a fault (SIGSEGV, an abort inside a driver) loses the lines still queued, which are none a moment after the last one while stderr takes them.
 
 ### The round
 
@@ -770,6 +779,8 @@ This guards against the server's own growth; it reads a figure that another proc
 ### Stopping
 
 SIGTERM or SIGINT, or on Windows Ctrl-C, Ctrl-Break or closing its console, stops the server cleanly: it takes no new request, ends the ones it runs as cancelled and, under `--disk-cache-keep`, writes memory to disk, then exits with status 0; a second one ends it at once.
+On POSIX that end is the signal's own, with a write held or a full stderr too: a shell shows 128 plus its number, and systemd counts it as a clean stop.
+Linux gives process 1 of a container no such end, so there llmx exits with 128 plus the number, the status Docker shows either way.
 
 
 ### Drafting and sampling threads
@@ -921,7 +932,7 @@ The disk tier's outcomes are taken where the scheduler takes in the tier's compl
 
 ## The request line
 
-`Scheduler::finish` writes the request summary to stderr before the reply ends.
+`Scheduler::finish` queues the request summary for stderr before the reply ends (The log, above).
 On a terminal, each summary starts with a request ID and the reason it ended.
 The next lines give the token counts, queue and first-token times, decode rate
 when measured, preparation time, steps and mean time per pass. Additional lines

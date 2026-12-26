@@ -345,7 +345,7 @@ public:
             if (!checked(host_[i])) drop_host(i), ++n;
         for (size_t i = bounds_.size(); i-- > 0;)
             if (!checked(bounds_[i])) drop_bound(i), ++n;
-        if (n) std::fprintf(stderr, "server: cache: %zu kept histories dropped, their rows not known to be whole as the round failed\n", n);
+        if (n) core::note("server: cache: %zu kept histories dropped, their rows not known to be whole as the round failed", n);
     }
     // Donors holding a history whose restore failed are dropped, their blocks back with no copy made (Scheduler::history_failed).
     void drop_restoring(const void* tag) {
@@ -463,13 +463,13 @@ public:
             for (infer::Model::StageItem& it : items) defer_(std::move(it));
         } catch (const std::exception& e) {
             pause(Clock::now());
-            std::fprintf(stderr, "server: idle host memory growth paused for %lld s, a step of %zu slabs was not handed on (%s)\n", (long long)kHostQuiet.count(), slabs, e.what());
+            core::note("server: idle host memory growth paused for %lld s, a step of %zu slabs was not handed on (%s)", (long long)kHostQuiet.count(), slabs, e.what());
             return;
         }
         const Clock::time_point now = Clock::now();
         if (now - began <= kGrowSlow * (long long)std::max<size_t>(1, (slabs + kHostGrow - 1) / kHostGrow)) return;
         pause(now);
-        std::fprintf(stderr, "server: idle host memory growth paused for %lld s, a step of %zu slabs took %.0f ms\n", (long long)kHostQuiet.count(), slabs,
+        core::note("server: idle host memory growth paused for %lld s, a step of %zu slabs took %.0f ms", (long long)kHostQuiet.count(), slabs,
                      std::chrono::duration<double, std::milli>(now - began).count());
     }
     // The ids a conversation's next turn begins with, for a job to read (Scheduler::follow); under the lock.
@@ -690,7 +690,7 @@ public:
                         for (size_t i = 0; i < donors_.size(); ++i)
                             if (donors_[i].id == id) k = i;
                     if (k == donors_.size()) {
-                        std::fprintf(stderr, "server: cache: a boundary of %zu tokens found no checkpoint slot; the next restore point is asked\n", s.tokens);
+                        core::note("server: cache: a boundary of %zu tokens found no checkpoint slot; the next restore point is asked", s.tokens);
                         pinned_bound_ = 0;
                         skip.push_back(b);
                         continue;
@@ -749,7 +749,7 @@ public:
         }
         // A job takes only spare room: no donor but the one it forks gives blocks up for it (docs/CACHE-PLAN.md, question 2), and what it would have read is the next turn's new work.
         if (r->job_ && (std::any_of(t.donors.begin(), t.donors.end(), [&](size_t g) { return !keep || g != d; }) || !job_spare(*r, fresh, active))) {
-            if (!r->cache_state_.no_room) std::fprintf(stderr, "server: cache: a job of %zu ids waits for spare room\n", r->prompt_.size());
+            if (!r->cache_state_.no_room) core::note("server: cache: a job of %zu ids waits for spare room", r->prompt_.size());
             r->cache_state_.no_room = true;
             return false;
         }
@@ -777,8 +777,8 @@ public:
         // A cut's uncut history (step 9 of docs/CACHE-PLAN.md): every holder of the first row it dropped is superseded, so it ranks first to go; the turn says the re-read it pays (P5).
         if (!r->cut_.empty()) {
             const size_t again = history_tokens(*r) - shared;
-            if (prompt_ms_row_ > 0) std::fprintf(stderr, "server: cache: a cut turn reads %zu rows again beside %zu reused, about %.1f s at the measured prompt rate\n", again, shared, prompt_ms_row_ * (double)again / 1000);
-            else std::fprintf(stderr, "server: cache: a cut turn reads %zu rows again beside %zu reused\n", again, shared);
+            if (prompt_ms_row_ > 0) core::note("server: cache: a cut turn reads %zu rows again beside %zu reused, about %.1f s at the measured prompt rate", again, shared, prompt_ms_row_ * (double)again / 1000);
+            else core::note("server: cache: a cut turn reads %zu rows again beside %zu reused", again, shared);
             const auto uncut = [&](const std::vector<uint32_t>& t) { return t.size() >= r->cut_.size() && std::equal(r->cut_.begin(), r->cut_.end(), t.begin()); };
             for (Donor& o : donors_) o.superseded = o.superseded || uncut(o.tokens);
             for (HostDonor& o : host_) o.superseded = o.superseded || uncut(o.tokens);
@@ -786,7 +786,7 @@ public:
             r->cut_.clear();
         }
         if (consume && !take) {
-            moved(Move::consumed, "server: cache: a donor of %zu tokens consumed by the %s that forked %zu of it\n", donors_[d].seq.length(), r->job_ ? "job" : "request", shared);
+            moved(Move::consumed, "server: cache: a donor of %zu tokens consumed by the %s that forked %zu of it", donors_[d].seq.length(), r->job_ ? "job" : "request", shared);
             // The fork holds the donor's rows up to where it forked; what the donor could restore past that goes with it unless another holder has it.
             const size_t point = copy_length(donors_[d]);
             const std::vector<uint32_t> tokens = donors_[d].tokens;
@@ -796,7 +796,7 @@ public:
             if (point > left) this->gone(tokens, Move::consumed_lost, left, point, "server: cache: rows %zu to %zu of a history left memory with the donor a fork consumed\n", left, point);
         }
         if (shared) moved(Move::forked);
-        if (r->job_) moved(Move::job_started, "server: cache: a job started, rows %zu to %zu to read\n", shared, r->prompt_.size());
+        if (r->job_) moved(Move::job_started, "server: cache: a job started, rows %zu to %zu to read", shared, r->prompt_.size());
         else stale(r->prompt_, nullptr, "a request admitted reads them");
         r->need_ = std::move(need);
         if (!r->admission_) r->admission_ = ++admissions_;
@@ -886,7 +886,7 @@ public:
             // A donor holding a block that no copy can take (copy_length 0) is counted and said; a paused request's own inside a block is copied whole for its take-back alone (tail_length).
             if (held >= model_.kv_block_tokens() && !copy_length(donors_.back()) && !tail_length(donors_.back())) {
                 ++uncopyable_;
-                std::fprintf(stderr, "server: cache: a donor of %zu tokens whose checkpoint no copy can take: it stays on the devices only\n", held);
+                core::note("server: cache: a donor of %zu tokens whose checkpoint no copy can take: it stays on the devices only", held);
             }
             for (HostDonor& h : host_) h.superseded = h.superseded || (r->paused_as_ && h.id == r->paused_as_);
             // The donor count then gives up the lowest-ranked donor, the newcomer among them and a write in flight last (A19 in docs/CACHE-PLAN.md), each leaving as any evicted donor does.
@@ -1003,8 +1003,8 @@ public:
             for (const auto* q : {&lines.queue, &lines.paused})
                 for (const auto& r : *q)
                     if (waits(r)) gave_way(*r, {});
-            if (wanted) moved(Move::read_refused, "server: a history of %zu tokens on disk was not read back (a running request grows into its room); its request looks at the disk again\n", n);
-            else moved(Move::job_gave_way, "server: cache: a read of %zu tokens into the devices for a job gave way\n", n);
+            if (wanted) moved(Move::read_refused, "server: a history of %zu tokens on disk was not read back (a running request grows into its room); its request looks at the disk again", n);
+            else moved(Move::job_gave_way, "server: cache: a read of %zu tokens into the devices for a job gave way", n);
             any = true;
         }
         return any;
@@ -1071,7 +1071,7 @@ public:
             }
             {
                 std::lock_guard<std::mutex> lk(m_);
-                moved(Move::job_not_handed, "server: cache: a job of %zu rows was not handed over (%s)\n", j->seq_.length(), not_handed(lines, *j));
+                moved(Move::job_not_handed, "server: cache: a job of %zu rows was not handed over (%s)", j->seq_.length(), not_handed(lines, *j));
             }
             park_job(active, lines, i, "gave way");
             any = true;
@@ -1272,15 +1272,15 @@ public:
                     const char* why = "";
                     const uint64_t id = park(active, lines, i, j->prompt_, 0, &why);
                     j->finished_ = true;
-                    if (id) std::fprintf(stderr, "server: cache: a job of %zu rows found no slot for its end's state and was parked at its checkpoint\n", len);
-                    else std::fprintf(stderr, "server: cache: a job of %zu rows found no slot for its end's state and kept nothing, %s\n", len, why);
+                    if (id) core::note("server: cache: a job of %zu rows found no slot for its end's state and was parked at its checkpoint", len);
+                    else core::note("server: cache: a job of %zu rows found no slot for its end's state and kept nothing, %s", len, why);
                     continue;
                 }
             }
             const char* why = "";
             const uint64_t id = park(active, lines, i, j->prompt_, 0, &why);
             j->finished_ = true;
-            std::fprintf(stderr, "server: cache: a job completed, its %zu rows %s%s\n", len, id ? "kept as a donor" : "kept nowhere, ", id ? "" : why);
+            core::note("server: cache: a job completed, its %zu rows %s%s", len, id ? "kept as a donor" : "kept nowhere, ", id ? "" : why);
             std::lock_guard<std::mutex> lk(m_);
             if (!id) continue;
             ++reprefills_;
@@ -1497,7 +1497,7 @@ private:
             r.room_wait_ = true;
             r.room_since_ = now;
             r.room_cost_ = {};
-            std::fprintf(stderr, "server: cache: a request waits for %s of %zu tokens before it is admitted\n", what, n);
+            core::note("server: cache: a request waits for %s of %zu tokens before it is admitted", what, n);
         }
         const double cost = recompute_row_ms_.value_or(prompt_ms_row_) * (double)again, constant = ms(wait_bound_), waited = ms(now - r.room_since_);
         const double most = r.room_cost_.most(donor, cost);
@@ -1517,7 +1517,7 @@ private:
         }
         if (!r.room_timed_out_) {
             ++room_wait_timeouts_;
-            std::fprintf(stderr, "server: cache: a request goes on without %s after %.1f s: %s\n", what, waited / 1000,
+            core::note("server: cache: a request goes on without %s after %.1f s: %s", what, waited / 1000,
                          cost > 0 && waited >= most ? "computing the rows again takes no longer" : write && write->progress.begun ? "nothing reaches the disk" : "the wait's bound");
         }
         r.room_timed_out_ = true;
@@ -1596,7 +1596,7 @@ private:
                     r.seq_ = model_.fork(donors_[d].seq, shared, *state, defer_);
                     ++bound_hits_;
                 } catch (const std::exception& e) {
-                    std::fprintf(stderr, "server: a message boundary of %zu tokens was not forked (%s)\n", shared, e.what());
+                    core::note("server: a message boundary of %zu tokens was not forked (%s)", shared, e.what());
                     shared = 0;
                     r.seq_ = model_.make_sequence();
                 }
@@ -1794,10 +1794,10 @@ private:
         j->source_ = 0;
         std::lock_guard<std::mutex> lk(m_);
         if (donor) {
-            std::fprintf(stderr, "server: cache: a job %s, its %zu rows kept as a donor, its state kept at %zu\n", what, usable, kept.value_or(0));
+            core::note("server: cache: a job %s, its %zu rows kept as a donor, its state kept at %zu", what, usable, kept.value_or(0));
         } else {
             reprefill_released_ += held;
-            std::fprintf(stderr, "server: cache: a job %s, %zu rows released, its state kept at %zu, %zu of them held elsewhere\n", what, held, kept.value_or(0), elsewhere);
+            core::note("server: cache: a job %s, %zu rows released, its state kept at %zu, %zu of them held elsewhere", what, held, kept.value_or(0), elsewhere);
             if (usable > elsewhere) gone(j->prompt_, Move::job_lost, elsewhere, usable, "server: cache: rows %zu to %zu of a history left memory with the job that alone held them\n", elsewhere, usable);
         }
         return donor;
@@ -1809,7 +1809,7 @@ private:
             const std::vector<uint32_t>& p = (*it)->prompt_;
             const bool prefix = p.size() <= ids.size() && std::equal(p.begin(), p.end(), ids.begin());
             if (prefix || (of && (*it)->of_.get() == of)) {
-                std::fprintf(stderr, "server: cache: a waiting job of %zu ids dropped, %s\n", p.size(), why);
+                core::note("server: cache: a waiting job of %zu ids dropped, %s", p.size(), why);
                 it = jobs_.erase(it);
             } else {
                 ++it;
@@ -2018,12 +2018,12 @@ inline void Cache::host_pressure() {
     if (freed) {
         if (!host_run_bytes_) {
             host_run_since_ = now;
-            std::fprintf(stderr, "server: giving idle host memory back, the host being short of memory\n");
+            core::note("server: giving idle host memory back, the host being short of memory");
         }
         host_run_bytes_ += freed;
         host_quiet_ = now + kHostQuiet;
     } else if (host_run_bytes_ && now >= host_quiet_) {
-        std::fprintf(stderr, "server: %.0f MiB of idle host memory given back over %.0f s, the host being short of memory\n", (double)host_run_bytes_ / (1 << 20),
+        core::note("server: %.0f MiB of idle host memory given back over %.0f s, the host being short of memory", (double)host_run_bytes_ / (1 << 20),
                      std::chrono::duration<double>(host_quiet_ - kHostQuiet - host_run_since_).count());
         host_run_bytes_ = 0;
     }
@@ -2165,7 +2165,7 @@ inline void Cache::asked_boundary(Request& r) {
         model_.drop_boundary(r.seq_);
         // A prompt read again finds its boundary held from the first reading.
         if (model_.checkpoint(r.cache_state_.boundary_seq) == beside) return;
-        return moved(Move::boundary_not_kept, "server: cache: the message boundary asked at %zu tokens was not kept (no fork to hold it)\n", *beside);
+        return moved(Move::boundary_not_kept, "server: cache: the message boundary asked at %zu tokens was not kept (no fork to hold it)", *beside);
     }
     keep_boundary_of(r, r.seq_, kept);
 }
@@ -2189,7 +2189,7 @@ inline void Cache::keep_boundary_of(Request& r, infer::Sequence& seq, std::optio
     keep_boundary(seq, r.prompt_, r.classes_, r.reused() > 0, r.cache_state_.boundary_tail);
     if (!host_cap_ || !model_.keeps_state() || bounds_.size() > before || moves_[(size_t)Move::boundary_kept].load() + moves_[(size_t)Move::boundary_not_kept].load() != was) return;
     const char* why = !kept ? "its history has no state kept once its pass retired" : !*kept || *kept % bt ? "the state kept is not at a whole block" : *kept > r.prompt_.size() ? "the state kept is past its prompt" : nullptr;
-    if (why) moved(Move::boundary_not_kept, "server: cache: the message boundary a request asked for was not kept (%s, at %zu)\n", why, kept.value_or(0));
+    if (why) moved(Move::boundary_not_kept, "server: cache: the message boundary a request asked for was not kept (%s, at %zu)", why, kept.value_or(0));
 }
 
 // The checkpoint of `seq`, holding `tokens` computed as `classes` record, kept as a boundary, the copy enqueued behind the passes that wrote it, within the room the host tier and the host's free memory leave; one already kept is renewed.
@@ -2214,7 +2214,7 @@ inline void Cache::keep_boundary(infer::Sequence& seq, const std::vector<uint32_
     }
     const size_t bytes = model_.host_bytes(n, false);
     if (spare ? host_held_ + bytes > host_cap_ : !host_room_for(bytes, Rank{back ? 2 : 1, now})) {
-        moved(Move::boundary_not_kept, "server: a message boundary at %zu tokens was not kept in host memory (the host tier has no room it may give)\n", n);
+        moved(Move::boundary_not_kept, "server: a message boundary at %zu tokens was not kept in host memory (the host tier has no room it may give)", n);
         return;
     }
     // The entry is made before the copy, so nothing allocates between a copy enqueued and its entry: a throw before the copy, or from it, which releases what it took, leaves no entry.
@@ -2230,12 +2230,12 @@ inline void Cache::keep_boundary(infer::Sequence& seq, const std::vector<uint32_
         model_.save_host(seq, n, b.state, copy_limit(), false, defer_);
     } catch (const std::exception& e) {
         bounds_.pop_back();
-        moved(Move::boundary_not_kept, "server: a message boundary at %zu tokens was not kept in host memory (%s)\n", n, e.what());
+        moved(Move::boundary_not_kept, "server: a message boundary at %zu tokens was not kept in host memory (%s)", n, e.what());
         return;
     }
     host_held_ += b.state.held;
     host_moved_ += b.state.bytes;
-    moved(Move::boundary_kept, "server: a message boundary at %zu tokens kept in host memory, %.1f MiB\n", n, (double)b.state.bytes / (1 << 20));
+    moved(Move::boundary_kept, "server: a message boundary at %zu tokens kept in host memory, %.1f MiB", n, (double)b.state.bytes / (1 << 20));
     if (disk_) {
         refresh_disk();
         if (b.disk) disk_->renew(b.disk, true);
@@ -2416,7 +2416,7 @@ inline void Cache::note_miss(const Request& r, size_t shared) {
     ++misses_;
     const ReuseMiss& m = last_miss_;
     const std::string where = m.messages ? " (message " + std::to_string(m.message + 1) + " of " + std::to_string(m.messages) + ", " + m.role + ")" : "";
-    std::fprintf(stderr, "server: cache: a turn of %zu tokens reused %zu; the closest held history agrees for %zu tokens%s, limited by %s at %zu\n", m.prompt, m.reused, m.agreed,
+    core::note("server: cache: a turn of %zu tokens reused %zu; the closest held history agrees for %zu tokens%s, limited by %s at %zu", m.prompt, m.reused, m.agreed,
                  where.c_str(), limit_name(m.limit), m.at);
 }
 
@@ -2603,7 +2603,7 @@ inline bool Cache::write_back(Donor& d, bool beside, std::shared_ptr<const infer
     host_held_ += h.history.held + tail_bytes(h.tails);
     host_tails_ += tail_bytes(h.tails);
     host_moved_ += h.history.bytes;
-    moved(Move::to_host, "server: a donor of %zu tokens kept in host memory, %.1f MiB, its copy enqueued in %.1f ms\n", n, (double)h.history.bytes / (1 << 20), ms_since(start));
+    moved(Move::to_host, "server: a donor of %zu tokens kept in host memory, %.1f MiB, its copy enqueued in %.1f ms", n, (double)h.history.bytes / (1 << 20), ms_since(start));
     if (disk_) {
         refresh_disk();
         if (h.disk) disk_->renew(h.disk, h.back, h.used);
@@ -2648,8 +2648,8 @@ template <class... A>
 inline void Cache::moved(Move kind, const char* line, A... a) {
     ++moves_[(size_t)kind];
     if (!line) return;
-    if constexpr (sizeof...(A) == 0) std::fputs(line, stderr);
-    else std::fprintf(stderr, line, a...);
+    if constexpr (sizeof...(A) == 0) core::note("%s", line);
+    else core::note(line, a...);
 }
 
 // The most rows below `n` of `tokens`, in whole blocks, that a donor or a host entry holds but `other`, the holder going: what is left in memory of a history whose holder goes.
@@ -2755,11 +2755,11 @@ inline void Cache::sync_disk() {
     disk_now_ = disk_->figures();
     // The tier's own outcomes since the last look, said here and never from its I/O threads: writes published or failed, and files that left the index with the tier's reason.
     for (uint64_t k = was.whole; k < disk_now_.whole; ++k) moved(Move::write_whole);
-    if (disk_now_.failed > was.failed) moved(Move::write_failed, "server: cache: %llu writes to disk failed\n", (unsigned long long)(disk_now_.failed - was.failed));
+    if (disk_now_.failed > was.failed) moved(Move::write_failed, "server: cache: %llu writes to disk failed", (unsigned long long)(disk_now_.failed - was.failed));
     for (size_t g = 0; g < disk_now_.gone.size(); ++g)
         if (const size_t n = disk_now_.gone[g] - was.gone[g]) {
             for (size_t k = 1; k < n; ++k) moved(Move::disk_removed);
-            moved(Move::disk_removed, "server: cache: %zu files left the disk (%s)\n", n, DiskTier::gone_name((DiskTier::Gone)g));
+            moved(Move::disk_removed, "server: cache: %zu files left the disk (%s)", n, DiskTier::gone_name((DiskTier::Gone)g));
         }
 }
 
@@ -2825,9 +2825,9 @@ inline void Cache::flush_disk(const Lines& lines, std::condition_variable& cv) {
     const uint64_t bytes = unwritten_bytes();
     const double rate = disk_->write_rate();
     if (made && bytes) {
-        std::fprintf(stderr, "server: writing %.1f MiB to disk for the next server", (double)bytes / (1 << 20));
-        if (rate > 0) std::fprintf(stderr, ", about %.0f s at the disk's measured rate", std::ceil((double)bytes / rate));
-        std::fprintf(stderr, "; a second signal ends it, keeping the entries whole by then\n");
+        char takes[64] = "";
+        if (rate > 0) std::snprintf(takes, sizeof takes, ", about %.0f s at the disk's measured rate", std::ceil((double)bytes / rate));
+        core::note("server: writing %.1f MiB to disk for the next server%s; a second signal ends it, keeping the entries whole by then", (double)bytes / (1 << 20), takes);
     }
     auto since = std::chrono::steady_clock::now();
     std::vector<uint64_t> tried;
@@ -2851,12 +2851,12 @@ inline void Cache::flush_disk(const Lines& lines, std::condition_variable& cv) {
     }
     disk_->cancel_write();
     const uint64_t left = unwritten_bytes();
-    std::fprintf(stderr, "server: %zu entries kept on disk for the next server, %.1f MiB not written%s\n", disk_->index().files().size(), (double)left / (1 << 20), left || !made ? why : "");
+    core::note("server: %zu entries kept on disk for the next server, %.1f MiB not written%s", disk_->index().files().size(), (double)left / (1 << 20), left || !made ? why : "");
     // Each history left out, and why: superseded ones stand on a newer copy of their conversation, which the line before counts.
     const size_t bt = model_.kv_block_tokens();
     const auto said = [&](const std::vector<std::string>& d, size_t n, const char* reason, const char* where) {
         if (!n || !disk_->unwritten(d, bt, n, model_.keeps_state(), true)) return;
-        std::fprintf(stderr, "server: a history of %zu tokens %s not kept for the next server (%s)\n", n, where, reason);
+        core::note("server: a history of %zu tokens %s not kept for the next server (%s)", n, where, reason);
     };
     const char* flush_reason = why[0] ? why + 2 : "not written";
     for (const Donor& d : donors_)
@@ -2866,7 +2866,7 @@ inline void Cache::flush_disk(const Lines& lines, std::condition_variable& cv) {
         if (!h.own) said(digests(h), h.history.length, h.superseded ? "superseded by a newer copy of its conversation" : aged(h.used) ? "unused for longer than the age limit" : flush_reason, "in host memory");
     // The boundaries past the limit in one line, as a conversation holds one a message.
     const size_t old = (size_t)std::count_if(bounds_.begin(), bounds_.end(), [&](const Boundary& b) { return aged(b.used) && disk_->unwritten(digests(b), bt, b.state.length, model_.keeps_state(), false); });
-    if (old) std::fprintf(stderr, "server: %zu message boundaries in host memory not kept for the next server (unused for longer than the age limit)\n", old);
+    if (old) core::note("server: %zu message boundaries in host memory not kept for the next server (unused for longer than the age limit)", old);
     sync_disk();
 }
 
@@ -2996,7 +2996,7 @@ inline bool Cache::flush_one(std::vector<uint64_t>& tried, bool beyond) {
                 return true;
             }
             if (beyond && w == DiskTier::Wrote::refused)
-                std::fprintf(stderr, "server: cache: a history of %zu tokens the host tier cannot keep was not written as its turn ended (refused room on disk or host memory)\n", n);
+                core::note("server: cache: a history of %zu tokens the host tier cannot keep was not written as its turn ended (refused room on disk or host memory)", n);
             if (w == DiskTier::Wrote::refused || (beyond && w == DiskTier::Wrote::nothing)) tried.push_back(d.id);
             if (w == DiskTier::Wrote::refused) stop_waiting(d.id);
         }
@@ -3144,9 +3144,9 @@ inline void Cache::finish_read(const Lines& lines, uint64_t id, bool ok) {
         }
         refresh_disk();
         if (*key) disk_->renew(*key, true);
-        moved(Move::read_done, "server: %s of %zu tokens read from disk, %.1f MiB\n", rd.state_only ? "a state" : "a history", length, mib);
+        moved(Move::read_done, "server: %s of %zu tokens read from disk, %.1f MiB", rd.state_only ? "a state" : "a history", length, mib);
     } else {
-        moved(Move::read_failed, "server: cache: the read of %zu tokens from disk failed; its request reads its prompt\n", rd.history.length);
+        moved(Move::read_failed, "server: cache: the read of %zu tokens from disk failed; its request reads its prompt", rd.history.length);
         host_held_ -= rd.history.held;
         model_.release_host(rd.history);
     }
@@ -3193,7 +3193,7 @@ inline void Cache::prove(const Lines& lines, Request& r) {
                 r.seq_ = std::move(base);
                 give_media(r);
             } catch (const std::exception& e) {
-                std::fprintf(stderr, "server: another build's history of %zu tokens was not restored to prove it (%s)\n", p->fork, e.what());
+                core::note("server: another build's history of %zu tokens was not restored to prove it (%s)", p->fork, e.what());
                 return unprove(lines, r);
             }
             continue;
@@ -3213,7 +3213,7 @@ inline void Cache::prove(const Lines& lines, Request& r) {
             equal = disk_->compare(r.proof_, model_, blocks, state, proved);
             compared = true;
         } catch (const std::exception& e) {
-            std::fprintf(stderr, "server: a block of %zu tokens was not copied to prove another build's history (%s)\n", stop, e.what());
+            core::note("server: a block of %zu tokens was not copied to prove another build's history (%s)", stop, e.what());
         }
         model_.release_host(blocks);
         model_.release_host(state);
@@ -3386,7 +3386,7 @@ inline uint64_t Cache::start_stream(const std::vector<std::shared_ptr<Request>>&
     const bool spare = r.job_;
     const auto refused = [&](const char* why) {
         ++disk_refused_;
-        moved(Move::read_refused, "server: a history of %zu tokens on disk was not read back (%s); its request reads its prompt\n", length, why);
+        moved(Move::read_refused, "server: a history of %zu tokens on disk was not read back (%s); its request reads its prompt", length, why);
         return uint64_t(0);
     };
     if (!stream_room(active, length, spare)) return refused("the devices have no room for it");
@@ -3412,7 +3412,7 @@ inline uint64_t Cache::start_stream(const std::vector<std::shared_ptr<Request>>&
         return refused(e.what());
     }
     s.started = Clock::now();
-    moved(Move::read_started, "server: a history of %zu tokens read from disk straight into the devices\n", length);
+    moved(Move::read_started, "server: a history of %zu tokens read from disk straight into the devices", length);
     streams_.push_back(std::move(s));
     return streams_.back().id;
 }
@@ -3477,7 +3477,7 @@ inline void Cache::stream_round(const Lines& lines) {
             ++disk_hits_;
             disk_read_bytes_ += s.read->bytes();
             disk_->end_stream(s.id, 0);
-            moved(Move::read_done, "server: a history of %zu tokens read from disk into the devices, %.1f MiB in %.0f ms\n", d.seq.length(), (double)s.read->bytes() / (1 << 20), ms_since(s.started));
+            moved(Move::read_done, "server: a history of %zu tokens read from disk into the devices, %.1f MiB in %.0f ms", d.seq.length(), (double)s.read->bytes() / (1 << 20), ms_since(s.started));
             donors_.push_back(std::move(d));
             // The stream stays until idle, its views of the ring's slots going on their stages' threads (StreamedRead::idle).
             s.ended = true;
@@ -3487,7 +3487,7 @@ inline void Cache::stream_round(const Lines& lines) {
         if (!s.ended) {
             s.ended = true;
             disk_->end_stream(s.id, s.read->failed_key());
-            if (!s.read->why().empty()) moved(Move::read_failed, "server: cache: the read of %zu tokens from disk failed (%s); its request reads its prompt\n", s.into->length, s.read->why().c_str());
+            if (!s.read->why().empty()) moved(Move::read_failed, "server: cache: the read of %zu tokens from disk failed (%s); its request reads its prompt", s.into->length, s.read->why().c_str());
             if (!s.read->why().empty()) record(s, false);
             wake_readers(lines, s.id);
         }
@@ -3518,7 +3518,7 @@ inline uint64_t Cache::start_read(const std::vector<std::shared_ptr<Request>>& a
     // A read that is not started says why and is counted: its request reads its prompt instead.
     const auto refused = [&](const char* why) {
         ++disk_refused_;
-        moved(Move::read_refused, "server: a history of %zu tokens on disk was not read back (%s); its request reads its prompt\n", length, why);
+        moved(Move::read_refused, "server: a history of %zu tokens on disk was not read back (%s); its request reads its prompt", length, why);
         return uint64_t(0);
     };
     if (bytes > host_cap_) return refused("its state is larger than the host tier");
@@ -3599,13 +3599,13 @@ inline bool Cache::promote(const std::vector<std::shared_ptr<Request>>& active, 
     std::sort(gone.begin(), gone.end(), std::greater<size_t>());
     for (size_t g : gone) drop_donor(g, true);
     if (model_.keeps_state() && !checkpoint_room_held(0)) {
-        moved(Move::promote_failed, "server: a donor of %zu tokens was not promoted from host memory (no checkpoint slot for its state)\n", entry() ? entry()->history.length : 0);
+        moved(Move::promote_failed, "server: a donor of %zu tokens was not promoted from host memory (no checkpoint slot for its state)", entry() ? entry()->history.length : 0);
         return false;
     }
     while (donors_.size() >= max_seqs_) drop_donor(ranked().front(), true, true);
     HostDonor* h = entry();
     if (!h) {
-        moved(Move::promote_failed, "server: a copy in host memory was not promoted (the room its promotion made took it)\n");
+        moved(Move::promote_failed, "server: a copy in host memory was not promoted (the room its promotion made took it)");
         return false;
     }
     Donor d;
@@ -3616,7 +3616,7 @@ inline bool Cache::promote(const std::vector<std::shared_ptr<Request>>& active, 
         held = Clock::now();
         d.seq = model_.restore_host(h->history, defer_);
     } catch (const std::exception& e) {
-        moved(Move::promote_failed, "server: a donor of %zu tokens was not promoted from host memory (%s)\n", h->history.length, e.what());
+        moved(Move::promote_failed, "server: a donor of %zu tokens was not promoted from host memory (%s)", h->history.length, e.what());
         return false;
     }
     // The hold's wait for the recorders and the copies' enqueue, once for the server and on the request that took them; the copies' retirement is asked once a round (copies_retired).
@@ -3650,7 +3650,7 @@ inline bool Cache::promote(const std::vector<std::shared_ptr<Request>>& active, 
     d.unchecked = h->unchecked;
     host_moved_ += h->history.bytes;
     ++host_hits_;
-    moved(Move::promoted, "server: a donor of %zu tokens promoted from host memory, %.1f MiB, its copy enqueued in %.1f ms\n", h->history.length, (double)h->history.bytes / (1 << 20), ms_since(start));
+    moved(Move::promoted, "server: a donor of %zu tokens promoted from host memory, %.1f MiB, its copy enqueued in %.1f ms", h->history.length, (double)h->history.bytes / (1 << 20), ms_since(start));
     donors_.push_back(std::move(d));
     return true;
 }
@@ -3671,13 +3671,13 @@ inline void Cache::copies_retired() {
         std::lock_guard<std::mutex> lk(m_);
         for (size_t i = host_.size(); i-- > 0;) {
             if (!model_.host_settle(host_[i].history, false) || host_[i].history.error.empty()) continue;
-            std::fprintf(stderr, "server: a copy of %zu tokens to host memory failed (%s)\n", host_[i].history.length, host_[i].history.error.c_str());
+            core::note("server: a copy of %zu tokens to host memory failed (%s)", host_[i].history.length, host_[i].history.error.c_str());
             drop_host(i);
         }
         reap_held(false);
         for (size_t i = bounds_.size(); i-- > 0;) {
             if (!model_.host_settle(bounds_[i].state, false) || bounds_[i].state.error.empty()) continue;
-            std::fprintf(stderr, "server: a message boundary's copy of %zu tokens to host memory failed (%s)\n", bounds_[i].state.length, bounds_[i].state.error.c_str());
+            core::note("server: a message boundary's copy of %zu tokens to host memory failed (%s)", bounds_[i].state.length, bounds_[i].state.error.c_str());
             drop_bound(i);
         }
         // A kept history whose rows are written by now is known to be whole from here on.

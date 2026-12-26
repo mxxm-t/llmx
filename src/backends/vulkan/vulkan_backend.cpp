@@ -757,6 +757,7 @@ public:
         wi.pValues = &value;
         if (dev_->fn.vkWaitSemaphores(dev_->device, &wi, UINT64_MAX) != VK_SUCCESS) {
             core::note("vulkan: waiting on %s's copies failed; the device is lost", dev_->caps.device.c_str());
+            core::flush_notes();
             std::abort();
         }
     }
@@ -928,6 +929,7 @@ public:
         if (open_) {
             try { flush(false); } catch (const std::exception& e) {
                 core::note("vulkan: %s; the device is lost", e.what());
+                core::flush_notes();
                 std::abort();
             }
         }
@@ -1111,6 +1113,7 @@ public:
         if (r != VK_SUCCESS) {
             core::note("vulkan: waiting on %s failed with %s; the device is lost",
                          dev_->caps.device.c_str(), vk_result_name(r));
+            core::flush_notes();
             std::abort();
         }
         tickets_.retired(t);
@@ -1158,6 +1161,7 @@ public:
             // A submitter's failure is not given out here: the work is given up and the failure kept for the next hand-over.
             try { flush(false); } catch (const std::exception& e) {
                 core::note("vulkan: %s; the device is lost", e.what());
+                core::flush_notes();
                 std::abort();
             }
         }

@@ -192,6 +192,20 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
 
+### The server's lines on a thread of their own (issue 3064, PR 3069 on PR 3028's stack)
+
+- **Goal:** a stderr that takes nothing holds no pass and no reply.
+- **Done:** `serve` holds a `core::NoteWriter`, and every line of `src/server/`, `src/model/`, `src/inference/` and `src/backends/` goes through `core::note`, which queues it (`docs/SERVER.md`, The log).
+  Before, the scheduler's thread wrote each line itself, and so did the sampling and connection threads; a request ended only once its line was written.
+  A note under the writer allocates nothing, so it cannot throw where the direct write could not, and a second signal ends that wait too (`detail::StopOnSignal`): by its default action as before, and by the handler's `_exit` as process 1 of a container.
+  `generate` and `bench` keep writing where a line is noted: their text goes to one reader, who holds only their own reply.
+- **Tests:** the `server` component's stderr that nobody reads, red before the change, and CTest `notes`.
+  On Windows a `std::terminate` on a second thread left 105 of 20000 queued lines in a slow pipe without the writer's SIGABRT handling, and all of them with it.
+- **Measured (2026-12-26, at ba41e1c7d, this change with PR 3083 on it; since then only the documentation and the text of one failure in `tests/server.py` changed):** CTest, the CPU suite, the linked dead-code step, and `notes` and `server-passes-cpu` under ThreadSanitizer with no report.
+  The `server` component passes on one MI50 on Vulkan and on ROCm, as process 1 too; its real-model pass skipped there, since the fixture model was not on disk.
+- **Left:** the hosted run of the head that lands.
+- **Gotchas:** a reader of the log may see a request's line a moment after its reply, so a check waits for it (`Server.log_lines` in `tests/server.py`).
+
 ### What a card copies to guess the next card's experts comes off its slots (issue 2876)
 
 - **Goal:** the placement charges every device buffer the load makes for expert guesses across a device boundary, which main makes and charges nowhere.

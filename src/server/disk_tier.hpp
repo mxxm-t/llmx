@@ -18,6 +18,7 @@
 #include <gnu/libc-version.h>
 #endif
 #include "config.hpp"
+#include "core/notes.hpp"
 #include "core/sha.hpp"
 #include "format/file_digest.hpp"
 #include "format/hf_quant.hpp"
@@ -98,7 +99,7 @@ inline void check_disk_cache(DiskOptions& o, size_t host_cap) {
     if (!o.floor) o.floor = std::max<uint64_t>(uint64_t(16) << 30, (uint64_t)space.capacity / 20);
     // The line names every disk flag's setting, so each one given shows (--disk-cache-keep, --disk-cache-max-age, --disk-cache-adopt).
     const std::string age = o.max_age ? "entries unused for " + std::to_string(o.max_age) + " s expire" : std::string("entries never expire");
-    std::fprintf(stderr, "server: disk cache of %llu MiB in %s, %llu MiB free, keeping %llu MiB free, %s, %s, adopting %s\n", (unsigned long long)(o.bytes >> 20),
+    core::note("server: disk cache of %llu MiB in %s, %llu MiB free, keeping %llu MiB free, %s, %s, adopting %s", (unsigned long long)(o.bytes >> 20),
                  root.u8string().c_str(), (unsigned long long)(space.available >> 20), (unsigned long long)(*o.floor >> 20), age.c_str(),
                  o.keep ? "kept for the next server" : "removed at exit", o.adopt_proved ? "proved" : "exact");
     if (o.bytes > space.available || *o.floor > space.available - o.bytes)
@@ -531,12 +532,12 @@ public:
                     start_.adopt = "done";
                     start_.adopted = store->adopted().size();
                 }
-                std::fprintf(stderr, "server: disk cache in %s, writes %s the file cache, numerics %.16s, %zu entries adopted\n", store->directory().u8string().c_str(),
+                core::note("server: disk cache in %s, writes %s the file cache, numerics %.16s, %zu entries adopted", store->directory().u8string().c_str(),
                              store->direct() ? "around" : "through", LLMX_NUMERICS, store->adopted().size());
-                for (const std::string& why : store->refused()) std::fprintf(stderr, "server: a kept directory was not adopted, %s; it is kept until its age limit\n", why.c_str());
+                for (const std::string& why : store->refused()) core::note("server: a kept directory was not adopted, %s; it is kept until its age limit", why.c_str());
                 refused_dirs_ = store->refused().size();
             } catch (const std::exception& e) {
-                std::fprintf(stderr, "server: no disk cache (%s)\n", e.what());
+                core::note("server: no disk cache (%s)", e.what());
                 std::lock_guard<std::mutex> lk(start_m_);
                 if (start_.digest == "running") start_.digest = "failed";
                 else start_.adopt = "failed";
@@ -686,7 +687,7 @@ public:
             if (f.ok) continue;
             if (f.error.find("cancel") != std::string::npos) continue;
             ++errors_;
-            if (writing_) std::fprintf(stderr, "server: the disk cache stops writing (%s)\n", f.error.c_str());
+            if (writing_) core::note("server: the disk cache stops writing (%s)", f.error.c_str());
             writing_ = false;
             stopped_ = std::chrono::steady_clock::now();
         }
@@ -733,7 +734,7 @@ public:
     // Once an idle server's writes have ended: one line of what went to disk since the last such line.
     void say_written() {
         if (written_ == said_) return;
-        std::fprintf(stderr, "server: %.1f MiB written to disk since the idle writes last ended; %zu files on disk, %zu of them states\n", (double)(written_ - said_) / (1 << 20), index_.files().size(), index_.states());
+        core::note("server: %.1f MiB written to disk since the idle writes last ended; %zu files on disk, %zu of them states", (double)(written_ - said_) / (1 << 20), index_.files().size(), index_.states());
         said_ = written_;
     }
     size_t calls() const { return (key_ || copying_ ? 1 : 0) + reads_.size() + streams_.size(); }
@@ -877,10 +878,11 @@ public:
             forget(v->key, Gone::cap);
             ++over;
         }
-        std::fprintf(stderr, "server: %zu entries on disk from the server before", index_.files().size());
-        if (const size_t n = unproved()) std::fprintf(stderr, ", %zu of them another build's, each proved at its first use", n);
-        if (unread + alone + old + over) std::fprintf(stderr, "; dropped: %zu whose description did not read, %zu that no whole path reaches, %zu past the age limit, %zu over the cap", unread, alone, old, over);
-        std::fprintf(stderr, "\n");
+        char proves[80] = "", dropped[224] = "";
+        if (const size_t n = unproved()) std::snprintf(proves, sizeof proves, ", %zu of them another build's, each proved at its first use", n);
+        if (unread + alone + old + over)
+            std::snprintf(dropped, sizeof dropped, "; dropped: %zu whose description did not read, %zu that no whole path reaches, %zu past the age limit, %zu over the cap", unread, alone, old, over);
+        core::note("server: %zu entries on disk from the server before%s%s", index_.files().size(), proves, dropped);
         return true;
     }
 
@@ -955,7 +957,7 @@ public:
                 return Wrote::nothing;
             }
         } catch (const std::exception& e) {
-            std::fprintf(stderr, "server: %zu tokens of a history were not copied for the disk (%s)\n", n, e.what());
+            core::note("server: %zu tokens of a history were not copied for the disk (%s)", n, e.what());
             model.release_host(staging_);
             return Wrote::refused;
         }
@@ -1028,7 +1030,7 @@ private:
         if (!from.error.empty()) {
             pins_.clear();
             pending_ = DiskIndex::File{};
-            std::fprintf(stderr, "server: %zu tokens of a history were not written to the disk (its copy to host memory failed: %s)\n", c.n, from.error.c_str());
+            core::note("server: %zu tokens of a history were not written to the disk (its copy to host memory failed: %s)", c.n, from.error.c_str());
             model.release_host(staging_);
             return Wrote::refused;
         }
@@ -1076,7 +1078,7 @@ public:
         try {
             calls_of(model, p, target, state_only, r.scratch, calls, defer);
         } catch (const std::exception& e) {
-            std::fprintf(stderr, "server: a history of %zu tokens was not read from disk (%s)\n", p.length, e.what());
+            core::note("server: a history of %zu tokens was not read from disk (%s)", p.length, e.what());
             model.release_host(r.scratch);
             return 0;
         }
@@ -1215,7 +1217,7 @@ public:
                 calls.push_back(Call{*plan.path.state, runs_of(p.state, ranges), layout_of(ranges, p.state.slabs.size())});
             }
         } catch (const std::exception& e) {
-            std::fprintf(stderr, "server: another build's history of %zu tokens was not read from disk to prove it (%s)\n", plan.end, e.what());
+            core::note("server: another build's history of %zu tokens was not read from disk to prove it (%s)", plan.end, e.what());
             model.release_host(r.scratch);
             give_back(model, p);
             return 0;
@@ -1261,7 +1263,7 @@ public:
                 index_.prove(key);
                 std::lock_guard<std::mutex> lk(m_);
                 store_->claim(key, [this, key](bool ok, const std::string& error) {
-                    if (!error.empty()) std::fprintf(stderr, "server: a proved entry was not made this build's on disk (%s)\n", error.c_str());
+                    if (!error.empty()) core::note("server: a proved entry was not made this build's on disk (%s)", error.c_str());
                     if (ok) return;
                     {
                         std::lock_guard<std::mutex> l(m_);
@@ -1271,13 +1273,13 @@ public:
                 });
             }
             proved_ += p.claim.size();
-            std::fprintf(stderr, "server: another build's history of %zu tokens proved this build's, %zu files\n", p.end, p.claim.size());
+            core::note("server: another build's history of %zu tokens proved this build's, %zu files", p.end, p.claim.size());
             proved = std::move(p.base);
             p.base = infer::HostHistory{};
         } else {
             for (uint64_t key : p.keys)
                 if (const DiskIndex::File* f = index_.find(key)) condemned_.push_back(f->unproved);
-            std::fprintf(stderr, "server: another build's history of %zu tokens is not what this build computes; its files and that build's other unproved files are deleted\n", p.end);
+            core::note("server: another build's history of %zu tokens is not what this build computes; its files and that build's other unproved files are deleted", p.end);
         }
         changed_ = true;
         give_back(model, p);

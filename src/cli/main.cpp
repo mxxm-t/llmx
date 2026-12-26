@@ -1127,7 +1127,7 @@ void serve_loaded(const std::string& model_path, const server::Config& cfg, cons
               << (vision ? ", reading images of up to " + std::to_string(vision->encoder->architecture().max_tokens(vision->params)) + " tokens" : std::string())
               << ", " << (*c.host_cache_bytes >> 20) << " MiB of host memory for evicted prefixes"
               << (rows ? " and " + std::to_string(rows >> 20) + " MiB for the lookup tables' hot rows" : std::string())
-              << ", queue of " << c.max_queue << ")\n";
+              << ", queue of " << c.max_queue << ")";
         std::cerr << "server: KV cache " << cache_types << ", "
                   << (threads ? std::to_string(threads) + " CPU threads" : std::string("no layer on the CPU")) << ", load mode " << c.load_mode << "\n";
     }
@@ -1144,7 +1144,7 @@ void serve_loaded(const std::string& model_path, const server::Config& cfg, cons
         else std::cerr << "server: " << why << "\n";
     }
     auto ready = +[](size_t passes, size_t stages, size_t samplers) noexcept {
-        std::fprintf(stderr, "  Pass limit      %zu over %zu stage%s\n  Sampling        %zu worker thread%s\n\nReady for requests\n",
+        core::note("  Pass limit      %zu over %zu stage%s\n  Sampling        %zu worker thread%s\n\nReady for requests",
                      passes, stages, stages == 1 ? "" : "s", samplers, samplers == 1 ? "" : "s");
     };
     auto completed = +[](const server::Scheduler::Completion& request) noexcept {
@@ -1165,31 +1165,31 @@ void serve_loaded(const std::string& model_path, const server::Config& cfg, cons
         const auto& timing = request.timing;
         char drafts[112] = "", stalled[64] = "", paused[144] = "", late[72] = "", costs[640] = "";
         if (passes.drafted || passes.verifies)
-            std::snprintf(drafts, sizeof drafts, "  %llu drafted, %llu kept, %llu verification%s\n",
+            std::snprintf(drafts, sizeof drafts, "\n  %llu drafted, %llu kept, %llu verification%s",
                           (unsigned long long)passes.drafted, (unsigned long long)passes.kept, (unsigned long long)passes.verifies, passes.verifies == 1 ? "" : "s");
         if (request.stalls)
-            std::snprintf(stalled, sizeof stalled, "  Missed passes: %zu\n", request.stalls);
+            std::snprintf(stalled, sizeof stalled, "\n  Missed passes: %zu", request.stalls);
         if (request.pauses)
-            std::snprintf(paused, sizeof paused, "  Pauses: %zu, %zu taken back, %zu tokens recomputed\n",
+            std::snprintf(paused, sizeof paused, "\n  Pauses: %zu, %zu taken back, %zu tokens recomputed",
                           request.pauses, request.taken_back, request.recomputed);
         if (const size_t tokens = request.details.restore_late())
-            std::snprintf(late, sizeof late, "  Late read: %zu tokens\n", tokens);
+            std::snprintf(late, sizeof late, "\n  Late read: %zu tokens", tokens);
         if (restore.restores || restore.waits)
             std::snprintf(costs, sizeof costs,
-                          "  Cache: %zu tokens restored from %s (%.1f MiB)\n"
+                          "\n  Cache: %zu tokens restored from %s (%.1f MiB)\n"
                           "  Restores %zu, waits %zu, timeouts %zu, failures %zu\n"
                           "  Queue (ms): %.0f wait, %.0f hold, %.0f enqueue, %.0f other\n"
                           "  Prompt (ms): %.0f first pass, %.0f other\n"
                           "  Overlap (ms): %.0f read, %.0f slabs, %.0f copies\n"
-                          "  After first token: %.0f ms\n",
+                          "  After first token: %.0f ms",
                           restore.tokens, restore.kind, (double)restore.bytes / (1 << 20), restore.restores, restore.waits, restore.timeouts, restore.failed,
                           restore.wait_ms, restore.hold_ms, restore.enqueue_ms, timing.queued_ms - restore.wait_ms - restore.hold_ms - restore.enqueue_ms,
                           restore.first_pass_ms, timing.prompt_ms - restore.first_pass_ms, restore.read_ms, restore.slabs_ms, restore.copies_ms, restore.after_first_ms);
-        std::fprintf(stderr, "\nRequest #%llu (%s)\n  %zu prompt, %zu reused, %zu generated\n  %.0f ms queued, %s%s\n"
-                     "  %.0f ms preparing, %llu step%s, %.2f ms per pass\n%s%s%s%s%s%s%s%s",
+        core::note("\nRequest #%llu (%s)\n  %zu prompt, %zu reused, %zu generated\n  %.0f ms queued, %s%s\n"
+                     "  %.0f ms preparing, %llu step%s, %.2f ms per pass%s%s%s%s%s%s%s",
                      (unsigned long long)request.id, request.reason, request.prompt, request.reused, request.generated,
                      timing.queued_ms, first, rate, timing.prepared_ms, (unsigned long long)passes.steps, passes.steps == 1 ? "" : "s", passes.mean_ms(timing),
-                     drafts, stalled, paused, late, costs, *error ? "  Error: " : "", error, *error ? "\n" : "");
+                     drafts, stalled, paused, late, costs, *error ? "\n  Error: " : "", error);
     };
     server::serve(model, tok, loaded->chat, c, front, serving.str(), status ? ready : nullptr, status ? completed : nullptr);
 }

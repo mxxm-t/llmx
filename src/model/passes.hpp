@@ -2462,10 +2462,10 @@ inline Lost Model::settle_rows(ExecContext& ctx, bool anew) {
     for (auto& [b, settled] : faults_.settled) {
         if (b->faults() == settled) continue;
         try {
-            if (const std::string why = b->clear_faults(); !why.empty()) std::fprintf(stderr, "inference: an expert cache starts empty after a fault: %s\n", why.c_str());
+            if (const std::string why = b->clear_faults(); !why.empty()) core::note("inference: an expert cache starts empty after a fault: %s", why.c_str());
             settled = b->faults();
         } catch (const std::exception& e) {
-            std::fprintf(stderr, "inference: an expert cache was not emptied after a fault: %s\n", e.what());
+            core::note("inference: an expert cache was not emptied after a fault: %s", e.what());
         }
     }
     for (ExecContext* c : {&ctx, &ctx_, &ahead_ctx_, &again_ctx_}) {

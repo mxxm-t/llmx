@@ -230,6 +230,8 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 ### Fixed
 - A GGUF merged from shards, which says `split.count` 0, loads as the whole model it is ([GGUF](docs/src/format-gguf.md)).
 - A second model on a Vulkan tensor group's card can no longer hold up the group's sums by freeing memory ([Vulkan](docs/src/backends-vulkan.md)).
+- A log that takes nothing for a while, such as a full pipe or a stalled disk, no longer stops `serve`'s replies ([server](docs/SERVER.md#the-log)).
+- A second SIGTERM or Ctrl-C ends `serve` at once in a container too, where llmx is process 1 ([server](docs/SERVER.md#the-log)).
 - A short prompt of a kind the server has not timed yet no longer waits behind a long one ([serving](docs/SERVER.md)).
 - On ROCm and CUDA, int8 prompts over F16, BF16 or FP8 weights stay finite at inputs of 65520 or more ([PRECISION](docs/PRECISION.md)).
 - DeepSeek-V4.1 with `--expert-cache` on a GPU no longer ends some starts with "size overflows" ([allocation units](docs/src/backends-backend.md)).

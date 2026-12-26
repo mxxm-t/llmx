@@ -26,6 +26,7 @@
 #include "core/cpus.hpp"
 #include "core/host_memory.hpp"
 #include "core/job_threads.hpp"
+#include "core/notes.hpp"
 #include "inference/logprobs.hpp"
 #include "inference/reply.hpp"
 #include "inference/sampler.hpp"
@@ -105,7 +106,7 @@ public:
                 throw;
             } catch (const std::exception& e) {
                 if (p == 1) throw;
-                std::fprintf(stderr, "server: %zu passes in flight do not fit (%s); running %zu\n", p, e.what(), p - 1);
+                core::note("server: %zu passes in flight do not fit (%s); running %zu", p, e.what(), p - 1);
             }
         }
         slots_.resize(p);
@@ -610,12 +611,12 @@ public:
             const uint64_t id = cache_.park(active, lines(), active.size() - 1, r->job_ ? r->prompt_ : history(*r), 0, &why);
             active_count_.store(requests(active));
             r->finished_ = true;
-            if (id) std::fprintf(stderr, "server: cache: a %s holding %zu rows parked at the stop for the next server\n", r->job_ ? "job" : "request", rows);
-            else std::fprintf(stderr, "server: cache: a %s holding %zu rows released at the stop, %s\n", r->job_ ? "job" : "request", rows, why);
+            if (id) core::note("server: cache: a %s holding %zu rows parked at the stop for the next server", r->job_ ? "job" : "request", rows);
+            else core::note("server: cache: a %s holding %zu rows released at the stop, %s", r->job_ ? "job" : "request", rows, why);
             if (!r->job_) r->end("cancel");
         }
         for (auto& r : active) {
-            if (r->job_) std::fprintf(stderr, "server: cache: a job holding %zu rows released at the stop\n", r->seq_.length());
+            if (r->job_) core::note("server: cache: a job holding %zu rows released at the stop", r->seq_.length());
             cache_.release(*r, active);
             r->end("cancel");
         }
@@ -659,7 +660,7 @@ public:
             if (!error.empty() && (!warm_gave_up_ || stopping_)) throw std::runtime_error("server: the warm-up request failed: " + error);
             if (!warm_error_.empty()) throw std::runtime_error("server: the state before the warm-up was not restored: " + warm_error_);
             if (error.empty()) return;
-            std::fprintf(stderr, "server: the warm-up runs once more, a tensor group's sum having given up in it (%s)\n", error.c_str());
+            core::note("server: the warm-up runs once more, a tensor group's sum having given up in it (%s)", error.c_str());
         }
     }
     // The warm-up's requests, each run to its end; the first error of one, or empty.
@@ -1152,7 +1153,7 @@ private:
         const bool priced = !lines(depth_band(at + left / 2)).empty();
         if (int(priced) != slices_priced_) {
             slices_priced_ = priced;
-            std::fprintf(stderr, "server: prompt slices on a split are %s\n", priced ? "priced by every stage's line" : "the cut without prices");
+            core::note("server: prompt slices on a split are %s", priced ? "priced by every stage's line" : "the cut without prices");
         }
         return n;
     }
@@ -1517,7 +1518,7 @@ private:
             const bool boundary = reaches(r->boundary_at_);
             // The boundary's state goes to host memory once its pass retires (keep_boundary); where it and the checkpoint are one position, one state is both.
             if (boundary) {
-                if (!e.keep) cache_.moved(Move::boundary_not_kept, "server: cache: the message boundary asked at %zu tokens was not kept (no checkpoint slot for it)\n", r->boundary_at_);
+                if (!e.keep) cache_.moved(Move::boundary_not_kept, "server: cache: the message boundary asked at %zu tokens was not kept (no checkpoint slot for it)", r->boundary_at_);
                 r->boundary_kept_ = e.keep ? r->boundary_at_ : 0;
             }
             // The slice that ends a proof's path keeps its state there, which the proof compares.
@@ -1632,7 +1633,7 @@ private:
                 try {
                     verified = model_.draft_round(ctx_, k, ask, entries_.data(), entries_.size(), verify_idx, f.base, apart, [this] { quiet(); });
                 } catch (const std::exception& e) {
-                    std::fprintf(stderr, "server: a draft round failed (%s)\n", e.what());
+                    core::note("server: a draft round failed (%s)", e.what());
                     ++draft_failures_;
                     if (ctx_.passes[k].in_flight) {
                         price(f);
@@ -2369,7 +2370,7 @@ private:
                     proposer_->draft_all(asks_.data(), chains);
                 }
             } catch (const std::exception& e) {
-                std::fprintf(stderr, "server: a draft failed and its pass runs without the proposer's drafts (%s)\n", e.what());
+                core::note("server: a draft failed and its pass runs without the proposer's drafts (%s)", e.what());
                 ++draft_failures_;
                 failed = true;
             }
@@ -2564,7 +2565,7 @@ private:
         const bool drafted = c.chain->recorded;
         if (drafted) policy_.observe(0, c.steps, c.rs.size(), c.record_ms + end_ms);
         else {
-            std::fprintf(stderr, "server: a draft failed and its requests decode without the proposer's drafts (%s)\n", error.empty() ? "abandoned" : error.c_str());
+            core::note("server: a draft failed and its requests decode without the proposer's drafts (%s)", error.empty() ? "abandoned" : error.c_str());
             ++draft_failures_;
         }
         for (size_t i = 0; i < c.rs.size(); ++i) {
@@ -2900,7 +2901,7 @@ private:
         for (const auto& r : active) {
             if (!r->seq_.restoring(tag)) continue;
             leave_flight(r.get());
-            std::fprintf(stderr, "server: a restore of %zu tokens failed (%s); its request reads them again\n", r->seq_.length(), what.c_str());
+            core::note("server: a restore of %zu tokens failed (%s); its request reads them again", r->seq_.length(), what.c_str());
             r->verify_.clear();
             // Under a proof the same files would be restored again, so the proof ends with its restore.
             if (r->unproved_) cache_.unprove(lines(), *r);
@@ -3008,7 +3009,7 @@ private:
         if (on_enter) chosen_ = {f.formed, ask, choice};
         const std::array<size_t, 4> said{size_t(f.formed), late.size(), choice.joins, size_t(choice.stop)};
         if (said != entered_)
-            std::fprintf(stderr, "server: %zu prompts of %zu rows behind a held pass of %zu rows, %.0f left: %s, %zu join; the sums are %.0f to wait, %.0f to join and %.0f to stop, in %s\n", late.size(), waiting, ask.rows, ask.left_rows,
+            core::note("server: %zu prompts of %zu rows behind a held pass of %zu rows, %.0f left: %s, %zu join; the sums are %.0f to wait, %.0f to join and %.0f to stop, in %s", late.size(), waiting, ask.rows, ask.left_rows,
                          choice.stop ? "it stops" : "it goes on", choice.joins, choice.wait_cost, choice.join_cost, choice.stop_cost, lines.empty() ? "rows" : "ms");
         entered_ = said;
         return choice.stop;
@@ -3062,7 +3063,7 @@ private:
             ++(job ? job_stops_ : prompt_stops_);
             (job ? job_stop_rows_ : prompt_stop_rows_) += rows;
             record_.finish_slice_run(f.slice_run, true);
-            std::fprintf(stderr, "server: a pass of %s stopped after %.0f ms, %zu rows to read again\n", job ? "read-ahead jobs" : "prompts", spent, rows);
+            core::note("server: a pass of %s stopped after %.0f ms, %zu rows to read again", job ? "read-ahead jobs" : "prompts", spent, rows);
         }
         undo(std::move(held), nullptr);
     }
@@ -3086,7 +3087,7 @@ private:
     void fail_pass(std::vector<std::shared_ptr<Request>>& active, size_t k, const std::string& what, const std::vector<size_t>& taken = {}) {
         // An expert that never came is no fault of this pass's requests alone.
         if (model_.rows_lost(ctx_) == infer::Lost::expert) {
-            std::fprintf(stderr, "server: a pass failed behind an expert that never came (%s)\n", what.c_str());
+            core::note("server: a pass failed behind an expert that never came (%s)", what.c_str());
             std::vector<size_t> gone = taken;
             gone.push_back(k);
             return recover(active, infer::Lost::expert, gone);
@@ -3122,7 +3123,7 @@ private:
             }
             form_again(*m);
             if (!m->unproved_) continue;
-            std::fprintf(stderr, "server: a pass over another build's unproved history failed (%s); its request reads that history again\n", what.c_str());
+            core::note("server: a pass over another build's unproved history failed (%s); its request reads that history again", what.c_str());
             cache_.unprove(lines(), *m);
         }
     }
@@ -3343,7 +3344,7 @@ private:
             ++turns_without_memory_;
             if (!memory_run_++) {
                 memory_since_ = Clock::now();
-                std::fprintf(stderr, "server: a turn at the pool's edge kept: the host has no memory for the copy of %zu tokens it would leave\n", n);
+                core::note("server: a turn at the pool's edge kept: the host has no memory for the copy of %zu tokens it would leave", n);
             }
             return false;
         }
@@ -3353,7 +3354,7 @@ private:
     }
     // A run of turns kept for want of host memory ends at a turn given up or where none waits: its count and length are said, and the next run's first is said again.
     void end_memory_run() {
-        if (memory_run_) std::fprintf(stderr, "server: %zu turns at the pool's edge kept for want of host memory over %.1f s\n", memory_run_, ms_since(memory_since_) / 1000.0);
+        if (memory_run_) core::note("server: %zu turns at the pool's edge kept for want of host memory over %.1f s", memory_run_, ms_since(memory_since_) / 1000.0);
         memory_run_ = 0;
     }
 
@@ -3538,7 +3539,7 @@ private:
         }
         // A request whose client left ends as cancelled, though a fault or a failed pass was seen before its last pass let go of it; its rows went as after any error.
         const std::string end = r->cancel_.load() && why == "error" ? "cancel" : why;
-        // The line is written before the request ends, so a reply or a health read that follows the end follows its line too.
+        // The line is queued before the request ends, so it stands before every line of what follows the reply.
         r->stamp_end();
         ++finished_;
         prompt_total_ += r->prompt_tokens();
@@ -3556,8 +3557,8 @@ private:
             if (r->stalls_) std::snprintf(stalled, sizeof stalled, ", sat out %zu pass%s", r->stalls_, r->stalls_ == 1 ? "" : "es");
             if (r->restore_late()) std::snprintf(late, sizeof late, ", a read of %zu tokens past its bound", r->restore_late());
             const Request::Passes p = r->passes();
-            std::fprintf(stderr, "request: %zu prompt tokens (%zu reused), %zu generated, %.0f ms preparing, %.0f ms queued, %.0f ms to first token, %.1f tok/s, "
-                         "%llu steps, %llu verifies, %llu drafted, %llu kept, %.2f ms a pass, %s%s%s%s%s\n",
+            core::note("request: %zu prompt tokens (%zu reused), %zu generated, %.0f ms preparing, %.0f ms queued, %.0f ms to first token, %.1f tok/s, "
+                         "%llu steps, %llu verifies, %llu drafted, %llu kept, %.2f ms a pass, %s%s%s%s%s",
                          r->prompt_tokens(), r->reused(), r->gen_.size(), t.prepared_ms, t.queued_ms, t.first_token_ms(), t.predicted_per_second(r->gen_.size()),
                          (unsigned long long)p.steps, (unsigned long long)p.verifies, (unsigned long long)p.drafted, (unsigned long long)p.kept, p.mean_ms(t),
                          (err.empty() ? end : end + " (" + err + ")").c_str(), paused, stalled, late, restore_line(r->restore(), t).c_str());

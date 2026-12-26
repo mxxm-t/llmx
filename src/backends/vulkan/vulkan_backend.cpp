@@ -2309,6 +2309,9 @@ public:
     bool asks_net() const override { return true; }
     void ask_net(const ExpertSlots& c, Slice ids, size_t k, RowRuns runs);
     void ring_pull(const ExpertRing& ring, const ExpertSlots& c, size_t chunks, uint64_t seq);
+    // Around a pass that records between two waves of a cached step (ExpertRing::finish): the step's round and parts change places with a pair that pass may write, and `bytes` of device memory keep the step's flags.
+    const Buffer& set_round_aside(size_t bytes);
+    void take_round_back();
     // Why a step takes the base's ops, and `group` for reply rows routed over more experts than one grouping counts: generic where the row moe_step:0 does not hold it, else a kind matrix-paths counts under fallbacks (docs/CLI.md).
     enum class StepFall : uint8_t { fused, generic, glu, unordered, dtype, runs, experts, types, windows, shared, down, layout, route, group, kKinds };
     static constexpr const char* kStepFallNames[] = {"", "", "step_glu", "step_unordered", "step_dtype", "step_runs", "step_experts", "step_types",
@@ -2704,6 +2707,7 @@ private:
     std::shared_ptr<VulkanBuffer> moe_tab_;   // a routed tile call's grouping (shaders/moe_group.comp)
     std::shared_ptr<VulkanBuffer> moe_count_; // the fused routed step's finished workgroups, zero between calls (shaders/moe_step_route.comp)
     std::shared_ptr<VulkanBuffer> expert_ids_;  // a cached step's round: each entry's slot, or none
+    std::shared_ptr<VulkanBuffer> ids_aside_, parts_aside_, flags_aside_;  // set_round_aside's pair, reserved at a replies' pass's rows, and the kept flags
     // The device's expert ring (cached_step, ExpertRing::of) and a pull's hold in device clock ticks.
     bool relaxed_ = false;   // --numerics relaxed: the plan's rows of another order are live (kMatrixRows, kRoutedMatrixRows)
     bool noted_relaxed_ = false;   // whether the note that --numerics relaxed changes nothing here was written
@@ -2717,7 +2721,7 @@ private:
     std::unique_ptr<ExpertRing> expert_ring_;
     static constexpr int kRingWaitMs = 2000;   // the longest a pull's hold waits for the reader, below the kernel driver's job timeout
     // The scratch buffers in one order, what passes of widths `w` grow each to, and the bytes the device takes for a buffer at the units probe_memory read.
-    static constexpr size_t kScratchBuffers = 14;
+    static constexpr size_t kScratchBuffers = 16;
     using ScratchSizes = std::array<size_t, kScratchBuffers>;
     ScratchSizes scratch_sizes(const PassWidths& w) const;
     std::shared_ptr<VulkanBuffer>* scratch_buffer(size_t i);

@@ -469,7 +469,7 @@ struct PassWork {
 inline constexpr uint64_t kPriceHorizon = (uint64_t)(1.0 / (1.0 - infer::spec::kForget) + 0.5);
 
 // A stage's measured prices (docs/SERVER.md, The price table): a pass of decode rows alone by its band and rows, and a pass of one prompt slice alone by the slice's row class, band and rows in steps of kPieceStep.
-// A cell keeps a forgetting mean, which predicts, and its last measure; a decode cell also keeps its band's pass count at that measure.
+// A cell keeps a forgetting mean, which predicts, and its last measure, which the slice search reads so that an overrun acts at once; a decode cell also keeps its band's pass count at that measure.
 struct PriceTable {
     struct Cell {
         double ms = 0, last_ms = 0;
@@ -646,7 +646,7 @@ inline constexpr double kReplyTokensPerSecond = 8;
 inline constexpr double kMaxStepGapMs = 500;
 // The same bound for an arrival that has not come, on a split that is not pipelined: every slice there pays the host stage's fixed cost again.
 inline constexpr double kArrivalGapMs = 2 * kMaxStepGapMs;
-// The replies' share of their own rate that the gap of a waiting prompt's layout leaves them where that gap is longer than the objective's; faster replies are held to the objective alone on a split (docs/SERVER.md, The service rule).
+// The replies' share while they and a prompt both always wait, the prompt having the rest: of their own rate in a layout's gap longer than the objective's, and of the device within a stage they are let into (docs/SERVER.md, The service rule).
 inline constexpr double kReplyShare = 0.5;
 // A pass in flight as a prompt's next slice queues behind it (next_slice): the first stage it has not recorded, and the request's own slice by its start and rows, or another pass by its formation price a stage (0 where unpriced).
 struct InFlight {
@@ -735,6 +735,8 @@ inline size_t passes_in_flight(size_t slots, size_t stages, bool overlap, size_t
     const size_t S = std::max<size_t>(1, stages);
     return std::min(slots, overlap ? S + replies : S);
 }
+// Whether prompt work forms its pass before the replies form their next: `since` replies' passes were formed after its last one, more than a lap of their `packed`, and fewer than a chunk a stage are in flight of the `limit` passes.
+inline bool prompt_due(size_t since, size_t packed, size_t chunks, size_t limit) { return packed && since > packed && chunks + packed < limit; }
 // Replies while prompt work waits go in as few passes as the decode kernels' columns hold them, leaving prompt work a slot of `slots`, and in the one pass where there is one.
 inline size_t packed_passes(size_t decoders, size_t columns, size_t slots) {
     if (!decoders) return 0;
@@ -828,12 +830,25 @@ Layout pipeline_layout(size_t decoders, size_t slots, size_t stages, const std::
             const bool better = met != best.met ? met : met ? score > best_score || (score == best_score && lap < best_lap) : !best.passes || lap < best_lap;
             if (better) {
                 // A met layout's budget is its slice's stage time, so the chunks formed by it are that slice; unmet or riding, the bound itself.
-                best = {r, c, rows, riding || !met ? budget : ms, allowed, met, gap_ms, riding ? stage : step, lap / (double)rows, shared, 0.0};
+                best = {r, c, rows, riding || !met ? budget : ms, allowed, met, gap_ms, riding ? stage : step, lap / (double)rows, shared, false};
                 best_score = score;
                 best_lap = lap;
             }
             if (riding || learning || !top) break;
         }
+    }
+    return best;
+}
+// The replies' passes and their lap beside a prompt that is read whole in a stage they get kReplyShare of (Scheduler::held_layout): the shortest by the measured prices, the fewest of equals, since each pass holds that stage again.
+template <class Decode>
+std::pair<size_t, double> held_passes(size_t decoders, size_t slots, Decode decode) {
+    std::pair<size_t, double> best{0, 0};
+    double least = std::numeric_limits<double>::infinity();
+    for (size_t r = 1; r <= std::min(decoders, std::max<size_t>(slots, 2) - 1); ++r) {
+        const std::vector<double> d = decode(packed_share(decoders, r));
+        const double slowest = d.empty() ? 0 : *std::max_element(d.begin(), d.end());
+        const double lap = std::max(replies_lap(d, r), share_gap((double)r * slowest));
+        if (lap < least) least = lap, best = {r, replies_lap(d, r)};
     }
     return best;
 }

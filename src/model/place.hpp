@@ -793,11 +793,12 @@ inline void reserve_slot(Footprint& fp, const ModelWeights& weights, const Model
 // The held rows take at most one in kHeldShare of what each device of the split has left beyond a slot a cached layer (cached_slots), the slots the rest.
 inline constexpr size_t kHeldShare = 8;
 
-// The widths of a held pass's feed-forward calls over a step's `rows` (Placement::step_rows); the mixer runs a part at a time within the fitted widths.
-inline backend::PassWidths held_widths(const ModelPlan& plan, size_t rows) {
+// The widths of a held pass's feed-forward calls over a step's `rows` (Placement::step_rows), with passes of up to `apart_rows` let in between their waves; the mixer runs a part at a time within the fitted widths.
+inline backend::PassWidths held_widths(const ModelPlan& plan, size_t rows, size_t apart_rows = 0) {
     const backend::PassWidths& p = plan.widths;
     backend::PassWidths w{};
     w.rows = rows;
+    w.apart_rows = apart_rows;
     w.routed = p.routed;
     w.expert_cache = true;
     w.expert_in = p.expert_in;
@@ -870,7 +871,7 @@ inline size_t held_lookups(const LayerSplit::Stage& stage, const DeviceBudget& d
 // The rows of a short prompt's pass beside a held one at most (Placement::join_rows).
 inline constexpr size_t kJoinRows = 512;
 
-// What the replies' scratch set takes on a stage's device at `rows` rows beyond the fitted `replies`: its arena and its lookup layers' buffers, as Model::ensure makes them.
+// What the replies' scratch set takes on a stage's device at `rows` rows beyond the fitted `replies`: its arena and its lookup layers' buffers, as Model::ensure makes them, and what a cached step sets aside for a pass of those rows.
 inline size_t join_bytes(const ModelPlan& plan, const LayerSplit::Stage& stage, const DeviceBudget& device, size_t rows, size_t replies) {
     const size_t floats = arena_floats(plan, {1, 1, 1, 1});
     const auto arena = [&](size_t n) {
@@ -878,7 +879,8 @@ inline size_t join_bytes(const ModelPlan& plan, const LayerSplit::Stage& stage, 
         return device.allocated ? device.allocated(b) : b;
     };
     const size_t wide = arena(std::max(rows, replies)), fitted = arena(replies);
-    return backend::size_add(wide > fitted ? wide - fitted : 0, held_lookups(stage, device, std::max(rows, replies), replies));
+    const auto aside = [&](size_t n) { return device.priced ? device.priced(held_widths(plan, 1, n)) : 0; };
+    return backend::size_add(backend::size_add(wide > fitted ? wide - fitted : 0, aside(std::max(rows, replies)) - aside(replies)), held_lookups(stage, device, std::max(rows, replies), replies));
 }
 
 // Whether a placement's prompt passes may hold their rows (Model::begin): not a group's stages, nor passes with a drafter, a server's verifies or images.
@@ -1034,7 +1036,7 @@ inline std::vector<size_t> cached_slots(const ModelWeights& weights, const Model
     if (!held) return slots;
     // Where a device lends, an open layer keeps its pulls for its later steps, so a step of more than the ubatch would only keep memory from the slots for good.
     step = std::count(lends.begin(), lends.end(), 1) ? ubatch : std::max(ubatch, most_fit(held / ubatch, [&](size_t rows) { return fits(held, rows); }));
-    // On a split with passes in flight, a short prompt's rows beside the held ones, halved while a device has no such share left for them (Model::pass_apart).
+    // With passes in flight, a short prompt's rows beside the held ones, halved while a device has no such share left for them (Model::pass_apart).
     const auto joins = [&](size_t rows) {
         for (size_t d = 0; d < split.stages.size(); ++d) {
             if (split.stages[d].runs.empty() || !devices[d].bytes) continue;
@@ -1043,7 +1045,7 @@ inline std::vector<size_t> cached_slots(const ModelWeights& weights, const Model
         }
         return true;
     };
-    if (reply_rows(request) && std::count_if(split.stages.begin(), split.stages.end(), [](const LayerSplit::Stage& st) { return !st.runs.empty(); }) > 1)
+    if (reply_rows(request))
         for (join = std::min(ubatch, kJoinRows); join > reply_rows(request) && !joins(join);) join /= 2;
     if (join <= reply_rows(request)) join = 0;
     assign(held, step, join);
@@ -2523,7 +2525,7 @@ inline std::vector<size_t> reserve_scratch(const ModelWeights& weights, const Pl
         const backend::BackendPtr& b = planned.backends[d];
         if (!used[d] || !b) continue;
         // A held pass's feed-forward calls grow no buffer in flight, where the old one would wait in the graves beside it (held_bytes).
-        if (pl.held_rows) b->reserve_scratch(held_widths(planned.architecture, pl.step_rows));
+        if (pl.held_rows) b->reserve_scratch(held_widths(planned.architecture, pl.step_rows, pl.join_rows));
         b->reserve_scratch(pass_widths(fp, rows, request.logit_rows ? request.logit_rows : rows, d >= head && d < head + width, reply_rows(request)));
         if (d >= size_t(pl.embed_device) && d < size_t(pl.embed_device) + width)
             for (const backend::PassWidths& w : request.encoder.widths) b->reserve_scratch(w);
@@ -2630,10 +2632,11 @@ inline PlacedModel build_fitted(const ModelWeights& weights, PlannedModel planne
                 ExecContext passes;
                 if (!request.slots) {
                     placed.model->reserve_prompt(fitted_rows(request));
-                } else if (request.slots == 1 || placed.model->pipelined()) {
+                } else {
+                    const size_t slots = placed.model->pipelined() ? request.slots : std::min(request.slots, placed.model->default_passes());
                     // A server's passes take a prompt slice of the rows a pass holds (Model::prefill_batch) beside its decoding and draft rows.
                     const size_t rows = placed.model->prefill_batch() + request.decode_rows + request.draft_rows;
-                    placed.model->reserve_passes(passes, request.slots, rows, request.logit_rows ? request.logit_rows : rows, reply_rows(request));
+                    placed.model->reserve_passes(passes, slots, rows, request.logit_rows ? request.logit_rows : rows, slots > 1 ? reply_rows(request) : 0);
                 }
                 whole = covered(std::vector<size_t>(backends.size(), 0));
             }

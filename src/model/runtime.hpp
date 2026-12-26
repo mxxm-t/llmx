@@ -438,6 +438,8 @@ struct Pass {
     size_t cur = 0;                                    // the device its residual is on inside that stage
     std::vector<std::vector<backend::Ticket>> queued;  // per group of that stage still queued ahead on its devices, the tickets of its submissions, oldest first (pace_pass_stage)
     double group_ms = 0;                               // the device time of that stage's last group pace_pass_stage saw retire, 0 before one
+    std::pair<backend::Ticket, backend::Ticket> let_in{0, 0};         // the device's tickets around the last pass recorded within this stage (Model::pass_between), equal before one
+    const backend::WavePause* pause = nullptr;                        // while a stage of it is recorded that lets another pass in between two waves of a step
     std::vector<std::pair<backend::Ticket, backend::Ticket>> spans;   // per group of the last stage recorded, the sent device's last ticket before it and its submission, which busy_ms prices the stage by, interleaved passes left out
     size_t committed = 0;                              // the stages stage_commit has committed, on every path a pass runs
     // Per layer with an external lookup, the rows read for the pass from its formation (Model::start_lookups): its own scratch, so passes in flight never share one, and the ids it asked for.
@@ -1012,7 +1014,9 @@ public:
             if (s + 1 == stages_.size()) touch((size_t)place_.output_device);
         }
         // A prompt's chunks flow through the stages together when nothing crosses inside a stage: the embedding on the first stage's device, the head on the last's, every feed-forward block beside its mixer or cached on its device.
-        pipelined_ = stages_.size() > 1 && stages_alone(place_, [&](size_t l) { return layer_cached(l); });
+        const bool whole = stages_alone(place_, [&](size_t l) { return layer_cached(l); });
+        pipelined_ = whole && stages_.size() > 1;
+        one_whole_ = whole && stages_.size() == 1;
         // A stage's thread then records on its own device alone, which the drafter's parts there wait for (Recording).
         // A stage that is not pipelined may also record on a device that runs no mixer, head or drafter table, as on the CPU holding --cpu-moe's experts.
         bool alone = draft_apart_ && stages_.size() > 1;
@@ -1833,12 +1837,14 @@ public:
     size_t stage_devices() const { return stage_devices_; }
     // Whether passes may be in flight together: several stages, the embedding on the first stage's device, the head on the last's and every feed-forward block beside its mixer.
     bool pipelined() const { return pipelined_; }
+    // Whether the one stage of a single device takes a second pass, the replies' between the waves of a prompt's held one (Between), so replies go on while a prompt's experts are read.
+    bool lets_in() const { return one_whole_ && held_rows() > 0; }
     // Whether some layer's routed experts stream to its mixer's device, which a pass reads again in every prompt slice it takes (docs/src/model-slicing.md).
     bool streams_experts() const { return std::any_of(stream_device_.begin(), stream_device_.end(), [](int d) { return d >= 0; }); }
-    // The passes a server keeps in flight where none is asked for: one more than the stages' devices on a pipelined split, so a prompt's next chunk continues beside replies (docs/SERVER.md, The service rule), else one.
+    // The passes a server keeps in flight where none is asked for: one more than the devices of a pipelined split or of one that lets a pass in, so a prompt continues beside replies (docs/SERVER.md, The service rule), else one.
     // Where slots miss experts, passes in flight evict each other's, which only devices with near even layers win back (kCachedOverlap).
     size_t default_passes() const {
-        if (!pipelined_) return 1;
+        if (!pipelined_) return lets_in() ? 2 : 1;
         std::vector<int> layers(devices_.size());
         for (const Stage& st : stages_) layers[st.device] += st.end - st.first;
         const int busiest = *std::max_element(layers.begin(), layers.end());
@@ -1969,7 +1975,17 @@ public:
     size_t lookups_ahead(size_t count) const;
     void run_pass_stage(ExecContext& ctx, size_t slot, size_t s, const std::function<void()>& before_undo = {});
     void prepare_pass_stage(ExecContext& ctx, size_t slot, size_t s);
-    bool record_pass_stage(ExecContext& ctx, size_t slot, size_t s, size_t layers = 0);
+    // What a caller lets in while it records a paced stage: another pass whose next stage is this one, in the replies' scratch set.
+    struct Between {
+        std::function<bool()> expected;   // whether such a pass may come while the stage is recorded; where none can, the stage is recorded with no wait for one
+        std::function<size_t()> waiting;  // the slot of a pass that may be recorded now (pass_interleaves), SIZE_MAX for none
+        std::function<void()> run;        // records its stage on the calling thread
+        double share;                     // of the device's time, what such passes take at most within the stage while one always waits
+    };
+    // With `between` a held pass's feed-forward steps let the waiting pass in between two waves of experts, too.
+    bool record_pass_stage(ExecContext& ctx, size_t slot, size_t s, size_t layers = 0, const Between* between = nullptr);
+    // The waiting pass recorded between two groups of the stage open in `slot`: at once in a chunk's stage, which is short, and in a held pass's where it has had its share since the last one.
+    void pass_between(ExecContext& ctx, size_t slot, const Between& between);
     void pace_pass_stage(ExecContext& ctx, size_t slot, double wait_ms);
     using Pacing = StageClock::Pacing;
     Pacing pacing() const { return clock_.pacing(); }
@@ -1978,8 +1994,14 @@ public:
     bool pass_apart(ExecContext& ctx, size_t slot) const { return in_flight(ctx, slot).scratch != 0; }
     // Whether a prompt's passes may hold their rows here (Placement::held_rows).
     bool holds_rows() const { return held_rows() > 0; }
-    // Whether the pass in `slot` holds its rows (Pass::part_rows), and the most rows a pass apart takes, 0 without a second scratch set.
-    bool pass_held(const ExecContext& ctx, size_t slot) const { return ctx.passes.at(slot).in_flight && ctx.passes[slot].part_rows; }
+    // Whether a pass of `rows` rows in a context reserved for held passes is one (Model::begin).
+    bool holds(size_t rows) const { return holds_rows() && rows > (size_t)ubatch_; }
+    // Whether the pass in `slot` reads prompt rows, however few, through a partial expert cache in the context's own scratch set, so passes apart go between its waves.
+    // Then the most rows a pass apart takes, 0 without a second scratch set.
+    bool pass_held(const ExecContext& ctx, size_t slot) const {
+        const Pass& p = ctx.passes.at(slot);
+        return p.in_flight && holds_rows() && !p.scratch && !p.decodes;
+    }
     size_t apart_rows(const ExecContext& ctx) const { return ctx.reply_rows; }
     bool pass_interleaves(ExecContext& ctx, size_t slot) const;
     size_t stage_layers(size_t s) const { return (size_t)std::max(1, stages_.at(s).end - stages_.at(s).first); }
@@ -2726,6 +2748,7 @@ private:
     std::vector<uint32_t> token_tails_, marked_tokens_; // host IDs indexed by the existing state slot and mark buffer IDs
     std::vector<Stage> stages_;
     bool pipelined_ = false;                     // a prompt's chunks flow through the stages together (prefill)
+    bool one_whole_ = false;                     // one stage inside which nothing crosses devices
     bool chunked_ = false;                       // the split's crossings are stage boundaries a Handoff orders
     // Whether a pass of more rows than a handoff buffer holds crosses a stage boundary a buffer at a time (take_chunks): on such a split, where passes hold rows.
     bool chunked() const { return chunked_ && held_rows() > 0; }
@@ -3014,9 +3037,13 @@ private:
     class Recording {
     public:
         Recording(const Model& m, size_t first, size_t n) : m_(m), first_(first), n_(m.locks_recording() ? n : 0) {
+            lock();
+        }
+        ~Recording() { unlock(); }
+        void lock() const {
             for (size_t d = first_; d < first_ + n_; ++d) m_.devices_[d]->recording.lock();
         }
-        ~Recording() {
+        void unlock() const {
             for (size_t d = first_ + n_; d-- > first_;) m_.devices_[d]->recording.unlock();
         }
         Recording(const Recording&) = delete;
@@ -3380,7 +3407,9 @@ private:
     void at_stage(const Pass& p, size_t s) const;
     void run_stage(ExecContext& ctx, Pass& p, size_t s);
     void prepare_stage(ExecContext& ctx, Pass& p, size_t s);
-    void record_stage(ExecContext& ctx, Pass& p, size_t s, size_t layers = 0);
+    void record_stage(ExecContext& ctx, Pass& p, size_t s, size_t layers = 0, const Between* between = nullptr);
+    void record_between(Pass& p, const Between& between);
+    bool share_met(const Pass& p, double share, backend::Ticket ran, double queued_ms) const;
     std::vector<std::chrono::steady_clock::time_point> run_chunks(ExecContext& ctx, size_t chunks, const std::function<BatchEntry(size_t)>& chunk,
                                                                   std::vector<std::vector<double>>& stage_ms);
     void single_prepare(Pass& p, size_t s);

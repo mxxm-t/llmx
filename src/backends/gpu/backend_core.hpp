@@ -5437,7 +5437,6 @@ public:
         const ExpertRing::Adds adds = ExpertRing::adds_of(rows, runs);
         ExpertRing::Source src = ExpertRing::source(c, rows, adds, m.held, m.pass);
         const ExpertRing::Plan planned = ring.plan(entries, c, src);
-        size_t waves_left = planned.all();
         // A held pass runs its layer more than once, so no step of it guesses.
         bool guess = !told && c.coming && m.held == HeldStep::none;
         src.by_tag = Api::batched_events;
@@ -5463,13 +5462,13 @@ public:
             if (asks) ask_net(c, ids, state, m.k, runs);
             asks = false;
         };
-        if (waves_left < 2) count_net();
-        const auto wave = [&](bool land) {
+        if (planned.rounds * planned.waves < 2) count_net();
+        const auto wave = [&](bool land, bool last) {
             const uint64_t seq = ring.next();
             launch_writing({{state - c.pool_from(), c.pool_from() + c.words()}}, kExpertWave, 1, 1,
                            Args(state, xchg + ring.half_at(seq), ne, sl, hw, (unsigned long long)seq, u32(c.list_at()), u32(c.owner_at()), u32(c.age_at()), u32(c.counts_at()), fl, c.tag, u32(src.leaves), u32(ExpertSlots::layer_words(n_expert))), 1, 64);
             const Ticket waved = submit();
-            ring.request(waved, seq, src, --waves_left == 0, land);
+            ring.request(waved, seq, src, last, land);
             count_net();
             // The guess follows the first wave on the stream and the reader's call for it, so it holds up neither the wave nor its pulls.
             if (guess) foretell(ring, c, m.residual, m.pass, nin, rows, m.k);
@@ -5547,7 +5546,7 @@ public:
     bool asks_net() const override { return true; }
     // One row's picks pulled into slots in one round, each entry's slot for the fused kernels behind it.
     const unsigned* pull_slots(const MoeStep& m, size_t nin, RowRuns runs) {
-        ring_step(m, nin, 1, runs, [](ExpertRing& ring, const ExpertRing::Plan& planned, auto&& wave, auto&& pull, auto&& round) { ring.run(planned, wave, pull, round, [] {}); });
+        ring_step(m, nin, 1, runs, [](ExpertRing& ring, const ExpertRing::Plan& planned, auto&& wave, auto&& pull, auto&& round) { ring.run(planned, wave, pull, round, [] {}, [] { return false; }, [] { return size_t(0); }); });
         return (const unsigned*)as_gpu<Api>(*expert_ids_).data();
     }
     // The guess kernel takes a BF16 router of whole eight-value steps, one stream or four; a refusal counts as guess_shape.
@@ -5621,6 +5620,16 @@ public:
     // The tests' call for the guess alone, as a step of `c` records it.
     void guess_experts(const ExpertSlots& c, CSlice x, uint64_t pass, size_t nin, size_t rows) {
         foretell(*ring_, c, x, pass, nin, rows, gpu_shape::kGuessIds);
+    }
+    // Around a pass that records between two waves of a cached step (ExpertRing::finish): the step's round and parts change places with a pair that pass may write, and `bytes` of device memory keep the step's flags.
+    const Buffer& set_round_aside(size_t bytes) {
+        if (!flags_aside_ || flags_aside_->size() < bytes) flags_aside_ = alloc(bytes, Memory::device);
+        take_round_back();
+        return *flags_aside_;
+    }
+    void take_round_back() {
+        std::swap(expert_ids_, ids_aside_);
+        std::swap(moe_out_, parts_aside_);
     }
     // A cache's step whose experts are all in slots needs no wave: one lookup after the route gives the fused kernels each pick's slot and the host a word, the step's number above its count of picks outside a slot.
     // The lookup: each entry's slot, or none, for the products, and the step's output saved for a step that is given back.
@@ -6447,11 +6456,11 @@ private:
         return {base, d, d + total};
     }
     // The scratch buffers in one order, and what passes of widths `w` grow each to.
-    static constexpr size_t kScratchBuffers = 17;
+    static constexpr size_t kScratchBuffers = 19;
     using ScratchSizes = std::array<size_t, kScratchBuffers>;
     BufferPtr* scratch_buffer(size_t i) {
         BufferPtr* const held[kScratchBuffers] = {&parts_, &sparse_, &moe_out_, &step_counter_, &step_twin_, &moe_tab_, &delta_counter_, &staged_,
-                                                  &partials_, &scores_, &argmax_parts_, &select_state_, &hc_scratch_, &twin_[0], &twin_[1], &expert_ids_, &topk_work_};
+                                                  &partials_, &scores_, &argmax_parts_, &select_state_, &hc_scratch_, &twin_[0], &twin_[1], &expert_ids_, &topk_work_, &parts_aside_, &ids_aside_};
         return held[i];
     }
     // The candidates a mode-0 selection of `rows` rows keeps between its chunks and their merge (topk_select), 0 where it runs a block a row.
@@ -6488,7 +6497,12 @@ private:
             z[2] = moe_out_bytes(w.shared_ff && dot_module_ ? size_add(entries, R) : entries, w.expert_out);
             // The grouped builds take groups of 2 entries at the least, and every entry may be the one of its expert.
             z[5] = moe_tab_bytes(size_add(size_add((entries + 1) / 2, entries), (R + 7) / 8), entries);
-            if (w.expert_cache) z[15] = size_mul(entries, sizeof(unsigned));
+            if (w.expert_cache) {
+                const size_t apart = std::max(w.reply_rows, w.apart_rows), picks = size_mul(apart, w.routed);
+                z[15] = size_mul(entries, sizeof(unsigned));
+                z[17] = moe_out_bytes(w.shared_ff && dot_module_ ? size_add(picks, apart) : picks, w.expert_out);
+                z[18] = size_mul(picks, sizeof(unsigned));
+            }
         }
         if (w.shared_ff && dot_module_) {
             z[3] = 64;
@@ -8609,6 +8623,7 @@ private:
     size_t twin_slot_ = 0;   // the slot of the twin the last product read
     BufferPtr moe_out_;   // a routed down projection's slots before they join the residual
     BufferPtr expert_ids_;  // a cached step's round: each entry's slot, or none
+    BufferPtr ids_aside_, parts_aside_, flags_aside_;  // set_round_aside's pair, reserved at the rows of a pass let in (PassWidths::apart_rows), and the kept flags
     // The device's expert ring (cached_step, ExpertRing::of).
     std::unique_ptr<ExpertRing> ring_;
     BufferPtr look_hand_;      // the word a cache step's lookup answers in: the step's number above its count of picks outside a slot

@@ -188,6 +188,17 @@ inline void VulkanBackend::ask_net(const ExpertSlots& c, Slice ids, size_t k, Ro
     });
 }
 
+inline const Buffer& VulkanBackend::set_round_aside(size_t bytes) {
+    if (!flags_aside_ || flags_aside_->size() < bytes) grow(flags_aside_, bytes);
+    take_round_back();
+    return *flags_aside_;
+}
+
+inline void VulkanBackend::take_round_back() {
+    std::swap(expert_ids_, ids_aside_);
+    std::swap(moe_out_, parts_aside_);
+}
+
 // A cached step (ExpertSlots): route as the step without the cache would, mark the picks, then rounds of waves and products in ExpertRing::run's order.
 // Each round's down products stay parts in moe_out_ until one combine in j order, then the shared expert joins y as the base's ops add it.
 inline void VulkanBackend::cached_step(const MoeStep& m, Slice h, Slice y, size_t nin, size_t rows, RowRuns runs, Dtype dtype) {
@@ -201,7 +212,6 @@ inline void VulkanBackend::cached_step(const MoeStep& m, Slice h, Slice y, size_
     const ExpertRing::Adds adds = ExpertRing::adds_of(rows, runs);
     const ExpertRing::Source src = ExpertRing::source(c, rows, adds, m.held, m.pass);
     const ExpertRing::Plan planned = ring.plan(entries, c, src);
-    size_t waves_left = planned.all();
     // The routing the step without the cache takes: the fused route where that step fuses, else the base's.
     MoePlan plan;
     const StepFall why = moe_build(m, nin, rows, runs, dtype, plan);
@@ -230,13 +240,13 @@ inline void VulkanBackend::cached_step(const MoeStep& m, Slice h, Slice y, size_
         if (asks) ask_net(c, m.ids, m.k, runs);
         asks = false;
     };
-    if (waves_left < 2) count_net();
-    const auto wave = [&](bool land) {
+    if (planned.rounds * planned.waves < 2) count_net();
+    const auto wave = [&](bool land, bool last) {
         const uint64_t seq = ring.next();
         const size_t base = c.pool_from();
         const uint32_t wc[14] = {ne, sl, hw, uint32_t(seq), u32(base + c.list_at()), u32(base + c.owner_at()), u32(base + c.age_at()), u32(base + c.counts_at()), u32(base + fl), u32(ring.half_at(seq)), c.tag, src.leaves, u32(base), u32(ExpertSlots::layer_words(n_expert))};
         dispatch(K_EXPERT_WAVE, {bind(CSlice(c.state.buffer, c.state.offset - base)), xchg}, wc, sizeof(wc), 1, 1, 0, {base + c.words(), xwords});
-        ring.request(submit(), seq, src, --waves_left == 0, land);
+        ring.request(submit(), seq, src, last, land);
         count_net();
         return seq;
     };

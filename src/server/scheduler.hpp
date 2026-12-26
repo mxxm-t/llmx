@@ -86,11 +86,12 @@ public:
             throw std::logic_error("server: " + std::to_string(max_seqs_) + " requests at once need as many recurrent state slots, and the model holds " +
                                    std::to_string(model_.state_slots()));
         size_t p = passes ? passes : model_.default_passes();
-        if (p > 1 && !model_.pipelined())
+        if (p > 1 && !model_.pipelined() && !(p == 2 && model_.lets_in()))
             throw std::runtime_error("server: " + std::to_string(p) + " passes in flight need a layer split over several devices, each running its layers whole; this placement runs one at a time");
         passes_ = p;
         // One stage that feeds keeps a second slot, for a decode pass fed its ids on the device behind the one in flight (docs/SERVER.md, Fed decode).
-        if (!passes && p == 1 && model_.feeds() && !model_.stage_on_host(0)) p = 2;
+        feeds_ = model_.feeds() && !model_.stage_on_host(0);
+        if (!passes && p == 1 && feeds_) p = 2;
         // A pass carries at most draft_rows draft rows beside a row a decoding request and a ubatch of prompt rows, each draft row wanting its logits.
         const size_t drafts = draft_rows_;
         for (;; --p) {
@@ -118,7 +119,7 @@ public:
         recorders_.resize(model_.stage_count());
         plain_.resize(recorders_.size());
         for (size_t s = 0; s < recorders_.size(); ++s) {
-            plain_[s] = stage_threaded(passes_, s, model_.stage_grouped(s), model_.pipelined(), model_.stage_on_host(s), model_.stage_reads(s), model_.holds_rows());
+            plain_[s] = stage_threaded(passes_, s, model_.stage_grouped(s), model_.pipelined() || model_.lets_in(), model_.stage_on_host(s), model_.stage_reads(s), model_.holds_rows());
             if (!plain_[s]) continue;
             locks_.push_back(std::make_unique<std::mutex>());
             recorders_[s] = std::make_unique<Recorder>(*locks_.back(), lanes_.add(s, *locks_.back()));
@@ -550,6 +551,7 @@ public:
             for (const auto& a : host)
                 if (slots_[a.first].live && slots_[a.first].ran == a.second && (!a.second || slots_[a.first].formed <= formed_before_)) advance(active, a.first, a.second);
             in_flight_.store(flights_live());
+            apart_to_come_.store(apart_to_come(active));
             if (timed_) end_round(round_start);
             // A round that could do nothing while a stage records waits for what could give it something: a recorder done, a request or a reply to follow arriving, the disk tier, or the disk tier's next bound.
             // A cancellation does not wake it: a request whose client left ends at the next round, within a stage's time, as when a stage held this thread.
@@ -853,7 +855,8 @@ private:
         share_.round(std::move(replying), std::move(waiting));
         // A job has no one waiting for it, so it buys nothing that justifies slowing a reply: it forms rows only in a round with no reply and no client prompt.
         if (prompts.empty() && !decoders) prompts = jobs;
-        p.overlap = decoders && !prompts.empty();
+        // A prompt whose last slice has left the first stage still takes the later ones, so the replies keep the round beside it until that slice retires.
+        p.overlap = decoders && (!prompts.empty() || (holds_beside() && join_rows()));
         const size_t S = model_.stage_count();
         p.packed = packed_passes(decoders, model_.decode_columns(), passes_);
         const size_t band = depth_band(deepest);
@@ -879,7 +882,7 @@ private:
             size_t rows = 0;
             for (const auto& r : prompts) rows += history_tokens(*r) - std::min(history_tokens(*r), r->reused());
             // Priced by the rows of the prompt the next chunk goes to: another's may be of a class not yet measured.
-            const Layout l = layout(*prompts[next_prompt(views, kPromptWaitMs)], decoders, band, gap.ms, rows);
+            const Layout l = holds_beside() ? held_layout(decoders, band, gap.ms) : layout(*prompts[next_prompt(views, kPromptWaitMs)], decoders, band, gap.ms, rows);
             share_.chose(l);
             p.owes = l.owes;
             p.priced = true;
@@ -936,6 +939,19 @@ private:
         const auto price = [&](size_t rows) { return slice_price(cls, rows_band, rows); };
         return service_layout(decoders, passes_, S, layers, gap_ms, [&](size_t w) { return decode_prices(band, w); }, price, ubatch_, waiting, share_.held(), host);
     }
+    // The round where no prompt is cut into chunks (holds_beside): the replies' passes by their prices (held_passes), a prompt's slice whole, and a gap in which the replies have at least kReplyShare of the device, as Model::Between keeps it.
+    // No wait of a chunk binds, since a reply waits for the waves queued ahead of it and not for a layer group; the budget is an encode's (encode_pieces).
+    Layout held_layout(size_t decoders, size_t band, double gap_ms) {
+        const auto [passes, lap] = held_passes(decoders, passes_, [&](size_t w) { return decode_prices(band, w); });
+        const double share = share_gap(lap), gap = std::max(gap_ms, share);
+        return {passes, 1, ubatch_, gap - lap, std::numeric_limits<double>::infinity(), true, gap, share, 0, share > gap_ms, false};
+    }
+    // Each stage's price of `rows` decode rows at depth band `band`.
+    std::vector<double> decode_prices(size_t band, size_t rows) {
+        std::vector<double> d(model_.stage_count());
+        for (size_t s = 0; s < d.size(); ++s) d[s] = record_.decode_ms(s, band, rows);
+        return d;
+    }
     // A row class's index for the price table, numbered as first seen.
     size_t class_id(size_t extent) {
         const size_t id = class_ids_.emplace(model_.row_class(extent), class_ids_.size()).first->second;
@@ -971,14 +987,8 @@ private:
         for (size_t s = 0; s < model_.stage_count(); ++s) ms = pass_price(ms, record_.decode_ms(s, band, rows));
         return ms;
     }
-    // Each stage's price of a replies' pass of `rows` rows.
-    std::vector<double> decode_prices(size_t band, size_t rows) const {
-        std::vector<double> d(model_.stage_count());
-        for (size_t s = 0; s < d.size(); ++s) d[s] = record_.decode_ms(s, band, rows);
-        return d;
-    }
     // The time one of `passes` replies' passes of `rows` rows takes of their lap (replies_lap).
-    double replies_turn(size_t band, size_t rows, size_t passes) const {
+    double replies_turn(size_t band, size_t rows, size_t passes) {
         return replies_lap(decode_prices(band, rows), std::max<size_t>(1, passes)) / (double)std::max<size_t>(1, passes);
     }
     // A slice's price for the layout (pass_price), 0 while some stage has none (PriceTable::layout_ms).
@@ -1074,10 +1084,12 @@ private:
         // A held pass shares its stages with the passes that join it, so it takes none of their places in flight.
         for (size_t k = free_slot(); k < slots_.size() && flights_live() < p.limit + (join_rows() > 0); k = free_slot()) {
             Rows rows = Rows::all;
+            // Replies that keep the first stage busy would else form there each time it is free, and the prompt not until they end.
+            const bool due = recorders_[0] && !first_stage_held() && prompt_due(replies_since_prompt_, p.packed, flights_live() - std::min(flights_live(), replying), p.limit);
             // Under the reply share the replies go alone after each chunk until they have had their time.
             const bool owed = p.overlap && p.priced && debt_.due(p.turn_ms);
             if (p.overlap && passes_ > 1) {
-                rows = replying < p.packed && ready_decoders(active) ? Rows::generated : Rows::prompt;
+                rows = (owed || !due) && replying < p.packed && ready_decoders(active) ? Rows::generated : Rows::prompt;
                 if (owed && rows == Rows::prompt && replying) return;
             }
             // Cold, on one pass in flight the replies go alone first, so their pass is measured before a chunk rides it.
@@ -1089,14 +1101,16 @@ private:
             room = join_rows();
             if (held(rows)) return;
             Formed formed = form(k, active, host, rows, p, room, drafts);
-            // A slot no prompt can use goes to the replies.
-            if (formed == Formed::nothing && rows == Rows::prompt && !held(riding(Rows::generated))) formed = form(k, active, host, rows = riding(Rows::generated), p, room, drafts);
+            // A slot no prompt can use goes to the replies, but beside a prompt read whole they wait for their pass in flight, as each pass more takes from their share of the stage (held_passes).
+            const bool wait = p.priced && holds_beside() && replying >= p.packed;
+            if (formed == Formed::nothing && rows == Rows::prompt && !wait && !held(riding(Rows::generated))) formed = form(k, active, host, rows = riding(Rows::generated), p, room, drafts);
             // The undo may have turned a reply into a prompt that this plan's order does not hold, so the round is planned once more, now without drafts.
             if (formed == Formed::undone) return form_round(active, host, false);
             if (formed == Formed::nothing) return;
             slots_[k].wait_ms = p.wait_ms;
             if (slots_[k].decoders && p.quick) quick_turn_ = rows != Rows::quick;
             replying += slots_[k].decoders > 0;
+            replies_since_prompt_ = p.overlap && slots_[k].replies ? replies_since_prompt_ + 1 : 0;
             rule_jobs_ += std::all_of(slots_[k].members.begin(), slots_[k].members.end(), [](const std::shared_ptr<Request>& m) { return m->job_; });
             if (!p.overlap) continue;
             if (p.priced) record_.objective(p.gap_ms, p.met && !p.out, p.capped);
@@ -1118,7 +1132,7 @@ private:
     // On one stage that feeds, a quiet round forms the next decode pass of the one in flight now, its ids fed on the device by that pass's argmax, so the device records it before the host has waited (docs/SERVER.md, Fed decode).
     // Quiet: every active request decodes in that pass by device argmax alone, nothing is queued, paused, stalled, chained or due cache work, and each has room and tokens for one more step.
     void form_fed(std::vector<std::shared_ptr<Request>>& active) {
-        if (slots_.size() != 2 || passes_ != 1 || flights_live() != 1 || stalled_now_ || encoded_ || !chains_.empty()) return;
+        if (!feeds_ || slots_.size() != 2 || flights_live() != 1 || stalled_now_ || encoded_ || !chains_.empty()) return;
         const size_t s = slots_[0].live ? 0 : 1, k = 1 - s;
         const Slot& o = slots_[s];
         if (o.ran != model_.stage_count() || o.recording || !o.decoders || o.members.size() != o.decoders || o.wanting.size() != o.decoders || active.size() != o.decoders ||
@@ -1313,11 +1327,13 @@ private:
         // Whether the pass may keep a state inside a slice, which one that verifies drafts or holds an image's rows cannot (infer::BatchEntry::keep_rows), and whether an entry so far holds an image's rows or keeps a state inside its slice.
         const bool inside = model_.keeps_inside() && std::none_of(entries_.begin(), entries_.end(), [](const infer::BatchEntry& e) { return e.every_logits; });
         bool imaged = false, parted = false;
-        // What r's cache lacks, one stretch's slice of at most `most` rows within the budget.
-        const auto slice = [&](const std::shared_ptr<Request>& r, size_t most) {
+        // What r's cache lacks, one stretch's slice of at most `most` rows within the budget, and of at most `chunk` where no pass holds it beside the replies (holds_beside) or its rows are replayed.
+        const auto slice = [&](const std::shared_ptr<Request>& r, size_t most, size_t chunk) {
             const size_t at = r->seq_.length(), end = history_tokens(*r), stop = Cache::image_stop(*r);
             if (at >= end || at >= stop) return;
             const RowClass& c = class_at(r->classes_, at);
+            const bool replayed = c.extent == 1 && at < r->reached_;
+            if (replayed || !holds_beside()) most = std::min(most, chunk);
             size_t n = std::min({c.end, end, stop, at + most}) - at;
             // A job's slice ends on a whole block where it can, so what it has read can be forked there.
             const size_t bt = model_.kv_block_tokens();
@@ -1334,7 +1350,7 @@ private:
             if (!within && passes(r->boundary_at_)) n = r->boundary_at_ - at;
             // And at the next position its proof compares at (prove).
             if (r->prove_at_ > at && r->prove_at_ < at + n) n = r->prove_at_ - at;
-            if (c.extent == 1 && at < r->reached_) {
+            if (replayed) {
                 // Rows of extent 1 a resume computes again, generated tokens or a forked reply's: a pass takes at most kReplayRows of them, each costing ubatch / kReplayRows of the budget, so a request gets one while the budget is untouched.
                 // A one-token prompt read for the first time costs its row as any prompt does.
                 const size_t cost = std::max<size_t>(1, ubatch_ / kReplayRows);
@@ -1445,7 +1461,7 @@ private:
             const size_t most = plan.overlap || joining ? ubatch_ : slice_rows(*r, left, alone, capped, others_ready, lone ? kArrivalGapMs : kMaxStepGapMs, planned);
             // The quick prompt rides whole, or as the learning step while its price is not yet known; a chunk is the layout's slice.
             const size_t chunk = rows == Rows::quick ? plan.quick_rows : !plan.priced ? kPieceStep : plan.rows;
-            slice(r, std::min(budget, plan.overlap ? chunk : most));
+            slice(r, std::min(budget, most), plan.overlap ? chunk : most);
             if (entries_.size() == before) continue;
             if (planned && !plan.overlap && entries_.back().n == most) {
                 ++r->slice_plan_idx_;
@@ -1676,13 +1692,18 @@ private:
         record_.formed(kinds);
     }
 
+    // Whether a request waits that this round may form a pass of beside one past the first stage, which this thread cannot do while it records; a job forms none beside a request.
+    static bool to_form(const std::vector<std::shared_ptr<Request>>& active) {
+        return std::any_of(active.begin(), active.end(), [](const std::shared_ptr<Request>& r) { return !r->job_ && !r->seq_.in_flight() && !r->stalled_ && !r->cancel_.load(); });
+    }
+
     // Stage s of the pass in slot k; a failure has abandoned the pass in the model, and it fails that pass alone.
     void advance(std::vector<std::shared_ptr<Request>>& active, size_t k, size_t s) {
         // A stage whose device still holds another pass's rows waits for the round after that pass's next stage has taken them (Model::stage_held).
         if (model_.stage_held(ctx_, k, s)) return;
         // A stage with a thread records there what would overlap another pass: a stage that reads its rows always, a tensor group's always, a single device's while another pass is in flight.
-        // So does a stage whose thread still holds items, after them, and a held pass alone, which a short prompt may join before the stage ends.
-        if (Recorder* r = plain_[s] && (model_.stage_reads(s) || model_.pass_held(ctx_, k) || recorded_apart(model_.stage_grouped(s), flights_live()) || busy_items(s)) ? recorders_[s].get() : nullptr) {
+        // So does a stage whose thread still holds items, after them, a held pass alone, which a short prompt may join before the stage ends, and past the first stage a pass alone while a request waits to form one.
+        if (Recorder* r = plain_[s] && (model_.stage_reads(s) || model_.pass_held(ctx_, k) || recorded_apart(model_.stage_grouped(s), flights_live()) || busy_items(s) || (s > 0 && to_form(active))) ? recorders_[s].get() : nullptr) {
             // A stage records one pass at a time, but a replies' pass in the replies' scratch goes to a thread recording a chunk in groups as its one urgent post, taken between two groups (record); any other waits for a later round.
             // One with prompt rows goes only between a held pass's, where the thread runs the items queued before it, such as its history's restore, first.
             bool urgent = false;
@@ -2479,19 +2500,31 @@ private:
         lk.unlock();
         Recorder::End end{taken.slot, taken.job, false, {}};
         const Clock::time_point begun = Clock::now();
+        // A held pass takes the urgent post between two waves of a step's experts, too.
+        const infer::Model::Between between{[&] { return apart_to_come_.load(); },
+                                            [&] {
+                                                const std::lock_guard<std::mutex> own(r.m);
+                                                return r.urgent.posted && model_.pass_interleaves(ctx_, r.urgent.slot) ? r.urgent.slot : SIZE_MAX;
+                                            },
+                                            [&] {
+                                                lk.lock();
+                                                // What was queued before that pass formed goes first, such as its history's restore.
+                                                while (!r.items.empty()) run_item(r, lk);
+                                                ++urgent_taken_;
+                                                record(r, s, lk, true);
+                                                lk.unlock();
+                                            },
+                                            kReplyShare};
         try {
             for (bool done = false; !done;) {
                 if (taken.paced) {
                     lk.lock();
                     while (taken.held && !r.items.empty()) run_item(r, lk);
-                    if (r.urgent.posted && model_.pass_interleaves(ctx_, r.urgent.slot)) {
-                        ++urgent_taken_;
-                        record(r, s, lk, true);
-                    }
                     lk.unlock();
+                    model_.pass_between(ctx_, taken.slot, between);
                     model_.pace_pass_stage(ctx_, taken.slot, taken.wait_ms);
                 }
-                done = model_.record_pass_stage(ctx_, taken.slot, s, taken.paced ? 1 : 0);
+                done = model_.record_pass_stage(ctx_, taken.slot, s, taken.paced ? 1 : 0, taken.held ? &between : nullptr);
             }
             const auto sent = model_.stage_sent(ctx_, taken.slot);
             const auto waits = model_.stage_host_waits(ctx_, taken.slot);
@@ -2511,9 +2544,10 @@ private:
         lk.lock();
     }
 
+    static bool replying(const Request& r) { return !reads_prompt(r.gen_.size(), r.seq_.length(), history_tokens(r)); }
     // Whether a request of a client is generating, its prompt read.
     static bool replying(const std::vector<std::shared_ptr<Request>>& active) {
-        return std::any_of(active.begin(), active.end(), [](const std::shared_ptr<Request>& r) { return !r->job_ && !reads_prompt(r->gen_.size(), r->seq_.length(), history_tokens(*r)); });
+        return std::any_of(active.begin(), active.end(), [](const std::shared_ptr<Request>& r) { return !r->job_ && replying(*r); });
     }
     // How a turn-end write beyond the host tier may go this round (Cache::flush_one): whole while nothing runs or waits, a piece at a time beside prompts alone, and beside replies none but an awaited write.
     // A write starved so is lost when its donor goes, which the health counts (docs/SERVER.md, The service rule).
@@ -2562,6 +2596,15 @@ private:
         for (size_t k = 0; k < slots_.size(); ++k)
             if (slots_[k].live && slots_[k].ran == 0 && (k != r->pass.slot || !slots_[k].recording || slots_[k].replies)) return false;
         return true;
+    }
+    // Whether a prompt's own pass is a held one (Model::pass_held) with the replies' passes between its waves, so beside replies a slice of any length is the one it is alone and no chunk (docs/SERVER.md, The round).
+    bool holds_beside() const { return passes_ > 1 && model_.apart_rows(ctx_) && model_.holds_rows(); }
+    // Whether a pass that goes between a held one's waves may come while that is recorded (Model::Between::expected): some reply runs, or a short prompt waits that may join.
+    bool apart_to_come(const std::vector<std::shared_ptr<Request>>& active) const {
+        const size_t room = model_.apart_rows(ctx_);
+        return room && std::any_of(active.begin(), active.end(), [&](const std::shared_ptr<Request>& r) {
+                   return !r->job_ && !r->cancel_.load() && (replying(*r) || (r->seq_.length() < history_tokens(*r) && joins(*r, room)));
+               });
     }
     // The rows a pass may take that joins a held pass in flight, between whose groups each stage records it (advance), 0 where none is held.
     size_t join_rows() const {
@@ -3206,6 +3249,7 @@ private:
     const size_t limit_;                  // the tokens a request may hold (request_limit)
     const bool context_shift_;            // --context-overflow shift, which prompt_room reads
     size_t passes_ = 1;                   // the passes in flight the round plans for; slots_ holds one more for a fed decode pass on one stage that feeds
+    bool feeds_ = false;                  // the one stage takes fed passes (Model::feeds); two slots alone may also be a prompt read whole and the replies' passes (Model::lets_in)
     const bool timed_;
     const size_t host_cap_;               // the host tier's bytes at most
     const CompletionReport completion_;
@@ -3250,6 +3294,7 @@ private:
     std::atomic<size_t> draft_failures_{0};   // Stats::draft_failures
     std::atomic<size_t> holds_{0};            // Stats::holds
     std::atomic<size_t> stage_waits_{0};      // Stats::stage_waits
+    std::atomic<bool> apart_to_come_{false};   // apart_to_come of the round now, written by the scheduler thread and read by the recorders
     std::atomic<size_t> urgent_taken_{0}, urgent_refused_{0};   // Stats::urgent_taken, urgent_refused
     infer::spec::Record tally_;           // under the lock, every verify's drafts by position, a source apart
     Timing round_;                        // the scheduler thread's, published to timing_ each round
@@ -3266,6 +3311,7 @@ private:
     LogitRows logit_rows_;
     const Pools pools_;                        // the model's cache pools, which never change size
     uint64_t formed_ = 0;                      // passes formed, which orders them
+    size_t replies_since_prompt_ = 0;          // the replies' passes formed after the last with prompt rows alone while prompt work waits (prompt_due)
     static constexpr uint64_t kFedLately = 64;
     uint64_t last_fed_ = 0, held_for_ = 0;     // the last fed pass formed, and the pass holds() last answered for
     bool hold_ = false;                        // that answer, until the pass after it forms (held_pass)

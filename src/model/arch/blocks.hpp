@@ -230,7 +230,7 @@ inline void moe_step(const Step& s, const Weight& router, const Weight& gate, co
               shared->row_gate ? projection(*shared->row_gate, row_gate) : backend::Projection{}, shared->glu};
     backend::MoeStep m{projection(router, scores), k, rule, ids, weights, projection(gate, g), projection(up, u), down.operand(), act,
                              shared ? &sh : nullptr, zero ? zero : s.width > 1 ? s.zero : nullptr, s.scratch, glu, nullptr, s.experts, s.held, turn.residual, s.pass};
-    m.again = s.again;
+    m.again = s.again, m.pause = s.pause;
     if (!s.again) forecast_experts(s, router, h, k, rule, turn), forecast_later(s, h);
     s.b.moe_step(m, h, s.width > 1 ? s.partial : s.x, router.nin, s.rows, s.runs, s.dtype);
     if (s.again) return;

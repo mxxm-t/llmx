@@ -35,7 +35,7 @@ inline void Model::reserve_passes(ExecContext& ctx, size_t slots, size_t rows, s
     if (ctx.slots || !ctx.scratch.empty()) throw std::logic_error("inference: reserve_passes takes a fresh context, once");
     if (!slots || !rows) throw std::logic_error("inference: reserve_passes needs a slot and a row");
     // On one stage a second slot holds a fed decode pass recorded behind the one in flight (Model::feeds).
-    if (slots > 1 && !pipelined_ && !(slots == 2 && feeds())) throw std::logic_error("inference: passes in flight need a pipelined placement, or two a fed decode");
+    if (slots > 1 && !pipelined_ && !(slots == 2 && (lets_in() || feeds()))) throw std::logic_error("inference: passes in flight need a pipelined placement, or two a fed decode or a held prompt");
     ExecContext reserved;
     try {
         // Where passes hold their rows (held_rows), the mixer slots hold a part's rows, which every pass past the ubatch runs its mixer in (Model::begin).
@@ -139,11 +139,45 @@ inline void Model::prepare_pass_stage(ExecContext& ctx, size_t slot, size_t s) {
 }
 
 // Stage s of the pass in `slot` on the recording thread: whole, or `layers` layers of it a call, each group submitted (its tickets queued on the pass) and the last one the stage's; whether the stage is complete.
-inline bool Model::record_pass_stage(ExecContext& ctx, size_t slot, size_t s, size_t layers) {
+inline bool Model::record_pass_stage(ExecContext& ctx, size_t slot, size_t s, size_t layers, const Between* between) {
     Pass& p = in_flight(ctx, slot);
     if (s != p.ran || s >= stages_.size()) throw std::logic_error("inference: a pass's stages run in order, each once");
-    record_stage(ctx, p, s, layers);
+    record_stage(ctx, p, s, layers, between);
     return !p.open;
+}
+
+inline void Model::pass_between(ExecContext& ctx, size_t slot, const Between& between) {
+    Pass& p = in_flight(ctx, slot);
+    if (between.waiting() == SIZE_MAX) return;
+    if (!pass_held(ctx, slot)) return record_between(p, between);
+    // The groups still queued run before the waiting pass, so they count at the time the last group seen took.
+    backend::Ticket ran = p.let_in.second;
+    double queued = 0;
+    if (p.open && p.sent_at == stages_[p.ran].device) {
+        for (size_t g = p.spans.size(); g-- > 0 && p.spans[g].second > ran;) {
+            if (devices_[p.sent_at]->b->done(p.spans[g].second)) ran = p.spans[g].second;
+            else queued += p.group_ms;
+        }
+    }
+    if (share_met(p, between.share, ran, queued)) record_between(p, between);
+}
+
+inline void Model::record_between(Pass& p, const Between& between) {
+    const backend::Backend& b = *devices_[stages_[p.ran].device]->b;
+    const backend::Ticket before = b.last_ticket();
+    between.run();
+    p.let_in = {before, b.last_ticket()};
+}
+
+// Whether the open stage of `p` has had its share of the device since the last pass recorded within it, so that another may be: by the device's times to ticket `ran`, which has retired, and `queued_ms` of work still ahead.
+// A stage that let none in and a device without times ask for nothing.
+inline bool Model::share_met(const Pass& p, double share, backend::Ticket ran, double queued_ms) const {
+    const auto [from, to] = p.let_in;
+    if (from == to) return true;
+    backend::Backend& b = *devices_[stages_[p.ran].device]->b;
+    if (!b.done(to)) return false;
+    const double other = b.busy_ms(from, to), own = ran > to ? b.busy_ms(to, ran) : 0;
+    return other < 0 || own < 0 || (own + queued_ms) * share >= other * (1 - share);
 }
 
 // Before the next group of the stage open in `slot`: this thread waits beside the devices until fewer groups are queued ahead than queued_groups gives, on each device the stage touches through the oldest group's submission.
@@ -182,13 +216,14 @@ inline bool Model::pass_interleaves(ExecContext& ctx, size_t slot) const {
 // What stage s of a pass takes of its histories and pool before any device work, on the thread that owns them.
 inline void Model::prepare_stage(ExecContext& ctx, Pass& p, size_t s) {
     if (!s) p.holds = chunked() && p.rows > ctx.handoff_rows;
+    p.let_in = {0, 0};
     if (width_ > 1) group_prepare(p, s);
     else single_prepare(p, s);
 }
 
 // Stage s of a pass recorded and submitted on its devices, whole or the next `layers` layers of it, the thread's for as long as the group's waits hold it; the matrix paths it takes stay with this model.
 // Each group has its own paths swap, tickets before it and trace entry, so nothing of a pass recorded between two groups is counted in this one.
-inline void Model::record_stage(ExecContext& ctx, Pass& p, size_t s, size_t layers) {
+inline void Model::record_stage(ExecContext& ctx, Pass& p, size_t s, size_t layers, const Between* between) {
     const Stage& st = stages_[s];
     // The stage's evidence of the matrix paths it took stays with this model, as run_stage keeps it; it is swapped under the recording lock, since another stage's thread may record on these devices.
     struct Paths {
@@ -220,9 +255,40 @@ inline void Model::record_stage(ExecContext& ctx, Pass& p, size_t s, size_t laye
         paths.swap();
         for (size_t d : st.touches)
             for (size_t m = d; m < d + width_; ++m) p.before[m] = devices_[m]->b->last_ticket();
+        backend::Backend& b = *devices_[st.device]->b;
+        // The thread waits only while a pass is expected and none waits yet, or for the times the share is kept by, and for the submission before the newest, so the device always has a wave and its pull ahead of it.
+        // While passes wait without a break, the stage's waves run until they have had their share of the device by its own times, so the prompt goes on.
+        backend::Ticket sent = b.last_ticket();
+        const auto due = [&] {
+            if (!between->expected()) return false;
+            const backend::Ticket before = std::exchange(sent, b.submit());
+            if (p.let_in.first == p.let_in.second && between->waiting() != SIZE_MAX) return true;
+            b.wait(before);
+            return between->waiting() != SIZE_MAX && share_met(p, between->share, b.done(sent) ? sent : before, 0);
+        };
+        // A pause ends a group of the stage, so the other pass's work is in neither its times nor its matrix paths, and that pass records under its own lock.
+        const auto let = [&] {
+            const size_t rows = in_flight(ctx, between->waiting()).rows;
+            stage_submit(ctx, p, s, st.device);
+            {
+                const struct Apart {
+                    const Paths& paths;
+                    const Recording& held;
+                    Apart(const Paths& w, const Recording& h) : paths(w), held(h) { paths.swap(), held.unlock(); }
+                    ~Apart() { held.lock(), paths.swap(); }
+                } apart(paths, held);
+                record_between(p, *between);
+            }
+            for (size_t d : st.touches) p.before[d] = devices_[d]->b->last_ticket();
+            return rows;
+        };
+        const backend::WavePause pause{due, let};
+        p.pause = between && width_ == 1 ? &pause : nullptr;
         if (width_ > 1) group_record(ctx, p, s, layers);
         else single_record(ctx, p, s, layers);
+        p.pause = nullptr;
     } catch (...) {
+        p.pause = nullptr;
         // It leaves its lends and its turn here, since the undo comes only once a thread that waits for the turn idles; that thread's pass takes the slots back before its own work.
         end_lends(p);
         throw;
@@ -480,7 +546,7 @@ inline void Model::begin(ExecContext& ctx, Pass& p, const BatchEntry* entries, s
     // Not in a context reserved without held rows, nor with images, marks or a drafter, whose parts read rows a part would not hold.
     bool held = (!ctx.slots || held_rows()) && width_ == 1 && rows > (size_t)ubatch_ && !image_rows && !plan_.drafter;
     for (size_t e = 0; held && e < n_entries; ++e) held = !entries[e].seq->mark_.held();
-    if (ctx.slots && held_rows() && rows > (size_t)ubatch_ && !held) throw std::logic_error("inference: a pass past the ubatch that cannot hold its rows, in a context reserved for held passes");
+    if (ctx.slots && holds(rows) && !held) throw std::logic_error("inference: a pass past the ubatch that cannot hold its rows, in a context reserved for held passes");
     if (!ctx.slots) ensure(ctx, rows, want, handoffs(1), 0, held ? (size_t)ubatch_ : 0, held ? step_rows() : 0);
     p.entries.assign(entries, entries + n_entries);
     p.start.resize(n_entries);
@@ -1251,6 +1317,7 @@ inline void Model::single_record(ExecContext& ctx, Pass& p, size_t s, size_t lay
                         if (h == 0 && steps > 1) lend_layer(step.b, (size_t)l, p.tier_pass, true);
                         step.held = h + 1 < steps ? backend::HeldStep::open : backend::HeldStep::last;
                     }
+                    step.pause = p.pause;
                 }
                 step.pass = p.tier_pass;
                 step.head = c.head.get();

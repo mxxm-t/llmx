@@ -28,6 +28,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - A ROCm card on Linux copies DeepSeek-V4.1-Flash's likely next expert from host memory ahead of its step ([MoE offload](docs/MOE-OFFLOAD.md#expert-homes)).
 - A short prompt sent while a long held prompt is read goes between its steps instead of waiting for its end ([server](docs/SERVER.md)).
 - Replies keep running beside a long held prompt read in several slices, and its slices follow each other without a pause ([server](docs/SERVER.md)).
+- With `--expert-cache`, a prompt beside running replies is read whole in much less time, the replies at about half speed until then ([server](docs/SERVER.md)).
 - A reply that joins a long held prompt waits for one feed-forward step, not for all of a layer's steps ([server](docs/SERVER.md)).
 - On ROCm on Linux host memory keeps no second copy of an expert a card holds once another expert needs the room ([MoE offload](docs/MOE-OFFLOAD.md)).
 - On ROCm on Linux a missing expert in host memory is copied to the card while the card computes ([MoE offload](docs/MOE-OFFLOAD.md)).
@@ -268,6 +269,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - A direct file read the system cuts short goes on instead of failing with "short file read" ([file reader](docs/src/format-file_reader.md)).
 - A server given `--host-cache-bytes` no longer takes that memory from the [experts kept in RAM](docs/MOE-OFFLOAD.md) twice as conversations fill it.
 - A server of a model with lookup tables no longer risks a crash as it starts a reply beside a long held prompt ([model passes](docs/src/model-passes.md)).
+- Two replies under a partial `--expert-cache` over several devices run beside each other instead of in turns ([server](docs/src/server.md)).
 - The `--verbose` expert cache line counts every wave, and an empty wave no longer reads a later wave's pulls ([Expert ring](docs/src/backends-expert_ring.md)).
 - `serve` on a ROCm device no longer risks a crash at its start when clients poll it while it loads ([ROCM](docs/ROCM.md#first-call)).
 - `serve` with drafts on a hybrid model split over devices ends a request when a device fails, instead of hanging ([history](docs/src/model-history.md)).

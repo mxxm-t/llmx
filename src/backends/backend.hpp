@@ -642,6 +642,11 @@ struct MoeInput {
 // `rule` picks and weighs the experts, `glu` is their GLU, `zero` clears y first, `scratch` holds the GLU's entry runs and `input`, where set, forms h first.
 // Where a step stands in a held pass, which runs every step of a layer before the next layer: not in one, in one, or its layer's last step there.
 enum class HeldStep : uint8_t { none, open, last };
+// What lets another pass record on the device between two waves or two rounds of a cached step (ExpertRing::run), with no wave outstanding.
+struct WavePause {
+    std::function<bool()> due;         // whether another pass goes before the next wave
+    std::function<size_t()> run;       // records that pass, and gives its rows
+};
 struct MoeStep {
     Projection router;
     size_t k;
@@ -662,6 +667,7 @@ struct MoeStep {
     // Set, the step belongs to a second run of the pass, which waits for no expert (docs/MOE-OFFLOAD.md): one row whose experts outside the slots add nothing, the others' weights raised to the sum of all.
     // It leaves the cache as it was and writes its picks to this host-coherent record (ExpertRecord), which the tier takes as names for the pass itself.
     Buffer* again = nullptr;
+    const WavePause* pause = nullptr;    // where given, asked between two waves and two rounds of the step
 };
 
 // The gate gated_rms_norm applies to each head: silu(z) or sigmoid(z) times the normed head, or silu_first, the head times silu(z) and then normed with its own dim of a heads x dim weight (docs/NEMOCHONK.md, GDP).
@@ -1158,6 +1164,7 @@ struct AllocationUnits {
 struct PassWidths {
     size_t rows = 0;                    // a pass's rows: a prompt's batch, decode and draft rows together
     size_t reply_rows = 0;              // a server pass's decode and draft rows, which the per-row attention takes beside a prompt's, 0 outside a server
+    size_t apart_rows = 0;              // the rows of a pass let in between two waves of a cached step (WavePause) where that takes more than reply_rows
     size_t heads = 0, head_dim = 0;     // the widest attention: query heads (a member's share) and their width
     bool dense_attention = false;       // some layer runs the dense attention kernel, beside any sparse or sink one
     bool relative_attention = false;    // some layer runs attention_rel_sink, whose rows split their keys into parts

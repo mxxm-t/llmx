@@ -756,7 +756,6 @@ public:
     struct Plan {
         size_t rounds, waves;   // the rounds with waves before them, and each one's waves
         bool held = false;      // a round without waves comes first
-        size_t all() const { return rounds * waves; }  // the step's waves, which a backend counts down so its last can close a held layer
     };
     static Plan plan(size_t entries, size_t n_expert, size_t slots, size_t half, bool full, bool leaves) {
         const auto over = [](size_t n, size_t by) { return (n + by - 1) / by; };
@@ -795,18 +794,44 @@ public:
         const size_t n = (std::min(d.slots.size(), d.own(c).size()) + half_ - 1) / half_;
         if (n) pulls(n, wave(true), wave, pull);
     }
-    // A cached step's order, the one every backend records: wave g + 1 before pull g, and round r + 1's first wave after round r's ids and before its products, so the reader's copies overlap device work.
-    // wave(land) records a wave and hands it to request, returning its seq, land false where products recorded after it still read its slots; pull(seq) waits and copies; round(r, last) runs the ids; products() the round's experts.
-    template <class Wave, class Pull, class Round, class Products>
-    static void run(const Plan& p, Wave&& wave, Pull&& pull, Round&& round, Products&& products) {
-        if (p.held) round(size_t(0), false);
-        uint64_t cur = wave(!p.held);
-        if (p.held) products();
-        for (size_t r = 0; r < p.rounds; ++r) {
-            pulls(p.waves, cur, wave, pull);
-            round(r, r + 1 == p.rounds);
-            if (r + 1 < p.rounds) cur = wave(false);
+    // A cached step's order, the one every backend records (docs/src/backends-expert_ring.md, run): wave g + 1 before pull g, and round r + 1's first wave after round r's ids and before its products.
+    // Where due() lets another pass in after a wave or between two rounds, no wave is outstanding as pause() runs it, which gives the waves that refill the slots it may have taken.
+    template <class Wave, class Pull, class Round, class Products, class Due, class Pause>
+    static void run(const Plan& p, Wave&& wave, Pull&& pull, Round&& round, Products&& products, Due due, Pause pause) {
+        size_t left = p.waves;  // the round's waves not recorded yet
+        const auto next = [&](size_t r, bool land) {
+            --left;
+            return wave(land, r + 1 == p.rounds && !left);
+        };
+        // Between two rounds no pick is in a slot unread, so a pass let in there costs no wave, and the next round's first wave follows it.
+        uint64_t cur = 0;
+        const auto to = [&](size_t r) {
+            const bool first = due();
+            if (!first) cur = next(r, false);
             products();
+            if (first) pause(), cur = next(r, true);
+        };
+        if (p.held) round(size_t(0), false), to(0);
+        else cur = next(0, true);
+        for (size_t r = 0; r < p.rounds; ++r) {
+            size_t since = 1, refill = 0, refilled = 0;  // the waves since the last pause, those it added and those the round's pauses did
+            while (left) {
+                const bool first = since > refill && refilled < p.waves && due();
+                const uint64_t ahead = first ? 0 : next(r, true);
+                pull(cur);
+                if (first) {
+                    // A round's waves fill every slot it can use from any state, so no more than those are left after a pause.
+                    refill = std::min(pause(), p.waves - left);
+                    left += refill, refilled += refill, since = 0;
+                }
+                cur = first ? next(r, true) : ahead;
+                ++since;
+            }
+            pull(cur);
+            round(r, r + 1 == p.rounds);
+            left = p.waves;
+            if (r + 1 < p.rounds) to(r + 1);
+            else products();
         }
     }
 
@@ -848,7 +873,22 @@ public:
             b.silu_mul(m.act, m.gate.out, m.up.out, entries * ff, m.glu, entry_runs);
             b.routed_parts(m.down, m.act, ff, nin, rows, routing, runs, dtype);
         };
-        run(p, wave, pull, round, products);
+        // Another pass may run this layer: the step's flags are kept beside it, its round's ids and parts are not the ones that pass writes, and each expert it picks may take a slot of the round's.
+        const auto due = [&] { return m.pause && m.pause->due(); };
+        const auto pause = [&] {
+            const size_t at = (c.state.offset + c.flags_at()) * sizeof(uint32_t), bytes = c.n_expert * sizeof(uint32_t);
+            const Buffer& flags = b.set_round_aside(bytes);
+            // Taken back also where the other pass or a copy throws, so a later step finds the wide pair and allocates no second one.
+            const struct Back {
+                decltype(b) of;
+                ~Back() { of.take_round_back(); }
+            } back{b};
+            b.copy(const_cast<Buffer&>(flags), 0, *c.state.buffer, at, bytes);
+            const size_t picks = size_mul(m.pause->run(), k);
+            b.copy(*const_cast<Buffer*>(c.state.buffer), at, flags, 0, bytes);
+            return (std::min(picks, c.usable()) + half_ - 1) / half_;
+        };
+        run(p, wave, pull, round, products, due, pause);
         b.combine_parts(y, nin, rows, Backend::Routing{m.ids, m.weights, k, m.router.rows});
         b.moe_shared(m, h, y, nin, rows, runs, dtype);
     }

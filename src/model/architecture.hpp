@@ -570,6 +570,7 @@ struct Step {
     const RouteAhead* head = nullptr;               // a source layer's route head, which forecasts a later layer's experts from its router's input rows (--route-head)
     backend::HeldStep head_step = backend::HeldStep::none;  // where the step stands in a held pass, for its forecasts, slotted or not
     const backend::ExpertSlots* experts = nullptr;  // a cached layer's device expert slots (Placement::expert_slots), its row's stacks then holding slots
+    const backend::WavePause* pause = nullptr;         // where a slotted step of a held pass lets another pass record between two of its waves (MoeStep::pause)
     backend::HeldStep held = backend::HeldStep::none;  // where a slotted step stands in a held pass, and its pass's number (MoeStep::held, MoeStep::pass)
     uint64_t pass = 0;
     // Which of the layer's update phases a call of recur runs (LayerPlan::recur_phases), every one when -1, as the mixer runs it.

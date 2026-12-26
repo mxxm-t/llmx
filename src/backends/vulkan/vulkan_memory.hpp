@@ -98,7 +98,12 @@ inline VulkanBackend::ScratchSizes VulkanBackend::scratch_sizes(const PassWidths
         z[3] = size_mul(size_mul(entries, w.expert_out), sizeof(float));
         z[4] = size_mul(size_add(size_mul(4, size_add((entries + 1) / 2, entries)), entries), sizeof(uint32_t));
         z[6] = sizeof(uint32_t);
-        if (w.expert_cache) z[12] = size_mul(entries, sizeof(uint32_t));
+        if (w.expert_cache) {
+            const size_t picks = size_mul(std::max(w.reply_rows, w.apart_rows), w.routed);
+            z[12] = size_mul(entries, sizeof(uint32_t));
+            z[14] = size_mul(size_mul(picks, w.expert_out), sizeof(float));
+            z[15] = size_mul(picks, sizeof(uint32_t));
+        }
     }
     if (prof.prefer_integer_dot) z[5] = kMxCopyBytes;
     if (w.logit_rows && w.vocab > kVulkanArgmaxSlice) z[7] = size_mul(size_mul(w.logit_rows, (w.vocab + kVulkanArgmaxSlice - 1) / kVulkanArgmaxSlice), 3 * sizeof(uint32_t));
@@ -113,7 +118,7 @@ inline VulkanBackend::ScratchSizes VulkanBackend::scratch_sizes(const PassWidths
 
 inline std::shared_ptr<VulkanBuffer>* VulkanBackend::scratch_buffer(size_t i) {
     std::shared_ptr<VulkanBuffer>* const held[kScratchBuffers] = {&scratch_, &select_state_, &parts_, &moe_out_, &moe_tab_, &mx_copy_, &moe_count_, &argmax_parts_,
-                                                                  &twins_[0].buffer, &twins_[1].buffer, &twins_[2].buffer, &twins_[3].buffer, &expert_ids_, &xhalf_};
+                                                                  &twins_[0].buffer, &twins_[1].buffer, &twins_[2].buffer, &twins_[3].buffer, &expert_ids_, &xhalf_, &parts_aside_, &ids_aside_};
     return held[i];
 }
 

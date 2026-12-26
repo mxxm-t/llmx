@@ -34,6 +34,7 @@ The records, each change's block as it landed or was measured and each landing s
 | Narrower mixer parts of a held pass where experts are read from their file (PR 2541) | Not landed: on DeepSeek-V4.1-Flash-1214 at int8 over four MI50s, one user, the summed prompt takes 208.4 -> 205.3 s in one order and 196.7 -> 202.6 s in the other, and the reply after 1858 tokens is 0.5% and 1.5% slower; figures and what a new try needs in [DEVICE-TUNING](DEVICE-TUNING.md), The width of a held pass's mixer parts. |
 | A pass formed beside a held pass on a model with lookup tables (issue 2313) | Done, landed with land-20261223q: the ids a pass starts reading name no arena rows; `arch-deepseek4 --held-room` holds it under ThreadSanitizer |
 | Short Q8_0 prompts on CUDA compute every output (issue 1996) | Done: record in [STATUS-2026-12](STATUS-2026-12.md); `gpu-core` holds the workgroup count on hosted runners, and `backend-cuda` is run by hand on a rented card, since no hosted runner has one |
+| Two replies under a partial expert cache over two devices (issue 2317, branch fix/reply-forms-beside-pass) | In review: a stage leaves the scheduler's thread where a request waits to form its pass, so the two passes run beside each other. On two emulated cards with 10 ms a feed-forward step, main against the change, one reply generates 12.3 and 12.3 tok/s, two 12.6 and 24.2 in all, four 25.1 and 48.0; `arch-deepseek4`'s `replies_beside` holds it. No figure on a card yet: 1, 2 and 4 replies of Qwen3.6-35B-A3B Q8_0 on two MI50s and of DeepSeek-V4.1 on four are prepared |
 | CPU busy-time ring read from another thread (issue 1834) | Done: landed with land-20261219d (block in [STATUS-2026-12](STATUS-2026-12.md)) |
 | [Edit an attachment in the workspace](../tools/chat_ui/README.md#conversations) | Done. The text viewer opens an unsaved editor copy. Chrome checked an ordinary chat, phone layout, explicit Save, exact line endings, draft and message preservation, and temporary-chat behavior. The change lands by fast-forward after workspace checks. |
 | [Chat reading layout and navigation](../tools/chat_ui/README.md#conversations) | Done on `0ce9374a2`. Chrome checked the transcript, tools, branches, keyboard navigation and 200% zoom. Prose and code shared a 288 to 621 px reading width across seven viewports from 320 to 1440 px. [Workspace checks](https://github.com/mxxm-t/llmx/actions/runs/44894464007). |
@@ -375,6 +376,60 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Open, on main too (issue 2893):** `ExpertStage` gives the first guess after a load ticket 0, so the zeros of its staging buffers could go over that guess (read, not seen in a run); this change does not widen it, and PR 2278 replaces the stage.
 - **Gotchas:** a block that copies must read the ticket in the exchange before its pair, or a failed ticket beside fresh words copies; `land` refuses a piece in any pinned allocation other than its word's, since only registered memory is in the table it asks.
 
+### A long prompt is read whole beside replies, which go between its waves (2026-12-24, PR 2321, with PR 2319, on PR 2375)
+
+- **Goal:** a prompt sent while replies run is read about as fast as alone, and no reply waits for a step of it.
+- **Done:** a slice of any length beside replies is the slice it is alone (`Scheduler::holds_beside`), where main cuts it into chunks that each load their layers' experts again; `ExpertRing::run` pauses between two waves or two rounds for a waiting pass, on ROCm and Vulkan, and the prompt keeps its share of the device ([SERVER](SERVER.md), The round).
+  A pass let in between two waves runs after the work queued before it, such as its history's restore, as one between two groups does (`Scheduler::record`).
+  The stage's thread waits between waves only while a pass is expected, with the newest wave submitted, and a prompt alone is recorded as before.
+  The service rule lays out no chunks where a prompt is read whole (`Scheduler::held_layout`).
+  The prompt's share holds between two layers as between two waves (`Model::share_met`), and a prompt's pass forms after a lap of the replies' at a first stage they keep busy (`prompt_due`): with emulated waves on the CPU backend, 720 rows beside three replies whose passes always wait took 25.9 s against 14.3 s alone.
+  Three replies slower than the prompt's layers on one emulated device keep it waiting until they end without `prompt_due`: 22.5 s against 8.6 s with it.
+  Beside a prompt read whole the replies go in the passes of the shortest lap by the measured prices (`held_passes`), not one a decode column, which on ROCm is one a reply, and they keep them until its last slice has left the last stage.
+  Two replies' passes run on two cards at once by PR 2319, which this change carries.
+  Only a model that feeds has a fed pass formed in its second slot (`feeds_`): before that check, requests on Qwen3.6-35B-A3B with its experts in host memory on one MI50 ended with "a fed pass on a model that takes no fed passes" (46 in 8 runs), and `arch-deepseek4` now holds it.
+  On two emulated cards on a PC, medians of 3 runs, 720 rows beside replies of 40 tokens each; "even" is a pass that costs the same for any number of rows, "by the row" one that costs by its rows, and "PR 2263" the service rule that this change now finds in the tree it stands on:
+
+  | Replies, cost of a pass | Tree | Prompt read after | Replies while it is read | All ended after |
+  |---|---|---|---|---|
+  | 3, even | main 1d8771f2d | 58.9 s | 2.0 tok/s | 59.4 s |
+  | 3, even | PR 2263 | 21.1 s | 5.7 tok/s | 21.6 s |
+  | 3, even | this branch | 5.2 s | 4.9 tok/s | 21.7 s |
+  | 7, even | main 1d8771f2d | not within 120 s | 2.1 tok/s | not within 120 s |
+  | 7, even | PR 2263 | 21.4 s | 13.1 tok/s | 22.0 s |
+  | 7, even | this branch | 5.3 s | 10.6 tok/s | 21.4 s |
+  | 3, by the row | main 1d8771f2d | 30.6 s | 3.9 tok/s | 30.9 s |
+  | 3, by the row | main and PR 2319 | 16.9 s | 7.1 tok/s | 17.1 s |
+  | 3, by the row | PR 2263 | 22.4 s | 5.4 tok/s | 22.6 s |
+  | 3, by the row | this branch | 4.6 s | 4.4 tok/s | 21.2 s |
+  | 7, by the row | main 1d8771f2d | 70.0 s | 4.0 tok/s | 70.2 s |
+  | 7, by the row | main and PR 2319 | 36.3 s | 7.7 tok/s | 36.6 s |
+  | 7, by the row | PR 2263 | 50.0 s | 5.6 tok/s | 50.2 s |
+  | 7, by the row | this branch | 7.7 s | 5.4 tok/s | 37.9 s |
+
+  Where a pass costs by its rows, three replies end later than on main with PR 2319 alone (21.2 against 17.1 s): the prompt is read first, and the replies without a prompt go two and one a pass, as on main, 6.0 tok/s, where one a pass gives 8.0.
+  One device whose experts miss keeps a second pass for the replies (`Model::lets_in`): 720 rows beside three replies took 44.3 s there against 18.8 s alone.
+  On one MI50 at int8, `serve` of a cut DeepSeek model (40 layers of 20 experts, mostly zero weights, 4 GiB of experts on the card and 1 GiB on the host, files in RAM), main 1d8771f2d against this branch, one run each with equal text; a real model's layers hold more experts, so its ratio is lower:
+
+  | Prompt | | main | this branch |
+  |---|---|---|---|
+  | 535 tokens beside one reply | experts loaded for it | 20303 | 1190 |
+  | | read after | 104.3 s, 5.1 tok/s | 12.3 s, 43.5 tok/s |
+  | | the reply meanwhile | 1.06 tok/s | 0.85 tok/s |
+  | 592 tokens beside four replies | experts loaded for it | 7178 by 150 s | 1173 |
+  | | read after | not within 150 s | 10.6 s, 55.8 tok/s |
+  | | each reply meanwhile | 1.45 tok/s | 0.81 tok/s |
+  | 744 tokens alone | experts loaded for it | 1200 | 1200 |
+
+  Beside a held prompt a reply keeps the share the rule gives it, half: 0.85 of the 1.65 tok/s it writes without a prompt, and 0.81 of 1.55 beside three others.
+  The prompt is read so much sooner that the reply writes more over the same time: by these rates 163 tokens in the 104 s main takes, against main's 111.
+  On Qwen3.6-35B-A3B Q4_K_M at int8 under ROCm on one MI50, 8 GB of expert slots and the other experts in host memory, main bbef1d333 -> 81533f27d, 8 users 0.1 s apart with 630 rows and 128 tokens each, medians of 6 and 5 runs in rotated order with equal text (2026-12-25): prompts 227 -> 272 tok/s and replies 47.3 -> 45.2 tok/s of all together, mean first token 9.7 -> 9.5 s and the latest 21.6 -> 17.8 s, mean time of a request 19.8 -> 21.0 s, the last one done after 24.9 s on both.
+
+- **Checked:** `wave_twin::paused` and the other twins on one MI50, F16 and int8; `server-spec --flash-only` and `server-passes-cpu` under the thread sanitizer, no report.
+- **Left:** `arch-deepseek4` under the thread sanitizer, and serve before and after on four MI50s and on one: prompt and reply speed, the longest gap, equal text.
+- **Gotchas:** the pause's kernels have no hosted run, since only a GPU backend keeps an expert cache; the emulated figures are a PC's, taken at 74d992628 with PR 2319's first head, and no speed of a card.
+  A slice on a fast machine can leave a device while the replies' one pass is on the other, so `arch-deepseek4` has the emulated prompt stand there until that pass comes, and fails where one waits past the prompt's equal share.
+
 ### A chat prompt is read in one pass (2026-12-24, issue 2362, PR 2375)
 
 - **Goal:** a prompt whose state is kept inside it, as a chat's is at its tail, loads each expert outside the card once and not once a pass.
@@ -402,9 +457,11 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
   The first token comes 1.3 to 1.5 s sooner and the whole request ends 1.1 to 1.3 s sooner by the medians, and sooner in every round; tokens 2 to 17 and the reply's rate are worse in every round.
   The loss is this change's and not PR 2533's: joined texts of 16000 rows reply at 67.8 tok/s on main, 64.3 at 81533f27d and 64.5 at 76f92cea4, medians of 6 runs each.
+  PR 2375 alone, without PR 2321, loses it too: tokens 2 to 17 take 260 -> 364, 312 -> 374, 329 -> 375, 292 -> 412 and 298 -> 465 ms in the table's order and its prompts read at 14 to 22% more tok/s, medians of 4 rounds.
   Main reads such a prompt in two passes, and its last pass of 1024 rows fills every layer's slots again; the one pass gives the slots its rows lay in back empty (read in the code), so the reply pulls 350 to 1020 experts more.
+  Each of those costs the reply 0.11 to 0.19 ms, about the time of its load over the link, and from the reply's 17th token on both arms write at the same rate within 2%, so the loss does not grow with the reply.
 - **Slower for several users without PR 2533 (issue 2382):** four prompts sent in the same moment gave their first token after 5.8 s at the mean, not 4.2, and were all done after 15.2 s, not 14.7 (2026-12-23, main 1d8771f2d, the same model and card, 3 runs each); a prompt that comes just too late is read in small pieces beside the replies that began sooner.
-- **Left:** lands together with PR 2533, which repairs that; the gates of the head that lands; DeepSeek-V4.1-Flash's 16965-token prompt on four MI50s; issue 2722, the experts a reply finds on the card after a long prompt.
+- **Left:** lands together with PR 2533, which repairs that; the gates of the head that lands; DeepSeek-V4.1-Flash's 16965-token prompt on four MI50s; issue 2722, the experts a reply finds on the card after a long prompt, of which PR 2807 on top of this stack repairs a part.
 - **Gotchas:** a prompt under `--tensor-width` 2 or 4, or of a model whose own drafter is loaded, is still read in two or three passes (issue 2373).
 
 ### DeepSeek offload: what the tree has left (2026-12-22, on main with the tree)

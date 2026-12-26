@@ -210,7 +210,7 @@ inline int cmd_bench_model(const std::string& path, const std::string& text, con
     if (seqs > 1) {
         // Opened as a server of `seqs` requests opens it.
         const size_t listed = backend::device_specs(exec.device).size();
-        infer::LoadShape shape = server::load_shape((size_t)seqs, 0, listed, drafts.mark_rows());
+        infer::LoadShape shape = server::load_shape((size_t)seqs, 0, listed, drafts.mark_rows(), exec.expert_cache > 0);
         shape.drafter = drafts.embedded;
         shape.drafter_file = drafts.file;
         shape.argmax_passes = true;

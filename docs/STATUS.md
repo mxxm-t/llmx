@@ -602,6 +602,13 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** issue 1519, `llmx_hc_entry_row` takes a row (since PR 1681 its check reads the shape line); issues 1184 and 1745, a fusion or a fold set by what ran before (PR 1746 for 1184); issue 1423, `rows_staged:3` to `rows_staged:5` without a model caller; issue 1494, the attention tile's row counts in `shapes.glsl`; issue 1329, the gfx942 spill.
 - **Gotchas:** a build of the generic body at another block count is the op's own blocking and no row; a row is chosen from what is constant for the loaded model on the device, never from what ran before.
 
+### A prompt without a price is ordered in the others' unit (issue 2933, branch readrate39/unpriced)
+
+- **Goal:** a short prompt of a row class not yet measured does not go behind a long prompt that has a price.
+- **Done:** `remaining_work` in `src/server/policy.hpp` counts such a prompt's rows at the dearest price of those waiting, where it took 1 ms a row; `server-passes` holds it.
+- **Left:** CTest and the suite; the hosted run.
+- **Gotchas:** no speed was measured; it changes only which of several waiting prompts reads first, and only until the class has its first price.
+
 ### Scoped correctness coverage and remaining HF work
 
 - **Goal:** keep independent HF ground truth and extend coverage where the roadmap requires it.

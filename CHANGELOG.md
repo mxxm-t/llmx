@@ -217,6 +217,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - Exact Vulkan tiled prompt attention reads prompts 2.1x faster on the R9700 at 16k depth ([tuning](docs/DEVICE-TUNING.md)).
 
 ### Fixed
+- A short prompt of a kind the server has not timed yet no longer waits behind a long one ([serving](docs/SERVER.md)).
 - DeepSeek-V4.1 with `--expert-cache` on a GPU no longer ends some starts with "size overflows" ([allocation units](docs/src/backends-backend.md)).
 - When an AMD card's free memory shrinks during a load, more Q4_K matrices are still repacked ([GPU backends](docs/src/backends-gpu.md#q4_k-repack)).
 - Without `--kv-tokens`, a load that a card refuses memory starts again with a shorter context ([placement](docs/src/model-place.md)).

@@ -911,16 +911,18 @@ struct RemainingRows {
     size_t rows = 0, cls = 0, band = 0;
 };
 // Each price is read once, since the record may take a measure between two readings, and equal prompts must tie.
-// Each prompt's ReadyPrompt::remaining_ms, `row_ms` giving a row's price at a class and band, 0 before one is measured, which leaves the rows themselves.
+// Each prompt's ReadyPrompt::remaining_ms, `row_ms` giving a row's price at a class and band, 0 before one is measured: such a row counts at the dearest price of those waiting, or as 1 where none has a price.
 template <class RowMs>
 std::vector<double> remaining_work(const std::vector<RemainingRows>& p, const RowMs& row_ms) {
     std::vector<double> work;
     std::map<std::pair<size_t, size_t>, double> prices;
+    double dearest = 0;
     for (const RemainingRows& q : p) {
         const auto [at, unread] = prices.try_emplace({q.cls, q.band}, 0.0);
-        if (unread) at->second = row_ms(q.cls, q.band);
-        work.push_back((double)q.rows * (at->second > 0 ? at->second : 1.0));
+        if (unread) dearest = std::max(dearest, at->second = row_ms(q.cls, q.band));
+        work.push_back(at->second);
     }
+    for (size_t i = 0; i < p.size(); ++i) work[i] = (double)p[i].rows * (work[i] > 0 ? work[i] : dearest > 0 ? dearest : 1.0);
     return work;
 }
 // What the quick rule (quick_prompt) knows of a ready prompt's rows left: their price, 0 where a stage cannot price them yet, and the rows it would read, all of them once priced, else the step that learns the price.

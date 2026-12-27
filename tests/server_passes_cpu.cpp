@@ -2410,12 +2410,28 @@ std::unique_ptr<infer::Model> twice_faulted(const gguf::GGUFModel& weights, cons
 // It counts those reads, two a verify: one embeds the verify's rows, one the drafter's rows of the same pass (Architecture::draft_rows).
 struct DraftRounds : backend::CpuBackend {
     size_t chain_reads = 0;
+    size_t rows = 0;           // the rows embedded from the host's ids since the last submit
+    size_t fail_beside = 0;    // the allocation to fail from the first verify on that shares its pass with other rows, a prompt's where the other request never decodes
+    bool beside = false;       // whether that verify came
     DraftRounds() { set_threads(1); }
     bool is_cpu() const override { return false; }
     size_t decode_columns() const override { return 16; }
     void embed_ids(backend::Slice dst, backend::WeightView weight, size_t nin, size_t nrows, backend::CSlice ids, size_t count) override {
         chain_reads += count > 1;
+        if (fail_beside && count > 1 && rows > count + 1) {
+            beside = true;
+            allocation_failed = false;
+            fail_allocation = std::exchange(fail_beside, 0);
+        }
         CpuBackend::embed_ids(dst, weight, nin, nrows, ids, count);
+    }
+    void embed(backend::Slice dst, backend::WeightView weight, size_t nin, size_t nrows, const uint32_t* ids, size_t count) override {
+        if (count > 1) rows = count;
+        CpuBackend::embed(dst, weight, nin, nrows, ids, count);
+    }
+    backend::Ticket submit() override {
+        rows = 0;
+        return CpuBackend::submit();
     }
 };
 
@@ -2508,6 +2524,86 @@ void round_without_memory(const gguf::GGUFModel& weights, uint32_t vocab, Short 
     }
     require(fired > 0 && ended > 0, "no allocation of " + round + " failed (" + std::to_string(fired) + " met, " + std::to_string(ended) + " requests ended)");
     std::printf("%s without memory: %zu allocations met, %zu requests ended with the error\n", round.c_str(), fired, ended);
+}
+
+// A draft round whose pass also takes a prompt's rows, without memory from its verify on: each allocation fails in turn until the round ends before the one named, and the request after it gets its reply alone.
+// The pass has begun in the model by then, and pricing the prompt's rows allocates, so a slot the scheduler takes only after that stays taken in the model and fails every later request.
+void draft_round_beside_prompt(const gguf::GGUFModel& weights, uint32_t vocab) {
+    const bpe::Tokenizer tok(weights);
+    const size_t pool = 32 * kBlock;
+    // The request beside writes one token and so never has a decode row: every other row in a verify's pass is its prompt's.
+    const std::vector<Req> reqs{{prompt_of(3, 12, vocab), 40}, {prompt_of(7, 30, vocab), 1}, {prompt_of(5, 10, vocab), 6}};
+    std::vector<Reply> ref;
+    for (const Req& r : reqs) {
+        auto model = on(weights, [] { return cpus(1); })(pool, kUbatch);
+        server::Scheduler sched(*model, tok, 2, 64, 1);
+        const auto lone = sched.submit(r.prompt, plain_params_of(r));
+        Running runner(sched);
+        ref.push_back(drain(*lone));
+    }
+    size_t fired = 0, after = 0;
+    for (size_t nth = 1, tries = 0; fired + 1 == nth;) {
+        require(nth <= 4000, "a draft round beside a prompt without memory: 4000 allocations met and no end");
+        const std::string what = "allocation " + std::to_string(nth) + " of a draft round beside a prompt failing: ";
+        const auto device = std::make_shared<DraftRounds>();
+        device->fail_beside = nth;
+        auto model = on(weights, [&] { return std::vector<backend::BackendPtr>{device}; }, 4, 0, 2, 8, true)(pool, kUbatch);
+        infer::spec::Embedded proposer(*model);
+        server::Scheduler sched(*model, tok, 2, 64, 0, false, 0, &proposer, 3, false);
+        // The scheduler thread's own, read here once it has ended.
+        bool ended = false, met = false;
+        sched.on_flights = [&](const std::vector<server::Flight>&) {
+            if (ended || !device->beside) return;
+            fail_allocation = 0;
+            met = allocation_failed;
+            ended = true;
+        };
+        // The prompt comes while the first request's reply drafts.
+        std::shared_ptr<server::Request> beside;
+        std::atomic<bool> sent{false}, over{false};
+        size_t retired = 0;
+        sched.on_retire = [&](const server::Scheduler::Retired&) {
+            if (++retired != 3) return;
+            beside = sched.submit(reqs[1].prompt, plain_params_of(reqs[1]));
+            sent = true;
+        };
+        const auto drafting = sched.submit(reqs[0].prompt, plain_params_of(reqs[0]));
+        Running runner(sched, [&] {
+            sched.run();
+            fail_allocation = 0;
+            over = true;
+        });
+        within_a_minute([&] { return over || (sent && !drafting->finish().empty() && !beside->finish().empty()); }, what + "its requests never ended");
+        if (over) {
+            // A scheduler whose loop left by a throw holds a request nobody ends, so nothing here waits for it.
+            std::cerr << "server-passes-cpu: " << what << "the scheduler's loop ended (" << sched.failure() << "), and with it the server\n";
+            std::_Exit(1);
+        }
+        const auto next = sched.submit(reqs[2].prompt, plain_params_of(reqs[2]));
+        const Reply got = collect(*next, true);
+        require(next->finish() == "length" || next->finish() == "stop", what + "the request after it ended with " + next->finish() + " " + next->error());
+        sched.stop();
+        runner.join();
+        // A run in which the prompt's rows met no verify says nothing and is taken again.
+        if (!device->beside) {
+            require(++tries < 20, what + "no draft round ran beside the prompt in " + std::to_string(tries) + " tries");
+            continue;
+        }
+        require(ended, what + "the round never ended");
+        require(ids_of(ref[2]) == ids_of(got), what + "the request after it has other ids than alone");
+        const std::vector<std::shared_ptr<server::Request>> hit{drafting, beside};
+        for (size_t i = 0; i < hit.size(); ++i) {
+            if (hit[i]->finish() == "error") require(!hit[i]->error().empty(), what + "a request ended with no error said");
+            else require(ids_of(ref[i]) == ids_of(drain(*hit[i])), what + "a request has other ids than alone");
+        }
+        fired += met;
+        after += met && !sched.stats().draft_failures;
+        ++nth;
+        tries = 0;
+        ++checks;
+    }
+    require(after > 0, "a draft round beside a prompt: none of " + std::to_string(fired) + " allocations failed once the verify was recorded");
+    std::printf("a draft round beside a prompt without memory: %zu allocations met, %zu of them once the verify was recorded\n", fired, after);
 }
 
 // A reply alone on a device, whose passes are fed one behind another: a second fault comes in the third pass begun after the first, past the two rows at most that the first lost, so it is no fault of the rows read again and the reply goes on.
@@ -4308,6 +4404,7 @@ int main() {
         round_without_memory(served(kSplit), (uint32_t)kSplit.vocab, Short::admission);
         round_without_memory(served(kSplit), (uint32_t)kSplit.vocab, Short::fed);
         round_without_memory(served_hybrid(kHybrid, true), (uint32_t)kHybrid.vocab, Short::draft);
+        draft_round_beside_prompt(served_hybrid(kHybrid, true), (uint32_t)kHybrid.vocab);
         begins("loop_failures");
         loop_failures(served(kSplit), (uint32_t)kSplit.vocab);
         begins("timed_cpu");

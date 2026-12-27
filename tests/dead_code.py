@@ -1458,22 +1458,38 @@ def calls(line):
     return out
 
 
+# A parameter list with its parentheses paired, so a call among a macro's arguments does not run on to the next body.
+PARAMETERS = r"\((?:[^;{()]|\((?:[^;{()]|\((?:[^;{()]|\([^;{()]*\))*\))*\))*\)"
+
+
+def of_scope(src, paths, scope):
+    """The files of `paths` that open every namespace or class `scope` names, or all of them where none does."""
+    opens = [re.compile(r"\b(?:namespace\s+(?:\w+\s*::\s*)*%s\b[\w\s:]*|(?:class|struct|union)\s+(?:\w+\s*::\s*)*%s\b[^;{]*)\{" % (n, n)) for n in map(re.escape, scope)]
+    return [p for p in paths if all(o.search(src[p]) for o in opens)] or paths
+
+
 def source_of(src, parts):
-    """The src/ file that defines the function `parts` names, from `src`, the stripped code by path: its class's file for a member, else the file with its body."""
+    """The src/ file that defines the function `parts` names, from `src`, the stripped code by path: its class's file for a member, else the file with its body, in the namespace `parts` gives."""
     name, owner = parts[-1], parts[-2] if len(parts) > 1 else None
     if owner:
         homes = sorted(p for p, c in src.items() if re.search(r"\b(?:class|struct|union)\s+" + re.escape(owner) + r"\b[^;{]*\{", c))
+        homes = of_scope(src, homes, parts[:-2])
         if homes:
             return next((p for p in homes if re.search(r"\b" + re.escape(name.lstrip("~")) + r"\s*\(", src[p])), homes[0])
     defn = re.compile(r"(?:(?:\b[A-Za-z_]\w*|[>*&]|::)\s+|[>*&:]\s*)" + re.escape(name)
-                      + r"\s*\([^;{]*\)\s*(?:(?:const|volatile|noexcept(?:\([^)]*\))?|override|final|->\s*[^;{}]+)\s*)*\{")
-    bodies = sorted(p for p, c in src.items() if defn.search(c))
+                      + r"\s*" + PARAMETERS + r"\s*(?:(?:const|volatile|noexcept(?:\([^)]*\))?|override|final|->\s*[^;{}]+)\s*)*\{")
+    bodies = of_scope(src, sorted(p for p, c in src.items() if defn.search(c)), parts[:-1])
     return next((p for p in bodies if p.endswith(".cpp")), bodies[0] if bodies else None)
 
 
 def name_reported(src, reported, path, parts):
     """Whether the name check reports the function `parts` names, which source_of places in `path`; `reported` holds its (file, name) pairs."""
-    return (path, "::".join(parts[-2:])) in reported or (path, parts[-1]) in reported
+    member = "::".join(parts[-2:])
+    if (path, member) in reported or (path, parts[-1]) in reported:
+        return True
+    # The name check books a member defined outside its class on the file of that body.
+    body = re.compile(r"\b" + r"\s*::\s*".join(map(re.escape, parts[-2:])) + r"\s*\(")
+    return len(parts) > 1 and any(name == member and p in src and body.search(src[p]) for p, name in reported)
 
 
 def special_written(code, parts, params):

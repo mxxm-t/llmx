@@ -2662,19 +2662,23 @@ def check_auth(model, directory):
             raw += chunk
         s.close()
         assert raw.startswith(b"HTTP/1.1 401") and time.time() - began < 5, raw[:80]
-        # A request without a key whose body comes with its head in one write, as a client library sends it: the 401 arrives, not a reset from a close with the body unread.
-        s = socket.create_connection(("127.0.0.1", srv.port), timeout=10)
-        s.sendall(b"POST /v1/generate HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 1048576\r\n\r\n" + b"x" * 1048576)
-        raw = b""
-        while True:
-            chunk = s.recv(65536)
-            if not chunk:
-                break
-            raw += chunk
-        s.close()
-        assert raw.startswith(b"HTTP/1.1 401"), raw[:80]
+        # A request without a key whose body comes with its head in one write, as a client library sends it, up to a large image request: the 401 arrives, not a reset from a close with the body unread.
+        for size in (1 << 20, 32 << 20):
+            s = socket.create_connection(("127.0.0.1", srv.port), timeout=10)
+            raw, end = b"", "the end of the stream"
+            try:
+                s.sendall(b"POST /v1/generate HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n" % size + b"x" * size)
+                while True:
+                    chunk = s.recv(65536)
+                    if not chunk:
+                        break
+                    raw += chunk
+            except ConnectionError as e:
+                end = repr(e)
+            s.close()
+            assert raw.startswith(b"HTTP/1.1 401") and end == "the end of the stream", (size, raw[:80], end)
         status, challenge, health = call(srv.port, "GET", "/v1/health", key=first)
-        assert status == 200 and health["requests"]["since_start"]["unauthorized"] == 5, (status, health["requests"]["since_start"])
+        assert status == 200 and health["requests"]["since_start"]["unauthorized"] == 6, (status, health["requests"]["since_start"])
     finally:
         srv.close()
     short = os.path.join(directory, "short.txt")
@@ -2794,6 +2798,62 @@ def check_connection_cap(model):
             except urllib.error.HTTPError as e:
                 assert e.code == 503 and time.time() < deadline, e.code
                 time.sleep(0.1)
+    finally:
+        for s in held:
+            s.close()
+        srv.close()
+
+
+def check_orderly_close(model):
+    """A client that sends more than its request, a stray line end, a second request or a body longer than its Content-Length, and reads late gets the whole reply and then the end of the stream, not a reset, however its bytes arrive; clients that keep their side open after a reply take no other request's place."""
+    srv = Server(model, "--max-seqs", "1", "--max-queue", "1")
+    held = []
+    try:
+        text = "abcdefgh " * 20000
+        status, want = srv.post("/v1/tokenize", {"text": text})
+        assert status == 200 and want["count"] > 0, status
+        data = json.dumps({"text": text}).encode()
+        request = b"POST /v1/tokenize HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n" % len(data) + data
+        short = b"GET /v1/live HTTP/1.1\r\nHost: x\r\n\r\n"
+        cut = []
+        # The long request's body is past the server's first read, so what follows it is still unread when the reply is written; what follows the short one comes with its head.
+        for what, request, extra, want in [(name + " after " + kind, asked, extra, reply)
+                                           for kind, asked, reply in (("a long request", request, want), ("a short request", short, {"status": "ok"}))
+                                           for name, extra in (("a line end", b"\r\n"), ("a second request", short), ("a body too long", b"x" * 50000))]:
+            # A small window and a late read leave the reply's end with the server when it closes.
+            s = socket.socket()
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 16384)
+            s.settimeout(30)
+            s.connect(("127.0.0.1", srv.port))
+            s.sendall(request + extra)
+            time.sleep(0.3)
+            raw, end = b"", "the end of the stream"
+            try:
+                while True:
+                    part = s.recv(65536)
+                    if not part:
+                        break
+                    raw += part
+            except ConnectionError as e:
+                end = repr(e)
+            s.close()
+            head, _, body = raw.partition(b"\r\n\r\n")
+            length = re.search(rb"(?i)content-length: (\d+)", head)
+            if end != "the end of the stream" or not length or len(body) != int(length[1]) or not head.startswith(b"HTTP/1.1 200") or json.loads(body.decode("utf-8")) != want:
+                cut.append("%s: %r, %d bytes of a reply of %s, then %s" % (what, head[:20], len(body), length and int(length[1]), end))
+        assert not cut, cut
+        # Twice the 18 places of this server (check_connection_cap), each client reading its reply to the end and staying.
+        for i in range(36):
+            s = socket.create_connection(("127.0.0.1", srv.port), timeout=30)
+            held.append(s)
+            s.sendall(b"GET /v1/live HTTP/1.1\r\nHost: x\r\n\r\n")
+            raw = b""
+            while True:
+                part = s.recv(4096)
+                if not part:
+                    break
+                raw += part
+            assert raw.startswith(b"HTTP/1.1 200"), (i, raw[:200])
     finally:
         for s in held:
             s.close()
@@ -3841,6 +3901,8 @@ def run(require=False):
         print("server: synthetic F32 model without the byte token q, a text holding it refused alike by /v1/tokenize, /v1/generate and /v1/chat  [ok]")
         check_connection_cap(model)
         print("server: synthetic F32 model, connections past the seats, the queue and the reserve answered 503 and served again once they left  [ok]")
+        check_orderly_close(model)
+        print("server: synthetic F32 model, a reply read whole by a client that sent more than its request, and clients that stay after their replies taking no place  [ok]")
         check_auth(model, directory)
         print("server: synthetic F32 model, a key file's keys admitted, requests without or with a wrong key refused with 401 on the head, /v1/live open, a server without a key flag refused  [ok]")
         check_json_bodies(model)

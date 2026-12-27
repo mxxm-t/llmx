@@ -1103,19 +1103,52 @@ public:
                 ++i;
                 continue;
             }
-            {
-                std::lock_guard<std::mutex> lk(m_);
-                moved(Move::job_not_handed, "server: cache: a job of %zu rows was not handed over (%s)", j->seq_.length(), not_handed(lines, *j));
-            }
-            park_job(active, lines, i, "gave way");
+            give_way(active, lines, i, to);
             any = true;
-            std::lock_guard<std::mutex> lk(m_);
-            moved(Move::job_gave_way);
-            gave_way(*j, to);
-            jobs_.push_front(j);
-            ++reprefill_cancels_;
         }
         return any;
+    }
+    // Job i, in no pass, gives way: its rows become a donor (park_job, `how` its log line's words) and it waits first in line, `to` the room its waiter takes.
+    void give_way(std::vector<std::shared_ptr<Request>>& active, const Lines& lines, size_t i, const Request::CacheState::Room& to, const char* how = "gave way") {
+        const std::shared_ptr<Request> j = active[i];
+        {
+            std::lock_guard<std::mutex> lk(m_);
+            moved(Move::job_not_handed, "server: cache: a job of %zu rows was not handed over (%s)", j->seq_.length(), not_handed(lines, *j));
+        }
+        park_job(active, lines, i, how);
+        std::lock_guard<std::mutex> lk(m_);
+        moved(Move::job_gave_way);
+        gave_way(*j, to);
+        jobs_.push_front(j);
+        ++reprefill_cancels_;
+    }
+    // A checkpoint slot for a request's state beside `keeps` others, as its pass takes it (checkpoint_room); where neither a free slot nor a donor's is left, jobs give way one at a time until one is.
+    // Jobs read only in passes no request has rows for (plan), so none that gives way is in the pass being formed.
+    bool state_room(std::vector<std::shared_ptr<Request>>& active, const Lines& lines, size_t keeps, uint64_t spare) {
+        while (!checkpoint_room(keeps, spare))
+            if (!yield_slot(active, lines, keeps, spare)) return false;
+        return true;
+    }
+    // One job that holds a checkpoint slot gives way, the one with the fewest rows read; whether one did.
+    // None does where all of them leaving would open no slot beside `keeps` others: one in a pass keeps its own, and so does the donor `spare`.
+    bool yield_slot(std::vector<std::shared_ptr<Request>>& active, const Lines& lines, size_t keeps, uint64_t spare) {
+        size_t at = active.size();
+        {
+            std::lock_guard<std::mutex> lk(m_);
+            std::vector<const infer::Sequence*> set;
+            for (const auto& d : donors_)
+                if (!spare || d.id != spare) set.push_back(&d.seq);
+            for (size_t i = 0; i < active.size(); ++i) {
+                const Request& j = *active[i];
+                if (!j.job_ || j.seq_.in_flight() || !model_.checkpoint(j.seq_)) continue;
+                set.push_back(&j.seq_);
+                if (at == active.size() || j.seq_.length() < active[at]->seq_.length()) at = i;
+            }
+            if (at == active.size() || model_.checkpoints_free() + model_.freed(set).slots <= keeps) return false;
+        }
+        give_way(active, lines, at, {}, "gave its checkpoint slot to a prompt's state");
+        slot_given_ = true;
+        return true;
     }
     // The ids given since the last round, each to its request's job: a new job, a job's ids grown as the reply is written or made whole, or a job that has read ids the reply's next turn no longer begins with started again; none drops the job.
     // Then, while no request waits and a seat is free, the waiting jobs oldest first are admitted as a request is, through enter, so each forks the history that shares most with it and takes room as a first admission does.
@@ -1202,7 +1235,9 @@ public:
         }
         std::lock_guard<std::mutex> lk(m_);
         follows_.insert(follows_.begin(), std::make_move_iterator(later.begin()), std::make_move_iterator(later.end()));
-        const bool stalled = std::any_of(active.begin(), active.end(), [](const std::shared_ptr<Request>& r) { return r->stalled_; });
+        // Nor, once a job gave its checkpoint slot (yield_slot), while a request has a state to come, which would take the slot again before the job read a row.
+        slot_given_ = slot_given_ && std::any_of(active.begin(), active.end(), [](const std::shared_ptr<Request>& r) { return !r->job_ && std::max(r->keep_at_, r->boundary_at_) > r->seq_.length(); });
+        const bool stalled = slot_given_ || std::any_of(active.begin(), active.end(), [](const std::shared_ptr<Request>& r) { return r->stalled_; });
         // The waiting jobs in order: one reading its history from disk, or refused room while requests run, is passed over, so a younger one that needs neither starts (a review audit, 2026-10-22).
         for (size_t i = 0; !stalled && lines.queue.empty() && lines.paused.empty() && active.size() < max_seqs_ && i < jobs_.size();) {
             const std::shared_ptr<Request> j = jobs_[i];
@@ -1850,6 +1885,7 @@ private:
     std::vector<std::shared_ptr<Request>> restores_;   // under the lock, jobs restore_later made since follow_up last took them in
     bool restoring_ = false;   // under the lock: a donor a restore job read takes its slot, so the donor it evicts gets no restore job (restore_later)
     std::deque<std::shared_ptr<Request>> jobs_;   // under the lock, jobs waiting for a seat, oldest first
+    bool slot_given_ = false;   // the loop thread's: a job gave its checkpoint slot to a request's state, and none starts while a request has one to come (follow_up)
     size_t reprefills_ = 0, reprefill_rows_ = 0, reprefill_cancels_ = 0, reprefill_handed_ = 0;   // under the lock
     std::atomic<size_t> jobs_now_{0}, job_rows_left_{0};   // Stats::jobs and Stats::job_rows_left, as the round last counted them (count_jobs)
     size_t prefix_hits_ = 0, prefix_tokens_ = 0;   // under the lock

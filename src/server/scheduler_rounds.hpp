@@ -622,11 +622,17 @@ inline Scheduler::Formed Scheduler::form(size_t k, std::vector<std::shared_ptr<R
         const bool both = reaches(r->keep_at_) && reaches(r->boundary_at_) && r->boundary_at_ < r->keep_at_;
         if (reaches(r->keep_at_) || reaches(r->boundary_at_)) {
             keep = cache_.checkpoint_room(keeps, r->source_);
+            if (!keep && !r->job_) {
+                // A job that gives way moves its history between the lists, so a throw there counts as one outside the forming of a pass (round_failed).
+                const At at_stage = std::exchange(at_, At::round);
+                keep = cache_.state_room(active, lines(), keeps, r->source_);
+                at_ = at_stage;
+            }
             keeps += keep;
             if (both && keep) {
                 bound = cache_.checkpoint_room(keeps, r->source_);
                 keeps += bound;
-                // With one slot for two states the slice ends at the boundary, whose state leaves the slot before the checkpoint takes it.
+                // With one slot for two states the slice ends at the boundary, and the pass that reaches the checkpoint asks for a slot of its own.
                 if (!bound) budget += at + n - r->boundary_at_, n = r->boundary_at_ - at;
             }
         }

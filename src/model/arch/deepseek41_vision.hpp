@@ -99,7 +99,7 @@ public:
 
     EncoderPlan plan(const TensorIndex& tensors) const override {
         const size_t D = c_.width, F = c_.mlp, in = c_.patch * c_.patch * 3, K = c_.merge * c_.merge;
-        vision_tower::check_patch_embedding(tensors, c_);
+        vision_tower::check_patch_embedding(tensors, c_, "v.patch_embd.weight");
         EncoderPlan p;
         const auto role = [&](uint16_t id, const std::string& name, RoleKind kind, uint64_t rin, uint64_t rout) {
             p.roles.push_back(Role{id, Part::embed, kind, name, "", rin, rout});

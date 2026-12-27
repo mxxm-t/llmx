@@ -7,7 +7,7 @@ The pieces their encodes share, the attention runs and the rope, are in `model/e
 - `read`: fills them from `clip.vision.*`, the epsilon a file may leave out from the module, and the merge from `clip.vision.spatial_merge_size` or the key the module names, as DeepSeek-V4.1's does.
 - `check_std`: refuses a std that is not above zero.
 - `check_heads`: refuses a head width that is not a multiple of 4 or is past 256.
-- `check_patch_embedding`: refuses a patch embedding that is not `[patch, patch, 3, width]`.
+- `check_patch_embedding`: refuses a patch embedding, under the tensor name the module passes, that is not `[patch, patch, 3, width]`.
 - `params`: the patch, merge, mean and std of an image's preprocessing; how the image is fitted is the module's.
 - `most_attention_rows`: the most rows a piece's attention takes over any grid of at most n rows, which sizes the encoder's scratch (`EncodeBound::attention_rows`).
 

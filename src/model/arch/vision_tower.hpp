@@ -51,7 +51,7 @@ inline void check_heads(const Config& c) {
 }
 
 // A patch embedding is a convolution of `patch` by `patch` pixels of 3 channels onto the width.
-inline void check_patch_embedding(const TensorIndex& tensors, const Config& c, const std::string& name = "v.patch_embd.weight") {
+inline void check_patch_embedding(const TensorIndex& tensors, const Config& c, const std::string& name) {
     const TensorView& t = tensors.view(tensors.at(name));
     if (t.shape.size() != 4 || t.shape[0] != c.patch || t.shape[1] != c.patch || t.shape[2] != 3 || t.shape[3] != c.width)
         throw std::runtime_error("inference: incompatible tensor layout " + name);

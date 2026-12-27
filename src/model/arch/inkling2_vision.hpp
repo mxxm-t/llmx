@@ -95,7 +95,7 @@ public:
         const size_t D = c_.width, F = c_.mlp, H = c_.hidden, M2 = c_.merge * c_.merge, in = c_.patch * c_.patch * 3;
         const TensorView& pos = tensors.view(tensors.at("v.position_embd.weight"));
         if (pos.shape.size() < 2 || c_.side * c_.side != pos.shape[1]) throw std::runtime_error("inference: the learned positions are not a square grid");
-        vision_tower::check_patch_embedding(tensors, c_);
+        vision_tower::check_patch_embedding(tensors, c_, "v.patch_embd.weight");
         EncoderPlan p;
         const auto role = [&](uint16_t id, const std::string& name, RoleKind kind, uint64_t rin, uint64_t rout) { p.roles.push_back(Role{id, Part::embed, kind, name, "", rin, rout}); };
         role(patch_w, "v.patch_embd.weight", RoleKind::matrix, in, D);

@@ -240,6 +240,66 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left**: the ROCm suite on a card and the hosted run of the head that lands.
 - **Gotchas**: the streams drain while the reader still runs, as pulls wait on words it stores.
 
+### MXFP4 rows of zeros on Vulkan (issue 3036, branch perf/mxfp4-zero-blocks, on PR 3034)
+
+- **Goal:** an f16 or int8 reply of an MXFP4 mixture runs its experts at the kernel's own speed.
+- **Cause (read, then measured):** a block of zeros is stored with scale byte 0, and that scale marked its row as unsafe, so the row was summed again in double, one value after another. In the measured Qwen3.6-35B-A3B file 41.4% of the gate and up blocks of layer 0 are such blocks, 1.6% in layer 1, under 1% in each later layer of the 8 checked.
+- **The file (measured by counting blocks):** no vendor's MXFP4 of this model was at hand, so our own script wrote it from the Q4_K_M file. The zero rows are the model's own: in the first 8 experts of layer 0 the Q8_0 file has the same 1593 of 4096. Sampled MXFP4 files of gpt-oss-120b and NemoChonk-Nano-95B-A7B hold no zero block, nor do DeepSeek-V4.1-Flash's sampled experts, so those models gain nothing.
+- **Done:** the row kernels mark a subnormal scale only where the block's integer sum is not zero, the float tiles a scale outside the range only where the block holds a nonzero code, and the integer tile's copy gives such a block scale 0. `mxfp4-vulkan` holds a row's bits to those at an ordinary scale byte; it fails on the test commit and passes with the change on an MI50.
+- **Measured, tok/s** on one MI50 (Vulkan, RADV), MXFP4 files, one user, `generate` on real prompts with 200 reply tokens in a timing lane, medians of 3 to 12 rounds in rotated order, one text a cell, the kernel group's code (fe80121a86) -> PRs 2680, 3034 and this change together:
+
+| file, dtype | prompt tokens | prompt tok/s | reply tok/s |
+|---|---|---|---|
+| 8 layers of Qwen3.6-35B-A3B, f16 | 2782 | 1051 -> 2503 | 96.6 -> 243.1 |
+| the same, f16 | 15854 | 1198 -> 3487 | 94.4 -> 226.8 |
+| the same, int8 | 2782 | 987 -> 2291 | 95.4 -> 241.7 |
+| the same, bf16 | 2782 | 676 -> 1876 | 21.5 -> 38.2 |
+| the same, f32 | 2782 | 900 -> 1893 | 43.2 -> 43.1 |
+| the same, f16, shader cache filled | 2782 | 1219 -> 4539 | 109.1 -> 338.3 |
+| 4 layers of it without a block of zeros, f16 | 2782 | 8711 -> 8742 | 464.6 -> 468.2 |
+| the same, f16 | 15854 | 7716 -> 7737 | 443.2 -> 444.3 |
+| the same, int8 | 2782 | 9626 -> 9654 | 496.8 -> 495.5 |
+| the same, bf16 | 2782 | 4945 -> 6736 | 49.1 -> 53.6 |
+| the same, f32 | 2782 | 6531 -> 6551 | 59.0 -> 59.0 |
+| Qwen3-0.6B, f16 | 2716 | 5245 -> 5323 | 271.7 -> 271.6 |
+| the same, f16, empty shader cache | 2716 | 3443 -> 3489 | 235.4 -> 235.9 |
+| the same, f16 | about 15800 | 2504 -> 2519 | 156.9 -> 156.8 |
+| the same, int8 | 2716 | 5244 -> 5319 | 271.9 -> 271.8 |
+| Qwen3-0.6B, bf16 | 2716 | 2455 -> 2449 | 43.1 -> 43.8 |
+| Qwen3-0.6B, f32 | 2716 | 2365 -> 2390 | 91.2 -> 91.2 |
+
+- The first five rows and Qwen3-0.6B's bf16 and f32 rows start each run with an empty shader cache, so their prompts include compile time; the others have each program's own filled cache unless the row says otherwise.
+  Qwen3-0.6B's f16 and int8 rows and the row with 4539 ran the final weight copy, all others the change's first form, which differs in that copy alone, and f32 and bf16 never run it.
+- The 4-layer file is layers 4 to 7 with each row of zeros replaced, so its rows show what a mixture without such blocks gets; there the 16-column tile takes 177.4 -> 176.3 ms of the prompt.
+- **Measured, `serve`**, the same card type and file in a timing lane, 2048 prompt and 200 reply tokens a request, two rounds an arm, every reply complete; reply tok/s of all users over the whole run, and the median time to the first word:
+
+| dtype, users | reply tok/s | first word |
+|---|---|---|
+| f16, 1 | 62.5, 62.9 -> 196, 185 | 1.34 -> 0.44, 0.51 s |
+| f16, 4 | 69.6, 69.5 -> 218, 219 | 4.9 -> 1.67 s |
+| int8, 1 | 63.9, 63.7 -> 210, 203 | 1.30, 1.29 -> 0.39, 0.42 s |
+| int8, 4 | 71.6, 71.7 -> 240, 240 | 4.8 -> 1.50 s |
+
+- The `serve` runs are of an earlier head of this branch, whose tiles found a block of zeros another way, against PR 3034's code.
+- **An ordinary file lost about 1% of its prompt to the weight copy** (Qwen3-0.6B, fe80121a86 -> this change's first form, cold shader cache, 12 rounds): 3336 -> 3301 tok/s at f16 and 3384 -> 3341 at int8, replies level. Its f16 and int8 prompts run the integer tile on a copy of the weights that every pass makes again; the test for a block of zeros read the block's 16 bytes once more in each wave, and `copy_mxfp4` went from 18.76 to 23.75 ms of a 510 ms prompt with every other kernel level.
+- The copy now gives a block to one thread, which reads its 17 bytes as five words, tests and widens a word's eight codes at once and writes all nine words.
+- Its arithmetic works on the eight codes of a word at once, a nibble each (`fp4_magnitudes` and `fp4_bytes` in `qdecode.glsl`, beside `fp4_value`), since a first form that widened four codes at a time took 72 vector registers in place of 48 and 12 waves in place of 16 on gfx1201 at wave32.
+- **The copy alone** (one MI50, Vulkan, the 196 matrices of Qwen3-0.6B, a barrier after each, 40 rounds in turned order, twice): 2.37 ms for PR 3034's copy, 3.16 for this change's first form, 1.89 for five words with four codes at a time and 1.90 for this one. A loop over the four words that the compiler does not unroll takes 4.46.
+  Every block equals a CPU copy's, except that PR 3034's copy keeps the scale of a block of zeros by design, so it differs in the 9514 such blocks the check plants and in no other.
+- On an R9700 under Windows (AMD's driver 26.12.1, the quieter of two cards) the same four take 1.47, 1.60, 1.15 and 1.11 ms, and the driver gives them 17, 18, 43 and 23 vector registers; it does not say which wave size it picked.
+- The copy's code (RADV, PR 3034's copy -> this one): 48 vector registers and 16 waves on gfx1201, navi31 and navi21 at wave32, as before, 24 and 10 on vega20, no spill; 151 to 172 instructions for a block's nine words where the older one had 120 to 160 for one word. RADV takes wave64 for it on gfx1201 unless `RADV_PERFTEST=cswave32` is set.
+- **An ordinary file no longer pays:** with the final copy the four Qwen3-0.6B prompts at f16 and int8 above are ahead of the kernel group in 10 to 12 of 12 rounds, where the first form was behind in 12 of 12 with a filled cache (5245 -> 5197 at f16, 5244 -> 5194 at int8, 2504 -> 2492 at 15,800 tokens), and every reply is level.
+  The copy takes 18.7 ms of a 2782-token `bench --profile` prompt before, 23.7 with the first form and 11.2 now.
+  Issue 3357 asks for a copy that is kept, since the weights do not change between passes.
+- Device time in `bench --profile` runs of the earlier head: the experts take 7.7, 6.9 -> 0.40, 0.39 ms a reply token at f16, 7.2, 6.5 -> 0.40, 0.52 at int8, 10.6, 11.1 -> 4.6, 4.5 at bf16 and 3.2, 3.1 -> 3.2, 3.1 at f32, whose row kernel this change leaves as it was; the tile takes 2.03 to 2.13 -> 0.35 s of the prompt at all four.
+- The zero rows sit in the first layers, so the gain is a fixed time a token and a smaller share of all 40 layers, which no file here holds in MXFP4.
+- **Compiled code** of this head (RADV's compiler, vega20, navi21, navi31 and gfx1201, wave32 and wave64, 98 builds of the changed modules and the f32 rows): vector registers, waves, spills and scratch are PR 3034's in every one, none spills, and the f32 row kernels and the integer tile are the same code. On Vega 20 the 64-column tile has 9 or 10 more instructions than PR 3034's and the 16-column one 20 fewer. The weight copy was rewritten after that comparison.
+- **HF** (measured on one MI50 with the final shaders, 6e83f7957d, Qwen3-0.6B MXFP4 at f16, `tests/baseline_mxfp4.py`): the figures are PR 3034's to the last printed digit. Against HF on the file's own weights the largest top-10 logit error is 0.00588 with top-1 6 of 6, the NLL differs by at most 0.000237 of the 0.010 allowed over the whole text and by at most 0.000286 of 0.020 in windows.
+- **Checks of the final shaders** (6e83f7957d, one MI50, Vulkan): the whole `backend-vulkan` test passes with `--isa`, `mxfp4-vulkan` passes 1315 cases with every code read back at every place and byte offset, and of the suite's 47 components 46 pass and `baseline` is skipped, `nvfp4` among the passed (issue 2832).
+  The rebase onto the wave of 27 Dec left every shader and Vulkan file of this change as it was, so these and the timings carry over.
+- **Checks on the wave of 27 Dec** (d722a6cd48, on af5ce6fc06): CTest and the CPU suite pass, with the device tests and `baseline` skipped there; what came after is docs alone.
+- **Left:** the card suites and the hosted run of the wave this lands in.
+
 ### The held checks of `arch-deepseek4` count the scheduler's decisions (issue 2272)
 
 - **Goal:** the four checks of the replies' share beside a held prompt go red for a fault of the scheduler alone, and not on a machine with too few free processors.

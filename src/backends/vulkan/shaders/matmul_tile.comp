@@ -148,7 +148,7 @@ shared uint xrange[XPR][TILE_COLS];
 #endif
 #ifdef LLMX_MXFP4
 // A weight of scale byte e and an input of exponent field f multiply to at least 2^(e + f - 255) and less than 2^(e + f - 250) in magnitude.
-// Where e + f < 129 the product can fall below the smallest normal float before the sum and where e + f > 378 it can overflow, so a row whose scale lies outside [65, 188] is summed wide whatever its inputs.
+// Where e + f < 129 the product can fall below the smallest normal float before the sum and where e + f > 378 it can overflow, so a row with a scale outside [65, 188] is summed wide, unless that block is all zeros.
 bool wide_row(uint e) {
     return e < 65u || e > 188u;
 }
@@ -341,12 +341,14 @@ void main() {
         float scale = mxfp4_scale(e);
         uint j0 = k0 % MXFP4_BLOCK + wseg * WVALS;
         uint at = o + 1u + (j0 & 15u), nibble = j0 < 16u ? 0u : 4u, shift = (at & 3u) * 8u;
+        uint codes = 0u;
         for (uint i = 0u; i < WVALS; ++i) {
             uint b = (funnel(pw[i / 4u], pw[i / 4u + 1u], shift) >> (8u * (i & 3u))) & 255u;
+            codes |= b >> nibble;
             wv[i] = nvfp4_value(scale, (b >> nibble) & 15u);
         }
         if (row < p.nout) {
-            if (wide_row(e)) wflag = 1u;
+            if (wide_row(e)) wflag |= codes & 7u;
             else { wlo = min(wlo, e); whi = max(whi, e); }
         }
         for (uint i = 0u; i < WVALS; ++i)
@@ -681,9 +683,11 @@ void main() {
     }
 #ifdef LLMX_MXFP4
     // An output needs the wide sum when its own row holds a wide scale, or when its column holds a nonzero input whose exponent field lies outside what the row's least and greatest scale allow.
-    // The other rows of the tile do not count, so an output's bits do not follow the tile's height; every thread of a row read its scales, so each holds the row's record.
-    wrange[wrow] = wflag << 18u | wlo << 9u | whi;
+    // The other rows of the tile do not count, so an output's bits do not follow the tile's height; every thread of a row read its scales, so each holds the row's bounds, and the flag, which follows a thread's own codes, is gathered after them.
+    wrange[wrow] = wlo << 9u | whi;
     xrange[xseg][xcol] = xelo << 9u | xehi;
+    barrier();
+    if (wflag != 0u) atomicOr(wrange[wrow], 1u << 18u);
     barrier();
     uint cols[CPT];
     for (uint j = 0u; j < CPT; ++j) {

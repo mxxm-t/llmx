@@ -6502,3 +6502,23 @@ The programs are 23ded9fa34, 8c2e0ea38d and b1d2ae0af5; `int16_hc.h` is the same
 - Two teams alone lose 0.1 to 0.7% at 4 users in every round, which the whole read-ahead does not, so it lands with the teams. Why a served pass shows it and a launch alone does not is open.
 - The forecast was 1 to 2% at 8 and 12 users; 8 users missed it.
 - A drafted reply of 256 tokens (`generate`, `--draft-max 7`) goes 171.6, 171.1, 170.7, 170.7 to 173.0, 174.4, 171.4, 172.6 tok/s, with the same text in all arms.
+
+## Vulkan's MXFP4 weight copy: a thread a block, eight codes at once (2026-12-27, PR 3047)
+
+`copy_mxfp4` alone at Qwen3-0.6B's 196 matrices, a barrier after each, median of 40 rounds in turned order (MEASURED).
+Every block was compared with a CPU copy's: all forms agree but the first, which keeps the scale of a block of zeros by design and differs in the 9514 such blocks the check plants and in no other.
+Registers are the driver's own count on the R9700 and RADV's at wave32 on gfx1201 for the last column.
+
+| form | MI50, RADV | R9700, Windows | registers, R9700 | registers, RADV gfx1201 |
+|---|---|---|---|---|
+| a thread a word, bytes read one by one (PR 3034) | 2.37 ms | 1.47 ms | 17 | 48 |
+| the same with a second read of 16 bytes for the test for zeros | 3.16 | 1.60 | 18 | 48 |
+| a thread a block, five words read, four codes widened at a time | 1.89 | 1.15 | 43 | 72 |
+| the same, a word's eight codes at once in nibbles (kept) | 1.90 | 1.11 | 23 | 48 |
+| the same in a loop the compiler must not unroll | 4.46 | 1.45 | 12 | 24 |
+
+- 12 to 18 registers are live at once in every form with a thread a block before RADV's scheduler (READ), so the 72 registers came with the number of temporaries, not with live values; fewer operations brought them back where another order of stores (the scale last) did not.
+- The unrolled loads and stores merge into two reads and three writes a block; the loop keeps them apart and takes 2.3 times as long on the MI50.
+- **In a prompt** (MEASURED, one MI50, Vulkan, Qwen3-0.6B MXFP4 at f16, `bench --profile` over 2782 synthetic ids, 6 rounds): 18.7 ms with a thread a word, 23.7 with the second read and 11.2 with the kept form, of about 500 ms.
+  The time of the copy alone predicted about 15 ms, so a kernel timed by itself understated its gain in the pass.
+  A real prompt of 2716 tokens reads at 5245 -> 5323 tok/s, one of about 15,800 at 2504 -> 2519.

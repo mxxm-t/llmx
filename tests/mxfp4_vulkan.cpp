@@ -376,6 +376,37 @@ void embedding(backend::Backend& b) {
         for (size_t j = 0; j < 32; ++j) require(bits(out[i * 32 + j]) == bits(weight(w, ids[i], 32, j)), "embedding differs from fields");
     checked += out.size(); record_dispatches(b); ++cases;
 }
+// Every code at every place of a block, at each byte offset of a block in its word, read back through one input that is not zero.
+// Two codes' products lie at least 63 apart, so an output within a quarter of its own names the code whatever the input was rounded to.
+void every_code(backend::Backend& b) {
+    constexpr size_t width = 160, blocks = width / 32, rows = 64, cols = 1024;
+    std::vector<uint8_t> w(rows * blocks * 17, 0);
+    const auto code = [](size_t row, size_t j) { return (row / 4 + j) & 15; };
+    for (size_t row = 0; row < rows; ++row)
+        for (size_t k = 0; k < blocks; ++k) {
+            uint8_t* block = &w[(row * blocks + k) * 17];
+            block[0] = 127;
+            for (size_t j = 0; j < 32; ++j) block[1 + j % 16] |= uint8_t(code(row, j) << (j < 16 ? 0 : 4));
+        }
+    std::vector<float> x(cols * width, 0), y(cols * rows);
+    for (size_t c = 0; c < cols; ++c) x[c * width + c % width] = 127;
+    auto wb = b.adopt(w.data(), w.size()), xb = b.adopt(x.data(), x.size() * 4), yb = b.alloc(y.size() * 4);
+    record_dispatches(b);
+    const backend::RowRun run{cols, 1024};
+    b.matmul({type, input(wb)}, input(xb), {yb.get(), 0}, width, rows, cols, {&run, 1}, policy);
+    b.read(*yb, 0, y.data(), y.size() * 4);
+    bool copied = false;
+    for (const auto& item : b.kernel_times().kernels) copied |= item.first == "copy_mxfp4";
+    require(copied == (policy == backend::Dtype::f16 && backend::vulkan_device_profile(b).prefer_integer_dot), "the MXFP4 codes missed the weight copy");
+    static const float values[8] = {0, .5f, 1, 1.5f, 2, 3, 4, 6};
+    for (size_t c = 0; c < cols; ++c)
+        for (size_t row = 0; row < rows; ++row) {
+            const size_t q = code(row, c % width % 32);
+            const float want = (q & 8 ? -127 : 127) * values[q & 7];
+            require(std::fabs(y[c * rows + row] - want) < 15, ("an MXFP4 tile read code " + std::to_string(q) + " wrong at place " + std::to_string(c % width % 32) + " of row " + std::to_string(row)).c_str());
+        }
+    checked += y.size(); record_dispatches(b); ++cases;
+}
 }
 int main() {
     try {
@@ -392,6 +423,7 @@ int main() {
             // The dense calls grow from the lowest tile to the tallest, and the routed one's few entries an expert take the narrow build.
             for (size_t rows : {32u, 256u, 512u, 4096u}) lone_code(*b, rows, 1024, false);
             lone_code(*b, 67, 3, true);
+            every_code(*b);
             split_range(*b);
             for (size_t width : {32u, 160u, 544u, 4096u})
                 for (size_t rows : {1u, 7u, 67u})

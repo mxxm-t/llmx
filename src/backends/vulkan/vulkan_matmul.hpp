@@ -897,7 +897,7 @@ inline void VulkanBackend::copy_mxfp4(CSlice data, size_t rows, size_t nin, size
     if (!mx_copy_) grow(mx_copy_, kMxCopyBytes);
     const VkDescriptorBufferInfo output{mx_copy_->handle(), at, VK_WHOLE_SIZE};
     const uint32_t pc[] = {u32(blocks)};
-    const size_t total = (size_mul(blocks, kMxCopyBlock / 4) + 255) / 256;
+    const size_t total = (blocks + 255) / 256;
     const size_t gx = std::min(total, size_t(dev_->props.limits.maxComputeWorkGroupCount[0]));
     dispatch(K_COPY_MXFP4, {bind(data), output}, pc, sizeof(pc), u32(gx), u32(groups(total, gx)));
 }

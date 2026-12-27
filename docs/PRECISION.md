@@ -17,7 +17,7 @@ The rule was agreed in the collaboration log on 2026-09-30 and follows vLLM's ac
    A device without it natively takes a fast exact emulation, else F32, with a visible warning.
    F16 and BF16 never stand in for each other; F32 is the only wider fallback.
    Amended 2026-10-05 (the user): `int8` follows this rule as every value does, and its wider fallback is F16 where the device has it, else F32 (section 5).
-3. **Weights are read exactly and ordinary sums are F32.** Existing wider recomputation for unsafe ranges remains until an equally safe implementation replaces it.
+3. **Weights are read exactly and ordinary sums are F32.** Existing wider recomputation for unsafe ranges remains until an equally safe implementation replaces it. A block of zero weights is no unsafe range at a scale byte up to 252: it adds exactly nothing. From 253 on, where MXFP4's largest codes are infinities, a row kernel sums the row in double whatever the block's codes.
    The F32 intermediates llmx keeps today (norms, softmax, rope, recurrent state, residual) stay until a narrower change is measured and passes the gates.
 4. **Implementations.** A kernel may implement a dtype in another form, block-scaled 16-bit integers for F16 for instance, only when it passes that dtype's calibrated budget and exact range checks, with a witness that it ran.
    Amended 2026-12-12 (the user): such a kernel may be the default although its sums do not have the generic path's bits; Calibrated defaults, below, gives the conditions.

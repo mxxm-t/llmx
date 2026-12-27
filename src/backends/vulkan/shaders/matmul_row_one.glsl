@@ -229,8 +229,8 @@
 #endif
                 float scale = dw * xq_block(col, block).x;
                 uint exponent = (floatBitsToUint(scale) >> 23u) & 255u;
-                // At 253 the largest decoded weight overflows f32; a combined scale must be normal.
-                if (e >= MXFP4_FIRST_OVERFLOW_EXPONENT || exponent == 0u || exponent == 255u) wide_range[c] = 1u;
+                // At 253 the largest decoded weight overflows f32; a combined scale must be normal, or its block's sum zero.
+                if (e >= MXFP4_FIRST_OVERFLOW_EXPONENT || (exponent == 0u && sum != 0.0) || exponent == 255u) wide_range[c] = 1u;
                 else acc[c] = fma(scale, sum, acc[c]);
             }
         }

@@ -167,7 +167,7 @@ double mxfp4_wide_q(uint row, uint col, uint begin, uint end) {
 // A row's block with d outside that range, and a column's with c outside it, take the wide sum.
 bool wide_weight(float d) {
     uint a = floatBitsToUint(d) & 0x7fffffffu, e = a >> 23u;
-    return a != 0u && (e < 103u || e > 142u);   // exponent fields of 2^-24 and 2^15; a zero scale is a block past the part
+    return a != 0u && (e < 103u || e > 142u);   // exponent fields of 2^-24 and 2^15; a zero scale is a block of zeros or one past the part
 }
 bool wide_scale(float c) {
     uint a = floatBitsToUint(c) & 0x7fffffffu, e = a >> 23u;

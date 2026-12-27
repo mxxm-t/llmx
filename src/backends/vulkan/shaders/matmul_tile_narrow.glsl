@@ -6,12 +6,14 @@
 shared vec4 nx[MXFP4_BLOCK][NARROW_COLS / 4u];
 shared uint ncol[2u * NARROW_COLS];
 
-// The 32 values of one block of a row, codes j and j + 16 sharing byte j + 1, from the five words that hold the block starting at byte `shift / 8` of the first.
-void narrow_decode(uint w[5], uint shift, out uint e, out float v[32]) {
+// The scale byte, all codes' magnitude bits together (0 for a block of zeros) and the values of one block of a row, codes j and j + 16 sharing byte j + 1.
+// w holds the block, which starts at byte `shift / 8` of the first word.
+void narrow_decode(uint w[5], uint shift, out uint e, out uint codes, out float v[32]) {
     uint b[5];
     [[unroll]] for (uint t = 0u; t < 4u; ++t) b[t] = funnel(w[t], w[t + 1u], shift);
     b[4] = w[4] >> shift;
     e = b[0] & 255u;
+    codes = ((b[0] & ~255u) | b[1] | b[2] | b[3] | (b[4] & 255u)) & 0x77777777u;
     float scale = mxfp4_scale(e);
     [[unroll]] for (uint j = 0u; j < 16u; ++j) {
         uint byte = (b[(j + 1u) / 4u] >> (8u * ((j + 1u) & 3u))) & 255u;
@@ -63,11 +65,11 @@ void main() {
             uint k = (blk + 1u) * MXFP4_BLOCK + xk;
             px = xin ? vec2(x[xc * p.nin + k], x[xc * p.nin + k + 1u]) : vec2(0.0);
         }
-        uint e;
+        uint e, codes;
         float v[32];
-        narrow_decode(w, shift, e, v);
+        narrow_decode(w, shift, e, codes, v);
         if (rv) {
-            if (wide_row(e)) wflag = 1u;
+            if (wide_row(e)) wflag |= codes;
             else { wlo = min(wlo, e); whi = max(whi, e); }
         }
         // Columns four at a time, a group past the run skipped; the run's last group computes up to three columns nobody stores.

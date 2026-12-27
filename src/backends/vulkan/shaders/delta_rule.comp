@@ -70,14 +70,23 @@ void main() {
     bool have_m = false;
 #ifdef LLMX_PRODUCT
     uint total = nq * p.steps;
-    for (uint t0 = 0u; t0 < total; t0 += TB) {
-        uint n = min(TB, total - t0);
+#define TOKENS total
+#define NORM_ROW (row0 + tr) * p.C + (is_k ? (1u + sub) * qk : 0u) + kh * p.k_dim
+#else
+#define TOKENS nq
+#define NORM_ROW (row0 + t0 + tok) * p.C + (is_k ? qk : 0u) + kh * p.k_dim
+#endif
+    for (uint t0 = 0u; t0 < TOKENS; t0 += TB) {
+        uint n = min(TB, TOKENS - t0);
         if (tok < n) {
+#ifdef LLMX_PRODUCT
             uint st_idx = t0 + tok;
             uint tr = st_idx / p.steps, sub = st_idx - tr * p.steps;
             // Only the last substep of each token reads qn; intermediate substeps skip staging q.
-            if (is_k || sub + 1u == p.steps) {
-                uint in0 = (row0 + tr) * p.C + (is_k ? (1u + sub) * qk : 0u) + kh * p.k_dim;
+            if (is_k || sub + 1u == p.steps)
+#endif
+            {
+                uint in0 = NORM_ROW;
                 float x[ROWS];
                 precise float ss = 0.0;
                 [[unroll]] for (uint ii = 0u; ii < ROWS; ++ii) {
@@ -86,6 +95,7 @@ void main() {
                     ss = fma(x[ii], x[ii], ss);
                 }
                 precise float inv = 1.0 / sqrt(lanes8(ss) + p.eps);
+                // Rows past k_dim stage as zeros, so the recurrence runs every row a lane holds without a test and they add nothing to its sums.
                 [[unroll]] for (uint ii = 0u; ii < ROWS; ++ii) {
                     precise float nv = x[ii] * inv;
                     if (is_k) kn[tok][part + 8u * ii] = nv;
@@ -93,6 +103,7 @@ void main() {
                 }
             }
         }
+#ifdef LLMX_PRODUCT
         if (lid < n) {
             uint st_idx = t0 + lid;
             uint tr = st_idx / p.steps, sub = st_idx - tr * p.steps, r = row0 + tr;
@@ -116,72 +127,7 @@ void main() {
             uint tr = st_idx / p.steps, sub = st_idx - tr * p.steps;
             vs[t][idx & 31u] = cc < p.v_dim ? u[(row0 + tr) * p.C + (1u + p.steps) * qk + (sub * p.v_heads + j) * p.v_dim + cc] : 0.0;
         }
-        barrier();
-        if (t0 == 0u)
-            [[unroll]] for (uint ii = 0u; ii < ROWS; ++ii) {
-                uint i = part + 8u * ii;
-                s[ii] = col && i < p.k_dim && !fresh ? st[src + i * p.v_dim] : 0.0;
-            }
-        if (col) {
-            if (!have_m) {
-                precise float mp = 0.0;
-                float decay = decays[0];
-                [[unroll]] for (uint ii = 0u; ii < ROWS; ++ii) {
-                    s[ii] = s[ii] * decay;
-                    mp = fma(s[ii], kn[0][part + 8u * ii], mp);
-                }
-                m = lanes8(mp);
-                have_m = true;
-            }
-            for (uint t = 0u; t < n; ++t) {
-                uint st_idx = t0 + t;
-                uint tr = st_idx / p.steps, sub = st_idx - tr * p.steps;
-                bool emit = sub + 1u == p.steps;
-                precise float d = betas[t] * (vs[t][lid >> 3u] - m);
-                precise float op = 0.0;
-                [[unroll]] for (uint ii = 0u; ii < ROWS; ++ii) {
-                    s[ii] = fma(kn[t][part + 8u * ii], d, s[ii]);
-                    if (emit) op = fma(s[ii], qn[t][part + 8u * ii], op);
-                }
-                precise float np = 0.0;
-                bool next = t + 1u < n;
-                if (next) {
-                    float decay = decays[t + 1u];
-                    [[unroll]] for (uint ii = 0u; ii < ROWS; ++ii) {
-                        s[ii] = s[ii] * decay;
-                        np = fma(s[ii], kn[t + 1u][part + 8u * ii], np);
-                    }
-                }
-                if (emit) {
-                    float res = lanes8(op);
-                    if (part == 0u) o[(row0 + tr) * p.v_heads * p.v_dim + j * p.v_dim + c] = res;
-                }
-                if (next) m = lanes8(np);
-            }
-            have_m = false;
-        }
-        barrier();
-    }
 #else
-    for (uint t0 = 0u; t0 < nq; t0 += TB) {
-        uint n = min(TB, nq - t0);
-        if (tok < n) {
-            uint in0 = (row0 + t0 + tok) * p.C + (is_k ? qk : 0u) + kh * p.k_dim;
-            float x[ROWS];
-            precise float ss = 0.0;
-            [[unroll]] for (uint ii = 0u; ii < ROWS; ++ii) {
-                uint i = part + 8u * ii;
-                x[ii] = i < p.k_dim ? u[in0 + i] : 0.0;
-                ss = fma(x[ii], x[ii], ss);
-            }
-            precise float inv = 1.0 / sqrt(lanes8(ss) + p.eps);
-            // Rows past k_dim stage as zeros, so the recurrence runs every row a lane holds without a test and they add nothing to its sums.
-            [[unroll]] for (uint ii = 0u; ii < ROWS; ++ii) {
-                precise float nv = x[ii] * inv;
-                if (is_k) kn[tok][part + 8u * ii] = nv;
-                else qn[tok][part + 8u * ii] = nv * p.scale;
-            }
-        }
         // Lanes make the block's gates, one token a lane, and stage its v values of the workgroup's columns.
         if (lid < n) {
             uint r = row0 + t0 + lid;
@@ -197,6 +143,7 @@ void main() {
             uint t = idx >> 5u, cc = blk * 32u + (idx & 31u);
             vs[t][idx & 31u] = cc < p.v_dim ? u[(row0 + t0 + t) * p.C + 2u * qk + j * p.v_dim + cc] : 0.0;
         }
+#endif
         barrier();
         // The state is read once the first block is staged, so the staging's rows and the state are not held at once, which leaves registers for more subgroups; a view has a row at least.
         if (t0 == 0u)
@@ -217,6 +164,17 @@ void main() {
                 have_m = true;
             }
             for (uint t = 0u; t < n; ++t) {
+#ifdef LLMX_PRODUCT
+                uint st_idx = t0 + t;
+                uint tr = st_idx / p.steps, sub = st_idx - tr * p.steps;
+                bool emit = sub + 1u == p.steps;
+                precise float d = betas[t] * (vs[t][lid >> 3u] - m);
+                precise float op = 0.0;
+                [[unroll]] for (uint ii = 0u; ii < ROWS; ++ii) {
+                    s[ii] = fma(kn[t][part + 8u * ii], d, s[ii]);
+                    if (emit) op = fma(s[ii], qn[t][part + 8u * ii], op);
+                }
+#else
                 uint r = row0 + t0 + t;
                 precise float d = betas[t] * (vs[t][lid >> 3u] - m);
                 precise float op = 0.0;
@@ -224,6 +182,7 @@ void main() {
                     s[ii] = fma(kn[t][part + 8u * ii], d, s[ii]);
                     op = fma(s[ii], qn[t][part + 8u * ii], op);
                 }
+#endif
                 // The next token's decay and m, when it is in this block; the first token of the next block takes them after its staging.
                 precise float np = 0.0;
                 bool next = t + 1u < n;
@@ -234,15 +193,22 @@ void main() {
                         np = fma(s[ii], kn[t + 1u][part + 8u * ii], np);
                     }
                 }
+#ifdef LLMX_PRODUCT
+                if (emit) {
+                    float res = lanes8(op);
+                    if (part == 0u) o[(row0 + tr) * p.v_heads * p.v_dim + j * p.v_dim + c] = res;
+                }
+                if (next) m = lanes8(np);
+#else
                 float res = lanes8(op);
                 if (next) m = lanes8(np);
                 if (part == 0u) o[r * p.v_heads * p.v_dim + j * p.v_dim + c] = res;
+#endif
             }
             have_m = false;
         }
         barrier();
     }
-#endif
     if (col)
         [[unroll]] for (uint ii = 0u; ii < ROWS; ++ii) {
             uint i = part + 8u * ii;

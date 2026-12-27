@@ -25,8 +25,8 @@ The records, each change's block as it landed or was measured and each landing s
 | `backend-rocm-sixteen` without copy engines (issue 2964) | Done, test only: its ranks share one card, where an upload above 16 KiB could stand behind another rank's sum, so each sequence's uploads end before its sums start ([ROCM](ROCM.md), Streams); by hand on an MI50, since no hosted runner has the card. |
 | A pass reads the bytes a copy engine landed | Done: cached steps land experts with it; backend-rocm's `landed_reads` holds it, by hand on an MI50, since no hosted runner has the card. |
 | Kernel placement in the ROCm modules (issue 2439) | Done, no remedy built: a control gives main's host code a change's modules (`graft`, `tools/rocm_module_layout.py`; [DEVICE-TUNING](DEVICE-TUNING.md), Telling a small model's loss from its kernels' places); the change that adds kernels for streamed experts has no host cost by it; neither other kernels' code nor the launched descriptors' place and the module's size, alone or together, makes a page slower; the cause is open. `compare` tells a distance to constants from another instruction on every target the ROCm build has (issue 2566) |
-| Range splits of the large host files (issue 1359) | Done: `server/cache_room.hpp`, `cache_disk.hpp` and `cache_donors.hpp`, `model/place_request.hpp` and `place_experts.hpp`, `cli/flags.hpp` and `usage.hpp`, `gpu/host_words.hpp`, `fences.hpp`, `device_memory.hpp` and `host_ring.hpp` hold whole definitions moved unchanged, each included where they stood. The Windows compare of the compiled code is owed. |
-| Bodies of `GpuBackend` by concern (issue 1359) | Done: `gpu/repack_core.hpp`, `product_core.hpp`, `row_ops_core.hpp`, `hyper_core.hpp`, `attention_core.hpp`, `index_core.hpp` and `expert_core.hpp` hold 227 member bodies moved unchanged ([backends-gpu](src/backends-gpu.md)); the class keeps their declarations. The Windows compare of the compiled code is owed. |
+| Range splits of the large host files (issue 1359) | Done: `server/cache_room.hpp`, `cache_disk.hpp` and `cache_donors.hpp`, `model/place_request.hpp` and `place_experts.hpp`, `cli/flags.hpp` and `usage.hpp`, `gpu/host_words.hpp`, `fences.hpp`, `device_memory.hpp` and `host_ring.hpp` hold whole definitions moved unchanged, each included where they stood. The Windows build's compiled code is the same by function before and after the splits: 9 objects, none changed. |
+| Bodies of `GpuBackend` by concern (issue 1359) | Done: `gpu/repack_core.hpp`, `product_core.hpp`, `row_ops_core.hpp`, `hyper_core.hpp`, `attention_core.hpp`, `index_core.hpp` and `expert_core.hpp` hold 227 member bodies moved unchanged ([backends-gpu](src/backends-gpu.md)); the class keeps their declarations. The Windows build's compiled code is the same by function before and after the splits: 9 objects, none changed. |
 | Split checks whose second stage held no layers (issue 2546) | Done: tensor-split gives its two groups of two an equal share of the layers each, and it and `split` fail when a stage holds none (`common.check_stages`); the dense, qwen3moe, qwen35, qwen35moe and qwen4exp fixtures pass with layers on both groups, so no fault of llmx was behind it |
 | Sparse attention values tiles without scratch on gfx906 (issue 2530) | Null, no code changed: five bodies keep main's bits and none passes the timing rule on native rows; F32 rows reach the tiles only by flag or beside several DFly2 requests ([DEVICE-TUNING](DEVICE-TUNING.md), Bodies for the sparse values tiles without scratch on one MI50) |
 | Kernel plan, F1 to F12 (`docs/src/backends-kernel_plan.md`) | Done; the plan's follow-up issues are open (Kernel plan: follow-ups, below) |
@@ -58,7 +58,7 @@ The records, each change's block as it landed or was measured and each landing s
 | Narrower mixer parts of a held pass where experts are read from their file (PR 2541) | Not landed: on DeepSeek-V4.1-Flash-1214 at int8 over four MI50s, one user, the summed prompt takes 208.4 -> 205.3 s in one order and 196.7 -> 202.6 s in the other, and the reply after 1858 tokens is 0.5% and 1.5% slower; figures and what a new try needs in [DEVICE-TUNING](DEVICE-TUNING.md), The width of a held pass's mixer parts. |
 | A pass formed beside a held pass on a model with lookup tables (issue 2313) | Done, landed with land-20261223q: the ids a pass starts reading name no arena rows; `arch-deepseek4 --held-room` holds it under ThreadSanitizer |
 | Short Q8_0 prompts on CUDA compute every output (issue 1996) | Done: record in [STATUS-2026-12](STATUS-2026-12.md); `gpu-core` holds the workgroup count on hosted runners, and `backend-cuda` is run by hand on a rented card, since no hosted runner has one |
-| A failed pass takes an older one with it (branch fix/abort-pass-older) | In review: a pass counts as fed by the abandoned one only where it began after it (A failed pass leaves an older one alone, below) |
+| A failed pass takes an older one with it | Done: a pass counts as fed by the abandoned one only where it began after it (record in [STATUS-2026-12](STATUS-2026-12.md)) |
 | Two replies under a partial expert cache over two devices (issue 2317, branch fix/reply-forms-beside-pass) | In review: a stage leaves the scheduler's thread where a request waits to form its pass, so the two passes run beside each other. On two emulated cards with 10 ms a feed-forward step, main against the change, one reply generates 12.3 and 12.3 tok/s, two 12.6 and 24.2 in all, four 25.1 and 48.0; `arch-deepseek4`'s `replies_beside` holds it. No figure on a card yet: 1, 2 and 4 replies of Qwen3.6-35B-A3B Q8_0 on two MI50s and of DeepSeek-V4.1 on four are prepared |
 | CPU busy-time ring read from another thread (issue 1834) | Done: landed with land-20261219d (block in [STATUS-2026-12](STATUS-2026-12.md)) |
 | [Edit an attachment in the workspace](../tools/chat_ui/README.md#conversations) | Done. The text viewer opens an unsaved editor copy. Chrome checked an ordinary chat, phone layout, explicit Save, exact line endings, draft and message preservation, and temporary-chat behavior. The change lands by fast-forward after workspace checks. |
@@ -249,48 +249,6 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Measured:** on one MI50 at f16 Qwen3-8B Q8_0 reads 16 new tokens after 16000 at 68.0 -> 83.5 tok/s and 40 after 2000 at 321.1 -> 338.7, and 256 tokens with no history at 879.0 -> 877.8; its reply after 16080 is 33.56 -> 33.60 and that of Qwen3.6-35B-A3B Q4_K_M after 2005 is 114.2 -> 113.4, with equal ids.
 - **Left:** a control run that tells code placement from spread in the mixture model's reply; on an R9700 `tiles` at this head and the short turns under `--numerics relaxed`.
 - **Gotchas:** the limits count units as the runtime reports them, 32 on an R9700; a change of the block shape is timed at the 2048 rows of a full pass too; of gfx9 only the MI50 is measured, so gfx90a and gfx942 take its limit with equal bits and a time nobody read.
-
-### A host that stops for a moment no longer costs a tensor group its fast sums or its holds (2026-12-27, branch fix/host-late-probe on 6f3fcb139, issues 3222 and 3223)
-
-- **Goal:** a host late in a ROCm or CUDA group's probe, or in a Vulkan group's queue thread, is not taken for devices that see no write.
-- **Done:** `host_late` is the one rule of `hold_seen` and `group_probe`; a probe sum the host launched too late is made again, three at most; a Vulkan hold is timed on the thread that queues and releases it.
-- **Measured:** Qwen3-8B Q8_0 on two MI50s with ROCm at tensor width 2, a 1796-token prompt and 128 greedy tokens, 3 rounds an arm, no timing lane, base 6f3fcb139 against the change at c5fdf8cc3; the lower two rows are scratch builds of both with one 1.1 s host stop planted in each group probe.
-
-  | Arm | Prompt tok/s | Reply tok/s | Sums by |
-  |---|---:|---:|---|
-  | base | 1651.7, 1653.7, 1653.2 | 100.4, 115.4, 115.0 | peer writes |
-  | change | 1650.8, 1652.6, 1652.6 | 110.6, 113.1, 115.2 | peer writes |
-  | base, host stopped | 1413.7, 1413.2, 1413.6 | 98.8, 95.5, 97.9 | peer pulls |
-  | change, host stopped | 1632.5, 1652.1, 1653.0 | 114.0, 115.8, 111.5 | peer writes |
-
-  The text is the same in all 12 runs, and without a stop the two builds are level within the rounds' spread.
-  A whole run, start to last token, took 17.1 to 17.7 s on the base and 12.7 to 15.2 s on the change, read from the logs' file times; the base ran first in each round and the difference is not explained, so it is no gain.
-  On one MI50 with Vulkan, `llmx-vulkan-lifetime-test --hold` fails the late releases of a queue thread 3 of 3 on the base with the new tests and passes all 12 cases 3 of 3 with the change.
-- **Left:** the rebase with its compile check and `gpu-core` again, the CPU suite, and the landing's checks.
-- **Gotchas:** a card kept busy by another process is not the host's lateness and still ends a group's probe by its bound.
-  A host late in every probe sum costs a start up to about 3 s before the slower path is taken, where it was 1 s (calculated from the 1 s bound and three tries).
-
-### A failed round ends its requests, not the server (2026-12-27, branch fix/loop-catch on fix/abort-pass-older, issue 3366)
-
-
-- **Goal:** one request's failure outside a pass no longer ends `serve` for every user, and a broken state ends it in order.
-- **Fault (read):** the scheduler's loop had no catch around admission, growth, a pass's end and its clean-up, so a throw there left the thread and ended the program.
-- **Done:** `Cache::enter` ends the request it cannot admit; `Scheduler::round_failed` meets every other throw of a round with `fail_all`, or throws on to `run`, whose `stop_serving` ends every request, refuses later ones and lets `serve` end nonzero with nothing flushed to disk.
-- **Found by the test:** a request whose admission threw stood among the active ones without its row classes, and `plan` read them in the same round (a crash); `Scheduler::end_decided` now ends it right after admission.
-  A pass was the scheduler's only some allocations after the model had begun it, on main too, so a throw between kept its slot taken and failed every later request; `Scheduler::take_flight` now follows each begin at once, in a draft round that fails too, whose note allocates.
-- **Tests:** `round_without_memory`, in a round that admits, one that feeds a pass and one that drafts, and `loop_failures` in `server-passes-cpu`, `refused_beside` in `image-cache`.
-- **Left:** the exit status of `serve` after a failed loop is read only; the landing checks, among them the timing round against main.
-- **Gotchas:** memory that runs out inside a `noexcept` function (`rewind`, `roll_back`) still ends the program.
-
-### A failed pass leaves an older one alone (2026-12-27, branch fix/abort-pass-older)
-
-- **Goal:** abandoning a pass leaves every pass alone that it does not feed.
-- **Fault (read, not seen on a server):** a pass keeps the number of the slot that fed it, and `Model::abort_pass` took every pass with that number, also one fed by an earlier pass of the slot.
-  On one card with `--expert-cache`, `serve` forms a new prompt's pass in the slot that fed the replies' pass in flight; where the prompt's pass failed, the model abandoned the replies' pass too, the scheduler did not learn of it, and its next call threw out of the loop's thread, which ends the program.
-  A cancelled client is no such case, and no path gives a wrong reply.
-- **Done:** passes carry their order (`Pass::begun`), and a pass counts as fed by the abandoned one only where it began after it.
-- **Tests:** `fed_chain` in `server-passes-cpu` aborts another sequence's pass in that slot; it fails on the code before.
-- **Left:** the landing checks, among them the timing round against main.
 
 ### An expert cache's fault names its cause (2026-12-26, branch fix/ring-fault-cause on main f4275474b, issue 2880)
 

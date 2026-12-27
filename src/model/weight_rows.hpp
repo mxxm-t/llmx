@@ -996,15 +996,7 @@ private:
 
     void drain_prefetch() const {
         if (!readers_->prefetch_started.load(std::memory_order_acquire)) return;
-        {
-            std::lock_guard<std::mutex> lk(readers_->prefetch_m);
-            readers_->prefetch_ids.clear();
-            readers_->prefetch_now.clear();
-            readers_->prefetch_pending = false;
-            readers_->prefetch_gen.fetch_add(1, std::memory_order_release);
-        }
-        { std::lock_guard<std::mutex> lk(readers_->threads->wait_m); }
-        readers_->threads->io_cv.notify_all();
+        cancel_prefetch();
         std::unique_lock<std::mutex> lk(readers_->prefetch_m);
         readers_->prefetch_cv.wait(lk, [&] { return !readers_->prefetch_busy && !readers_->prefetch_pending; });
     }

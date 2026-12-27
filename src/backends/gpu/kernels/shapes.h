@@ -48,7 +48,7 @@ constexpr unsigned rel_lane_keys(unsigned n, unsigned T) {
     return k < kRelLaneKeys ? kRelLaneKeys : k;
 }
 constexpr unsigned rel_lane_parts(unsigned n, unsigned T) { return n ? (n + rel_lane_keys(n, T) - 1) / rel_lane_keys(n, T) : 1; }
-// The attention tile's query rows a block (kernels/f32.gpu, attention_tile): 64 for 64-wide heads, whose lane groups hold two rows each, and for the 128-wide HALVES tile on a 32-lane wave, else 32.
+// The attention tile's query rows a block (kernels/f32_attention_tile.h, attention_tile): 64 for 64-wide heads, whose lane groups hold two rows each, and for the 128-wide HALVES tile on a 32-lane wave, else 32.
 constexpr unsigned attention_tile_queries(unsigned dim, bool halves, unsigned wave) { return dim == 64 || (halves && wave == 32 && dim == 128) ? 64 : 32; }
 // The rows a block of the HALVES tile's builds for calls of few rows, whose bits are the other build's.
 constexpr unsigned kAttentionFewRows = 16, kAttentionMidRows = 32;

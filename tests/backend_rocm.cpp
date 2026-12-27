@@ -3478,7 +3478,7 @@ std::string step_name(const char* part, uint32_t type) {
     for (char& ch : n) ch = char(std::tolower(ch));
     return n;
 }
-// Launches with the fused step's chain-count builds (_c2, _c4, kernels/int16.gpu LLMX_STEP) under their one-chain names.
+// Launches with the fused step's chain-count builds (_c2, _c4; kernels/int16_moe_step.h, LLMX_STEP) under their one-chain names.
 std::map<std::string, size_t> one_chain(const std::map<std::string, size_t>& launches) {
     std::map<std::string, size_t> m;
     for (const auto& [key, n] : launches) {
@@ -6617,7 +6617,7 @@ void walk_rows_bits(Backend& g) {
     }
 }
 
-// The int8 routed down with its weighted sum in one launch (kernels/int16.gpu, q8_0_walk_combine's int8 build) against each entry's llmx_q8_0_routed_half8s1 product summed in llmx_moe_combine's order, bit for bit (backend-rocm, `moe`).
+// The int8 routed down with its weighted sum in one launch (kernels/int16.gpu, q8_0_walk_combine) against each entry's llmx_q8_0_routed_half8s1 product summed in llmx_moe_combine's order, bit for bit (backend-rocm, `moe`).
 // Rows of 18, 24 and 32 blocks walk; 17 blocks (odd) and 34 (past half a wave) keep the two launches; 2300 outputs leave a block's last rows past the matrix.
 void walk_half8_combine_bits(Backend& g) {
     if (rocm_device(used[0]).caps.subgroup_size != 64) {

@@ -2099,7 +2099,7 @@ public:
         for (size_t i = 0; i < 2 * n; ++i) record_matrix_path(MatrixPath::f32);
         return true;
     }
-    // With norms, rows of up to 4096 values lying row after row and apart from every item's inputs take the held norm with the mix as its values, up to three items whose outputs lie one after another a launch (kernels/f32.gpu, llmx_tanh_norm_16).
+    // With norms, rows of up to 4096 values lying row after row and apart from every item's inputs take the held norm with the mix as its values, up to three items a launch whose outputs are adjacent (kernels/f32.gpu, llmx_tanh_norm_16).
     // A sigmoid_lerp item runs unfused (llmx_tanh_gate_mix's lerp form, then rms_norm_rows).
     void tanh_gate_mix(std::initializer_list<GateMixItem> items, size_t rows, size_t width, size_t out_stride, size_t h_stride, size_t m_stride, RowRuns runs, float eps) override {
         if (!width || width > UINT32_MAX || out_stride < width || h_stride < width || m_stride < width) throw std::runtime_error(Api::prefix + "invalid gate mix dimensions");

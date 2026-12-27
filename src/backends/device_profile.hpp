@@ -78,7 +78,7 @@ struct DeviceProfile {
     uint32_t row_four_waves_per_cu = 8;
     // Waves per compute unit a 2- to 4-column int8 Q8_0 half-block decode call must launch at four rows before the rows_columns rows take four (docs/src/backends-device_profile.md).
     uint32_t row_four_waves_narrow = 8;
-    // Waves per compute unit a one-column 16-bit Q8_0 call must keep at eight or four rows a wave before ROCm takes its walk build (kernels/int16.gpu, q8_0_walk); 32 was where the walk stopped winning at Inkling-2-Mini's expert shapes on an MI50.
+    // Waves per compute unit a one-column 16-bit Q8_0 call must keep at eight or four rows a wave before ROCm takes its walk build (kernels/int16.gpu, q8_0_walk); at 32 the walk stopped winning at Inkling-2-Mini's expert shapes on an MI50.
     uint32_t row_walk_waves_per_cu = 32;
     // Prompt extent from which attention takes its tiled kernel; the query rows a tile holds are the kernel's own.
     size_t attention_tile_rows = 32;

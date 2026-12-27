@@ -11195,8 +11195,11 @@ extern "C" __global__ void __launch_bounds__(kThreads, 1) llmx_delta_product_ste
     }
     GPU_CODE_END(llmx_delta_product_step_end);
 }
+#endif
+
 // Rewrites each four rows of `kb` MXFP4 blocks in place, kb a multiple of four up to gpu_shape::kPlanar4MaxIn / 32.
 // Every four blocks take 272 bytes: for each block its four rows' 16 nibble bytes, then each row's four scale bytes.
+#if GPU_WAVE == 64
 extern "C" __global__ void __launch_bounds__(kThreads) llmx_pack_mxfp4_planar4(unsigned char* data, unsigned kb) {
     __shared__ __attribute__((aligned(16))) unsigned char tmp[4 * (gpu_shape::kPlanar4MaxIn / 32) * 17];
     const unsigned gbytes = 4u * kb * 17u;

@@ -8,25 +8,13 @@ struct ExactF32 {
     static constexpr int weight_bytes = 4;
     static constexpr unsigned long long align = 16;
     static __device__ float4 load4(const unsigned char* row, unsigned long long u) { return ((const float4*)row)[u / 4]; }
+    static __device__ float weight(const unsigned char* p) { return *(const float*)p; }
     using Raw = float4;
     static __device__ Raw raw4(const unsigned char* row, unsigned u) { return ((const float4*)row)[u / 4]; }
     static __device__ float4 widen(Raw b) { return b; }
     static __device__ unsigned long long row_bytes(unsigned long long nin) { return nin * sizeof(float); }
     static __device__ unsigned long long units(unsigned long long nin) { return nin; }
     static __device__ float step(const unsigned char* row, const float* x, unsigned long long u, float s) { return fmaf(((const float*)row)[u], x[u], s); }
-    template <int O, int R> static __device__ void parts(const unsigned char* const* rows, const float* const* x, unsigned long long nin, float (&s)[O][R]) {
-        for (unsigned long long i = threadIdx.x; i < nin; i += kThreads) {
-            float w[O], v[R];
-#pragma unroll
-            for (int o = 0; o < O; ++o) w[o] = ((const float*)rows[o])[i];
-#pragma unroll
-            for (int r = 0; r < R; ++r) v[r] = x[r][i];
-#pragma unroll
-            for (int o = 0; o < O; ++o)
-#pragma unroll
-                for (int r = 0; r < R; ++r) s[o][r] = fmaf(w[o], v[r], s[o][r]);
-        }
-    }
 };
 template <class T> struct ExactDecoded {
     static constexpr bool vector = __is_same(T, rq::BF16) || __is_same(T, rq::F16);
@@ -40,6 +28,7 @@ template <class T> struct ExactDecoded {
         }
         return make_float4(__uint_as_float(b.x << 16), __uint_as_float(b.x & 0xffff0000u), __uint_as_float(b.y << 16), __uint_as_float(b.y & 0xffff0000u));
     }
+    static __device__ float weight(const unsigned char* p) { return T::value(p, 0); }
     // load4 in two halves, so exact_cols holds a step's weights as their 16-bit bits, half the registers, until its loads are all issued.
     using Raw = uint2;
     static __device__ Raw raw4(const unsigned char* row, unsigned u) { return ((const uint2*)row)[u / 4]; }

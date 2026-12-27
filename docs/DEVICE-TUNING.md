@@ -7188,3 +7188,75 @@ Other work ran on the machine meanwhile, with a load average of 19 to 40.
 The gain falls with the prompt, since a wider pass gives an expert more than 32 rows and its product the full tile, which the change leaves as it was.
 
 Rejected: byte planes in the full tile, which cost 10.78 to 11.35% more at groups of 33, 48 and 64 rows, and a multiply in place of the shifts that place Q5_1's fifth bits, which used more registers on other cards.
+
+## Partial blocks and row bases of the exact row block on one MI50 (2026-12-27, issue 3237)
+
+`llmx_matmul_rows_f32` computed 8 prompt rows in every block, also where a call's last block has fewer, and its 64-bit clamps moved every row base to vector registers, since gfx9 has no scalar 64-bit less-than.
+Four forms were timed as whole modules on renderD136, ms a pass of 1728 products over cold F32 routers, median of 9 rounds, every output with the base's bits (MEASURED):
+
+- `bases`: 32-bit clamps, so the row bases stay scalar, and one 32-bit byte offset a lane.
+- `counts`: a build for each count of 1 to 8 live rows, with the old addresses.
+- `both`: the form in the tree.
+
+| shape | rows | base | bases | counts | both |
+|---|---|---|---|---|---|
+| 2048 by 256 | 14 | 36.91 | 35.70 | 35.35 | 33.34 |
+| 2048 by 256 | 60 | 90.99 | 85.86 | 91.74 | 86.54 |
+| 2048 by 256 | 128 | 147.49 | 135.03 | 151.82 | 136.63 |
+| 2048 by 256 | 255 | 254.42 | 226.50 | 259.14 | 228.88 |
+| 2560 by 512 | 5 | 31.84 | 28.60 | 28.93 | 26.92 |
+| 2560 by 512 | 9 | 48.52 | 38.64 | 37.23 | 36.34 |
+| 2560 by 512 | 16 | 55.17 | 46.52 | 55.30 | 45.75 |
+| 2560 by 512 | 64 | 148.78 | 126.24 | 148.70 | 126.75 |
+
+- `both` is faster than the base at each of the 27 timed cells, at three places in the module alike.
+- `counts` alone loses at 10 cells and spills 6 scalar registers on gfx906.
+- Against `bases`, `both` takes up to 7% less time up to 16 rows and up to 1.3% more from 57 rows on at 2048 by 256.
+- A full block's loop goes from 189 instructions to 101 on gfx906, 34 vector additions to 2.
+
+The form in the tree (8dc3690d3e) against the same program without it (c9e7745655) on renderD136, the same bench over cold F32 routers, median of 9 rounds, 25 cells with 0 wrong bits (MEASURED 2026-12-29):
+
+| shape | rows | before, ms | after, ms | change |
+|---|---|---|---|---|
+| 2048 by 256 | 14 | 37.14 | 32.74 | -11.8% |
+| 2048 by 256 | 16 | 38.66 | 36.61 | -5.3% |
+| 2048 by 256 | 128 | 147.42 | 135.64 | -8.0% |
+| 2048 by 256 | 255 | 254.43 | 227.64 | -10.5% |
+| 2560 by 512 | 5 | 31.86 | 26.12 | -18.0% |
+| 2560 by 512 | 9 | 48.44 | 36.06 | -25.6% |
+| 2560 by 512 | 64 | 148.74 | 125.98 | -15.3% |
+
+Every cell is faster, the least by 5.3% and the median by 12.1%.
+A served prompt does not show it: Qwen3.6-35B-A3B Q4_K_M at f16 on the same card, one user, median of 6 rounds of 40 new prompts, with all 216 greedy replies of 9 tokens equal over the arms:
+
+| prompt tokens | before, tok/s | after, tok/s | before's second arm, tok/s |
+|---|---|---|---|
+| 14 | 316.3 | 316.1 | 316.0 |
+| 60 | 651.0 | 651.8 | 651.0 |
+| 100 | 744.7 | 746.3 | 746.5 |
+| 128 | 997.4 | 999.0 | 996.0 |
+
+Nor does Qwen4-35B-A3B Q8_0 at int8 on two MI50s at tensor width 2, the same two programs, one user, median of 3 rounds of 60 new prompts, with all 54 greedy replies of 9 tokens equal over the arms (MEASURED 2026-12-29):
+
+| prompt tokens | before, tok/s | after, tok/s | before's second arm, tok/s |
+|---|---|---|---|
+| 128 | 1090.1 | 1098.0 | 1090.0 |
+| 269 | 1677.4 | 1679.6 | 1675.2 |
+
+After was above both arms of before in each round, but no gain is claimed: the kernel's share of the device time allows at most 0.3% at 128 tokens (calculated) where 0.7% was read, and 269 rows take the staged kernel, which this change leaves alone.
+Main itself was not timed.
+
+The compiled `llmx_matmul_rows_f32` before and after (READ), with no spill and no scratch on any target, `llmx_matmul_rows_bf16` and `llmx_matmul_rows_f16` included:
+
+| target | full block's loop, instructions | kernel, instructions | vector registers | scalar registers |
+|---|---|---|---|---|
+| gfx906, gfx908 | 189 -> 101 | 1833 -> 4174 | 100 -> 83 | 88 -> 59 |
+| gfx90a | 156 -> 65 | 1800 -> 4029 | 103 -> 92 | 86 -> 59 |
+| gfx942 | 123 -> 65 | 1820 -> 4052 | 102 -> 92 | 61 -> 61 |
+| gfx950 | 112 -> 65 | 1820 -> 4052 | 80 -> 92 | 61 -> 61 |
+| gfx1030 | 163 -> 102 | 1798 -> 4027 | 96 -> 83 | 58 -> 54 |
+| gfx1100, gfx1151 | 138 -> 76 | 1712 -> 3490 | 95 -> 83 | 58 -> 54 |
+| gfx1201 | 131 -> 76 | 1654 -> 3345 | 95 -> 83 | 60 -> 56 |
+
+- gfx950 alone takes more vector registers for F32, 12 more; no gfx950 was at hand to time it.
+- Every other function of `f32.gpu` keeps its instructions, encodings and metadata on the nine targets, but for the addresses of tables.

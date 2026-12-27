@@ -412,6 +412,8 @@ inline void GpuBackend<Api>::rows_launch(const TypeKernels& kinds, const WeightV
     const Ruled rule = asked.id && (fits || kStagedRows[asked.rule].nin.lo != kStagedWidth) ? took(asked) : Ruled{};
     const Kernel kernel = rule.id ? (Kernel)(kStagedRows[rule.rule].need_kernels[0] - 1) : kinds.rows;
     const size_t outs = kernel == kRowsStagedBF16 || kernel == kRowsF32x12 ? kRowsWideOut : kRowsOut;
+    // exact_rows' builds of a value a unit count units, outputs and prompt rows in 32 bits, and bytes along a row too.
+    if ((nin | nout | nrows) >> 30) throw std::runtime_error(Api::prefix + "an exact product takes fewer than 2^30 inputs, outputs and rows");
     launch_writing(rule, {{y, size_mul(nout, nrows)}}, kernel, (unsigned)((nout + outs - 1) / outs), (unsigned)((nrows + kRowsIn - 1) / kRowsIn), args);
 }
 

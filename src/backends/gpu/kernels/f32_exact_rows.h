@@ -152,30 +152,58 @@ __device__ void exact_wave(const unsigned char* W, const float* X, float* Y, uns
     const unsigned long long o = (unsigned long long)blockIdx.x * (kThreads / kWave) + threadIdx.x / kWave;
     if (o < nout) exact_row<D>(W, X, Y, nin, o, add, d);
 }
+// The types whose unit is one stored value with nothing beside it, named here alone; a decoder derived from one of them, such as ExactF8 with its scale grid, is another type and keeps its own parts.
+template <class D> constexpr bool kBareValues = __is_same(D, ExactF32) || __is_same(D, ExactDecoded<rq::BF16>) || __is_same(D, ExactDecoded<rq::F16>);
+// The chains of a type of bare values, off scalar row bases: a lane forms one 32-bit byte offset for the weights and one for X, so nin stays below 2^30 (product_core.hpp, rows_launch).
+template <class D, int O, int R> __device__ inline void value_parts(const unsigned char* const* rows, const float* const* x, unsigned nin, float (&s)[O][R]) {
+    for (unsigned i = threadIdx.x; i < nin; i += kThreads) {
+        float w[O], v[R];
+#pragma unroll
+        for (int r = 0; r < R; ++r) v[r] = *(const float*)((const char*)x[r] + i * 4u);
+#pragma unroll
+        for (int o = 0; o < O; ++o) w[o] = D::weight(rows[o] + i * (unsigned)D::weight_bytes);
+#pragma unroll
+        for (int o = 0; o < O; ++o)
+#pragma unroll
+            for (int r = 0; r < R; ++r) s[o][r] = fmaf(w[o], v[r], s[o][r]);
+    }
+}
 // kRowsOut outputs by kRowsIn rows a block, each output the bits of exact_wave: every lane keeps its strided chain for each, folded by block_sum's tree.
 // Sixteen threads an output take the tree's levels 128 to 16 from shared memory and 8 to 1 by shuffles; rows and outputs past the call repeat the last and are not written.
 constexpr int kRowsOut = 8, kRowsIn = 8, kRowsChunk = kThreads / 16;
-template <class D>
-__device__ void exact_rows(const unsigned char* W, const float* X, float* Y, unsigned long long nin, unsigned long long nout, unsigned long long nrows, int add, D d = {}) {
-    __shared__ float lds[kRowsChunk][kThreads + 16];
+// A block of exact_rows over R prompt rows, which are all in the call for a type of bare values.
+template <class D, int R>
+__device__ __forceinline__ void exact_rows_block(float (&lds)[kRowsChunk][kThreads + 16], const unsigned char* W, const float* X, float* Y, unsigned long long nin, unsigned long long nout, unsigned long long nrows, int add, D d) {
+    constexpr bool whole = kRowsOut * R % kRowsChunk == 0;
     const unsigned long long o0 = (unsigned long long)blockIdx.x * kRowsOut, b0 = (unsigned long long)blockIdx.y * kRowsIn;
     const unsigned char* rows[kRowsOut];
-    const float* x[kRowsIn];
+    const float* x[R];
+    if constexpr (kBareValues<D>) {
+        // A 32-bit compare stays scalar on gfx9, where a 64-bit one would move every row base to vector registers.
+        const int left = (int)nout - (int)o0;
 #pragma unroll
-    for (int o = 0; o < kRowsOut; ++o) rows[o] = W + (o0 + o < nout ? o0 + o : nout - 1) * D::row_bytes(nin);
+        for (int o = 0; o < kRowsOut; ++o) rows[o] = o ? rows[o - 1] + (o < left ? D::row_bytes(nin) : 0) : W + o0 * D::row_bytes(nin);
 #pragma unroll
-    for (int r = 0; r < kRowsIn; ++r) x[r] = X + (b0 + r < nrows ? b0 + r : nrows - 1) * nin;
-    float s[kRowsOut][kRowsIn];
+        for (int r = 0; r < R; ++r) x[r] = X + (b0 + r) * nin;
+    } else {
+#pragma unroll
+        for (int o = 0; o < kRowsOut; ++o) rows[o] = W + (o0 + o < nout ? o0 + o : nout - 1) * D::row_bytes(nin);
+#pragma unroll
+        for (int r = 0; r < R; ++r) x[r] = X + (b0 + r < nrows ? b0 + r : nrows - 1) * nin;
+    }
+    float s[kRowsOut][R];
 #pragma unroll
     for (int o = 0; o < kRowsOut; ++o)
 #pragma unroll
-        for (int r = 0; r < kRowsIn; ++r) s[o][r] = 0.0f;
-    d.template parts<kRowsOut, kRowsIn>(rows, x, nin, s);
+        for (int r = 0; r < R; ++r) s[o][r] = 0.0f;
+    if constexpr (kBareValues<D>) value_parts<D, kRowsOut, R>(rows, x, (unsigned)nin, s);
+    else d.template parts<kRowsOut, R>(rows, x, nin, s);
     const int t = threadIdx.x, v = t / 16, j = t % 16;
 #pragma unroll
-    for (int c0 = 0; c0 < kRowsOut * kRowsIn; c0 += kRowsChunk) {
+    for (int c0 = 0; c0 < kRowsOut * R; c0 += kRowsChunk) {
 #pragma unroll
-        for (int c = 0; c < kRowsChunk; ++c) lds[c][t] = s[(c0 + c) / kRowsIn][(c0 + c) % kRowsIn];
+        for (int c = 0; c < kRowsChunk; ++c)
+            if (whole || c0 + c < kRowsOut * R) lds[c][t] = s[(c0 + c) / R][(c0 + c) % R];
         __syncthreads();
         // Lane l's level-64 sum is (p[l] + p[l + 128]) + (p[l + 64] + p[l + 192]); levels 32 and 16 pair lanes j, j + 16, j + 32 and j + 48, which this thread holds.
         const float* p = lds[v];
@@ -188,8 +216,8 @@ __device__ void exact_rows(const unsigned char* W, const float* X, float* Y, uns
         float a = (q[0] + q[2]) + (q[1] + q[3]);
 #pragma unroll
         for (int h = 8; h > 0; h >>= 1) a += shuffle_down(a, h, 16);
-        if (j == 0) {
-            const unsigned long long o = o0 + (c0 + v) / kRowsIn, b = b0 + (c0 + v) % kRowsIn;
+        if (j == 0 && (whole || c0 + v < kRowsOut * R)) {
+            const unsigned long long o = o0 + (c0 + v) / R, b = b0 + (c0 + v) % R;
             if (o < nout && b < nrows) {
                 float* y = Y + b * nout + o;
                 *y = add ? *y + a : a;
@@ -197,6 +225,24 @@ __device__ void exact_rows(const unsigned char* W, const float* X, float* Y, uns
         }
         __syncthreads();
     }
+}
+// For a type of bare values a last block of 1 to 7 prompt rows runs a build of that many rows; the other types repeat the last row.
+template <class D>
+__device__ void exact_rows(const unsigned char* W, const float* X, float* Y, unsigned long long nin, unsigned long long nout, unsigned long long nrows, int add, D d = {}) {
+    __shared__ float lds[kRowsChunk][kThreads + 16];
+    if constexpr (kBareValues<D>) {
+        switch ((unsigned)nrows - blockIdx.y * kRowsIn) {
+            case 1: return exact_rows_block<D, 1>(lds, W, X, Y, nin, nout, nrows, add, d);
+            case 2: return exact_rows_block<D, 2>(lds, W, X, Y, nin, nout, nrows, add, d);
+            case 3: return exact_rows_block<D, 3>(lds, W, X, Y, nin, nout, nrows, add, d);
+            case 4: return exact_rows_block<D, 4>(lds, W, X, Y, nin, nout, nrows, add, d);
+            case 5: return exact_rows_block<D, 5>(lds, W, X, Y, nin, nout, nrows, add, d);
+            case 6: return exact_rows_block<D, 6>(lds, W, X, Y, nin, nout, nrows, add, d);
+            case 7: return exact_rows_block<D, 7>(lds, W, X, Y, nin, nout, nrows, add, d);
+            default: break;
+        }
+    }
+    exact_rows_block<D, kRowsIn>(lds, W, X, Y, nin, nout, nrows, add, d);
 }
 // A routed exact call (backend.hpp matmul_experts): the entries' ids, the launch's first entry, the entries an X row serves, the experts and an expert's bytes.
 struct RoutedExact {

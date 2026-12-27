@@ -343,6 +343,16 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   `backend-rocm`'s moe section passes on two MI50s.
 - **Left:** the checks of the landing gate at the head that lands.
 
+### The exact row block builds a loop for each count of prompt rows (2026-12-27, branch perf/exact-rows-live, issue 3237)
+
+- **Goal:** `llmx_matmul_rows_f32`, which MoE routers take on ROCm (2048 by 256 at 13 to 255 rows, 2560 by 512 at 5 to 64), does no work for rows a call lacks and forms no load address in vector registers.
+- **Done:** for F32, BF16 and F16, `exact_rows` runs a build of 1 to 7 rows in a last block and loads off scalar row bases by one 32-bit offset a lane; `rows_launch` refuses 2^30 inputs, outputs or rows.
+  The kernel alone takes 5 to 26% less time than before on one MI50 with the same bits, and Qwen3.6-35B-A3B Q4_K_M reads prompts of 14 to 128 tokens at the rate of the same program without it, as does Qwen4-35B-A3B Q8_0 at int8 and tensor width 2 at 128 and 269 tokens (1090.1 -> 1098.0 and 1677.4 -> 1679.6 tok/s), with equal replies ([figures](DEVICE-TUNING.md)).
+  Every other type keeps the machine code it had on the nine ROCm targets, F8_E4M3 with its scale grid among them.
+- **Tests:** `rocm-isa` holds the loops of the three kernels on nine targets and fails on the code before; `exact_rows` in `backend-rocm` and `backend-cuda` runs 13 to 16 rows of 2048 by 256; `gpu-core` holds the refusal at 2^30 of each and not one below; `fp8_grids` runs 1 to 16 rows under a scale grid and names the kernel that ran.
+- **Left:** the landing checks.
+- **Gotchas:** the kernel is 2 to 3% of a short prompt's device time, so a model gains about 0.2% at most (calculated). BF16 and F16 come here only at `--dtype f32` and are not timed.
+
 ### What a kernel's place costs, and the synthetic model's wide heads (2026-12-28, branch pageshift11/keepers, issue 2439)
 
 - **Goal:** keep what the block of a reply step's kernels (PR 3172, not landed) found: the kernel its lists missed, the figures, and the tests that do not need the block.

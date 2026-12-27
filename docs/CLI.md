@@ -79,7 +79,7 @@ Each row gives the long spelling with its value, the short one, the default, wha
 | `--threads N` | `-t` | 0 | CPU workers. 0 takes the fewest of the hardware threads and the CPUs the affinity and the CPU quota allow, at most 64 | model commands |
 | `--threads-batch N` | `-tb` | `--threads` | CPU prefill workers. Default follows --threads | `chat`, `generate`, `perplexity`, `route-profile` |
 | `--ubatch N` | `-ub` | the widest the devices read faster, where memory allows, else 512, 2048 or the widest that fits beside expert slots | Prompt tokens read in one pass. A longer prompt is read in slices | model commands |
-| `--kv-tokens N` | `-kv` | the model context, or the part of it the devices hold, which `chat`, `perplexity`, `route-profile` and `generate` with an image then print; for `generate` with text alone, the prompt and `-n`; for serve, what the devices' free memory holds, or 8192 a request beside experts in host memory | Tokens of conversation memory (KV cache), in whole blocks, backed at load. A server's requests share them | model commands |
+| `--kv-tokens N` | `-kv` | the model context, or the part of it the devices hold, which `chat`, `perplexity`, `route-profile` and `generate` with an image then print; for `generate` with text alone, the prompt and `-n`; for serve, what the devices' free memory holds (on Windows also what the system can still commit, docs/SERVER.md), or 8192 a request beside experts in host memory | Tokens of conversation memory (KV cache), in whole blocks, backed at load. A server's requests share them | model commands |
 | `--cache-type-k T` | `-ctk` | f16 | Key cache: f16 (default) or f32; native, the model's declared format, where one is declared, which is then the default | model commands |
 | `--cache-type-v T` | `-ctv` | f16 | Value cache: f16 (default) or f32; native, the model's declared format, where one is declared, which is then the default | model commands |
 | `--n-cpu-moe N` | `-ncm` | 0 | Keep the experts of the first N mixture-of-experts layers on the CPU | model commands |
@@ -737,6 +737,10 @@ Without it the pool is every whole block the devices' free memory holds beside t
 Beside experts in host memory with a routing profile or `--expert-cache SIZE` the pool is sized by need instead, 8192 tokens a request and at least 32768 in all, and the expert slots take the rest; a server whose requests are longer than 8192 tokens, or that runs more of them at once than that pool holds, names its pool with `--kv-tokens`.
 Beside the slots `--cpu-moe` and `--n-cpu-moe` take by themselves the pool also keeps a request of the model's whole context, and where the devices do not hold that beside a token's experts a layer, the experts run on the CPU ([MOE-OFFLOAD](MOE-OFFLOAD.md), Slots by default).
 
+On Windows device memory counts against the memory the system can commit (RAM and page file), so a load that takes more than is left first has Windows grow its page file, and one line at load says by about how much.
+That is disk space on the page file's drive, which Windows gives back after the program has ended.
+Where the page file cannot grow so far, because the drive is full or its size is fixed, the pool gets fewer tokens but never fewer than the model's context, the load goes on, and the line names the page file and `--kv-tokens`.
+
 How the budget is fitted, what it leaves for experts, lookup tables and drafters, and how the other model commands take it is in [KV-CACHE](KV-CACHE.md) (The KV budget).
 A request holds at most the smallest of `--ctx-size`, the model's context and the pool, which `/v1/health` gives as `server.request_tokens` and `/v1/models` as `context_length`.
 `--ctx-size` reads differently for `perplexity`, where it is the scoring window, and `generate`, `chat`, `logits` and `bench` take none.
@@ -1059,9 +1063,9 @@ Every model command accepts `--lookup-storage auto|device|file|host` for the imm
 On Windows `auto` also counts the system commit, the commit limit less the commit charge.
 The AMD HIP and Vulkan drivers charge a device's memory to it as they allocate it, byte for byte or a little more.
 So a table in host memory or on the devices is taken only where that room holds the split's host memory, `--host-cache-bytes` and every device allocation beside the table.
-A table that does not fit it is read from its file, which takes no commit; the load line says so in parentheses.
-Where that room holds the split at the floor the tables were placed beside, an automatic KV budget then fills what the tables leave only as far as the room holds the filled split, and stays at the floor where it does not; each table's load line then says the budget stayed at the floor and names the room, a table read from its file included.
-In a room that does not hold even the split at the floor, the budget fills what the tables leave without that limit, as it does where no room is stated.
+Past the split's bytes that is a twentieth of the devices' for the driver and a twentieth of the room for other programs, so where the page file cannot grow a table that would just fit is read from its file, which is slower.
+A table read from its file takes no commit; the load line says so in parentheses.
+An automatic KV budget then keeps to that room too, and the load says so ([model-place](src/model-place.md), the commit room).
 
 `host` holds the whole table in ordinary host memory, read from the file once at load and counted against the host's free memory, and copies each pass's rows from it to the devices as `file` does from the file, so the devices keep their memory for weights and KV and no row is read from the file after the load.
 A host without room for the table refuses the load, naming the storage.

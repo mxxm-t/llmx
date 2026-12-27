@@ -12,6 +12,7 @@
 #include "backends/gpu/kernels/shapes.h"
 #include "backends/kv_storage.hpp"
 #include "backends/op_checks.hpp"
+#include "core/host_memory.hpp"
 #include "core/job_threads.hpp"
 #include "core/nap.hpp"
 #include "core/notes.hpp"

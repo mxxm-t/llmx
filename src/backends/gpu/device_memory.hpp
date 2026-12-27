@@ -412,6 +412,7 @@ public:
         // Whole words: the prompt tile reads a Q8_0 quarter as aligned words, the last of which may run past a buffer's final block.
         const size_t words = (bytes + 3) & ~size_t(3), pages = host ? 0 : graves_->own_pages(words);
         const typename Graves<Api>::Making making(pages ? graves_.get() : nullptr);
+        if (!host) core::commit_hold().give(core::device_commit(words));
         taken(host ? Api::host_malloc(&p_, words, coherent) : Api::malloc(&p_, words), host ? "host_malloc" : "malloc", !host);
         device_ = p_;
         if (host) Api::check(Api::host_device_pointer(&device_, p_), "host_device_pointer");

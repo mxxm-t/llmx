@@ -3071,6 +3071,20 @@ int main(int argc, char** argv) {
             require(std::memcmp(got.data(), in.data(), got.size() * sizeof(float)) == 0, "what a beside copy wrote reads back");
         }
 
+        // A device buffer takes its bytes from the commit a load holds and a host one leaves the hold as it is; only Windows holds any (issue 2956).
+        {
+            core::CommitHold& hold = core::commit_hold();
+            const size_t bytes = size_t(4) << 20, takes = core::device_commit(bytes), whole = size_t(64) << 20, held = hold.hold(whole);
+            require(held == (core::commit_room() ? whole : 0), "a load's commit is held where the system states a room: " + std::to_string(held));
+            const auto graves = std::make_shared<Graves<FakeApi>>();
+            const GpuBuffer<FakeApi> on_host(bytes, true, graves);
+            require(hold.held() == held, "a host buffer leaves the commit hold at " + std::to_string(hold.held()) + " of " + std::to_string(held));
+            const GpuBuffer<FakeApi> on_device(bytes, false, graves);
+            const size_t gave = held - hold.held();
+            require(held ? gave >= takes && gave < takes + (size_t(64) << 10) : !gave, "a device buffer of " + std::to_string(bytes) + " bytes takes " + std::to_string(gave) + " from the commit hold");
+            hold.drop();
+        }
+
         // A refused allocation is an error that names the backend and the call.
         fake.refuse_malloc = true;
         bool named = false;

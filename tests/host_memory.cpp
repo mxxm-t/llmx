@@ -1,4 +1,5 @@
 // The memory a process can still take and the memory limits it reads, checked on file texts and field values rather than a real cgroup or job object.
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <iostream>
@@ -276,6 +277,32 @@ void this_host() {
 
 }  // namespace
 
+// What a load may take of a commit room, and the hold that gives its bytes back in parts; only Windows, which states a room, holds any.
+void commit() {
+    for (const size_t bytes : {size_t(0), size_t(1), size_t(19), size_t(12345678), size_t(48) << 30}) require(core::commit_usable(core::commit_for(bytes)) >= bytes, "a room asked for a load does not hold it");
+    // A page file that lets the commit grow from 48 to `most` pieces: one ask where it can, else halves until less than a piece is left, and no refused ask is one the room already held.
+    for (const size_t most : {size_t(48), size_t(49), size_t(60), size_t(71), size_t(72), size_t(90)}) {
+        size_t limit = 48 * M, used = 0, asks = 0;
+        const size_t got = core::take_commit(72 * M, M, [&] { return limit - used; }, [&](size_t at, size_t n) {
+            ++asks;
+            require(at == used && at + n <= 72 * M, "a commit ask left a gap or passed its end");
+            if (used + n > most * M) return require(n > limit - used, "a commit ask within the room was refused"), false;
+            used += n;
+            limit = std::max(limit, used);
+            return true;
+        });
+        require(got == used && (most >= 72 ? got == 72 * M && asks == 1 : most == 48 ? got == 0 : got + M >= most * M), "a commit hold did not take what the page file gives");
+        require(asks <= 12, "a refused commit hold asked too often");
+    }
+    core::CommitHold hold;
+    const size_t whole = size_t(3) << 20, held = hold.hold(whole);
+    require(core::commit_room() ? held == whole && hold.hold(whole / 3) == whole : held == 0, "a commit hold did not take its bytes, or a smaller one cut it");
+    hold.give(whole / 3);
+    require(hold.held() == held - held / 3, "a commit hold did not give back what an allocation takes");
+    hold.drop();
+    require(hold.held() == 0, "a dropped commit hold kept bytes");
+}
+
 int main() {
     try {
         v2_room();
@@ -285,6 +312,7 @@ int main() {
         job();
         fewest();
         this_host();
+        commit();
         std::cout << "host-memory: " << checks << " checks pass; this process can take " << gib(core::host_memory_available(), "an unknown amount")
                   << ", the host has " << gib(core::system_memory_available(), "an unknown amount") << " available and its memory limits leave "
                   << gib(core::memory_limit_room(), "no limit") << "\n";

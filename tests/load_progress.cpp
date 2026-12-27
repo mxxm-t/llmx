@@ -1036,7 +1036,19 @@ void experts_checks(const std::string& path) {
         infer::PlacementRequest request;
         request.names = {"cpu"};
         request.cpu_moe = -1;
-        const auto loaded = infer::load_model(path, {std::make_shared<CopyingBackend>()}, request, {}, {}, mode);
+        // A hold past the devices' share is cut as the fit ends, before the loader takes host memory of its own; only Windows holds any.
+        core::CommitHold& hold = core::commit_hold();
+        const size_t share = core::commit_for(infer::plan_placement(infer::gguf_weights(source), {std::make_shared<CopyingBackend>()}, request, {}).commit_devices);
+        hold.hold(share + (size_t(64) << 20));
+        const size_t before = hold.held();
+        std::optional<size_t> at_build;
+        const auto report = [&](const infer::LoadStep& step) {
+            if (std::string(step.phase) == "allocate" && !at_build) at_build = hold.held();
+        };
+        const auto loaded = infer::load_model(path, {std::make_shared<CopyingBackend>()}, request, {}, report, mode);
+        require((before != 0) == core::commit_room().has_value(), "the system states a commit room and holds none, or the other way round");
+        require(at_build && (before ? *at_build <= share && share < before : !*at_build), "the hold kept the host's part of the commit from the fit to the build");
+        require(!hold.held(), "a load that ended kept a commit hold");
         plain.push_back(loaded->times.streamed);
         require(loaded->file.payload_size() != 0, "experts on the CPU lost the payload they read in place");
         require(loaded->times.read_at == 0, "the CPU's expert stacks were read from their file without a device expert cache");

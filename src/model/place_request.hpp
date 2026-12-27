@@ -559,6 +559,7 @@ struct PlacedModel {
     DtypePlan dtype;
     size_t checkpoint_kv_tokens = 0;   // the KV tokens the fitted checkpoint slots took from the budget (fitted_kv)
     std::string kv_kept_context;       // why an automatic budget (PlacementRequest::kv_auto) kept the model's context, empty where it read the devices
+    std::string commit_note;           // what the fit says of the system's commit room (CommitFit::note)
 };
 
 // A placement without model buffers: the loader attaches the selected row sources before constructing it once.
@@ -573,6 +574,8 @@ struct PlannedModel {
     DtypePlan dtype;
     size_t checkpoint_kv_tokens = 0;
     std::string kv_kept_context;
+    std::string commit_note;   // what the fit says of the system's commit room (CommitFit::note)
+    size_t commit_devices = 0;   // the commit its device memory takes (CommitFit::devices)
     bool kv_cut = false;   // the fit cut the options' KV budget to the devices' memory, so a build that runs a device short is built again with fewer tokens (build_fitted)
     bool kv_given = false;   // the options named the KV budget, which a refused allocation then never cuts (build_fitted)
     size_t expert_cache = 0;   // the request's, or what slots_by_default gave the slots, which the loader and the build read in place of the request's

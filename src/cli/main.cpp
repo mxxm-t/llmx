@@ -788,7 +788,7 @@ void serve_loaded(const std::string& model_path, const server::Config& cfg, cons
         status.field("Context", std::to_string(limit) + " tokens per request");
         status.field("KV cache", std::to_string(model.kv_tokens_total()) + " tokens shared, " + cache_types);
         status.field("KV sizing", exec.kv_tokens > 0 ? "Requested with --kv-tokens" :
-                     !loaded->kv_kept_context.empty() ? "Model context default" : "Fits available device memory");
+                     !loaded->kv_kept_context.empty() ? "Model context default" : "Fits available memory");
         status.field("Active limit", std::to_string(c.max_seqs) + (c.max_seqs == 1 ? " sequence" : " sequences"));
         status.field("Queue limit", std::to_string(c.max_queue) + (c.max_queue == 1 ? " request" : " requests"));
         status.field("Host cache", std::to_string(*c.host_cache_bytes >> 20) + " MiB for evicted prefixes");

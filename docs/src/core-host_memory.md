@@ -40,6 +40,15 @@ Both limits bound committed memory, not physical memory, so beside the host's av
 `commit_room()` is `GlobalMemoryStatusEx`'s `ullAvailPageFile`, the commit limit less the commit charge, on Windows, and nothing elsewhere, where memory is overcommitted.
 It is read apart from `host_memory_available()` because on Windows a GPU driver charges a device's memory to the system commit without taking physical memory: on one R9700 a HIP load of 20.02 GiB of device memory raised the commit charge by 20.8 GiB and a Vulkan load of the same model by 21.6 GiB, with the available physical memory unchanged (docs/R9700.md, 4. Platform notes).
 A system-managed page file can raise the limit later, so the room is the least the system will commit.
+A load that needs more makes Windows grow the page file while the devices are filled, and a HIP program can then fail with `hipErrorLaunchFailure`, on one full R9700 as on two (issue 2956, docs/STATUS.md).
+`device_commit(bytes)` is what device memory takes of the room: the bytes and a twentieth, since the driver charges 3 to 4% past the allocations (31.9 GiB for 30.95 on one R9700 under HIP).
+`CommitHold` holds commit on the host and gives it back in parts. `take_commit` asks for all of it at once, for which Windows grows its page file by 20 GiB in 81 to 87 ms (medians, 120 runs), where pieces of 1 GiB took 1.07 to 1.43 s for 18 GiB (3 runs, both measured on the R9700 PC without GPU work).
+A refused ask is halved past what is left, down to 1 GiB, and other programs keep a twentieth of the room; `commit_hold()` is the process's one.
+A larger ask lets go of the smaller hold first, since one ask is one range. That is safe because it comes before a build, when no device allocation of the load is under way: if another program takes the commit in between, or Windows takes the page file back, the ask grows it again or is refused and leaves the twentieth.
+The fit asks it for what a load lacks (`commit_for`), so Windows grows its page file while only that call waits; each device allocation then gives back its own bytes just before the driver takes them, since Windows shrinks the page file again once commit is returned.
+A buffer the backend makes gives its bytes back so (`GpuBuffer`, `VulkanBuffer`). The areas of a tensor group's sums, the memory probe and a copy ring's counter come from the driver directly and give nothing back: a group's area for passes of 2048 rows of 4096 is about 200 MiB a card (calculated), which the twentieth held past the share covers.
+
+`commit_usable(room)` is what a load may take of it: the room less `host_reserve`, the twentieth a fit leaves of any host figure.
 
 ## Mappings
 

@@ -2977,6 +2977,8 @@ int allocation_error_checks() {
                 " for " + std::to_string(calls.allocation_bytes) + " bytes (memory type " + std::to_string(memory_type) + ")";
             bool caught = false, no_allocation = false, matches = false;
             std::string message;
+            // A device allocation takes its bytes, one 64 KiB page here, from the commit a load holds just before the driver is asked; a host one leaves it, and only Windows holds any.
+            const size_t held = core::commit_hold().hold(size_t(1) << 20);
             try {
                 backend::VulkanBuffer buffer(dev, 17, host_visible);
             } catch (const std::bad_alloc& error) {
@@ -2989,9 +2991,11 @@ int allocation_error_checks() {
                 allocation_countdown = -1;
             }
             allocation_countdown = -1;
-            const bool ok = caught && no_allocation && matches && calls.requested_bytes == calls.allocation_bytes &&
+            const size_t gave = held - core::commit_hold().held();
+            core::commit_hold().drop();
+            const bool ok = caught && no_allocation && matches && gave == (held && !host_visible ? size_t(64) << 10 : 0) && (held > 0) == core::commit_room().has_value() && calls.requested_bytes == calls.allocation_bytes &&
                 calls.requested_type == memory_type && !calls.buffers && !calls.memory && !calls.maps && !calls.bad_release;
-            std::cout << "allocation error " << result << " host_visible=" << host_visible << ": " << message << (ok ? " PASS\n" : " FAIL\n");
+            std::cout << "allocation error " << result << " host_visible=" << host_visible << ": " << message << ", commit held " << held << " gave " << gave << (ok ? " PASS\n" : " FAIL\n");
             failures += !ok;
         }
     }

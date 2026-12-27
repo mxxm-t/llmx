@@ -12,6 +12,7 @@
 #include "backends/kv_storage.hpp"
 #include "backends/vulkan/vulkan_device.hpp"
 #include "backends/vulkan/vulkan_kernels.hpp"
+#include "core/host_memory.hpp"
 #include "quant/quant.hpp"
 
 namespace backend {
@@ -138,6 +139,7 @@ public:
                                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | device_uncached);
             heap_ = dev_->memory.memoryTypes[ai.memoryTypeIndex].heapIndex;
             VkDeviceMemory memory = VK_NULL_HANDLE;
+            if (!host_visible) core::commit_hold().give(core::device_commit(ai.allocationSize));
             const VkResult r = dev_->fn.vkAllocateMemory(dev_->device, &ai, nullptr, &memory);
             if (r != VK_SUCCESS) {
                 if (r == VK_ERROR_OUT_OF_DEVICE_MEMORY || r == VK_ERROR_OUT_OF_HOST_MEMORY) {

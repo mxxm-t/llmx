@@ -1650,49 +1650,57 @@ void lookup_storage_planned() {
     // The automatic budget fills what the tables leave only as far as a stated commit room holds it: at the least room that keeps the table in host memory beside the KV floor, the fill stops at the floor.
     // Every plan here waits for the fixture device's memory to settle (kSettleQuiet reads), so the edge rooms are read from the table's line at a room no split fits, then checked on both sides.
     {
-        const size_t roomy = size_t(1) << 30;
         infer::PlacementRequest served = request;
         served.slots = 3;
         served.kv_auto = true;
-        const auto with = [&](std::optional<size_t> commit) { return infer::plan_placement(weights, {device}, served, options, candidates, false, roomy, commit); };
+        const auto with = [&](std::optional<size_t> commit, size_t host = size_t(1) << 30) { return infer::plan_placement(weights, {device}, served, options, candidates, false, host, commit); };
+        // The least room of which a load may take `need` bytes.
+        const auto least_room = [](size_t need) {
+            size_t room = need;
+            while (core::commit_usable(room) < need) room += need - core::commit_usable(room);
+            while (core::commit_usable(room - 1) >= need) --room;
+            return room;
+        };
         const auto free = with(std::nullopt);
         const size_t floor = std::min(free.architecture.context_length, infer::kLookupKvFloor);
-        require(free.lookups[0] == infer::LookupStorage::host && free.options.kv_tokens > floor, "the commit fill fixture's automatic budget did not grow past the floor");
-        // At one byte of room the table goes to its file, and its line gives the commit the split at the floor takes with the table in host memory, then on the device.
+        require(free.lookups[0] == infer::LookupStorage::host && free.options.kv_tokens > floor && free.commit_note.empty(), "the commit fill fixture's automatic budget did not grow past the floor");
+        // At one byte of room the table goes to its file, and its line gives the commit the split at the floor takes with the table in host memory, then on the device, where the driver's share comes on top of it.
         const auto none = with(1);
         const std::string mark = "the split takes ";
         std::vector<size_t> takes;
         for (size_t at = none.lookup_why.empty() ? std::string::npos : none.lookup_why[0].find(mark); at != std::string::npos; at = none.lookup_why[0].find(mark, at + 1))
             takes.push_back(size_t(std::stoull(none.lookup_why[0].substr(at + mark.size()))));
-        require(none.lookups[0] == infer::LookupStorage::file && none.options.kv_tokens > floor && takes.size() == 2 && takes[1] < takes[0],
-                ("the commit fill fixture at one byte of room did not name the host's and the device's commit beside an unbounded fill: " +
-                 std::string(infer::lookup_storage_name(none.lookups[0])) + (none.lookup_why.empty() ? std::string() : ", " + none.lookup_why[0])).c_str());
-        const size_t hi = takes[0], fhi = takes[1];
+        require(none.lookups[0] == infer::LookupStorage::file && none.options.kv_tokens == floor && takes.size() == 2 && takes[1] > takes[0] && none.commit_note.find("page file") != std::string::npos,
+                ("the commit fill fixture at one byte of room did not keep the floor, name the host's and the device's commit and say the load takes more: " +
+                 std::string(infer::lookup_storage_name(none.lookups[0])) + (none.lookup_why.empty() ? std::string() : ", " + none.lookup_why[0]) + ", " + none.commit_note).c_str());
+        const size_t hi = least_room(takes[0]), fhi = least_room(takes[1]);
         const auto least = with(hi);
-        require(least.lookups[0] == infer::LookupStorage::host && least.options.kv_tokens == floor && least.lookup_why.size() == 1 &&
-                    least.lookup_why[0].find("commit room") != std::string::npos,
+        require(least.lookups[0] == infer::LookupStorage::host && least.options.kv_tokens == floor && least.commit_note.find("stays at " + std::to_string(floor) + " tokens") != std::string::npos,
                 ("the automatic KV budget filled past a commit room that holds the table only beside the floor: " + std::string(infer::lookup_storage_name(least.lookups[0])) + ", " +
-                 std::to_string(least.options.kv_tokens) + " tokens of " + std::to_string(free.options.kv_tokens) + ", floor " + std::to_string(floor) +
-                 (least.lookup_why.empty() ? std::string() : ", " + least.lookup_why[0])).c_str());
-        // A room that holds the filled split, the floor's room and the cache the fill adds, gives the budget the free one has, so the fill neither refuses nor overcounts a room that holds it.
+                 std::to_string(least.options.kv_tokens) + " tokens of " + std::to_string(free.options.kv_tokens) + ", floor " + std::to_string(floor) + ", " + least.commit_note).c_str());
+        // A room that holds the filled split gives the budget the free one has, and one that holds half of what the fill adds gives a budget between the two.
         const size_t added = (free.options.kv_tokens - floor) * infer::kv_bytes_per_position(free.architecture, free.options) * free.architecture.layers.size();
-        const auto filled = with(hi + added);
-        require(filled.lookups[0] == infer::LookupStorage::host && filled.options.kv_tokens == free.options.kv_tokens,
+        const auto filled = with(least_room(takes[0] + core::device_commit(added) + 1));
+        require(filled.lookups[0] == infer::LookupStorage::host && filled.options.kv_tokens == free.options.kv_tokens && filled.commit_note.empty(),
                 ("a commit room that holds the filled split kept the automatic KV budget short: " + std::to_string(filled.options.kv_tokens) + " tokens of " +
-                 std::to_string(free.options.kv_tokens) + " at " + std::to_string(hi) + " + " + std::to_string(added) + " bytes" +
-                 (filled.lookup_why.empty() ? std::string() : ", " + filled.lookup_why[0])).c_str());
-        // Below the least room for the table in host memory the device takes it, and where the split at the floor still fits the room and the filled one does not, the budget stays at the floor and the table's line says so.
+                 std::to_string(free.options.kv_tokens) + ", " + filled.commit_note).c_str());
+        const auto half = with(least_room(takes[0] + core::device_commit(added / 2)));
+        require(half.lookups[0] == infer::LookupStorage::host && half.options.kv_tokens > floor && half.options.kv_tokens < free.options.kv_tokens && !half.commit_note.empty(),
+                "a commit room that holds half of the fill did not give a budget between the floor and the whole");
+        // One byte below the least room for the table in host memory it is read from its file, since the device's copy commits more.
         const auto below = with(hi - 1);
-        require(below.lookups[0] != infer::LookupStorage::host && below.options.kv_tokens == floor,
-                "the commit fill fixture's table out of host memory did not stay at the floor below the room that holds it there");
-        const auto off_host = with(fhi);
-        require(off_host.lookups[0] != infer::LookupStorage::host && off_host.options.kv_tokens == floor && off_host.lookup_why.size() == 1 &&
-                    off_host.lookup_why[0].find("stays at the floor") != std::string::npos && off_host.lookup_why[0].find("commit room") != std::string::npos,
-                ("a table out of host memory whose filled split the commit room does not hold did not say the automatic KV budget stayed at the floor: " +
-                 std::string(infer::lookup_storage_name(off_host.lookups[0])) + (off_host.lookup_why.empty() ? std::string() : ", " + off_host.lookup_why[0])).c_str());
-        // One byte less holds no split at the floor, so the fill is not held to the room.
-        const auto short_room = with(fhi - 1);
-        require(short_room.options.kv_tokens > floor, "the automatic KV budget stayed at the floor below the least room that holds the split at the floor");
+        require(below.lookups[0] == infer::LookupStorage::file && below.options.kv_tokens >= floor, "a table took host or device memory one byte below the least commit room that holds it");
+        // Where the system grows its page file when asked, the table keeps host memory there and the budget is whole.
+        const auto grown = infer::plan_placement(weights, {device}, served, options, candidates, false, size_t(1) << 30, infer::CommitRoom(hi - 1, [](size_t bytes) { return bytes; }));
+        require(grown.lookups[0] == infer::LookupStorage::host && grown.options.kv_tokens == free.options.kv_tokens && grown.commit_note.find("grows its page file") != std::string::npos,
+                ("a page file that grows did not keep the table in host memory with the whole budget: " + std::string(infer::lookup_storage_name(grown.lookups[0])) + ", " +
+                 std::to_string(grown.options.kv_tokens) + " tokens, " + grown.commit_note).c_str());
+        // On a host without memory for the table the device takes it, from the least room that holds the split there, and the budget stays at the floor.
+        const auto on_device = with(fhi, kShortHost), off_device = with(fhi - 1, kShortHost);
+        require(on_device.lookups[0] == infer::LookupStorage::device && on_device.options.kv_tokens == floor && !on_device.commit_note.empty(),
+                ("a table on the device did not keep the automatic KV budget at the floor at the least commit room that holds the split: " + std::string(infer::lookup_storage_name(on_device.lookups[0])) + ", " +
+                 std::to_string(on_device.options.kv_tokens) + " tokens, floor " + std::to_string(floor) + ", " + on_device.commit_note).c_str());
+        require(off_device.lookups[0] == infer::LookupStorage::file, "a table took the device one byte below the least commit room that holds the split there");
     }
 
     device->room = size_t(8) << 20;
@@ -3181,10 +3189,10 @@ void kv_auto_fitted() {
     checked += 3;
 }
 
-// Where the system states a commit room, which every card's memory is charged to (Windows, issue 2956), an automatic budget grows only inside it, never below the model's context, and a budget the user gave stays.
+// Where the system states a commit room, which every card's memory is charged to (Windows, issue 2956), an automatic budget grows only inside it, never below the model's context, and a budget the user gave stays with a note.
 void kv_auto_commit() {
     const auto weights = fixture();
-    const auto planned = [&](size_t cards, bool automatic, std::optional<size_t> commit) {
+    const auto planned = [&](size_t cards, bool automatic, infer::CommitRoom commit) {
         infer::PlacementRequest request;
         std::vector<backend::BackendPtr> devices;
         for (size_t d = 0; d < cards; ++d) {
@@ -3202,19 +3210,86 @@ void kv_auto_commit() {
     };
     for (const size_t cards : {size_t(1), size_t(2)}) {
         const std::string on = " on " + std::to_string(cards) + " devices";
-        const auto free = planned(cards, true, std::nullopt), wide = planned(cards, true, size_t(1) << 30);
+        const auto free = planned(cards, true, {std::nullopt}), wide = planned(cards, true, {size_t(1) << 30});
         const size_t whole = free.options.kv_tokens;
-        require(whole > 1024 && wide.options.kv_tokens == whole, ("a commit room that holds every device changed the automatic budget" + on).c_str());
+        require(whole > 1024 && wide.options.kv_tokens == whole && free.commit_note.empty() && wide.commit_note.empty(), ("a commit room that holds every device changed the automatic budget" + on).c_str());
         // Half of what the devices hold: the budget is cut to it, and a wider room gives more.
         const size_t room = cards * (size_t(4) << 20);
-        const auto half = planned(cards, true, room), more = planned(cards, true, room + room / 4);
+        const auto half = planned(cards, true, {room}), more = planned(cards, true, {room + room / 4});
         const size_t per_token = infer::kv_bytes_per_position(half.architecture, half.options) * half.architecture.layers.size();
-        require(half.options.kv_tokens > 256 && half.options.kv_tokens < whole && half.options.kv_tokens * per_token <= room && more.options.kv_tokens > half.options.kv_tokens,
-                ("an automatic budget passed the commit the system has left" + on + ": " + std::to_string(half.options.kv_tokens) + " tokens of " + std::to_string(whole)).c_str());
-        // A room that holds nothing refuses nothing: the model's context stays, and a given budget is not cut.
-        const auto none = planned(cards, true, 1), given = planned(cards, false, 1);
-        require(none.options.kv_tokens == 256, ("an automatic budget did not keep the model's context where the system can commit nothing" + on).c_str());
-        require(given.options.kv_tokens == 512, ("a KV budget the user gave was cut for the commit room" + on).c_str());
+        require(half.options.kv_tokens > 256 && half.options.kv_tokens < whole && half.options.kv_tokens * per_token <= room && more.options.kv_tokens > half.options.kv_tokens &&
+                    half.commit_note.find("stays at " + std::to_string(half.options.kv_tokens) + " tokens") != std::string::npos,
+                ("an automatic budget passed the commit the system has left, or did not say it kept to it" + on + ": " + std::to_string(half.options.kv_tokens) + " tokens of " + std::to_string(whole) + ", " + half.commit_note).c_str());
+        // A room that holds nothing refuses nothing: the model's context stays, and a given budget is not cut; both say that the page file has to grow.
+        const auto none = planned(cards, true, {size_t(1)}), given = planned(cards, false, {size_t(1)});
+        require(none.options.kv_tokens == 256 && none.commit_note.find("page file") != std::string::npos, ("an automatic budget did not keep the model's context where the system can commit nothing" + on).c_str());
+        require(given.options.kv_tokens == 512 && given.commit_note.find("page file") != std::string::npos, ("a KV budget the user gave was cut for the commit room" + on).c_str());
+        // A system that grows its page file when asked gives the whole budget and says so, and one that grows it by a part gives a budget between.
+        size_t asked = 0;
+        const auto grown = planned(cards, true, {room, [&](size_t bytes) { return asked = bytes; }});
+        require(asked > room && grown.options.kv_tokens == whole && grown.commit_note.find("grows its page file") != std::string::npos && grown.commit_devices > room && grown.commit_devices <= asked,
+                ("a page file that grows did not give the whole automatic budget" + on + ": " + std::to_string(grown.options.kv_tokens) + " tokens of " + std::to_string(whole) + ", " + grown.commit_note).c_str());
+        const auto part = planned(cards, true, {room, [&](size_t) { return room + room / 4; }});
+        require(part.options.kv_tokens == more.options.kv_tokens && part.commit_note.find("stays at") != std::string::npos, ("a page file that grows by a part did not give the budget of that room" + on).c_str());
+        checked += 5;
+    }
+}
+
+// After the fit the hold is the devices' share, so the loader's own host bytes find the room the fit counted for them; only Windows holds any.
+void kv_commit_host_part() {
+    infer::PlannedModel planned;
+    planned.commit_devices = size_t(16) << 20;
+    core::CommitHold& hold = core::commit_hold();
+    const size_t held = hold.hold(size_t(64) << 20), share = infer::keep_device_commit(planned);
+    require(share == core::commit_for(planned.commit_devices), "the devices' share of the commit lacks its margin");
+    require(held ? hold.held() >= share - (size_t(64) << 10) && hold.held() <= share : !hold.held(), "the hold kept the host's part of the commit after the fit");
+    planned.commit_devices = 0;
+    infer::keep_device_commit(planned);
+    require(!hold.held(), "a split without device memory kept a commit hold");
+    checked += 3;
+}
+
+// What a build asks of the system's commit once the fit has asked (build_fitted): nothing where a refused hold covers the devices.
+// The host's part is small there, so the devices' share with its margin passes the hold.
+void kv_commit_kept() {
+    // A system that grants what it has left and refuses more, held as core::CommitHold holds it.
+    struct System {
+        size_t left, held = 0;
+        std::vector<size_t> asks = {};
+        infer::CommitRoom room() {
+            return {left + held, [this](size_t bytes) {
+                asks.push_back(bytes);
+                if (bytes <= held) return held;
+                const size_t all = left + held;
+                held = bytes <= all ? bytes : core::commit_usable(all);
+                left = all - held;
+                return std::max(all, held);
+            }};
+        }
+    };
+    const auto weights = fixture();
+    for (const bool automatic : {true, false}) {
+        auto device = std::make_shared<SizedDevice>();
+        device->room = size_t(8) << 20;
+        device->copying = true;
+        device->set_threads(1);
+        infer::PlacementRequest request;
+        request.names = {"device"};
+        request.kv_auto = automatic;
+        infer::ModelOptions options;
+        if (!automatic) options.kv_tokens = 512;
+        const size_t whole = automatic ? size_t(4) << 20 : size_t(64) << 10;
+        System system{whole};
+        auto planned = infer::plan_placement(infer::gguf_weights(weights), {device}, request, options, {}, false, size_t(1) << 30, system.room());
+        const size_t asked = system.asks.size(), share = core::commit_for(planned.commit_devices), held = system.held;
+        const std::string what = ": " + std::to_string(planned.commit_devices) + " bytes on the device, " + std::to_string(held) + " of " + std::to_string(whole) + " held, asks";
+        require(asked && held == core::commit_usable(whole) && (automatic ? planned.commit_devices <= held && share > held : planned.commit_devices > whole),
+                ("the refused commit fixture is not the case it stands for" + what + " " + std::to_string(asked)).c_str());
+        const infer::PlacedModel placed = infer::build_fitted(infer::gguf_weights(weights), std::move(planned), request, {}, {}, [&] { return system.room(); });
+        std::string asks = what;
+        for (const size_t a : system.asks) asks += " " + std::to_string(a);
+        require(placed.model && system.left >= core::host_reserve(whole), ("a build took the commit that a refused hold left to other programs" + asks).c_str());
+        require(automatic ? system.asks.size() == asked : system.asks.size() > asked && system.asks.back() == share, ("a build asked for commit the hold has, or not for a share past the room" + asks).c_str());
         checked += 3;
     }
 }
@@ -6724,11 +6799,13 @@ int main() {
         infer::settle_wait = std::chrono::milliseconds(0);
         // Before the threads below, whose notes would come between: this case holds the one live line.
         kv_default_refused();
+        // It holds the process's one commit hold, which every build on the threads below cuts to its own share.
+        kv_commit_host_part();
         // The rest runs beside the cases whose fits come out short, each on a thread of its own.
         std::vector<std::future<void>> waiting;
         split_parts_priced();
         mxfp4_widths();
-        for (void (*settling)() : {kv_fitted, preferred_chunk_fitted, group_chunk_fitted, widest_chunk_fitted, cached_chunk_fitted, kv_refused, kv_auto_fitted, kv_auto_commit, kv_auto_pool_by_need, kv_auto_overstated, kv_auto_allocation_limit, encoder_charged, fit_cut_first_pass, settles_once, fit_cut_server_passes, experts_beside_split, replies_arena_fitted, lookup_storage_planned, lookup_storage_auto_host, lookup_storage_auto_driver_kept, lookup_keeps_pace, product_copies_fitted, repack_never_shrinks_pass_or_cache, repacked_matrices_priced, layer_split_fits, rounded_buffers_fit, slots_without_a_size, slots_cut_when_short, slots_cut_on_the_short_device, slots_cut_without_kv})
+        for (void (*settling)() : {kv_fitted, preferred_chunk_fitted, group_chunk_fitted, widest_chunk_fitted, cached_chunk_fitted, kv_refused, kv_auto_fitted, kv_auto_commit, kv_commit_kept, kv_auto_pool_by_need, kv_auto_overstated, kv_auto_allocation_limit, encoder_charged, fit_cut_first_pass, settles_once, fit_cut_server_passes, experts_beside_split, replies_arena_fitted, lookup_storage_planned, lookup_storage_auto_host, lookup_storage_auto_driver_kept, lookup_keeps_pace, product_copies_fitted, repack_never_shrinks_pass_or_cache, repacked_matrices_priced, layer_split_fits, rounded_buffers_fit, slots_without_a_size, slots_cut_when_short, slots_cut_on_the_short_device, slots_cut_without_kv})
             waiting.push_back(std::async(std::launch::async, settling));
         tensor_widths();
         expert_host_default();

@@ -1,10 +1,12 @@
 #pragma once
 #include <algorithm>
+#include <atomic>
 #include <charconv>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -228,6 +230,92 @@ inline std::optional<size_t> commit_room() {
     if (GlobalMemoryStatusEx(&s)) return (size_t)s.ullAvailPageFile;
 #endif
     return std::nullopt;
+}
+
+// The commit `bytes` of device memory take where commit_room() states a room: the driver charges up to a twentieth past the allocations (measured, docs/src/core-host_memory.md).
+inline size_t device_commit(size_t bytes) { return bytes > SIZE_MAX - bytes / 20 ? SIZE_MAX : bytes + bytes / 20; }
+
+// What of a commit room a load may take: the room less what a fit leaves of any host figure (host_reserve), since a GPU driver can fail a start while the system grows its page file.
+inline size_t commit_usable(size_t room) { return room - host_reserve(room); }
+
+// A room of which commit_usable leaves at least `bytes`.
+inline size_t commit_for(size_t bytes) { return bytes > SIZE_MAX - bytes / 19 - 1 ? SIZE_MAX : bytes + bytes / 19 + 1; }
+
+// Takes up to `bytes` of commit from a system that has `left()` of it and, asked for more, grows or refuses the ask whole; gives what it took.
+// All of it is one ask, since Windows grows its page file by 20 GiB for one in about 0.1 s and for 1 GiB pieces in more than 1 s (measured); a refused ask is halved past what is left, down to `piece`.
+template <class Left, class Take>
+size_t take_commit(size_t bytes, size_t piece, const Left& left, const Take& take) {
+    size_t taken = 0, past = bytes;
+    while (taken < bytes) {
+        const size_t have = left(), rest = bytes - taken, n = rest > have && rest - have > past ? have + past : rest;
+        if (take(taken, n)) taken += n;
+        else if (n <= have || past <= piece) break;
+        else past = std::max(piece, (n - have) / 2);
+    }
+    return taken;
+}
+
+// System commit this process holds ahead of a load's device memory, so that Windows grows its page file before a device is filled and not meanwhile (docs/src/core-host_memory.md); it holds nothing elsewhere.
+class CommitHold {
+  public:
+    CommitHold() = default;
+    CommitHold(const CommitHold&) = delete;
+    CommitHold& operator=(const CommitHold&) = delete;
+    ~CommitHold() { drop(); }
+    size_t held() const { return held_.load(std::memory_order_acquire); }
+    // Holds `bytes` and gives them, a larger hold staying; where the system refuses some, gives the whole room, of which it leaves other programs host_reserve.
+    size_t hold(size_t bytes) {
+#if defined(_WIN32)
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (bytes <= held()) return held();
+        shrink(0);
+        bytes = whole(bytes);
+        base_ = (char*)VirtualAlloc(nullptr, bytes, MEM_RESERVE, PAGE_READWRITE);
+        const auto left = [] { return commit_room().value_or(0); };
+        const auto take = [&](size_t at, size_t n) { return VirtualAlloc(base_ + at, n, MEM_COMMIT, PAGE_READWRITE) != nullptr; };
+        if (base_) held_.store(take_commit(bytes, kPiece, left, take), std::memory_order_release);
+        if (held() == bytes) return bytes;
+        // Refused some: it holds the room but for what others keep of it.
+        const size_t room = held() + left(), keep = std::min(bytes, (room - host_reserve(room)) / kGrain * kGrain);
+        if (keep < held()) shrink(keep);
+        else if (base_ && keep > held() && take(held(), keep - held())) held_.store(keep, std::memory_order_release);
+        return room;
+#else
+        (void)bytes;
+        return 0;
+#endif
+    }
+    // Gives back `bytes`, which an allocation is about to take, or what is left of the hold.
+    void give(size_t bytes) {
+#if defined(_WIN32)
+        if (!held() || !bytes) return;
+        std::lock_guard<std::mutex> lock(mutex_);
+        shrink(held() - std::min(held(), whole(bytes)));
+#else
+        (void)bytes;
+#endif
+    }
+    void drop() { give(SIZE_MAX); }
+
+  private:
+#if defined(_WIN32)
+    static constexpr size_t kPiece = size_t(1) << 30, kGrain = size_t(64) << 10;
+    static size_t whole(size_t bytes) { return bytes > SIZE_MAX - kGrain ? SIZE_MAX / kGrain * kGrain : (bytes + kGrain - 1) / kGrain * kGrain; }
+    void shrink(size_t to) {
+        if (base_ && to < held()) VirtualFree(base_ + to, held() - to, MEM_DECOMMIT);
+        if (base_ && !to) VirtualFree(base_, 0, MEM_RELEASE), base_ = nullptr;
+        held_.store(to, std::memory_order_release);
+    }
+    std::mutex mutex_;
+    char* base_ = nullptr;
+#endif
+    std::atomic<size_t> held_{0};
+};
+
+// The process's one hold, which the fit takes, every device allocation takes its bytes from and the loader drops.
+inline CommitHold& commit_hold() {
+    static CommitHold hold;
+    return hold;
 }
 
 // The memory mappings the system lets a process have, Linux's vm.max_map_count, past which every mmap and mprotect that needs one more fails; SIZE_MAX where it states none.

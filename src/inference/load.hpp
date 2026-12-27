@@ -545,6 +545,10 @@ inline std::unique_ptr<LoadedModel> load_weights(std::unique_ptr<LoadedModel> lo
                                                 const ModelOptions& options, const LoadReport& report, LoadMode mode, bool directory,
                                                 const std::vector<uint32_t>* prompt = nullptr) {
     gguf::GGUFModel& file = loaded->file;
+    // What the fit holds of the system's commit goes back however the load ends.
+    struct CommitDrop {
+        ~CommitDrop() { core::commit_hold().drop(); }
+    } commit_drop;
     loaded->times.mode = mode;
     std::vector<size_t> every(file.tensors.size());
     for (size_t i = 0; i < every.size(); ++i) every[i] = i;
@@ -676,6 +680,7 @@ inline std::unique_ptr<LoadedModel> load_weights(std::unique_ptr<LoadedModel> lo
     if (!lookups.empty() || adds_host_for_experts(backends, request)) {
         if (report) report({"fit"});
         placement = plan_placement(weights, backends, request, options, lookups, experts_from_file);
+        keep_device_commit(*placement);
     }
     const bool cached_experts = placement && placement->expert_cache;
     // A table read from its file reads through its own reader, so the payload is mapped only for weights a host reads in place; the table never joins the stream or the warming.
@@ -823,6 +828,7 @@ inline std::unique_ptr<LoadedModel> load_weights(std::unique_ptr<LoadedModel> lo
     loaded->dtype = std::move(placed.dtype);
     loaded->checkpoint_kv_tokens = placed.checkpoint_kv_tokens;
     loaded->kv_kept_context = placed.kv_kept_context;
+    if (!placed.commit_note.empty()) core::note("%s", placed.commit_note.c_str());
     loaded->model = std::move(placed.model);
     // The prompt's lookup rows are read beside the weights, so none of its passes waits for them (docs/src/inference-load.md).
     if (prompt && from_file) loaded->model->prefetch_lookups(prompt->data(), loaded->model->lookups_ahead(prompt->size()));

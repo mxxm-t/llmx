@@ -754,7 +754,7 @@ public:
         bool waited = false;      // it joined a read under way, which stays set once `await` ends the joining, so the ring does not count it as served from memory
         const ExpertShape* back_shape = nullptr;  // where that frame's layer lays an expert's stacks, the tier's own, which stands as no layer is added past the load
     };
-    // A pull's entry word with this bit names the slot of the same pool the expert comes from, so it reads neither a frame nor a file (kernels/f32.gpu, kExpertInSlot).
+    // A pull's entry word with this bit names the slot of the same pool the expert comes from, so it reads neither a frame nor a file (kernels/f32_expert_ring.h, kExpertInSlot).
     static constexpr uint32_t kInSlot = 0x40000000u;
     // The reader's call for a wave of `n` pulls of `layer`: moves the layer's record of its slots, counts each pull and gives each its Use, every frame held until done.
     // docs/src/backends-expert_tier.md, A wave's pulls, gives the pairs, and the wave's fields.

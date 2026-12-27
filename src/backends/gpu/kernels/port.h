@@ -68,7 +68,7 @@
 #endif
 // The launch bounds of the dense int8 tiles, which HIP leaves at the block size so gfx9 keeps its code.
 #define LLMX_TILE8_BOUNDS(blocks) __launch_bounds__(kThreads)
-// The launch bounds of a block of `threads` held to `blocks` an SM, which HIP leaves at the block size (kernels/f32.gpu, LLMX_COLS).
+// The launch bounds of a block of `threads` held to `blocks` an SM, which HIP leaves at the block size (kernels/f32_exact_rows.h, LLMX_COLS).
 #define LLMX_BLOCK_BOUNDS(threads, blocks) __launch_bounds__(threads)
 // A block of `threads` held to the registers that keep `waves` waves a SIMD, 256 / waves on gfx9 (docs/src/backends-gpu.md).
 #define LLMX_WAVES_BOUNDS(threads, waves) __launch_bounds__(threads) LLMX_WAVES(waves)

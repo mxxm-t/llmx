@@ -2441,7 +2441,7 @@ inline void gated_drop(Backend& timed, Backend& other, const std::function<void(
     for (uint32_t r = 0; r < rounds; ++r) require(got[r] == 0x5a5a0000u + r, "a word written into host-visible memory during a timing backend's open flushes lands: round " + std::to_string(r));
 }
 
-// NVFP4 under its tensor's F32 scales at MiniMax-M3.1-Flash's expert width: the F32 class on the exact family (kernels/f32.gpu, ExactNVFP4), the f16 and int8 classes on the twins, one factor a projection.
+// NVFP4 under its tensor's F32 scales at MiniMax-M3.1-Flash's expert width: the F32 class on the exact family (kernels/f32_fp8_rows.h, ExactNVFP4), the f16 and int8 classes on the twins, one factor a projection.
 // Embeddings are the CPU's rows bit for bit, F32 products the F32 product of those rows bit for bit, twin products within twin_close's bound, and a routed entry its expert's one-row product in its class.
 inline void nvfp4_scales(Backend& g, Backend& c, const Launches& launches, const Require& require) {
     const uint32_t T = quant::GGML_TYPE_NVFP4;
@@ -2557,7 +2557,7 @@ inline void nvfp4_scales(Backend& g, Backend& c, const Launches& launches, const
     require(routed_twin, "the NVFP4 checks ran a routed twin build");
 }
 
-// F8_E4M3 under its scale grid through the exact family (kernels/f32.gpu, ExactF8) at row shifts 0 and 7, against the CPU embedding and the F32 product of its rows (docs/TESTS.md).
+// F8_E4M3 under its scale grid through the exact family (kernels/f32_fp8_rows.h, ExactF8) at row shifts 0 and 7, against the CPU embedding and the F32 product of its rows (docs/TESTS.md).
 // builds says whether the module has F8_E4M3's column builds, which CUDA's alone has.
 inline void fp8_grids(Backend& g, Backend& c, const DeviceProfile& profile, bool builds, const Launches& launches, const Require& require) {
     const uint32_t T = quant::GGML_TYPE_F8_E4M3;

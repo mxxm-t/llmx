@@ -58,7 +58,7 @@ constexpr size_t kBlockTokens = 64;        // tokens a KV block holds
 static_assert(kBlockTokens % 32 == 0, "a prompt tile reads one KV block");
 constexpr size_t kRawIndexRows = 16, kRawIndexThreads = 256;   // llmx_raw_index_scores' rows a block and its threads (kernels/f32.gpu)
 constexpr size_t kIndexTileRows = 16, kIndexTilePositions = 32, kIndexTileThreads = 128, kIndexTileFixed = 16 * 32 * 4;   // llmx_indexer_scores_tile's tile and its static shared bytes (kernels/f32.gpu)
-// The few-row sparse pair's tile width and its heads a block, 16 at most and 2 at least: 2 heads of 16 lanes keep a block a wave of the narrowest devices (kernels/f32.gpu, LLMX_SPARSE_FEW).
+// The few-row sparse pair's tile width and its heads a block, 16 at most and 2 at least: 2 heads of 16 lanes keep a block a wave of the narrowest devices (kernels/f32_sparse_scores.h, LLMX_SPARSE_FEW).
 constexpr size_t kSparseFewWide = 16, kSparseFewMost = 16, kSparseFewLeast = 2;
 constexpr size_t kSparseFewTwoPerUnit = 3;   // one-column blocks a compute unit from which the few-row values kernel takes two columns a lane (sparse_few_two)
 constexpr size_t kEvents = 1024;           // tickets in flight before a submission waits for the oldest
@@ -1996,7 +1996,7 @@ public:
         const Args args(d, nn, cap);
         launch_writing({{d, n}}, kSoftcap, u32((n + kThreads - 1) / kThreads), 1, args);
     }
-    // The host's copies of llmx_normed_gate_mix's item and call (kernels/f32.gpu, GateStep and GateSteps), field for field.
+    // The host's copies of llmx_normed_gate_mix's item and call (kernels/f32_exact_rows.h, GateStep and GateSteps), field for field.
     struct GateStep {
         const float *h, *m, *d0, *d1;
         const unsigned char *down, *forget, *gain;
@@ -2099,7 +2099,7 @@ public:
         for (size_t i = 0; i < 2 * n; ++i) record_matrix_path(MatrixPath::f32);
         return true;
     }
-    // With norms, rows of up to 4096 values lying row after row and apart from every item's inputs take the held norm with the mix as its values, up to three items a launch whose outputs are adjacent (kernels/f32.gpu, llmx_tanh_norm_16).
+    // With norms, rows of up to 4096 values lying row after row and apart from every item's inputs take the held norm with the mix as its values, up to three items a launch whose outputs are adjacent (kernels/f32_row_ops.h, llmx_tanh_norm_16).
     // A sigmoid_lerp item runs unfused (llmx_tanh_gate_mix's lerp form, then rms_norm_rows).
     void tanh_gate_mix(std::initializer_list<GateMixItem> items, size_t rows, size_t width, size_t out_stride, size_t h_stride, size_t m_stride, RowRuns runs, float eps) override {
         if (!width || width > UINT32_MAX || out_stride < width || h_stride < width || m_stride < width) throw std::runtime_error(Api::prefix + "invalid gate mix dimensions");
@@ -2220,7 +2220,7 @@ public:
         unsigned long long h_stride, m_stride;
     };
     static_assert(sizeof(GateMix) == 48 && offsetof(GateMix, m_stride) == 40, "GateMix is the kernel's layout");
-    // The host's copy of llmx_tanh_norm_16's item (kernels/f32.gpu, GateNorm), field for field.
+    // The host's copy of llmx_tanh_norm_16's item (kernels/f32_row_ops.h, GateNorm), field for field.
     struct GateNorm {
         float* dst;
         GateMix mx;
@@ -2268,7 +2268,7 @@ public:
         kept_ = kept;
         for (unsigned i = 0; i < a.n; ++i) forget_written((const float*)written[i].first, written[i].second);
     }
-    // The host's copy of llmx_query_mix's argument (kernels/f32.gpu, QueryMixArgs), field for field.
+    // The host's copy of llmx_query_mix's argument (kernels/f32_row_ops.h, QueryMixArgs), field for field.
     struct QueryMixItem {
         float* out;
         const float* src;
@@ -2501,7 +2501,7 @@ public:
         const float* wp = f32(w);
         int dm = (int)dim, sig = gate == NormGate::sigmoid, hd = (int)heads;
         StreamTwin t = stream_twin(dst, rows, size_mul(heads, dim), runs, dim % 32 == 0);
-        // The gate before the norm takes its own kernel, so the qwen35 norm's build is unchanged (kernels/f32.gpu, llmx_gated_rms_norm_first).
+        // The gate before the norm takes its own kernel, so the qwen35 norm's build is unchanged (kernels/f32_streams.h, llmx_gated_rms_norm_first).
         if (first) {
             const Args args(d, xp, zp, wp, dm, hd, eps, t.q, t.d, t.s, t.level, t.map, t.major);
             launch_writing({{d, n}}, wave_norm(dim) ? kGatedRmsNormFirstWave : kGatedRmsNormFirst, (unsigned)size_mul(rows, heads), 1, args, 1, norm_threads(dim));
@@ -2524,7 +2524,7 @@ public:
         }
         return tab;
     }
-    // A block a (view, V head, 32 V columns), in the Vulkan shader's order (kernels/f32.gpu, llmx_gated_delta_rule).
+    // A block a (view, V head, 32 V columns), in the Vulkan shader's order (kernels/f32_streams.h, llmx_gated_delta_rule).
     void gated_delta_rule(Slice out, CSlice qkv, CSlice alpha, CSlice b, CSlice a, CSlice dt_bias, size_t layer, const StateView* views, size_t n_views,
                           float decay_floor = -std::numeric_limits<float>::infinity()) override {
         const size_t rows = check_state_views(views, n_views, layer);
@@ -2533,7 +2533,7 @@ public:
         const StateStorage& ss = *views[0].storage;
         const StateShape& sh = ss.shape();
         const size_t Hk = sh.k_heads, Hv = sh.v_heads, Dk = sh.k_dim, Dv = sh.v_dim, C = sh.channels(), R = sh.steps;
-        // Several steps a token or a decay floor take the delta product builds, which stage a token's steps as sub-tokens (kernels/f32.gpu, gated_delta_rule).
+        // Several steps a token or a decay floor take the delta product builds, which stage a token's steps as sub-tokens (kernels/f32_streams.h, gated_delta_rule).
         const bool product = R != 1 || decay_floor != -std::numeric_limits<float>::infinity();
         if (!R || !(decay_floor < std::numeric_limits<float>::infinity())) throw std::runtime_error(Api::prefix + "a delta rule of no steps or a decay floor of +inf or NaN");
         // A column's K rows sit 16 in each of eight lanes, and a block stages 128 of each q and k row.
@@ -2695,7 +2695,7 @@ public:
     bool f32_rows_exact(const WeightView& weight, size_t nin, size_t rows, RowRuns runs, Dtype dtype) const {
         return prompt_tile(*type_kernels(quant::GGML_TYPE_F32), weight, nullptr, nullptr, nin, rows, runs, dtype) == kKernels || generated_rows(rows, runs);
     }
-    // How llmx_delta_step takes alpha and beta (kernels/f32.gpu, DeltaStepArgs form): summed in-kernel in the order the base's products take, or, form 3, read from those products.
+    // How llmx_delta_step takes alpha and beta (kernels/f32_delta_step.h, DeltaStepArgs form): summed in-kernel in the order the base's products take, or, form 3, read from those products.
     // F32 rows that ask for no wide tile and the F32 class's Q8_0 rows take exact_sum, the int8 class's generated Q8_0 rows of an even block count the row kernel's half-block order, and every other type and class form 3.
     static int delta_form(const DeltaStep& d, size_t nin, size_t rows, RowRuns runs, Dtype dtype) {
         const uint32_t t = d.alpha.weight.type;
@@ -2828,7 +2828,7 @@ public:
         a.w = f32(w), a.groups = unsigned(groups), a.dim = unsigned(dim), a.split = p[0].split, a.eps = eps;
         unsigned long long no = nout;
         const Args args(no, a);
-        // At most 2 groups of up to kNormHeldSteps * 256 floats on aligned rows, every row's source on 16 bytes, take the held form, two waves a block (kernels/f32.gpu, normed_held).
+        // At most 2 groups of up to kNormHeldSteps * 256 floats on aligned rows, every row's source on 16 bytes, take the held form, two waves a block (kernels/f32_exact_rows.h, normed_held).
         const bool held = dev_.caps.subgroup_size == 64 && groups <= 2 && dim % kThreads == 0 && dim / kThreads <= kNormHeldSteps && bits % 16 == 0;
         const size_t waves = held ? 2 : kThreads / dev_.caps.subgroup_size;
         const size_t yn = size_mul(rows, nout);
@@ -3445,7 +3445,7 @@ public:
         const Args args(o, xp, rp, wp, st, tp, cc, tt, dl, hs, sl, pf, ch);
         launch(kDilatedConvSiluAdd, (unsigned)((channels + kThreads - 1) / kThreads), (unsigned)chunks, args);
     }
-    // The host's copy of llmx_conv_ring's argument (kernels/f32.gpu, ConvArgs), field for field.
+    // The host's copy of llmx_conv_ring's argument (kernels/f32_conv_ring.h, ConvArgs), field for field.
     static constexpr size_t kConvItems = 2;
     static constexpr size_t kConvRaw = (256 + 3) * 16;   // as kernels/f32.gpu
     static constexpr size_t kConvPart = 8;                 // as kernels/f32.gpu
@@ -3578,14 +3578,14 @@ public:
         }
         return conv_stored_;
     }
-    // The host's copy of llmx_conv_ring_sum's sum (kernels/f32.gpu, ConvSum).
+    // The host's copy of llmx_conv_ring_sum's sum (kernels/f32_conv_ring.h, ConvSum).
     struct ConvSum {
         const void* p;
         unsigned long long n, cap, half_at, timeout, tick;
         int members, rank;
     };
     static_assert(sizeof(ConvSum) == 56 && offsetof(ConvSum, members) == 48, "ConvSum is the kernel's layout");
-    // depthwise_conv over a ring, a block cw channels of an item (16 to kThreads by the longest view) and its lanes the view's rows (kernels/f32.gpu, llmx_conv_ring).
+    // depthwise_conv over a ring, a block cw channels of an item (16 to kThreads by the longest view) and its lanes the view's rows (kernels/f32_conv_ring.h, llmx_conv_ring).
     // With `mix`, the query mix after it runs in the launch where its blocks fit the convolution's resident grid of kThreads-channel blocks (llmx_conv_ring_mix4); true then.
     bool conv_ring(const ConvRows* items, size_t n_items, size_t layer, const StateView* views, size_t n_views, bool posts, const ConvKv* kv = nullptr, const QueryMixArgs* mix = nullptr) {
         const size_t rows = check_state_views(views, n_views, layer);
@@ -3620,7 +3620,7 @@ public:
         static_assert(kConvRaw / (kThreads / 2) > 6, "the widest staged block, kThreads / 2 channels, stages more rows than its three lags");
         args.cw = (unsigned)(kThreads / lanes);
         for (size_t i = 0; i < n_items; ++i) blocks += args.item[i].blocks = (args.item[i].C + args.cw - 1) / args.cw;
-        // A pending whole sum of the one item's input, which the blocks push and take before they read it (kernels/f32.gpu, llmx_conv_ring_sum) under conv_ring:0 where the grid is resident.
+        // A pending whole sum of the one item's input, which the blocks push and take before they read it (kernels/f32_conv_ring.h, llmx_conv_ring_sum) under conv_ring:0 where the grid is resident.
         // A collective joined for ring convolutions holds such sums whole only where that row is live on every member (GpuCollective::sum_in_place), so under --kernels generic the sum is its own launch before llmx_conv_ring.
         const size_t C = args.item[0].C;
         const gpu_plan::Call whole{{kAnyT, kAnyT, kAnyT}, longest, C, 0, n_views, gpu_plan::kWholeSum};
@@ -3722,7 +3722,7 @@ public:
                 dynamic ? (unsigned)(C / a.dyn_heads) : 1u, u32((C + kThreads - 1) / kThreads), a.act == ConvAct::silu, a.residual_from == ConvResidual::input ? 1 : given ? 2 : 0,
                 a.accumulate, a.divisor, 0};
     }
-    // The host's copy of attention_rel_sink's key operands (kernels/f32.gpu, RelKeys), field for field.
+    // The host's copy of attention_rel_sink's key operands (kernels/f32_attention_rel.h, RelKeys), field for field.
     struct RelKeys {
         const float* kn;
         const float* vn;
@@ -3733,7 +3733,7 @@ public:
         unsigned R, rows_floats, width, kd;
     };
     static_assert(sizeof(RelKeys) == 80 && offsetof(RelKeys, slot) == 40 && offsetof(RelKeys, kd) == 76, "RelKeys is the kernel's layout");
-    // The host's copy of the tile's relative form (kernels/f32.gpu, RelTile), field for field.
+    // The host's copy of the tile's relative form (kernels/f32_attention_rel.h, RelTile), field for field.
     struct RelTile {
         RelKeys a;
         const float* rel;
@@ -3749,7 +3749,7 @@ public:
         if (parts <= 1) return SIZE_MAX;
         return std::max<size_t>(1, std::min(kDeltaCounters / heads, kRelScratchBytes / attention_parts_bytes(1, heads, parts, D)));
     }
-    // A block a (row, query head) for the scores and values, then a launch storing the new [k|v] rows (kernels/f32.gpu, llmx_attention_rel_sink and llmx_rel_sink_store).
+    // A block a (row, query head) for the scores and values, then a launch storing the new [k|v] rows (kernels/f32_rel_sink.h, llmx_attention_rel_sink and llmx_rel_sink_store).
     // Without tile rows the row kernel also gates its output and writes the gated output's twin, and stores the new rows itself where no block reads a slot it writes.
     void attention_rel_sink(Slice out, Slice q, CSlice k_new, CSlice v_new, Slice rel, CSlice table, CSlice sink, size_t heads, size_t kv_heads, size_t D, size_t R,
                             size_t extent, size_t window, float scale, size_t layer, const StateView* rings, const KVView* pool, size_t n_views, size_t ring_offset,
@@ -3941,7 +3941,7 @@ public:
         else
             launch(r, kHcExpand, blocks, 1, args);
     }
-    // qdq and pack are one kernel, a lane a value (kernels/f32.gpu, llmx_model_format_qdq), writing values in place or each row's packed blocks to `out`.
+    // qdq and pack are one kernel, a lane a value (kernels/f32_model_formats.h, llmx_model_format_qdq), writing values in place or each row's packed blocks to `out`.
     void model_format(float* out, size_t stride, CSlice x, size_t count, size_t dim, ModelFormat format) {
         const size_t block = format_block_values(format);
         float* p = const_cast<float*>(f32(x));
@@ -3958,7 +3958,7 @@ public:
     void model_format_pack(Slice out, size_t stride, CSlice x, size_t rows, size_t dim, ModelFormat format) override {
         if (op_checks::model_format_pack(refusals(), out, stride, x, rows, dim, format)) model_format(f32(out), stride, x, rows * dim, dim, format);
     }
-    // topk_rows and candidate_blocks are one kernel, a row a block (kernels/f32.gpu, llmx_topk_rows).
+    // topk_rows and candidate_blocks are one kernel, a row a block (kernels/f32_indexer.h, llmx_topk_rows).
     void topk_rows(Slice ids, CSlice scores, CSlice lens, size_t rows, size_t n, size_t k, uint32_t offset) override {
         if (!op_checks::topk_rows(refusals(), ids, scores, lens, rows, n, k, offset)) return;
         topk_select(ids, scores, lens, rows, n, k, k, offset, 0, 1, n);
@@ -4175,7 +4175,7 @@ public:
         const Args args(o, qp, aux, tab, wp, bp, nn, h, d, w_scale, tokens, bt, bf, rf, width, bk, bs, kf, kws, per, sp);
         launch(kIndexerScores, u32((n + per - 1) / per), (unsigned)rows, args);
     }
-    // indexer_scores' raw form over the token rows of the layer's auxiliary plane, kRawIndexRows rows by 4 heads and one block a block (kernels/f32.gpu, llmx_raw_index_scores).
+    // indexer_scores' raw form over the token rows of the layer's auxiliary plane, kRawIndexRows rows by 4 heads and one block a block (kernels/f32_indexer.h, llmx_raw_index_scores).
     void raw_index_scores(Slice out, CSlice q, size_t layer, const KVView* views, size_t n_views, size_t heads, size_t dim, size_t n, size_t block_size) {
         if (!heads || !dim || !block_size || n >= UINT32_MAX || size_mul(n, block_size) >= UINT32_MAX) throw std::runtime_error(Api::prefix + "invalid index score dimensions");
         if (!views && n_views) throw std::runtime_error(Api::prefix + "raw index scores without views");
@@ -4253,7 +4253,7 @@ public:
         launch_writing({{d, n}}, build, (unsigned)((n + kThreads - 1) / kThreads), 1, args);
         keep(t, d, n);
     }
-    // A row a block of 64, its reductions in one tree of 64 pairs (kernels/f32.gpu, llmx_moe_route), or a wave a row where kRouteKeyRows takes the call.
+    // A row a block of 64, its reductions in one tree of 64 pairs (kernels/f32_moe_route.h, llmx_moe_route), or a wave a row where kRouteKeyRows takes the call.
     void route_experts(CSlice scores, size_t rows, size_t n_expert, size_t k, const RouteRule& rule, Slice ids, Slice weights) override {
         if (!k || k > n_expert || k > 256 || n_expert > 1024) throw std::runtime_error(Api::prefix + "routing takes 1 to 256 of at most 1024 experts");
         if (rule.score != RouteRule::Score::softmax && !std::isfinite(rule.scale)) throw std::runtime_error(Api::prefix + "a routing scale that is not finite");
@@ -4265,7 +4265,7 @@ public:
         float* w = f32(weights);
         unsigned ne = (unsigned)n_expert, kk = (unsigned)k;
         int norm = rule.normalize;
-        // The sqrt_softplus and sigmoid rules take a wave a row in the CPU's order, a logit-space bias its own build (kernels/f32.gpu, LLMX_ROUTE_BIASED).
+        // The sqrt_softplus and sigmoid rules take a wave a row in the CPU's order, a logit-space bias its own build (kernels/f32_route_step.h, LLMX_ROUTE_BIASED).
         if (rule.score != RouteRule::Score::softmax) {
             const int sig = rule.score == RouteRule::Score::sigmoid;
             if (rule.logit_bias && (!sig || !rule.bias.buffer)) throw std::runtime_error(Api::prefix + "a logit-space selection bias needs the sigmoid rule and a bias");
@@ -4293,7 +4293,7 @@ public:
         span(*X.buffer, X.offset * sizeof(float), size_mul(size_mul(nrows, nin), sizeof(float)));
         routed_runs(projections.begin(), projections.size(), X, nin, nrows, routing, false, runs, dtype);
     }
-    // The slots' products land in scratch, then each row's weighted sum in slot order joins Y (kernels/f32.gpu, llmx_moe_combine).
+    // The slots' products land in scratch, then each row's weighted sum in slot order joins Y (kernels/f32_moe_route.h, llmx_moe_combine).
     void matmul_experts_add(WeightView weight, CSlice X, Slice Y, size_t nin, size_t nout, size_t nrows, const Routing& routing, RowRuns runs, Dtype dtype,
                             const Buffer* from) override {
         const size_t entries = size_mul(nrows, routing.k);
@@ -4532,7 +4532,7 @@ public:
         const Args args(qp, qs, nh, qw, kp, vp, nkv, kw, hf, eps, c, sn, p, kc, vc, bp, sp, bt, kh, vh);
         launch(took(rule), kNormRopeKv, (unsigned)rows, (unsigned)(n_head + n_head_kv), args);
     }
-    // Partial norm-rope on strided Q, dense K (with KV write and device-side auxiliary copy), and optional indexer Q heads in one launch under rope_kv_aux:0 (kernels/f32.gpu, llmx_norm_rope_kv_aux).
+    // Partial norm-rope on strided Q, dense K (with KV write and device-side auxiliary copy), and optional indexer Q heads in one launch under rope_kv_aux:0 (kernels/f32_row_ops.h, llmx_norm_rope_kv_aux).
     void norm_rope_kv_aux(const NormRopeKvAux& a, size_t rows, size_t layer, const KVView* views, size_t n_views) override {
         const size_t D = a.head_dim, half = a.rope_dim / 2;
         if (!rows || !n_views || !a.n_head || !a.n_head_kv || !D || !a.rope_dim || a.rope_dim % 2 || a.rope_dim > D || a.streams.count != 1 ||
@@ -4921,7 +4921,7 @@ public:
     }
 
     // Attention over each row's selection slots through the dense bodies' sparse builds, per-row for heads 128 and 256 wide and chunked otherwise.
-    // A row's slots are its group's ids, each a power of two of positions (kernels/f32.gpu, slot_token), and its splits follow the slots alone, never the call.
+    // A row's slots are its group's ids, each a power of two of positions (kernels/f32_attention_chunk.h, slot_token), and its splits follow the slots alone, never the call.
     void sparse_attention(CSlice Q, size_t layer, const KVView* views, size_t n_views, CSlice ids, size_t id_stride, Slice out, int n_head, int n_head_kv,
                           int head_dim, size_t groups, size_t block_size, size_t dense) override {
         sparse_attend(Q, layer, views, n_views, ids, id_stride, out, n_head, n_head_kv, head_dim, groups, block_size, dense, nullptr);
@@ -5009,7 +5009,7 @@ public:
                     const Args args(q + at, o + at, kc, vc, tp, fp + lead, ep + lead, n_head, n_head_kv, bt, kh, vh, scale, nsplit, chunk, vp, idp + size_mul(lead, per), stride, shift, ng, sp + lead);
                     launch(head_dim == 256 ? kSparseVec256 : kSparseVec, (unsigned)(left * n_head * nsplit), 1, args);
                 } else {
-                    // Heads of a KV head share a block, each head its one-head bits (kernels/f32.gpu, sparse_vec_grouped), where the groups fill the compute units, as the Vulkan backend chooses.
+                    // Heads of a KV head share a block, each head its one-head bits (kernels/f32_attention_vec.h, sparse_vec_grouped), where the groups fill the compute units, as the Vulkan backend chooses.
                     // sparse_vec's rows take the heads a block that fill the units (cols) and, for 256-wide heads whose split holds at most a block's slots, the profile's phased builds (kFills), a thread a slot with the same bits.
                     const size_t units = size_t(dev_.caps.compute_units), heads = left * size_t(n_head);
                     const auto fills = [&](int g, size_t per_unit) { return ratio % g == 0 && heads / size_t(g) * size_t(nsplit) >= per_unit * units; };
@@ -5362,7 +5362,7 @@ public:
                        Args(pool, (unsigned*)f32(c.state) + c.lend_at(), u32(c.n_expert), u32(lw), u32(c.pool_from() + c.owner_at()), d.stays() ? u32(d.need_at()) : 0u,
                             u32(c.pool_from() + c.age_at()), u32(c.pool_from() + c.picks_at()), c.tag));
     }
-    // A frame locked for every device at the host's own address, so one base and a frame's number reach every frame (kernels/f32.gpu, ExpertStacks).
+    // A frame locked for every device at the host's own address, so one base and a frame's number reach every frame (kernels/f32_expert_ring.h, ExpertStacks).
     // The handle's drop waits for no stream, so the tier's pins alone keep a frame until no pull or copy may touch it.
     std::shared_ptr<void> pin_frame(void* memory, size_t bytes) override {
         if constexpr (!kPins<Api>) return nullptr;
@@ -6392,7 +6392,7 @@ private:
         const Args args(o, s, l, nn, st, pk, of, md, bs, it, (const unsigned*)nullptr, 0u);
         launch(kTopkRows, u32(rows), 1, args);
     }
-    // The pooled rows a call's rows read (kernels/f32.gpu, pooled_at): for each row the offset of its view's block ids in the table and its position plus one, then the ids.
+    // The pooled rows a call's rows read (kernels/f32_indexer.h, pooled_at): for each row the offset of its view's block ids in the table and its position plus one, then the ids.
     struct PooledTable {
         const float* aux = nullptr;
         const unsigned* rows = nullptr;
@@ -6430,7 +6430,7 @@ private:
         t.block_floats = s.auxiliary_block_bytes(layer) / sizeof(float);
         return t;
     }
-    // The groups every view's rows complete, pooled into their rows of the auxiliary blocks in one launch, a block a group (kernels/f32.gpu, llmx_kv_index_pool).
+    // The groups every view's rows complete, pooled into their rows of the auxiliary blocks in one launch, a block a group (kernels/f32_kv_index.h, llmx_kv_index_pool).
     void pool_views(const IndexCall& c, const KVView* views, size_t n_views, const IndexArgs& index) {
         std::vector<unsigned> table;   // a view: the launch's groups up to its end, its first block, its first group's position row, its first group and its first held position
         size_t total = 0;
@@ -6801,10 +6801,10 @@ private:
             const Proj one[1] = {{w, y, nout}};
             exact_columns(kinds, cols, one, 1, x, nin, nbatch, add, &weight);
         } else if (nbatch > 1) {
-            // Several rows take the blocked build, each output the bits of its one-row product (kernels/f32.gpu, exact_rows).
+            // Several rows take the blocked build, each output the bits of its one-row product (kernels/f32_exact_rows.h, exact_rows).
             rows_launch(kinds, weight, w, x, y, ni, no, nbatch, add);
         } else {
-            // One row takes a wave an output (kernels/f32.gpu, exact_wave).
+            // One row takes a wave an output (kernels/f32_exact_rows.h, exact_wave).
             Args args(w, x, y, ni, no, add);
             put_scales(args, kinds, weight);
             const size_t waves = kThreads / dev_.caps.subgroup_size;
@@ -7039,7 +7039,7 @@ private:
             launch_writing(took(r), {{proj[i].y, size_mul(no, rows)}}, kernel_of(r), (unsigned)((w16 + per - 1) / per), 1, Args(proj[i].w, xs, proj[i].y, ni, no, nr, add), 1, kBF16PipeThreads);
         }
     }
-    // The host's copy of the grouped one-row F32 product's call (kernels/f32.gpu, ExactGroup), field for field.
+    // The host's copy of the grouped one-row F32 product's call (kernels/f32_exact_rows.h, ExactGroup), field for field.
     struct ExactGroup {
         const uint8_t* w[6];
         float* y[6];
@@ -7047,7 +7047,7 @@ private:
         unsigned long long nout[6];
     };
     static_assert(sizeof(ExactGroup) == 192 && offsetof(ExactGroup, x) == 96 && offsetof(ExactGroup, nout) == 144, "ExactGroup is the kernel's layout");
-    // The host's copy of the normed products' items (kernels/f32.gpu, NormItems), field for field, and the widest row its shared memory holds.
+    // The host's copy of the normed products' items (kernels/f32_exact_rows.h, NormItems), field for field, and the widest row its shared memory holds.
     struct NormItems {
         const unsigned char* W[3];
         float* Y[3];
@@ -7076,7 +7076,7 @@ private:
     };
     static_assert(sizeof(TileCall) == 280 && offsetof(TileCall, nin) == 176 && offsetof(TileCall, ranged) == 204 && offsetof(TileCall, partials) == 208 && offsetof(TileCall, xblock) == 220 && offsetof(TileCall, xs) == 224 && offsetof(TileCall, f) == 232,
                   "TileCall is the kernel's layout");
-    // The host's copy of a column call (kernels/f32.gpu, ColsCall), field for field.
+    // The host's copy of a column call (kernels/f32_exact_rows.h, ColsCall), field for field.
     struct ColsCall {
         const uint8_t* w[3];
         float* y[3];
@@ -7092,14 +7092,14 @@ private:
         unsigned pad;
     };
     static_assert(sizeof(GroupBF16Call) == 176 && offsetof(GroupBF16Call, nout) == 96 && offsetof(GroupBF16Call, start) == 144, "GroupBF16Call is the kernel's layout");
-    // The column builds' shapes (kernels/f32.gpu, LLMX_COLS), the few-row build's then the many-row build's: outputs and rows a wave, waves a block, and the most powers of two of waves that split a block's rows; wave32's, then wave64's.
+    // The column builds' shapes (kernels/f32_exact_rows.h, LLMX_COLS), the few-row build's then the many-row build's: outputs and rows a wave, waves a block, and the most powers of two of waves that split a block's rows; wave32's, then wave64's.
     struct ColsShape {
         unsigned outputs, rows, waves, split;
     };
     static constexpr ColsShape kColsShapes[2][2] = {{{2, 2, 4, 2}, {4, 2, 8, 3}}, {{2, 4, 4, 2}, {1, 8, 4, 2}}};
-    // A grid type's builds (kernels/f32.gpu, f8_cols), which CUDA alone has: every wave of a block takes outputs, and the rows past a wave's take more blocks.
+    // A grid type's builds (kernels/f32_fp8_rows.h, f8_cols), which CUDA alone has: every wave of a block takes outputs, and the rows past a wave's take more blocks.
     static constexpr ColsShape kColsGridShapes[2] = {{2, 2, 8, 0}, {1, 4, 8, 0}};
-    // Rows of X on a type's column builds for up to three projections of one input in one launch, each output the bits of its one-row product (kernels/f32.gpu, exact_cols), counted under the row that took them.
+    // Rows of X on a type's column builds for up to three projections of one input in one launch, each output the bits of its one-row product (kernels/f32_exact_rows.h, exact_cols), counted under the row that took them.
     // The few-row build takes calls up to its block's rows, the many-row build the rest; a block's waves split the rows by the fewest powers of two that hold them, the others taking more outputs.
     void exact_columns(const TypeKernels& kinds, const Ruled& rule, const Proj* proj, size_t n, const float* x, size_t nin, size_t nbatch, int add, const WeightView* scaled = nullptr) {
         const unsigned wave = dev_.caps.subgroup_size;
@@ -7264,7 +7264,7 @@ private:
         unsigned long long first, per, n_expert;
     };
     static_assert(sizeof(RoutedCall) == 184 && offsetof(RoutedCall, ids) == 152 && offsetof(RoutedCall, n_expert) == 176, "RoutedCall is the kernel's layout");
-    // The host's copy of llmx_l2_clip's argument (kernels/f32.gpu, ClipArgs), field for field.
+    // The host's copy of llmx_l2_clip's argument (kernels/f32_row_ops.h, ClipArgs), field for field.
     struct ClipItem {
         float* x;
         const float* scale;
@@ -7282,8 +7282,8 @@ private:
     // The exchange words the kernels and the reader share (ExpertRing): a half's 64-bit ticket first, so hold_wait reads it in place.
     static_assert(ExpertRing::kAlign % 2 == 0 && ExpertRing::kPairs % 2 == 0 && ExpertRing::kTicket == 0 && ExpertRing::kPulls == 2 && ExpertRing::kTag == 3 && kLandFailed == uint64_t(1) << 62,
                   "kernels/f32.gpu's llmx_expert_wave and llmx_expert_pull exchange words");
-    // The host's copies of the fused moe_step's calls (kernels/f32.gpu, MfRoute, and kernels/int16_moe_step.h, MfGateUpS and MfDown), field for field.
-    // The host's copy of llmx_delta_step's argument (kernels/f32.gpu, DeltaStepArgs), field for field.
+    // The host's copies of the fused moe_step's calls (kernels/f32_moe_step.h, MfRoute, and kernels/int16_moe_step.h, MfGateUpS and MfDown), field for field.
+    // The host's copy of llmx_delta_step's argument (kernels/f32_delta_step.h, DeltaStepArgs), field for field.
     struct DeltaStepArgs {
         float* o;
         const float* x;
@@ -7666,7 +7666,7 @@ private:
             float* y = f32(proj[p].out);
             unsigned long long no = proj[p].rows;
             RoutedExact r{ids, 0, per, routing.n_expert, stride};
-            // An entry's outputs a wave each, as the one-row product takes them (kernels/f32.gpu, exact_wave).
+            // An entry's outputs a wave each, as the one-row product takes them (kernels/f32_exact_rows.h, exact_wave).
             const size_t per = kThreads / dev_.caps.subgroup_size * kinds.outputs;
             for (; r.first < entries; r.first += kGridY) {
                 Args args(w, x, y, ni, no, r);
@@ -8228,7 +8228,7 @@ private:
         default: return k;
         }
     }
-    // A row's mHC coefficients where pre is given and its collapse and norm with pre_in into dst where dst is given, in one launch whose roles run side by side (kernels/f32.gpu, llmx_hc_coeffs_collapse).
+    // A row's mHC coefficients where pre is given and its collapse and norm with pre_in into dst where dst is given, in one launch whose roles run side by side (kernels/f32_hc.h, llmx_hc_coeffs_collapse).
     void hc_launch(const Slice* pre, Slice post, Slice comb, CSlice mixes, CSlice stream, CSlice scale, CSlice base, float hc_eps, size_t iters, const Slice* dst, CSlice pre_in,
                    CSlice w, size_t rows, size_t hc, size_t dim, float eps, HcWeights weights = HcWeights::per_row) {
         if (pre && hc > 16) throw std::runtime_error(Api::prefix + "invalid mHC coefficient dimensions or epsilon");
@@ -8481,7 +8481,7 @@ private:
         if (sums && tiles && flat) return 0;
         return (dtype == Dtype::int8 ? 2 : 1) | (sums && !flat ? 4 : 0);
     }
-    // A striped sum's kernel (kernels/f32.gpu, group_sum_norm) under `rule`, its twin at `level` (sum_norm_twin) appended to `args` and kept as the sole whole copy of dst's rows; a gather writes neither and names no row.
+    // A striped sum's kernel (kernels/f32_group.h, group_sum_norm) under `rule`, its twin at `level` (sum_norm_twin) appended to `args` and kept as the sole whole copy of dst's rows; a gather writes neither and names no row.
     void group_sum_norm(unsigned blocks, Args args, Slice dst, size_t rows, size_t width, RowRuns runs, int level, const Ruled& rule) {
         forget_twins();
         const size_t n = size_mul(rows, width);
@@ -8556,12 +8556,12 @@ private:
         push_.reset();
         return true;
     }
-    // A fast collective's staging armed at join (kernels/f32.gpu, llmx_group_arm).
+    // A fast collective's staging armed at join (kernels/f32_group.h, llmx_group_arm).
     void group_arm(void* stage, size_t words) {
         const unsigned long long w = words;
         issue(kernels_[kGroupArm], (unsigned)std::min<size_t>(1024, (words + kThreads - 1) / kThreads), 1, 1, kThreads, Args(stage, w), "llmx_group_arm");
     }
-    // The probe's check of this device's add against sanitized operands, np * np threads in one block (kernels/f32.gpu, llmx_group_add_check).
+    // The probe's check of this device's add against sanitized operands, np * np threads in one block (kernels/f32_group.h, llmx_group_add_check).
     void group_add_check(const Buffer& patterns, int np, Buffer& differ) {
         issue(kernels_[kGroupAddCheck], 1, 1, 1, (unsigned)(np * np), Args(f32(CSlice{&patterns, 0}), np, f32(Slice{&differ, 0})), "llmx_group_add_check");
     }
@@ -8767,7 +8767,7 @@ private:
     unsigned* conv_mix_bar() { return step_counter() + 15; }
     int step_up_per_cu_[3][(kMoeStepDownQ8 - kMoeStepUpQ4K) / 2 + (kMoeStepDownQ4K16 - kMoeStepUpQ4K16) / 2] = {{-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1}, {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1}, {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1}};   // the wide gate+up builds' resident workgroups a compute unit, by chain count and one-chain lean build, found at their first step
     int reduce_per_cu_ = -1;   // the tile reduce's resident workgroups a compute unit, found at its first launch, which caps its grid
-    BufferPtr moe_tab_;   // a grouped routed call's groups and entries (kernels/f32.gpu, llmx_moe_group)
+    BufferPtr moe_tab_;   // a grouped routed call's groups and entries (kernels/f32_moe_route.h, llmx_moe_group)
     int want_twin_ = 0;   // the class of the last twin a product read, 1 block-int16 and 2 block-int8, which producers write; 0 before any
     bool want_sums_ = true;   // whether the last product with prompt tiles read the half sums (TwinKernels::tile_sums), which producers then write
     BufferPtr staged_;   // a product bound for host memory, formed here first

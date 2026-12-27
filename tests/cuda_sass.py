@@ -89,7 +89,7 @@ BF16_PIPE_KERNELS = {"llmx_bf16_tile_bf16": ("LDGSTS", "LDSM", "HMMA"), "llmx_bf
 # Measured 26.7, 29.2 and 38.3 at 64 rows and 22.5, 23.3 and 33.2 in the square build over the fold's floors of about 18.5, 18.5 and 28.5, so a fold or staging regrowth fails; a ceiling drops with each trim.
 TALL_LOOP = {"llmx_q4_k_tile8_tall": 28, "llmx_q5_k_tile8_tall": 31, "llmx_q6_k_tile8_tall": 40, "llmx_q4_k_tile8_square": 24, "llmx_q5_k_tile8_square": 25, "llmx_q6_k_tile8_square": 35}
 
-# The kernels that call the math library's erfcf (kernels/f32.gpu, gelu_erf).
+# The kernels that call the math library's erfcf (kernels/f32_row_ops.h, gelu_erf).
 ERFC_KERNELS = ("llmx_gelu", "llmx_expert_hidden")
 # The tensor-group kernels, whose 16-byte stores (store_vector in kernels/port.h, a float4 to the output) nvcc split into four word stores from a plain store where one value goes to several places.
 GROUP_KERNELS = ("llmx_group_sum", "llmx_group_push", "llmx_group_take", "llmx_group_shares", "llmx_group_chain")

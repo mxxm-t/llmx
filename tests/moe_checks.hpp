@@ -44,7 +44,7 @@ struct Moe {
     void exact_close(const std::vector<float>& got, const DoubleSums& d, const std::string& what) const { require(twin_checks::exact_close(got, d), what); }
     bool quarter_form(uint32_t type, size_t nin, bool int8) const { return twin_checks::quarter_form(type, nin, wave, int8); }
 
-    // Routing on the host in the kernel's order (kernels/f32.gpu, llmx_moe_route): lane t of 64 takes experts t, t + 64, ..., the softmax's sum by the 64-pair tree, then k picks, ties to the lowest id.
+    // Routing on the host in the kernel's order (kernels/f32_moe_route.h, llmx_moe_route): lane t of 64 takes experts t, t + 64, ..., the softmax's sum by the 64-pair tree, then k picks, ties to the lowest id.
     // Its expf is the host's, so its weights may differ from the device's in the last bits.
     void route_host(const float* s, size_t n_expert, size_t k, bool normalize, uint32_t* ids, float* weights) {
         constexpr size_t L = 64;

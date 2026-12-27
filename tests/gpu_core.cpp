@@ -864,7 +864,7 @@ struct FakeApi {
 };
 
 
-// A group sum's arguments as GpuCollective::launch packs them (kernels/f32.gpu, llmx_group_sum).
+// A group sum's arguments as GpuCollective::launch packs them (kernels/f32_group.h, llmx_group_sum).
 struct SumArgs {
     const GroupPeers* peers = nullptr;
     unsigned long long n = 0, cap = 0, timeout = 0, tick = 0;

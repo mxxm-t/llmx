@@ -67,7 +67,7 @@ constexpr double kCapSpan = 8;   // how many times the best pick's time a kernel
 constexpr GpuSumForm kTimedForms[] = {GpuSumForm::one_shot, GpuSumForm::chain, GpuSumForm::wrap, GpuSumForm::shares, GpuSumForm::draws, GpuSumForm::copies, GpuSumForm::pulls};
 // Copies send a share in at most kCopyChunks chunks, by default one a kCopyChunkFloats, 4 MB a copy, so a chunk's issue and count cost little beside its transfer (docs/src/backends-gpu.md, the collective).
 constexpr size_t kCopyChunks = 16, kCopyChunkFloats = 1048576;
-constexpr size_t kCopyWords = 8;   // a member's words for copies, a cache line: rows sent, totals sent, abort (kernels/f32.gpu, llmx_group_copies)
+constexpr size_t kCopyWords = 8;   // a member's words for copies, a cache line: rows sent, totals sent, abort (kernels/f32_group.h, llmx_group_copies)
 // The most blocks a lane's sum beside a member's work takes, twice that where it adds to the residual at four or more members, and the fewest rows of a lane worth sending beside.
 // More blocks slow the part computing beside it more than they speed the sum (docs/TENSOR-SPLIT.md, section 4.3).
 constexpr size_t kBesideBlocks = 4, kBesideRows = 128;
@@ -300,7 +300,7 @@ public:
         summed(own, n, true, mixes ? Fold::entry : convs ? Fold::whole : Fold::none);
     }
 
-    // The striped sum (kernels/f32.gpu, group_sum_norm) under group_sum:0 over peer writes into device staging, from the device's crossover rows at two or four members, on rows of whole kThreads blocks a held norm takes.
+    // The striped sum (kernels/f32_group.h, group_sum_norm) under group_sum:0 over peer writes into device staging, from the device's crossover rows at two or four members, on rows of whole kThreads blocks a held norm takes.
     // Every member's twin must be of one class and every member's plan must pick the row, so all launch or none and their records agree; the half flips as the shares' does, and a gather names no row.
     bool sum_norm(const std::vector<Slice>& residual, size_t rows, size_t width, const EntryNorm& e) override {
         const size_t W = members_.size();
@@ -896,7 +896,7 @@ private:
         if (!fast) pick = {pick.transport, GpuSumForm::one_shot};
         const GpuSumForm form = pick.form;
         const bool chained = form == GpuSumForm::chain || form == GpuSumForm::wrap;
-        // A one-shot on the member's stream whose out leaves its rows alone splits its blocks into pushers and takers, twice the blocks, where both halves fit a block a multiprocessor (kernels/f32.gpu, llmx_group_sum).
+        // A one-shot on the member's stream whose out leaves its rows alone splits its blocks into pushers and takers, twice the blocks, where both halves fit a block a multiprocessor (kernels/f32_group.h, llmx_group_sum).
         const size_t own_blocks = launched_blocks(pick, n);
         const bool split = fast && form == GpuSumForm::one_shot && !takes && !beside && 2 * own_blocks <= one_shot_blocks_ && (o + n <= own || own + n <= o);
         const size_t most = W >= 4 && !replace ? 2 * kBesideBlocks : kBesideBlocks;

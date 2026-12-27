@@ -7136,7 +7136,7 @@ void scratch_reserved(const std::string& file, int index) {
     require(file_why.empty(), file + ": " + file_why);
 }
 
-// Whether the device's f16 cache takes the 256-wide prompt tile that stages halves, which the module builds for wave64 alone (kernels/f32.gpu, llmx_attention_tile256_h); every target builds the 128-wide one.
+// Whether the device's f16 cache takes the 256-wide prompt tile that stages halves, which the module builds for wave64 alone (kernels/f32_attention_rel.h, llmx_attention_tile256_h); every target builds the 128-wide one.
 bool tile256_stages_halves(Backend& g) { return g.identity().find(" gfx9") != std::string::npos; }
 
 // The 256-wide tile an f16 cache takes: the assembly on gfx906 where the build has its module, else its twin, and the f32 staging on a 32-lane device.

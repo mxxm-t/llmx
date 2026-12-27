@@ -920,7 +920,7 @@ __device__ __forceinline__ void tile_band(unsigned& bx, unsigned& by) {
     const unsigned wg = blockIdx.x + gridDim.x * blockIdx.y, span = BAND * gridDim.y, first = wg / span * BAND, band = gridDim.x - first < BAND ? gridDim.x - first : BAND;
     bx = first + wg % span % band, by = wg % span / band;
 }
-// A routed tile call's groups (kernels/f32.gpu, llmx_moe_group): group first + blockIdx.y a tile of its expert's rows, its columns its entries.
+// A routed tile call's groups (kernels/f32_moe_route.h, llmx_moe_group): group first + blockIdx.y a tile of its expert's rows, its columns its entries.
 // The call never splits, so an entry's sums do not depend on the entries beside it.
 struct TileGroups {
     const unsigned* tab;

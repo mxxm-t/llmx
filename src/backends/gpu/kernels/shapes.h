@@ -12,7 +12,7 @@ constexpr unsigned kQuadLanes = 16, kQuadRows = 2;
 constexpr unsigned long long kQuadValues = 8192;
 // A one-column 8-bit MXFP4 row takes the quad rows at k_rows' 32-lane cluster where it has at least 16 blocks, a multiple of four, and at most kQuadValues values.
 constexpr bool quad_rows(unsigned cluster, unsigned long long blocks) { return cluster == 32 && blocks >= 16 && blocks % 4 == 0 && blocks * 32 <= kQuadValues; }
-// The widest input of an MXFP4 expert stack packed in planar fours: its pack stages four file rows in shared memory (kernels/f32.gpu, llmx_pack_mxfp4_planar4).
+// The widest input of an MXFP4 expert stack packed in planar fours: its pack stages four file rows in shared memory (kernels/f32_planar4_pack.h, llmx_pack_mxfp4_planar4).
 constexpr unsigned kPlanar4MaxIn = 4096;
 // The fused step of MXFP4 experts (kernels/int16_moe_step.h, llmx_moe_step_up_mxfp4 and _down_mxfp4): the widest h its gate and up stage, and the picks and feed-forward values its down stages, whose block leaves room for four a compute unit.
 constexpr unsigned kStepMxIn = 5120, kStepMxPicks = 6, kStepMxFf = 2304, kStepMxDownRows = 16;
@@ -25,7 +25,7 @@ constexpr unsigned kStepWalkIn = 2048, kStepWalkWaves = 4, kStepWalkDownRows = 1
 constexpr unsigned walk_passes(unsigned wave, unsigned long long nin) {
     return wave != 64 ? 0 : nin > 512 && nin <= 1024 ? 2 : nin > 1024 && nin <= 1536 ? 3 : nin > 2048 && nin <= 2560 ? 5 : 0;
 }
-// attention_rel_sink's row kernel (kernels/f32.gpu, llmx_attention_rel_sink): a block takes up to kRelGroup query heads of one kv head, and a row of n keys runs in parts of rel_part_keys(n) keys.
+// attention_rel_sink's row kernel (kernels/f32_rel_sink.h, llmx_attention_rel_sink): a block takes up to kRelGroup query heads of one kv head, and a row of n keys runs in parts of rel_part_keys(n) keys.
 // A part is kRelPartKeys keys, doubled until a row has at most kRelParts parts; the rule reads n alone, so a row's bits do not depend on its batch.
 constexpr unsigned kRelGroup = 4, kRelPartKeys = 128, kRelParts = 32;
 constexpr unsigned rel_part_keys(unsigned n) {
@@ -34,7 +34,7 @@ constexpr unsigned rel_part_keys(unsigned n) {
     return k;
 }
 constexpr unsigned rel_parts(unsigned n) { return n ? (n + rel_part_keys(n) - 1) / rel_part_keys(n) : 1; }
-// The lanes build's parts (kernels/f32.gpu, rel_lanes), a rule of n and the block's T threads alone: kRelLaneThreads by default, kRelLaneWideThreads in the _wide builds --numerics relaxed takes (docs/PRECISION.md).
+// The lanes build's parts (kernels/f32_rel_sink.h, rel_lanes), a rule of n and the block's T threads alone: kRelLaneThreads by default, kRelLaneWideThreads in the _wide builds --numerics relaxed takes (docs/PRECISION.md).
 // At 256 threads a part is kRelLaneKeys keys doubled until a row has at most 16 parts; at 512 a row splits into at most 8 parts of whole 32-key steps and at least kRelLaneKeys keys, a shorter merge in another order.
 constexpr unsigned kRelLaneThreads = 256, kRelLaneWideThreads = 512, kRelLaneKeys = 64;
 constexpr unsigned rel_lane_most(unsigned T) { return T == kRelLaneWideThreads ? 8 : 16; }
@@ -60,10 +60,10 @@ constexpr unsigned kAttentionFewShare = 14, kAttentionMidShare = 16;
 constexpr unsigned attention_tile_threads(bool halves, unsigned wave) { return halves && wave == 32 ? 128 : 256; }
 // The matrix prompt tile's query rows and threads a block (kernels/wave64.gpu, llmx_attention_tile_mma), 16 rows to a 64-lane wave.
 constexpr unsigned kAttentionMmaRows = 64, kAttentionMmaThreads = kAttentionMmaRows * 4;
-// attention_rel_sink's prompt tile (kernels/f32.gpu, attention_rel_tile_group): kRelTileRows query rows of one head a block, or with kRelTileGroup query heads a kv head, kRelGroupRows rows of each.
+// attention_rel_sink's prompt tile (kernels/f32_attention_rel.h, attention_rel_tile_group): kRelTileRows query rows of one head a block, or with kRelTileGroup query heads a kv head, kRelGroupRows rows of each.
 // Its threads are four waves so every SIMD holds one, and 16 lanes take two row slots, the heads' rows packed over them with at most one left idle.
 constexpr unsigned kRelTileGroup = 3, kRelGroupThreads = 256, kRelTileRows = kRelGroupThreads / 16 * 2, kRelGroupRows = kRelTileRows / kRelTileGroup;
-// Attention with terms (kernels/f32.gpu, attention_terms): at most kTermsParts key parts a row, each a whole number of the block's key groups and at least two of them.
+// Attention with terms (kernels/f32_attention_vec.h, attention_terms): at most kTermsParts key parts a row, each a whole number of the block's key groups and at least two of them.
 constexpr unsigned kTermsParts = 32;
 constexpr unsigned terms_keys(unsigned n, unsigned parts, unsigned groups) {
     const unsigned k = ((n + parts - 1) / parts + groups - 1) / groups * groups;

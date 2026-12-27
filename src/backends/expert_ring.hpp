@@ -95,9 +95,9 @@ public:
             if (c.net) of[turn].asks = true, of[turn].answer = double(c.net->weight);
         c.tier->tell(c.tier_layer, a.turns, of);
     }
-    static constexpr uint32_t kInFrame = 0x80000000u;  // a pull's entry word naming a frame of the host's tier, which the device reads in place (kernels/f32.gpu, kExpertInFrame)
-    static constexpr uint32_t kLanded = 0xffffffffu;   // a pull whose bytes Backend::land copies into its slot before the ticket, which the device's pull skips (kernels/f32.gpu, kExpertLanded)
-    static constexpr uint32_t kInStage = 0x20000000u;  // a pull whose expert's first bytes, as many 16-byte units as the half's staged word says, are in the half's staging buffer: beside kInFrame the frame gives the rest, alone Backend::land copies it (kernels/f32.gpu, kExpertInStage)
+    static constexpr uint32_t kInFrame = 0x80000000u;  // a pull's entry word naming a frame of the host's tier, which the device reads in place (kernels/f32_expert_ring.h, kExpertInFrame)
+    static constexpr uint32_t kLanded = 0xffffffffu;   // a pull whose bytes Backend::land copies into its slot before the ticket, which the device's pull skips (kernels/f32_expert_ring.h, kExpertLanded)
+    static constexpr uint32_t kInStage = 0x20000000u;  // a pull whose expert's first bytes, as many 16-byte units as the half's staged word says, are in the half's staging buffer: beside kInFrame the frame gives the rest, alone Backend::land copies it (kernels/f32_expert_ring.h, kExpertInStage)
     static constexpr size_t kStageWord = 8;               // the header's 64-bit word that ExpertStage's copies store
     // Within a half, after its pairs, the units of its staged pull.
     static size_t staged(size_t half) { return kPairs + 2 * half; }
@@ -267,7 +267,7 @@ public:
                         if (!s_.shape.stride[i]) continue;
                         const size_t stride = s_.shape.stride[i];
                         if (landed_[p] >> i & 1) continue;
-                        // What the stage has is left to the pull, in the pull's own chunks (kernels/f32.gpu, llmx_expert_pull), and what a queued copy issued has gone.
+                        // What the stage has is left to the pull, in the pull's own chunks (kernels/f32_expert_ring.h, llmx_expert_pull), and what a queued copy issued has gone.
                         const size_t in = s_.shape.at[i] - s_.shape.at[0];
                         size_t from = 0;
                         while (from < stride && in + std::min(from + kChunk, stride) <= have) from = std::min(from + kChunk, stride);

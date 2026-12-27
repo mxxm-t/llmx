@@ -30,8 +30,8 @@ inline size_t layout_bytes(uint8_t id, size_t nin, size_t rows) {
 
 constexpr unsigned kThreads = 256;         // the kernels' block size (kernels/f32.gpu)
 constexpr size_t kIndexIntRows = 32, kIndexIntPositions = 128, kIndexIntDim = 128, kIndexIntRowPositions = 64;   // llmx_indexer_scores_int's tile and the one dim it reads (kernels/f32.gpu)
-constexpr size_t kSparseWideRows = 8, kSparseTileWide = 128;   // the rows from which the sparse tile pair runs, and its tile width (kernels/f32.gpu, kSparseTileWide)
-constexpr size_t kSparseTileHeads32 = 32, kSparseTileWide32 = 256;   // the heads up to which the pair's 32-head build runs, and its tile width (kernels/f32.gpu, kSparseTileWide32)
+constexpr size_t kSparseWideRows = 8, kSparseTileWide = 128;   // the rows from which the sparse tile pair runs, and its tile width (kernels/f32_sparse_scores.h, kSparseTileWide)
+constexpr size_t kSparseTileHeads32 = 32, kSparseTileWide32 = 256;   // the heads up to which the pair's 32-head build runs, and its tile width (kernels/f32_sparse_scores.h, kSparseTileWide32)
 constexpr size_t kGateRank = 64, kGateCols = 144;   // kernels/f32.gpu, kGateRank and 16 groups of kGatePasses
 constexpr size_t kConvPartsFrom = 128;          // the longest view from which parts beat the staged build (docs/src/backends-gpu.md)
 // llmx_delta_step's limits: K and V heads up to kDeltaHead wide in multiples of 4, rows a view, views a launch and its (view, K head) counters.
@@ -41,10 +41,10 @@ constexpr size_t kEntryColumns = 8;   // llmx_hc_entry_rows' rows, kEntCols in k
 constexpr size_t kStepExperts = 512, kStepPicks = 10, kStepIn = 2560, kStepFf = 640;
 constexpr size_t kRouteStepExperts = gpu_plan::kRouteStepExperts;   // kernels/f32.gpu, route_step's keys of eight a lane of 64 or sixteen a lane of 32
 constexpr size_t kHcColumns = 8;   // llmx_hc_mix8's columns, hc_mix<8> in kernels/int16_hc.h: a mix of more columns launches it once per 8
-constexpr size_t kQueryMixHeld = 9 * kThreads;     // the widest row llmx_query_mix_norm holds (kernels/f32.gpu, kQueryMixSteps)
+constexpr size_t kQueryMixHeld = 9 * kThreads;     // the widest row llmx_query_mix_norm holds (kernels/f32_row_ops.h, kQueryMixSteps)
 constexpr size_t kQueryMixNormItems = 6;          // the most items it mixes
 constexpr size_t kQueryMixFew = 4;                // the most items a call's llmx_query_mix4 mixes (kernels/f32.gpu)
-constexpr size_t kQueryMixRowsItems = 5;          // the most items the row form's builds mix (kernels/f32.gpu, llmx_query_mix_rows1 to 5)
+constexpr size_t kQueryMixRowsItems = 5;          // the most items the row form's builds mix (kernels/f32_row_ops.h, llmx_query_mix_rows1 to 5)
 constexpr size_t kColumns = 16;   // the row kernel's columns (kernels/int16.gpu)
 constexpr size_t kStagedWidth = 2048, kRowsWideOut = 12;   // the width of the vector loads and the output count of the wider scalar tile (kernels/f32.gpu)
 // The rows of `rows` one scoring launch takes against `groups` groups: all of them up to kScoreBytes of scores, never fewer than a selection's 16.
@@ -456,7 +456,7 @@ constexpr gpu_plan::Row kDenseGroupRows[] = {
     {gpu_plan::Pick::column_builds, {(int)quant::GGML_TYPE_F16, kAnyT, kAnyT}, {kColsF16 + 1, kColsF16Many + 1}, 0, gpu_plan::kColumnsUpto, gpu_plan::kColumnsUpto, {2, ~0ull}, {0, (1ull << 31) - 1}},
     {gpu_plan::Pick::group_f32, {kF32T, kAnyT, kAnyT}, {kMatmulGroupF32 + 1}, 0, 0, 0, {1, kGroupRows}, {}, {}, {2, 6}},
 };
-// An exact product's rows on its type's column builds, a row a type: the few- or many-row build by the call's rows (exact_columns), from two rows up to exact_cols_upto, units below 2^31 (kernels/f32.gpu, exact_cols).
+// An exact product's rows on its type's column builds, a row a type: the few- or many-row build by the call's rows (exact_columns), from two rows up to exact_cols_upto, units below 2^31 (kernels/f32_exact_rows.h, exact_cols).
 // F8_E4M3's builds are in CUDA's module alone, and its group never takes them, as a scaled weight stays out of project_group's launch.
 constexpr gpu_plan::Row kExactColRows[] = {
     {gpu_plan::Pick::column_builds, {kF32T, kAnyT, kAnyT}, {kColsF32 + 1, kColsF32Many + 1}, 0, gpu_plan::kColumnsUpto, gpu_plan::kColumnsUpto, {2, ~0ull}, {0, (1ull << 31) - 1}},

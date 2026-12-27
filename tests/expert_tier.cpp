@@ -5287,7 +5287,7 @@ void landing_joins_part_of_a_guess(const std::filesystem::path& dir, bool flying
     require(refuse || ticket() != seq, "a wave's ticket came before its landing");
     while (!dev.idle()) dev.arrive();
     GuessRing::soon([&] { return ticket() == seq; }, "a landing's word is not its wave's ticket");
-    // The device's pull, chunk by chunk (kernels/f32.gpu, llmx_expert_pull).
+    // The device's pull, chunk by chunk (kernels/f32_expert_ring.h, llmx_expert_pull).
     const uint32_t entry = w[Ring::kPairs + 1];
     const size_t staged = size_t(w[Ring::staged(ring->half())]) * 16;
     size_t from_stage = 0;

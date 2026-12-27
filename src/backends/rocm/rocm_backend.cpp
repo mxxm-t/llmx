@@ -238,7 +238,7 @@ struct HipApi {
         std::shared_lock<std::shared_mutex> made(host_frees());
         return hip().hipExtMallocWithFlags(p, bytes, hipDeviceMallocUncached);
     }
-    // The device's HDP flush register, whose write drops the cache peers' reads of its memory pass through, so a draw slot the device rewrites reads new (kernels/f32.gpu, group_flush).
+    // The device's HDP flush register, whose write drops the cache peers' reads of its memory pass through, so a draw slot the device rewrites reads new (kernels/f32_group.h, group_flush).
     static unsigned* flush_word(const Device& d) { return d.hdp_flush; }
     static Error free(void* p) { return hip().hipFree(p); }
     // The pages Linux's driver counts a card's memory in, for every process on it; 0 on Windows, where HIP's free figure is taken as this process's own (docs/src/backends-gpu.md, Memory).

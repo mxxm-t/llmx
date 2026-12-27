@@ -145,6 +145,31 @@ The host core and kernels a GPU backend over a vendor runtime is built from ([RO
 - Contraction: every kernel compiles with `-ffp-contract=off` (`LLMX_HIP_FLAGS` in `CMakeLists.txt`; CUDA with `--fmad=false`, and the host code with the same flag as every GCC and Clang target), since whether HIP fuses `a * b + c` depends on the product's other uses after inlining, which differ between the builds of one body; the order of each kernel (op boundaries, tiles, splits and merges) follows the Vulkan design, and every multiply-add accumulation is written as `fmaf`, attention's online softmax `l`, its score dots and the merges' `L` and `A` among them, so the bits hold between ROCm's own builds and classes; across backends ROCm is held to the CPU's bound and to HF, not to Vulkan's bits.
 - `kernels/f32_attention_tile.h`: the prompt attention tile (`attention_tile`, its `load8` and `tile_values` and the `LLMX_ATTENTION_TILE` entry), a fragment `kernels/f32.gpu` includes where the tile's text stood, so its module keeps its order, and `kernels/wave64.gpu` includes again.
 - `kernels/f32_expert_expect.h`: the end net's two kernels, a fragment of `kernels/f32.gpu` too (its launches are described with the expert cache).
+- `kernels/f32.gpu` holds the rest of its kernels in fragments, each included once where its lines stood, so the module is the one a single file gives:
+  - `kernels/f32_group.h`: group sums: the pushes, takes, chains and shares between a tensor group's members, and a sum joined with the next norm.
+  - `kernels/f32_row_ops.h`: row ops: activations, norms, the rotary embedding, gathers, the query mix and the gates of a row, and the cache write.
+  - `kernels/f32_exact_rows.h`: exact products: F32, BF16 and decoded weight rows, by row, column, group and expert, the staged builds and the products behind a norm.
+  - `kernels/f32_fp8_rows.h`: NVFP4 and F8_E4M3 products and the gathers of NVFP4, F8_E4M3 and Q8_0 rows.
+  - `kernels/f32_attention_chunk.h`: attention of a row in chunks of its history, with the selected ids of a sparse row.
+  - `kernels/f32_attention_rel.h`: builds of the prompt attention tile, and the tile with relative values and a sink.
+  - `kernels/f32_attention_vec.h`: attention of generated rows, dense, windowed, sparse and with terms, and the merges of its splits.
+  - `kernels/f32_attention_gated.h`: gated attention of a generated row and the sigmoid gate of a row.
+  - `kernels/f32_streams.h`: gated norms, the delta rule and its products, and the ops over a row's streams, in one file since the kernels keep their order.
+  - `kernels/f32_conv_ring.h`: depthwise convolution over a ring of past rows, alone, in parts and behind a group sum.
+  - `kernels/f32_rel_sink.h`: attention with relative values and a sink: the scores by key part, the wave builds and the store of the new rows.
+  - `kernels/f32_moe_route.h`: expert routing: the picks and weights of a row, the weighted sum of its experts and the order of a step's entries.
+  - `kernels/f32_kv_index.h`: index over the cache (`select_kv` and `pool_kv`): the pooled keys, their scores and the blocks a row selects.
+  - `kernels/f32_argmax.h`: largest logit of a row, by slices and by parts.
+  - `kernels/f32_moe_step.h`: first launch of a fused decode moe_step: the router, the row gates, the picks and the twin of the input.
+  - `kernels/f32_hc.h`: hyper-connection kernels: the coefficients, the collapse, the expand and the fused step.
+  - `kernels/f32_model_formats.h`: storage formats of quant/model_formats.hpp: the codes, the values and the kernel that rounds or packs a row.
+  - `kernels/f32_indexer.h`: indexer of sparse attention (`compress_pool`, `indexer_scores` and `topk_rows`): the top picks of a row, the pooled keys and the scores of blocks and raw rows.
+  - `kernels/f32_sparse_scores.h`: sparse attention over kept rows: the scores and the values, by tile and for few rows.
+  - `kernels/f32_route_step.h`: biased routing rules and the fused step that routes behind a norm.
+  - `kernels/f32_delta_step.h`: linear-attention decode step in one launch, whole, split and for one row a view.
+  - `kernels/f32_expert_ring.h`: device expert cache: the waves, the keep, the pull, the seats and the lends of a step's experts.
+  - `kernels/f32_delta_product.h`: gated norm on one wave, and the causal convolution, delta product and gated norm of a few rows a view in one launch.
+  - `kernels/f32_planar4_pack.h`: pack of an MXFP4 expert stack in planar fours, in place.
 - `kernels/wave64.gpu`: the kernels gfx12 runs in 64-lane waves, compiled with `-mwavefrontsize64` for the gfx12 targets of `LLMX_ROCM_ARCHS` alone as the 64-lane module (`wave64.hipfb`, home `wave64`), which the backend loads where the build holds a code object for the device and otherwise takes the f32 module's builds: today the 128-wide halves tile `llmx_attention_tile_h`, which `f32.gpu` leaves out on gfx12 (`GPU_WAVE64_TILE` in `kernels/port.h`), its builds for calls of fewer rows, `llmx_attention_tile_h_few` and `llmx_attention_tile_h_mid`, and `llmx_attention_tile_mma`, the prompt attention tile on the matrix unit that `--numerics relaxed` takes for 128-wide heads over an f16 cache (`gpu_shape::kAttentionMmaRows`), a wave 16 query rows by 16 keys, Q and the weights as two f16 parts on sums of their own and each 16-key value sum joined by an IEEE add; a wave whose outputs hold a NaN runs its rows again, taking a score whose high part is inf or NaN as that part alone and weighing a score of -inf 0, so finite values pay one test a wave.
   `GPU_WAVE` stays 32 there, the device's wave as the host counts it, so the tile keeps the shape the host launches, 64 rows a block of 128 threads, and its sums and their order, so its bits are the 32-lane build's; its lane groups of 8 lie inside a wave either way.
   On one R9700 it took 9.9% off the tile's time at 2048 rows after 14336 (docs/DEVICE-TUNING.md, R9700 prompt attention in 64-lane waves); the gfx10 and gfx11 targets keep the 32-lane build, not measured in 64-lane waves.
@@ -790,7 +815,7 @@ What the kernels' comments leave out, file by file and in file order: their layo
 - The int8 class's Q8_0 decode kernel in the half-block order of the Vulkan decode kernel (matmul_vec_q8_one.glsl, HALF), for rows of an even block count: a wave R output rows, two lanes a block, so a wave reads warpSize / 2 blocks a step.
   The even lane takes the block's bytes [0, 18), the scale and 16 weights, the odd lane bytes [18, 34), each as aligned words realigned in registers without a branch, and the even lane hands the scale to the odd one; a branch on the alignment waited on its loads and measured slower (docs/STATUS-2026-10.md, ROCm decode products).
   Each lane scales its halves' integer dots into F32 in block order and the lanes fold by the transposed tree of wave_sums, the bits of one shuffle tree for every column whatever C and R the call takes.
-- A routed tile call's groups (kernels/f32.gpu, llmx_moe_group): group first + blockIdx.y a tile of its expert's rows, its columns its entries, entry e reading twin row e / per and writing output row e, projection p's experts stride[p] bytes apart.
+- A routed tile call's groups (kernels/f32_moe_route.h, llmx_moe_group): group first + blockIdx.y a tile of its expert's rows, its columns its entries, entry e reading twin row e / per and writing output row e, projection p's experts stride[p] bytes apart.
   The call never splits, so an entry's sums do not depend on the entries beside it.
 - Blocks of 32 staged a barrier, as the Vulkan tile stages them: four for the 8-bit twin, two for the 16-bit one, whose widened words are twice as many.
   A step loads while the previous one computes, but in the tall build over the 16-bit twin, which loads its step after the barrier: holding the next step's loads took it 124 VGPRs and after the barrier it takes 99 (docs/STATUS-2026-11.md, ROCm tall tile staging).

@@ -468,6 +468,46 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Done:** the reader keeps the error of the first wave it fails, and the fault tells a failed read, a wait that ended too early and too many picks apart; `moe::check_pool_fault` holds the first and `gpu-core` all three texts. The server writes the text to stderr and answers a client with its fixed message (`failure_json`), so the file's path stays on the host.
 - **Left:** the Vulkan wait's 2 s bound itself, the next change of issue 2880.
 
+### A picture is encoded once (2026-12-27, issue 3251, PR 3252, branch fix/picture-encode-once)
+
+- **Goal:** the same picture twice in a message, in requests together, or in a later request that shares no history is encoded once.
+- **Done:** a landed encode's rows go to every equal image of the active requests, and are kept by digest as an entry of the host tier within its limit (`Cache::keep_picture`, [SERVER](SERVER.md), Reuse of pictures); `image-cache` counts the encodes and holds each reply to a fresh model's.
+  Rows are shared and kept only once they are proved: an encode that device work lost meanwhile may have spoilt starts again, and one whose own submission failed is refused.
+- **Measured (one MI50, ROCm):** `serve` with Qwen3.5-0.8B Q4_K_M and its BF16 encoder file, new pictures of 1024x768, one request at a time, a54f67c659 against the change on it at 24f2719517, median time to the first token over 12 requests in 2 server runs of each program.
+
+| request | a54f67c659 | change |
+|---|---:|---:|
+| a picture not seen before | 460 ms | 462 ms |
+| another question about it, no shared history | 463 ms | 149 ms |
+| one picture twice in a message | 891 ms | 577 ms |
+| text alone | 11 ms | 11 ms |
+
+  The runs encoded 26 pictures in place of 50, and every reply has the same text in both programs.
+- **Vulkan (one MI50):** the suite's `server` component passes at 92e9e65518, its real-model pass skipped for want of the fixture there, and `serve` with the same files encodes 7 pictures with a host tier and 10 without, every reply the same.
+- **Cost (one MI50, Vulkan, timing lane):** landing J's 2a073e3f17 against the change on it at 92e9e65518, each with a host tier of 4 GiB and without, 48 requests of each kind a program in four rotated blocks, median time to the first token, and the median difference with its 95% range.
+
+| request | with the tier | difference | without | difference |
+|---|---:|---:|---:|---:|
+| text alone | 11.89 to 11.86 ms | +0.04 ms (-0.07 to +0.11) | 11.07 to 10.96 ms | +0.03 ms (-0.15 to +0.14) |
+| a picture not seen before | 356.97 to 356.32 ms | -0.69 ms (-1.44 to +0.32) | 356.42 to 356.54 ms | +0.02 ms (-0.42 to +0.76) |
+| another question about it | 361.13 to 188.00 ms | -172.79 ms (-173.38 to -172.36) | 356.03 to 356.60 ms | +0.76 ms (-0.01 to +1.38) |
+| one picture twice in a message | 683.14 to 509.77 ms | -172.95 ms (-173.84 to -172.63) | 671.66 to 499.05 ms | -172.55 ms (-172.92 to -172.03) |
+
+  Every reply has the same text in all 16 server runs. An earlier form kept the rows before the prompt's pass and a new picture took 3.23 ms longer with the tier; `Cache::keep_landed` keeps them after the pass has been handed out, and that cost is gone.
+- **Text alone and four requests at once (the same model, card, programs and tier, 6 rotated blocks of 8 rounds):** medians, and the difference with its 95% range.
+
+| cell | 2a073e3f17 | 92e9e65518 | difference | 2a073e3f17 against itself |
+|---|---:|---:|---:|---:|
+| prompt of 2048 tokens | 5827.6 tok/s | 5832.9 tok/s | +0.05% (-0.06 to +0.27) | +0.03% (-0.06 to +0.17) |
+| one reply of 256 tokens | 333.1 tok/s | 332.1 tok/s | -0.23% (-0.62 to +0.06) | +0.59% (+0.35 to +1.24) |
+| four texts, tokens read and written | 2362.5 tok/s | 2357.5 tok/s | +0.23% (-0.65 to +0.51) | +0.36% (-0.07 to +0.85) |
+| four about one picture, median first token | 1050.8 ms | 652.2 ms | -37.98% (-38.08 to -37.87) | -0.08% (-0.17 to +0.09) |
+| four about one picture, last first token | 1680.5 ms | 994.9 ms | -40.88% (-40.93 to -40.69) | -0.08% (-0.18 to 0.00) |
+
+- **Left:** the landing.
+  PR 2968 changes `Cache::drop_unchecked` too: the change that lands second merges both and adds a device failure between an encode's first piece and its landing to `image-cache`.
+- **Gotchas:** one image encodes at a time, so no batch changes a picture's bits. The rows are heap memory, not slabs, so `slab_cap` takes them off what the slabs may use.
+
 ### Wrong bytes in an expert slot (2026-12-26, branch fix/slot-check-origin on main f4275474b, issues 2286 and 2498)
 
 - **Goal:** find why a slot once held 224 bytes that are not its expert's, and repair it.

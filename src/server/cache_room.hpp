@@ -24,21 +24,22 @@ namespace server {
 // A fresh slab is zero-filled as it is taken, which a read from disk otherwise spends on this thread before it starts (docs/STATUS.md); the model counts the fresh ones device by device (Model::host_fresh), and this runs under the lock.
 inline bool Cache::grow_host() {
     const size_t slab = infer::Model::host_slab_bytes(), alive = model_.host_allocated(), in_use = host_held_ - host_tails_ + parked_held();
-    if (alive + slab > host_cap_ || in_use > alive) return false;
+    const size_t cap = slab_cap(host_tails_);
+    if (alive + slab > cap || in_use > alive) return false;
     const size_t bt = model_.kv_block_tokens(), limit = token_limit();
     std::vector<infer::HostHistory> probes;
     try {
         // The round's fresh slabs are those the pool admits as growth nothing waits for, and each copy is asked for by the slabs it would itself take anew, the shortest copy's included.
         size_t fresh = kHostGrow;
         while (fresh && !model_.host_admits(fresh * slab, true)) --fresh;
-        for (size_t room = host_cap_ - in_use; room && (fresh || probes.empty());) {
+        for (size_t room = cap - std::min(cap, in_use); room && (fresh || probes.empty());) {
             const size_t n = grow_tokens(room, fresh, bt, limit, probes.empty(), [&](size_t t) { return model_.host_bytes(t); }, [&](size_t t) { return model_.host_fresh(t); });
             const size_t anew = n ? model_.host_fresh(n) : 0;
             if (!n || (anew && !model_.host_admits(anew * slab, true))) break;
             fresh -= std::min(fresh, anew);
             probes.emplace_back();
             std::vector<size_t> deferred;
-            model_.alloc_host(n, probes.back(), host_cap_ + parked_held(), true, 0, true, defer_ ? &deferred : nullptr, defer_ ? &defer_ : nullptr);
+            model_.alloc_host(n, probes.back(), cap + parked_held(), true, 0, true, defer_ ? &deferred : nullptr, defer_ ? &defer_ : nullptr);
             if (defer_) model_.grow_slabs(probes.back(), deferred, [this](infer::Model::StageItem it) { growth_.push_back(std::move(it)); });
             for (const size_t k : deferred) growth_slabs_ += k;
             room -= std::min(room, probes.back().held);
@@ -331,37 +332,64 @@ inline std::vector<size_t> Cache::ranked() const {
 
 // Host tier victims ranked below `above`, least worth first and writes in flight last, skipping pinned entries (admitting, promoting, read sources or waiting matches).
 // With `outranked`, whether an entry was passed over for ranking at or above `above`.
-inline std::vector<std::pair<bool, uint64_t>> Cache::host_victims(const Rank& above, bool* outranked) const {
-    std::vector<std::pair<std::pair<bool, Rank>, std::pair<bool, uint64_t>>> keys;
-    const auto add = [&](bool bound, uint64_t id, const Rank& r) {
-        if (r < above) keys.push_back({{written_soon(bound, id), r}, {bound, id}});
+inline std::vector<Cache::HostKey> Cache::host_victims(const Rank& above, bool* outranked) const {
+    std::vector<std::pair<std::pair<bool, Rank>, HostKey>> keys;
+    const auto add = [&](HostKind kind, uint64_t id, const Rank& r) {
+        if (r < above) keys.push_back({{kind != HostKind::picture && written_soon(kind == HostKind::boundary, id), r}, {kind, id}});
         else if (outranked) *outranked = true;
     };
     for (const Boundary& b : bounds_)
-        if (b.id != pinned_bound_ && !waiting_has(waiting_bounds_, b.id)) add(true, b.id, rank(b));
+        if (b.id != pinned_bound_ && !waiting_has(waiting_bounds_, b.id)) add(HostKind::boundary, b.id, rank(b));
     for (const HostDonor& h : host_)
-        if (h.id != promoting_ && !waiting_has(waiting_host_, h.id) && !read_source(h.id)) add(false, h.id, rank(h));
+        if (h.id != promoting_ && !waiting_has(waiting_host_, h.id) && !read_source(h.id)) add(HostKind::copy, h.id, rank(h));
+    for (const Picture& p : pictures_) add(HostKind::picture, p.id, rank(p));
     std::stable_sort(keys.begin(), keys.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-    std::vector<std::pair<bool, uint64_t>> out;
+    std::vector<HostKey> out;
     for (const auto& k : keys) out.push_back(k.second);
     return out;
 }
 
 // Host room for `bytes` more, entries released one at a time in host_victims' order below `above`, ranked again after each, as a holder may become the last; whether the bytes fit. Under the lock.
 inline bool Cache::host_room_for(size_t bytes, const Rank& above) {
+    // Nothing goes where all that may go would not make the room.
+    size_t most = 0;
+    for (const HostKey& key : host_victims(above)) most += entry_bytes(key);
+    if (host_held_ + bytes > host_cap_ + most) return false;
     while (host_held_ + bytes > host_cap_) {
         const auto victims = host_victims(above);
         if (victims.empty()) break;
-        const auto [bound, id] = victims.front();
-        if (bound) {
-            for (size_t i = 0; i < bounds_.size(); ++i)
-                if (bounds_[i].id == id) { drop_bound(i); break; }
-        } else {
-            for (size_t i = 0; i < host_.size(); ++i)
-                if (host_[i].id == id) { drop_host(i); break; }
-        }
+        drop_entry(victims.front());
     }
     return host_held_ + bytes <= host_cap_;
+}
+
+// What the entry `key` names holds of the host tier's bytes.
+// Under the lock.
+inline size_t Cache::entry_bytes(const HostKey& key) const {
+    const auto of = [&](const auto& entries, const auto& bytes) {
+        const auto e = std::find_if(entries.begin(), entries.end(), [&](const auto& x) { return x.id == key.second; });
+        return e == entries.end() ? size_t(0) : bytes(*e);
+    };
+    if (key.first == HostKind::boundary) return of(bounds_, [](const Boundary& b) { return b.state.held; });
+    if (key.first == HostKind::copy) return of(host_, [](const HostDonor& h) { return h.history.held + tail_bytes(h.tails); });
+    return of(pictures_, [](const Picture& p) { return p.bytes(); });
+}
+
+// The entry `key` names out of host memory, a picture's rows staying with the requests that still read them.
+// Under the lock.
+inline void Cache::drop_entry(const HostKey& key) {
+    const auto at = [&](const auto& entries) {
+        return size_t(std::find_if(entries.begin(), entries.end(), [&](const auto& e) { return e.id == key.second; }) - entries.begin());
+    };
+    if (key.first == HostKind::boundary) {
+        if (const size_t i = at(bounds_); i < bounds_.size()) drop_bound(i);
+    } else if (key.first == HostKind::copy) {
+        if (const size_t i = at(host_); i < host_.size()) drop_host(i);
+    } else if (const size_t i = at(pictures_); i < pictures_.size()) {
+        host_held_ -= pictures_[i].bytes();
+        host_tails_ -= pictures_[i].bytes();
+        pictures_.erase(pictures_.begin() + (std::ptrdiff_t)i);
+    }
 }
 
 // Boundary i out of host memory.
@@ -521,12 +549,11 @@ inline Cache::HostRoom Cache::host_room(size_t n, const Rank& mine, size_t tails
         plan.why = HostRoom::Why::larger;
         return plan;
     }
-    size_t held = host_held_, parked = parked_held();
+    size_t held = host_held_, parked = parked_held(), heap = host_tails_ + tails;
     std::vector<size_t> freed;
     // An entry released leaves its slabs idle for the copy, or parked beside the tier's limit while its write stops (release_entry).
     const auto release = [&](const infer::HostHistory& h, bool bound, uint64_t id) {
         held -= std::min(held, h.held);
-        plan.drops.push_back({bound, id});
         if (parks(bound, id)) {
             parked += h.held;
             return;
@@ -537,16 +564,25 @@ inline Cache::HostRoom Cache::host_room(size_t n, const Rank& mine, size_t tails
     };
     const auto short_of = [&] { return held + bytes > host_cap_; };
     bool outranked = false;
-    for (const auto& [bound, id] : host_victims(mine, &outranked)) {
+    // The images' rows an entry holds are no slab, so what goes with it is the slabs' to take.
+    const auto release_rows = [&](size_t bytes) {
+        held -= std::min(held, bytes);
+        heap -= std::min(heap, bytes);
+    };
+    for (const auto& [kind, id] : host_victims(mine, &outranked)) {
         if (!short_of()) break;
-        if (bound) {
+        plan.drops.push_back({kind, id});
+        if (kind == HostKind::picture) {
+            for (const Picture& p : pictures_)
+                if (p.id == id) release_rows(p.bytes());
+        } else if (kind == HostKind::boundary) {
             for (const Boundary& b : bounds_)
                 if (b.id == id) release(b.state, true, id);
         } else {
             for (const HostDonor& h : host_)
                 if (h.id == id) {
                     release(h.history, false, id);
-                    held -= std::min(held, tail_bytes(h.tails));
+                    release_rows(tail_bytes(h.tails));
                 }
         }
     }
@@ -555,7 +591,7 @@ inline Cache::HostRoom Cache::host_room(size_t n, const Rank& mine, size_t tails
         plan.why = outranked ? HostRoom::Why::outranked : HostRoom::Why::room;
         return plan;
     }
-    const infer::Model::HostFit fit = model_.host_copy_fits(n, host_cap_ + parked + growing_held(), freed);
+    const infer::Model::HostFit fit = model_.host_copy_fits(n, slab_cap(heap) + parked + growing_held(), freed);
     if (fit == infer::Model::HostFit::limit) plan.why = HostRoom::Why::room;
     else if (fit == infer::Model::HostFit::memory) plan.why = HostRoom::Why::memory;
     return plan;
@@ -600,15 +636,7 @@ inline bool Cache::write_back(Donor& d, bool beside, std::shared_ptr<const infer
     }
     // What the plan releases goes first, as far as the refusal of an unreturned donor where it is refused; a copy short of room or of the host's memory releases nothing.
     if (plan.why != HostRoom::Why::memory && plan.why != HostRoom::Why::room)
-        for (const auto& [bound, id] : plan.drops) {
-            if (bound) {
-                for (size_t i = 0; i < bounds_.size(); ++i)
-                    if (bounds_[i].id == id) { drop_bound(i); break; }
-            } else {
-                for (size_t i = 0; i < host_.size(); ++i)
-                    if (host_[i].id == id) { drop_host(i); break; }
-            }
-        }
+        for (const HostKey& key : plan.drops) drop_entry(key);
     if (plan.why == HostRoom::Why::outranked) {
         uncopied();
         gone(d.tokens, Move::not_to_host, held_below(d.tokens, d.classes, n, d.id), n, "server: a donor of %zu tokens was not kept in host memory (the entries there rank above it)\n", n);
@@ -756,7 +784,10 @@ inline size_t Cache::growing_held() const {
     return n;
 }
 
-// The slabs a copy into host memory may take: the tier's limit, the slabs parked beside it, and the growth's slabs still landing, which a copy made meanwhile would otherwise find taken.
-inline size_t Cache::copy_limit() const { return host_cap_ + parked_held() + growing_held(); }
+// What of the tier's limit its slabs may take beside `heap` bytes of images' rows, which are no slab.
+inline size_t Cache::slab_cap(size_t heap) const { return host_cap_ - std::min(host_cap_, heap); }
+
+// The slabs a copy into host memory may take: the tier's limit for them, the slabs parked beside it, and the growth's slabs still landing, which a copy made meanwhile would otherwise find taken.
+inline size_t Cache::copy_limit() const { return slab_cap(host_tails_) + parked_held() + growing_held(); }
 
 } // namespace server

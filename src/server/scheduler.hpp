@@ -557,6 +557,7 @@ private:
                     if (!stopping()) {
                         form_round(active, host);
                         form_fed(active);
+                        cache_.keep_landed();
                     }
                     // A request in flight outside a pass, its chain on the head stage's thread, comes back when the chain reports.
                     const bool nothing = !flying() && chains_.empty() && !encoded_;

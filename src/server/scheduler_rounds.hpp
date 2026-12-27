@@ -533,8 +533,12 @@ inline Scheduler::Formed Scheduler::form(size_t k, std::vector<std::shared_ptr<R
     };
     const auto ready = [&plan](const Request& r) { return !r.seq_.in_flight() && !r.stalled_ && r.finish_pending_.empty() && (!plan.alone || plan.alone == &r); };
     // A pass abandoned since (leave_flight, take_back) may have taken a member's images back with its rows.
+    // One in flight as an equal picture's encode landed takes its rows here.
     for (const auto& r : active)
-        if (!r->seq_.in_flight()) cache_.give_lost_media(*r);
+        if (!r->seq_.in_flight()) {
+            cache_.give_lost_media(*r);
+            cache_.give_rows_at_hand(*r);
+        }
     // The share goes to the decoders that left flight earliest, so one held back takes the next pass; they join in order of first admission.
     std::vector<const Request*> waiting;
     size_t decoders = 0;
@@ -706,7 +710,7 @@ inline Scheduler::Formed Scheduler::form(size_t k, std::vector<std::shared_ptr<R
                 return arrivals_ == seen_ && !stopping_ && !live_requested_;
             };
             const Clock::time_point piece_start = Clock::now();
-            if (cache_.encode_piece(*r, more)) {
+            if (cache_.encode_piece(*r, active, more)) {
                 pieces_host_ms_ += ms_since(piece_start);
                 pieces_since_replies_ += queued;
                 acted_ = encoded_ = true;

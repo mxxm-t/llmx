@@ -115,7 +115,7 @@ inline void Cache::settle_disk(const Lines& lines) {
     }
     for (const auto& read : done.reads) finish_read(lines, read.first, read.second);
     // The slabs the tier's own calls took beyond the host tier go back to the host.
-    if (done.wrote || !done.reads.empty()) model_.trim_host(host_cap_ + parked_held(), defer_);
+    if (done.wrote || !done.reads.empty()) model_.trim_host(slab_cap(host_tails_) + parked_held(), defer_);
     sync_disk();
 }
 
@@ -871,8 +871,9 @@ inline void Cache::write_ahead() {
     for (Boundary& b : bounds_)
         if (!b.disk && !aged(b.used)) unwritten += b.state.held;
     if (unwritten <= host_cap_ / 4 * 3) return;
-    for (const auto& [bound, id] : host_victims(Rank{3, {}})) {
-        if (bound) {
+    for (const auto& [kind, id] : host_victims(Rank{3, {}})) {
+        if (kind == HostKind::picture) continue;
+        if (kind == HostKind::boundary) {
             for (Boundary& b : bounds_)
                 if (b.id == id && !b.disk && !b.superseded && write_from(b)) return;
         } else {

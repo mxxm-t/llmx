@@ -10,6 +10,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 ### Added
 
+- `serve` encodes a repeated picture once while host memory keeps it, so another question about it starts sooner ([server](docs/SERVER.md#reuse-of-pictures)).
 - A load whose KV budget narrows its prompt passes says so and names the `--kv-tokens` that keeps them wide ([CLI](docs/CLI.md)).
 - When the AMD driver stops the cards for a moment, `/v1/health` counts the time and the log says why ([server](docs/SERVER.md#queues-the-driver-stops)).
 - The `matrix-paths` record names every kernel a GPU launched for the model's work, with the reason where no faster kernel's row chose it ([CLI](docs/CLI.md)).

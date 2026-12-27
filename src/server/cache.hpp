@@ -344,6 +344,8 @@ public:
         // A job admitted as a throw came stands in its line still.
         jobs_.erase(std::remove_if(jobs_.begin(), jobs_.end(), [](const std::shared_ptr<Request>& j) { return j->finished_; }), jobs_.end());
         drop_histories(all);
+        // A kept picture landed with nothing lost (encode_piece), so only the encode under way may hold lost work, and it starts again.
+        if (const Request* r = encoder_.owner()) encoder_.drop(r);
     }
     // drop_unchecked's work; under the lock.
     void drop_histories(bool all) {
@@ -854,10 +856,13 @@ public:
     void asked_boundary(Request& r);
     void boundary_out(Request& r, bool keep);
     std::vector<size_t> ranked() const;
-    // What write_back would do with a copy of `n` tokens of a donor that came back (`back`) or not: keep it after releasing `drops` ((a boundary, id), in order), or why not.
+    // An entry of the host tier: which kind it is of, and its id.
+    enum class HostKind : uint8_t { copy, boundary, picture };
+    using HostKey = std::pair<HostKind, uint64_t>;
+    // What write_back would do with a copy of `n` tokens of a donor that came back (`back`) or not: keep it after releasing `drops`, in order, or why not.
     struct HostRoom {
         enum class Why { kept, larger, outranked, room, memory } why = Why::kept;
-        std::vector<std::pair<bool, uint64_t>> drops;
+        std::vector<HostKey> drops;
     };
     HostRoom host_room(size_t n, const Rank& mine, size_t tails = 0) const;
     std::vector<size_t> room(const std::vector<std::shared_ptr<Request>>& active) const;
@@ -1388,7 +1393,11 @@ public:
     static size_t image_stop(const Request& r) { return r.media_next_ < r.media_.size() ? r.media_[r.media_next_].first : npos; }
     // r's waiting image's encode, one at a time: its next piece queued on the first stage's thread (more while `more` says so), and its rows given once landed (docs/src/server.md).
     // False while it waits on a queued piece, its rows or another request's encode, a job's giving way to a request's; an encode that fails, or rows the sequence refuses, end r alone.
-    bool encode_piece(Request& r, const std::function<bool()>& more);
+    bool encode_piece(Request& r, const std::vector<std::shared_ptr<Request>>& active, const std::function<bool()>& more);
+    // Gives r's waiting image, and those after it, rows that came to hand since r last asked, an equal picture's encode having landed; an encode of r's own goes on.
+    void give_rows_at_hand(Request& r);
+    // Keeps the pictures landed before this round in the host tier, once a round after its passes are formed, so no pass waits for the tier's look at the host's memory.
+    void keep_landed();
     // The one image encode, which the round asks whether a request waits on it and when to look again, and a request's progress (ImageEncoder).
     ImageEncoder& encoder() { return encoder_; }
 private:
@@ -1474,11 +1483,25 @@ private:
     void keep_boundary(infer::Sequence& seq, const std::vector<uint32_t>& tokens, const std::vector<RowClass>& classes, bool back, bool spare);
     Boundary* find_bound(uint64_t id);
     void drop_bound(size_t i);
+    // A picture's rows whole, as its encode landed them, for any later request that holds the picture: an entry of the host tier with its own place in the ranking (docs/VISION.md, section 5).
+    // The digest names the encoder's file, the preprocessing and the pixels; the device and its precision are the server's own and never change.
+    struct Picture {
+        uint64_t id = 0;
+        std::array<uint8_t, 32> digest{};
+        size_t rows = 0;
+        std::shared_ptr<const std::vector<float>> encoded;
+        bool back = false;   // taken again since it was kept
+        std::filesystem::file_time_type used{};
+        size_t bytes() const { return encoded->size() * sizeof(float); }
+    };
     Rank rank(const Donor& d) const;
     Rank rank(const HostDonor& h) const;
     Rank rank(const Boundary& b) const;
+    Rank rank(const Picture& p) const { return {aged(p.used) ? 0 : p.back ? 2 : 1, p.used}; }
     bool writing(const Donor& d) const;
-    std::vector<std::pair<bool, uint64_t>> host_victims(const Rank& above, bool* outranked = nullptr) const;
+    std::vector<HostKey> host_victims(const Rank& above, bool* outranked = nullptr) const;
+    size_t entry_bytes(const HostKey& key) const;
+    void drop_entry(const HostKey& key);
     bool host_room_for(size_t bytes, const Rank& above);
     bool holds(const Boundary& b, const HeldTokens& t, const std::vector<RowClass>& classes, size_t held) const;
     size_t copy_length(const Donor& d) const;
@@ -1506,6 +1529,7 @@ private:
     void release_entry(bool boundary, uint64_t id, infer::HostHistory& h);
     size_t parked_held() const;
     size_t growing_held() const;
+    size_t slab_cap(size_t heap) const;
     size_t copy_limit() const;
     bool read_source(uint64_t id) const;
     std::vector<std::string> digests_of(const uint32_t* tokens, size_t n, const std::vector<RowClass>& classes) const;
@@ -1727,7 +1751,7 @@ private:
             r.error_pending_ = kNoMemory;
         }
     }
-    // Gives r's sequence its images from media_next_ on until one it reads needs rows it lacks, an image's last rows taken where r keeps them (kept_tail).
+    // Gives r's sequence its images from media_next_ on until one it reads needs rows it lacks, an image's last rows taken where r keeps them (kept_tail) and a picture's where the host tier does (take_picture).
     void give_ready_media(Request& r);
     // Keeps in `tails` the rows of `run`'s image from the last whole block it reaches into, which a history forked at that block reads, once a digest; less than a block of rows.
     void keep_tail(std::vector<ImageTail>& tails, const infer::MediaRun& run) const;
@@ -1740,6 +1764,12 @@ private:
         for (const ImageTail& t : tails) n += t.bytes();
         return n;
     }
+    static bool has_digest(const infer::MediaRun& a) { return a.digest != std::array<uint8_t, 32>{}; }
+    static bool same_picture(const infer::MediaRun& a, const infer::MediaRun& b) { return has_digest(a) && a.rows == b.rows && a.digest == b.digest; }
+    // Keeps `p` in the room the ranking gives it, where the host has the memory to spare.
+    void keep_picture(Picture p);
+    // Gives `run` its picture's rows where the host tier holds them or is about to (keep_landed).
+    bool take_picture(infer::MediaRun& run);
     ImageEncoder encoder_;
     // The ids a conversation's next turn begins with, given for request `of` (follow).
     struct Follow {
@@ -1854,6 +1884,9 @@ private:
     std::deque<Donor> donors_;
     std::deque<HostDonor> host_;                  // under the lock, oldest first
     std::deque<Boundary> bounds_;                 // under the lock, oldest first, in host_held_
+    std::deque<Picture> pictures_;                // the scheduler thread's, oldest first, their bytes in host_held_ and host_tails_
+    std::vector<Picture> landed_;                 // the scheduler thread's: pictures landed that keep_landed has yet to keep
+    size_t landed_before_ = 0;                    // how many of them landed before this round
     uint64_t pinned_bound_ = 0;                   // the boundary a request being admitted forks (enter), which nothing drops meanwhile
     uint64_t promoting_ = 0;                      // the host entry being promoted, which no room it makes releases
     std::vector<std::pair<uint64_t, const Request*>> waiting_donors_, waiting_host_, waiting_bounds_;   // holders matched by requests waiting in the admission line (pin_waiting), under the lock
@@ -1882,7 +1915,7 @@ private:
     mutable std::atomic<size_t> scans_{0};
     ReuseMiss last_miss_;
     size_t host_held_ = 0, host_hits_ = 0, host_moved_ = 0;   // under the lock
-    size_t host_tails_ = 0;                                    // of host_held_, the images' rows the copies keep (ImageTail), under the lock
+    size_t host_tails_ = 0;                                    // of host_held_, what is no slab: the images' rows the copies keep (ImageTail) and pictures_, under the lock
     std::vector<Follow> follows_;                 // under the lock, the ids given since the last round
     std::vector<std::shared_ptr<Request>> restores_;   // under the lock, jobs restore_later made since follow_up last took them in
     bool restoring_ = false;   // under the lock: a donor a restore job read takes its slot, so the donor it evicts gets no restore job (restore_later)

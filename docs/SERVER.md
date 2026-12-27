@@ -804,6 +804,18 @@ Once a second the server looks at the host's free memory, and where that is belo
 This guards against the server's own growth; it reads a figure that another process can change the next moment and is no guarantee that the host does not run out.
 
 
+### Reuse of pictures
+
+A picture that a message holds twice, that several requests hold at once, or that a later request holds again is encoded once while its rows are at hand.
+A follow-up that forks its chat's history needs no rows of the pictures in it, so this serves what shares no history: another chat about the same picture, or a short chat's follow-up, whose rows are of another class.
+The server keeps the rows of each picture it encodes in host memory, 4 bytes a value, by the picture's digest ([VISION](VISION.md), section 5).
+They count in `--host-cache-bytes` and in `host.now.bytes` of `/v1/health`, and stand in the one ranking of what the host tier keeps: a picture not used again goes before a conversation that came back, the least recently used first.
+So a new picture takes room as a new chat does: from pictures and chats that did not come back and were used longer ago, never from a conversation that came back, and where those would not make the room nothing goes and the picture is not kept.
+A host short of memory keeps no new ones.
+Rows are given to equal pictures and kept only when they are known to be whole: an encode under way as device work is lost starts again, and one of whose own submissions failed ends its request.
+With `--host-cache-bytes 0` nothing is kept past a request, and only equal pictures of requests that run together are encoded once.
+The log says `an image of N rows takes them from host memory` where kept rows are used, and `an image of N rows encoded in ...` for each encode.
+
 ### Stopping
 
 SIGTERM or SIGINT, or on Windows Ctrl-C, Ctrl-Break or closing its console, stops the server cleanly: it takes no new request, ends the ones it runs as cancelled and, under `--disk-cache-keep`, writes memory to disk, then exits with status 0; a second one ends it at once.

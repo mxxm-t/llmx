@@ -175,6 +175,7 @@ public:
     }
     void piece() {
         if (next_ == 0) {
+            before_ = v_.encoder->backend().last_ticket();
             if (v_.encoder->begin(image::patches(*resized_, v_.params)) != count_) throw std::logic_error("inference: an encode's pieces changed");
             resized_.reset();
         }
@@ -189,7 +190,8 @@ public:
         if (!submitted_.load(std::memory_order_acquire)) return nullptr;
         backend::Backend& b = v_.encoder->backend();
         if (!b.done(ticket_)) return nullptr;
-        b.raise(ticket_);
+        // The failure of an earlier piece's submission may have been told to other work since, so every submission from the first piece on is asked.
+        for (backend::Ticket t = before_ + 1; t <= ticket_; ++t) b.raise(t);
         return std::make_shared<const std::vector<float>>(v_.encoder->copied());
     }
     size_t pieces() const { return count_; }
@@ -198,7 +200,7 @@ private:
     Vision& v_;
     std::shared_ptr<const image::Raster> resized_;
     size_t count_ = 0, next_ = 0;
-    backend::Ticket ticket_ = 0;
+    backend::Ticket before_ = 0, ticket_ = 0;   // the last submission before the first piece, and the rows' own
     std::atomic<bool> submitted_{false};
 };
 

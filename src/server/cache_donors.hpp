@@ -109,7 +109,7 @@ inline void Cache::copies_retired() {
             landed = true;
         }
     // A copy made while they landed may have taken slabs beside the limit (copy_limit), which go back now that the probes' slabs are idle.
-    if (landed) model_.trim_host(host_cap_ + parked_held() + growing_held(), defer_);
+    if (landed) model_.trim_host(copy_limit(), defer_);
     {
         std::lock_guard<std::mutex> lk(m_);
         for (size_t i = host_.size(); i-- > 0;) {

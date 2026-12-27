@@ -660,20 +660,6 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** the crossover at 8 rows measured.
 - **Gotchas:** four blocks of the norm share a compute unit's 64 KB only up to 3840 values, so wider rows keep the general kernel. The change stands on PR 2514 and on the router in one launch.
 
-### Mistral 5's router in one launch (2026-12-25, branch perf/nemochonk-one-launch-router)
-
-- **Goal:** a decoded token of Mistral 5 Nano scores its experts and picks them in one launch with the same bits, the first of the parts of AGY's branch V13 that keep main's bits.
-- **Done:** the module asks `Backend::moe_router` in place of a matmul and `route_experts`, whose base is those two calls, so the CPU and passes of several rows run as before.
-  `ds4::router` in `tests/deepseek4_checks.hpp` already compares the one launch with the two calls bit for bit at both rules; the `nemochonk` component now requires the launch on ROCm.
-  An F32 router of 257 to 512 experts that this call alone reads keeps an exact BF16 copy at load (`repack:7`), 88 MB on each device for the 28 routers of Nano's trunk and 3.1 MB more where the draft layer's is loaded, which the launch reads for one row.
-  A mark says what reads the matrix (`MatrixReader`), so a fused step's router past 256 experts, as Qwen3.8-Flash-Next's 48, has no copy, which would hold 126 MB on each device for no reader.
-  It stands on PR 2514.
-  On an MI50 the component's test is red without the change and green with it, and on four MI50s every logit row, the greedy ids and 8 mixed requests of Nano MXFP4 equal main's at d3055c9b5, this change with the two beside it.
-  With the three-stream kernels beside it, the same comparison is equal again on main 92ca042bd, and the speed of the two together is in their block above.
-  Qwen3.8-Flash-Next's memory at load is 32336, 26903, 26903 and 32336 MiB at the peak on the four cards, the same in both (main -> this change).
-- **Left:** nothing.
-- **Gotchas:** the fixture has 8 experts and takes the F32 build; the BF16 copy is made above 256 experts, so only the real model shows `llmx_route_step_bf16`.
-
 ### Mistral 5 Nano faster with the same bits (2026-12-25, branch perf/nemochonk-exact-squash on train 92ca042bd)
 
 - **Goal:** the parts of AGY's branch feat/v12-unified that keep every bit, on by default: Mistral 5 Nano on two and four MI50s replies and reads faster, and DeepSeek-V4.1 gains where it shares them.
@@ -687,9 +673,11 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   Built so at d5ef4a22d, all 13 targets pass `rocm-isa` with the three rows `rocm_rows.tsv` now gives to the 64-lane targets alone, and the gfx906 modules keep the bytes they had with the pack built everywhere.
   These checks ran on main e0b9b4593; on two MI50s of that base the byte tests, the suite at tensor width 2 and 256 greedy ids of Qwen4-35B-A3B Q8_0 pass, and the rebase changes no kernel of this branch.
   Rebased on landing group 4's head 1fb7c650c, whose fused MoE steps at f16 came beside it, no line of either is lost, and a decode step that a packed down keeps from the fused pair is counted as refused, as that head counts every such step.
-  There every unit of the CPU, Vulkan, CUDA and ROCm builds passes the compile check; the builds with their tests and the card runs of that base are left.
+  There every unit of the CPU, Vulkan, CUDA and ROCm builds passes the compile check; the builds with their tests and the card runs of that base pass: ROCm CTest 126 of 126 (15 skip without a card), CPU and Vulkan CTest 138 of 138 (28 skip without a card) with the CPU suite, the device test on two MI50s, and on one MI50 each the Vulkan suite (58 components pass, 1 skipped) and the ROCm suite (58 components pass, 1 skipped).
+  Every kernel of group 4 was compared with the stack's on every target: no int8 or int16 kernel differs in an opcode, and on gfx906 only the tanh, `hc_expand` and `hc_coeffs_collapse` kernels do, all meant.
+  DeepSeek-V4.1-Flash on four MI50s gives landing group 4's greedy ids with the four PRs together (744 + 64 tokens, one run).
   The BF16 copy of the router goes to PR 2761, whose router call is the first to read it.
-- **Left:** `llmx_hc_expand` at fixed 3 and 4 streams, `llmx_hc_collapse_norm` at 256 lanes, the clamped squared ReLU four values a lane; the checks of the rebased head on the build machine and on MI50s, the ids of DeepSeek-V4.1 against main, and speed against main, Nano on two and four cards and Flash on eight, 1 to 64 users.
+- **Left:** `llmx_hc_expand` at fixed 3 and 4 streams, `llmx_hc_collapse_norm` at 256 lanes, the clamped squared ReLU four values a lane; speed against main, Nano on two cards and Flash on eight, 1 to 64 users.
   On four MI50s at 660f94051 every logit row, the greedy ids and 8 mixed requests of Nano MXFP4 equal main 92ca042bd's, with the pack made and read (`repack:6`, `routed_rows:12`).
   There one user's reply goes from 77.6 to 83.8 tok/s and a 2048-token prompt from 827.7 to 877.8, and 8 users' replies from 21.4 to 24.4 each (docs/DEVICE-TUNING.md, MXFP4 experts in planar fours on gfx906).
   The pack's own share over six starts a program is 862.0 -> 868.8 tok/s on that prompt and 83.8 -> 83.9 on the reply, its slowest and its fastest start both ahead on the prompt, so its mark stays.

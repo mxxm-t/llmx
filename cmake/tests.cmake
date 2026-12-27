@@ -499,6 +499,23 @@ if(LLMX_HAS_BACKEND_ROCM)
     set_tests_properties(qwen4exp-mtp-rocm PROPERTIES TIMEOUT 900)
 endif()
 
+# Which targets each compiled target was made to wait for, read as the build files are written, so the root file's loop over LLMX_TARGETS counts.
+if(Python3_Interpreter_FOUND)
+    get_property(compiled DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+    set(waits "")
+    foreach(target IN LISTS compiled)
+        get_target_property(target_kind ${target} TYPE)
+        if(NOT target_kind MATCHES "UTILITY|INTERFACE_LIBRARY")
+            string(APPEND waits "${target} $<JOIN:$<TARGET_PROPERTY:${target},MANUALLY_ADDED_DEPENDENCIES>, >\n")
+        endif()
+    endforeach()
+    file(GENERATE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/generated/target_waits.txt CONTENT "${waits}")
+    add_test(NAME build-info-order COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/build_info_order.py ${CMAKE_CURRENT_BINARY_DIR}/generated/target_waits.txt)
+    set_tests_properties(build-info-order PROPERTIES TIMEOUT 30)
+else()
+    llmx_python_missing(build-info-order)
+endif()
+
 # What a job that runs one part of the tests builds (docs/CI.md): `llmx-ctests` is every program CTest runs in a CPU build, whose names end in -test, and `llmx-suite` the binary and the programs the Python suite runs beside it.
 # A program missing here fails its job, as a CTest that is not run or under the suite's --require-tools.
 set(LLMX_CTESTS ${LLMX_TARGETS})

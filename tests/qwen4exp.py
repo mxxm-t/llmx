@@ -569,9 +569,9 @@ def merge_tensors(tensors):
             if not name.endswith("." + first + ".weight"):
                 continue
             other = by_name[name[:-len(first + ".weight")] + second + ".weight"]
-            if len(shape) != 2 or len(other[1]) != 2 or shape[0] != other[1][0] or kind != F32 or other[2] != F32:
-                raise ValueError("merged tensors need two F32 matrices of one input width: " + name)
-            merged[name] = (name[:-len(first + ".weight")] + joined + ".weight", [shape[0], shape[1] + other[1][1]], F32, data + other[3])
+            if len(shape) != 2 or len(other[1]) != 2 or shape[0] != other[1][0] or kind != other[2]:
+                raise ValueError("merged tensors need two matrices of one type and input width: " + name)
+            merged[name] = (name[:-len(first + ".weight")] + joined + ".weight", [shape[0], shape[1] + other[1][1]], kind, data + other[3])
             dropped.add(other[0])
     out = []
     for tensor in tensors:

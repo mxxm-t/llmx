@@ -7,8 +7,10 @@ import subprocess
 import tempfile
 
 import common
+import qwen4exp
 from common import run_f32_cache as cli
 from f32 import TEXTS, VOCAB, build_byte_vocab, check_logits_input, weight_hash, write_model
+from spec_decode import F32, Q8_0
 
 
 # Tiny qwen35 models with deterministic weights against HF Qwen3_5ForCausalLM (tools/gen_baseline.py qwen35-tiny): all 257 logits and windowed NLL over ubatches, threads, both ways of scoring and greedy decode after a prefill.
@@ -30,6 +32,11 @@ FIXTURES = [
     {"name": "hv3-mtp", "v_heads": 6, "tied": False, "mtp": True},
     {"name": "moe", "v_heads": 6, "tied": False, "mtp": False, "moe": True},
 ]
+# Four blocks and an MTP block whose matrices encode in Q8_0 and split whole at tensor widths 2 and 4, for the files with merged pairs (merged_tensors).
+MERGED = {"name": "merged", "v_heads": 12, "tied": False, "mtp": True, "v_head": 32,
+          "config": {"embedding_length": 64, "feed_forward_length": 128, "context_length": 128, "attention.key_length": 32, "attention.value_length": 32,
+                     "ssm.group_count": 4}}
+MERGED_MOE = dict(MERGED, name="merged-moe", moe={"expert_count": 4, "expert_used_count": 2, "expert_feed_forward_length": 8, "expert_shared_feed_forward_length": 8})
 # The end-of-text token, which the greedy goldens and the CLI both leave out of every draw.
 EOS = VOCAB - 1
 # A vocabulary of more ids than a device's argmax reduces in one workgroup: two slices of 4096 and the fixtures' own vocabulary past them.
@@ -272,6 +279,65 @@ def write_fixture(directory, fixture, tokens=None):
     path = os.path.join(directory, "tiny-qwen35-%s.gguf" % fixture["name"])
     return write_model(path, gguf_tensors(fixture, raw_weights(fixture)), eos_id=EOS, config=gguf_config(fixture),
                        arch="qwen35moe" if fixture.get("moe") else "qwen35", tokens=tokens)
+
+
+def q8_0(values):
+    """`values` in Q8_0 blocks, each scaled by its largest magnitude."""
+    out = bytearray()
+    for start in range(0, len(values), 32):
+        block = values[start:start + 32]
+        half = struct.pack("<e", max(map(abs, block)) / 127)
+        scale = struct.unpack("<e", half)[0] or 1.0
+        out += half + struct.pack("<32b", *(max(-127, min(127, round(v / scale))) for v in block))
+    return bytes(out)
+
+
+def merged_tensors(spec, quantized):
+    """`spec`'s tensors as (name, shape, GGUF type, bytes), the matrices whole blocks wide in Q8_0 where `quantized` but the router: with each linear-attention pair as two tensors, and as one (qwen4exp.MERGED_PAIRS)."""
+    split = []
+    for name, _, shape, values in gguf_tensors(spec, raw_weights(spec)):
+        q8 = quantized and len(shape) > 1 and shape[0] % 32 == 0 and "_inp" not in name
+        split.append((name, shape, Q8_0 if q8 else F32, q8_0(values) if q8 else struct.pack("<%df" % len(values), *values)))
+    return split, qwen4exp.merge_tensors(split)
+
+
+def write_tensors(directory, spec, label, tensors, tokens=None):
+    """A GGUF of `spec`'s metadata over `tensors` of merged_tensors' form."""
+    return write_model(os.path.join(directory, "tiny-%s-%s.gguf" % (spec["name"], label)), [], eos_id=EOS, config=gguf_config(spec),
+                       arch="qwen35moe" if spec.get("moe") else "qwen35", tokens=tokens, quantized=tensors)
+
+
+def check_merged(directory):
+    """A file with attn_qkv_gate and ssm_beta_alpha in place of their halves prints the logits of the split file, batched and per token, and drafts with its MTP block; a merged tensor beside a half, a row short or on a full-attention layer or MTP block is refused by name."""
+    rows = str(len(TEXTS[-1].encode()))
+    for spec in (MERGED, MERGED_MOE):
+        for quantized in (False, True):
+            split, merged = merged_tensors(spec, quantized)
+            names = {t[0] for t in merged}
+            assert {"blk.0.attn_qkv_gate.weight", "blk.0.ssm_beta_alpha.weight"} <= names and not {"blk.0.attn_qkv.weight", "blk.0.ssm_alpha.weight"} & names, "the merged file holds a half"
+            models = [write_tensors(directory, spec, label, tensors) for label, tensors in (("split", split), ("merged", merged))]
+            for flags in (["--ubatch", "3"], ["--per-token"]):
+                printed = [cli(["logits", model, TEXTS[-1], "--last", rows, "--top", str(VOCAB)] + flags) for model in models]
+                assert printed[0][0] == 0, "qwen35: the split file of %s failed: %s" % (spec["name"], printed[0][1])
+                assert printed[1][0] == 0, "qwen35: the file with merged pairs of %s failed: %s" % (spec["name"], printed[1][1])
+                assert printed[0] == printed[1], "qwen35: %s logits with merged pairs differ from the split file's at %s" % (spec["name"], flags)
+            common.check_drafts("qwen35 " + spec["name"], models[1], drafter="embedded")
+    split, merged = merged_tensors(MERGED, False)
+    held = {t[0]: t for t in split + merged}
+    qkv, beta = held["blk.0.attn_qkv_gate.weight"], held["blk.0.ssm_beta_alpha.weight"]
+    short = (beta[0], [beta[1][0], beta[1][1] - 1], beta[2], beta[3][:-4 * beta[1][0]])
+    block = "blk.%d.attn_qkv_gate.weight" % LAYERS
+    generate = ["generate", "abc", "-n", "2", "--drafter", "embedded"]
+    for label, tensors, command, message in (
+            ("beside-gate", merged + [held["blk.0.attn_gate.weight"]], None, "holds both blk.0.attn_qkv_gate.weight and blk.0.attn_gate.weight"),
+            ("beside-beta", merged + [held["blk.0.ssm_beta.weight"]], None, "holds both blk.0.ssm_beta_alpha.weight and blk.0.ssm_beta.weight"),
+            ("short", [short if t[0] == beta[0] else t for t in merged], None, "incompatible tensor layout blk.0.ssm_beta_alpha.weight"),
+            ("full", merged + [("blk.1.attn_qkv_gate.weight",) + tuple(qkv[1:])], None, "unexpected merged tensor blk.1.attn_qkv_gate.weight"),
+            ("mtp", merged + [(block,) + tuple(qkv[1:])], generate, "unexpected merged tensor " + block)):
+        model = write_tensors(directory, MERGED, label, tensors)
+        rc, out = cli([command[0], model] + command[1:] if command else ["logits", model, "abc", "--top", "1"])
+        assert rc != 0 and message in out, "qwen35: a merged tensor (%s) was not refused with %r: %s" % (label, message, out)
+    print("qwen35: files with merged pairs print the split files' logits in F32 and Q8_0, qwen35 and qwen35moe, and draft; five wrong ones are refused by name  [ok]")
 
 
 def check_wide_drafter(directory, require):
@@ -691,6 +757,7 @@ def run(require=False):
         if refusal(rc, out):
             print("qwen35: SKIP - llmx does not run the qwen35 architecture here (%s), so nothing was compared" % refusal(rc, out))
             return common.SKIPPED
+        check_merged(directory)
         check_serve(directory)
         check_kept_drafts(directory)
         check_masked_end_drafts(directory)

@@ -247,6 +247,21 @@ def check_drafter(directory, single, widths, require):
     return worst, grouped, generated
 
 
+def check_merged(tool, directory, ids, single, widths):
+    """A qwen35 or qwen35moe file with merged pairs (qwen35.merged_tensors) captures the bits of its split file on one device, over a layer split where the first group's list names no device twice, and on each group, in F32 and Q8_0."""
+    listed = widths[0][1].split(",")
+    places = [(single, 1)] + ([(widths[0][1], 1)] if len(set(listed)) == len(listed) else []) + [(devices, width) for width, devices in widths]
+    for shape in (qwen35.MERGED, qwen35.MERGED_MOE):
+        spec = dict(shape, vocab=VOCAB)
+        for quantized in (False, True):
+            models = [(label, qwen35.write_tensors(directory, spec, label, tensors, TOKENS)) for label, tensors in zip(("split", "merged"), qwen35.merged_tensors(spec, quantized))]
+            for devices, width in places:
+                split, merged = [capture(tool, model, ids, os.path.join(directory, "pairs-" + label), devices, width) for label, model in models]
+                assert split[1] == merged[1] and split[0]["greedy"] == merged[0]["greedy"], \
+                    "tensor-split: %s with merged pairs differs from its split file on %s as width %d, %s" % (spec["name"], devices, width, "Q8_0" if quantized else "F32")
+    print("tensor-split: qwen35 and qwen35moe files with merged pairs give their split files' bits in F32 and Q8_0 on %s  [ok]" % " and ".join("%s as width %d" % place for place in places))
+
+
 def check_uneven(tool, directory, ids, single, widths):
     """The untied qwen3 fixture with a vocabulary of UNEVEN_VOCAB rows, which neither 2 nor 4 divides, so a group splits the head's rows unevenly; every group held to one device by the device-reference criterion."""
     tokens = build_byte_vocab() + ["<|endoftext|>"] + ["<|reserved_%d|>" % i for i in range(UNEVEN_VOCAB - 257)]
@@ -286,6 +301,7 @@ def run(require=False):
                 for phase in ("batched", "decode"):
                     common.check_device_rows(one[phase], rows[phase], list(f32.TEXTS[-1].encode("ascii")))
                 common.check_device_greedy(one["greedy"], rows["greedy"], one_meta["greedy"], meta["greedy"])
+        check_merged(tool, directory, ids, single, widths)
         check_uneven(tool, directory, ids, single, widths)
         drafted = check_drafter(directory, single, widths, require)
     print("tensor-split: the qwen3 fixtures, tied and untied, the qwen3moe one in F32 and in Q8_0 with covering blocks, and the qwen35 and qwen35moe fixtures on %s against HF, max logit error %.8f and NLL error %.8f, and against %s by the device-reference criterion, as is a qwen3 head of %d vocabulary rows split unevenly%s  [ok]"

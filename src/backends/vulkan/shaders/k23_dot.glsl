@@ -42,7 +42,7 @@ float k23_float_twin(uint row, uint col, uint nin, uint begin, uint end) {
     precise float sum = 0.0;
     for (uint b = begin; b < end; ++b)
         for (uint j = 0u; j < 32u; ++j)
-            sum = fma(quantized_at(K23_TYPE, row, nin, b * 32u + j), k23_input(col, b, j), sum);
+            sum = fma(quantized_at(K23_TYPE, row, nin, b * 32u + j), lookup_input(col, b, j), sum);
     return sum;
 }
 

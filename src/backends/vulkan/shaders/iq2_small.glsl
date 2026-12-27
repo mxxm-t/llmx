@@ -18,14 +18,11 @@ uint iq2_small_index(uint type, uint o, uint group32, uint vector8, out uint sig
     signs = code | ((uint(bitCount(code)) & 1u) << 7u);
     return index;
 }
-float iq2_small_component(uint word, uint lane, uint negative, float scaled) {
-    precise float value = scaled * float((word >> (8u * lane)) & 255u);
-    return uintBitsToFloat(floatBitsToUint(value) ^ (negative << 31u));
-}
+#include "grid_component.glsl"
 float iq2_small_at(uint type, uint o, uint j, float d) {
     uint signs, scale;
     uint index = iq2_small_index(type, o, j / 32u, (j / 8u) & 3u, signs, scale);
     uint word = IQ2_GRID_WORD(2u * index + ((j & 7u) / 4u));
     precise float scaled = d * float(1u + 2u * scale) * 0.125;
-    return iq2_small_component(word, j & 3u, (signs >> (j & 7u)) & 1u, scaled);
+    return grid_component(word, j & 3u, (signs >> (j & 7u)) & 1u, scaled);
 }

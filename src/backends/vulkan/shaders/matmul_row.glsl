@@ -233,14 +233,17 @@ uint xa_col(uint c) { return c * p.nin / 2u; }
 vec2 xq_block(uint c, uint b) { return xt2[XTAB2 + c * (p.nin / 32u) + b]; }
 // The scale entries of blocks 2j and 2j + 1 in one load.
 vec4 xq_pair(uint c, uint j) { return xt4[XTAB2 / 2u + c * (p.nin / 64u) + j]; }
-#ifdef LLMX_LOOKUP_DOT
+#if defined(LLMX_LOOKUP_DOT) || defined(LLMX_K23)
 #include "dot16.glsl"
+// The integer twin's value j of block b of column col, scaled back.
 float lookup_input(uint col, uint b, uint j) {
     uvec2 pair = xq2[col * p.nin / 4u + b * 8u + j / 4u];
     uint word = (j & 1u) == 0u ? pair.x : pair.y;
     int q = int(int16_t(word >> ((j & 2u) * 8u)));
     return float(q) * xq_block(col, b).x;
 }
+#endif
+#ifdef LLMX_LOOKUP_DOT
 #ifdef LLMX_LOW_BITS_DOT
 #include "lookup_dot.glsl"
 #elif defined(LLMX_TQ)
@@ -260,13 +263,6 @@ float lookup_input(uint col, uint b, uint j) {
 #endif
 #ifdef LLMX_K23
 #define K23_WORD(i) w32s[pi].w32[i]
-#include "dot16.glsl"
-float k23_input(uint col, uint b, uint j) {
-    uvec2 pair = xq2[col * p.nin / 4u + b * 8u + j / 4u];
-    uint word = (j & 1u) == 0u ? pair.x : pair.y;
-    int q = int(int16_t(word >> ((j & 2u) * 8u)));
-    return float(q) * xq_block(col, b).x;
-}
 #include "k23_dot.glsl"
 #endif
 

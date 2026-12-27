@@ -217,7 +217,8 @@ Their reference inputs use the same rounding; independent HF gates measure the r
 - **Dequantization** is split between GLSL includes: `qdecode.glsl` has the
   generic per-value decoders. Dedicated includes handle Q8_0 and the IQ formats:
   `iq2_small.glsl` decodes IQ2_XXS/IQ2_XS, `iq2_s.glsl` decodes IQ2_S,
-  `iq3_xxs.glsl` decodes IQ3_XXS, and `iq3_s.glsl` decodes IQ3_S. The lookup
+  `iq3_xxs.glsl` decodes IQ3_XXS, and `iq3_s.glsl` decodes IQ3_S. `grid_component.glsl`
+  scales and signs a dictionary byte for IQ2_XXS, IQ2_XS, IQ2_S and IQ3_XXS. The lookup
   cache supplies their dictionary view where the selected kernel uses it.
   `tq.glsl` decodes TQ1_0/TQ2_0 byte fields without a dictionary; `tq_dot.glsl`
   supplies their 32-value signed groups to the existing integer-dot owner.

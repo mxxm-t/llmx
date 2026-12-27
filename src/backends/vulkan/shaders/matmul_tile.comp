@@ -406,7 +406,7 @@ void main() {
                     uint signs = iq3_xxs_signs(control, (j & 31u) / 8u);
                     for (uint lane = 0u; lane < min(4u, WVALS - i); ++lane) {
                         uint position = j + lane;
-                        ws[wseg * WVALS + i + lane][wrow] = iq3_xxs_component(word, position & 3u,
+                        ws[wseg * WVALS + i + lane][wrow] = grid_component(word, position & 3u,
                             (signs >> (position & 7u)) & 1u, scaled);
                     }
                 }
@@ -423,7 +423,7 @@ void main() {
                     precise float scaled = d * float(1u + 2u * scale) * 0.125;
                     for (uint lane = 0u; lane < 4u && i + lane < WVALS; ++lane) {
                         uint position = j + lane;
-                        ws[wseg * WVALS + i + lane][wrow] = iq2_small_component(word, position & 3u,
+                        ws[wseg * WVALS + i + lane][wrow] = grid_component(word, position & 3u,
                             (signs >> (position & 7u)) & 1u, scaled);
                     }
                 }
@@ -446,7 +446,7 @@ void main() {
                     float scaled = iq2_s_scale(o, j / 16u, d);
                     for (uint lane = 0u; lane < min(4u, WVALS - i); ++lane) {
                         uint position = j + lane;
-                        ws[wseg * WVALS + i + lane][wrow] = iq2_s_component(word, position & 3u,
+                        ws[wseg * WVALS + i + lane][wrow] = grid_component(word, position & 3u,
                             (signs >> (position & 7u)) & 1u, scaled);
                     }
                 }

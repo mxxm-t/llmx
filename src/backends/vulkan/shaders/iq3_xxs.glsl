@@ -11,13 +11,10 @@ float iq3_xxs_scale(uint control, float d) {
     precise float scaled = d * float(1u + 2u * (control >> 28u)) * 0.25;
     return scaled;
 }
-float iq3_xxs_component(uint word, uint lane, uint negative, float scaled) {
-    precise float value = scaled * float((word >> (8u * lane)) & 255u);
-    return uintBitsToFloat(floatBitsToUint(value) ^ (negative << 31u));
-}
+#include "grid_component.glsl"
 float iq3_xxs_at(uint o, uint j, float d) {
     uint control = iq3_xxs_control(o, j / 32u);
     uint signs = iq3_xxs_signs(control, (j & 31u) / 8u);
     uint word = IQ3_XXS_GRID_WORD(QBYTE(o + 2u + j / 4u));
-    return iq3_xxs_component(word, j & 3u, (signs >> (j & 7u)) & 1u, iq3_xxs_scale(control, d));
+    return grid_component(word, j & 3u, (signs >> (j & 7u)) & 1u, iq3_xxs_scale(control, d));
 }

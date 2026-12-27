@@ -121,12 +121,15 @@ layout(set = 0, binding = 5) readonly buffer GRID { uint grid[]; };
 #include "iq3_s.glsl"
 #endif
 #endif
-#ifdef LLMX_LOOKUP
+#if defined(LLMX_LOOKUP) || defined(LLMX_K23)
+// The integer twin's value j of block b of column col, scaled back.
 float lookup_input(uint col, uint b, uint j) {
     uint word = xq[col * p.nin / 2u + b * 16u + (j / 4u) * 2u + (j & 1u)];
     int q = int(int16_t(word >> ((j & 2u) * 8u)));
     return float(q) * xs[p.xcols * p.nin / 4u + col * (p.nin / 32u) + b].x;
 }
+#endif
+#ifdef LLMX_LOOKUP
 #ifdef LLMX_LOW_BITS_DOT
 #include "lookup_dot.glsl"
 #elif defined(LLMX_TQ)
@@ -145,11 +148,6 @@ float lookup_input(uint col, uint b, uint j) {
 #endif
 #ifdef LLMX_K23
 #define K23_WORD(i) ws[pi].w32[i]
-float k23_input(uint col, uint b, uint j) {
-    uint word = xq[col * p.nin / 2u + b * 16u + (j / 4u) * 2u + (j & 1u)];
-    int q = int(int16_t(word >> ((j & 2u) * 8u)));
-    return float(q) * xs[p.xcols * p.nin / 4u + col * (p.nin / 32u) + b].x;
-}
 #include "k23_dot.glsl"
 #endif
 #ifdef LLMX_Q8MX

@@ -1255,35 +1255,22 @@ def tile_kernels(t):
     return [k for k in TILE_KERNELS if t not in WAVE32 or k not in WAVE64_TILES]
 
 
-def wave64_only(text, name):
-    """Whether the kernel's definition in the source sits inside an `#if GPU_WAVE == 64` region."""
-    stack = []
-    for line in text.splitlines():
-        w = line.strip()
-        if w.startswith("#if"):
-            stack.append(w)
-        elif w.startswith("#else") and stack:
-            stack[-1] = "#else of " + stack[-1]
-        elif w.startswith("#endif") and stack:
-            stack.pop()
-        elif "void" in w and (" " + name + "(") in w:
-            return any(c.replace(" ", "") == "#ifGPU_WAVE==64" for c in stack)
-    return False
-
-
 def wave64_alone(names, path, read=read_text):
-    """The kernels of `names` that kernel source `path` builds in 64-lane waves alone."""
-    text = read(path)
-    return {k for k in names if wave64_only(text, k)}
+    """The kernels of `names` that kernel source `path`, its fragments in place, builds in 64-lane waves alone; a name it does not define is an error, not a kernel built everywhere."""
+    defined = kernel_tables.defined_kernels(common.cpp_code(kernel_tables.with_fragments(path, read)))
+    missing = [k for k in names if k not in defined]
+    if missing:
+        raise ValueError("%s defines no %s" % (os.path.basename(path), ", ".join(missing)))
+    return {k for k in names if "GPU_WAVE == 64" in defined[k]}
 
 
 def wave_findings():
     """A kernel read on a wave32 target must be one the source builds there."""
-    text = kernel_tables.with_fragments(INT16_SRC, read_text)
+    alone = wave64_alone({k for t in WAVE32 for k in tile_kernels(t)}, INT16_SRC)
     found = []
     for t in WAVE32:
         for k in tile_kernels(t):
-            if wave64_only(text, k):
+            if k in alone:
                 found.append("%s: %s is built for wave64 alone and is read on a wave32 target" % (t, k))
     return found
 

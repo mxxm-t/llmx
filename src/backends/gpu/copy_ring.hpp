@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "backends/backend.hpp"
+#include "backends/gpu/fences.hpp"
 #include "backends/gpu/gpu_backend.hpp"
 #include "backends/gpu/kernels/shapes.h"
 
@@ -93,7 +94,7 @@ public:
         for (const bool idle_only : {false, true}) {
             engine_ = Api::copy_engine(device, to_host, beside ? beside->engine_.id : 0, idle_only);
             if (engine_.id && first()) return true;
-            if (engine_.id) close(true, [](void* p) { (void)Api::host_free(p); });
+            if (engine_.id) close(true);
             engine_ = {};
         }
         return false;
@@ -109,19 +110,22 @@ public:
         const bool ready = make_stream(waits, beside) == Api::kSuccess && Api::malloc((void**)&turns_, sizeof(unsigned)) == Api::kSuccess &&
                            Api::zero_async(turns_, sizeof(unsigned), stream_) == Api::kSuccess && first();
         if (!ready) {
-            if (stream_) (void)Api::stream_sync(stream_);
-            close(true, [](void* p) { (void)Api::host_free(p); });
+            if (stream_) {
+                const Fenced fenced(false);
+                (void)Api::stream_sync(stream_);
+            }
+            close(true);
         }
         return ready;
     }
-    // Puts a ring that copies by the kernel on a stream clear of `waits`, longer than at its opening, once its copies ended. The ring closes where there is none (kNotReady, held_up) or the runtime refuses it, which the return tells.
+    // Puts a ring that copies by the kernel on a stream clear of `waits`, longer than at its opening, once its owner has seen its copies end (ended) and lists no call.
+    // The ring closes where there is none (kNotReady, held_up) or the runtime refuses it, which the return tells.
     Error move(const std::vector<typename Api::Stream>& waits, const CopyRing* beside = nullptr) {
-        if (!ended(std::chrono::seconds(10))) throw std::runtime_error(Api::prefix + "the copies beside the streams did not end within 10 s");
         const typename Api::Stream old = stream_;
         const Error e = make_stream(waits, beside);
-        if (e == Api::kSuccess) return (void)Api::stream_destroy(old), e;
-        stream_ = old;
-        close(true, [](void* p) { (void)Api::host_free(p); });
+        if (e != Api::kSuccess) return close(true), e;
+        const Fenced fenced;
+        (void)Api::stream_destroy(old);
         return e;
     }
     // The workgroups that keep a link of `link` MB/s full: 2 a GB/s to the device and 1 to the host, where more in flight slow each other down; measured on one card (docs/ROCM.md, Streams), and an unknown link counts as 16 GB/s, a guess.
@@ -264,12 +268,13 @@ public:
     // Whether every copy ever issued ended well within `limit`: past a failed one the others of its call may still run, so a ring that failed says no for its life.
     bool ended(std::chrono::milliseconds limit) const { return within(limit, signals_) && !failed(); }
     // Lets the engine or the stream go, and with it the slots and signals where every copy ended; a copy that may still run keeps what it touches.
-    template <class Free>
-    void close(bool all_ended, const Free& free) {
+    // Its owner lists no call by then, since a call is asked about by its signal.
+    void close(bool all_ended) {
         if (!engine_.device) return;
+        const Fenced fenced;
         if (all_ended) {
             for (const Signal& g : signals_) Api::signal_destroy(g.at);
-            if (values_) free(values_);
+            if (values_) (void)Api::host_free(values_);
         }
         signals_.clear(), idle_.clear(), free_.clear();
         if (all_ended && stream_) (void)Api::stream_destroy(stream_);

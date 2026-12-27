@@ -76,6 +76,7 @@ private:
     bool gates_ = false;   // a member times, so its flushes run inside the gate fence
 };
 // Held around a runtime call that may wait on a stream: a synchronise, a free, an unregister or a teardown; all but a synchronise also wait out a group's flush of a held sum (sum_fence).
+// The locks go in one order, a copy ring's mutex (Copies::m), the sum fence, the gate fence, so nothing inside a Fenced or a GroupFlush takes that mutex but a look at a ticket whose event query failed (docs/src/backends-gpu.md).
 struct Fenced {
     explicit Fenced(bool frees = true) : frees_(frees) {
         if (frees_) sum_fence().sync_enter();

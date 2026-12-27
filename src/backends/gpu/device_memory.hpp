@@ -258,10 +258,7 @@ struct Graves {
             const typename Api::Stream b = beside;
             const bool defer = tickets && !stop;   // a drained or ending backend waits for the builds instead
             lock.unlock();
-            if (w) {
-                const Fenced fenced(false);
-                w(upto);
-            }
+            if (w) w(upto);   // polls the ticket's event and looks at the copies under their mutex, so outside the fences (Fenced)
             if (b) sync_stream<Api>(b);
             size_t freed = 0, pages = 0, before = 0;
             if (memory_mapped<Api>)

@@ -1809,7 +1809,7 @@ void land_checks(Require require) {
             ring.move({});
             fake.held_up = false;
             require(!ring && ring.held_up() && fake.streams == open - 1, "a ring with no stream clear of the waiting ones stays open");
-            ring.close(true, [](void* p) { (void)FakeApi::host_free(p); });
+            ring.close(true);
             (void)FakeApi::host_free(from), (void)FakeApi::free(to);
             fake.engines = true, fake.deferred = deferred;
         }

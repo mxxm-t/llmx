@@ -261,6 +261,7 @@ public:
         // The expert ring's reader looks after the copies until it ends, so they close behind it.
         ring_.reset();
         for (Copies* c : {&land_, &back_}) {
+            std::vector<Landing> gone;
             const std::lock_guard<std::mutex> lock(c->m);
             c->closed = true;
             if constexpr (Api::lands) {
@@ -268,7 +269,10 @@ public:
                 // A copy engine's copy that outlives its wait keeps the slots and signals it may still touch.
                 const bool ended = c->ring.ended(std::chrono::seconds(1));
                 if (!ended) core::note("%sa copy engine's copies failed or did not end within 1 s of the backend's end; their value slots and signals stay", Api::prefix.c_str());
-                c->ring.close(ended, [](void* p) { free_memory<Api>(p, Grave::host); });
+                // A call is asked about by its signal, so none stays listed past the signals, and whoever still holds one is told how it ended.
+                (void)sweep_copies(*c, gone);
+                fail_copies(*c, !ended);
+                c->ring.close(ended);
             }
         }
         for (auto* s : {&beside_stream_, &copy_stream_})
@@ -3054,8 +3058,15 @@ private:
     void move_ring(Copies& c) {
         if (!c.ring.by_kernel()) return;
         wait_copies(c);
+        std::vector<Landing> gone;
         const std::lock_guard<std::mutex> lock(c.m);
+        // A call another thread made since the wait ends and leaves the list too, as the ring may close.
+        const bool ended = c.ring.ended(std::chrono::seconds(10));
+        if (c.ring.failed()) throw std::runtime_error(Api::prefix + "a copy beside the streams failed");
+        if (!ended) throw std::runtime_error(Api::prefix + "the copies beside the streams did not end within 10 s");
+        if (sweep_copies(c, gone) || !c.calls.empty()) throw std::runtime_error(Api::prefix + "a call of copies beside the streams stays listed after they ended");
         const typename Api::Error e = c.ring.move(waiting_streams(), ring_beside(c));
+        if (!c.ring) c.ring.leave_all(false);
         note_held_up(c);
         if (e == Api::kSuccess || e == Api::kNotReady) return;
         const bool back = &c == &back_;

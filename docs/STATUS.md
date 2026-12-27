@@ -323,6 +323,15 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
 
+### Copy rings close behind the fences and with no call listed (2026-12-28, branch fix/copy-ring-close, issues 3158 and 3167)
+
+- **Goal:** no free, synchronise or stream's end of a copy ring or of the trial for its stream runs between the members' launches of a group's sum, and no look reads a signal of a closed ring. Both faults were found by reading and seen in no run.
+- **Done:** `CopyRing::close`, `open`, `move` and `stream_create_high` make those calls under `Fenced`. `~GpuBackend` and `move_ring` take the calls off the list, under the lock that closes the ring. Main ends the expert ring before the copy rings close (513614c95c), which covers the reader's half of issue 3167 at a backend's end; this change adds the end a held guess is told and `move_ring`. The graves thread waits for its ticket outside the fences, so the order of the locks is a ring's mutex, the sum fence, the gate fence everywhere. Nothing of it is on a pass's path: rings open, move and close at a backend's start and end, at the first tiered layer and as a group is made.
+- **Tests:** `gpu-core-copies` on the CPU, and `backend-rocm-stream-trial` on two MI50s for `stream_create_high`, which only the ROCm Api has; no hosted runner has a card.
+- **Runs:** on the test commit `gpu-core` fails 9 checks, and with the graves thread's wait put back under the fence it ends with "the flush hangs, the move hangs"; both pass on the change. On three MI50s without copy engines `backend-rocm-stream-trial` fails on the test commit, one call of the trial running before every member's part of a sum was out, and passes on the change, as `land` and `queues` do; `timed_sums` and `held_sums` pass with the engines (2026-12-29).
+- **Left:** nothing.
+- **Gotchas:** a call under `Fenced(false)` must end before one under `Fenced` begins, since the two fences are taken sum first.
+
 ### What a kernel's place costs, and the synthetic model's wide heads (2026-12-28, branch pageshift11/keepers, issue 2439)
 
 - **Goal:** keep what the block of a reply step's kernels (PR 3172, not landed) found: the kernel its lists missed, the figures, and the tests that do not need the block.

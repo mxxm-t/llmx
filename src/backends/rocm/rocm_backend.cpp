@@ -2,6 +2,7 @@
 #include "backends/rocm/rocm_backend.hpp"
 
 #include "backends/gpu/copy_ring.hpp"
+#include "backends/gpu/fences.hpp"
 
 #include "backends/rocm/rocm_device.hpp"
 #include "backends/rocm/rocm_runtime.hpp"
@@ -311,7 +312,10 @@ struct HipApi {
         void* cell = nullptr;
         Error e = host_malloc((void**)&words, n_words * sizeof(uint64_t), true);
         if (e == kSuccess) e = malloc(&cell, sizeof(int));
-        if (e != kSuccess) return (void)(words && host_free(words)), e;
+        if (e != kSuccess) {
+            const Fenced fenced;
+            return (void)(words && host_free(words)), e;
+        }
         std::fill_n(words, n_words, 0);
         const auto seen = [&](size_t i, std::chrono::milliseconds limit) {
             const auto t0 = std::chrono::steady_clock::now();
@@ -345,8 +349,12 @@ struct HipApi {
             if (seen(ran_at + n, limit)) ran = n;
         let_go(0);
         if (e == kSuccess && ran == kTries) e = kNotReady;
-        for (const auto& all : {held, tried})
-            for (const Stream x : all) (void)stream_sync(x);
+        {
+            const Fenced fenced(false);
+            for (const auto& all : {held, tried})
+                for (const Stream x : all) (void)stream_sync(x);
+        }
+        const Fenced fenced;
         if (e == kSuccess) *s = tried[ran], tried.erase(tried.begin() + (std::ptrdiff_t)ran);
         for (const Stream x : tried) (void)stream_destroy(x);
         (void)free(cell), (void)host_free(words);

@@ -283,6 +283,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - Long prompt passes work on Vulkan devices that take at most 65535 workgroups a dispatch ([Vulkan](docs/src/backends-vulkan.md)).
 - With `--expert-cache`, prompts sent to `serve` together just as its last request ends are read in one pass too ([server](docs/SERVER.md)).
 - Vulkan with AMD's Windows driver: Q4_K replies no longer differ in the last bits between runs of one program ([Vulkan](docs/VULKAN.md)).
+- A model that loads or ends beside a ROCm tensor group no longer frees memory in the middle of the group's sum ([GPU backends](docs/src/backends-gpu.md)).
 - A ROCm, CUDA or Vulkan tensor group no longer drops to a slower path because the host stopped for a moment ([GPU](docs/src/backends-gpu.md)).
 - A request that `serve` cannot admit, for want of memory or a refused image, ends alone and no longer ends the server ([server](docs/SERVER.md)).
 - A client whose large body takes over 2 s to send still gets the 401 or other refusal of `serve`, not a reset ([server](docs/SERVER.md)).

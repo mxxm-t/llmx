@@ -22,9 +22,14 @@ Its callers are `infer::generate` (`inference/generate.hpp`), which the CLI's `g
   `min_p` cuts the weights below it to 0 where no top-p ranks them, and with top-p drops the tail of the nucleus whose weight is below it after the nucleus is found, so the order is top-k, top-p, min-p.
   With the three at 0 no path changes: the copy is not made for them and a weight is never below 0.
   At `temp <= 0` it takes a linear maximum and returns; ties go to the lowest token id.
-  The scan starts past a masked id 0, so greedy does not give the masked id even when every other score is negative infinity or NaN.
+  The scan starts past a masked id 0, so greedy does not give the masked id even when every other score is negative infinity.
   `detail::argmax` is that scan, in two sets of eight lanes each keeping its first larger score and its id, merged lowest id first among equal scores, and a scalar tail, so it gives the id a scalar loop that replaces its leader only by a larger score gives: a NaN only when it is the first id taking part, and that first id for a row with nothing above negative infinity; the draw over every token finds its best score with it too.
   The CPU backend's `argmax_rows` gives the invalid id for a NaN anywhere or a row without a finite score, a rule the embedded drafter reads, so the sampler keeps its own scan.
+  A row no token can be drawn from is refused by name before anything is drawn, on every path and with the generator as it was: one that holds a NaN, one whose largest score is infinite and one with no finite score (`detail::refuse_unusable`).
+  The scan each draw starts with finds such a row, so no row is read a second time for it: `detail::argmax` tests its lanes for a NaN beside its maximum, the heap pass takes every NaN out of its lanes to test it alone, and the selection over every key tests each score.
+  A scan only suspects a row, on a NaN or on a best score that is not finite, and `refuse_unusable`, which holds the rule and the messages, then reads the logits: the scan may have met the masked id's NaN, or scores a penalty took to negative infinity.
+  These are the rows for which a device's argmax gives no id, so a device-drawn reply and a host-drawn one end alike, and the masked id's own score counts in neither.
+  A row whose one finite score is the masked id's is not refused: a mask left it so, and it gives the first id taking part, as before.
   Above zero tokens rank by score and a tie by the lower id, through `detail::rank_key`, one integer per token whose order is that ranking, so no sort's or selection's handling of equal scores reaches the result.
   A token's weight is `exp((score - best score) / temp)`.
   The kept tokens' weights are summed in id order, and the nucleus is the shortest ranked prefix whose weight, summed best first, reaches `top_p` of that sum, so no sum depends on the order a selection leaves its candidates in.
@@ -38,5 +43,5 @@ Its callers are `infer::generate` (`inference/generate.hpp`), which the CLI's `g
   With top-k 0 and top-p 1 nothing is ranked: one pass finds the best score, one sums the weights and the draw walks the ids in order.
 - `sample(logits, n, s, end, gen, rng) -> uint32_t`: the next token of a reply under the settings `s`, where `end` is the id that ends a reply (`bpe::Tokenizer::eos_id`, -1 for none), masked when `s.ignore_eos` is set.
 - `plain_argmax(s) -> bool`: whether a draw under `s` is its row's argmax alone, as a device takes it (`Model::argmax_id`): temperature 0 and no repetition, presence or frequency penalty, `ignore_eos` allowed; the one rule a verify and the server's scheduler ask for argmax passes by.
-- `argmax_drawn(id, n, s, end) -> bool`: whether a device's argmax id is that draw's pick: below `n` (the device gives `n` for a row whose largest logit is not finite or that holds a NaN) and not the end token `end` that `ignore_eos` masks; any other id is drawn from its row.
+- `argmax_drawn(id, n, s, end) -> bool`: whether a device's argmax id is that draw's pick: below `n` (the device gives `n` for a row whose largest logit is not finite or that holds a NaN) and not the end token `end` that `ignore_eos` masks; any other id is drawn from its row, which `sample` refuses where the device gave `n`.
   `infer::generate` and the scheduler both sample through it, so the rule is written once and the CLI and the server draw the same tokens for the same settings.

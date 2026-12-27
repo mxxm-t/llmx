@@ -8,6 +8,7 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <stdexcept>
 #include <unordered_map>
 
 #include <immintrin.h>
@@ -80,16 +81,20 @@ inline uint64_t rank_key(float score, uint32_t id) {
 inline uint32_t key_id(uint64_t key) { return ~(uint32_t)key; }
 
 // The id a scan of the row from its first id taking part gives when it replaces its leader only by a larger score, passing over `skip` (n or more for none).
-// Ties take the lowest id, a NaN is taken only as leader, and a row with nothing above negative infinity gives its first id (docs/src/inference-sampler.md).
-inline size_t argmax(const float* s, size_t n, size_t skip) {
+// Ties take the lowest id, a NaN is taken only as leader, and a row with nothing above negative infinity gives its first id; `suspect` is set where refuse_unusable has to read the row (docs/src/inference-sampler.md).
+inline size_t argmax(const float* s, size_t n, size_t skip, bool* suspect = nullptr) {
     size_t best = skip == 0 ? 1 : 0;
     float best_score = s[best];
-    if (std::isnan(best_score)) return best;  // no score is larger than a NaN leader
+    bool nan = std::isnan(best_score);
+    if (nan) {  // no score is larger than a NaN leader
+        if (suspect) *suspect = true;
+        return best;
+    }
     size_t i = best + 1;
     if (i + 16 <= n && n <= (size_t)std::numeric_limits<int32_t>::max()) {
         // Two sets of lane leaders, each lane's the first larger score in its lane, so a lane's tie keeps its lowest id; -1 marks a lane with no leader yet.
         const __m256 none = _mm256_set1_ps(-std::numeric_limits<float>::infinity());
-        __m256 lead_a = none, lead_b = none;
+        __m256 lead_a = none, lead_b = none, nans = _mm256_setzero_ps();
         __m256i at_a = _mm256_set1_epi32(-1), at_b = at_a;
         __m256i id_a = _mm256_add_epi32(_mm256_set1_epi32((int32_t)i), _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7));
         __m256i id_b = _mm256_add_epi32(id_a, _mm256_set1_epi32(8));
@@ -103,9 +108,11 @@ inline size_t argmax(const float* s, size_t n, size_t skip) {
         for (; i + 16 <= n; i += 16) {
             take(lead_a, at_a, id_a, s + i);
             take(lead_b, at_b, id_b, s + i + 8);
+            nans = _mm256_or_ps(nans, _mm256_cmp_ps(_mm256_loadu_ps(s + i), _mm256_loadu_ps(s + i + 8), _CMP_UNORD_Q));  // a lane holds a NaN in either
             id_a = _mm256_add_epi32(id_a, step);
             id_b = _mm256_add_epi32(id_b, step);
         }
+        nan = _mm256_movemask_ps(nans) != 0;
         alignas(32) float lead[16];
         alignas(32) int32_t at[16];
         _mm256_store_ps(lead, lead_a);
@@ -119,12 +126,29 @@ inline size_t argmax(const float* s, size_t n, size_t skip) {
                 best = (size_t)at[l];
             }
     }
-    for (; i < n; i++)
+    for (; i < n; i++) {
+        nan |= std::isnan(s[i]);
         if (s[i] > best_score && i != skip) {
             best_score = s[i];
             best = i;
         }
+    }
+    if (suspect) *suspect = nan || !std::isfinite(best_score);
     return best;
+}
+
+// Refuses a row no token can be drawn from: one that holds a NaN or whose largest score is not finite, but for the id at `skip` (n or more for none), as Backend::argmax_rows reads a row.
+// The draw's own scan calls it only for a row it suspects, and a row whose one finite score is the masked id's is no fault (docs/src/inference-sampler.md).
+inline void refuse_unusable(const float* s, size_t n, size_t skip) {
+    constexpr float inf = std::numeric_limits<float>::infinity();
+    float top = -inf;
+    for (size_t i = 0; i < n; i++) {
+        if (i == skip) continue;
+        if (std::isnan(s[i])) throw std::runtime_error("sampler: the logits hold a NaN, so no token is drawn from them");
+        top = std::max(top, s[i]);
+    }
+    if (top == inf) throw std::runtime_error("sampler: the largest logit is infinite, so no token is drawn from this row");
+    if (top == -inf && !(skip < n && std::isfinite(s[skip]))) throw std::runtime_error("sampler: no logit is finite, so no token is drawn from this row");
 }
 
 // Ids in increasing order: a sort for a few, one pass over a mark per token for many.
@@ -151,6 +175,12 @@ public:
     uint32_t id(size_t i) {
         if (i >= ranked_) rank(i + 1);
         return key_id(keys_[i]);
+    }
+
+    // Whether refuse_unusable has to read the row: a scan met a NaN, or the best score, ranked first, is not finite.
+    bool suspect() {
+        const float best = s_[id(0)];
+        return nan_ || !std::isfinite(best);
     }
 
     // The kept tokens' ids, in no set order.
@@ -192,14 +222,16 @@ private:
         size_t i = 0;
         for (; i < n_ && keys_.size() < c; i++) {
             if (i == skip_) continue;
+            nan_ |= std::isnan(s_[i]);
             keys_.push_back(rank_key(s_[i], (uint32_t)i));
             std::push_heap(keys_.begin(), keys_.end(), worse_first);
         }
         // A score below the worst held one has the smaller key whatever its id, so it is passed over without a key.
-        // Eight scores are tested at a time against the worst score as it stood; the worst only rises, so a score below it then stays out, and the rest are tested again one by one.
+        // Eight scores are tested at a time against the worst score as it stood; the worst only rises, so a score below it then stays out, and the rest, every NaN among them, are tested again one by one.
         float worst = s_[key_id(keys_.front())];
         const auto consider = [&](size_t at) {
             if (s_[at] < worst || at == skip_) return;
+            nan_ |= std::isnan(s_[at]);
             const uint64_t key = rank_key(s_[at], (uint32_t)at);
             if (key > keys_.front()) {
                 std::pop_heap(keys_.begin(), keys_.end(), worse_first);
@@ -229,6 +261,7 @@ private:
         size_t j = ranked_;
         for (size_t i = 0; i < n_; i++) {
             if (i == skip_) continue;
+            nan_ |= std::isnan(s_[i]);
             const uint64_t key = rank_key(s_[i], (uint32_t)i);
             if (all || key < last) keys_[j++] = key;
         }
@@ -245,12 +278,13 @@ private:
     std::vector<uint64_t> keys_;  // the best ranked_ in rank order, then when laid out the rest of the kept set
     size_t ranked_ = 0;
     bool laid_out_ = false;
+    bool nan_ = false;  // a scan met a NaN at an id taking part
 };
 
 } // namespace detail
 
 // Temperature, top-k, top-p and min-p sampling over the n logits of one row, read in place and never written; returns the chosen id.
-// The order of the penalties, of top-k, top-p and min-p, of the mask and of ties is in docs/src/inference-sampler.md.
+// A row that holds a NaN or no finite largest logit is refused by name (detail::refuse_unusable); the order of the penalties, the cuts, the mask and ties is in docs/src/inference-sampler.md.
 inline uint32_t sample(const float* logits, size_t n, float temp, int top_k,
                        float top_p, float penalty, const std::vector<uint32_t>& gen,
                        RNG& rng, int64_t masked = -1, float min_p = 0.0f, float presence = 0.0f, float frequency = 0.0f) {
@@ -280,22 +314,29 @@ inline uint32_t sample(const float* logits, size_t n, float temp, int top_k,
         score = penalized.data();
     }
 
+    // A penalty keeps a NaN and an infinity as they are, so a scan of the scores suspects every row whose logits are unusable, and the logits decide.
+    bool suspect = false;
+
     // Greedy needs the largest score, not an ordering of the rest; ties take the lowest token id.
-    // The scan starts past a masked id 0, so a row whose other scores are all negative infinity or NaN still does not give it.
-    if (temp <= 0.0f) return (uint32_t)detail::argmax(score, n, skip);
+    // The scan starts past a masked id 0, so a row whose other scores are all negative infinity still does not give it.
+    if (temp <= 0.0f) {
+        const size_t best = detail::argmax(score, n, skip, &suspect);
+        if (suspect) detail::refuse_unusable(logits, n, skip);
+        return (uint32_t)best;
+    }
 
     // A token's weight is exp((score - best score) / temp), its softmax probability before the division by the sum; the draw is r times the drawn tokens' weight, found by walking them in the order it was summed in.
     // Temperature is applied exactly once, here: pre-scaling the scores by temp as well would cancel this division and make --temp a no-op at every value > 0.
     const size_t keep = (top_k > 0 && (size_t)top_k < m) ? (size_t)top_k : m;
-    const float r = rng.unit();
     // A weight below min_p, the share of the likeliest token's weight of 1, is dropped to 0, which no draw reaches.
     // With top-p the nucleus is measured on the weights of the top-k set before min_p cuts its tail, so the order is top-k, top-p, min_p.
     const auto cut = [min_p](float w) { return w < min_p ? 0.0f : w; };
 
     // Every token kept: the draw walks the whole vocabulary, so nothing is ranked.
     if (keep == m && top_p >= 1.0f) {
-        const size_t best = detail::argmax(score, n, skip);
-        const float best_score = score[best];
+        const size_t best = detail::argmax(score, n, skip, &suspect);
+        if (suspect) detail::refuse_unusable(logits, n, skip);
+        const float r = rng.unit(), best_score = score[best];
         std::unique_ptr<float[]> w(new float[n]);  // not zeroed, since every weight read is written first
         double sum = 0.0;
         if (min_p > 0.0f) {
@@ -319,7 +360,8 @@ inline uint32_t sample(const float* logits, size_t n, float temp, int top_k,
         kept = ranking.kept_ids();
         detail::in_id_order(kept, n);
     }
-    const float best_score = score[ranking.id(0)];
+    if (ranking.suspect()) detail::refuse_unusable(logits, n, skip);
+    const float r = rng.unit(), best_score = score[ranking.id(0)];
     const auto weight = [&](uint32_t id) { return std::exp((score[id] - best_score) / temp); };
 
     // The kept tokens' weight, the softmax's sum, over their ids in increasing order; each weight is held as it is summed, by place in `kept` or, with every token kept, by id.

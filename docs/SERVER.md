@@ -459,7 +459,8 @@ The mask changes the draw, not the logits row: whatever reads the row reads the 
 
 A request whose draw is its row's argmax alone (`infer::plain_argmax`: greedy and no penalty, with or without `ignore_eos`) and that asks no log-probabilities marks its entry `BatchEntry::argmax`, and a pass all of whose wanting entries are marked keeps their logits rows on the output device, which finds each row's argmax id; only the ids cross to the host (`Model::argmax_pass`, `Model::pass_argmax_id`).
 Under `ignore_eos` the entry names the end token as the id its argmax passes over (`BatchEntry::skip`, `Backend::argmax_rows`), so the device's id is the masked draw's and a fed pass behind it embeds that id; no row is read back for it.
-The id is the draw wherever the draw can take it (`infer::argmax_drawn`); where it is the device's sentinel for a row whose largest logit is not finite or that holds a NaN, the scheduler reads that row back (`Model::pass_logits`) and the sampler draws from it, so every pick is the host draw's.
+The id is the draw wherever the draw can take it (`infer::argmax_drawn`); where it is the device's sentinel for a row whose largest logit is not finite or that holds a NaN, the scheduler reads that row back (`Model::pass_logits`) and the sampler refuses it by name, so every pick is the host draw's.
+A refused row ends its request with the sampler's error after the tokens before it (`Scheduler::draw`), and nothing keeps that request's history; the pass's other requests go on.
 A pass with any other entry, a tensor group's head, a CPU head and a scheduler with an observer of the rows (`Scheduler::on_retire`) keep the rows on the host.
 `serve` places the model with room on the output device for every logits row its passes keep (`ModelOptions::argmax_rows`), and `/v1/health` counts the rows drawn as plain argmax, those drawn from the device's id and those read back (`passes.since_start.argmax_rows`, `.argmax_ids`, `.argmax_reads`).
 

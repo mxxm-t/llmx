@@ -120,8 +120,8 @@ inline std::vector<uint32_t> generate(infer::Model& model, bpe::Tokenizer& tok,
                 const double was_ms = std::exchange(ready_ms, now_ms);
                 if (timed) drafting->policy.observe(1, 0, 0, now_ms - was_ms, true);
                 chained = model.has_ahead();
-                y = back ? infer::sample(back, n_vocab, gp, tok.eos_id, gen, rng) : id;
                 try {
+                    y = back ? infer::sample(back, n_vocab, gp, tok.eos_id, gen, rng) : id;
                     going = take(y);
                 } catch (...) {
                     model.end_ahead();

@@ -23,6 +23,7 @@ The records, each change's block as it landed or was measured and each landing s
 | Replies lost when a client sends more than its request (issue 3383) | Done: `http::Lingering` closes every connection of `serve`, the sending side first and what the client still sends dropped for up to 2 s or 64 MiB, on its one thread as fast as it comes, so no place or connection thread waits; CTest `http` and the suite's `server` hold it on hosted runners ([server](SERVER.md)) |
 | The expert tier's directed cases as three CTests (issue 3356) | Done, tests only: `expert-tier`, cut at its 60 s on a hosted Windows runner with a slow disk, runs as `expert-tier`, `expert-tier-waves` and `expert-tier-ring` side by side ([tests](TESTS.md)), each with 180 s, and names each case as it starts; every case and check is kept. `late_copies_back_hold_the_file`, the longest, made a reader with its threads and 1 MB of ring for every wave and now uses them again; the swing cases' 5.7 s are waits between the budget's readings. No case writes a file of more than 9 MB, so none got smaller. |
 | Random sequences against the expert tier's record (issue 2498) | Done: CTest `expert-tier-random` ([tests](TESTS.md)) runs 62 fixed seeds in about 5 s; 16 planted faults of the kinds the tier has had are each found, one of them by no directed check. It found one fault, now repaired: a pass's room that the device refused named an expert again in the slot a close had moved it out of, so a later pull there counted it off its card. 3000 more seeds of 400 steps ran clean on Windows. |
+| A row of logits with a NaN or nothing finite (issue 3332) | In review: the sampler refuses it by name, and `generate` and the request end with an error (A row no token can be drawn from, below) |
 | Inputs past binary16's range at int8 (issue 2768) | Done: the half tiles form such a row's sums again from its F32 inputs, behind a loop that is no longer than without it on any ROCm or CUDA target ([DEVICE-TUNING](DEVICE-TUNING.md)), and `half_range` passes on an MI50. Measured there on ordinary int8 prompts, F16 weights are level with main and F8_E4M3 weights 0.3 to 0.6% slower, at three places of the kernels; the one launch behind a repair is 8 to 10% slower, as any launch after a long wait of the host is on main. Left: `half_range` and a timing on an NVIDIA card, where neither has run. It is held by `half_range` in backend-rocm and backend-cuda, by hand on an MI50 and an NVIDIA card, since no hosted runner has either. Vulkan's F8_E4M3 tile at int8 still rounds its inputs to binary16. |
 | A prompt chunk that fails takes no other request with it (issue 2955) | Done: a pass that fails as it is formed has the round planned again (`form_round`), and `server-passes-cpu`'s `failed_chunk` holds it on one device and on a split, on hosted runners. |
 | A stderr that takes nothing (issue 3064) | Done: `serve` queues its lines and a thread of its own writes them; `server` and `notes` hold it on hosted runners (record in [STATUS-2026-12](STATUS-2026-12.md)) |
@@ -299,6 +300,18 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   The rebase onto the wave of 27 Dec left every shader and Vulkan file of this change as it was, so these and the timings carry over.
 - **Checks on the wave of 27 Dec** (d722a6cd48, on af5ce6fc06): CTest and the CPU suite pass, with the device tests and `baseline` skipped there; what came after is docs alone.
 - **Left:** the card suites and the hosted run of the wave this lands in.
+
+### A row no token can be drawn from (issue 3332, branch fix/nan-logits-refused)
+
+- **Goal:** a row of logits that holds a NaN, or whose largest logit is not finite, ends its request with an error in place of token id 0.
+- **Done:** `infer::sample` refuses such a row by name (`detail::refuse_unusable`, asked only for a row the draw's own scan suspects), the rows for which a device's argmax gives no id; `generate` ends with that error and no pass left ahead, and `Scheduler::draw` ends that request alone.
+  A row whose one finite logit is the id `ignore_eos` masks keeps its rule, the first id taking part; llmx has no other mask or grammar today.
+- **Tests:** `sampler` (`unusable_rows`), `spec` and `server-passes-cpu` (`refused_rows`), each failing on the code before.
+- **Measured:** at 248320 scores the check adds 0.4 to 3.2 us a step to one request and at most 66 us (99% interval up to 157) to 64 requests over 4 threads, against bounds of 25 and 300 us.
+  The rule was frozen before the first run of this form, and by its letter that run was a miss: +1224 us at temperature 0.8 without cuts and 64 requests, outside the 808 us by which its two base arms differed, and these differed by 2.9%, under the 10% that asks for a repeat.
+  It was replaced since two copies of one code that differ by 808 us cannot decide a bound of 300 us; the second run compares the arms within each round against two copies of the base, with bounds and cells unchanged, and its pilot of that cell, three copies of the base's code, read -192 us (-395 to +17).
+  These times were taken with this `sampler.hpp` against its base, which has not changed since.
+- **Left:** the checks at the head that lands, the suite's `server` component on an MI50 among them.
 
 ### The held checks of `arch-deepseek4` count the scheduler's decisions (issue 2272)
 

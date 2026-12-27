@@ -1188,11 +1188,11 @@ private:
                 // A state computed over rows restored from unproved files is kept by no one: prove keeps the one at its path's end once the proof has ended equal.
                 if (!r.unproved_ || to != r.prove_at_) r.boundary_kept_ = 0;
                 std::lock_guard<std::mutex> lk(m_);
-                if (!r.cancel_.load() && !r.unproved_) cache_.asked_boundary(r);
+                if (!r.cancel_.load() && !r.unproved_ && r.finish_pending_ != "error") cache_.asked_boundary(r);
                 else model_.drop_boundary(r.seq_);
             }
             // A boundary held in a checkpoint slot goes to host memory once the first token is out.
-            if (r.first_at_ != Clock::time_point{}) cache_.boundary_out(r, !r.cancel_.load());
+            if (r.first_at_ != Clock::time_point{}) cache_.boundary_out(r, !r.cancel_.load() && r.finish_pending_ != "error");
         }
         if (again || job_rows) {
             std::lock_guard<std::mutex> lk(m_);
@@ -1648,8 +1648,15 @@ private:
             return true;
         };
         const uint32_t* drafts = k ? r.verify_.data() + 1 : nullptr;
-        if (d.ids.empty()) d.sampled = infer::accept(d.row, w, drafts, k, r.params_, tok_.eos_id, r.gen_, r.rng_, pick).rows;
-        else d.sampled = infer::accept_ids([&](size_t j) { return d.ids[j]; }, [&](size_t j) { return d.reads[j]; }, w, drafts, k, r.params_, tok_.eos_id, r.gen_, r.rng_, pick).rows;
+        // A row the sampler refuses ends its request alone, the picks before it standing, and the pass's other requests go on.
+        try {
+            if (d.ids.empty()) d.sampled = infer::accept(d.row, w, drafts, k, r.params_, tok_.eos_id, r.gen_, r.rng_, pick).rows;
+            else d.sampled = infer::accept_ids([&](size_t j) { return d.ids[j]; }, [&](size_t j) { return d.reads[j]; }, w, drafts, k, r.params_, tok_.eos_id, r.gen_, r.rng_, pick).rows;
+        } catch (const std::exception& e) {
+            d.sampled = d.picks.size() + 1;
+            r.finish_pending_ = "error";
+            r.error_pending_ = e.what();
+        }
     }
 
     // A draft of request r that ended, its passes' drafts fed and kept counted as one verify, or `unread` drafts of a verify that gave no picks, none kept.

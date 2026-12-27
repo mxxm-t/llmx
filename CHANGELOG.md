@@ -109,6 +109,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - Vulkan says which capability a card lacks when a tensor group sums by fences ([Vulkan](docs/src/backends-vulkan.md)).
 - ROCm `--expert-cache`: 4 replies 71.6 -> 73.7 tok/s; beside a new prompt 44.0 -> 47.6, that prompt 52.2 -> 47.9 ([ring](docs/src/backends-expert_ring.md)).
 - On Vulkan, `--dtype bf16` runs the experts of an MXFP4 mixture's replies and short calls on a narrower kernel ([Vulkan](docs/src/backends-vulkan.md)).
+- MI50s read short prompts of models with Q4_K and Q5_1 experts up to 9% faster ([device tuning](docs/DEVICE-TUNING.md)).
 - On Linux with ROCm cards a reply no longer keeps a processor core busy in the ROCm runtime ([how](docs/ROCM.md#queue-watches)).
 - Several prompts that wait beside replies are no longer read in needlessly small pieces ([server](docs/SERVER.md#prompt-shares)).
 - A nearly full context is served to its end instead of refused with 413 ([server](docs/SERVER.md#context-overflow---context-overflow)).

@@ -27,7 +27,7 @@ __device__ void k_tile(const TileCall& c, const QT* q, const float* dx, const Ti
 #define LLMX_KVEC template <typename KT, typename QT, bool ROUTED = false, int ROWS = kTileRows, int COLUMNS = 4, typename RAW = KRaw<KT>, bool Mxfp4Planar = false> __device__ void k_tile(const TileCall& c, const QT* q, const float* dx, const TileGroups& tg = TileGroups{})
 #endif
 
-// One copy of each field serves all three Q4_K group sizes. Three copies leave room for only one block per MI50 compute unit.
+// One copy of each field serves all narrow group sizes. Separate arrays for each size would limit an MI50 compute unit to one block.
 template <typename Array, int FIELD>
 __device__ __forceinline__ Array& group_field() {
     __shared__ __attribute__((aligned(16))) Array storage;
@@ -53,10 +53,16 @@ LLMX_KVEC {
     constexpr unsigned long long LO = ROWS == kNarrowRows ? (sizeof(QT) == 1 ? kStreamRows : __is_same(KT, rq::MXFP4) ? kThinRows : 0) : ROWS == kMidRows ? kNarrowRows : kMidRows;
     if (ROUTED && (nrows <= LO || nrows > (unsigned long long)ROWS)) return;
 #ifdef LLMX_DOT16
-    constexpr bool small_group = ROUTED && ROWS == kNarrowRows && __is_same(KT, rq::Q4_K) && sizeof(QT) == 2;
+    // Q4_K and Q5_1 codes are nonnegative and fit in a signed byte.
+    // The activation is exactly 256 times its signed high byte plus its unsigned low byte.
+    constexpr bool planes = ROUTED && sizeof(QT) == 2 && (ROWS == kNarrowRows || ROWS == kMidRows) &&
+                            (__is_same(KT, rq::Q4_K) || __is_same(KT, rq::Q5_1));
+    constexpr bool small_group = planes && ROWS == kNarrowRows;
     if constexpr (small_group && COLUMNS == 4) {
-        if (nrows == 1) return k_tile<KT, QT, ROUTED, ROWS, 1>(c, q, dx, tg);
-        if (nrows == 2) return k_tile<KT, QT, ROUTED, ROWS, 2>(c, q, dx, tg);
+        // Each of the four waves takes up to COLUMNS entries.
+        if (nrows <= 4) return k_tile<KT, QT, ROUTED, ROWS, 1>(c, q, dx, tg);
+        if (nrows <= 8) return k_tile<KT, QT, ROUTED, ROWS, 2>(c, q, dx, tg);
+        if (nrows <= 12) return k_tile<KT, QT, ROUTED, ROWS, 3>(c, q, dx, tg);
     }
 #else
     constexpr bool small_group = false;
@@ -79,6 +85,9 @@ LLMX_KVEC {
     constexpr bool EB = sizeof(QT) == 1 && (KRaw<KT>::offset != 0 || __is_same(KT, rq::IQ4_NL) || (KZeroMin<KT>::value && !GPU_IMMA8));
     // The staged words part-major, a thread part's WORDS / 4 rows of every step together and the parts PAD words apart, so a store's four parts fall in different banks and a part's rows stay whole rows apart.
     // PAD is 8 where three blocks still fit a compute unit's 64 KB in 512-byte units with it, as the tile's occupancy needs (docs/STATUS-2026-11.md, Prompt K tile staging 3), else 0; STAGED counts the arrays the tile reads.
+#ifdef LLMX_DOT16
+    static_assert(!planes || (KRaw<KT>::offset == 0 && !EB), "byte dots take unsigned codes without a bias");
+#endif
     constexpr bool MIN_READ = !(EB || KNoMin<KT>::value || KRaw<KT>::offset), XH_READ = KRaw<KT>::offset || MIN_READ;
     constexpr int NP = WORDS / 4, STAGED = 4 * (STEP * WORDS * (OUTS + ROWS) + STEP * H * OUTS * (MIN_READ ? 2 : 1) + STEP * ROWS + (XH_READ ? STEP * H * ROWS : 0));
     constexpr int PART_PAD = 8, PAD = (STAGED + 2 * 3 * PART_PAD * 4 + 511) / 512 * 512 * 3 <= 65536 ? PART_PAD : 0;
@@ -88,7 +97,7 @@ LLMX_KVEC {
     const auto WQ = [&](int row, int col) -> int& { return wq_[(row % WORDS / NP * STEP * NP + row / WORDS * NP + row % NP) * OUTS + row % WORDS / NP * PAD + col]; };
     const auto XW = [&](int row, int col) -> int& { return xw_[(row % WORDS / NP * STEP * NP + row / WORDS * NP + row % NP) * ROWS + row % WORDS / NP * PAD + col]; };
     const int t = threadIdx.x, tr = t / 16, tc = t % 16;
-    // The narrow routed build gives each wave one quad of the group's entries, rotated by workgroup since wave w runs on SIMD w; a quad holding no entry skips its dots.
+    // Rotate the narrow groups by workgroup so each SIMD gets a turn at the first entries.
     constexpr bool QUADS = ROUTED && ROWS == kNarrowRows;
 #if GPU_IMMA8
     constexpr int COLUMNS = 4;
@@ -97,8 +106,14 @@ LLMX_KVEC {
     constexpr int TO = QUADS ? 1 : 4, TJ = QUADS ? COLUMNS : J;   // a thread's outputs and rows
     const int quad = (int)((t / 64 + blockIdx.x + blockIdx.y) % 4), lane = t % 64;
     const auto out_at = [&](int i) { return QUADS ? lane : tr * 4 + i; };
+#ifdef LLMX_DOT16
+    const auto row_at = [&](int j) { return QUADS ? COLUMNS * quad + j : tc * J + j; };
+    // Keep the original 64-bit index for the other readers.
+    const bool idle = QUADS && (planes ? (unsigned)(COLUMNS * quad) : 4ull * quad) >= nrows;
+#else
     const auto row_at = [&](int j) { return QUADS ? 4 * quad + j : tc * J + j; };
     const bool idle = QUADS && 4ull * quad >= nrows;
+#endif
     const unsigned long long o0 = (unsigned long long)(blockIdx.x - c.start[pi]) * OUTS, b0 = ROUTED ? 0 : (unsigned long long)blockIdx.y * ROWS;
     const unsigned long long kbeg = (unsigned long long)blockIdx.z * c.kper;
     const unsigned long long kend = kbeg + c.kper < blocks ? kbeg + c.kper : blocks;
@@ -165,6 +180,13 @@ LLMX_KVEC {
             const unsigned xb = xok[s] ? xr * c.xrow + (unsigned)k * c.xblock : 0u;
             if constexpr (sizeof(QT) == 2) {
                 const int4 v = at<int4>(qt, xb * 64u + seg * 16u);
+#ifdef LLMX_DOT16
+                if constexpr (planes) {
+                    const XBytes x = x_bytes(v);
+                    xv[s][0] = (int)x.l0, xv[s][1] = x.h0;
+                    xv[s][2] = (int)x.l1, xv[s][3] = x.h1;
+                } else
+#endif
                 xv[s][0] = v.x, xv[s][1] = v.y, xv[s][2] = v.z, xv[s][3] = v.w;
             } else {
                 const int2 v = at<int2>(qt, xb * 32u + seg * 8u);
@@ -207,10 +229,20 @@ LLMX_KVEC {
                 unsigned v[2];
                 float ds, dm;
                 raw[s].decode((unsigned)((k0 + s) % (KT::values / 32)), ws, v, ds, dm);
+#ifdef LLMX_DOT16
+                if constexpr (planes) {
+                    static_assert(H == 1 && WORDS == 16);
+                    WQ(s * WORDS + ws * 2, wr) = v[0];
+                    WQ(s * WORDS + ws * 2 + 1, wr) = v[1];
+                } else {
+#endif
                 int w[NW];
                 widen<QT, KT>(v, w);
 #pragma unroll
                 for (int i = 0; i < NW; ++i) WQ(s * WORDS + ws * NW + i, wr) = w[i];
+#ifdef LLMX_DOT16
+                }
+#endif
                 if (ws % (4 / H) == 0) wd[s][ws / (4 / H)][wr] = ds, wm[s][ws / (4 / H)][wr] = dm;
             }
 #pragma unroll
@@ -238,6 +270,36 @@ LLMX_KVEC {
                 for (int i = 0; i < TO; ++i)
 #pragma unroll
                     for (int j = 0; j < TJ; ++j) is[i][j] = KRaw<KT>::offset ? xh[s][h][row_at(j)] : EB ? kSumBias : 0;
+#ifdef LLMX_DOT16
+                if constexpr (planes) {
+                    int hi[TO][TJ] = {};
+                    unsigned lo[TO][TJ] = {};
+#pragma unroll
+                    for (int w = 0; w < WORDS / 2; ++w) {
+                        int av[TO];
+                        if constexpr (QUADS) {
+                            av[0] = WQ(s * WORDS + w, lane);
+                        } else {
+                            const int4 a = *(const int4*)&WQ(s * WORDS + w, tr * 4);
+                            av[0] = a.x, av[1] = a.y, av[2] = a.z, av[3] = a.w;
+                        }
+#pragma unroll
+                        for (int j = 0; j < TJ; ++j) {
+                            const unsigned low = XW(s * WORDS + 2 * w, row_at(j));
+                            const int high = XW(s * WORDS + 2 * w + 1, row_at(j));
+#pragma unroll
+                            for (int i = 0; i < TO; ++i) {
+                                lo[i][j] = dot4_u8(av[i], low, lo[i][j]);
+                                hi[i][j] = dot4_i8(av[i], high, hi[i][j]);
+                            }
+                        }
+                    }
+#pragma unroll
+                    for (int i = 0; i < TO; ++i)
+#pragma unroll
+                        for (int j = 0; j < TJ; ++j) is[i][j] = hi[i][j] * 256 + (int)lo[i][j];
+                } else
+#endif
 #pragma unroll
                 for (int w = h * (WORDS / H); w < (h + 1) * (WORDS / H); ++w) {
                     int av[TO];

@@ -332,6 +332,17 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** a time of `llmx_matmul_normed_f32` on an MI50 against the base.
 - **Gotchas:** no fault was seen. ptxas gave the kernels' shared sections alignment 16, but where an array lay inside one was the compiler's choice.
 
+### Q4_K and Q5_1 expert prompts in byte planes on the MI50 (2026-12-29, branch perf/expert-byte-planes, PR 1491)
+
+- **Goal:** prompts of mixtures with Q4_K or Q5_1 experts are read faster at f16, with the same bits.
+- **Done:** the narrow and mid expert tiles write a block-int16 activation as 256 * high + low and take four products an instruction in place of two; the integer sums are joined before scaling. Only four kernels of gfx906's dot module change, and the tile for more than 32 rows of one expert stays as it was.
+- **Measured:** Qwen3.6-35B-A3B Q4_K_M at f16 on one MI50, `bench` on a real text, 486c5daac before and c9e774556 with the change: prompts of 128 tokens 1066.3 -> 1163.6 tok/s (+9.12%), 512 tokens 1690.5 -> 1764.0 (+4.35%), 4096 tokens 2046.1 -> 2065.4 (+0.94%), 15000 tokens 1685.7 -> 1690.7 (+0.30%).
+  Replies move by -0.39 to +0.77%, Qwen3-8B Q8_0, whose kernels do not change, by -0.12% on the prompt and -0.02% on the reply, and the greedy ids are equal in every cell ([device tuning](DEVICE-TUNING.md)).
+- **Checked:** `rocm-isa` fails on the test commit at the four kernels alone, the first at 76 vector registers of 64, and passes with the change.
+  Of gfx906's 930 kernels only these four change size, and no kernel of gfx908, gfx90a, gfx942, gfx950 and gfx1151 differs.
+  `backend-rocm`'s moe section passes on two MI50s.
+- **Left:** the checks of the landing gate at the head that lands.
+
 ### What a kernel's place costs, and the synthetic model's wide heads (2026-12-28, branch pageshift11/keepers, issue 2439)
 
 - **Goal:** keep what the block of a reply step's kernels (PR 3172, not landed) found: the kernel its lists missed, the figures, and the tests that do not need the block.

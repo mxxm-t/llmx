@@ -7151,3 +7151,40 @@ One R9700 on Windows, ROCm, the kernel alone with f16 sides, 31 rounds; before i
 Over all 14 cells the mean is -0.22% warm (-2.05% to +0.76%) and +0.14% cold (-0.37% to +0.85%); the same file loaded twice differs by -0.14% and -0.06% on the mean, so no cost shows.
 The output bits are equal in every cell.
 A build without the invalidate gave no stale q either, in 2560 launches in a row in each of two shapes, so the run does not show whether the missing wait could give a wrong q on this card.
+
+## Q4_K and Q5_1 expert prompts on the MI50 in byte planes (2026-12-15)
+
+On the prompt of Qwen3.8-Flash-Next-UD-Q4_K_XL at f16 the narrow Q4_K and Q5_1 expert products (groups of 2 to 16 rows) took 282.03 and 162.65 ms of 1155.95 ms of device time over three MI50s.
+Both types' codes are nonnegative and below 32, so the kernel writes a block-int16 activation x as 256 * high + low, high signed and low unsigned, and takes four products an instruction with the byte dots in place of two with the 16-bit dot.
+The two integer sums are combined before scaling, so the weights' layout, the rounding and the order of the F32 sums stay, and so do the bits.
+A code takes one byte of the shared tile in place of two, and in the narrow build each of the four waves takes one, two, three or four of the group's entries as the group has up to 4, 8, 12 or 16.
+
+| Tokens/s, three MI50s, 16 layers each, f16, `--ubatch 128`, 512-token prompt, 64-token reply, lookup rows from the file, ABBA of nine repetitions | 72669f0f1 | byte planes |
+| --- | ---: | ---: |
+| prompt | 1043.43 | 1190.58 |
+| reply with up to four MTP drafts | 56.61 | 56.63 |
+| reply of fixed work | 47.64 | 47.61 |
+
+A replay of the four kernels on one MI50, with the file's layer 1 weights and synthetic activations at groups of 1 to 17, 24 and 32 rows, gave equal bytes in all 190 cases:
+
+| Kernel | time saved | vector registers, before / after | 16-bit dots in the loop, before | byte dots in the loop, after |
+| --- | ---: | ---: | ---: | ---: |
+| Q4_K narrow | 33.04% | 76 / 63 | 128 | 64 + 64 |
+| Q4_K mid | 22.93% | 70 / 64 | 256 | 128 + 128 |
+| Q5_1 narrow | 25.85% | 69 / 63 | 128 | 64 + 64 |
+| Q5_1 mid | 14.51% | 71 / 60 | 256 | 128 + 128 |
+
+Whole model on 2026-12-29, 486c5daac before and c9e774556 with the change (main itself was not timed): one MI50 with ROCm at f16, `bench` on a real text, five repetitions a process, two processes an arm in the order before, change, change, before, greedy ids equal in every cell, tok/s:
+
+| Model, prompt + reply tokens | prompt, before | prompt, byte planes | change | reply, before | reply, byte planes | change |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Qwen3.6-35B-A3B Q4_K_M, 128 + 64 | 1067.2, 1065.5 | 1163.0, 1164.2 | +9.12% | 146.5, 147.3 | 146.9, 147.3 | +0.14% |
+| Qwen3.6-35B-A3B Q4_K_M, 512 + 128 | 1691.8, 1689.3 | 1764.3, 1763.6 | +4.35% | 142.0, 143.0 | 143.4, 143.7 | +0.77% |
+| Qwen3.6-35B-A3B Q4_K_M, 4096 + 64 | 2045.1, 2047.1 | 2066.9, 2063.9 | +0.94% | 142.6, 142.6 | 142.4, 141.8 | -0.39% |
+| Qwen3.6-35B-A3B Q4_K_M, 15000 + 64 | 1686.7, 1684.7 | 1691.5, 1689.8 | +0.30% | 135.7, 135.8 | 135.7, 135.8 | -0.03% |
+| Qwen3-8B Q8_0, the control, 512 + 128 | 918.4, 916.8 | 916.5, 916.5 | -0.12% | 75.4, 75.4 | 75.3, 75.4 | -0.02% |
+
+Other work ran on the machine meanwhile, with a load average of 19 to 40.
+The gain falls with the prompt, since a wider pass gives an expert more than 32 rows and its product the full tile, which the change leaves as it was.
+
+Rejected: byte planes in the full tile, which cost 10.78 to 11.35% more at groups of 33, 48 and 64 rows, and a multiply in place of the shifts that place Q5_1's fifth bits, which used more registers on other cards.

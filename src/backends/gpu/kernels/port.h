@@ -207,6 +207,10 @@ __device__ __forceinline__ unsigned byte_perm(unsigned hi, unsigned lo, unsigned
 
 // s plus the four products of a's and b's signed bytes, or of their two signed 16-bit halves, without saturation (v_dot4_i32_i8, v_dot2_i32_i16).
 __device__ __forceinline__ int dot4_i8(int a, int b, int s) { return __builtin_amdgcn_sdot4(a, b, s, false); }
+#ifdef LLMX_DOT16
+// Unsigned weights times the low bytes of the 16-bit activations.
+__device__ __forceinline__ unsigned dot4_u8(unsigned a, unsigned b, unsigned s) { return __builtin_amdgcn_udot4(a, b, s, false); }
+#endif
 __device__ __forceinline__ int dot2_i16(int a, int b, int s) {
     typedef short halves __attribute__((ext_vector_type(2)));
     return __builtin_amdgcn_sdot2(__builtin_bit_cast(halves, a), __builtin_bit_cast(halves, b), s, false);

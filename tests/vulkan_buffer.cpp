@@ -134,6 +134,9 @@ struct VulkanLifetimeTest {
     // A software device's shaders run on the host's own threads, so how long one takes is the host's load.
     static bool software(VulkanBackend& b) { return b.dev_->props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU; }
     static bool hold_refused(VulkanBackend& b) { return b.hold_.refused; }
+    static VkSemaphore hold_timeline(VulkanBackend& b) { return b.hold_.timeline; }
+    // What a hold's shader writes where its bound ends it.
+    static void set_bounded(VulkanBackend& b, uint32_t seq) { reinterpret_cast<std::atomic<uint32_t>*>(b.hold_.word->mapped())[1].store(seq); }
     static const char* hold_read(VulkanBackend& b) { return b.hold_.load ? "volatile load" : "atomic"; }
     // Whether the backend's next submission waits on `s`.
     static bool waits_on(const VulkanBackend& b, VkSemaphore s) { return std::find(b.waits_.begin(), b.waits_.end(), s) != b.waits_.end(); }
@@ -555,6 +558,81 @@ int hold_timing_checks(int device) {
     std::cout << "hold still kept at the end: " << still << ", release read with " << backend::VulkanLifetimeTest::hold_read(b) << (still ? " PASS\n" : " FAIL\n");
     if (!still) ++failures;
     b.hold_between_submissions(false);
+    return failures;
+}
+
+// The backend's hold calls: the next `late` holds' submissions return 150 ms after they were made, as to a thread that lost its CPU there, and with `blind` every hold waited for is recorded as ended by its bound.
+struct HoldHost;
+HoldHost* hold_host = nullptr;
+struct HoldHost {
+    backend::VulkanBackend& b;
+    std::shared_ptr<backend::Device> device;
+    backend::Fn original;
+    int late;
+    bool blind;
+    HoldHost(backend::VulkanBackend& on, int holds, bool misses) : b(on), device(backend::VulkanLifetimeTest::device(on)), original(device->fn), late(holds), blind(misses) {
+        hold_host = this;
+        device->fn.vkQueueSubmit = submit;
+        device->fn.vkWaitSemaphores = wait;
+    }
+    ~HoldHost() { device->fn = original; hold_host = nullptr; }
+    static VKAPI_ATTR VkResult VKAPI_CALL submit(VkQueue queue, uint32_t n, const VkSubmitInfo* si, VkFence fence) {
+        auto& h = *hold_host;
+        const VkResult r = h.original.vkQueueSubmit(queue, n, si, fence);
+        const bool hold = n && si->signalSemaphoreCount == 1 && si->pSignalSemaphores[0] == backend::VulkanLifetimeTest::hold_timeline(h.b);
+        if (hold && h.late > 0) {
+            --h.late;
+            std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        }
+        return r;
+    }
+    static VKAPI_ATTR VkResult VKAPI_CALL wait(VkDevice d, const VkSemaphoreWaitInfo* wi, uint64_t ns) {
+        auto& h = *hold_host;
+        const VkResult r = h.original.vkWaitSemaphores(d, wi, ns);
+        if (h.blind && wi->pSemaphores[0] == backend::VulkanLifetimeTest::hold_timeline(h.b)) backend::VulkanLifetimeTest::set_bounded(h.b, backend::VulkanLifetimeTest::hold_seq(h.b));
+        return r;
+    }
+};
+
+// The hold's probe on a host that releases late, which says nothing of the device, and on a device that sees no release, which one hold a read tells (docs/TESTS.md, vulkan-lifetime).
+int hold_probe_checks(int device) {
+    using Test = backend::VulkanLifetimeTest;
+    using Clock = std::chrono::steady_clock;
+    int failures = 0;
+    std::string calm;
+    const auto probe = [&](const char* name, int late, bool blind, auto&& passes) {
+        auto base = backend::make_vulkan_backend(device);
+        auto& b = dynamic_cast<backend::VulkanBackend&>(*base);
+        if (!Test::device_clock(b)) {
+            std::cout << "hold probe, " << name << ": skipped, the device's shaders read no device clock\n";
+            return;
+        }
+        HoldHost host(b, late, blind);
+        const auto t0 = Clock::now();
+        b.hold_between_submissions(true);
+        const double took = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+        const uint32_t holds = Test::hold_seq(b);
+        const bool ok = passes(b, host, took);
+        std::cout << "hold probe, " << name << ": " << took << " ms, " << holds << " holds, kept " << !Test::hold_refused(b) << ", release read with " << Test::hold_read(b) << (ok ? " PASS\n" : " FAIL\n");
+        if (!ok) ++failures;
+        if (!Test::hold_refused(b)) b.hold_between_submissions(false);
+    };
+    probe("a host in time", 0, false, [&](backend::VulkanBackend& b, HoldHost&, double) {
+        calm = Test::hold_read(b);
+        return !Test::hold_refused(b);
+    });
+    probe("two late releases", 2, false, [&](backend::VulkanBackend& b, HoldHost&, double) { return !Test::hold_refused(b) && Test::hold_read(b) == calm; });
+    probe("a device that sees no release", 0, true, [&](backend::VulkanBackend& b, HoldHost&, double) { return Test::hold_refused(b) && Test::hold_seq(b) >= 2; });
+    // Holds in use whose release comes at once after a submission that returned late: each ran to its bound, and none counts as released promptly.
+    probe("late submissions of holds in use", 0, false, [&](backend::VulkanBackend& b, HoldHost& host, double) {
+        for (int i = 0; i < 3; ++i) {
+            host.late = 1;
+            b.submit();
+            b.wait(b.submit());
+        }
+        b.submit();
+        return !Test::hold_refused(b) && Test::hold_read(b) == calm;
+    });
     return failures;
 }
 
@@ -3470,8 +3548,11 @@ int main(int argc, char** argv) {
         if ((argc == 2 || argc == 3) && std::string(argv[1]) == "--float-controls") return float_control_checks(argc == 3 ? argv[2] : nullptr) ? 1 : 0;
         if (argc == 2 && std::string(argv[1]) == "--float-controls-device") return created_float_control_checks() ? 1 : 0;
         if (argc == 2 && std::string(argv[1]) == "--collective") return collective_checks() ? 1 : 0;
-        // `--hold [DEVICE]`: the hold timing checks alone, on Vulkan device DEVICE, 0 when not given.
-        if ((argc == 2 || argc == 3) && std::string(argv[1]) == "--hold") return hold_timing_checks(argc == 3 ? std::atoi(argv[2]) : 0) ? 1 : 0;
+        // `--hold [DEVICE]`: the hold's probe and timing checks alone, on Vulkan device DEVICE, 0 when not given.
+        if ((argc == 2 || argc == 3) && std::string(argv[1]) == "--hold") {
+            const int device = argc == 3 ? std::atoi(argv[2]) : 0;
+            return hold_probe_checks(device) + hold_timing_checks(device) ? 1 : 0;
+        }
         // `--units [DEVICE]`: the allocation unit checks alone, on Vulkan device DEVICE, 0 when not given.
         if ((argc == 2 || argc == 3) && std::string(argv[1]) == "--units") {
             core::verbose_notes(true);  // The probe tells there which reading gave no unit.
@@ -3486,7 +3567,7 @@ int main(int argc, char** argv) {
         }
         if (argc == 2 && std::string(argv[1]) == "--queue") {
             const int failures = unit_checks(0) + queue_checks() + queue_plan_device_checks() + dictionary_checks() + kernel_checks() + query_checks(false) + query_checks(true) + padded_refresh_checks() +
-                                 loader_weight_checks() + scratch_copy_checks() + hold_checks() + hold_timing_checks(0) + collective_checks() + lent_checks() + wait_beside_recording() + args_slot_checks() + unordered_checks() + tile_split_cap_checks() + tile_split_deep_checks();
+                                 loader_weight_checks() + scratch_copy_checks() + hold_checks() + hold_probe_checks(0) + hold_timing_checks(0) + collective_checks() + lent_checks() + wait_beside_recording() + args_slot_checks() + unordered_checks() + tile_split_cap_checks() + tile_split_deep_checks();
             return failures ? 1 : 0;
         }
         if (argc != 1) return 2;

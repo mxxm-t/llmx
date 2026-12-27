@@ -4993,8 +4993,6 @@ __device__ void gated_delta_rule(float* o, const float* u, const float* alpha, c
     }
     const unsigned g = lid >> 3u, tok = g >> 1u;
     const bool is_k = (g & 1u) != 0u;
-    float m = 0.0f;
-    bool have_m = false;
     const unsigned long long o_stride = (unsigned long long)v_heads * v_dim;
     float* op_ptr = o + ((unsigned long long)row0 * v_heads + j) * v_dim + c;
     unsigned sub = 0;   // the next staged sub-token's step of its token, in a column's lanes
@@ -5051,20 +5049,17 @@ __device__ void gated_delta_rule(float* o, const float* u, const float* alpha, c
         if (col) {
             // A token's k row stays in registers from the sum of m before it to its update, read from LDS once via float4 (docs/src/backends-gpu.md).
             float kc[kRows];
-            if (!have_m) {
-                float mp = 0.0f;
-                const float decay = decays[0];
+            float mp = 0.0f;
+            const float first = decays[0];
 #pragma unroll
-                for (unsigned q = 0; q < 4u; ++q) {
-                    const float4 kv = kn[0][q][part];
-                    kc[4u * q + 0u] = kv.x; s[4u * q + 0u] = s[4u * q + 0u] * decay; mp = fmaf(s[4u * q + 0u], kv.x, mp);
-                    kc[4u * q + 1u] = kv.y; s[4u * q + 1u] = s[4u * q + 1u] * decay; mp = fmaf(s[4u * q + 1u], kv.y, mp);
-                    kc[4u * q + 2u] = kv.z; s[4u * q + 2u] = s[4u * q + 2u] * decay; mp = fmaf(s[4u * q + 2u], kv.z, mp);
-                    kc[4u * q + 3u] = kv.w; s[4u * q + 3u] = s[4u * q + 3u] * decay; mp = fmaf(s[4u * q + 3u], kv.w, mp);
-                }
-                m = lanes8(mp);
-                have_m = true;
+            for (unsigned q = 0; q < 4u; ++q) {
+                const float4 kv = kn[0][q][part];
+                kc[4u * q + 0u] = kv.x; s[4u * q + 0u] = s[4u * q + 0u] * first; mp = fmaf(s[4u * q + 0u], kv.x, mp);
+                kc[4u * q + 1u] = kv.y; s[4u * q + 1u] = s[4u * q + 1u] * first; mp = fmaf(s[4u * q + 1u], kv.y, mp);
+                kc[4u * q + 2u] = kv.z; s[4u * q + 2u] = s[4u * q + 2u] * first; mp = fmaf(s[4u * q + 2u], kv.z, mp);
+                kc[4u * q + 3u] = kv.w; s[4u * q + 3u] = s[4u * q + 3u] * first; mp = fmaf(s[4u * q + 3u], kv.w, mp);
             }
+            float m = lanes8(mp);
             for (unsigned t = 0; t < n; ++t) {
                 const float d = betas[t] * (vs[t][lid >> 3u] + -m);
                 float op = 0.0f, np = 0.0f;
@@ -5128,7 +5123,6 @@ __device__ void gated_delta_rule(float* o, const float* u, const float* alpha, c
                 op_ptr += o_stride;
                 if (kProduct) sub = 0u;
             }
-            have_m = false;
         }
         __syncthreads();
     }

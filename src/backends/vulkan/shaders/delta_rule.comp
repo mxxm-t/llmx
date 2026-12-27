@@ -66,8 +66,6 @@ void main() {
     // A staging lane: group g of eight lanes norms one row of the block, q of token g / 2 for g even and k for g odd, lane `part` taking values part, part + 8, ...
     uint g = lid >> 3u, tok = g >> 1u;
     bool is_k = (g & 1u) != 0u;
-    precise float m = 0.0;
-    bool have_m = false;
 #ifdef LLMX_PRODUCT
     uint total = nq * p.steps;
 #define TOKENS total
@@ -153,16 +151,13 @@ void main() {
             }
         if (col) {
             // The block's first token's decay and m, from the matrix the last block left, or the source slot's.
-            if (!have_m) {
-                precise float mp = 0.0;
-                float decay = decays[0];
-                [[unroll]] for (uint ii = 0u; ii < ROWS; ++ii) {
-                    s[ii] = s[ii] * decay;
-                    mp = fma(s[ii], kn[0][part + 8u * ii], mp);
-                }
-                m = lanes8(mp);
-                have_m = true;
+            precise float mp = 0.0;
+            float first = decays[0];
+            [[unroll]] for (uint ii = 0u; ii < ROWS; ++ii) {
+                s[ii] = s[ii] * first;
+                mp = fma(s[ii], kn[0][part + 8u * ii], mp);
             }
+            precise float m = lanes8(mp);
             for (uint t = 0u; t < n; ++t) {
 #ifdef LLMX_PRODUCT
                 uint st_idx = t0 + t;
@@ -205,7 +200,6 @@ void main() {
                 if (part == 0u) o[r * p.v_heads * p.v_dim + j * p.v_dim + c] = res;
 #endif
             }
-            have_m = false;
         }
         barrier();
     }

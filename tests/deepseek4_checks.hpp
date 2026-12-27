@@ -238,7 +238,7 @@ size_t check_selections(Pair& p) {
                 values += same(r.first, r.second, "candidate_blocks differs from the CPU at n " + std::to_string(n) + " block " + std::to_string(bs) + " k " + std::to_string(k));
             }
     }
-    // Every block's maximum equal, so each pick but the pinned block is the earliest block, the CPU's rule (cpu_backend.hpp, candidate_blocks).
+    // Every block's maximum equal, so each pick but the pinned block is the earliest block, the CPU's rule (index.hpp, candidate_blocks).
     {
         const size_t rows = 4, n = 512;
         std::vector<float> s(rows * n, -1.0f);

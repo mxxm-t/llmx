@@ -1,10 +1,10 @@
 # `src/model/arch/pixtral_vision.hpp` - the Pixtral vision tower of Mistral 5
 
 The vision tower of Mistral 5 Nano and Flash, read from an mmproj GGUF whose `general.architecture` is `clip` and projector `pixtral`, which `model/arch/registry.hpp`'s `kVisionEncoders` maps here at BF16 ([NEMOCHONK](../NEMOCHONK.md), section 8; [VISION](../VISION.md), section 14).
-It is a module of its own, since its rope, its norms, its feed-forward and its merger all differ from the other towers'; the pieces they share live in `model/encoder.hpp`.
+It is a module of its own, since its rope, its norms, its feed-forward and its merger all differ from the other towers'; the pieces they share live in `model/encoder.hpp` and `model/arch/vision_tower.hpp`.
 
 `read_config` reads `clip.vision.*`: the width, feed-forward, blocks, heads, patch, merge, output width, image size, the RMSNorm epsilon, the normalization's mean and std and `clip.rope.freq_base`.
-It refuses `clip.use_silu` false or absent (the SwiGLU feed-forward is required), a merge other than 2, an image size of no whole cells of `patch * merge` pixels, a head width that is not a multiple of 4 or past 256, and empty sizes, each with its text.
+It refuses `clip.use_silu` false or absent (the SwiGLU feed-forward is required), a merge other than 2, an image size of no whole cells of `patch * merge` pixels, an `image_std` that is not above zero, a head width that is not a multiple of 4 or past 256, and empty sizes, each with its text.
 
 `preprocess` is mistral_common's `ImageEncoder`: `image::Fit::longest_side` within `clip.vision.image_size` (1540 on the Nano file), `image::Matte::white`, OpenCV's float cubic resize and the three F32 normalization steps (`docs/src/image-image.md`).
 `--image-max-tokens N` turns into the largest whole cells n whose square block of n (n + 1) rows fits N; N below 2, one token and its end, and N past the image size's own square block (3080 rows on the Nano file) are refused.

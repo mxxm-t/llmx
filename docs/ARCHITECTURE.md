@@ -135,7 +135,7 @@ The model layer is one runtime that names no architecture and one module per arc
 
 Inside `model/` the dependencies run one way:
 - The runtime and a module meet only in the contract, `architecture.hpp` and `weights.hpp`.
-- A module includes the contract, `arch/metadata.hpp`, `rope.hpp`, the backend interface, the format headers its readers read and the quant headers its synthetic model's writer uses. It may include another module's graph header when it runs that module's blocks, and it never includes the runtime or the registry.
+- A module includes the contract, `arch/metadata.hpp`, a vision module `arch/vision_tower.hpp` too, `rope.hpp`, the backend interface, the format headers its readers read and the quant headers its synthetic model's writer uses. It may include another module's graph header when it runs that module's blocks, and it never includes the runtime or the registry.
 - The runtime never includes a module.
 - The registry includes every module, and only the loader (`inference/load.hpp`), the tests and tools that build a model without the loader, and the CLI, for `bench`'s synthetic model, include the registry.
 

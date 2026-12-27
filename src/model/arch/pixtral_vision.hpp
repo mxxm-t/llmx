@@ -13,6 +13,7 @@
 #include "format/gguf.hpp"
 #include "image/image.hpp"
 #include "model/arch/metadata.hpp"
+#include "model/arch/vision_tower.hpp"
 #include "model/encoder.hpp"
 #include "model/weights.hpp"
 
@@ -20,35 +21,24 @@
 
 namespace infer::pixtral_vision {
 
-struct Config {
-    size_t width = 0, mlp = 0, blocks = 0, heads = 0, patch = 0, merge = 0, out = 0, image_size = 0;
-    float eps = 1e-5f;
+struct Config : vision_tower::Config {
+    size_t image_size = 0;
     double theta = 10000.0;
-    float mean[3] = {0, 0, 0}, std[3] = {0, 0, 0};
 };
 
 inline Config read_config(const gguf::GGUFModel& m) {
     using namespace metadata;
     Config c;
-    c.width = size_t(integer(m, "clip.vision.embedding_length"));
-    c.mlp = size_t(integer(m, "clip.vision.feed_forward_length"));
-    c.blocks = size_t(integer(m, "clip.vision.block_count"));
-    c.heads = size_t(integer(m, "clip.vision.attention.head_count"));
-    c.patch = size_t(integer(m, "clip.vision.patch_size"));
-    c.merge = size_t(integer(m, "clip.vision.spatial_merge_size"));
-    c.out = size_t(integer(m, "clip.vision.projection_dim"));
+    vision_tower::read(m, c, 1e-5f);
+    vision_tower::check_std(c);
     c.image_size = size_t(integer(m, "clip.vision.image_size"));
-    c.eps = float(real(m, "clip.vision.attention.layer_norm_epsilon", 1e-5f));
     c.theta = real(m, "clip.rope.freq_base", 0.0f);
-    three_floats(m, "clip.vision.image_mean", c.mean);
-    three_floats(m, "clip.vision.image_std", c.std);
     if (!boolean(m, "clip.use_silu", false)) throw std::runtime_error("inference: unsupported metadata clip.use_silu (the SwiGLU feed-forward is required)");
     if (!c.width || !c.mlp || !c.blocks || !c.heads || !c.patch || !c.out || !(c.theta > 0)) throw std::runtime_error("inference: invalid pixtral metadata");
     if (c.merge != 2) throw std::runtime_error("inference: unsupported metadata clip.vision.spatial_merge_size (only 2 is supported)");
     if (c.image_size < c.patch * c.merge || c.image_size % (c.patch * c.merge))
         throw std::runtime_error("inference: unsupported metadata clip.vision.image_size (whole cells of patch * merge pixels are required)");
-    if (c.width % c.heads || (c.width / c.heads) % 4) throw std::runtime_error("inference: unsupported vision head width (a multiple of 4 is required)");
-    if ((c.width / c.heads) / 2 > 128) throw std::runtime_error("inference: unsupported vision head width (at most 256)");
+    vision_tower::check_heads(c);
     return c;
 }
 
@@ -72,13 +62,7 @@ public:
 
     // The longest side within image_size, or, with N tokens, within the largest whole cells whose square block of rows fits N.
     image::Params preprocess(std::optional<uint64_t> max_tokens) const override {
-        image::Params p;
-        p.patch = uint32_t(c_.patch);
-        p.merge = uint32_t(c_.merge);
-        for (int i = 0; i < 3; ++i) {
-            p.mean[i] = c_.mean[i];
-            p.std[i] = c_.std[i];
-        }
+        image::Params p = vision_tower::params(c_);
         p.fit = image::Fit::longest_side;
         p.matte = image::Matte::white;
         p.max_side = uint32_t(c_.image_size);
@@ -102,8 +86,7 @@ public:
         EncodeBound b;
         b.patches = K * T;
         b.arena_patches = arena(b.patches, size_t(rows_of(n)));
-        const size_t crossing = size_t(std::sqrt(double(kPieceProducts) / double(2 * c_.width)));
-        b.attention_rows = std::max(attention_rows(std::min(b.patches, crossing), c_.width), attention_rows(std::min(b.patches, crossing + 1), c_.width));
+        b.attention_rows = vision_tower::most_attention_rows(b.patches, c_.width);
         return b;
     }
     VisionPositions positions() const override { return VisionPositions::text; }
@@ -112,9 +95,7 @@ public:
 
     EncoderPlan plan(const TensorIndex& tensors) const override {
         const size_t D = c_.width, F = c_.mlp, in = c_.patch * c_.patch * 3, K = c_.merge * c_.merge, O = c_.out;
-        const TensorView& pe = tensors.view(tensors.at("v.patch_embd.weight"));
-        if (pe.shape.size() != 4 || pe.shape[0] != c_.patch || pe.shape[1] != c_.patch || pe.shape[2] != 3 || pe.shape[3] != D)
-            throw std::runtime_error("inference: incompatible tensor layout v.patch_embd.weight");
+        vision_tower::check_patch_embedding(tensors, c_);
         EncoderPlan p;
         const auto role = [&](uint16_t id, const std::string& name, RoleKind kind, uint64_t rin, uint64_t rout) {
             p.roles.push_back(Role{id, Part::embed, kind, name, "", rin, rout});

@@ -14,6 +14,7 @@
 #include "format/gguf.hpp"
 #include "image/image.hpp"
 #include "model/arch/metadata.hpp"
+#include "model/arch/vision_tower.hpp"
 #include "model/encoder.hpp"
 #include "model/weights.hpp"
 
@@ -21,11 +22,8 @@
 
 namespace infer::qwen3vl_vision {
 
-struct Config {
-    size_t width = 0, mlp = 0, blocks = 0, heads = 0, patch = 0, merge = 0, out = 0;
+struct Config : vision_tower::Config {
     size_t side = 0;   // the learned position grid's side
-    float eps = 1e-6f;
-    float mean[3] = {0, 0, 0}, std[3] = {0, 0, 0};
 };
 
 // The processor's pixel bounds, which the GGUF does not carry: the documented defaults of every Qwen 3.5 and 3.8 checkpoint's preprocessor_config.json.
@@ -39,18 +37,8 @@ inline constexpr double kMaxAspect = 200.0;
 inline Config read_config(const gguf::GGUFModel& m) {
     using namespace metadata;
     Config c;
-    c.width = size_t(integer(m, "clip.vision.embedding_length"));
-    c.mlp = size_t(integer(m, "clip.vision.feed_forward_length"));
-    c.blocks = size_t(integer(m, "clip.vision.block_count"));
-    c.heads = size_t(integer(m, "clip.vision.attention.head_count"));
-    c.patch = size_t(integer(m, "clip.vision.patch_size"));
-    c.merge = size_t(integer(m, "clip.vision.spatial_merge_size"));
-    c.out = size_t(integer(m, "clip.vision.projection_dim"));
-    c.eps = float(real(m, "clip.vision.attention.layer_norm_epsilon", 1e-6f));
-    three_floats(m, "clip.vision.image_mean", c.mean);
-    three_floats(m, "clip.vision.image_std", c.std);
-    for (int i = 0; i < 3; ++i)
-        if (!(c.std[i] > 0)) throw std::runtime_error("inference: invalid metadata clip.vision.image_std");
+    vision_tower::read(m, c, 1e-6f);
+    vision_tower::check_std(c);
     if (!boolean(m, "clip.use_gelu", false)) throw std::runtime_error("inference: unsupported metadata clip.use_gelu (the merger's GELU is required)");
     if (const auto* d = m.find("clip.vision.is_deepstack_layers")) {
         if (d->vtype != gguf::V_ARRAY || d->u != gguf::V_BOOL) throw std::runtime_error("inference: invalid metadata clip.vision.is_deepstack_layers");
@@ -58,8 +46,7 @@ inline Config read_config(const gguf::GGUFModel& m) {
             if (v.b) throw std::runtime_error("inference: unsupported metadata clip.vision.is_deepstack_layers (deepstack layers are not supported)");
     }
     if (c.merge != 2) throw std::runtime_error("inference: unsupported metadata clip.vision.spatial_merge_size (only 2 is supported)");
-    if (c.width % c.heads || (c.width / c.heads) % 4) throw std::runtime_error("inference: unsupported vision head width (a multiple of 4 is required)");
-    if ((c.width / c.heads) / 2 > 128) throw std::runtime_error("inference: unsupported vision head width (at most 256)");
+    vision_tower::check_heads(c);
     // The learned positions are a square grid, whose side their table's rows give.
     for (const auto& t : m.tensors)
         if (t.name == "v.position_embd.weight" && t.ne.size() >= 2) c.side = size_t(std::llround(std::sqrt(double(t.ne[1]))));
@@ -82,13 +69,7 @@ public:
 
     // N tokens bound smart_resize's max_pixels at N merged patches of (patch * merge)^2 pixels; an image below min_pixels is still raised to it, as HF's processor raises it, and any count from 1 is taken.
     image::Params preprocess(std::optional<uint64_t> max_tokens) const override {
-        image::Params p;
-        p.patch = uint32_t(c_.patch);
-        p.merge = uint32_t(c_.merge);
-        for (int i = 0; i < 3; ++i) {
-            p.mean[i] = c_.mean[i];
-            p.std[i] = c_.std[i];
-        }
+        image::Params p = vision_tower::params(c_);
         p.min_pixels = kMinPixels;
         p.max_pixels = kMaxPixels;
         if (max_tokens) {
@@ -113,8 +94,7 @@ public:
         EncodeBound b;
         b.patches = size_t(std::ceil(std::max({hi, raised, floored}) / (double(p.patch) * p.patch)));
         b.arena_patches = b.patches;
-        const size_t crossing = size_t(std::sqrt(double(kPieceProducts) / double(2 * c_.width)));
-        b.attention_rows = std::max(attention_rows(std::min(b.patches, crossing), c_.width), attention_rows(std::min(b.patches, crossing + 1), c_.width));
+        b.attention_rows = vision_tower::most_attention_rows(b.patches, c_.width);
         return b;
     }
     VisionPositions positions() const override { return VisionPositions::grid; }

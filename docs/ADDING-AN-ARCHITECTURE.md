@@ -211,6 +211,7 @@ What is not implemented is refused, never approximated. That covers an architect
 |---|---|
 | which module runs a file | the registry |
 | a metadata value's type and range checks | `src/model/arch/metadata.hpp` |
+| a vision tower's common numbers, their checks and the preprocessing they start | `src/model/arch/vision_tower.hpp` |
 | the keys, their defaults and refusals | the module's reader |
 | the tensors, their roles and shapes, the layer kinds | the module's plan |
 | a missing or repeated tensor | the runtime's `TensorIndex` |

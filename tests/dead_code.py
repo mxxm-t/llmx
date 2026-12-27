@@ -21,6 +21,7 @@ import socket
 import subprocess
 import sys
 import threading
+import unittest.mock
 import urllib.request
 import time
 
@@ -1670,6 +1671,37 @@ def python_nested_self_test():
     return True, 1
 
 
+def linked_self_test():
+    """The linked check over made-up symbols: what is local to a function is left out however the function is qualified, and everything else no product keeps is reported."""
+    tree = {"CMakeLists.txt": "llmx_program(llmx src/cli/main.cpp)\nllmx_test(planted tests/planted.cpp)\n",
+            "src/core/planted.hpp": "namespace planted {\nstruct Tier {\n    int read(int n) const { return n; }\n    int read() { return 0; }\n};\n"
+                                    "template <class T> int use(T t) { return t.n; }\nint only(int n) { return n; }\n}\n",
+            "src/cli/main.cpp": "int main() { planted::Tier t; return t.read() + t.read(1) + planted::use(t) + planted::only(1); }\n",
+            "tests/planted.cpp": "int main() { return planted::only(1); }\n"}
+    product = {"planted::used%d()" % i for i in range(100)} | {"planted::Tier::read()"}
+    local = {"planted::Tier::read(int)%s::%s" % (q, member) for q in ("", " const", " volatile", " const volatile", " &", " &&", " const &", " const &&")
+             for member in ("{unnamed type#1}::~read()", "{unnamed type#1}::read({unnamed type#1}&&)", "Local::get(int) const")}
+    # The last symbol only names a const method's local class among its parameters, so it is a function of its own.
+    dead = {"planted::Tier::read(int) const", "int planted::use<planted::Tier>(planted::Tier)",
+            "int planted::use<planted::Tier::read(int) const::Local>(planted::Tier::read(int) const::Local)"}
+    tested = {"planted::only(int)"}
+    expected = {("linked-unreached", "src/core/planted.hpp", readable(s)) for s in dead} | {("linked-test-only", "src/core/planted.hpp", s) for s in tested}
+    with tempfile.TemporaryDirectory() as build:
+        obj = os.path.join(build, "CMakeFiles", "llmx.dir", "src", "cli", "main.cpp.o")
+        os.makedirs(os.path.dirname(obj))
+        symbols = {os.path.join(build, exe): product for exe in ["llmx"] + list(HAND_BUILT.values())}
+        symbols.update({obj: product | local | dead | tested, os.path.join(build, "llmx-planted-test"): tested})
+        for path in symbols:
+            open(path, "wb").close()
+        # The name check refuses a tree this small, and none of these is a finding of its own: every name is one the tree calls.
+        with unittest.mock.patch.dict(globals(), nm=symbols.__getitem__, name_findings=lambda texts: {}):
+            got = set(linked_findings(tree, build))
+    if got != expected:
+        print("  self-test: linked findings differ: missing=%s extra=%s" % (sorted(expected - got), sorted(got - expected)))
+        return False, 1
+    return True, 1
+
+
 def self_test(texts, found, listed):
     """The planted faults: a dead function, one after a function with a braced default argument, a function only tests call, an unused value of an enum a template parameter shares a name with, a call's parentheses read as a cast to an enum, a macro never used, an override nothing calls, one declared over several lines and one with a braced default argument, an unreached shader, a kernel only a wave of 64 builds on a base line and one only the gfx12 cards build on a shape line, a form line, a flag whose value only the help prints, a flag parsed and dropped, an unreached Python function, an option only another module's namespace reads, an unbuilt test source a record names, an include of a layer above, one of hub outside the CLI, a directory the layer order does not name, a test object under a path holding src/, a constexpr function called inside an initializer list, and a stale list entry.
     The faults one check reports share a copy of the tree, so each check runs once."""
@@ -1790,8 +1822,10 @@ def self_test(texts, found, listed):
             ("a program a component runs that the suite's job does not build", ("program", "cmake/tests.cmake", "llmx-arch-nemochonk-test")),
             ("a program the suite's job builds that no component runs", ("program", "cmake/tests.cmake", "llmx-json-test"))]),
     ]
-    ok, nested_count = python_nested_self_test()
-    count = 1 + nested_count
+    nested_ok, nested_count = python_nested_self_test()
+    linked_ok, linked_count = linked_self_test()
+    ok = nested_ok and linked_ok
+    count = 1 + nested_count + linked_count
     for check, tree, faults in cases:
         got = check(tree)
         for what, key in faults:

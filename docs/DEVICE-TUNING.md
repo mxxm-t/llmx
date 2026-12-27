@@ -5952,6 +5952,38 @@ What the narrower mixers cost was measured with `bench -p 2048 --profile` on one
 - Parts of 512 rows cost Qwen3.6-35B-A3B's mixers 61 ms for 2048 rows, 12 percent of them, or about 0.5 ms for each further part of a layer; DeepSeek's cost at most 1.2 ms each, its experts' narrower products included (calculated).
 - The experts' narrower steps cost the first model 38 ms for 40 further steps and 107 ms for 120, 0.96 and 0.89 ms each (calculated).
 
+## A block drafter beside experts read from the disk (2026-12-27, issue 2252, its memory is the cost, nothing landed)
+
+DSpark's stages, 384 experts among them, stay on the head's card, so a DeepSeek-V4.1 run with the drafter keeps fewer of the trunk's experts on its cards.
+DeepSeek-V4.1-Flash-1214 MXFP4 at int8, ROCm, four MI50s by layers, `serve`, one user, experts read from the disk, 20 GB for the process, one run an arm, equal text in both.
+Both arms are one program, the unlanded 122c10372, which unlike main gives a model with a drafter the second runs of a reply's layers and held passes; the arm without the drafter was cut to the other's expert room, 5320 slots and 708 host frames against 5350 and 708.
+
+| prompt + reply, tokens | prompt tok/s, drafter -> none, same room | reply tok/s, drafter -> none, same room |
+|---|---|---|
+| 311 + 256 | 7.74 -> 7.63 | 5.39 -> 5.49 |
+| 783 + 128 | 11.70 -> 12.01 | 5.54 -> 5.52 |
+| 1858 + 128 | 25.32 -> 25.22 | 5.84 -> 5.85 |
+| summed time, s | 180.5 -> 179.6 | 91.9 -> 91.2 |
+
+- The rule was set before the run: a reply more than 5% faster without the drafter in the same room would mean that drafting itself costs, and it is 1.9% at most.
+  So in that program the drafter costs the room it takes and nothing else that shows.
+- The drafter hardly drafted: 4 verifies in 245 steps of the first reply and none in the others, since a reply ran at 2.2 tok/s with its drafts and 5.4 without. It therefore gains nothing here either, and room given back could at best reach the speed of a start without it.
+- Other processes read from the same disks throughout, 9.5% and 9.3% of the disks' reads in the two arms' 256-token replies and 4 to 48% in the 128-token ones, so the first row weighs most.
+- No arm without the drafter and with its whole room ran on these texts, so the size of the loss was not measured here.
+- On main at 5d58af305 the drafter has a second cost: `Model::plan_again` gives a model with a drafter no second runs and `drafts_by_parts` gives a block drafter no held rows (read in the code), so this split of the loss does not carry over to it.
+
+Sharing the trunk's embedding table with the drafter (PR 2692, 5c29bb05bb -> f88184b53d) gives back 1.26 GiB of that room (calculated), 5656 -> 5726 experts on the cards, and was not taken.
+The same model, cards and texts with the drafter in both arms, summed over the three texts, equal text in every run:
+
+| pair | prompt, s | reply, s |
+|---|---|---|
+| first, base first | 236.8 -> 239.8 | 125.3 -> 122.6 |
+| second, change first | 235.3 -> 236.7 | 145.9 -> 123.8, base disturbed, not counted |
+| third, change first | 227.0 -> 238.7 | 121.9 -> 124.1 |
+| fourth, base first | 226.7 -> 234.5 | 119.1 -> 120.5 |
+
+The rule allowed 1% on the summed prompt time, and it is longer in every pair, 2.6% over the four; why was not measured.
+
 ## A repair behind the half tiles' loop (2026-12-26, issue 2768)
 
 At int8 the half tiles form an output again whose row holds an input past binary16's range. That code never runs for ordinary rows, yet where it stands decides what the compiler makes of the loop before it.

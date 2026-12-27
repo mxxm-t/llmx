@@ -1870,9 +1870,11 @@ def self_test(texts, found, listed):
         "src/b.h": "namespace ns { constexpr unsigned lanes(bool halves, std::function<int(int (*)(int))> f) { return halves ? 1 : 2; } }\n",
         "src/c.hpp": "namespace top::first { struct Config : second::Config { Config() { n = 1; } }; inline int read(int a) { return a; } }\n",
         "src/d.hpp": "namespace top::second { struct Config { int n = 0; }; inline int read(int a) { return a + 1; } }\n",
+        "src/e.hpp": "namespace top { inline int digest(int a, const F& f = {}) { return a; }\ninline int width(int a, F f = F{0, 1}) { return a; } }\n",
+        "src/a.cpp": "namespace top { void u() { if (digest(1)) { v(); } if (width(2)) { v(); } } }\n",
     }
     for parts, home in ((["ns", "lanes"], "src/b.h"), (["top", "first", "Config", "Config"], "src/c.hpp"), (["top", "second", "Config", "Config"], "src/d.hpp"),
-                        (["top", "first", "read"], "src/c.hpp"), (["top", "second", "read"], "src/d.hpp")):
+                        (["top", "first", "read"], "src/c.hpp"), (["top", "second", "read"], "src/d.hpp"), (["top", "digest"], "src/e.hpp"), (["top", "width"], "src/e.hpp")):
         count += 1
         if source_of(synth, parts) != home:
             print("  self-test: source_of placed %s in %s, not %s" % ("::".join(parts), source_of(synth, parts), home))

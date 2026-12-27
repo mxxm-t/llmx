@@ -99,10 +99,6 @@ __device__ float log1p_of(float y) {
     const float up = 1.0f + y, down = up + -1.0f;
     return up == 1.0f ? y : logf(up) * (y / down);
 }
-// The delta rule's gates: log(1 + e^x) of alpha and the time step, a decay with subnormals taken as 0, and beta's sigmoid.
-__device__ __forceinline__ float softplus(float x) { return x > 20.0f ? x : log1p_of(expf(x)); }
-__device__ __forceinline__ float delta_decay(float decay) { return decay < 1.17549435e-38f ? 0.0f : decay; }
-__device__ __forceinline__ float delta_beta(float x) { return 1.0f / (1.0f + expf(-x)); }
 
 // The gated delta rule (backend.hpp, gated_delta_rule) in the Vulkan shader's order: a block a (view, V head, 32 V columns), every sum a lane's fused multiply-adds then lanes8.
 // A sequence gives the same bits alone, batched or cut into passes, and with kTb tokens staged a barrier in either build (docs/src/backends-gpu.md); a decay below 2^-126 is 0.
@@ -137,6 +133,8 @@ __device__ void gated_delta_rule(float* o, const float* u, const float* alpha, c
     }
     const unsigned g = lid >> 3u, tok = g >> 1u;
     const bool is_k = (g & 1u) != 0u;
+    float m = 0.0f;
+    bool have_m = false;
     const unsigned long long o_stride = (unsigned long long)v_heads * v_dim;
     float* op_ptr = o + ((unsigned long long)row0 * v_heads + j) * v_dim + c;
     unsigned sub = 0;   // the next staged sub-token's step of its token, in a column's lanes
@@ -181,10 +179,12 @@ __device__ void gated_delta_rule(float* o, const float* u, const float* alpha, c
             }
         }
         if (lid < n) {
-            const float beta = delta_beta(gb);
-            const float gl = a[j] * softplus(ga + dt_bias[j]), decay = expf(kProduct && gl < least ? least : gl);
+            const float beta = 1.0f / (1.0f + expf(-gb));
+            const float xg = ga + dt_bias[j];
+            const float sp = xg > 20.0f ? xg : log1p_of(expf(xg));
+            const float gl = a[j] * sp, decay = expf(kProduct && gl < least ? least : gl);
             betas[lid] = beta;
-            decays[lid] = kProduct && g_step ? 1.0f : delta_decay(decay);
+            decays[lid] = kProduct && g_step ? 1.0f : decay < 1.17549435e-38f ? 0.0f : decay;
         }
 #pragma unroll
         for (unsigned q = 0; q < kVs; ++q)
@@ -193,17 +193,20 @@ __device__ void gated_delta_rule(float* o, const float* u, const float* alpha, c
         if (col) {
             // A token's k row stays in registers from the sum of m before it to its update, read from LDS once via float4 (docs/src/backends-gpu.md).
             float kc[kRows];
-            float mp = 0.0f;
-            const float first = decays[0];
+            if (!have_m) {
+                float mp = 0.0f;
+                const float decay = decays[0];
 #pragma unroll
-            for (unsigned q = 0; q < 4u; ++q) {
-                const float4 kv = kn[0][q][part];
-                kc[4u * q + 0u] = kv.x; s[4u * q + 0u] = s[4u * q + 0u] * first; mp = fmaf(s[4u * q + 0u], kv.x, mp);
-                kc[4u * q + 1u] = kv.y; s[4u * q + 1u] = s[4u * q + 1u] * first; mp = fmaf(s[4u * q + 1u], kv.y, mp);
-                kc[4u * q + 2u] = kv.z; s[4u * q + 2u] = s[4u * q + 2u] * first; mp = fmaf(s[4u * q + 2u], kv.z, mp);
-                kc[4u * q + 3u] = kv.w; s[4u * q + 3u] = s[4u * q + 3u] * first; mp = fmaf(s[4u * q + 3u], kv.w, mp);
+                for (unsigned q = 0; q < 4u; ++q) {
+                    const float4 kv = kn[0][q][part];
+                    kc[4u * q + 0u] = kv.x; s[4u * q + 0u] = s[4u * q + 0u] * decay; mp = fmaf(s[4u * q + 0u], kv.x, mp);
+                    kc[4u * q + 1u] = kv.y; s[4u * q + 1u] = s[4u * q + 1u] * decay; mp = fmaf(s[4u * q + 1u], kv.y, mp);
+                    kc[4u * q + 2u] = kv.z; s[4u * q + 2u] = s[4u * q + 2u] * decay; mp = fmaf(s[4u * q + 2u], kv.z, mp);
+                    kc[4u * q + 3u] = kv.w; s[4u * q + 3u] = s[4u * q + 3u] * decay; mp = fmaf(s[4u * q + 3u], kv.w, mp);
+                }
+                m = lanes8(mp);
+                have_m = true;
             }
-            float m = lanes8(mp);
             for (unsigned t = 0; t < n; ++t) {
                 const float d = betas[t] * (vs[t][lid >> 3u] + -m);
                 float op = 0.0f, np = 0.0f;
@@ -267,6 +270,7 @@ __device__ void gated_delta_rule(float* o, const float* u, const float* alpha, c
                 op_ptr += o_stride;
                 if (kProduct) sub = 0u;
             }
+            have_m = false;
         }
         __syncthreads();
     }

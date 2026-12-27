@@ -105,10 +105,12 @@ extern "C" __global__ void __launch_bounds__(kThreads, 1) llmx_delta_product_ste
                 win0[k] = win1[k], win1[k] = win2[k], win2[k] = now[k];
             }
         }
-        if (lid < steps) betas[lid] = delta_beta(gb);
+        if (lid < steps) betas[lid] = 1.0f / (1.0f + expf(-gb));
         if (lid == 0u) {
-            const float gl = aj * softplus(ga + dtb), decay = expf(gl < least ? least : gl);
-            decay_s = delta_decay(decay);
+            const float xg = ga + dtb;
+            const float sp = xg > 20.0f ? xg : log1p_of(expf(xg));
+            const float gl = aj * sp, decay = expf(gl < least ? least : gl);
+            decay_s = decay < 1.17549435e-38f ? 0.0f : decay;
         }
         if (t == 0u) code_keep(pf);
         __syncthreads();

@@ -241,6 +241,18 @@ Measured without a card: under ThreadSanitizer the base shows 50 reports and 2 f
 **Left:** Whether the hosted ThreadSanitizer job builds `gpu-core` is asked in the issue.
 **Gotchas:** The two allocations of 200 ms make the unrepaired waits fail in an ordinary build too.
 
+### Every compiled target waits for the build's own facts (2026-12-27, branch fix/build-info-order on af5ce6fc0, issue 3476)
+
+- **Goal:** no program of a CMake build carries an unknown revision and numerics, or those of the build before.
+- **Fault (measured, CPU build with Make):** only 3 of 112 compiled targets waited for `llmx-build-info`. A fresh build compiled 2 of the 60 units that include `config.hpp` before the header existed, and `llmx-server-spec-test` built alone always was.
+  After a commit the first build recompiled 33 of them and the next one 58, so 25 kept the older revision for one build, and the 2 were never compiled again.
+  The compile cache then gave an object made without the header to a build that had it, since `__has_include` leaves no trace in the list of files read.
+- **Done:** the loop over `LLMX_TARGETS` in `CMakeLists.txt`, which gives each target the generated directory, also makes it wait, in place of three single lines; the generated `config.hpp` includes the header with no fallback, so no such object can be made or cached.
+  A fresh build compiles all 60 with the header, a second build with nothing changed compiles 0 units as before, and each commit recompiles exactly the 60. `build.bat` writes its header before its one compile and keeps the fallback in `src/config.hpp`.
+- **Test:** CTest `build-info-order`, red before the change, with 123 of 123 targets in a Vulkan build after it.
+- **Left:** review and the landing checks.
+- **Gotchas:** a tool that compiles from `compile_commands.json` after the configure alone builds the target `llmx-build-info` first.
+
 ### The held checks of `arch-deepseek4` count the scheduler's decisions (issue 2272)
 
 - **Goal:** the four checks of the replies' share beside a held prompt go red for a fault of the scheduler alone, and not on a machine with too few free processors.

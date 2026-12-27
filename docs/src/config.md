@@ -25,8 +25,9 @@ Defines:
 - `LLMX_BUILD_REVISION` is generated at build time: `g<commit>[.dirty]`, or
   `unknown` without usable Git metadata. `LLMX_VERSION_STRING` combines both.
   CMake refreshes metadata every build and rewrites the header only when it
-  changes. Plain `build.bat` writes the same header before compiling.
-  Direct compiler builds without that header retain the `unknown` fallback.
+  changes. Every target CMake compiles waits for it, and the generated `config.hpp` does
+  not compile without it. Plain `build.bat` writes the same header before compiling.
+  Direct compiler builds on `src/config.hpp` without that header retain the `unknown` fallback.
   Plain builds stop before compilation if writing the version header fails.
 - Update the CMake project version and the fallback config's version string
   together for a release. Rebuilding does not bump or tag a release.

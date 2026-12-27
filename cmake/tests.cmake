@@ -68,9 +68,7 @@ llmx_test(read-queue tests/read_queue.cpp ARGS ${CMAKE_CURRENT_BINARY_DIR}/read-
 llmx_test(context-cut tests/context_cut.cpp)
 
 llmx_test(disk-index tests/disk_index.cpp PROPERTIES TIMEOUT 30)
-# It reads the build's own facts, so it compiles the generated config and not the fallback.
 llmx_test(disk-store tests/disk_store.cpp ARGS ${CMAKE_CURRENT_BINARY_DIR}/disk-store-fixtures PROPERTIES TIMEOUT 1800)
-add_dependencies(llmx-disk-store-test llmx-build-info)
 llmx_test(generation-stream tests/generation_stream.cpp PROPERTIES TIMEOUT 30)
 llmx_test(backend-group tests/backend_group.cpp PROPERTIES TIMEOUT 60)
 llmx_test(fused-dot-overflow tests/fused_dot_overflow.cpp PROPERTIES TIMEOUT 30)
@@ -189,7 +187,6 @@ llmx_program(llmx-route-probe tools/route_probe.cpp LINK llmx-backends)
 # Not a CTest: a model's MTP blocks split out into a drafter file beside it or embedded back, bytes unchanged; the suite's `drafters` component runs it on tiny fixtures (docs/SPECULATIVE.md, step 6).
 llmx_program(llmx-drafter-pack tools/drafter_pack.cpp)
 llmx_program(llmx-model-logits tools/model_logits.cpp LINK llmx-backends)
-add_dependencies(llmx-model-logits llmx-build-info)
 
 
 if(LLMX_HAS_BACKEND_VULKAN)

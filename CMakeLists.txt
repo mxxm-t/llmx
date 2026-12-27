@@ -66,7 +66,6 @@ add_custom_target(llmx-build-info
     BYPRODUCTS "${CMAKE_CURRENT_BINARY_DIR}/generated/llmx-build-info.hpp"
     VERBATIM
 )
-add_dependencies(llmx llmx-build-info)
 
 # The Vulkan backend (docs/VULKAN.md): the SDK supplies the headers at build time and the loader is opened at run time, so nothing links against vulkan-1.
 # One static library, so the CLI and the tests compile the device code once.
@@ -417,5 +416,7 @@ foreach(target IN LISTS LLMX_TARGETS)
 
     # The generated directory comes before every other, so each target reads the build's config.hpp and not the checked-in fallback in src/.
     target_include_directories(${target} BEFORE PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
+    # That config.hpp includes llmx-build-info.hpp, so the header is written before any target compiles.
+    add_dependencies(${target} llmx-build-info)
     target_link_libraries(${target} PRIVATE Threads::Threads)
 endforeach()

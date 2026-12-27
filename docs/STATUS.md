@@ -234,7 +234,28 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** a control run that tells code placement from spread in the mixture model's reply; on an R9700 `tiles` at this head and the short turns under `--numerics relaxed`.
 - **Gotchas:** the limits count units as the runtime reports them, 32 on an R9700; a change of the block shape is timed at the 2048 rows of a full pass too; of gfx9 only the MI50 is measured, so gfx90a and gfx942 take its limit with equal bits and a time nobody read.
 
+### A host that stops for a moment no longer costs a tensor group its fast sums or its holds (2026-12-27, branch fix/host-late-probe on 6f3fcb139, issues 3222 and 3223)
+
+- **Goal:** a host late in a ROCm or CUDA group's probe, or in a Vulkan group's queue thread, is not taken for devices that see no write.
+- **Done:** `host_late` is the one rule of `hold_seen` and `group_probe`; a probe sum the host launched too late is made again, three at most; a Vulkan hold is timed on the thread that queues and releases it.
+- **Measured:** Qwen3-8B Q8_0 on two MI50s with ROCm at tensor width 2, a 1796-token prompt and 128 greedy tokens, 3 rounds an arm, no timing lane, base 6f3fcb139 against the change at c5fdf8cc3; the lower two rows are scratch builds of both with one 1.1 s host stop planted in each group probe.
+
+  | Arm | Prompt tok/s | Reply tok/s | Sums by |
+  |---|---:|---:|---|
+  | base | 1651.7, 1653.7, 1653.2 | 100.4, 115.4, 115.0 | peer writes |
+  | change | 1650.8, 1652.6, 1652.6 | 110.6, 113.1, 115.2 | peer writes |
+  | base, host stopped | 1413.7, 1413.2, 1413.6 | 98.8, 95.5, 97.9 | peer pulls |
+  | change, host stopped | 1632.5, 1652.1, 1653.0 | 114.0, 115.8, 111.5 | peer writes |
+
+  The text is the same in all 12 runs, and without a stop the two builds are level within the rounds' spread.
+  A whole run, start to last token, took 17.1 to 17.7 s on the base and 12.7 to 15.2 s on the change, read from the logs' file times; the base ran first in each round and the difference is not explained, so it is no gain.
+  On one MI50 with Vulkan, `llmx-vulkan-lifetime-test --hold` fails the late releases of a queue thread 3 of 3 on the base with the new tests and passes all 12 cases 3 of 3 with the change.
+- **Left:** the rebase with its compile check and `gpu-core` again, the CPU suite, and the landing's checks.
+- **Gotchas:** a card kept busy by another process is not the host's lateness and still ends a group's probe by its bound.
+  A host late in every probe sum costs a start up to about 3 s before the slower path is taken, where it was 1 s (calculated from the 1 s bound and three tries).
+
 ### A failed round ends its requests, not the server (2026-12-27, branch fix/loop-catch on fix/abort-pass-older, issue 3366)
+
 
 - **Goal:** one request's failure outside a pass no longer ends `serve` for every user, and a broken state ends it in order.
 - **Fault (read):** the scheduler's loop had no catch around admission, growth, a pass's end and its clean-up, so a throw there left the thread and ended the program.

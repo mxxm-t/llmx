@@ -231,6 +231,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - Exact Vulkan tiled prompt attention reads prompts 2.1x faster on the R9700 at 16k depth ([tuning](docs/DEVICE-TUNING.md)).
 
 ### Fixed
+- A ROCm, CUDA or Vulkan tensor group no longer drops to a slower path because the host stopped for a moment ([GPU](docs/src/backends-gpu.md)).
 - A request that `serve` cannot admit, for want of memory or a refused image, ends alone and no longer ends the server ([server](docs/SERVER.md)).
 - On Linux with two or more AMD cards, memory just allocated is no longer lost to a free of host memory beside it ([ROCm](docs/ROCM.md#host-memory)).
 - The `expert cache:` line at exit counts every wave, also the last ones that moved nothing ([model runtime](docs/src/model-runtime.md)).

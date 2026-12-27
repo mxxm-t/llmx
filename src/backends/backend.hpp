@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstddef>
 #include <stdexcept>
@@ -1349,6 +1350,12 @@ private:
     size_t n_ = 0;
     uint64_t met_ = 0;
 };
+
+// Whether the host took over three quarters of `bound_ms`, a device's bound on waiting for it, for its part of a probe begun at `since`.
+// A wait which that bound ended then says nothing of the device, and the probe tries again.
+inline bool host_late(std::chrono::steady_clock::time_point since, int bound_ms) {
+    return std::chrono::steady_clock::now() - since > std::chrono::milliseconds(bound_ms * 3 / 4);
+}
 
 class Backend {
 public:

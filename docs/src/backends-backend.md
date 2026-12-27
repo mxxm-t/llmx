@@ -500,3 +500,4 @@ Comment details moved out of `backend.hpp`:
 - A `ConvProduct` with no weight data and no `step` is an item without a product, and a device may run its convolution in the product's store, so `y` is the only other thing it writes.
 - `query_mix` refuses `n` above 16 and more than `kQueryMixItems` items, `out` overlaps no item's `src` or queries, and a normed item's norm overlaps no `out`.
 - `attention_rel_sink` gates its output in place as `gated_attention` does when given a `gate` (`OutputGate`), and first clips `q` and `rel` when given a `clip` (`RelClip`); `runs` give a device the prompts' extents (`RowRun`).
+- `host_late` is the one rule for a probe whose device waits a bounded time for the host: where the host took over three quarters of the bound for its part, a wait the bound ended is no verdict on the device and is tried again. The Vulkan hold's probe (`hold_seen`) and a ROCm or CUDA group's (`group_probe`) ask it, each with its own cap.

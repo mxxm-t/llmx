@@ -44,6 +44,7 @@ constexpr size_t kGroupBlocks = 32;       // the kernel's signal slots a member,
 constexpr unsigned kPushTile = 16;        // blocks of a walking held build whose rows go out together (kernels/int16.gpu, held_push_tile)
 constexpr size_t kChainBlocks = 16, kChainUnits = 4096;  // the kernel's chain blocks each way and float4 units a chunk
 constexpr unsigned kProbeTimeoutMs = 1000;   // how long a probe sum's member waits for its peers before the probe finds peer writes unseen
+constexpr int kProbeTries = 3;             // the probe sums at most, each after one whose launches the host made too late to tell
 constexpr unsigned kSumTimeoutMs = 30000;    // how long any other sum's member waits for a peer before it takes the peer's card as gone
 constexpr size_t kTimedFloor = 4096, kTimedSums = 3, kTimedRounds = 3;   // the least floats a form is timed at, the sums of each timing and its rounds
 constexpr size_t kTimedCeiling = size_t(1) << 24;   // the most floats a form is timed at; the largest timed size's pick serves every sum above it (docs/src/backends-gpu.md, the pick)
@@ -1175,28 +1176,37 @@ std::string group_probe(const std::vector<GpuBackend<Api>*>& group, const std::v
     const std::string by = force ? " by copies" : "";
     try {
         const size_t n = 1027;   // a tail past whole units, over one block
-        GpuCollective<Api> c(group, 1, n, {transport}, true, force, force.has_value());
-        std::vector<float> want(n, 0.0f);
-        for (size_t m = 0; m < group.size(); ++m) {
-            std::vector<float> rows(n);
-            for (size_t i = 0; i < n; ++i) rows[i] = float((int)((i * 7 + m * 13) % 61) - 30) * 0.125f;
-            for (size_t i = 0; i < n; ++i) want[i] = m ? want[i] + rows[i] : rows[i];
-            const Slice p = c.partial(m);
-            group[m]->write(*p.buffer, 0, rows.data(), n * sizeof(float));
+        for (int tries = 0; tries < kProbeTries; ++tries) {
+            GpuCollective<Api> c(group, 1, n, {transport}, true, force, force.has_value());
+            std::vector<float> want(n, 0.0f);
+            for (size_t m = 0; m < group.size(); ++m) {
+                std::vector<float> rows(n);
+                for (size_t i = 0; i < n; ++i) rows[i] = float((int)((i * 7 + m * 13) % 61) - 30) * 0.125f;
+                for (size_t i = 0; i < n; ++i) want[i] = m ? want[i] + rows[i] : rows[i];
+                const Slice p = c.partial(m);
+                group[m]->write(*p.buffer, 0, rows.data(), n * sizeof(float));
+            }
+            const auto begun = std::chrono::steady_clock::now();
+            c.sum_in_place(1, n);
+            for (GpuBackend<Api>* b : group) (void)b->submit();
+            const bool late = host_late(begun, kProbeTimeoutMs);
+            c.wait(0);
+            if (!c.fast()) {
+                if (late) continue;   // the host's lateness, no verdict on the devices
+                return "a probe sum" + by + " gave up waiting for its peers";
+            }
+            for (size_t m = 0; m < group.size(); ++m) {
+                std::vector<float> got(n);
+                group[m]->read(*c.partial(m).buffer, 0, got.data(), n * sizeof(float));
+                if (std::memcmp(got.data(), want.data(), n * sizeof(float)))
+                    return "a probe sum" + by + " on device " + std::to_string(ids[m]) + " read other values than its peers wrote";
+            }
+            return {};
         }
-        c.sum_in_place(1, n);
-        c.wait(0);
-        if (!c.fast()) return "a probe sum" + by + " gave up waiting for its peers";
-        for (size_t m = 0; m < group.size(); ++m) {
-            std::vector<float> got(n);
-            group[m]->read(*c.partial(m).buffer, 0, got.data(), n * sizeof(float));
-            if (std::memcmp(got.data(), want.data(), n * sizeof(float)))
-                return "a probe sum" + by + " on device " + std::to_string(ids[m]) + " read other values than its peers wrote";
-        }
+        return "it could not be told in " + std::to_string(kProbeTries) + " probe sums" + by + " whether the devices see their peers, the host launching each too late, as on a busy machine; starting again when it is calmer may help";
     } catch (const std::exception& e) {
         return "a probe sum" + by + " failed: " + e.what();
     }
-    return {};
 }
 
 // Every fast transport whose probe passes, peer writes then host writes, none where every member's add does not hide the one-shot's sanitized values, with why each dropped one failed.

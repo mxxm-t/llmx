@@ -854,7 +854,7 @@ private:
             try {
                 result[m] = queue_probe_ ? queue_probe_(*backs[m], false) : VK_SUCCESS;
                 if (result[m] == VK_SUCCESS) result[m] = work[m].queue(*backs[m]->device());
-                else if (work[m].release) work[m].release->store(work[m].release_seq);
+                else work[m].let_go();
             } catch (...) {
                 result[m] = VK_ERROR_OUT_OF_HOST_MEMORY;
             }

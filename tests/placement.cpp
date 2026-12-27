@@ -3181,6 +3181,44 @@ void kv_auto_fitted() {
     checked += 3;
 }
 
+// Where the system states a commit room, which every card's memory is charged to (Windows, issue 2956), an automatic budget grows only inside it, never below the model's context, and a budget the user gave stays.
+void kv_auto_commit() {
+    const auto weights = fixture();
+    const auto planned = [&](size_t cards, bool automatic, std::optional<size_t> commit) {
+        infer::PlacementRequest request;
+        std::vector<backend::BackendPtr> devices;
+        for (size_t d = 0; d < cards; ++d) {
+            auto device = std::make_shared<SizedDevice>();
+            device->room = size_t(8) << 20;
+            device->copying = true;
+            device->set_threads(1);
+            devices.push_back(device);
+            request.names.push_back("device" + std::to_string(d));
+        }
+        request.kv_auto = automatic;
+        infer::ModelOptions options;
+        if (!automatic) options.kv_tokens = 512;
+        return infer::plan_placement(infer::gguf_weights(weights), devices, request, options, {}, false, size_t(1) << 30, commit);
+    };
+    for (const size_t cards : {size_t(1), size_t(2)}) {
+        const std::string on = " on " + std::to_string(cards) + " devices";
+        const auto free = planned(cards, true, std::nullopt), wide = planned(cards, true, size_t(1) << 30);
+        const size_t whole = free.options.kv_tokens;
+        require(whole > 1024 && wide.options.kv_tokens == whole, ("a commit room that holds every device changed the automatic budget" + on).c_str());
+        // Half of what the devices hold: the budget is cut to it, and a wider room gives more.
+        const size_t room = cards * (size_t(4) << 20);
+        const auto half = planned(cards, true, room), more = planned(cards, true, room + room / 4);
+        const size_t per_token = infer::kv_bytes_per_position(half.architecture, half.options) * half.architecture.layers.size();
+        require(half.options.kv_tokens > 256 && half.options.kv_tokens < whole && half.options.kv_tokens * per_token <= room && more.options.kv_tokens > half.options.kv_tokens,
+                ("an automatic budget passed the commit the system has left" + on + ": " + std::to_string(half.options.kv_tokens) + " tokens of " + std::to_string(whole)).c_str());
+        // A room that holds nothing refuses nothing: the model's context stays, and a given budget is not cut.
+        const auto none = planned(cards, true, 1), given = planned(cards, false, 1);
+        require(none.options.kv_tokens == 256, ("an automatic budget did not keep the model's context where the system can commit nothing" + on).c_str());
+        require(given.options.kv_tokens == 512, ("a KV budget the user gave was cut for the commit room" + on).c_str());
+        checked += 3;
+    }
+}
+
 // A media encoder opened beside the model (PlacementRequest::encoder, docs/VISION.md, section 3) is charged on the embedding's device before the KV is sized.
 // A budget past the device, explicit or automatic, is cut to what a device smaller by the encoder's weights, buffers and priced scratch holds, and the device makes that scratch with the model's.
 void encoder_charged() {
@@ -6690,7 +6728,7 @@ int main() {
         std::vector<std::future<void>> waiting;
         split_parts_priced();
         mxfp4_widths();
-        for (void (*settling)() : {kv_fitted, preferred_chunk_fitted, group_chunk_fitted, widest_chunk_fitted, cached_chunk_fitted, kv_refused, kv_auto_fitted, kv_auto_pool_by_need, kv_auto_overstated, kv_auto_allocation_limit, encoder_charged, fit_cut_first_pass, settles_once, fit_cut_server_passes, experts_beside_split, replies_arena_fitted, lookup_storage_planned, lookup_storage_auto_host, lookup_storage_auto_driver_kept, lookup_keeps_pace, product_copies_fitted, repack_never_shrinks_pass_or_cache, repacked_matrices_priced, layer_split_fits, rounded_buffers_fit, slots_without_a_size, slots_cut_when_short, slots_cut_on_the_short_device, slots_cut_without_kv})
+        for (void (*settling)() : {kv_fitted, preferred_chunk_fitted, group_chunk_fitted, widest_chunk_fitted, cached_chunk_fitted, kv_refused, kv_auto_fitted, kv_auto_commit, kv_auto_pool_by_need, kv_auto_overstated, kv_auto_allocation_limit, encoder_charged, fit_cut_first_pass, settles_once, fit_cut_server_passes, experts_beside_split, replies_arena_fitted, lookup_storage_planned, lookup_storage_auto_host, lookup_storage_auto_driver_kept, lookup_keeps_pace, product_copies_fitted, repack_never_shrinks_pass_or_cache, repacked_matrices_priced, layer_split_fits, rounded_buffers_fit, slots_without_a_size, slots_cut_when_short, slots_cut_on_the_short_device, slots_cut_without_kv})
             waiting.push_back(std::async(std::launch::async, settling));
         tensor_widths();
         expert_host_default();

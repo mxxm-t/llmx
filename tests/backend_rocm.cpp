@@ -8477,7 +8477,12 @@ void gated_run_repeats(Backend& g, size_t start, size_t keys) {
     infer::KVSequence s(&pool, g.kv_layout().block_tokens);
     if (start) s.prepare(start), s.commit();
     const RowRun run{1, 1};
+    // The scratch stands before the count, as a loaded model's does, since a growth's zero fill cuts one step's run.
+    PassWidths widths;
+    widths.rows = 1, widths.heads = Hq, widths.head_dim = D, widths.dense_attention = true, widths.context = ctx;
+    g.reserve_scratch(widths);
     g.sync();
+    (void)g.memory_available();   // frees the execs earlier checks dropped
     (void)g.take_runs();
     (void)gpu_take_launches(g);
     (void)g.take_kernel_paths();
@@ -8490,18 +8495,21 @@ void gated_run_repeats(Backend& g, size_t start, size_t keys) {
         g.gated_attention_layer(in, 0, &view, 1, {ob.get(), 0}, (int)Hq, (int)Hkv, (int)D, Backend::OutputGate{{rb.get(), D}, 1, 2 * qw, 2 * D, {&run, 1}});
         s.commit();
         (void)g.submit();
+        (void)g.memory_available();   // the destroy of an exec this step dropped ends here, so no step's build is put off beside it
     }
     g.sync();
     const auto runs = g.take_runs();
     // Two runs a step: the first chunk of adds, one key, then the rest with the layer, one key a power of two of the splits, 5 over 512 steps from none, and one key for every length of the shared kernel.
-    // A build that meets the destroy of another backend's exec leaves its run to launch one kernel at a time (docs/CLI.md, run_build), and the next step builds it.
+    // Only a key's first run launches one kernel at a time.
     const auto fallbacks = g.take_kernel_paths().fallbacks;
     const size_t put_off = fallbacks.count("run_build") ? fallbacks.at("run_build") : 0;
     std::printf("  gated attention runs over %zu decode steps from %zu: %zu launched, %zu built, %zu put off beside a destroy\n", steps, start, runs.first, runs.second, put_off);
     const size_t from = gpu_profile(g).gated_shared_from, want = start + steps < from ? 0 : start + 1 >= from ? steps : start + steps + 1 - from;
     const auto ran = gpu_take_launches(g);
     require((ran.count("llmx_attention_gated_shared256") ? ran.at("llmx_attention_gated_shared256") : 0) == want, "the decode steps past gated_shared_from run in llmx_attention_gated_shared256");
-    require(runs.second <= keys && put_off <= steps / 8 && runs.first + runs.second + put_off >= 2 * steps, "decode steps of a gated attention layer build a run only where the power of two of the length's splits changes");
+    require(runs.second <= keys, "decode steps of a gated attention layer build a run only where the power of two of the length's splits changes");
+    require(!put_off, "no build of the gated decode steps is put off, since every destroy ends before the next step");
+    require(runs.first + runs.second >= 2 * steps, "each gated decode step launches its two runs as graphs or builds them");
 }
 
 // Launches HIP was asked to make, and a refusal to give, read by the records check through the HIP call table.

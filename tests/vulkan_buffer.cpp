@@ -79,6 +79,9 @@ struct VulkanLifetimeTest {
     }
     static bool submits_apart(VulkanBackend& b) { return b.submitter_ != nullptr; }
     static Ticket last(VulkanBackend& b) { return b.tickets_.last(); }
+    static Ticket made(VulkanBackend& b) { return b.made_ticket_.load(); }
+    // Giving a ticket up takes it, so a test that holds it holds the settle of a failed queue call.
+    static std::mutex& lost_mu(VulkanBackend& b) { return b.lost_mu_; }
     // Whether a binding names the argument arena of a ring slot other than the one recording.
     static bool foreign_arena(VulkanBackend& b, VkBuffer h) {
         for (uint32_t i = 0; i < VulkanBackend::kRing; ++i)
@@ -1036,6 +1039,7 @@ struct CollectiveCalls {
     std::atomic<int> gets{0}, fail_submit{0};   // reached from the members' threads; fail_submit is the member whose next queue call fails, from 1
     std::atomic<int> submit_calls{0};
     std::atomic<int> fail_submit_call{0};
+    std::atomic<int> late_submit{0};   // the member, from 1, whose next queue call is made only 200 ms after the one fail_submit fails
     std::atomic<bool> premature{false};   // set on the recording thread by a destroy, on the queue thread by a submit
     std::vector<std::pair<size_t, VkSemaphore>> submitted_semaphores;   // per member, those a queue call waited on or signalled and that still live
     std::vector<std::pair<size_t, VkSemaphore>> dropped_semaphores;   // per member, those destroyed whose handle no later semaphore took
@@ -1295,6 +1299,12 @@ struct CollectiveCalls {
                 for (uint32_t k = 0; k < info[j].waitSemaphoreCount; ++k) name(info[j].pWaitSemaphores[k]);
                 for (uint32_t k = 0; k < info[j].signalSemaphoreCount; ++k) name(info[j].pSignalSemaphores[k]);
             }
+        }
+        int late = (int)i + 1;
+        if (q.late_submit.compare_exchange_strong(late, 0)) {
+            const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+            while (q.fail_submit && std::chrono::steady_clock::now() < until) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
         }
         if (++q.submit_calls == q.fail_submit_call) return VK_ERROR_OUT_OF_DEVICE_MEMORY;
         int armed = (int)i + 1;
@@ -1770,6 +1780,105 @@ int wait_beside_recording() {
     return ok ? 0 : 1;
 }
 
+// Until `pred` holds, for `seconds` at most; whether it did.
+template <class Pred> bool holds_within(int seconds, Pred pred) {
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
+    while (!pred()) {
+        if (std::chrono::steady_clock::now() >= until) return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return true;
+}
+
+// The queue thread alone, without a device: while a failed job's settle is held, a job handed over must not be settled before it, nor wait for it where the failure is kept.
+// The failure is recorded before that settle, given out once at the next reporting hand-over, and the job after it is called.
+int submitter_checks() {
+    std::mutex mu;
+    std::vector<int> called, settled;
+    std::atomic<bool> release{false}, returned{false};
+    bool recorded = false, prompt = false, early = false, threw = false, again = false, recovered = false;
+    {
+        backend::VulkanSubmitter s;
+        const auto note = [&](std::vector<int>& to, int job) { std::lock_guard<std::mutex> lk(mu); to.push_back(job); };
+        const auto job = [&](int id) { return backend::VulkanSubmitter::Job{[&, id] { note(called, id); }, [&, id] { note(settled, id); }}; };
+        s.own(&s, [&] { std::lock_guard<std::mutex> lk(mu); recovered = settled == std::vector<int>{1, 2, 3}; });
+        s.run({[&] { note(called, 1); throw std::runtime_error("planted"); }, [&] { holds_within(10, [&] { return release.load(); }); note(settled, 1); }});
+        recorded = holds_within(5, [&] { return s.pending() != nullptr; });
+        std::thread keeps([&] { s.run(job(2), false); returned = true; });
+        prompt = holds_within(5, [&] { return returned.load(); });
+        { std::lock_guard<std::mutex> lk(mu); early = !settled.empty(); }
+        release = true;
+        keeps.join();
+        try { s.run(job(3)); } catch (const std::exception&) { threw = true; }
+        try { s.run(job(4)); s.drain(); } catch (const std::exception&) { again = true; }
+        s.disown(&s);
+    }
+    const bool ordered = settled == std::vector<int>{1, 2, 3} && called == std::vector<int>{1, 4};
+    const bool ok = recorded && prompt && !early && threw && !again && recovered && ordered;
+    std::cout << "submitter_order recorded=" << recorded << " prompt=" << prompt << " early=" << early << " thrown_once=" << (threw && !again) << " recovered=" << recovered << " ordered=" << ordered << (ok ? " PASS\n" : " FAIL\n");
+    return ok ? 0 : 1;
+}
+
+// The queue thread alone, with no memory for a job's place in the queue: the job settles behind those before it and its failure is given out once, and nothing is thrown past the settle.
+// A job without a call is settled in its turn and is no failure.
+int submitter_memory_checks() {
+    constexpr int kJobs = 40;   // more than a block of any library's deque holds
+    std::mutex mu;
+    std::vector<int> order, expected;
+    int refused = 0, settled = 0, escaped = 0, given = 0;
+    bool alone = false;
+    {
+        backend::VulkanSubmitter s;
+        const auto note = [&](int id) { std::lock_guard<std::mutex> lk(mu); order.push_back(id); };
+        for (int i = 0; i < kJobs; ++i) {
+            expected.push_back(i);
+            s.run({[] { std::this_thread::sleep_for(std::chrono::milliseconds(5)); }, [] {}}, false);
+            backend::VulkanSubmitter::Job job{[&, i] { note(i); }, [&, i] { note(i); ++settled; }};
+            allocation_countdown = 1;
+            try { s.run(std::move(job), false); } catch (const std::bad_alloc&) { ++escaped; }
+            if (allocation_countdown < 0) ++refused;
+            allocation_countdown = -1;
+            try { s.raise(); } catch (const std::bad_alloc&) { ++given; }
+        }
+        s.run({{}, [&] { alone = true; }}, false);
+        s.drain();
+        alone = alone && !s.pending();
+    }
+    const bool ok = refused > 0 && settled == refused && given == refused && !escaped && order == expected && alone;
+    std::cout << "submitter_memory refused=" << refused << " settled=" << settled << " given=" << given << " escaped=" << escaped << " ordered=" << (order == expected) << " alone=" << alone << (ok ? " PASS\n" : " FAIL\n");
+    return ok ? 0 : 1;
+}
+
+// A submission's queue call with no memory for its arrays, without a device: it returns the failure and makes no call, so the ticket it carries is given up like that of a call the driver refuses.
+int submission_memory_checks() {
+    static int made;
+    made = 0;
+    const auto dev = std::make_shared<backend::Device>();
+    dev->fn.vkQueueSubmit = [](VkQueue, uint32_t, const VkSubmitInfo*, VkFence) -> VkResult { ++made; return VK_SUCCESS; };
+    backend::VulkanBackend::Submission s;
+    s.ticket = 1;
+    s.signal = {(VkSemaphore)(uintptr_t)1, (VkSemaphore)(uintptr_t)2};
+    s.waits = {(VkSemaphore)(uintptr_t)3};
+    s.wait_values = {1};
+    int refused = 0, escaped = 0, silent = 0;
+    bool called = false;
+    for (int k = 1; k < 16 && !called; ++k) {
+        VkResult r = VK_SUCCESS;
+        bool threw = false;
+        allocation_countdown = k;
+        try { r = s.queue(*dev); } catch (const std::bad_alloc&) { threw = true; }
+        const bool failed = allocation_countdown < 0;
+        allocation_countdown = -1;
+        if (threw) ++escaped;
+        else if (!failed) called = r == VK_SUCCESS && made == 1;
+        else if (r == VK_ERROR_OUT_OF_HOST_MEMORY && !made) ++refused;
+        else ++silent;
+    }
+    const bool ok = refused > 0 && !escaped && !silent && called;
+    std::cout << "submission_memory refused=" << refused << " escaped=" << escaped << " silent=" << silent << " called=" << called << (ok ? " PASS\n" : " FAIL\n");
+    return ok ? 0 : 1;
+}
+
 int collective_checks() {
     backend::BackendPtr first = backend::make_vulkan_backend(0), second;
     try {
@@ -1937,6 +2046,7 @@ int collective_checks() {
     }
     {
         // A queue call that fails on the group's thread wakes a waiter on its ticket, fails the next hand-over once, and the sums after it give their bits.
+        // The last member's call of the same job is made late, so a waiter woken before the failure is recorded hands over with nothing thrown.
         CollectiveCalls q(vk);
         auto sum = fenced(members, rows, width);
         std::vector<backend::BufferPtr> x;
@@ -1945,12 +2055,13 @@ int collective_checks() {
             x.push_back(b->alloc(n * sizeof(float)));
             xs.push_back({x.back().get(), 0});
         }
-        q.fail_submit = 2;
+        q.late_submit = (int)members.size();
+        q.fail_submit = 1;
         bool at_sum = false, threw = false, again = true;
         try { sum->sum_into(xs, rows, width); } catch (const std::exception&) { at_sum = true; }
-        const backend::Ticket t = backend::VulkanLifetimeTest::last(*vk[1]);
+        const backend::Ticket t = backend::VulkanLifetimeTest::last(*vk[0]);
         std::atomic<bool> returned{false};
-        std::thread waiter([&] { members[1]->wait(t); returned = true; });
+        std::thread waiter([&] { members[0]->wait(t); returned = true; });
         const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(30);
         while (!returned && std::chrono::steady_clock::now() < until) std::this_thread::sleep_for(std::chrono::milliseconds(1));
         if (!returned) {
@@ -1958,16 +2069,155 @@ int collective_checks() {
             std::_Exit(1);
         }
         waiter.join();
-        try { members[1]->submit(); } catch (const std::exception&) { threw = true; }
+        try { members[0]->submit(); } catch (const std::exception&) { threw = true; }
         try { for (auto* b : members) b->submit(); } catch (const std::exception&) { again = false; }
-        bool drained = q.fail_submit == 0;
+        bool drained = q.fail_submit == 0 && q.late_submit == 0;
         for (auto* b : members) b->sync();
         for (auto* b : vk) drained = drained && backend::VulkanLifetimeTest::idle(*b);
         x.clear();
-        const bool summed = chain(members, sum, 3) && q.live == 0 && !q.premature;
+        bool summed = false;
+        try { summed = chain(members, sum, 3) && q.live == 0 && !q.premature; } catch (const std::exception& e) { std::cout << "collective_failed_call the failure came at a later sum: " << e.what() << "\n"; }
         const bool ok = !at_sum && threw && again && drained && summed;
         std::cout << "collective_failed_call woke=1 thrown_once=" << (threw && again) << " drained=" << drained << " summed=" << summed << (ok ? " PASS\n" : " FAIL\n");
         if (!ok) ++failures;
+    }
+    {
+        // A sum whose last member cannot end its commands gives up the tickets already taken, behind the calls the queue thread has yet to make, so no wait for one of those ends early.
+        // Its recovery waits for the held call, so a second thread looks for a ticket settled early, for a second at most, and lets the call go.
+        CollectiveCalls q(vk);
+        auto sum = fenced(members, rows, width);
+        bool threw = false, early = false, reached = false;
+        std::vector<backend::BufferPtr> x;
+        std::vector<backend::Slice> xs;
+        for (auto* b : members) {
+            x.push_back(b->alloc(n * sizeof(float)));
+            xs.push_back({x.back().get(), 0});
+        }
+        {
+            const auto s = vk[0]->submitter();
+            std::atomic<bool> release{false};
+            s->run({[&] { holds_within(10, [&] { return release.load(); }); }, [] {}});
+            const backend::Ticket held = members[0]->submit();
+            static std::atomic<bool> refused;
+            static PFN_vkEndCommandBuffer original;
+            refused = false;
+            auto& end = backend::VulkanLifetimeTest::device(*vk[1])->fn.vkEndCommandBuffer;
+            original = end;
+            end = [](VkCommandBuffer c) -> VkResult { return refused.exchange(true) ? original(c) : VK_ERROR_OUT_OF_HOST_MEMORY; };
+            std::thread lets_go([&] {
+                holds_within(5, [&] { return refused.load(); });
+                early = holds_within(1, [&] { return backend::VulkanLifetimeTest::made(*vk[0]) >= held; });
+                reached = refused && backend::VulkanLifetimeTest::last(*vk[0]) > held;
+                std::this_thread::sleep_for(std::chrono::milliseconds(200));
+                release = true;
+            });
+            try { sum->sum_into(xs, rows, width); } catch (const std::exception&) { threw = true; }
+            lets_go.join();
+            end = original;
+            for (auto* b : members) b->submit();
+            for (auto* b : members) b->sync();
+        }
+        x.clear();
+        const bool summed = chain(members, sum, 3) && q.live == 0 && !q.premature;
+        const bool ok = threw && reached && !early && summed;
+        std::cout << "collective_prepare_order threw=" << threw << " reached=" << reached << " early=" << early << " summed=" << summed << (ok ? " PASS\n" : " FAIL\n");
+        if (!ok) ++failures;
+    }
+    {
+        // A hand-over while the queue thread still gives up the jobs before it: tickets settle in order, so the recovery's wait for the member's last one ends.
+        // Member 0's call fails and its settle is held, with member 1's job behind it, while member 1 hands over the next.
+        CollectiveCalls q(vk);
+        auto sum = fenced(members, rows, width);
+        std::atomic<bool> release{false}, holding{false}, let_go{false}, over{false};
+        bool recorded = false, threw = false, again = true;
+        {
+            const auto s = vk[0]->submitter();
+            s->run({[&] { holds_within(10, [&] { return release.load(); }); }, [] {}});
+            q.fail_submit = 1;
+            members[0]->submit();
+            members[1]->submit();
+            std::thread holder([&] {
+                std::lock_guard<std::mutex> lk(backend::VulkanLifetimeTest::lost_mu(*vk[0]));
+                holding = true;
+                holds_within(10, [&] { return let_go.load(); });
+                std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            });
+            holds_within(10, [&] { return holding.load(); });
+            release = true;
+            recorded = holds_within(5, [&] { return s->pending() != nullptr; });
+            std::thread watch([&] {
+                if (holds_within(20, [&] { return over.load(); })) return;
+                std::cout << "collective_settle_order recorded=" << recorded << " made=" << backend::VulkanLifetimeTest::made(*vk[1]) << " last=" << backend::VulkanLifetimeTest::last(*vk[1]) << " hung FAIL\n" << std::flush;
+                std::_Exit(1);
+            });
+            let_go = true;
+            try { members[1]->submit(); } catch (const std::exception&) { threw = true; }
+            try { for (auto* b : members) b->submit(); } catch (const std::exception&) { again = false; }
+            for (auto* b : members) b->sync();
+            over = true;
+            watch.join();
+            holder.join();
+        }
+        bool drained = q.fail_submit == 0;
+        for (auto* b : vk) drained = drained && backend::VulkanLifetimeTest::idle(*b);
+        const bool summed = chain(members, sum, 3) && q.live == 0 && !q.premature;
+        const bool ok = recorded && threw && again && drained && summed;
+        std::cout << "collective_settle_order recorded=" << recorded << " thrown_once=" << (threw && again) << " drained=" << drained << " summed=" << summed << (ok ? " PASS\n" : " FAIL\n");
+        if (!ok) ++failures;
+    }
+    {
+        // A lane's sum that runs out of memory once a member's copies are recorded: no copy ticket is left that nobody settles, so its recovery ends and the lane's next sum runs.
+        CollectiveCalls q(vk);
+        auto sum = fenced(members, rows, width);
+        if (!sum->copies_beside(n)) {
+            std::cout << "collective_copy_memory skipped: no copy queue; on RADV run with RADV_PERFTEST=transfer_queue\n";
+        } else {
+            static backend::VulkanBackend* first_member;
+            static PFN_vkEndCommandBuffer original;
+            static bool planted;
+            first_member = vk[0];
+            planted = false;
+            std::vector<backend::BufferPtr> x;
+            std::vector<backend::Slice> xs;
+            for (auto* b : members) {
+                x.push_back(b->alloc(n * sizeof(float)));
+                xs.push_back({x.back().get(), 0});
+            }
+            std::atomic<bool> over{false};
+            std::thread watch([&] {
+                if (holds_within(20, [&] { return over.load(); })) return;
+                std::cout << "collective_copy_memory planted=" << planted << " hung FAIL\n" << std::flush;
+                std::_Exit(1);
+            });
+            auto& end = backend::VulkanLifetimeTest::device(*vk[0])->fn.vkEndCommandBuffer;
+            original = end;
+            end = [](VkCommandBuffer c) -> VkResult {
+                const VkResult r = original(c);
+                if (!planted && !backend::VulkanLifetimeTest::owns(*first_member, c)) {
+                    planted = true;
+                    allocation_countdown = 1;
+                }
+                return r;
+            };
+            bool threw = false, again = true;
+            try { sum->send(0, 0, rows, width, &xs); } catch (const std::bad_alloc&) { threw = true; }
+            const bool spent = allocation_countdown < 0;
+            allocation_countdown = -1;
+            end = original;
+            try {
+                sum->send(0, 0, rows, width, &xs);
+                sum->finish(0, 0, rows, width);
+                for (auto* b : members) b->submit();
+                for (auto* b : members) b->sync();
+            } catch (const std::exception&) { again = false; }
+            over = true;
+            watch.join();
+            x.clear();
+            const bool summed = chain(members, sum, 3) && q.live == 0 && !q.premature;
+            const bool ok = planted && threw && spent && again && summed;
+            std::cout << "collective_copy_memory planted=" << planted << " threw=" << threw << " again=" << again << " summed=" << summed << (ok ? " PASS\n" : " FAIL\n");
+            if (!ok) ++failures;
+        }
     }
     {
         // Results whose submission failed on the queue thread are never read: a read of them throws, as does the check a caller makes before reading in place (raise), and the next submission's results are exact.
@@ -3647,6 +3897,10 @@ int main(int argc, char** argv) {
             ++failures;
         ++cases;
         failures += share_checks();
+        ++cases;
+        failures += submitter_checks();
+        failures += submitter_memory_checks();
+        failures += submission_memory_checks();
         ++cases;
         failures += table_view_checks();
         failures += attention_piece_checks();

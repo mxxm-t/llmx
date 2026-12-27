@@ -354,10 +354,10 @@ constexpr gpu_plan::Row kRouteRows[] = {
 // The step's gate and up by the experts', the shared gate's and the shared up's types.
 constexpr gpu_plan::Row kStepUpRows[] = {
     {gpu_plan::Pick::moe_up_q8n, {kQ8T, kQ8T, kQ8T}, {kMoeStepUpQ8N + 1}, gpu_plan::kWave64, gpu_plan::kInt8, gpu_plan::kInt8, {}, {2048, 2048}},
-    {gpu_plan::Pick::expert_rows, {kQ8T, kQ8T, kQ8T}, {kExp80Up + 1}, gpu_plan::kWave64 | gpu_plan::kDotModule, gpu_plan::kInt8, gpu_plan::kInt8, {1, 51}, {2560, 2560}, {640, 640}, {10, 10}, {}, {}, gpu_plan::Tier::bits, nullptr, kLayoutExp80},
+    {gpu_plan::Pick::expert_rows, {kQ8T, kQ8T, kQ8T}, {kExp80Up + 1}, gpu_plan::kWave64 | gpu_plan::kDotModule, gpu_plan::kInt8, gpu_plan::kInt8, {}, {2560, 2560}, {640, 640}, {10, 10}, {}, {}, gpu_plan::Tier::bits, nullptr, kLayoutExp80},
     {gpu_plan::Pick::moe_up_q4_640, {(int)quant::GGML_TYPE_Q4_K, kQ8T, kQ8T}, {kMoeStepUpQ4K640 + 1}, gpu_plan::kWave64 | gpu_plan::kDotModule,
      gpu_plan::kInt8 | gpu_plan::kTypedShared, gpu_plan::kInt8, {}, {2560, 2560}, {640, 640}, {10, 10}},
-    {gpu_plan::Pick::expert_rows, {kQ4KT, kQ8T, kQ8T}, {kQ4PairUp + 1}, gpu_plan::kWave64 | gpu_plan::kDotModule, gpu_plan::kInt8, gpu_plan::kInt8, {1, 63}, {2560, 2560}, {640, 640}, {10, 10}, {}, {}, gpu_plan::Tier::bits, nullptr, kLayoutQ4Pair},
+    {gpu_plan::Pick::expert_rows, {kQ4KT, kQ8T, kQ8T}, {kQ4PairUp + 1}, gpu_plan::kWave64 | gpu_plan::kDotModule, gpu_plan::kInt8, gpu_plan::kInt8, {}, {2560, 2560}, {640, 640}, {10, 10}, {}, {}, gpu_plan::Tier::bits, nullptr, kLayoutQ4Pair},
     {gpu_plan::Pick::moe_up_mxfp4, {kMXFP4T, kQ8T, kQ8T}, {kMoeStepUpMXFP4 + 1}, gpu_plan::kWave64, gpu_plan::kInt8, gpu_plan::kInt8, {1, 1}, {0, gpu_shape::kStepMxIn}, {0, gpu_shape::kStepMxFf}, {1, gpu_shape::kStepMxPicks}},
     {gpu_plan::Pick::moe_up_q8_walk, {kQ8T, kQ8T, kQ8T}, {kMoeStepUpQ8Walk + 1}, gpu_plan::kWave64 | gpu_plan::kDotModule, gpu_plan::kInt8, 0, {}, {gpu_shape::kStepWalkIn, gpu_shape::kStepWalkIn}},
 };

@@ -208,6 +208,17 @@ Evidence is in `docs/benchmarks/ci-portability-20260920.json`; prior four-check
 passes at `b266650` and `9511a4a` cover those smaller releases.
 See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
+
+## Fused MoE step at many rows (issue 2128)
+
+- **Goal:** a decode step of 64 and more sequences keeps the fused step's three launches on ROCm gfx906, with the bits of the base's ops, and replies no slower at any count.
+- **Done:** the limit on rows is gone from `fused_step`; it was the break-even of the base's own grouped products (`TwinKernels::group_from`), not a capacity of the fused kernels. At 10 of 512 experts it fell at 64 rows for Q4_K and Q5_K experts at int8 and at 52 for Q8_0.
+  The packed experts' two gate and up rows had the same limit, 63 and 51, and lost it too; a step without its packed reader runs the base's packed readers and is counted, where it threw.
+  A 64-lane card without the dot module left every decode step to the base without a count, since the row itself was not live there; `fused_row` now counts it as `fused_step` with its reason.
+  The output an expert cache's lookup saves is priced with the pass's scratch (`look_save_bytes`), since wide steps now save as many rows.
+- **Left:** the card's tests, the timing at 40 to 256 rows against main and `serve` with 64 users, whose pass line stands in issue 2128.
+  After the card's tests: Qwen3.8-Flash-Next at int8 on whole cards, UD-Q4_K_XL at 63 to 103 requests and Q8_0, whose packed experts had the limit at 51, at 51 to 103, and an expert cache's steps at 39 to 103, each with a layout control; their pass lines stand in PR 3280.
+- **Gotchas:** an expert cache's wide steps now ask the lookup where its cover allows it, and no timing covers them yet. A layer split over several cards runs one more pass at once than it has stages, so a server's 64 requests over four cards make steps of about 13 rows, which the old limit never reached; one card, or `--passes 1`, steps all of them together. Prompts and verifies never take the fused step, since a run of more than one row keeps the base's tiles. MXFP4 experts without a row gate (`moe_step:1`) stay at one row, which their kernels are built for.
 ## Active feature blocks
 
 ### The held checks of `arch-deepseek4` count the scheduler's decisions (issue 2272)
@@ -310,7 +321,7 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 - **Goal:** a decode step of Qwen3.6-35B-A3B at the default f16 runs as the fused step's three launches on ROCm gfx906, with the bits of the base's ops, and replies faster.
 - **Done:** `fused_step` takes f16 with a shared expert of the routed types, an expert cache's lookup with it, and asks `integer` for every matrix, so f32 and bf16 keep the base's products.
-  The fused step's limit on rows, until now asked at int8 alone, holds at f16 too: the base takes a step whose rows times picks reach the gate type's grouped break-even times the experts, 2.5 at f16 and 1.25 at int8, so from 80 rows on for this model at f16, and its bits are the same on either side.
+  The fused step's limit on rows, until now asked at int8 alone, holds at f16 too: the base takes a step whose rows times picks reach the gate type's grouped break-even times the experts, 2.5 at f16 and 1.25 at int8, so from 80 rows on for this model at f16, and its bits are the same on either side; the limit went with issue 2128.
   A decode step it refuses counts the fallback `fused_step` with its reason; a 64-lane card without the dot module has no build of the f16 kernels and says so.
   At f16 a one-block Q4_K or Q5_K down, the 256 values a card holds of this model at tensor width 2, takes `llmx_moe_step_down1_q4_k16` or `_q5_k16`, a team of 8 lanes a row (`docs/DEVICE-TUNING.md`, The fused MoE step at f16).
   At f16 a Q6_K down of 512 inputs with a Q6_K shared expert, two blocks a row, takes `llmx_moe_step_down_q6_k16_512`, the same reader with its width fixed at compile time (PR 2571, `docs/DEVICE-TUNING.md`, Two Q6_K blocks in the down projection).

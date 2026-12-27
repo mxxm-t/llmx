@@ -5702,7 +5702,7 @@ public:
     const unsigned* look_slots(const Ruled& rule, const ExpertSlots& c, const unsigned* ids, size_t entries, size_t n_expert, const float* y, size_t width, size_t k, const ExpertRing::Adds& adds) {
         if (!look_hand_) look_hand_ = alloc(sizeof(uint64_t), Memory::host_coherent);
         if (!expert_ids_ || expert_ids_->size() < entries * sizeof(unsigned)) expert_ids_ = alloc(entries * sizeof(unsigned), Memory::device);
-        if (!look_y_ || look_y_->size() < width * sizeof(float)) look_y_ = alloc(width * sizeof(float), Memory::device);
+        if (const size_t need = look_save_bytes(1, width); !look_y_ || look_y_->size() < need) look_y_ = alloc(need, Memory::device);
         unsigned* out = (unsigned*)as_gpu<Api>(*expert_ids_).data();
         unsigned* state = (unsigned*)f32(c.state);
         float* save = (float*)as_gpu<Api>(*look_y_).data();
@@ -5749,13 +5749,18 @@ public:
         return fits ? look : Ruled{};
     }
     // The fused step's row (kMoeStepRows) where it is live and fused_step or ungated_step holds the step, asked and not yet counted; `refused` takes their reason where they do not.
+    // A row that is not live since a module of this device lacks its kernels is asked too, so a step it would hold is refused with that reason and never left silently.
     Ruled fused_row(const MoeStep& m, CSlice h, size_t nin, size_t rows, RowRuns runs, Dtype dtype, const char*& refused) const {
         if (!m.shared) return {};
         const uint32_t flags = dtype == Dtype::int8 ? gpu_plan::kInt8 : 0;
-        const Ruled r = ask(gpu_plan::Op::moe_step, kMoeStepRows, {{(int)m.gate.weight.type, (int)m.down.type, (int)m.shared->gate.weight.type}, rows, nin, m.gate.rows, m.k, flags});
+        const gpu_plan::Call call{{(int)m.gate.weight.type, (int)m.down.type, (int)m.shared->gate.weight.type}, rows, nin, m.gate.rows, m.k, flags};
+        Ruled r = ask(gpu_plan::Op::moe_step, kMoeStepRows, call);
+        const bool unbuilt = !r.id && !generic_ && dev_.caps.subgroup_size == 64;
+        if (unbuilt) r = named(gpu_plan::Op::moe_step, gpu_plan::plan(kMoeStepRows, ~live_[(size_t)gpu_plan::Op::moe_step], call));
         if (!r.id) return r;
         const bool ungated = r.pick == gpu_plan::Pick::step_ungated;
         if (const char* const why = ungated ? ungated_step(m, h, nin, runs) : fused_step(m, h, nin, rows, runs, dtype)) return refused = why, Ruled{};
+        if (unbuilt) return refused = kWhyBuild, Ruled{};
         return r;
     }
     // Where the fused step's row takes a step, it is three launches (docs/src/backends-gpu.md): route with row gate and twin of h, every gate and up with their SiLU, the down with combine and shared down.
@@ -5900,17 +5905,11 @@ public:
         const RowCall sc = row_call(sp, 2, 0, typed ? *gk.twin : row_form(kQ8Twins, nin, int8), nin);
         const StepUp u{gc, hq, hd, nin, act, aq, ad, sc, hq, hd, nin, f32(s.act), rg, sq, sd, (unsigned)rows, typed ? 1u : 0u};
         // Q8_0's gate and up 2048 wide with a Q8_0 shared expert take two rows a wave in one load (docs/src/backends-gpu.md, moe_step).
-        const uint16_t step_flags = (uint16_t)((int8 ? gpu_plan::kInt8 : 0) | (typed ? gpu_plan::kTypedShared : 0));
         const uint8_t layout = pair_layout(m.gate.weight.data);
-        const Ruled up_rule = plan(gpu_plan::Op::moe_up, kStepUpRows, {{(int)gt, (int)s.gate.weight.type, (int)s.up.weight.type}, rows, nin, ff, (unsigned long long)k, step_flags, layout});
-        if (layout && up_rule.pick != gpu_plan::Pick::expert_rows)
-            throw std::logic_error("missing gate and up reader for packed experts");
+        const Ruled up_rule = took(step_up_row(m, nin, rows, int8));
         const bool q8n = up_rule.pick == gpu_plan::Pick::moe_up_q8n;
         const bool q4 = up_rule.pick == gpu_plan::Pick::moe_up_q4_640;
         const bool q8w = up_rule.pick == gpu_plan::Pick::moe_up_q8_walk;
-        // Q8_0's f16 builds have grids of their own, so no row of the plan may leave such a step to the family's launch.
-        const bool q8_f16 = gt == quant::GGML_TYPE_Q8_0 && !int8;
-        if (q8_f16 && !q8w) throw std::logic_error(Api::prefix + "a Q8_0 step at f16 without its gate and up build");
         const Kernel up = ungated ? kMoeStepUpMXFP4 : q8w ? kMoeStepUpQ8Walk : layout == kLayoutQ4Pair ? kQ4PairUp : layout ? kExp80Up : q4 ? kMoeStepUpQ4K640 : q8n ? kMoeStepUpQ8N : step_up_kernel(int8 ? gk.twin->step_up : gk.twin->step_up16, step_chains(*gk.twin, nin), ff / 32 * (entries + rows));
         const StepUpGlu ug{u, {m.glu.limit, s.glu.limit}, {m.glu.up_limit, s.glu.up_limit}, {glu_form(m.glu), glu_form(s.glu)}};
         launch_step(up_rule.id ? up_rule : fused, up, (unsigned)(entries + rows), (unsigned)(ff / 32), ungated ? Args(ug) : Args(u), q8w ? gpu_shape::kStepWalkWaves * 64 : kThreads);
@@ -5927,8 +5926,7 @@ public:
         // At f16, Q4_K's and Q5_K's take a team of 8 lanes a row, which their 8 lane units fill (LLMX_STEP_DOWN1).
         const bool q6 = m.down.type == quant::GGML_TYPE_Q6_K;
         const Kernel down1 = !int8 ? m.down.type == quant::GGML_TYPE_Q5_K ? kMoeStepDown1Q5K16 : kMoeStepDown1Q4K16 : q6 ? kMoeStepDown1Q6K : kMoeStepDown1Q4K;
-        const Ruled down = ask(gpu_plan::Op::moe_down, kStepDownRows, {{(int)m.down.type, (int)s.down.type, kAnyT}, rows, ff, nin, (unsigned long long)k, step_flags, (uint8_t)(striped ? kLayoutExp20 : 0)});
-        if (striped && down.pick != gpu_plan::Pick::moe_down_q8_640) throw std::logic_error("missing packed step down reader");
+        const Ruled down = step_down_row(m, nin, rows, int8);
         // The row holds whole blocks of 64 outputs (down_blocks); where the type's cluster at the row's width is another, the family runs and the row is not counted.
         const bool rows1 = down.pick == gpu_plan::Pick::moe_down_rows1 && step_chains(*dk.twin, ff) == 0 && row_cluster(*dk.twin, ff) >= (q6 ? 16u : 8u);
         // Q8_0's rows of at most 8 blocks at most 8 picks with a Q8_0 shared expert take 16 lanes a task, 8 rows a block of 320 threads (kernels/int16_moe_step.h, llmx_moe_step_down_q8_0_p16), with down<Q8_0>'s bits.
@@ -5939,7 +5937,6 @@ public:
         const bool q6_512 = down.pick == gpu_plan::Pick::moe_down_q6_512 && dc.c.cluster == 32 && dsc.cluster == 32;
         // Q8_0's at f16 take a wave an entry and one for the shared expert (kernels/int16_moe_step.h, walk_down).
         const bool q8d = down.pick == gpu_plan::Pick::moe_down_q8_walk;
-        if (q8_f16 && !q8d) throw std::logic_error(Api::prefix + "a Q8_0 step at f16 without its down build");
         if (rows1 || q8p16 || q8_640 || q51 || q6_512 || q8d || ungated) took(down);
         if (ungated) launch_step(down, kMoeStepDownMXFP4, (unsigned)rows, (unsigned)(nin / gpu_shape::kStepMxDownRows), Args(d));
         else if (rows1 && !int8) launch_step(down, down1, (unsigned)rows, (unsigned)(nin / gpu_shape::kStepDown1Rows), Args(d));
@@ -6037,6 +6034,18 @@ public:
             if (as_gpu<Api>(*b).host_ptr()) return kWhyHost;
         return nullptr;
     }
+    // The rows of a fused step's gate and up and of its down, asked and not yet counted: fused_step refuses a step by them and moe_step launches what they pick.
+    static uint16_t step_flags(const MoeStep& m, bool int8) {
+        const uint32_t gt = m.gate.weight.type;
+        return (uint16_t)((int8 ? gpu_plan::kInt8 : 0) | (m.shared->gate.weight.type == gt && gt != quant::GGML_TYPE_Q8_0 ? gpu_plan::kTypedShared : 0));
+    }
+    Ruled step_up_row(const MoeStep& m, size_t nin, size_t rows, bool int8) const {
+        const MoeShared& s = *m.shared;
+        return ask(gpu_plan::Op::moe_up, kStepUpRows, {{(int)m.gate.weight.type, (int)s.gate.weight.type, (int)s.up.weight.type}, rows, nin, m.gate.rows, (unsigned long long)m.k, step_flags(m, int8), pair_layout(m.gate.weight.data)});
+    }
+    Ruled step_down_row(const MoeStep& m, size_t nin, size_t rows, bool int8) const {
+        return ask(gpu_plan::Op::moe_down, kStepDownRows, {{(int)m.down.type, (int)m.shared->down.type, kAnyT}, rows, m.gate.rows, nin, (unsigned long long)m.k, step_flags(m, int8), (uint8_t)(exp20(m.down.data) ? kLayoutExp20 : 0)});
+    }
     // Why the fused step does not take a decode step its row holds, null where it takes it, and empty where a rule and not a missing kernel leaves the step to the base's products.
     const char* fused_step(const MoeStep& m, CSlice h, size_t nin, size_t rows, RowRuns runs, Dtype dtype) const {
         if (!rows) return "";
@@ -6052,11 +6061,6 @@ public:
         const size_t ff = m.gate.rows, ne = m.router.rows;
         const uint32_t gt = m.gate.weight.type, dt = m.down.type;
         const TypeKernels *gk = type_kernels(gt), *dk = type_kernels(dt);
-        // Multi-row Q8_0 steps at width 2048 with a Q8_0 shared expert and F32 router and row gate run expert-grouped fused kernels for any row count >= 2.
-        const bool grouped_q8 = step_grouped(m, s, rows, nin, ff, int8).pick == gpu_plan::Pick::moe_grouped_q8;
-        // Where the base's routed products group the entries and the entries reach the experts, each expert's gate and up rows are read once for several entries, which outweighs the fused step's fewer launches.
-        // The rule comes before every reason, so a step it leaves to the base counts no refusal.
-        if (const size_t entries = size_mul(rows, m.k); !grouped_q8 && gk->twin->groups(entries, ne, int8) && entries >= ne) return "";
         // A repacked matrix takes the base's products, which read its layout (proj_of).
         if (!file_rows({m.router.weight.data, s.row_gate.weight.data, s.gate.weight.data, s.up.weight.data, s.down.data})) return kWhyLayout;
         if (!file_rows({m.down.data}) &&
@@ -6092,6 +6096,10 @@ public:
         if ((gk->twin->row_lanes && !step_lanes(*gk->twin, nin, kStepIn)) || (dk->twin->row_lanes && !step_lanes(*dk->twin, ff, kStepFf))) return kWhyShape;
         // The f16 builds are the dot module's, which a 64-lane card may lack.
         if (!kernels_[step_build(up, step_chains(*gk->twin, nin))] || !kernels_[step_build(down, step_chains(*dk->twin, ff))]) return kWhyBuild;
+        // Packed experts, and Q8_0 at f16, have readers of their own, which no other build of the type stands in for; the base's packed readers take a step without one.
+        if (pair_layout(m.gate.weight.data) && step_up_row(m, nin, rows, int8).pick != gpu_plan::Pick::expert_rows) return kWhyBuild;
+        if (exp20(m.down.data) && step_down_row(m, nin, rows, int8).pick != gpu_plan::Pick::moe_down_q8_640) return kWhyBuild;
+        if (walk && (step_up_row(m, nin, rows, int8).pick != gpu_plan::Pick::moe_up_q8_walk || step_down_row(m, nin, rows, int8).pick != gpu_plan::Pick::moe_down_q8_walk)) return kWhyBuild;
         if (as_gpu<Api>(*h.buffer).host_ptr()) return kWhyHost;
         for (const Buffer* b : {m.router.out.buffer, m.gate.out.buffer, m.up.out.buffer, m.act.buffer, m.ids.buffer, m.weights.buffer, s.gate.out.buffer, s.up.out.buffer, s.act.buffer,
                                 s.row_gate.out.buffer})
@@ -6499,6 +6507,8 @@ private:
         return {cols, rr_at, nd_at, nq_at, nq_at + cols * width * sizeof(short)};
     }
     static size_t moe_out_bytes(size_t entries, size_t width) { return size_mul(size_mul(entries, width), sizeof(float)); }
+    // The output a lookup saves for a step that is given back (look_slots).
+    static size_t look_save_bytes(size_t rows, size_t nin) { return size_mul(size_mul(rows, nin), sizeof(float)); }
     // The fused moe_step's shared act twin: `rows` ff-value rows of int8, then their block scales from the half.
     static size_t step_twin_bytes(size_t rows, size_t ff, bool int8) { return (int8 ? 2 : 4) * std::max<size_t>(2048, size_mul(rows, ff)); }
     // A grouped call's table: its groups, its entries, and the places llmx_moe_places writes for each expert.
@@ -6528,11 +6538,12 @@ private:
         return {base, d, d + total};
     }
     // The scratch buffers in one order, and what passes of widths `w` grow each to.
-    static constexpr size_t kScratchBuffers = 19;
+    static constexpr size_t kScratchBuffers = 20;
+    static constexpr size_t kLookRows = 64;   // the decode rows a lookup is priced for at the least: a command's reply and its drafts, which PassWidths does not name
     using ScratchSizes = std::array<size_t, kScratchBuffers>;
     BufferPtr* scratch_buffer(size_t i) {
         BufferPtr* const held[kScratchBuffers] = {&parts_, &sparse_, &moe_out_, &step_counter_, &step_twin_, &moe_tab_, &delta_counter_, &staged_,
-                                                  &partials_, &scores_, &argmax_parts_, &select_state_, &hc_scratch_, &twin_[0], &twin_[1], &expert_ids_, &topk_work_, &parts_aside_, &ids_aside_};
+                                                  &partials_, &scores_, &argmax_parts_, &select_state_, &hc_scratch_, &twin_[0], &twin_[1], &expert_ids_, &topk_work_, &parts_aside_, &ids_aside_, &look_y_};
         return held[i];
     }
     // The candidates a mode-0 selection of `rows` rows keeps between its chunks and their merge (topk_select), 0 where it runs a block a row.
@@ -6574,6 +6585,7 @@ private:
                 z[15] = size_mul(entries, sizeof(unsigned));
                 z[17] = moe_out_bytes(w.shared_ff && dot_module_ ? size_add(picks, apart) : picks, w.expert_out);
                 z[18] = size_mul(picks, sizeof(unsigned));
+                if (w.shared_ff && dev_.caps.subgroup_size == 64) z[19] = look_save_bytes(std::max(apart, std::min(R, kLookRows)), w.expert_out);
             }
         }
         if (w.shared_ff && dot_module_) {

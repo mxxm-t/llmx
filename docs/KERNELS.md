@@ -125,9 +125,9 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 | Kernel | What it does | When it is chosen | Result | Cards |
 |---|---|---|---|---|
 | `llmx_moe_step_up_q8_0_n` | reads a row's 64 blocks in one load, two rows a wave | Q8_0 weights, at --dtype int8, input width 2048 | exact | gfx906 |
-| `llmx_exp80_up` | reads packed expert weights | Q8_0 weights, at --dtype int8, input rows 1 to 51, input width 2560, feed-forward width 640, experts picked per row 10, paired experts in the exp80 layout | exact | gfx906 |
+| `llmx_exp80_up` | reads packed expert weights | Q8_0 weights, at --dtype int8, input width 2560, feed-forward width 640, experts picked per row 10, paired experts in the exp80 layout | exact | gfx906 |
 | `llmx_moe_step_up_q4_k_640` | ten Q4_K experts with 640 gate and up outputs | Q4_K and Q8_0 weights, at --dtype int8, not a shared expert using the routed low-bit kernels, input width 2560, feed-forward width 640, experts picked per row 10 | exact | gfx906 |
-| `llmx_q4pair_up` | reads packed expert weights | Q4_K and Q8_0 weights, at --dtype int8, input rows 1 to 63, input width 2560, feed-forward width 640, experts picked per row 10, paired experts in the four-row Q4_K layout | exact | gfx906 |
+| `llmx_q4pair_up` | reads packed expert weights | Q4_K and Q8_0 weights, at --dtype int8, input width 2560, feed-forward width 640, experts picked per row 10, paired experts in the four-row Q4_K layout | exact | gfx906 |
 | `llmx_moe_step_up_mxfp4` | gate and up of MXFP4 experts, 16 lanes over two rows, with their GLU, and the Q8_0 shared expert's | MXFP4 and Q8_0 weights, at --dtype int8, input rows 1, input width up to 5120, feed-forward width up to 2304, experts picked per row 1 to 6 | exact | gfx906 |
 | `llmx_moe_step_up_q8_0_walk4` | 16-bit gate and up of Q8_0 experts, a wave a row, the input held as byte planes | Q8_0 weights, not at --dtype int8, input width 2048 | exact | gfx906 |
 

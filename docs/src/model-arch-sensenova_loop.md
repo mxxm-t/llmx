@@ -8,7 +8,7 @@ The registry opens it for `sensenova_loop`; the suite's `sensenova-loop` compone
 - `physical(config, e)` is the physical layer execution layer `e` runs: those before the loop, the loop `loop_count` times, then the rest, 56 visits on the published file in the order 0-3, 4-27, 4-27, 28-31.
 - `stored(config, l)` is the block a physical layer's tensors are stored under, the execution layer of its first visit: the layers before and in the loop at their own index, those after it past the loop's repeats, so the published file holds layers 28 to 31 at `blk.52` to `blk.55`.
 - `plan(tensors)` lists every visit with its physical layer's roles, read under `stored`, so the fit places a layer's weights once.
-  The fused tensors are read as row runs (`Role::first_row`, `tensor_rows`): `attn_qkv` and `attn_gate` of `attn_qkv_gate.weight`, `ssm_beta` and `ssm_alpha` of `ssm_beta_alpha.weight`.
+  The merged `attn_qkv_gate` and `ssm_beta_alpha` are read as row runs by `blocks::merged_runs` ([blocks](model-arch-blocks.md)), as in qwen35, and a file that holds their halves loads too.
   Loop visits add the routers `hc_attn_fn` and `hc_ffn_fn` (8 outputs over both streams, read F32) and their biases; a router outside the loop is refused, on the stored blocks after it as well.
   A visit's kind adds `in_loop`, `enters` (the loop's first physical layer) and `leaves` (its last) to qwen35's.
   The residual row is the two streams `[X0 | X1]`, twice the hidden width; slots 10 to 14 hold the router's 8 mixes, pre, post, the 2 x 2 mix and a sublayer's output as wide as a residual row.

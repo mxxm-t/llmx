@@ -83,7 +83,7 @@ public:
         b.rope_policy = rope::bind(b.rope_policy, {rope::Base::negative_power, b.rope_theta, size_t(b.rope_dim), size_t(b.context_length)});
     }
 
-    // Every visit lists its physical layer's tensors, stored under its first visit's block, so the fit places a layer's weights once; the fused qkv-gate and beta-alpha tensors are read as row runs.
+    // Every visit lists its physical layer's tensors, stored under its first visit's block, so the fit places a layer's weights once; the merged qkv-gate and beta-alpha tensors are read as row runs.
     ModelPlan plan(const TensorIndex& tensors) const override {
         using namespace qwen35;
         const qwen35::Config& c = cfg_.base;
@@ -109,8 +109,8 @@ public:
                 full_roles(c, layer, pre, Part::mixer);
             } else {
                 linear_roles(c, layer, pre);
-                for (Role_& r : layer.roles) fuse(r, pre, C, V, Hv);
             }
+            blocks::merged_runs(layer, tensors, qwen_mixers::merged_pairs(pre, linear_ids));
             ffn_roles(c, layer, tensors, pre, Part::ffn);
             layer.kind = uint8_t(layer.kind | (loop ? in_loop : 0) | (l == cfg_.loop_start ? enters : 0) | (l == cfg_.loop_end - 1 ? leaves : 0));
             if (loop) {
@@ -207,21 +207,6 @@ public:
     }
 
 private:
-    using Role_ = infer::Role;
-
-    // attn_qkv and attn_gate are runs of attn_qkv_gate (C rows, then V), ssm_beta and ssm_alpha runs of ssm_beta_alpha (Hv rows, then Hv).
-    static void fuse(Role_& r, const std::string& pre, uint64_t C, uint64_t V, uint64_t Hv) {
-        if (r.id == qwen35::attn_qkv || r.id == qwen35::attn_gate) {
-            r.name = pre + "attn_qkv_gate.weight";
-            r.first_row = r.id == qwen35::attn_gate ? C : 0;
-            r.tensor_rows = C + V;
-        } else if (r.id == qwen35::ssm_beta || r.id == qwen35::ssm_alpha) {
-            r.name = pre + "ssm_beta_alpha.weight";
-            r.first_row = r.id == qwen35::ssm_alpha ? Hv : 0;
-            r.tensor_rows = 2 * Hv;
-        }
-    }
-
     static void refuse_group(const Step& s) {
         if (s.width > 1) throw std::runtime_error("inference: sensenova_loop does not run on a tensor group yet (docs/SENSENOVA.md)");
     }

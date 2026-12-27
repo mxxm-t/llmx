@@ -19,7 +19,7 @@ Legal widths depend on the plan's head, vocabulary and quant-block spans.
 - `read_gate_and_norm` gives the defaults of a file without `ssm.output_gate_activation` or `expert_weights_norm`: SiLU for a dense file and the sigmoid for a routed one, and normalised expert weights; for a dense file or a routed one with `tokenizer.ggml.pre` `qwen4` `Config::gate_default` names the gate and why, and `open` prints it on stderr.
   `feed_forward_length` present selects the dense SwiGLU block (`ffn_gate`, `ffn_up`, `ffn_down`, with expert metadata refused), absent selects the experts, so the metadata and not the registry name picks the kind.
   `ssm.output_gate_activation` is `silu` or `sigmoid` and sets `NormGate` for the file.
-- `merged_runs` reads a merged pair (`attn_qkv_gate`, `ssm_beta_alpha`, `hc_attn_down_inject`, `hc_ffn_down_inject`) as two `Role` runs of one tensor, the first role's rows then the second's, for every layer and the MTP block, and refuses a merged tensor beside either half or on a block without the pair.
+- `merged_runs` hands every layer and the MTP block to `blocks::merged_runs` ([blocks](model-arch-blocks.md)) with the mixers' pairs (`attn_qkv_gate`, `ssm_beta_alpha`) and this model's own (`hc_attn_down_inject`, `hc_ffn_down_inject`).
 - PLE is absent when `ple.layers` is absent.
   A present PLE description has one zero-based decoder-layer index, targets a linear-attention layer, uses an n-gram size of at least two and a positive number of heads per order, and carries exact-width multiplier, offset and vocabulary-size arrays.
   Counts and products are checked against the integer widths the config and row indices use.

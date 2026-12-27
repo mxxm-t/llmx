@@ -100,6 +100,11 @@ inline uint64_t conv_channels(const Config& c) {
     return 2 * uint64_t(c.k_heads) * uint64_t(c.k_dim) + uint64_t(c.v_heads) * uint64_t(c.v_dim);
 }
 
+// The pairs of the linear-attention layer under `pre` that a file may hold as one tensor (blocks::merged_runs).
+inline std::vector<blocks::MergedPair> merged_pairs(const std::string& pre, const LinearIds& id) {
+    return {{id.qkv, id.gate, pre + "attn_qkv_gate.weight"}, {id.beta, id.alpha, pre + "ssm_beta_alpha.weight"}};
+}
+
 // A linear-attention layer's mixer under `pre`: its recurrent state, roles, ops and split; the caller names the arena slots a retract's rerun reads.
 inline void linear_roles(const Config& c, LayerPlan& layer, const std::string& pre, const LinearIds& id) {
     const uint64_t E = uint64_t(c.n_embd), Hv = uint64_t(c.v_heads), V = Hv * uint64_t(c.v_dim), C = conv_channels(c);

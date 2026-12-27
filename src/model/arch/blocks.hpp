@@ -53,6 +53,31 @@ inline void draft_head(const DraftStep& s, const Weight& output, backend::CSlice
     else s.b.argmax_rows(s.next, s.logits, s.rows, n, s.id);
 }
 
+// Two matrix roles that a file may hold as the one tensor `name`, the first role's rows then the second's.
+struct MergedPair {
+    uint16_t first, second;
+    std::string name;
+};
+
+// Points both roles of each pair whose merged tensor the file holds at their runs of its rows, read in place.
+// A merged tensor beside either half, or on a layer without the pair, is refused.
+inline void merged_runs(LayerPlan& layer, const TensorIndex& tensors, const std::vector<MergedPair>& pairs) {
+    for (const auto& [first_id, second_id, name] : pairs) {
+        if (!tensors.find(name)) continue;
+        Role *first = nullptr, *second = nullptr;
+        for (Role& r : layer.roles) {
+            if (r.id == first_id) first = &r;
+            if (r.id == second_id) second = &r;
+        }
+        if (!first || !second) throw std::runtime_error("inference: unexpected merged tensor " + name);
+        for (const Role* r : {first, second})
+            if (tensors.find(r->name)) throw std::runtime_error("inference: the file holds both " + name + " and " + r->name);
+        first->name = second->name = name;
+        second->first_row = first->out;
+        first->tensor_rows = second->tensor_rows = first->out + second->out;
+    }
+}
+
 // Declare how role `id` of `roles` splits over a tensor group (Role::shard); a role the list lacks is the plan's error.
 inline void shard(std::vector<Role>& roles, uint16_t id, Axis axis, std::vector<ShardSection> sections) {
     for (Role& role : roles)

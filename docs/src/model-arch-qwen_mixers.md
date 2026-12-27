@@ -10,5 +10,6 @@ Each module keeps its own role ids, layer kinds, saved arena slots, other keys a
 - `full_roles` and `linear_roles` append a layer's mixer to its plan: the cache, the tensors, the ops and the tensor-group split.
   A group splits full attention by heads, a q head with its gate, and linear attention by K heads, each with the V heads that read it.
   The caller adds the saved slots of a retract's rerun; `conv_channels` is the width of the conv's rows.
+- `merged_pairs(pre, ids)`: the pairs of the linear layer under `pre` that a file may hold as one tensor, `attn_qkv_gate` and `ssm_beta_alpha`, for `blocks::merged_runs` ([blocks](model-arch-blocks.md)).
 - `hf_full_names`, `hf_linear_names` and `hf_text_config`: the mixers' tensors in a Hugging Face directory, and the keys beside a `text_config` with the heads the V order follows ([hf_config](model-arch-hf_config.md)).
   The keys inside `text_config` stay in each module's table, which lists every key of its own `config.json` and refuses the rest.

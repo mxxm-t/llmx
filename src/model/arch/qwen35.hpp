@@ -238,10 +238,12 @@ inline void full_roles(const Config& c, LayerPlan& layer, const std::string& pre
     qwen_mixers::full_roles(c, layer, pre, part, {attn_q, attn_k, attn_v, attn_q_norm, attn_k_norm, attn_output});
 }
 
+inline constexpr qwen_mixers::LinearIds linear_ids{attn_qkv, attn_gate, ssm_alpha, ssm_beta, ssm_conv1d, ssm_a, ssm_dt, ssm_norm, ssm_out};
+
 // A linear-attention layer's mixer under `pre` (qwen_mixers::linear_roles), and the rows a retract's rerun reads.
 inline void linear_roles(const Config& c, LayerPlan& layer, const std::string& pre) {
     layer.kind = linear;
-    qwen_mixers::linear_roles(c, layer, pre, {attn_qkv, attn_gate, ssm_alpha, ssm_beta, ssm_conv1d, ssm_a, ssm_dt, ssm_norm, ssm_out});
+    qwen_mixers::linear_roles(c, layer, pre, linear_ids);
     const size_t Hv = (size_t)c.v_heads;
     layer.saved = {{2, (size_t)qwen_mixers::conv_channels(c)}, {5, Hv}, {5, Hv, 1}};
     // The conv's output and the recurrence's, the conv first, since the recurrence reads its output.
@@ -357,6 +359,7 @@ public:
                 linear_roles(c, layer, pre);
             }
             ffn_roles(c, layer, tensors, pre, Part::ffn);
+            blocks::merged_runs(layer, tensors, qwen_mixers::merged_pairs(pre, linear_ids));
             layer.entry[0] = c.full[(size_t)l] ? LayerPlan::Entry{attn_norm, {attn_q, attn_k, attn_v}} : LayerPlan::Entry{attn_norm, {attn_qkv, attn_gate, ssm_alpha, ssm_beta}};
             if (!c.n_expert) layer.entry[1] = {post_attention_norm, {ffn_gate, ffn_up}};
         }
@@ -455,6 +458,7 @@ public:
                    {attn_norm, Part::draft, RoleKind::norm, pre + "attn_norm.weight", "", E}};
         full_roles(c, d, pre, Part::draft);
         ffn_roles(c, d, tensors, pre, Part::draft);
+        blocks::merged_runs(d, tensors, qwen_mixers::merged_pairs(pre, linear_ids));
         for (infer::Role& r : d.roles) r.stream = Stream::none;
         d.routed = false;
         blocks::shard_vocab(d.roles, output, p.vocab);

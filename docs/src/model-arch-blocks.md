@@ -12,6 +12,9 @@ One owner). [qwen3](model-arch-qwen3.md) and [qwen35](model-arch-qwen35.md)
 run them.
 
 - `routed_ops(layer, tensors, gate, up)`: finds the two declared roles by id and adds, for the part the gate role runs in (the feed-forward part, or an embedded drafter's), the `routed_experts` requirement and, when both tensors exist with differing storage types, the `mixed_experts` one. The down projection is separate. Missing tensors stay with the runtime's existing resolution errors; this helper performs no schema validation.
+- `merged_runs(layer, tensors, pairs)`: for each `MergedPair` whose one tensor the file holds (the module names it whole), points the pair's two roles at their runs of its rows, the first role's then the second's (`Role::first_row`, `tensor_rows`).
+  Each role's rows load into a buffer of their own, as a tensor of its own does, so the ops and kernels are those of a split file.
+  A merged tensor beside either half, or on a layer without the pair, is refused by name.
 - `shard(roles, id, axis, sections)`: declares role `id`'s split over a tensor group (`Role::shard`, [shard](model-shard.md)); a role the list lacks is the plan's error.
 - `shard_vocab(roles, id, vocab)`: declares role `id` split by its vocabulary rows, unevenly where a width does not divide them; every head and DeepSeek-V4.1's split embedding take it.
   `shard_swiglu(roles, gate, up, down, ff)`: the SwiGLU block's split, the gate and up projections by their `ff` rows and the down projection by as many columns.

@@ -230,6 +230,8 @@ Shapes are in GGUF order, input width first, as `llmx info` prints them.
 | `blk.N.attn_gate.weight` | [E, Hv Dv] | linear | z; rows in tiled order |
 | `blk.N.ssm_alpha.weight` | [E, Hv] | linear | rows in tiled order |
 | `blk.N.ssm_beta.weight` | [E, Hv] | linear | rows in tiled order |
+| `blk.N.attn_qkv_gate.weight` | [E, C + Hv Dv] | linear | in place of `attn_qkv` and `attn_gate`: the first's rows, then the second's |
+| `blk.N.ssm_beta_alpha.weight` | [E, 2 Hv] | linear | in place of `ssm_beta` and `ssm_alpha`: beta's rows, then alpha's |
 | `blk.N.ssm_conv1d.weight` | [4, C] | linear | F32; tap 3 multiplies the current token; the v channels in tiled order |
 | `blk.N.ssm_a` | [Hv] | linear | F32, -exp(A_log), in tiled order; the name has no `.weight` |
 | `blk.N.ssm_dt.bias` | [Hv] | linear | F32, HF's `dt_bias`, in tiled order |

@@ -70,7 +70,8 @@ A layer's pieces are free functions of the namespace, for SenseNova-Loop's modul
     a state (`Cache::state`) and reads `attn_qkv` (`[E, C]`, C being
     2 Hk Dk + Hv Dv), `attn_gate`, `ssm_alpha`, `ssm_beta`, `ssm_conv1d`
     as a `table` (`[4, C]`, F32), `ssm_a` and `ssm_dt.bias` as F32
-    vectors of Hv, `ssm_norm` (Dv) and `ssm_out`, issuing
+    vectors of Hv, `ssm_norm` (Dv) and `ssm_out`, the pairs also from one merged tensor each
+    (`blocks::merged_runs`), issuing
     `causal_conv_silu`, `gated_delta_rule` and `gated_rms_norm`, and saves
     for a mark the raw qkv rows (slot 2, C wide), alpha and beta (slot 5,
     Hv wide each, beta `rows` rows in). A layer

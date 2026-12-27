@@ -1248,30 +1248,16 @@ private:
             layer.ops.push_back({part, op});
     }
 
-    // A file may hold each pair below as one tensor, the first role's rows then the second's, which the two roles read as runs of it in place.
+    // The pairs of matrices a file may hold as one tensor (blocks::merged_runs): the mixers' and each part's hyper-connection down with its inject.
     static void merged_runs(LayerPlan& layer, const TensorIndex& tensors, const std::string& pre) {
-        const struct { uint16_t first, second; const char* name; } pairs[] = {
-            {attn_qkv, attn_gate, "attn_qkv_gate"}, {ssm_beta, ssm_alpha, "ssm_beta_alpha"},
-            {hc_attn_down, hc_attn_inject, "hc_attn_down_inject"}, {hc_ffn_down, hc_ffn_inject, "hc_ffn_down_inject"}};
-        for (const auto& pair : pairs) {
-            const std::string name = pre + pair.name + ".weight";
-            if (!tensors.find(name)) continue;
-            infer::Role *first = nullptr, *second = nullptr;
-            for (infer::Role& r : layer.roles) {
-                if (r.id == pair.first) first = &r;
-                if (r.id == pair.second) second = &r;
-            }
-            if (!first || !second) throw std::runtime_error("inference: unexpected merged tensor " + name);
-            for (const infer::Role* r : {first, second})
-                if (tensors.find(r->name)) throw std::runtime_error("inference: the file holds both " + name + " and " + r->name);
-            first->name = second->name = name;
-            second->first_row = first->out;
-            first->tensor_rows = second->tensor_rows = first->out + second->out;
-        }
+        blocks::merged_runs(layer, tensors, qwen_mixers::merged_pairs(pre, linear_ids));
+        blocks::merged_runs(layer, tensors, {{hc_attn_down, hc_attn_inject, pre + "hc_attn_down_inject.weight"}, {hc_ffn_down, hc_ffn_inject, pre + "hc_ffn_down_inject.weight"}});
     }
 
+    static constexpr qwen_mixers::LinearIds linear_ids{attn_qkv, attn_gate, ssm_alpha, ssm_beta, ssm_conv1d, ssm_a, ssm_dt, ssm_norm, ssm_out};
+
     void linear_roles(LayerPlan& layer, const std::string& pre) const {
-        qwen_mixers::linear_roles(cfg_, layer, pre, {attn_qkv, attn_gate, ssm_alpha, ssm_beta, ssm_conv1d, ssm_a, ssm_dt, ssm_norm, ssm_out});
+        qwen_mixers::linear_roles(cfg_, layer, pre, linear_ids);
         const size_t Hv = size_t(cfg_.v_heads);
         layer.saved = {{raw, size_t(qwen_mixers::conv_channels(cfg_))}, {alpha_beta, Hv}, {alpha_beta, Hv, 1}};
         layer.recur_writes = {conv, hc_normed};

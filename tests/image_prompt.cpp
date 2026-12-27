@@ -313,6 +313,15 @@ void histories() {
     model.reset(h);
     model.release_host(host);
 
+    // The blocks below the checkpoint copied alone carry the images below it too, copied by this thread or handed to the stages' threads.
+    for (const infer::Model::Defer& defer : {infer::Model::Defer{}, infer::Model::Defer{[](infer::Model::StageItem it) { it.run(); }}}) {
+        infer::HostHistory blocks;
+        model.save_host_blocks(a, 0, at, blocks, SIZE_MAX, defer);
+        model.wait_host(blocks);
+        require(blocks.media.size() == 1 && blocks.media[0].first == runs[0].first && !blocks.media[0].encoded, std::string("the blocks of a range copied ") + (defer ? "by the stages' threads" : "here") + " do not carry the image below their end");
+        model.release_host(blocks);
+    }
+
     // A state alone at the checkpoint and a fork with it, as a message boundary forks: it carries the images below it from the history it shares blocks with.
     infer::HostHistory state;
     model.save_host(a, at, state, SIZE_MAX, false);

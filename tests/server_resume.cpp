@@ -3868,6 +3868,18 @@ void disk_read_waits(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab
     }
 }
 
+// A CPU backend whose passes take at least kRowMs a row, slept at their first layer, so the prompt rate the scheduler measures has a floor on any runner.
+constexpr double kRowMs = 1;
+struct PacedRows : backend::CpuBackend {
+    void attention(backend::CSlice q, size_t layer, const backend::KVView* views, size_t n_views, backend::Slice out, int n_head, int n_head_kv, int head_dim,
+                   const backend::AttentionTerms* terms = nullptr) override {
+        size_t rows = 0;
+        for (size_t i = 0; layer == 0 && i < n_views; ++i) rows += views[i].nq;
+        if (rows) std::this_thread::sleep_for(std::chrono::duration<double, std::milli>(kRowMs * (double)rows));
+        CpuBackend::attention(q, layer, views, n_views, out, n_head, n_head_kv, head_dim, terms);
+    }
+};
+
 // A read held past its bound, 100 ms or, `measured`, the time its rows take to compute, but shorter than kWaitBound (docs/design/DISK-TIER.md, Restore).
 // The follow-up is admitted without it and ends with its reply alone while the read is still in flight at its last sampled pass.
 void disk_read_bound(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab, bool measured) {
@@ -3926,6 +3938,9 @@ void disk_read_bound(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab
     require(late.waits == 1 && late.timeouts == 1 && !late.restores && !late.tokens && !late.bytes && std::string(late.kind) == "none" && stats.restore.timeouts == 1 && !stats.restore.from_disk,
             what + ": the follow-up's record holds " + std::to_string(late.waits) + " waits, " + std::to_string(late.timeouts) + " at the bound and " + std::to_string(late.restores) + " restores of " +
                 std::to_string(late.tokens) + " tokens, against 1, 1 and none");
+    // Half, since a pass's price is the smaller of its own time and the time since the last one retired.
+    const double floor_ms = kRowMs * 2 * kBlock / 2;
+    require(!measured || late.wait_ms >= floor_ms, what + ": it was waited for " + std::to_string(late.wait_ms) + " ms, under half of the " + std::to_string(2 * floor_ms) + " ms its rows take at least");
     auto fresh = make(2048, 0);
     same(serve(*fresh, tok, 1, {{d.follow}})[0], got, what + ", the follow-up");
 }
@@ -7217,7 +7232,11 @@ int main(int argc, char** argv) {
             recorder_rule(weights, tok, vocab, 1);
             disk_read_waits(one, tok, vocab);
             disk_read_bound(one, tok, vocab, false);
-            disk_read_bound(one, tok, vocab, true);
+            disk_read_bound(on(weights, [] {
+                auto paced = std::make_shared<PacedRows>();
+                paced->set_threads(1);
+                return std::vector<backend::BackendPtr>{paced};
+            }), tok, vocab, true);
             disk_stop_making(one, tok, vocab);
             disk_flush(one, tok, vocab);
             disk_stop_digest(one, tok);

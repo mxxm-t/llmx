@@ -812,6 +812,7 @@ void device_argmax(const gguf::GGUFModel& dense, size_t vocab) {
         if (v < n) ++times[v];
     const int32_t masked_end = (int32_t)(std::max_element(times.begin(), times.end()) - times.begin());
     require(times[(size_t)masked_end] > 0, "device argmax: no row has a finite argmax");
+    size_t refused = 0;
     for (size_t trial = 0; trial < 4000; ++trial) {
         const bool m = trial >= 2000;
         const infer::Sampling& ps = m ? masked : gp;
@@ -820,16 +821,30 @@ void device_argmax(const gguf::GGUFModel& dense, size_t vocab) {
         std::vector<uint32_t> drafts(k);
         for (size_t i = 0; i < k; ++i) {
             infer::RNG g;
-            drafts[i] = rng() % 4 ? infer::sample(rows.data() + (first + i) * n, n, ps, end, gen, g) : (uint32_t)(rng() % n);
+            // A row the sampler refuses has no pick to draft.
+            drafts[i] = (uint32_t)(rng() % n);
+            if (id[first + i] < n && rng() % 4) drafts[i] = infer::sample(rows.data() + (first + i) * n, n, ps, end, gen, g);
         }
         const size_t stop = rng() % 14;
         std::vector<uint32_t> want_picks, got_picks;
         infer::RNG r1, r2;
-        const infer::Accepted want = infer::accept(rows.data() + first * n, n, drafts.data(), k, ps, end, gen, r1, [&](uint32_t y) { want_picks.push_back(y); return want_picks.size() < stop; });
-        const infer::Accepted got = infer::accept_ids([&](size_t i) { return id[first + i]; }, [&](size_t i) { return rows.data() + (first + i) * n; }, n, drafts.data(), k, ps, end, gen, r2,
-                                                      [&](uint32_t y) { got_picks.push_back(y); return got_picks.size() < stop; });
-        require(want.rows == got.rows && want.last == got.last && want_picks == got_picks, "device argmax: verify " + std::to_string(trial) + " from row " + std::to_string(first) + " differs from accept");
+        // A verify that meets a row nothing can be drawn from ends with the sampler's refusal, after the same picks either way.
+        std::string want_error, got_error;
+        infer::Accepted want{0, 0}, got{0, 0};
+        try {
+            want = infer::accept(rows.data() + first * n, n, drafts.data(), k, ps, end, gen, r1, [&](uint32_t y) { want_picks.push_back(y); return want_picks.size() < stop; });
+        } catch (const std::runtime_error& e) { want_error = e.what(); }
+        try {
+            got = infer::accept_ids([&](size_t i) { return id[first + i]; }, [&](size_t i) { return rows.data() + (first + i) * n; }, n, drafts.data(), k, ps, end, gen, r2,
+                                    [&](uint32_t y) { got_picks.push_back(y); return got_picks.size() < stop; });
+        } catch (const std::runtime_error& e) { got_error = e.what(); }
+        refused += !want_error.empty();
+        require(want.rows == got.rows && want.last == got.last && want_picks == got_picks && want_error == got_error,
+                "device argmax: verify " + std::to_string(trial) + " from row " + std::to_string(first) + " differs from accept over its rows: \"" + got_error + "\", \"" + want_error + "\"");
+        const size_t met = want_picks.size();
+        require((id[first] >= n) <= !want_error.empty() && (want_error.empty() || id[first + met] >= n), "device argmax: a row without a usable logit was drawn from, or a good one refused");
     }
+    require(refused > 100, "device argmax: too few verifies met a row nothing can be drawn from");
     // The model's own verify: on a CPU playing a device its rows stay there, each id the argmax of the same rows read on the host.
     const std::vector<uint32_t> prompt = prompt_of(3, 20, (uint32_t)vocab), feed = prompt_of(5, 9, (uint32_t)vocab);
     std::vector<float> host_rows;
@@ -852,6 +867,62 @@ void device_argmax(const gguf::GGUFModel& dense, size_t vocab) {
             require(std::memcmp(model->logits(i), host_rows.data() + i * vocab, vocab * sizeof(float)) == 0, "device argmax: row " + std::to_string(i) + " read back differs");
         }
     }
+    play_device = false;
+}
+
+// generate over a file whose damage shows only after one token of the reply, whose next logits hold NaNs, ends with the sampler's refusal in place of id 0, the tokens before it given and no pass left ahead (issue 3332).
+// Greedy and drawn, on the CPU and on CPUs playing a device, whose passes run ahead of the ids, alone and with drafts from the reply without the damage.
+void refused_rows(const gguf::GGUFModel& w, size_t vocab) {
+    bpe::Tokenizer tok(w);
+    for (const bool device : {false, true})
+        for (const float temp : {0.0f, 0.8f})
+            for (const bool drafted : {false, true}) {
+                play_device = device;
+                const std::string what = std::string("refused rows: ") + (device ? "a device" : "the CPU") + (temp > 0 ? ", drawn" : ", greedy") + (drafted ? ", drafted" : "");
+                infer::Sampling gp;
+                gp.temp = temp;
+                gp.seed = 9;
+                gp.max_tokens = 12;
+                // The damaged token is one the reply reaches after others and the prompt lacks.
+                std::vector<uint32_t> prompt, ids;
+                size_t at = 0;
+                for (uint32_t salt = 1; !at && salt < 40; ++salt) {
+                    prompt = prompt_of(salt, 7, (uint32_t)vocab);
+                    ids = generate(w, 1, prompt, gp, nullptr, 0).ids;
+                    for (size_t i = 3; !at && i + 2 < ids.size(); ++i)
+                        if (std::find(prompt.begin(), prompt.end(), ids[i]) == prompt.end() && std::find(ids.begin(), ids.begin() + (std::ptrdiff_t)i, ids[i]) == ids.begin() + (std::ptrdiff_t)i) at = i;
+                }
+                require(at > 0, what + ": no reply holds a token to damage");
+                struct Told : Proposer {
+                    std::vector<uint32_t> all;
+                    void draft(infer::Sequence*, const std::vector<uint32_t>& h, size_t k, std::vector<uint32_t>& out, const infer::spec::ImageRows& = {}) override {
+                        out.clear();
+                        for (size_t i = h.size(); i < all.size() && out.size() < k; ++i) out.push_back(all[i]);
+                    }
+                } told;
+                told.all = prompt;
+                told.all.insert(told.all.end(), ids.begin(), ids.end());
+                infer::spec::Drafting drafting;
+                drafting.proposer = &told;
+                drafting.draft_max = 8;
+                drafting.policy = infer::spec::DraftPolicy(false);
+                drafting.history = prompt;
+                const gguf::GGUFModel damaged = damaged_token(w, ids[at]);   // the model reads its weights in place
+                auto model = placed(damaged, 1);
+                const std::vector<float> logits = model->prefill(prompt);
+                infer::RNG rng;
+                rng.seed(gp.seed);
+                std::string text, want, error;
+                for (size_t i = 0; i <= at; ++i) want += tok.decode({ids[i]});
+                try {
+                    infer::generate(*model, tok, gp, rng, logits, [&](const std::string& s) { text += s; }, drafted ? &drafting : nullptr);
+                } catch (const std::runtime_error& e) {
+                    error = e.what();
+                }
+                require(error.find("hold a NaN") != std::string::npos, what + ": a reply over a row of NaN ended with \"" + error + "\"");
+                require(text == want, what + ": the tokens before the row are \"" + text + "\", not \"" + want + "\"");
+                require(!model->has_ahead(), what + ": a pass is left ahead of the refused row");
+            }
     play_device = false;
 }
 
@@ -899,6 +970,7 @@ int main() {
         history(dense, (size_t)kCpu.vocab, 2);
         failures(hybrid, (size_t)kHybrid.vocab);
         device_argmax(dense, (size_t)kCpu.vocab);
+        refused_rows(dense, (size_t)kCpu.vocab);
         // The dense model on CPUs playing devices, so its greedy verifies read their ids from argmax passes.
         play_device = true;
         rounds("the dense model playing a device", dense, (size_t)kCpu.vocab, {1, 2});

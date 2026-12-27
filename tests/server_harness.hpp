@@ -64,6 +64,17 @@ inline gguf::GGUFModel served(const Shape& s) {
     return with_tokens(infer::synthetic_model({s.layers, s.embd, s.ff, s.heads, s.kv_heads, s.head_dim, s.vocab, 20260925u}), s.vocab);
 }
 
+// `m` with token `id`'s Q8_0 embedding damaged, NaN in every block's scale, so the logits after that token hold NaNs and those of a history without it are m's.
+inline gguf::GGUFModel damaged_token(gguf::GGUFModel m, uint32_t id) {
+    size_t t = 0;
+    while (t < m.tensors.size() && m.tensors[t].name != "token_embd.weight") ++t;
+    require(t < m.tensors.size() && m.tensors[t].type == quant::GGML_TYPE_Q8_0 && id < m.tensors[t].ne[1], "damaged_token: the model has no Q8_0 embedding of that token");
+    const size_t blocks = (size_t)m.tensors[t].ne[0] / quant::Q8_0_BLOCK;
+    const uint16_t nan = 0x7E00;
+    for (size_t b = 0; b < blocks; ++b) std::memcpy(m.blob.data() + m.offsets[t] + (id * blocks + b) * quant::Q8_0_TYPESIZE, &nan, sizeof nan);
+    return m;
+}
+
 // The synthetic model as a routed file: every layer's feed-forward block is 4 experts of half its width, 2 a token, in F32 with seeded weights, beside the dense tensors a routed layer does not read.
 inline gguf::GGUFModel served_routed(const Shape& s) {
     gguf::GGUFModel m = served(s);

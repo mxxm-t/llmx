@@ -181,18 +181,15 @@ void masked() {
     require(greedy(row, 1.0f, no_history, 4) == 1, "an id past the row masked a token");
     // Penalty 2 would take a seen leader of 3 to 1.5, above the rest; masked, it stays below them.
     require(greedy({3.0f, -5.0f, -6.0f}, 2.0f, {0}, 0) == 1, "the penalty brought a masked token back");
-    // Beside scores that are all negative infinity or NaN a masked id 0 is still not given, greedy or drawn on every path: nothing ranked, a top-k's kept set with and without a nucleus, and a nucleus over the whole row.
-    const float inf = std::numeric_limits<float>::infinity(), nan = std::numeric_limits<float>::quiet_NaN();
+    // Beside scores that are all negative infinity a masked id 0 is still not given, greedy or drawn on every path: nothing ranked, a top-k's kept set with and without a nucleus, and a nucleus over the whole row.
+    const float inf = std::numeric_limits<float>::infinity();
     require(greedy({1.0f, -inf, -inf}, 1.0f, no_history, 0) == 1, "greedy gave a masked id 0 over negative infinities");
-    require(greedy({1.0f, nan, nan}, 1.0f, no_history, 0) == 1, "greedy gave a masked id 0 over NaN");
-    for (float other : {-inf, nan})
-        for (int top_k : {0, 1})
-            for (float top_p : {1.0f, 0.95f}) {
-                char name[96];
-                std::snprintf(name, sizeof name, "a draw at top_k %d and top_p %g gave a masked id 0 over %s", top_k, top_p,
-                              std::isnan(other) ? "NaN" : "negative infinities");
-                require(counts({1.0f, other, other}, 1.0f, top_k, top_p, 12, 0)[0] == 0, name);
-            }
+    for (int top_k : {0, 1})
+        for (float top_p : {1.0f, 0.95f}) {
+            char name[96];
+            std::snprintf(name, sizeof name, "a draw at top_k %d and top_p %g gave a masked id 0 over negative infinities", top_k, top_p);
+            require(counts({1.0f, -inf, -inf}, 1.0f, top_k, top_p, 12, 0)[0] == 0, name);
+        }
 
     const std::vector<float> logits = {1.0f, 0.0f, 2.0f, 0.5f, -0.5f};
     fits("temperature 1 with the leader masked", counts(logits, 1.0f, 0, 1.0f, 7, 2), softmax(logits, 1.0, {0, 1, 3, 4}));
@@ -214,6 +211,65 @@ void masked() {
     s.ignore_eos = true;
     require(infer::sample(row.data(), row.size(), s, 1, no_history, rng) == 3, "ignore_eos drew the end id");
     require(infer::sample(row.data(), row.size(), s, -1, no_history, rng) == 1, "ignore_eos masked a token of a model without an end id");
+}
+
+// What infer::sample refuses the row with, or "" where it draws; a refusal must leave the generator as it was.
+std::string refusal(const std::vector<float>& row, float temp, int top_k, float top_p, float penalty, int64_t masked) {
+    infer::RNG rng = seeded(5);
+    const uint64_t before = rng.s;
+    try {
+        infer::sample(row.data(), row.size(), temp, top_k, top_p, penalty, {0}, rng, masked);
+    } catch (const std::runtime_error& e) {
+        require(rng.s == before, "a refused row moved the generator");
+        return e.what();
+    }
+    return "";
+}
+
+// A row that holds a NaN, or whose largest score is not finite, is refused by name on every path of a draw, wherever the score stands; the masked id is no part of the row (issue 3332).
+void unusable_rows() {
+    const float inf = std::numeric_limits<float>::infinity(), nan = std::numeric_limits<float>::quiet_NaN();
+    struct Path { float temp; int top_k; float top_p, penalty; };
+    const Path paths[] = {{0.0f, 40, 0.95f, 1.0f}, {0.0f, 40, 0.95f, 1.5f}, {0.8f, 40, 0.95f, 1.0f}, {0.8f, 0, 1.0f, 1.0f}, {0.8f, 0, 0.9f, 1.0f}, {0.8f, 3, 1.0f, 1.5f}};
+    for (const Path& p : paths)
+        for (size_t n : {size_t(1), size_t(2), size_t(15), size_t(16), size_t(17), size_t(33), size_t(48), size_t(1003)}) {
+            const auto holds = [&](const std::vector<float>& row, int64_t masked, const char* want, const std::string& what) {
+                const std::string got = refusal(row, p.temp, p.top_k, p.top_p, p.penalty, masked);
+                if (*want ? got.find(want) == std::string::npos : !got.empty())
+                    require(false, what + " of " + std::to_string(n) + " at temperature " + std::to_string(p.temp) + ", top_k " + std::to_string(p.top_k) + ", masked " +
+                                       std::to_string(masked) + ": \"" + got + "\", not \"" + want + "\"");
+                ++checks;
+            };
+            std::vector<float> plain(n);
+            for (size_t i = 0; i < n; ++i) plain[i] = (float)(i % 7) * 0.5f - 1.0f;
+            holds(plain, -1, "", "a finite row");
+            for (size_t at : {size_t(0), size_t(1), size_t(7), size_t(8), size_t(15), size_t(16), n / 2, n - 1}) {
+                if (at >= n) continue;
+                const std::string where = " at id " + std::to_string(at) + " in a row";
+                std::vector<float> row = plain;
+                for (float v : {nan, -nan}) {
+                    row[at] = v;
+                    holds(row, -1, "hold a NaN", "a NaN" + where);
+                    // The masked id is passed over whatever its score, as a device's argmax passes over it, but for a row of one id, which masks nothing.
+                    holds(row, (int64_t)at, n > 1 ? "" : "hold a NaN", "a masked NaN" + where);
+                    if (n > 2) holds(row, (int64_t)(at ? at - 1 : 1), "hold a NaN", "a NaN beside the masked id" + where);
+                }
+                row[at] = inf;
+                holds(row, -1, "largest logit is infinite", "an infinity" + where);
+                row[at] = -inf;
+                holds(row, -1, n > 1 ? "" : "no logit is finite", "a negative infinity" + where);
+                // One finite score alone is drawn from; where it is the masked one the row keeps its rule, the first id taking part.
+                std::vector<float> one(n, -inf);
+                one[at] = 0.5f;
+                holds(one, -1, "", "the one finite score" + where);
+                holds(one, (int64_t)at, "", "the one finite score, masked," + where);
+                if (n > 1 && p.temp <= 0.0f) require(greedy(one, p.penalty, no_history, (int64_t)at) == (at ? 0u : 1u), "a row whose one finite score is masked did not give the first id taking part");
+            }
+            for (int64_t masked : {int64_t(-1), int64_t(0)}) {
+                holds(std::vector<float>(n, nan), masked, "hold a NaN", "a row of NaN");
+                holds(std::vector<float>(n, -inf), masked, "no logit is finite", "a row of negative infinity");
+            }
+        }
 }
 
 // infer::sample as its definition reads, slowly: every token but a masked one ranked by a full sort on score and then id, the kept tokens' softmax summed in id order, and with top-p the nucleus summed and walked best first.
@@ -344,8 +400,7 @@ void vector_scans() {
     std::mt19937 rng(20261101u);
     const auto pick = [&](size_t n) { return (size_t)(rng() % n); };
     const auto greedy_case = [&](const std::vector<float>& row, int64_t masked, const std::string& what) {
-        infer::RNG unused;
-        const uint32_t got = infer::sample(row.data(), row.size(), 0.0f, 40, 0.95f, 1.0f, no_history, unused, masked);
+        const size_t n = row.size(), got = infer::detail::argmax(row.data(), n, (masked >= 0 && (uint64_t)masked < n && n > 1) ? (size_t)masked : n);
         const size_t want = scalar_greedy(row, masked);
         if (got != want)
             require(false, what + ": " + std::to_string(row.size()) + " scores, masked " + std::to_string(masked) + ": greedy gave " +
@@ -2126,6 +2181,7 @@ int main() {
         temperature();
         seeds();
         masked();
+        unusable_rows();
         against_reference();
         vector_scans();
         acceptance();

@@ -2586,6 +2586,75 @@ void ring_fault_left(const gguf::GGUFModel& weights, uint32_t vocab) {
     ++checks;
 }
 
+// A request whose logits hold NaNs ends with the sampler's error after the tokens before them, and the requests beside it, in its passes too, and after it get the replies of the undamaged file (issue 3332).
+// One request meets the damaged token in its reply and one in its prompt, greedy and drawn, over one CPU and two, on a device that draws the ids itself, and with drafts.
+void refused_rows(const gguf::GGUFModel& w, uint32_t vocab) {
+    const bpe::Tokenizer tok(w);
+    const size_t pool = 32 * kBlock;
+    for (const float temp : {0.0f, 0.8f}) {
+        std::vector<Req> reqs;
+        std::vector<Reply> ref;
+        uint32_t bad = 0;
+        size_t at = 0;
+        // The damaged token is one only the first request's reply holds, past its first tokens.
+        for (uint32_t salt = 1; !at && salt < 40; ++salt) {
+            reqs = {{prompt_of(salt, 9, vocab), 16, {}, temp, 3}, {prompt_of(salt + 1, 6, vocab), 12}, {prompt_of(salt + 2, 20, vocab), 12, {}, 0.8f, 7}};
+            ref = alone(on(w, [] { return cpus(1); }), tok, pool, reqs);
+            const std::vector<uint32_t> ids = ids_of(ref[0]);
+            const auto in = [](const std::vector<uint32_t>& v, uint32_t id) { return std::find(v.begin(), v.end(), id) != v.end(); };
+            for (size_t i = 2; !at && i + 2 < ids.size(); ++i) {
+                bool only = std::find(ids.begin(), ids.end(), ids[i]) == ids.begin() + (std::ptrdiff_t)i;
+                for (size_t r = 0; r < reqs.size(); ++r) only = only && !in(reqs[r].prompt, ids[i]) && (!r || !in(ids_of(ref[r]), ids[i]));
+                if (only) at = i, bad = ids[i];
+            }
+        }
+        require(at > 0, "refused rows: no reply holds a token to damage");
+        Req first = reqs[0];
+        first.prompt.push_back(bad);
+        const gguf::GGUFModel weights = damaged_token(w, bad);
+        for (const int way : {0, 1, 2, 3}) {
+            const std::string what = std::string("refused rows, ") + (temp > 0 ? "drawn, " : "greedy, ") + (way == 0 ? "one CPU" : way == 1 ? "two CPUs" : way == 2 ? "a device's ids" : "drafted");
+            std::unique_ptr<infer::Model> model;
+            auto calls = std::make_shared<std::atomic<uint64_t>>(0), unusable = std::make_shared<std::atomic<uint64_t>>(0);
+            if (way == 2) {
+                infer::ModelOptions options;
+                options.kv_tokens = pool;
+                options.argmax_rows = 64;
+                infer::PlacementRequest request;
+                request.names.push_back("device 0");
+                request.ubatch = kUbatch;
+                model = infer::place_model(infer::gguf_weights(weights), {std::make_shared<DeviceIds>(calls, unusable, int64_t(-1), UINT32_MAX)}, request, options).model;
+            } else {
+                model = on(weights, [way] { return cpus(way == 1 ? 2 : 1); }, 8)(pool, kUbatch);
+            }
+            Replies replies;
+            replies.reqs = &reqs;
+            replies.replies = &ref;
+            replies.vocab = vocab;
+            server::Scheduler sched(*model, tok, kSeqs, 64, way == 1 ? 2 : 1, false, 0, way == 3 ? &replies : nullptr, way == 3 ? 7 : 0, way != 3);
+            const auto params = [&](const Req& r) { return way == 2 ? plain_params_of(r) : params_of(r); };
+            std::vector<std::shared_ptr<server::Request>> handles;
+            for (const Req& r : {reqs[0], reqs[1], reqs[2], first}) handles.push_back(sched.submit(r.prompt, params(r)));
+            Running runner(sched);
+            std::vector<std::vector<uint32_t>> got;
+            for (auto& h : handles) got.push_back(ids_of(collect(*h, true)));
+            const auto again = sched.submit(reqs[1].prompt, params(reqs[1]));
+            const std::vector<uint32_t> after = ids_of(collect(*again, true));
+            sched.stop();
+            runner.join();
+            const std::vector<uint32_t> whole = ids_of(ref[0]), kept(whole.begin(), whole.begin() + (std::ptrdiff_t)at + 1);
+            require(handles[0]->finish() == "error" && handles[0]->error().find("hold a NaN") != std::string::npos, what + ": the damaged reply ended with " + handles[0]->finish() + " " + handles[0]->error());
+            require(got[0] == kept, what + ": the damaged reply holds " + std::to_string(got[0].size()) + " tokens, not the " + std::to_string(kept.size()) + " before the row");
+            require(handles[3]->finish() == "error" && got[3].empty(), what + ": a prompt that ends on the damaged token ended with " + handles[3]->finish() + " after " + std::to_string(got[3].size()) + " tokens");
+            for (size_t i : {size_t(1), size_t(2)})
+                require(handles[i]->finish() == "length" && got[i] == ids_of(ref[i]), what + ": request " + std::to_string(i) + " beside it ended with " + handles[i]->finish() + " " + handles[i]->error() + ", or with another reply");
+            require(again->finish() == "length" && after == ids_of(ref[1]), what + ": a request after it ended with " + again->finish() + " " + again->error() + ", or with another reply");
+            require(way != 2 || temp > 0 || unusable->load() > 0, what + ": no row's id was the device's invalid one");
+            ++checks;
+        }
+    }
+}
+
 // Greedy ignore_eos replies without log-probabilities take their tokens from the device's argmax ids on one device and on a layer split of two at P = 2, one device also feeding decode passes their ids; each reply is the CPU's.
 // An id the draw cannot take (the end token ignore_eos masks, or the invalid id of a row whose largest logit is not finite) reads its row back and draws from it, and a fed row whose id the draw did not take is void and computed again.
 void device_ids(const gguf::GGUFModel& file, uint32_t vocab) {
@@ -4192,6 +4261,8 @@ int main() {
         reply_room(served(kSplit), (uint32_t)kSplit.vocab);
         begins("device_ids");
         device_ids(served(kSplit), (uint32_t)kSplit.vocab);
+        begins("refused_rows");
+        refused_rows(served(kSplit), (uint32_t)kSplit.vocab);
         begins("masked_end");
         masked_end(served(kSplit), (uint32_t)kSplit.vocab);
         begins("fed_chain");

@@ -285,10 +285,8 @@ inline void CpuBackend::attention(CSlice Q_s, size_t layer, const KVView* views,
 inline void CpuBackend::sparse_attention(CSlice Q_s, size_t layer, const KVView* views, size_t n_views,
                       CSlice ids_s, size_t id_stride, Slice out_s,
                       int n_head, int n_head_kv, int head_dim, size_t groups, size_t block_size, size_t) {
-    if (!n_views) return;
-    if (!views) throw std::runtime_error("backend: sparse attention without views");
-    if (!id_stride || n_head <= 0 || n_head_kv <= 0 || n_head % n_head_kv || head_dim <= 0 || !groups || (size_t)n_head_kv % groups || !block_size)
-        throw std::runtime_error("backend: invalid sparse attention dimensions");
+    const size_t rows = op_checks::sparse_attention(kRefusals, views, n_views, id_stride, n_head, n_head_kv, head_dim, groups, block_size);
+    if (!rows) return;
     const size_t hd = (size_t)head_dim;
     const size_t q_stride = size_mul((size_t)n_head, hd);
     const int ratio = n_head / n_head_kv;
@@ -299,34 +297,21 @@ inline void CpuBackend::sparse_attention(CSlice Q_s, size_t layer, const KVView*
     };
     std::vector<ViewPlan> plans;
     plans.reserve(n_views);
-    size_t rows = 0;
+    size_t row0 = 0;
     for (size_t vi = 0; vi < n_views; ++vi) {
         const KVView& view = views[vi];
-        if (!view.nq) throw std::runtime_error("backend: invalid sparse attention dimensions");
         CpuKVStorage& storage = storage_of(view);
         if (!storage.holds(layer, (size_t)n_head_kv, hd))
             throw std::runtime_error("backend: sparse attention outside the KV view");
         storage.check_view(view, layer, false);
-        plans.push_back({&storage, &view, rows});
-        rows = size_add(rows, view.nq);
+        plans.push_back({&storage, &view, row0});
+        row0 += view.nq;
     }
 
-    const size_t q_count = size_mul(rows, q_stride);
     const size_t row_ids = size_mul(groups, id_stride), slots = size_mul(id_stride, block_size), heads_a_group = (size_t)n_head_kv / groups;
-    const size_t ids_count = size_mul(rows, row_ids);
-    const size_t output_count = q_count;
-    validate_float_slice(Q_s, q_count);
-    validate_float_slice(ids_s, ids_count);
-    validate_float_slice(CSlice(out_s), output_count);
-    if (overlaps(CSlice(out_s), output_count, Q_s, q_count) ||
-        overlaps(CSlice(out_s), output_count, ids_s, ids_count))
-        throw std::runtime_error("backend: sparse attention output overlaps an input");
-    for (const ViewPlan& plan : plans) {
-        if (out_s.buffer == plan.storage->k_buffer(layer).get() ||
-            out_s.buffer == plan.storage->v_buffer(layer).get() ||
-            out_s.buffer == plan.storage->auxiliary_buffer(layer).get())
-            throw std::runtime_error("backend: sparse attention output overlaps KV storage");
-    }
+    op_checks::sparse_attention_operands(kRefusals, out_s, Q_s, size_mul(rows, q_stride), ids_s, size_mul(rows, row_ids));
+    for (const ViewPlan& plan : plans)
+        op_checks::sparse_attention_cache(kRefusals, out_s, {plan.storage->k_buffer(layer).get(), plan.storage->v_buffer(layer).get(), plan.storage->auxiliary_buffer(layer).get()});
 
     const float* query = at(Q_s);
     const float* ids = at(ids_s);
@@ -411,21 +396,8 @@ inline void CpuBackend::sparse_attention_sink(Slice out_s, CSlice q_s, CSlice kv
                            size_t entry_k, ModelFormat kv_format, ModelFormat entry_format, const SinkTerms& terms) {
     const op_checks::SparseFloats nf = op_checks::sparse_attention_sink(kRefusals, rows, heads, dim, kv_rows, k, scale, n_views, entry_ids_s, entry_k, kv_format, terms, SIZE_MAX);
     if (!nf.out) return;
-    const size_t kv_words = format_words(kv_format, dim), entry_words = format_words(entry_format, dim), qn = nf.out, kvn = nf.kv, idn = nf.ids, en = nf.entries, bn = nf.bias, gn = nf.gate, tn = nf.tail, tail_rows = nf.tail_rows;
-    validate_float_slice(out_s, qn);
-    validate_float_slice(q_s, qn);
-    validate_float_slice(kv_s, kvn);
-    if (!terms.host_ids) validate_float_slice(ids_s, idn);
-    validate_float_slice(sink_s, heads);
-    if (en) validate_float_slice(entry_ids_s, en);
-    if (bn) validate_float_slice(terms.place_bias, bn);
-    if (gn) validate_float_slice(terms.gate, gn);
-    if (tn) validate_float_slice(terms.tail, tn);
-    const CSlice out_c = out_s;
-    if (overlaps(out_c, qn, q_s, qn) || overlaps(out_c, qn, kv_s, kvn) || (!terms.host_ids && overlaps(out_c, qn, ids_s, idn)) || overlaps(out_c, qn, sink_s, heads) ||
-        (en && overlaps(out_c, qn, entry_ids_s, en)) || (bn && overlaps(out_c, qn, terms.place_bias, bn)) || (gn && overlaps(out_c, qn, terms.gate, gn)) ||
-        (tn && overlaps(out_c, qn, terms.tail, tn)))
-        throw std::runtime_error("backend: sparse attention output must be disjoint from its inputs");
+    const size_t kv_words = format_words(kv_format, dim), entry_words = format_words(entry_format, dim), idn = nf.ids, en = nf.entries, bn = nf.bias, gn = nf.gate, tn = nf.tail, tail_rows = nf.tail_rows;
+    op_checks::sparse_sink_operands(kRefusals, nf, out_s, q_s, kv_s, ids_s, sink_s, heads, entry_ids_s, terms);
     const float* place_bias = bn ? at(terms.place_bias) : nullptr;
     const float* gate = gn ? at(terms.gate) : nullptr;
     const float* tail = tn ? at(terms.tail) : nullptr;

@@ -355,6 +355,55 @@ inline SparseFloats sparse_attention_sink(const Refusals& r, size_t rows, size_t
     return n;
 }
 
+// The sink op's operands, for a call whose sizes sparse_attention_sink took; a backend holds the sizes to its kernels' word offsets between the two.
+inline void sparse_sink_operands(const Refusals& r, const SparseFloats& n, CSlice out, CSlice q, CSlice kv, CSlice ids, CSlice sink, size_t heads, CSlice entry_ids, const Backend::SinkTerms& terms) {
+    const Held always[] = {{q, n.out}, {kv, n.kv}, {sink, heads}}, given[] = {{entry_ids, n.entries}, {terms.place_bias, n.bias}, {terms.gate, n.gate}, {terms.tail, n.tail}};
+    held(r, "sparse attention", {{out, n.out}, always[0], always[1], always[2]});
+    if (!terms.host_ids) held(r, "sparse attention", {{ids, n.ids}});
+    bool over = !terms.host_ids && overlaps(out, n.out, ids, n.ids);
+    for (const Held& o : always) over = over || overlaps(out, n.out, o.slice, o.count);
+    for (const Held& o : given) {
+        if (o.count) held(r, "sparse attention", {o});
+        over = over || overlaps(out, n.out, o.slice, o.count);
+    }
+    if (over) throw refusal(r.prefix, "sparse attention output must be disjoint from its inputs");
+}
+
+// sparse_attention's sizes and views, returning the call's rows, 0 without views; `head_fits` says whether the backend's kernels take a head this wide.
+inline size_t sparse_attention(const Refusals& r, const KVView* views, size_t n_views, size_t id_stride, int n_head, int n_head_kv, int head_dim, size_t groups, size_t block_size,
+                               bool head_fits = true) {
+    if (!id_stride || n_head <= 0 || n_head_kv <= 0 || n_head % n_head_kv || head_dim <= 0 || !groups || size_t(n_head_kv) % groups || !block_size || !head_fits)
+        throw refusal(r.prefix, "invalid sparse attention dimensions");
+    if (n_views && !views) throw refusal(r.prefix, "sparse attention without views");
+    size_t rows = 0;
+    for (size_t i = 0; i < n_views; ++i) {
+        if (!views[i].nq) throw refusal(r.prefix, "invalid sparse attention dimensions");
+        rows = size_add(rows, views[i].nq);
+    }
+    return rows;
+}
+
+// The shift by which the device kernels split a slot into its block and the position in it, a row's slots staying below 2^31; the CPU divides and takes any block size.
+inline unsigned sparse_block_shift(const Refusals& r, size_t id_stride, size_t block_size) {
+    if (!block_size || (block_size & (block_size - 1))) throw refusal(r.prefix, "sparse attention blocks of a size that is not a power of two");
+    unsigned shift = 0;
+    while ((size_t(1) << shift) < block_size) ++shift;
+    if (shift > 16 || id_stride > size_t(INT32_MAX) >> shift) throw refusal(r.prefix, "invalid sparse attention dimensions");
+    return shift;
+}
+
+// sparse_attention's operands: `n` floats of queries and of output, and `n_ids` ids.
+inline void sparse_attention_operands(const Refusals& r, CSlice out, CSlice q, size_t n, CSlice ids, size_t n_ids) {
+    held(r, "sparse attention", {{q, n}, {ids, n_ids}, {out, n}});
+    if (overlaps(out, n, q, n) || overlaps(out, n, ids, n_ids)) throw refusal(r.prefix, "sparse attention output overlaps an input");
+}
+
+// `layer` holds the buffers of the cache layer a sparse attention reads, null where the layer has none.
+inline void sparse_attention_cache(const Refusals& r, CSlice out, std::initializer_list<const Buffer*> layer) {
+    for (const Buffer* b : layer)
+        if (out.buffer == b) throw refusal(r.prefix, "sparse attention output overlaps KV storage");
+}
+
 inline size_t chain_pick(const Refusals& r, CSlice next, CSlice score, CSlice cand, size_t seqs, size_t steps, size_t k) {
     if (!k) throw refusal(r.prefix, "a chain over no candidates");
     if (!seqs || !steps) return 0;

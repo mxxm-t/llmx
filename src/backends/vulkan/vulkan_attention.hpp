@@ -391,30 +391,19 @@ inline void VulkanBackend::wide_attention(CSlice Q, size_t layer, const std::vec
 inline void VulkanBackend::sparse_attention(CSlice query, size_t layer, const KVView* views, size_t n_views,
                                             CSlice ids, size_t id_stride, Slice out, int n_head, int n_head_kv, int head_dim, size_t groups, size_t block_size, size_t) {
     // A block id names a power of two of positions, so a slot splits by shift and mask (shaders/sparse_slots.glsl).
-    if (!block_size || (block_size & (block_size - 1))) throw std::runtime_error("vulkan: sparse attention blocks of a size that is not a power of two");
-    uint32_t shift = 0;
-    while ((size_t(1) << shift) < block_size) ++shift;
-    if (n_head <= 0 || n_head_kv <= 0 || n_head % n_head_kv || head_dim <= 0 || !id_stride || !groups || size_t(n_head_kv) % groups ||
-        shift > 16 || id_stride > (UINT32_MAX / 2) >> shift || !attention_head_fits(size_t(head_dim), dev_->caps.subgroup_size))
-        throw std::runtime_error("vulkan: invalid sparse attention dimensions");
+    const uint32_t shift = op_checks::sparse_block_shift(kRefusals, id_stride, block_size);
+    if (!op_checks::sparse_attention(kRefusals, views, n_views, id_stride, n_head, n_head_kv, head_dim, groups, block_size,
+                                     attention_head_fits(size_t(head_dim), dev_->caps.subgroup_size)))
+        return;
     const auto placed = place_views(views, n_views);
-    if (placed.empty()) return;
     ViewTable table = view_table(layer, placed, false);
-    if (!table.rows) return;
     VulkanKVStorage& storage = *table.storage;
     check_storage(storage, layer, n_head_kv, head_dim);
     const size_t width = size_mul(size_t(n_head), size_t(head_dim));
     const size_t count = size_mul(table.rows, width), selections = size_mul(size_mul(table.rows, groups), id_stride);
-    auto checked = [](CSlice s, size_t elements) {
-        if (!s.buffer) throw std::runtime_error("vulkan: operand without storage");
-        span(*s.buffer, size_mul(s.offset, sizeof(float)), size_mul(elements, sizeof(float)));
-        u32(elements);
-    };
-    checked(query, count); checked(ids, selections); checked(out, count);
-    if (overlaps(out, count, query, count) || overlaps(out, count, ids, selections) ||
-        out.buffer == storage.k_buffer(layer).get() || out.buffer == storage.v_buffer(layer).get() ||
-        out.buffer == storage.auxiliary_buffer(layer).get())
-        throw std::runtime_error("vulkan: sparse attention output overlaps an input");
+    op_checks::sparse_attention_operands(kRefusals, out, query, count, ids, selections);
+    op_checks::sparse_attention_cache(kRefusals, out, {storage.k_buffer(layer).get(), storage.v_buffer(layer).get(), storage.auxiliary_buffer(layer).get()});
+    u32(count), u32(selections);
     u32(storage.k_buffer(layer)->size() / kv_elem_bytes(storage.k_type()));
     u32(storage.v_buffer(layer)->size() / kv_elem_bytes(storage.v_type()));
     // The plan's sparse_vec rows group the query heads sharing a KV head where those workgroups give every compute unit one, the grouping the call's columns; fewer, and --kernels generic, keep one head a workgroup.
@@ -546,16 +535,10 @@ inline void VulkanBackend::sparse_attention_sink(Slice out, CSlice q, CSlice kv,
                                                  ModelFormat kv_format, ModelFormat entry_format, const SinkTerms& terms) {
     const op_checks::SparseFloats nf = op_checks::sparse_attention_sink(kRefusals, rows, heads, dim, kv_rows, k, scale, n_views, entry_ids, entry_k, kv_format, terms);
     if (!nf.out) return;
-    const size_t kw = format_words(kv_format, dim), ew = format_words(entry_format, dim), qn = nf.out, kvn = nf.kv, idn = nf.ids, en = nf.entries, bn = nf.bias, gn = nf.gate, tn = nf.tail, tail_rows = nf.tail_rows;
+    const size_t kw = format_words(kv_format, dim), ew = format_words(entry_format, dim), kvn = nf.kv, idn = nf.ids, en = nf.entries, bn = nf.bias, gn = nf.gate, tn = nf.tail, tail_rows = nf.tail_rows;
     // A kept tail row's first word carries the top bit (shaders/sparse_softmax.comp), so with a tail both sources stay below 2^31 words.
     if (tn && (kvn >> 31 || tn >> 31 || kv_rows + tail_rows > UINT32_MAX)) throw std::runtime_error("vulkan: sparse attention tail past 31-bit word offsets");
-    if (floats_from(out) < qn || floats_from(q) < qn || floats_from(kv) < kvn || (!terms.host_ids && floats_from(ids) < idn) || floats_from(sink) < heads || (en && floats_from(entry_ids) < en) ||
-        (bn && floats_from(terms.place_bias) < bn) || (gn && floats_from(terms.gate) < gn) || (tn && floats_from(terms.tail) < tn))
-        throw std::runtime_error("vulkan: sparse attention operand outside its allocation");
-    if (overlaps(CSlice(out), qn, q, qn) || overlaps(CSlice(out), qn, kv, kvn) || (!terms.host_ids && overlaps(CSlice(out), qn, ids, idn)) || overlaps(CSlice(out), qn, sink, heads) ||
-        (en && overlaps(CSlice(out), qn, entry_ids, en)) || (bn && overlaps(CSlice(out), qn, terms.place_bias, bn)) || (gn && overlaps(CSlice(out), qn, terms.gate, gn)) ||
-        (tn && overlaps(CSlice(out), qn, terms.tail, tn)))
-        throw std::runtime_error("vulkan: sparse attention output must be disjoint from its inputs");
+    op_checks::sparse_sink_operands(kRefusals, nf, out, q, kv, ids, sink, heads, entry_ids, terms);
     PooledPlane pooled;
     const uint32_t none = 0;
     VkDescriptorBufferInfo aux = bind(kv);

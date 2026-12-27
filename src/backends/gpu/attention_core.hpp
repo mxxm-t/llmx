@@ -176,17 +176,9 @@ inline void GpuBackend<Api>::sparse_attention_sink(Slice out, CSlice q, CSlice k
                            ModelFormat entry_format, const SinkTerms& terms) {
     const op_checks::SparseFloats nf = op_checks::sparse_attention_sink(refusals(), rows, heads, dim, kv_rows, k, scale, n_views, entry_ids, entry_k, kv_format, terms);
     if (!nf.out) return;
-    const size_t kw = format_words(kv_format, dim), ew = format_words(entry_format, dim), qn = nf.out, kvn = nf.kv, idn = nf.ids, en = nf.entries, bn = nf.bias, gn = nf.gate, tn = nf.tail, tail_rows = nf.tail_rows;
+    const size_t kw = format_words(kv_format, dim), ew = format_words(entry_format, dim), idn = nf.ids, en = nf.entries, bn = nf.bias, gn = nf.gate, tn = nf.tail, tail_rows = nf.tail_rows;
     if (size_add(kv_rows, tail_rows) >= UINT32_MAX) throw std::runtime_error(Api::prefix + "sparse attention names more rows than U32 ids hold");
-    for (const auto& [s, count] : {std::pair<CSlice, size_t>{out, qn}, {q, qn}, {kv, kvn}, {sink, heads}}) floats(s, count);
-    if (!terms.host_ids) floats(ids, idn);
-    if (en) floats(entry_ids, en);
-    if (bn) floats(terms.place_bias, bn);
-    if (gn) floats(terms.gate, gn);
-    if (tn) floats(terms.tail, tn);
-    if (overlaps(out, qn, q, qn) || overlaps(out, qn, kv, kvn) || (!terms.host_ids && overlaps(out, qn, ids, idn)) || overlaps(out, qn, sink, heads) || (en && overlaps(out, qn, entry_ids, en)) ||
-        (bn && overlaps(out, qn, terms.place_bias, bn)) || (gn && overlaps(out, qn, terms.gate, gn)) || (tn && overlaps(out, qn, terms.tail, tn)))
-        throw std::runtime_error(Api::prefix + "sparse attention output must be disjoint from its inputs");
+    op_checks::sparse_sink_operands(refusals(), nf, out, q, kv, ids, sink, heads, entry_ids, terms);
     const PooledTable t = n_views ? pooled_table(layer, views, n_views, rows, ew, "sparse attention", false) : PooledTable{};
     float* o = f32(out);
     const float *qp = f32(q), *kp = f32(kv), *sk = f32(sink);
@@ -738,14 +730,9 @@ inline void GpuBackend<Api>::gated_sparse_attention(CSlice Q, size_t layer, cons
 template <class Api>
 inline bool GpuBackend<Api>::sparse_attend(CSlice Q, size_t layer, const KVView* views, size_t n_views, CSlice ids, size_t id_stride, Slice out, int n_head, int n_head_kv,
                    int head_dim, size_t groups, size_t block_size, size_t dense, const OutputGate* g) {
-    if (!block_size || (block_size & (block_size - 1))) throw std::runtime_error(Api::prefix + "sparse attention blocks of a size that is not a power of two");
-    unsigned shift = 0;
-    while ((size_t(1) << shift) < block_size) ++shift;
-    if (!n_views) return false;
-    if (!views) throw std::runtime_error(Api::prefix + "sparse attention without views");
-    if (!id_stride || shift > 16 || id_stride > (size_t)INT32_MAX >> shift || n_head <= 0 || n_head_kv <= 0 || n_head % n_head_kv || head_dim <= 0 ||
-        head_dim > (int)kThreads || !groups || size_t(n_head_kv) % groups)
-        throw std::runtime_error(Api::prefix + "invalid sparse attention dimensions");
+    const unsigned shift = op_checks::sparse_block_shift(refusals(), id_stride, block_size);
+    const size_t rows = op_checks::sparse_attention(refusals(), views, n_views, id_stride, n_head, n_head_kv, head_dim, groups, block_size, head_dim <= (int)kThreads);
+    if (!rows) return false;
     GpuKVStorage<Api>& s = storage(views[0]);
     if (!s.holds(layer, (size_t)n_head_kv, (size_t)head_dim)) throw std::runtime_error(Api::prefix + "sparse attention outside the KV view");
     // A prompt's rows that see at most `dense` positions take attention's causal tile, as attention would choose it by the view's extent; their end of 0 skips them below.
@@ -754,7 +741,6 @@ inline bool GpuBackend<Api>::sparse_attend(CSlice Q, size_t layer, const KVView*
     int32_t row0 = 0;
     for (size_t vi = 0; vi < n_views; ++vi) {
         const KVView& view = views[vi];
-        if (!view.nq) throw std::runtime_error(Api::prefix + "invalid sparse attention dimensions");
         if (&storage(view) != &s) throw std::runtime_error(Api::prefix + "sparse attention over views of different storages");
         const size_t used = s.check_view(view, layer, false);
         const int32_t first = (int32_t)table.size();
@@ -771,15 +757,9 @@ inline bool GpuBackend<Api>::sparse_attend(CSlice Q, size_t layer, const KVView*
         }
         row0 += (int32_t)view.nq;
     }
-    const size_t rows = firsts.size(), floats = size_mul(size_mul(rows, (size_t)n_head), (size_t)head_dim), selected = size_mul(size_mul(rows, groups), id_stride);
-    const size_t slots = id_stride << shift;
-    if (!Q.buffer || !ids.buffer || !out.buffer) throw std::runtime_error(Api::prefix + "operand without storage");
-    span(*Q.buffer, Q.offset * sizeof(float), size_mul(floats, sizeof(float)));
-    span(*ids.buffer, ids.offset * sizeof(float), size_mul(selected, sizeof(uint32_t)));
-    span(*out.buffer, out.offset * sizeof(float), size_mul(floats, sizeof(float)));
-    if (overlaps(out, floats, Q, floats) || overlaps(out, floats, ids, selected) || out.buffer == s.k_buffer(layer).get() ||
-        out.buffer == s.v_buffer(layer).get() || out.buffer == s.auxiliary_buffer(layer).get())
-        throw std::runtime_error(Api::prefix + "sparse attention output overlaps an input");
+    const size_t slots = id_stride << shift, floats = size_mul(size_mul(rows, (size_t)n_head), (size_t)head_dim);
+    op_checks::sparse_attention_operands(refusals(), out, Q, floats, ids, size_mul(size_mul(rows, groups), id_stride));
+    op_checks::sparse_attention_cache(refusals(), out, {s.k_buffer(layer).get(), s.v_buffer(layer).get(), s.auxiliary_buffer(layer).get()});
     const float* q = f32(Q);
     float* o = f32(out);
     const unsigned* idp = (const unsigned*)f32(ids);

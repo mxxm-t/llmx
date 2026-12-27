@@ -34,7 +34,7 @@ import kernel_tables
 code_of = functools.lru_cache(maxsize=None)(common.cpp_code)
 
 # The checks the source reads, run by the suite in every job.
-SOURCE_CHECKS = ("unused", "test-only", "override", "shader", "kernel", "flag", "python", "file", "macro", "include")
+SOURCE_CHECKS = ("unused", "test-only", "override", "shader", "kernel", "flag", "python", "file", "program", "macro", "include")
 # The checks of the linked binaries, run on their own build (`--linked`).
 LINKED_CHECKS = ("linked-unreached", "linked-test-only")
 
@@ -1260,9 +1260,59 @@ def include_findings(texts):
     return found
 
 
+# ----------------------------------------------------------------------------------------------------------------------
+# Programs: the hosted suite job builds what the suite runs.
+
+def suite_modules(texts):
+    """The files of tests/ that run_tests.py imports, at any depth."""
+    reached, work = set(), ["tests/run_tests.py"]
+    while work:
+        path = work.pop()
+        if path in reached or path not in texts:
+            continue
+        reached.add(path)
+        for node in ast.walk(ast.parse(texts[path])):
+            names = [a.name for a in node.names] if isinstance(node, ast.Import) else [node.module or ""] if isinstance(node, ast.ImportFrom) else []
+            work += ["tests/" + name.replace(".", "/") + ".py" for name in names]
+    return sorted(reached)
+
+
+def program_findings(texts):
+    """`program`: a program a suite component names that the target llmx-suite does not build, or one it builds that no component names; a program only a device build has is left out."""
+    cmake = re.sub(r"#[^\n]*", "", cmake_text(texts))
+    programs, device, blocks = {"llmx"}, set(), []
+    for line in cmake.split("\n"):
+        if re.match(r"\s*if\s*\(", line):
+            blocks.append("LLMX_HAS_BACKEND_" in line and " NOT " not in line.replace("(", " "))
+        elif re.match(r"\s*else(?:if)?\s*\(", line) and blocks:
+            blocks[-1] = False
+        elif re.match(r"\s*endif\s*\(", line) and blocks:
+            blocks.pop()
+        for call, name in re.findall(r"\b(llmx_test|llmx_program|add_executable)\(([\w-]+)", line):
+            name = "llmx-" + name + "-test" if call == "llmx_test" else name
+            programs.add(name)
+            if any(blocks):
+                device.add(name)
+    listed = re.search(r"add_dependencies\(llmx-suite\s([^)]*)\)", cmake)
+    if not listed:
+        raise Layout("cmake/tests.cmake no longer lists what llmx-suite builds")
+    built, asked = set(listed.group(1).split()), {"llmx": "tests/run_tests.py"}
+    for path in suite_modules(texts):
+        if path == "tests/dead_code.py":   # it names programs to plant them, and runs none
+            continue
+        for node in ast.walk(ast.parse(texts[path])):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                name = node.value[:-4] if node.value.endswith(".exe") else node.value
+                if name in programs - device:
+                    asked.setdefault(name, path)
+    found = {("program", "cmake/tests.cmake", name): ["%s runs %s, which llmx-suite does not build" % (asked[name], name)] for name in sorted(set(asked) - built)}
+    found.update({("program", "cmake/tests.cmake", name): ["llmx-suite builds %s, which no suite component names" % name] for name in sorted(built - set(asked))})
+    return found
+
+
 def source_findings(texts):
     found = {}
-    for check in (name_findings, override_findings, shader_findings, kernel_findings, flag_findings, python_findings, file_findings, include_findings):
+    for check in (name_findings, override_findings, shader_findings, kernel_findings, flag_findings, python_findings, file_findings, program_findings, include_findings):
         found.update(check(texts))
     return found
 
@@ -1712,6 +1762,10 @@ def self_test(texts, found, listed):
         (file_findings, plant(dict(texts, **{"tests/planted.cpp": "int main() { return 0; }\n"}), "docs/STATUS.md", None,
                               "\n`tests/planted.cpp` was built by hand.\n"), [
             ("an unbuilt test source a record names", ("file", "tests/planted.cpp", "unreached"))]),
+        (program_findings, dict(texts, **{"cmake/tests.cmake": texts["cmake/tests.cmake"].replace(" llmx-arch-nemochonk-test", "").replace(
+            "add_dependencies(llmx-suite llmx ", "add_dependencies(llmx-suite llmx llmx-json-test ")}), [
+            ("a program a component runs that the suite's job does not build", ("program", "cmake/tests.cmake", "llmx-arch-nemochonk-test")),
+            ("a program the suite's job builds that no component runs", ("program", "cmake/tests.cmake", "llmx-json-test"))]),
     ]
     ok, nested_count = python_nested_self_test()
     count = 1 + nested_count

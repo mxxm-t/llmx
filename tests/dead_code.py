@@ -1471,6 +1471,11 @@ def source_of(src, parts):
     return next((p for p in bodies if p.endswith(".cpp")), bodies[0] if bodies else None)
 
 
+def name_reported(src, reported, path, parts):
+    """Whether the name check reports the function `parts` names, which source_of places in `path`; `reported` holds its (file, name) pairs."""
+    return (path, "::".join(parts[-2:])) in reported or (path, parts[-1]) in reported
+
+
 def special_written(code, parts, params):
     """For a constructor, destructor or assignment: whether its class, in stripped `code`, declares that member with this many parameters and not as = default or = delete."""
     cls, name = parts[-2], parts[-1]
@@ -1586,7 +1591,7 @@ def linked_findings(texts, build):
         # A constexpr function may run only where a constant is evaluated, which leaves no call in any executable.
         if re.search(r"(?:^|[;{}])[^;{}()]*\b(?:constexpr|consteval)\b[^;{}()]*\b" + re.escape(parts[-1]) + r"\s*\(", src[path]):
             continue
-        if (path, "::".join(parts[-2:])) in reported or (path, parts[-1]) in reported:
+        if name_reported(src, reported, path, parts):
             continue
         check = "linked-test-only" if "test" in where else "linked-unreached"
         found[(check, path, readable(sym))] = ["kept by %s" % (", ".join(sorted(where)) or "no executable")]
@@ -1843,6 +1848,26 @@ def self_test(texts, found, listed):
     if source_of(synth, ["ns", "helper"]) != "src/a.hpp":
         print("  self-test: source_of placed a constexpr namespace function at its call site: %s" % (source_of(synth, ["ns", "helper"]),))
         ok = False
+    # A function named inside a macro call before a body is defined where its own body is, and a class or function two namespaces name alike is the one of its namespace.
+    synth = {
+        "src/a.h": "BOUNDS(k, (ns::lanes(true, N)), true)\nvoid g(int n) { h(n); }\n",
+        "src/b.h": "namespace ns { constexpr unsigned lanes(bool halves, std::function<int(int (*)(int))> f) { return halves ? 1 : 2; } }\n",
+        "src/c.hpp": "namespace top::first { struct Config : second::Config { Config() { n = 1; } }; inline int read(int a) { return a; } }\n",
+        "src/d.hpp": "namespace top::second { struct Config { int n = 0; }; inline int read(int a) { return a + 1; } }\n",
+    }
+    for parts, home in ((["ns", "lanes"], "src/b.h"), (["top", "first", "Config", "Config"], "src/c.hpp"), (["top", "second", "Config", "Config"], "src/d.hpp"),
+                        (["top", "first", "read"], "src/c.hpp"), (["top", "second", "read"], "src/d.hpp")):
+        count += 1
+        if source_of(synth, parts) != home:
+            print("  self-test: source_of placed %s in %s, not %s" % ("::".join(parts), source_of(synth, parts), home))
+            ok = False
+    # The name check books a member on the file of its body and the linked check on its class's, and the linked check leaves out what the name check reports in either; a class of the same name in a third file is another one.
+    synth = {"src/t.hpp": "struct Tier { void probe(int n); void other(); };\n", "src/u.hpp": "inline void Tier::probe(int n) { use(n); }\n", "src/v.hpp": "void other();\n"}
+    for reported, name, want in (("src/u.hpp", "probe", True), ("src/t.hpp", "probe", True), ("src/v.hpp", "other", False), ("src/v.hpp", "probe", False)):
+        count += 1
+        if name_reported(synth, {(reported, "Tier::" + name)}, "src/t.hpp", ["Tier", name]) != want:
+            print("  self-test: Tier::%s reported in %s was read as %sreported by the name check" % (name, reported, "not " if want else ""))
+            ok = False
     # A name in the parentheses of a call, a kernel's launch bounds or a declaration is no cast to the enum of that name; the casts beside them are.
     count += 1
     synth = {"src/a.h": "#define LANES(name, T) void __launch_bounds__(T) name(int n);\ntemplate <unsigned T> struct A { alignas(T) char c[T]; };\nbool has(Op) const;\n",

@@ -778,7 +778,11 @@ public:
         const size_t needed = std::min(entries, n_expert), rounds = over(needed, slots);
         const auto of = [&](size_t pulls, bool held) -> Plan {
             const size_t r = over(pulls, slots);
-            if (leaves && rounds > 1) return {r + 1, over(over(pulls, r + 1), half), held};
+            if (leaves && rounds > 1) {
+                // Shares rounded up to whole waves can bring every pull in fewer rounds, and the one past them would move nothing.
+                const size_t waves = over(over(pulls, r + 1), half);
+                return {over(pulls, std::min(slots, waves * half)), waves, held};
+            }
             return {r, over(std::min(slots, pulls), half), held};
         };
         if (full && rounds > 1) {

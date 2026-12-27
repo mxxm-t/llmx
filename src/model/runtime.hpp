@@ -1237,6 +1237,8 @@ public:
     }
 
     ~Model() {
+        // No pull waits for the reader to count a wave that took nothing, so the counts are whole only once every device's reader has ended.
+        retire();
         expert_cache_report();
         card_time_report();
         release_holds();

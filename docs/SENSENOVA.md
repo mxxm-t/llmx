@@ -33,7 +33,7 @@ Everything not named here is Qwen3.5-9B as [QWEN35](QWEN35.md) gives it.
 ## 3. In the runtime
 
 - One module, `src/model/arch/sensenova_loop.hpp`, registered for `sensenova_loop`, since Inkling's loop carries different math.
-- The qwen35 layer pieces it shares are free functions of `src/model/arch/qwen35.hpp` both modules call: `full_roles`, `linear_roles`, `ffn_roles`, `shard_linear`, `recur`, and `full_attention` and `linear_attention`, which return the gated rows for the caller's output projection, so qwen35 joins them and SenseNova expands them.
+- The qwen35 layer pieces it shares are free functions of `src/model/arch/qwen35.hpp` both modules call: `full_roles`, `linear_roles`, `ffn_roles`, `recur`, and `full_attention` and `linear_attention`, which return the gated rows for the caller's output projection, so qwen35 joins them and SenseNova expands them.
 - The plan lists 56 execution layers; execution layers of one physical layer name the same tensors, which the fit counts once and keeps on one device (`src/model/place.hpp`), so a layer split can cut only before visit 4 or after visit 51.
 - The residual row is two hidden-width streams throughout; layers outside 4 to 27 use stream 0.
   Enter is `copy_rows` of stream 0 to stream 1, leave is `copy_rows` adding stream 1 into stream 0 and `unit_rows` with gain 0.5 over the whole row, stream 1 left stale and unread.

@@ -20,23 +20,21 @@
 #include "model/arch/dflash.hpp"
 #include "model/arch/dfly2.hpp"
 #include "model/arch/hf_config.hpp"
+#include "model/arch/qwen_mixers.hpp"
 
 // Qwen4Exp text configuration, integer n-gram selection and layer graph pieces.
 namespace infer::qwen4exp {
 
 enum LayerKind : uint8_t { linear_attention, qwen_sparse_attention };
 
-struct Config {
-    int n_layer = 0, n_nextn = 0, n_embd = 0;
+struct Config : qwen_mixers::Config {
+    Config() { rope_theta = 10000000.0f; }
+    int n_layer = 0, n_nextn = 0;
     int n_expert = 0, n_expert_used = 0, n_ff_exp = 0, n_ff_shexp = 0;
     int n_ff = 0;  // the dense SwiGLU width, 0 on a routed model
     bool expert_norm = true;
     backend::NormGate gate = backend::NormGate::sigmoid;  // the GDN output norm's gate (ssm.output_gate_activation)
     const char* gate_default = nullptr;  // the default gate of a Qwen4 file naming none and why, which the load says on stderr; Qwen3.8-Flash-Next files take the sigmoid silently
-    int n_head = 0, n_head_kv = 0, head_dim = 0, rope_dim = 0, context_length = 0;
-    float rope_theta = 10000000.0f, rms_eps = 1e-6f;
-    rope::Policy rope_policy;  // the rope the model runs (model/rope.hpp), from the file and the command line
-    int k_heads = 0, v_heads = 0, k_dim = 0, v_dim = 0;
     std::vector<int> rope_sections;
     std::vector<LayerKind> layers;
     std::vector<int> compress_ratios;
@@ -48,9 +46,6 @@ struct Config {
     int ple_layer = -1;
     int ple_conv_kernel = 0, ple_embedding_length = 0, ple_embedding_dim = 0;
     blocks::NgramHash ple_hash;
-    // A DFlash sidecar joined to the file (model/arch/dflash.hpp), which drafts in place of an MTP block, and its rope over its whole head.
-    std::optional<dflash::Config> dflash;
-    rope::Policy draft_rope;
     // A DFly2 sidecar joined as nextn stages (normalize_dfly2): the target layer each stage reads its picked K/V from, the block, the stages' SwiGLU width and the mask token.
     struct Dfly2 {
         std::vector<int> layers;
@@ -287,29 +282,12 @@ inline Config read_config(const gguf::GGUFModel& m, const std::string& p, const 
             throw std::runtime_error("inference: scaled expert weights are unsupported");
     }
     read_gate_and_norm(m, p, c);
-    c.n_head = integer(m, p + "attention.head_count");
-    c.n_head_kv = integer(m, p + "attention.head_count_kv", c.n_head);
-    c.head_dim = integer(m, p + "attention.key_length");
-    if (integer(m, p + "attention.value_length", c.head_dim) != c.head_dim)
-        throw std::runtime_error("inference: value width must equal key width");
-    c.rope_dim = integer(m, p + "rope.dimension_count", c.head_dim);
-    c.context_length = integer(m, p + "context_length");
-    c.rope_theta = float(real(m, p + "rope.freq_base", c.rope_theta));
-    c.rms_eps = float(real(m, p + "attention.layer_norm_rms_epsilon", c.rms_eps));
+    qwen_mixers::read_config(m, p, c);
     const gguf::MetaValue* sections = m.find(p + "rope.dimension_sections");
     if (!sections) throw std::runtime_error("inference: missing metadata " + p + "rope.dimension_sections");
     if (sections->vtype != gguf::V_ARRAY || sections->arr.size() != 4)
         throw std::runtime_error("inference: " + p + "rope.dimension_sections must have four entries");
     c.rope_sections = metadata::counts(m, p + "rope.dimension_sections");
-
-    if (integer(m, p + "ssm.conv_kernel") != int(backend::kConvTaps))
-        throw std::runtime_error("inference: unsupported metadata " + p + "ssm.conv_kernel");
-    c.k_dim = integer(m, p + "ssm.state_size");
-    c.k_heads = integer(m, p + "ssm.group_count");
-    c.v_heads = integer(m, p + "ssm.time_step_rank");
-    const int inner = integer(m, p + "ssm.inner_size");
-    if (inner % c.v_heads) throw std::runtime_error("inference: " + p + "ssm.inner_size is not a whole number of V heads");
-    c.v_dim = inner / c.v_heads;
 
     c.hc_count = integer(m, p + "hyper_connection.count");
     c.hc_low_rank = integer(m, p + "hyper_connection.low_rank");
@@ -413,14 +391,7 @@ inline Config read_config(const gguf::GGUFModel& m, const std::string& p, const 
         c.dfly2 = d;
     }
     check_config(c);
-    if (m.find(p + "dflash.block_count")) c.dflash = dflash::read_config(m, p);
-    c.rope_policy = rope::resolve(m, p, {rope::Base::reciprocal_power, c.rope_theta, size_t(c.rope_dim), size_t(c.context_length)}, request);
-    if (c.dflash) c.draft_rope = dflash::resolve_rope(m, p, *c.dflash, c.rope_policy, size_t(c.context_length), request);
-    // YaRN from the command line sets its own context, held to the same limits.
-    if (c.rope_policy.context != size_t(c.context_length)) {
-        c.context_length = int(c.rope_policy.context);
-        check_config(c);
-    }
+    if (qwen_mixers::resolve_rope(m, p, rope::Base::reciprocal_power, request, c)) check_config(c);
     return c;
 }
 
@@ -1292,36 +1263,10 @@ private:
     }
 
     void linear_roles(LayerPlan& layer, const std::string& pre) const {
-        const uint64_t E = uint64_t(cfg_.n_embd), Hv = uint64_t(cfg_.v_heads), V = Hv * uint64_t(cfg_.v_dim);
-        const uint64_t C = 2 * uint64_t(cfg_.k_heads) * uint64_t(cfg_.k_dim) + V;
-        layer.cache = Cache::state;
-        layer.roles.insert(layer.roles.end(), {
-            {attn_qkv, Part::mixer, RoleKind::matrix, pre + "attn_qkv.weight", "", E, C},
-            {attn_gate, Part::mixer, RoleKind::matrix, pre + "attn_gate.weight", "", E, V},
-            {ssm_alpha, Part::mixer, RoleKind::matrix, pre + "ssm_alpha.weight", "", E, Hv},
-            {ssm_beta, Part::mixer, RoleKind::matrix, pre + "ssm_beta.weight", "", E, Hv},
-            {ssm_conv1d, Part::mixer, RoleKind::table, pre + "ssm_conv1d.weight", "", backend::kConvTaps, C},
-            {ssm_a, Part::mixer, RoleKind::norm, pre + "ssm_a", "", Hv},
-            {ssm_dt, Part::mixer, RoleKind::norm, pre + "ssm_dt.bias", "", Hv},
-            {ssm_norm, Part::mixer, RoleKind::norm, pre + "ssm_norm.weight", "", uint64_t(cfg_.v_dim)},
-            {ssm_out, Part::mixer, RoleKind::matrix, pre + "ssm_out.weight", "", V, E}});
-        for (backend::Op op : {backend::Op::causal_conv_silu, backend::Op::gated_delta_rule, backend::Op::gated_rms_norm})
-            layer.ops.push_back({Part::mixer, op});
-        layer.saved = {{raw, size_t(C)}, {alpha_beta, size_t(Hv)}, {alpha_beta, size_t(Hv), 1}};
+        qwen_mixers::linear_roles(cfg_, layer, pre, {attn_qkv, attn_gate, ssm_alpha, ssm_beta, ssm_conv1d, ssm_a, ssm_dt, ssm_norm, ssm_out});
+        const size_t Hv = size_t(cfg_.v_heads);
+        layer.saved = {{raw, size_t(qwen_mixers::conv_channels(cfg_))}, {alpha_beta, Hv}, {alpha_beta, Hv, 1}};
         layer.recur_writes = {conv, hc_normed};
-        layer.recur_phases = 2;
-        const uint64_t Hk = uint64_t(cfg_.k_heads), tiles = Hv / Hk;
-        const ShardSection k{Hk, uint64_t(cfg_.k_dim), 1, "K heads"};
-        const ShardSection v{Hk, uint64_t(cfg_.v_dim), tiles, "V heads of each tile"};
-        const ShardSection one{Hk, 1, tiles, "V heads of each tile"};
-        blocks::shard(layer.roles, attn_qkv, Axis::rows, {k, k, v});
-        blocks::shard(layer.roles, ssm_conv1d, Axis::rows, {k, k, v});
-        blocks::shard(layer.roles, attn_gate, Axis::rows, {v});
-        blocks::shard(layer.roles, ssm_alpha, Axis::rows, {one});
-        blocks::shard(layer.roles, ssm_beta, Axis::rows, {one});
-        blocks::shard(layer.roles, ssm_a, Axis::columns, {one});
-        blocks::shard(layer.roles, ssm_dt, Axis::columns, {one});
-        blocks::shard(layer.roles, ssm_out, Axis::columns, {v});
     }
 
     void ple_roles(LayerPlan& layer, const TensorIndex& tensors, const std::string& pre) const {
@@ -1353,21 +1298,11 @@ private:
     // A QSA layer, whose index keys and the pooled rows of their groups of `compression` the KV's auxiliary blocks keep; 0 is the MTP block's dense attention.
     void qsa_roles(LayerPlan& layer, const std::string& pre, size_t compression) const {
         const bool sparse = compression != 0;
-        const uint64_t E = uint64_t(cfg_.n_embd), D = uint64_t(cfg_.head_dim), Q = uint64_t(cfg_.n_head) * D;
-        const uint64_t KV = uint64_t(cfg_.n_head_kv) * D, I = uint64_t(cfg_.indexer_head_dim), IQ = uint64_t(cfg_.indexer_n_heads) * I;
-        layer.cache = Cache::kv;
+        const uint64_t E = uint64_t(cfg_.n_embd), I = uint64_t(cfg_.indexer_head_dim), IQ = uint64_t(cfg_.indexer_n_heads) * I;
         layer.kv_aux = sparse ? size_t(I) : 0;
         layer.kv_pool = compression;
         layer.kv_pool_width = layer.kv_aux;
-        layer.roles.insert(layer.roles.end(), {
-            {attn_q, Part::mixer, RoleKind::matrix, pre + "attn_q.weight", "", E, 2 * Q},
-            {attn_k, Part::mixer, RoleKind::matrix, pre + "attn_k.weight", "", E, KV},
-            {attn_v, Part::mixer, RoleKind::matrix, pre + "attn_v.weight", "", E, KV},
-            {attn_q_norm, Part::mixer, RoleKind::norm, pre + "attn_q_norm.weight", "", D},
-            {attn_k_norm, Part::mixer, RoleKind::norm, pre + "attn_k_norm.weight", "", D},
-            {attn_output, Part::mixer, RoleKind::matrix, pre + "attn_output.weight", "", Q, E}});
-        for (backend::Op op : {backend::Op::norm_rope_partial, backend::Op::sigmoid_mul})
-            layer.ops.push_back({Part::mixer, op});
+        qwen_mixers::full_roles(cfg_, layer, pre, Part::mixer, {attn_q, attn_k, attn_v, attn_q_norm, attn_k_norm, attn_output});
         if (sparse) {
             layer.roles.insert(layer.roles.end(), {
             {index_q, Part::mixer, RoleKind::matrix, pre + "indexer.q_proj.weight", "", E, IQ},
@@ -1377,12 +1312,6 @@ private:
             for (backend::Op op : {backend::Op::select_kv, backend::Op::sparse_attention})
                 layer.ops.push_back({Part::mixer, op});
         }
-        const ShardSection heads{uint64_t(cfg_.n_head), 2 * D, 1, "heads"};
-        const ShardSection kv{uint64_t(cfg_.n_head_kv), D, 1, "KV heads", true};
-        blocks::shard(layer.roles, attn_q, Axis::rows, {heads});
-        blocks::shard(layer.roles, attn_k, Axis::rows, {kv});
-        blocks::shard(layer.roles, attn_v, Axis::rows, {kv});
-        blocks::shard(layer.roles, attn_output, Axis::columns, {{uint64_t(cfg_.n_head), D, 1, "heads"}});
     }
 
     // A layer's feed-forward roles: the dense SwiGLU on qwen4, else the router, expert stacks and shared expert.
@@ -1674,40 +1603,16 @@ inline const hf::Table& hf_table() {
              {"full_attention_interval", nullptr, Rule::check, nullptr}},
             {},
             "token_embd.weight", "output.weight"};
-        t.config = "text_config";
-        t.outer = {{"tie_word_embeddings", nullptr, Rule::check, "true|false"},
-                   {"transformers_version", nullptr, Rule::check, nullptr},
-                   {"vision_config", nullptr, Rule::check, nullptr},
-                   {"image_token_id", nullptr, Rule::check, nullptr},
-                   {"video_token_id", nullptr, Rule::check, nullptr},
-                   {"vision_start_token_id", nullptr, Rule::check, nullptr},
-                   {"vision_end_token_id", nullptr, Rule::check, nullptr},
-                   {"language_model_only", nullptr, Rule::check, "false"}};
+        qwen_mixers::hf_text_config(t);
         t.derive = hf_derive;
-        t.k_heads = "ssm.group_count";
-        t.v_heads = "ssm.time_step_rank";
-        t.k_width = "ssm.state_size";
         t.joins = {{".experts.", ".experts.", true}, {".shard_", ".", false}};
         t.split_rows = {"attention.indexer.head_count", "attention.indexer.key_length"};
-        std::vector<hf::Name> layer = {
-            {"self_attn.q_proj.weight", "attn_q.weight"},
-            {"self_attn.k_proj.weight", "attn_k.weight"},
-            {"self_attn.v_proj.weight", "attn_v.weight"},
-            {"self_attn.o_proj.weight", "attn_output.weight"},
-            {"self_attn.q_norm.weight", "attn_q_norm.weight", hf::plus_one},
-            {"self_attn.k_norm.weight", "attn_k_norm.weight", hf::plus_one},
+        std::vector<hf::Name> layer = qwen_mixers::hf_full_names();
+        for (const hf::Name& n : qwen_mixers::hf_linear_names()) layer.push_back(n);
+        layer.insert(layer.end(), {
             {"self_attn.indexer.index_qk_proj.weight", "indexer.q_proj.weight", hf::none, VHeads::none, "blk.{N}.indexer.k_proj.weight"},
             {"self_attn.indexer.q_layernorm.weight", "indexer.q_norm.weight", hf::plus_one},
             {"self_attn.indexer.k_layernorm.weight", "indexer.k_norm.weight", hf::plus_one},
-            {"linear_attn.in_proj_qkv.weight", "attn_qkv.weight", hf::none, VHeads::rows_after_qk},
-            {"linear_attn.in_proj_z.weight", "attn_gate.weight", hf::none, VHeads::rows},
-            {"linear_attn.in_proj_b.weight", "ssm_beta.weight", hf::none, VHeads::rows},
-            {"linear_attn.in_proj_a.weight", "ssm_alpha.weight", hf::none, VHeads::rows},
-            {"linear_attn.conv1d.weight", "ssm_conv1d.weight", hf::widen, VHeads::rows_after_qk},
-            {"linear_attn.dt_bias", "ssm_dt.bias", hf::none, VHeads::rows},
-            {"linear_attn.A_log", "ssm_a", hf::neg_exp, VHeads::rows},
-            {"linear_attn.norm.weight", "ssm_norm.weight"},
-            {"linear_attn.out_proj.weight", "ssm_out.weight", hf::none, VHeads::columns},
             {"ple.key_proj.weight", "ple_key.weight"},
             {"ple.value_proj.weight", "ple_value.weight"},
             {"ple.norm_key.weight", "ple_norm_key.weight", hf::plus_one},
@@ -1721,7 +1626,7 @@ inline const hf::Table& hf_table() {
             {"mlp.shared_expert.gate_proj.weight", "ffn_gate_shexp.weight"},
             {"mlp.shared_expert.up_proj.weight", "ffn_up_shexp.weight"},
             {"mlp.shared_expert.down_proj.weight", "ffn_down_shexp.weight"},
-            {"mlp.shared_expert_gate.weight", "ffn_gate_inp_shexp.weight"}};
+            {"mlp.shared_expert_gate.weight", "ffn_gate_inp_shexp.weight"}});
         for (const char* side : {"attn", "mlp"}) {
             const std::string hf_side = std::string(side) + "_hyper_connection.", gguf_side = std::string(side == std::string("attn") ? "hc_attn" : "hc_ffn");
             layer.push_back({hf_side + "hc_norm.weight", gguf_side + "_norm.weight", hf::plus_one});

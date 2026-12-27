@@ -18,31 +18,22 @@
 #include "model/arch/blocks.hpp"
 #include "model/arch/dflash.hpp"
 #include "model/arch/hf_config.hpp"
+#include "model/arch/qwen_mixers.hpp"
 
 // Qwen 3.5, 3.6 and 3.8 (docs/QWEN35.md): linear-attention layers alternate with a gated full-attention layer at every interval, each followed by a dense feed-forward block or, on qwen35moe, routed experts and a gated shared expert.
 // Weights are read as the converter stores them (docs/QWEN35.md, GGUF conventions): the norms but ssm_norm hold 1 + w, ssm_a holds -exp(A_log), attn_q holds each head's q and gate side by side, and V head j reads K head j mod Hk.
 
 namespace infer::qwen35 {
 
-struct Config {
+struct Config : qwen_mixers::Config {
     int n_layer = 0;              // decoder layers: the blocks less the MTP blocks after them, which the model does not run
     int n_nextn = 0;
-    int n_embd = 0, n_ff = 0;
-    int n_head = 0, n_head_kv = 0, head_dim = 0;
-    int rope_dim = 0;             // the leading dims of each head that rotate
-    int context_length = 0;
-    float rope_theta = 10000.0f;
-    rope::Policy rope_policy;     // the rope the model runs (model/rope.hpp), from the file and the command line
-    float rms_eps = 1e-6f;
-    int k_heads = 0, v_heads = 0, k_dim = 0, v_dim = 0;   // the linear attention's heads and widths
+    int n_ff = 0;
     std::vector<uint8_t> full;    // per decoder layer, whether it is a full-attention layer
     std::vector<uint8_t> image_streams;   // per rotated pair, the position an image row turns it by (ModelPlan::image_streams); empty without rope sections
     // qwen35moe: experts per layer, experts each token takes, a routed expert's and the shared expert's hidden widths, and whether the chosen probabilities are renormalized to sum to one.
     int n_expert = 0, n_expert_used = 0, n_ff_exp = 0, n_ff_shexp = 0;
     bool expert_norm = true;
-    // A DFlash sidecar joined to the file (model/arch/dflash.hpp), which drafts in place of its MTP block.
-    std::optional<dflash::Config> dflash;
-    rope::Policy draft_rope;   // its rope over its whole head, YaRN where --yarn asks it of the target
 };
 
 // The rules a configuration keeps whichever file it came from: whole query heads per KV head and V heads per K head, a rotary width that is even and inside a head, and projections and a cache that fit an allocation.
@@ -85,12 +76,7 @@ inline Config read_config(const gguf::GGUFModel& m, const std::string& p, bool m
     } else {
         c.n_ff = integer(m, p + "feed_forward_length");
     }
-    c.n_head = integer(m, p + "attention.head_count");
-    c.n_head_kv = integer(m, p + "attention.head_count_kv", c.n_head);
-    c.head_dim = integer(m, p + "attention.key_length");
-    if (integer(m, p + "attention.value_length", c.head_dim) != c.head_dim)
-        throw std::runtime_error("inference: value width must equal key width");
-    c.rope_dim = integer(m, p + "rope.dimension_count", c.head_dim);
+    qwen_mixers::read_config(m, p, c);
     // For text every position stream holds the same position, so the sections give each rotated pair its plain rope angle; they must cover the rotated dims.
     const std::vector<int> sections = metadata::counts(m, p + "rope.dimension_sections");
     if (!sections.empty()) {
@@ -99,18 +85,6 @@ inline Config read_config(const gguf::GGUFModel& m, const std::string& p, bool m
         if (2 * sum != c.rope_dim) throw std::runtime_error("inference: " + p + "rope.dimension_sections does not cover the rotary width");
         if (sections.size() >= 3) c.image_streams = blocks::interleaved_streams(sections, (size_t)c.rope_dim / 2);
     }
-    c.context_length = integer(m, p + "context_length");
-    c.rope_theta = float(real(m, p + "rope.freq_base", c.rope_theta));
-    c.rms_eps = float(real(m, p + "attention.layer_norm_rms_epsilon", c.rms_eps));
-
-    if (integer(m, p + "ssm.conv_kernel") != int(backend::kConvTaps))
-        throw std::runtime_error("inference: unsupported metadata " + p + "ssm.conv_kernel");
-    c.k_dim = integer(m, p + "ssm.state_size");
-    c.k_heads = integer(m, p + "ssm.group_count");
-    c.v_heads = integer(m, p + "ssm.time_step_rank");
-    const int inner = integer(m, p + "ssm.inner_size");
-    if (inner % c.v_heads) throw std::runtime_error("inference: " + p + "ssm.inner_size is not a whole number of V heads");
-    c.v_dim = inner / c.v_heads;
 
     // A layer's kind comes from the per-block array when a file has one, whose MTP blocks are full attention, else from the interval.
     const std::vector<bool> recurrent = metadata::booleans(m, p + "attention.recurrent_layers");
@@ -125,14 +99,7 @@ inline Config read_config(const gguf::GGUFModel& m, const std::string& p, bool m
         for (int l = 0; l < c.n_layer; ++l) c.full[(size_t)l] = (l + 1) % interval == 0;
     }
     check_config(c);
-    if (m.find(p + "dflash.block_count")) c.dflash = dflash::read_config(m, p);
-    c.rope_policy = rope::resolve(m, p, {rope::Base::negative_power, c.rope_theta, size_t(c.rope_dim), size_t(c.context_length)}, request);
-    if (c.dflash) c.draft_rope = dflash::resolve_rope(m, p, *c.dflash, c.rope_policy, size_t(c.context_length), request);
-    // YaRN from the command line sets its own context, held to the same limits.
-    if (c.rope_policy.context != size_t(c.context_length)) {
-        c.context_length = int(c.rope_policy.context);
-        check_config(c);
-    }
+    if (qwen_mixers::resolve_rope(m, p, rope::Base::negative_power, request, c)) check_config(c);
     return c;
 }
 
@@ -170,7 +137,6 @@ inline void hf_derive(const jmini::Value& c, hf::Meta& kv, const std::string& p)
 // The table of a Qwen 3.5 or 3.6 dense directory (hf::Table), whose text model's keys sit in text_config; the vision tower is dropped, since images come from an mmproj file.
 inline const hf::Table& hf_table() {
     using hf::Rule;
-    using hf::VHeads;
     static const hf::Table table = [] {
         hf::Table t{"qwen3_5", "Qwen3_5ForConditionalGeneration",
             {{"hidden_size", "embedding_length", Rule::integer, nullptr},
@@ -213,42 +179,17 @@ inline const hf::Table& hf_table() {
              {"use_cache", nullptr, Rule::check, nullptr}},
             {},
             "token_embd.weight", "output.weight"};
-        t.config = "text_config";
-        t.outer = {{"tie_word_embeddings", nullptr, Rule::check, "true|false"},
-                   {"transformers_version", nullptr, Rule::check, nullptr},
-                   {"vision_config", nullptr, Rule::check, nullptr},
-                   {"image_token_id", nullptr, Rule::check, nullptr},
-                   {"video_token_id", nullptr, Rule::check, nullptr},
-                   {"vision_start_token_id", nullptr, Rule::check, nullptr},
-                   {"vision_end_token_id", nullptr, Rule::check, nullptr},
-                   {"language_model_only", nullptr, Rule::check, "false"}};
+        qwen_mixers::hf_text_config(t);
         t.derive = hf_derive;
-        t.k_heads = "ssm.group_count";
-        t.v_heads = "ssm.time_step_rank";
-        t.k_width = "ssm.state_size";
         // A full-attention layer's and every layer's tensors, which the MTP layer holds too under blk.{L}.
-        const std::vector<hf::Name> full = {
-            {"self_attn.q_proj.weight", "attn_q.weight"},
-            {"self_attn.k_proj.weight", "attn_k.weight"},
-            {"self_attn.v_proj.weight", "attn_v.weight"},
-            {"self_attn.o_proj.weight", "attn_output.weight"},
-            {"self_attn.q_norm.weight", "attn_q_norm.weight", hf::plus_one},
-            {"self_attn.k_norm.weight", "attn_k_norm.weight", hf::plus_one},
+        std::vector<hf::Name> full = qwen_mixers::hf_full_names();
+        full.insert(full.end(), {
             {"input_layernorm.weight", "attn_norm.weight", hf::plus_one},
             {"post_attention_layernorm.weight", "post_attention_norm.weight", hf::plus_one},
             {"mlp.gate_proj.weight", "ffn_gate.weight"},
             {"mlp.up_proj.weight", "ffn_up.weight"},
-            {"mlp.down_proj.weight", "ffn_down.weight"}};
-        const std::vector<hf::Name> linear = {
-            {"linear_attn.in_proj_qkv.weight", "attn_qkv.weight", hf::none, VHeads::rows_after_qk},
-            {"linear_attn.in_proj_z.weight", "attn_gate.weight", hf::none, VHeads::rows},
-            {"linear_attn.in_proj_b.weight", "ssm_beta.weight", hf::none, VHeads::rows},
-            {"linear_attn.in_proj_a.weight", "ssm_alpha.weight", hf::none, VHeads::rows},
-            {"linear_attn.conv1d.weight", "ssm_conv1d.weight", hf::widen, VHeads::rows_after_qk},
-            {"linear_attn.dt_bias", "ssm_dt.bias", hf::none, VHeads::rows},
-            {"linear_attn.A_log", "ssm_a", hf::neg_exp, VHeads::rows},
-            {"linear_attn.norm.weight", "ssm_norm.weight"},
-            {"linear_attn.out_proj.weight", "ssm_out.weight", hf::none, VHeads::columns}};
+            {"mlp.down_proj.weight", "ffn_down.weight"}});
+        std::vector<hf::Name> linear = qwen_mixers::hf_linear_names();
         t.names = {{"model.language_model.embed_tokens.weight", "token_embd.weight"},
                    {"model.language_model.norm.weight", "output_norm.weight", hf::plus_one},
                    {"lm_head.weight", "output.weight"},
@@ -291,64 +232,20 @@ inline std::vector<size_t> slot_widths(const Config& c) {
     return w;
 }
 
-// A full-attention layer's mixer roles under `pre`, run with `part`: its kind, its KV cache and its ops.
+// A full-attention layer's mixer under `pre`, run with `part` (qwen_mixers::full_roles).
 inline void full_roles(const Config& c, LayerPlan& layer, const std::string& pre, Part part) {
-    const uint64_t E = (uint64_t)c.n_embd, D = (uint64_t)c.head_dim, Q = (uint64_t)c.n_head * D, KV = (uint64_t)c.n_head_kv * D;
     layer.kind = full;
-    layer.cache = Cache::kv;
-    layer.roles.insert(layer.roles.end(), {{attn_q, part, RoleKind::matrix, pre + "attn_q.weight", "", E, 2 * Q},
-                                           {attn_k, part, RoleKind::matrix, pre + "attn_k.weight", "", E, KV},
-                                           {attn_v, part, RoleKind::matrix, pre + "attn_v.weight", "", E, KV},
-                                           {attn_q_norm, part, RoleKind::norm, pre + "attn_q_norm.weight", "", D},
-                                           {attn_k_norm, part, RoleKind::norm, pre + "attn_k_norm.weight", "", D},
-                                           {attn_output, part, RoleKind::matrix, pre + "attn_output.weight", "", Q, E}});
-    layer.ops.push_back({part, backend::Op::norm_rope_partial});
-    layer.ops.push_back({part, backend::Op::sigmoid_mul});
-    // A tensor group splits it by heads, a q head with its gate, each member's q heads reading its KV heads.
-    const ShardSection heads{(uint64_t)c.n_head, 2 * D, 1, "heads"}, kv_heads{(uint64_t)c.n_head_kv, D, 1, "KV heads", true};
-    blocks::shard(layer.roles, attn_q, Axis::rows, {heads});
-    blocks::shard(layer.roles, attn_k, Axis::rows, {kv_heads});
-    blocks::shard(layer.roles, attn_v, Axis::rows, {kv_heads});
-    blocks::shard(layer.roles, attn_output, Axis::columns, {{(uint64_t)c.n_head, D, 1, "heads"}});
+    qwen_mixers::full_roles(c, layer, pre, part, {attn_q, attn_k, attn_v, attn_q_norm, attn_k_norm, attn_output});
 }
 
-// A tensor group splits a linear-attention layer by K heads: each member takes its K heads' q and k rows and the V heads that read them (V head j reads K head j mod Hk).
-// attn_qkv's sections and the conv's channels follow, as do z, alpha, beta, the decay, the time step and ssm_out's columns by V head.
-inline void shard_linear(const Config& c, LayerPlan& layer) {
-    const uint64_t Hk = (uint64_t)c.k_heads, tiles = (uint64_t)(c.v_heads / c.k_heads), Kd = (uint64_t)c.k_dim, Vd = (uint64_t)c.v_dim;
-    const ShardSection k{Hk, Kd, 1, "K heads"}, v{Hk, Vd, tiles, "V heads of each tile"}, one{Hk, 1, tiles, "V heads of each tile"};
-    blocks::shard(layer.roles, attn_qkv, Axis::rows, {k, k, v});
-    blocks::shard(layer.roles, ssm_conv1d, Axis::rows, {k, k, v});
-    blocks::shard(layer.roles, attn_gate, Axis::rows, {v});
-    blocks::shard(layer.roles, ssm_alpha, Axis::rows, {one});
-    blocks::shard(layer.roles, ssm_beta, Axis::rows, {one});
-    blocks::shard(layer.roles, ssm_a, Axis::columns, {one});
-    blocks::shard(layer.roles, ssm_dt, Axis::columns, {one});
-    blocks::shard(layer.roles, ssm_out, Axis::columns, {v});
-}
-
-// A linear-attention layer's mixer roles under `pre`: its kind, its recurrent state, its ops and the rows a retract's rerun reads.
+// A linear-attention layer's mixer under `pre` (qwen_mixers::linear_roles), and the rows a retract's rerun reads.
 inline void linear_roles(const Config& c, LayerPlan& layer, const std::string& pre) {
-    const uint64_t E = (uint64_t)c.n_embd;
-    const uint64_t Hv = (uint64_t)c.v_heads, V = Hv * (uint64_t)c.v_dim, C = 2 * (uint64_t)c.k_heads * (uint64_t)c.k_dim + V;
     layer.kind = linear;
-    layer.cache = Cache::state;
-    layer.roles.insert(layer.roles.end(), {{attn_qkv, Part::mixer, RoleKind::matrix, pre + "attn_qkv.weight", "", E, C},
-                                           {attn_gate, Part::mixer, RoleKind::matrix, pre + "attn_gate.weight", "", E, V},
-                                           {ssm_alpha, Part::mixer, RoleKind::matrix, pre + "ssm_alpha.weight", "", E, Hv},
-                                           {ssm_beta, Part::mixer, RoleKind::matrix, pre + "ssm_beta.weight", "", E, Hv},
-                                           {ssm_conv1d, Part::mixer, RoleKind::table, pre + "ssm_conv1d.weight", "", backend::kConvTaps, C},
-                                           {ssm_a, Part::mixer, RoleKind::norm, pre + "ssm_a", "", Hv},
-                                           {ssm_dt, Part::mixer, RoleKind::norm, pre + "ssm_dt.bias", "", Hv},
-                                           {ssm_norm, Part::mixer, RoleKind::norm, pre + "ssm_norm.weight", "", (uint64_t)c.v_dim},
-                                           {ssm_out, Part::mixer, RoleKind::matrix, pre + "ssm_out.weight", "", V, E}});
-    layer.ops = {{Part::mixer, backend::Op::causal_conv_silu}, {Part::mixer, backend::Op::gated_delta_rule},
-                 {Part::mixer, backend::Op::gated_rms_norm}};
-    shard_linear(c, layer);
-    layer.saved = {{2, (size_t)C}, {5, (size_t)Hv}, {5, (size_t)Hv, 1}};
+    qwen_mixers::linear_roles(c, layer, pre, {attn_qkv, attn_gate, ssm_alpha, ssm_beta, ssm_conv1d, ssm_a, ssm_dt, ssm_norm, ssm_out});
+    const size_t Hv = (size_t)c.v_heads;
+    layer.saved = {{2, (size_t)qwen_mixers::conv_channels(c)}, {5, Hv}, {5, Hv, 1}};
     // The conv's output and the recurrence's, the conv first, since the recurrence reads its output.
     layer.recur_writes = {3, 6};
-    layer.recur_phases = 2;
 }
 
 // A layer's feed-forward roles under `pre`, run with `part`: Qwen3's dense block, or on qwen35moe the router, the expert stacks and the shared expert with its gate.

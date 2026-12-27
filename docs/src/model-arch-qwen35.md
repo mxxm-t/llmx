@@ -12,11 +12,12 @@ names it. The math, the files' conventions and the recurrent state are in
 It runs on the CPU, on a Vulkan device and on a ROCm device, whose backends all implement
 the ops each part names (`LayerPlan::ops`), and `llmx serve` reuses a
 conversation's prefix through state checkpoints ([server](server.md)).
-A layer's pieces are free functions of the namespace, for SenseNova-Loop's module to reuse ([SENSENOVA](../SENSENOVA.md)): `full_roles`, `linear_roles` and `ffn_roles` give a layer's roles, `shard_linear` its linear-attention shards and `recur` its retract rerun, and `full_attention` and `linear_attention` run a mixer up to its output projection and return the rows that projection reads, which the class joins to the residual.
+A layer's pieces are free functions of the namespace, for SenseNova-Loop's module to reuse ([SENSENOVA](../SENSENOVA.md)): `full_roles`, `linear_roles` and `ffn_roles` give a layer's roles, the first two through [qwen_mixers](model-arch-qwen_mixers.md), and `recur` its retract rerun, and `full_attention` and `linear_attention` run a mixer up to its output projection and return the rows that projection reads, which the class joins to the residual.
 
 - `Config`, `read_config(file, prefix, moe)`: the configuration, read
   under the prefix the registry hands it through
-  [metadata](model-arch-metadata.md).
+  [metadata](model-arch-metadata.md); the heads, the rotary keys and the
+  linear attention's come through [qwen_mixers](model-arch-qwen_mixers.md).
   - With `moe`, a qwen35moe file: no `feed_forward_length`, the routing
     keys through `metadata::experts`, and
     `expert_shared_feed_forward_length`, the shared expert's width.

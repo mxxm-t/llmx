@@ -9,5 +9,8 @@ It depends on `backend.hpp` alone, so a check reads slices, sizes and runs and n
 - The ops here are the row copy, the softcap and the clamped squared ReLU, the three argmax ops, the row mix, the gated norm, the sigmoid and tanh gates, the scaled SiLU, the stream mix and injection, the signed square-root gate, the unit rows, the tap weighted rows, the mHC coefficients, collapse and expansion, the gathered rows, the layer norm, the two model format ops, the top-k rows and candidate blocks (whose operands `selection` checks), the compressor pooling, the code messages, the grouped row dots and the chain pick.
 - Checked by each backend itself: the ops that read a weight by its type (`embed`, `embed_ids`, the matmuls), a view of a cache or a recurrent state (attention, the indexer's scores, the pooled rows, the causal convolution, the gated delta rule), and the expert ops. Their checks read the backend's own storage or its table of kernels.
 
+- `tail_conv` answers whether a convolution is the tail subset the device kernels take, and refuses one without its residual, weights or sizes; the GPU core and Vulkan ask it, while the CPU runs every form.
+- `sparse_attention_sink` returns the floats of each operand (`SparseFloats`) after the call's sizes, entries, tail and gate form; its limit of 1024 named rows a row is the device kernels', which the CPU lifts. Each backend then holds the operands to their allocations itself, since Vulkan's word offset limits come between.
+
 What stays in a backend is a limit of its own kernels: sizes past 32 bits, a launch's grid, a device without an op, and whether a buffer is its own.
 `tests/op_refusals.hpp` sends the same bad calls to every backend, whose words each test spells.

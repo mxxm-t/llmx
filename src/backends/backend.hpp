@@ -190,6 +190,8 @@ struct RowRuns {
     size_t n = 0;
 };
 
+inline float sigmoid_of(float x) { return 1.0f / (1.0f + std::exp(-x)); }
+
 // How route_experts ranks a row's logits and weighs its picks (docs/src/backends-backend.md); bias and scale belong to the sqrt_softplus and sigmoid scores.
 // A biased rule's `bias_stride`, when not 0, gives each row its own bias, row r's at bias + r * bias_stride floats.
 struct RouteRule {
@@ -204,7 +206,6 @@ struct RouteRule {
     // Whether a sigmoid rule's bias joins the logit rather than the score in the pick, nemochonk Flash's router (Op::logit_bias_routing); the weights are the scores either way.
     bool logit_bias = false;
     // The score a biased rule ranks by for one router product, before its bias; softmax ranks as the product itself.
-    static float sigmoid_of(float x) { return 1.0f / (1.0f + std::exp(-x)); }
     static float sqrt_softplus_of(float x) { return std::sqrt(x > 20.0f ? x : std::log1p(std::exp(x))); }
     static float product_of(float x) { return x; }
     float (*ranks_by() const)(float) { return score == Score::softmax || logit_bias ? product_of : score == Score::sigmoid ? sigmoid_of : sqrt_softplus_of; }
@@ -2170,8 +2171,17 @@ public:
 
     // Gated mixes over width floats a row, out = (1 - tanh(f)) * h + tanh(g) * m (MixForm::tanh) or m + sigmoid(f) * (h - m) without g (MixForm::sigmoid_lerp), out, h and m their own stride apart, f and g packed, out maybe h or m.
     // With a norm, an item's out is then rms_norm_rows of itself as that call in place gives it; no item's out meets another item's operands.
-    virtual void tanh_gate_mix(std::initializer_list<GateMixItem> /*items*/, size_t /*rows*/, size_t /*width*/, size_t /*out_stride*/, size_t /*h_stride*/, size_t /*m_stride*/,
-                               RowRuns /*runs*/ = {}, float /*eps*/ = 0.0f) {
+    virtual void tanh_gate_mix(std::initializer_list<GateMixItem> items, size_t rows, size_t width, size_t out_stride, size_t h_stride, size_t m_stride, RowRuns runs = {},
+                               float eps = 0.0f) {
+        if (!width || out_stride < width || h_stride < width || m_stride < width) throw std::runtime_error("backend: invalid gate mix dimensions");
+        if (!rows) return;
+        gate_downs(items, rows, width, eps, runs);
+        gate_products(items, rows, runs);
+        for (const GateMixItem& it : items) gate_mix(it.out, it.h, it.m, it.f, it.g, rows, width, out_stride, h_stride, m_stride, it.form, runs, it.norm, eps);
+    }
+    // One item's mix of tanh_gate_mix, its products formed, and then its norm.
+    virtual void gate_mix(Slice /*out*/, CSlice /*h*/, CSlice /*m*/, CSlice /*f*/, CSlice /*g*/, size_t /*rows*/, size_t /*width*/, size_t /*out_stride*/, size_t /*h_stride*/,
+                          size_t /*m_stride*/, MixForm /*form*/, RowRuns /*runs*/, CSlice /*norm*/, float /*eps*/) {
         lacks(Op::tanh_gate_mix);
     }
     // The forget and gain products of tanh_gate_mix's items that name them, one matmul_group call for up to two items, before any mix.
@@ -2565,9 +2575,13 @@ protected:
         }
     }
     // depthwise_conv's one implementation: its n items in order, and what it took beyond them (ConvDone).
-    virtual ConvDone depthwise_conv_items(const ConvRows* /*items*/, size_t /*n*/, size_t /*layer*/, const StateView* /*views*/, size_t /*n_views*/, const ConvKv* /*kv*/) {
-        lacks(Op::depthwise_conv);
+    virtual ConvDone depthwise_conv_items(const ConvRows* items, size_t n, size_t layer, const StateView* views, size_t n_views, const ConvKv* /*kv*/) {
+        conv_products(items, n, check_state_views(views, n_views, layer));
+        for (size_t i = 0; i < n; ++i) conv_one(items[i].out, items[i].x, items[i].conv, layer, views, n_views);
+        return ConvDone::none;
     }
+    // One item of depthwise_conv_items, its product formed.
+    virtual void conv_one(Slice /*out*/, CSlice /*x*/, const DepthwiseConv& /*conv*/, size_t /*layer*/, const StateView* /*views*/, size_t /*n_views*/) { lacks(Op::depthwise_conv); }
     // depthwise_conv with a mix after it, both run by the device where it returns true; false leaves them to the two calls.
     virtual bool depthwise_conv_mix(const ConvRows* /*items*/, size_t /*n*/, size_t /*layer*/, const StateView* /*views*/, size_t /*n_views*/, const RowMix& /*then*/) {
         return false;

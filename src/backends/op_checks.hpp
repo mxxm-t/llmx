@@ -11,7 +11,7 @@
 #include "backends/backend.hpp"
 
 // What an op's contract asks of a call, one function an op, which every backend runs before it records or computes anything (docs/src/backends-op_checks.md).
-// Each returns the floats the op writes, 0 where the call has nothing to do, and refuses in the words of the backend that calls it.
+// Each returns the floats the op writes, 0 where the call has nothing to do, unless its comment names another answer, and refuses in the words of the backend that calls it.
 namespace backend::op_checks {
 
 // A backend's words where the backends' differ, joined only when a call is refused.
@@ -317,6 +317,41 @@ inline size_t matmul_at_ids(const Refusals& r, CSlice out, CSlice x, CSlice w, s
     const size_t picks = size_mul(groups, k), n = size_mul(picks, k);
     held(r, "grouped row dot", {{out, n}, {x, size_mul(size_mul(groups, per), width)}, {w, reach(groups, w_stride, width)}, {ids, picks}});
     if (add.buffer) held(r, "grouped row dot", {{add, reach(groups, add_stride, nrows)}});
+    return n;
+}
+
+// Whether a convolution is the tail subset the device kernels take: SiLU, a given residual, packed rows and out apart from x.
+// Refuses a call of that subset without its residual, weights or dimensions.
+inline bool tail_conv(const Refusals& r, CSlice out, CSlice x, const DepthwiseConv& a) {
+    if (a.history != ConvHistory::tail || a.act != ConvAct::silu || a.residual_from != ConvResidual::given || a.divisor != 1.0f || a.dyn.buffer || a.out_stride || a.accumulate ||
+        same_place(out, x))
+        return false;
+    if (!a.residual.buffer || !a.w.buffer) throw std::runtime_error("backend: depthwise_conv without its residual or weights");
+    if (!a.channels || !a.taps || !a.dilation) throw refusal(r.prefix, "invalid dilated conv dimensions");
+    return true;
+}
+
+// The floats of sparse_attention_sink's operands, 0 for a term the call leaves out, and its tail rows; all 0 where the call has no rows.
+struct SparseFloats {
+    size_t out = 0, kv = 0, ids = 0, entries = 0, bias = 0, gate = 0, tail = 0, tail_rows = 0;
+};
+
+// The rows a row of sparse_attention_sink may name in the device kernels.
+inline constexpr size_t kSparseRowsMost = 1024;
+
+// `most` is the rows a row may name, which the CPU leaves open.
+inline SparseFloats sparse_attention_sink(const Refusals& r, size_t rows, size_t heads, size_t dim, size_t kv_rows, size_t k, float scale, size_t n_views, CSlice entry_ids, size_t entry_k,
+                                          ModelFormat kv_format, const Backend::SinkTerms& terms, size_t most = kSparseRowsMost) {
+    if (!heads || !dim || !std::isfinite(scale)) throw refusal(r.prefix, "invalid sparse attention dimensions or scale");
+    if (!n_views && (entry_k || entry_ids.buffer)) throw refusal(r.prefix, "sparse attention entries without views");
+    if (size_add(k, entry_k) > most) throw refusal(r.prefix, "sparse attention names at most " + std::to_string(most) + " rows a row");
+    if (!rows) return {};
+    if (terms.tail_rows && !terms.tail.buffer) throw refusal(r.prefix, "sparse attention tail rows without their buffer");
+    if (terms.gate_form != Backend::GateForm::identity && !terms.gate.buffer) throw refusal(r.prefix, "sparse attention gate form without its gate");
+    SparseFloats n;
+    n.out = size_mul(rows, size_mul(heads, dim)), n.kv = size_mul(kv_rows, format_words(kv_format, dim)), n.ids = size_mul(rows, k);
+    n.entries = entry_ids.buffer ? size_mul(rows, entry_k) : 0, n.bias = terms.place_bias.buffer ? size_mul(heads, k) : 0, n.gate = terms.gate.buffer ? size_mul(rows, heads) : 0;
+    n.tail_rows = terms.tail.buffer ? terms.tail_rows : 0, n.tail = size_mul(n.tail_rows, dim);
     return n;
 }
 

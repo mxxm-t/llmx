@@ -208,7 +208,7 @@ public:
         KernelPaths p;
         tables([&](gpu_plan::Op op, const auto& rows) {
             for (uint8_t i = 0; i < std::size(rows); ++i) {
-                const std::string id = std::string(gpu_plan::kOpNames[(size_t)op]) + ":" + std::to_string(i);
+                const std::string id = gpu_plan::rule_name((size_t)op, i);
                 if (!generic_) p.live.push_back(id);
                 if (size_t& n = took_[(size_t)op][i]) p.took[id] = n, n = 0;
                 if (size_t& n = row_launches_[(size_t)op][i]) p.launches[id + " " + kernel_name(row_at(op, i)->need_kernels[0])] = n, n = 0;
@@ -1848,7 +1848,6 @@ public:
 
     // The transcendental steps of the elementwise ops, each computed here only, with std::exp per element, since a vectorized approximation would shift the logits (docs/src/backends-cpu.md).
     static float silu_of(float x) { return x / (1.0f + std::exp(-x)); }
-    static float sigmoid_of(float x) { return 1.0f / (1.0f + std::exp(-x)); }
     // x under a sigmoid gate, a NaN x passing through as it is: the sigmoid of a NaN gate flips its sign, and which NaN a product of two keeps is the compiler's operand order.
     static float sigmoid_gate(float x, float g) { return std::isnan(x) ? x : x * sigmoid_of(g); }
     // GELU in double, rounded once: x times the normal CDF through erf, or its tanh approximation.
@@ -2142,15 +2141,9 @@ public:
     void sparse_attention_sink(Slice out_s, CSlice q_s, CSlice kv_s, CSlice ids_s, CSlice sink_s, size_t rows, size_t heads, size_t dim,
                                size_t kv_rows, size_t k, float scale, size_t layer, const KVView* views, size_t n_views, CSlice entry_ids_s,
                                size_t entry_k, ModelFormat kv_format, ModelFormat entry_format, const SinkTerms& terms = {}) override {
-        if (!heads || !dim || !std::isfinite(scale)) throw std::runtime_error("backend: invalid sparse attention dimensions or scale");
-        if (!n_views && (entry_k || entry_ids_s.buffer)) throw std::runtime_error("backend: sparse attention entries without views");
-        if (!rows) return;
-        const size_t kv_words = format_words(kv_format, dim), entry_words = format_words(entry_format, dim);
-        const size_t qn = size_mul(rows, size_mul(heads, dim)), kvn = size_mul(kv_rows, kv_words), idn = size_mul(rows, k);
-        const size_t en = entry_ids_s.buffer ? size_mul(rows, entry_k) : 0, bn = terms.place_bias.buffer ? size_mul(heads, k) : 0;
-        const size_t gn = terms.gate.buffer ? size_mul(rows, heads) : 0, tail_rows = terms.tail.buffer ? terms.tail_rows : 0, tn = size_mul(tail_rows, dim);
-        if (terms.tail_rows && !terms.tail.buffer) throw std::runtime_error("backend: sparse attention tail rows without their buffer");
-        if (terms.gate_form != GateForm::identity && !terms.gate.buffer) throw std::runtime_error("backend: sparse attention gate form without its gate");
+        const op_checks::SparseFloats nf = op_checks::sparse_attention_sink(kRefusals, rows, heads, dim, kv_rows, k, scale, n_views, entry_ids_s, entry_k, kv_format, terms, SIZE_MAX);
+        if (!nf.out) return;
+        const size_t kv_words = format_words(kv_format, dim), entry_words = format_words(entry_format, dim), qn = nf.out, kvn = nf.kv, idn = nf.ids, en = nf.entries, bn = nf.bias, gn = nf.gate, tn = nf.tail, tail_rows = nf.tail_rows;
         validate_float_slice(out_s, qn);
         validate_float_slice(q_s, qn);
         validate_float_slice(kv_s, kvn);
@@ -2711,16 +2704,8 @@ public:
         });
     }
 
-    void tanh_gate_mix(std::initializer_list<GateMixItem> items, size_t rows, size_t width, size_t out_stride, size_t h_stride, size_t m_stride, RowRuns runs = {},
-                       float eps = 0.0f) override {
-        if (!width || out_stride < width || h_stride < width || m_stride < width) throw std::runtime_error("backend: invalid gate mix dimensions");
-        if (!rows) return;
-        gate_downs(items, rows, width, eps, runs);
-        gate_products(items, rows, runs);
-        for (const GateMixItem& it : items) gate_mix(it.out, it.h, it.m, it.f, it.g, rows, width, out_stride, h_stride, m_stride, it.form, runs, it.norm, eps);
-    }
     void gate_mix(Slice out_s, CSlice h_s, CSlice m_s, CSlice f_s, CSlice g_s, size_t rows, size_t width, size_t out_stride, size_t h_stride, size_t m_stride, MixForm form,
-                  RowRuns runs, CSlice norm, float eps) {
+                  RowRuns runs, CSlice norm, float eps) override {
         const bool lerp = form == MixForm::sigmoid_lerp;
         const auto strided = [&](size_t stride) { return size_mul(size_add(size_mul(rows - 1, stride), width), sizeof(float)); };
         const size_t packed = size_mul(size_mul(rows, width), sizeof(float));
@@ -2756,14 +2741,9 @@ public:
         });
     }
 
-    ConvDone depthwise_conv_items(const ConvRows* items, size_t n, size_t layer, const StateView* views, size_t n_views, const ConvKv*) override {
-        conv_products(items, n, check_state_views(views, n_views, layer));
-        for (size_t i = 0; i < n; ++i) conv_one(items[i].out, items[i].x, items[i].conv, layer, views, n_views);
-        return ConvDone::none;
-    }
     // One task per view and block of channels: a ring carried to dst, the (taps - 1) * dilation history rows loaded into a local window before any write, then the rows in order, so out may be x.
     // A tap's product order is the oldest tap first and an fma toward the current one, zero samples included.
-    void conv_one(Slice out_s, CSlice x_s, const DepthwiseConv& a, size_t layer, const StateView* views, size_t n_views) {
+    void conv_one(Slice out_s, CSlice x_s, const DepthwiseConv& a, size_t layer, const StateView* views, size_t n_views) override {
         const size_t C = a.channels, T = a.taps;
         const bool dynamic = a.dyn.buffer != nullptr, ring = a.history == ConvHistory::ring, given = a.residual_from == ConvResidual::given;
         if (!C || !T || !a.dilation || !(a.divisor > 0.0f) || !std::isfinite(a.divisor) || given != (a.residual.buffer != nullptr) ||
@@ -3269,7 +3249,7 @@ public:
             std::vector<char> taken(n_expert, 0);
             bool finite = true;
             for (size_t e = 0; e < n_expert; ++e) {
-                s[e] = sigmoid ? RouteRule::sigmoid_of(x[e]) : RouteRule::sqrt_softplus_of(x[e]);
+                s[e] = sigmoid ? sigmoid_of(x[e]) : RouteRule::sqrt_softplus_of(x[e]);
                 b[e] = bias ? (rule.logit_bias ? x[e] : s[e]) + bias[e] : s[e];
                 finite = finite && std::isfinite(b[e]);
             }

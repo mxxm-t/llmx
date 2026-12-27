@@ -56,13 +56,29 @@ inline std::vector<uint32_t> queue_candidates(const std::vector<VkQueueFamilyPro
 
 // The rule, with cells[base] today's pair: another cell is eligible only if its one-pipeline ratio is at most 1 + margin and its mixed ratio at most 1 - margin.
 // The eligible cell with the smallest mixed ratio is chosen; with none eligible today's pair stays, so a near tie chooses alike on every start and on identical cards.
-inline size_t choose_queue_plan(const std::vector<QueueCell>& cells, size_t base, double margin = kQueueMargin) {
+inline size_t choose_queue_plan(const std::vector<QueueCell>& cells, size_t base) {
     size_t best = base;
     for (size_t i = 0; i < cells.size(); ++i) {
-        if (i == base || !(cells[i].one <= 1.0 + margin) || !(cells[i].mixed <= 1.0 - margin)) continue;
+        if (i == base || !(cells[i].one <= 1.0 + kQueueMargin) || !(cells[i].mixed <= 1.0 - kQueueMargin)) continue;
         if (best == base || cells[i].mixed < cells[best].mixed) best = i;
     }
     return best;
+}
+
+// The queue's call for one command buffer, which signals `timeline` at `value` as it ends.
+inline VkResult submit_signal(const Fn& fn, VkQueue queue, VkCommandBuffer cmd, VkSemaphore timeline, uint64_t value) {
+    VkTimelineSemaphoreSubmitInfo tsi{};
+    tsi.sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO;
+    tsi.signalSemaphoreValueCount = 1;
+    tsi.pSignalSemaphoreValues = &value;
+    VkSubmitInfo si{};
+    si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    si.pNext = &tsi;
+    si.commandBufferCount = 1;
+    si.pCommandBuffers = &cmd;
+    si.signalSemaphoreCount = 1;
+    si.pSignalSemaphores = &timeline;
+    return fn.vkQueueSubmit(queue, 1, &si, VK_NULL_HANDLE);
 }
 
 // The queue plan's probe (docs/VULKAN.md, Queue plan): a throwaway device with one queue of each candidate family times dependent chains of tiny dispatches under each cell's barrier.
@@ -352,19 +368,8 @@ private:
         if (timestamps_) fn_.vkCmdWriteTimestamp(c, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, f.queries, 1);
         check(fn_.vkEndCommandBuffer(c), "vkEndCommandBuffer");
         const uint64_t value = ++value_;
-        VkTimelineSemaphoreSubmitInfo tsi{};
-        tsi.sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO;
-        tsi.signalSemaphoreValueCount = 1;
-        tsi.pSignalSemaphoreValues = &value;
-        VkSubmitInfo si{};
-        si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-        si.pNext = &tsi;
-        si.commandBufferCount = 1;
-        si.pCommandBuffers = &c;
-        si.signalSemaphoreCount = 1;
-        si.pSignalSemaphores = &done_;
         const auto start = std::chrono::steady_clock::now();
-        check(fn_.vkQueueSubmit(f.queue, 1, &si, VK_NULL_HANDLE), "vkQueueSubmit");
+        check(submit_signal(fn_, f.queue, c, done_, value), "vkQueueSubmit");
         VkSemaphoreWaitInfo wi{};
         wi.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO;
         wi.semaphoreCount = 1;

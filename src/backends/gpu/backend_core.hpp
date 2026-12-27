@@ -2201,7 +2201,7 @@ public:
         if (t.q) keep_twin({g[0].dst, size_mul(n, packed), t.int8, t.map, t.slot, t.s != nullptr, true});
     }
     void gate_mix(Slice out, CSlice h, CSlice m, CSlice f, CSlice g, size_t rows, size_t width, size_t out_stride, size_t h_stride, size_t m_stride, MixForm form, RowRuns runs,
-                  CSlice norm, float eps) {
+                  CSlice norm, float eps) override {
         const auto strided = [&](size_t stride) { return size_add(size_mul(rows - 1, stride), width); };
         const int lerp = form == MixForm::sigmoid_lerp;
         float* o = f32(out);
@@ -3399,19 +3399,15 @@ public:
         launch(kSignedSqrtGate, (unsigned)blocks, 1, args);
     }
     // The depthwise conv's tail, SiLU and given-residual subset: a thread a channel of a chunk of a view, chunks at least the history long so only a view's first chunk reads or leaves its carried rows (kernels/f32.gpu).
-    void conv_one(Slice out, CSlice x, const DepthwiseConv& a, size_t layer, const StateView* views, size_t n_views) {
+    void conv_one(Slice out, CSlice x, const DepthwiseConv& a, size_t layer, const StateView* views, size_t n_views) override {
         if (a.history == ConvHistory::ring) {
             const ConvRows one{out, x, a};
             conv_ring(&one, 1, layer, views, n_views, false);
             return;
         }
-        if (a.history != ConvHistory::tail || a.act != ConvAct::silu || a.residual_from != ConvResidual::given || a.divisor != 1.0f || a.dyn.buffer || a.out_stride || a.accumulate ||
-            (out.buffer == x.buffer && out.offset == x.offset))
-            lacks(Op::depthwise_conv_ring);
-        if (!a.residual.buffer || !a.w.buffer) throw std::runtime_error("backend: depthwise_conv without its residual or weights");
+        if (!op_checks::tail_conv(refusals(), out, x, a)) lacks(Op::depthwise_conv_ring);
         const CSlice residual = a.residual, w = a.w;
         const size_t channels = a.channels, taps = a.taps, dilation = a.dilation;
-        if (!channels || !taps || !dilation) throw std::runtime_error(Api::prefix + "invalid dilated conv dimensions");
         const size_t rows = check_state_views(views, n_views, layer);
         if (!rows) return;
         std::vector<unsigned> tab = state_table(views, n_views);
@@ -4029,16 +4025,9 @@ public:
     void sparse_attention_sink(Slice out, CSlice q, CSlice kv, CSlice ids, CSlice sink, size_t rows, size_t heads, size_t dim, size_t kv_rows, size_t k, float scale,
                                size_t layer, const KVView* views, size_t n_views, CSlice entry_ids, size_t entry_k, ModelFormat kv_format,
                                ModelFormat entry_format, const SinkTerms& terms = {}) override {
-        if (!heads || !dim || !std::isfinite(scale)) throw std::runtime_error(Api::prefix + "invalid sparse attention dimensions or scale");
-        if (!n_views && (entry_k || entry_ids.buffer)) throw std::runtime_error(Api::prefix + "sparse attention entries without views");
-        if (size_add(k, entry_k) > 1024) throw std::runtime_error(Api::prefix + "sparse attention names at most 1024 rows a row");
-        if (!rows) return;
-        const size_t kw = format_words(kv_format, dim), ew = format_words(entry_format, dim);
-        const size_t qn = size_mul(rows, size_mul(heads, dim)), kvn = size_mul(kv_rows, kw), idn = size_mul(rows, k), en = entry_ids.buffer ? size_mul(rows, entry_k) : 0;
-        const size_t bn = terms.place_bias.buffer ? size_mul(heads, k) : 0, gn = terms.gate.buffer ? size_mul(rows, heads) : 0;
-        const size_t tail_rows = terms.tail.buffer ? terms.tail_rows : 0, tn = size_mul(tail_rows, dim);
-        if (terms.tail_rows && !terms.tail.buffer) throw std::runtime_error(Api::prefix + "sparse attention tail rows without their buffer");
-        if (terms.gate_form != GateForm::identity && !terms.gate.buffer) throw std::runtime_error(Api::prefix + "sparse attention gate form without its gate");
+        const op_checks::SparseFloats nf = op_checks::sparse_attention_sink(refusals(), rows, heads, dim, kv_rows, k, scale, n_views, entry_ids, entry_k, kv_format, terms);
+        if (!nf.out) return;
+        const size_t kw = format_words(kv_format, dim), ew = format_words(entry_format, dim), qn = nf.out, kvn = nf.kv, idn = nf.ids, en = nf.entries, bn = nf.bias, gn = nf.gate, tn = nf.tail, tail_rows = nf.tail_rows;
         if (size_add(kv_rows, tail_rows) >= UINT32_MAX) throw std::runtime_error(Api::prefix + "sparse attention names more rows than U32 ids hold");
         for (const auto& [s, count] : {std::pair<CSlice, size_t>{out, qn}, {q, qn}, {kv, kvn}, {sink, heads}}) floats(s, count);
         if (!terms.host_ids) floats(ids, idn);
@@ -6139,17 +6128,12 @@ public:
     // The kernel plan's record since the last reading (Backend::take_kernel_paths): the live rows, each row's calls and its launches by kernel ("hyper_mix:1 llmx_hc_mix_q8c"), each kind of fallback ("hc_resident") and land()'s calls by outcome.
     backend::KernelPaths take_kernel_paths() override {
         backend::KernelPaths p;
-        const auto rule = [](size_t op, size_t i) { return std::string(gpu_plan::kOpNames[op]) + ":" + std::to_string(i); };
-        for (size_t op = 0; op < (size_t)gpu_plan::Op::kOps; ++op)
-            for (size_t i = 0; i < gpu_plan::kRuleRows; ++i) {
-                if (live_[op] >> i & 1) p.live.push_back(rule(op, i));
-                if (ruled_[op][i]) p.took[rule(op, i)] = ruled_[op][i], ruled_[op][i] = 0;
-            }
+        gpu_plan::record_rows(p, live_, ruled_);
         for (size_t id = 0; id < std::size(row_launches_); ++id)
             for (size_t at = 0; at <= gpu_plan::kLaunchSlots; ++at) {
                 if (!row_launches_[id][at]) continue;
                 const gpu_plan::Row& r = *rule_row(id);
-                p.launches[rule(id / gpu_plan::kRuleRows, id % gpu_plan::kRuleRows) + " " + kKernelRows[(at < gpu_plan::kLaunchSlots ? r.need_kernels[at] : r.built) - 1].name] = row_launches_[id][at];
+                p.launches[gpu_plan::rule_name(id / gpu_plan::kRuleRows, id % gpu_plan::kRuleRows) + " " + kKernelRows[(at < gpu_plan::kLaunchSlots ? r.need_kernels[at] : r.built) - 1].name] = row_launches_[id][at];
                 row_launches_[id][at] = 0;
             }
         for (size_t f = 0; f < std::size(fell_); ++f)

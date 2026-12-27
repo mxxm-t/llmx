@@ -544,16 +544,9 @@ inline VulkanBackend::PooledPlane VulkanBackend::pooled_plane(size_t layer, cons
 inline void VulkanBackend::sparse_attention_sink(Slice out, CSlice q, CSlice kv, CSlice ids, CSlice sink, size_t rows, size_t heads, size_t dim, size_t kv_rows,
                                                  size_t k, float scale, size_t layer, const KVView* views, size_t n_views, CSlice entry_ids, size_t entry_k,
                                                  ModelFormat kv_format, ModelFormat entry_format, const SinkTerms& terms) {
-    if (terms.gate_form != GateForm::identity && !terms.gate.buffer) throw std::runtime_error("vulkan: sparse attention gate form without its gate");
-    if (!heads || !dim || !std::isfinite(scale)) throw std::runtime_error("vulkan: invalid sparse attention dimensions or scale");
-    if (!n_views && (entry_k || entry_ids.buffer)) throw std::runtime_error("vulkan: sparse attention entries without views");
-    if (size_add(k, entry_k) > 1024) throw std::runtime_error("vulkan: sparse attention names at most 1024 rows a row");
-    if (terms.tail_rows && !terms.tail.buffer) throw std::runtime_error("vulkan: sparse attention tail rows without their buffer");
-    if (!rows) return;
-    const size_t kw = format_words(kv_format, dim), ew = format_words(entry_format, dim);
-    const size_t qn = size_mul(rows, size_mul(heads, dim)), kvn = size_mul(kv_rows, kw), idn = size_mul(rows, k), en = entry_ids.buffer ? size_mul(rows, entry_k) : 0;
-    const size_t bn = terms.place_bias.buffer ? size_mul(heads, k) : 0, gn = terms.gate.buffer ? size_mul(rows, heads) : 0;
-    const size_t tail_rows = terms.tail.buffer ? terms.tail_rows : 0, tn = size_mul(tail_rows, dim);
+    const op_checks::SparseFloats nf = op_checks::sparse_attention_sink(kRefusals, rows, heads, dim, kv_rows, k, scale, n_views, entry_ids, entry_k, kv_format, terms);
+    if (!nf.out) return;
+    const size_t kw = format_words(kv_format, dim), ew = format_words(entry_format, dim), qn = nf.out, kvn = nf.kv, idn = nf.ids, en = nf.entries, bn = nf.bias, gn = nf.gate, tn = nf.tail, tail_rows = nf.tail_rows;
     // A kept tail row's first word carries the top bit (shaders/sparse_softmax.comp), so with a tail both sources stay below 2^31 words.
     if (tn && (kvn >> 31 || tn >> 31 || kv_rows + tail_rows > UINT32_MAX)) throw std::runtime_error("vulkan: sparse attention tail past 31-bit word offsets");
     if (floats_from(out) < qn || floats_from(q) < qn || floats_from(kv) < kvn || (!terms.host_ids && floats_from(ids) < idn) || floats_from(sink) < heads || (en && floats_from(entry_ids) < en) ||

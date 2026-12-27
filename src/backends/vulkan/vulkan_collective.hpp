@@ -20,6 +20,7 @@
 #endif
 #include "backends/vulkan/vulkan_buffer.hpp"
 #include "backends/vulkan/vulkan_device.hpp"
+#include "backends/vulkan/vulkan_queue.hpp"
 #include "core/host_memory.hpp"
 #include "core/job_threads.hpp"
 #include "core/notes.hpp"
@@ -586,19 +587,8 @@ private:
     void submit_receivers(uint64_t value) {
         for (size_t t = 0; !inline_ && t < members_.size(); ++t) {
             const Device& d = *members_[t]->device();
-            VkTimelineSemaphoreSubmitInfo tsi{};
-            tsi.sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO;
-            tsi.signalSemaphoreValueCount = 1;
-            tsi.pSignalSemaphoreValues = &value;
-            VkSubmitInfo si{};
-            si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-            si.pNext = &tsi;
-            si.commandBufferCount = 1;
-            si.pCommandBuffers = &rcmds_[t][value % kReceivers];
-            si.signalSemaphoreCount = 1;
-            si.pSignalSemaphores = &rtimeline_[t];
             if (queue_probe_) check(queue_probe_(*members_[t], true), "vkQueueSubmit (receivers)");
-            check(d.fn.vkQueueSubmit(d.receive_queue, 1, &si, VK_NULL_HANDLE), "vkQueueSubmit (receivers)");
+            check(submit_signal(d.fn, d.receive_queue, rcmds_[t][value % kReceivers], rtimeline_[t], value), "vkQueueSubmit (receivers)");
             rsent_[t] = value;
         }
     }

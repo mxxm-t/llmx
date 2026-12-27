@@ -1070,21 +1070,10 @@ public:
             mb.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
             dev_->fn.vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
             check(dev_->fn.vkEndCommandBuffer(cmd), "vkEndCommandBuffer");
-            VkTimelineSemaphoreSubmitInfo tsi{};
-            tsi.sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO;
-            tsi.signalSemaphoreValueCount = 1;
-            tsi.pSignalSemaphoreValues = &value;
-            VkSubmitInfo si{};
-            si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-            si.pNext = &tsi;
-            si.commandBufferCount = 1;
-            si.pCommandBuffers = &cmd;
-            si.signalSemaphoreCount = 1;
-            si.pSignalSemaphores = &hold_.timeline;
             hold_.queued[i] = 0;
             // Taken before the call, which can return long after the hold began to spin on a busy host.
             hold_.queued_at = std::chrono::steady_clock::now();
-            check(dev_->fn.vkQueueSubmit(dev_->queue, 1, &si, VK_NULL_HANDLE), "vkQueueSubmit");
+            check(submit_signal(dev_->fn, dev_->queue, cmd, hold_.timeline, value), "vkQueueSubmit");
             hold_.queued[i] = value;
         };
         if (submitter_) submitter_->run({queue_hold, [] {}});
@@ -1357,17 +1346,13 @@ public:
     // The kernel plan's record since the last reading (Backend::take_kernel_paths): the live rows, the calls each row took, each row's launches by build ("select_kv:0 kv_index_select_wide") and the held steps' fallbacks.
     KernelPaths take_kernel_paths() override {
         KernelPaths p;
-        const auto rule = [](size_t op, size_t i) { return std::string(gpu_plan::kOpNames[op]) + ":" + std::to_string(i); };
-        for (size_t op = 0; op < (size_t)gpu_plan::Op::kOps; ++op)
-            for (size_t i = 0; i < gpu_plan::kRuleRows; ++i) {
-                if (live_[op] >> i & 1) p.live.push_back(rule(op, i));
-                if (ruled_[op][i]) p.took[rule(op, i)] = ruled_[op][i], ruled_[op][i] = 0;
-                for (size_t at = 0; at < gpu_plan::kLaunchSlots; ++at)
-                    if (size_t& n = row_launches_[op * gpu_plan::kRuleRows + i][at]) {
-                        p.launches[rule(op, i) + " " + build_name(rule_row(op * gpu_plan::kRuleRows + i)->need_kernels[at] - 1)] = n;
-                        n = 0;
-                    }
-            }
+        gpu_plan::record_rows(p, live_, ruled_);
+        for (size_t id = 0; id < std::size(row_launches_); ++id)
+            for (size_t at = 0; at < gpu_plan::kLaunchSlots; ++at)
+                if (size_t& n = row_launches_[id][at]) {
+                    p.launches[gpu_plan::rule_name(id / gpu_plan::kRuleRows, id % gpu_plan::kRuleRows) + " " + build_name(rule_row(id)->need_kernels[at] - 1)] = n;
+                    n = 0;
+                }
         for (size_t f = 0; f < std::size(step_fell_); ++f)
             if (step_fell_[f]) p.fallbacks[kStepFallNames[f]] = step_fell_[f], step_fell_[f] = 0;
         return p;
@@ -1443,16 +1428,8 @@ public:
             }
     }
 
-    void tanh_gate_mix(std::initializer_list<GateMixItem> items, size_t rows, size_t width, size_t out_stride, size_t h_stride, size_t m_stride, RowRuns runs = {},
-                       float eps = 0.0f) override {
-        if (!width || out_stride < width || h_stride < width || m_stride < width) throw std::runtime_error("backend: invalid gate mix dimensions");
-        if (!rows) return;
-        gate_downs(items, rows, width, eps, runs);
-        gate_products(items, rows, runs);
-        for (const GateMixItem& it : items) gate_mix(it.out, it.h, it.m, it.f, it.g, rows, width, out_stride, h_stride, m_stride, it.form, runs, it.norm, eps);
-    }
     void gate_mix(Slice out, CSlice h, CSlice m, CSlice f, CSlice g, size_t rows, size_t width, size_t out_stride, size_t h_stride, size_t m_stride, MixForm form, RowRuns runs,
-                  CSlice norm, float eps) {
+                  CSlice norm, float eps) override {
         const bool lerp = form == MixForm::sigmoid_lerp;
         const auto strided = [&](size_t stride) { return size_add(size_mul(rows - 1, stride), width); };
         const size_t packed = size_mul(rows, width);
@@ -2006,21 +1983,12 @@ public:
         output_gate(out, heads, D, gate);
     }
 
-    ConvDone depthwise_conv_items(const ConvRows* items, size_t n, size_t layer, const StateView* views, size_t n_views, const ConvKv*) override {
-        conv_products(items, n, check_state_views(views, n_views, layer));
-        for (size_t i = 0; i < n; ++i) conv_one(items[i].out, items[i].x, items[i].conv, layer, views, n_views);
-        return ConvDone::none;
-    }
     // The depthwise conv's tail, SiLU and given-residual subset; its first chunk alone reads recurrent raw-row tails, all later chunks beginning past the full history window.
-    void conv_one(Slice out, CSlice x, const DepthwiseConv& a, size_t layer, const StateView* views, size_t n_views) {
+    void conv_one(Slice out, CSlice x, const DepthwiseConv& a, size_t layer, const StateView* views, size_t n_views) override {
         if (a.history == ConvHistory::ring) return depthwise_ring(out, x, a, layer, views, n_views);
-        if (a.history != ConvHistory::tail || a.act != ConvAct::silu || a.residual_from != ConvResidual::given || a.divisor != 1.0f || a.dyn.buffer || a.out_stride || a.accumulate ||
-            (out.buffer == x.buffer && out.offset == x.offset))
-            lacks(Op::depthwise_conv_ring);
-        if (!a.residual.buffer || !a.w.buffer) throw std::runtime_error("backend: depthwise_conv without its residual or weights");
+        if (!op_checks::tail_conv(kRefusals, out, x, a)) lacks(Op::depthwise_conv_ring);
         const CSlice residual = a.residual, w = a.w;
         const size_t channels = a.channels, taps = a.taps, dilation = a.dilation;
-        if (!channels || !taps || !dilation) throw std::runtime_error("vulkan: invalid dilated conv dimensions");
         const size_t rows = check_state_views(views, n_views, layer);
         if (!rows) return;
         StateTable t = state_table(views, n_views, layer);

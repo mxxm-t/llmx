@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
 
 #include "backends/gpu/kernels/shapes.h"
 
@@ -313,6 +314,18 @@ constexpr bool sound(const Row (&rows)[N]) {
     for (size_t i = 0; i < N; ++i)
         if (rows[i].own > kLaunchSlots || (rows[i].tier == Tier::bits) != (rows[i].budget == Budget::twin)) return false;
     return true;
+}
+
+// A row as a record names it, its op and its place in the op's table ("hyper_mix:1").
+inline std::string rule_name(size_t op, size_t row) { return std::string(kOpNames[op]) + ":" + std::to_string(row); }
+// The live rows and the calls each row took into a backend's record (backend::KernelPaths), the counts read back to 0.
+template <class Paths>
+void record_rows(Paths& p, const uint64_t (&live)[(size_t)Op::kOps], size_t (&took)[(size_t)Op::kOps][kRuleRows]) {
+    for (size_t op = 0; op < (size_t)Op::kOps; ++op)
+        for (size_t i = 0; i < kRuleRows; ++i) {
+            if (live[op] >> i & 1) p.live.push_back(rule_name(op, i));
+            if (took[op][i]) p.took[rule_name(op, i)] = took[op][i], took[op][i] = 0;
+        }
 }
 
 }  // namespace gpu_plan

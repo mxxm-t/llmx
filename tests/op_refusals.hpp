@@ -11,7 +11,7 @@
 
 namespace op_refusals {
 
-// Sends every call to `b` and returns how many it refused as asked, throwing on the first other answer.
+// Sends every call to `b` and returns how many it refused as asked, throwing on the first other answer; the calls of no rows that must return are not counted.
 // `words` are the backend's own, spelled by the test that calls it.
 inline size_t check(backend::Backend& b, const backend::op_checks::Refusals& words) {
     using backend::CSlice;
@@ -115,6 +115,31 @@ inline size_t check(backend::Backend& b, const backend::op_checks::Refusals& wor
     refused([&] { b.matmul_at_ids(o, p, q, 4, {}, 4, 8, r, 1, 2, 2, past, 8); }, outside("grouped row dot"));
     refused([&] { b.chain_pick(o, p, q, 1, 2, 0); }, prefix + "a chain over no candidates");
     refused([&] { b.chain_pick(o, past, q, 1, 2, 2); }, outside("chain pick"));
+
+    refused([&] { b.tanh_gate_mix({{o, p, q, r, r}}, 1, 0, 0, 0, 0); }, shared + "invalid gate mix dimensions");
+    refused([&] { b.tanh_gate_mix({{o, p, q, r, r}}, 2, 4, 4, 3, 4); }, shared + "invalid gate mix dimensions");
+    using Terms = backend::Backend::SinkTerms;
+    const auto sparse = [&](size_t heads, float scale, size_t entry_k, const Terms& terms, size_t k = 1, size_t n_rows = 1) {
+        const auto f32 = backend::ModelFormat::f32;
+        b.sparse_attention_sink(o, p, q, r, r, n_rows, heads, 4, 2, k, scale, 0, nullptr, 0, {}, entry_k, f32, f32, terms);
+    };
+    Terms tail{}, gate{};
+    tail.tail_rows = 1, gate.gate_form = backend::Backend::GateForm::tanh;
+    refused([&] { sparse(0, 1.0f, 0, {}); }, prefix + "invalid sparse attention dimensions or scale");
+    refused([&] { sparse(1, NAN, 0, {}); }, prefix + "invalid sparse attention dimensions or scale");
+    refused([&] { sparse(1, 1.0f, 1, {}); }, prefix + "sparse attention entries without views");
+    // The device kernels name at most 1024 rows a row; the CPU has no such limit and refuses the ids past their allocation.
+    refused([&] { sparse(1, 1.0f, 0, {}, 1025); }, prefix == "backend: " ? outside("sparse attention") : prefix + "sparse attention names at most 1024 rows a row");
+    refused([&] { sparse(1, 1.0f, 0, tail); }, prefix + "sparse attention tail rows without their buffer");
+    refused([&] { sparse(1, 1.0f, 0, gate); }, prefix + "sparse attention gate form without its gate");
+    // Without rows nothing reads the tail or the gate, so their missing buffers are no fault on any backend, while bad dimensions still are.
+    const auto returns = [](const std::function<void()>& call, const std::string& what) {
+        try { call(); } catch (const std::runtime_error& e) { throw std::runtime_error(what + " was refused: " + e.what()); }
+    };
+    returns([&] { sparse(1, 1.0f, 0, {}, 1, 0); }, "sparse attention of no rows");
+    returns([&] { sparse(1, 1.0f, 0, tail, 1, 0); }, "sparse attention of no rows with tail rows without their buffer");
+    returns([&] { sparse(1, 1.0f, 0, gate, 1, 0); }, "sparse attention of no rows with a gate form without its gate");
+    refused([&] { sparse(0, 1.0f, 0, {}, 1, 0); }, prefix + "invalid sparse attention dimensions or scale");
 
     // Runs that end before the call's rows are refused by the runs' own check on every backend.
     const auto runs_refused = [&](const std::function<void()>& call, const char* op) {

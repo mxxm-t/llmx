@@ -432,6 +432,9 @@ void check_refusals(Backend& device) {
         require(same_bits(read_floats(device, state->layer(0), state_before.size()), state_before),
                 name + " changed state before refusing");
     };
+    refuses("dilated conv accepted no residual", [&] { call({protected_output.get(), 0}, {xb.get(), 0}, {}, {wb.get(), 0}, taps, dilation, 0, &view, 1); });
+    refuses("dilated conv accepted no weights", [&] { call({protected_output.get(), 0}, {xb.get(), 0}, {rb.get(), 0}, {}, taps, dilation, 0, &view, 1); });
+    check_unchanged("missing-operand refusal");
     refuses("dilated conv accepted zero taps", [&] { call({protected_output.get(), 0}, {xb.get(), 0}, {rb.get(), 0}, {wb.get(), 0}, 0, dilation, 0, &view, 1); });
     check_unchanged("zero-tap refusal");
     refuses("dilated conv accepted zero dilation", [&] { call({protected_output.get(), 0}, {xb.get(), 0}, {rb.get(), 0}, {wb.get(), 0}, taps, 0, 0, &view, 1); });

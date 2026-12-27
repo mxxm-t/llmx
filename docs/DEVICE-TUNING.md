@@ -6142,7 +6142,42 @@ The same step at 1 to 39 rows, the last count the fused step takes at this shape
 | 32 | 758.1 | 721.8 | 1471.8 | 1376.2 |
 | 39 | 922.9 | 870.6 | 1802.2 | 1674.3 |
 
-- They win from 8 rows of 512 values and 16 rows of 256 on, and lose 5% at 2 rows of 512, so they need a row limit. Issue 2996 has that build, which is not in the tree.
+- They win from 8 rows of 512 values and 16 rows of 256 on, and lose 5% at 2 rows of 512, so they need a row limit.
+
+The same 32 down rows behind that row limit, step alone, against the build that stays (issue 2996, PR 3003, closed without landing; MEASURED 2026-12-27 and 2026-12-28, one MI50, f16, af5ce6fc06, 8 processes an arm over 8 places of the module, experts drawn freely, us, means):
+
+| Rows | ff 256, 16 rows | ff 256, limit | Change | ff 512, 16 rows | ff 512, limit | Change |
+|---|---|---|---|---|---|---|
+| 1 | 49.60 | 49.56 | same code | 74.36 | 74.45 | same code |
+| 2 | 71.62 | 71.33 | same code | 115.00 | 115.14 | same code |
+| 4 | 112.58 | 112.84 | same code | 201.16 | 201.21 | same code |
+| 8 | 213.19 | 213.10 | same code | 392.29 | 376.32 | -4.1% |
+| 12 | 301.44 | 301.54 | same code | 581.44 | 552.26 | -5.0% |
+| 16 | 391.54 | 388.50 | -0.8% | 742.74 | 718.16 | -3.3% |
+| 24 | 576.95 | 555.00 | -3.8% | 1100.20 | 1050.49 | -4.5% |
+| 32 | 766.60 | 731.51 | -4.6% | 1481.90 | 1385.08 | -6.5% |
+| 39 | 929.29 | 878.01 | -5.5% | 1815.14 | 1683.70 | -7.2% |
+
+- Where the rows share more experts, the new builds take 2.4 to 4.7% off the step.
+- **It does not land, by the rule written before the runs.** One of the 14 cells whose kernels have the same machine code in both programs, 256 values and 4 rows with experts shared between the rows, read +1.10% in the first run and +0.13% in the repeat; pooled that is +0.61%, 93.54 -> 94.11 us, over the limit of +0.5%.
+- **That reading is scatter, by all that was measured.** Over the same-code cells the change reads +0.11% with a standard error of 0.07 in these runs, and -0.00% with 0.04 in 48 pairs of processes over 24 places. The same program at the same place differs from itself by 0.3 to 1.0% (rms) and at most 2.2%. The cell that stopped it is not one of the 7 cells of those 48 pairs, whose experts are all drawn freely: it has 8 pairs, which scatter by 0.72% (sd) each.
+- **Not explained:** the repeat alone has a shift. Over its 14 same-code cells the change reads +0.24% with a standard error of 0.03, and the old program with its kernels one page up reads +0.39% with 0.05. The old program shows it too, so it is no loss of the change's code, and the errors taken over pairs of one session are too small.
+- The two new kernels move every other kernel of the module up one page. The place has a small part in a cell's time, 0.1 to 0.6% (sd, calculated from how a place repeats in both programs), of either sign: against the old program at the new addresses the change reads -0.01% with a standard error of 0.05. So a module of their own, which would keep the other kernels' addresses, repairs nothing the runs show.
+- **What is given up is small and was never timed in a model.** Without drafts, 1 to 8 users launch none of the new builds: 8 users in a layer split of two are two passes of 4 rows. With drafts a pass has several rows a user, so one user with 7 drafts has passes of 8 rows, which take the new build at 512 values; how often was not counted. The estimate for 16 users without drafts in a layer split is 1 to 2% of the reply rate, for 16 at tensor width 2 about 1% at most and for 24 to 32 there 2 to 3% (CALCULATED from the table with guessed pass times).
+- A later candidate starts with a count of the rows a pass holds in `serve`, with drafts and without, then a timing there at 16 to 32 users (issue 3551). It judges the same-code cells pooled, with the visits a difference under 1% needs (How many visits a kernel timing under 1% needs, above), since the largest of 14 single cells is over a limit of 0.5% by chance too often.
+
+Whether a step gains when its kernels never share their low 15 address bits, one row of h, step alone (MEASURED 2026-12-27, one MI50, af5ce6fc06, 12 processes an arm over 4 places, us, means):
+
+| Step | Kernels on the same low 15 bits in the product (calculated) | Product, 4 places | No overlap, 4 places | Gain | Standard error |
+|---|---|---|---|---|---|
+| Q8_0 int8, ff 256 | up and down | 50.15 | 49.82 | +0.66% | 0.25 |
+| Q4_K int8, ff 256 | up and down, route and up | 44.31 | 44.02 | +0.66% | 0.50 |
+| Q4_K f16, ff 256 | route and down | 49.95 | 49.72 | +0.47% | 0.60 |
+| Q8_0 f16, ff 512 | route and down | 74.47 | 74.12 | +0.47% | 0.39 |
+| Q8_0 f16, ff 256, the control | none | 49.73 | 49.39 | +0.67% | 0.62 |
+
+- The rule written before the run asked for 0.5% and three standard errors in one step, and no step has them, so the build places no step kernels.
+- The control, which has no overlap to lose, reads as high as the steps that have one, so what is left is not the overlap's.
 
 The whole model, Qwen4-35B-A3B Q8_0 through `serve` at f16 and tensor width 2 on two MI50s, 500-token prompts, 256-token replies, greedy (MEASURED 2026-12-26, four servers an arm in turn, medians, all users together, texts equal):
 

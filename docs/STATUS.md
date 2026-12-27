@@ -385,7 +385,7 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   `gpu-core` and `rocm-isa` pass on every ROCm target, and `backend-rocm`'s step tests pass on one MI50 and fail at the test commit for the missing launches alone.
   Qwen4-35B-A3B Q8_0 at f16 and tensor width 2 on two MI50s gives the base's logits byte for byte at c9dee5ea79: a 243-token prompt in batches and one token at a time, and 64 greedy tokens; a 48-token reply took both new kernels in all 1880 steps of each card.
   There `serve` replies to one user at 107.5 tok/s in place of 97.3, to 2, 4 and 8 users at 166.6, 267.0 and 350.4 in place of 147.7, 239.4 and 324.6, and after a 17458-token prompt at 100.7 in place of 90.9, with equal texts and prompts within 0.6% (measured, base 2a4ca6eb77, four servers an arm).
-- **Left:** a down block of 32 rows from 8 rows of 512 values on, which takes 3.2 to 7.1% off a step there but loses 5% at 2 rows, and one row loop for the walk builds, which changes their compiled code (issue 2996).
+- **Left:** nothing. The down block of 32 rows behind a row limit, which takes 3.3 to 7.2% off a step from 8 rows of 512 values on, is closed without landing by its frozen rule (issue 2996, docs/DEVICE-TUNING.md).
 - **Gotchas:** the half-block order of the int8 builds does not give the 16-bit rows' bits. A K-quant expert with a Q8_0 shared one, and h of 2560 values, stay refused at f16.
 
 ### The fused MoE step at f16 (2026-12-25, branch fused6/f16-step, PR 2570, issue 2443)

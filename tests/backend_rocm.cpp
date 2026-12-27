@@ -5307,7 +5307,7 @@ void expert_frames(Backend& g, int warm = 20, Backend* first = nullptr) {
                 for (size_t i = 0; i < shape.stacks; ++i) std::memcpy(to + shape.at[i], host[i].data() + e * stride[i], stride[i]);
         const BufferPtr view = g.wrap_host(t->data(), t->size());
         const BufferPtr sink = g.alloc(stride[0]);
-        // Windows HIP may refuse the registration, as the load allows (runtime.hpp, Model::home_stacks).
+        // Windows HIP may refuse the registration, as the load allows (expert_homes.hpp, Model::home_stacks).
         if (view) g.copy(*sink, 0, *view, size_t(t->holds(0, in[0]) - t->data()), stride[0]);
         return t;
     };

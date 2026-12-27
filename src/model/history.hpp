@@ -2030,4 +2030,40 @@ inline void Model::drop_media(Sequence& s, size_t length, const Defer* defer) no
     if (defer) try { free_slabs(std::move(rows), *defer); } catch (...) {}
 }
 
+// The rows a chain of drafts takes, and a drafted row's logits.
+
+inline size_t Model::draft_span(size_t k) const {
+    return plan_.draft_anchor && plan_.draft_causal && k < std::max<size_t>(plan_.draft_block, 1) ? k + plan_.draft_anchor : draft_calls(plan_, k) * draft_call_rows(plan_);
+}
+
+inline size_t Model::draft_fit(size_t k, size_t left) const {
+    while (k && draft_span(k) > left) --k;
+    return k;
+}
+
+inline void Model::draft(Sequence& s, uint32_t last, size_t k, std::vector<uint32_t>& out) {
+    DraftAsk a{&s, last, k, &out};
+    draft(&a, 1);
+}
+
+inline const float* Model::draft_logits(size_t i, size_t r) const {
+    if (draft_logits_.empty() || r >= draft_order_.size() || i >= draft_k_[r]) throw std::out_of_range("inference: no such draft row");
+    const size_t row = i * draft_width_ + draft_order_[r];
+    if (draft_read_ == row) return draft_row_.data();
+    draft_row_.resize(plan_.vocab);
+    for (size_t m = 0, at = 0; m < draft_members(); ++m) {
+        const size_t n = draft_head_rows(m);
+        devices_[(size_t)place_.output_device + m]->b->read(*draft_logits_[m], row * n * sizeof(float), draft_row_.data() + at, n * sizeof(float));
+        at += n;
+    }
+    draft_read_ = row;
+    return draft_row_.data();
+}
+
+inline size_t Model::draft_head_rows(size_t m) const {
+    for (const Role& role : plan_.drafter->roles)
+        if (role.kind == RoleKind::matrix && role.out == plan_.vocab) return drafter_row(m)[role.id].nout;
+    throw std::logic_error("inference: a drafter without a head");
+}
+
 } // namespace infer

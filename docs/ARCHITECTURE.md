@@ -116,7 +116,7 @@ private weight descriptor.
 ### Model architectures
 
 The model layer is one runtime that names no architecture and one module per architecture.
-- The runtime (`model/runtime.hpp`, `model/passes.hpp`, `model/history.hpp` and `model/place.hpp`) owns sequences and the operations on their histories (`model/history.hpp`), passes and their stages (`model/passes.hpp`), the arena, the crossings between devices, placement and the fit, experts on the host and streamed to a device, and the cache storages.
+- The runtime (`model/runtime.hpp`, `model/passes.hpp`, `model/history.hpp`, `model/expert_homes.hpp`, `model/reports.hpp`, `model/resolve.hpp` and `model/place.hpp`) owns sequences and the operations on their histories (`model/history.hpp`), passes and their stages (`model/passes.hpp`), the arena, the crossings between devices, placement and the fit, experts on the host and streamed to a device, and the cache storages.
   It indexes a file's tensors by name once and finds each role's tensor there, reads the plan a module declares, and calls the module's parts.
   Before adopting weights it checks each assigned backend's type support and the ops the plan names. A tensor no role uses is refused if none of the model's backends supports its type; metadata-only file access remains independent of these execution checks.
   It decides each host layer's streaming eligibility once, keeping a layer

@@ -9,6 +9,9 @@ Which pass holds a device's scratch set, and whose turn it is where a device run
 `ModelOptions::dtype` is copied at construction and passed into every architecture `Step`, including split and streamed parts. It is independent of KV storage precision. A model never changes a shared backend dtype setting. Placement supplies resolution before construction, including `ModelOptions::device_dtypes` for per-device emulation or wider fallback. An empty vector applies `dtype` everywhere; a nonempty vector must cover every device before allocation. The existing `part` owner selects the device's policy for each step. Direct model construction can still select the scalar policy. `ModelOptions::copies`, true by default, is passed with each device's dtype to `Backend::set_run_dtype`, so a backend repacks the marked matrices into a layout that dtype reads only where placement found room for it; the load repacks each marked matrix as its rows arrive (`Backend::repack_matrix`) and prints, per device, how many of the marked matrices it repacked.
 A resident layer can offer its gate and up stacks together. Each pair offered through `Backend::repack_experts` adds two to the total, even if the backend keeps the file layout. The loader skips tensor splits, streamed layers and staged drafters.
 
+The bodies of `Model`'s members lie by concern in files this one includes after the class: [passes](model-passes.md), [history](model-history.md), [expert_homes](model-expert_homes.md), [reports](model-reports.md) and [resolve](model-resolve.md).
+The class keeps every declaration, field and short accessor, and what this page says of a member holds wherever its body lies.
+
 The runtime, in namespace `infer`: sequences, passes over batches of them,
 stages over devices, the activation arena and the crossings between
 devices. It runs an architecture's plan and parts

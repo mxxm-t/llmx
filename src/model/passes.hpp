@@ -2796,4 +2796,41 @@ inline void Model::write_media(ExecContext& ctx, const Pass& p, size_t dev) {
     }
 }
 
+// What a caller reads of a pass in flight, and the head's share of the vocabulary.
+
+inline bool Model::pass_held(const ExecContext& ctx, size_t slot) const {
+    const Pass& p = ctx.passes.at(slot);
+    return p.in_flight && holds_rows() && !p.scratch && !p.decodes;
+}
+
+inline double Model::experts_picked(size_t rows) const {
+    const double n = double(experts_.experts_per_layer);
+    return n > 0 ? 1 - std::pow(1 - std::min(1.0, double(experts_.picks_per_token) / n), double(rows)) : 0;
+}
+
+inline size_t Model::open_layers(ExecContext& ctx, size_t slot) const {
+    const Pass& p = in_flight(ctx, slot);
+    return size_t(std::max(1, stages_.at(p.ran).end - p.layer));
+}
+
+inline Model::StageSent Model::stage_sent(ExecContext& ctx, size_t slot) {
+    const Pass& p = in_flight(ctx, slot);
+    return {devices_[p.sent_at]->b.get(), p.before[p.sent_at], p.sent};
+}
+
+inline Model::LookupReads Model::lookup_reads() const {
+    return {lookups_kept_.load(std::memory_order_relaxed), lookups_restarted_.load(std::memory_order_relaxed), lookups_late_.load(std::memory_order_relaxed), again_without_.load(std::memory_order_relaxed)};
+}
+
+inline std::pair<double, double> Model::stage_host_waits(ExecContext& ctx, size_t slot) {
+    const Pass& p = in_flight(ctx, slot);
+    return {p.lookup_ms, p.sum_ms};
+}
+
+inline size_t Model::head_rows(size_t m) const {
+    for (const Role& role : plan_.pass)
+        if (role.part == Part::head && role.kind == RoleKind::matrix) return pass_row(m)[role.id].nout;
+    throw std::logic_error("inference: a plan without a head");
+}
+
 } // namespace infer

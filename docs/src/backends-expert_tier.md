@@ -2,6 +2,7 @@
 
 `ExpertTier` is the one owner of the experts the host keeps in memory of those a device expert cache reads from their files (`--expert-cache`, [MOE-OFFLOAD](../MOE-OFFLOAD.md), Expert homes).
 `Model::make_tier` makes one for every partial cached layer whose stacks are all read from the file ([model-runtime](model-runtime.md)), and every device's ring reader takes and fills its frames ([expert_ring](backends-expert_ring.md), `Copy`).
+The bodies of its forecasts are in [expert_forecast](backends-expert_forecast.md) and those of its reads ahead in [expert_stream](backends-expert_stream.md), which the header includes after the class.
 
 - `ExpertTier(frame, frames, reserve, room, reads)` reserves address space for `frames` frames of `frame` bytes, the widest expert's frame (`ExpertShape::end`), rounded up to whole pages (`whole_pages`), commits none, and reads its budget: what it holds plus what `room` says the process may still take, less `reserve`, and never more than its frames.
   A tier of no frames, which `--expert-host 0` makes, serves nothing and reads every pull past it.

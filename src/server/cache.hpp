@@ -1343,42 +1343,12 @@ public:
         }
     }
     // The images r's history lost with a pass undone, its own or one it shared, given again before its next pass; those it still holds stay, and an encode under way starts again.
-    void give_lost_media(Request& r) {
-        const size_t held = r.media_next_ ? model_.media_held(r.seq_) : 0;
-        if (held >= r.media_next_) return;
-        encoder_.drop(&r);
-        r.media_next_ = held;
-        try {
-            give_ready_media(r);
-        } catch (const std::exception& e) {
-            not_restored(r, "an image a pass undone took back could not be given again", e);
-        }
-    }
+    void give_lost_media(Request& r);
     // The position r's slices stop at, its next image's first row while that image waits for its rows, or npos.
     static size_t image_stop(const Request& r) { return r.media_next_ < r.media_.size() ? r.media_[r.media_next_].first : npos; }
     // r's waiting image's encode, one at a time: its next piece queued on the first stage's thread (more while `more` says so), and its rows given once landed (docs/src/server.md).
     // False while it waits on a queued piece, its rows or another request's encode, a job's giving way to a request's; an encode that fails, or rows the sequence refuses, end r alone.
-    bool encode_piece(Request& r, const std::function<bool()>& more) {
-        const Request* o = encoder_.owner();
-        if (o && o != &r) {
-            if (r.job_ || !o->job_) return false;
-            encoder_.drop(o);
-        }
-        try {
-            if (!encoder_.owner()) encoder_.begin(&r, r.encode_(r.media_next_));
-            ImageEncoder::Step s = encoder_.step(more, defer_);
-            if (s.kind == ImageEncoder::Step::waits) return false;
-            if (s.kind == ImageEncoder::Step::failed) throw std::runtime_error(s.error);
-            if (s.kind == ImageEncoder::Step::landed) {
-                r.media_[r.media_next_].encoded = std::move(s.rows);
-                give_ready_media(r);
-            }
-        } catch (const std::exception& e) {
-            encoder_.drop(&r);
-            not_restored(r, "an image's encode failed", e);
-        }
-        return true;
-    }
+    bool encode_piece(Request& r, const std::function<bool()>& more);
     // The one image encode, which the round asks whether a request waits on it and when to look again, and a request's progress (ImageEncoder).
     ImageEncoder& encoder() { return encoder_; }
 private:
@@ -1706,11 +1676,7 @@ private:
     }
     // The request's images given to a new sequence of it, a fork's or a restore's included, as far as they can be: those below its length without rows, and those with rows.
     // The first whose rows it lacks waits for its encode, which the request's slice turns run (encode_piece).
-    void give_media(Request& r) {
-        encoder_.drop(&r);
-        r.media_next_ = 0;
-        give_ready_media(r);
-    }
+    void give_media(Request& r);
     // r's history lacks rows or images it needs, so r alone ends with the error at the next round's sweep, and no pass takes it before (Scheduler::form).
     static void not_restored(Request& r, const char* what, const std::exception& e) {
         if (!r.finish_pending_.empty()) return;
@@ -1722,48 +1688,13 @@ private:
         }
     }
     // Gives r's sequence its images from media_next_ on until one it reads needs rows it lacks, an image's last rows taken where r keeps them (kept_tail).
-    void give_ready_media(Request& r) {
-        for (; r.media_next_ < r.media_.size(); ++r.media_next_) {
-            infer::MediaRun run = r.media_[r.media_next_];
-            if (run.encoded && !run.from) keep_tail(r.cache_state_.tails, run);
-            else if (run.first + run.rows > r.seq_.length() && !run.encoded && !kept_tail(r, run, r.seq_.length())) return;
-            model_.add_media(r.seq_, std::move(run));
-            r.media_[r.media_next_].encoded.reset();
-        }
-    }
+    void give_ready_media(Request& r);
     // Keeps in `tails` the rows of `run`'s image from the last whole block it reaches into, which a history forked at that block reads, once a digest; less than a block of rows.
-    void keep_tail(std::vector<ImageTail>& tails, const infer::MediaRun& run) const {
-        if (run.digest == std::array<uint8_t, 32>{} || !run.rows) return;
-        const size_t bt = model_.kv_block_tokens(), end = run.first + run.rows, block = end / bt * bt;
-        const size_t from = block > run.first ? block - run.first : 0;
-        if (from == run.rows) return;
-        for (const ImageTail& t : tails)
-            if (t.digest == run.digest && t.rows == run.rows && t.from <= from) return;
-        const size_t width = run.encoded->size() / run.rows;
-        tails.push_back(ImageTail{run.digest, run.rows, from, std::make_shared<const std::vector<float>>(run.encoded->begin() + (std::ptrdiff_t)(from * width), run.encoded->end())});
-    }
+    void keep_tail(std::vector<ImageTail>& tails, const infer::MediaRun& run) const;
     // Gives `run` the rows r keeps of its image from at or below `read`, the history's length, if it keeps them.
-    static bool kept_tail(const Request& r, infer::MediaRun& run, size_t read) {
-        if (read <= run.first || run.digest == std::array<uint8_t, 32>{}) return false;
-        for (const ImageTail& t : r.cache_state_.tails)
-            if (t.digest == run.digest && t.rows == run.rows && run.first + t.from <= read) {
-                run.encoded = t.encoded;
-                run.from = t.from;
-                return true;
-            }
-        return false;
-    }
+    static bool kept_tail(const Request& r, infer::MediaRun& run, size_t read);
     // The tails of `from` an entry holding `length` tokens of the history keeps: those of images that start below it.
-    static std::vector<ImageTail> tails_below(const std::vector<ImageTail>& from, const std::vector<infer::MediaRun>& media, size_t length) {
-        std::vector<ImageTail> out;
-        for (const ImageTail& t : from)
-            for (const infer::MediaRun& m : media)
-                if (m.digest == t.digest && m.rows == t.rows && m.first < length) {
-                    out.push_back(t);
-                    break;
-                }
-        return out;
-    }
+    static std::vector<ImageTail> tails_below(const std::vector<ImageTail>& from, const std::vector<infer::MediaRun>& media, size_t length);
     static size_t tail_bytes(const std::vector<ImageTail>& tails) {
         size_t n = 0;
         for (const ImageTail& t : tails) n += t.bytes();
@@ -2018,3 +1949,4 @@ private:
 #include "server/cache_room.hpp"
 #include "server/cache_disk.hpp"
 #include "server/cache_donors.hpp"
+#include "server/cache_encode.hpp"

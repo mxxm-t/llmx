@@ -1099,101 +1099,22 @@ public:
         std::shared_ptr<void> hold_;
     };
     // The guess that pass `pass` picks `expert` at `layer`, or an empty one, counted by its reason: the pass has come to the layer or is over, or the expert is on the card, has no frame, is being read, or no device has pinned its frame.
-    Guess guess(uint32_t layer, uint32_t expert, uint64_t pass, size_t rank) {
-        std::lock_guard<std::mutex> lock(m_);
-        const Layer& L = layers_.at(layer);
-        const uint32_t f = L.frame.at(expert);
-        const Flight* const flight = under_way(pass, layer);
-        if (!flight) return ++counts_.guess_late, Guess();
-        if (L.since[expert] != kOff) return ++counts_.guess_resident, Guess();
-        if (!f) return ++counts_.guess_absent, Guess();
-        if (slot_[f - 1].filling) return ++counts_.guess_filling, Guess();
-        if (state_[f - 1].load(std::memory_order_acquire) != Pinned::yes) return ask(f - 1), ++counts_.guess_unpinned, Guess();
-        ++slot_[f - 1].pins, ++counts_.guesses;
-        return Guess(*this, at(f - 1) + L.shape.at[0], layer, expert, pass, flight->at, rank, pin_[f - 1].handle);
-    }
+    Guess guess(uint32_t layer, uint32_t expert, uint64_t pass, size_t rank);
     // Who copies ahead for `layer`: the planner calls it with one guess at a one-row step of the layer before, or with none given makes no guess for the layer.
     using Guesses = std::function<void(Guess)>;
-    void guesses_to(uint32_t layer, Guesses to) {
-        std::unique_lock<std::mutex> lock(m_);
-        // A call under way ends first, so the receiver may go once this returns.
-        landed_.wait(lock, [this] { return !guessing_; });
-        Guesses& had = layers_.at(layer).guesses;
-        guessed_ += size_t(bool(to)) - size_t(bool(had));
-        had = std::move(to);
-    }
+    void guesses_to(uint32_t layer, Guesses to);
     // A device guesses for `layer`, so the planner makes no guess for it.
-    void guessed_by_device(uint32_t layer) {
-        std::lock_guard<std::mutex> lock(m_);
-        layers_.at(layer).by_device = true;
-    }
+    void guessed_by_device(uint32_t layer);
     // The picks that a second run of pass `pass` made at `layer` (MoeStep::again) name that layer's experts for the pass itself, each at the share measured for its place; any thread, and false for a record that is not that run's.
-    bool again(const ExpertRecord& r, uint32_t layer, uint64_t pass) {
-        Forecast f{kAgainSource, {}};
-        {
-            std::lock_guard<std::mutex> lock(m_);
-            const Layer& L = layers_.at(layer);
-            std::vector<uint32_t> ids;
-            for (size_t i = 0; i < std::min<size_t>(r.n(), gpu_shape::kGuessIds); ++i) ids.push_back(r.id(i));
-            if (r.from() != pass || r.distance() || r.target() != layer || r.rows() != 1 || ids.empty() || r.n() > ids.size() ||
-                std::any_of(ids.begin(), ids.end(), [&](uint32_t e) { return e >= L.frame.size(); }))
-                return ++counts_.told_wrong, false;
-            ++counts_.again_lines;
-            f.p.assign(L.frame.size(), 0.0f), f.place.assign(L.frame.size(), 0);
-            best_places(ids, ids.size(), f.place);
-            for (const uint32_t e : ids) f.p[e] = share(L, kAgain, f.place[e]);
-        }
-        foresee(layer, {pass}, {f}, int(kAgain));
-        return true;
-    }
+    bool again(const ExpertRecord& r, uint32_t layer, uint64_t pass);
     // The record that pass `pass` made at `layer` for a coming layer of its own: the first of its first `most` experts that can be held goes to that layer's receiver; any thread, and false for a record that is not that pass's.
-    bool foretell(const ExpertRecord& r, uint32_t layer, uint64_t pass, size_t most) {
-        const uint64_t to = uint64_t(layer) + r.distance();
-        Guesses give;
-        {
-            std::lock_guard<std::mutex> lock(m_);
-            if (!tells(r, layer, pass)) return ++counts_.told_wrong, false;
-            for (size_t i = 0; i < r.n(); ++i)
-                if (r.id(i) >= layers_[to].frame.size()) return ++counts_.told_wrong, false;
-            ++counts_.told_lines;
-            Layer& T = layers_[to];
-            give = T.guesses;
-            // An earlier record's guess for the pass goes on while this one still names its expert.
-            if (T.told_pass == pass)
-                for (size_t i = 0; i < r.n(); ++i)
-                    if (r.id(i) == T.told_expert) return ++counts_.told_kept, true;
-        }
-        for (size_t i = 0; give && i < std::min(r.n(), most); ++i)
-            if (Guess g = guess(uint32_t(to), r.id(i), pass, i + 1)) {
-                {
-                    std::lock_guard<std::mutex> lock(m_);
-                    layers_[to].told_pass = pass, layers_[to].told_expert = r.id(i);
-                }
-                try {
-                    give(std::move(g));
-                } catch (...) {
-                    std::lock_guard<std::mutex> lock(m_);
-                    ++counts_.guess_failed;
-                }
-                return true;
-            }
-        return true;
-    }
+    bool foretell(const ExpertRecord& r, uint32_t layer, uint64_t pass, size_t most);
     // Whether pass `pass` has come to `layer` or is over, after which no guess is for its step there.
-    bool over(uint64_t pass, uint32_t layer) const {
-        std::lock_guard<std::mutex> lock(m_);
-        return !under_way(pass, layer);
-    }
+    bool over(uint64_t pass, uint32_t layer) const;
     // A record that was not there before the step it was for.
-    void unread() {
-        std::lock_guard<std::mutex> lock(m_);
-        ++counts_.told_unread;
-    }
+    void unread();
     // Router-ahead's copy of `layer`'s router, n_expert rows of nin F32 values, empty for a router it cannot read; wants_router until one is given.
-    bool wants_router(uint32_t layer) const {
-        std::lock_guard<std::mutex> lock(m_);
-        return !layers_.at(layer).routed;
-    }
+    bool wants_router(uint32_t layer) const;
     // The host's copy of a router's weights, in BF16 where that holds every one of them exactly, half the bytes a forecast reads.
     class Router {
     public:
@@ -1258,41 +1179,18 @@ public:
         float (*score)(float) = nullptr;
         size_t guesses = 0;
     };
-    void router(uint32_t layer, std::vector<float> w, size_t nin, RouterRule rule) {
-        std::lock_guard<std::mutex> lock(m_);
-        Layer& L = layers_.at(layer);
-        L.router = Router(std::move(w)), L.nin = nin, L.rule = std::move(rule), L.routed = true;
-    }
+    void router(uint32_t layer, std::vector<float> w, size_t nin, RouterRule rule);
     // One more source of forecasts; every source's probabilities join by the highest.
-    void predictor(std::unique_ptr<ExpertPredictor> p) {
-        std::lock_guard<std::mutex> lock(m_);
-        predictors_.push_back(std::move(p));
-    }
+    void predictor(std::unique_ptr<ExpertPredictor> p);
     // Whether a forecast for `layer` and the `ahead` layers after it can serve now (docs/src/backends-expert_tier.md, Forecasts): one of them has an expert in its file alone, or the planner guesses for the first of those after it.
-    bool serves(uint32_t layer, size_t ahead = 0) const {
-        std::lock_guard<std::mutex> lock(m_);
-        return may_serve(layer, ahead);
-    }
+    bool serves(uint32_t layer, size_t ahead = 0) const;
     // Lends `layer`'s rows buffer to its step's forecast, or false where none can serve, or counted as busy while the planner has yet to make or drop the forecast it was last lent to, so a pass never writes rows the planner may still read.
-    bool lend(uint32_t layer) {
-        std::lock_guard<std::mutex> lock(m_);
-        bool& lent = layers_.at(layer).lent;
-        if (!may_serve(layer, kAhead)) return counts_.unserved += frames_ != 0, false;
-        if (lent) return ++counts_.lent_busy, false;
-        return lent = true;
-    }
+    bool lend(uint32_t layer);
     // Pass `pass`'s call for its step of `layer` whose rows buffer it was lent: once `wait` returns, `h` holds the rows x nin floats that entered its router, and the planner forecasts the next layers from them (plan).
     // `ready` says without waiting whether they are there, `of` is the step's rows where `h` holds only some (spread), and `more` says the pass has more steps at the layer.
-    void ahead(std::function<void()> wait, uint64_t pass, uint32_t layer, const float* h, size_t rows, size_t nin, size_t k, std::function<bool()> ready = {}, size_t of = 0, bool more = false) {
-        Job j{std::move(wait), std::move(ready), layer, h, rows, nin, k, 0, pass};
-        j.of = std::max(rows, of), j.more = more;
-        enqueue(std::move(j));
-    }
+    void ahead(std::function<void()> wait, uint64_t pass, uint32_t layer, const float* h, size_t rows, size_t nin, size_t k, std::function<bool()> ready = {}, size_t of = 0, bool more = false);
     // Whether a source needs the rows a step's router reads, which no record of a device gives it.
-    bool wants_rows() const {
-        std::lock_guard<std::mutex> lock(m_);
-        return predictors_.size() > kOwnSources;
-    }
+    bool wants_rows() const;
     // Whether a record holds every row's k picks; a longer step's rows go to the planner itself (ahead).
     static bool short_step(size_t rows, size_t k) { return rows && rows <= gpu_shape::kGuessRows && k <= gpu_shape::kGuessIds; }
     // A record that a device writes at a step for layer `to`, `to` ascending over a step's.
@@ -1302,46 +1200,16 @@ public:
     };
     // Pass `pass`'s call as its step of `layer` records the guesses of coming layers (ExpertAhead), whose lines' first k experts a row the planner takes as they come (plan_told).
     // Once `wait` returns the first line may be there, and `ended` says that all work before them has ended.
-    void ahead_told(std::function<void()> wait, std::function<bool()> ready, std::function<bool()> ended, uint64_t pass, uint32_t layer, const std::vector<Line>& lines, size_t k) {
-        {
-            std::lock_guard<std::mutex> lock(m_);
-            if (!frames_) return;
-            if (told_.size() >= kBacklog) told_.pop_front(), ++counts_.stale;
-            told_.push_back({std::move(wait), std::move(ready), std::move(ended), layer, pass, ++jobs_made_, k, lines});
-        }
-        jobs_ready_.notify_all();
-    }
+    void ahead_told(std::function<void()> wait, std::function<bool()> ready, std::function<bool()> ended, uint64_t pass, uint32_t layer, const std::vector<Line>& lines, size_t k);
     // The call after such a step: once `wait` returns, `ids` holds the k experts each of its rows picked, in the layer's lent buffer (lend), for the step's own part of a plan: calibrate and the next token.
-    void ahead_own(std::function<void()> wait, std::function<bool()> ready, uint64_t pass, uint32_t layer, const uint32_t* ids, size_t rows, size_t k) {
-        Job j{std::move(wait), std::move(ready), layer, nullptr, rows, 0, k, 0, pass};
-        j.of = rows, j.ids = ids, j.guessed = true;
-        enqueue(std::move(j));
-    }
+    void ahead_own(std::function<void()> wait, std::function<bool()> ready, uint64_t pass, uint32_t layer, const uint32_t* ids, size_t rows, size_t k);
     // Lends a logits buffer of the route head that forecasts `layer`, as lend does a layer's rows: that of a held pass's `last` step at the head's layer, or the other steps'.
-    bool lend_head(uint32_t layer, bool last = false) {
-        std::lock_guard<std::mutex> lock(m_);
-        bool& lent = layers_.at(layer).head_lent[last];
-        if (!frames_ || lent) return counts_.head_busy += frames_ != 0, false;
-        return lent = true;
-    }
+    bool lend_head(uint32_t layer, bool last = false);
     // Pass `pass`'s call after an earlier layer's route head: once `wait` returns, `o` holds its logits of `layer`'s experts, `joined` over the step's rows where it has several, and the planner forecasts `layer` from them (plan_head).
-    void ahead_head(std::function<void()> wait, uint64_t pass, uint32_t layer, const float* o, bool joined, bool last = false) {
-        Job j{std::move(wait), {}, layer, o, 0, 0, 0, 0, pass};
-        j.head = true, j.last = last, j.joined = joined;
-        enqueue(std::move(j));
-    }
+    void ahead_head(std::function<void()> wait, uint64_t pass, uint32_t layer, const float* o, bool joined, bool last = false);
     // The step's picks join each expert's need (calibrate); then the forecast of the kAhead layers after `layer` and of its next token from its router input, whose named experts consider reads ahead.
     // The newest step whose rows have come is guessed for before each of these, since a guess is worth only the time before its step.
-    void plan(uint32_t layer, const float* h, size_t rows, size_t nin, size_t k, uint64_t pass, size_t of = 0, bool more = false) {
-        uint64_t id;
-        {
-            std::lock_guard<std::mutex> lock(m_);
-            id = ++jobs_made_;
-        }
-        Job j{{}, {}, layer, h, rows, nin, k, id, pass};
-        j.of = std::max(rows, of), j.more = more;
-        plan(std::move(j));
-    }
+    void plan(uint32_t layer, const float* h, size_t rows, size_t nin, size_t k, uint64_t pass, size_t of = 0, bool more = false);
     // The step a forecast is for: pass `pass`'s own, or with `next` that of every pass that goes on from it.
     struct Target {
         uint64_t pass;
@@ -1355,105 +1223,9 @@ public:
     };
     // The forecasts for layer `to`'s step of `t`, each in place of what its source last gave from the same pass; a step that has come takes none, and `distance` is the layers to `to`, 0 for the next token, below 0 for one not measured.
     // With `some` they come from some of the step's rows, each place the number of them that named the expert; with `more` the pass runs more steps there.
-    void foresee(uint32_t to, Target t, const std::vector<Forecast>& all, int distance = -1, bool some = false, bool more = false) {
-        std::vector<format::ReadQueue::Id> cut;
-        std::unique_lock<std::mutex> lock(m_);
-        if (stop_) return;
-        Layer& L = layers_.at(to);
-        std::vector<std::vector<Said>> said(all.size());
-        std::vector<uint32_t> order;
-        size_t named = 0, absent = 0;
-        const bool head = std::any_of(all.begin(), all.end(), [](const Forecast& f) { return f.source == kRouteHead; });
-        for (uint32_t e = 0; e < L.frame.size(); ++e) {
-            bool any = false;
-            for (size_t i = 0; i < all.size(); ++i) {
-                if (e >= all[i].p.size() || all[i].p[e] <= 0) continue;
-                any = true;
-                // One on the card needs no copy, so it says nothing of the chance that decides one.
-                if (L.since[e] == kOff) said[i].push_back({std::min(all[i].p[e], 1.0f), e, e < all[i].place.size() ? all[i].place[e] : uint8_t(0)});
-            }
-            named += any, absent += any && L.since[e] == kOff && !L.frame[e];
-            if (any && L.since[e] == kOff) order.push_back(e);
-        }
-        bool taken = false;
-        // Every source's names are there before a read is given up, so one that another source names now goes on.
-        const auto give = [&](std::vector<std::vector<Name>>& names, std::vector<uint8_t>& heard) {
-            taken = true;
-            for (const Forecast& of : all) heard[to] |= uint8_t(1u << of.source);
-            for (size_t i = 0; i < all.size(); ++i) put(names.at(to), to, t.pass, all[i].source, said[i], distance, some, more);
-            rate(to, names[to], cut);
-        };
-        for (Flight& f : flights_)
-            if ((t.next ? std::find(f.after.begin(), f.after.end(), t.pass) != f.after.end() : f.pass == t.pass) && f.at->load(std::memory_order_relaxed) < int64_t(to)) give(f.names, f.heard);
-        for (After& a : afters_)
-            if (t.next && a.pass == t.pass) give(a.names, a.heard);
-        if (distance >= 0) {
-            Counts::Timely& at = counts_.timely[std::min<size_t>(size_t(distance), kAgain)];
-            at.named += named, at.absent += absent;
-            if (taken) at.in_time += named, at.absent_in_time += absent;
-        }
-        if (!taken) {
-            counts_.told_late += named, counts_.head_late += head;
-            return;
-        }
-        const uint64_t now = token();
-        counts_.told += named, counts_.ahead_there += named - order.size();
-        for (const Forecast& f : all)
-            for (uint32_t e = 0; e < f.p.size() && e < L.frame.size(); ++e)
-                if (f.p[e] > 0) L.told[e] = now + 1;
-        // The prompt's stream reads for a held pass, the most needed first, so its forecast orders that and starts no read of its own.
-        if (!t.next && std::any_of(holds_.begin(), holds_.end(), [&](const Hold& h) { return h.pass == t.pass; })) {
-            counts_.head_streamed += head;
-            stream();
-            lock.unlock();
-            return cancel(cut);
-        }
-        struct Read {
-            double saves;
-            uint32_t rows;  // of a step read in part, those that named it, which order equal savings
-            uint32_t e;
-            format::ReadQueue::Worth value;
-        };
-        std::vector<Read> reads;
-        const auto rows = [&](uint32_t e) {
-            uint32_t n = 0;
-            for (const Forecast& of : all)
-                if (some && e < of.place.size()) n = std::max<uint32_t>(n, of.place[e]);
-            return n;
-        };
-        for (const uint32_t e : order) {
-            if (L.frame[e]) {
-                ++counts_.ahead_there;
-                continue;
-            }
-            if (!L.sourced) continue;
-            const format::ReadQueue::Worth value{L.chance[e], due_at(e, to)};
-            if (const double saves = reads_.saving(value, L.shape.bytes); saves > 0) reads.push_back({saves, rows(e), e, value});
-            else ++counts_.ahead_vain;
-        }
-        std::stable_sort(reads.begin(), reads.end(), [](const Read& x, const Read& y) { return std::tie(x.saves, x.rows) > std::tie(y.saves, y.rows); });
-        for (const auto& [saves, n, e, value] : reads) {
-            // The share of a read it saves is the need that saves as much.
-            const size_t f = room_ahead(std::max(L.score[e], saves * certain()));
-            if (f == kNone) {
-                ++counts_.ahead_full;
-                continue;
-            }
-            slot_[f] = {to, e, 0, true, true};
-            slot_[f].ahead = slot_[f].forecast = true, slot_[f].value = value, slot_[f].value.tag = f;
-            L.frame[e] = uint32_t(f + 1);
-            slot_[f].head = std::any_of(all.begin(), all.end(), [&](const Forecast& of) { return of.source == kRouteHead && of.p[e] > 0; });
-            ++counts_.ahead_reads, counts_.head_reads += slot_[f].head;
-            read_ahead(f);
-        }
-        lock.unlock();
-        cancel(cut);
-    }
+    void foresee(uint32_t to, Target t, const std::vector<Forecast>& all, int distance = -1, bool some = false, bool more = false);
     // Waits until the planner and the reads ahead have nothing queued or running.
-    void settle() {
-        std::unique_lock<std::mutex> lock(m_);
-        landed_.wait(lock, [this] { return jobs_.empty() && told_.empty() && !streaming_ && !running_; });
-    }
+    void settle();
 
     // Whether some of `others` experts are held in their files alone.
     bool short_of(size_t others) const {
@@ -1879,239 +1651,31 @@ private:
         std::vector<uint8_t> place_;
     };
     // By expert, its best place in `ids`, `top` a row in the order of the row's rank.
-    static void best_places(const std::vector<uint32_t>& ids, size_t top, std::vector<uint8_t>& place) {
-        for (size_t i = 0; i < ids.size(); ++i) {
-            const uint8_t at = uint8_t(std::min<size_t>(i % top + 1, 255));
-            if (uint8_t& x = place[ids[i]]; !x || at < x) x = at;
-        }
-    }
+    static void best_places(const std::vector<uint32_t>& ids, size_t top, std::vector<uint8_t>& place);
     // `some`: of a step forecast from some of its rows, whose place is the number of them that named the expert.
     static size_t tally(size_t distance, uint8_t place, bool some = false) { return ((some ? kDistances : 0) + distance) * kPlaces + std::min<size_t>(place, kPlaces) - 1; }
     // The chance that layer L picks an expert named `distance` layers ahead at `place`, from 1: the share of such names it picked, joined by kPooled names at all layers' share, which starts from one name half picked; with m_ held.
-    float share(const Layer& L, size_t distance, uint8_t place, bool some = false) const {
-        const double name = scale();
-        const Tally &own = L.tallies[tally(distance, place, some)], &all = tallies_[tally(distance, place, some)];
-        // The many counts of rows are seen seldom each, so one starts from the share of all of them at its distance.
-        const double start = some ? share(distance, true) : 0.5;
-        return float((own.picked + kPooled * name * (all.picked + name * start) / (all.named + name)) / (own.named + kPooled * name));
-    }
+    float share(const Layer& L, size_t distance, uint8_t place, bool some = false) const;
     // The share of the names `distance` layers ahead that were picked, over all layers and places, before any 0, or half of a step read in part; with m_ held.
-    float share(size_t distance, bool some = false) const {
-        Tally t;
-        if (some) t = {scale(), scale() / 2};
-        for (size_t i = tally(distance, 1, some); i <= tally(distance, kPlaces, some); ++i) t.named += tallies_[i].named, t.picked += tallies_[i].picked;
-        return t.named > 0 ? float(t.picked / t.named) : 0.0f;
-    }
+    float share(size_t distance, bool some = false) const;
 
-    void plan(Job j) {
-        planning_ = j.id, planned_of_ = j.of;
-        const bool whole = j.of <= j.rows;
-        guess_newest(j);
-        // Some rows of a step tell neither which names it did not pick nor what its last one picked, so they measure no share and forecast no next token.
-        if (j.ids) calibrate(j.pass, j.layer, std::vector<uint32_t>(j.ids, j.ids + j.rows * j.k), j.k);
-        else if (whole) calibrate(j.pass, j.layer, j.h, j.rows, j.nin, j.k);
-        size_t n_layers = 0;
-        std::vector<ExpertPredictor*> sources;
-        {
-            std::lock_guard<std::mutex> lock(m_);
-            n_layers = layers_.size(), ++counts_.forecasts;
-            for (const auto& s : predictors_) sources.push_back(s.get());
-        }
-        std::vector<Forecast> all(sources.size());
-        for (uint32_t to = j.layer + 1; !j.ids && to < n_layers && to <= j.layer + kAhead; ++to) {
-            guess_newest(j);
-            for (size_t s = 0; s < sources.size(); ++s) {
-                all[s].source = s, all[s].p.assign(layers_[to].frame.size(), 0.0f);
-                sources[s]->forecast(j.layer, to, j.h, j.rows, j.nin, j.k, all[s].p.data(), all[s].p.size());
-                all[s].place = sources[s]->places();
-            }
-            foresee(to, {j.pass}, all, int(to - j.layer), !whole, j.more);
-        }
-        guess_newest(j);
-        for (size_t s = 0; whole && s < sources.size(); ++s) {
-            all[s].source = s, all[s].p.assign(layers_[j.layer].frame.size(), 0.0f);
-            sources[s]->forecast_next(j.layer, j.h, j.rows, j.nin, j.k, all[s].p.data(), all[s].p.size());
-            all[s].place = sources[s]->places();
-        }
-        if (whole) foresee(j.layer, {j.pass, true}, all, 0);
-        jobs_ready_.notify_all();
-    }
+    void plan(Job j);
     // At pass `pass`'s own step of a layer: whether its router picks the experts forecast for it joins the measured shares of the distances and places they were named at, the next token's at distance 0, and the pass's names there end.
     // They stay as the layer's `own`; their need takes them from the count the layer's device keeps, which is the one count of picks.
-    void calibrate(uint64_t pass, uint32_t layer, const float* h, size_t rows, size_t nin, size_t k) {
-        Layer& L = layers_.at(layer);
-        {
-            std::lock_guard<std::mutex> lock(m_);
-            if (!L.routed || L.nin != nin || L.router.empty()) return;
-        }
-        std::vector<uint32_t> ids;
-        picks(layer, layer, h, rows, nin, k, ids);
-        calibrate(pass, layer, ids, k);
-    }
-    void calibrate(uint64_t pass, uint32_t layer, const std::vector<uint32_t>& ids, size_t k) {
-        Layer& L = layers_.at(layer);
-        std::vector<uint8_t> own(L.frame.size(), 0);
-        if (std::any_of(ids.begin(), ids.end(), [&](uint32_t e) { return e >= own.size(); })) return;
-        best_places(ids, std::min(k, own.size()), own);
-        std::vector<format::ReadQueue::Id> cut;  // cancelled once the lock is let go, since a read's end takes it
-        std::unique_lock<std::mutex> lock(m_);
-        hear(L);
-        const double w = weight();
-        for (size_t e = 0; e < own.size(); ++e)
-            if (uint64_t& at = L.dropped[e]; own[e] && at) counts_.cut_picked += token() + 1 - at <= 1, at = 0;
-        L.own = own;
-        const auto f = std::find_if(flights_.begin(), flights_.end(), [&](const Flight& x) { return x.pass == pass; });
-        if (f == flights_.end()) return;
-        std::vector<Name>& names = f->names.at(layer);
-        std::vector<uint8_t> said(own.size(), 0), live(own.size(), 0);
-        std::vector<Places> place(own.size(), Places{});
-        for (const Name& n : names) {
-            said[n.expert] |= n.said, live[n.expert] |= n.p > 0 || n.pulled;
-            for (size_t d = 0; d < kDistances; ++d)
-                if (n.place[d]) place[n.expert][d] = n.place[d];
-        }
-        for (size_t e = 0; e < own.size(); ++e)
-            if (said[e] && !live[e]) ++counts_.unsaid, counts_.unsaid_picked += own[e] != 0;
-        for (size_t d = 0; d < kDistances; ++d)
-            for (size_t e = 0; e < own.size(); ++e)
-                if (place[e][d])
-                    for (Tally* t : {&L.tallies[tally(d, place[e][d])], &tallies_[tally(d, place[e][d])]}) t->named += w, t->picked += own[e] ? w : 0;
-        // A named expert it picks is certain until the pull, which a card's needs none of, and one it does not pick is no longer named, so its read ahead is dropped where no other step's names keep it.
-        const bool past = f->at->load(std::memory_order_relaxed) > int64_t(layer);
-        for (Name& n : names) n.p = own[n.expert] && !n.pulled && !past && L.since[n.expert] == kOff ? 1.0f : 0.0f, n.said = 0, n.place = {};
-        rate(layer, names, cut);
-        names.erase(std::remove_if(names.begin(), names.end(), [](const Name& n) { return n.p <= 0 && n.some == Places{}; }), names.end());
-        lock.unlock();
-        cancel(cut);
-    }
+    void calibrate(uint64_t pass, uint32_t layer, const float* h, size_t rows, size_t nin, size_t k);
+    void calibrate(uint64_t pass, uint32_t layer, const std::vector<uint32_t>& ids, size_t k);
 
     // Forecasts each coming layer from the record its line holds, the nearest first, since a read for it is the most urgent and its record is written first.
-    void plan_told(const Told& j) {
-        Forecast f{0, {}};
-        for (const Line& at : j.lines) {
-            std::optional<ExpertRecord> r;
-            for (size_t spins = 1; !(r = ExpertRecord::read(at.line, j.pass)); ++spins) {
-                if (spins % 64) continue;
-                if (j.ended() || over(j.pass, at.to)) {
-                    r = ExpertRecord::read(at.line, j.pass);
-                    break;
-                }
-                std::this_thread::yield();
-            }
-            const size_t top = std::min(j.k, layers_[at.to].frame.size());
-            std::vector<uint32_t> ids;
-            for (size_t row = 0; r && tells(*r, j.layer, j.pass) && r->target() == at.to && r->n() && row < r->rows(); ++row)
-                for (size_t i = 0; i < top; ++i) ids.push_back(r->row_id(row, i));
-            if (ids.empty() || std::any_of(ids.begin(), ids.end(), [&](uint32_t e) { return e >= layers_[at.to].frame.size(); })) {
-                std::lock_guard<std::mutex> lock(m_);
-                ++counts_.told_lost;
-                continue;
-            }
-            f.p.assign(layers_[at.to].frame.size(), 0.0f);
-            router_ahead_->weigh(j.layer, at.to, ids, top, false, f.p.data(), f.p.size());
-            f.place = router_ahead_->places();
-            foresee(at.to, {j.pass}, {f}, int(at.to - j.layer));
-        }
-        std::lock_guard<std::mutex> lock(m_);
-        ++counts_.forecasts, ++counts_.told_plans;
-    }
+    void plan_told(const Told& j);
     // Whether a record is one that pass `pass` made at `layer` for a coming layer of its own.
-    bool tells(const ExpertRecord& r, uint32_t layer, uint64_t pass) const {
-        return r.from() == pass && r.distance() && r.target() == uint64_t(layer) + r.distance() && r.target() < layers_.size() && r.rows() && r.rows() <= gpu_shape::kGuessRows && r.n() <= gpu_shape::kGuessIds;
-    }
+    bool tells(const ExpertRecord& r, uint32_t layer, uint64_t pass) const;
 
     // Appends the first k experts of each of `rows` rows by layer `to`'s router and its rule (RouterRule), a row that entered layer `from`'s turned by the ratio of the two layers' norm weights where both are known.
-    void picks(uint32_t from, uint32_t to, const float* h, size_t rows, size_t nin, size_t k, std::vector<uint32_t>& ids) const {
-        const auto t0 = std::chrono::steady_clock::now();
-        // A router and its rank are given once and then kept, so they are read outside the lock.
-        const RouterRule &F = layers_[from].rule, &T = layers_[to].rule;
-        const Router& router = layers_[to].router;
-        const size_t n = router.size() / nin, top = std::min(n, k);
-        const bool turn = from != to && F.norm.size() == nin && T.norm.size() == nin;
-        std::vector<float> x(turn ? nin : 0), products(n);
-        std::vector<std::pair<float, uint32_t>> order(n);
-        for (size_t r = 0; r < rows; ++r) {
-            const float* row = h + r * nin;
-            if (turn) {
-                for (size_t i = 0; i < nin; ++i) x[i] = row[i] * std::clamp(T.norm[i] / (F.norm[i] == 0 ? 1.0f : F.norm[i]), -16.0f, 16.0f);
-                row = x.data();
-            }
-            router.products(row, nin, products.data());
-            for (uint32_t e = 0; e < n; ++e) {
-                const float v = products[e];
-                order[e] = {-(T.score ? T.score(v) + (T.bias.empty() ? 0.0f : T.bias[e]) : v), e};
-            }
-            std::partial_sort(order.begin(), order.begin() + top, order.end());
-            for (size_t i = 0; i < top; ++i) ids.push_back(order[i].second);
-        }
-        product_ns_.fetch_add(uint64_t(std::chrono::nanoseconds(std::chrono::steady_clock::now() - t0).count()), std::memory_order_relaxed);
-    }
+    void picks(uint32_t from, uint32_t to, const float* h, size_t rows, size_t nin, size_t k, std::vector<uint32_t>& ids) const;
     // Guesses from the newest one-row step whose rows have come, `now` or one queued after it; the steps before it are passed over, since their guesses would come later still.
-    void guess_newest(Job& now) {
-        uint64_t newest = now.id;
-        // Steps end in the order they were queued, so the first one not ready ends the search.
-        for (;;) {
-            std::function<bool()> ready;
-            uint64_t id = 0;
-            {
-                std::lock_guard<std::mutex> lock(m_);
-                if (!guessed_) return;
-                const auto q = std::find_if(jobs_.begin(), jobs_.end(), [&](const Job& x) { return x.id > newest && x.rows == 1 && !x.guessed; });
-                if (q != jobs_.end()) ready = q->ready, id = q->id;
-            }
-            if (!ready || !ready()) break;
-            newest = id;
-        }
-        Job j{};
-        {
-            std::lock_guard<std::mutex> lock(m_);
-            const auto take = [&](Job& q) {
-                if (q.id > newest || q.rows != 1 || q.guessed) return;
-                q.guessed = true;
-                if (q.id == newest) j = q;
-                else ++counts_.guess_passed;
-            };
-            take(now);
-            for (Job& q : jobs_) take(q);
-            if (!j.id) return;
-            guessing_ = j.id;
-        }
-        // A guess only saves time, so one that throws is no guess: its hold ends with it and the forecasts go on.
-        try {
-            guess_from(j);
-        } catch (const std::exception&) {
-            std::lock_guard<std::mutex> lock(m_);
-            ++counts_.guess_failed;
-        }
-        {
-            std::lock_guard<std::mutex> lock(m_);
-            guessing_ = 0;
-            // The queue let the step go meanwhile, so its rows go back here.
-            if (j.id != now.id && std::none_of(jobs_.begin(), jobs_.end(), [&](const Job& q) { return q.id == j.id; })) layers_[j.layer].lent = false;
-        }
-        landed_.notify_all();
-    }
+    void guess_newest(Job& now);
     // Hands over the first of the forecast's experts for the step after j's that can be held, among as many as the next layer's RouterRule lets it guess.
-    void guess_from(const Job& j) {
-        const uint32_t to = j.layer + 1;
-        Guesses give;
-        {
-            std::lock_guard<std::mutex> lock(m_);
-            if (to >= layers_.size()) return;
-            const Layer& T = layers_[to];
-            if (!T.guesses || T.by_device || !T.rule.guesses || T.router.empty() || T.router.size() != T.frame.size() * j.nin) return;
-            if (!under_way(j.pass, to)) return void(++counts_.guess_late);
-            give = T.guesses;
-        }
-        Layer& T = layers_[to];
-        T.ranked.clear(), T.ranked_by = 0;
-        picks(j.layer, to, j.h, 1, j.nin, std::max(j.k, T.rule.guesses), T.ranked);
-        T.ranked_by = j.id;
-        for (size_t i = 0; i < T.rule.guesses && i < T.ranked.size(); ++i) {
-            if (Guess g = guess(to, T.ranked[i], j.pass, i + 1)) return give(std::move(g));
-            if (over(j.pass, to)) return;
-        }
-    }
+    void guess_from(const Job& j);
     // By layer, when a step comes to it on the read queue's free clock (ReadQueue::free_ns), which the queue reads as it picks.
     using Due = std::vector<std::atomic<int64_t>>;
     // An expert that forecast source `source` named from pass `from` for one step: the chance it gave, 0 once that no longer counts, and a bit for each distance it was named at.
@@ -2137,33 +1701,7 @@ private:
     };
     // `source`'s forecast from pass `from`, its experts with their chances, takes the place of its last one among one step's names at `layer`, whose distances stay to be measured; with m_ held.
     // Where the pass runs several steps `distance` layers before, each adds its names, and what only farther layers named ends with the last of them, the one without `more`.
-    void put(std::vector<Name>& names, uint32_t layer, uint64_t from, size_t source, const std::vector<Said>& order, int distance, bool some, bool more) {
-        const Layer& L = layers_[layer];
-        const uint8_t said = distance < 0 || some ? 0 : uint8_t(1u << distance);
-        const int8_t at_distance = int8_t(distance);
-        place_.assign(L.frame.size(), 0);
-        for (size_t i = 0; i < names.size(); ++i)
-            if (names[i].from == from && names[i].source == source) {
-                // One not measured and the next token's come once, or whole again.
-                if (distance <= 0) names[i].best = 0;
-                place_[names[i].expert] = uint32_t(i + 1);
-            }
-        for (const auto& [q, e, at] : order) {
-            if (!place_[e]) names.push_back({from, 0, uint16_t(e), uint8_t(source), said}), names.back().absent = missing(L, e), place_[e] = uint32_t(names.size());
-            Name& n = names[place_[e] - 1];
-            n.said |= said;
-            n.best = n.best_at == at_distance ? std::max(n.best, q) : q, n.best_at = at_distance;
-            n.p = std::max(n.p, n.best);
-            if (some) {
-                if (n.some == Places{} && L.picks) n.count = picks_now(L, e);
-                n.some[size_t(distance)] = std::max(n.some[size_t(distance)], at);
-            } else if (distance >= 0) {
-                n.place[size_t(distance)] = at;
-            }
-        }
-        for (size_t i = 0; !more && i < names.size(); ++i)
-            if (names[i].from == from && names[i].source == source) names[i].p = names[i].best_at == at_distance ? names[i].best : 0;
-    }
+    void put(std::vector<Name>& names, uint32_t layer, uint64_t from, size_t source, const std::vector<Said>& order, int distance, bool some, bool more);
     static uint32_t picked_now(const Layer& L, size_t at, std::memory_order order = std::memory_order_relaxed) { return reinterpret_cast<const std::atomic<uint32_t>*>(L.picks + at)->load(order); }
     // Whether the kHeardAlike counts from `at` on are all heard: a request's step picks few of a layer's experts, so most of its row is, and it is read two counts at a time.
     static constexpr size_t kHeardAlike = 8;
@@ -2187,168 +1725,27 @@ private:
     }
     // A pass has run all its rows at `layer`: whether any of them picked the experts some of its rows named joins the shares measured by how many named them, one name a distance; with m_ held.
     // The device's own count tells it, so another pass's pick there since counts too (docs/src/backends-expert_tier.md, Forecasts).
-    void learn(uint32_t layer, std::vector<Name>& names) {
-        Layer& L = layers_[layer];
-        const double w = weight();
-        for (Name& n : names) {
-            if (n.some == Places{}) continue;
-            const bool picked = L.picks && picks_now(L, n.expert) != n.count;
-            for (size_t d = 0; L.picks && d < kDistances; ++d)
-                if (n.some[d])
-                    for (Tally* t : {&L.tallies[tally(d, n.some[d], true)], &tallies_[tally(d, n.some[d], true)]}) t->named += w, t->picked += picked ? w : 0;
-            n.some = {};
-        }
-    }
+    void learn(uint32_t layer, std::vector<Name>& names);
     // The experts of `names`, of `layer`, take the chance that all their names together give: a forecast given to several passes counts once, and forecasts of several sources or passes join by the chance that not all miss.
     // One that nothing names any more has its read ahead dropped, its ids in `cut`; with m_ held.
-    void rate(uint32_t layer, const std::vector<Name>& names, std::vector<format::ReadQueue::Id>& cut) {
-        Layer& L = layers_[layer];
-        said_.clear();
-        // Only the experts of `names` are rated, so the names of others, most of them where many requests run, are passed over.
-        miss_.assign(L.frame.size(), -1.0), due_.assign(L.frame.size(), nullptr);
-        for (const Name& of : names) miss_[of.expert] = 1.0;
-        const auto join = [&](const std::vector<Name>& all, const std::shared_ptr<Due>& due) {
-            for (const Name& n : all) {
-                if (n.p <= 0 || miss_[n.expert] < 0) continue;
-                said_.push_back(n);
-                // The first of the steps that name it is the one its read has to be there for.
-                const std::shared_ptr<Due>*& first = due_[n.expert];
-                if (!first || (*due)[layer].load(std::memory_order_relaxed) < (**first)[layer].load(std::memory_order_relaxed)) first = &due;
-            }
-        };
-        for (const Flight& f : flights_) join(f.names[layer], f.due.front());
-        for (const After& a : afters_) join(a.names[layer], a.due);
-        // The copies of one forecast's name lie together, the highest first, which counts.
-        std::sort(said_.begin(), said_.end(), [](const Name& x, const Name& y) { return std::tie(x.expert, x.from, x.source, y.p) < std::tie(y.expert, y.from, y.source, x.p); });
-        for (size_t i = 0; i < said_.size(); ++i) {
-            const Name& n = said_[i];
-            if (!i || n.expert != said_[i - 1].expert || n.from != said_[i - 1].from || n.source != said_[i - 1].source) miss_[n.expert] *= 1.0 - double(n.p);
-        }
-        for (const Name& of : names) {
-            const float p = L.chance[of.expert] = float(1.0 - miss_[of.expert]);
-            if (!L.frame[of.expert]) continue;
-            Frame& F = slot_[L.frame[of.expert] - 1];
-            if (!F.ahead) continue;
-            if (F.parts) {
-                F.again = F.again || (F.cut && F.value.chance <= 0 && p > 0);
-                F.value.chance = p;
-                if (p > 0) F.value.due = due_at(of.expert, layer);
-                for (const format::ReadQueue::Id id : F.read)
-                    if (id && !F.cut) reads_.value(id, F.value);
-            }
-            if (p <= 0) drop(L.frame[of.expert] - 1, cut);
-        }
-    }
+    void rate(uint32_t layer, const std::vector<Name>& names, std::vector<format::ReadQueue::Id>& cut);
     // The planner's forecast of pass j.pass's step at layer j.layer from a route head's logits: each expert at its chance, which foresee weighs, but for those below kLeast.
-    void plan_head(const Job& j) {
-        Forecast f{kRouteHead, {}};
-        {
-            std::lock_guard<std::mutex> lock(m_);
-            ++counts_.head_forecasts;
-            f.p.assign(j.h, j.h + layers_[j.layer].frame.size());
-        }
-        for (float& v : f.p) {
-            v = j.joined ? 1.0f - std::exp(-v) : 1.0f / (1.0f + std::exp(-v));
-            if (v < kLeast) v = 0;
-        }
-        foresee(j.layer, {j.pass}, {f});
-    }
+    void plan_head(const Job& j);
     // A buffer a job reads goes back to its layer; with m_ held.
     void give_back(const Job& j) { (j.head ? layers_[j.layer].head_lent[j.last] : layers_[j.layer].lent) = false; }
     // Hands the planner a job, the oldest let go past kBacklog.
-    void enqueue(Job j) {
-        {
-            std::lock_guard<std::mutex> lock(m_);
-            if (jobs_.size() >= kBacklog) {
-                // Rows a guess is being made from go back once it is made (guess_newest).
-                if (jobs_.front().id != guessing_) give_back(jobs_.front());
-                jobs_.pop_front(), ++counts_.stale;
-            }
-            j.id = ++jobs_made_;
-            jobs_.push_back(std::move(j));
-        }
-        jobs_ready_.notify_all();
-    }
+    void enqueue(Job j);
     // When the first step comes that names expert e of `layer`, as rate last found it.
     std::shared_ptr<const std::atomic<int64_t>> due_at(uint32_t e, uint32_t layer) const { return due_[e] ? std::shared_ptr<const std::atomic<int64_t>>(*due_[e], &(**due_[e])[layer]) : nullptr; }
     // A wave of pass `pass` pulled the experts of `pairs`, each served as `uses` says, so its own names of them end; with m_ held.
-    void pulled(uint64_t pass, uint32_t layer, const uint32_t* pairs, const Use* uses, size_t n, std::vector<format::ReadQueue::Id>& cut) {
-        for (Flight& f : flights_) {
-            if (f.pass != pass) continue;
-            const bool head = f.heard[layer] >> kRouteHead & 1;
-            if (f.names[layer].empty() && !head) continue;
-            for (size_t p = 0; p < n; ++p) {
-                bool named = false, told = false;
-                for (Name& x : f.names[layer]) {
-                    if ((pairs[2 * p] & 0xffffu) != x.expert) continue;
-                    if (x.source == kRouteHead) told = true, named = x.absent;
-                    x.p = 0, x.pulled = true;
-                }
-                if (!head) continue;
-                const bool frame = uses[p].frame && !uses[p].fill;
-                if (!frame) ++counts_.head_served[!pairs[2 * p + 1]][told ? 2 : 3];
-                else if (named) ++counts_.head_served[!pairs[2 * p + 1]][uses[p].joined];
-            }
-            rate(layer, f.names[layer], cut);
-        }
-    }
+    void pulled(uint64_t pass, uint32_t layer, const uint32_t* pairs, const Use* uses, size_t n, std::vector<format::ReadQueue::Id>& cut);
     // One step's names end, their distances still to be measured; with m_ held.
-    void forget(uint32_t layer, std::vector<Name>& names, std::vector<format::ReadQueue::Id>& cut) {
-        bool any = false;
-        for (Name& n : names) any = any || n.p > 0, n.p = 0;
-        if (any) rate(layer, names, cut);
-    }
+    void forget(uint32_t layer, std::vector<Name>& names, std::vector<format::ReadQueue::Id>& cut);
     // No pass goes on from `pass` any more: what is forecast for its next token ends, but for the passes that went on; with m_ held.
-    void forget_after(uint64_t pass, std::vector<format::ReadQueue::Id>& cut) {
-        const auto a = std::find_if(afters_.begin(), afters_.end(), [&](const After& x) { return x.pass == pass; });
-        if (a == afters_.end()) return;
-        for (uint32_t l = 0; l < a->names.size(); ++l) forget(l, a->names[l], cut);
-        afters_.erase(a);
-    }
-    void unfollowed(uint64_t pass) noexcept {
-        std::vector<format::ReadQueue::Id> cut;
-        {
-            std::lock_guard<std::mutex> lock(m_);
-            forget_after(pass, cut);
-        }
-        cancel(cut);
-    }
+    void forget_after(uint64_t pass, std::vector<format::ReadQueue::Id>& cut);
+    void unfollowed(uint64_t pass) noexcept;
     // The planner thread: each step's forecast once its rows are in host memory.
-    void plans() {
-        for (;;) {
-            Job j;
-            Told t;
-            std::function<bool()> ready;
-            uint64_t first = 0;
-            {
-                std::unique_lock<std::mutex> lock(m_);
-                jobs_ready_.wait(lock, [this] { return stop_ || !jobs_.empty() || !told_.empty(); });
-                if (stop_) return;
-                if (!told_.empty()) ready = told_.front().ready, first = told_.front().id;
-            }
-            // Records that are there go before every other job, since theirs are the forecasts with the least time left; else the jobs go in their order.
-            const bool there = ready && ready();
-            {
-                std::lock_guard<std::mutex> lock(m_);
-                if (!told_.empty() && ((there && told_.front().id == first) || jobs_.empty() || told_.front().id < jobs_.front().id)) t = std::move(told_.front()), told_.pop_front();
-                else if (!jobs_.empty()) j = std::move(jobs_.front()), jobs_.pop_front();
-                else continue;
-                ++running_;
-            }
-            (t.wait ? t.wait : j.wait)();
-            const auto t0 = std::chrono::steady_clock::now();
-            if (t.wait) plan_told(t);
-            else if (j.head) plan_head(j);
-            else plan(j);
-            {
-                std::lock_guard<std::mutex> lock(m_);
-                ++counts_.plans, counts_.plan_ns += uint64_t(std::chrono::nanoseconds(std::chrono::steady_clock::now() - t0).count());
-                --running_;
-                if (!t.wait) give_back(j);
-            }
-            landed_.notify_all();
-        }
-    }
+    void plans();
 
     static size_t span(size_t frame, size_t frames) {
         const size_t blocks = frame / kBlock + (frame % kBlock != 0);
@@ -2863,192 +2260,44 @@ private:
         return std::any_of(flights_.begin(), flights_.end(), [&](const Flight& f) { return f.pass == pass && f.stopped; });
     }
     // Pass `pass` has come to `layer`, and so past every layer before it (distances), where nothing is forecast for it any more; with m_ held.
-    void reach(uint64_t pass, uint32_t layer, std::vector<format::ReadQueue::Id>& cut) {
-        for (Flight& f : flights_) {
-            const int64_t at = f.at->load(std::memory_order_relaxed);
-            if (f.pass != pass || at >= int64_t(layer)) continue;
-            f.at->store(int64_t(layer), std::memory_order_release);
-            timed(f, at, layer, cut);
-            for (uint32_t l = uint32_t(std::max<int64_t>(at, 0)); l < layer && l < f.names.size(); ++l) {
-                // A layer a held pass still has steps at is measured as its hold goes (shut).
-                if (std::none_of(holds_.begin(), holds_.end(), [&](const Hold& h) { return h.pass == pass && h.layer == l; })) learn(l, f.names[l]);
-                forget(l, f.names[l], cut);
-            }
-        }
-    }
+    void reach(uint64_t pass, uint32_t layer, std::vector<format::ReadQueue::Id>& cut);
     struct Flight;
     // Flight f came from layer `from` to `to`: the time of the layers between and the pulls that came in it join their means, every time due follows, and a read ahead that would no longer save time is dropped, its ids in `cut`; with m_ held.
-    void timed(Flight& f, int64_t from, uint32_t to, std::vector<format::ReadQueue::Id>& cut) {
-        const int64_t now = reads_.free_ns();
-        const uint64_t pulls = reads_.pulls();
-        // What lies before a pass's first layer may be the pass before it, so it is no layer's time.
-        if (from >= 0 && now > f.came) {
-            const double each = double(now - f.came) / double(to - from), keep = 1.0 - 1.0 / (8.0 * double(layers_.size()));
-            for (uint32_t l = uint32_t(from); l < to; ++l) {
-                double& mean = layers_[l].step_ns[f.prompt];
-                mean = mean > 0 ? mean + (each - mean) / 8 : each;
-            }
-            free_ns_ = free_ns_ * keep + double(now - f.came), came_ = came_ * keep + double(pulls - f.pulls);
-            reads_.expect_pulls(came_ / free_ns_);
-        }
-        f.came = now, f.pulls = pulls;
-        expect(f);
-        vain_.clear();
-        reads_.vain(vain_);
-        // The step that has come to its layer may pull a read there yet, so that one stays until its names end.
-        const auto here = [&](uint32_t layer) { return std::any_of(flights_.begin(), flights_.end(), [&](const Flight& x) { return x.at->load(std::memory_order_relaxed) == int64_t(layer); }); };
-        for (const size_t v : vain_)
-            if (!here(slot_[v].layer)) drop(v, cut);
-    }
+    void timed(Flight& f, int64_t from, uint32_t to, std::vector<format::ReadQueue::Id>& cut);
     // Times that nothing is known of yet.
-    std::shared_ptr<Due> undue() const {
-        auto due = std::make_shared<Due>(layers_.size());
-        for (auto& d : *due) d.store(format::ReadQueue::kNever, std::memory_order_relaxed);
-        return due;
-    }
+    std::shared_ptr<Due> undue() const;
     // When flight f comes to each layer after its own, and the pass after it to every layer, by the layers' mean times; never where none on the way is measured; with m_ held.
-    void expect(const Flight& f) {
-        const int64_t at = f.at->load(std::memory_order_relaxed);
-        double t = double(f.came);
-        const auto fill = [&](const std::vector<std::shared_ptr<Due>>& due, int64_t here, bool prompt) {
-            for (size_t l = size_t(std::max<int64_t>(here, 0)); l < layers_.size(); ++l) {
-                for (const auto& d : due) (*d)[l].store(t > double(f.came) || int64_t(l) == here ? int64_t(t) : format::ReadQueue::kNever, std::memory_order_relaxed);
-                t += layers_[l].step_ns[prompt];
-            }
-        };
-        fill(f.due, at, f.prompt);
-        for (const After& a : afters_)
-            if (a.pass == f.pass) fill({a.due}, -1, false);
-    }
+    void expect(const Flight& f);
     // Pass `pass`'s flight where it has yet to come to `layer`, else null; with m_ held.
-    const Flight* under_way(uint64_t pass, uint32_t layer) const {
-        for (const Flight& f : flights_)
-            if (f.pass == pass) return f.at->load(std::memory_order_relaxed) < int64_t(layer) ? &f : nullptr;
-        return nullptr;
-    }
+    const Flight* under_way(uint64_t pass, uint32_t layer) const;
     // The flight of an ended pass goes with its last wave, and any layer it still holds closes, since nothing after it would, true where it went; with m_ held.
-    bool land(uint64_t pass, std::vector<format::ReadQueue::Id>& cut) {
-        for (size_t i = 0; i < flights_.size(); ++i)
-            if (flights_[i].pass == pass && flights_[i].ended && !flights_[i].waves) {
-                // A guess for a layer the pass never came to is late from here.
-                const int64_t at = flights_[i].at->exchange(INT64_MAX, std::memory_order_acq_rel);
-                for (int64_t l = std::max<int64_t>(at, 0); !flights_[i].stopped && l <= at; ++l) learn(uint32_t(l), flights_[i].names[size_t(l)]);
-                for (uint32_t l = 0; l < flights_[i].names.size(); ++l) forget(l, flights_[i].names[l], cut);
-                flights_.erase(flights_.begin() + ptrdiff_t(i));
-                shut_all(pass, cut);
-                return true;
-            }
-        return false;
-    }
-    void shut_all(uint64_t pass, std::vector<format::ReadQueue::Id>& cut) {
-        for (size_t i = holds_.size(); i-- > 0;)
-            if (holds_[i].pass == pass) shut(i, cut);
-    }
+    bool land(uint64_t pass, std::vector<format::ReadQueue::Id>& cut);
+    void shut_all(uint64_t pass, std::vector<format::ReadQueue::Id>& cut);
     // Hold i goes: with its layer's last begun one the layer's frames are kept no more; with m_ held.
     // With its last one of any kind what the stream read there and no pull used ranks by need, its reads under way named in `cut`.
-    void shut(size_t i, std::vector<format::ReadQueue::Id>& cut) {
-        const Hold gone = std::move(holds_[i]);
-        for (Flight& f : flights_)
-            if (f.pass == gone.pass && !f.stopped) learn(gone.layer, f.names[gone.layer]);
-        holds_.erase(holds_.begin() + ptrdiff_t(i));
-        if (holds_.empty()) held_to_ = now();
-        bool held = false, begun = false;
-        for (const Hold& h : holds_)
-            if (h.layer == gone.layer) held = true, begun = begun || h.begun;
-        size_t unused = 0;
-        for (size_t f = 0; f < slot_.size(); ++f) {
-            Frame& F = slot_[f];
-            if (!F.used || F.layer != gone.layer) continue;
-            if (!begun) F.kept = false;
-            if (!F.stream) continue;
-            unused += !F.filling;
-            if (held) continue;
-            // A read under way counts as it ends (part).
-            if (F.filling) drop(f, cut);
-            else ++counts_.stream_unused;
-            F.stream = false;
-        }
-        for (Hold& h : holds_)
-            if (h.pass == gone.pass) h.tail = unused;
-    }
+    void shut(size_t i, std::vector<format::ReadQueue::Id>& cut);
     // Names in `cut` the reads of frame f, which no pull has joined, for cancel once the lock is let go, since their ends take it; with m_ held.
     // Those there is no memory to name run to their end.
-    void drop(size_t f, std::vector<format::ReadQueue::Id>& cut) noexcept {
-        Frame& F = slot_[f];
-        if (!F.parts || F.pins || F.cut) return;
-        F.cut = true;
-        try {
-            for (const format::ReadQueue::Id id : F.read)
-                if (id) cut.push_back(id);
-        } catch (const std::bad_alloc&) {
-        }
-    }
-    void cancel(const std::vector<format::ReadQueue::Id>& cut) {
-        for (const format::ReadQueue::Id id : cut) reads_.cancel(id);
-    }
+    void drop(size_t f, std::vector<format::ReadQueue::Id>& cut) noexcept;
+    void cancel(const std::vector<format::ReadQueue::Id>& cut);
     // By layer, how many layers the nearest prompt pass is before it, or kNone for a layer behind them all; with m_ held, and a pass that holds no layer counts as it may still pull where it is.
     // Pass `own` counts from layer `at`, where its steps are recorded, though the readers have yet to end its layers before.
-    void distances(uint64_t own = 0, uint32_t at = 0) {
-        away_.assign(layers_.size(), kNone);
-        for (const Hold& h : holds_) {
-            // A pass is at the first layer it holds.
-            if (std::any_of(holds_.begin(), holds_.end(), [&](const Hold& o) { return o.pass == h.pass && o.layer < h.layer; })) continue;
-            const size_t from = h.pass == own ? std::max(h.layer, at) : h.layer;
-            for (size_t l = from; l < away_.size(); ++l) away_[l] = std::min(away_[l], l - from);
-        }
-        for (const Flight& f : flights_)
-            if (f.prompt && std::none_of(holds_.begin(), holds_.end(), [&](const Hold& h) { return h.pass == f.pass; }))
-                for (int64_t at = f.at->load(std::memory_order_relaxed), l = std::max<int64_t>(at, 0); l < int64_t(away_.size()); ++l) away_[size_t(l)] = std::min(away_[size_t(l)], size_t(l - at));
-    }
+    void distances(uint64_t own = 0, uint32_t at = 0);
     // Whether frame F may go to an expert of a layer held passes come to in `away` layers: nothing holds it, and its own expert is of a layer behind every held pass or farther off.
     bool yields(const Frame& F, size_t away) const { return F.used && !F.pins && !F.filling && !F.kept && away_[F.layer] > away; }
     // Whether frame f goes before frame g: a layer behind every held pass first, then the farthest, and of layers as far the first by Rank.
-    bool sooner(size_t f, size_t g) const {
-        const Frame &F = slot_[f], &G = slot_[g];
-        return away_[F.layer] != away_[G.layer] ? away_[F.layer] > away_[G.layer] : rank(F).before(rank(G));
-    }
+    bool sooner(size_t f, size_t g) const;
     // A frame for a held layer's expert, whatever its need: a fresh one, else the first by `sooner` of a layer farther off than `layer`, since trading as near a one saves no read.
     // An early layer takes only a fresh frame or one behind every pass, and the stream none of its own (docs/src/backends-expert_tier.md, Held layers).
-    size_t room_held(uint32_t layer, bool early, bool streams = false) {
-        if (const size_t f = fresh(); f != kNone) return f;
-        distances();
-        size_t best = kNone;
-        for (size_t f = 0; f < slot_.size(); ++f) {
-            const Frame& F = slot_[f];
-            if (!yields(F, away_[layer]) || (early && away_[F.layer] != kNone) || (streams && (F.stream || F.reply || F.ahead))) continue;
-            if (best == kNone || sooner(f, best)) best = f;
-        }
-        if (best == kNone) return kNone;
-        if (away_[slot_[best].layer] != kNone) layers_[slot_[best].layer].let[slot_[best].expert] = 1;
-        return evict(best);
-    }
+    size_t room_held(uint32_t layer, bool early, bool streams = false);
     // Counts a held pass's file read of an expert that host memory let go while a pass still had to come to it.
     void again(Layer& L, uint32_t e) { counts_.held_again += L.let[e], L.let[e] = 0; }
     // For a reply's expert that ranks below every other: a frame of the prompt's stream no pull has used, so a prompt does not leave a reply without frames.
-    size_t room_streamed() {
-        distances();
-        size_t best = kNone;
-        for (size_t f = 0; f < slot_.size(); ++f) {
-            const Frame& F = slot_[f];
-            if (F.used && F.stream && !F.pins && !F.filling && (best == kNone || sooner(f, best))) best = f;
-        }
-        return best == kNone ? kNone : evict(best);
-    }
+    size_t room_streamed();
     // An expert of `L` a pull would read from its file: in no frame and no card slot.
     static bool missing(const Layer& L, size_t e) { return !L.frame[e] && L.since[e] == kOff; }
     // As serves, with m_ held.
-    bool may_serve(uint32_t layer, size_t ahead) const {
-        if (!frames_) return false;
-        const size_t end = std::min(layers_.size(), layer + ahead + 1);
-        for (size_t l = layer; l < end; ++l) {
-            const Layer& L = layers_[l];
-            for (size_t e = 0; e < L.frame.size(); ++e)
-                if (missing(L, e)) return true;
-        }
-        if (size_t(layer) + 1 >= end) return false;
-        const Layer& T = layers_[layer + 1];
-        return T.guesses && !T.by_device && T.rule.guesses;
-    }
+    bool may_serve(uint32_t layer, size_t ahead) const;
     // The prompt's stream: reads the missing experts of the layers held passes are at and come to next, the most needed first, behind every other read; with m_ held.
     // It has no thread: a hold that opens or goes, and the end of each of its reads, let it go on, after a read it had no memory for too (docs/src/backends-expert_tier.md, The prompt's stream).
     void stream() noexcept try {
@@ -3059,112 +2308,11 @@ private:
     } catch (const std::bad_alloc&) {
     }
     // Starts the stream's next read; false where no layer has one with a frame for it.
-    bool stream_next() {
-        distances();
-        targets_.clear();
-        // The experts the layers held passes are at, or start with, may still pull into a frame, each layer's once however many passes are at it.
-        size_t owed = 0;
-        for (uint32_t l = 0; l < layers_.size(); ++l) {
-            bool begun = false, wanted = false;
-            size_t tail = kNone;
-            for (const Hold& h : holds_)
-                if (h.layer == l && !h.last) wanted = true, begun = begun || h.begun, tail = std::min(tail, h.tail);
-            if (!wanted) continue;
-            const Layer& L = layers_[l];
-            Wanted t{l, away_[l], 0, tail, 0};
-            for (uint32_t e = 0; e < L.frame.size(); ++e) {
-                if (!missing(L, e)) continue;
-                owed += begun || !t.away;
-                if (std::any_of(holds_.begin(), holds_.end(), [&](const Hold& h) { return h.layer == l && std::find(h.failed.begin(), h.failed.end(), e) != h.failed.end(); })) continue;
-                if (!t.left++ || needed(L, e) > needed(L, t.expert)) t.expert = e;
-            }
-            if (t.left && L.sourced) targets_.push_back(t);
-        }
-        if (targets_.empty()) return false;
-        std::sort(targets_.begin(), targets_.end(), [](const Wanted& x, const Wanted& y) { return x.away != y.away ? x.away < y.away : x.left > y.left; });
-        // The frames a running layer's pull could still take without one of the stream's own.
-        const size_t most = budget_ / frame_, empty = free_.size() + std::min(uncommitted_.size(), most - std::min(held_, most));
-        size_t room = empty;
-        for (const Frame& F : slot_) room += yields(F, 0) && !F.stream && !F.reply && !F.ahead;
-        for (const Wanted& t : targets_) {
-            // As many of a layer's least needed as the pass's last layer left unused are worth a free frame past those owed, and no other expert's.
-            const bool tail = t.left <= t.tail;
-            if (t.away && (tail ? empty : room) <= owed) continue;
-            const size_t f = tail ? fresh() : room_held(t.layer, false, true);
-            if (f == kNone) continue;
-            slot_[f] = {t.layer, t.expert, 0, true, true};
-            slot_[f].stream = true;
-            layers_[t.layer].frame[t.expert] = uint32_t(f + 1);
-            ++counts_.stream_reads, again(layers_[t.layer], t.expert);
-            read_ahead(f);
-            return true;
-        }
-        return false;
-    }
+    bool stream_next();
     // Queues frame f's read ahead, a read a stack, whose ends call part and let the stream go on, and has its registration made meanwhile; with m_ held.
-    void read_ahead(size_t f) {
-        Frame& F = slot_[f];
-        const Layer& L = layers_[F.layer];
-        // One part is this call's own, so no read's end finds the frame done before all are queued.
-        F.parts = 1;
-        for (size_t i = 0; i < L.shape.stacks; ++i) {
-            const size_t bytes = L.shape.stride[i];
-            if (!bytes || F.landed >> i & 1) continue;
-            const size_t foreseen = F.forecast ? bytes : 0;
-            ++F.parts, streaming_ += bytes, foreseen_ += foreseen;
-            const auto end = [this, f, i, bytes, foreseen](bool ok) {
-                streaming_ -= bytes, foreseen_ -= foreseen;
-                if (ok) slot_[f].landed |= uint8_t(1u << i);
-                part(f, ok);
-            };
-            try {
-                F.read[i] = reads_.submit(format::ReadQueue::Class::forecast, *L.file[i], L.file_at[i] + L.shape.first(i, F.expert), at(f) + L.shape.at[i], bytes, [this, end](bool ok) {
-                    std::lock_guard<std::mutex> lock(m_);
-                    end(ok);
-                    stream();
-                    // Under the lock, since the destructor may let the tier go once it sees nothing streaming.
-                    landed_.notify_all();
-                }, F.forecast, F.forecast ? F.value : format::ReadQueue::Worth{});
-            } catch (const std::exception&) {
-                end(false);
-            }
-        }
-        ask(f);
-        part(f, true);
-    }
+    void read_ahead(size_t f);
     // One stack of frame f's read ahead, the stream's or a forecast's, ended; the last one leaves the frame with its expert, or free where a stack failed and no wave has joined it; with m_ held.
-    void part(size_t f, bool ok) {
-        Frame& F = slot_[f];
-        F.failed = F.failed || !ok;
-        if (--F.parts) return;
-        F.filling = false;
-        if (!F.failed) {
-            wrote(f);
-            if (F.forecast) counts_.ahead_bytes += layers_[F.layer].shape.bytes;
-            else counts_.stream_unused += F.cut;
-            return;
-        }
-        // One cancelled and named again since is read again, where no pull has joined it to read for itself.
-        if (F.again && F.ahead && !F.pins && !stop_ && F.value.chance > 0) {
-            F.cut = F.failed = F.again = false, F.filling = true;
-            ++counts_.ahead_again;
-            return read_ahead(f);
-        }
-        // One that failed is left to its pull; one that was cancelled, or that there is no memory to note, may be read again.
-        try {
-            for (Hold& h : holds_)
-                if (!F.cut && h.layer == F.layer) h.failed.push_back(F.expert);
-        } catch (const std::bad_alloc&) {
-        }
-        ++(!F.forecast ? counts_.stream_dropped : F.cut ? counts_.ahead_cut : counts_.ahead_failed);
-        for (size_t i = 0; i < ExpertShape::kMost; ++i)
-            if (F.landed >> i & 1) counts_.landed_vain += layers_[F.layer].shape.stride[i];
-        if (F.forecast && F.cut) layers_[F.layer].dropped[F.expert] = token() + 1;
-        settle_pushed(F, false);
-        F.stream = F.kept = F.ahead = false;
-        layers_[F.layer].frame[F.expert] = 0;
-        if (!F.pins) F = {}, free_.push_back(f);
-    }
+    void part(size_t f, bool ok);
 
     static constexpr std::chrono::milliseconds kReadEvery{250};
     const size_t frame_, pitch_, reserve_;
@@ -3303,3 +2451,6 @@ private:
 };
 
 }  // namespace backend
+
+#include "backends/expert_forecast.hpp"
+#include "backends/expert_stream.hpp"

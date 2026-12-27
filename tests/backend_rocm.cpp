@@ -10607,6 +10607,7 @@ hipError_t launch_then_free(hipFunction_t k, unsigned gx, unsigned gy, unsigned 
 
 // Sums of timing backends, whose members flush each behind its own gate: no free of another thread runs between the members' launches of one sum, where HIP's free would wait for the first part until it gives up.
 void timed_sums() {
+    if (groups_refused("timed_sums")) return;
     const std::vector<BackendPtr> d = rocm_devices(2, true);
     if (d.size() < 2) {
         std::cout << "backend-rocm: one device, so no sums of timing backends\n";

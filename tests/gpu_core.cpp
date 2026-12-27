@@ -2695,8 +2695,9 @@ int main(int argc, char** argv) {
     {
         const unsigned saved_wave = fake.wave;
         fake.wave = 64;
-        FakeApi::int16_dot_module = FakeApi::int16_image;
-        for (const Dtype dtype : {Dtype::int8, Dtype::f16}) {
+        for (const auto& [dtype, wave, dot] : std::vector<std::tuple<Dtype, unsigned, bool>>{{Dtype::int8, 64, true}, {Dtype::f16, 64, true}, {Dtype::int8, 32, true}, {Dtype::int8, 64, false}}) {
+            fake.wave = wave;
+            FakeApi::int16_dot_module = dot ? FakeApi::int16_image : nullptr;
             const auto core = make_core();
             core->set_run_dtype(dtype, true);
             const auto copied = [&](size_t nin, size_t experts, MatrixReader reader = MatrixReader::product) {
@@ -2708,7 +2709,8 @@ int main(int argc, char** argv) {
                 require(priced == made, "a fit prices a router's copy exactly where a load makes it");
                 return made;
             };
-            require(copied(2048, 256) == (dtype == Dtype::int8), "a step's router of 256 experts 2048 wide has a copy at int8 alone");
+            require(copied(2048, 256) == (dtype == Dtype::int8 && wave == 64 && dot), "a step's router of 256 experts 2048 wide has a copy at int8 and 64-lane waves with the dot module alone");
+            require(copied(2048, 1) == (dtype == Dtype::int8 && wave == 64 && dot), "a step's row gate 2048 wide has a copy at int8 and 64-lane waves with the dot module alone");
             require(!copied(2560, 512) && !copied(2560, 257), "a step's router past 256 experts has no copy, which no launch would read");
             require(copied(3072, 512, MatrixReader::router) && copied(2560, 257, MatrixReader::router), "a router of its own past 256 experts has the copy its one launch reads");
             require(!copied(3072, 256, MatrixReader::router) && !copied(3072, 513, MatrixReader::router), "a router of its own has no copy outside its launch's experts");

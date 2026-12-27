@@ -13,10 +13,13 @@ void main() {
     const uint start = clockRealtime2x32EXT().x;
     uint ran = 0u;
     bool waiting = true;
+    // Read once more after the bound, since the wave can leave the hardware between its last read and its look at the clock.
     if ((p.timed & 2u) != 0u) {
         while ((waiting = int(l.released - p.seq) < 0) && (ran = clockRealtime2x32EXT().x - start) < p.ticks) {}
+        if (waiting) waiting = int(l.released - p.seq) < 0;
     } else {
         while ((waiting = int(atomicAdd(released, 0u) - p.seq) < 0) && (ran = clockRealtime2x32EXT().x - start) < p.ticks) {}
+        if (waiting) waiting = int(atomicAdd(released, 0u) - p.seq) < 0;
     }
     if (waiting) atomicExchange(bounded, p.seq);
     else if ((p.timed & 1u) != 0u) atomicExchange(spun, ran);

@@ -239,6 +239,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - A second SIGTERM or Ctrl-C ends `serve` at once in a container too, where llmx is process 1 ([server](docs/SERVER.md#the-log)).
 - In a container, `docker stop` or Ctrl-C ends llmx at once while it loads, pulls or generates ([server](docs/SERVER.md#startup)).
 - ROCm without copy engines (`HSA_ENABLE_SDMA=0`): experts copied from host memory no longer stand still ([ROCM](docs/ROCM.md#streams)).
+- A Vulkan GPU no longer loses its expert cache because the host answered one check at the start late ([Vulkan backend](docs/src/backends-vulkan.md)).
 - A short prompt of a kind the server has not timed yet no longer waits behind a long one ([serving](docs/SERVER.md)).
 - On ROCm and CUDA, int8 prompts over F16, BF16 or FP8 weights stay finite at inputs of 65520 or more ([PRECISION](docs/PRECISION.md)).
 - `--profile` and `serve --timing` on ROCm or CUDA tensor groups no longer risk a sum that stands 30 s and fails ([GPU kernels](docs/src/backends-gpu.md)).

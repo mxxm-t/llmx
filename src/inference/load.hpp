@@ -1028,7 +1028,10 @@ inline void take_route_profile(PlacementRequest& placing, const gguf::GGUFModel&
     if (!named && ((!placing.expert_cache && !placing.expert_auto) || !std::filesystem::exists(std::filesystem::u8path(path)))) return;
     try {
         for (const backend::BackendPtr& b : backends)
-            if (b && !b->is_cpu() && !b->caches_experts()) throw std::runtime_error("--expert-profile: the device has no expert cache, whose slots hold the profile's experts");
+            if (b && !b->is_cpu() && !b->caches_experts()) {
+                const std::string late = b->cache_undecided();
+                throw std::runtime_error("--expert-profile: " + (late.empty() ? "the device has no expert cache, whose slots hold the profile's experts" : late));
+            }
         const ModelPlan plan = plan_model(weights, placing.drafter);
         const RouteShape shape = route_shape(file, plan);
         const RouteProfile profile = read_route_profile(path);

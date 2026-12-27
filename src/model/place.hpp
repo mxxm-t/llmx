@@ -681,13 +681,23 @@ inline size_t expert_slots(const ModelWeights& weights, const ModelPlan& plan, c
     return slots;
 }
 
+// Refuses --expert-cache on a device without an expert cache, or on one whose probe could not tell.
+inline void require_expert_cache(backend::Backend& device) {
+    if (device.caches_experts()) return;
+    const std::string late = device.cache_undecided();
+    throw std::runtime_error("--expert-cache: " + (late.empty() ? "the device has no expert cache; it runs on a ROCm or CUDA device, or a Vulkan one whose running shaders see host writes" : late));
+}
+
 // Why the experts `request` keeps on the CPU take no slots on its devices without --expert-cache, empty where they take them: every device caches experts in memory of its own and runs every such layer's step.
 // nullopt where the request itself asks for none: a size or 0 named, a stream, or no experts on a CPU beside the devices.
 inline std::optional<std::string> default_slots_refusal(const ModelWeights& weights, const std::vector<backend::BackendPtr>& backends, const PlacementRequest& request) {
     if (!request.expert_auto || request.expert_cache || request.stream_from || !adds_host_for_experts(backends, request)) return std::nullopt;
     const auto named = [&](size_t d) { return d < request.names.size() ? request.names[d] : "device " + std::to_string(d); };
     for (size_t d = 0; d < backends.size(); ++d) {
-        if (!backends[d]->caches_experts()) return named(d) + " caches no experts";
+        if (!backends[d]->caches_experts()) {
+            const std::string late = backends[d]->cache_undecided();
+            return named(d) + (late.empty() ? " caches no experts" : ": " + late);
+        }
         if (backends[d]->memory_is_host()) return named(d) + " shares the host's memory";
     }
     const ModelPlan plan = plan_model(weights, request.drafter);
@@ -2397,7 +2407,7 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
             place.stream_from = request.stream_from;
             if (request.expert_cache) {
                 for (size_t d = 0; d < backends.size(); ++d)
-                    if (!backends[d]->caches_experts()) throw std::runtime_error("--expert-cache: the device has no expert cache; it runs on a ROCm or CUDA device, or a Vulkan one whose running shaders see host writes");
+                    require_expert_cache(*backends[d]);
                 cache_slots(place, *split, group_budgets(budgets, request.width, sum_width(plan)));
             }
         }
@@ -2414,7 +2424,7 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
         for (size_t l = 0; l < n_layer; ++l)
             if (ffn_on_host(request, plan.layers, l)) place.ffn_device[l] = 0;
         if (request.expert_cache) {
-            if (!backends[0]->caches_experts()) throw std::runtime_error("--expert-cache: the device has no expert cache; it runs on a ROCm or CUDA device, or a Vulkan one whose running shaders see host writes");
+            require_expert_cache(*backends[0]);
             // The device's room is what the split of its one stage leaves: the split the lookup tables' storage was chosen at, so a table in host memory or read from its file takes none of it.
             const ModelPlan held = device_held_plan(plan, request);
             const std::vector<DeviceBudget> one = group_budgets(budgets, request.width, sum_width(plan));

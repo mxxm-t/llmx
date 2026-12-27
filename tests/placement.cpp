@@ -5280,9 +5280,12 @@ void slots_without_a_size() {
     size_t expert = 0;
     for (const infer::TensorView& t : weights.tensors)
         if (t.name.rfind("blk.0.", 0) == 0 && t.name.find("_exps") != std::string::npos) expert += t.bytes / E;
+    std::string late;   // why the devices' probe could not tell
     struct CacheDevice : SizedDevice {
+        std::string late;
         bool caches = true, shared = false, whole = false;
         bool caches_experts() override { return caches; }
+        std::string cache_undecided() const override { return late; }
         bool partial_expert_caches() const override { return !whole; }
         bool memory_is_host() const override { return shared; }
         size_t memory_kept(size_t) const override { return 0; }
@@ -5295,7 +5298,7 @@ void slots_without_a_size() {
         infer::PlacementRequest request;
         for (size_t d = 0; d < devices; ++d) {
             auto device = std::make_shared<CacheDevice>();
-            device->room = room, device->copying = true, device->caches = caches, device->shared = shared, device->whole = whole_only;
+            device->room = room, device->copying = true, device->caches = caches, device->shared = shared, device->whole = whole_only, device->late = late;
             if (first && !d) *first = device;
             device->set_threads(1);
             on.push_back(device);
@@ -5349,6 +5352,19 @@ void slots_without_a_size() {
     std::vector<std::future<void>> pairs;
     for (const size_t devices : {size_t(1), size_t(4)})
         for (const int cpu_moe : {-1, 4}) pairs.push_back(std::async(std::launch::async, taken_or_said, devices, cpu_moe));
+    // A device whose probe could not tell says so, by default in the plan and under a named size in its refusal, not that it has no expert cache.
+    for (auto& pair : pairs) pair.get();
+    pairs.clear();
+    late = "it could not be told";
+    for (const size_t devices : {size_t(1), size_t(4)}) {
+        const std::string said = why(devices, roomy, false, false, -1, 0);
+        require(said.find(", no device slots: d0: it could not be told") != std::string::npos, ("an open probe was not named in the plan: " + said).c_str());
+        std::string refused;
+        try { place(devices, roomy, false, false, -1, L * expert); }
+        catch (const std::runtime_error& e) { refused = e.what(); }
+        require(refused == "--expert-cache: it could not be told", ("an open probe was not named in the refusal: " + refused).c_str());
+    }
+    late.clear();
     // The room a named size of one expert a layer takes, and up to every expert's beside it: few slots leave the experts on the CPU, and most of them do not.
     const size_t least = least_room(roomy, [&](size_t room) {
         place(1, room, true, false, -1, L * expert);

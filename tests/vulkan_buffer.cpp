@@ -622,7 +622,12 @@ int hold_probe_checks(int device) {
         return !Test::hold_refused(b);
     });
     probe("two late releases", 2, false, [&](backend::VulkanBackend& b, HoldHost&, double) { return !Test::hold_refused(b) && Test::hold_read(b) == calm; });
-    probe("a device that sees no release", 0, true, [&](backend::VulkanBackend& b, HoldHost&, double) { return Test::hold_refused(b) && Test::hold_seq(b) >= 2; });
+    probe("a device that sees no release", 0, true, [&](backend::VulkanBackend& b, HoldHost&, double) { return Test::hold_refused(b) && Test::hold_seq(b) >= 2 && b.cache_undecided().empty(); });
+    probe("a host late every time", 1000, false, [&](backend::VulkanBackend& b, HoldHost&, double took) {
+        const uint32_t holds = Test::hold_seq(b);
+        const bool named = !b.caches_experts() && b.cache_undecided().find("could not be told") != std::string::npos;
+        return Test::hold_refused(b) && named && holds > 2 && took >= 2000 && took < 5000 && Test::hold_seq(b) == holds;
+    });
     // Holds in use whose release comes at once after a submission that returned late: each ran to its bound, and none counts as released promptly.
     probe("late submissions of holds in use", 0, false, [&](backend::VulkanBackend& b, HoldHost& host, double) {
         for (int i = 0; i < 3; ++i) {

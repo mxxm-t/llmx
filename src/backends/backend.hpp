@@ -1949,6 +1949,8 @@ public:
     }
     // Whether moe_step runs a step under a device expert cache (MoeStep::slots), which a placement with --expert-cache asks of its device before it is built; not const, since a device may run a probe to answer.
     virtual bool caches_experts() { return false; }
+    // Why caches_experts() could not tell and answered false, empty where it could; a start then gives this reason rather than that the device has no cache.
+    virtual std::string cache_undecided() const { return {}; }
     // Whether the device's cache steps ask a net what a reply picks as its prompt ends (ExpertSlots::net).
     virtual bool asks_net() const { return false; }
     // The most bytes of one expert cache slot stack, which a pool's layers share (Model's pools): what one binding of the device reaches.

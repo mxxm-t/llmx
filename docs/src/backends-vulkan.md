@@ -184,8 +184,17 @@ The first four come before the class; the others define members the class declar
   next word the ticks it had spun before its last read. A hold that had spun
   less than a millisecond saw a release made before it started, which proves
   nothing, and is tried again with twice the lead, up to 50 ms; three that
-  had spun longer must each have seen the release, within six holds, or the
-  device keeps no hold. On the AMD Windows driver a spinning hold often ran
+  had spun longer must each have seen the release, or the device keeps no
+  hold. A hold its bound ends says nothing of the device either where the host
+  released it more than 75 ms after queueing it, as a thread that lost its CPU
+  does, and is tried again too. No hold starts later than 2 s into the probe
+  (`kHoldProbeMs`); a probe that ends so found nothing out, and the device
+  keeps no hold and no expert cache for the backend's life, with a line that
+  says so (`cache_undecided`); a busy machine is one cause, a driver that
+  starts every hold after its release another. A server started at boot on a
+  busy machine so keeps its experts on the CPU until it is started again. The hold reads the counter once
+  more after its bound, since its wave may have left the hardware between its
+  last read and its look at the clock. On the AMD Windows driver a spinning hold often ran
   to its bound although released, and a single hold passed when it started
   after its release, so a placement over two R9700 cards kept holds by
   chance and decoded 8B Q8_0 at 11-14 tokens/s rather than 67 (docs/STATUS.md,

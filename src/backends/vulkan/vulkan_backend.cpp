@@ -788,13 +788,17 @@ public:
             return;
         }
         if (!hold_reads()) {
-            core::note("vulkan: %s keeps no hold between submissions, a hold not seeing its release", dev_->caps.device.c_str());
+            const std::string late = cache_undecided();
+            core::note("vulkan: %s keeps no hold between submissions, %s", dev_->caps.device.c_str(), late.empty() ? "a hold not seeing its release" : late.c_str());
             hold_.refused = true;
             return;
         }
         ++hold_.holders;
         hold_.on = true;
     }
+
+    // Whether a spinning hold sees the host's write, undecided where the host or the queue was late too often to tell.
+    enum class Sight : uint8_t { misses, sees, undecided };
 
     // Whether a spinning hold sees the host's write, `hold_.load` the read that does: probed once for the holds between submissions and the expert ring's alike, which wait with the same kernel.
     // A volatile load first, since the atomic missed the host's release on the R9700, then an atomic where the load misses it (docs/src/backends-vulkan.md).
@@ -804,9 +808,14 @@ public:
             // Set first, so a probe that throws leaves a device that sees nothing and no later call holds unprobed.
             hold_.probed = true;
             hold_.load = true;
-            hold_.sees = hold_seen() || (hold_.load = false, hold_seen());
+            const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(kHoldProbeMs);
+            hold_.sight = hold_seen(until);
+            if (hold_.sight == Sight::misses) {
+                hold_.load = false;
+                hold_.sight = hold_seen(until);
+            }
         }
-        return hold_.sees;
+        return hold_.sight == Sight::sees;
     }
 
     // The hold's command buffers, timeline, release word and kernel, made once; a failure part way destroys what it made, so a later call starts again.
@@ -857,27 +866,35 @@ public:
     }
 
     // Whether holds released while spinning, with no submission after them, end by the release rather than their bound, which a device that cannot show a running shader the host's write would not; checked once, at setup.
-    // A hold that saw its release at its first read proves nothing and is tried again with twice the lead, as on a driver that starts it late; any bounded hold refuses (docs/src/backends-vulkan.md).
-    bool hold_seen() {
+    // A hold that saw its release at its first read, or ran to its bound with a release past three quarters of it, proves nothing and is tried again until `until`; any other bounded hold is a miss (docs/src/backends-vulkan.md).
+    Sight hold_seen(std::chrono::steady_clock::time_point until) {
+        using Clock = std::chrono::steady_clock;
         auto* word = reinterpret_cast<std::atomic<uint32_t>*>(hold_.word->mapped());
         int lead = kHoldMs / 10, seen = 0;
-        for (int trial = 0; trial < kHoldTrials && seen < kHoldSeen; ++trial) {
+        while (seen < kHoldSeen) {
+            if (Clock::now() > until) return Sight::undecided;
             if (const Ticket t = tickets_.last()) wait(t);
             word[2].store(0);
+            const auto queued = Clock::now();
             hold_queue();
             std::this_thread::sleep_for(std::chrono::milliseconds(lead));
             hold_release();
+            const bool late = Clock::now() - queued > std::chrono::milliseconds(kHoldMs * 3 / 4);
             VkSemaphoreWaitInfo wi{};
             wi.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO;
             wi.semaphoreCount = 1;
             wi.pSemaphores = &hold_.timeline;
             wi.pValues = &hold_.last;
             check(dev_->fn.vkWaitSemaphores(dev_->device, &wi, UINT64_MAX), "vkWaitSemaphores");
-            if (word[1].load() == hold_.seq) return false;
-            if (word[2].load() >= hold_.ticks / kHoldMs) ++seen;
-            else lead = std::min(2 * lead, kHoldMs / 2);
+            if (word[1].load() == hold_.seq) {
+                if (!late) return Sight::misses;
+            } else if (word[2].load() >= hold_.ticks / kHoldMs) {
+                ++seen;
+            } else {
+                lead = std::min(2 * lead, kHoldMs / 2);
+            }
         }
-        return seen == kHoldSeen;
+        return Sight::sees;
     }
 
     bool defer_chunk = false;   // while one tagged sum is recorded across the members, its chunk flush waits for the sum's end
@@ -1066,13 +1083,14 @@ public:
             check(dev_->fn.vkQueueSubmit(dev_->queue, 1, &si, VK_NULL_HANDLE), "vkQueueSubmit");
             hold_.queued[i] = value;
         };
+        // Taken before the call, which can return long after the hold began to spin on a busy host.
+        hold_.queued_at = std::chrono::steady_clock::now();
         if (submitter_) submitter_->run({queue_hold, [] {}});
         else queue_hold();
         hold_.last = value;
         hold_.slot = i;
         hold_.seq = seq;
         hold_.pending = true;
-        hold_.queued_at = std::chrono::steady_clock::now();
     }
 
     void wait(Ticket t) noexcept override { waited(host_.ticket_ms, t); }
@@ -2311,6 +2329,10 @@ public:
         static_assert(ExpertSlots::kStateAlign % ExpertRing::kAlign == 0, "a pool's layer states lie at offsets the ring's alignment check admits");
         return dev_->device_clock && dev_->uncached_memory && dev_->props.limits.minStorageBufferOffsetAlignment <= ExpertRing::kAlign * sizeof(uint32_t) && hold_reads();
     }
+    std::string cache_undecided() const override {
+        if (hold_.sight != Sight::undecided) return {};
+        return "it could not be told within " + std::to_string(kHoldProbeMs / 1000) + " s whether the device sees host writes, as on a busy machine; starting again when it is calmer may help";
+    }
     size_t slot_stack_limit() const override { return dev_->props.limits.maxStorageBufferRange; }
     void ready_frames(const ExpertSlots& c) override { ExpertRing::of(expert_ring_, *this, c, "vulkan: "); }
     void cached_step(const MoeStep& m, Slice h, Slice y, size_t nin, size_t rows, RowRuns runs, Dtype dtype);
@@ -2660,12 +2682,13 @@ private:
     static constexpr uint32_t kHolds = 4;       // hold submissions in flight; one is pending at a time
     static constexpr int kHoldMs = 100;         // the longest a held queue waits for its host, on the device's clock
     static constexpr int kHoldSeen = 3;         // holds released while spinning, at least a millisecond, that must each see their release (hold_seen)
-    static constexpr int kHoldTrials = 6;       // the most holds hold_seen queues
+    static constexpr int kHoldProbeMs = 2000;   // the time after which hold_seen starts no further hold, over both reads
     static constexpr uint32_t kHoldsKept = 16;  // the last holds whose prompt release hold_queue remembers
     struct {
         bool on = false;                        // some holder remains
         bool refused = false;                   // the device keeps no hold, without a device clock or a hold seeing its release, and said so
-        bool probed = false, sees = false;      // hold_reads has run, and found a read that sees the host's write
+        bool probed = false;                    // hold_reads has run
+        Sight sight = Sight::misses;            // what it found, kept for the backend's life
         bool load = false;                      // the hold reads the release with a volatile load, which saw it at setup (hold_seen), else with an atomic
         uint32_t last_load = 0;                 // the last hold queued with the load, when a missed release turned the device to the atomic; the kHolds holds up to it do not count against the atomic
         size_t holders = 0;

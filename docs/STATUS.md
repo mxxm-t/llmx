@@ -237,6 +237,21 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** a control run that tells code placement from spread in the mixture model's reply; on an R9700 `tiles` at this head and the short turns under `--numerics relaxed`.
 - **Gotchas:** the limits count units as the runtime reports them, 32 on an R9700; a change of the block shape is timed at the 2048 rows of a full pass too; of gfx9 only the MI50 is measured, so gfx90a and gfx942 take its limit with equal bits and a time nobody read.
 
+### A Vulkan start whose host is late in the hold's probe keeps its expert cache (2026-12-27, branch fix/hold-probe-late on 173e21b4e, issue 3215)
+
+- **Goal:** a host that is late in the hold's probe is not taken for a device that sees no host write, which cost the start its expert cache and its holds.
+- **Done:** a trial released more than 75 ms after its queueing is repeated; the probe starts no hold after 2 s and then says that it could not tell, in a refused `--expert-cache` or `--expert-profile`, in the plan's experts line and in the note on holds. The hold reads its counter once more after its bound, and a submission that returns late no longer makes a hold in use count as released promptly. `vulkan-lifetime` plants the late host and `placement` holds the texts.
+- **Measured (2026-12-27, main 931e4cfe4 with the new test against the change at d1ba06ae9, before the rebase and the new wording):**
+
+| `vulkan-lifetime --hold` | MI50, RADV, before | MI50, after | R9700, Windows, before | R9700, after |
+|---|---|---|---|---|
+| Probe with a host in time | 35.8 to 37.1 ms | 35.9 to 38.1 ms | 50 to 67 ms | 45 to 58 ms |
+| Planted late host: runs that kept their holds | 0 of 3 | 3 of 3 | 0 of 3 | 3 of 3 |
+| Host late every time: the probe's end | not run | 2.08 to 2.09 s | not run | 2.08 to 2.10 s |
+
+- **Not shown:** a rate of lost caches under load. At 0.3 CPU 1 of 30 starts lost its cache before and 0 of 30 after, and with the load on one CPU 20 of 20 kept it in both arms, so that run did not reach the fault and the planted case is the proof.
+- **Left:** the landing checks: the Vulkan suite on a card, ids and timing against main, the hosted run.
+
 ### An expert cache's fault names its cause (2026-12-26, branch fix/ring-fault-cause on main f4275474b, issue 2880)
 
 - **Goal:** a request that ends in "an expert cache pull found its experts unread" says why.

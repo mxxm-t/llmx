@@ -1246,52 +1246,27 @@ __device__ __forceinline__ void moe_step_up_q8_g(const MfUpG& a) {
         const float* xd = a.hd + (unsigned long long)row * NB;
         const int4 qa0 = xq[b0 * 2u + hl], qa1 = xq[(b0 + 32u) * 2u + hl];
         const float da0 = xd[b0], da1 = xd[b0 + 32u];
-        if constexpr (ITERS <= 2u) {
-#pragma unroll
-            for (unsigned it = 0; it < ITERS; ++it) {
-                const unsigned lr = it * W + wave;
-                const unsigned* wg_p = (const unsigned*)(rg_w + (unsigned long long)lr * RB);
-                const unsigned* wu_p = (const unsigned*)(ru_w + (unsigned long long)lr * RB);
-                const HalfWords hg0 = half_words(wg_p, b0, hl), hg1 = half_words(wg_p, b0 + 32u, hl);
-                const HalfWords hu0 = half_words(wu_p, b0, hl), hu1 = half_words(wu_p, b0 + 32u, hl);
-                const float g = wave_sum(half_word_dot(hg1, qa1, da1, b0 + 32u, hl, half_word_dot(hg0, qa0, da0, b0, hl, 0.0f)));
-                const float u = wave_sum(half_word_dot(hu1, qa1, da1, b0 + 32u, hl, half_word_dot(hu0, qa0, da0, b0, hl, 0.0f)));
-                if (lane == 0u) {
-                    float v = g / (1.0f + expf(-g)) * u;
-                    const unsigned long long idx = (unsigned long long)ent * ff + c0 + lr;
-                    if (sh) {
-                        a.sg_out[idx] = g;
-                        a.su_out[idx] = u;
-                        a.sact[idx] = v * (1.0f / (1.0f + expf(-a.rg[ent])));
-                    } else {
-                        a.g_out[idx] = g;
-                        a.u_out[idx] = u;
-                        a.act[idx] = v;
-                    }
-                }
-            }
-        } else {
-#pragma unroll 1
-            for (unsigned it = 0; it < ITERS; ++it) {
-                const unsigned lr = it * W + wave;
-                const unsigned* wg_p = (const unsigned*)(rg_w + (unsigned long long)lr * RB);
-                const unsigned* wu_p = (const unsigned*)(ru_w + (unsigned long long)lr * RB);
-                const HalfWords hg0 = half_words(wg_p, b0, hl), hg1 = half_words(wg_p, b0 + 32u, hl);
-                const HalfWords hu0 = half_words(wu_p, b0, hl), hu1 = half_words(wu_p, b0 + 32u, hl);
-                const float g = wave_sum(half_word_dot(hg1, qa1, da1, b0 + 32u, hl, half_word_dot(hg0, qa0, da0, b0, hl, 0.0f)));
-                const float u = wave_sum(half_word_dot(hu1, qa1, da1, b0 + 32u, hl, half_word_dot(hu0, qa0, da0, b0, hl, 0.0f)));
-                if (lane == 0u) {
-                    float v = g / (1.0f + expf(-g)) * u;
-                    const unsigned long long idx = (unsigned long long)ent * ff + c0 + lr;
-                    if (sh) {
-                        a.sg_out[idx] = g;
-                        a.su_out[idx] = u;
-                        a.sact[idx] = v * (1.0f / (1.0f + expf(-a.rg[ent])));
-                    } else {
-                        a.g_out[idx] = g;
-                        a.u_out[idx] = u;
-                        a.act[idx] = v;
-                    }
+        // Unrolled whole at up to two passes, and not at all above.
+#pragma unroll(ITERS <= 2u ? ITERS : 1u)
+        for (unsigned it = 0; it < ITERS; ++it) {
+            const unsigned lr = it * W + wave;
+            const unsigned* wg_p = (const unsigned*)(rg_w + (unsigned long long)lr * RB);
+            const unsigned* wu_p = (const unsigned*)(ru_w + (unsigned long long)lr * RB);
+            const HalfWords hg0 = half_words(wg_p, b0, hl), hg1 = half_words(wg_p, b0 + 32u, hl);
+            const HalfWords hu0 = half_words(wu_p, b0, hl), hu1 = half_words(wu_p, b0 + 32u, hl);
+            const float g = wave_sum(half_word_dot(hg1, qa1, da1, b0 + 32u, hl, half_word_dot(hg0, qa0, da0, b0, hl, 0.0f)));
+            const float u = wave_sum(half_word_dot(hu1, qa1, da1, b0 + 32u, hl, half_word_dot(hu0, qa0, da0, b0, hl, 0.0f)));
+            if (lane == 0u) {
+                float v = g / (1.0f + expf(-g)) * u;
+                const unsigned long long idx = (unsigned long long)ent * ff + c0 + lr;
+                if (sh) {
+                    a.sg_out[idx] = g;
+                    a.su_out[idx] = u;
+                    a.sact[idx] = v * (1.0f / (1.0f + expf(-a.rg[ent])));
+                } else {
+                    a.g_out[idx] = g;
+                    a.u_out[idx] = u;
+                    a.act[idx] = v;
                 }
             }
         }

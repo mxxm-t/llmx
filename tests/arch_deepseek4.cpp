@@ -3715,12 +3715,13 @@ struct SlowHeld : Faulted<LinkedCache> {
     const SlowHeld* beside = nullptr;   // the card whose held steps are read as this one's last begins
     std::atomic<size_t> held_steps{0}, chunk_steps{0}, beside_steps{0}, let_in{0};
     std::atomic<bool> lets{false};      // the next held step stands between two waves until a pass waits, and lets it in there
-    // Where reply_ms is given, a step holds the card as long as it sleeps, reply_ms for a short one, and busy_ms times it by that; a held step's plan, where given, runs in ExpertRing::run's order, each wave holding the card 1 ms.
+    // Where reply_ms is given, a step holds the card for its planned time, or under `strict` as long as it sleeps, reply_ms for a short one, and busy_ms times it by that.
+    // A held step's plan, where given, runs in ExpertRing::run's order, each wave holding the card 1 ms.
     backend::ExpertRing::Plan plan{0, 0};
     size_t reply_ms = 0, columns = 16;
     std::atomic<size_t> waves{0}, asked{0}, stands{0}, shorts{0};   // the waves, the asks between them, the asks that submitted or waited, and the short steps
     std::atomic<bool> asking{false};
-    std::array<std::atomic<double>, 1 << 16> held_ms{};             // per ticket, the milliseconds the card was held until it, as its sleeps really took
+    std::array<std::atomic<double>, 1 << 16> held_ms{};             // per ticket, the milliseconds the card was held until it, planned, or under `strict` as its sleeps really took
     double charged = 0;
     // Within the prompt's stages of `layers` layers: the time its waves or steps held the card, and the time the short steps between two of them did.
     size_t layers = 0, ended = 0, prompt_stages = 0;
@@ -3737,33 +3738,61 @@ struct SlowHeld : Faulted<LinkedCache> {
     std::atomic<uint32_t>& fault() { return Faulted<LinkedCache>::stands; }   // while it stands, a step's rows come out as without their experts, finite and wrong
     enum class Ask { none, asked, waits };
     inline static thread_local Ask ask = Ask::none;   // Model::share_met reads the times only where a pass waits
+    inline static bool strict = false;                // the checks bound what the steps really took, for a machine with free processors, and not what the scheduler decided (--held-strict)
+    // Where set, whether a reply still has a token to come in a pass of the replies' own: a held step then stands, at no charge, until one waits, so a machine that forms it late costs the replies nothing.
+    std::function<bool()> owed;
+    std::atomic<double> share{0.5};     // the replies' share of the card, which kept_back goes by
+    double last_ms = 0;                 // what the prompt's newest step or wave held the card for
     // By the fine timer: a tick of Windows would make a wave of 1 ms as long as a short step of reply_ms.
     double charge(size_t ms) {
         const Clock::time_point begun = Clock::now(), until = begun + std::chrono::milliseconds(ms);
         for (Clock::time_point now = begun; now < until; now = Clock::now()) core::nap(std::chrono::ceil<std::chrono::microseconds>(until - now));
         const double took = std::chrono::duration<double, std::milli>(Clock::now() - begun).count();
-        charged += took;
-        return took;
+        const double counts = strict ? took : (double)ms;
+        charged += counts;
+        return counts;
     }
     double hold(size_t ms, bool stands = false) {
         longest_ms = std::max(longest_ms, since_ms);
         other_ms += std::exchange(since_ms, 0);
         const double took = charge(ms);
-        (stands ? stood_ms : own_ms) += took, since_pass_ms += took;
+        (stands ? stood_ms : own_ms) += took, since_pass_ms += took, last_ms = took;
         return took;
+    }
+    // Whether a waiting pass may go in now, as `due` answered; one refused though the prompt has had the card for its share since the last pass there counts as kept back.
+    // By this card's own sums and not by busy_ms, which the scheduler goes by, and without the newest hold, since its times may end one submission back.
+    bool asks(const backend::WavePause& pause, bool& waits) {
+        ask = Ask::asked;
+        const bool due = pause.due();
+        waits = std::exchange(ask, Ask::none) == Ask::waits;
+        if (due || !waits) return due;
+        ++refused, kept_back += (since_pass_ms - last_ms) * share > std::accumulate(pass_ms.begin(), pass_ms.end(), 0.0) * (1 - share);
+        return false;
+    }
+    // Stands while a reply's next pass is owed and none waits; the 20 s end only a stand whose pass the scheduler never forms, which `unmet` counts.
+    bool stand(const backend::WavePause& pause) {
+        const Clock::time_point begun = Clock::now();
+        for (bool waits = false;;) {
+            if (asks(pause, waits)) return true;
+            if (waits || unmet || !owed()) return false;
+            if (Clock::now() - begun > std::chrono::seconds(20)) return ++unmet, false;
+            core::nap(std::chrono::microseconds(500));
+        }
+    }
+    // What the count found wrong on this card, or that it reached nothing.
+    bool miscounts() const { return unmet || kept_back || !let_in; }
+    std::string counted() const {
+        return std::to_string(let_in) + " passes let in, " + std::to_string(refused) + " asks of a waiting one refused, " + std::to_string(kept_back) + " of them past its share, and " + std::to_string(unmet) + " steps no pass came to";
     }
     // Whether a pass waits for the card and may go in, asked for as long as a loaded machine may need to form one.
     // The prompt holds the card meanwhile as in a longer layer, and at an equal share a waiting pass is owed the card once that and the prompt's steps before it come to the last pass's time.
     bool comes(const backend::WavePause& pause) {
         const Clock::time_point begun = Clock::now();
-        for (double last = 0;;) {
-            ask = Ask::asked;
-            const bool due = pause.due(), waits = std::exchange(ask, Ask::none) == Ask::waits;
-            if (due) return true;
-            // The times the share is kept by may end one submission back, so the last hold is not counted.
-            refused += waits, kept_back += waits && since_pass_ms - last > std::accumulate(pass_ms.begin(), pass_ms.end(), 0.0);
+        last_ms = 0;   // the step just held counts whole at the first ask
+        for (bool waits = false;;) {
+            if (asks(pause, waits)) return true;
             if (Clock::now() - begun > std::chrono::seconds(20)) return false;
-            last = hold(1, true);
+            hold(1, true);
         }
     }
     uint64_t wave() {
@@ -3789,7 +3818,7 @@ struct SlowHeld : Faulted<LinkedCache> {
     void run_waves(const backend::MoeStep& m) {
         const auto due = [&] {
             ++asked, asking = true;
-            const bool first = m.pause && m.pause->due();
+            const bool first = m.pause && (owed ? stand(*m.pause) : m.pause->due());
             asking = false;
             return first;
         };
@@ -3818,6 +3847,7 @@ struct SlowHeld : Faulted<LinkedCache> {
             else hold(step_ms);
             const bool layer = !part || m.held == backend::HeldStep::last;
             ended += layer;
+            if (owed && part && m.pause && !plan.waves && stand(*m.pause)) m.pause->run(), ++let_in;
             if (meeting && layer && ended + 1 == layers && shorts == met) unmet += !m.pause || !comes(*m.pause);
         } else if (reply_ms) {
             const double took = charge(reply_ms);
@@ -3908,6 +3938,14 @@ void replies_beside(const std::string& path) {
     for (size_t i = 0; i < reqs.size(); ++i) same(run({reqs[i]})[0], both[i], "reply " + std::to_string(i) + " of two on two cards");
     require(steps > 0 && beside * 2 > steps, said + ": their passes ran one after the other");
     std::cout << "arch-deepseek4: " << said << "\n";
+}
+
+// The tokens a retired pass gave the requests with prompts of at most `longest` rows, taken off what they have `left` to come.
+void take_given(const server::Scheduler::Retired& t, size_t longest, std::atomic<size_t>& left) {
+    for (size_t e = 0; e < t.requests.size(); ++e) {
+        const size_t prompt = t.requests[e]->prompt_tokens();
+        if (left && prompt <= longest && t.from[e] + t.rows[e] >= prompt) --left;
+    }
 }
 
 // Short prompts sent while a held prompt nobody replies beside is at any of two or four stages are read before it and go between two of its groups, and every reply is its reply alone.
@@ -4229,11 +4267,16 @@ void joiner_beside_held(const std::string& path) {
             SlowHeld &first = *cards[0], &slow = *cards[1];
             slow.step_ms = 4 * first.step_ms;
             if (alone) first.beside = &slow;
+            std::atomic<size_t> to_come{0};   // the short prompt's tokens to come, from when it is sent
+            if (!alone && !SlowHeld::strict)
+                // The short prompt's own pass goes in between two steps and not within one past the first card (Scheduler::apart_to_come), so the cards stand for the passes after its first token.
+                for (const auto& d : cards) d->reply_ms = 1, d->layers = d->ended = L / stages, d->owed = [&to_come, all = (size_t)late.cap] { return to_come > 0 && to_come < all; };
             const auto on_heap = std::make_unique<server::Scheduler>(*placed.model, tok, seqs, 64, stages + 1, false, 0, nullptr, 0, false);
             server::Scheduler& sched = *on_heap;
             size_t slices = 0, widest = 0, tokens = 0;   // the scheduler's thread's, read once it has ended
             std::atomic<size_t> last{0};                 // the slow device's steps as the short prompt was sent or its reply's last token came
             sched.on_retire = [&](const server::Scheduler::Retired& t) {
+                take_given(t, late.prompt.size(), to_come);
                 for (size_t e = 0; e < t.requests.size(); ++e) {
                     if (t.requests[e]->prompt_tokens() == several.prompt.size()) {
                         slices += t.from[e] < several.prompt.size();
@@ -4249,7 +4292,7 @@ void joiner_beside_held(const std::string& path) {
                 std::vector<std::shared_ptr<server::Request>> sent{sched.submit(several.prompt, params(several))};
                 if (!alone) {
                     within_a_minute([&] { return slow.held_steps > 0; }, what + ": it never came to the second device");
-                    last = slow.held_steps.load();
+                    last = slow.held_steps.load(), to_come = (size_t)late.cap;
                     sent.push_back(sched.submit(late.prompt, params(late)));
                 }
                 for (const auto& r : sent) got.push_back(collect(*r));
@@ -4267,7 +4310,11 @@ void joiner_beside_held(const std::string& path) {
                 if (left * slices <= steps) failed += "\n  " + what + ": its last slice starts once the slow device has run every slice before it";
             } else {
                 std::cout << "arch-deepseek4: " << what << ": at most " << widest << " of the slow device's steps before one of its " << tokens << " passes\n";
-                if (widest > 4) failed += "\n  " + what + ": " + std::to_string(widest) + " of the slow device's steps run before one of its passes ends";
+                for (size_t s = 0; s < stages && !SlowHeld::strict; ++s) {
+                    std::cout << "arch-deepseek4: " << what << ", card " << s << ": " << cards[s]->counted() << "\n";
+                    if (cards[s]->miscounts()) failed += "\n  " + what + ", card " + std::to_string(s) + ": " + cards[s]->counted();
+                }
+                if (SlowHeld::strict && widest > 4) failed += "\n  " + what + ": " + std::to_string(widest) + " of the slow device's steps run before one of its passes ends";
             }
             ++checks;
         }
@@ -4292,13 +4339,24 @@ void joiner_beside_held(const std::string& path) {
         if (placed.model->default_passes() != c.stages + 1) failed += "\n  " + what + ": a server keeps " + std::to_string(placed.model->default_passes()) + " passes in flight";
         require(held > 64 && (c.tail || prompt % held > 64), what + ": every slice of it but a tail is past a ubatch, of " + std::to_string(held) + " held rows");
         SlowHeld::Log log;
-        for (const auto& d : cards) d->short_rows = c.short_rows, d->log = &log;
+        std::atomic<size_t> left{(size_t)replying.cap};
+        // Once the reply's row rides the tail's pass, which waits behind the held one, none of its own is to come.
+        const auto owed = [&] {
+            const std::lock_guard<std::mutex> own(log.m);
+            return left > 0 && !(c.tail && std::any_of(log.ran.begin(), log.ran.end(), [&](const auto& step) { return !step.held && step.rows == c.tail + 1; }));
+        };
+        for (const auto& d : cards) {
+            d->short_rows = c.short_rows, d->log = &log;
+            // Counted, every step has a planned time: the reply's own 1 ms, or a prompt's where it misses the objective.
+            if (!SlowHeld::strict) d->short_rows = 8, d->reply_ms = c.short_rows ? 1 : d->step_ms, d->layers = d->ended = L / c.stages, d->owed = owed;
+        }
         const auto on_heap = std::make_unique<server::Scheduler>(*placed.model, tok, seqs, 64, passes, false, 0, nullptr, 0, false);
         server::Scheduler& sched = *on_heap;
         // The scheduler's thread's, read once it has ended: the prompt's passes and the replies' passes while it was read.
         size_t passes_read = 0, beside = 0;
         bool read = false;
         sched.on_retire = [&](const server::Scheduler::Retired& t) {
+            take_given(t, replying.prompt.size(), left);
             for (size_t e = 0; e < t.requests.size(); ++e) {
                 if (t.requests[e]->prompt_tokens() == prompt) {
                     passes_read += t.from[e] < prompt;
@@ -4358,7 +4416,11 @@ void joiner_beside_held(const std::string& path) {
         }
         std::cout << "arch-deepseek4: " << what << ": read in " << passes_read << " passes of " << slices << " slices, " << beside << " replies' passes meanwhile, its steps held a card " << waited << " ms before one of the reply's, of " << bound << " allowed, " << rest << " of them its last pass, with twice its widest gap of " << widest << "\n";
         if (passes_read > slices) failed += "\n  " + what + ": it is read in " + std::to_string(passes_read) + " passes, " + std::to_string(slices) + " alone";
-        if (beside < c.stages || most > 0) failed += "\n  " + what + ": " + std::to_string(beside) + " replies' passes meanwhile, and its steps held a card " + std::to_string(waited) + " ms before one of the reply's, over " + std::to_string(bound);
+        for (size_t s = 0; s < c.stages && !SlowHeld::strict; ++s) {
+            std::cout << "arch-deepseek4: " << what << ", card " << s << ": " << cards[s]->counted() << "\n";
+            if (cards[s]->miscounts()) failed += "\n  " + what + ", card " + std::to_string(s) + ": " + cards[s]->counted();
+        }
+        if (beside < c.stages || (SlowHeld::strict && most > 0)) failed += "\n  " + what + ": " + std::to_string(beside) + " replies' passes meanwhile, and its steps held a card " + std::to_string(waited) + " ms before one of the reply's, over " + std::to_string(bound);
         ++checks;
     }
     if (held_case(2)) {
@@ -4542,8 +4604,12 @@ void joiner_beside_held(const std::string& path) {
         }
         for (const Req& r : asks) want.push_back(alone(r));
         infer::PlacedModel placed = placed_as();
+        std::atomic<size_t> left{asks.size() * (size_t)asks[0].cap};
+        if (!SlowHeld::strict)
+            for (const auto& d : cards) d->owed = [&left] { return left > 0; };
         const auto on_heap = std::make_unique<server::Scheduler>(*placed.model, tok, seqs, 64, in_flight, false, 0, nullptr, 0, false);
         server::Scheduler& sched = *on_heap;
+        sched.on_retire = [&](const server::Scheduler::Retired& t) { take_given(t, asks[0].prompt.size(), left); };
         std::thread runner([&] { sched.run(); });
         Reply read;
         std::vector<size_t> begun, ended;
@@ -4583,6 +4649,7 @@ void joiner_beside_held(const std::string& path) {
             std::cout << "arch-deepseek4: " << what << ", beside three replies: " << ended[s] << " waves in " << steps << " steps on card " << s << ", " << begun[s] << " passes let in between them\n";
             // On one card some reply always waits, so the prompt goes on for no longer than they had: a tenth over it and one pass a stage.
             if (stages == 1 && own > 1.1 * other + cards[s]->prompt_stages * cards[s]->longest_ms) failed += "\n  " + what + " beside three replies: the prompt held the card for " + std::to_string(own) + " ms and they for " + std::to_string(other) + " ms";
+            if (cards[s]->unmet || cards[s]->kept_back) failed += "\n  " + what + " beside three replies, card " + std::to_string(s) + ": " + cards[s]->counted();
             // Each pass let in holds the card for reply_ms a layer at the least, which as many of the prompt's waves of 1 ms follow, but for the first of each layer.
             if (!begun[s] || ended[s] > most || begun[s] * 4 > ended[s] + 4 * steps)
                 failed += "\n  " + what + " beside three replies: " + std::to_string(begun[s]) + " passes let in between " + std::to_string(ended[s]) + " waves of " + std::to_string(steps) + " steps on card " + std::to_string(s);
@@ -4597,6 +4664,9 @@ void joiner_beside_held(const std::string& path) {
         const auto on_heap = std::make_unique<server::Scheduler>(*placed.model, tok, seqs, 64, 2, false, 0, nullptr, 0, false);
         server::Scheduler& sched = *on_heap;
         sched.stage_ms = [beside = beside_ms](size_t, const server::PassWork& w) { return (w.decode_rows ? w.beside ? beside : 20.0 : 0.0) + (w.chunks.empty() ? 0.0 : 100.0); };
+        std::atomic<size_t> left{3 * 300};
+        if (!SlowHeld::strict) cards[0]->owed = [&left] { return left > 0; };
+        sched.on_retire = [&](const server::Scheduler::Retired& t) { take_given(t, 5, left); };
         std::thread runner([&] { sched.run(); });
         server::ServiceRecord::Shares first, second;
         // The measured passes of the three replies, alone or beside a held prompt, and their price.
@@ -4623,7 +4693,7 @@ void joiner_beside_held(const std::string& path) {
                 *at = sched.stats().service.shares;
                 own = cards[0]->own_ms - own, other = cards[0]->other_ms - other;
                 // The second prompt's share goes by the price beside a prompt, which the record's thread may give later than the first one ends.
-                if (at == &first) within_a_minute([&] { return cell(server::kBesideBands).ms > 0; }, what + ": the passes beside the first prompt gave no price");
+                if (at == &first) within_a_minute([&] { return cell(server::kBesideBands).ms > 0; }, what + ": the passes beside the first prompt gave no price"), cards[0]->share = share;
             }
             alone_at = cell(0), beside_at = cell(server::kBesideBands);
             for (const auto& r : running) collect(*r);
@@ -4637,6 +4707,8 @@ void joiner_beside_held(const std::string& path) {
         const std::string said = what + " got " + std::to_string(second.last) + " of the device, " + std::to_string(second.priced) + " of " + std::to_string(second.stages) + " stages priced and " + std::to_string(second.bounded) + " bounded, by " + std::to_string(alone_at.samples) + " passes alone and " + std::to_string(beside_at.samples) + " beside a prompt";
         const size_t stages = second.stages - first.stages;
         std::cout << "arch-deepseek4: " << said << "; they held the card for " << other << " ms and the second prompt for " << own << " ms, over " << stages << " stages\n";
+        if (!SlowHeld::strict) std::cout << "arch-deepseek4: " << what << ": " << cards[0]->counted() << "\n";
+        if (!SlowHeld::strict && cards[0]->miscounts()) failed += "\n  " + what + ": " + cards[0]->counted();
         // The card's time follows that share, to one pass a stage.
         const double owed = share / (1 - share) * own;
         if (std::fabs(other - owed) > 0.1 * owed + (double)stages * cards[0]->longest_ms) failed += "\n  " + what + " held the card for " + std::to_string(other) + " ms and the second prompt for " + std::to_string(own) + " ms, not at a share of " + std::to_string(share);
@@ -6627,8 +6699,8 @@ int main(int argc, char** argv) {
         }
         const std::string mode = argc == 5 ? argv[2] : "";
         const bool fly = mode == "--dfly2";
-        if (argc != 2 && !(argc == 4 && (std::string(argv[2]) == "--gguf" || std::string(argv[2]) == "--held" || std::string(argv[2]) == "--groups" || std::string(argv[2]) == "--held-room")) && !(argc == 5 && (mode == "--dspark" || mode == "--dfly2-split" || mode == "--pair" || fly)))
-            throw std::runtime_error("usage: llmx-arch-deepseek4-test tests/data/deepseek41_reference.json [--gguf FILE | --held FILE | --groups FILE | --held-room FILE | --dfly2-split TRUNK SIDECAR | --pair TARGET SIDECAR], DSPARK.json --dspark TRUNK SIDECAR, or DFLY2.json --dfly2 TRUNK SIDECAR");
+        if (argc != 2 && !(argc == 4 && (std::string(argv[2]) == "--gguf" || std::string(argv[2]) == "--held" || std::string(argv[2]) == "--held-strict" || std::string(argv[2]) == "--groups" || std::string(argv[2]) == "--held-room")) && !(argc == 5 && (mode == "--dspark" || mode == "--dfly2-split" || mode == "--pair" || fly)))
+            throw std::runtime_error("usage: llmx-arch-deepseek4-test tests/data/deepseek41_reference.json [--gguf FILE | --held FILE | --held-strict FILE | --groups FILE | --held-room FILE | --dfly2-split TRUNK SIDECAR | --pair TARGET SIDECAR], DSPARK.json --dspark TRUNK SIDECAR, or DFLY2.json --dfly2 TRUNK SIDECAR");
         if (!fly) read_golden(argv[1]);
         if (fly) {
             dfly2(argv[1], argv[3], argv[4]);
@@ -6643,6 +6715,9 @@ int main(int argc, char** argv) {
             groups(argv[3], 4);
         } else if (argc == 4 && std::string(argv[2]) == "--held-room") {
             held_room(argv[3]);
+        } else if (argc == 4 && std::string(argv[2]) == "--held-strict") {
+            SlowHeld::strict = true;
+            joiner_beside_held(argv[3]);
         } else if (argc == 4 && std::string(argv[2]) == "--held") {
             if (held_case(1)) held_steps(argv[3]);
             if (held_case(1)) held_lend(argv[3]);

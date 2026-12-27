@@ -208,7 +208,7 @@ struct Graves {
     std::vector<Drop> held;                                         // the ticket that covers the drop, the memory and its tracked device bytes
     size_t freeing = 0, freeing_bytes = 0;                          // graves the thread has taken and not yet freed, and their tracked bytes
     size_t due = 0;                                                 // what the driver's free figure comes to once it has counted the latest frees (counted)
-    std::chrono::steady_clock::time_point due_by{};                 // when it has, kCountedWithin after the last free
+    typename Api::Clock::time_point due_by{};                       // when it has, kCountedWithin after the last free
     AllocationUnits units;                                          // hipMalloc's pages (GpuBackend::probe_memory)
     size_t allocated = 0;                                           // the own pages of every device allocation made, so that one made while the thread frees is in `due`
     size_t allocating = 0, begun = 0;                               // the allocations of own pages under way, and those begun so far (figure)
@@ -284,7 +284,7 @@ struct Graves {
             }
             live_device = live_device > freed ? live_device - freed : 0;
             if (pages) {
-                const auto now = std::chrono::steady_clock::now();
+                const auto now = Api::Clock::now();
                 due = std::max(now < due_by ? due : 0, before - std::min(before, allocated - made)) + pages, due_by = now + kCountedWithin;
             }
             freeing = 0, freeing_bytes = 0;
@@ -322,7 +322,7 @@ struct Graves {
     // An allocation beside the reading may be in the one and not yet in the other, so the reading is taken again once it is made; a pair still torn after kCountedWithin takes that allocation off twice, so `due` is too low, never too high.
     bool figure(size_t& free, size_t& made) {
         std::unique_lock<std::mutex> lock(m);
-        const auto until = std::chrono::steady_clock::now() + kCountedWithin;
+        const auto until = Api::Clock::now() + kCountedWithin;
         for (size_t total = 0;;) {
             wake.wait_until(lock, until, [&] { return !allocating; });
             made = allocated;
@@ -330,7 +330,7 @@ struct Graves {
             lock.unlock();
             if (Api::mem_info(&free, &total) != Api::kSuccess) return false;
             lock.lock();
-            if ((!allocating && begun == seen) || std::chrono::steady_clock::now() >= until) return true;
+            if ((!allocating && begun == seen) || Api::Clock::now() >= until) return true;
         }
     }
     // Held around an allocation of own pages and its entry in `allocated`; null for any other.
@@ -354,8 +354,8 @@ struct Graves {
     // Only where peers map memory does the driver count it, and give it to an allocation, some time after the free returned, so nothing is due before; kCountedWithin ends the wait, since another process may have taken it.
     bool counted(size_t& free) {
         std::unique_lock<std::mutex> lock(m);
-        if (std::chrono::steady_clock::now() >= due_by) return false;
-        for (size_t now = 0, total = 0; free < due && std::chrono::steady_clock::now() < due_by; free = now) {
+        if (Api::Clock::now() >= due_by) return false;
+        for (size_t now = 0, total = 0; free < due && Api::Clock::now() < due_by; free = now) {
             lock.unlock();
             core::nap(std::chrono::microseconds(50));
             const bool read = Api::mem_info(&now, &total) == Api::kSuccess;

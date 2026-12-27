@@ -232,6 +232,14 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Checked:** `backend-rocm` passes on an MI50, and the ROCm suite there passed 45 of 47 components; `baseline` skipped, and `flags` failed on the start line about allocation units alone, which other processes on the card disturb and 8440ded07c repairs.
 - **Left:** `flags` on a card after the rebase onto a main with 8440ded07c, then the build, `rocm-isa`, CTest and the hosted run at the head that lands.
 
+### gpu-core under ThreadSanitizer (2026-12-27, PR 3346, issue 3342)
+
+**Goal:** `gpu-core` built with `-fsanitize=thread` ends with no report and no failed check.
+**Done:** The 41 to 49 reports of a run were the fake device's own: a map its `free` changed on two threads with no lock, and two words and a byte of a device the test wrote or read plainly. The 2 to 4 failed checks came from steps that took longer than the 100 ms of `Graves::kCountedWithin`; those waits now go by `Api::Clock`, which is the steady clock on ROCm and CUDA.
+Measured without a card: under ThreadSanitizer the base shows 50 reports and 2 failed checks, the change 0 and 0 in three runs of 64695 checks and in one of `gpu-core-copies`. In an ordinary build the test alone fails 4 and 4 checks in two runs, the change none. Allocating 64 MiB takes 44 to 243 ms under ThreadSanitizer and 0 to 0 ms without, 32 MiB with a copy into it 113 to 554 and 21 to 26 ms, one program alone.
+**Left:** Whether the hosted ThreadSanitizer job builds `gpu-core` is asked in the issue.
+**Gotchas:** The two allocations of 200 ms make the unrepaired waits fail in an ordinary build too.
+
 ### The held checks of `arch-deepseek4` count the scheduler's decisions (issue 2272)
 
 - **Goal:** the four checks of the replies' share beside a held prompt go red for a fault of the scheduler alone, and not on a machine with too few free processors.

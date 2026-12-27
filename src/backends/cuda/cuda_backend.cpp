@@ -61,6 +61,7 @@ struct CudaApi {
     static constexpr Error kSuccess = CUDA_SUCCESS, kNotReady = CUDA_ERROR_NOT_READY, kPeerAlreadyEnabled = CUDA_ERROR_PEER_ACCESS_ALREADY_ENABLED, kOutOfMemory = CUDA_ERROR_OUT_OF_MEMORY;
     static bool no_binary(Error e) { return e == CUDA_ERROR_NO_BINARY_FOR_GPU; }
     static constexpr CopyKind kToHost = 0, kToDevice = 0, kAnyCopy = 0;
+    using Clock = std::chrono::steady_clock;   // times the wait for memory just freed (Graves::counted)
     static constexpr const char* name = "cuda";
     static constexpr bool copy_sums = true;   // host writes also time copies (collective_core.hpp, copied)
     static constexpr bool registered_coherent = true;   // registered host memory is as coherent as the driver's own allocations (collective_core.hpp, stage_for)

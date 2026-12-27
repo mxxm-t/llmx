@@ -2608,6 +2608,77 @@ void held_drafter() {
     agrees(c, want_other, "drafts between the layers of a held prompt");
 }
 
+// A card whose ring's reader is late: it takes no wave until sync, and each cached step records one wave that takes nothing, which writes its own ticket as the device does.
+struct LateReader final : SteppedCache {
+    static constexpr backend::Ticket kLate = ~backend::Ticket(0);
+    std::unique_ptr<backend::ExpertRing> ring;
+    std::atomic<bool> shut{true};
+    size_t waves = 0;
+    ~LateReader() override { shut = false; }
+    void wait(backend::Ticket t) noexcept override {
+        while (t == kLate && shut.load(std::memory_order_acquire)) std::this_thread::yield();
+        if (t != kLate) SteppedCache::wait(t);
+    }
+    void sync() noexcept override {
+        SteppedCache::sync();
+        if (!ring) return;
+        shut = false;
+        ring->drain();
+        shut = true;
+    }
+    void moe_step(const backend::MoeStep& m, backend::Slice h, backend::Slice y, size_t nin, size_t rows, backend::RowRuns runs, backend::Dtype dtype) override {
+        SteppedCache::moe_step(m, h, y, nin, rows, runs, dtype);
+        if (!m.slots) return;
+        const backend::ExpertSlots& c = *m.slots;
+        const size_t entry[3] = {64, 64, 64};
+        if (!ring) ring = std::make_unique<backend::ExpertRing>(*this, backend::ExpertRing::kHalf, entry);
+        const uint32_t hits = 1;
+        write(*c.state.buffer, (c.state.offset + c.counts_at()) * sizeof(uint32_t), &hits, sizeof(hits));
+        backend::ExpertRing::Source s{};
+        s.counts = c.counts;
+        const uint64_t seq = ring->next();
+        uint32_t* const x = (uint32_t*)const_cast<void*>(ring->exchange_buffer().host_ptr());
+        reinterpret_cast<std::atomic<uint64_t>*>(x + ring->half_at(seq) + backend::ExpertRing::kTicket)->store(seq, std::memory_order_release);
+        ring->request(kLate, seq, s);
+        ++waves;
+    }
+};
+
+// The expert cache's line at a model's end counts every wave its steps recorded, also those the ring's reader had not come to and no pull waits for.
+void report_counts_late_waves() {
+    const gguf::GGUFModel moe = routed(tiny());
+    const infer::ModelWeights w = infer::gguf_weights(moe);
+    size_t expert_bytes = 0;
+    for (const auto& t : w.tensors)
+        if (t.name.rfind("blk.0.", 0) == 0 && t.name.find("_exps") != std::string::npos) expert_bytes += t.bytes;
+    auto card = std::make_shared<LateReader>();
+    card->room = size_t(1) << 28;
+    infer::PlacementRequest request;
+    request.names = {"card"};
+    request.cpu_moe = -1;
+    request.expert_cache = 4 * expert_bytes / 2;
+    infer::ModelOptions options;
+    options.dtype = backend::Dtype::f32;
+    infer::PlacedModel placed = infer::place_model(w, std::vector<backend::BackendPtr>{card}, request, options);
+    placed.model->fill_homes(placed.model->home_stacks());
+    std::string said;
+    {
+        infer::ExecContext ctx;
+        infer::Sequence s = placed.model->make_sequence();
+        const std::vector<uint32_t> prompt{1, 2, 3, 4, 5};
+        infer::BatchEntry e{&s, prompt.data(), prompt.size(), true};
+        placed.model->forward(ctx, &e, 1);
+    }
+    const core::LiveLine before = core::hold_live_line([&](const std::string& line) {
+        if (line.find("expert cache: ") != std::string::npos && line.find(" waves, ") != std::string::npos) said = line;
+    });
+    placed.model.reset();
+    core::hold_live_line(before);
+    require(card->waves && card->fewer, "the prompt ran no step over a card's slots");
+    require(said.find(", " + std::to_string(card->waves) + " waves, ") != std::string::npos,
+            "a model's end counts other than the " + std::to_string(card->waves) + " waves its steps recorded: " + (said.empty() ? "no line" : said.substr(0, 160)));
+}
+
 // The tiny model with a DSpine drafter joined as dflash::normalize_beside leaves it: 2 layers of 2 query heads and 1 KV head `DD` wide, a block of 4 rows, 3 candidates a row and a window of 3.
 gguf::GGUFModel tiny_dspine(uint64_t DD = 4) {
     return tiny([DD](gguf::GGUFModel& m) {
@@ -3555,6 +3626,7 @@ int main(int argc, char** argv) {
             drafter_pairs();
             routed_drafter();
             held_drafter();
+            report_counts_late_waves();
             dspine_yarn();
             dspine_block();
             dspine_image();

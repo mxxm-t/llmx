@@ -6573,7 +6573,8 @@ void expert_schedule() {
         require(closed && lasts == 1, "expert schedule: the step's last wave was not named as its last");
         require(unlanded + borders == p.rounds - 1 + p.held && (pauses != 2 || borders == p.rounds - 1 + p.held), "expert schedule: a wave the plan does not fix before a round's products was given no land, one it fixes was given land, or a waiting pass was not let in between two rounds");
         require(pulls == waves && ran == experts - (size_t)std::count(picked.begin(), picked.end(), size_t(0)), "expert schedule: a picked expert outside every round, or a wave without its pull");
-        require(rounds == p.rounds + p.held && rounds <= other.rounds && (paused || (waves == p.rounds * p.waves && waves <= other.rounds * other.waves + (leaves ? p.rounds - 1 : 0))), "expert schedule: more rounds or waves than without full slots");
+        const size_t need = (std::min(entries, experts) + slots - 1) / slots;   // the rounds that give every pick a slot
+        require(rounds == p.rounds + p.held && rounds <= need + (leaves && need > 1) && p.rounds <= other.rounds && (paused || (waves == p.rounds * p.waves && waves <= other.rounds * other.waves + (leaves ? p.rounds - 1 : 0))), "expert schedule: more rounds or waves than without full slots");
         require(p.held == (first_products == 0), "expert schedule: the held picks' products wait for a pull");
         if (full && !leaves && entries >= experts) require(p.held == (slots < experts) && p.rounds == (experts - slots + slots - 1) / slots, "expert schedule: full slots do not run first");
         require(full || !p.held, "expert schedule: slots that started empty ran first");

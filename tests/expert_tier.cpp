@@ -1701,6 +1701,22 @@ void plan_follows_the_tier(const Fixture&) {
     held(true, "a layer that filled again after a fault was not planned as full");
 }
 
+// A step's rounds hold every expert it may pull, and none comes after the others' waves have brought them all, which would run waves and products for nothing.
+void plan_has_no_empty_round(const Fixture&) {
+    for (const size_t half : {size_t(3), Ring::kHalf, size_t(64)})
+        for (size_t n = 1; n <= 96; ++n)
+            for (size_t slots = 1; slots <= n; ++slots)
+                for (const size_t entries : {size_t(1), n / 2 + 1, 4 * n})
+                    for (const bool full : {false, true})
+                        for (const bool leaves : {false, true}) {
+                            const Ring::Plan p = Ring::plan(entries, n, slots, half, full, leaves);
+                            const size_t pulls = std::min(entries, p.held ? n - slots : n), round = std::min(slots, p.waves * half);
+                            const std::string what = std::to_string(p.rounds) + " rounds of " + std::to_string(p.waves) + " waves for " + std::to_string(pulls) + " experts over " + std::to_string(slots) + " slots";
+                            require(p.rounds * round >= pulls, "a step's plan does not cover its experts: " + what);
+                            require((p.rounds - 1) * round < pulls, "a step's plan ends in a round that has nothing to pull: " + what);
+                        }
+}
+
 // A layer's view of its pool's slots: a step's rounds and waves come from the slots the layer may use now, and a view of 0 is the whole pool.
 void plan_takes_view(const Fixture&) {
     GateBackend dev;
@@ -7220,6 +7236,7 @@ int main(int argc, char** argv) {
         stream_ends_with_its_pass(f);
         pass_ends_without_memory(f);
         step_names_its_pass();
+        plan_has_no_empty_round(f);
         plan_takes_view(f);
         plan_follows_the_tier(f);
         open_layer_lends_by_need(f);

@@ -487,10 +487,10 @@ def check_expert_homes(directory, devices):
                     assert part and part[0] == 5 and part[1] == 5, "expert homes: room for five experts did not warm five from the profile (%s)" % (part,)
                 if args[0] == "logits":
                     # The prompt picks every expert, and those in slots run first without a wave, so a layer's waves, of up to eight experts, bring only the others, a round of its slots at a time.
-                    # A prompt's last step at a layer spreads them over one round more, so its most picked experts stay for the reply (ExpertRing::plan).
+                    # A prompt's last step at a layer takes a round more only where that round has something left to bring, which a wave of eight leaves none of here (ExpertRing::plan).
                     held = [int(line.split(": ")[1].split()[0]) for line in lines(homed, "expert cache layer ")]
                     waves = int(next(part for part in total[0].split(", ") if part.endswith(" waves")).split()[0])
-                    assert len(held) == 2 and waves == sum(-(-(n - s) // s) + 1 for s in held), "expert homes: %d waves for %s slots of %d experts a layer" % (waves, held, n)
+                    assert len(held) == 2 and waves == sum(-(-(n - s) // s) for s in held), "expert homes: %d waves for %s slots of %d experts a layer" % (waves, held, n)
                 if devices == 1:
                     # One device ranks both layers' experts together: each layer's first, then the most picked of the rest, a tie to the earlier layer and expert.
                     ranked = sorted(((c, l, e) for l, layer in enumerate(counts) for e, c in enumerate(layer)), key=lambda x: -x[0])

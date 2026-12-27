@@ -9,6 +9,7 @@ The records, each change's block as it landed or was measured and each landing s
 |------------------------------------------|----------|
 | Inputs past binary16's range at int8 (issue 2768) | Done: the half tiles form such a row's sums again from its F32 inputs, behind a loop that is no longer than without it on any ROCm or CUDA target ([DEVICE-TUNING](DEVICE-TUNING.md)), and `half_range` passes on an MI50. Measured there on ordinary int8 prompts, F16 weights are level with main and F8_E4M3 weights 0.3 to 0.6% slower, at three places of the kernels; the one launch behind a repair is 8 to 10% slower, as any launch after a long wait of the host is on main. Left: `half_range` and a timing on an NVIDIA card, where neither has run. It is held by `half_range` in backend-rocm and backend-cuda, by hand on an MI50 and an NVIDIA card, since no hosted runner has either. Vulkan's F8_E4M3 tile at int8 still rounds its inputs to binary16. |
 | A prompt chunk that fails takes no other request with it (issue 2955) | Done: a pass that fails as it is formed has the round planned again (`form_round`), and `server-passes-cpu`'s `failed_chunk` holds it on one device and on a split, on hosted runners. |
+| A stderr that takes nothing (issue 3064) | Done: `serve` queues its lines and a thread of its own writes them; `server` and `notes` hold it on hosted runners (record in [STATUS-2026-12](STATUS-2026-12.md)) |
 | Signals to llmx as process 1 of a container (issue 3073) | Done: SIGTERM and SIGINT end any command there with 128 plus the signal, by a handler `main` sets for process 1 alone, and `serve` sets its own once it serves; `server` holds it for a server that loads, and the second SIGTERM for one that serves, where the machine gives a process namespace. The build containers give none and a hosted runner may not, so the component runs by hand on the rig in a container that does (`--security-opt seccomp=unconfined`). |
 | A pass reads the bytes a copy engine landed | Done: cached steps land experts with it; backend-rocm's `landed_reads` holds it, by hand on an MI50, since no hosted runner has the card. |
 | Kernel placement in the ROCm modules (issue 2439) | Done, no remedy built: a control gives main's host code a change's modules (`graft`, `tools/rocm_module_layout.py`; [DEVICE-TUNING](DEVICE-TUNING.md), Telling a small model's loss from its kernels' places); the change that adds kernels for streamed experts has no host cost by it; neither other kernels' code nor the launched descriptors' place and the module's size, alone or together, makes a page slower; the cause is open. `compare` tells a distance to constants from another instruction on every target the ROCm build has (issue 2566) |
@@ -25,6 +26,7 @@ The records, each change's block as it landed or was measured and each landing s
 | Allocation units read on Vulkan differ from start to start (issue 2904) | Repaired: `probe_units` reads the process's own `heapUsage` in place of free memory, which page tables and late frees move; `vulkan-buffer` holds it on a fake driver, `vulkan-lifetime` on a device, which no hosted runner has. Measured on MI50s under RADV: the device check fails 24 of 24 lines before the change and passes 24 of 24 after it, and 16 starts of Qwen3-0.6B Q8_0, 8 before and 8 after, give the same greedy ids. With both units forced, one card serves Qwen3.8-27B Q8_0 with 3072 KV tokens at 2 MiB, the top of what starts read before, and 19840 at 4 KiB, what they read now; DeepSeek-V4.1-Flash MXFP4 on four cards holds 5643 and 5740 of 15360 experts, and 5740 in both starts that read the unit themselves. Not measured: AMD's Windows driver and NVIDIA's |
 | Allocation units on ROCm and CUDA beside another process (issue 3123) | Repaired: on Linux the probe counts the 2 MiB pages its own allocations lie in, in place of the fall of the whole card's free memory; `gpu-core` holds it on a fake device beside a process that takes or gives back memory. Measured on one MI50, HIP 7.2.1, 300 readings beside a program that allocates 8 MiB in a loop: the old reading gave no small unit in 57 and none or a wrong large one in 50, 7 of them a unit of 4 MiB with no line; a program that only holds memory changes nothing. A lost small unit counts every buffer to 1 MiB as 2 MiB, one of 4 MiB every larger buffer up to 2 MiB too high, so the fit leaves card memory unused, and a drop may wait 100 ms for memory that never comes. The page count was compared with the free figure on that MI50 alone. Of 12 starts of Qwen3-0.6B Q8_0 beside such a program 4 misread a unit before the change and none after it, with the same greedy text in all, by hand, since no hosted runner has a card. Not measured: CUDA, and whether HIP's free figure on Windows, which stays in use there, counts this process alone |
 | Vulkan device tests on Windows and over three cards (issues 2845, 2846, 2847, 2859, 2875) | Done, tests only: `vulkan-quantization`, `vulkan-sum` and `vulkan-lifetime --queue` pass twice on two R9700s under Windows (2026-12-25), and `vulkan-lifetime --queue` passes over two, three and four MI50s, where its check of a failed second exchange takes three cards; both run by hand, since no hosted job has a device |
+| A second Vulkan backend's frees beside a tensor group's sum (issue 2500) | Done: every device of the process on one card shares the gate that holds them; `vulkan-buffer` holds it on hosted runners and `vulkan-sum` by hand on two MI50s (record in [STATUS-2026-12](STATUS-2026-12.md)) |
 | A refused Vulkan tagged route says why (issue 1186) | Done: one note names the device and each capability it lacks, on the dma-buf route too; `vulkan-sum` holds it, passed by hand on two MI50s, since no hosted runner has a device. |
 | A start whose warm-up meets a late tensor group sum (issue 2351) | Done: `llmx serve --tensor-width` runs the warm-up again on a group joined anew, and after a second give-up on the slow path. `server-passes-cpu`, `gpu-core`, `backend-rocm` and `backend-vulkan` plant it; greedy text of Qwen3-0.6B Q8_0 equals main's on the CPU, one MI50 and two at width 2. Landed with land-20261225 |
 | Host copies of a history whose hand-over a stage refuses (issue 2240) | Done: a part never begun leaves the copy's count, and a refused hand-over pauses the growth of kept copies for 30 s. `arch-qwen35` and `server-resume` plant both; `server-passes-cpu` under ThreadSanitizer reports nothing, and the greedy text equals main's as above. Landed with land-20261225 |
@@ -193,20 +195,6 @@ passes at `b266650` and `9511a4a` cover those smaller releases.
 See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
-
-### The server's lines on a thread of their own (issue 3064, PR 3069 on PR 3028's stack)
-
-- **Goal:** a stderr that takes nothing holds no pass and no reply.
-- **Done:** `serve` holds a `core::NoteWriter`, and every line of `src/server/`, `src/model/`, `src/inference/` and `src/backends/` goes through `core::note`, which queues it (`docs/SERVER.md`, The log).
-  Before, the scheduler's thread wrote each line itself, and so did the sampling and connection threads; a request ended only once its line was written.
-  A note under the writer allocates nothing, so it cannot throw where the direct write could not, and a second signal ends that wait too (`detail::StopOnSignal`): by its default action as before, and by the handler's `_exit` as process 1 of a container.
-  `generate` and `bench` keep writing where a line is noted: their text goes to one reader, who holds only their own reply.
-- **Tests:** the `server` component's stderr that nobody reads, red before the change, and CTest `notes`.
-  On Windows a `std::terminate` on a second thread left 105 of 20000 queued lines in a slow pipe without the writer's SIGABRT handling, and all of them with it.
-- **Measured (2026-12-26, at ba41e1c7d, this change with PR 3083 on it; since then only the documentation and the text of one failure in `tests/server.py` changed):** CTest, the CPU suite, the linked dead-code step, and `notes` and `server-passes-cpu` under ThreadSanitizer with no report.
-  The `server` component passes on one MI50 on Vulkan and on ROCm, as process 1 too; its real-model pass skipped there, since the fixture model was not on disk.
-- **Left:** the hosted run of the head that lands.
-- **Gotchas:** a reader of the log may see a request's line a moment after its reply, so a check waits for it (`Server.log_lines` in `tests/server.py`).
 
 ### What a card copies to guess the next card's experts comes off its slots (issue 2876)
 
@@ -750,17 +738,6 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   docs/DEVICE-TUNING.md (What --profile costs on each Vulkan queue) has the table and the past records it touches, docs/VULKAN.md the rule. No code changes, and the queue plan's limits stay.
 - **Left:** the cost of the stamps in a tensor group or a layer split, and of the profile on ROCm, is not measured.
 - **Gotchas:** two profiled runs compare only where their `queue:` lines agree.
-
-### Frees beside a tensor group's sum are held for the whole card (2026-12-26, branch fix/vulkan-card-free-gate, issue 2500)
-
-- **Goal:** a second backend on a tensor group's Vulkan card, such as another model or a drafter, cannot hold up the group's sum by freeing memory between the sum's submissions.
-- **Done:** every `Device` of the process on one card shares one `FreeGate`, which counts the closes that stand; buffers, command buffer resets, pools, pipelines, devices and each chain of the queue plan's probe wait for it (docs/src/backends-vulkan.md, Dropped buffers).
-  A backend short of memory also frees what an idle one on the card dropped in a hold.
-  `vulkan-buffer` holds the shared gate, what an idle backend left behind finished work and a probe that opens in a hold over the fake API, and `vulkan-sum` drops a buffer of a second backend in the gap.
-- **Left:** `vulkan-sum` and `vulkan-lifetime` on two MI50s, without and with the change.
-- **Gotchas:** a backend that goes while a close is due holds the gate for as long as its pools and pipelines take to destroy, so that close starts later.
-  Whatever frees memory waits for a moment without any hold on the card, and two groups with members on one card leave fewer of those; nothing bounds that wait.
-  A backend short of memory frees what another on the card dropped only once the card has finished that work: it does not wait for it, and a drop behind a command buffer the other left open stays until that is submitted.
 
 ### Kernel plan: follow-ups
 

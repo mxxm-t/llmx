@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "backends/backend.hpp"
+#include "backends/kv_storage.hpp"
 #include "backends/op_checks.hpp"
 
 namespace op_refusals {
@@ -140,6 +141,84 @@ inline size_t check(backend::Backend& b, const backend::op_checks::Refusals& wor
     returns([&] { sparse(1, 1.0f, 0, tail, 1, 0); }, "sparse attention of no rows with tail rows without their buffer");
     returns([&] { sparse(1, 1.0f, 0, gate, 1, 0); }, "sparse attention of no rows with a gate form without its gate");
     refused([&] { sparse(0, 1.0f, 0, {}, 1, 0); }, prefix + "invalid sparse attention dimensions or scale");
+
+    // Attention over the rows an index chose: 2 rows of 1 head of 4 floats over one KV head, 2 ids a row.
+    const auto kv = b.kv_alloc(1, 1, 4, 256);
+    kv->back_all();
+    const int32_t block = 0;
+    const backend::KVView view{kv.get(), &block, 1, 0, 2}, empty{kv.get(), &block, 1, 0, 0};
+    struct Call {
+        Slice out;
+        CSlice q, ids;
+        const backend::KVView* views;
+        size_t n_views = 1, stride = 2, groups = 1, block = 1;
+        int heads = 1, dim = 4;
+    };
+    const auto attend = [&](const Call& c) { b.sparse_attention(c.q, 0, c.views, c.n_views, c.ids, c.stride, c.out, c.heads, 1, c.dim, c.groups, c.block); };
+    const auto bad = [&](const std::function<void(Call&)>& change, const std::string& text) {
+        Call c{o, p, q, &view};
+        change(c);
+        refused([&] { attend(c); }, text);
+    };
+    const std::string sizes = prefix + "invalid sparse attention dimensions", over = prefix + "sparse attention output overlaps an input";
+    const bool cpu = prefix == "backend: ";
+    bad([](Call& c) { c.heads = 0; }, sizes);
+    bad([](Call& c) { c.dim = 0; }, sizes);
+    bad([](Call& c) { c.stride = 0; }, sizes);
+    bad([](Call& c) { c.groups = 2; }, sizes);
+    // The device kernels split a slot by shift, and the CPU takes any block but one of no positions.
+    bad([](Call& c) { c.block = 0; }, cpu ? sizes : prefix + "sparse attention blocks of a size that is not a power of two");
+    if (!cpu) {
+        bad([](Call& c) { c.block = 3; }, prefix + "sparse attention blocks of a size that is not a power of two");
+        bad([](Call& c) { c.block = size_t(1) << 17; }, sizes);
+        bad([](Call& c) { c.stride = size_t(1) << 30, c.block = 2; }, sizes);
+        bad([](Call& c) { c.dim = 1024; }, sizes);
+    }
+    // A view of no rows is refused, bad sizes are refused without views too, and a call without views returns.
+    bad([&](Call& c) { c.views = &empty; }, sizes);
+    bad([](Call& c) { c.views = nullptr; }, prefix + "sparse attention without views");
+    bad([](Call& c) { c.n_views = 0, c.heads = 0; }, sizes);
+    returns([&] { attend({o, p, q, nullptr, 0}); }, "sparse attention without rows");
+    bad([](Call& c) { c.q = {}; }, prefix + "operand without storage");
+    bad([](Call& c) { c.ids = {}; }, prefix + "operand without storage");
+    bad([&](Call& c) { c.out = none; }, prefix + "operand without storage");
+    bad([&](Call& c) { c.q = past; }, outside("sparse attention"));
+    bad([&](Call& c) { c.ids = at(4 * N - 3); }, outside("sparse attention"));
+    bad([&](Call& c) { c.out = past; }, outside("sparse attention"));
+    // An offset whose bytes wrap to 0.
+    const CSlice wraps = at(size_t(1) << 62);
+    const std::string wrapped = words.names_op ? prefix + "operand outside the allocation" : "backend: size overflows: " + std::to_string(wraps.offset) + " * 4";
+    bad([&](Call& c) { c.q = wraps; }, wrapped);
+    bad([&](Call& c) { c.out = at(N + 7); }, over);
+    bad([&](Call& c) { c.out = at(2 * N + 3); }, over);
+    const std::string cached = prefix + "sparse attention output overlaps KV storage";
+    bad([&](Call& c) { c.out = {kv->k_buffer(0).get(), 0}; }, cached);
+    bad([&](Call& c) { c.out = {kv->v_buffer(0).get(), 0}; }, cached);
+    // The sink form's operands: 1 row of 1 head of 4 floats, 2 rows of keys, 1 id, each term over the output in turn.
+    struct Sink {
+        Slice out;
+        CSlice q, kv, ids, sink;
+        Terms terms{};
+    };
+    const auto sunk = [&](const std::function<void(Sink&)>& change, const std::string& text) {
+        Sink c{o, p, q, r, at(3 * N + 8)};
+        change(c);
+        const auto f32 = backend::ModelFormat::f32;
+        refused([&] { b.sparse_attention_sink(c.out, c.q, c.kv, c.ids, c.sink, 1, 1, 4, 2, 1, 1.0f, 0, nullptr, 0, {}, 0, f32, f32, c.terms); }, text);
+    };
+    const std::string joined = prefix + "sparse attention output must be disjoint from its inputs";
+    sunk([](Sink& c) { c.ids = {}; }, prefix + "operand without storage");
+    sunk([&](Sink& c) { c.kv = past; }, outside("sparse attention"));
+    sunk([&](Sink& c) { c.q = wraps; }, wrapped);
+    sunk([&](Sink& c) { c.terms.gate = at(4 * N); }, outside("sparse attention"));
+    sunk([&](Sink& c) { c.terms.tail = past, c.terms.tail_rows = 2; }, outside("sparse attention"));
+    sunk([&](Sink& c) { c.q = at(3); }, joined);
+    sunk([&](Sink& c) { c.kv = at(3); }, joined);
+    sunk([&](Sink& c) { c.ids = at(3); }, joined);
+    sunk([&](Sink& c) { c.sink = at(3); }, joined);
+    sunk([&](Sink& c) { c.terms.place_bias = at(3); }, joined);
+    sunk([&](Sink& c) { c.terms.gate = at(3); }, joined);
+    sunk([&](Sink& c) { c.terms.tail = at(3), c.terms.tail_rows = 1; }, joined);
 
     // Runs that end before the call's rows are refused by the runs' own check on every backend.
     const auto runs_refused = [&](const std::function<void()>& call, const char* op) {

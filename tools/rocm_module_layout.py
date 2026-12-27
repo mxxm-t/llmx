@@ -8,7 +8,9 @@
   graft EXE OUT DONOR MODULE...                 EXE with DONOR's modules in place of its own, which every kernel of EXE's must be in, then `compare EXE OUT`:
                                                 a run that launches a kernel it names measures that kernel's change too
   shift EXE OUT MODULE=PAGES...                 a module's kernels up by whole 4096-byte pages, their order and distances kept
-  place EXE OUT MODULE:KERNEL@HEXADDR...        a kernel's code copied over kernels the run does not launch, and its descriptor pointed there
+  place EXE OUT MODULE:KERNEL@HEXADDR...        a kernel's code copied over other kernels, and its descriptor pointed there;
+                                                a run that launches a kernel a copy lies over stops at an illegal instruction;
+                                                every copy goes in one call, and none over a function that kernels call or outside the code
 
 A module is its number in `list`. `shift` and `place` keep every kernel's instructions, `graft` takes the donor's; greedy text must equal the input's (docs/DEVICE-TUNING.md, Telling a small model's loss from its kernels' places).
 """
@@ -24,6 +26,7 @@ SHT_SYMTAB, SHT_RELA, SHT_DYNAMIC, SHT_NOBITS, SHT_DYNSYM = 2, 4, 6, 8, 11
 ADDRESS_TAGS = (4, 5, 6, 7, 0x6FFFFEF5)  # DT_HASH, DT_STRTAB, DT_SYMTAB, DT_RELA, DT_GNU_HASH
 R_AMDGPU_RELATIVE64 = 13
 ENTRY_OFFSET = 16  # of kernel_code_entry_byte_offset in a kernel descriptor
+ILLEGAL = 0xBFFF0000  # a scalar program instruction of an opcode no target has
 GETPC = {"9": 0xBE801C00, "10": 0xBE801F00, "11": 0xBE804700, "12": 0xBE804700}  # s_getpc_b64 of a target's generation, its register left out
 
 
@@ -39,14 +42,18 @@ class Module:
         self.phnum, _, shnum, shstr = struct.unpack_from("<HHHH", data, at + 56)
         self.sections = [struct.unpack_from("<IIQQQQIIQQ", data, at + self.shoff + 64 * i) for i in range(shnum)]
         self.names = [self.text(self.sections[shstr][4] + s[0]) for s in self.sections]
-        self.kernels, self.descriptors = {}, {}
+        self.kernels, self.descriptors, self.functions = {}, {}, []  # functions: the name, address and size of every one the symbol tables name, kernels too
         for s in self.sections:
-            if s[1] != SHT_DYNSYM:
+            if s[1] not in (SHT_DYNSYM, SHT_SYMTAB):
                 continue
             strings = self.sections[s[6]][4]
             for i in range(s[5] // 24):
                 name, info, _, _, value, size_ = struct.unpack_from("<IBBHQQ", data, at + s[4] + 24 * i)
                 name = self.text(strings + name)
+                if info & 15 == 2:
+                    self.functions.append((name, value, size_))
+                if s[1] == SHT_SYMTAB:
+                    continue
                 if name.endswith(".kd"):
                     self.descriptors[name[:-3]] = value
                 elif info & 15 == 2:
@@ -203,6 +210,16 @@ def compare(mods, others, names):
     print(f"{differ} kernels differ, {moved} more only in their distances to constants")
 
 
+def placeable(m):
+    """Refuses a module whose own copies or called functions `place` could not see: only .symtab names a function that kernels call, and `graft` leaves it out."""
+    tables = {s[1]: s[4:6] for s in m.sections if s[1] in (SHT_DYNSYM, SHT_SYMTAB)}
+    if tables.get(SHT_SYMTAB, tables[SHT_DYNSYM]) == tables[SHT_DYNSYM]:
+        sys.exit("the module has no symbol table of its own, so the functions its kernels call are not known")
+    moved = next((k for k in m.descriptors if m.code(k)[0] != m.kernels[k][0]), None)
+    if moved:
+        sys.exit(f"{moved} does not enter its own code, so the program was placed before; place every copy in one call")
+
+
 def place(m, source, kernel, address):
     """`source` is the program before any placement, so one kernel's target may be another's old place."""
     if address % 256:
@@ -211,10 +228,40 @@ def place(m, source, kernel, address):
     if outside(source[m.offset(start, size):m.offset(start, size) + size], m.generation):
         sys.exit(f"{kernel} reads the module's constants by their distance, which a copy would miss; use shift")
     old, new = m.offset(start, size), m.offset(address, size)
+    text = m.sections[m.names.index(".text")]
+    if not text[3] <= address <= text[3] + text[5] - size:
+        sys.exit(f"{address:#x} to {address + size:#x} is outside the module's code")
+    # A NAME_stop function of 8 bytes only ends the code a prefetch reads and is never called.
+    called = next((f for f, v, z in m.functions if f not in m.descriptors and not (f.endswith("_stop") and z <= 8) and v < address + size and address < v + max(z, 1)), None)
+    if called:
+        sys.exit(f"{address:#x} to {address + size:#x} is over {called}, a function that kernels call")
     m.data[new:new + size] = source[old:old + size]
-    struct.pack_into("<q", m.data, m.offset(m.descriptors[kernel]) + ENTRY_OFFSET, address - m.descriptors[kernel])
+    enter(m, kernel, address)
     over = [k for k, (v, z) in m.kernels.items() if v < address + size and address < v + z and k != kernel]
     print(f"{kernel} {start:#x} -> {address:#x}, over {' '.join(over) or 'padding'}")
+
+
+def enter(m, kernel, address):
+    struct.pack_into("<q", m.data, m.offset(m.descriptors[kernel]) + ENTRY_OFFSET, address - m.descriptors[kernel])
+
+
+def stop_overwritten(m, copies):
+    """Every kernel that stayed and has a copy, a (kernel, address), over a part of it enters an illegal instruction, so a run that launches it stops and never gives a result."""
+    spans = sorted((a, a + m.kernels[k][1]) for k, a in copies)
+    moved = {k for k, _ in copies}
+    if len(moved) < len(copies) or any(x[1] > y[0] for x, y in zip(spans, spans[1:])):
+        sys.exit("two copies of one kernel, or two copies over each other")
+    covered = lambda start, end: any(a < end and start < b for a, b in spans)
+    over = [k for k in m.descriptors if k not in moved and covered(m.kernels[k][0], sum(m.kernels[k]))]
+    if not over:
+        return
+    free = next((a for k in over + sorted(moved) for a in range(m.kernels[k][0], sum(m.kernels[k]), 256) if not covered(a, a + 4)), None)
+    if free is None:
+        sys.exit(f"no place for the instruction that stops {over[0]}")
+    struct.pack_into("<I", m.data, m.offset(free, 4), ILLEGAL)
+    for k in over:
+        enter(m, k, free)
+    print(f"stopped at {free:#x} if launched: {' '.join(over)}")
 
 
 def main():
@@ -251,7 +298,10 @@ def main():
             sys.exit(f"no module {index}, the program has {len(found)}")
         return found[int(index)]
 
-    source = bytes(data)
+    source, copies = bytes(data), {}
+    if a.command == "place":
+        for index in sorted({move.split(":")[0] for move in a.rest[1:]}):
+            placeable(module(mods, index))
     if a.command == "graft":
         donors = load(a.rest[1])[1]
         for index in a.rest[2:]:
@@ -265,6 +315,9 @@ def main():
             index, kernel = move.split(":")
             kernel, address = kernel.split("@")
             place(module(mods, index), source, kernel, int(address, 16))
+            copies.setdefault(int(index), []).append((kernel, int(address, 16)))
+    for index, placed in copies.items():
+        stop_overwritten(mods[index], placed)
     with open(out, "wb") as f:
         f.write(data)
 

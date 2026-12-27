@@ -162,6 +162,16 @@ class Layout(unittest.TestCase):
                 self.assertEqual((r.returncode != 0, "over sum" in r.stderr, Path(self.path("out")).exists()), (refused, refused, not refused))
                 Path(self.path("out")).unlink(missing_ok=True)
 
+    def test_place_refuses_functions_of_one_name_and_a_long_stop(self):
+        end = struct.pack("<I", END)
+        functions = ((b"sum", TEXT + 0x480, 0x20), (b"sum", TEXT + 0x380, 0x20), (b"long_stop", TEXT + 0x540, 0x20))
+        Path(self.path("twice")).write_bytes(program(end * 64, added=end * 60, functions=functions))
+        for at, over in ((0x300, "sum"), (0x400, "sum"), (0x500, "long_stop")):
+            with self.subTest(hex(at)):
+                r = self.run_tool("place", self.path("twice"), self.path("out"), f"0:x@{TEXT + at:x}")
+                self.assertEqual((r.returncode != 0, "over " + over in r.stderr, Path(self.path("out")).exists()), (True, True, False))
+                Path(self.path("out")).unlink(missing_ok=True)
+
     def test_place_refuses_a_grafted_module(self):
         self.assertEqual(self.run_tool("graft", self.path("plain"), self.path("donated"), self.path("plain"), "0").returncode, 0)
         r = self.run_tool("place", self.path("donated"), self.path("out"), f"0:a@{TEXT + 0x200:x}")

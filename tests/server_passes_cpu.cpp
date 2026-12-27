@@ -3666,6 +3666,68 @@ void failed_behind_ride(const gguf::GGUFModel& weights, uint32_t vocab) {
     ++checks;
 }
 
+// A reply that cannot grow while a prompt's chunk holds the blocks it asks for, beside two replies that each write in a pass of their own on two stages (issue 3014).
+// The prompt cannot go on while a reply is stalled, and a second replies' pass in its slot would keep the chunk from the second stage, so the stalled reply would wait until one of the others ended.
+void stalled_beside_two_passes(const gguf::GGUFModel& weights, uint32_t vocab) {
+    const bpe::Tokenizer tok(weights);
+    Submitters seen;
+    struct Wide : Slow {
+        using Slow::Slow;
+        size_t decode_columns() const override { return 64; }
+    };
+    // The second stage is the slower one, so two replies' passes keep it busy.
+    const Make wide = on(weights, [&seen] { return std::vector<backend::BackendPtr>{std::make_shared<Wide>(&seen, 1), std::make_shared<Wide>(&seen, 2)}; });
+    // The first reply reserves three blocks and asks for more past 384 tokens; the others' and the prompt's reservations leave none free.
+    const Req grows{prompt_of(47, 128, vocab)}, b{prompt_of(48, 4, vocab), 380}, c{prompt_of(49, 4, vocab), 380}, late{prompt_of(50, 400, vocab)};
+    const auto params = [](const Req& r) {
+        server::SampleParams p = params_of(r);
+        p.logprobs = false;
+        p.ignore_eos = true;
+        return p;
+    };
+    auto model = wide(15 * kBlock, 512);
+    server::Scheduler sched(*model, tok, kSeqs, 64, 0);
+    sched.stage_ms = [](size_t, const server::PassWork& w) {
+        size_t n = w.decode_rows;
+        for (const auto& c : w.chunks) n += c.rows;
+        return 4.0 + 0.05 * (double)n;
+    };
+    std::shared_ptr<server::Request> prompt;
+    size_t behind = 0, most = 0;
+    bool nearing = false;
+    sched.on_retire = [&](const server::Scheduler::Retired& t) {
+        behind += prompt != nullptr;
+        bool with = false;
+        for (size_t e = 0; e < t.requests.size(); ++e) {
+            if (t.requests[e]->prompt_tokens() != grows.prompt.size()) continue;
+            with = true;
+            most = std::max(most, behind);
+            behind = 0;
+            nearing = t.from[e] == 382;
+        }
+        // Sent as the pass without the reply retires, so its first chunk is formed just before the reply's own pass lands, whose next row is past its blocks.
+        if (nearing && !with && !prompt) prompt = sched.submit(late.prompt, params(late));
+    };
+    const auto first = sched.submit(grows.prompt, params(grows)), second = sched.submit(b.prompt, params(b)), third = sched.submit(c.prompt, params(c));
+    std::thread runner([&] { sched.run(); });
+    try {
+        drain(*second);
+        drain(*third);
+    } catch (...) {
+        sched.stop();
+        runner.join();
+        throw;
+    }
+    first->cancel();
+    sched.stop();
+    runner.join();
+    most = std::max(most, behind);
+    std::cout << "server-passes-cpu: a reply that could not grow beside a prompt's chunk waited behind " << most << " passes, " << sched.stats().stalls << " stalls\n";
+    require(prompt != nullptr && sched.stats().stalls > 0, "the reply never failed to grow beside the prompt's chunk");
+    require(most <= 24, "a reply that could not grow beside a prompt's chunk on two stages waited behind " + std::to_string(most) + " passes of the others");
+    ++checks;
+}
+
 // A newcomer under overload (docs/SERVER.md, The service rule): two slow replies leave the objective unmet, beside a long prompt just begun or read for some passes, and alone.
 // An 85-token prompt sent then is quick and rides the replies' pass, held by counts of passes rather than their times: a slower runner adds no pass between its rides, since the objective only falls further short there.
 void short_newcomer(const gguf::GGUFModel& weights, uint32_t vocab) {
@@ -4703,6 +4765,8 @@ int main() {
         equal_replies(served(kSplit), (uint32_t)kSplit.vocab);
         begins("behind_ride");
         behind_ride(served(kSplit), (uint32_t)kSplit.vocab);
+        begins("stalled_beside_two_passes");
+        stalled_beside_two_passes(served(kSplit), (uint32_t)kSplit.vocab);
         begins("short_newcomer");
         short_newcomer(served(kSplit), (uint32_t)kSplit.vocab);
         begins("failed_behind_ride");

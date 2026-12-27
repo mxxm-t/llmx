@@ -1352,6 +1352,12 @@ void turns_line_by_hand() {
     require(server::turn_tokens(10 << 20, 0, 4096, slabs) == 0, "a model with no block tokens held a history");
     const std::string line = server::short_tier_line(size_t(10) << 20, size_t(33) << 20, 1152);
     require(line == "uncapped requests that fill the pool together take turns only while a request's history is within 1152 tokens, a longer one keeping the edge until it ends: host memory for evicted prefixes holds 10 MiB and the longest history a request may have takes 33 MiB (--host-cache-bytes)", "the line for a tier holding part was: " + line);
+    // Replies' passes leave a prompt a turn at every stage where the slowest is not busy with them alone, whichever stage that is; before any price the stages count alike (issue 3014).
+    using Prices = std::vector<double>;
+    require(!server::leaves_turns(Prices{1, 1}, 2) && !server::leaves_turns(Prices{1, 3}, 2) && !server::leaves_turns(Prices{3, 1}, 2) && server::leaves_turns(Prices{1, 3}, 1), "two replies' passes left a turn on two stages, or one did not");
+    require(server::leaves_turns(Prices{1, 1, 1}, 2) && server::leaves_turns(Prices{4, 10, 7}, 2) && !server::leaves_turns(Prices{1, 1, 1}, 3), "equal or nearly equal stages gave the wrong turns");
+    require(!server::leaves_turns(Prices{1, 10, 1}, 2) && !server::leaves_turns(Prices{1, 1, 10, 1}, 2), "two replies' passes left a turn at a stage slower than the others together");
+    require(server::leaves_turns(Prices{0, 0, 0}, 2) && !server::leaves_turns(Prices{0, 0, 0}, 3) && !server::leaves_turns(Prices{0, 0}, 2) && server::leaves_turns(Prices{0}, 1), "stages without a price did not count alike");
     require(server::short_tier_line(0, size_t(33) << 20, 0).find("do not take turns") != std::string::npos, "the line for a tier of none did not say turns are off");
     require(server::short_tier_line(size_t(1) << 20, size_t(33) << 20, 0).find("do not take turns") != std::string::npos, "the line for a tier that holds no history did not say turns are off");
     // The selection: a model that keeps a state with no checkpoint slot refuses every turn (Scheduler::yields), so the line says that first, whatever the tier holds.
@@ -1833,6 +1839,12 @@ void service_by_hand() {
     const auto by_row = [](size_t w) { return std::vector<double>(4, 22.0 * (1 + 0.3 * (double)(w - 1))); };
     const server::Layout once = server::service_layout(4, 5, 4, std::vector<size_t>(4, 32), 125, by_row, [](size_t n) { return 15 + (double)n; }, 512, 4096, false);
     require(once.passes == 2 && once.chunks == 3 && once.step_ms < 160 && once.row_ms < 2.4, "the layout's score counted its chunk passes twice: " + std::to_string(once.passes) + " replies' passes beside " + std::to_string(once.chunks) + " chunks");
+    // Two replies of 30 ms a stage on two stages fit the objective's 125 ms one behind the other, but would keep the second stage, so a chunk goes beside one pass of both, its slice priced or not (issue 3014).
+    for (double ms : {30.0, 31.0})
+        for (double fixed : {0.0, 45.0}) {
+            const server::Layout l = server::service_layout(2, 3, 2, layers(2), 125, flat(2, ms), [=](size_t n) { return fixed > 0 ? fixed + 9.6 * (double)n / 64 : 0.0; }, 512, 2048, false);
+            require(l.passes == 1 && l.chunks == 2, "two replies' passes of " + std::to_string(ms) + " ms a stage kept the second of two stages from a chunk");
+        }
     const auto wide_rows = [](size_t w) { return std::vector<double>(4, 40.0 * (double)w); };
     const server::Layout apart = server::service_layout(4, 5, 4, layers(4), 125, wide_rows, slices(45, 9.6), 512, 2048, false), objective = server::service_layout(4, 5, 4, layers(4), 330, flat(4, 40), slices(45, 9.6), 512, 2048, false);
     require(apart.shared && apart.passes > 1 && apart.gap_ms == 320, "replies that cost by the row were packed past their half");
@@ -3196,6 +3208,29 @@ void replay_unmet(size_t stages, size_t replies, size_t columns, double reply_ms
     require(first <= 8 * alone && worst <= 2 * before / server::kReplyShare, "a prompt beside replies that miss the objective had its first token after " + std::to_string(first) + " ms, against " + std::to_string(alone) + " alone");
     require(during <= 1.1 * before / server::kReplyShare, "a reply beside a prompt stepped at " + std::to_string(during) + " ms, against " + std::to_string(before) + " before it");
 }
+// Two replies in a pass each on two stages, which fit the objective's gap one behind the other, beside a prompt whose class has no price yet: the prompt is read while they write, not once one of them ends (issue 3014).
+void replay_two_replies() {
+    Bench b;
+    b.stages = 2;
+    b.passes = 3;
+    b.max_seqs = 3;
+    b.pool_tokens = 262144;
+    std::string late;
+    for (double reply_ms : {20.0, 24.0, 25.0, 26.0, 27.0, 28.0, 30.0}) {
+        Service rule;
+        rule.columns = 16;
+        rule.prices.reply_ms = reply_ms;
+        const Outcome o = replay(Load{"two", {{0, 8, 0, 2000}, {0, 8, 0, 2000}, {30000, 3000, 0, 4}}}, b, rule), lone = replay(Load{"alone", {{0, 3000, 0, 4}}}, b, rule);
+        require(o.done.size() == 3, "two replies and a prompt on two stages did not all end");
+        const double alone = lone.done[0].first_at - lone.done[0].arrived;
+        for (const Sim::Req& q : o.done) {
+            if (q.prompt != 3000) continue;
+            std::printf("server-passes: two replies of %.0f ms a stage on 2 stages: a 3000-token prompt's first token after %.0f ms, alone %.0f\n", reply_ms, q.first_at - q.arrived, alone);
+            if (q.first_at - q.arrived > 8 * alone) late += " " + std::to_string((int)reply_ms);
+        }
+    }
+    require(late.empty(), "a prompt beside two replies on two stages waited over 8 times its time alone, at replies of (ms a stage)" + late);
+}
 // Short prompts under an unmet objective (docs/SERVER.md, The service rule): two replies whose pass alone outlasts the objective's gap, beside a stream of 85-token prompts arriving every 2 s, each costing less than the replies' pass.
 // Each newcomer is quick: it is read in the first round it can be, whole, so its first token comes within two passes of the replies' cadence, and the replies still get a step every other pass.
 void replay_quick() {
@@ -3453,6 +3488,7 @@ int main(int argc, char** argv) {
         for (size_t columns : {1, 16}) replay_unmet(4, 4, columns, 36);
         replay_unmet(4, 8, 16, 60);
         replay_unmet(3, 1, 1, 400);
+        replay_two_replies();
         replay_quick();
         replay_long_prompt();
         reuse_miss_by_hand();

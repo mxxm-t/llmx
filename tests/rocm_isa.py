@@ -88,6 +88,10 @@ GFX906_DOT = fast_path_kernels("no-spill-gfx906-dot")
 # The 8-bit row builds of k_rows for Q4_K, its tile copies and MXFP4 (kernels/int16.gpu), each with its twin and scale loads a block loop: a pair a column and run, Q4_K lanes taking two runs.
 ROW_TWINS = {"llmx_%s_%s" % (t, b): 2 * c * runs for t, runs in [("q4_k", 2), ("q4_kt", 2), ("mxfp4", 1)] for b, c in
              [("rows8_%d" % n, n) for n in [1, 2, 4, 8, 16]] + ([("routed8", 1), ("routed8_g2", 2), ("routed8_g4", 4), ("routed8_g8", 8)] if t != "q4_kt" else [])}
+# The exact row block over F8_E4M3, whose codes take a scale grid (kernels/f32_fp8_rows.h).
+GRID_ROWS = "llmx_matmul_rows_f8_e4m3"
+# The exact row block over types that hold a value a unit (kernels/f32_exact_rows.h, exact_rows): a loop for each count of live prompt rows, 1 to 8, beside 8 weight rows.
+VALUE_ROWS = ["llmx_matmul_rows_f32", "llmx_matmul_rows_bf16", "llmx_matmul_rows_f16"]
 # The gfx906 row builds that another twin place would cost a wave a SIMD, by the vector registers their waves leave each (kernels/int16_k_rows.h, twin_place).
 ROW_WAVES = {"llmx_" + k: most for most, names in [
     (84, "iq1_m_routed8_g8 iq1_m_rows8_8 iq2_s_routed16_g8 iq4_nl_rows16_8 q1_0_routed16_g8 q1_0_rows16_8 q2_0_routed16_g8 q2_k_routed8_g8 q3_k_routed8_g8 q3_k_rows16_4 q3_k_rows8_8 "
@@ -520,25 +524,57 @@ def registers_finding(notes, kernel, most):
     return "%d vector registers of %d" % (count, most) if count > most else None
 
 
-def twin_finding(dis, want):
-    """None when the block loop, the shortest loop holding a dot, makes want loads from a scalar base and reads no vector lane, else what is wrong."""
+def code_loops(dis):
+    """The loops of a kernel's disassembly by their backward branches, each as its first and last address and its instructions."""
     ins = [(int(m[2], 16), m[1], m[3]) for m in re.finditer(r"^\s+(\S.*?)\s*// ([0-9A-F]+):(.*)$", dis, re.M)]
-    if not ins:
-        return "no symbol"
-    loops = []
+    out = []
     for at, op, rest in ins:
         to = re.search(r"<\w+(?:\+0x([0-9a-f]+))?>", rest) if op.startswith(("s_branch", "s_cbranch")) else None
         top = ins[0][0] + int(to[1] or "0", 16) if to else at + 1
         if top <= at:
-            body = [o for a, o, _ in ins if top <= a <= at]
-            if any("_dot" in o for o in body):
-                loops.append((len(body), body))
+            out.append((top, at, [o for a, o, _ in ins if top <= a <= at]))
+    return out
+
+
+def based_loads(body):
+    """The global loads of a loop that take a scalar base and one vector offset."""
+    return sum(bool(re.match(r"global_load_\w+ \S+, v\d+, s\[", o)) for o in body)
+
+
+def grid_rows_finding(dis):
+    """None when every loop of F8_E4M3's row block that loads its codes also loads a scale for each of its 8 weight rows beside the 8 prompt rows, else what is wrong."""
+    loops = code_loops(dis)
+    inner = [body for top, at, body in loops if not any(top <= t and a <= at and (t, a) != (top, at) for t, a, _ in loops)]
+    words = [sum(bool(re.match(r"global_load_(dword|b32) ", o)) for o in body) for body in inner if any(re.match(r"global_load_\w*(byte|[usi]8)", o) for o in body)]
+    return None if words and all(n == 16 for n in words) else "loops of %s word loads beside the codes, not 8 scales and 8 prompt rows" % (words or "no")
+
+
+def twin_finding(dis, want):
+    """None when the block loop, the shortest loop holding a dot, makes want loads from a scalar base and reads no vector lane, else what is wrong."""
+    if not dis.strip():
+        return "no symbol"
+    loops = [body for _, _, body in code_loops(dis) if any("_dot" in o for o in body)]
     if not loops:
         return "no loop with a dot"
-    body = min(loops)[1]
-    based = sum(bool(re.match(r"global_load_\w+ \S+, v\d+, s\[", o)) for o in body)
+    body = min(loops, key=len)
+    based = based_loads(body)
     lanes = sum(o.startswith("v_readlane_b32") for o in body)
     return "%d of %d twin loads from a scalar base" % (based, want) if based != want else "%d lane reads in its block loop" % lanes if lanes else None
+
+
+def value_rows_finding(dis):
+    """None when a value type's row block holds one innermost loop for each of 1 to 8 live rows, every load in them from a scalar base, and no flat access, else what is wrong."""
+    flat = len(re.findall(r"^\s+flat_", dis, re.M))
+    if flat:
+        return "%d flat accesses, whose address space the compiler did not find" % flat
+    loops = code_loops(dis)
+    inner = [body for top, at, body in loops if not any(top <= t and a <= at and (t, a) != (top, at) for t, a, _ in loops)]
+    inner = [body for body in inner if any(o.startswith("global_load") for o in body)]
+    loads = sorted(sum(o.startswith("global_load") for o in body) for body in inner)
+    vector = sum(sum(o.startswith("global_load") for o in body) - based_loads(body) for body in inner)
+    if loads != [8 + r for r in range(1, 9)]:
+        return "loops of %s loads, not one of 8 weight rows and each of 1 to 8 prompt rows" % (loads or "no")
+    return "%d loads of its loops off a vector address" % vector if vector else None
 
 
 def width_finding(notes, kernel, want):
@@ -1209,6 +1245,24 @@ def planted():
         "twin no loop": (block(based, based, dot, back="0x40"), True),
         "twin no symbol": ("", True),
     }
+    def rows(counts, op=based):
+        """A kernel of one loop a count, each with its load repeated that often."""
+        out, at = "", 0x1000
+        for n in counts:
+            out += "".join(tline(at + 4 * i, op) for i in range(n)) + tline(at + 4 * n, "s_cbranch_scc1 1", " <k+0x%x>" % (at - 0x1000))
+            at += 4 * n + 4
+        return out + tline(at, "s_endpgm")
+    live = list(range(9, 17))
+    for name, body, fails in [("rows good", rows(live), False), ("rows true16", rows(live, "global_load_d16_u16 v1.l, v2, s[4:5]"), False), ("rows one build", rows([16]), True), ("rows count missing", rows(live[1:]), True),
+                              ("rows vector address", rows(live, "global_load_dword v1, v[2:3], off"), True), ("rows flat store", rows(live) + tline(0x2000, "flat_store_dword v[2:3], v1"), True), ("rows no symbol", "", True)]:
+        if (value_rows_finding(body) is not None) != fails:
+            bad.append(name)
+    code, word = "global_load_ubyte v1, v[2:3], off", "global_load_dword v1, v[2:3], off"
+    for name, body, fails in [("grid good", block(*[code] * 8 + [word] * 16), False), ("grid gfx12", block(*["global_load_u8 v1, v2, s[4:5]"] * 8 + ["global_load_b32 v1, v[2:3], off"] * 16), False),
+                              ("grid gfx11", block(*["global_load_i8 v1, v2, s[4:5]"] * 8 + ["global_load_b32 v1, v[2:3], off"] * 16), False), ("grid gfx11 dropped", block(*["global_load_d16_i8 v1, v2, s[4:5]"] * 8 + ["global_load_b32 v1, v[2:3], off"] * 8), True),
+                              ("grid dropped", block(*[code] * 8 + [word] * 8), True), ("grid no codes", block(*[word] * 16), True), ("grid no symbol", "", True)]:
+        if (grid_rows_finding(body) is not None) != fails:
+            bad.append(name)
     held = "  - .name: k\n    .vgpr_count: %d\n"
     for name, notes, fails in [("waves held", held % 84, False), ("waves lost", held % 85, True), ("waves no metadata", "", True)]:
         if (registers_finding(notes, "k", 84) is not None) != fails:
@@ -1908,6 +1962,13 @@ def main():
                 why = rel_quad_finding(subprocess.run([tool("llvm-objdump"), "-d", "--disassemble-symbols=" + kernel, co], capture_output=True, text=True, check=True).stdout)
                 print("%s %s %s %s" % ("FAIL" if why else "PASS", t, kernel, why or "its output read and written in 16-byte words"))
                 fails += why is not None
+        for kernel in VALUE_ROWS:
+            why = spill_finding(notes, kernel) or value_rows_finding(subprocess.run([tool("llvm-objdump"), "-d", "--disassemble-symbols=" + kernel, co], capture_output=True, text=True, check=True).stdout)
+            print("%s %s %s %s" % ("FAIL" if why else "PASS", t, kernel, why or "a loop for each count of live rows, every load off a scalar base, no flat access, scratch or spill"))
+            fails += why is not None
+        why = grid_rows_finding(subprocess.run([tool("llvm-objdump"), "-d", "--disassemble-symbols=" + GRID_ROWS, co], capture_output=True, text=True, check=True).stdout)
+        print("%s %s %s %s" % ("FAIL" if why else "PASS", t, GRID_ROWS, why or "a scale loaded for each weight row beside its codes"))
+        fails += why is not None
         why = spill_finding(notes, PULL) or pull_finding(subprocess.run([tool("llvm-objdump"), "-d", "--disassemble-symbols=" + PULL, co], capture_output=True, text=True, check=True).stdout)
         print("%s %s %s %s" % ("FAIL" if why else "PASS", t, PULL, why or "copies in 16-byte global words with no scratch or spill"))
         fails += why is not None

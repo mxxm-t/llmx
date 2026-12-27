@@ -513,8 +513,12 @@ inline void exact_rows(Backend& g, DeviceProfile& profile, size_t wave, const st
         const auto on_cols = [&](size_t n) { return cols && profile.exact_on_columns(n); };
         const auto build = [&](size_t n, size_t nin, size_t nout) { return on_cols(n) ? cols_build(n, wave, tname) : (staged_bf16 && type == quant::GGML_TYPE_BF16 && nin >= 256 && nout >= 12 ? "llmx_matmul_rows_staged_bf16" : "llmx_matmul_rows_" + tname); };
         const std::vector<size_t> widths = block == 1 ? std::vector<size_t>{2560, 2561, 100, 10240} : block == 32 ? std::vector<size_t>{2560, 2080} : std::vector<size_t>{2560};
+        std::vector<std::array<size_t, 2>> shapes;
         for (size_t nin : widths)
-        for (size_t nout : nouts) {
+            for (size_t nout : nouts) shapes.push_back({nin, nout});
+        if (block == 1) shapes.push_back({2048, 256});
+        for (const auto& [nin, nout] : shapes) {
+            const std::vector<size_t> counts = nin == 2048 ? std::vector<size_t>{13, 14, 15, 16} : std::vector<size_t>(std::begin(nrows), std::end(nrows));
             std::vector<uint8_t> w;
             if (type == quant::GGML_TYPE_F32) {
                 const std::vector<float> v = row_classes::values(nin * nout, uint32_t(nout + 3));
@@ -531,7 +535,7 @@ inline void exact_rows(Backend& g, DeviceProfile& profile, size_t wave, const st
             const std::vector<float> x = row_classes::values(nin * 33, uint32_t(nout + 11)), y0 = row_classes::values(nout * 33, uint32_t(nout + 17));
             auto wb = g.adopt(w.data(), w.size()), xb = g.adopt(x.data(), x.size() * 4), yb = g.alloc(nout * 33 * 4), y1 = g.alloc(nout * 4), yg = g.alloc(nout * 33 * 3 * 4);
             for (size_t upto : cols ? std::vector<size_t>{keep, 1, 33} : std::vector<size_t>{keep})
-            for (size_t n : nrows)
+            for (size_t n : counts)
                 for (int add = 0; add < 2; ++add) {
                     profile.exact_cols_upto = upto;
                     const std::string at = name + " " + std::to_string(nin) + "->" + std::to_string(nout) + " over " + std::to_string(n) + " rows" + (add ? ", added" : "") + (cols ? ", columns up to " + std::to_string(upto) : "");
@@ -2565,7 +2569,7 @@ inline void nvfp4_scales(Backend& g, Backend& c, const Launches& launches, const
 
 // F8_E4M3 under its scale grid through the exact family (kernels/f32_fp8_rows.h, ExactF8) at row shifts 0 and 7, against the CPU embedding and the F32 product of its rows (docs/TESTS.md).
 // builds says whether the module has F8_E4M3's column builds, which CUDA's alone has.
-inline void fp8_grids(Backend& g, Backend& c, const DeviceProfile& profile, bool builds, const Launches& launches, const Require& require) {
+inline void fp8_grids(Backend& g, Backend& c, DeviceProfile& profile, bool builds, const Launches& launches, const Require& require) {
     const uint32_t T = quant::GGML_TYPE_F8_E4M3;
     const size_t nin = 1024, nout = 200, ne = 3, K = 2, cols = 5;
     const auto codes = [](size_t n, size_t seed) {
@@ -2654,6 +2658,23 @@ inline void fp8_grids(Backend& g, Backend& c, const DeviceProfile& profile, bool
                     }
                 require(worst <= 1.0, "an " + at + " half tile of " + std::to_string(n) + " rows in " + dtype_name(dt) + " is within 16 eps of the CPU's f16 product, ratio " + std::to_string(worst));
             }
+        }
+        // Every count of 1 to 16 rows, from 2 on by the row block and no other kernel of the type, gives each row the bits of the F32 product of its decoded weights.
+        {
+            const size_t keep = profile.exact_cols_upto;
+            profile.exact_cols_upto = 1;
+            const std::vector<float> xr = row_classes::values(nin * 16, 79);
+            auto gxr = g.adopt(xr.data(), xr.size() * 4), fr = g.alloc(nout * 16 * 4), yr = g.alloc(nout * 16 * 4);
+            for (size_t n = 1; n <= 16; ++n) {
+                g.matmul({quant::GGML_TYPE_F32, {fw.get(), 0}}, {gxr.get(), 0}, {fr.get(), 0}, nin, nout, n, {}, Dtype::f32);
+                note();
+                g.matmul(gv, {gxr.get(), 0}, {yr.get(), 0}, nin, nout, n, {}, Dtype::f32);
+                size_t blocks = 0, others = 0;
+                for (const auto& [name, k] : launches(g)) (name == "llmx_matmul_rows_f8_e4m3" ? blocks : others) += name.find("f8_e4m3") != std::string::npos ? k : 0;
+                require(n == 1 || (blocks == 1 && !others), "an " + at + " exact product of " + std::to_string(n) + " rows is one launch of llmx_matmul_rows_f8_e4m3 and no other F8_E4M3 kernel");
+                require(!std::memcmp(read(g, *fr, nout * n).data(), read(g, *yr, nout * n).data(), nout * n * 4), "an " + at + " exact product of " + std::to_string(n) + " rows takes its scale grid, bit for bit");
+            }
+            profile.exact_cols_upto = keep;
         }
         // Decode columns, rows given as runs of extent 1, take the exact product in every class: the column builds where the profile sends the rows there and the module has them, the row block elsewhere.
         // The second shape has a whole step past the batch of four, a tail of 128 inputs and an odd output count; an X off the vector loads' alignment takes the one-row loads.

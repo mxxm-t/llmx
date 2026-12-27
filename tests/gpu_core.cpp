@@ -2714,6 +2714,38 @@ int main(int argc, char** argv) {
         const unsigned grid = (unsigned)gpu_shape::hc_q8_grid(5, 4, 16, 18, held, 12);
         require(grid == held && gpu_shape::hc_q8_teams(5, grid, 16, 18) == (held == 36), "two teams each hold every up block where those outnumber the down blocks, " + std::to_string(held) + " resident blocks");
     }
+    // The exact row block counts units in 32 bits: rows_launch takes 2^30 - 1 inputs, outputs or rows and refuses 2^30 by its own rule, not by the range check, over buffers that hold the call.
+    {
+        auto core = make_core();
+        Backend& b = *core;
+        core->profile().exact_cols_upto = 1;
+        FakeApi::address_only = true;
+        std::vector<std::unique_ptr<GpuBuffer<FakeApi>>> held;
+        for (int i = 0; i < 3; ++i) held.push_back(std::make_unique<GpuBuffer<FakeApi>>(size_t(8) << 30, false, std::make_shared<Graves<FakeApi>>()));
+        FakeApi::address_only = false;
+        const char* const names[3] = {"inputs", "outputs", "rows"};
+        fake.watching = true;
+        for (int dim = 0; dim < 3; ++dim)
+            for (const size_t n : {(size_t(1) << 30) - 1, size_t(1) << 30}) {
+                size_t shape[3] = {1, 1, 2};
+                shape[dim] = n;
+                fake.watched.clear();
+                std::string said;
+                try {
+                    b.matmul({quant::GGML_TYPE_F32, {held[0].get(), 0}}, {held[1].get(), 0}, {held[2].get(), 0}, shape[0], shape[1], shape[2], {}, Dtype::f32);
+                    b.wait(b.submit());
+                } catch (const std::exception& e) {
+                    said = e.what();
+                }
+                const bool over = n >> 30;
+                const size_t launches = std::count_if(fake.watched.begin(), fake.watched.end(), [](const auto& k) { return k.name == "llmx_matmul_rows_f32"; });
+                // 2^30 - 1 rows pass the rule and meet the fake device's limit on a grid's height.
+                require((said.find("fewer than 2^30 inputs, outputs and rows") != std::string::npos) == over && launches == (over || dim == 2 ? 0u : 1u),
+                        "an exact product of " + std::to_string(n) + " " + names[dim] + " is " + (over ? "refused by its width" : "not refused by its width") + ": " + std::to_string(launches) + " launches, \"" + said + "\"");
+            }
+        fake.watching = false;
+        fake.watched.clear();
+    }
     // The dot module alone supplies all readers of the packed pair. The fake launch records the pointer without reading the matrix.
     {
         const unsigned saved_wave = fake.wave;

@@ -7419,8 +7419,8 @@ void hc_fallback() {
     std::cout << "backend-rocm: a hyper mix past the resident blocks runs the chain and the record counts the hc_resident fallback\n";
 }
 
-// llmx_hc_mix_q8c runs on 64 down blocks and 4 blocks an inject output within two blocks a compute unit, else 2 where they are resident, else on its looped grid, with the chain's bits on each (hyper_mix's bgrid).
-// The caps' compute units stand for the resident blocks, the device's own and then half of them, so one count of them must explain every grid a backend took.
+// llmx_hc_mix_q8c runs on 64 down blocks and 4 blocks an inject output within two blocks a compute unit, else 2 where they are resident, else on its looped grid, from 5 columns on at least two teams, with the chain's bits.
+// The caps' compute units stand for the resident blocks, the device's own, then half of them, and at least 64 for the few columns that take 4 blocks an output there, so one count must explain every grid a backend took.
 void hc_grids() {
     if (rocm_device(used[0]).caps.subgroup_size != 64) {
         std::cout << "backend-rocm: hyper mix grids skipped, no 64-lane wave\n";
@@ -7429,16 +7429,19 @@ void hc_grids() {
     const size_t streams = 4, dim = 2048, low = 256, width = streams * dim, nout = 64;
     const std::vector<uint8_t> down = q8_matrix(width, low, 171), up = q8_matrix(low, width, 172), head = q8_matrix(dim, nout, 173);
     const std::vector<float> w = row_classes::values(width, 174), inj = row_classes::values(streams * width, 175);
-    size_t by_blocks[3] = {};
-    for (unsigned div : {1u, 2u}) {
+    size_t by_blocks[4] = {};
+    const uint32_t own = rocm_device(used[0]).caps.compute_units;
+    for (const uint32_t claim : {own, std::max(1u, own / 2), std::max(64u, own)}) {
+        // Past its own units a device holds these grids still, 128 blocks at most.
+        const bool wide = claim > own;
         BackendPtr t = make_rocm_backend(used[0]);
         Backend& g = *t;
-        const size_t units = gpu_caps(g).compute_units = std::max<uint32_t>(1, gpu_caps(g).compute_units / div);
+        const size_t units = gpu_caps(g).compute_units = claim;
         auto db = g.adopt(down.data(), down.size()), ub = g.adopt(up.data(), up.size()), hb = g.adopt(head.data(), head.size());
         auto wb = g.adopt(w.data(), w.size() * 4), ib = g.adopt(inj.data(), inj.size() * 4);
         // The resident blocks are at least every grid taken and less than every wider grid passed over.
         size_t least = 0, most = SIZE_MAX;
-        for (size_t rows = 2; rows <= 15; ++rows)
+        for (size_t rows = wide ? 3 : 2; rows <= (wide ? 5u : 15u); ++rows)
             for (bool fold : {false, true}) {
                 const std::vector<float> x = row_classes::values(rows * width, 176 + (unsigned)rows), blk = row_classes::values(rows * dim, 177), gin = row_classes::values(rows * streams, 178);
                 auto bb = g.adopt(blk.data(), blk.size() * 4), gb = g.adopt(gin.data(), gin.size() * 4);
@@ -7465,7 +7468,7 @@ void hc_grids() {
                 g.hyper_mix({s[1].out.get(), 0}, {s[1].x.get(), 0}, mix(s[1]), rows, streams, dim, low, 1e-6f, {generated, 1}, Dtype::int8);
                 const auto ran = gpu_take_launches(g);
                 const auto grids = rocm_take_grids(g);
-                const std::string at = std::to_string(rows) + " columns" + (fold ? " after an inject" : "") + ", compute units over " + std::to_string(div);
+                const std::string at = std::to_string(rows) + " columns" + (fold ? " after an inject" : "") + ", " + std::to_string(units) + " compute units";
                 require(same(read(g, *s[0].x, rows * width), read(g, *s[1].x, rows * width)) && same(read(g, *s[0].out, rows * dim), read(g, *s[1].out, rows * dim)) &&
                             same(read(g, *s[0].normed, rows * width), read(g, *s[1].normed, rows * width)) && same(read(g, *s[0].low, rows * low), read(g, *s[1].low, rows * low)) &&
                             same(read(g, *s[0].gates, rows * width), read(g, *s[1].gates, rows * width)) && same(read(g, *s[0].injg, rows * streams), read(g, *s[1].injg, rows * streams)),
@@ -7474,28 +7477,34 @@ void hc_grids() {
                     most = std::min<size_t>(most, 71);
                     continue;
                 }
-                const size_t got = grids.count("llmx_hc_mix_q8c") ? grids.at("llmx_hc_mix_q8c").blocks : 0, part = streams * rows, base = (low + 3) / 4;
+                const size_t got = grids.count("llmx_hc_mix_q8c") ? grids.at("llmx_hc_mix_q8c").blocks : 0, part = streams * rows, base = (low + 3) / 4, pair = 2 * std::max(base, dim / 32);
                 // With half the units the one-column join's grid is not resident, so the inject before the mix may launch on its own.
-                require(ran.at("llmx_hc_mix_q8c") == 1 && (!fold || div > 1 || (!ran.count("llmx_inject_streams") && !ran.count("llmx_inject_streams_four"))), "hyper mix grids: the mix is one llmx_hc_mix_q8c launch that takes its inject, " + at);
+                require(ran.at("llmx_hc_mix_q8c") == 1 && (!fold || units < own || (!ran.count("llmx_inject_streams") && !ran.count("llmx_inject_streams_four"))), "hyper mix grids: the mix is one llmx_hc_mix_q8c launch that takes its inject, " + at);
                 least = std::max(least, got);
                 const bool four = base + 4 * part <= 2 * units;
+                if (rows > 4 && got < pair) most = std::min(most, pair - 1);
                 if (got == base + 4 * part) {
                     ++by_blocks[0];
                     require(four, "hyper mix grids: 4 blocks an output stay within two blocks a compute unit, " + at + ", got " + std::to_string(got));
                 } else if (got == base + 2 * part) {
                     ++by_blocks[1];
                     if (four) most = std::min(most, base + 4 * part - 1);
+                } else if (rows > 4 && got == pair) {
+                    // Two teams' blocks pass over 2 blocks an output too where that is the wider grid.
+                    ++by_blocks[3];
+                    require(!four || pair > base + 4 * part, "hyper mix grids: 4 blocks an output come before two teams' blocks, " + at);
+                    if (got < base + 2 * part) most = std::min(most, base + 2 * part - 1);
                 } else {
                     ++by_blocks[2];
                     require(got >= base + 2 * streams && got <= base + part, "hyper mix grids: a looped grid is between the two-column grid and a block an output, " + at + ", got " + std::to_string(got));
                     most = std::min(most, got < base + part ? got : base + 2 * part - 1);
                 }
             }
-        require(least <= most, "hyper mix grids: each launch takes 4 blocks an output within two blocks a compute unit, else 2 where resident, else the looped grid; compute units over " + std::to_string(div) + " ran a grid of " +
+        require(least <= most, "hyper mix grids: each launch takes 4 blocks an output within two blocks a compute unit, else 2 where resident, else the looped grid, and two teams where resident; " + std::to_string(units) + " compute units ran a grid of " +
                                    std::to_string(least) + " and passed over one of " + std::to_string(most == SIZE_MAX ? 0 : most + 1));
     }
     std::cout << "backend-rocm: llmx_hc_mix_q8c grids follow the resident blocks with the chain's bits: " << by_blocks[0] << " launches on 4 blocks an output, " << by_blocks[1] << " on 2, " << by_blocks[2]
-              << " looped\n";
+              << " looped, " << by_blocks[3] << " on two teams\n";
 }
 
 decltype(HipFn::hipModuleLoadData) real_load = nullptr;

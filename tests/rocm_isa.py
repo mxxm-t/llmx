@@ -887,6 +887,11 @@ def planted():
     for name, (text, fails) in ahead.items():
         if (ahead_finding(text) is not None) != fails:
             bad.append(name)
+    # A wave guard is read in a fragment as in the file that includes it.
+    guarded = '#if GPU_WAVE == 64\nextern "C" __global__ void llmx_%s(int a) {}\n#endif\nextern "C" __global__ void llmx_%s(int a) {}\n'
+    sources = {"k/f32.gpu": '#include "backends/gpu/kernels/f32_planted.h"\n' + guarded % ("own", "both"), "k/f32_planted.h": guarded % ("moved", "moved_both")}
+    if wave64_alone(["llmx_own", "llmx_both", "llmx_moved", "llmx_moved_both"], "k/f32.gpu", sources.__getitem__) != {"llmx_own", "llmx_moved"}:
+        bad.append("wave guard in a fragment")
     stop = lambda lit: dis((0x1100, "s_getpc_b64 s[4:5]"), (0x1104, "s_mov_b32 s6, 0x%x" % lit))
     for name, text, fails in (("stop exact", stop(0x1efc), False), ("stop short", stop(0x1ef8), True), ("stop label", good, True), ("stop past", stop(0x1f00), True)):
         if (prefetch_finding(text, start, size, 0) is not None) != fails:
@@ -1266,6 +1271,12 @@ def wave64_only(text, name):
     return False
 
 
+def wave64_alone(names, path, read=read_text):
+    """The kernels of `names` that kernel source `path` builds in 64-lane waves alone."""
+    text = read(path)
+    return {k for k in names if wave64_only(text, k)}
+
+
 def wave_findings():
     """A kernel read on a wave32 target must be one the source builds there."""
     text = kernel_tables.with_fragments(INT16_SRC, read_text)
@@ -1636,8 +1647,7 @@ def main():
             print("%s gfx906:xnack- %s %s" % ("FAIL" if why else "PASS", name, why or "registers, descriptor, LDS, waits and instruction counts as written"))
             fails += why is not None
     # A wave32 target builds no kernel the source holds inside `#if GPU_WAVE == 64`.
-    f32_text = open(F32_SRC, encoding="utf-8").read()
-    wave64 = {k for k in KERNELS if wave64_only(f32_text, k)}
+    wave64 = wave64_alone(KERNELS, F32_SRC)
     for t in built:
         co = os.path.join(tmp.name, t + ".co")
         sym = subprocess.run([tool("llvm-readelf"), "-s", co], capture_output=True, text=True, check=True).stdout

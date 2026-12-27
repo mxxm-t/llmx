@@ -6314,28 +6314,6 @@ MEASURED with ADL samples of each board's clock, voltage and busy share every 50
 One hold at the start does not serve a long load: the board falls back while the reads go on.
 Compare first prompts only between runs whose board 0300 starts at the same clock.
 
-## The fused MoE step at many rows (2026-12-27, issue 2128)
-
-The fused step left a decode step to the base's ops once rows times picks reached the break-even of the base's grouped products, a figure measured between the base's own builds and never against the fused step.
-
-| Experts' type | int8, 10 of 512 | f16, 10 of 512 | int8, 8 of 256 | f16, 8 of 256 |
-|---|---|---|---|---|
-| Q4_K, Q5_K | 64 rows | 128 | 40 | 80 |
-| Q6_K | 64 | 64 | 40 | 40 |
-| Q8_0 | 52 | 64 | 32 | 40 |
-
-These are the first counts the rule gave to the base (CALCULATED from `group_from`); Q8_0 at int8 with 2048 inputs and at most 256 values runs its own grouped fused kernels at every count.
-A scratch build at f4275474b2 kept the step fused on Qwen3.8-Flash-Next 35B UD-Q4_K_XL at int8 over four MI50s, model tok/s, four steps of random tokens, median of 6 pairs, all under I/O pressure (MEASURED):
-
-| Sequences | base's ops | fused | change |
-|---|---|---|---|
-| 63 (fused in both) | 217.61 | 217.59 | -0.05% |
-| 64 | 183.58 | 217.17 | +18.21% |
-| 65 | 172.08 | 201.19 | +16.93% |
-| 103 | 184.50 | 204.94 | +11.07% |
-
-The rule went for every device with 64-lane waves, gfx942 too; only gfx906 has a timing.
-
 ## Two teams of down and up blocks in `llmx_hc_mix_q8c` on one MI50 (2026-12-25, issue 1250)
 
 The kernel's down and up products ran on 64 blocks, one a compute unit, that took the columns one after another, while the stream blocks were done after the norm.

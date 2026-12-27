@@ -2583,8 +2583,7 @@ int main(int argc, char** argv) {
         require(stripes == 2 && g4.layout && g4.layout == u4.layout && g4.layout != w.layout && g4.layout != dw.layout,
                 "the Q4_K gate and up stacks have a distinct layout from both Q8_0 layouts");
         // The base operations must still read the resident layouts if the outer step is not selected.
-        // `lacks` names the packed reader the device has no build of, whose steps the base takes and counts.
-        const auto mixed = [&](Backend& b, WeightView gw, WeightView uw, const std::string& pack_name, size_t n, bool base, const char* lacks = nullptr) {
+        const auto mixed = [&](size_t n, bool base) {
             constexpr size_t ne = 512, k = 10, ff = 640;
             const size_t routed = n * k * ff, slots = (routed + n * ff) * sizeof(float);
             const auto dense = [&](size_t in, size_t out) { return b.alloc(quant::row_bytes(gate.type, in, out)); };
@@ -2600,7 +2599,7 @@ int main(int argc, char** argv) {
                          Projection{{gate.type, {su.get(), 0}}, {uo.get(), routed}, ff},
                          {gate.type, {sd.get(), 0}}, {act.get(), routed}, Projection{{f32, {gb.get(), 0}}, {rg.get(), 0}, 1}, {}};
             const MoeStep m{Projection{{f32, {rb.get(), 0}}, {scores.get(), 0}, ne}, k, RouteRule::softmax(true), {ids.get(), 0}, {weights.get(), 0},
-                            Projection{gw, {go.get(), 0}, ff}, Projection{uw, {uo.get(), 0}, ff},
+                            Projection{{q4, {&g4, 0}}, {go.get(), 0}, ff}, Projection{{q4, {&u4, 0}}, {uo.get(), 0}, ff},
                             down, {act.get(), 0}, &sh, zero.get(), &scratch, {}};
             b.sync();
             (void)b.take_kernel_paths();
@@ -2608,85 +2607,21 @@ int main(int argc, char** argv) {
             else b.moe_step(m, {input.get(), 0}, {y.get(), 0}, width, n, {runs.data(), runs.size()}, Dtype::int8);
             b.sync();
             const auto seen = b.take_kernel_paths();
-            const bool fused = !base && !lacks;
-            const std::string at = ", " + pack_name + " at " + std::to_string(n) + " rows" + (lacks ? std::string(" without ") + lacks : "");
-            require(bool(seen.took.count("moe_step:0")) == fused, "the outer rule owns only fused steps" + at);
-            require(seen.fallbacks.count("fused_step") == (!base && lacks ? 1u : 0u), "a step without its packed reader is counted, and no other" + at);
+            const bool fused = !base && n <= 63;
+            require(bool(seen.took.count("moe_step:0")) == fused, "the outer rule owns only fused steps");
             bool pair = false, stripe = false, pair_up = false, stripe_down = false;
             for (const auto& entry : seen.launches) {
-                pair |= entry.first.find(" " + pack_name + "_") != std::string::npos;
+                pair |= entry.first.find(" llmx_q4pair_") != std::string::npos;
                 stripe |= entry.first.find(" llmx_exp20_") != std::string::npos;
-                pair_up |= entry.first.find(" " + pack_name + "_up") != std::string::npos;
+                pair_up |= entry.first.find(" llmx_q4pair_up") != std::string::npos;
                 stripe_down |= entry.first.find(" llmx_exp20_down") != std::string::npos;
             }
-            require(pair && stripe && pair_up == fused && stripe_down == fused, "both readers use the resident layout on each step path" + at);
+            require(pair && stripe && pair_up == fused && stripe_down == fused, "both readers use the resident layout on each step path");
         };
-        const WeightView gate4{q4, {&g4, 0}}, up4{q4, {&u4, 0}};
-        for (size_t n : {1u, 5u, 51u, 52u, 63u, 64u, 65u, 128u})
-            for (const bool base : {false, true}) {
-                mixed(b, gate4, up4, "llmx_q4pair", n, base);
-                mixed(b, gate, up, "llmx_exp80", n, base);
-            }
-        // A step no fused kernel reads ends in the base's packed readers at every width, never in a throw.
-        for (const char* name : {"llmx_q4pair_up", "llmx_exp80_up", "llmx_exp20_down"}) {
-            FakeApi::missing = name;
-            auto core = make_core();
-            FakeApi::missing = nullptr;
-            core->set_run_dtype(Dtype::int8, true);
-            for (size_t n : {1u, 51u, 52u, 63u, 64u, 128u}) {
-                if (std::string(name) != "llmx_exp80_up") mixed(*core, gate4, up4, "llmx_q4pair", n, false, name);
-                if (std::string(name) != "llmx_q4pair_up") mixed(*core, gate, up, "llmx_exp80", n, false, name);
-            }
+        for (size_t n : {1u, 5u, 52u, 63u, 64u}) {
+            mixed(n, false);
+            if (n <= 63) mixed(n, true);
         }
-        // Q8_0 experts at f16 have readers of their own in the dot module: on a 64-lane device without it the base takes the step at every width and counts it.
-        // `by_rule` names why the base has the step by rule, which counts nothing: --kernels generic, or a prompt's one-row tail.
-        const auto walked = [&](Backend& b, size_t n, size_t ff, bool dot, Dtype dtype = Dtype::f16, const std::string& by_rule = "") {
-            constexpr size_t nin = 2048, ne = 256, k = 8;
-            const uint32_t q8 = quant::GGML_TYPE_Q8_0, f32 = quant::GGML_TYPE_F32;
-            const size_t routed = n * k * ff, slots = (routed + n * ff) * sizeof(float);
-            const auto bytes = [&](size_t in, size_t out) { return b.alloc(quant::row_bytes(q8, in, out)); };
-            const auto input = b.alloc(n * nin * 4), zero = b.alloc(n * nin * 4), y = b.alloc(n * nin * 4), rb = b.alloc(ne * nin * 4), gb = b.alloc(nin * 4), rg = b.alloc(n * 4);
-            const auto ge = bytes(nin, ne * ff), ue = bytes(nin, ne * ff), de = bytes(ff, ne * nin), sg = bytes(nin, ff), su = bytes(nin, ff), sd = bytes(ff, nin);
-            const auto scores = b.alloc(ne * n * 4), ids = b.alloc(n * k * 4), weights = b.alloc(n * k * 4), go = b.alloc(slots), uo = b.alloc(slots), act = b.alloc(slots);
-            std::vector<RowRun> runs, scratch;
-            for (size_t r = 0; r < n; ++r) runs.push_back({r + 1, by_rule == "a prompt's tail" ? 64u : 1u});
-            MoeShared sh{Projection{{q8, {sg.get(), 0}}, {go.get(), routed}, ff}, Projection{{q8, {su.get(), 0}}, {uo.get(), routed}, ff},
-                         {q8, {sd.get(), 0}}, {act.get(), routed}, Projection{{f32, {gb.get(), 0}}, {rg.get(), 0}, 1}, {}};
-            const MoeStep m{Projection{{f32, {rb.get(), 0}}, {scores.get(), 0}, ne}, k, RouteRule::softmax(true), {ids.get(), 0}, {weights.get(), 0},
-                            Projection{{q8, {ge.get(), 0}}, {go.get(), 0}, ff}, Projection{{q8, {ue.get(), 0}}, {uo.get(), 0}, ff},
-                            {q8, {de.get(), 0}}, {act.get(), 0}, &sh, zero.get(), &scratch, {}};
-            b.sync();
-            (void)b.take_kernel_paths();
-            b.moe_step(m, {input.get(), 0}, {y.get(), 0}, nin, n, {runs.data(), runs.size()}, dtype);
-            b.sync();
-            const auto seen = b.take_kernel_paths();
-            const std::string at = std::string(", Q8_0 at ") + (dtype == Dtype::int8 ? "int8" : "f16") + ", " + std::to_string(n) + " rows of " + std::to_string(ff) + (dot ? "" : " without the dot module") + (by_rule.empty() ? "" : ", " + by_rule);
-            bool up_walk = false, down_walk = false;
-            for (const auto& entry : seen.launches) {
-                up_walk |= entry.first.find(" llmx_moe_step_up_q8_0_walk4") != std::string::npos;
-                down_walk |= entry.first.find(" llmx_moe_step_down_q8_0_walk1") != std::string::npos;
-            }
-            require(up_walk == dot && down_walk == dot, "the fused walks run where the device has the dot module" + at);
-            require(seen.fallbacks.count("fused_step") == (dot || !by_rule.empty() ? 0u : 1u), "a step without its walks is counted, and no other" + at);
-        };
-        // No device has the module and lacks a walk alone: the loader refuses such a build, since none of the three is optional.
-        size_t walks = 0;
-        for (const KernelRow& r : kKernelRows)
-            if (r.id == kMoeStepUpQ8Walk || r.id == kMoeStepDownQ8Walk || r.id == kMoeStepDownQ8WalkShort) walks += r.home == Home::dot && !(r.flags & kOptional);
-        require(walks == 3, "the dot module holds the three walks or does not load");
-        for (const bool dot : {true, false}) {
-            FakeApi::int16_dot_module = dot ? FakeApi::int16_image : nullptr;
-            auto core = make_core();
-            for (const size_t ff : {512u, 256u})
-                for (const size_t n : {1u, 39u, 40u, 64u, 128u}) walked(*core, n, ff, dot);
-            if (dot) continue;
-            walked(*core, 1, 512, dot, Dtype::f16, "a prompt's tail");
-            core->set_run_dtype(Dtype::int8, true);
-            for (const size_t n : {1u, 64u}) walked(*core, n, 512, dot, Dtype::int8);
-            static_cast<Backend&>(*core).generic_kernels(true);
-            walked(*core, 1, 512, dot, Dtype::int8, "--kernels generic");
-        }
-        FakeApi::int16_dot_module = FakeApi::int16_image;
         const size_t size = quant::row_bytes(gate.type, 640, 2560);
         auto shared_down = b.alloc(size, Memory::device);
         const WeightView shared_view{gate.type, {shared_down.get(), 0}};
@@ -5472,26 +5407,6 @@ int main(int argc, char** argv) {
         const size_t plain = b.scratch_bytes(tw);
         tw.dense_attention = tw.attention_terms = true;
         require(b.scratch_bytes(tw) - plain >= chunks(2048, 256), "attention with terms still prices every row's 16 parts");
-    }
-    // An expert cache's lookup saves its step's output, which the fit prices for a server's reply rows and 64 rows at the least, never for a prompt's; a 32-lane device makes no lookup.
-    {
-        const auto cached = [&](unsigned wave, size_t rows, size_t replies) {
-            const unsigned was = fake.wave;
-            fake.wave = wave;
-            auto core_p = make_core();
-            fake.wave = was;
-            Backend& b = *core_p;
-            backend::PassWidths w;
-            w.rows = rows, w.reply_rows = replies, w.routed = 10, w.expert_in = 640, w.expert_out = 2560, w.shared_ff = 640;
-            const size_t none = b.scratch_bytes(w);
-            w.expert_cache = true;
-            return b.scratch_bytes(w) - none;
-        };
-        for (const size_t replies : {size_t(0), size_t(16), size_t(256)})
-            for (const size_t rows : {size_t(512), size_t(2048)}) {
-                const size_t saved = std::max<size_t>(replies, 64) * 2560 * sizeof(float), took = cached(64, rows, replies) - cached(32, rows, replies);
-                require(took >= saved && took < 2 * saved + (size_t(4) << 20), "a pass of " + std::to_string(rows) + " rows and " + std::to_string(replies) + " replies prices the lookup's saved output: " + std::to_string(took) + " bytes of " + std::to_string(saved));
-            }
     }
     // A pass of tiled and short views, windowed or not and with replies or not, runs in the scratch reserve_scratch priced and allocates nothing more (issue 2092).
     for (const bool windowed : {false, true})

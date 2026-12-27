@@ -230,7 +230,6 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - Two ROCm cards on Windows cross on the cards: short prompts read up to 15% faster, 4k and 16k prompts 2% slower ([ROCm](docs/ROCM.md#windows)).
 - Exact Vulkan tiled prompt attention reads prompts 2.1x faster on the R9700 at 16k depth ([tuning](docs/DEVICE-TUNING.md)).
 - On ROCm, Qwen4-35B-A3B Q8_0 at `--dtype int8` replies 1 to 2% faster to 12 users on two MI50s ([tuning](docs/DEVICE-TUNING.md)).
-- MoE models on MI50s with ROCm keep their fused decode step at any count of requests ([device tuning](docs/DEVICE-TUNING.md)).
 
 ### Fixed
 - A ROCm, CUDA or Vulkan tensor group no longer drops to a slower path because the host stopped for a moment ([GPU](docs/src/backends-gpu.md)).

@@ -1460,7 +1460,6 @@ public:
     // Several rows the expert-grouped kernels take keep the cache's step, since their group table holds experts and not slots, and so does a held step, whose waves keep and close its layer in the host's tier.
     Ruled lookup_step(const MoeStep& m, const Ruled& fused, size_t nin, size_t rows, RowRuns runs, Dtype dtype) const;
     // The fused step's row (kMoeStepRows) where it is live and fused_step or ungated_step holds the step, asked and not yet counted; `refused` takes their reason where they do not.
-    // A row that is not live since a module of this device lacks its kernels is asked too, so a step it would hold is refused with that reason and never left silently.
     Ruled fused_row(const MoeStep& m, CSlice h, size_t nin, size_t rows, RowRuns runs, Dtype dtype, const char*& refused) const;
     // Where the fused step's row takes a step, it is three launches (docs/src/backends-gpu.md): route with row gate and twin of h, every gate and up with their SiLU, the down with combine and shared down.
     // Each output keeps the bits of the base's ops (Backend::moe_step), which run every other step and every step under --kernels generic.
@@ -1475,18 +1474,6 @@ public:
                                 *kWhyShared = "its shared expert's types at this dtype", *kWhyBuild = "a kernel this device has no build of", *kWhyHost = "an operand in host memory";
     // Why llmx_moe_step_up_mxfp4 and its down do not take one generated row's step of the step_ungated row's types and bounds, as fused_step says it; the router keeps its own launch, so its rule is free.
     const char* ungated_step(const MoeStep& m, CSlice h, size_t nin, RowRuns runs) const;
-    // The rows of a fused step's gate and up and of its down, asked and not yet counted: fused_step refuses a step by them and moe_step launches what they pick.
-    static uint16_t step_flags(const MoeStep& m, bool int8) {
-        const uint32_t gt = m.gate.weight.type;
-        return (uint16_t)((int8 ? gpu_plan::kInt8 : 0) | (m.shared->gate.weight.type == gt && gt != quant::GGML_TYPE_Q8_0 ? gpu_plan::kTypedShared : 0));
-    }
-    Ruled step_up_row(const MoeStep& m, size_t nin, size_t rows, bool int8) const {
-        const MoeShared& s = *m.shared;
-        return ask(gpu_plan::Op::moe_up, kStepUpRows, {{(int)m.gate.weight.type, (int)s.gate.weight.type, (int)s.up.weight.type}, rows, nin, m.gate.rows, (unsigned long long)m.k, step_flags(m, int8), pair_layout(m.gate.weight.data)});
-    }
-    Ruled step_down_row(const MoeStep& m, size_t nin, size_t rows, bool int8) const {
-        return ask(gpu_plan::Op::moe_down, kStepDownRows, {{(int)m.down.type, (int)m.shared->down.type, kAnyT}, rows, m.gate.rows, nin, (unsigned long long)m.k, step_flags(m, int8), (uint8_t)(exp20(m.down.data) ? kLayoutExp20 : 0)});
-    }
     // Why the fused step does not take a decode step its row holds, null where it takes it, and empty where a rule and not a missing kernel leaves the step to the base's products.
     const char* fused_step(const MoeStep& m, CSlice h, size_t nin, size_t rows, RowRuns runs, Dtype dtype) const;
 
@@ -1752,8 +1739,6 @@ private:
         return {cols, rr_at, nd_at, nq_at, nq_at + cols * width * sizeof(short)};
     }
     static size_t moe_out_bytes(size_t entries, size_t width) { return size_mul(size_mul(entries, width), sizeof(float)); }
-    // The output a lookup saves for a step that is given back (look_slots).
-    static size_t look_save_bytes(size_t rows, size_t nin) { return size_mul(size_mul(rows, nin), sizeof(float)); }
     // The fused moe_step's shared act twin: `rows` ff-value rows of int8, then their block scales from the half.
     static size_t step_twin_bytes(size_t rows, size_t ff, bool int8) { return (int8 ? 2 : 4) * std::max<size_t>(2048, size_mul(rows, ff)); }
     // A grouped call's table: its groups, its entries, and the places llmx_moe_places writes for each expert.
@@ -1783,12 +1768,11 @@ private:
         return {base, d, d + total};
     }
     // The scratch buffers in one order, and what passes of widths `w` grow each to.
-    static constexpr size_t kScratchBuffers = 20;
-    static constexpr size_t kLookRows = 64;   // the decode rows a lookup is priced for at the least: a command's reply and its drafts, which PassWidths does not name
+    static constexpr size_t kScratchBuffers = 19;
     using ScratchSizes = std::array<size_t, kScratchBuffers>;
     BufferPtr* scratch_buffer(size_t i) {
         BufferPtr* const held[kScratchBuffers] = {&parts_, &sparse_, &moe_out_, &step_counter_, &step_twin_, &moe_tab_, &delta_counter_, &staged_,
-                                                  &partials_, &scores_, &argmax_parts_, &select_state_, &hc_scratch_, &twin_[0], &twin_[1], &expert_ids_, &topk_work_, &parts_aside_, &ids_aside_, &look_y_};
+                                                  &partials_, &scores_, &argmax_parts_, &select_state_, &hc_scratch_, &twin_[0], &twin_[1], &expert_ids_, &topk_work_, &parts_aside_, &ids_aside_};
         return held[i];
     }
     // The candidates a mode-0 selection of `rows` rows keeps between its chunks and their merge (topk_select), 0 where it runs a block a row.
@@ -1830,7 +1814,6 @@ private:
                 z[15] = size_mul(entries, sizeof(unsigned));
                 z[17] = moe_out_bytes(w.shared_ff && dot_module_ ? size_add(picks, apart) : picks, w.expert_out);
                 z[18] = size_mul(picks, sizeof(unsigned));
-                if (w.shared_ff && dev_.caps.subgroup_size == 64) z[19] = look_save_bytes(std::max(apart, std::min(R, kLookRows)), w.expert_out);
             }
         }
         if (w.shared_ff && dot_module_) {

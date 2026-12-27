@@ -2518,28 +2518,27 @@ void skew_q8_down(Backend& g) {
     }
 }
 
-// The fused step reads packed experts at every count of rows, past the 51 and 63 its two gate and up readers once ended at, with the generic step's bits.
+// At 52 rows the base operations take over. Each must still read its own packed weights.
 void mixed_expert_layouts(Backend& g) {
     if (rocm_device(used[0]).arch.rfind("gfx906", 0) != 0) return;
     constexpr uint32_t q4 = quant::GGML_TYPE_Q4_K, q8 = quant::GGML_TYPE_Q8_0;
     g.set_run_dtype(Dtype::int8, true);
-    for (const uint32_t type : {q4, q8})
-    for (size_t rows : {51u, 52u, 63u, 64u, 65u, 128u}) {
-        const std::string pair = type == q4 ? "llmx_q4pair_" : "llmx_exp80_";
+    for (size_t rows : {52u, 63u, 64u}) {
         const auto run = [&](bool generic) {
             g.generic_kernels(generic);
             (void)g.take_kernel_paths();
             (void)gpu_take_launches(g);
-            auto out = plan_twins::step(g, type, q8, q8, rows, 2560, 640, 10, 512, false, Dtype::int8, true, true);
+            auto out = plan_twins::step(g, q4, q8, q8, rows, 2560, 640, 10, 512, false, Dtype::int8, true, true);
             const auto paths = g.take_kernel_paths();
             auto calls = gpu_take_launches(g);
             if (generic) {
                 require(paths.took.empty(), "the generic step takes no plan rows");
                 for (const auto& k : calls)
-                    require(k.first.find(pair) != 0 && k.first.find("llmx_exp20_") != 0, "the generic step reads file weights");
+                    require(k.first.find("llmx_q4pair_") != 0 && k.first.find("llmx_exp20_") != 0, "the generic step reads file weights");
             } else {
-                require(calls[pair + "pack"] == 2 && calls["llmx_exp20_pack"] == 1, "both gate stacks and the down stack pack once");
-                require(paths.took.count("moe_step:0") && calls[pair + "up"] == 1 && calls["llmx_exp20_down"] == 1, "the fused step's two packed readers run at " + std::to_string(rows) + " rows");
+                require(calls["llmx_q4pair_pack"] == 2 && calls["llmx_exp20_pack"] == 1, "both gate stacks and the down stack pack once");
+                require((rows <= 63 ? calls["llmx_q4pair_up"] : calls["llmx_q4pair_g2"] + calls["llmx_q4pair_g4"] + calls["llmx_q4pair_g8"]) && calls[rows <= 63 ? "llmx_exp20_down" : "llmx_exp20_g2"],
+                        "both packed readers run across the step boundary");
             }
             return out;
         };
@@ -3627,7 +3626,7 @@ void moe_step_bits(Backend& g) {
                                 require(unkept.size() == 3 && unkept.count(route) && twins == 0, "with h's twin not kept the route launch makes it, " + at);
                                 require(!refused, "a step the fused kernels take counts no refusal, " + at);
                             } else {
-                                require(refused == (rocm_device(used[0]).caps.subgroup_size == 64), "a step the fused kernels refuse is counted, and so is one on a 64-lane device without them, " + at);
+                                require(refused == fused, "a step the fused kernels refuse is counted, " + at);
                                 require(!routes(step) && !routes(unkept), "a step the fused kernels do not hold runs the base's ops, " + at);
                             }
                             require(!routes(host), "a step of h in host memory runs the base's ops, " + at);
@@ -3925,8 +3924,7 @@ struct MxStep {
     size_t nin, ff, k;
 };
 // `type` and `width` are the experts' type and feed-forward width at any dtype but int8, where the case has its own.
-// `late` gives the last row alone one expert more, past the first pass of the lookup's threads over the entries, and runs the step with that expert outside the slots and in one.
-void expert_look_bits(Backend& g, size_t rows, size_t k, const MxStep* mx = nullptr, Dtype dtype = Dtype::int8, uint32_t type = quant::GGML_TYPE_Q4_K, size_t width = 512, bool late = false) {
+void expert_look_bits(Backend& g, size_t rows, size_t k, const MxStep* mx = nullptr, Dtype dtype = Dtype::int8, uint32_t type = quant::GGML_TYPE_Q4_K, size_t width = 512) {
     if (!(rocm_device(used[0]).arch.rfind("gfx906", 0) == 0 && rocm_device(used[0]).caps.subgroup_size == 64)) return;
     // Each stack's expert is 255 whole pages of 4 KiB, so the tier case's files can set every stack a page phase of its own; nin stays 2560, off the 2048 of llmx_moe_step_up_q8_0_n.
     const bool typed = dtype != Dtype::int8, twins = !typed || dtype == Dtype::f16;
@@ -3963,7 +3961,7 @@ void expert_look_bits(Backend& g, size_t rows, size_t k, const MxStep* mx = null
         double hh = 0;
         for (size_t i = 0; i < nin; ++i) hh += double(h[r * nin + i]) * h[r * nin + i];
         for (size_t e = 0; e < ne; ++e) {
-            const double score = e < few ? 1.0 + 0.17 * double((e * 7 + r * 5) % few) : late && e == few && r + 1 == rows ? 10.0 : -10.0;
+            const double score = e < few ? 1.0 + 0.17 * double((e * 7 + r * 5) % few) : -10.0;
             for (size_t i = 0; i < nin; ++i) router[e * nin + i] += float(h[r * nin + i] * score / hh);
         }
     }
@@ -4025,7 +4023,7 @@ void expert_look_bits(Backend& g, size_t rows, size_t k, const MxStep* mx = null
         require(limit[0] > 0.0f && limit[1] > 0.0f && limit[0] != limit[1], "the two acts of an ungated step take clamps of their own");
     }
     const MoeStep ref_step = step(ref, ref_sh, whole);
-    if (mx || typed || rows > 1) g.Backend::moe_step(ref_step, {hb.get(), 0}, {ref.y.get(), 0}, nin, rows, {decode, 1}, dtype);
+    if (mx || typed) g.Backend::moe_step(ref_step, {hb.get(), 0}, {ref.y.get(), 0}, nin, rows, {decode, 1}, dtype);
     else g.moe_step(ref_step, {hb.get(), 0}, {ref.y.get(), 0}, nin, rows, {decode, 1}, dtype);
     // With h's twin kept, forgotten by a write, and kept as the second row of a longer one, the fused step gives every output of the base's ops.
     for (const char* kept : {"kept", "not kept", "the second of a kept pair"}) {
@@ -4083,14 +4081,6 @@ void expert_look_bits(Backend& g, size_t rows, size_t k, const MxStep* mx = null
         g.set_run_dtype(Dtype::f16, true);
     }
     const std::vector<float> want = read(g, *ref.y, rows * nin);
-    if (late) {
-        std::vector<uint32_t> picks(rows * k);
-        g.read(*ref.ids, 0, picks.data(), picks.size() * 4);
-        const size_t at = size_t(std::find(picks.begin(), picks.end(), uint32_t(few)) - picks.begin());
-        const bool others = std::all_of(picks.begin(), picks.end(), [&](uint32_t e) { return e <= few; }) && std::count(picks.begin(), picks.end(), uint32_t(few)) == 1;
-        require(others && at >= (rows - 1) * k && at < rows * k && at >= backend::kThreads,
-                "the late miss case of " + std::to_string(rows) + " rows: the base's picks name the expert outside the slots once, in the last row and past the lookup's first " + std::to_string(backend::kThreads) + " entries, got entry " + std::to_string(at));
-    }
     if (mx) {
         // The fused kernels read h on the device, so a step whose h lies in host memory is the base's and is counted; a prompt's row is the base's by rule and is not.
         BufferPtr host = g.alloc(nin * 4, Memory::host_visible);
@@ -4133,16 +4123,13 @@ void expert_look_bits(Backend& g, size_t rows, size_t k, const MxStep* mx = null
         size_t slots = 0;    // the slots its picks may take, 0 for `few`
     };
     std::vector<uint32_t> looked;   // the cache's clock, hits and ages after the lookup's step
-    const std::vector<Case> late_cases{Case{"only the last row's own expert outside the slots", few, 1.0, true, true, 0, false, false, few + 1},
-                                       Case{"the last row's own expert in a slot too", few + 1, 1.0, true, false, 0, false, false, few + 1}};
-    const std::vector<Case> cases{Case{"every pick in a slot", few, 1.0, true, false}, Case{"picks outside the slots", few / 2, 1.0, true, true}, Case{"a cache expected to miss", few, 0.9, false, true},
+    for (Case c : {Case{"every pick in a slot", few, 1.0, true, false}, Case{"picks outside the slots", few / 2, 1.0, true, true}, Case{"a cache expected to miss", few, 0.9, false, true},
                           Case{"every slot another expert's, under a host tier", few, 1.0, true, true, few, true},
                           Case{"a cache expected to miss, every slot another expert's, under a host tier", few, 0.9, false, true, few, true},
                           Case{"picks outside the slots of the second layer of a pool", few / 2, 1.0, true, true, 0, false, true},
                           Case{"a cache expected to miss, picks outside the slots", few / 2, 0.9, false, true},
                           Case{"fewer slots than picks", 0, 0.9, false, true, 0, false, false, k - 2},
-                          Case{"fewer slots of a pool dealt to the layer than picks", 0, 0.9, false, true, 0, false, true, k - 2}};
-    for (Case c : late ? late_cases : cases) {
+                          Case{"fewer slots of a pool dealt to the layer than picks", 0, 0.9, false, true, 0, false, true, k - 2}}) {
         if (c.tier && rows != 1) continue;
         // At f32 and bf16 no fused kernel serves the step, so the cache's own runs whatever it expects of its slots.
         if (!twins) c.look = false, c.wave = true;
@@ -4298,14 +4285,6 @@ void expert_look_bits(Backend& g, size_t rows, size_t k, const MxStep* mx = null
             require(named && held >= std::min(k, room), at + ": each expert the layer holds is named by a pool slot of its own, whose owner word carries the layer's tag");
             continue;
         }
-        if (late) {
-            std::vector<uint32_t> after(words.size());
-            g.read(*state, 0, after.data(), after.size() * 4);
-            bool kept = after[1 + few] == (uint32_t)slots.home(room - 1 - few) + 1;
-            for (size_t e = 0; e < few; ++e) kept = kept && after[1 + e] == words[1 + e];
-            require(kept, at + ": the expert takes the one free slot and every other expert keeps its own");
-            continue;
-        }
         if (c.loaded != few) continue;
         g.read(*state, 0, words.data(), words.size() * 4);
         std::vector<uint32_t> left{words[0], words[slots.counts_at()]};
@@ -4393,10 +4372,8 @@ void expert_look_bits(Backend& g, size_t rows, size_t k, const MxStep* mx = null
 }
 
 void expert_look_checks(Backend& g) {
-    for (const auto& [rows, k] : {std::pair<size_t, size_t>{1, 10}, {3, 10}, {1, 8}, {52, 10}, {64, 10}}) expert_look_bits(g, rows, k);
-    for (const auto& [rows, k] : {std::pair<size_t, size_t>{1, 8}, {3, 8}, {80, 8}}) expert_look_bits(g, rows, k, nullptr, Dtype::f16);
-    for (const size_t rows : {52, 64}) expert_look_bits(g, rows, 10, nullptr, Dtype::int8, quant::GGML_TYPE_Q4_K, 512, true);
-    expert_look_bits(g, 80, 8, nullptr, Dtype::f16, quant::GGML_TYPE_Q4_K, 512, true);
+    for (const auto& [rows, k] : {std::pair<size_t, size_t>{1, 10}, {3, 10}, {1, 8}}) expert_look_bits(g, rows, k);
+    for (const auto& [rows, k] : {std::pair<size_t, size_t>{1, 8}, {3, 8}}) expert_look_bits(g, rows, k, nullptr, Dtype::f16);
     // Q8_0 experts with a Q8_0 shared one at f16: a lookup, or waves, before the walk's builds, whose down has a build for each of the two widths.
     for (const auto& [rows, ff] : {std::pair<size_t, size_t>{1, 512}, {3, 512}, {1, 256}}) expert_look_bits(g, rows, 8, nullptr, Dtype::f16, quant::GGML_TYPE_Q8_0, ff);
     for (const Dtype dtype : {Dtype::f32, Dtype::bf16}) expert_look_bits(g, 1, 8, nullptr, dtype);
@@ -5942,7 +5919,7 @@ void delta_rates(Backend& g) {
 }
 
 // moe_step of several generated rows against the base's ops (Backend::moe_step) bit for bit, with the launches that show which ran: at int8, and with a typed shared expert at f16, f32 and bf16 too, the last two always the base's.
-// The fused step takes any count of rows, on both sides of the count from which the base's routed products group their entries (kernel_table.hpp, TwinKernels::group_from).
+// The fused step takes the rows while the base's routed products would not group their entries, rows * k below the gate type's break-even of entries an expert (kernel_table.hpp, kQ4KTwins to kQ6KTwins).
 void moe_rows_bits(Backend& g) {
     const auto live = g.take_kernel_paths().live;
     const bool down640 = std::find(live.begin(), live.end(), "moe_down:3") != live.end();
@@ -5983,9 +5960,9 @@ void moe_rows_bits(Backend& g) {
     const auto float_name = [](uint32_t t) { return std::string(t == quant::GGML_TYPE_F32 ? "f32" : t == quant::GGML_TYPE_F16 ? "f16" : "bf16"); };
     for (const Shape& sh : shapes) {
         const size_t ne = sh.ne, k = sh.k, ff = sh.ff, nin = sh.typed ? 2048 : 2560;
-        // The last row count whose entries the base does not group, and one more, which it groups.
+        // The last row count the fused step takes, and one more, which the base takes.
         const auto last_of = [&](Dtype dtype) { return (size_t)std::ceil((dtype == Dtype::f16 && sh.gt != quant::GGML_TYPE_Q6_K && sh.gt != quant::GGML_TYPE_Q8_0 ? 2.5 : 1.25) * double(ne) / double(k)) - 1; };
-        const size_t max_rows = std::max<size_t>(last_of(sh.typed ? Dtype::f16 : Dtype::int8) + 1, 128);
+        const size_t max_rows = last_of(sh.typed ? Dtype::f16 : Dtype::int8) + 1;
         // The rows share most of h, so each routes among `few` filled experts, and the router's own part of those reorders the picks a row.
         // Filled expert e sits at id e / 2 + (e % 2) * (ne - 64), two to a lane at its first and last key, so keys past a lane's first decide picks.
         const auto spot = [&](size_t e) { return ne == 64 ? e : e / 2 + (e % 2) * (ne - 64); };
@@ -6042,7 +6019,7 @@ void moe_rows_bits(Backend& g) {
             if (!twins && (sh.gt != quant::GGML_TYPE_Q4_K || ff != 512)) continue;
             const std::string half = dtype == Dtype::f16 ? "16" : "", up = walk ? "llmx_moe_step_up_q8_0_walk4" : q4 ? "llmx_moe_step_up_q4_k_640" : step_name("up", sh.gt) + half;
             const size_t last = last_of(dtype);
-            std::vector<size_t> counts{1, 2, 3, 4, last - 1, last, last + 1, 64, 65, 128};
+            std::vector<size_t> counts{1, 2, 3, 4, last - 1, last, last + 1};
             if (sh.typed) counts.insert(counts.begin() + 4, {5, 6, 7, 8});
             if (!twins) counts = {1, 2};
             for (const size_t rows : counts) {
@@ -6080,12 +6057,10 @@ void moe_rows_bits(Backend& g) {
                 g.moe_step(st[1], {hb.get(), 0}, {o[1].y.get(), 0}, nin, rows, {generated, 1}, dtype);
                 g.swap_matrix_paths(paths);
                 const auto step = one_chain(gpu_take_launches(g));
-                // The precisions without twins are the base's by rule, so only a router the step's rows cannot read is a refusal, and every step at the twins' precisions on a 64-lane device without the dot module.
-                const auto kernel_paths = g.take_kernel_paths();
-                const auto& fallbacks = kernel_paths.fallbacks;
+                // Rows past the break-even and the precisions without twins are the base's by rule, so only a router the step's rows cannot read is a refusal.
+                const auto fallbacks = g.take_kernel_paths().fallbacks;
                 const bool half_router = rows > 1 && (sh.ft != quant::GGML_TYPE_F32 || sh.rt != quant::GGML_TYPE_F32);
-                const bool unbuilt = !fused && twins && rocm_device(used[0]).caps.subgroup_size == 64;
-                require(fallbacks.count("fused_step") == ((fused && half_router) || unbuilt ? 1u : 0u), "a step the fused kernels refuse is counted, and one a rule leaves to the base is not, " + at);
+                require(fallbacks.count("fused_step") == (fused && half_router && rows <= last ? 1u : 0u), "a step the fused kernels refuse is counted, and one a rule leaves to the base is not, " + at);
                 if (!twins)
                     for (const std::string& path : paths.take()) require(path.rfind("block-int", 0) != 0, "no product of the step runs in " + path + ", " + at);
                 // A write forgets every kept twin, so the route launch makes h's over all the rows, through its strided twin loop.
@@ -6119,16 +6094,15 @@ void moe_rows_bits(Backend& g) {
                         if (name.rfind("llmx_moe_step_route", 0) == 0) n += count;
                     return n;
                 };
-                if (fused && twins && (f32_pair || rows == 1)) {
-                    require(kernel_paths.took.count("moe_step:0") && kernel_paths.took.at("moe_step:0") >= 1, "the pass's record names the fused step, " + at);
+                if (fused && twins && rows <= last && (f32_pair || rows == 1)) {
                     require(step.size() == 3 && step.count(route) && step.at(route) == 1 && wide + lean == 1 && step.count(down) && step.at(down) == 1,
-                            "moe_step is the three fused launches at any count of rows, " + at);
+                            "moe_step is the three fused launches below the grouped break-even, " + at);
                     routes_run.insert(route);
                     require(step_twins == 0, "with h's twin kept the fused step launches no twin, " + at);
                     if (unkept_arm) require(unkept.size() == 3 && unkept.count(route) && unkept_twins == 0, "with h's twin not kept the route launch makes it, " + at);
                     wide_runs += wide, lean_runs += lean;
                 } else {
-                    require(!routes(step) && wide + lean == 0, "moe_step of several rows of a half-precision router, or at f32 or bf16, runs the base's ops, " + at);
+                    require(!routes(step) && wide + lean == 0, "moe_step from the grouped break-even on, of several rows of a half-precision router, or at f32 or bf16, runs the base's ops, " + at);
                     if (unkept_arm) require(!routes(unkept), "a step the fused kernels do not take runs the base's ops, " + at);
                 }
                 for (int a = 1; a < (unkept_arm ? 3 : 2); ++a) {

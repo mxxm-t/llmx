@@ -70,7 +70,7 @@ def mmproj_tensors(seed=SEED, break_row=None):
     return out
 
 
-def write_mmproj(path, seed=SEED, break_row=None):
+def write_mmproj(path, seed=SEED, break_row=None, std=STD):
     c = CONFIG
     tensors = mmproj_tensors(seed, break_row)
     meta = {
@@ -89,7 +89,7 @@ def write_mmproj(path, seed=SEED, break_row=None):
         "clip.vision.image_size": (UINT32, c["image_size"]),
         "clip.vision.preproc_image_size": (UINT32, c["image_size"]),
         "clip.vision.image_mean": (ARRAY, (FLOAT32, list(MEAN))),
-        "clip.vision.image_std": (ARRAY, (FLOAT32, list(STD))),
+        "clip.vision.image_std": (ARRAY, (FLOAT32, list(std))),
         "clip.rope.freq_base": (FLOAT32, c["theta"]),
     }
     write_gguf(path, meta, [(n, s, F32, _pack_f32(v)) for n, s, v in tensors])

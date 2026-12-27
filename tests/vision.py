@@ -130,7 +130,7 @@ def deepseek_tower(tool, directory):
 
 def pixtral_tower(tool, directory):
     """The tiny pixtral tower and its text file, written torch-free, held to the float64 torch reference on mistral_common's preprocessing at the golden's bound (docs/TESTS.md, vision).
-    Every image is encoded at every thread count to the same bits; a budget below 2 rows and a missing text file are refused."""
+    Every image is encoded at every thread count to the same bits; a budget below 2 rows, a missing text file and an image_std of zero are refused."""
     with open(PIXTRAL, encoding="utf-8") as f:
         doc = json.load(f)
     mmproj = fixture_pixtral.write_mmproj(os.path.join(directory, "pixtral-mmproj.gguf"), doc["seed"])
@@ -165,7 +165,10 @@ def pixtral_tower(tool, directory):
     assert p.returncode == 1 and "vision: an image takes at least 2 tokens, not 1" in p.stderr, (p.returncode, p.stderr)
     p = subprocess.run([tool, mmproj, image, out] + device_flag(), capture_output=True, text=True)
     assert p.returncode == 1 and "needs the text model's file" in p.stderr, (p.returncode, p.stderr)
-    print("vision: pixtral tiny tower, %d images at %s threads, worst %.3g of the row scale from float64 against %.3g; --image-max-tokens 1 and no text file refused  [ok]"
+    flat = fixture_pixtral.write_mmproj(os.path.join(directory, "pixtral-flat.gguf"), doc["seed"], std=[0.5, 0.0, 0.5])
+    p = subprocess.run([tool, flat, image, out, "--text", text] + device_flag(), capture_output=True, text=True)
+    assert p.returncode == 1 and "invalid metadata clip.vision.image_std" in p.stderr, "vision pixtral: an image_std of zero is not refused: %s %s" % (p.returncode, p.stderr)
+    print("vision: pixtral tiny tower, %d images at %s threads, worst %.3g of the row scale from float64 against %.3g; --image-max-tokens 1, no text file and a zero image_std refused  [ok]"
           % (len(doc["cases"]), "/".join(map(str, THREADS)), worst_error, doc["bound"]))
 
 

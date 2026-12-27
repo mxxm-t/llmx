@@ -699,7 +699,7 @@ inline bool quarter_form(uint32_t type, size_t nin, size_t W, bool int8) {
     return 4 * blocks * span(blocks) > blocks * span(4 * blocks);
 }
 
-// Widths whose rows take every lane cluster a type's rule gives (kernels/int16.gpu, k_rows): lane units below the wave, at the Q4_K and Q5_K cap, above it and not a multiple of the cluster.
+// Widths whose rows take every lane cluster a type's rule gives (kernels/int16_k_rows.h, k_rows): lane units below the wave, at the Q4_K and Q5_K cap, above it and not a multiple of the cluster.
 // The 32-value twin types' also lie each side of the lane form's switches on a 64-lane wave (one lane at 1024 and 2048, quarter at 1056 and 2080); 64- and 128-value types take one and three blocks, and 37 outputs no block's rows divide.
 inline std::vector<std::array<size_t, 2>> cluster_shapes(uint32_t type) {
     const size_t b = quant::storage_type(type)->block_size;

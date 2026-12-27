@@ -2174,7 +2174,7 @@ public:
         record_matrix_path(MatrixPath::f32);
         return true;
     }
-    // The host's copy of f32_tile's mix operands (kernels/int16.gpu, TileMix), field for field.
+    // The host's copy of f32_tile's mix operands (kernels/int16_float_tiles.h, TileMix), field for field.
     struct TileMix {
         const float* h;
         const float* m;
@@ -4338,7 +4338,7 @@ public:
         }
         launch_writing({{y, size_mul(nrows, nout)}}, kMoeCombine, (unsigned)((nrows * nout + kThreads - 1) / kThreads), 1, args);
     }
-    // A routed down whose product the walk build would take adds its entries' weighted sum in the product's launch, up to kWalkEntries entries a row (kernels/int16.gpu, q8_0_walk_combine).
+    // A routed down whose product the walk build would take adds its entries' weighted sum in the product's launch, up to kWalkEntries entries a row (kernels/int16_routed_kernels.h, q8_0_walk_combine).
     // Each entry keeps its one-column bits and the sum moe_combine's order, so the launch gives the two launches' bits; false leaves the call to them.
     bool walk_combine(WeightView weight, CSlice X, Slice Y, size_t nin, size_t nout, size_t nrows, const Routing& routing, RowRuns runs, Dtype dtype, const Buffer* from) {
         constexpr size_t kWalkEntries = 8, kWalkOut = 8;   // kernels/int16.gpu
@@ -4390,7 +4390,7 @@ public:
     void glu_products(const Projection& gate, const Projection& up, Slice act, Glu glu, CSlice X, size_t nin, size_t rows, RowRuns runs, Dtype dtype) override {
         if (rows != 1 || gate.in.buffer || up.in.buffer || !walk_glu(gate, up, act, glu, X, nin, rows, nullptr, runs, dtype)) Backend::glu_products(gate, up, act, glu, X, nin, rows, runs, dtype);
     }
-    // Gate and up products that both take the walk build at eight rows a wave, or in the int8 class the half-block build at most three steps a lane, form their GLU and flat twin in their launch (kernels/int16.gpu, q8_0_walk_glu).
+    // Gate and up products that both take the walk build at eight rows a wave, or in the int8 class the half-block build at most three steps a lane, form their GLU and flat twin in their launch (kernels/int16_routed_kernels.h, q8_0_walk_glu).
     // Routed, an entry is a row's pick, and dense the one row is the one entry of expert 0; each output keeps the bits of the products and silu_mul, and false leaves the act to them.
     bool walk_glu(const Projection& gate, const Projection& up, Slice act_s, const Glu& glu, CSlice h, size_t nin, size_t nrows, const Routing* routing, RowRuns runs, Dtype dtype) {
         constexpr size_t kGluOut = 32, kGluWaves = 8;   // kernels/int16.gpu
@@ -6246,7 +6246,7 @@ private:
     static constexpr size_t kRowsOut = 8, kRowsIn = 8;   // the blocked exact product's outputs and rows a block (kernels/f32.gpu)
     static constexpr size_t kTileOut = 64, kTileOutTall = 128, kTileRows = 64, kTileRowsTall = 128;   // the prompt tile's outputs, its tall build's, its rows and the K-quants' square build's (kernels/int16.gpu)
     static_assert(kTileRows == 64, "split_tiles_of counts the prompt tile's rows");
-    static constexpr unsigned kStreamLanes = 64;   // a routed stream block's lanes, an output each, so its grid is the tile's (kernels/int16.gpu, routed_stream)
+    static constexpr unsigned kStreamLanes = 64;   // a routed stream block's lanes, an output each, so its grid is the tile's (kernels/int16_routed.h, routed_stream)
 
     // Pinned host memory in slots, which copies read: a slot is taken again once the ticket that last read it retires.
     struct Ring {
@@ -6928,7 +6928,7 @@ private:
     void tile_launch(const TypeKernels& kinds, Kernel tile, const WeightView& weight, const uint8_t* w, const float* x, float* y, size_t nin, size_t nout, size_t rows, int add, bool keep, bool ranged = false) {
         TileCall c{};
         c.w[0] = w, c.y[0] = y, c.nout[0] = nout, c.nproj = 1, c.nin = nin, c.nrows = rows, c.add = add, c.kper = (unsigned)(nin / 32), c.parts = 1, c.ranged = ranged;
-        // The BF16 tile reads X's BF16 twin over whole blocks of kTileRows rows on kBF16TileThreads threads (kernels/int16.gpu, bf16_tile_twin).
+        // The BF16 tile reads X's BF16 twin over whole blocks of kTileRows rows on kBF16TileThreads threads (kernels/int16_float_tiles.h, bf16_tile_twin).
         const bool brain = tile == kBF16TileBF16;
         const unsigned row_tiles = (unsigned)((rows + kTileRows - 1) / kTileRows);
         const bool tall = tile == kinds.half && kinds.half_tall != kKernels && kernels_[kinds.half_tall] && nout > kTileOut &&
@@ -6956,7 +6956,7 @@ private:
         if (keep) keep_twin({x, values, false, {}, twin_slot_, false, false, true, tiles});
         return xs;
     }
-    // The most rows llmx_bf16_cols takes, four 8-row tiles, and the threads of its builds' blocks (kernels/int16.gpu, kBf16ColsWarps and kBf16PipeWarps).
+    // The most rows llmx_bf16_cols takes, four 8-row tiles, and the threads of its builds' blocks (kernels/int16_float_tiles.h, kBf16ColsWarps and kBf16PipeWarps).
     static constexpr size_t kBF16ColsRows = 32;
     static constexpr unsigned kBF16ColsThreads = 512, kBF16PipeThreads = 32, kBF16TileThreads = 128;
     // A projection of a call: its weight rows, its output and their count.
@@ -7256,7 +7256,7 @@ private:
         const size_t one_units = fill(tk, one_span), quarter_units = fill(*tk.quarter, quarter_span);
         return quarter_units * one_span > one_units * quarter_span ? *tk.quarter : tk;
     }
-    // The host's copies of the routed calls (kernels/int16.gpu, RoutedCall, and kernels/f32.gpu, RoutedExact), field for field.
+    // The host's copies of the routed calls (kernels/int16_routed.h, RoutedCall, and kernels/f32.gpu, RoutedExact), field for field.
     struct RoutedCall {
         RowCall c;
         unsigned long long stride[3];
@@ -7793,7 +7793,7 @@ private:
         record_matrix_path(int8 ? MatrixPath::block_int8 : MatrixPath::block_int16);
         for (size_t pi = 0; pi < nproj; ++pi) forget_written(proj[pi].y, proj[pi].nout * nbatch);
     }
-    // The columns one row launch takes from column at, n left in the run: past kColumns the half-block build's every chunk in one launch, its chunk the grid's y (kernels/int16.gpu, llmx_q8_0_half8_16y).
+    // The columns one row launch takes from column at, n left in the run: past kColumns the half-block build's every chunk in one launch, its chunk the grid's y (kernels/int16_row_kernels.h, llmx_q8_0_half8_16y).
     // A last chunk of 9 to 15 columns goes inside that launch and 1 to 8 keep their narrower build after it (docs/STATUS-2026-12.md, Dense Q8_0 past 16 columns in one launch).
     size_t chunk_columns(const TwinKernels& rk, int form, const TwinMap& map, size_t at, size_t n, size_t rows, Ruled& rule) const {
         const size_t wide = n / kColumns * kColumns + (n % kColumns > 8 ? n % kColumns : 0);
@@ -7929,7 +7929,7 @@ private:
             if (push && rb.kernel == kHeld[i] && !add && !ops_.empty()) push_ = HeldPush{ops_.size() - 1, i, c.y[0], c.total, nin};
     }
     // The pair build (two calls) or list build (three or four) of one column's `total` summed rows under the rows_pair row that takes them, and the rows a block of it takes; kKernels where no row does.
-    // The summed rows' build picks the row's kernel: a held build's spans its pair or list (int16.gpu, LLMX_HELD_PAIR, LLMX_HELD_LIST), the 16-bit row and its walks their pairs (LLMX_PAIR).
+    // The summed rows' build picks the row's kernel: a held build's spans its pair or list (int16_row_kernels.h, LLMX_HELD_PAIR, LLMX_HELD_LIST), the 16-bit row and its walks their pairs (LLMX_PAIR).
     std::tuple<Kernel, size_t, Ruled> calls_build(const TwinKernels& rk, int form, size_t nin, size_t total, size_t calls) {
         const auto [rb, per] = rows_build(rk, form, nin, 1, total);
         size_t held = kHeldSpans - 1;
@@ -7944,7 +7944,7 @@ private:
                                                                   : kKernels;
         return {k, per, k == kKernels ? Ruled{} : r};
     }
-    // Two to six projections of one column in one launch where their summed rows' build has a pair build (int16.gpu, LLMX_PAIR, LLMX_HELD_PAIR): the first `split` and the rest as two calls over the grid's y, the second on twin (qb, db).
+    // Two to six projections of one column in one launch where their summed rows' build has a pair build (int16_row_kernels.h, LLMX_PAIR, LLMX_HELD_PAIR): the first `split` and the rest as two calls over the grid's y, the second on twin (qb, db).
     // Every row build keeps the one-row build's bits, so the summed rows choosing the build change no bits; false where no pair build holds the call.
     bool rows_pair(const TwinKernels& rk, int form, const Proj* proj, size_t nproj, size_t split, size_t at, size_t nin, size_t rows, const void* q, const float* d, const void* qb, const float* db,
                    unsigned long long ni, int add) {
@@ -7975,7 +7975,7 @@ private:
             k = h == 2 ? kRows16x1Walk2 : h == 3 ? kRows16x1Walk3 : kRows16x1Walk5;
             return walk_rows(rows);
         }
-        // Q4_K's one-column 8-bit calls the regime table gives the in-place build take it at one row a lane set, kThreads / cluster rows a block (kernels/int16.gpu, k45_rows1).
+        // Q4_K's one-column 8-bit calls the regime table gives the in-place build take it at one row a lane set, kThreads / cluster rows a block (kernels/int16_k_rows.h, k45_rows1).
         if (const Ruled place = k == kRowsQ4K8x1 ? ask(gpu_plan::Op::rows_place, kPlaceRows, {{kQ4KT, kAnyT, kAnyT}, 1, nin, rows}) : Ruled{}; place.pick == gpu_plan::Pick::q4_k_place) {
             k = kPlaceRowsQ4K8x1;
             if (rule) *rule = place;
@@ -8502,7 +8502,7 @@ private:
         keep(t, f32(dst), n);
         sole_twin(CSlice(dst), n);
     }
-    // The tail a walking held build takes after the held build's arguments (kernels/int16.gpu, GroupTail).
+    // The tail a walking held build takes after the held build's arguments (kernels/int16_rows.h, GroupTail).
     struct GroupTail {
         const void* peers;
         unsigned* tiles;
@@ -8526,7 +8526,7 @@ private:
     };
     std::optional<HeldPush> push_;
     static constexpr unsigned kWalkTakers = 2;   // blocks of a walk that only take the sum; 2 and 4 measured alike at 27B tw4 and 1 slower (docs/DEVICE-TUNING.md)
-    // False unless the last held operation is the held row launch writing own's n rows and nothing else and rows_push takes the sum; that launch then becomes its walking build (kernels/int16.gpu, q8_0_half_walk).
+    // False unless the last held operation is the held row launch writing own's n rows and nothing else and rows_push takes the sum; that launch then becomes its walking build (kernels/int16_rows.h, q8_0_half_walk).
     // The walk pushes the rows as the tail says and takes the sum too, so the collective launches nothing more, and the record moves the held row's call and launch to the walk's row.
     bool push_rows(const float* own, size_t n, GroupTail t) {
         if (!push_ || pending_ || step_ || push_->op + 1 != ops_.size() || push_->y != own || push_->n != n) return false;

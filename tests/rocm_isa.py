@@ -87,7 +87,7 @@ GFX906_DOT = fast_path_kernels("no-spill-gfx906-dot")
 # The 8-bit row builds of k_rows for Q4_K, its tile copies and MXFP4 (kernels/int16.gpu), each with its twin and scale loads a block loop: a pair a column and run, Q4_K lanes taking two runs.
 ROW_TWINS = {"llmx_%s_%s" % (t, b): 2 * c * runs for t, runs in [("q4_k", 2), ("q4_kt", 2), ("mxfp4", 1)] for b, c in
              [("rows8_%d" % n, n) for n in [1, 2, 4, 8, 16]] + ([("routed8", 1), ("routed8_g2", 2), ("routed8_g4", 4), ("routed8_g8", 8)] if t != "q4_kt" else [])}
-# The gfx906 row builds that another twin place would cost a wave a SIMD, by the vector registers their waves leave each (kernels/int16.gpu, twin_place).
+# The gfx906 row builds that another twin place would cost a wave a SIMD, by the vector registers their waves leave each (kernels/int16_k_rows.h, twin_place).
 ROW_WAVES = {"llmx_" + k: most for most, names in [
     (84, "iq1_m_routed8_g8 iq1_m_rows8_8 iq2_s_routed16_g8 iq4_nl_rows16_8 q1_0_routed16_g8 q1_0_rows16_8 q2_0_routed16_g8 q2_k_routed8_g8 q3_k_routed8_g8 q3_k_rows16_4 q3_k_rows8_8 "
          "q4_0_quarter_rows16_8 q4_1_quarter_rows16_8 q5_0_quarter_rows16_8 q5_1_quarter_rows16_8 q6_k_routed8_g8 q6_k_rows16_4 q6_k_rows8_8"),

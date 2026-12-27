@@ -7,7 +7,7 @@ constexpr unsigned kCopyWaveThreads = 64;
 // The 16-byte words a lane of llmx_copy_host copies to the host in one piece at most, 16 KB a block.
 constexpr unsigned kCopyHostSteps = 16;
 
-// MXFP4's quad rows (kernels/int16.gpu, mxfp4_quad_rows): kQuadLanes lanes over kQuadRows output rows, the column's twin staged in shared memory up to kQuadValues values.
+// MXFP4's quad rows (kernels/int16_k_rows.h, mxfp4_quad_rows): kQuadLanes lanes over kQuadRows output rows, the column's twin staged in shared memory up to kQuadValues values.
 constexpr unsigned kQuadLanes = 16, kQuadRows = 2;
 constexpr unsigned long long kQuadValues = 8192;
 // A one-column 8-bit MXFP4 row takes the quad rows at k_rows' 32-lane cluster where it has at least 16 blocks, a multiple of four, and at most kQuadValues values.
@@ -20,7 +20,7 @@ constexpr unsigned kStepMxIn = 5120, kStepMxPicks = 6, kStepMxFf = 2304, kStepMx
 constexpr unsigned kStepDown1Rows = 16;
 // The fused step's 16-bit walks of Q8_0 rows (int16_moe_step.h, walk_gate_up and walk_down): the inputs and the waves a block of gate and up, and the output rows a block of the down, whose rows hold at most a wave's parts.
 constexpr unsigned kStepWalkIn = 2048, kStepWalkWaves = 4, kStepWalkDownRows = 16, kStepWalkDownIn = 512;
-// The passes of 64 lanes, eight values a lane, of the one-column 16-bit Q8_0 walk builds (kernels/int16.gpu, q8_0_walk): 2, 3 or 5 for a row whose width reaches the build's last pass, else 0.
+// The passes of 64 lanes, eight values a lane, of the one-column 16-bit Q8_0 walk builds (kernels/int16_rows.h, q8_0_walk): 2, 3 or 5 for a row whose width reaches the build's last pass, else 0.
 // The builds hold gfx9's dot4 path, and gfx9 is where waves have 64 lanes.
 constexpr unsigned walk_passes(unsigned wave, unsigned long long nin) {
     return wave != 64 ? 0 : nin > 512 && nin <= 1024 ? 2 : nin > 1024 && nin <= 1536 ? 3 : nin > 2048 && nin <= 2560 ? 5 : 0;

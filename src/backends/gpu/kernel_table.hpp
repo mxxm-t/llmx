@@ -53,9 +53,9 @@ constexpr size_t kScoreBytes = (size_t)64 << 20, kScoreTileRows = 32;
 // The most rows the grouped and normed one-row products take a row a block (exact_group, norm_inside), a verify's; more rows take the products that share weight loads across rows.
 constexpr size_t kGroupRows = 8;
 constexpr size_t kNormWidth = 8192;
-// The host's copy of a list launch's calls (kernels/int16.gpu, RowList): call c from block start[c - 1], an unused call starting at the grid's end.
+// The host's copy of a list launch's calls (kernels/int16_routed.h, RowList): call c from block start[c - 1], an unused call starting at the grid's end.
 constexpr size_t kListCalls = 4;
-// The held builds by the row's spans of blocks, two to kHeldSpans, and their walking, pair and list forms (kernels/int16.gpu, q8_0_half_held).
+// The held builds by the row's spans of blocks, two to kHeldSpans, and their walking, pair and list forms (kernels/int16_rows.h, q8_0_half_held).
 constexpr size_t kHeldSpans = 9;
 // A 32-lane wave's held rows stop at five spans (80 blocks), where its six to nine are untimed on a device and its longer rows keep the stepped builds.
 constexpr size_t kHeldSpans32 = 5;
@@ -71,19 +71,19 @@ struct TwinKernels {
     Kernel grouped[3][3];
     Kernel routed_tile[2], routed_narrow[2], routed_mid[2];
     Kernel routed_thin;     // the 16-bit twin's thin build (kernels/int16.gpu): MXFP4's groups of up to kThinRows entries (k_thin), Q8_0's of up to kNarrowRows (q8_0_thin)
-    Kernel routed_stream;   // the 8-bit twin's routed stream, groups of up to kStreamRows entries, Q8_0's up to kNarrowRows (kernels/int16.gpu, routed_stream)
+    Kernel routed_stream;   // the 8-bit twin's routed stream, groups of up to kStreamRows entries, Q8_0's up to kNarrowRows (kernels/int16_routed.h, routed_stream)
     float group_from[2];
     size_t tile_from[2][2];
     size_t block_values;   // a weight block's values
     unsigned row_lanes;    // the row kernel's lane units a weight block (kernels/int16.gpu, KRaw's Lane), 0 where a wave takes a row
-    unsigned row_chains;   // the lane units a lane holds, each in an accumulator of its own: 2 for MXFP4 (kernels/int16.gpu, MXFP4Lane), else 1
+    unsigned row_chains;   // the lane units a lane holds, each in an accumulator of its own: 2 for MXFP4 (kernels/int16_decode.h, MXFP4Lane), else 1
     bool k45;              // Q4_K or Q5_K, whose rows take at most the profile's k45_row_lanes
-    const TwinKernels* quarter;   // the quarter form's row, routed and grouped builds (kernels/int16.gpu, QuarterLane), which row_form may take instead
+    const TwinKernels* quarter;   // the quarter form's row, routed and grouped builds (kernels/int16_decode.h, QuarterLane), which row_form may take instead
     bool tile_sums;   // whether the prompt tiles read the twin's half sums: every type's but Q8_0's, whose tile has no min or offset term
-    // Which of the 8-bit twin's routed_narrow and routed_mid are streams at 16 and 32 rows, a wave a block (kernels/int16.gpu, routed_stream), rather than tiles.
+    // Which of the 8-bit twin's routed_narrow and routed_mid are streams at 16 and 32 rows, a wave a block (kernels/int16_routed.h, routed_stream), rather than tiles.
     enum class Ranges : uint8_t { tiles, narrow, both } ranges = Ranges::tiles;
-    bool stream_narrow = false;   // whether the 8-bit stream also takes the groups of routed_narrow[1], one launch for both (kernels/int16.gpu, LLMX_STREAM)
-    Kernel square = kKernels;   // the 8-bit tall build at 128 rows a block, which a call of more than kTileRows rows takes (kernels/int16.gpu, LLMX_KSQUARE8)
+    bool stream_narrow = false;   // whether the 8-bit stream also takes the groups of routed_narrow[1], one launch for both (kernels/int16_routed_kernels.h, LLMX_STREAM)
+    Kernel square = kKernels;   // the 8-bit tall build at 128 rows a block, which a call of more than kTileRows rows takes (kernels/int16_routed_kernels.h, LLMX_KSQUARE8)
     Kernel step_up = kKernels, step_down = kKernels;   // the fused moe_step's gate+up, its wide build the next kernel, and its down (kernels/int16_moe_step.h, LLMX_STEP_UP_CN and LLMX_STEP_DOWN_CN, and step_build)
     Kernel step_up16 = kKernels, step_down16 = kKernels;   // the same at the f16 class, on the int16 twin (kernels/int16_moe_step.h, the q4_k16 builds)
     // Whether routed products of entries over n_expert take the grouped builds, whose break-even is group_from.
@@ -153,7 +153,7 @@ constexpr auto quarter_twins = [](const TwinKernels& base, Kernel first, float g
     q.quarter = nullptr;
     return q;
 };
-// The tall 8-bit builds of the K-quants at 64 and 128 rows, the tensor-core tile that only the CUDA module has (kernels/int16.gpu, k_mma at 128 outputs).
+// The tall 8-bit builds of the K-quants at 64 and 128 rows, the tensor-core tile that only the CUDA module has (kernels/int16_k_tiles.h, k_mma at 128 outputs).
 constexpr auto with_tall8 = [](TwinKernels t, Kernel k, Kernel square) { t.tall[1] = k, t.square = square; return t; };
 constexpr auto with_stream_narrow = [](TwinKernels t) { t.stream_narrow = true; return t; };
 constexpr TwinKernels kQ4KTwins = with_stream_narrow(with_step16(with_step(with_tall8(k_twins(kRowsQ4K16x1, 2.5f, 1.25f, 128, 32, 32, 32, 256, 8, true), kTallQ4K8, kSquareQ4K8), kMoeStepUpQ4K, kMoeStepDownQ4K), kMoeStepUpQ4K16, kMoeStepDownQ4K16)),
@@ -254,7 +254,7 @@ inline Kernel step_build(Kernel k, unsigned c) {
 
 // The plan's rows, a table an op (kernel_plan.hpp); a needed kernel is written as its id plus one, and each box's measurement is in docs/DEVICE-TUNING.md (Regime table).
 constexpr int kAnyT = gpu_plan::kAnyType, kF32T = (int)quant::GGML_TYPE_F32, kQ8T = (int)quant::GGML_TYPE_Q8_0, kQ4KT = (int)quant::GGML_TYPE_Q4_K, kQ51T = (int)quant::GGML_TYPE_Q5_1, kQ6KT = (int)quant::GGML_TYPE_Q6_K, kMXFP4T = (int)quant::GGML_TYPE_MXFP4;
-// At 256 inputs one half-wave holds the down row's eight Q8_0 blocks; MXFP4's 8-bit entries take 16 lanes over two rows where quad_rows holds their width, with k_rows' bits (kernels/int16.gpu, mxfp4_quad_rows).
+// At 256 inputs one half-wave holds the down row's eight Q8_0 blocks; MXFP4's 8-bit entries take 16 lanes over two rows where quad_rows holds their width, with k_rows' bits (kernels/int16_k_rows.h, mxfp4_quad_rows).
 // Then 16-bit Q8_0's walk of 2, 3 or 5 passes on many outputs, int8's half-block build in single steps below a wave's lanes of blocks, and the walks that add the weighted sum (walk_combine), alone or with a convolution in their store.
 constexpr gpu_plan::Row kRoutedRows[] = {
     {gpu_plan::Pick::q8_routed_short, {kQ8T, kAnyT, kAnyT}, {kRoutedQ8Short + 1, kRoutedQ8Short2 + 1, kRoutedQ8Short4 + 1, kRoutedQ8Short8 + 1}, gpu_plan::kWave64 | gpu_plan::kDotModule, gpu_plan::kInt8 | gpu_plan::kCombine, 0, {}, {256, 256}, {2048, 2048}},
@@ -293,7 +293,7 @@ constexpr gpu_plan::Row kSlotRows[] = {
     {gpu_plan::Pick::expert_look, {kAnyT, kAnyT, kAnyT}, {kExpertLook + 1}, gpu_plan::kWave64, gpu_plan::kSlotsCover, gpu_plan::kSlotsCover},
 };
 // One decode row: Q4_K's in-place 8-bit rows by the matrix's weights, then 16-bit Q8_0's walk of four rows a wave at a short input, its wave a row at a long one, and its walk builds of 2, 3 or 5 passes between.
-// Last, MXFP4's 8-bit rows at 16 lanes over two rows where quad_rows holds their width, with k_rows' bits (kernels/int16.gpu, mxfp4_quad_rows).
+// Last, MXFP4's 8-bit rows at 16 lanes over two rows where quad_rows holds their width, with k_rows' bits (kernels/int16_k_rows.h, mxfp4_quad_rows).
 constexpr gpu_plan::Row kPlaceRows[] = {
     {gpu_plan::Pick::q4_k_place, {kQ4KT, kAnyT, kAnyT}, {kPlaceRowsQ4K8x1 + 1}, 0, 0, 0, {}, {}, {}, {}, {0, gpu_plan::kPlaceValues}},
     {gpu_plan::Pick::q8_walk1, {kQ8T, kAnyT, kAnyT}, {kRows16x1Walk1 + 1}, gpu_plan::kWave64 | gpu_plan::kDotModule, gpu_plan::kInt8 | gpu_plan::kManyOutputs, gpu_plan::kManyOutputs, {}, {0, 512}},

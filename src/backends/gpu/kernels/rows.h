@@ -209,7 +209,7 @@ __device__ inline void half_rows(const unsigned* const (&w)[R], const signed cha
     while (b + (NS - 1) * span < blocks) half_steps<NS, R, false, QT>(w, q, dx, b, blocks, hl, acc);
     if (b < blocks) half_steps<NS, R, true, QT>(w, q, dx, b, blocks, hl, acc);
 }
-// The int8 class's sum of one Q8_0 row over one twin column, a wave the row: the bits of every build of the row kernels (kernels/int16.gpu, q8_0_half_one).
+// The int8 class's sum of one Q8_0 row over one twin column, a wave the row: the bits of every build of the row kernels (kernels/int16_rows.h, q8_0_half_one).
 template <int Steps = kSteps>
 __device__ inline float q8_half_row(const unsigned char* row, const signed char* q, const float* dx, unsigned blocks) {
     const unsigned* const w[1] = {(const unsigned*)row};

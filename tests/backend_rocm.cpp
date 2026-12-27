@@ -6300,7 +6300,7 @@ void wide_q8_rows_bits(Backend& g) {
     }
 }
 
-// A one-column Q8_0 group of four to six projections in one pair launch (kernels/int16.gpu, LLMX_PAIR), each output the bits of its projection's own matmul: Inkling-2-Mini's attention groups at 2304 values and a small group at 512.
+// A one-column Q8_0 group of four to six projections in one pair launch (kernels/int16_row_kernels.h, LLMX_PAIR), each output the bits of its projection's own matmul: Inkling-2-Mini's attention groups at 2304 values and a small group at 512.
 // int8 takes the held pair build at 2304 values, and at 512, whose int8 build has no pair, a launch a three, with the same bits (`pair` and the full run).
 void pair_rows_bits(Backend& g) {
     const size_t fill = size_t(gpu_profile(g).row_walk_waves_per_cu) * rocm_device(used[0]).caps.compute_units;
@@ -6483,7 +6483,7 @@ void pair_rows_bits(Backend& g) {
     }
 }
 
-// The walk builds of one 16-bit Q8_0 column (kernels/int16.gpu, q8_0_walk) against the two-row build, bit for bit: dense calls and an 8-entry routed call large enough to walk four and eight rows a wave, against a call too small to walk.
+// The walk builds of one 16-bit Q8_0 column (kernels/int16_rows.h, q8_0_walk) against the two-row build, bit for bit: dense calls and an 8-entry routed call large enough to walk four and eight rows a wave, against a call too small to walk.
 // Every width of build is reached, 768 for two passes, 1536 for three and 2304 for five, plain and adding into the output (backend-rocm, `moe`).
 void walk_rows_bits(Backend& g) {
     const auto& caps = gpu_caps(g);
@@ -6617,7 +6617,7 @@ void walk_rows_bits(Backend& g) {
     }
 }
 
-// The int8 routed down with its weighted sum in one launch (kernels/int16.gpu, q8_0_walk_combine) against each entry's llmx_q8_0_routed_half8s1 product summed in llmx_moe_combine's order, bit for bit (backend-rocm, `moe`).
+// The int8 routed down with its weighted sum in one launch (kernels/int16_routed_kernels.h, q8_0_walk_combine) against each entry's llmx_q8_0_routed_half8s1 product summed in llmx_moe_combine's order, bit for bit (backend-rocm, `moe`).
 // Rows of 18, 24 and 32 blocks walk; 17 blocks (odd) and 34 (past half a wave) keep the two launches; 2300 outputs leave a block's last rows past the matrix.
 void walk_half8_combine_bits(Backend& g) {
     if (rocm_device(used[0]).caps.subgroup_size != 64) {

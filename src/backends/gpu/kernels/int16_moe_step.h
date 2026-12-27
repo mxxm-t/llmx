@@ -519,7 +519,7 @@ struct MfGateUpGlu {
 };
 static_assert(offsetof(MfGateUpGlu, limit) == 424 && offsetof(MfGateUpGlu, form) == 440 && sizeof(MfGateUpGlu) == 448, "host packs MfGateUpGlu by these offsets");
 
-// MXFP4's gate and up of one entry's 32 outputs a block by the quad rows' pairs (kernels/int16.gpu, mxfp4_quad_pair), 16 lanes a pair, then the act and its twin; the first block rows are the Q8_0 shared expert's.
+// MXFP4's gate and up of one entry's 32 outputs a block by the quad rows' pairs (kernels/int16_k_rows.h, mxfp4_quad_pair), 16 lanes a pair, then the act and its twin; the first block rows are the Q8_0 shared expert's.
 extern "C" __global__ void __launch_bounds__(256) llmx_moe_step_up_mxfp4(MfGateUpGlu as LLMX_SEEN) {
     __shared__ int4 xs[gpu_shape::kStepMxIn / 16];
     __shared__ float xds[gpu_shape::kStepMxIn / 32];
@@ -1481,7 +1481,7 @@ extern "C" __global__ void __launch_bounds__(256) llmx_moe_step_down_q8_0_g(MfDo
 }
 GPU_CODE_STOP(llmx_moe_step_down_q8_0_g_stop)
 namespace {
-// The f16 class's builds for Q8_0 experts with a Q8_0 shared one, whose rows take the one-column walk (kernels/int16.gpu, walk_load), so their bits are the base's 16-bit rows'.
+// The f16 class's builds for Q8_0 experts with a Q8_0 shared one, whose rows take the one-column walk (kernels/int16_rows.h, walk_load), so their bits are the base's 16-bit rows'.
 // Gate and up of one entry's 32 outputs, H passes a row of H * 512 inputs and W waves a block: a wave keeps h's byte planes for its 64 / W rows, and the next row's weights load before this row's dots.
 template <int H, unsigned W>
 __device__ inline void walk_gate_up(const MfGateUpS& as, unsigned slice, unsigned y) {

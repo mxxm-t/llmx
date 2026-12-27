@@ -349,8 +349,17 @@ struct Moe {
     // experts_tile's ids for half extent H over 2H rows: experts 11 to 15 hold 1, 7, 15, 16 and 17 entries in the half call and one group of 17 to 33 each in the whole call.
     // Expert 0 has two entries in the second half and seven in the whole call, and two entries have no expert.
     std::vector<uint32_t> tile_ids(size_t H, size_t k) {
+        require(H >= 40 && k == 4, "experts_tile has four picks and at least 40 rows a half");
         std::vector<uint32_t> v(2 * H * k);
-        for (size_t e = 0; e < v.size(); ++e) v[e] = e % 2 ? 1u : uint32_t(2 + (e * 5 + e / k) % 9);
+        for (size_t e = 0; e < v.size(); ++e) v[e] = e % 2 ? 1u : uint32_t(8 + (e * 5 + e / k) % 3);
+        // Past the odd entries reserved through 21, experts 2 to 7 straddle each four-entry boundary.
+        // Each has 17 entries in the whole call so the same products also run on the wider build.
+        const std::array<size_t, 6> edges = {4, 5, 8, 9, 12, 13};
+        size_t first = 23, second = H * k + first;
+        for (size_t s = 0; s < edges.size(); ++s) {
+            for (size_t j = edges[s]; j < 17; ++j, first += 2) v[first] = uint32_t(2 + s);
+            for (size_t j = 0; j < edges[s]; ++j, second += 2) v[second] = uint32_t(2 + s);
+        }
         const size_t sizes[5] = {1, 7, 15, 16, 17};
         size_t at = H * k;
         for (size_t s = 0; s < 5; ++s)
@@ -366,7 +375,7 @@ struct Moe {
         return v;
     }
 
-    // Whether the calls over rows [0, 2H) and [H, 2H) each hold groups of both builds (narrow up to 16 entries), and the half call tile_ids' five sizes as wide groups of the whole call.
+    // Whether the calls over rows [0, 2H) and [H, 2H) each hold groups of both builds (narrow up to 16 entries), and the half call tile_ids' eleven sizes as wide groups of the whole call.
     bool tile_groups_cover(const std::vector<uint32_t>& ids, size_t H, size_t k, size_t n_expert) {
         std::vector<size_t> whole_n, half_n;
         const auto whole = tile_groups(ids, 0, 2 * H, k, n_expert, whole_n), half = tile_groups(ids, H, H, k, n_expert, half_n);
@@ -374,7 +383,7 @@ struct Moe {
             return std::any_of(g.begin(), g.end(), [](size_t n) { return n <= 16; }) && std::any_of(g.begin(), g.end(), [](size_t n) { return n > 16; });
         };
         bool sizes = true;
-        for (size_t want : {1, 7, 15, 16, 17}) {
+        for (size_t want : {1, 4, 5, 7, 8, 9, 12, 13, 15, 16, 17}) {
             bool found = false;
             for (size_t x = 0; x < n_expert; ++x) found = found || (half_n[x] == want && whole_n[x] > 16 && whole_n[x] <= 64);
             sizes = sizes && found;
@@ -579,7 +588,7 @@ struct Moe {
                     const size_t from = tile_from_at(type, dt, false), half_rows = std::max<size_t>(from, 40), rows = 2 * half_rows;
                     require(rows <= most, "experts_tile holds the rows of every build's tile extent");
                     const std::vector<uint32_t> idv = tile_ids(half_rows, k);
-                    require(tile_groups_cover(idv, half_rows, k, n_expert), at + ": the calls at extents " + std::to_string(rows) + " and " + std::to_string(half_rows) + " hold groups of both builds, of 1, 7, 15, 16 and 17 entries wide at twice the extent");
+                    require(tile_groups_cover(idv, half_rows, k, n_expert), at + ": the calls at extents " + std::to_string(rows) + " and " + std::to_string(half_rows) + " hold groups of both builds, including each four-entry boundary, wide at twice the extent");
                     auto ib = g.adopt(idv.data(), idv.size() * 4);
                     // A call over rows [first, first + count) as one prompt of that extent, or with `decode` generated rows ahead of the prompt, into outputs filled with 7.
                     const auto call = [&](size_t first, size_t count, size_t decode, std::string& ran, size_t shift = 0) {
@@ -653,7 +662,7 @@ struct Moe {
                     const size_t from = tile_from_at(type, dt, true), half_rows = std::max<size_t>(from, 40), rows = 2 * half_rows, nout = ff[0];
                     require(rows <= most, "experts_tile holds the rows of every build's down extent");
                     const std::vector<uint32_t> idv = tile_ids(half_rows, k);
-                    require(tile_groups_cover(idv, half_rows, k, n_expert), at + ", down: the calls at extents " + std::to_string(rows) + " and " + std::to_string(half_rows) + " hold groups of both builds, of 1, 7, 15, 16 and 17 entries wide at twice the extent");
+                    require(tile_groups_cover(idv, half_rows, k, n_expert), at + ", down: the calls at extents " + std::to_string(rows) + " and " + std::to_string(half_rows) + " hold groups of both builds, including each four-entry boundary, wide at twice the extent");
                     auto ib = g.adopt(idv.data(), idv.size() * 4);
                     const std::vector<float> xd = row_classes::values(rows * k * nin, uint32_t(nin + 43));
                     auto xdb = g.adopt(xd.data(), xd.size() * 4);

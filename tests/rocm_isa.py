@@ -93,6 +93,9 @@ ROW_WAVES = {"llmx_" + k: most for most, names in [
     (84, "iq1_m_routed8_g8 iq1_m_rows8_8 iq2_s_routed16_g8 iq4_nl_rows16_8 q1_0_routed16_g8 q1_0_rows16_8 q2_0_routed16_g8 q2_k_routed8_g8 q3_k_routed8_g8 q3_k_rows16_4 q3_k_rows8_8 "
          "q4_0_quarter_rows16_8 q4_1_quarter_rows16_8 q5_0_quarter_rows16_8 q5_1_quarter_rows16_8 q6_k_routed8_g8 q6_k_rows16_4 q6_k_rows8_8"),
     (64, "iq1_s_routed16_g4 iq2_s_routed16_g4 iq2_xs_routed16_g2 iq3_xxs_routed16_g4 q3_k_routed8_g2"), (48, "q1_0_routed8_g2 q1_0_rows8_2 q2_0_routed8_g2"), (40, "q2_0_rows8_1")] for k in names.split()}
+# The expert tiles of up to 32 rows on byte dots (kernels/int16_k_tiles.h), which leave each of four waves a SIMD its registers.
+BYTE_PLANES = ["llmx_%s_routed_%s16" % (t, b) for t in ("q4_k", "q5_1") for b in ("narrow", "mid")]
+ROW_WAVES.update((k, 64) for k in BYTE_PLANES)
 # The entry builds for rows already injected, of 2 to 8 rows and of one: on gfx906 they keep 16 and 14 scalar registers in vector lanes, so they are held to no scratch and no vector spill.
 HC_ENTRY_ROWS = ["llmx_hc_entry_rows", "llmx_hc_entry_row"]
 # The 64-lane targets, the only ones its body is built for.
@@ -1967,7 +1970,7 @@ def main():
                 why = spill_finding(notes, ek, lanes)
                 print("%s %s %s %s %s" % ("FAIL" if why else "PASS", name, t, ek, why or ("no scratch and no vector spill" if lanes else "no scratch and no spill")))
                 fails += why is not None
-            dot = GFX906_DOT if t == "gfx906" and name == "int16dot.hipfb" else []
+            dot = GFX906_DOT + BYTE_PLANES if t == "gfx906" and name == "int16dot.hipfb" else []
             for wk in HC_WIDE + dot:
                 why = spill_finding(notes, wk)
                 print("%s %s %s %s %s" % ("FAIL" if why else "PASS", name, t, wk, why or "no scratch and no spill"))

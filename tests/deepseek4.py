@@ -12,6 +12,7 @@ On one ROCm or Vulkan device the backend's test beside the executable runs its s
 The vision golden's -vl file and mmproj hold a prompt with an image to DeepSeek's forward, its text-only rows to the fork file's, and the marker typed as text refused (vision).
 """
 import base64
+import concurrent.futures
 import hashlib
 import json
 import os
@@ -459,20 +460,23 @@ def run_tool(command):
         raise AssertionError("deepseek4: %s not done in %d s; it last printed: %s" % (" ".join(command[2:3] + [a for a in command[4:] if a.isdigit()]), e.timeout, " / ".join("\n".join(t.splitlines()[-5:]) for t in said))) from None
 
 
-def held_parts(tool, fork):
-    """The held cases' output, their parts run one after another as their cards take planted times; each part counts the cases of all, and those that ran must add up to them."""
-    said, ran, part, parts = "", 0, 1, 1
-    while part <= parts:
+def tool_parts(tool, mode, fork, at_once):
+    """The output of the tool's `mode` cases, run in parts, `at_once` beside each other after the first; each part counts the cases of all, and those that ran must add up to them."""
+    def one(part):
         begun = time.monotonic()
-        p = run_tool([tool, GOLDEN, "--held", fork, str(part)])
-        assert p.returncode == 0, "deepseek4: held passes on the writer's file, part %d: %s%s" % (part, p.stdout, p.stderr)
-        count = re.search(r"^arch-deepseek4: held part %d of (\d+) ran (\d+) of (\d+) cases$" % part, p.stdout, re.M)
-        assert count, "deepseek4: held part %d does not say which cases it ran: %s" % (part, p.stdout)
-        parts, took, cases = map(int, count.groups())
-        print("deepseek4: held part %d of %d ran %d of %d cases in %.1f s" % (part, parts, took, cases, time.monotonic() - begun))
-        said, ran, part = said + p.stdout, ran + took, part + 1
-    assert ran == cases, "deepseek4: the held parts ran %d cases of %d" % (ran, cases)
-    return said
+        p = run_tool([tool, GOLDEN, "--" + mode, fork, str(part)])
+        assert p.returncode == 0, "deepseek4: %s cases on the writer's file, part %d: %s%s" % (mode, part, p.stdout, p.stderr)
+        count = re.search(r"^arch-deepseek4: %s part %d of (\d+) ran (\d+) of (\d+) cases, in seconds([ \d.]*)$" % (mode, part), p.stdout, re.M)
+        assert count, "deepseek4: %s part %d does not say which cases it ran: %s" % (mode, part, p.stdout)
+        parts, took, cases = map(int, count.groups()[:3])
+        print("deepseek4: %s part %d of %d ran %d of %d cases in %.1f s, each in%s" % (mode, part, parts, took, cases, time.monotonic() - begun, count[4]))
+        return p.stdout, parts, took, cases
+    runs = [one(1)]
+    with concurrent.futures.ThreadPoolExecutor(at_once) as pool:
+        runs += pool.map(one, range(2, runs[0][1] + 1))
+    ran, cases = sum(r[2] for r in runs), runs[0][3]
+    assert ran == cases, "deepseek4: the %s parts ran %d cases of %d" % (mode, ran, cases)
+    return "".join(r[0] for r in runs)
 
 
 def run(require=False):
@@ -526,9 +530,8 @@ def run(require=False):
             assert not require, "deepseek4: %s not found beside the executable" % tool
             print("deepseek4: the C++ list not compared - %s not found beside the executable" % tool)
             return True
-        p = run_tool([tool, GOLDEN, "--gguf", fork])
-        assert p.returncode == 0, "deepseek4: the writer's fork file is not the test's: %s%s" % (p.stdout, p.stderr)
-        held = held_parts(tool, fork)
+        file = tool_parts(tool, "gguf", fork, 2)
+        held = tool_parts(tool, "held", fork, 1)   # one after another, as their cards take planted times
         print("deepseek4: the writer's fork file holds the arch-deepseek4 test's keys and tensors")
         q = run_tool([tool, DSPARK, "--dspark", fork, sidecar])
         assert q.returncode == 0, "deepseek4: DSpark's drafts are not the reference's: %s%s" % (q.stdout, q.stderr)
@@ -542,7 +545,7 @@ def run(require=False):
         grouped = str(fixture_deepseek4.write_deepseek41(os.path.join(directory, "groups.gguf"), gargs, gstate, gengram, "fork"))
         g = run_tool([tool, GOLDEN, "--groups", grouped])
         assert g.returncode == 0, "deepseek4: tensor groups: %s%s" % (g.stdout, g.stderr)
-        for line in (p.stdout + held + g.stdout).splitlines():
+        for line in (file + held + g.stdout).splitlines():
             if line.startswith(("arch-deepseek4: layer ", "arch-deepseek4: a 512-row", "arch-deepseek4: a 256-row", "arch-deepseek4: a 200-row", "arch-deepseek4: the writer's file over", "arch-deepseek4: a 12", "arch-deepseek4: one CPU", "arch-deepseek4: a fork", "arch-deepseek4: two CPUs", "arch-deepseek4: an abort", "arch-deepseek4: a group", "arch-deepseek4: every member")):
                 print("deepseek4: " + line.split(": ", 1)[1])
     return True

@@ -50,14 +50,15 @@ jobs:
   cpu:
     needs: scope
     if: ${{ !cancelled() && needs.scope.outputs.companion != 'true' && (github.server_url == 'https://github.com' || github.event_name != 'push') }}
-    name: CPU (${{ matrix.os }})
+    name: CPU (${{ matrix.os }}, ${{ matrix.part }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ matrix.os == 'macos-15-intel' && 180 || matrix.os == 'windows-2022' && 120 || 75 }}
     strategy:
       fail-fast: false
-      # The mirror has Linux runners only, so there the matrix is its Ubuntu entry alone.
+      # `ctests` builds every program and runs CTest, `suite` builds llmx-suite and runs the Python suite, and `plain` checks build.bat's binary, beside each other (docs/CI.md).
+      # The mirror has Linux runners only, so there the matrix is its Ubuntu entries alone.
       matrix:
-        include: ${{ fromJSON(github.server_url == 'https://github.com' && '[{"os":"ubuntu-24.04","executable":"build/llmx"},{"os":"windows-2022","executable":"build/Release/llmx.exe"},{"os":"macos-15-intel","executable":"build/llmx"}]' || '[{"os":"ubuntu-24.04","executable":"build/llmx"}]') }}
+        include: ${{ fromJSON(github.server_url == 'https://github.com' && '[{"os":"ubuntu-24.04","part":"ctests"},{"os":"ubuntu-24.04","part":"suite","executable":"build/llmx"},{"os":"windows-2022","part":"ctests"},{"os":"windows-2022","part":"suite","executable":"build/Release/llmx.exe"},{"os":"windows-2022","part":"plain"},{"os":"macos-15-intel","part":"ctests"},{"os":"macos-15-intel","part":"suite","executable":"build/llmx"}]' || '[{"os":"ubuntu-24.04","part":"ctests"},{"os":"ubuntu-24.04","part":"suite","executable":"build/llmx"}]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -67,7 +68,7 @@ jobs:
           python-version: '3.12'
       # A tool broken by a change to the CLI or to tests/ fails here rather than when it is next run by hand.
       - name: Python byte-compile and tool help
-        if: runner.os == 'Linux'
+        if: ${{ matrix.part == 'ctests' && runner.os == 'Linux' }}
         run: |
           python -X utf8 -m compileall -q tests tools
           for tool in tools/*.py; do
@@ -79,18 +80,21 @@ jobs:
           python -X utf8 tests/test_rocm_module_layout.py
           python -X utf8 .github/test_ci_scope.py
       - name: Docker Hub overview render
-        if: runner.os == 'Linux'
+        if: ${{ matrix.part == 'ctests' && runner.os == 'Linux' }}
         run: bash tests/hub_overview.sh
       - name: Health dashboard tests
+        if: ${{ matrix.part == 'ctests' }}
         run: python -X utf8 -m unittest discover -s tools/health_dashboard -v
       - name: Test fixture downloader
+        if: ${{ matrix.part == 'ctests' }}
         run: python -X utf8 tests/fetch_models.py
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
       - name: Build
-        run: cmake --build build --config Release --parallel 4
+        run: cmake --build build --config Release --parallel 4 ${{ matrix.part == 'suite' && '--target llmx-suite' || matrix.part == 'plain' && '--target llmx' || '' }}
       - name: Backend tests
         id: ctest
+        if: ${{ matrix.part == 'ctests' }}
         run: ctest --test-dir build -C Release --output-on-failure --parallel 4
       # The failed tests' names as an annotation, which the public check-runs API shows without a login (docs/CI.md, Reading a failed job without a login).
       - name: Failed tests as annotations
@@ -101,13 +105,15 @@ jobs:
       # That form makes the file-exact references and the MXFP4 fixture, so --require-tools fails raw-blocks without numpy.
       # With jinja2 reference-consumer also renders a chat template through tools/chat_depth_input.py, and --require-tools fails it without.
       - name: Numpy for the spec decoders, jinja2 for the chat prompt
+        if: ${{ matrix.part != 'ctests' }}
         run: python -m pip install --only-binary=numpy,markupsafe numpy==2.4.3 jinja2==3.1.6 markupsafe==3.0.3
       # docs, dead-code and reference-generator read the tree or test Python tools and never run llmx, so the macOS run leaves them to the Linux and Windows ones.
       - name: Test
+        if: ${{ matrix.part == 'suite' }}
         run: python -X utf8 tests/run_tests.py --annotate --exe "${{ matrix.executable }}" --no-perf-floor --require-tools ${{ runner.os == 'macOS' && '--skip docs,dead-code,reference-generator' || '' }}
       # build.bat builds llmx.exe alone, without the tools beside it, so this run lets the split component skip.
       - name: Plain build and test
-        if: runner.os == 'Windows'
+        if: ${{ matrix.part == 'plain' }}
         shell: cmd
         run: |
           call .\build.bat || exit /b 1

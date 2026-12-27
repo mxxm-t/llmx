@@ -1,4 +1,4 @@
-"""Annotate bounded CTest failure details and the long tests' times (stdlib only)."""
+"""Annotate bounded CTest failure details, the long tests' times and tests near their time limits (stdlib only)."""
 
 import argparse
 from pathlib import Path
@@ -6,12 +6,14 @@ import re
 
 # Tests whose hosted times set their limits, matched by name prefix.
 LONG_TESTS = ("cache-scenario", "server-resume", "arch-qwen35-fit")
+NEAR_LIMIT = 0.7   # the share of a test's time limit from which its time is a warning
 MAX_FAILED_BYTES = 64 * 1024
 MAX_TIMING_BYTES = 64 * 1024
 MAX_LOG_BYTES = 8 * 1024 * 1024
 MAX_FAILURES = 8
 MAX_EXCERPT_CHARS = 2200
 MAX_TIMING_CHARS = 3500
+TEST_LIMIT = re.compile(r'^[ \t]*set_tests_properties\((?:\[=*\[)?(.*?)(?:\]=*\])? PROPERTIES .*?\bTIMEOUT "([\d.]+)"', re.M)
 TEST_HEADER = re.compile(r"^\s*\d+/\d+\s+Test:\s*(.*?)\s*$")
 
 
@@ -96,6 +98,34 @@ def failure_output(path, wanted):
     return blocks, "; ".join(notes)
 
 
+def test_limits(build):
+    """The time limits CMake wrote for CTest, in seconds by test name."""
+    try:
+        return {name: float(limit) for name, limit in TEST_LIMIT.findall((build / "CTestTestfile.cmake").read_text("utf-8", "replace"))}
+    except OSError:
+        return {}
+
+
+def near_limits(build):
+    """One warning naming the tests that took NEAR_LIMIT of their limit or more, the nearest first, or a notice that no limit was read."""
+    limits, near = test_limits(build), []
+    try:
+        rows = (build / "Testing" / "Temporary" / "CTestCostData.txt").read_text("utf-8", "replace").splitlines()
+    except OSError:
+        return []
+    if not limits:
+        return [annotation("CTest time limits", "no time limit was read from CTestTestfile.cmake", "notice")]
+    for fields in map(str.split, rows):
+        if len(fields) == 3 and fields[0] in limits and re.fullmatch(r"[\d.]+(?:e[-+]?\d+)?", fields[2]):
+            took, limit = float(fields[2]), limits[fields[0]]
+            if took >= NEAR_LIMIT * limit:
+                near.append((took / limit, "%s %.0f of %.0f s" % (fields[0], took, limit)))
+    if not near:
+        return []
+    message = ", ".join(text for _, text in sorted(near, reverse=True))
+    return [annotation("CTest near its time limit (%d)" % len(near), message[:MAX_TIMING_CHARS], "warning")]
+
+
 def long_times(temporary):
     path = temporary / "CTestCostData.txt"
     if not path.is_file():
@@ -177,7 +207,7 @@ def main(argv=None):
                         help="the CTest step outcome; missing failure files are reported only on failure")
     args = parser.parse_args(argv)
     temporary = Path(args.build_dir) / "Testing" / "Temporary"
-    lines = diagnostics(temporary)
+    lines = diagnostics(temporary) + near_limits(Path(args.build_dir))
     failed, failed_note = failed_tests(temporary / "LastTestsFailed.log")
     if args.outcome == "failure" or (args.outcome == "unknown" and failed):
         lines.extend(failure_diagnostics(temporary, failed, failed_note))

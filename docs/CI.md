@@ -24,8 +24,8 @@ workspace workflow checks the companion on Windows and Linux. The native
 workflow builds only the CLI and runs the docs and dead-code checks.
 Use a regular commit message so both workflows run. A rename across this
 boundary, a mixed change, an empty diff or an unavailable base selects all
-eleven native jobs. Gate branches, pull requests and manual runs also select
-all eleven jobs.
+fifteen native jobs. Gate branches, pull requests and manual runs also select
+all fifteen jobs.
 
 During development, select checks by the behavior and inputs touched, and avoid rerunning unrelated gates merely because a commit or rebase changed Git metadata. Carry prior evidence only when the relevant source, tests, fixtures, configuration and build inputs are unchanged; record its tested revision, binary identity and the exact delta. See [AGENTS.md, Merge gates](../AGENTS.md#merge-gates) for landing policy.
 
@@ -41,13 +41,13 @@ Branches are merged locally, so no pull request reaches the workflow, and the ga
 A pull request's newer push cancels its older run; every other run has a concurrency group of its own, so each push to `main` keeps its run as the record of that merge and each push to a `gate/<name>` branch keeps its run as the check before it.
 Builds and CTest use `--parallel 4`, the hosted runners' core count.
 A CTest's time limit (`cmake/tests.cmake`) is at least three times its longest hosted run beside three other tests (Time limits of single tests, below).
-The full native run contains eleven checks:
+The full native run contains fifteen checks:
 
 | Check | Timeout (min) | Coverage |
 |---|---:|---|
-| CPU (ubuntu-24.04) | 75 | GCC, CMake Release, synthetic tests and benchmark smoke; first, every file in `tests/` and `tools/` byte-compiled and every Python tool's `--help` run, so a tool broken by a change to the CLI or the tests fails here rather than when it is next run by hand |
-| CPU (windows-2022) | 120 | MSVC, CMake Release and `build.bat`, synthetic tests and benchmark smoke on both binaries, the second without the components that never run llmx, and the `build.bat` binary reporting the same version as the CMake one |
-| CPU (macos-15-intel) | 180 | Apple Clang, CMake Release, synthetic tests and benchmark smoke, without the components that never run llmx |
+| CPU (ubuntu-24.04, ctests) and CPU (ubuntu-24.04, suite) | 75 each | GCC, CMake Release; `ctests` builds every program and runs CTest, and first byte-compiles every file in `tests/` and `tools/` and runs every Python tool's `--help`, so a tool broken by a change to the CLI or the tests fails here rather than when it is next run by hand; `suite` builds the target `llmx-suite` and runs the synthetic tests and benchmark smoke |
+| CPU (windows-2022, ctests), CPU (windows-2022, suite) and CPU (windows-2022, plain) | 120 each | MSVC, CMake Release, the first two as on Ubuntu; `plain` builds with `build.bat`, runs the synthetic tests and benchmark smoke on that binary without the components that never run llmx, and holds its version to that of a CMake build of `llmx` |
+| CPU (macos-15-intel, ctests) and CPU (macos-15-intel, suite) | 180 each | Apple Clang, CMake Release, as on Ubuntu, the suite without the components that never run llmx |
 | CPU (Linux UBSan, ctests) and CPU (Linux UBSan, suite) | 90 each | GCC 14 undefined-behavior checks, including mixed-tensor float alignment, in two jobs beside each other: one builds the CTest programs (target `llmx-ctests`, `cmake/tests.cmake`) and runs CTest, the other builds the binary and the programs the Python suite runs beside it (target `llmx-suite`) and runs the suite with `--require-tools`; GCC 14 is the compiler of `docker/Dockerfile`'s image, beside the runner's default GCC 13 in the ubuntu job |
 | CPU (Linux TSan) | 75 | GCC 14 with ThreadSanitizer, address randomization off as its memory layout needs on the runner's kernel: the `http` test, whose listener is closed from another thread while its accept loop runs, `notes`, whose lines one thread queues and another writes, `server-passes-cpu`, the scheduler's passes in flight over CPU stages, `server-spec --flash-only`, whose disk case fails when two threads record on one device, and `arch-deepseek4 --held-room`, a pass formed while a held pass's rows are laid on another thread; the five binaries run without CTest, whose timeouts are set for uninstrumented builds, and a report fails the job |
 | Vulkan backend (build, Linux) | 90 | The backend and every shader compiled with `-DLLMX_HAS_BACKEND_VULKAN=ON`, the headers and `glslc` from the LunarG repository, pinned there since the distribution's compiler is older than the shader extensions the kernels use and has not been retried; CTest with `vulkan-float-controls`, which checks float-control metadata without a device, plus `backend-vulkan`, `mxfp4-vulkan`, `q2-k-vulkan`, `q3-k-vulkan`, `vulkan-lifetime` and `vulkan-quantization`, which skip without a device; `vulkan-float-controls-device` also skips without a device and submits each intercepted module's exact words to real `vkCreateShaderModule`, then destroys the created module while retaining fake pipeline/teardown checks; this checks module creation, not pipeline acceptance or numerical execution; `vulkan-buffer`, whose fake device supplies every Vulkan call, needs no loader and runs; then the Python suite with `--require-tools` on the CPU path (`--device cpu`) of the Vulkan-enabled binary, the build Linux GPU users make |
@@ -129,7 +129,7 @@ rather than retrying early. Permanent HTTP failures, local file errors and
 SHA-256 mismatches fail immediately. Failed attempts remove temporary files;
 only a complete verified download replaces the destination.
 
-The three CPU jobs, both UBSan jobs and the HF job also run `python -X utf8 tests/fetch_models.py`: seventeen offline tests cover throttling, reset headers, retry exhaustion, interrupted reads, cache reuse/replacement, checksum rejection and permanent failures, and which pins a run downloads and hashes into the cache key.
+The three `ctests` CPU jobs, both UBSan jobs and the HF job also run `python -X utf8 tests/fetch_models.py`: seventeen offline tests cover throttling, reset headers, retry exhaustion, interrupted reads, cache reuse/replacement, checksum rejection and permanent failures, and which pins a run downloads and hashes into the cache key.
 These tests use tiny independent bytes and simulated network responses; they do not download models or replace the real HF reference checks.
 At `b266650` all fifteen passed on Linux, including a real HTTP response parser test for premature EOF, and the downloader before it reproduced the single-request 429 failure.
 
@@ -189,7 +189,7 @@ The `cli` component checks that the builds without the Vulkan backend, and the V
 It also checks that the CLI's usage errors exit with status 2 and the command's page on stderr, before any model file is opened.
 It shows every help page without a model, and checks that each command takes every flag its page lists, refuses a second value for it in any of its spellings, takes a switch given twice, and refuses the flags its page does not.
 The UBSan jobs make misaligned in-memory tensors a test failure.
-The three CPU jobs and the UBSan job for CTest also run CTest for JSON syntax/Unicode/numeric boundaries and string escaping, GGUF structure, custom alignment and loading failures, Qwen model configuration and required tensor/storage layouts, grouped kernels, the qwen35 layers' CPU ops and the qwen35 module's refusals, plan and state rules (`arch-qwen35`, and `arch-qwen35-fit` for its fit cases), worker failures, chat rendering against transformers' own renderer, sampling, log-probabilities, KV storage, the automatic worker count's reading of the CPU quota and the available host memory's reading of the memory limits, plus the Python HF follow-up fixtures and CLI thread-control checks, which hold the automatic count to the one the test reads itself.
+The three `ctests` CPU jobs and the UBSan job for CTest also run CTest for JSON syntax/Unicode/numeric boundaries and string escaping, GGUF structure, custom alignment and loading failures, Qwen model configuration and required tensor/storage layouts, grouped kernels, the qwen35 layers' CPU ops and the qwen35 module's refusals, plan and state rules (`arch-qwen35`, and `arch-qwen35-fit` for its fit cases), worker failures, chat rendering against transformers' own renderer, sampling, log-probabilities, KV storage, the automatic worker count's reading of the CPU quota and the available host memory's reading of the memory limits, plus the Python HF follow-up fixtures and CLI thread-control checks, which hold the automatic count to the one the test reads itself.
 The Python suite's `roundtrip` component in these jobs checks the Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, Q4_K, Q5_K, Q6_K, IQ4_NL, IQ4_XS and MXFP4 decoders bit for bit against the spec decoders of `tests/spec_decode.py`, each on raw blocks that reach every scale, min, high bit and nibble, Q8_0's and Q4_0's under the negative scales quantize never writes, so those readers are covered without a real model.
 The native `iq4-nl` test adds independent IQ4_NL/IQ4_XS finite-scale/code decoding and exact CPU products against widened F32 controls. Vulkan-enabled builds also register `iq4-nl-vulkan`, independent finite-scale embedding and product checks with actual integer/wider-path witnesses and row-class identity; it skips with status 77 without a device. The Python `iq4-nl` component also runs in the existing suite jobs, comparing dense tied/untied and MoE models with committed independent HF references at the existing witnessed-path bounds. It needs no HF packages or model download in CI; a device without the type skips unless IQ4_NL is required. The reference-generator component holds all 24 model variants in the eight existing MXFP4, Q5_0, Q5_1 and IQ4_NL ordinary/prompt/split reference files to their packed and decoded golden hashes after extension of the shared builder. These registrations do not add IQ4_NL real files to the hosted HF download gate. The locally qualified released-file evidence and the separate original-weight quality proposal are recorded in STATUS.
 The `iq4-xs` component covers dense tied/untied and MoE raw-block fixtures in ordinary and tensor-split shapes, with whole 256-value blocks in each shard at widths two and four. It shares the deterministic builder and pinned HF generator with the existing block formats. Full-vocabulary logits and reset-window NLL use the F32 bounds of 2e-5 and 1e-5 when completed matrix paths are F32, subject only to the exact IQ4_XS split-MoE fixture-identity exception documented in PRECISION. The IQ4_XS CLI fixture consumer passes its golden identity; device-reference and raw-capture consumers remain strict for IQ4_XS. Narrower paths use the independently frozen `iq4-xs` family budget. Non-F32 KV requests skip. Current qualification status is recorded in STATUS. No hosted job regenerates the HF JSON.
@@ -264,7 +264,7 @@ passed all four jobs, including fixture downloads and required HF checks.
 The independent build-identification release at `9511a4a` also passed its
 [four-job hosted run](https://github.com/mxxm-t/llmx/actions/runs/35511296680).
 These public releases are merged into the published runtime without removing
-its native, HF or UBSan checks. The three CPU jobs, both UBSan jobs and the HF job run the
+its native, HF or UBSan checks. The three `ctests` CPU jobs, both UBSan jobs and the HF job run the
 offline downloader checks.
 
 ## Landing gates
@@ -348,10 +348,10 @@ Capture the second command's output and strip terminal control sequences before 
 
 The log needs a login, the check run's annotations do not.
 After each non-cancelled `Backend tests` step, the CPU and Vulkan jobs and the UBSan job for CTest run `tools/ci_annotations.py build --outcome <step outcome>`. On failure it reads names from `Testing/Temporary/LastTestsFailed.log` and adds a bounded tail excerpt from each matching `Output:` block in `LastTest.log`. It skips the CTest `Command` and `Directory` headers; captured test output itself is passed through. Output is capped at 2,200 characters per test, eight failures and 8 MiB of log input. Missing, malformed or truncated logs produce a diagnostic annotation only when CTest failed; on success, a missing failure list is normal.
-The helper also preserves the `::notice title=CTest times::` annotation with times of `cache-scenario`, `server-resume` and `arch-qwen35-fit` (by name prefix) from `CTestCostData.txt`. It uses `continue-on-error`, so its result cannot change the CTest step's outcome.
+The helper also preserves the `::notice title=CTest times::` annotation with times of `cache-scenario`, `server-resume` and `arch-qwen35-fit` (by name prefix) from `CTestCostData.txt`, and gives one `::warning title=CTest near its time limit::` line with the tests that took 70% of their limit or more, the limits read from the build's `CTestTestfile.cmake`, or a `::notice title=CTest time limits::` line when it read no limit there. It uses `continue-on-error`, so its result cannot change the CTest step's outcome.
 The suite runs with `--annotate` and prints one `::error title=Suite components failed::` line naming the components that failed.
 When a component raises an exception, its traceback appears under the component name in the test output. The runner continues with the remaining components.
-The focused `tests/test_ci_annotations.py` fixture test covers success with no failure list, malformed lists, multiple output blocks, missing logs, bounded excerpts and workflow-command escaping.
+The focused `tests/test_ci_annotations.py` fixture test covers success with no failure list, malformed lists, multiple output blocks, missing logs, bounded excerpts, tests at, over and under 70% of their limits, the indented lines of a Visual Studio build, a build without readable limits and workflow-command escaping.
 The annotations are read without a credential:
 
 ```
@@ -510,3 +510,15 @@ The Vulkan job's limit is 90 minutes. Its former 25-minute limit ended the landi
 The HF job limit was raised from 30 to 60 minutes when two Qwen3.5-0.8B files joined the gate. The original estimate used about 19 minutes for the job before those files and 10.5 minutes for the F16-cache baseline pass plus 8.6 minutes for the F32-cache pass on six loaded CPUs; that estimate is historical. In CI run 40050997649, the required-fixture pass took 31m47s, the F32-cache pass 13m50s, and the two-CPU layer split 49s. The final server check began after 56m15s of job time and was cancelled by the 60-minute platform limit after running 4m01s, so its completion time is unknown. Earlier IQ1 runs completed this job in 57m47s and 39m34s. The longer completed run left only 2m13s under the old limit. The current 75-minute budget changes no steps or inner timeouts. The cited 60-minute run did not establish its headroom. See the [job-budget evidence](benchmarks/hf-ci-job-budget-20261024.json).
 The first hosted run with the Vulkan job's suite and the HF job's added steps, at `73f4f78`, took 15 min 13 s for the HF job, 3 min 54 s for macOS, 2 min 58 s for Windows, 2 min 6 s for the Vulkan build and its suite, 1 min 54 s for UBSan and 1 min 5 s for Linux.
 The HF job kept its 30-minute limit then, about twice its time; its limit became 90 minutes, following the two Qwen3.5-0.8B files and the job-budget corrections (above).
+
+The CPU jobs of Ubuntu, Windows and macOS became two or three each on 2026-12-27, since run 52066607623, which passed, was near their limits:
+
+| Job | Build (s) | CTest (s) | Suite (s) | `build.bat` and its suite (s) | Whole job (min) | Limit (min) |
+|---|---|---|---|---|---|---|
+| CPU (ubuntu-24.04) | 2271 | 395 | 1372 | - | 68 | 75 |
+| CPU (windows-2022) | 2166 | 691 | 2327 | 879 | 102 | 120 |
+| CPU (macos-15-intel) | 2329 | 839 | 3809 | - | 117 | 180 |
+
+The longest component was `deepseek4`: 516 s on Ubuntu, 841 s on Windows and 1717 s on the Mac, 1269 s of that in its six held parts, the longest 291 s of the 600 s a run of the program has.
+Each part of `--gguf` and `--held` prints the seconds of each of its cases, by which the parts are cut.
+Every check still runs on each system; the `suite` and `plain` jobs compile again only the programs they run.

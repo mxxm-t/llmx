@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <deque>
@@ -1441,38 +1442,53 @@ struct VisionFile {
     ~VisionFile() { std::error_code e; std::filesystem::remove(path, e); }
 };
 
-// On the file widened to 2048 tokens a pass a group cuts in two parts gives the whole pass's bytes and decode from no history, after 37 tokens beside another sequence, and on a fork's first pass across every window ring's wrap.
-// Over two stages, which carry pooled rows and picks between them, no stage cuts where the second group's sums never copy beside, and both cut where the second is paced a layer a call.
-void cut_passes(const std::string& path) {
-    gguf::GGUFModel m = gguf::read_gguf(path);
-    gguf::map_payload(m);
-    for (auto& [key, value] : m.kv)
-        if (key == P + "context_length") value.u = 2048;
-    const size_t window = golden["window_size"], L = size_t(config_of(m).n_layer);
-    require(window == 128, "the fixture's 128-row window, whose ring of 256 rows the shapes below wrap");
-    const infer::ModelWeights w = infer::gguf_weights(m);
+// The writer's file widened to 2048 tokens, for the cases of cut passes below.
+struct CutFile {
+    gguf::GGUFModel m;
+    infer::ModelWeights w;
+    size_t L;
+    explicit CutFile(const std::string& path) : m(widened(path)), w(infer::gguf_weights(m)), L(size_t(config_of(m).n_layer)) {}
+    CutFile(const CutFile&) = delete;
+    static gguf::GGUFModel widened(const std::string& path) {
+        gguf::GGUFModel m = gguf::read_gguf(path);
+        gguf::map_payload(m);
+        for (auto& [key, value] : m.kv)
+            if (key == P + "context_length") value.u = 2048;
+        return m;
+    }
+};
+
+// On the file widened to 2048 tokens a pass a group cuts in two parts gives the whole pass's bytes and decode.
+// From no history and after 37 tokens beside another sequence, or with `forks` on a fork's first pass across every window ring's wrap.
+void cut_one_group(const std::string& path, bool forks) {
+    require(golden["window_size"] == 128, "the fixture's 128-row window, whose ring of 256 rows the shapes below wrap");
     std::vector<std::shared_ptr<BesideCpu>> one;
     // Its prompts draw the image id as text, so each part must read its own rows' marks.
     const VisionFile vision(path, 2048);
     gguf::GGUFModel images = gguf::read_gguf(vision.path);
     gguf::map_payload(images);
-    auto model = beside_groups(infer::gguf_weights(images), L, 1, one);
+    auto model = beside_groups(infer::gguf_weights(images), size_t(config_of(images).n_layer), 1, one);
     require(model->text_position_images(), "the vision file's plan marks the image id");
-    check_cut_passes(*model, one[0]->below, one[0]->sends, 512, 1024);
+    if (!forks) check_cut_passes(*model, one[0]->below, one[0]->sends, 512, 1024);
     // Forks sit on the CPU's 128-token blocks and a routed pass cuts only from 896 rows: after 128 tokens an 896-row pass wraps the ring inside its first part, after 512 a 1024-row one at the cut, and after 384 the fork reads a wrapped ring.
-    for (const auto& [history, rows] : {std::pair<size_t, size_t>{128, 896}, {512, 1024}, {384, 896}}) check_cut_fork(*model, one[0]->below, one[0]->sends, history, rows);
+    else for (const auto& [history, rows] : {std::pair<size_t, size_t>{128, 896}, {512, 1024}, {384, 896}}) check_cut_fork(*model, one[0]->below, one[0]->sends, history, rows);
+    std::cout << "arch-deepseek4: a pass cut in two parts gives the whole pass's logits, KV and state bytes and decode on a group of two CPUs, "
+              << (forks ? "on a fork's first pass across the window ring's wrap\n" : "from no history and after 37 tokens\n");
+}
+
+// Over two stages, which carry pooled rows and picks between them, no stage cuts where the second group's sums never copy beside, and both cut where the second is paced a layer a call.
+void cut_two_stages(const std::string& path) {
+    const CutFile f(path);
     std::vector<std::shared_ptr<BesideCpu>> two;
-    auto staged = beside_groups(w, L, 2, two);
+    auto staged = beside_groups(f.w, f.L, 2, two);
     *two[2]->below = *two[3]->below = 0;
     check_cut_passes(*staged, two[0]->below, {}, 512, 1024);
     require(*two[0]->sends == 0 && *two[2]->sends == 0, "a stage whose group cannot cut keeps every stage of the pass whole");
-    paced_cut(*staged, *two[0], *two[2], L - L / 2);
+    paced_cut(*staged, *two[0], *two[2], f.L - f.L / 2);
     std::vector<uint32_t> again(200);
     for (size_t i = 0; i < again.size(); ++i) again[i] = uint32_t((i * 2654435761u >> 9) % staged->n_vocab());
     stopped_between_layers(*staged, again, 0, "a prompt on two tensor groups");
-    split_engram(w, L);
-    std::cout << "arch-deepseek4: a pass cut in two parts gives the whole pass's logits, KV and state bytes and decode on a group of two CPUs, from no history, after 37 tokens, "
-                 "on a fork's first pass across the window ring's wrap, over two stages of which only the first can cut, recorded whole, and over two stages the second paced a layer a call\n";
+    std::cout << "arch-deepseek4: a pass over two stages of two CPUs each gives one result recorded whole, where only the first can cut, and cut in two parts, the second paced a layer a call\n";
 }
 
 // The writer's tiny file split over CPUs gives one CPU's logits bit for bit: every row of a 40-token text in passes of 3, then 4 decode steps.
@@ -1872,17 +1888,35 @@ void native_cache(const std::string& path) {
     require(bytes[0] < bytes[1], "the packed pooled rows take fewer bytes than f32's");
 }
 
-// The held cases run in parts, each a process of its own that ends in time on a slow machine (tests/deepseek4.py); without a part a run takes them all.
-constexpr size_t kHeldParts = 6;
-size_t held_part = 0, held_cases = 0, held_ran = 0;
+// The held cases and those of a writer's file run in parts, each a process of its own that ends in time on a slow machine (tests/deepseek4.py); without a part a run takes them all.
+constexpr size_t kHeldParts = 6, kFileParts = 4;
+size_t run_part = 0, part_cases = 0, part_ran = 0;
+std::string part_seconds;   // of each case this run took, in order
+std::chrono::steady_clock::time_point part_began;
+bool part_open = false;     // a case runs since part_began
 
-// Whether this run takes a held case of `part`; every run counts all of them, so the parts' cases add up to the whole's.
-bool held_case(size_t part) {
-    if (part < 1 || part > kHeldParts) throw std::runtime_error("a held case of part " + std::to_string(part) + " is in no part");
-    const bool takes = !held_part || held_part == part;
-    ++held_cases, held_ran += takes;
+void end_case() {
+    char took[32];
+    std::snprintf(took, sizeof(took), " %.1f", std::chrono::duration<double>(std::chrono::steady_clock::now() - part_began).count());
+    if (part_open) part_seconds += took;
+    part_open = false;
+}
+
+// Whether this run takes a case of `part`; every run counts all of them, so the parts' cases add up to the whole's.
+bool part_case(size_t part, size_t parts) {
+    if (part < 1 || part > parts) throw std::runtime_error("a case of part " + std::to_string(part) + " is in no part");
+    const bool takes = !run_part || run_part == part;
+    end_case();
+    ++part_cases, part_ran += takes;
+    part_open = takes, part_began = std::chrono::steady_clock::now();
     return takes;
 }
+void print_part(const char* mode, size_t parts) {
+    end_case();
+    std::cout << "arch-deepseek4: " << mode << " part " << run_part << " of " << parts << " ran " << part_ran << " of " << part_cases << " cases, in seconds" << part_seconds << "\n";
+}
+bool held_case(size_t part) { return part_case(part, kHeldParts); }
+bool file_case(size_t part) { return part_case(part, kFileParts); }
 
 // A 256-row prompt over slots for half of each layer's experts is one held pass, its feed-forward one step a layer, or steps of whole ubatches where the device prices a step's rows.
 // Either way the prompt's logits and 8 decode steps after it have the bits of a slot for every expert, so the slots sized to a step's rows (ModelPlan::step_slots) hold nothing a later step or layer reads.
@@ -5453,7 +5487,7 @@ void joiner_beside_held(const std::string& path) {
         ++checks;
     }
     require(failed.empty(), "a prompt or a reply waits for a held one:" + failed);
-    if (!held_part) std::cout << "arch-deepseek4: short prompts sent beside a 256-row held prompt at any of two or four stages are read before it, with their replies alone, and either side can be cancelled\n";
+    if (!run_part) std::cout << "arch-deepseek4: short prompts sent beside a 256-row held prompt at any of two or four stages are read before it, with their replies alone, and either side can be cancelled\n";
 }
 
 // A SlowHeld that applies every lend to its layers' lists and, before each slotted step, fills the slots the layer lists with NaN, as pulls of other experts would leave them, so rows in a slot some layer still lists are lost.
@@ -6707,9 +6741,10 @@ void pair_files(const std::string& target, const std::string& sidecar) {
 int main(int argc, char** argv) {
     std::cout << std::unitbuf;   // a run ended at its limit names the last case it finished
     try {
-        if (argc == 5 && std::string(argv[2]) == "--held") {
-            held_part = std::stoul(argv[4]);
-            if (held_part < 1 || held_part > kHeldParts) throw std::runtime_error("--held FILE PART takes a part from 1 to " + std::to_string(kHeldParts));
+        if (argc == 5 && (std::string(argv[2]) == "--held" || std::string(argv[2]) == "--gguf")) {
+            const size_t parts = std::string(argv[2]) == "--held" ? kHeldParts : kFileParts;
+            run_part = std::stoul(argv[4]);
+            if (run_part < 1 || run_part > parts) throw std::runtime_error(std::string(argv[2]) + " FILE PART takes a part from 1 to " + std::to_string(parts));
             --argc;
         }
         const std::string mode = argc == 5 ? argv[2] : "";
@@ -6743,27 +6778,34 @@ int main(int argc, char** argv) {
             joiner_beside_held(argv[3]);
             if (held_case(6)) held_room(argv[3]);
             if (held_case(6)) held_beside(argv[3]);
-            std::cout << "arch-deepseek4: held part " << held_part << " of " << kHeldParts << " ran " << held_ran << " of " << held_cases << " cases\n";
+            print_part("held", kHeldParts);
         } else if (argc == 4) {
-            same_file(argv[3]);
-            forward_records(argv[3]);
-            forward_records(argv[3], 2);
-            groups(argv[3], 2);
-            slices(argv[3]);
-            split_cuts(argv[3]);
-            cut_passes(argv[3]);
-            prefill_then_decode(argv[3]);
-            native_cache(argv[3]);
-            server_follow(argv[3]);
-            server_losses(argv[3]);
-            second_run(argv[3]);
-            second_run_rows(argv[3]);
-            prompts_cross_wide(argv[3]);
-            context_takes_no_slots(argv[3]);
-            rollback(argv[3]);
-            short_context(argv[3]);
-            early_reads(argv[3]);
-            literal_load(argv[3], std::filesystem::path(argv[1]).parent_path());
+            if (file_case(1)) same_file(argv[3]);
+            if (file_case(1)) forward_records(argv[3]);
+            if (file_case(1)) forward_records(argv[3], 2);
+            if (file_case(1)) groups(argv[3], 2);
+            if (file_case(1)) slices(argv[3]);
+            if (file_case(1)) split_cuts(argv[3]);
+            if (file_case(1)) cut_two_stages(argv[3]);
+            if (file_case(2)) cut_one_group(argv[3], false);
+            if (file_case(3)) cut_one_group(argv[3], true);
+            if (file_case(4)) {
+                const CutFile f(argv[3]);
+                split_engram(f.w, f.L);
+            }
+            if (file_case(4)) prefill_then_decode(argv[3]);
+            if (file_case(4)) native_cache(argv[3]);
+            if (file_case(4)) server_follow(argv[3]);
+            if (file_case(4)) server_losses(argv[3]);
+            if (file_case(3)) second_run(argv[3]);
+            if (file_case(3)) second_run_rows(argv[3]);
+            if (file_case(2)) prompts_cross_wide(argv[3]);
+            if (file_case(3)) context_takes_no_slots(argv[3]);
+            if (file_case(2)) rollback(argv[3]);
+            if (file_case(2)) short_context(argv[3]);
+            if (file_case(2)) early_reads(argv[3]);
+            if (file_case(2)) literal_load(argv[3], std::filesystem::path(argv[1]).parent_path());
+            print_part("gguf", kFileParts);
         } else {
             removed_keys();
             literal_text(std::filesystem::path(argv[1]).parent_path());

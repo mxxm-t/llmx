@@ -2542,12 +2542,12 @@ void masked_end(const gguf::GGUFModel& file, uint32_t vocab) {
 }
 
 // A chain of one-token argmax passes on one device, each recorded while the one before is in flight and fed its ids on the device by that pass's argmax (BatchEntry::fed_slot), gives the ids of the same chain fed from the host.
-// Aborting a pass in the chain abandons the fed pass after it too, and leaves each history where the aborted pass found it.
+// Aborting a pass abandons the fed pass after it too, each history back where that pass found it, and leaves alone an older pass its slot had fed before.
 void fed_chain(const gguf::GGUFModel& weights, uint32_t vocab) {
     constexpr size_t kFed = 3, kSteps = 12;
     std::vector<std::vector<uint32_t>> prompts;
     for (uint32_t i = 0; i < kFed; ++i) prompts.push_back(prompt_of(23 + 5 * i, 4 + i, vocab));
-    const auto chain = [&](bool fed, size_t abort_at) {
+    const auto chain = [&](bool fed, size_t abort_at, size_t other_at = SIZE_MAX) {
         auto calls = std::make_shared<std::atomic<uint64_t>>(0), unusable = std::make_shared<std::atomic<uint64_t>>(0);
         std::vector<backend::BackendPtr> devices{std::make_shared<DeviceIds>(calls, unusable, -1, vocab)};
         infer::ModelOptions options;
@@ -2582,6 +2582,14 @@ void fed_chain(const gguf::GGUFModel& weights, uint32_t vocab) {
         for (size_t step = 0; step < kSteps; ++step) {
             const size_t next = fed ? 1 - prev : 0;
             if (!fed) retire(prev);
+            if (step == other_at) {
+                infer::Sequence other = model->make_sequence();
+                infer::BatchEntry e{&other, prompts[0].data(), prompts[0].size(), true};
+                model->begin_pass(ctx, next, &e, 1, (step + 1) % 2 * kFed);
+                model->run_pass_stage(ctx, next, 0);
+                require(model->abort_pass(ctx, next).empty(), "fed chain: an aborted pass took an older pass that its slot had fed before");
+                require(!other.in_flight() && !other.length() && seqs[0].in_flight(), "fed chain: an aborted pass left its sequence in flight, or the older pass is not");
+            }
             entries.clear();
             for (size_t i = 0; i < kFed; ++i) {
                 entries.push_back({&seqs[i], fed ? &placeholder : &host[i], 1, true});
@@ -2611,7 +2619,8 @@ void fed_chain(const gguf::GGUFModel& weights, uint32_t vocab) {
     const auto want = chain(false, SIZE_MAX), got = chain(true, SIZE_MAX);
     require(got == want, "fed chain: ids fed on the device differ from ids fed from the host");
     chain(true, 5);
-    checks += 2;
+    require(chain(true, SIZE_MAX, 5) == want, "fed chain: ids after another sequence's aborted pass differ from ids fed from the host");
+    checks += 3;
 }
 
 // A plain routed model on one device that caches 2 of its 4 experts a layer: it takes fed passes and lets a pass into a held prompt, so both use the second slot in turn.

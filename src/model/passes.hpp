@@ -110,6 +110,7 @@ inline void Model::begin_pass(ExecContext& ctx, size_t slot, const BatchEntry* e
     for (size_t e = 0; e < n_entries; ++e) ++entries[e].seq->flights_;
     p.handoff = slot;
     p.in_flight = true;
+    p.begun = ++ctx.begun;
 }
 
 // Stage s of the pass in `slot` in one call, as the scheduler's inline and host stages, the layer split check and the tests take it: the stage after the last one run, its storage, residual, layers, head or handoff, submissions and commit.
@@ -404,8 +405,8 @@ inline std::vector<size_t> Model::abort_pass(ExecContext& ctx, size_t slot) {
     for (size_t k = 0; k < ctx.passes.size(); ++k) {
         const Pass& o = ctx.passes[k];
         if (k == slot || !o.in_flight) continue;
-        // A pass fed this one's ids goes whole, its rows counted against the histories of this pass's entries.
-        if (std::any_of(o.entries.begin(), o.entries.end(), [&](const BatchEntry& en) { return en.fed_slot == slot; })) {
+        // A pass fed this one's ids goes whole, its rows counted against the histories of this pass's entries; one begun before was fed by an earlier pass of the slot.
+        if (o.begun > p.begun && std::any_of(o.entries.begin(), o.entries.end(), [&](const BatchEntry& en) { return en.fed_slot == slot; })) {
             fed.push_back(k);
             for (size_t i = 0; i < o.entries.size(); ++i)
                 for (size_t e = 0; e < p.entries.size(); ++e)

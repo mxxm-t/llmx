@@ -385,6 +385,7 @@ struct PassPart {
 struct Pass {
     std::vector<BatchEntry> entries;
     std::vector<size_t> start;                         // per entry, the history the pass found, which a failed pass returns to
+    size_t begun = 0;                                  // its place among the passes begun in its context, which tells it from an earlier pass of its slot
     size_t rows = 0, want = 0;
     bool long_runs = false;                            // some entry takes its streamed layers on the device
     size_t cut = 0;                                    // the row every group stage cuts the pass at, which stage 0 decides (Model::cut_row), else 0
@@ -578,6 +579,7 @@ struct ExecContext {
     std::function<void()> freed;               // called on a stage's thread once it has given a kept scratch set back in the middle of its stage (Model::take_chunks), so the stage that waits for the set starts then
     std::vector<Pass> passes;
     size_t slots = 0, pass_rows = 0;           // what reserve_passes froze it for: its pass slots and the rows a pass may take; zero slots while it grows
+    size_t begun = 0;   // passes begun in it (Pass::begun)
     std::vector<backend::RowRun> part_runs;    // a streamed layer's group of entries, rebased
     std::vector<backend::Ticket> tickets;      // per device
     std::vector<backend::CSlice> carry;        // per entry, the row an embedded drafter's first context row reads (DraftRowsStep::carry)

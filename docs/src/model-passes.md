@@ -159,7 +159,8 @@ reads saved inputs and performs no table lookup.
   `Between::stop` ends a stage before its next layer with `PassStopped`, and `undoes_whole` tells whether `abort_pass` then loses no row read before the pass.
   `end_pass` takes a pass whose last stage has run out of flight, and
   `abort_pass` abandons one at any point: every device drained, then only
-  its entries truncated in every storage to where it found them, its sequences' later passes and a pass it feeds whole rolled back first, newest first, each by the rows up to the furthest end in flight, so a rollback by length counts every chunk against the rings' headroom, and their slots returned. Each
+  its entries truncated in every storage to where it found them, its sequences' later passes and a pass it feeds whole rolled back first, newest first, each by the rows up to the furthest end in flight, so a rollback by length counts every chunk against the rings' headroom, and their slots returned.
+  A pass is fed by this one only where it began after it (`Pass::begun`), since in a chain over two slots each pass was itself fed from the slot the next one takes. Each
   pass's stages run in order; passes interleave as the caller likes, since
   each device runs the stages recorded on it in that order and a pass
   keeps its own handoff buffer, logits rows and ticket. `forward`,

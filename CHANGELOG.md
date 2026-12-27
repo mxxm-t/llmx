@@ -507,6 +507,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 ### Fixed
 
+- An R9700 under ROCm no longer keeps a second copy of a mixture model's routers that nothing reads ([GPU](docs/src/backends-gpu.md)).
 - With only part of a mixture's experts on a GPU, a prompt after a long one could give wrong output or a fault ([MoE offload](docs/MOE-OFFLOAD.md)).
 - A question beside slow replies is read, not left waiting: 27B on a GPU and CPU, first word 114 s, was over 220 s ([server](docs/SERVER.md#the-service-rule)).
 - A long question no longer stops a reply for seconds only to learn how long it takes to read ([server](docs/SERVER.md#prompt-shares)).

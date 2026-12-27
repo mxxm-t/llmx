@@ -1458,8 +1458,8 @@ def calls(line):
     return out
 
 
-# A parameter list with its parentheses paired, so a call among a macro's arguments does not run on to the next body.
-PARAMETERS = r"\((?:[^;{()]|\((?:[^;{()]|\((?:[^;{()]|\([^;{()]*\))*\))*\))*\)"
+# A parameter list with its parentheses paired, so a call among a macro's arguments does not run on to the next body; a default may be a braced list, as {} or F{0}.
+PARAMETERS = r"\((?:[^;{()]|\{[^;{}()]*\}|\((?:[^;{()]|\((?:[^;{()]|\([^;{()]*\))*\))*\))*\)"
 
 
 def of_scope(src, paths, scope):

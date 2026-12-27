@@ -180,6 +180,7 @@ The records, each change's block as it landed or was measured and each landing s
 | Several users with experts in host memory (PRs 2375, 2321, 2673 and 2533, with 2959 and 3038; issues 2362, 2382, 2447, 2515 and 2537) | Done: prompts that wait together are read in one held pass, replies keep half of their own rate beside it (record in [STATUS-2026-12](STATUS-2026-12.md)); open are issues 2722 and 3078 |
 | The linked check behind the environment's compile cache | Done: 310 s in place of 831 s with the cache filled (record in [STATUS-2026-12](STATUS-2026-12.md)) |
 | Mistral 5 converter: hosted check, shards, licence keys | Done: component `nemochonk-convert` (record in [STATUS-2026-12](STATUS-2026-12.md)); the 16k rows are open (issue 2041) |
+| `flags` reads a server's log once it holds a line for every reply (issue 3310) | Done, test only: the log is written by a thread of its own since issue 3064, so a comparison could miss the last request's line |
 | The experts in device slots against the model's file (issue 2286) | Done: `llmx-model-logits` with a SLOTS table; `load-progress` plants a changed byte (record in [STATUS-2026-12](STATUS-2026-12.md)) |
 | `--cpu-moe` slots in free card memory (issues 2071, 2072) | Ready to stack on fix/cpu-moe-auto-slots, PR 2078 (block below) |
 

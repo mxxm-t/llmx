@@ -345,14 +345,27 @@ def get(url, body=None):
         return e.code, e.read().decode("utf-8", "replace")
 
 
+def written(p, path, requests):
+    """The log of the server `p` at `path` once it holds the lines of `requests` ended requests or the server has ended: a server's own thread writes its log, so a reply can arrive before its line stands there."""
+    deadline = time.time() + DISK_WAIT
+    while True:
+        ended = p.poll() is not None
+        with open(path, encoding="utf-8", errors="replace") as f:
+            text = f.read()
+        if len(re.findall(r"^request: .*\n", text, re.M)) >= requests or ended or time.time() > deadline:
+            return text
+        time.sleep(0.02)
+
+
 def run_serve(model, args, files, name):
     """Start a server with `args`, read /v1/health and send a completion, a chat and a prompt longer than 32 tokens; the exit status (0 for a server that came up), its log with the replies and health's stable paths.
     A pool at the model's context and 8 MiB of host cache unless the row names them, so a device's free memory changes no comparison."""
     port = common.free_port()
     argv = [common.exe_path(), "serve", model, "--no-auth", "--host", "127.0.0.1", "--port", str(port)] + [a.format(**files) for a in args]
     argv += ([] if "--device" in args else ["--device", device()]) + ([] if "--kv-tokens" in args else common.pool_args(model)) + ([] if "--host-cache-bytes" in args else ["--host-cache-bytes", "8m"])
-    log = tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace")
-    p = subprocess.Popen(argv, stdout=log, stderr=subprocess.STDOUT)
+    handle, path = tempfile.mkstemp(suffix=".log")
+    p = subprocess.Popen(argv, stdout=handle, stderr=subprocess.STDOUT)
+    os.close(handle)
     lines = []
     try:
         deadline = time.time() + 120
@@ -368,9 +381,9 @@ def run_serve(model, args, files, name):
             time.sleep(0.1)
         if up:
             base = "http://127.0.0.1:%d/v1/" % port
-            _, reply = get(base + "completions", {"prompt": PROMPT, "max_tokens": 8, "temperature": 0})
+            first, reply = get(base + "completions", {"prompt": PROMPT, "max_tokens": 8, "temperature": 0})
             lines.append("reply " + reply.split('"usage"')[0].split('"text":')[-1][:200])
-            _, reply = get(base + "chat/completions", {"messages": [{"role": "user", "content": "abcab"}], "max_tokens": 8, "temperature": 0})
+            chat, reply = get(base + "chat/completions", {"messages": [{"role": "user", "content": "abcab"}], "max_tokens": 8, "temperature": 0})
             lines.append("chat reply " + reply.split('"usage"')[0].split('"content":')[-1][:200])
             status, _ = get(base + "completions", {"prompt": "abc" * 16, "max_tokens": 4, "temperature": 0})
             lines.append("long reply %d" % status)
@@ -381,13 +394,12 @@ def run_serve(model, args, files, name):
         else:
             p.wait(60)
         rc = p.returncode
-        log.seek(0)
-        text = common.strip_share_notes(log.read())
+        text = common.strip_share_notes(written(p, path, [first, chat, status].count(200) if up else 0))
     finally:
         if p.poll() is None:
             p.kill()
             p.wait()
-        log.close()
+        os.remove(path)
     return (rc if not up else 0), common.strip_share_notes(text) + "\n" + "\n".join(lines), " ".join(argv)
 
 

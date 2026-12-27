@@ -492,9 +492,9 @@ def override_findings(texts):
             info["virtuals"] |= set(re.findall(r"\bvirtual\s+[^;{(]*?\b(\w+)\s*\(", body))
             for o in re.finditer(r"\b(\w+)\s*\((?:[^;{}]|=\s*\{[^;{}]*\})*\)\s*(?:const\s*)?(?:noexcept\s*)?(?:override|final)\b", body):
                 info["overrides"].setdefault(o.group(1), (f, c.count("\n", 0, m.end() + o.start()) + 1))
-    # Out-of-class member definitions are member bodies too.
+    # Out-of-class member definitions are member bodies too, a class template's as `Name<T>::member(` included.
     for f, c in code.items():
-        for m in re.finditer(r"\b(\w+)::~?\w+\s*\([^;{}]*\)\s*(?:const\s*)?(?:noexcept\s*)?(?::[^;{]*)?\{", c):
+        for m in re.finditer(r"\b(\w+)(?:<[\w\s,:]*>)?::~?\w+\s*\([^;{}]*\)\s*(?:const\s*)?(?:noexcept\s*)?(?::[^;{]*)?\{", c):
             if m.group(1) in classes:
                 classes[m.group(1)]["spans"].append((f, m.end() - 1, body_end(c, m.end() - 1)))
 

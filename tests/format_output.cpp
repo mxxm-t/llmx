@@ -159,6 +159,20 @@ void check_writer(const std::filesystem::path& dir) {
     std::filesystem::remove(link);
 }
 
+// A direct writer and a direct reader of one file start and end on the same unit, or its file system refuses both and the writer leaves no file.
+void check_direct(const std::filesystem::path& dir) {
+    const std::string path = (dir / "direct.bin").u8string();
+    size_t written = 0, read = 0;
+    try { written = format::FileWriter(path, true).granule(); } catch (const format::DirectUnavailable&) {}
+    require(std::filesystem::exists(std::filesystem::u8path(path)) == (written != 0), "a refused direct writer left its file");
+    if (!written) format::FileWriter(path, false);
+    // The Windows reader proves itself with one read, which an empty file gives as its end.
+    try { read = format::FileReader(path, true).granule(); } catch (const format::DirectUnavailable&) {}
+    require(written == read, ("a direct writer's unit is " + std::to_string(written) + " bytes and a direct reader's " + std::to_string(read)).c_str());
+    require(written % core::page_size() == 0, "a direct unit is not whole pages");
+    std::cout << "format-output: direct unit " << written << " bytes" << (written ? "\n" : ", refused by this file system\n");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -172,6 +186,7 @@ int main(int argc, char** argv) {
             return 0;
         }
         check(dir.path);
+        check_direct(dir.path);
         std::cout << "format-output: preparation, checked streams, publication and cleanup pass\n";
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';

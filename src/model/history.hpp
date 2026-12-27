@@ -522,6 +522,21 @@ inline void Model::settled_whole(const HostHistory& h) {
     if (!h.error.empty()) throw std::runtime_error("inference: a copy to host memory failed (" + h.error + ")");
 }
 
+// Runs `copies`, which fill `h` from s, and gives h to `out` with the images below its length; a throw releases h.
+// With `here` this thread recorded the copies, and some may be enqueued past the tickets h holds, so every device retires them before the slabs go back.
+template<class F> inline void Model::hand_out(const Sequence& s, HostHistory& h, HostHistory& out, bool here, const F& copies) {
+    try {
+        copies();
+    } catch (...) {
+        if (here)
+            for (auto& d : devices_) d->b->sync();
+        release_host(h);
+        throw;
+    }
+    for (const Sequence::Media& m : carried(s, h.length)) h.media.push_back(m.run);
+    out = std::move(h);
+}
+
 // The history's first `length` tokens copied to host memory (whole blocks of every storage, or on a model that keeps a state any length, with its checkpoint's slot at `length`); without `blocks` only the state is copied.
 // Slabs stay within `limit` and the host's reserve and `out` is whole or released on failure; with `defer` the device parts go to the stages' threads (copy_out) and `out` is whole once host_settle has taken them.
 inline void Model::save_host(Sequence& s, size_t length, HostHistory& out, size_t limit, bool blocks, const Defer& defer, bool beside) {
@@ -554,18 +569,10 @@ inline void Model::save_host(Sequence& s, size_t length, HostHistory& out, size_
                 ids[i].assign(b, b + backend::blocks_for(length, st->block_tokens()));
             }
         }
-        try {
-            copy_out(h, fresh, std::move(ids), std::move(tail), tail_at, state_layers_ ? s.kept_.slot() : 0, true, defer, beside);
-        } catch (...) {
-            release_host(h);
-            throw;
-        }
-        for (const Sequence::Media& m : carried(s, length)) h.media.push_back(m.run);
-        out = std::move(h);
-        return;
+        return hand_out(s, h, out, false, [&] { copy_out(h, fresh, std::move(ids), std::move(tail), tail_at, state_layers_ ? s.kept_.slot() : 0, true, defer, beside); });
     }
     alloc_host(length, h, limit, blocks);
-    try {
+    hand_out(s, h, out, true, [&] {
         for (size_t i = 0; i < devices_.size(); ++i) {
             if (h.slabs[i].empty()) continue;
             Device& d = *devices_[i];
@@ -579,14 +586,7 @@ inline void Model::save_host(Sequence& s, size_t length, HostHistory& out, size_
             if (d.carry && state_layers_) span.copy(*d.carry, s.kept_.slot() * carry_bytes(plan_), carry_bytes(plan_));
             h.tickets[i] = d.b->submit();
         }
-    } catch (...) {
-        // Copies may be enqueued past the tickets h holds, so every device retires them before the slabs go back.
-        for (auto& d : devices_) d->b->sync();
-        release_host(h);
-        throw;
-    }
-    for (const Sequence::Media& m : carried(s, length)) h.media.push_back(m.run);
-    out = std::move(h);
+    });
 }
 
 // The blocks of the history's tokens from `first` to `length` copied to host memory alone, with no state: what a turn added to a history whose earlier blocks are kept elsewhere (docs/design/DISK-TIER.md, Entries written as what changed).
@@ -612,17 +612,10 @@ inline void Model::save_host_blocks(Sequence& s, size_t first, size_t length, Ho
                 ids[i].assign(b + first / st->block_tokens(), b + length / st->block_tokens());
             }
         }
-        try {
-            copy_out(h, fresh, std::move(ids), {}, 0, 0, false, defer);
-        } catch (...) {
-            release_host(h);
-            throw;
-        }
-        out = std::move(h);
-        return;
+        return hand_out(s, h, out, false, [&] { copy_out(h, fresh, std::move(ids), {}, 0, 0, false, defer); });
     }
     alloc_host(length, h, limit, true, first, false);
-    try {
+    hand_out(s, h, out, true, [&] {
         for (size_t i = 0; i < devices_.size(); ++i) {
             if (h.slabs[i].empty()) continue;
             Device& d = *devices_[i];
@@ -631,13 +624,7 @@ inline void Model::save_host_blocks(Sequence& s, size_t first, size_t length, Ho
             span.blocks(*st, s.kv_[(size_t)d.storage_index].view(nullptr).blocks + first / st->block_tokens(), (length - first) / st->block_tokens());
             h.tickets[i] = d.b->submit();
         }
-    } catch (...) {
-        for (auto& d : devices_) d->b->sync();
-        release_host(h);
-        throw;
-    }
-    for (const Sequence::Media& m : carried(s, length)) h.media.push_back(m.run);
-    out = std::move(h);
+    });
 }
 
 // Where tokens `first` to `length` lie in host history `h`: per device, each layer's K, V and auxiliary blocks, in the order a copy of that range holds them end to end.

@@ -2791,6 +2791,7 @@ private:
     static constexpr size_t kHostSlab = size_t(64) << 20;
     std::vector<size_t> host_copy_bytes(size_t length, bool blocks, size_t first, bool state) const;
     void drain_recorded(const HostHistory& h, size_t submitted, size_t recorded) noexcept;
+    template<class F> void hand_out(const Sequence& s, HostHistory& h, HostHistory& out, bool here, const F& copies);
     void copy_out(HostHistory& h, const std::vector<size_t>& fresh, std::vector<std::vector<int32_t>> ids, std::vector<uint32_t> tail, size_t tail_at, size_t slot, bool state,
                   const Defer& defer, bool beside = false);
     void free_slabs(std::vector<std::vector<backend::BufferPtr>> slabs, const Defer& defer);

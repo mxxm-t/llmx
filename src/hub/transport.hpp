@@ -85,7 +85,7 @@ template<class S> inline bool secret_environment(const S& entry) {
 struct ProcessResult { int code; std::string error, output; uint64_t body = 0; bool stopped = false; };
 struct FileClose { void operator()(FILE* file) const { if (file) std::fclose(file); } };
 // Drains curl's status beside the body; declared before the child, whose destructor ends curl, so the join cannot wait on it.
-struct Drain { std::thread thread; ~Drain() { if (thread.joinable()) thread.join(); } };
+struct Drain { std::thread thread; bool failed = false; ~Drain() { if (thread.joinable()) thread.join(); } };
 inline std::mutex launch_mutex;
 constexpr size_t CONFIG_LIMIT = 4096;
 constexpr size_t STDERR_LIMIT = 65536;
@@ -113,6 +113,16 @@ struct Child {
         }
     }
 };
+
+using PipeEnd = Handle;
+// Reads a pipe into `sink` to its end or until the sink refuses more; false on a read error.
+template<class Sink> inline bool drain_pipe(const PipeEnd& pipe, char* buffer, size_t size, const Sink& sink) {
+    for (;;) {
+        DWORD count = 0;
+        if (!ReadFile(pipe.value, buffer, DWORD(size), &count, nullptr)) return GetLastError() == ERROR_BROKEN_PIPE;
+        if (!count || !sink(buffer, size_t(count))) return true;
+    }
+}
 
 inline std::filesystem::path curl_path() {
     wchar_t path[MAX_PATH + 1];
@@ -148,8 +158,38 @@ inline void above_stdio(Fd& fd) {
     if (copy < 0) throw TransportError("cannot protect curl file descriptors");
     fd.reset(); fd.value = copy;
 }
+using PipeEnd = Fd;
+// Reads a pipe into `sink` to its end or until the sink refuses more; false on a read error.
+template<class Sink> inline bool drain_pipe(const PipeEnd& pipe, char* buffer, size_t size, const Sink& sink) {
+    for (;;) {
+        const ssize_t count = read(pipe.value, buffer, size);
+        if (count < 0 && errno == EINTR) continue;
+        if (count < 0) return false;
+        if (!count || !sink(buffer, size_t(count))) return true;
+    }
+}
 inline std::filesystem::path curl_path() { return "curl"; }
 #endif
+
+// Reads curl's status into `error`, its last STDERR_LIMIT bytes, on `drain`'s thread, and the body, where it has one, into `store` beside it.
+// A body that throws leaves the thread to `drain`, so `status` and `error` outlive it.
+template<class Store> inline void read_curl(Drain& drain, const PipeEnd& status, PipeEnd* body, std::string& error, const Store& store) {
+    drain.thread = std::thread([&drain, &status, &error] {
+        char buffer[4096];
+        drain.failed = !drain_pipe(status, buffer, sizeof(buffer), [&](const char* data, size_t count) {
+            error.append(data, count);
+            if (error.size() > STDERR_LIMIT) error.erase(0, error.size() - STDERR_LIMIT);
+            return true;
+        });
+    });
+    if (body) {
+        std::vector<char> buffer(1 << 20);
+        if (!drain_pipe(*body, buffer.data(), buffer.size(), store)) throw TransportError("cannot read curl body");
+        body->reset();
+    }
+    drain.thread.join();
+    if (drain.failed) throw TransportError("cannot read curl status");
+}
 
 // The body arrives through a pipe and the parent writes it, appending where asked, so `received` counts bytes as they arrive.
 // With a cut the parent writes only what it claims and, at the cut's end, closes the pipe, which ends curl with its status still written (`stopped`).
@@ -179,7 +219,6 @@ inline ProcessResult process(const std::filesystem::path& executable,
         result.stopped = taken < count;
         return !result.stopped;
     };
-    bool status_failed = false;
 #ifdef _WIN32
     SECURITY_ATTRIBUTES security{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
     Handle input_read, input_write, error_read, error_write, body_read, body_write;
@@ -236,29 +275,7 @@ inline ProcessResult process(const std::filesystem::path& executable,
     Handle thread(info.hThread);
     input_read.reset(); error_write.reset(); body_write.reset();
     lock.unlock();
-    // Reads a pipe into `sink` to its end or until the sink refuses more; false on a read error.
-    auto drain_pipe = [](HANDLE pipe, char* buffer, size_t size, const auto& sink) {
-        for (;;) {
-            DWORD count = 0;
-            if (!ReadFile(pipe, buffer, DWORD(size), &count, nullptr)) return GetLastError() == ERROR_BROKEN_PIPE;
-            if (!count || !sink(buffer, size_t(count))) return true;
-        }
-    };
-    drain.thread = std::thread([&] {
-        char buffer[4096];
-        status_failed = !drain_pipe(error_read.value, buffer, sizeof(buffer), [&](const char* data, size_t count) {
-            result.error.append(data, count);
-            if (result.error.size() > STDERR_LIMIT) result.error.erase(0, result.error.size() - STDERR_LIMIT);
-            return true;
-        });
-    });
-    if (output) {
-        std::vector<char> buffer(1 << 20);
-        if (!drain_pipe(body_read.value, buffer.data(), buffer.size(), store)) throw TransportError("cannot read curl body");
-        body_read.reset();
-    }
-    drain.thread.join();
-    if (status_failed) throw TransportError("cannot read curl status");
+    read_curl(drain, error_read, output ? &body_read : nullptr, result.error, store);
     DWORD code = 0;
     if (WaitForSingleObject(child.process.value, INFINITE) != WAIT_OBJECT_0 ||
         !GetExitCodeProcess(child.process.value, &code))
@@ -312,30 +329,7 @@ inline ProcessResult process(const std::filesystem::path& executable,
     if (spawned) { child.pid = -1; throw TransportError("cannot launch curl; install curl 8.4 or newer"); }
     input_read.reset(); error_write.reset(); body_write.reset();
     lock.unlock();
-    // Reads a pipe into `sink` to its end or until the sink refuses more; false on a read error.
-    auto drain_pipe = [](int pipe, char* buffer, size_t size, const auto& sink) {
-        for (;;) {
-            const ssize_t count = read(pipe, buffer, size);
-            if (count < 0 && errno == EINTR) continue;
-            if (count < 0) return false;
-            if (!count || !sink(buffer, size_t(count))) return true;
-        }
-    };
-    drain.thread = std::thread([&] {
-        char buffer[4096];
-        status_failed = !drain_pipe(error_read.value, buffer, sizeof(buffer), [&](const char* data, size_t count) {
-            result.error.append(data, count);
-            if (result.error.size() > STDERR_LIMIT) result.error.erase(0, result.error.size() - STDERR_LIMIT);
-            return true;
-        });
-    });
-    if (output) {
-        std::vector<char> buffer(1 << 20);
-        if (!drain_pipe(body_read.value, buffer.data(), buffer.size(), store)) throw TransportError("cannot read curl body");
-        body_read.reset();
-    }
-    drain.thread.join();
-    if (status_failed) throw TransportError("cannot read curl status");
+    read_curl(drain, error_read, output ? &body_read : nullptr, result.error, store);
     int status = 0;
     pid_t waited;
     do { waited = waitpid(child.pid, &status, 0); } while (waited < 0 && errno == EINTR);

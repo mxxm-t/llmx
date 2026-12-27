@@ -13,7 +13,7 @@ and obtains exact sizes plus LFS SHA256 or Git blob SHA1 identities (`sibling_fi
 `transport.hpp` launches curl directly with fixed `-q --config -` arguments.
 URLs and credentials arrive through stdin.
 Curl writes the body to a pipe, and the parent writes it to the output it opened by native path, truncating it or, with `append`, adding to the bytes it holds, and adds each block to the caller's `received` counter as it arrives.
-A thread drains bounded stderr meanwhile, without logging raw curl diagnostics.
+A thread drains bounded stderr meanwhile, without logging raw curl diagnostics: `read_curl` does both on every system, over the platform's `drain_pipe`.
 Child environment omits token variables and `SSLKEYLOGFILE`; ordinary proxy
 and certificate environment remains available. Windows inherits only selected
 handles. POSIX marks owned descriptors close-on-exec and protects against SIGPIPE.

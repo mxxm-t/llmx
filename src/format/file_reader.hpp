@@ -97,6 +97,24 @@ inline bool quicker_around(const std::string& path, size_t bytes) {
 #endif
 }
 
+#if defined(_WIN32)
+// The unit direct I/O on an open file starts and ends on, at least a page; 0 where the file system does not report its sector sizes.
+inline size_t direct_granule(HANDLE file) {
+    FILE_STORAGE_INFO info{};
+    if (!GetFileInformationByHandleEx(file, FileStorageInfo, &info, sizeof(info))) return 0;
+    return std::max({core::page_size(), (size_t)info.LogicalBytesPerSector, (size_t)info.PhysicalBytesPerSectorForPerformance});
+}
+#elif defined(__linux__)
+// The unit direct I/O on an open file starts and ends on, at least a page, from statx (Linux 6.1 on).
+// 0 where statx gives none, since the file system's own rules are unknown then, or where memory must be aligned past a page.
+inline size_t direct_granule(int file) {
+    KernelStatx sx{};
+    const long rc = syscall(SYS_statx, file, "", AT_EMPTY_PATH, 0x00002000u /* STATX_DIOALIGN */, &sx);
+    if (rc != 0 || !(sx.mask & 0x00002000u) || !sx.dio_mem_align || !sx.dio_offset_align || sx.dio_mem_align > core::page_size()) return 0;
+    return std::max(core::page_size(), (size_t)sx.dio_offset_align);
+}
+#endif
+
 class FileReader {
 public:
     // With `direct`, reads go around the file cache, start and end on granule() and land on a page; a file system that does not take them throws DirectUnavailable.
@@ -111,12 +129,11 @@ public:
         size_ = (uint64_t)size.QuadPart;
         granule_ = core::page_size();
         if (direct) {
-            FILE_STORAGE_INFO info{};
-            if (!GetFileInformationByHandleEx(file_, FileStorageInfo, &info, sizeof(info))) {
+            granule_ = direct_granule(file_);
+            if (!granule_) {
                 close();
                 throw DirectUnavailable(path + " does not report its sector sizes");
             }
-            granule_ = std::max({granule_, (size_t)info.LogicalBytesPerSector, (size_t)info.PhysicalBytesPerSectorForPerformance});
             // One aligned read proves the file takes unbuffered reads before anything depends on it; any failure closes the handle.
             try {
                 core::HostPages probe(granule_);
@@ -144,14 +161,11 @@ public:
         granule_ = std::max(core::page_size(), st.st_blksize > 0 ? (size_t)st.st_blksize : size_t(0));
 #if defined(__linux__)
         if (direct) {
-            // The alignment direct reads need, from statx (Linux 6.1 on); without it the file system's own rules are unknown, so direct reads are refused.
-            KernelStatx sx{};
-            const long rc = syscall(SYS_statx, fd_, "", AT_EMPTY_PATH, 0x00002000u /* STATX_DIOALIGN */, &sx);
-            if (rc != 0 || !(sx.mask & 0x00002000u) || !sx.dio_mem_align || !sx.dio_offset_align || sx.dio_mem_align > core::page_size()) {
+            granule_ = direct_granule(fd_);
+            if (!granule_) {
                 close();
                 throw DirectUnavailable(path + " is on a file system that does not take direct reads");
             }
-            granule_ = std::max(core::page_size(), (size_t)sx.dio_offset_align);
         }
 #endif
 #if defined(POSIX_FADV_SEQUENTIAL)

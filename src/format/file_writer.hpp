@@ -27,12 +27,11 @@ public:
         if (file_ == INVALID_HANDLE_VALUE) throw std::runtime_error("cannot create file: " + path + " (" + std::to_string(GetLastError()) + ")");
         granule_ = core::page_size();
         if (direct) {
-            FILE_STORAGE_INFO info{};
-            if (!GetFileInformationByHandleEx(file_, FileStorageInfo, &info, sizeof(info))) {
+            granule_ = direct_granule(file_);
+            if (!granule_) {
                 discard();
                 throw DirectUnavailable(path + " does not report its sector sizes");
             }
-            granule_ = std::max({granule_, (size_t)info.LogicalBytesPerSector, (size_t)info.PhysicalBytesPerSectorForPerformance});
         }
 #else
         int mode = O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC;
@@ -50,13 +49,11 @@ public:
         granule_ = std::max(core::page_size(), fstat(fd_, &st) == 0 && st.st_blksize > 0 ? (size_t)st.st_blksize : size_t(0));
 #if defined(__linux__)
         if (direct) {
-            KernelStatx sx{};
-            const long rc = syscall(SYS_statx, fd_, "", AT_EMPTY_PATH, 0x00002000u /* STATX_DIOALIGN */, &sx);
-            if (rc != 0 || !(sx.mask & 0x00002000u) || !sx.dio_mem_align || !sx.dio_offset_align || sx.dio_mem_align > core::page_size()) {
+            granule_ = direct_granule(fd_);
+            if (!granule_) {
                 discard();
                 throw DirectUnavailable(path + " is on a file system that does not take direct writes");
             }
-            granule_ = std::max(core::page_size(), (size_t)sx.dio_offset_align);
         }
 #endif
 #endif

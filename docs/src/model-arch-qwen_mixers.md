@@ -2,6 +2,7 @@
 
 In namespace `infer::qwen_mixers`, what [qwen35](model-arch-qwen35.md) and [qwen4exp](model-arch-qwen4exp.md) read, name and split alike for their two mixers, gated full attention and linear attention ([QWEN35](../QWEN35.md)).
 Each module keeps its own role ids, layer kinds, saved arena slots, other keys and graph, and hands its ids in; SenseNova-Loop reaches the roles through qwen35.
+`tests/arch_boundary.py` lists it in `MODULE_PARTS`: it names tensors only as tails under the prefix a module gives and in its Hugging Face rows, and only files of registered modules include it.
 
 - `Config`: the base of each module's `Config`: the width, the heads, the rotary width and context, the resolved ropes, the linear attention's heads and widths, and a DFlash sidecar's configuration.
 - `read_config(file, prefix, config)`: `attention.head_count`, `attention.head_count_kv` (default the query heads), `attention.key_length`, which `attention.value_length` must equal, `rope.dimension_count` (default the head width), `context_length`, `rope.freq_base` and `attention.layer_norm_rms_epsilon`, whose defaults are the caller's, and the linear attention's `ssm.conv_kernel`, which must be `backend::kConvTaps`, `ssm.state_size`, `ssm.group_count`, `ssm.time_step_rank` and `ssm.inner_size`, a whole number of V heads.

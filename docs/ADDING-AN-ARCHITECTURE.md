@@ -26,7 +26,7 @@ This page covers what a module holds, what the shared runtime does for it, the r
   - forks, rollback and the logits.
 
   It indexes the file's tensors by name once and finds each role's tensor there, reads what a module declares, and calls the module's code.
-  It names no architecture, tensor or metadata key, and a check in the test suite (`tests/arch_boundary.py`) holds it to naming no registered architecture and no tensor.
+  It names no architecture, tensor or metadata key, and a check in the test suite (`tests/arch_boundary.py`) holds it to naming no registered architecture and no tensor; no check reads its keys.
 - **A module** (`src/model/arch/<name>.hpp`) holds everything that depends on the architecture:
   - its configuration, read from the file's metadata, and every refusal;
   - its plan: the layers the runtime runs, each layer's kind and tensor roles, the arena slots, the residual row, the context length, the K and V geometry every layer shares, the optional `LayerPlan::kv_aux` widths of F32 values kept beside K and V, and the position tables;
@@ -226,7 +226,11 @@ What is not implemented is refused, never approximated. That covers an architect
 | the kernels | the backends |
 
 When a second module needs a generic graph piece that another already has, the piece moves to a header of shared graph pieces under `src/model/arch/`, which that second module creates. It takes weights and slots as arguments and names no tensor and no key.
-The exception is a drafter's sidecar format that several modules pair: one header under `src/model/arch/` owns its keys, tensor names, roles and shapes, as `dfly2.hpp` does for DFly2, and each module gives it the prefix its blocks have in the joined file (`DRAFTER_PARTS` in `tests/arch_boundary.py`).
+There are two exceptions, each a header `tests/arch_boundary.py` lists by name.
+The first is a drafter's sidecar format that several modules pair: one header under `src/model/arch/` owns its keys, tensor names, roles and shapes, as `dfly2.hpp` does for DFly2, and each module gives it the prefix its blocks have in the joined file (`DRAFTER_PARTS`).
+The second is a layer part whose keys, tensors, split and Hugging Face names two or more registered modules read alike: one header owns them, as `qwen_mixers.hpp` does for the mixers of Qwen 3.5 and Qwen4, and each module gives it its block prefix and its role ids (`MODULE_PARTS`).
+Only those modules include it, it includes none of them, and it names no architecture, no whole tensor and no block; its metadata keys no check reads.
+Generic graph pieces still name none of these.
 
 ### Files as they are stored
 

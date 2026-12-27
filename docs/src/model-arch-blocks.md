@@ -5,8 +5,8 @@ The shared feed-forward and output-head matrix calls forward `Step::dtype`; the 
 The shared planning and pass pieces that more than one architecture runs, in namespace
 `infer::blocks`, each as backend ops over the weights and arena slots it is
 handed. None names a tensor, a metadata key or an architecture, and
-`tests/arch_boundary.py` holds every header under `model/arch/` that the
-registry does not include to naming no architecture and no tensor, so a module calls them with its own
+`tests/arch_boundary.py` holds every header under `model/arch/` that neither the
+registry includes nor the test lists to naming no architecture and no tensor, so a module calls them with its own
 roles and slots ([ADDING-AN-ARCHITECTURE](../ADDING-AN-ARCHITECTURE.md),
 One owner). [qwen3](model-arch-qwen3.md) and [qwen35](model-arch-qwen35.md)
 run them.

@@ -762,14 +762,15 @@ def kernel_dependency_problems(texts):
 # CLI flags: each flag src/cli/main.cpp parses stores into something src/ reads.
 
 MAIN = "src/cli/main.cpp"
+USAGE = "src/cli/usage.hpp"
 CLI = "src/cli/"
 
 
 def usage_span(code):
-    """Where print_usage's definition starts and ends in `code`, main.cpp's text."""
+    """Where print_usage's definition starts and ends in `code`, usage.hpp's text."""
     m = re.search(r"\bbool\s+print_usage\s*\(", code)
     if not m:
-        raise Layout(MAIN + " no longer defines print_usage")
+        raise Layout(USAGE + " no longer defines print_usage")
     return m.start(), body_end(code, m.end())
 
 
@@ -797,10 +798,11 @@ def flag_findings(texts):
     A field of a struct src/cli/ declares is looked for in src/cli/, and in all of src/ once a copy passes it on; any other field in all of src/."""
     lines = code_of(texts[MAIN], keep_strings=True).split("\n")
     main_code = code_of(texts[MAIN])
-    a, b = usage_span(main_code)
-    main_code = main_code[:a] + re.sub(r"[^\n]", " ", main_code[a:b]) + main_code[b:]
+    usage = code_of(texts.get(USAGE, ""))
+    a, b = usage_span(usage)
+    usage = usage[:a] + re.sub(r"[^\n]", " ", usage[a:b]) + usage[b:]
     main_lines = main_code.split("\n")
-    headers = [code_of(t) for p, t in sorted(texts.items()) if p.startswith(CLI) and p.endswith(CPP_SUFFIXES) and p != MAIN]
+    headers = [usage] + [code_of(t) for p, t in sorted(texts.items()) if p.startswith(CLI) and p.endswith(CPP_SUFFIXES) and p not in (MAIN, USAGE)]
     local_structs = {s for c in [main_code] + headers for s in re.findall(r"\bstruct\s+(\w+)\s*(?::[^{;]*)?\{", c)}
     src = [code_of(t) for p, t in sorted(texts.items()) if p.startswith("src/") and p.endswith(CPP_SUFFIXES) and not p.startswith(CLI)]
     found, sites = {}, 0
@@ -1663,7 +1665,7 @@ def self_test(texts, found, listed):
                   "src/core/json.hpp", "Null, Bool,", "PlantedKind, ")
     flags = plant(plant(texts, MAIN, flag_line, 'else if (a == "--planted-flag") exec.planted_knob = true;\n                '
                         'else if (a == "--planted-noop") flag_value(argc, argv, i, a);\n                '),
-                  MAIN, '<< "  --depth N', "<< defaults.planted_knob\n            ")
+                  USAGE, '<< "  --depth N', "<< defaults.planted_knob\n            ")
     python = plant(plant(plant(texts, "tests/version.py", None, "\n\ndef planted_helper():\n    return 3\n"),
                          "tests/skips.py", None, "\n\nclass PlantedCase(unittest.TestCase):\n    def test_planted(self):\n        pass\n"),
                    "tools/fetch_test_models.py", "    args = parser.parse_args(argv)", '    parser.add_argument("--model", help="planted")\n')

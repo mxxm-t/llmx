@@ -14,9 +14,10 @@
 namespace http {
 
 // The client side: one request, the whole response read to the end, chunked bodies decoded.
-// Returns the status; `chunks` receives each chunk as it arrived when the reply was chunked, so a test can see where the server split the stream.
+// Returns the status; `chunks` receives each chunk as it arrived when the reply was chunked, so a test can see where the server split the stream; `on_read` is given all received so far after each read.
 int fetch(const std::string& host, uint16_t port, const std::string& method, const std::string& path,
                  const std::string& body, std::string& out, std::vector<std::string>* chunks = nullptr,
+                 void (*on_read)(const std::string&) = nullptr,
                  const std::string& content_type = "application/json") {
     platform_init();
     const Socket s = ::socket(AF_INET, SOCK_STREAM, 0);
@@ -44,6 +45,7 @@ int fetch(const std::string& host, uint16_t port, const std::string& method, con
         const int n = (int)::recv(s, buf, sizeof(buf), 0);
         if (n <= 0) break;
         raw.append(buf, (size_t)n);
+        if (on_read) on_read(raw);
     }
     close_socket(s);
     const size_t head_end = raw.find("\r\n\r\n");
@@ -85,6 +87,19 @@ std::atomic<int> departures{0};
 // Clients that stopped reading while the server streamed to them, each seen as gone within the send timeout.
 std::atomic<int> drowned{0};
 
+// The events of a stepped stream its client has read so far; each ends with an empty line, which nothing else in the response does.
+std::atomic<int> events_read{0};
+void count_events(const std::string& raw) {
+    int n = 0;
+    for (size_t at = raw.find("\n\n"); at != std::string::npos; at = raw.find("\n\n", at + 2)) ++n;
+    events_read = n;
+}
+// Whether the client read `n` events within 5 seconds.
+bool client_read(int n) {
+    for (int i = 0; i < 5000 && events_read < n; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    return events_read >= n;
+}
+
 http::Socket connect_to(uint16_t port) {
     http::platform_init();
     const http::Socket s = ::socket(AF_INET, SOCK_STREAM, 0);
@@ -120,9 +135,13 @@ void serve_one(http::Connection& c) {
     } else if (req.method == "GET" && req.path == "/stream") {
         c.begin_stream(200, "text/event-stream");
         // Three chunks; the second and third split a two-byte character's neighbourhood only at chunk edges, never inside a character.
-        c.write_chunk("data: one\n\n");
-        c.write_chunk("data: tw\xc3\xb6\n\n");
-        c.write_chunk("data: [DONE]\n\n");
+        // Stepped, each waits until the client has read the one before, so a chunk the server holds back ends the stream short.
+        const bool stepped = req.query == "stepped";
+        int written = 0;
+        for (const char* event : {"data: one\n\n", "data: tw\xc3\xb6\n\n", "data: [DONE]\n\n"}) {
+            c.write_chunk(event);
+            if (stepped && !client_read(++written)) break;
+        }
         c.end_stream();
     } else if (req.method == "GET" && req.path == "/respond-in-stream") {
         // A second head would land inside the chunked body, so respond refuses and the stream carries on.
@@ -135,6 +154,8 @@ void serve_one(http::Connection& c) {
         // The client sent one urgent byte after its request and waits; the look at it must neither take that byte for normal data and wait for more nor take the client as gone.
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
         c.respond(200, "text/plain", c.peer_closed() ? "closed" : "open");
+        // A program that inspects HTTP on this machine may pass the byte on as normal data, and a close with it unread would reset the answer away.
+        c.linger();
     } else if (req.method == "GET" && req.path == "/linger") {
         // The client waits for this answer, so it is open here; then it leaves, which the connection must see without reading.
         c.respond(200, "text/plain", c.peer_closed() ? "closed" : "open");
@@ -196,9 +217,11 @@ int main() {
         require(http::fetch("127.0.0.1", port, "POST", "/echo", "{\"a\":[1,2,3]}", out) == 200 &&
                 out == "{\"a\":[1,2,3]}", "POST /echo");
         std::vector<std::string> chunks;
-        require(http::fetch("127.0.0.1", port, "GET", "/stream", "", out, &chunks) == 200, "GET /stream");
-        require(chunks.size() == 3 && chunks[1] == "data: tw\xc3\xb6\n\n" &&
-                out == "data: one\n\ndata: tw\xc3\xb6\n\ndata: [DONE]\n\n", "chunks as written");
+        const std::string events = "data: one\n\ndata: tw\xc3\xb6\n\ndata: [DONE]\n\n";
+        require(http::fetch("127.0.0.1", port, "GET", "/stream?stepped", "", out, &chunks, count_events) == 200, "GET /stream?stepped");
+        require(chunks.size() == 3 && chunks[1] == "data: tw\xc3\xb6\n\n" && out == events, "chunks as written, each read before the next is written");
+        // Written back to back, chunks may be joined on the way by a program that inspects HTTP on this machine, so only the body is compared.
+        require(http::fetch("127.0.0.1", port, "GET", "/stream", "", out) == 200 && out == events, "the body of a stream written back to back");
         require(http::fetch("127.0.0.1", port, "GET", "/respond-in-stream", "", out) == 200 && out == "refused",
                 "a whole response refused inside a stream");
         require(http::fetch("127.0.0.1", port, "POST", "/echo", std::string(2048, 'x'), out) == 413,
@@ -425,7 +448,7 @@ int main() {
         // Closed while the server thread may still be serving /linger, so its next accept can start after the close.
         listener.close();
         server.join();
-        require(served.load() == 13, "every request served once");
+        require(served.load() == 14, "every request served once");
         require(departures.load() == 1, "a departed client seen as closed and a write to it refused");
         require(drowned.load() == 1, "a client that reads nothing seen as gone once");
         {

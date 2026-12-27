@@ -181,9 +181,16 @@ int main(int argc, char** argv) {
             }
             throw std::runtime_error("invalid response accepted: " + name);
         };
+        auto launch_missing = [&] {
+            try { hub::transport_detail::download_with(root / "absent-curl", "https://example.test/a", "", out, 100, {}); }
+            catch (const hub::TransportError&) { return true; }
+            return false;
+        };
         const auto ok = get("auth");
 #ifdef _WIN32
-        // Establish the baseline after Windows' first process-launch initialization.
+        // The baseline follows a process's first launch and its first launch of a missing program, for each of which Windows loads libraries that keep handles.
+        // Both are launched again before the count below, so a handle that either leaves open is still found.
+        require(launch_missing(), "missing executable accepted");
         require(GetProcessHandleCount(GetCurrentProcess(), &handles_before) != FALSE, "handle query failed");
 #endif
         require(ok.status == 200 && ok.bytes == 5, "full response failed");
@@ -258,10 +265,7 @@ int main(int argc, char** argv) {
         try { hub::transport_detail::download_with(child, "https://example.test/" + std::string(5000,'x'), "", out, 100, {}); }
         catch (const hub::TransportError&) { failed = true; }
         require(failed, "unbounded configuration accepted");
-        failed = false;
-        try { hub::transport_detail::download_with(root / "absent-curl", "https://example.test/a", "", out, 100, {}); }
-        catch (const hub::TransportError&) { failed = true; }
-        require(failed, "missing executable accepted");
+        require(launch_missing(), "missing executable accepted");
 #ifdef _WIN32
         DWORD handles_after = 0;
         require(GetProcessHandleCount(GetCurrentProcess(), &handles_after) != FALSE, "handle query failed");

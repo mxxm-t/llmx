@@ -91,6 +91,9 @@ server/
                  chunked stream; non-blocking sockets, one thread per connection
   scheduler.hpp  the request queue, admission, batch assembly, the rounds
                  over the model's pass API, sampling, token channels
+  scheduler_*.hpp
+                 the scheduler's member bodies by concern: rounds, drafts,
+                 stages, recovery and room
   cache.hpp      the cache behind one owner the scheduler calls: device
                  donors, message boundaries, host entries, the disk
                  tier's side, the restores, parking and the jobs

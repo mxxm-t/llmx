@@ -191,6 +191,7 @@ The records, each change's block as it landed or was measured and each landing s
 | A group sum that gave up is told by one word (issue 2483) | Done: the collective's status word; `backend-rocm` passes on two MI50s |
 | f32.gpu in fragments (issue 1359) | Done: 24 files `kernels/f32_*.h`, every ROCm code object the bytes of the single file's, the CUDA token streams and the PTX of sm_75 and sm_86 equal ([page](src/backends-gpu.md)) |
 | int16.gpu in fragments (issue 1359) | Done: 9 files `kernels/int16_*.h`, every ROCm code object the bytes of the single file's, the CUDA token streams equal; no hash of the CUDA module decides, since nvcc gives a few tile kernels another PTX from run to run on one file ([page](src/backends-gpu.md)) |
+| Scheduler bodies by concern (issue 1359) | Done: `scheduler_rounds.hpp`, `scheduler_drafts.hpp`, `scheduler_stages.hpp`, `scheduler_recovery.hpp` and `scheduler_room.hpp` hold member bodies of `Scheduler` moved unchanged, included after the class ([page](src/server.md)). |
 | The server's request in a file of its own (issue 1359) | Done: `src/server/request.hpp`, the last split of the issue ([page](src/server.md)) |
 | A command's first lookup rows read beside the weights (PR 2538) | Done: `load_model`'s `history` names the prompt; `weight-rows` and `llmx-qwen4exp-model-test` hold it |
 | A waiting prompt without a price (issue 2933) | Done: its rows count at the dearest price of those waiting; `server-passes` holds it |

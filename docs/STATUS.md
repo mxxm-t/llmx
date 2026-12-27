@@ -200,6 +200,16 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
 
+### The held checks of `arch-deepseek4` count the scheduler's decisions (issue 2272)
+
+- **Goal:** the four checks of the replies' share beside a held prompt go red for a fault of the scheduler alone, and not on a machine with too few free processors.
+- **Done:** `--held` counts on the planted card's own planned times, with a held step that stands until a replies' pass waits; `--held-strict` keeps the bounds on what the steps really took (`docs/TESTS.md`). No source under `src/` changes.
+- **Measured (CPU):** the eight counted cases find nothing in 20 runs with free processors and in 20 beside 12 busy loops on the runs' 4 processors.
+  A replies' pass posted late fails all eight in 2 runs each way; the replies' share at a quarter and the prompt's time doubled each fail the cases `docs/TESTS.md` names, in 1 free and 2 loaded runs.
+  `--held-strict` passes 4 runs with free processors, fails with a 70 ms pause before every eighth replies' pass, and beside the busy loops fails 2 of 4 runs with nothing planted.
+- **Left:** the pass that reads the short prompt in the slow-device case is outside the count until issue 3243 is repaired; the change that lands second takes out `to_come < all` in the test and the sentence in `docs/TESTS.md` that excepts it.
+- **Gotchas:** a pass late by time alone shows only in `--held-strict`, so each landing that touches the scheduler runs it with free processors or at a high CPU weight.
+
 ### What a card copies to guess the next card's experts comes off its slots (issue 2876)
 
 - **Goal:** the placement charges every device buffer the load makes for expert guesses across a device boundary, which main makes and charges nowhere.

@@ -115,7 +115,8 @@ struct FakeState {
     size_t page = 0;   // what device_page says
     long long neighbour = 0, drift = 0;
     std::vector<uint8_t> blocks;
-    std::map<uintptr_t, size_t> packed;   // the block each such buffer lies in
+    std::map<uintptr_t, size_t> packed;   // the block each such buffer lies in, under ranges_m
+    std::atomic<bool> slow_malloc{false};   // the next device allocation takes 200 ms, longer than Graves::kCountedWithin
     std::atomic<bool> peers{false};   // whether the devices reach each other's memory
     std::atomic<long> readings{0};
     std::atomic<int> hold_reading{0};   // 1 holds the next reading at its start, which sets 2 and goes on at 0
@@ -278,9 +279,15 @@ std::string issued(const char* name, const void* args, size_t size) {
 }
 
 constexpr size_t kBlock = size_t(2) << 20;
+// Gives back a place `packs` gave; false for other memory.
+bool packed_drop(const void* p) {
+    std::lock_guard<std::mutex> lock(fake.ranges_m);
+    return fake.packed.erase((uintptr_t)p) != 0;
+}
 // A place as `packs` gives one, null for a buffer of another size.
 void* packed_place(size_t bytes) {
     if (!fake.packs || (bytes != 4 && bytes != AllocationUnits::kLargeFrom + 4)) return nullptr;
+    std::lock_guard<std::mutex> lock(fake.ranges_m);
     if (fake.blocks.empty()) fake.blocks.resize(6 * kBlock);
     const uintptr_t base = ((uintptr_t)fake.blocks.data() + kBlock - 1) / kBlock * kBlock;
     for (size_t i = bytes == 4 ? 0 : 1; i < (bytes == 4 ? size_t(512) : size_t(5)); ++i)
@@ -289,6 +296,7 @@ void* packed_place(size_t bytes) {
 }
 size_t packed_bytes() {
     std::set<size_t> held;
+    std::lock_guard<std::mutex> lock(fake.ranges_m);
     for (const auto& [p, block] : fake.packed) held.insert(block);
     return held.size() * kBlock;
 }
@@ -300,6 +308,15 @@ struct FakeApi {
     using Function = const char*;
     using CopyKind = int;
     using Device = FakeDevice;
+    // While the fake `counts`, 0.5 ms pass with each reading of its memory and none beside them, so a wait's end is a number of readings on a host of any speed.
+    // It starts an hour ahead, so a wait on a condition until such a time ends by the condition.
+    struct Clock {
+        using time_point = std::chrono::steady_clock::time_point;
+        static time_point now() {
+            static const time_point start = std::chrono::steady_clock::now() + std::chrono::hours(1);
+            return fake.counts ? start + std::chrono::microseconds(500) * fake.readings.load() : std::chrono::steady_clock::now();
+        }
+    };
     static constexpr Error kSuccess = 0, kFailed = 6, kNotReady = 1, kPeerAlreadyEnabled = 2, kNoBinary = 4, kOutOfMemory = 5;
     static bool no_binary(Error e) { return e == kNoBinary; }
     static constexpr int kRefused = 3;
@@ -368,6 +385,7 @@ struct FakeApi {
         if (fake.refuse_malloc) return kRefused;
         // The large, shape-only stack in the pack selection check never runs a payload.
         if (address_only) bytes = 4;
+        if (fake.slow_malloc.exchange(false)) std::this_thread::sleep_for(std::chrono::milliseconds(200));
         if (fake.counts) {
             std::lock_guard<std::mutex> lock(fake.ranges_m);
             if (fake.used + bytes > size_t(1) << 30) return kOutOfMemory;
@@ -393,7 +411,7 @@ struct FakeApi {
             std::lock_guard<std::mutex> lock(fake.ranges_m);
             if (const auto at = fake.sizes.find((uintptr_t)p); at != fake.sizes.end()) fake.uncounted.push_back({at->second, fake.late}), fake.sizes.erase(at);
         }
-        if (!fake.packed.erase((uintptr_t)p)) std::free(p);
+        if (!packed_drop(p)) std::free(p);
         --fake.memory;
         return kSuccess;
     }
@@ -2175,11 +2193,13 @@ void expert_ring_checks(Require& require) {
         FakeApi::Stream stream;
         FakeApi::check(FakeApi::stream_create(&stream), "stream_create");
         const auto ticket = [&](uint64_t seq) { return reinterpret_cast<std::atomic<uint64_t>*>(xchg + ring.half_at(seq) + ExpertRing::kTicket); };
+        // A word of a wave as the device writes it, whole, while the reader may look at its half.
+        const auto put = [](uint32_t* w, uint32_t value) { reinterpret_cast<std::atomic<uint32_t>*>(w)->store(value, std::memory_order_release); };
         // One wave of `n` pulls whose half reads `tag` once its submission retired; whether the stream that waits for its ticket went on.
         const auto wave = [&](uint64_t seq, uint64_t tag, uint32_t n, const ExpertRing::Source& s) {
             uint32_t* const w = xchg + ring.half_at(seq);
-            w[ExpertRing::kPulls] = n;
-            w[ExpertRing::kTag] = uint32_t(tag);
+            put(w + ExpertRing::kPulls, n);
+            put(w + ExpertRing::kTag, uint32_t(tag));
             FakeApi::check(FakeApi::wait_word(stream, ticket(seq), seq), "wait_word");
             ring.request(b.submit(), seq, s);
             ring.drain();
@@ -2217,12 +2237,16 @@ void expert_ring_checks(Require& require) {
             uint8_t* const from = (uint8_t*)(((uintptr_t)memory.data() + 4095) & ~uintptr_t(4095));
             const BufferPtr host = b.wrap_host(from, kBytes), to = b.alloc(kBytes, Memory::device);
             b.sync();
-            auto* const last = reinterpret_cast<const std::atomic<uint8_t>*>((const uint8_t*)static_cast<const GpuBuffer<FakeApi>&>(*to).data() + kBytes - 1);
+            // The copy's last byte, read under the lock the fake's copies run under.
+            const auto last = [at = (const uint8_t*)static_cast<const GpuBuffer<FakeApi>&>(*to).data() + kBytes - 1] {
+                std::lock_guard<std::mutex> lock(fake.queue_m);
+                return *at;
+            };
             const Backend::Piece piece{from, to.get(), 0, kBytes, host};
             require(b.copy_behind(&piece, 1, 0, false) != nullptr, "a copy nobody waits for was refused");
             require(wave(1, 1, 1, good), "a wave beside a copy nobody waits for does not end");
-            for (int i = 0; i < 2000 && last->load() != 0x5c; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
-            require(last->load() == 0x5c, "a copy nobody waits for stops after its first pieces while no wave comes");
+            for (int i = 0; i < 2000 && last() != 0x5c; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            require(last() == 0x5c, "a copy nobody waits for stops after its first pieces while no wave comes");
             ring.reset();
         }
         // Steps in the order run records them, played by a device whose times between two waves the test takes itself: only those with no products between count as copying, behind a pull that copied, or as empty.
@@ -2260,10 +2284,10 @@ void expert_ring_checks(Require& require) {
                 } else {
                     rest(4);
                     uint32_t* const w = xchg + ring.half_at(seq);
-                    w[ExpertRing::kPulls] = pulls[op.wave];
+                    put(w + ExpertRing::kPulls, pulls[op.wave]);
                     const auto now = Clock::now();
                     if (!pulls[op.wave]) ticket(seq)->store(seq);
-                    reinterpret_cast<std::atomic<uint32_t>*>(w + ExpertRing::kTag)->store(uint32_t(seq), std::memory_order_release);
+                    put(w + ExpertRing::kTag, uint32_t(seq));
                     // The reader counts its wait before this ends, and began it after the last wave's tag was written, so it is no longer than from there to here however late the reader runs.
                     while (counts.waves.load() <= op.wave) std::this_thread::yield();
                     const uint64_t took = op.wave ? uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - last).count()) : 0;
@@ -3943,6 +3967,7 @@ int main(int argc, char** argv) {
             held = b.alloc(kBytes, Memory::device);
             held.reset();
             b.sync();
+            fake.slow_malloc = true;
             held = b.adopt(file.data(), kBytes / 2);
             const long asks = fake.readings;
             require(b.memory_available().value_or(0) == none - kBytes / 2 && fake.readings - asks < 100, "a weight made after a drop is not waited for");
@@ -3972,6 +3997,7 @@ int main(int argc, char** argv) {
             b.sync();
             for (int i = 0; i < 5000 && fake.hold_reading != 2; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
             const bool between = fake.hold_reading == 2;
+            fake.slow_malloc = true;
             next = b.alloc(kBytes, Memory::device);
             fake.hold_reading = 0;
             require(between && b.memory_available().value_or(0) == none - kBytes, "a reading has the memory just dropped where an allocation was made while the drop's own reading ran");

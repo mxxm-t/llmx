@@ -46,7 +46,7 @@ allow src/core/json.hpp | raw_convert.hpp reads a tensor list's schema with it
 allow src/core/list.hpp | devices.hpp parses the device list with it
 allow src/core/file_sync.hpp | file_writer.hpp flushes through it; a flush changes when a file is durable, not what it holds
 allow src/core/notes.hpp | the backends, the model and the loader write their stderr lines through it; text, not a value
-allow src/core/nap.hpp | backend_core.hpp sleeps with it while a device fills a host ring slot; a delay, not a value
+allow src/core/nap.hpp | host_ring.hpp, device_memory.hpp and submit_core.hpp sleep with it while they wait for a device; a delay, not a value
 allow src/core/sha.hpp | file_digest.hpp hashes the model file with it
 allow src/inference/chat.hpp | load.hpp carries the chat format beside the model
 allow src/inference/sampler.hpp | spec.hpp accepts drafts with the sampler's draw; the rows a verify writes are the model's

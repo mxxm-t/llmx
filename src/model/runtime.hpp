@@ -131,7 +131,7 @@ struct Placement {
     size_t held_host = 0;
     // What a server's passes take of the host once it reserves them, after the load: the split's part and held_host; 0 where the model reserves its own before (warm_tier).
     size_t passes_host = 0;
-    // By layer, the experts its slots hold from the load (expert_homes, model/place.hpp), most picked first by a routing profile, and the share of the profile's picks they hold, 0 without one.
+    // By layer, the experts its slots hold from the load (expert_homes, model/place_experts.hpp), most picked first by a routing profile, and the share of the profile's picks they hold, 0 without one.
     std::vector<std::vector<uint32_t>> homes;
     double home_picks = 0;
     // By layer, the share of the layer's own profile picks its homes hold; empty without a profile.
@@ -1076,7 +1076,7 @@ public:
             dev.served.assign(dev.readers.size(), 0);
             for (size_t r = 0; h && r < dev.readers.size(); ++r) dev.served[r] = h->serves(r) && (place_.event_crossings || !h->by_events());
         }
-        // A held pass crosses a ubatch at a time where every crossing is a stage boundary a Handoff orders (crosses_in_chunks, place.hpp).
+        // A held pass crosses a ubatch at a time where every crossing is a stage boundary a Handoff orders (crosses_in_chunks, place_experts.hpp).
         chunked_ = pipelined_;
         for (const auto& dev : devices_) chunked_ = chunked_ && (!dev->sends || std::find(dev->served.begin(), dev->served.end(), 0) == dev->served.end());
         // A tensor group's other members hold the layers and caches its first member does and run what it runs, each on its shards; the residual leaves the group from its first member.

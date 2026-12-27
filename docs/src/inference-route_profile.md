@@ -17,4 +17,4 @@ This file owns its counting, its file's writer and reader and its checks, so `ll
   That chance alone, all a file of version 1 has, made such a request 1 to 2% slower, so the loader says that the file is worth making anew.
 - `route_windows(model, ids, window)`: runs the ids in windows of `window` tokens (`kRouteWindow`, 4096, unless `--ctx-size` says) through `Model::score`, each from an empty history.
 
-The loader's `take_route_profile` (`inference/load.hpp`) reads a profile for a load that keeps experts on the CPU and hands its picks to the placement (`expert_homes`, `model/place.hpp`).
+The loader's `take_route_profile` (`inference/load.hpp`) reads a profile for a load that keeps experts on the CPU and hands its picks to the placement (`expert_homes`, `model/place_experts.hpp`).

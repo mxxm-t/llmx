@@ -38,7 +38,7 @@ So the plan is the three parts above, in the order their gains were measured or 
 ## What exists now
 
 - **Whole layers on the CPU.** `place_model` (`model/place.hpp`) adds a CPU backend before the devices and sets `Placement::ffn_device` to it for the first `--n-cpu-moe` routed layers (`ffn_on_host`). `Model` crosses the residual to the CPU and back inside the stage (`Model::cross`, `model/passes.hpp`), and `CpuBackend::moe_step` runs the step in three pool dispatches.
-- **The device expert cache.** `Placement::expert_slots` gives each cached layer `ExpertSlots` on its mixer's device (`cached_slots`, `model/place.hpp`); a step's missing experts are pulled through the device's `ExpertRing` in waves and the step runs in rounds of what the slots hold, the picks they hold from the load first, beside the host's first read. Residency is least recently used, starts with the experts the load put there (Expert homes, below) and changes while serving.
+- **The device expert cache.** `Placement::expert_slots` gives each cached layer `ExpertSlots` on its mixer's device (`cached_slots`, `model/place_experts.hpp`); a step's missing experts are pulled through the device's `ExpertRing` in waves and the step runs in rounds of what the slots hold, the picks they hold from the load first, beside the host's first read. Residency is least recently used, starts with the experts the load put there (Expert homes, below) and changes while serving.
 - **The split.** `split_layers` (`model/layer_split.hpp`) gives each device its layers by a footprint a layer; a layer whose experts are on the CPU counts without them (`device_held_plan`).
 - **Routing traces.** `ModelOptions::routes` hands a caller each pass's picks, and `llmx route-profile` adds them up into a routing profile (The routing profile, below).
 - **Expert homes.** The slots are filled at the load, as many layers whole as they can make, with the most picked experts first where there is a profile (Expert homes, below).
@@ -157,7 +157,7 @@ Where they are more than a third of the experts of every layer, the slots spread
 Without a profile every expert counts the same, and the layers that go without are the device's last; with one they are the layers whose least picked experts count the fewest.
 One stage with a routing profile is the exception and keeps the most picked experts of every layer: a layer short of experts costs little where no other device waits for it, and there the pulls decide (One stage with a profile keeps the spread, below).
 
-**Owner.** `expert_homes` (`model/place.hpp`), beside `cached_slots`, which still finds how many slots a device's room holds.
+**Owner.** `expert_homes` (`model/place_experts.hpp`), beside `cached_slots`, which still finds how many slots a device's room holds.
 For each device it makes the whole layers and then ranks the other cached layers' experts by the share of the profile's texts that picked them and then by its picks, a tie to the lower expert and then the earlier layer, so that equal ones spread evenly; every such layer gets its first, and the first ranked take the rest of the device's slots.
 An expert's bytes are one size in a model, so the order is the same a byte.
 `Placement::homes` lists each layer's experts and `home_picks` the share of the profile's picks they hold, which the plan shows as its `expert homes:` line.
@@ -180,7 +180,7 @@ No kernel changes: a step reads the state as it reads one the cache filled itsel
 A layer with a slot for every expert (`ExpertCache::whole`) takes each expert into the slot of its number and keeps no state and no ring traffic: its slot stacks are then the layer's whole stacks, so a pass gives the backend no slots and the step is the resident one, in decode the fused three launches.
 No backend knows of it.
 
-**The experts the host keeps.** The host holds one tier of the experts read from their files (`backend::ExpertTier`, `backends/expert_tier.hpp`), which `plans_expert_tier` (`model/place.hpp`) plans wherever a partial layer's stacks are read from the file, and `Model::make_tier` makes beside the slots.
+**The experts the host keeps.** The host holds one tier of the experts read from their files (`backend::ExpertTier`, `backends/expert_tier.hpp`), which `plans_expert_tier` (`model/place_experts.hpp`) plans wherever a partial layer's stacks are read from the file, and `Model::make_tier` makes beside the slots.
 Its room is what the process may still take (`core::host_memory_available`, which reads the cgroup's limit too) less a reserve and a server's `--host-cache-bytes`, read again at most four times a second, by the ring's reader and as each pass is formed, so a shrink of the host's free memory gives frames back;
 the reserve is a twentieth of what the host had free as the model was made, at most 4 GiB (`tier_reserve_for`), or what the lookup tables' stores of hot rows may take at once as they grow (`WeightRows::store_step`), or what the host's other uses take of it and return within two seconds time after time over the last ten to twenty minutes, where one of these is more, and the tier takes memory only while that much more is free, so what passes take and return moves no expert; `--expert-host SIZE` caps it.
 Every expert the ring's reader reads from the file stays in a frame of the tier while one is free or the expert outranks the lowest one held; a pull of an expert the tier holds copies it from memory (`ExpertRing::Copy`), and the exit line counts those pulls as `pulled from the experts the host keeps`.
@@ -280,7 +280,7 @@ Without `--n-cpu-moe` or `--cpu-moe` there are no experts on the CPU to stream, 
 Expert homes, above, fill the cache's slots; what follows is the rest of the plan, homes that are fixed for the run on a slot map without the cache's clock and handshake.
 
 
-**Owner.** `model/place.hpp`, which already owns `ffn_on_host` and `cached_slots`: one function, `expert_homes`, turns the profile, the split and each device's room into `Placement::homes`, per routed layer a bitmap of the experts on the layer's device.
+**Owner.** `model/place_experts.hpp`, which already owns `ffn_on_host` and `cached_slots`: one function, `expert_homes`, turns the profile, the split and each device's room into `Placement::homes`, per routed layer a bitmap of the experts on the layer's device.
 `split_layers` stays the split's one owner and gains one footprint term: a routed layer counts its non-expert tensors and a floor of experts, so the split is chosen without assuming a layer's whole stack fits.
 
 **The fill.** After the split fixes each layer's device and the KV, activations and reserve are taken, each device fills what is left with its own layers' experts, most picked a byte first, until the next expert does not fit.

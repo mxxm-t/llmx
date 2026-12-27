@@ -36,7 +36,7 @@ The records, each change's block as it landed or was measured and each landing s
 | A refused Vulkan tagged route says why (issue 1186) | Done: one note names the device and each capability it lacks, on the dma-buf route too; `vulkan-sum` holds it, passed by hand on two MI50s, since no hosted runner has a device. |
 | A start whose warm-up meets a late tensor group sum (issue 2351) | Done: `llmx serve --tensor-width` runs the warm-up again on a group joined anew, and after a second give-up on the slow path. `server-passes-cpu`, `gpu-core`, `backend-rocm` and `backend-vulkan` plant it; greedy text of Qwen3-0.6B Q8_0 equals main's on the CPU, one MI50 and two at width 2. Landed with land-20261225 |
 | Host copies of a history whose hand-over a stage refuses (issue 2240) | Done: a part never begun leaves the copy's count, and a refused hand-over pauses the growth of kept copies for 30 s. `arch-qwen35` and `server-resume` plant both; `server-passes-cpu` under ThreadSanitizer reports nothing, and the greedy text equals main's as above. Landed with land-20261225 |
-| A sum of members that time their work keeps other threads' frees out (issue 2916) | Built: `gpu-core` holds it, and `backend-rocm` `timed_sums` on two, three and four devices; at tensor widths 2 and 4 no speed without `--profile` is a loss (block below) |
+| A sum of members that time their work keeps other threads' frees out (issue 2916) | Done: `gpu-core` holds it, and `backend-rocm` `timed_sums` on two, three and four devices; at tensor widths 2 and 4 no speed without `--profile` is a loss (record in [STATUS-2026-12](STATUS-2026-12.md)) |
 | A tensor group's sum that gives up while requests are served (issue 2440) | Step 1 done: the active requests end with an error in place of wrong text, and no history holds rows of the sum; steps 2 to 4 are open (block below) |
 | CLI/server load path (issue 1347) | Done: steps 1 to 3 landed with land-20261217b (blocks in [STATUS-2026-12](STATUS-2026-12.md)) |
 | CLI names no concrete backend (issue 1354) | Done: landed with land-20261217b (block in [STATUS-2026-12](STATUS-2026-12.md)) |
@@ -231,21 +231,6 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** a control run that tells code placement from spread in the mixture model's reply; on an R9700 `tiles` at this head and the short turns under `--numerics relaxed`.
 - **Gotchas:** the limits count units as the runtime reports them, 32 on an R9700; a change of the block shape is timed at the 2048 rows of a full pass too; of gfx9 only the MI50 is measured, so gfx90a and gfx942 take its limit with equal bits and a time nobody read.
 
-### A Vulkan start whose host is late in the hold's probe keeps its expert cache (2026-12-27, branch fix/hold-probe-late on 173e21b4e, issue 3215)
-
-- **Goal:** a host that is late in the hold's probe is not taken for a device that sees no host write, which cost the start its expert cache and its holds.
-- **Done:** a trial released more than 75 ms after its queueing is repeated; the probe starts no hold after 2 s and then says that it could not tell, in a refused `--expert-cache` or `--expert-profile`, in the plan's experts line and in the note on holds. The hold reads its counter once more after its bound, and a submission that returns late no longer makes a hold in use count as released promptly. `vulkan-lifetime` plants the late host and `placement` holds the texts.
-- **Measured (2026-12-27, main 931e4cfe4 with the new test against the change at d1ba06ae9, before the rebase and the new wording):**
-
-| `vulkan-lifetime --hold` | MI50, RADV, before | MI50, after | R9700, Windows, before | R9700, after |
-|---|---|---|---|---|
-| Probe with a host in time | 35.8 to 37.1 ms | 35.9 to 38.1 ms | 50 to 67 ms | 45 to 58 ms |
-| Planted late host: runs that kept their holds | 0 of 3 | 3 of 3 | 0 of 3 | 3 of 3 |
-| Host late every time: the probe's end | not run | 2.08 to 2.09 s | not run | 2.08 to 2.10 s |
-
-- **Not shown:** a rate of lost caches under load. At 0.3 CPU 1 of 30 starts lost its cache before and 0 of 30 after, and with the load on one CPU 20 of 20 kept it in both arms, so that run did not reach the fault and the planted case is the proof.
-- **Left:** the landing checks: the Vulkan suite on a card, ids and timing against main, the hosted run.
-
 ### An expert cache's fault names its cause (2026-12-26, branch fix/ring-fault-cause on main f4275474b, issue 2880)
 
 - **Goal:** a request that ends in "an expert cache pull found its experts unread" says why.
@@ -346,26 +331,6 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** the arena below a ubatch (branch spark17/parts) and the scratch in lent slots; the experts of the slots a prompt borrows kept by need.
 - **Gotchas:** a slot belongs in `lookup_slots` only where the mixer writes none of its other slots before the lookup is done.
 
-### ROCm allocates nothing while host memory is freed (2026-12-26, branch fix/rocm-host-free-alone, issue 3140)
-
-- **Goal:** a fresh device allocation is not lost to the runtime's free of host memory on another thread, which `backend-rocm` may have met once as `zero_async failed with hipErrorInvalidValue`.
-- **Done:** allocations and host registrations share a lock that a host free holds alone (`docs/ROCM.md`, Host memory); `backend-rocm` holds a host free open and requires allocations to wait, the one of a device's opening too (`host_frees_alone`).
-  A copy ring makes its value slots as it opens and refuses a call past them, so the expert reader never allocates while a pull waits for its word, and a queued copy waits for a free slot; `gpu-core-copies` holds both.
-- **Measured, two MI50s:** `backend-rocm` passes whole, and without the lock `host_frees` fails for an allocation of device memory, one of host memory and one of a device's opening.
-- **Measured, speed on two MI50s:** Qwen3.6-35B-A3B Q4_K_M at int8 under `serve` at tensor width 2, base d4a9d4228d to change, medians of 6 alternating rounds; no host memory is freed while a request runs, and no allocation waited.
-  Under `src/backends` the commits between that base and this one change Vulkan, and for ROCm and CUDA only the memory units a backend reads once as it opens.
-
-  | requests | prompt tok/s | reply tok/s |
-  |---|---|---|
-  | 1 | 2597.5 -> 2596.3 | 188.7 -> 188.5 |
-  | 4 | 2777.7 -> 2777.4 | 260.7 -> 260.8 |
-  | 1, prompt of 16k tokens | 2167.8 -> 2167.8 | 175.5 -> 175.5 |
-
-- **Left:** the whole `backend-rocm`, the CPU suite and the ROCm suite on this base, and the hosted run of the head that lands.
-- **Gotchas:** an allocation that meets a host free waits for the work queued on that free's device.
-  The lock is not known to repair anything on Windows: the fault did not show on two R9700s, and the failed starts of issue 2956 there had no allocation beside a host free.
-  Sums of members that time their work (`--profile`, `serve --timing`) need issue 2916's repair (PR 2918), which lands with this change: a free between two members' parts holds the second one up.
-
 ### The end net: a prompt's picks say which experts its reply needs (2026-12-23, PR 2292)
 - **Goal:** the experts a reply needs stay on the card and in host memory as its prompt ends, chosen by a small net over the prompt's own picks, with a prompt no slower ([MOE-OFFLOAD](MOE-OFFLOAD.md), The end net).
 - **Depends on:** the ranking by running requests (Experts ranked by what the running requests pick, below), whose rows its answers join, and the route head file.
@@ -417,23 +382,6 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Done:** the cause, the change and the compiled counts ([device tuning](DEVICE-TUNING.md), Reply rows' twin addresses); every build takes the shortest place but where that costs its type a wave at its columns (`twin_place`), so 359 builds change, all with a shorter block loop and none with fewer waves (read); `rocm-isa` holds the Q4_K and MXFP4 builds to the loads and 27 others to their waves; the host refuses a call whose twin passes 4 GiB (`twin_span`).
 - **Left:** `call` in every build against the rule, by the figures of the landing record ([STATUS-2026-12](STATUS-2026-12.md)); the two arms not taken yet.
 - **Gotchas:** only the gfx906 dot module changes. Q8_0 runs none of these builds, so its serving is a control.
-
-### Landings without copy engines (halfwords3/ring-queue, issue 2934)
-
-- **Goal:** with `HSA_ENABLE_SDMA=0`, or on a device that gives no copy engine, a landing never waits for a stream that waits for it.
-- **Done:** the cause (the landing's stream and the backend's own lay on one compute pipe, [ROCM](ROCM.md), Measurements of 2026-12-26); `stream_create_high` takes a stream seen to run while the backend's streams wait, `CopyRing::move` chooses again when a tiered layer or a tensor group adds one, the copies back take a stream that also runs beside the landings' where there is one, and with none left the ring is shut and counts `held_up`. A device with copy engines runs none of this.
-- **Red before (2026-12-26, MI50, ROCm 7.2.1):** `backend-rocm queues` with `HSA_ENABLE_SDMA=0` fails on main f4275474b2, and Qwen3.6-35B-A3B Q4_K_M with `--cpu-moe --expert-cache 5gb --expert-host 2gb` gave no token of a 629-token prompt's reply within 150 s, against 11.4 s for the prompt with engines.
-- **Green (2026-12-26, ROCm 7.2.1, one MI50 unless said, code of this change):** without engines `backend-rocm` `land` and `queues` pass in 14 of 14 runs each; both pass once with engines, `queues` once each way on two MI50s, and both once without engines on ROCm 10.1.
-  Qwen3.6-35B-A3B Q4_K_M as above reads the 629-token prompt and writes 64 tokens without engines, with the ids of the run with engines and no landing `held_up`.
-- **Speed with engines (2026-12-26, one MI50, ROCm 7.2.1, at d94d1c727 against its base 92ca042bd5):** Qwen3.6-35B-A3B Q4_K_M at f16 with `--cpu-moe --expert-cache 5gb --expert-host 14gb`, one user, a prompt of 629 tokens and a reply of 128, medians of 5 rounds in turns: prompt 83.8 -> 87.3 tok/s, reply 20.2 -> 21.4 tok/s, ids equal in all 11 runs.
-  The records show copies by the engines alone, so none of the new stream code ran and the difference is the machine's.
-  The change's round 2 read at 32.3 tok/s and wrote at 12.6; its weights had already loaded in 8.3 s in place of 3.1 to 3.7, before any copy of an expert, and the round is in the medians.
-- **Gate (2026-12-27, at aa86a25f6b, this change and the test repair of issue 2964 on d4a9d4228d):** of the 127 CTests of a ROCm build 110 pass on a machine without a card and 17 skip there, and the CPU suite passes 58 of its 59 components, `baseline` skipped for want of its model.
-  On one MI50 with ROCm 7.2.1, 16 of those 17 pass, `backend-rocm` whole in 833 s and `queues` and `land` without engines among them; the other, `server-resume-device`, has cases for Vulkan alone and skips in every ROCm build.
-  `backend-rocm-sixteen` with `HSA_ENABLE_SDMA=0` passes in 4 of 4 runs there.
-  The ROCm suite ran on one MI50 at d94d1c727 alone: 46 of 47 components pass, `baseline` skipped.
-- **Left:** those CTests on an MI50 again at the head that lands where the commits below it change the GPU backends' code, and the hosted run; no gate runs a model without engines.
-- **Gotchas:** the streams of another backend of the process on the same card are not asked about, as only tests put two there.
 
 ### A landed wave's words in device memory (perf/expert-pull-near, issue 2453)
 
@@ -495,36 +443,6 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Second try (2026-12-27):** prompts 2 and 3, which end in a reply people wrote, are refused too, at 0.417 and 0.482 of the raw input's median window where 0.5 is the least ([PRECISION](PRECISION.md), Qwen4-35B-A3B 16k depth limits).
   The protocol was fixed before their ids existed and draws no further prompt; no limit was made and llmx read neither.
 - **Left:** the input stays "not qualified"; another way needs a new protocol and the project owner's word (issue 2939).
-
-### A sum of members that time their work keeps other threads' frees out (issue 2916, branch fix/timed-sum-fence on PR 3154)
-
-- **Goal:** `bench` and `generate` with `--profile` and `serve --timing` lose no tensor group's sum to a free or a stream's wait of another thread.
-- **Cause:** measured on two MI50s with Qwen3.8-27B Q8_0 at int8 and tensor width 2 on main 4a8049495: 2 of 2 lost starts had a graves thread in `hipFree`, the scheduler's thread waiting in `launch_own` for the gate fence, and the sum's kernel standing on one card alone; 4 of 28 such starts were lost in all, and none of 52 starts without `--profile`, 12 of them with this model and 40 with Qwen3-0.6B.
-- **Done:** `GroupFlush` holds the gate fence once for the whole group where a member times; `summed` and `sum_norm` take it for every sum not held, the walked sums' launches leave inside it, and a whole sum that ring convolutions take is held on timing members too and leaves with the last member's convolution (`whole_due`).
-- **Measured:** `backend-rocm` whole on two MI50s passes with the change, and without it the timed sum with a free behind member 0's part gives up after 30.06 s and is the only check to fail; 0 of 30 starts of the 27B with `--profile` were lost with the change and 0 of 30 without it, so they say nothing about how often a sum was lost.
-- **Measured, four MI50s:** `timed_sums` passes on three and four devices with the change, and on four without it the timed sum with a free behind member 0's part gives up after 30.05 s.
-- **Measured, speed without `--profile`:** two MI50s at tensor width 2, base c5e63b5373 to change 425f96464a, with the base timed again as the noise; medians of 9 rounds in the first row and 6 in the others, and the greedy texts are equal.
-
-  | model, dtype | prompt / reply tokens | prompt tok/s | base again | reply tok/s | base again |
-  |---|---|---|---|---|---|
-  | Qwen3-0.6B Q8_0, int8 | 2048 / 256 | 17536.61 -> 17529.12 | 17525.84 | 423.23 -> 423.02 | 423.12 |
-  | Qwen3-0.6B Q8_0, f16 | 2048 / 256 | 15946.56 -> 15947.92 | 15935.60 | 417.12 -> 417.35 | 417.59 |
-  | Qwen3.8-27B Q8_0, int8 | 1024 / 128 | 801.32 -> 801.22 | 801.33 | 49.13 -> 49.13 | 49.14 |
-
-- **Measured, the same at tensor width 4 on four MI50s:** medians of 6 rotated rounds, and the greedy texts are equal.
-  A change counts as a loss where its median against the base of the same round is below -1.0% and it is slower in at least 5 of 6 rounds, a rule fixed before the run; none of the four figures is one.
-  The 0.6B's reply is the only one that is not level: 1.4% lower at the medians and 0.85% lower round by round, slower in 5 of 6 rounds, where the base timed again is 0.69% lower.
-
-  | model, dtype | prompt / reply tokens | prompt tok/s | base again | reply tok/s | base again |
-  |---|---|---|---|---|---|
-  | Qwen3-0.6B Q8_0, int8 | 512 / 256 | 17653.41 -> 17651.93 | 17654.51 | 364.03 -> 358.80 | 360.85 |
-  | Qwen3.8-27B Q8_0, int8 | 1024 / 128 | 1396.17 -> 1396.24 | 1396.16 | 81.11 -> 81.11 | 81.16 |
-
-- **Measured with `--profile` there, 0.6B, 512 / 64, reported only:** the prompt is level, and the reply scatters between rounds by up to 24% in the base itself, so it says nothing.
-- **Restacked on the server stack and PR 3154, without landing group 5:** both timings were taken on landing group 3 with these lines of `src`, but for the wait of a flush for the one before it on Windows (`early_stamps`), which a member's own flush does outside the gate fence and a group's flush inside it.
-- **Left:** `backend-rocm` with `timed_sums` on two MI50s on this base, and the same on two R9700s once landing group 5 is restacked on it.
-  Tensor groups do not run on Windows before that group; if its flush keeps the wait, every member has to wait before the first one launches, or the first part stands in the sum meanwhile.
-- **Gotchas:** members that do not time take no gate fence, and their sums keep their path; issue 2349, plain `serve` starts beside a second process on the same cards, is another fault and stays open.
 
 ### A tensor group's sum that gives up while requests are served (issue 2440, step 1 landed with land-20261225)
 

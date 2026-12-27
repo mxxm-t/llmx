@@ -341,7 +341,23 @@ An earlier form rounded the inputs to binary16 rather than as the cards do; its 
 **Scope of the default limits.** They hold a run only where its `matrix-paths` line gives exactly `f32` and `block-int16` on every device, which `tools/depth_gate.py` requires: ROCm, and Vulkan where the device prefers the integer dot.
 The CPU rounds ties to even, CUDA from sm_80 reads the BF16 indexer projections' prompts in binary16, and a Vulkan device without the integer dot takes another path, so those need arms of their own.
 The limits are measured from the unrounded canonical arm, unlike the operation-matched gate above, because the rounded orders part from each other at the near-tied cuts as far as from it.
-A chat-template input is still to be added to these limits, made as the section before this one says (The chat input of the 16k check, above), and the one the Vulkan matrix tiles' path is held on is not made that way (The Vulkan matrix tiles at 16k, below); a greedy reply as the chat input was rejected, since HF's mean NLL on its scored rows is 0.12 and 0.18 against 2.41 and 2.43 on the raw input.
+The chat-template input of these files is "not qualified" (below), so these limits hold raw inputs alone, and the one the Vulkan matrix tiles' path is held on is not made that way (The Vulkan matrix tiles at 16k, below); a greedy reply as the chat input was rejected, since HF's mean NLL on its scored rows is 0.12 and 0.18 against 2.41 and 2.43 on the raw input.
+
+**The chat input is not qualified (2026-12-27).** No 16k chat input judges either file, and nothing here is evidence that a chat input passes.
+Four were tried on Q8_0 with the released file's F32 reference, and no llmx run has scored any of them:
+
+| prompt | the reply is written by | reference's mean NLL, 512 targets | asked for | refused because |
+|---|---|---|---|---|
+| 0 | the reference | none | a reply to id 16,383 | all 8 seeds end earlier |
+| 1 | the reference | 1.0066 | 1.2044 to 4.8176 | 0.418 of the raw input's 2.4088 |
+| 2 | people | 0.7180 | 0.8615 to 3.4458 | 0.417 of the raw input's median window, 1.7229 |
+| 3 | people | 0.8312 | 0.8615 to 3.4458 | 0.482 of the same |
+
+Prompts 0 and 1 follow the section The chat input of the 16k check, above.
+Prompts 2 and 3 followed a protocol of their own, fixed before their ids existed, which changes the test's input and how its difficulty is judged and no error limit: the last thread keeps the reply people wrote, and the band is 0.5 to 2 times the median mean NLL of the raw input's 248 windows of 512 targets that start every 64.
+That band was set after prompt 1's result, which it would pass at 0.584, so prompt 1 stays refused.
+The protocol drew no further prompt after a second refusal, so the input stays "not qualified", no band moves and no limit is made from these arms; Q4_K_M was not run, since Q8_0 decides.
+The replies are easy text for the model: 7 and 6 of the 512 scored rows have a top-2 margin under 0.1 in the reference, against 41 on `raw`.
 
 **Limit on the mean over every target (default path).** A shift of the loss is judged over all 16,383 targets of an input:
 
@@ -811,7 +827,7 @@ The chat mean is a much looser check than the raw ones: HF's mean NLL over that 
 
 **The chat input is not a qualified one.** It is not made as The chat input of the 16k check (above) asks: its prompt is another one and longer than that section allows, 15,872 ids.
 HF's mean NLL over its 512 scored targets is 0.364 on Q8_0 and 0.421 on Q4_K_M against 2.409 and 2.429 on `raw`, so 0.15 and 0.17 of the raw input's, where that section asks for 0.5 to 2.
-The text is too easy to predict to judge the model on, so the chat limits and scores here are a record of this input, and a chat check of these files on a qualified input is still open.
+The text is too easy to predict to judge the model on, so the chat limits and scores here are a record of this input, and a chat check of these files on a qualified input is still open (Qwen4-35B-A3B 16k depth limits, above).
 
 **The scores.** Both files are within every limit on every input, with one build of main e0b9b4593 whose probes print each target's NLL and count the products, the Q8_0 file on two R9700s as a layer split and Q4_K_M on one.
 The files' SHA-256 are the record's, and every run gave its 16,383 NLLs and its 513 rows.

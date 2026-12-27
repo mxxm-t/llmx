@@ -491,7 +491,9 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   Both prompts were tried on the released Q8_0 file and neither qualifies.
   All 8 seeds of prompt 0 end before id 16,383, and the reference reads prompt 1's fit reply at a mean NLL of 1.0066 against 2.4088 on the raw input, 0.418 where the band asks for 0.5 to 2.
 - **Checks:** a change of a tool, its test and docs, so no runtime gate; the test runs on every hosted job that runs the suite with `--require-tools`, which install jinja2 for it; without jinja2 it is skipped, or fails under that flag and under `--gate`, as numpy's checks do.
-- **Left:** the input stays "not qualified"; what follows is decided on issue 2939.
+- **Second try (2026-12-27):** prompts 2 and 3, which end in a reply people wrote, are refused too, at 0.417 and 0.482 of the raw input's median window where 0.5 is the least ([PRECISION](PRECISION.md), Qwen4-35B-A3B 16k depth limits).
+  The protocol was fixed before their ids existed and draws no further prompt; no limit was made and llmx read neither.
+- **Left:** the input stays "not qualified"; another way needs a new protocol and the project owner's word (issue 2939).
 
 ### A sum of members that time their work keeps other threads' frees out (issue 2916, branch fix/timed-sum-fence on PR 3154)
 

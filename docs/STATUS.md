@@ -212,6 +212,7 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 - **Goal:** the four checks of the replies' share beside a held prompt go red for a fault of the scheduler alone, and not on a machine with too few free processors.
 - **Done:** `--held` counts on the planted card's own planned times, with a held step that stands until a replies' pass waits; `--held-strict` keeps the bounds on what the steps really took (`docs/TESTS.md`). No source under `src/` changes.
+  On one device the prompt beside replies slower than its layers has its first slice within 4 of their passes from its sending and is read within 7 from there, and one more for each stage the planted card stood; the bound of 20 tokens of each reply counted those stands and the 20 to 29 tokens before the sending too (issue 3369).
 - **Measured (CPU):** the eight counted cases find nothing in 20 runs with free processors and in 20 beside 12 busy loops on the runs' 4 processors.
   A replies' pass posted late fails all eight in 2 runs each way; the replies' share at a quarter and the prompt's time doubled each fail the cases `docs/TESTS.md` names, in 1 free and 2 loaded runs.
   `--held-strict` passes 4 runs with free processors, fails with a 70 ms pause before every eighth replies' pass, and beside the busy loops fails 2 of 4 runs with nothing planted.

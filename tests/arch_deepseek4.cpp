@@ -3731,6 +3731,7 @@ struct SlowHeld : Faulted<LinkedCache> {
     std::atomic<bool> meets{false};
     bool meeting = false;
     size_t met = 0, unmet = 0;          // `shorts` as the stage began, and the stages no pass came to
+    size_t stood_first = 0, stood_for = 0;   // the passes let in where the first stage, and where a later one, stood before its last layer: the prompt waits for them by this card's plan and not the scheduler's
     // While a stage stands: its time, which own_ms leaves out, the asks a waiting pass was refused at, and those refused though the prompt had had the card for as long as the last pass there.
     double stood_ms = 0;
     size_t refused = 0, kept_back = 0;
@@ -3829,6 +3830,16 @@ struct SlowHeld : Faulted<LinkedCache> {
         };
         backend::ExpertRing::run(plan, [&](bool, bool) { return wave(); }, [](uint64_t) {}, [](size_t, bool) {}, [] {}, due, pause);
     }
+    void begin_stage() {
+        if (meets.exchange(false)) meeting = true, own_ms = other_ms = longest_ms = stood_ms = 0, prompt_stages = refused = kept_back = stood_first = stood_for = 0;
+        ended = 0, since_ms = 0, met = shorts, ++prompt_stages;
+    }
+    // A prompt's stage begins at its first mixer op, so a pass let in before its first feed-forward step is one of that stage.
+    void norm_rope_partial(backend::Slice dst, backend::CSlice src, size_t rows, size_t stride, size_t head_stride, size_t heads, size_t head_dim, size_t rope_dim, backend::CSlice w, float eps,
+                           backend::CSlice cos, backend::CSlice sin, const uint32_t* pos, const backend::RopeForm& form, backend::RopeStreams streams = {}) override {
+        if (reply_ms && layers && ended == layers && rows > short_rows) begin_stage();
+        LinkedCache::norm_rope_partial(dst, src, rows, stride, head_stride, heads, head_dim, rope_dim, w, eps, cos, sin, pos, form, streams);
+    }
     void moe_step(const backend::MoeStep& m, backend::Slice h, backend::Slice y, size_t nin, size_t rows, backend::RowRuns runs, backend::Dtype dtype) override {
         const Clock::time_point begun = Clock::now();
         const bool part = m.held != backend::HeldStep::none;
@@ -3840,16 +3851,13 @@ struct SlowHeld : Faulted<LinkedCache> {
         }
         if (m.pause && lets.exchange(false) && comes(*m.pause)) m.pause->run(), ++let_in;
         if (reply_ms && (part || (!plan.waves && rows > short_rows))) {
-            if (ended == layers) {
-                if (meets.exchange(false)) meeting = true, own_ms = other_ms = longest_ms = stood_ms = 0, prompt_stages = refused = kept_back = 0;
-                ended = 0, since_ms = 0, met = shorts, ++prompt_stages;
-            }
+            if (ended == layers) begin_stage();
             if (plan.waves) run_waves(m);
             else hold(step_ms);
             const bool layer = !part || m.held == backend::HeldStep::last;
             ended += layer;
             if (owed && part && m.pause && !plan.waves && stand(*m.pause)) m.pause->run(), ++let_in;
-            if (meeting && layer && ended + 1 == layers && shorts == met) unmet += !m.pause || !comes(*m.pause);
+            if (meeting && layer && ended + 1 == layers && shorts == met) ++(!m.pause || !comes(*m.pause) ? unmet : prompt_stages == 1 ? stood_first : stood_for);
         } else if (reply_ms) {
             const double took = charge(reply_ms);
             ++shorts, since_ms += took, since_pass_ms = 0, pass_ms.push_back(took);
@@ -5250,7 +5258,7 @@ void joiner_beside_held(const std::string& path) {
     if (held_case(6)) for (const auto& [stages, prompt] : {std::pair<size_t, size_t>{2, 720}, {2, 208}, {1, 720}}) {
         const std::string what = "a prompt of " + std::to_string(prompt) + " rows beside replies slower than its layers over " + std::to_string(stages) + (stages > 1 ? " devices" : " device");
         const size_t in_flight = stages > 1 ? 9 : 0, running = stages > 1 ? 7 : 4;   // 0: what a server of one device keeps
-        const size_t each = 28, soon = 20;   // a reply's, and those of each by which the prompt is read; the rest show the passes after it
+        const size_t each = 28, soon = 10;   // a reply's tokens, and those of each from the prompt's sending by which it is read over two devices; the rest show the passes after it
         const Req late{prompt_of(3, prompt, V), 2};
         std::vector<Req> asks;
         for (uint32_t i = 0; i < running; ++i) asks.push_back({prompt_of(5 + i, 5, V), each});
@@ -5271,8 +5279,10 @@ void joiner_beside_held(const std::string& path) {
         infer::PlacedModel placed = placed_as();
         const auto on_heap = std::make_unique<server::Scheduler>(*placed.model, tok, 8, 64, in_flight, false, 0, nullptr, 0, false);
         server::Scheduler& sched = *on_heap;
-        // The scheduler's thread's, read once it has ended: the replies' passes retired until the prompt was read and after it.
-        size_t until = 0, after = 0, beside_passes = 0, beside_tokens = 0;   // the last two from its first slice on
+        // The scheduler's thread's, read once it has ended: the replies' tokens before the prompt was sent, which follow from how many of them the first pass found, then until it was read and after it.
+        std::atomic<bool> asked{false};
+        size_t before = 0, until = 0, after = 0;
+        size_t first_passes = 0, beside_passes = 0, beside_tokens = 0;   // the replies' passes from its sending until its first slice, and theirs and their tokens from there until it was read
         SlowHeld::Log log;
         for (const auto& d : cards) d->log = &log;
         SlowHeld::Clock::time_point read_at{};
@@ -5284,8 +5294,9 @@ void joiner_beside_held(const std::string& path) {
                 begun_read = begun_read || t.requests[e]->prompt_tokens() == prompt;
             }
             if (begun_read && !whole && tokens) ++beside_passes, beside_tokens += tokens;
+            else if (asked && !begun_read && tokens) ++first_passes;
             for (size_t e = 0; e < t.requests.size(); ++e) {
-                if (t.requests[e]->prompt_tokens() != prompt) ++(whole ? after : until);
+                if (t.requests[e]->prompt_tokens() != prompt) ++(whole ? after : asked ? until : before);
                 else if (!whole && t.from[e] + t.rows[e] >= prompt) whole = true, read_at = SlowHeld::Clock::now();
             }
         };
@@ -5302,6 +5313,7 @@ void joiner_beside_held(const std::string& path) {
             }
             for (const auto& d : cards) d->meets = true;
             const auto begun = std::chrono::steady_clock::now();
+            asked = true;
             read = collect(*sched.submit(late.prompt, params(late)));
             std::cout << "arch-deepseek4: " << what << ": read in " << std::chrono::duration<double>(std::chrono::steady_clock::now() - begun).count() << " s against " << alone_s << " alone\n";
             for (size_t i = 0; i < asks.size(); ++i) {
@@ -5317,8 +5329,13 @@ void joiner_beside_held(const std::string& path) {
         runner.join();
         same(want[0], read, what);
         for (size_t i = 0; i < asks.size(); ++i) same(want[1 + i], got[i], what + ", reply " + std::to_string(i));
-        std::cout << "arch-deepseek4: " << what << ": " << until << " replies' tokens until it was read and " << after << " after\n";
-        if (until > soon * running) failed += "\n  " + what + ": it was read after " + std::to_string(until) + " of the replies' " + std::to_string(until + after) + " tokens";
+        std::cout << "arch-deepseek4: " << what << ": " << before << " replies' tokens before it was sent, " << until << " until it was read and " << after << " after\n";
+        if (stages > 1 && until > soon * running) failed += "\n  " + what + ": it was read " + std::to_string(until) + " of the replies' tokens after it was sent, over " + std::to_string(soon * running);
+        // The plan of one card and its 4 stages (docs/TESTS.md): 4 passes until the first slice, 7 from there, and one more for each stage that stood.
+        const size_t to_first = 4 + cards[0]->stood_first, to_read = 7 + std::min<size_t>(cards[0]->stood_for, 3);
+        std::cout << "arch-deepseek4: " << what << ": " << first_passes << " replies' passes from its sending until its first slice with " << cards[0]->stood_first << " stood for, and " << beside_passes << " from there until it was read with " << cards[0]->stood_for << " stood for\n";
+        if (stages == 1 && first_passes > to_first) failed += "\n  " + what + ": its first slice came " + std::to_string(first_passes) + " of the replies' passes after it was sent, over " + std::to_string(to_first);
+        if (stages == 1 && beside_passes > to_read) failed += "\n  " + what + ": it was read " + std::to_string(beside_passes) + " of the replies' passes after its first slice, over " + std::to_string(to_read);
         // A pass costs these cards the same whatever its rows, so the replies share one beside the prompt, however few columns a decode kernel reads a weight for.
         std::cout << "arch-deepseek4: " << what << ": " << beside_tokens << " replies' tokens in " << beside_passes << " passes between its slices\n";
         if (stages > 1 && beside_tokens < 2 * beside_passes) failed += "\n  " + what + ": the replies went in " + std::to_string(beside_passes) + " passes of " + std::to_string(beside_tokens) + " tokens between its slices";

@@ -4159,6 +4159,153 @@ void cold_start(const gguf::GGUFModel& weights, uint32_t vocab) {
     }
 }
 
+// A split's stage whose passes last what they are priced at while `on`, {a replies' pass, 16 rows} over its `layers`, so how many replies' passes meet a chunk is the plan's doing and not the machine's (docs/TESTS.md).
+// The processor holds its thread for a submission's time, and a card retires it that much after the one before.
+struct Lasting : NoCpu {
+    using When = std::chrono::steady_clock::time_point;
+    const bool card;
+    const std::pair<double, double> price;
+    const size_t layers, embd;
+    std::atomic<bool> on{false};
+    std::mutex m;
+    double due = 0;                        // under m, the time of the layers computed since the last submission
+    When free{};                           // under m, when a card has done all it was given
+    std::map<backend::Ticket, When> ends;  // under m, a card's submissions
+    Lasting(Submitters* s, bool card, std::pair<double, double> price, size_t layers, size_t embd) : NoCpu(s), card(card), price(price), layers(layers), embd(embd) {}
+    bool is_cpu() const override { return !card || NoCpu::is_cpu(); }
+    // A layer norms its rows twice at the model's width, a replies' pass a row each and a chunk at least a piece's.
+    void rms_norm_rows(backend::Slice dst, backend::CSlice src, backend::CSlice w, size_t rows, size_t n, size_t stride, float eps, backend::RowRuns runs = {}) override {
+        if (on && n == embd) {
+            std::lock_guard<std::mutex> lk(m);
+            due += (rows >= server::kPieceStep ? price.second * (double)rows / (double)server::kPieceStep : price.first) / (2.0 * (double)layers);
+        }
+        NoCpu::rms_norm_rows(dst, src, w, rows, n, stride, eps, runs);
+    }
+    backend::Ticket submit() override {
+        const backend::Ticket t = NoCpu::submit();
+        std::chrono::duration<double, std::milli> lasts{0};
+        {
+            std::lock_guard<std::mutex> lk(m);
+            lasts = decltype(lasts)(std::exchange(due, 0.0));
+            if (card && lasts.count() > 0) ends[t] = free = std::max(free, std::chrono::steady_clock::now()) + std::chrono::duration_cast<When::duration>(lasts);
+        }
+        if (!card && lasts.count() > 0) std::this_thread::sleep_for(lasts);
+        return t;
+    }
+    When end_of(backend::Ticket t) {
+        std::lock_guard<std::mutex> lk(m);
+        const auto after = ends.upper_bound(t);
+        return after == ends.begin() ? When{} : std::prev(after)->second;
+    }
+    bool done(backend::Ticket t) noexcept override { return std::chrono::steady_clock::now() >= end_of(t) && NoCpu::done(t); }
+    void wait(backend::Ticket t) noexcept override {
+        std::this_thread::sleep_until(end_of(t));
+        NoCpu::wait(t);
+    }
+};
+
+// Replies beside a question on a layer split of two cards, up to and past the question's last chunk (docs/TESTS.md).
+// The order of passes alone is judged: from the last chunk's forming on the replies have a pass in flight, and one is formed anew beside the last two chunks.
+void last_chunk(const gguf::GGUFModel& weights, const Shape& shape, size_t replies) {
+    const bpe::Tokenizer tok(weights);
+    const uint32_t vocab = (uint32_t)shape.vocab;
+    const size_t pool = 64 * kBlock, stages = 2;
+    const std::pair<double, double> price{10, 100};
+    Submitters seen;
+    std::vector<std::shared_ptr<Lasting>> cards;
+    const Make split = on(weights, [&] {
+        cards.clear();
+        for (size_t s = 0; s < stages; ++s) cards.push_back(std::make_shared<Lasting>(&seen, true, price, (size_t)shape.layers / stages, (size_t)shape.embd));
+        return std::vector<backend::BackendPtr>(cards.begin(), cards.end());
+    });
+    std::vector<Req> asked;
+    for (size_t i = 0; i < replies; ++i) asked.push_back({prompt_of(40 + (uint32_t)i, server::kPieceStep, vocab), 250});
+    const Req question{prompt_of(50, 20 * server::kPieceStep, vocab), 4};
+    const std::vector<Reply> own = alone(split, tok, pool, asked), own_question = alone(split, tok, pool, {question});
+    const std::string where = std::to_string(replies) + " replies beside a question's last chunks over two cards";
+    // On a loaded machine a chunk may end before the replies' pass ahead of it does, which leaves nothing to see; the case then runs again.
+    bool beside = false;
+    for (size_t attempt = 0; attempt < 3 && !beside; ++attempt) {
+        auto model = split(pool, 256);
+        server::Scheduler sched(*model, tok, kSeqs, 64, stages + 1);
+        sched.stage_ms = [price](size_t, const server::PassWork& w) {
+            size_t rows = 0;
+            for (const auto& c : w.chunks) rows += c.rows;
+            return (w.decode_rows ? price.first : 0.0) + price.second * (double)rows / (double)server::kPieceStep;
+        };
+        std::shared_ptr<server::Request> late;
+        std::atomic<bool> sent{false};
+        std::map<const server::Request*, size_t> steps;
+        size_t retired = 0, read = 0;
+        // Each round's passes in flight once the question is sent.
+        std::vector<std::vector<server::Flight>> rounds;
+        sched.on_flights = [&](const std::vector<server::Flight>& flights) {
+            if (sent.load()) rounds.push_back(flights);
+        };
+        sched.on_retire = [&](const server::Scheduler::Retired& t) {
+            for (size_t e = 0; e < t.requests.size(); ++e) {
+                if (late && t.requests[e] == late.get()) read += t.from[e] < question.prompt.size() ? t.rows[e] : 0;
+                else ++steps[t.requests[e]];
+            }
+            await_prices(sched, ++retired);
+            if (read >= question.prompt.size())
+                for (const auto& c : cards) c->on = false;
+            const bool warm = steps.size() == replies && std::all_of(steps.begin(), steps.end(), [](const auto& s) { return s.second >= 4; });
+            if (warm && !sent.load()) {
+                for (const auto& c : cards) c->on = true;
+                late = sched.submit(question.prompt, params_of(question));
+                sent.store(true);
+            }
+        };
+        std::vector<std::shared_ptr<server::Request>> running;
+        for (const Req& r : asked) running.push_back(sched.submit(r.prompt, params_of(r)));
+        Running runner(sched);
+        std::vector<Reply> got;
+        Reply got_late;
+        try {
+            for (const auto& r : running) got.push_back(drain(*r));
+            while (!sent.load()) std::this_thread::yield();
+            got_late = drain(*late);
+        } catch (...) {
+            sched.stop();
+            runner.join();
+            throw;
+        }
+        sched.stop();
+        runner.join();
+        for (size_t i = 0; i < replies; ++i) same(own[i], got[i], where + ", reply " + std::to_string(i));
+        same(own_question[0], got_late, where + ", the question");
+        // The question's chunks are the passes without replies, the last one formed the newest of them.
+        uint64_t last = 0, before = 0;
+        for (const auto& flights : rounds)
+            for (const server::Flight& f : flights)
+                if (f.live && !f.replies && f.formed > last) before = std::exchange(last, f.formed);
+        const auto live = [](const std::vector<server::Flight>& flights, uint64_t pass) { return std::any_of(flights.begin(), flights.end(), [&](const server::Flight& f) { return f.live && f.formed == pass; }); };
+        // Past the last chunk's forming a round keeps a pass more than the chunks in flight (`passes_in_flight`), so a replies' pass that retires has the next formed in its round.
+        size_t both = 0, without = 0, behind = 0, since = rounds.size();
+        uint64_t newest = last;
+        for (size_t i = 0; i < rounds.size(); ++i) {
+            const auto& flights = rounds[i];
+            if (!live(flights, last)) continue;
+            both += live(flights, before);
+            without += std::none_of(flights.begin(), flights.end(), [](const server::Flight& f) { return f.live && f.replies; });
+            for (const server::Flight& f : flights) {
+                if (!f.live || !f.replies || f.formed <= newest) continue;
+                newest = f.formed;
+                ++behind;
+                // One formed in the last chunk's own round had its place from the overlap before it.
+                beside |= since < i && live(flights, before);
+            }
+            since = std::min(since, i);
+        }
+        std::cout << "  " << where << ": " << behind << " of their passes formed while the last chunk was in flight, " << (beside ? "one at least" : "none") << " beside both chunks, and none was in flight in " << without << " rounds\n";
+        require(both > 0, where + ": the last two chunks were never in flight together");
+        require(without == 0, where + ": the replies had no pass in flight in " + std::to_string(without) + " rounds with the last chunk in flight");
+    }
+    require(beside, where + ": the replies had no pass until the chunk before the last had left the last stage");
+    ++checks;
+}
+
 // A layer split of a card and the processor, whose stage takes a chunk whole (docs/SERVER.md, The service rule): one reply beside a question no slice of which fits its gap, at the prices of `card` and `host`, {a replies' pass, 16 rows}.
 // The reply's steps keep the gap on average, the longer of the objective's and twice its lap, by passes alone after each chunk, and the question is read to its end beside it.
 void processor_stage(const gguf::GGUFModel& weights, uint32_t vocab, std::pair<double, double> card, std::pair<double, double> host) {
@@ -5009,6 +5156,8 @@ int main() {
         const Shape deep{32, 64, 128, 4, 2, 16, 64};
         begins("processor_stage");
         processor_stage(served(deep), (uint32_t)deep.vocab, {20, 40}, {20, 300});
+        begins("last_chunk");
+        for (const size_t replies : {1, 4}) last_chunk(served(deep), deep, replies);
         begins("prompt_beside_replies");
         prompt_beside_replies(served(kSplit), (uint32_t)kSplit.vocab);
         begins("failed_chunk");

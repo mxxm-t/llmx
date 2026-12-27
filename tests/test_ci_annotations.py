@@ -72,6 +72,40 @@ class CTestAnnotationsTests(unittest.TestCase):
             lines = ci_annotations.diagnostics(self.directory)
         self.assertIn("CTestCostData.txt truncated after 10 bytes", lines[0])
 
+    def test_a_test_near_its_time_limit_is_a_warning(self):
+        build = self.directory.parent.parent
+        (build / "CTestTestfile.cmake").write_text(
+            'add_test([=[near]=] "near")\nset_tests_properties([=[near]=] PROPERTIES  LABELS "x" TIMEOUT "60" _BACKTRACE_TRIPLES "a")\n'
+            'set_tests_properties(over PROPERTIES  TIMEOUT "100")\nset_tests_properties(under PROPERTIES  TIMEOUT "60")\n'
+            'set_tests_properties(unlimited PROPERTIES  LABELS "x")\n', encoding="utf-8")
+        (self.directory / "CTestCostData.txt").write_text(
+            "under 1 41.9\nnear 1 42\nover 1 99.6\nunlimited 1 5000\n---\nnear\n", encoding="utf-8")
+        with contextlib.redirect_stdout(output := io.StringIO()):
+            ci_annotations.main([str(build), "--outcome", "success"])
+        self.assertEqual(output.getvalue(), "::warning title=CTest near its time limit (2)::over 100 of 100 s, near 42 of 60 s\n")
+        (self.directory / "CTestCostData.txt").write_text("under 1 41.9\n", encoding="utf-8")
+        self.assertEqual(ci_annotations.near_limits(build), [])
+
+    def test_visual_studio_limits_are_read(self):
+        """The lines of a Visual Studio build's file, its paths shortened: one indented block for each configuration."""
+        build = self.directory.parent.parent
+        (build / "CTestTestfile.cmake").write_text(
+            'if(CTEST_CONFIGURATION_TYPE MATCHES "^([Dd][Ee][Bb][Uu][Gg])$")\n'
+            '  add_test(hub-manifest "D:/a/llmx/build/Debug/llmx-hub-manifest-test.exe")\n'
+            '  set_tests_properties(hub-manifest PROPERTIES  TIMEOUT "30" _BACKTRACE_TRIPLES "D:/a/llmx/CMakeLists.txt;196;add_test;D:/a/llmx/CMakeLists.txt;0;")\n'
+            'elseif(CTEST_CONFIGURATION_TYPE MATCHES "^([Rr][Ee][Ll][Ee][Aa][Ss][Ee])$")\n'
+            '  add_test(hub-manifest "D:/a/llmx/build/Release/llmx-hub-manifest-test.exe")\n'
+            '  set_tests_properties(hub-manifest PROPERTIES  TIMEOUT "30" _BACKTRACE_TRIPLES "D:/a/llmx/CMakeLists.txt;196;add_test;D:/a/llmx/CMakeLists.txt;0;")\n'
+            'else()\n  add_test(hub-manifest NOT_AVAILABLE)\nendif()\n', encoding="utf-8")
+        (self.directory / "CTestCostData.txt").write_text("hub-manifest 1 25\n", encoding="utf-8")
+        self.assertEqual(ci_annotations.near_limits(build), ["::warning title=CTest near its time limit (1)::hub-manifest 25 of 30 s"])
+
+    def test_a_build_without_readable_limits_is_a_notice(self):
+        build = self.directory.parent.parent
+        self.assertEqual(ci_annotations.near_limits(build), [])
+        (self.directory / "CTestCostData.txt").write_text("hub-manifest 1 25\n", encoding="utf-8")
+        self.assertEqual(ci_annotations.near_limits(build), ["::notice title=CTest time limits::no time limit was read from CTestTestfile.cmake"])
+
     def test_missing_last_test_log_and_escaping_are_diagnostic(self):
         (self.directory / "LastTestsFailed.log").write_text("1:bad:test,name\n", encoding="utf-8")
         lines = ci_annotations.failure_diagnostics(self.directory)

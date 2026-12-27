@@ -6,6 +6,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <functional>
 #include <limits>
@@ -342,6 +343,69 @@ void encode_fails(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, Bad
     same(alone, got, what + ": the request beside it");
     const size_t asks = bad == Bad::size || bad == Bad::rows;
     require(asked == asks, what + ": its rows were asked for " + std::to_string(asked.load()) + " times, against " + std::to_string(asks));
+}
+
+// An image the model refuses as its request is admitted, beside a reply under way and after a kept turn: its request alone ends with the error.
+// The reply goes on to its text alone, and the kept turn's follow-up still reuses its rows and gives its reply alone.
+void refused_beside(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok) {
+    const std::string what = "an image refused beside a reply";
+    const Make make = on(weights, [] { return cpus(1); }, 4, 4);
+    const Req kept = with_image(5, 100, 6, 5, 170, 1, 40), after = follow(make, tok, kept, 6), beside = with_image(5, 40, 4, 4, 20, 9, 60);
+    Req bad = with_image(2, 3, 3, 3, 6, 14, 16);
+    bad.images[0].grid_w = 4;   // its rows do not fill its grid, which the submit does not check
+    std::vector<Reply> alone;
+    for (const Req& r : {beside, after}) {
+        auto fresh = make(2048, 0);
+        alone.push_back(serve(*fresh, tok, 3, {{r}})[0]);
+    }
+    auto model = make(2048, 0);
+    server::Scheduler sched(*model, tok, 3, 64);
+    const auto submit = [&](const Req& r) {
+        return sched.submit(r.prompt, params_of(r), std::numeric_limits<size_t>::max(), 0, server::Request::Clock::now(), {}, images_of(r));
+    };
+    std::atomic<bool> replying{false}, sent{false}, went_on{false}, over{false};
+    size_t passes = 0;
+    std::shared_ptr<server::Request> h;
+    sched.on_retire = [&](const server::Scheduler::Retired&) {
+        if (sent) went_on = went_on || !h->finish().empty();
+        else if (replying && ++passes == 8) h = submit(bad), sent = true;
+    };
+    std::string left;
+    std::thread runner([&] {
+        try {
+            sched.run();
+        } catch (const std::exception& e) {
+            left = e.what();
+        }
+        over = true;
+    });
+    Reply got, next;
+    std::shared_ptr<server::Request> b, f;
+    try {
+        drain(*submit(kept));
+        replying = true;
+        b = submit(beside);
+        within_a_minute([&] { return over || (sent && !h->finish().empty()); }, what + ": its request never ended");
+        if (over) {
+            // A scheduler whose loop left by a throw holds requests nobody ends, so nothing here waits for them.
+            std::fprintf(stderr, "image-cache: FAIL %s: the scheduler's loop ended (%s), and with it the server\n", what.c_str(), left.c_str());
+            std::_Exit(1);
+        }
+        got = drain(*b);
+        f = submit(after);
+        next = drain(*f);
+    } catch (...) {
+        sched.stop();
+        runner.join();
+        throw;
+    }
+    sched.stop();
+    runner.join();
+    require(h->finish() == "error" && h->error().find("do not fill its grid") != std::string::npos, what + ": its request ended with " + h->finish() + " " + h->error());
+    require(went_on, what + ": no pass of the reply came after the refusal");
+    same(alone[0], got, what + ": the reply");
+    require(f->reused() == 2 * kBlock, what + ": the kept turn's follow-up reused " + std::to_string(f->reused()) + " tokens, against " + std::to_string(2 * kBlock));
+    same(alone[1], next, what + ": the kept turn's follow-up");
 }
 
 // A follow-up whose restore fails on a stage's thread and a prompt with an image in one pass: the pass is abandoned, and the prompt that goes on is read again with its image (Scheduler::leave_flight).
@@ -1131,6 +1195,7 @@ int main() {
         shared_pass_lost(weights, tok, ", on a model that keeps a state");
         shared_pass_lost(dense, bpe::Tokenizer(dense), "");
         for (const Bad bad : {Bad::begin, Bad::piece, Bad::size, Bad::rows}) encode_fails(weights, tok, bad);
+        refused_beside(weights, tok);
         checkpoint_lost(weights, tok);
         job_recalled(weights, tok, ", on a model that keeps a state", true);
         job_recalled(dense, bpe::Tokenizer(dense), "", false);

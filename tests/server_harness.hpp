@@ -336,7 +336,9 @@ struct Joined {
 struct Running {
     server::Scheduler& sched;
     Joined thread;
-    explicit Running(server::Scheduler& s) : sched(s), thread([&s] { s.run(); }) {}
+    explicit Running(server::Scheduler& s) : Running(s, [&s] { s.run(); }) {}
+    // `body` runs the scheduler, with what the check does around it on that thread.
+    Running(server::Scheduler& s, std::function<void()> body) : sched(s), thread(std::move(body)) {}
     ~Running() {
         if (thread.thread.joinable()) sched.stop();
     }

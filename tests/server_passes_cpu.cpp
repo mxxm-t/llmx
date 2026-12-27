@@ -4,7 +4,10 @@
 #include <chrono>
 #include <atomic>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
+#include <new>
+#include <optional>
 #include <iterator>
 #include <limits>
 #include <iostream>
@@ -18,6 +21,29 @@
 #include "server/api.hpp"
 #include "stepped_cache.hpp"
 #include "inference/generate.hpp"
+
+// Fails the calling thread's Nth allocation after arming, once (round_without_memory).
+static thread_local size_t fail_allocation = 0;
+static thread_local bool allocation_failed = false;   // whether it did since the arming
+
+void* operator new(std::size_t n) {
+    if (fail_allocation && --fail_allocation == 0) {
+        allocation_failed = true;
+        throw std::bad_alloc();
+    }
+    if (void* p = std::malloc(n ? n : 1)) return p;
+    throw std::bad_alloc();
+}
+#if defined(__GNUC__) && !defined(__clang__)
+// GCC takes the free below for a mismatch with operator new, though the replaced new above allocates with malloc.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wmismatched-new-delete"
+#endif
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete(void* p, std::size_t) noexcept { std::free(p); }
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
 
 namespace {
 
@@ -2321,6 +2347,114 @@ std::unique_ptr<infer::Model> twice_faulted(const gguf::GGUFModel& weights, cons
     return std::move(infer::place_model(infer::gguf_weights(weights), {device}, request, options).model);
 }
 
+// A backend that is no CPU, so a lone chain's ids are read on the device by its verify (Model::draft_round), which it counts.
+struct DraftRounds : backend::CpuBackend {
+    size_t verifies = 0;
+    DraftRounds() { set_threads(1); }
+    bool is_cpu() const override { return false; }
+    size_t decode_columns() const override { return 16; }
+    void embed_ids(backend::Slice dst, backend::WeightView weight, size_t nin, size_t nrows, backend::CSlice ids, size_t count) override {
+        verifies += count > 1;
+        CpuBackend::embed_ids(dst, weight, nin, nrows, ids, count);
+    }
+};
+
+// What the round does whose allocations fail in turn: admits a queued request, forms a pass fed by the one in flight, or records a verify behind its draft chain.
+enum class Short { admission, fed, draft };
+
+// Host memory that runs out in a round: that request ends, by itself or with the error, and the server serves the next one.
+// Each allocation of the scheduler's thread from the round's start fails in turn, until a round ends before the one named; a loop that ends is a failed check.
+void round_without_memory(const gguf::GGUFModel& weights, uint32_t vocab, Short kind) {
+    const bpe::Tokenizer tok(weights);
+    const size_t pool = 32 * kBlock;
+    const bool fed = kind == Short::fed, draft = kind == Short::draft;
+    const std::string round = fed ? "a round with a fed pass" : draft ? "a draft round" : "a round";
+    // The prompt that drafts is one pass, so its first reply token and the first draft round come in the round that retires it.
+    const std::vector<Req> reqs{{prompt_of(3, draft ? 12 : 40, vocab), draft ? 12 : 6}, {prompt_of(5, draft ? 10 : 30, vocab), 6}};
+    const Make one = on(weights, [] { return cpus(1); });
+    const auto params = [&](const Req& r) { return kind == Short::admission ? params_of(r) : plain_params_of(r); };
+    std::vector<Reply> ref;
+    for (const Req& r : reqs) {
+        auto model = one(pool, kUbatch);
+        server::Scheduler sched(*model, tok, kSeqs, 64, 1);
+        const auto lone = sched.submit(r.prompt, params(r));
+        Running runner(sched);
+        ref.push_back(drain(*lone));
+    }
+    const auto as_alone = [&](const Reply& want, const Reply& got, const std::string& what) {
+        if (kind == Short::admission) return same(want, got, what);
+        require(ids_of(want) == ids_of(got), what + " has other ids than alone");
+    };
+    size_t fired = 0, ended = 0;
+    for (size_t nth = 1; fired + 1 == nth; ++nth) {
+        require(nth <= 4000, round + " without memory: 4000 allocations met and no end");
+        const std::string what = "allocation " + std::to_string(nth) + " of " + round + " failing: ";
+        const auto device = std::make_shared<DraftRounds>();
+        auto model = fed     ? twice_faulted(weights, std::make_shared<TwiceFaulted>())
+                     : draft ? on(weights, [&] { return std::vector<backend::BackendPtr>{device}; }, 4, 0, 2, 8, true)(pool, kUbatch)
+                             : one(pool, kUbatch);
+        std::optional<infer::spec::Embedded> proposer;
+        if (draft) proposer.emplace(*model);
+        server::Scheduler sched(*model, tok, draft ? 2 : kSeqs, 64, kind == Short::admission ? 1 : 0, false, 0, draft ? &*proposer : nullptr, draft ? 3 : 0, !draft);
+        std::atomic<bool> over{false};
+        // The scheduler thread's own, read here once it has ended; the armed round ends where the next one begins, and later ones say nothing about it.
+        enum class Armed { not_yet, now, past } armed = Armed::not_yet;
+        bool met = false;
+        size_t verifies = 0;
+        sched.on_flights = [&](const std::vector<server::Flight>& flights) {
+            if (armed == Armed::past) return;
+            if (armed == Armed::now) {
+                fail_allocation = 0;
+                met = allocation_failed;
+                verifies = device->verifies - verifies;
+                armed = Armed::past;
+                return;
+            }
+            if (kind != Short::admission && std::none_of(flights.begin(), flights.end(), [&](const server::Flight& f) { return f.live && (draft || f.fed); })) return;
+            armed = Armed::now;
+            verifies = device->verifies;
+            allocation_failed = false;
+            fail_allocation = nth;
+        };
+        const auto hit = sched.submit(reqs[0].prompt, params(reqs[0]));
+        std::string left;
+        Running runner(sched, [&] {
+            try {
+                sched.run();
+            } catch (const std::exception& e) {
+                left = e.what();
+            }
+            fail_allocation = 0;
+            over = true;
+        });
+        within_a_minute([&] { return over || !hit->finish().empty(); }, what + "its request never ended");
+        if (over) {
+            // A scheduler whose loop left by a throw holds a request nobody ends, so nothing here waits for it.
+            std::cerr << "server-passes-cpu: " << what << "the scheduler's loop ended (" << left << "), and with it the server\n";
+            std::_Exit(1);
+        }
+        const auto next = sched.submit(reqs[1].prompt, params(reqs[1]));
+        const Reply got = collect(*next, true);
+        require(next->finish() == "length" || next->finish() == "stop", what + "the request after it ended with " + next->finish() + " " + next->error());
+        sched.stop();
+        runner.join();
+        as_alone(ref[1], got, what + "the request after it");
+        if (hit->finish() == "error") {
+            require(!hit->error().empty(), what + "its request ended with no error said");
+            ++ended;
+        } else {
+            as_alone(ref[0], drain(*hit), what + "its request");
+        }
+        require(armed == Armed::past, what + "no such round ran to its end");
+        // The round nothing failed in is what the ones before it were cut from.
+        require(met || !draft || verifies == 1, what + std::to_string(verifies) + " verifies were recorded behind their chains in the whole round");
+        fired += met;
+        ++checks;
+    }
+    require(fired > 0 && ended > 0, "no allocation of " + round + " failed (" + std::to_string(fired) + " met, " + std::to_string(ended) + " requests ended)");
+    std::printf("%s without memory: %zu allocations met, %zu requests ended with the error\n", round.c_str(), fired, ended);
+}
+
 // A reply alone on a device, whose passes are fed one behind another: a second fault comes in the third pass begun after the first, past the two rows at most that the first lost, so it is no fault of the rows read again and the reply goes on.
 void ring_fault_lone(const gguf::GGUFModel& weights, uint32_t vocab) {
     const bpe::Tokenizer tok(weights);
@@ -4044,6 +4178,10 @@ int main() {
             faults += std::string(faults.empty() ? "" : "\n") + "ring_fault_again, hybrid: " + e.what();
         }
         require(faults.empty(), faults);
+        begins("round_without_memory");
+        round_without_memory(served(kSplit), (uint32_t)kSplit.vocab, Short::admission);
+        round_without_memory(served(kSplit), (uint32_t)kSplit.vocab, Short::fed);
+        round_without_memory(served_hybrid(kHybrid, true), (uint32_t)kHybrid.vocab, Short::draft);
         begins("timed_cpu");
         timed_cpu(served(kSplit), (uint32_t)kSplit.vocab);
         begins("recorded_stages");

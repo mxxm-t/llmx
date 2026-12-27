@@ -24,7 +24,7 @@ uint rank(bool v, out uint total) {
     total = all;
     return before + subgroupBallotExclusiveBitCount(bal);
 }
-bool less(uint ah, uint al, uint as, uint bh, uint bl, uint bs) { return ah < bh || (ah == bh && (al < bl || (al == bl && as < bs))); }
+#include "least_key.glsl"
 // The slots a lane keeps keys for: a view of at most 64 times this is scanned once a wave, since a take changes only its own slot's key.
 const uint kHeld = 4u;
 // Slot u's key (class in kh, age in kl), class 0 when free; false for a slot whose expert the step still needs.
@@ -43,22 +43,6 @@ bool slot_key(uint u, out uint kh, out uint kl) {
     kh = p.leaves != 0u ? 1u + (f >> kAdds) : (f & kPicked) == 0u ? 1u : (f & kPulled) != 0u ? 2u : 3u;
     kl = state[p.age + u];
     return true;
-}
-// The least (kh, kl, s) of the workgroup's lanes, in lane 0's words.
-void first(uint kh, uint kl, uint s) {
-    const uint t = gl_LocalInvocationID.x;
-    best_hi[t] = kh;
-    best_lo[t] = kl;
-    best_slot[t] = s;
-    barrier();
-    for (uint w = 32u; w > 0u; w >>= 1u) {
-        if (t < w && less(best_hi[t + w], best_lo[t + w], best_slot[t + w], best_hi[t], best_lo[t], best_slot[t])) {
-            best_hi[t] = best_hi[t + w];
-            best_lo[t] = best_lo[t + w];
-            best_slot[t] = best_slot[t + w];
-        }
-        barrier();
-    }
 }
 void main() {
     const uint t = gl_LocalInvocationID.x, h = p.half_at;

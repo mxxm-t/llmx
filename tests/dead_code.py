@@ -1592,7 +1592,10 @@ def linked_findings(texts, build):
         sig = parse_signature(sym)
         if not sig:
             continue
-        parts, params, _ = sig
+        parts, params, after = sig
+        # The class is local to a member function whose qualifiers stand between its parameters and the class; a name among the parameters does not count.
+        if re.match(r"(?:const|volatile|&&?|\s)*::", after):
+            continue
         if len(parts) > 1 and parts[0] not in namespaces or parts[-1] in skip:
             continue
         where = kept.get(strip_templates(sym), set())

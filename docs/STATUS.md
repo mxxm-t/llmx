@@ -261,6 +261,9 @@ Measured without a card: under ThreadSanitizer the base shows 50 reports and 2 f
 - **Measured (CPU):** the eight counted cases find nothing in 20 runs with free processors and in 20 beside 12 busy loops on the runs' 4 processors.
   A replies' pass posted late fails all eight in 2 runs each way; the replies' share at a quarter and the prompt's time doubled each fail the cases `docs/TESTS.md` names, in 1 free and 2 loaded runs.
   `--held-strict` passes 4 runs with free processors, fails with a 70 ms pause before every eighth replies' pass, and beside the busy loops fails 2 of 4 runs with nothing planted.
+  A long prompt's slices alone over devices of unequal speed are judged by order too (issue 3464): the slow card stands in a slice's last step until the first has begun its last step of the next, and `--held-strict` keeps the count of steps left. That count went red on the hosted Intel Mac in 2 of the 6 finished runs from 173e21b4e3 to 5d58af305c with no fault planted.
+  In 5 prompts each over 2 and 4 devices the order holds free, twice beside 12 busy loops on 4 processors and on 1 processor beside 2, and a slice formed only once the slow device has run the one before fails every prompt in all three.
+  A slice formed 700 ms late passes `--held` and fails `--held-strict` in 1 of 5 prompts over 2 devices and 5 of 5 over 4; with nothing planted 21 and 10 steps are left there. The Mac's 6 steps left did not come up in 88 prompts of the old count, free or loaded, so what delays it there is not known.
 - **Left:** the pass that reads the short prompt in the slow-device case is outside the count until issue 3243 is repaired; the change that lands second takes out `to_come < all` in the test and the sentence in `docs/TESTS.md` that excepts it.
 - **Gotchas:** a pass late by time alone shows only in `--held-strict`, so each landing that touches the scheduler runs it with free processors or at a high CPU weight.
 

@@ -3748,6 +3748,12 @@ struct SlowHeld : Faulted<LinkedCache> {
     bool is_cpu() const override { return host; }
     Log* log = nullptr;
     const SlowHeld* beside = nullptr;   // the card whose held steps are read as this one's last begins
+    // Where given, this card stands in the last step of every held slice of a prompt of `prompt_rows` but its last until `ahead` has begun its own last step of the next one, so the order is judged and not the time.
+    const SlowHeld* ahead = nullptr;
+    size_t prompt_rows = 0, rows_come = 0;                     // the prompt's rows, and those of them the slices here so far have
+    size_t slice_layers = 0, slice_ended = 0;                  // the held layers this card has of a slice, and those whose last step it began
+    std::atomic<size_t> last_steps{0};                         // the slices whose last step here has begun
+    size_t met_ahead = 0, waited_ahead = 0;                    // the stands that saw it, and those that ended after 20 s without
     std::atomic<size_t> held_steps{0}, chunk_steps{0}, beside_steps{0}, let_in{0};
     std::atomic<bool> lets{false};      // the next held step stands between two waves until a pass waits, and lets it in there
     // Where reply_ms is given, a step holds the card for its planned time, or under `strict` as long as it sleeps, reply_ms for a short one, and busy_ms times it by that.
@@ -3815,6 +3821,16 @@ struct SlowHeld : Faulted<LinkedCache> {
             core::nap(std::chrono::microseconds(500));
         }
     }
+    // One stand without the next slice says enough, so the ones after it do not stand.
+    void stand_for_next(size_t slice) {
+        if (!ahead || rows_come >= prompt_rows || waited_ahead) return;
+        const Clock::time_point begun = Clock::now();
+        while (ahead->last_steps <= slice) {
+            if (Clock::now() - begun > std::chrono::seconds(20)) return void(++waited_ahead);
+            core::nap(std::chrono::microseconds(500));
+        }
+        ++met_ahead;
+    }
     // What the count found wrong on this card, or that it reached nothing.
     bool miscounts() const { return unmet || kept_back || !let_in; }
     std::string counted() const {
@@ -3881,7 +3897,11 @@ struct SlowHeld : Faulted<LinkedCache> {
             ++(part ? held_steps : chunk_steps);
             if (part && on_held) on_held();
             if (beside) beside_steps = beside->held_steps.load();
+            if (part && slice_layers && slice_ended % slice_layers == 0) rows_come += rows;   // by the slice's first layer here, which every row runs
+            const bool slice_ends = m.held == backend::HeldStep::last && slice_layers && ++slice_ended % slice_layers == 0;
+            if (slice_ends) ++last_steps;
             if (!reply_ms) std::this_thread::sleep_for(std::chrono::milliseconds(step_ms));
+            if (slice_ends) stand_for_next(last_steps);
         }
         if (m.pause && lets.exchange(false) && comes(*m.pause)) m.pause->run(), ++let_in;
         if (reply_ms && (part || (!plan.waves && rows > short_rows))) {
@@ -4291,7 +4311,7 @@ void joiner_beside_held(const std::string& path) {
         ++checks;
     }
     // A prompt of several held slices where the second device's steps take four times the others': a slice that cannot start yet keeps neither a newcomer nor its reply, which go between two steps there and never wait for a slice's stage.
-    // Alone, a slice starts on the first device once the one before it has left it, while the second device still runs that one.
+    // Alone, a slice starts on the first device once the second has taken the rows of the one before it, and runs there whole while the second device still runs that one.
     if (held_case(1)) for (const size_t stages : {size_t(2), size_t(4)}) {
         const Req several{prompt_of(3, 720, V), 2}, late{prompt_of(5, 5, V), 40};
         // The devices' room, the most in units of 64 KiB whose held pass leaves the prompt more than three slices.
@@ -4309,7 +4329,8 @@ void joiner_beside_held(const std::string& path) {
             for (const auto& d : cards) d->short_rows = 8;
             SlowHeld &first = *cards[0], &slow = *cards[1];
             slow.step_ms = 4 * first.step_ms;
-            if (alone) first.beside = &slow;
+            if (alone && SlowHeld::strict) first.beside = &slow;
+            if (alone && !SlowHeld::strict) slow.ahead = &first, slow.prompt_rows = several.prompt.size(), slow.slice_layers = first.slice_layers = L / stages;
             std::atomic<size_t> to_come{0};   // the short prompt's tokens to come, from when it is sent
             if (!alone && !SlowHeld::strict)
                 // The short prompt's own pass goes in between two steps and not within one past the first card (Scheduler::apart_to_come), so the cards stand for the passes after its first token.
@@ -4348,9 +4369,12 @@ void joiner_beside_held(const std::string& path) {
             runner.join();
             for (size_t i = 0; i < got.size(); ++i) same(want[i], got[i], what + ", request " + std::to_string(i));
             const size_t steps = slow.held_steps, left = steps - first.beside_steps;
-            if (alone) {
+            if (alone && SlowHeld::strict) {
                 std::cout << "arch-deepseek4: " << what << ": " << slices << " slices of " << steps << " steps on the slow device, " << left << " of them left as the first device's last begins\n";
                 if (left * slices <= steps) failed += "\n  " + what + ": its last slice starts once the slow device has run every slice before it";
+            } else if (alone) {
+                std::cout << "arch-deepseek4: " << what << ": " << slices << " slices of " << steps << " steps on the slow device, " << slow.met_ahead << " of them with the next one at its last step on the first device before they end\n";
+                if (slow.met_ahead + 1 != slices || slow.waited_ahead) failed += "\n  " + what + ": a slice waits on the first device until the slow device has run the one before it";
             } else {
                 std::cout << "arch-deepseek4: " << what << ": at most " << widest << " of the slow device's steps before one of its " << tokens << " passes\n";
                 for (size_t s = 0; s < stages && !SlowHeld::strict; ++s) {

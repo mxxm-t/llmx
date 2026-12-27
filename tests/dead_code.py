@@ -1813,6 +1813,15 @@ def self_test(texts, found, listed):
     if ("kernel", kernel_tables.OPS, "llmx_planted") in kernel_findings(serves):
         print("  self-test: a wave-64 kernel in a shape line naming hyper_entry, whose rows all need a wave of 64, was taken for one that needs a row")
         ok = False
+    # A class template's member written outside the class, as Planted<T>::name(, is a member body too, so the override it calls is used and one nothing calls is still reported.
+    count += 1
+    outside = override_findings(plant(texts, "src/core/utf8.hpp", None, "\nnamespace utf8 {\nstruct PlantedBase {\n    virtual int planted_called() = 0;\n    virtual int planted_uncalled() = 0;\n};\n"
+                                      "template <class T> struct PlantedOut : PlantedBase {\n    int planted_called() override;\n    int planted_uncalled() override;\n    int planted_caller();\n};\n"
+                                      "template <class T> inline int PlantedOut<T>::planted_called() { return 1; }\ntemplate <class T> inline int PlantedOut<T>::planted_uncalled() { return 2; }\n"
+                                      "template <class T> inline int PlantedOut<T>::planted_caller() { return planted_called(); }\n}\n"))
+    if (("override", "src/core/utf8.hpp", "PlantedOut::planted_called") in outside or ("override", "src/core/utf8.hpp", "PlantedOut::planted_uncalled") not in outside):
+        print("  self-test: an override a class template's member written outside the class calls was taken for one nothing calls, or one nothing calls was missed")
+        ok = False
     # The linked check's objects are those built from src/, wherever the tree is checked out: a tree under a path holding src/ must not make a test's objects count.
     with tempfile.TemporaryDirectory() as tmp:
         build = os.path.join(tmp, "src", "llmx", "build")

@@ -638,6 +638,36 @@ int hold_probe_checks(int device) {
         b.submit();
         return !Test::hold_refused(b) && Test::hold_read(b) == calm;
     });
+    // A tensor group's queue thread that stops before the call that releases the hold: each such hold ran to its bound, and none counts as released promptly.
+    probe("late releases of a queue thread", 0, false, [&](backend::VulkanBackend& b, HoldHost&, double) {
+        const auto thread = std::make_shared<backend::VulkanSubmitter>();
+        b.submit_through(thread);
+        for (int i = 0; i < 3; ++i) {
+            b.submit();
+            thread->run({[] { std::this_thread::sleep_for(std::chrono::milliseconds(150)); }, [] {}});
+            b.wait(b.submit());
+        }
+        b.submit();
+        const bool kept = !Test::hold_refused(b) && Test::hold_read(b) == calm;
+        b.submit_alone();
+        return kept;
+    });
+    // Holds that queue thread released in time and the device recorded as ended by their bound: the device gives up its holds within a few of them.
+    probe("a device that misses a queue thread's releases", 0, false, [&](backend::VulkanBackend& b, HoldHost&, double) {
+        const auto thread = std::make_shared<backend::VulkanSubmitter>();
+        b.submit_through(thread);
+        int holds = 0;
+        for (; holds < 40 && !Test::hold_refused(b); ++holds) {
+            b.submit();
+            const uint32_t seq = Test::hold_seq(b);
+            b.wait(b.submit());
+            Test::set_bounded(b, seq);
+        }
+        std::cout << "a device that misses releases gave up its holds after " << holds << "\n";
+        const bool refused = Test::hold_refused(b);
+        b.submit_alone();
+        return refused;
+    });
     return failures;
 }
 

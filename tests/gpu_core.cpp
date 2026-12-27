@@ -3169,6 +3169,51 @@ int main(int argc, char** argv) {
         require(probe.empty(), "a probe sum gives up after kProbeTimeoutMs" + (probe.empty() ? "" : ": " + probe));
     }
 
+    // A group's probe on a host that stops between the members' launches, which says nothing of the devices, and on devices that never see a peer.
+    // The first member's kernel gives up by the clock once its peer's launch comes past its bound; a sum both members meet in is made in member order.
+    {
+        const auto probed = [](int pauses, bool blind) {
+            FakeGroup g(2);
+            int tries = 0;
+            std::chrono::steady_clock::time_point first;
+            fake.groups.clear();
+            fake.recording = true;
+            fake.launched = [&](const std::string&) {
+                if (fake.groups.empty()) return;
+                if (fake.groups.size() == 1) {
+                    ++tries;
+                    first = std::chrono::steady_clock::now();
+                    if (pauses-- > 0) std::this_thread::sleep_for(std::chrono::milliseconds(kProbeTimeoutMs + 100));
+                    return;
+                }
+                const SumArgs a = sum_args(fake.groups[0]);
+                if (blind || std::chrono::steady_clock::now() - first > std::chrono::milliseconds(kProbeTimeoutMs)) {
+                    host_store(&a.peers->status[0], 1u);
+                } else {
+                    float* rows[2];
+                    for (int m = 0; m < 2; ++m) std::memcpy(&rows[m], fake.groups[m].args.data() + 8, 8);
+                    for (size_t i = 0; i < a.n; ++i) rows[0][i] = rows[1][i] = rows[0][i] + rows[1][i];
+                }
+                fake.groups.clear();
+            };
+            const std::string why = group_probe<FakeApi>(g.members, {0, 1}, GroupTransport::host_writes);
+            fake.launched = nullptr;
+            fake.recording = false;
+            fake.groups.clear();
+            return std::pair<std::string, int>{why, tries};
+        };
+        const auto check = [&](const char* what, int pauses, bool blind, const std::string& says, int least, int most) {
+            const auto [why, tries] = probed(pauses, blind);
+            require((says.empty() ? why.empty() : why.find(says) != std::string::npos) && tries >= least && tries <= most,
+                    std::string("a group's probe, ") + what + ": " + std::to_string(tries) + " sums, " + (why.empty() ? "passed" : why));
+        };
+        check("a host in time", 0, false, "", 1, 3);
+        check("one late launch", 1, false, "", 2, 3);
+        check("devices that see no peer", 0, true, "gave up waiting for its peers", 1, 3);
+        check("devices that see no peer after a late launch", 1, true, "gave up waiting for its peers", 2, 3);
+        check("a host late every time", 1000, false, "could not be told", 3, 3);
+    }
+
     // A sum that gives up while a group times its forms ends the timing alone: no member's later call throws a fault of sums that held nobody's values.
     // The first sum of the first form, and one of a later form with only its second member's kernel giving up.
     for (const auto& [met, lost] : {std::pair<int, int>{0, 2}, std::pair<int, int>{31, 1}}) {

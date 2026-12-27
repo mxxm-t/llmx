@@ -389,11 +389,12 @@ def pinned_structs(code_by_file):
 
 def integer_enums(code_by_file, declared):
     """The enums of `declared`, the named enums, that a value is cast to from an integer: their enumerators are reached by arithmetic, not by name.
-    A cast to a name the file takes as a template parameter is no cast to an enum of that name."""
+    A cast to a name the file takes as a template parameter is no cast to an enum of that name, and neither is a name in the parentheses after another name, as in `__launch_bounds__(T) name(`."""
     enums = set()
     for code in code_by_file.values():
         params = set(re.findall(r"\b(?:class|typename)\s+(\w+)\s*(?:=[^,>]*)?[,>]", code))
-        casts = re.findall(r"\(\s*(?:\w+\s*::\s*)*(\w+)\s*\)\s*[\w(]", code) + re.findall(r"static_cast\s*<\s*(?:\w+\s*::\s*)*(\w+)\s*>", code)
+        heads = re.findall(r"(\w*) ?\(\s*(?:\w+\s*::\s*)*(\w+)\s*\)(?=\s*[\w(])", code)
+        casts = [name for before, name in heads if not before or before in STATEMENT_WORDS] + re.findall(r"static_cast\s*<\s*(?:\w+\s*::\s*)*(\w+)\s*>", code)
         enums |= (set(casts) & declared) - params
     return enums
 

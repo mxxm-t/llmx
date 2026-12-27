@@ -184,6 +184,8 @@ REG = re.compile(r"\b([vs])(?:(\d+)|\[(\d+):(\d+)\])(?!\w)")
 WAIT = re.compile(r"(vmcnt|lgkmcnt)\((\d+)\)")
 # The kernel whose code read goes out before its first vector load, so the read runs under the state's loads.
 EARLY = "llmx_delta_step"
+# The mix whose down blocks read its code ahead for the stream blocks beside them, so the norm's code must lie behind the prefetch too.
+EARLY_MIX = "llmx_hc_mix_q8c"
 
 # The one-row delta step on the 64-lane targets: its registers as built, and its state's sixteen vectors a direction, which pass the caches on gfx906 alone.
 ROW = "llmx_delta_step_row"
@@ -1752,7 +1754,7 @@ def main():
                     continue
                 dis = subprocess.run([tool("llvm-objdump"), "-d", "--disassemble-symbols=" + mix, co], capture_output=True, text=True, check=True).stdout
                 lanes = mix in LANE_SPILLS
-                why = prefetch_finding(dis, int(found[0][0], 16), int(found[0][1], 0), 0) or spill_finding(notes, mix, lanes)
+                why = prefetch_finding(dis, int(found[0][0], 16), int(found[0][1], 0), 0) or (early_finding(dis) if mix == EARLY_MIX else None) or spill_finding(notes, mix, lanes)
                 held = "no scratch and no vector spill" if lanes else "no scratch and no spill"
                 print("%s %s %s %s %s" % ("FAIL" if why else "PASS", name, t, mix, why or "code prefetch to the kernel's end, " + held))
                 fails += why is not None

@@ -76,6 +76,17 @@ constexpr unsigned kHcQ8NormBlocks = 28;
 constexpr unsigned kHcQ8Low = 256;
 // The columns at most of one llmx_hc_mix_q8c launch, whose stream roles loop over the blocks past the down blocks (kernels/int16_hc.h, hc_mix_q8c).
 constexpr unsigned kHcQ8Rows = 128, kHcQ8WideFrom = 16;
+// From kHcQ8TeamsFrom columns on, llmx_hc_mix_q8c runs its down and up products on two teams of blocks where its grid holds them, each as wide as the wider product (docs/DEVICE-TUNING.md, Two teams).
+constexpr unsigned kHcQ8TeamsFrom = 5;
+constexpr unsigned hc_q8_team(unsigned down, unsigned up) { return down > up ? down : up; }
+constexpr bool hc_q8_teams(unsigned cols, unsigned grid, unsigned down, unsigned up) { return cols >= kHcQ8TeamsFrom && grid >= 2 * hc_q8_team(down, up); }
+// Its grid for cols columns of roles stream roles each: 4 blocks a role within two blocks a compute unit, else 2 where resident, else a loop over the roles, and at least two teams' blocks where it runs them and they are resident.
+constexpr unsigned long long hc_q8_grid(unsigned cols, unsigned roles, unsigned down, unsigned up, unsigned long long held, unsigned long long units) {
+    const unsigned long long all = 1ull * roles * cols, two = down + 2ull * roles, pair = 2ull * hc_q8_team(down, up), least = cols >= kHcQ8TeamsFrom && pair <= held ? pair : 0;
+    const unsigned long long loop = down + all < (held > two ? held : two) ? down + all : held > two ? held : two;
+    const unsigned long long grid = down + 4 * all <= (held < 2 * units ? held : 2 * units) ? down + 4 * all : down + 2 * all <= held ? down + 2 * all : loop;
+    return grid > least ? grid : least;
+}
 // llmx_hc_step's streams and dim (kernels/f32.gpu), its grid of a block a kThreads channels, one for the norm's scale and one an output, its outputs' chains and its grid's words.
 constexpr unsigned kHcStepStreams = 4, kHcStepDim = 5120, kHcStepMixes = (kHcStepStreams + 2) * kHcStepStreams, kHcStepBlocks = kHcStepDim / 256 + 1 + kHcStepMixes + 1, kHcStepPart = (kHcStepMixes + 1) * 256, kHcStepWords = 80;
 // The widest row llmx_hc_collapse_norm stages in shared memory, four of its blocks to a compute unit of 64 KB.

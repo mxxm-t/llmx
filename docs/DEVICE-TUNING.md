@@ -6335,3 +6335,76 @@ A scratch build at f4275474b2 kept the step fused on Qwen3.8-Flash-Next 35B UD-Q
 | 103 | 184.50 | 204.94 | +11.07% |
 
 The rule went for every device with 64-lane waves, gfx942 too; only gfx906 has a timing.
+
+## Two teams of down and up blocks in `llmx_hc_mix_q8c` on one MI50 (2026-12-25, issue 1250)
+
+The kernel's down and up products ran on 64 blocks, one a compute unit, that took the columns one after another, while the stream blocks were done after the norm.
+A second team of 64 blocks among the stream blocks does the same work and each team takes every other pair of columns, each value with the same order of sums.
+Us a launch at p50 over 9 rounds of 40 launches at Qwen4-35B-A3B's shape (4 streams of 2048, low rank 256) with the pending inject folded; every output of every arm has the base's bytes at every count, with and without the inject, and the base against a second copy of itself differs by at most 0.16.
+
+| columns | base | two teams | grid, base to two teams | change |
+|---|---|---|---|---|
+| 2 | 26.40 | 26.08 | 96, one team | -1.2% |
+| 3 | 29.44 | 32.80 | 112 to 128 | +11.4% |
+| 4 | 31.52 | 35.20 | 96 to 128 | +11.7% |
+| 5 | 37.92 | 34.08 | 104 to 128 | -10.1% |
+| 6 | 39.52 | 35.20 | 112 to 128 | -10.9% |
+| 7 | 43.36 | 39.52 | 120 to 128 | -8.9% |
+| 8 | 46.08 | 42.72 | 128 | -7.3% |
+| 9 | 52.16 | 43.84 | 136 | -16.0% |
+| 10 | 53.92 | 44.80 | 144 | -16.9% |
+| 11 | 57.12 | 50.72 | 152 | -11.2% |
+| 12 | 59.20 | 52.16 | 160 | -11.9% |
+| 13 | 65.12 | 53.28 | 168 | -18.2% |
+| 14 | 66.88 | 54.24 | 176 | -18.9% |
+| 15 | 73.44 | 62.72 | 124 to 128 | -14.6% |
+
+- So the host gives a mix two teams' blocks from 5 columns on; at 3 and 4 it keeps the base's grid, on which the new kernel takes 29.28 and 31.52.
+- The prediction was 34 to 38 us at 8 columns and 29 to 32 at 4; both missed, and what a second team costs at few columns is not placed by a phase stamp yet.
+- In the up phase the twin of the low values kept two divisions' operands and the addresses of 4 values across its loop, which spilled 8 vector registers at 84. A thread that twins its own row of each column needs one address: no vector spill, no scratch, 5 scalar registers in vector lanes against the base's 15, and 5342 instructions against 5490 (gfx906 int16dot).
+  That change alone, on one team, is 0.5 to 1.8% faster at every count.
+- The second team first began right after the first team's down blocks. At 4 streams of 576 and low rank 64 the up product has 18 blocks and the down product 16, so nobody ran the first team's last two up blocks, and places 512 to 575 of its columns' outputs and gates were never written.
+  `backend-rocm`'s `twins` failed on it on two MI50s; the shape above has 64 blocks for both products and never met it. Each team is now as wide as the wider product (`gpu_shape::hc_q8_team`), and `twins` and `hc_grids` pass on two MI50s.
+  That repair lengthens the kernel by one or two scalar instructions on each of gfx906, gfx908, gfx90a, gfx942 and gfx950.
+- Compiled at 6a6b69bbf, instructions by `rocm-isa` and spills from the code object's notes, against the one-team form the row file held:
+
+| target | one team | two teams | vector registers | scalar registers in vector lanes | vector spills, scratch |
+|---|---|---|---|---|---|
+| gfx906 | 5490 | 5343 | 84 | 5 | 0, 0 |
+| gfx908 | 5534 | 5373 | 83 | 5 | 0, 0 |
+| gfx90a | 5475 | 5336 | 107 | 5 | 0, 0 |
+| gfx942 | 5450 | 5243 | 107 | 2 | 0, 0 |
+| gfx950 | 5448 | 5244 | 107 | 2 | 0, 0 |
+
+### The read-ahead before the norm, and served speeds (2026-12-27)
+
+A launch reads its own code ahead into L2. The read-ahead stood behind the norm's code and left lines out, since it stepped by the whole grid while only the down blocks ran it.
+The kernel that lands has it before the norm, with every line read (`whole`).
+Us a launch at p50 over 12 rounds of 40 launches on one MI50, cold code; every output of every form has the base's bytes, and the base against a second copy of itself differs by at most 0.16.
+
+| columns | base | two teams | two teams, whole |
+|---|---:|---:|---:|
+| 2 | 26.40 | 26.24 | 26.08 |
+| 4 | 31.68 | 31.84 | 31.68 |
+| 5 | 38.08 | 34.24 | 34.88 |
+| 8 | 46.08 | 43.04 | 42.88 |
+| 12 | 59.36 | 52.80 | 52.80 |
+| 15 | 73.92 | 63.04 | 63.20 |
+
+So a launch on its own shows no gain from the read-ahead.
+
+`serve` on Qwen4-35B-A3B Q8_0, `--dtype int8`, ROCm, two MI50s at `--tensor-width 2`, 512-token prompts and 256-token replies, no drafter: reply tokens a second of all users together, the better of two passes of 24 requests as `tools/server_load.py` shows it, base / two teams / two teams with the whole read-ahead.
+Rounds 1 to 3 ran on one pair of cards and round 4 on another, so only arms of one round are compared; the order of the arms rotates over the rounds.
+The programs are 23ded9fa34, 8c2e0ea38d and b1d2ae0af5; `int16_hc.h` is the same file in b1d2ae0af5 and in the commit that lands.
+
+| users | round 1 | round 2 | round 3 | round 4 | whole against base, by round |
+|---|---|---|---|---|---|
+| 1 | 135.9 / 135.9 / 135.9 | 135.9 / 135.7 / 135.5 | 135.8 / 135.7 / 135.7 | 136.0 / 135.5 / 136.0 | 0.0, -0.3, -0.1, 0.0% |
+| 4 | 279.3 / 278.9 / 281.7 | 279.4 / 278.0 / 279.9 | 279.9 / 278.0 / 279.8 | 286.7 / 285.6 / 286.9 | +0.9, +0.2, 0.0, +0.1% |
+| 8 | 342.9 / 343.9 / 345.4 | 343.7 / 343.5 / 343.7 | 342.4 / 344.4 / 342.2 | 350.7 / 351.6 / 352.5 | +0.7, 0.0, -0.1, +0.5% |
+| 12 | 362.6 / 366.5 / 367.2 | 359.9 / 364.4 / 366.9 | 362.2 / 366.7 / 365.7 | 369.8 / 373.7 / 374.3 | +1.3, +1.9, +1.0, +1.2% |
+
+- 12 users gain in every round, and their p50 time between tokens falls by 2.1 to 3.5%. The other counts are level.
+- Two teams alone lose 0.1 to 0.7% at 4 users in every round, which the whole read-ahead does not, so it lands with the teams. Why a served pass shows it and a launch alone does not is open.
+- The forecast was 1 to 2% at 8 and 12 users; 8 users missed it.
+- A drafted reply of 256 tokens (`generate`, `--draft-max 7`) goes 171.6, 171.1, 170.7, 170.7 to 173.0, 174.4, 171.4, 172.6 tok/s, with the same text in all arms.

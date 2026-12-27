@@ -881,6 +881,7 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Goal:** every backend chooses each faster kernel by a row of the kernel plan, with the generic path as its twin (`docs/src/backends-kernel_plan.md`).
 - **Done:** F1 to F12 landed; their blocks are the records headed Kernel plan in [STATUS-2026-12](STATUS-2026-12.md), F10 step 4 was decided as no row (issue 1343), and F11 is the plan's description in that page.
 - **Left:** issue 1148, an exact `llmx_attention_gated_shared256`, whose line in `tests/data/known_findings.txt` goes with it. The relative prompt tiles no longer spill on gfx90a, gfx942 and gfx950 (issue 1329), read in the compiled code; their speed there is not timed, since the test pool has no such card.
+  `llmx_hc_mix_q8c` runs 5 to 15 columns on two teams of blocks (issue 1250): Qwen4-35B-A3B Q8_0 at int8 serves 12 users 1.0 to 1.9% faster over four rounds on two MI50s, and 1, 4 and 8 users level ([device tuning](DEVICE-TUNING.md#two-teams-of-down-and-up-blocks-in-llmx_hc_mix_q8c-on-one-mi50-2026-12-25-issue-1250)).
 - **Gotchas:** a build of the generic body at another block count is the op's own blocking and no row; a row is chosen from what is constant for the loaded model on the device, never from what ran before.
 
 ### Scoped correctness coverage and remaining HF work

@@ -2432,6 +2432,22 @@ int main(int argc, char** argv) {
         fake.counts = false, fake.late = 0, fake.used = 0;
         fake.sizes.clear(), fake.uncounted.clear();
     }
+    // llmx_hc_mix_q8c's grid and teams at 4 roles, 64 down and 64 up blocks and 3 resident blocks a compute unit (gpu_shape::hc_q8_grid, hc_q8_teams): one team at 3 and 4 columns however wide the card, two from 5 on.
+    const unsigned hc_cols[6] = {2, 3, 4, 5, 8, 15}, hc_units[3] = {60, 64, 128};
+    const unsigned hc_want[3][6] = {{96, 112, 96, 128, 128, 128}, {96, 112, 128, 128, 128, 184}, {96, 112, 128, 144, 192, 184}};
+    for (size_t u = 0; u < 3; ++u)
+        for (size_t c = 0; c < 6; ++c) {
+            const unsigned grid = (unsigned)gpu_shape::hc_q8_grid(hc_cols[c], 4, 64, 64, 3 * hc_units[u], hc_units[u]);
+            const bool teams = gpu_shape::hc_q8_teams(hc_cols[c], grid, 64, 64);
+            require(grid == hc_want[u][c] && teams == (hc_cols[c] >= 5), "llmx_hc_mix_q8c takes " + std::to_string(grid) + " blocks on " + (teams ? "two teams" : "one team") + " for " + std::to_string(hc_cols[c]) + " columns and " +
+                                                                            std::to_string(hc_units[u]) + " compute units");
+        }
+    require(!gpu_shape::hc_q8_teams(5, 104, 64, 64) && gpu_shape::hc_q8_grid(5, 4, 64, 64, 120, 60) == 104, "5 columns keep one team where two teams' blocks are not resident");
+    // 4 x 576 at a low rank of 64 has 16 down and 18 up blocks, so a team is 18 blocks: 36 resident blocks hold two teams and 35 hold one.
+    for (const unsigned held : {35u, 36u}) {
+        const unsigned grid = (unsigned)gpu_shape::hc_q8_grid(5, 4, 16, 18, held, 12);
+        require(grid == held && gpu_shape::hc_q8_teams(5, grid, 16, 18) == (held == 36), "two teams each hold every up block where those outnumber the down blocks, " + std::to_string(held) + " resident blocks");
+    }
     // The dot module alone supplies all readers of the packed pair. The fake launch records the pointer without reading the matrix.
     {
         const unsigned saved_wave = fake.wave;

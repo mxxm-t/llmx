@@ -2921,14 +2921,10 @@ public:
                 default: return kKernels;
             }
         };
-        // llmx_hc_mix_q8c splits an inject output's values over 4 blocks while the grid stays within two blocks a compute unit, else over 2 while it is resident (kernels/int16_hc.h, hc_q8c_part).
-        // Otherwise its stream blocks loop over the column roles, so its grid stops at the resident blocks, which hold at least its two-column grid.
+        // One column adds the norm blocks; more take llmx_hc_mix_q8c's grid, whose rule the kernel shares (gpu_shape::hc_q8_grid, hc_q8_teams).
         const auto bgrid = [&](size_t n) {
             if (!hc_q8_fits || n == 1) return grid(n) + (hc_q8_fits ? gpu_shape::kHcQ8NormBlocks : 0u);
-            const size_t held = resident(hc_per_cu_[10], kHcMixQ8C), part = grid(n) - grid(0);
-            if (grid(0) + part * 4 <= std::min(held, 2 * size_t(dev_.caps.compute_units))) return (unsigned)(grid(0) + part * 4);
-            if (grid(0) + part * 2 <= held) return (unsigned)(grid(0) + part * 2);
-            return (unsigned)std::min<size_t>(grid(n), std::max<size_t>(grid(2), held));
+            return (unsigned)gpu_shape::hc_q8_grid((unsigned)n, grid(1) - grid(0), grid(0), (unsigned)(dim / 32), resident(hc_per_cu_[10], kHcMixQ8C), dev_.caps.compute_units);
         };
         // A shape the entry fits mixes every generated row under the entry rule, whatever the rows in the call, so a row's bits never depend on them.
         const bool entry_rule = fits && q8 && entry_fits(streams, dim, low_rank, inj);

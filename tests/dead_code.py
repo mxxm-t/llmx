@@ -1597,7 +1597,7 @@ def python_nested_self_test():
 
 
 def self_test(texts, found, listed):
-    """The planted faults: a dead function, one after a function with a braced default argument, a function only tests call, an unused value of an enum a template parameter shares a name with, a macro never used, an override nothing calls, one declared over several lines and one with a braced default argument, an unreached shader, a kernel only a wave of 64 builds on a base line and one only the gfx12 cards build on a shape line, a form line, a flag whose value only the help prints, a flag parsed and dropped, an unreached Python function, an option only another module's namespace reads, an unbuilt test source a record names, an include of a layer above, one of hub outside the CLI, a directory the layer order does not name, a test object under a path holding src/, a constexpr function called inside an initializer list, and a stale list entry.
+    """The planted faults: a dead function, one after a function with a braced default argument, a function only tests call, an unused value of an enum a template parameter shares a name with, a call's parentheses read as a cast to an enum, a macro never used, an override nothing calls, one declared over several lines and one with a braced default argument, an unreached shader, a kernel only a wave of 64 builds on a base line and one only the gfx12 cards build on a shape line, a form line, a flag whose value only the help prints, a flag parsed and dropped, an unreached Python function, an option only another module's namespace reads, an unbuilt test source a record names, an include of a layer above, one of hub outside the CLI, a directory the layer order does not name, a test object under a path holding src/, a constexpr function called inside an initializer list, and a stale list entry.
     The faults one check reports share a copy of the tree, so each check runs once."""
     # The planted flags go before the --ignore-eos branch, found by its comparison whatever the parser names its spelling.
     anchor = re.search(r'else if \(\w+ == "--ignore-eos"\)', texts[MAIN])
@@ -1776,6 +1776,14 @@ def self_test(texts, found, listed):
     }
     if source_of(synth, ["ns", "helper"]) != "src/a.hpp":
         print("  self-test: source_of placed a constexpr namespace function at its call site: %s" % (source_of(synth, ["ns", "helper"]),))
+        ok = False
+    # A name in the parentheses of a call, a kernel's launch bounds or a declaration is no cast to the enum of that name; the casts beside them are.
+    count += 1
+    synth = {"src/a.h": "#define LANES(name, T) void __launch_bounds__(T) name(int n);\ntemplate <unsigned T> struct A { alignas(T) char c[T]; };\nbool has(Op) const;\n",
+             "src/b.hpp": "Kind k(int n) { return (Kind)n; }\nint r = row((ns::Row)n) + (Gone)(n);\nauto l = static_cast<ns::Level>(n);\n"}
+    enums = integer_enums(synth, {"T", "Op", "Kind", "Row", "Gone", "Level", "Other"})
+    if enums != {"Kind", "Row", "Gone", "Level"}:
+        print("  self-test: the enums cast to from an integer were read as %s, not Gone, Kind, Level and Row" % ", ".join(sorted(enums)))
         ok = False
     stale = dict(listed)
     stale[("unused", "src/core/utf8.hpp", "planted_gone")] = (1, "a planted entry")

@@ -1,5 +1,6 @@
 // The HTTP layer of docs/SERVER.md step 1: a listener on a system-chosen port served from a thread, requests sent with the layer's own client (docs/TESTS.md).
 // The hosted TSan job runs it under ThreadSanitizer, which sees the socket read by accept on one thread and closed on another.
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -8,6 +9,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 #include "server/http.hpp"
 
@@ -122,10 +124,7 @@ void serve_one(http::Connection& c) {
     limits.body_ms_per_mib = std::chrono::milliseconds(0);
     limits.send_ms = std::chrono::milliseconds(300);
     if (!c.read_head(req, limits, status) || !c.read_body(req, limits, status)) {
-        if (status) {
-            c.respond(status, "text/plain", http::reason(status));
-            c.linger();
-        }
+        if (status) c.respond(status, "text/plain", http::reason(status));
         return;
     }
     if (req.method == "GET" && req.path == "/ping") {
@@ -154,8 +153,6 @@ void serve_one(http::Connection& c) {
         // The client sent one urgent byte after its request and waits; the look at it must neither take that byte for normal data and wait for more nor take the client as gone.
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
         c.respond(200, "text/plain", c.peer_closed() ? "closed" : "open");
-        // A program that inspects HTTP on this machine may pass the byte on as normal data, and a close with it unread would reset the answer away.
-        c.linger();
     } else if (req.method == "GET" && req.path == "/linger") {
         // The client waits for this answer, so it is open here; then it leaves, which the connection must see without reading.
         c.respond(200, "text/plain", c.peer_closed() ? "closed" : "open");
@@ -184,19 +181,170 @@ void serve_one(http::Connection& c) {
         c.respond(404, "text/plain", "no such route");
     }
 }
+
+// A connection closed by Lingering::finish: the whole reply reaches a client that sent more than its request and reads late, and a client that stays or sends without end holds nothing past the bounds.
+void check_finish() {
+    http::Listener listener("127.0.0.1", 0);
+    http::Lingering closing(4);
+    const std::string get = "GET / HTTP/1.1\r\n\r\n";
+    // One client's request read by the server's side, and `extra` sent after it.
+    const auto accepted = [&](http::Socket& s, const std::string& extra) {
+        s = connect_to(listener.port());
+        ::send(s, get.data(), (int)get.size(), http::kSendFlags);
+        http::Connection c = listener.accept();
+        http::Request req;
+        int status = 0;
+        require(c.read_head(req, http::Limits{}, status), "the request of a connection to finish");
+        for (size_t off = 0; off < extra.size();) {
+            const int n = (int)::send(s, extra.data() + off, (int)(extra.size() - off), http::kSendFlags);
+            require(n > 0, "bytes sent after a request");
+            off += (size_t)n;
+        }
+        return c;
+    };
+    using clock = std::chrono::steady_clock;
+    {
+        http::Socket s;
+        http::Connection c = accepted(s, std::string(32 * 1024, 'x'));
+        const std::string body(1 << 20, 'r');
+        std::string raw;
+        int last = 1;
+        std::thread reader([&] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            char buf[16384];
+            while ((last = (int)::recv(s, buf, sizeof(buf), 0)) > 0) raw.append(buf, (size_t)last);
+        });
+        c.respond(200, "text/plain", body);
+        closing.finish(std::move(c), http::Limits{});
+        reader.join();
+        http::close_socket(s);
+        require(last == 0 && raw.size() > body.size() && raw.compare(raw.size() - body.size(), body.size(), body) == 0,
+                "a client that sent bytes after its request did not get its whole reply and the end of the stream");
+    }
+    // The client reads its reply and sends `piece` every `step` until the server's close refuses it: how long that took.
+    const auto refused_after = [&](const http::Limits& limits, const std::string& piece, std::chrono::milliseconds step) {
+        http::Socket s;
+        http::Connection c = accepted(s, "");
+        c.respond(200, "text/plain", "whole");
+        const auto began = clock::now();
+        closing.finish(std::move(c), limits);
+        require(clock::now() - began < std::chrono::seconds(1), "finish waited for its client");
+        std::string raw;
+        char buf[512];
+        for (int n; (n = (int)::recv(s, buf, sizeof(buf), 0)) > 0;) raw.append(buf, (size_t)n);
+        require(raw.size() > 5 && raw.compare(raw.size() - 5, 5, "whole") == 0, "the reply of a client that stays");
+        while (::send(s, piece.data(), (int)piece.size(), http::kSendFlags) > 0) {
+            require(clock::now() - began < std::chrono::seconds(20), "a client that stays was not closed");
+            std::this_thread::sleep_for(step);
+        }
+        const auto took = clock::now() - began;
+        http::close_socket(s);
+        return took;
+    };
+    http::Limits timed;
+    timed.linger_ms = std::chrono::milliseconds(300);
+    require(refused_after(timed, "x", std::chrono::milliseconds(10)) >= timed.linger_ms, "a client that stays was closed before the linger's end");
+    http::Limits counted;
+    counted.linger_ms = std::chrono::seconds(60);
+    counted.linger_bytes = 1 << 20;
+    refused_after(counted, std::string(16 * 1024, 'x'), std::chrono::milliseconds(0));
+}
+
+// Requests refused on their head while their bodies of 32 MiB still come, beside connections that stay: each client sends its whole body, then reads its status and the end of the stream.
+void check_refused_bodies() {
+    // A small fixed window and send buffer, which a drain that sleeps between its reads empties only once a sleep.
+    const http::Socket on = ::socket(AF_INET, SOCK_STREAM, 0);
+    const int window = 32 * 1024;
+    ::setsockopt(on, SOL_SOCKET, SO_RCVBUF, (const char*)&window, sizeof(window));
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
+#if defined(_WIN32)
+    int len = sizeof(addr);
+#else
+    socklen_t len = sizeof(addr);
+#endif
+    require(::bind(on, (const sockaddr*)&addr, sizeof(addr)) == 0 && ::listen(on, 16) == 0 && getsockname(on, (sockaddr*)&addr, &len) == 0, "a listener with a fixed window");
+    const uint16_t port = ntohs(addr.sin_port);
+    const auto accepted = [&] {
+        const http::Socket c = ::accept(on, nullptr, nullptr);
+        require(c != http::kInvalid && http::set_blocking(c, false), "a client of the listener with a fixed window");
+        return http::Connection(c);
+    };
+    http::Lingering closing(16);
+    http::Limits limits;
+    limits.max_body_bytes = 40 << 20;
+    limits.linger_ms = std::chrono::seconds(5);
+    std::vector<http::Socket> stay;
+    for (int i = 0; i < 8; ++i) {
+        stay.push_back(connect_to(port));
+        http::Connection c = accepted();
+        c.respond(200, "text/plain", "whole");
+        closing.finish(std::move(c), limits);
+    }
+    std::string raw[4];
+    int last[4] = {1, 1, 1, 1};
+    bool whole[4] = {};
+    std::vector<std::thread> clients;
+    const std::string body(32 << 20, 'y');
+    for (int i = 0; i < 4; ++i) {
+        const http::Socket s = connect_to(port);
+        const int one = 1, unsent = 16 * 1024;
+        ::setsockopt(s, IPPROTO_TCP, TCP_NODELAY, (const char*)&one, sizeof(one));
+        ::setsockopt(s, SOL_SOCKET, SO_SNDBUF, (const char*)&unsent, sizeof(unsent));
+        clients.emplace_back([&, s, i, unsent] {
+            // Every second one announces more than the limit, so its refusal is the 413 of read_head.
+            const std::string head = "POST /echo HTTP/1.1\r\nContent-Length: " + std::to_string(i % 2 ? limits.max_body_bytes + 1 : body.size()) + "\r\n\r\n";
+            ::send(s, head.data(), (int)head.size(), http::kSendFlags);
+            size_t off = 0;
+            while (off < body.size()) {
+                const int n = (int)::send(s, body.data() + off, (int)std::min(body.size() - off, size_t(unsent)), http::kSendFlags);
+                if (n <= 0) break;
+                off += (size_t)n;
+            }
+            whole[i] = off == body.size();
+            char buf[512];
+            while ((last[i] = (int)::recv(s, buf, sizeof(buf), 0)) > 0) raw[i].append(buf, (size_t)last[i]);
+            http::close_socket(s);
+        });
+    }
+    bool heads = true;
+    for (int i = 0; i < 4; ++i) {
+        http::Connection c = accepted();
+        http::Request req;
+        int status = 0;
+        const bool read = c.read_head(req, limits, status);
+        heads = heads && (read || status == 413);
+        c.respond(read ? 401 : status, "text/plain", "no");
+        closing.finish(std::move(c), limits);
+    }
+    for (std::thread& t : clients) t.join();
+    for (const http::Socket s : stay) http::close_socket(s);
+    http::close_socket(on);
+    require(heads, "the heads of the requests to refuse");
+    for (int i = 0; i < 4; ++i) {
+        const char* want = i % 2 ? "HTTP/1.1 413" : "HTTP/1.1 401";
+        require(whole[i], "a client refused with its body still coming could not send all 32 MiB before the close");
+        require(last[i] == 0 && raw[i].rfind(want, 0) == 0, (std::string("a client refused with a body of 32 MiB still coming did not read ") + want + " and the end of the stream").c_str());
+    }
+}
 }
 
 int main() {
     try {
+        check_finish();
+        check_refused_bodies();
         http::Listener listener("127.0.0.1", 0);
         const uint16_t port = listener.port();
         require(port != 0, "no port assigned");
         std::atomic<int> served{0};
+        http::Lingering closing(8);
         std::thread server([&] {
             for (;;) {
                 http::Connection c = listener.accept();
                 if (!c.open()) break;
                 try { serve_one(c); } catch (const std::exception&) {}
+                closing.finish(std::move(c), http::Limits{});
                 ++served;
             }
         });
@@ -227,6 +375,22 @@ int main() {
         require(http::fetch("127.0.0.1", port, "POST", "/echo", std::string(2048, 'x'), out) == 413,
                 "oversized body refused");
         require(http::fetch("127.0.0.1", port, "GET", "/nowhere", "", out) == 404, "unknown route");
+        // The lengths a head may give its body: digits, twice only where equal, and none for no body, whatever bytes follow.
+        const std::pair<const char*, const char*> lengths[] = {
+            {"Content-Length: 3\r\n", "200"}, {"Content-Length: 3\r\nContent-Length: 3\r\n", "200"}, {"", "200"},
+            {"Content-Length: 3\r\nContent-Length: 2\r\n", "400"}, {"Content-Length: +3\r\n", "400"}, {"Content-Length: -3\r\n", "400"}, {"Content-Length:\r\n", "400"},
+        };
+        for (const auto& [lines, want] : lengths) {
+            const http::Socket s = connect_to(port);
+            const std::string asked = std::string("POST /echo HTTP/1.1\r\n") + lines + "\r\nabc";
+            ::send(s, asked.data(), (int)asked.size(), http::kSendFlags);
+            std::string raw;
+            char buf[512];
+            for (int n; (n = (int)::recv(s, buf, sizeof(buf), 0)) > 0;) raw.append(buf, (size_t)n);
+            http::close_socket(s);
+            const std::string echoed = raw.substr(std::min(raw.size(), raw.find("\r\n\r\n")));
+            require(raw.rfind(std::string("HTTP/1.1 ") + want, 0) == 0 && (want[0] != '2' || echoed == (*lines ? "\r\n\r\nabc" : "\r\n\r\n")), (std::string("a body announced as ") + lines).c_str());
+        }
         {
             // A malformed request line, by hand.
             const http::Socket s = connect_to(port);
@@ -448,7 +612,7 @@ int main() {
         // Closed while the server thread may still be serving /linger, so its next accept can start after the close.
         listener.close();
         server.join();
-        require(served.load() == 14, "every request served once");
+        require(served.load() == 21, "every request served once");
         require(departures.load() == 1, "a departed client seen as closed and a write to it refused");
         require(drowned.load() == 1, "a client that reads nothing seen as gone once");
         {

@@ -49,14 +49,11 @@ constexpr int kShutdownSend = SD_SEND;
 inline bool per_client(int e) { return e == WSAECONNRESET || e == WSAEINTR; }
 // A failed read that says nothing about the connection: no data yet, or an interrupted call.
 inline bool transient(int e) { return e == WSAEWOULDBLOCK || e == WSAEINTR; }
-// Waits up to `wait_ms` for a read to return at once, with data, an end of stream or an error, or on a listening socket for a client to take: 1 when one would, 0 when the time ran out, -1 on a failure.
-// Normal data only, since POLLIN also takes out-of-band data, which the blocking peek in peer_closed would wait past; an end of stream or a reset is still reported, since WSAPoll sets POLLHUP and POLLERR whatever is asked.
-inline int wait_readable(Socket s, int wait_ms) {
-    WSAPOLLFD p{};
-    p.fd = s;
-    p.events = POLLRDNORM;
-    return WSAPoll(&p, 1, wait_ms);
-}
+// A poll for a read asks for normal data only: POLLIN also takes out-of-band data, which the blocking peek in peer_closed would wait past.
+// An end of stream or a reset is still reported, since WSAPoll sets POLLHUP and POLLERR whatever is asked.
+using PollFd = WSAPOLLFD;
+constexpr short kPollRead = POLLRDNORM;
+inline int poll_sockets(PollFd* p, size_t n, int wait_ms) { return WSAPoll(p, (ULONG)n, wait_ms); }
 // Waits up to `wait_ms` for a write to take some bytes at once, or to fail: 1, 0 when the time ran out, -1 on a failure.
 inline int wait_writable(Socket s, int wait_ms) {
     WSAPOLLFD p{};
@@ -86,13 +83,9 @@ constexpr int kShutdownSend = SHUT_WR;
 inline bool per_client(int e) { return e == ECONNABORTED || e == EINTR || e == EPROTO; }
 // A failed read that says nothing about the connection: no data yet, or an interrupted call.
 inline bool transient(int e) { return e == EAGAIN || e == EWOULDBLOCK || e == EINTR; }
-// Waits up to `wait_ms` for a read to return at once, with data, an end of stream or an error, or on a listening socket for a client to take: 1 when one would, 0 when the time ran out, -1 on a failure.
-inline int wait_readable(Socket s, int wait_ms) {
-    pollfd p{};
-    p.fd = s;
-    p.events = POLLIN;
-    return ::poll(&p, 1, wait_ms);
-}
+using PollFd = pollfd;
+constexpr short kPollRead = POLLIN;
+inline int poll_sockets(PollFd* p, size_t n, int wait_ms) { return ::poll(p, (nfds_t)n, wait_ms); }
 // Waits up to `wait_ms` for a write to take some bytes at once, or to fail: 1, 0 when the time ran out, -1 on a failure.
 inline int wait_writable(Socket s, int wait_ms) {
     pollfd p{};
@@ -110,6 +103,17 @@ inline void platform_init() {
     std::call_once(once, [] { signal(SIGPIPE, SIG_IGN); });
 }
 #endif
+inline PollFd read_poll(Socket s) {
+    PollFd p{};
+    p.fd = s;
+    p.events = kPollRead;
+    return p;
+}
+// Waits up to `wait_ms` for a read to return at once, with data, an end of stream or an error, or on a listening socket for a client to take: 1 when one would, 0 when the time ran out, -1 on a failure.
+inline int wait_readable(Socket s, int wait_ms) {
+    PollFd p = read_poll(s);
+    return poll_sockets(&p, 1, wait_ms);
+}
 // Whether a read would return at once, asked without waiting.
 inline bool readable(Socket s) { return wait_readable(s, 0) > 0; }
 #if defined(MSG_NOSIGNAL)
@@ -139,7 +143,8 @@ struct Limits {
     std::chrono::milliseconds body_ms{30000};
     std::chrono::milliseconds body_ms_per_mib{4000};
     std::chrono::milliseconds send_ms{30000};
-    std::chrono::milliseconds linger_ms{2000};   // the most a drain after a refusal waits for the client's end of stream (Connection::linger)
+    std::chrono::milliseconds linger_ms{2000};   // the most an answered connection waits for the client's end of stream before it closes (Lingering)
+    size_t linger_bytes = 64 * 1024 * 1024;      // the most it reads and drops meanwhile, a whole body refused on its head included
     std::chrono::milliseconds peek_ms{100};      // the most a refusal off the accept thread waits for the request line it shapes its answer by (Lingering::refuse)
 };
 
@@ -174,14 +179,13 @@ public:
     ~Connection() { close(); }
     Connection(const Connection&) = delete;
     Connection& operator=(const Connection&) = delete;
-    Connection(Connection&& o) noexcept : s_(o.s_), streaming_(o.streaming_), send_ms_(o.send_ms_), linger_ms_(o.linger_ms_), body_length_(o.body_length_) { o.s_ = kInvalid; }
+    Connection(Connection&& o) noexcept : s_(o.s_), streaming_(o.streaming_), send_ms_(o.send_ms_), body_length_(o.body_length_) { o.s_ = kInvalid; }
 
     // The request line and the headers, and of the body what came with them in `req.body`; false on a malformed head, `status` then saying which answer to send (400, 408, 413, 431).
     // A closed socket before any byte is 0, and body_length is what read_body will complete.
     bool read_head(Request& req, const Limits& limits, int& status) {
         status = 0;
         send_ms_ = limits.send_ms;
-        linger_ms_ = limits.linger_ms;
         std::string head;
         size_t body_start = std::string::npos;
         auto deadline = std::chrono::steady_clock::now() + limits.head_ms;
@@ -199,15 +203,15 @@ public:
         size_t length = 0;
         const auto cl = req.headers.find("content-length");
         if (cl != req.headers.end()) {
-            char* end = nullptr;
-            const unsigned long long v = std::strtoull(cl->second.c_str(), &end, 10);
-            if (!end || *end != '\0') { status = 400; return false; }
-            length = (size_t)v;
+            // Digits only, since strtoull also takes a sign; a number past its range is its largest value, so a body too large.
+            if (cl->second.empty() || cl->second.find_first_not_of("0123456789") != std::string::npos) { status = 400; return false; }
+            length = (size_t)std::strtoull(cl->second.c_str(), nullptr, 10);
         }
         if (req.headers.count("transfer-encoding")) { status = 400; return false; }
         if (length > limits.max_body_bytes) { status = 413; return false; }
         req.body = head.substr(body_start);
-        if (req.body.size() > length) { status = 400; return false; }
+        // What follows the request is dropped as the connection closes, here as in read_body, so the answer does not depend on how the bytes arrived.
+        if (req.body.size() > length) req.body.resize(length);
         body_length_ = length;
         return true;
     }
@@ -271,7 +275,9 @@ public:
         return n == 0 || (n < 0 && !transient(last_error()));
     }
 
-    // For Lingering, which drains a refused connection on its own thread: the sending side shut, then one read without waiting a step, true while the client may still send.
+    // What Lingering's thread polls to learn that this connection has bytes or has ended.
+    PollFd poll_read() const { return read_poll(s_); }
+    // For Lingering, which closes a connection: the sending side shut, so the client reads the end of the stream, while what it still sends can be read.
     void shut_send() { ::shutdown(s_, kShutdownSend); }
     // What one read without waiting appends to `into`, up to `most` bytes in all: true while the client may still send more, false at its end of stream or an error.
     bool read_step(std::string& into, size_t most) {
@@ -286,23 +292,23 @@ public:
         Request req;
         return end != std::string::npos && parse_head(head.substr(0, end), req) ? req.path : std::string();
     }
-    bool drain_step() {
-        char buf[16384];
-        const int n = (int)::recv(s_, buf, sizeof(buf), 0);
-        return n > 0 || (n < 0 && transient(last_error()));
+    // Reads and drops what has arrived, at most `most` bytes, without waiting: the bytes dropped, `ended` set at the client's end of stream or an error.
+    size_t drop(size_t most, bool& ended) {
+        char buf[64 * 1024];
+        size_t dropped = 0;
+        while (dropped < most) {
+            const int n = (int)::recv(s_, buf, (int)std::min(sizeof(buf), most - dropped), 0);
+            if (n <= 0) {
+                ended = n == 0 || !transient(last_error());
+                break;
+            }
+            dropped += (size_t)n;
+        }
+        return dropped;
     }
 
     // The body length the head announced, for a reader that decides before read_body.
     size_t body_length() const { return body_length_; }
-
-    // After a response to a request not read in full: the sending side is shut, then what the client still sends is read and dropped until its end of stream or linger_ms_, so the close sends no reset, which would take the response with it.
-    // A thread that cannot wait, the accept thread, hands the connection to Lingering instead.
-    void linger() {
-        ::shutdown(s_, kShutdownSend);
-        const auto deadline = std::chrono::steady_clock::now() + linger_ms_;
-        char buf[16384];
-        while (recv_some(buf, sizeof(buf), deadline) > 0) {}
-    }
 
     void close() {
         if (s_ != kInvalid) { close_socket(s_); s_ = kInvalid; }
@@ -374,7 +380,10 @@ private:
             for (auto& c : key) c = (char)std::tolower((unsigned char)c);
             const size_t a = value.find_first_not_of(" \t"), b = value.find_last_not_of(" \t");
             value = a == std::string::npos ? "" : value.substr(a, b - a + 1);
-            req.headers[key] = value;
+            // Two lengths that differ leave the body's end open (RFC 9112, 6.3).
+            const auto [at, added] = req.headers.try_emplace(key, value);
+            if (!added && key == "content-length" && at->second != value) return false;
+            at->second = value;
         }
         return true;
     }
@@ -382,12 +391,11 @@ private:
     Socket s_;
     bool streaming_ = false;
     std::chrono::milliseconds send_ms_ = Limits{}.send_ms;   // the send deadline of the limits the request was read with
-    std::chrono::milliseconds linger_ms_ = Limits{}.linger_ms;   // the drain deadline of the same limits
     size_t body_length_ = 0;   // the body the head announced
 };
 
-// The connections refused by a thread that cannot wait, the accept thread: one thread drains each without waiting and closes it at its end of stream or its deadline, so the close resets nothing.
-// The thread starts with the object, since refuse runs where a thread could not be made, and at most `limit` are held, the oldest closed at once for one more.
+// The one owner of closing a served connection: a socket closed with bytes unread resets, which can take the reply with it, so one thread drops what each client still sends and closes at its end of stream, a deadline or a count of bytes.
+// The thread starts with the object, since refuse runs where a thread could not be made, and it keeps at most `limit`, the oldest closed at its next round for one more, so no client holds a thread or a place by staying.
 class Lingering {
 public:
     explicit Lingering(size_t limit) : limit_(limit), t_([this] { run(); }) {}
@@ -398,8 +406,14 @@ public:
         }
         cv_.notify_all();
         t_.join();
-        for (Item& it : items_)
-            if (it.answer) answer_now(it);
+        items_.splice(items_.end(), inbox_);
+        for (Item& it : items_) end_now(it);
+    }
+    // A connection whose request has its answer, or whose client has left: its sending side is shut at once and it closes as the refused ones do, while the caller goes on.
+    void finish(Connection&& c, const Limits& limits) {
+        c.shut_send();
+        Item item{ std::move(c), std::chrono::steady_clock::now() + limits.linger_ms, nullptr, {}, limits.linger_ms, limits.linger_bytes };
+        if (drain(item)) push(std::move(item));
     }
     // A connection answered by `answer` once its request line has come, or what of it came within `peek`, then drained until its end of stream or `linger`; the caller's thread does not wait for the client.
     using Answer = std::function<void(Connection&, const std::string& head)>;
@@ -410,14 +424,30 @@ public:
 private:
     // The most of a request's head a refusal reads for its line.
     static constexpr size_t kPeekBytes = 2048;
+    // The most one round drops of one connection, so a client that sends without end keeps the others waiting only briefly.
+    static constexpr size_t kStepBytes = 256 * 1024;
+    // The most a round waits where no connection has bytes, so a new one and a deadline are seen within it.
+    static constexpr int kRoundMs = 20;
     struct Item {
         Connection c;
         std::chrono::steady_clock::time_point deadline;   // the peek's end while `answer` waits, then the drain's
         Answer answer;
         std::string head;
         std::chrono::milliseconds linger{0};
+        size_t left = Limits{}.linger_bytes;   // the bytes the drain may still drop
     };
-    // An item answered now with what of its head came, after one last read without waiting so a line that came since the last sweep shapes the answer at a stop or the limit too, then lingering.
+    // One step of an answered item's drain: whether it stays open.
+    static bool drain(Item& it) {
+        bool ended = false;
+        it.left -= it.c.drop(std::min(kStepBytes, it.left), ended);
+        return !ended && it.left > 0 && std::chrono::steady_clock::now() < it.deadline;
+    }
+    // An item that closes before its time, at the limit or a stop: answered if it still waits for that, and what has arrived dropped.
+    static void end_now(Item& it) {
+        if (it.answer) answer_now(it);
+        drain(it);
+    }
+    // An item answered now with what of its head came, after one last read without waiting so a line that came since the last round shapes the answer at a stop or the limit too, then lingering.
     static void answer_now(Item& it) {
         it.c.read_step(it.head, kPeekBytes);
         try { it.answer(it.c, it.head); } catch (...) {}
@@ -425,37 +455,55 @@ private:
         it.c.shut_send();
         it.deadline = std::chrono::steady_clock::now() + it.linger;
     }
+    // Hands an item to the thread, whose reads never hold the lock; an inbox at the limit closes its own oldest, so a burst within one round is bounded too.
     void push(Item&& item) {
         std::lock_guard<std::mutex> g(m_);
-        while (items_.size() >= limit_) {
-            if (items_.front().answer) answer_now(items_.front());
-            items_.pop_front();
+        if (inbox_.size() >= limit_) {
+            end_now(inbox_.front());
+            inbox_.pop_front();
         }
-        items_.push_back(std::move(item));
+        inbox_.push_back(std::move(item));
         cv_.notify_all();
     }
+    // One step of an item that has bytes, has ended or is past its deadline: whether it stays open.
+    static bool step(Item& it, bool late) {
+        if (!it.answer) return drain(it);
+        const bool more = it.c.read_step(it.head, kPeekBytes);
+        if (!more || late || it.head.size() >= kPeekBytes || it.head.find("\r\n") != std::string::npos) answer_now(it);
+        return true;
+    }
+    // Rounds over the items: each waits until a connection has bytes, then steps every one that has, so the drain is as fast as its clients send and no client is served twice before another.
     void run() {
-        std::unique_lock<std::mutex> lock(m_);
-        while (!stop_) {
-            cv_.wait(lock, [&] { return stop_ || !items_.empty(); });
-            const auto now = std::chrono::steady_clock::now();
-            for (auto it = items_.begin(); it != items_.end();) {
-                if (it->answer) {
-                    const bool more = it->c.read_step(it->head, kPeekBytes);
-                    if (!more || now >= it->deadline || it->head.size() >= kPeekBytes || it->head.find("\r\n") != std::string::npos) answer_now(*it);
-                    ++it;
-                } else if (now < it->deadline && it->c.drain_step()) ++it;
-                else it = items_.erase(it);
+        std::vector<PollFd> polled;
+        for (;;) {
+            {
+                std::unique_lock<std::mutex> lock(m_);
+                cv_.wait(lock, [&] { return stop_ || !inbox_.empty() || !items_.empty(); });
+                if (stop_) return;
+                items_.splice(items_.end(), inbox_);
             }
-            if (!items_.empty()) cv_.wait_for(lock, std::chrono::milliseconds(20), [&] { return stop_; });
+            for (; items_.size() > limit_; items_.pop_front()) end_now(items_.front());
+            polled.clear();
+            for (const Item& it : items_) polled.push_back(it.c.poll_read());
+            // A poll that failed names no connection, so the round waits its time and tries each.
+            const bool failed = poll_sockets(polled.data(), polled.size(), kRoundMs) < 0;
+            if (failed) std::this_thread::sleep_for(std::chrono::milliseconds(kRoundMs));
+            const auto now = std::chrono::steady_clock::now();
+            size_t i = 0;
+            for (auto it = items_.begin(); it != items_.end(); ++i) {
+                const bool late = now >= it->deadline;
+                if ((failed || late || polled[i].revents) && !step(*it, late)) it = items_.erase(it);
+                else ++it;
+            }
         }
     }
-    std::mutex m_;
+    std::mutex m_;                 // guards inbox_ and stop_
     std::condition_variable cv_;
-    std::list<Item> items_;
+    std::list<Item> inbox_;        // handed over since the thread's last round
+    std::list<Item> items_;        // the thread's own, oldest first
     bool stop_ = false;
-    const size_t limit_;   // the most held at once
-    std::thread t_;        // last, so run() finds the members built
+    const size_t limit_;           // the most items_ keeps, and the most inbox_ does
+    std::thread t_;                // last, so run() finds the members built
 };
 
 // A listening socket; port 0 asks the system for a free one, and port() says which, for tests.

@@ -2012,7 +2012,7 @@ private:
             conn.respond(503, "application/json", error_json(why, Api::compat_shape(http::Connection::request_path(head))));
         }, limits.peek_ms, limits.linger_ms);
     }
-    // One connection: its request answered, and its place among the pending connections given back once the scheduler holds the request, or at the end.
+    // One connection: its request answered, its place among the pending connections given back once the scheduler holds the request, or at the end, and its close left to Lingering, so neither the place nor this thread waits for the client.
     void serve_one(http::Connection& c) {
         bool pending = true;
         const auto admitted = [&] {
@@ -2021,6 +2021,7 @@ private:
         };
         try { answer(c, admitted); } catch (...) {}
         admitted();
+        lingering_.finish(std::move(c), http::Limits{});
     }
     // The request: its head read within the limits and refused where malformed, the key checked on the head alone, so a client without one sends no body, then the body read and the routes, or the start until they are published, answer.
     // /v1/live needs no key, so a liveness probe holds no secret; under --no-auth a body must be application/json, so a browser page cannot send one as a form (docs/SERVER.md, Authentication).
@@ -2037,7 +2038,6 @@ private:
             ++unauthorized_;
             const std::string challenge = std::string("WWW-Authenticate: Bearer realm=\"llmx\"") + (check == Auth::Check::wrong ? ", error=\"invalid_token\"" : "") + "\r\n";
             c.respond(401, "application/json", unauthorized_json(Api::compat_shape(req.path)), challenge);
-            c.linger();
             return;
         }
         if (auth_.open() && c.body_length() && !json_body(req)) {
@@ -2051,10 +2051,9 @@ private:
         if (Api* api = api_.load()) api->handle(c, req, admitted);
         else starting(c, req);
     }
-    // A refusal before the request was read in full: the answer, then the connection lingers (Connection::linger), so the client reads the status rather than a reset.
+    // A refusal before the request was read in full; what the client still sends is dropped as the connection closes (http::Lingering).
     static void refuse_unread(http::Connection& c, int status, bool shape, const std::string& message = "") {
         c.respond(status, "application/json", error_json(message.empty() ? http::reason(status) : message, shape));
-        c.linger();
     }
     // Whether the request's Content-Type names JSON, its parameters and case aside.
     static bool json_body(const http::Request& req) {
@@ -2079,7 +2078,7 @@ private:
     std::atomic<int> open_{0};      // connections with a thread
     std::atomic<int> pending_{0};   // of them, those whose request the scheduler does not hold yet
     const size_t limit_;            // the most pending at once
-    http::Lingering lingering_;     // the connections refused on the accept thread, draining until closed, at most limit_ of them
+    http::Lingering lingering_;     // the connections answered or refused, draining until closed, at most limit_ of them
     const Auth& auth_;           // the keys a request needs, which outlives the Front
     std::atomic<uint64_t> unauthorized_{0};   // requests refused for their key since the start
     std::thread thread_;

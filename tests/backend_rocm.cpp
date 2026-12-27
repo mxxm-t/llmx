@@ -10766,6 +10766,101 @@ void timed_sums() {
     held_push(true);
 }
 
+// A backend that opens beside a group's sum: 1 as its trial for a copy stream holds its streams, 2 with member 0's part out, 3 with every part out.
+std::atomic<int> trial_at{0};
+std::atomic<size_t> trial_early{0}, trial_late{0};   // its calls that may wait on a stream, before every part was out and after
+thread_local bool trial_thread = false;
+size_t trial_parts = 0;   // of the group's sum, on the launching thread alone
+decltype(HipFn::hipStreamWaitValue64) trial_wait = nullptr;
+decltype(HipFn::hipStreamSynchronize) trial_sync = nullptr;
+decltype(HipFn::hipStreamDestroy) trial_destroy = nullptr;
+decltype(HipFn::hipFree) trial_free = nullptr;
+decltype(HipFn::hipHostFree) trial_host_free = nullptr;
+bool trial_reached(int at, int ms) {
+    const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+    while (trial_at < at)
+        if (std::chrono::steady_clock::now() > until) return false;
+        else std::this_thread::yield();
+    return true;
+}
+// A call made too early is counted and held back, so the sum it would have stopped goes on.
+void trial_may_wait() {
+    if (!trial_thread || !trial_at) return;
+    if (trial_at == 2) ++trial_early, (void)trial_reached(3, 5000);
+    else ++trial_late;
+}
+hipError_t trial_waits(hipStream_t s, void* word, uint64_t value, unsigned how, uint64_t mask) {
+    int before = 0;
+    if (trial_thread && trial_at.compare_exchange_strong(before, 1)) (void)trial_reached(2, 5000);
+    return trial_wait(s, word, value, how, mask);
+}
+hipError_t trial_launch(hipFunction_t k, unsigned gx, unsigned gy, unsigned gz, unsigned tx, unsigned ty, unsigned tz, unsigned shared, hipStream_t s, void** args, void** extra) {
+    const hipError_t e = real_launch(k, gx, gy, gz, tx, ty, tz, shared, s, args, extra);
+    if (trial_thread || trial_at < 1 || trial_at > 2) return e;
+    if (++trial_parts == 1) {
+        trial_at = 2;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1000));   // past the 8 streams of 50 ms each a trial takes at most
+    } else trial_at = 3;
+    return e;
+}
+// Without a copy engine (HSA_ENABLE_SDMA=0) a backend that opens tries streams for its copies; what the trial frees and waits for keeps out of a group's sum under way (issue 3158).
+void stream_trial() {
+    const std::vector<BackendPtr> d = rocm_devices(2, true);
+    if (d.size() < 2) {
+        std::cout << "backend-rocm: one device, so no stream trial beside a sum\n";
+        return;
+    }
+    HipFn& f = hip();
+    real_launch = f.hipModuleLaunchKernel;
+    const std::vector<Backend*> group = raw(d, 2);
+    const size_t width = 97, bytes = width * sizeof(float);
+    const std::unique_ptr<Collective> joined = d[0]->join(group, 1, width);
+    require(joined != nullptr, "stream trial: the two devices joined no collective");
+    if (!joined) return;
+    const std::unique_ptr<Collective> c = rocm_collective(group, 64, width, GpuSumForm::one_shot);
+    std::vector<BufferPtr> x = {group[0]->alloc(bytes), group[1]->alloc(bytes)};
+    const std::vector<Slice> xs = {{x[0].get(), 0}, {x[1].get(), 0}};
+    for (const bool beside : {false, true}) {
+        const std::string what = beside ? "stream trial: a sum beside a backend that opens" : "stream trial: a sum alone";
+        const group_sums::Case cs = group_sums::make(2, width, 1311 + beside);
+        for (size_t m = 0; m < 2; ++m) {
+            const Slice p = c->partial(m);
+            group[m]->write(*x[m], 0, cs.start.data(), bytes);
+            group[m]->write(*p.buffer, p.offset * sizeof(float), cs.partial[m].data(), bytes);
+        }
+        for (Backend* b : group) b->wait(b->submit());
+        BackendPtr opened;
+        std::thread opener;
+        bool held = true;
+        if (beside) {
+            trial_wait = std::exchange(f.hipStreamWaitValue64, trial_waits);
+            trial_sync = std::exchange(f.hipStreamSynchronize, [](hipStream_t s) { return trial_may_wait(), trial_sync(s); });
+            trial_destroy = std::exchange(f.hipStreamDestroy, [](hipStream_t s) { return trial_may_wait(), trial_destroy(s); });
+            trial_free = std::exchange(f.hipFree, [](void* p) { return trial_may_wait(), trial_free(p); });
+            trial_host_free = std::exchange(f.hipHostFree, [](void* p) { return trial_may_wait(), trial_host_free(p); });
+            f.hipModuleLaunchKernel = trial_launch;
+            opener = std::thread([&] { trial_thread = true, opened = rocm_backend(used.size() > 2 ? 2 : 1); });
+            held = trial_reached(1, 60000);
+        }
+        const auto t0 = std::chrono::steady_clock::now();
+        const bool threw = throws([&] {
+            c->sum_into(xs, 1, width);
+            for (Backend* b : group) b->wait(b->submit());
+        });
+        const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        if (beside) {
+            opener.join();
+            f.hipModuleLaunchKernel = real_launch;
+            f.hipStreamWaitValue64 = trial_wait, f.hipStreamSynchronize = trial_sync, f.hipStreamDestroy = trial_destroy, f.hipFree = trial_free, f.hipHostFree = trial_host_free;
+            require(held && trial_at == 3 && opened && opened->lands() && trial_late, what + ": no trial ran beside the sum (at " + std::to_string(trial_at) + "), so nothing was checked; it needs HSA_ENABLE_SDMA=0");
+            require(!trial_early, what + ": " + std::to_string(trial_early) + " calls of the trial that may wait on a stream ran before every member's part was out");
+        }
+        bool ok = !threw;
+        for (size_t m = 0; ok && m < 2; ++m) ok = same(read(*group[m], *x[m], width), group_sums::oracle(cs, false));
+        require(ok && s < 10.0, what + (threw ? " threw" : ok ? "" : " is not the oracle's") + " after " + std::to_string(s) + " s");
+    }
+}
+
 // What a walk sends while its total lands on the rows it sends from (rocm_walk_alone): the peers' rows wait in its slots before it starts, so only its own hold the sum back.
 // Each of eight members in turn walks on one device, whose other members are buffers, and every slot it sends to must hold its rows and no total, in the product's tile and in one of the whole launch (docs/TESTS.md).
 void walk_sends_rows() {
@@ -13117,6 +13212,12 @@ int main(int argc, char** argv) {
             real_copy = hip().hipMemcpyAsync;
             timed_sums();
             std::cout << (failures ? "backend-rocm timed_sums: FAIL\n" : "backend-rocm timed_sums: PASS\n");
+            return failures ? 1 : 0;
+        }
+        // `stream_trial` runs only the check of a backend that tries streams for its copies beside a sum, which needs HSA_ENABLE_SDMA=0.
+        if (argc > 1 && std::string(argv[1]) == "stream_trial") {
+            stream_trial();
+            std::cout << (failures ? "backend-rocm stream_trial: FAIL\n" : "backend-rocm stream_trial: PASS\n");
             return failures ? 1 : 0;
         }
         // `held_push` runs only the walking held builds' checks: one member's walk alone, then sums on three devices or more.

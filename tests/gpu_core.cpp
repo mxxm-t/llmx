@@ -176,6 +176,11 @@ struct FakeState {
     std::atomic<bool> refuse_high{false};          // the runtime refuses such a stream with an error
     std::atomic<size_t> high_waits{0};                      // the waiting streams the last stream of the greatest priority was chosen clear of
     std::atomic<int*> high_apart{nullptr}, high{nullptr};   // the ring's stream it was to run beside, and itself
+    // While `gated`, the calls that may wait on a stream (a free, a stream's end or its synchronise) are counted, since a group's flush holds both fences then.
+    std::atomic<bool> gated{false};
+    std::atomic<long> past_gate{0};
+    std::function<void()> destroying;   // runs once, at the next stream's end
+    std::function<void()> choosing;     // runs once, as a stream of the greatest priority is asked for next
     std::atomic<bool> refuse_copy_kernel{false};   // the launches of a ring without an engine refused
     std::atomic<long> kernel_copies{0};   // the copies such a ring launched
     std::atomic<bool> refuse_engine{false}, shared_engine{false};   // every engine copy refused, and engines another backend holds too
@@ -469,7 +474,9 @@ struct FakeApi {
     static Error malloc_uncached(void** p, size_t bytes) { return malloc(p, bytes); }
     static unsigned* flush_word(const Device&) { return nullptr; }
     static size_t device_page() { return fake.page; }
+    static void may_wait() { fake.past_gate += fake.gated.load(); }
     static Error free(void* p) {
+        may_wait();
         fake.device_bytes -= device_units(drop_range(p));
         if (fake.counts) {
             std::lock_guard<std::mutex> lock(fake.ranges_m);
@@ -502,6 +509,7 @@ struct FakeApi {
         return kSuccess;
     }
     static Error host_free(void* p) {
+        may_wait();
         ++fake.pinned_calls;
         if (!in_arena(p)) {
             drop_range(p);
@@ -661,6 +669,7 @@ struct FakeApi {
         return kSuccess;
     }
     static Error stream_create_high(Stream* s, const std::vector<Stream>& waits, Stream apart) {
+        if (fake.choosing) std::exchange(fake.choosing, nullptr)();
         if (fake.held_up || std::count(waits.begin(), waits.end(), nullptr)) return kNotReady;
         if (fake.refuse_high) return kRefused;
         const Error e = stream_create(s);
@@ -668,6 +677,8 @@ struct FakeApi {
         return e;
     }
     static Error stream_destroy(Stream s) {
+        may_wait();
+        if (fake.destroying) std::exchange(fake.destroying, nullptr)();
         {
             std::lock_guard<std::mutex> lock(fake.ranges_m);
             fake.stream_device.erase(s);
@@ -678,6 +689,7 @@ struct FakeApi {
     }
     static void before_host_poll(Stream) {}   // Launches need no further call to progress.
     static Error stream_sync(Stream s) {
+        may_wait();
         const Fed fed;
         if (fake.refuse_sync) return ++fake.refused_syncs, kRefused;
         if (fake.deferred && !pump_until([&] { return queue_empty(s); })) return kRefused;
@@ -2268,6 +2280,201 @@ void copy_back_checks(Require require) {
     fake.engines = true;
 }
 
+// A copy ring that closes or changes its stream keeps every call that may wait on a stream out of a group's flush, as any free does (issue 3158).
+template <typename Require>
+void ring_fence_checks(Require require) {
+    using Ring = CopyRing<FakeApi>;
+    const FakeApi::Device device = FakeApi::device(0);
+    const FakeApi::Function kernel = [] {
+        std::lock_guard<std::mutex> lock(fake.functions_m);
+        return fake.functions[current_device].insert("llmx_copy_beside").first->c_str();
+    }();
+    const long host = fake.host, memory = fake.memory, streams = fake.streams, signals = fake.signals;
+    const auto keeps_out = [&](const std::string& what, const std::function<void()>& act) {
+        fake.past_gate = 0;
+        std::atomic<bool> done{false};
+        sum_fence().gate_enter(), gate_fence().gate_enter();
+        fake.gated = true;
+        std::thread other([&] { act(), done = true; });
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));   // the call is at its fence by now
+        const bool early = done;
+        fake.gated = false;
+        gate_fence().gate_leave(), sum_fence().gate_leave();
+        other.join();
+        require(!early && !fake.past_gate, what + " waits for a group's flush under way (" + std::to_string(fake.past_gate) + " calls went past it)");
+    };
+    {
+        Ring ring;
+        fake.engines = true, fake.refuse_engine = true;
+        keeps_out("a ring whose engine refuses its first copy", [&] { require(!ring.open(device, false), "a refused engine opened a ring"); });
+        fake.refuse_engine = false;
+    }
+    fake.engines = false;
+    {
+        Ring ring;
+        fake.refuse_copy_kernel = true;
+        keeps_out("a ring whose copy kernel is refused", [&] { require(!ring.open(device, false, kernel, {}), "a refused kernel opened a ring"); });
+        fake.refuse_copy_kernel = false;
+    }
+    {
+        Ring ring;
+        require(ring.open(device, false, kernel, {}), "a ring without an engine opens");
+        keeps_out("a ring that moves to another stream", [&] { ring.move({}); });
+        require((bool)ring, "a ring that moved is open");
+        fake.held_up = true;
+        keeps_out("a ring that finds no stream to move to", [&] { ring.move({}); });
+        fake.held_up = false;
+        require(!ring && ring.held_up(), "a ring with no stream clear of the waits is shut");
+    }
+    fake.engines = true;
+    require(fake.host == host && fake.memory == memory && fake.streams == streams && fake.signals == signals, "a ring that closed kept memory, a stream or a signal");
+}
+
+// A ring that closes leaves no call listed, so a look after it reads no signal that went (issue 3167).
+template <typename Require>
+void closed_ring_checks(Require require) {
+    constexpr size_t kPage = 4096, kBytes = 2 * CopyRing<FakeApi>::kPiece;
+    std::vector<uint8_t> memory(kBytes + 2 * kPage, 7);
+    uint8_t* const at = memory.data() + kPage;
+    fake.deferred = true;
+    // The backend goes with a guess under way, which ends while the ring is waited for or, `never`, does not; the look is the expert reader's, which runs until its ring stops.
+    for (const bool never : {false, true}) {
+        BackendPtr core = make_core();
+        Backend* const b = core.get();
+        BufferPtr frame = core->wrap_host(at, kBytes), stage = core->alloc(kBytes, Memory::device), words = core->alloc(64, Memory::host_coherent);
+        core->sync();
+        const Backend::Piece first{at, stage.get(), 0, 16, frame}, all{at, stage.get(), 0, kBytes, frame};
+        require(core->land(&first, 1, 0, *words, 8, 1) && pump_until([&] { return reinterpret_cast<const std::atomic<uint64_t>*>((const uint8_t*)words->host_ptr() + 8)->load() == 1; }), "a piece lands");
+        core->wait_landings();
+        int* const engine = fake.copy_stream;
+        fake.parked = engine;
+        const Backend::BehindPtr guess = core->copy_behind(&all, 1, 0, false);
+        require(guess && guess->under_way, "a guess is under way");
+        const long ended = fake.ended_reads;
+        bool looked = false, left = true;
+        fake.destroying = [&] { left = b->copies_go_on(), looked = true; };
+        const long reads = fake.signal_reads;
+        std::thread device([&] {
+            // The look before the wait reads a few signals, and the wait for the ring reads on until the copies end.
+            while (!never && fake.signal_reads < reads + 1000) std::this_thread::yield();
+            if (!never) fake.parked = nullptr;
+        });
+        core.reset();
+        device.join();
+        const std::string when = never ? "a copy that never ended: " : "a copy that ended while the ring was waited for: ";
+        require(looked && !left && fake.ended_reads == ended, when + "a look after the ring closed read " + std::to_string(fake.ended_reads - ended) + " destroyed signals, or found a copy listed");
+        require(guess->look().state == (never ? Backend::BehindAt::State::failed : Backend::BehindAt::State::landed), when + "its state was not told");
+        fake.parked = nullptr;
+        require(pump_until([&] { return queue_empty(engine); }), when + "the engine's queue does not empty");
+    }
+    // A ring that finds no stream to move to closes after a call another thread made while the move waited for those before it.
+    {
+        fake.engines = false;
+        BackendPtr core = make_core();
+        BufferPtr frame = core->wrap_host(at, kBytes), stage = core->alloc(kBytes, Memory::device), words = core->alloc(64, Memory::host_coherent);
+        core->sync();
+        const Backend::Piece one{at, stage.get(), 0, 16, frame};
+        const auto word = [&](size_t i) { return reinterpret_cast<const std::atomic<uint64_t>*>((const uint8_t*)words->host_ptr() + i)->load(); };
+        format::ReadQueue reads_queue;
+        ExpertTier tier(4096, 1, 0, [] { return std::optional<size_t>(size_t(1) << 30); }, reads_queue);
+        ExpertSlots c;
+        c.tier = &tier, c.tier_layer = tier.add_layer(1, 1, c.shape(), {}, {});
+        require(core->land(&one, 1, 0, *words, 8, 1) && pump_until([&] { return word(8) == 1; }), "a piece lands by the kernel");
+        core->wait_landings();
+        int* const ring = fake.copy_stream;
+        std::atomic<bool> open{false};
+        fake.parked = ring;
+        require(core->land(&one, 1, 0, *words, 8, 2), "a call under way");
+        const long ended = fake.ended_reads;
+        fake.held_up = true;
+        const long reads = fake.signal_reads;
+        std::thread mover([&] { core->ready_frames(c); });
+        require(pump_until([&] { return fake.signal_reads > reads; }), "the move waits for the call under way");
+        enqueue(ring, [&] { return open.load(); });
+        require(core->land(&one, 1, 0, *words, 16, 1), "a call made meanwhile is taken");
+        fake.parked = nullptr;
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));   // the move holds the calls and waits for the ring by now
+        open = true;
+        mover.join();
+        const bool left = core->copies_go_on();
+        require(!left && fake.ended_reads == ended, "a look after the ring found no stream read " + std::to_string(fake.ended_reads - ended) + " destroyed signals");
+        require(word(8) == 2 && word(16) == 1, "a call made before the ring closed did not land");
+        fake.held_up = false, fake.engines = true;
+        core.reset();
+    }
+    fake.deferred = false;
+}
+
+// Three threads that each hold what another wants all end: a graves thread's wait for a ticket, a ring that moves with its mutex held, and the flush of a group with a timing member, which holds the sum fence.
+// Threads that hang cannot be joined, so the program ends there, as a failure; this check is therefore the last.
+template <typename Require>
+void lock_order_checks(Require require) {
+    fake.engines = false;
+    {
+        FakeGroup g(2);
+        const auto timed = make_core(2, true);
+        const std::vector<GpuBackend<FakeApi>*> timing = {timed.get()};
+        GpuBackend<FakeApi>& b = *g.members[0];
+        format::ReadQueue reads;
+        ExpertTier tier(4096, 1, 0, [] { return std::optional<size_t>(size_t(1) << 30); }, reads);
+        ExpertSlots c;
+        c.tier = &tier, c.tier_layer = tier.add_layer(1, 1, c.shape(), {}, {});
+        b.ready_frames(c);   // a wait looks at the copies only from here on
+        BufferPtr dropped = b.alloc(64 * sizeof(float), Memory::device);
+        b.sync();
+        fake.not_ready_left = LONG_MAX;   // the device works until this is 0
+        const long before = fake.event_queries;
+        b.add({dropped.get(), 0}, {dropped.get(), 0}, 64);
+        dropped.reset();
+        (void)b.submit();
+        std::atomic<bool> stands{false}, chose{false}, flushed{false}, moved{false};
+        std::string threw;
+        std::thread flush;
+        // The first ring moves as its backend joins a group; this runs with the ring's mutex held.
+        fake.choosing = [&] {
+            const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+            // The graves thread asks for its ticket every 30 us or so until its look at the copies wants the mutex.
+            for (long asked = -1; !stands && std::chrono::steady_clock::now() < end;) {
+                const long now = fake.event_queries;
+                stands = now == asked && now > before + 1000;
+                asked = now;
+                std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            }
+            flush = std::thread([&] {
+                const GroupFlush<FakeApi> fence(timing, true);
+                flushed = true;
+            });
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));   // the flush holds the sum fence by now
+            fake.not_ready_left = 0;
+            chose = true;
+        };
+        std::thread mover([&] {
+            try {
+                GpuCollective<FakeApi> joined(g.members, 1, 64, {GroupTransport::peer_writes});
+            } catch (const std::exception& e) {
+                threw = e.what();
+            }
+            moved = true;
+        });
+        const auto until = [](const std::atomic<bool>& a, int s) {
+            const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(s);
+            while (!a && std::chrono::steady_clock::now() < end) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            return a.load();
+        };
+        const bool ready = until(chose, 25);
+        const bool ended = ready && until(flushed, 5) && until(moved, 5);
+        require(ready && stands, "a ring that moves beside a graves thread's wait: the ring did not move, or the wait never came to look at the copies, so nothing was checked");
+        require(ended, std::string("a graves thread's wait, a ring that moves and a timing group's flush hold each other up: the flush ") + (flushed ? "ended" : "hangs") + ", the move " + (moved ? "ended" : "hangs"));
+        if (!ended) {
+            std::fflush(stdout);
+            std::_Exit(1);
+        }
+        mover.join(), flush.join();
+        require(threw.empty() && b.lands(), "a ring that moved beside a wait and a flush is shut" + (threw.empty() ? "" : ": " + threw));
+    }
+    fake.engines = true;
+}
+
 // The fault a ring throws names what caused it: a refused read with its file and the system's error, a pull whose wait ended first, or picks that outnumbered the slots.
 template <typename Require>
 void expert_fault_checks(Require& require) {
@@ -2528,6 +2735,9 @@ int main(int argc, char** argv) {
         behind_checks(require);
         copy_back_checks(require);
         none_outside();
+        ring_fence_checks(require);
+        closed_ring_checks(require);
+        lock_order_checks(require);
         return failures ? 1 : 0;
     }
     // The allocation units a device is opened with, alone on it and beside another process that takes or gives back memory between the readings of free memory; first by a figure that counts this process alone.

@@ -405,10 +405,11 @@ foreach(target IN LISTS LLMX_TARGETS)
 
     # An unused function of one translation unit, or an unused local, fails the build, since nothing reaches it (AGENTS.md, Dead code and stale docs).
     # So does an initializer that leaves out a struct's field with no default in the struct.
+    # So does a narrowing conversion in braces, which GCC alone would only warn of and Clang refuses.
     if(MSVC)
         target_compile_options(${target} PRIVATE /W4 /we4505 /we4101 /we4189)
     else()
-        target_compile_options(${target} PRIVATE -Wall -Wextra -Werror=unused-function -Werror=unused-variable -Werror=unused-but-set-variable -Werror=missing-field-initializers)
+        target_compile_options(${target} PRIVATE -Wall -Wextra -Werror=unused-function -Werror=unused-variable -Werror=unused-but-set-variable -Werror=missing-field-initializers -Werror=narrowing)
         if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
             target_compile_options(${target} PRIVATE -Werror=unused-private-field)
         endif()

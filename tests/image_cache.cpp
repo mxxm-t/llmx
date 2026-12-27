@@ -597,6 +597,132 @@ void reused_evicted(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok) {
     }
 }
 
+// A prompt of 20 ids, then for each of `seeds` that picture of `h` by 5 rows and 7 more ids, for a reply of 12 tokens; `first` begins its text, so two prompts share no block.
+Req with_pictures(uint32_t first, const std::vector<uint8_t>& seeds, uint32_t h = 6) {
+    Req r;
+    r.prompt = prompt_of(first, 20, kVocab);
+    r.cap = 12;
+    for (const uint8_t seed : seeds) {
+        r.images.push_back(image(r.prompt.size(), h, 5, seed));
+        r.prompt.insert(r.prompt.end(), r.images.back().rows, 0u);
+        const std::vector<uint32_t> tail = prompt_of(first + 1, 7, kVocab);
+        r.prompt.insert(r.prompt.end(), tail.begin(), tail.end());
+    }
+    return r;
+}
+
+// Requests in waves, each wave sent together, with `host` bytes of host memory: every image's encode counted against `encodes`, every reply its reply on a fresh model whose every picture is encoded, and the host tier within its limit.
+void encoded_once(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, size_t host, const std::vector<std::vector<Req>>& waves, size_t encodes, const std::string& what) {
+    const Make make = on(weights, [] { return cpus(1); }, 3, 3);
+    std::atomic<size_t> ran{0};
+    auto model = make(1024, 0);
+    server::Scheduler sched(*model, tok, 3, 64, 0, false, host);
+    const auto send = [&](const std::vector<Req>& wave) {
+        std::vector<std::shared_ptr<server::Request>> sent;
+        for (const Req& r : wave) {
+            server::Scheduler::Images images = images_of(r);
+            for (auto& run : images.runs) run.encoded.reset();
+            images.encode = [&ran, whole = images.encode](size_t i) { return ++ran, whole(i); };
+            sent.push_back(sched.submit(r.prompt, params_of(r), std::numeric_limits<size_t>::max(), 0, server::Request::Clock::now(), {}, std::move(images)));
+        }
+        return sent;
+    };
+    // The first wave is sent before the scheduler runs, so one round admits it whole.
+    auto sent = send(waves[0]);
+    std::thread runner([&] { sched.run(); });
+    std::vector<std::vector<Reply>> got;
+    size_t held = 0;
+    try {
+        for (size_t w = 0; w < waves.size(); ++w) {
+            if (w) sent = send(waves[w]);
+            got.emplace_back();
+            for (const auto& h : sent) got.back().push_back(drain(*h));
+            held = std::max(held, (size_t)sched.stats().host_bytes);
+        }
+    } catch (...) {
+        sched.stop();
+        runner.join();
+        throw;
+    }
+    sched.stop();
+    runner.join();
+    for (size_t w = 0; w < waves.size(); ++w)
+        for (size_t i = 0; i < waves[w].size(); ++i) {
+            // A fresh model for each request, whose equal pictures are told apart by their digests, so each is encoded.
+            Req apart = waves[w][i];
+            for (size_t k = 0; k < apart.images.size(); ++k) apart.images[k].digest[31] = uint8_t(200 + k);
+            auto fresh = make(1024, 0);
+            same(serve(*fresh, tok, 3, {{apart}})[0], got[w][i], what + ", request " + std::to_string(i) + " of wave " + std::to_string(w));
+        }
+    require(ran == encodes, what + ": " + std::to_string(ran.load()) + " encodes, against " + std::to_string(encodes));
+    require(held <= host, what + ": " + std::to_string(held) + " bytes of host memory held, against a limit of " + std::to_string(host));
+}
+
+// The same picture twice in one request, in two requests sent together and in a later one that shares no history is encoded once; without a host tier only the later request encodes it again.
+// Another picture of the same grid is encoded, and a tier with room for one picture's rows gives it to a newer picture unless it was used again.
+void pictures_once(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok) {
+    const size_t tier = size_t(1) << 30, one = 30 * (size_t)kHybrid.embd * sizeof(float);
+    const Req twice = with_pictures(5, {1, 1}), a = with_pictures(7, {1}), b = with_pictures(9, {1}), other = with_pictures(11, {2}), both = with_pictures(13, {1, 2, 1});
+    for (const size_t host : {size_t(0), tier}) {
+        const std::string with = host ? ", with a host tier" : ", without a host tier";
+        encoded_once(weights, tok, host, {{twice}}, 1, "one picture twice in a request" + with);
+        encoded_once(weights, tok, host, {{a, b}}, 1, "two requests with one picture together" + with);
+        encoded_once(weights, tok, host, {{both}}, 2, "two pictures, the first twice" + with);
+        encoded_once(weights, tok, host, {{a}, {b}}, host ? 1 : 2, "a later request with the same picture" + with);
+        encoded_once(weights, tok, host, {{a}, {other}}, 2, "a later request with another picture" + with);
+    }
+    encoded_once(weights, tok, one + one / 2, {{a}, {other}, {a}}, 3, "a host tier with room for one picture");
+    encoded_once(weights, tok, one + one / 2, {{a}, {b}, {other}, {a}}, 2, "a host tier with room for one picture, used again before another came");
+    // Two pictures fit, the first used again; a third as large as both is refused, and the second, which it could take but not fit into, stays.
+    encoded_once(weights, tok, 2 * one + one / 2, {{a}, {b}, {other}, {with_pictures(15, {3}, 12)}, {with_pictures(17, {2})}}, 3, "a picture too large for the room it may take");
+}
+
+// Two requests with one picture sent together and a later one, the picture's first encode spoilt by an expert ring's fault, which comes in its piece (`at` 0) or as its rows are asked for the `at`th time (issue 3251).
+// The spoilt rows reach no request and are not kept, so every reply is its reply alone and the picture is encoded twice in all.
+void picture_spoilt(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, size_t at) {
+    const std::string what = "a picture's encode spoilt " + (at ? "as its rows are asked for, time " + std::to_string(at) : std::string("in its piece"));
+    const std::vector<Req> reqs = {with_pictures(7, {1}), with_pictures(9, {1}), with_pictures(15, {1})};
+    const auto device = std::make_shared<Faulted<backend::CpuBackend>>();
+    device->set_threads(1);
+    auto model = on(weights, [&] { return std::vector<backend::BackendPtr>{device}; }, 3, 3)(1024, 0);
+    std::atomic<size_t> ran{0};
+    server::Scheduler sched(*model, tok, 3, 64, 0, false, size_t(1) << 30);
+    const auto send = [&](const Req& r) {
+        server::Scheduler::Images images = images_of(r);
+        for (auto& run : images.runs) run.encoded.reset();
+        images.encode = [&ran, device, at, whole = images.encode](size_t i) {
+            server::ImageSteps steps = whole(i);
+            if (ran++) return steps;
+            std::vector<float> bad(*steps.rows());
+            for (float& v : bad) v = -v;
+            if (!at) steps.piece = [device] { device->stands = 1; };
+            steps.rows = [device, at, asked = size_t(0), rows = std::make_shared<const std::vector<float>>(std::move(bad))]() mutable -> std::shared_ptr<const std::vector<float>> {
+                if (++asked < at) return nullptr;
+                if (at) device->stands = 1;
+                return rows;
+            };
+            return steps;
+        };
+        return sched.submit(r.prompt, params_of(r), std::numeric_limits<size_t>::max(), 0, server::Request::Clock::now(), {}, std::move(images));
+    };
+    std::vector<Reply> got;
+    const auto a = send(reqs[0]), b = send(reqs[1]);
+    {
+        Running runner(sched);
+        got.push_back(collect(*a));
+        got.push_back(collect(*b));
+        got.push_back(collect(*send(reqs[2])));
+        sched.stop();
+        runner.join();
+    }
+    require(device->faults() == 1 && !device->stands, what + ": " + std::to_string(device->faults()) + " faults were met, against 1");
+    for (size_t i = 0; i < reqs.size(); ++i) {
+        auto fresh = on(weights, [] { return cpus(1); }, 3, 3)(1024, 0);
+        same(serve(*fresh, tok, 3, {{reqs[i]}})[0], got[i], what + ", request " + std::to_string(i));
+    }
+    require(ran == 2, what + ": " + std::to_string(ran.load()) + " encodes, against 2");
+}
+
 // Beside a reply an image's six pieces, each longer than the chunk budget, meet one a replies' pass (encode_pieces), so with one pass in flight no more than two begin between two retirements while the reply has passes to come.
 // A request cancelled mid-encode ends it at a piece boundary, freeing the encoder for the next image.
 void pieces(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok) {
@@ -634,7 +760,10 @@ void pieces(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok) {
         std::map<size_t, size_t> between;
         for (const size_t n : seen->at)
             if (n < reply_last) ++between[n];
-        for (const auto& [n, k] : between) require(k <= 2, std::to_string(k) + " of an image's pieces began beside a reply after " + std::to_string(n) + " passes retired, against two at most");
+        // One check whatever the passes the pieces fell between, and all six beside the reply, so none goes unread.
+        size_t beside = 0, most = 0;
+        for (const auto& b : between) beside += b.second, most = std::max(most, b.second);
+        require(beside == 6 && most <= 2, std::to_string(beside) + " of an image's six pieces began beside a reply, at most " + std::to_string(most) + " between two retirements, against six and two");
 
         auto slow = std::make_shared<Encodes>();
         slow->pause = std::chrono::milliseconds(2);
@@ -891,9 +1020,9 @@ void checkpoint_lost(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok) 
 }
 
 // A job reading its turn again on two stages, called back out of its passes by a request it does not fit beside, whose room waits for a donor's held write, so the job reads its last block and goes on (Scheduler::recall).
-// Where the model keeps a state the history loses the image with them (`lost`) and is given it again; the next turn, which forks what the job read, gives its reply on a fresh model.
-void job_recalled(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, const std::string& kind, bool lost) {
-    const std::string what = "a job called back out of its passes" + kind;
+// Where the model keeps a state the history loses the image with them and is given it again, from host memory where the host tier has `room` for its rows; the next turn, which forks what the job read, gives its reply on a fresh model.
+void job_recalled(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, const std::string& kind, bool state, bool room) {
+    const std::string what = "a job called back out of its passes" + kind + (room ? "" : ", its picture's rows not kept");
     struct Gate {
         std::mutex m;
         std::condition_variable cv;
@@ -923,7 +1052,7 @@ void job_recalled(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, con
     // The turn holds 5 whole blocks, and its job reads to the sixth, the image in the rows between.
     const Req turn = with_image(44, 640, 4, 6, 36, 15, 20), other{prompt_of(45, 500, kVocab), 20};
     auto model = make(1024, 16);
-    server::Scheduler sched(*model, tok, 2, 64, 2, false, infer::Model::host_slab_bytes() - 1, nullptr, 0, true, options);
+    server::Scheduler sched(*model, tok, 2, 64, 2, false, room ? infer::Model::host_slab_bytes() - 1 : 24 * (size_t)kHybrid.embd * sizeof(float) - 1, nullptr, 0, true, options);
     std::atomic<bool> job{false}, sent{false};
     std::atomic<size_t> encodes{0}, formed{0}, last{0}, behind{0}, retired{0}, abandoned{0};
     std::shared_ptr<server::Request> b;
@@ -1002,8 +1131,8 @@ void job_recalled(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, con
     const std::vector<Reply> alone = serve(*fresh, tok, 2, {{other}, {next}});
     same(alone[0], got[0], what + ": the other request");
     same(alone[1], got[1], what + ": the next turn");
-    // A state goes back to the block the job started from, so the image is encoded again; without one the history keeps the first slice, and the image that began there keeps its rows.
-    const size_t encoded = lost ? 2 : 1;
+    // A state goes back to the block the job started from, where the image takes its rows from host memory or is encoded again; without one the history keeps the first slice, and the image that began there keeps its rows.
+    const size_t encoded = state && !room ? 2 : 1;
     require(reused == 6 * kBlock && abandoned == 1 && encodes == encoded, what + ": the next turn reused " + std::to_string(reused) + " tokens, " + std::to_string(abandoned.load()) + " slices were called back and the job's image was encoded " +
                                                                               std::to_string(encodes.load()) + " times, against " + std::to_string(6 * kBlock) + ", 1 and " + std::to_string(encoded) +
                                                                               "; " + std::to_string(count(server::Move::job_done)) + " jobs ended and " + std::to_string(count(server::Move::job_gave_way)) + " gave way");
@@ -1182,6 +1311,8 @@ int main() {
         follow_ups(weights, tok);
         reused_inside(weights, tok);
         reused_evicted(weights, tok);
+        pictures_once(weights, tok);
+        for (size_t at = 0; at <= 6; ++at) picture_spoilt(weights, tok, at);
         paused(weights, tok);
         host_tier(weights, tok);
         disk_tier(weights, tok);
@@ -1191,8 +1322,10 @@ int main() {
         for (const Bad bad : {Bad::begin, Bad::piece, Bad::size, Bad::rows}) encode_fails(weights, tok, bad);
         refused_beside(weights, tok);
         checkpoint_lost(weights, tok);
-        job_recalled(weights, tok, ", on a model that keeps a state", true);
-        job_recalled(dense, bpe::Tokenizer(dense), "", false);
+        for (const bool room : {true, false}) {
+            job_recalled(weights, tok, ", on a model that keeps a state", true, room);
+            job_recalled(dense, bpe::Tokenizer(dense), "", false, room);
+        }
         lost_restore(weights, tok);
         for (const Lost lost : {Lost::proof, Lost::copy}) lost_proof(weights, tok, lost);
         const gguf::GGUFModel with_mtp = image_hybrid(true);

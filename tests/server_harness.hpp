@@ -544,7 +544,7 @@ struct FailingCopies : backend::CpuBackend {
     bool device = false;
     std::chrono::milliseconds late{0}, retire_late{0};
     std::mutex m;
-    std::vector<const backend::Buffer*> host;
+    std::vector<std::weak_ptr<const backend::Buffer>> host;                       // the buffers themselves, as a freed one's address may come back as device storage
     bool slab_copied = false;                                                    // under m, since the last submission
     std::map<backend::Ticket, std::chrono::steady_clock::time_point> retire_at;  // under m
     bool holding = false;                                                        // under m
@@ -592,14 +592,14 @@ struct FailingCopies : backend::CpuBackend {
         backend::BufferPtr b = CpuBackend::alloc(bytes, where);
         std::lock_guard<std::mutex> lock(m);
         const bool hosted = where == backend::Memory::host || where == backend::Memory::host_visible;
-        if (hosted && (!device || bytes == infer::Model::host_slab_bytes())) host.push_back(b.get());
+        if (hosted && (!device || bytes == infer::Model::host_slab_bytes())) host.push_back(b);
         return b;
     }
     void copy(backend::Buffer& dst, size_t dst_off, const backend::Buffer& src, size_t src_off, size_t bytes) override {
         bool out = false, into = false;
         {
             std::lock_guard<std::mutex> lock(m);
-            const auto in = [&](const backend::Buffer* b) { return std::find(host.begin(), host.end(), b) != host.end(); };
+            const auto in = [&](const backend::Buffer* b) { return std::any_of(host.begin(), host.end(), [&](const auto& h) { return h.lock().get() == b; }); };
             if (fail_read && in(&dst)) throw std::runtime_error("injected read failure");
             out = in(&src);
             into = in(&dst);

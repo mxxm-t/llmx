@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "backends/cpu/cpu_backend.hpp"
+#include "inference/media.hpp"
 #include "model/arch/registry.hpp"
 
 namespace {
@@ -306,6 +307,41 @@ void plan_and_encode() {
     refused([&] { o->encoder->encode(img); }, "do not fill its grid", "patches short of the grid");
 }
 
+// An encode of which one submission failed gives no rows, also where a later submission succeeded, so the rows' own ticket is whole; a failure before its first piece is not its own (infer::ImageEncode).
+void submission_lost() {
+    struct Losing : backend::CpuBackend {
+        backend::Ticket lost = 0;
+        void raise(backend::Ticket t) override {
+            if (lost && t == lost) throw std::runtime_error("cpu: the submission of these results failed");
+        }
+    };
+    Losing cpu;
+    cpu.set_threads(1);
+    infer::Vision v;
+    v.file = tiny();
+    v.weights = infer::vision_weights(v.file);
+    v.encoder = std::make_unique<infer::VisionEncoder>(v.weights.arch, v.weights.tensors, cpu, backend::Dtype::f32);
+    v.params = v.weights.arch->preprocess({});
+    const auto picture = std::make_shared<const image::Raster>(uint32_t(P * 4), uint32_t(P * 4));
+    const size_t none = std::numeric_limits<size_t>::max();
+    // A submission behind each piece, that of piece `at` failing.
+    const auto rows = [&](size_t at) {
+        infer::ImageEncode e(v, picture);
+        for (size_t i = 0; i < e.pieces(); ++i) {
+            e.piece();
+            const backend::Ticket t = cpu.submit();
+            if (i == at) cpu.lost = t;
+        }
+        return e.rows();
+    };
+    cpu.lost = cpu.submit();
+    const auto whole = rows(none);
+    require(whole && whole->size() == 4 * O, "an encode behind a submission that failed before it");
+    const size_t pieces = infer::ImageEncode(v, picture).pieces();
+    require(pieces > 1, "an encode of one piece");
+    for (size_t i = 0; i + 1 < pieces; ++i) refused([&] { rows(i); }, "submission of these results failed", "an encode whose piece " + std::to_string(i) + " was lost");
+}
+
 // What the fit charges for the encoder (VisionEncoder::memory) against the images under its bound and what the runner allocates (docs/TESTS.md).
 void memory_charged() {
     struct Counting : backend::CpuBackend {
@@ -361,6 +397,7 @@ int main() {
     try {
         refusals();
         plan_and_encode();
+        submission_lost();
         memory_charged();
     } catch (const std::exception& e) {
         std::cerr << "arch-qwen3vl-vision: FAIL: " << e.what() << "\n";

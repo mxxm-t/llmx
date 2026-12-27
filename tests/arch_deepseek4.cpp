@@ -1871,6 +1871,18 @@ void native_cache(const std::string& path) {
     require(bytes[0] < bytes[1], "the packed pooled rows take fewer bytes than f32's");
 }
 
+// The held cases run in parts, each a process of its own that ends in time on a slow machine (tests/deepseek4.py); without a part a run takes them all.
+constexpr size_t kHeldParts = 6;
+size_t held_part = 0, held_cases = 0, held_ran = 0;
+
+// Whether this run takes a held case of `part`; every run counts all of them, so the parts' cases add up to the whole's.
+bool held_case(size_t part) {
+    if (part < 1 || part > kHeldParts) throw std::runtime_error("a held case of part " + std::to_string(part) + " is in no part");
+    const bool takes = !held_part || held_part == part;
+    ++held_cases, held_ran += takes;
+    return takes;
+}
+
 // A 256-row prompt over slots for half of each layer's experts is one held pass, its feed-forward one step a layer, or steps of whole ubatches where the device prices a step's rows.
 // Either way the prompt's logits and 8 decode steps after it have the bits of a slot for every expert, so the slots sized to a step's rows (ModelPlan::step_slots) hold nothing a later step or layer reads.
 void held_steps(const std::string& path) {
@@ -3967,7 +3979,7 @@ void joiner_beside_held(const std::string& path) {
         for (const auto& d : cards) d->step_ms = 0;
         return replies(*placed.model, tok, {r}, passes)[0];
     };
-    {
+    if (held_case(1)) {
         // A short prompt whose history comes back from host memory, let in between two waves of a held step: the stage's thread stands in that step as the restore is queued to it, so the pass is right only where the restore runs first.
         const std::string what = "a joiner let in between two waves, its history restored from host memory";
         const size_t kept = 256;   // the first prompt's whole blocks, where its state is kept
@@ -4008,7 +4020,7 @@ void joiner_beside_held(const std::string& path) {
     }
     const Reply long_alone = alone(longer);
     std::string failed;
-    for (const Case& c : cases) {
+    if (held_case(1)) for (const Case& c : cases) {
         const std::string what = std::string("beside a held prompt, ") + c.name;
         std::vector<Req> late;
         std::vector<Reply> want;
@@ -4088,7 +4100,7 @@ void joiner_beside_held(const std::string& path) {
         ++checks;
     }
     // A held pass of several steps a layer has whole layers to go: a question sent at a third of its steps is read before it ends, one sent near its end, which would end after it, is not.
-    {
+    if (held_case(1)) {
         const auto held_run = [&](size_t rows, size_t at) {
             const std::string what = "beside a held prompt of several steps a layer, a prompt of " + std::to_string(rows) + " rows sent at step " + std::to_string(at);
             const Req late{prompt_of(9, std::max<size_t>(rows, 1), V), 4};
@@ -4133,7 +4145,7 @@ void joiner_beside_held(const std::string& path) {
         if (held_run(2 * ubatch, steps - steps / 8).second) failed += "\n  a prompt sent in a held one's last layer is read beside it";
         checks += 2;
     }
-    {
+    if (held_case(1)) {
         // A chunk of a prompt too long to join, at the first stage once the held one has left it, is paced for the reply beside it but takes no prompt rows, so a joiner sent then forms no pass until that stage is free.
         // The devices' room, the most in units of 64 KiB, leaves a joiner 16 of a ubatch's 64 rows beside a held pass of 192.
         const std::string what = "a joiner sent while another prompt's chunk is at the first stage";
@@ -4199,7 +4211,7 @@ void joiner_beside_held(const std::string& path) {
     }
     // A prompt of several held slices where the second device's steps take four times the others': a slice that cannot start yet keeps neither a newcomer nor its reply, which go between two steps there and never wait for a slice's stage.
     // Alone, a slice starts on the first device once the one before it has left it, while the second device still runs that one.
-    for (const size_t stages : {size_t(2), size_t(4)}) {
+    if (held_case(1)) for (const size_t stages : {size_t(2), size_t(4)}) {
         const Req several{prompt_of(3, 720, V), 2}, late{prompt_of(5, 5, V), 40};
         // The devices' room, the most in units of 64 KiB whose held pass leaves the prompt more than three slices.
         size_t room = 13 << 19;
@@ -4265,7 +4277,7 @@ void joiner_beside_held(const std::string& path) {
     struct Beside {
         size_t stages, prompt, short_rows, tail = 0;  // with a tail the prompt is two full slices and so many rows
     };
-    for (const Beside& c : {Beside{2, 720, 8}, Beside{4, 720, 8}, Beside{2, 180, 0}, Beside{2, 0, 8, 7}, Beside{2, 0, 8, 40}, Beside{1, 720, 8}, Beside{1, 208, 0}}) {
+    if (held_case(2)) for (const Beside& c : {Beside{2, 720, 8}, Beside{4, 720, 8}, Beside{2, 180, 0}, Beside{2, 0, 8, 7}, Beside{2, 0, 8, 40}, Beside{1, 720, 8}, Beside{1, 208, 0}}) {
         const size_t held = made(13 << 19, 64, c.stages + 1, c.stages).model->prefill_batch(), prompt = c.tail ? 2 * held + c.tail : c.prompt, slices = (prompt + held - 1) / held;
         const std::string what = "a " + std::to_string(prompt) + "-row prompt sent beside a reply over " + std::to_string(c.stages) + " devices";
         // Where each of the reply's own steps takes a card's planted time, it is as long as outlasts the prompt's few passes.
@@ -4349,7 +4361,7 @@ void joiner_beside_held(const std::string& path) {
         if (beside < c.stages || most > 0) failed += "\n  " + what + ": " + std::to_string(beside) + " replies' passes meanwhile, and its steps held a card " + std::to_string(waited) + " ms before one of the reply's, over " + std::to_string(bound);
         ++checks;
     }
-    {
+    if (held_case(2)) {
         // The same model on one device as a server without an observer runs it: the device draws the ids, and the second slot holds no fed pass, since the model's states are ones no fed pass can undo.
         const std::string what = "a prompt beside a reply on one device that draws their ids";
         const std::vector<Req> asks{{prompt_of(5, 5, V), 200}, {prompt_of(3, 720, V), 2}};
@@ -4382,7 +4394,7 @@ void joiner_beside_held(const std::string& path) {
         size_t stages, passes, ubatch, drafts;
         size_t room = 13 << 19;
     };
-    for (const auto& [stages, passes, ubatch, drafts, room] : {Verifies{1, 0, 64, 3}, Verifies{2, 3, 64, 3}, Verifies{1, 1, 64, 3}, Verifies{1, 0, 16, 31, 13 << 20}, Verifies{1, 1, 16, 31, 13 << 20}}) {
+    if (held_case(2)) for (const auto& [stages, passes, ubatch, drafts, room] : {Verifies{1, 0, 64, 3}, Verifies{2, 3, 64, 3}, Verifies{1, 1, 64, 3}, Verifies{1, 0, 16, 31, 13 << 20}, Verifies{1, 1, 16, 31, 13 << 20}}) {
         const std::string what = "a prompt beside a reply that verifies " + std::to_string(drafts) + " drafts over " + std::to_string(stages) + " devices at " + (passes ? std::to_string(passes) : "its own") + " passes in flight and a ubatch of " + std::to_string(ubatch);
         const std::vector<Req> asks{{prompt_of(5, 5, V), passes == 1 ? 400 : 200}, {prompt_of(3, drafts < ubatch ? 720 : 360, V), 2}};
         std::vector<Reply> want, got(asks.size());
@@ -4441,7 +4453,7 @@ void joiner_beside_held(const std::string& path) {
         ++checks;
     }
     // A paused reply is read again beside one that verifies drafts with one pass in flight, in the rows the verifies leave of the ubatch, however many rows a held prompt takes a pass.
-    {
+    if (held_case(3)) {
         const std::string what = "a paused reply beside one that verifies drafts";
         const std::vector<Req> asks{{prompt_of(5, 5, V)}, {prompt_of(3, 500, V), 500}, {prompt_of(9, 6, V)}};
         const auto fresh = [&](size_t drafts) { return made(size_t(13) << 23, 16, 1, 1, 0, 4, drafts, 64); };
@@ -4504,7 +4516,7 @@ void joiner_beside_held(const std::string& path) {
         size_t stages;
         backend::ExpertRing::Plan plan;
     };
-    for (const auto& [stages, plan] : {Waves{2, {2, 6}}, Waves{2, {12, 1}}, Waves{1, {2, 6}}}) {
+    if (held_case(3)) for (const auto& [stages, plan] : {Waves{2, {2, 6}}, Waves{2, {12, 1}}, Waves{1, {2, 6}}}) {
         const std::string what = "a held prompt of " + std::to_string(plan.rounds) + " rounds of " + std::to_string(plan.waves) + " waves a step over " + std::to_string(stages) + (stages > 1 ? " devices" : " device");
         const size_t in_flight = stages > 1 ? 6 : 2, reply_ms = 4, prompt = 720;
         const auto placed_as = [&] {
@@ -4578,7 +4590,7 @@ void joiner_beside_held(const std::string& path) {
         ++checks;
     }
     // The share of a held prompt's stages the replies get follows their pass's price beside one over its price alone, once a first prompt has measured it, and leaves the prompt its least share however slow they are beside it.
-    for (const auto& [beside_ms, share] : {std::pair<double, double>{26, 0.65}, {60, 0.75}}) {
+    if (held_case(3)) for (const auto& [beside_ms, share] : {std::pair<double, double>{26, 0.65}, {60, 0.75}}) {
         const std::string what = "replies of 20 ms a pass alone and " + std::to_string((int)beside_ms) + " ms beside a held prompt";
         infer::PlacedModel placed = made(13 << 19, 64, 2, 1);
         for (const auto& d : cards) d->short_rows = 64, d->step_ms = 0, d->plan = {2, 6}, d->reply_ms = 4, d->columns = 1, d->layers = d->ended = L;
@@ -4632,7 +4644,7 @@ void joiner_beside_held(const std::string& path) {
         ++checks;
     }
     // A prompt sent once a reply's own prompt pass has formed leaves the reply its share, though the reply has given no token yet; one that waited as that pass formed gets the rest of the objective's gap (Scheduler::beside_share).
-    for (const bool waited : {false, true}) {
+    if (held_case(4)) for (const bool waited : {false, true}) {
         const std::string what = std::string("a prompt sent ") + (waited ? "before" : "after") + " a reply's prompt pass formed";
         infer::PlacedModel placed = made(13 << 19, 64, 2, 1);
         for (const auto& d : cards) d->short_rows = 64, d->step_ms = 0, d->plan = {2, 6}, d->reply_ms = 4, d->columns = 1, d->layers = d->ended = L;
@@ -4666,7 +4678,7 @@ void joiner_beside_held(const std::string& path) {
         ++checks;
     }
     // An idle job sent before a reply's prompt was not read together with it, since no one waits for it: at the job's third card the reply that came at its second keeps its share.
-    {
+    if (held_case(4)) {
         const std::string what = "a reply beside an idle job's held pass";
         infer::PlacedModel placed = made(13 << 20, 64, 3, 4, 2);
         for (const auto& d : cards) d->short_rows = 64, d->step_ms = 0, d->plan = {2, 6}, d->reply_ms = 4, d->columns = 1, d->layers = d->ended = L / 4;
@@ -4706,7 +4718,7 @@ void joiner_beside_held(const std::string& path) {
         ++checks;
     }
     // An idle job's held pass ends at its next layer for a prompt that cannot join it, twice: each prompt is read first, the job after them, from row 0 or the state its conversation kept, and the replies are those of their prompts alone.
-    for (const size_t kept : {size_t(0), size_t(256)}) {
+    if (held_case(4)) for (const size_t kept : {size_t(0), size_t(256)}) {
         const std::string what = "prompts behind an idle job's held pass from row " + std::to_string(kept);
         const std::vector<Req> asks{{prompt_of(7, 200, V), 4}, {prompt_of(8, 200, V), 4}};
         infer::PlacedModel placed = made(13 << 20, 64, 2, 1, 2);
@@ -4772,7 +4784,7 @@ void joiner_beside_held(const std::string& path) {
         ++checks;
     }
     // A chat that comes while an idle job is read has its prompt and its whole reply to itself on one device, so the reply keeps the speed it has alone.
-    {
+    if (held_case(4)) {
         const size_t kept = 256, rows = 128;
         const std::string what = "a chat that comes while an idle job is read";
         const Req ask{prompt_of(7, 3, V), 12};
@@ -4815,7 +4827,7 @@ void joiner_beside_held(const std::string& path) {
     }
     // A pass asked to end computes no stage on the host in the round that asked it: its undo would throw that work away while the prompt waits (Scheduler::take_back).
     // The scheduler stands in the round that finds the job's first slice due on the host, its second recording on the first card, until a chat has come, so that round admits the chat and asks both to end.
-    {
+    if (held_case(4)) {
         const std::string what = "an idle job's slice due on the host as a chat comes";
         const Req ask{prompt_of(7, 3, V), 4};
         infer::PlacedModel placed = made(13 << 19, 16, 3, 3, 2);
@@ -4915,7 +4927,7 @@ void joiner_beside_held(const std::string& path) {
     }
     // Prompts that come behind a held prompts' pass wait, join it or have it end at its next layer, whichever costs all of them least by the prices this server measured (server::enter).
     // The prompts behind are sent while the pass stands in its first layer, and it goes on once the scheduler has chosen for all of them, so no choice depends on the machine's speed.
-    {
+    if (held_case(5)) {
         const size_t wide = 64;   // the ubatch, which a joining pass is no wider than
         enum class Does { wait, join, stop };
         struct Priced {
@@ -5047,7 +5059,7 @@ void joiner_beside_held(const std::string& path) {
     }
     // An expert that comes late beside the rule that ends a held pass for the prompts behind it (issue 3035): the fault comes once that pass was asked to end, or before, so its prompt is read again alone.
     // Every reply is its reply alone, the fault ends nobody, and a pass read alone does not end for prompts that the next could not read with it.
-    for (const bool lone : {false, true}) {
+    if (held_case(4)) for (const bool lone : {false, true}) {
         const std::string what = lone ? "prompts behind one read alone after its expert came late" : "an expert that comes late as its pass is asked to end";
         infer::PlacedModel placed = made(13 << 20, 64, 2, 1, 0, 8, 0, 16);
         const std::shared_ptr<SlowHeld> card = cards[0];
@@ -5124,7 +5136,7 @@ void joiner_beside_held(const std::string& path) {
     // An idle server's first prompt waits for one received before it was submitted, and one pass reads both; it waits as long as the older of the two has been underway and no longer, and for none received later (Scheduler::gather).
     // Nor does it wait where no sequence is free for another.
     enum class Other { sent, longer, never, later, full };
-    for (const Other other : {Other::sent, Other::longer, Other::never, Other::later, Other::full}) {
+    if (held_case(4)) for (const Other other : {Other::sent, Other::longer, Other::never, Other::later, Other::full}) {
         const std::string what = std::string("a prompt beside one ") + (other == Other::sent ? "on its way" : other == Other::longer ? "on its way for longer" : other == Other::never ? "that never comes" : other == Other::later ? "received later" : "no sequence is free for");
         infer::PlacedModel placed = made(13 << 19, 64, 2, 1);
         const size_t rows = placed.model->prefill_batch() / 4;
@@ -5162,7 +5174,7 @@ void joiner_beside_held(const std::string& path) {
     }
     // Replies in passes that hold a card longer than a layer of the prompt does, so many over two devices that some always wait at each: the prompt is read while they run, and they take no more of a card within its stages than their share.
     // They keep to the passes of its round until its last slice has left the last card, and once it is read their passes run on both cards at once.
-    for (const auto& [stages, prompt] : {std::pair<size_t, size_t>{2, 720}, {2, 208}, {1, 720}}) {
+    if (held_case(6)) for (const auto& [stages, prompt] : {std::pair<size_t, size_t>{2, 720}, {2, 208}, {1, 720}}) {
         const std::string what = "a prompt of " + std::to_string(prompt) + " rows beside replies slower than its layers over " + std::to_string(stages) + (stages > 1 ? " devices" : " device");
         const size_t in_flight = stages > 1 ? 9 : 0, running = stages > 1 ? 7 : 4;   // 0: what a server of one device keeps
         const size_t each = 28, soon = 20;   // a reply's, and those of each by which the prompt is read; the rest show the passes after it
@@ -5262,7 +5274,7 @@ void joiner_beside_held(const std::string& path) {
         ++checks;
     }
     // Prompts that wait together beside replies are read in one held pass where their rows fit in one, as without replies, and not in a pass each, which would pull the same experts again.
-    for (const size_t stages : {1, 2}) {
+    if (held_case(6)) for (const size_t stages : {1, 2}) {
         const std::string what = "three prompts sent in one moment beside replies over " + std::to_string(stages) + (stages > 1 ? " devices" : " device");
         const size_t in_flight = stages > 1 ? 6 : 0;   // 0: what a server of one device keeps
         const std::vector<Req> late{{prompt_of(3, 20, V), 4}, {prompt_of(4, 21, V), 4}, {prompt_of(7, 23, V), 4}}, asks{{prompt_of(5, 5, V), 40}, {prompt_of(6, 5, V), 40}};
@@ -5319,7 +5331,7 @@ void joiner_beside_held(const std::string& path) {
         ++checks;
     }
     // Four short prompts in one moment on one device: those that come while the first is read wait for its end and share the next pass, as a pass each beside it would pull the same experts again.
-    {
+    if (held_case(6)) {
         const std::string what = "four short prompts sent in one moment";
         const std::vector<Req> asks{{prompt_of(3, 12, V), 4}, {prompt_of(4, 13, V), 4}, {prompt_of(5, 14, V), 4}, {prompt_of(7, 15, V), 4}};
         infer::PlacedModel placed = made(13 << 19, 64, 2, 1, 0, 8);
@@ -5351,7 +5363,7 @@ void joiner_beside_held(const std::string& path) {
         ++checks;
     }
     require(failed.empty(), "a prompt or a reply waits for a held one:" + failed);
-    std::cout << "arch-deepseek4: short prompts sent beside a 256-row held prompt at any of two or four stages are read before it, with their replies alone, and either side can be cancelled\n";
+    if (!held_part) std::cout << "arch-deepseek4: short prompts sent beside a 256-row held prompt at any of two or four stages are read before it, with their replies alone, and either side can be cancelled\n";
 }
 
 // A SlowHeld that applies every lend to its layers' lists and, before each slotted step, fills the slots the layer lists with NaN, as pulls of other experts would leave them, so rows in a slot some layer still lists are lost.
@@ -6608,6 +6620,11 @@ void pair_files(const std::string& target, const std::string& sidecar) {
 int main(int argc, char** argv) {
     std::cout << std::unitbuf;   // a run ended at its limit names the last case it finished
     try {
+        if (argc == 5 && std::string(argv[2]) == "--held") {
+            held_part = std::stoul(argv[4]);
+            if (held_part < 1 || held_part > kHeldParts) throw std::runtime_error("--held FILE PART takes a part from 1 to " + std::to_string(kHeldParts));
+            --argc;
+        }
         const std::string mode = argc == 5 ? argv[2] : "";
         const bool fly = mode == "--dfly2";
         if (argc != 2 && !(argc == 4 && (std::string(argv[2]) == "--gguf" || std::string(argv[2]) == "--held" || std::string(argv[2]) == "--groups" || std::string(argv[2]) == "--held-room")) && !(argc == 5 && (mode == "--dspark" || mode == "--dfly2-split" || mode == "--pair" || fly)))
@@ -6627,15 +6644,16 @@ int main(int argc, char** argv) {
         } else if (argc == 4 && std::string(argv[2]) == "--held-room") {
             held_room(argv[3]);
         } else if (argc == 4 && std::string(argv[2]) == "--held") {
-            held_steps(argv[3]);
-            held_lend(argv[3]);
-            held_lend_staged(argv[3]);
-            for (size_t rounds : {size_t(1), size_t(2)}) held_crossing(argv[3], rounds), held_crossing(argv[3], rounds, 5), held_two_slices(argv[3], rounds), held_two_slices(argv[3], rounds, 5);
-            held_late_join(argv[3]);
-            replies_beside(argv[3]);
+            if (held_case(1)) held_steps(argv[3]);
+            if (held_case(1)) held_lend(argv[3]);
+            if (held_case(1)) held_lend_staged(argv[3]);
+            if (held_case(1)) for (size_t rounds : {size_t(1), size_t(2)}) held_crossing(argv[3], rounds), held_crossing(argv[3], rounds, 5), held_two_slices(argv[3], rounds), held_two_slices(argv[3], rounds, 5);
+            if (held_case(1)) held_late_join(argv[3]);
+            if (held_case(1)) replies_beside(argv[3]);
             joiner_beside_held(argv[3]);
-            held_room(argv[3]);
-            held_beside(argv[3]);
+            if (held_case(6)) held_room(argv[3]);
+            if (held_case(6)) held_beside(argv[3]);
+            std::cout << "arch-deepseek4: held part " << held_part << " of " << kHeldParts << " ran " << held_ran << " of " << held_cases << " cases\n";
         } else if (argc == 4) {
             same_file(argv[3]);
             forward_records(argv[3]);

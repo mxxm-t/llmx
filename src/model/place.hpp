@@ -35,9 +35,9 @@
 
 namespace infer {
 
-// How long a fit the devices' free memory falls short of waits for that memory to settle: a read every kSettleWait, until kSettleQuiet reads in a row find it no higher or kSettleReads reads have passed.
+// How long a fit the devices' free memory falls short of waits for that memory to settle: a read every settle_wait, until kSettleQuiet reads in a row find it no higher or kSettleReads reads have passed.
 // An MI50 gave back an ended 27B server's memory over three seconds in steps, holding it level for more than two seconds between them, so the quiet reads span five seconds and the bound thirty.
-inline constexpr std::chrono::milliseconds kSettleWait{250};
+inline std::chrono::milliseconds settle_wait{250};   // a test whose fake devices change by the read sets it to zero before its first fit
 inline constexpr int kSettleQuiet = 20;
 inline constexpr int kSettleReads = 120;
 
@@ -69,7 +69,7 @@ inline void settle(std::vector<DeviceBudget>& budgets, const std::vector<backend
     };
     int steady = quiet && quiet->size() == budgets.size() && !risen(budgets, *quiet) ? kSettleQuiet : 0;
     for (int read = 0; read < kSettleReads && steady < kSettleQuiet; ++read) {
-        std::this_thread::sleep_for(kSettleWait);
+        std::this_thread::sleep_for(settle_wait);
         std::vector<DeviceBudget> again = budgets_for(backends, names);
         const bool rose = risen(again, budgets);
         budgets = std::move(again);

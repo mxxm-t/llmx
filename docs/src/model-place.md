@@ -79,7 +79,7 @@ backends its caller made. It reads the plan
 - `one_sequence(request)`: whether a split runs one sequence with no passes in flight (`slots` 0 and `decode_rows` below 2), the one case `split_layers` takes the stage rounds rule for and the one whose crossings a handoff ordered by events serves (`Placement::event_crossings`, set beside `placement_for`); every call of it passes this (docs/MULTI-DEVICE.md, Placement and balance).
 - `settle(budgets, backends, names, settled, level = false, quiet = nullptr)`: a fit the devices' free
   memory falls short of, a split's placement or a KV budget, tried
-  again every `kSettleWait` (250 ms), up to `kSettleReads` (120) reads, each
+  again every `settle_wait` (250 ms, zero in the `placement` test), up to `kSettleReads` (120) reads, each
   time that memory rises, until `kSettleQuiet` (20) reads in a row, five
   seconds, find it no higher, since a device gives an ended process's memory
   back in steps over a few seconds, holding it level for seconds between them.

@@ -6624,9 +6624,11 @@ void routing_texts() {
 
 int main() {
     try {
+        // A fit short of its devices' free memory reads it 20 times over five seconds (model/place.hpp, settle); the devices here change by the read, so nothing waits between two reads.
+        infer::settle_wait = std::chrono::milliseconds(0);
         // Before the threads below, whose notes would come between: this case holds the one live line.
         kv_default_refused();
-        // A fit short of its devices' free memory waits five seconds for it to settle (model/place.hpp, settle), so the cases that make such fits run on threads of their own beside the rest.
+        // The rest runs beside the cases whose fits come out short, each on a thread of its own.
         std::vector<std::future<void>> waiting;
         for (void (*settling)() : {kv_fitted, preferred_chunk_fitted, group_chunk_fitted, widest_chunk_fitted, cached_chunk_fitted, kv_refused, kv_auto_fitted, kv_auto_pool_by_need, kv_auto_overstated, kv_auto_allocation_limit, encoder_charged, fit_cut_first_pass, settles_once, fit_cut_server_passes, experts_beside_split, replies_arena_fitted, lookup_storage_planned, lookup_storage_auto_host, lookup_storage_auto_driver_kept, lookup_keeps_pace, product_copies_fitted, repack_never_shrinks_pass_or_cache, repacked_matrices_priced, layer_split_fits, rounded_buffers_fit, slots_without_a_size, slots_cut_when_short, slots_cut_on_the_short_device, slots_cut_without_kv})
             waiting.push_back(std::async(std::launch::async, settling));

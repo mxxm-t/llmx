@@ -169,6 +169,10 @@ public:
     VulkanCollective(const std::vector<VulkanBackend*>& members, size_t rows, size_t width, size_t tagged)
         : members_(members), rows_(rows), width_(width), taken_(members.size(), 0), acquires_(members.size()) {
         const size_t W = members.size(), bytes = size_mul(size_mul(rows, width), sizeof(float));
+        // Written between a ticket and its hand-over, where nothing may fail.
+        last_.reserve(W);
+        before_.reserve(W);
+        for (auto& c : closed_) c.reserve(W);
         try {
             for (VulkanBackend* m : members) {
                 partial_.push_back(m->alloc(bytes, Memory::device));
@@ -523,17 +527,27 @@ public:
                 throw;
             }
         }
-        std::vector<VulkanBackend::Submission> work(backs.size());
         std::vector<Ticket> tickets(backs.size());
+        const auto calls = std::make_shared<Calls>(backs, false);
+        std::function<void()> give_up = [calls] { give_up_calls(*calls); };
+        VulkanSubmitter::Job job{[sp = &s, calls, open, values] {
+                                     const FreesHeld held(calls->backs);
+                                     queue_calls(sp->helpers(calls->backs.size()), *calls);
+                                     for (size_t c = 0; c < open.size(); ++c) open[c]->submit_receivers(values[c]);
+                                 },
+                                 [calls, open, values] {
+                                     give_up_calls(*calls);
+                                     for (size_t c = 0; c < open.size(); ++c) open[c]->give_up_receivers(values[c]);
+                                 }};
         for (size_t i = 0; i < backs.size(); ++i) {
             try {
-                work[i] = backs[i]->prepare({});
+                calls->work[i] = backs[i]->prepare({});
             } catch (...) {
-                for (size_t j = 0; j < i; ++j) backs[j]->made(work[j].ticket, false);
+                s.run({{}, std::move(give_up)}, false);
                 for (VulkanCollective* o : open) o->drop_batch();
                 throw;
             }
-            tickets[i] = backs[i]->queued(work[i], VK_SUCCESS);
+            tickets[i] = backs[i]->queued(calls->work[i], VK_SUCCESS);
         }
         for (size_t c = 0; c < open.size(); ++c) {
             VulkanCollective& g = *open[c];
@@ -548,19 +562,7 @@ public:
             g.runs_.clear();
             ++g.gen_;
         }
-        // Once the queue calls begin they settle their own tickets, so a settle after a call that threw gives up only what never reached a queue.
-        const auto called = std::make_shared<bool>(false);
-        s.run({[sp = &s, called, open, values, backs, work] {
-                   const FreesHeld held(backs);
-                   queue_calls(sp->helpers(backs.size()), backs, work, *called);
-                   for (size_t c = 0; c < open.size(); ++c) open[c]->submit_receivers(values[c]);
-               },
-               [called, open, values, backs, work] {
-                   if (!*called)
-                       for (size_t i = 0; i < backs.size(); ++i) backs[i]->made(work[i].ticket, false);
-                   for (size_t c = 0; c < open.size(); ++c) open[c]->give_up_receivers(values[c]);
-               }},
-              report);
+        s.run(std::move(job), report);
         return caller ? tickets[0] : 0;
     }
 
@@ -785,44 +787,35 @@ private:
     // Each submission signals its member's timeline at the count and the peers' next submissions wait at it; with `beside` its copy queue's copies signal instead, waited at the lane's finish.
     uint64_t exchange(size_t lane, bool beside) {
         const size_t W = members_.size();
-        std::vector<VulkanBackend::Submission> work(W);
         if (!submitter_) {
             // One member: its own queue call, nothing to exchange.
-            work[0] = members_[0]->prepare({});
-            taken_[0] = members_[0]->queued(work[0], work[0].queue(*members_[0]->device()));
+            const VulkanBackend::Submission work = members_[0]->prepare({});
+            taken_[0] = members_[0]->queued(work, work.queue(*members_[0]->device()));
             return 0;
         }
         // The group's open tagged batches go first, so no sender reaches its queue before its receivers.
         if (!submitter_->open_batches.empty()) close_open(*submitter_, nullptr, true);
         const uint64_t count = ++count_;
-        std::vector<VulkanBackend::Submission> copies(beside ? W : 0);
+        const auto calls = std::make_shared<Calls>(members_, beside);
+        VulkanSubmitter::Job job{[s = submitter_.get(), calls] { queue_calls(s->helpers(calls->backs.size()), *calls); }, [calls] { give_up_calls(*calls); }};
         try {
             for (size_t m = 0; m < W; ++m) {
                 std::vector<VkSemaphore> signals;
                 if (!beside && signal_[m]) signals.push_back(signal_[m]);
-                work[m] = members_[m]->prepare(signals, beside ? 0 : count);
-                taken_[m] = members_[m]->queued(work[m], VK_SUCCESS);
+                calls->work[m] = members_[m]->prepare(signals, beside ? 0 : count);
+                taken_[m] = members_[m]->queued(calls->work[m], VK_SUCCESS);
                 if (beside) {
-                    copies[m] = members_[m]->copy_prepare(taken_[m], signal_[m], count);
-                    copied_[lane][m] = copies[m].ticket;
+                    calls->copies[m] = members_[m]->copy_prepare(taken_[m], signal_[m], count);
+                    copied_[lane][m] = calls->copies[m].ticket;
                 }
             }
         } catch (...) {
-            // A ticket prepared and never handed to the queue thread is given up, so no wait for it hangs.
-            for (size_t m = 0; m < W; ++m) {
-                if (work[m].ticket) members_[m]->made(work[m].ticket, false);
-                if (beside && copies[m].ticket) members_[m]->copy_made(copies[m], false);
-            }
+            // Given up on the queue thread behind the calls before them, so no wait for one hangs and none for an earlier one ends too soon.
+            submitter_->run({{}, std::move(job.settle)}, false);
             throw;
         }
+        submitter_->run(std::move(job));
         if (!beside) wait_peers(count);
-        const auto called = std::make_shared<bool>(false);
-        submitter_->run({[this, called, work, copies] { queue_calls(submitter_->helpers(members_.size()), members_, work, *called, copies); },
-                         [this, called, work, copies] {
-                             if (*called) return;
-                             for (size_t m = 0; m < work.size(); ++m) members_[m]->made(work[m].ticket, false);
-                             for (size_t m = 0; m < copies.size(); ++m) members_[m]->copy_made(copies[m], false);
-                         }});
         return count;
     }
 
@@ -835,9 +828,19 @@ private:
                 if (t != m) members_[t]->wait_on(wait_[t][m], count);
     }
 
-    // On the queue thread: the backends' queue calls, concurrently from three on, each settling its own ticket, all joined before return or throw.
-    // `called` is set once nothing can throw before every ticket is settled, so the job's settle leaves them alone; a member's copies, where given, are queued once its work was and settled with it.
-    static void queue_calls(core::JobThreads& threads, const std::vector<VulkanBackend*>& backs, const std::vector<VulkanBackend::Submission>& work, bool& called, const std::vector<VulkanBackend::Submission>& copies = {}) {
+    // What one job queues, each backend's submission and, where asked for, its copies, filled in as they are prepared; and which of them reached their queues.
+    struct Calls {
+        std::vector<VulkanBackend*> backs;
+        std::vector<VulkanBackend::Submission> work, copies;
+        std::vector<uint8_t> work_queued, copies_queued;   // bytes, since the helpers write beside each other
+        Calls(const std::vector<VulkanBackend*>& b, bool beside) : backs(b), work(b.size()), copies(beside ? b.size() : 0), work_queued(b.size()), copies_queued(copies.size()) {}
+    };
+
+    // On the queue thread: the backends' queue calls, concurrently from three on, all joined before return or throw; a member's copies, where given, are queued once its work was.
+    // Only a call that succeeded settles its ticket here: a waiter woken by a failed one must find the failure recorded, so the job's settle gives those up (give_up_calls).
+    static void queue_calls(core::JobThreads& threads, Calls& calls) {
+        const std::vector<VulkanBackend*>& backs = calls.backs;
+        const std::vector<VulkanBackend::Submission>&work = calls.work, &copies = calls.copies;
         const size_t W = backs.size();
         std::vector<VkResult> result(W, VK_ERROR_OUT_OF_HOST_MEMORY);
         const std::function<void(size_t)> call = [&](size_t m) {
@@ -845,27 +848,31 @@ private:
                 result[m] = queue_probe_ ? queue_probe_(*backs[m], false) : VK_SUCCESS;
                 if (result[m] == VK_SUCCESS) result[m] = work[m].queue(*backs[m]->device());
                 else work[m].let_go();
+                if (result[m] != VK_SUCCESS) return;
+                calls.work_queued[m] = 1;
+                backs[m]->made(work[m].ticket, true);
+                if (copies.empty()) return;
+                result[m] = copies[m].queue(*backs[m]->device());
+                if (result[m] != VK_SUCCESS) return;
+                calls.copies_queued[m] = 1;
+                backs[m]->copy_made(copies[m], true);
             } catch (...) {
                 result[m] = VK_ERROR_OUT_OF_HOST_MEMORY;
             }
-            backs[m]->made(work[m].ticket, result[m] == VK_SUCCESS);
-            if (copies.empty()) return;
-            if (result[m] == VK_SUCCESS) {
-                try {
-                    result[m] = copies[m].queue(*backs[m]->device());
-                } catch (...) {
-                    result[m] = VK_ERROR_OUT_OF_HOST_MEMORY;
-                }
-            }
-            backs[m]->copy_made(copies[m], result[m] == VK_SUCCESS);
         };
-        called = true;
         if (W < 3) {
             for (size_t m = 0; m < W; ++m) call(m);
         } else {
             threads.run(W, call);
         }
         for (size_t m = 0; m < W; ++m) check(result[m], "vkQueueSubmit");
+    }
+    // A job's settle: the tickets its queue calls did not queue, all of them where it never ran; a member never prepared has none.
+    static void give_up_calls(const Calls& calls) {
+        for (size_t m = 0; m < calls.work.size(); ++m)
+            if (calls.work[m].ticket && !calls.work_queued[m]) calls.backs[m]->made(calls.work[m].ticket, false);
+        for (size_t m = 0; m < calls.copies.size(); ++m)
+            if (calls.copies[m].ticket && !calls.copies_queued[m]) calls.backs[m]->copy_made(calls.copies[m], false);
     }
 
     // A timeline a member signals once a submission, exported once as an opaque descriptor to each peer, which imports it for good as the semaphore its submissions wait on.

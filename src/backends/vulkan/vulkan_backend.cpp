@@ -41,11 +41,12 @@ namespace {
 struct MoePlan;   // what a fused routed step fuses (vulkan_moe.hpp)
 class VulkanCollective;   // a tensor group's collective (vulkan_collective.hpp)
 
-// The one thread that makes a tensor group's queue calls, in the order they are handed over, so the recording thread hands a submission over and records on (docs/TENSOR-SPLIT.md, section 4.3).
+// The one thread that makes a tensor group's queue calls and settles their tickets, in the order they are handed over, so the recording thread hands a submission over and records on (docs/TENSOR-SPLIT.md, section 4.3).
 // A call that fails settles its own tickets and every later job's without calling, so no waiter hangs; the next hand-over runs the owners' recovery and throws the failure, and the jobs after it run again.
 class VulkanSubmitter {
 public:
-    // `call` makes the queue calls; `settle` marks the job's tickets made without a call, for a job skipped after a failure or one whose call threw.
+    // `call` makes the queue calls; `settle` marks the job's tickets made without a call, for a job skipped after a failure, one whose call threw or one without a call.
+    // Made before the first of its tickets is taken, so no failure to make it leaves a ticket nobody settles.
     struct Job {
         std::function<void()> call, settle;
     };
@@ -62,18 +63,29 @@ public:
     VulkanSubmitter(const VulkanSubmitter&) = delete;
     VulkanSubmitter& operator=(const VulkanSubmitter&) = delete;
 
-    // On a recording thread; after a failure the job is settled uncalled, and the failure given out (raise) unless `report` is false.
+    // On a recording thread; after a failure the queue thread settles the job uncalled, behind those before it, and the failure is given out (raise) unless `report` is false.
     void run(Job job, bool report = true) {
         std::unique_lock<std::mutex> lk(mu_);
-        if (failed_) {
+        const bool failed = failed_ != nullptr;
+        try {
+            jobs_.push_back(std::move(job));
+        } catch (...) {
+            // No room to queue it: once the jobs before it are settled it ends here, as one whose call failed.
+            const uint64_t target = posted_;
+            cv_.wait(lk, [&] { return ran_ >= target; });
+            if (job.call && !failed_) failed_ = std::current_exception();
             lk.unlock();
             job.settle();
+            lk.lock();   // a waiter between its check and its wait must not miss the wake-up
+            cv_.notify_all();
+            lk.unlock();
             if (report) raise();
             return;
         }
-        jobs_.push_back(std::move(job));
         ++posted_;
         cv_.notify_all();
+        lk.unlock();
+        if (failed && report) raise();
     }
     // On a recording thread: a failure not yet given out is given here, once the jobs handed over before it are settled and the owners recovered.
     void raise() {
@@ -138,7 +150,7 @@ private:
             Job job = std::move(jobs_.front());
             jobs_.pop_front();
             // Jobs handed over before a failure was given out depend on what failed, so they are settled uncalled.
-            const bool skip = failed_ != nullptr;
+            const bool skip = failed_ != nullptr || !job.call;
             lk.unlock();
             std::exception_ptr e;
             if (skip) {
@@ -548,7 +560,8 @@ public:
         void let_go() const { if (held) held->hold_let_go(release_seq); }
 
         // The queue's call alone; it touches nothing of the backend but the device's queue and a held queue's release (hold_let_go).
-        VkResult queue(const Device& d) const {
+        // Its ticket is taken, so without memory for the call's arrays it fails as a refused call does and the caller gives the ticket up.
+        VkResult queue(const Device& d) const noexcept try {
             let_go();
             std::vector<uint64_t> values(signal.size(), peer_value);
             values[0] = ticket;
@@ -570,6 +583,8 @@ public:
             si.pWaitSemaphores = waits.data();
             si.pWaitDstStageMask = stages.data();
             return d.fn.vkQueueSubmit(beside ? d.copy_queue : d.queue, 1, &si, VK_NULL_HANDLE);
+        } catch (const std::bad_alloc&) {
+            return VK_ERROR_OUT_OF_HOST_MEMORY;
         }
     };
 
@@ -594,6 +609,10 @@ public:
     Submission prepare(const std::vector<VkSemaphore>& signals, uint64_t peer_value = 0) {
         Submission s;
         s.peer_value = peer_value;
+        // The memory first: a failure then leaves the commands open and no ticket taken.
+        s.signal.reserve(1 + signals.size());
+        s.signal.push_back(timeline_);
+        s.signal.insert(s.signal.end(), signals.begin(), signals.end());
         if (hold_.on) {
             // On a submitter the release travels with the submission, so the hold spins until the next work reaches the queue.
             if (submitter_ && hold_.pending) {
@@ -610,9 +629,6 @@ public:
         settle_all(s.cmd);
         if (busy_pool_) dev_->fn.vkCmdWriteTimestamp(s.cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, busy_pool_, busy_query(tickets_.last() + 1) + 1);
         check(dev_->fn.vkEndCommandBuffer(s.cmd), "vkEndCommandBuffer");
-        s.signal.reserve(1 + signals.size());
-        s.signal.push_back(timeline_);
-        s.signal.insert(s.signal.end(), signals.begin(), signals.end());
         s.waits.swap(waits_);
         s.wait_values.swap(wait_values_);
         open_ = false;
@@ -683,6 +699,10 @@ public:
         Submission s;
         s.beside = true;
         s.cmd = copy_ring_[copy_index_];
+        s.signal = {copy_timeline_, signal};
+        s.peer_value = peer_value;
+        s.waits = {timeline_};
+        s.wait_values = {after};
         s.ticket = copy_value_ + 1;
         for (VkBufferMemoryBarrier back : handed_) {
             std::swap(back.srcQueueFamilyIndex, back.dstQueueFamilyIndex);
@@ -694,11 +714,7 @@ public:
         handed_.clear();
         check(dev_->fn.vkEndCommandBuffer(s.cmd), "vkEndCommandBuffer");
         copy_open_ = false;
-        copy_value_ = s.ticket;
-        s.signal = {copy_timeline_, signal};
-        s.peer_value = peer_value;
-        s.waits = {timeline_};
-        s.wait_values = {after};
+        copy_value_ = s.ticket;   // taken last, as nothing after it can fail and leave it unsettled
         copy_ring_value_[copy_index_] = s.ticket;
         copy_index_ = (copy_index_ + 1) % kCopyRing;
         return s;
@@ -710,7 +726,7 @@ public:
         handed_.clear();
         given_back_.clear();
     }
-    // On the submitter's thread: a copy submission's call made, or failed, when the copy timeline is moved past it so nothing waits on it forever.
+    // On the submitter's thread, in ticket order: a copy submission's call made, or failed, when the copy timeline is moved past it so nothing waits on it forever.
     void copy_made(const Submission& s, bool queued) noexcept {
         if (!queued) {
             // A host signal must stay below every pending one, so the copies before it run first.
@@ -727,8 +743,7 @@ public:
             si.value = s.ticket;
             (void)dev_->fn.vkSignalSemaphore(dev_->device, &si);
         }
-        // Settles run on the queue thread and on the recording thread after a failure, so the value only rises.
-        for (uint64_t c = copy_made_.load(std::memory_order_relaxed); c < s.ticket && !copy_made_.compare_exchange_weak(c, s.ticket, std::memory_order_release, std::memory_order_relaxed);) {}
+        copy_made_.store(s.ticket, std::memory_order_release);
     }
     // The next submission waits until the copies up to `value` (a copy submission's ticket) have run, so what they read may be written again; later copies run on beside it.
     void wait_copies(uint64_t value) {
@@ -906,15 +921,19 @@ public:
     // On a submitter, a failure not yet given out is thrown here unless `report` is false, when this submission is given up and the failure kept.
     Ticket flush(bool report = true) {
         if (submitter_ && !submitter_->open_batches.empty()) return close_batches(report);
-        const Submission s = prepare({});
-        if (!submitter_) return queued(s, s.queue(*dev_));
-        const Ticket t = queued(s, VK_SUCCESS);
-        submitter_->run({[this, s] {
-                             check(s.queue(*dev_), "vkQueueSubmit");
-                             made(s.ticket, true);
-                         },
-                         [this, t] { made(t, false); }},
-                        report);
+        if (!submitter_) {
+            const Submission s = prepare({});
+            return queued(s, s.queue(*dev_));
+        }
+        const auto s = std::make_shared<Submission>();
+        VulkanSubmitter::Job job{[this, s] {
+                                     check(s->queue(*dev_), "vkQueueSubmit");
+                                     made(s->ticket, true);
+                                 },
+                                 [this, s] { made(s->ticket, false); }};
+        *s = prepare({});
+        const Ticket t = queued(*s, VK_SUCCESS);
+        submitter_->run(std::move(job), report);
         return t;
     }
 
@@ -966,7 +985,7 @@ public:
         }
         copies_done(copy_value_);
     }
-    // On the submitter's thread: the call carrying `t` has been made, or given up (not `queued`), so no wait for it waits on its timeline value.
+    // On the submitter's thread, in ticket order: the call carrying `t` has been made, or given up (not `queued`), so no wait for it waits on its timeline value.
     void made(Ticket t, bool queued) noexcept {
         if (queued) {
             good_ticket_.store(t, std::memory_order_release);

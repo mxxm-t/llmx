@@ -6002,6 +6002,7 @@ void late_copies_back_hold_the_file(const Fixture& f) {
         std::vector<Fill> fills;
     };
     std::deque<Open> open;
+    std::vector<std::unique_ptr<Reader>> idle;  // of the waves that landed, for the next: a new one a wave costs its threads and 1 MB of ring
     std::vector<Fill> in(kSlots, Fill{kNone, 0, 0});  // what each slot holds on the device
     const backend::ExpertSlots none;
     std::vector<uint8_t> backed(2 * kExperts, 0);     // the experts whose frame a copy back filled
@@ -6023,11 +6024,12 @@ void late_copies_back_hold_the_file(const Fixture& f) {
         }
         landed += o.backs.size(), beside += open.size() > 1 ? o.backs.size() : 0;
         o.r->held.release();
+        idle.push_back(std::move(o.r));
         open.pop_front();
         frames_right();
     };
     const auto wave = [&](uint32_t l) {
-        Open o{std::make_unique<Reader>(f, &t), {}, {}};
+        Open o;
         std::vector<uint32_t> pairs;
         const std::vector<uint32_t> list = t.list(l);
         for (size_t p = 0, n = 1 + next() % 2; p < n; ++p) {
@@ -6039,6 +6041,9 @@ void late_copies_back_hold_the_file(const Fixture& f) {
             again += backed[l * kExperts + e] && t.holds(l, e), moved += in[s].slot != kNone && in[s].layer != l;
         }
         if (o.fills.empty()) return;
+        if (idle.empty()) idle.push_back(std::make_unique<Reader>(f, &t));
+        o.r = std::move(idle.back()), idle.pop_back();
+        for (int i = 0; i < 3; ++i) std::memset(o.r->ring[i].data(), 0x5A, o.fills.size() * kStride[i]);
         for (const Fill& q : o.fills)
             if (!t.holds(l, q.expert)) backed[l * kExperts + q.expert] = 0;
         t.tick(Tier::kPick), t.pick(l, pairs.data(), o.fills.size());
@@ -7146,10 +7151,175 @@ void disk_wait_goes_on(const Fixture& f) {
     require(!std::memcmp(ring[0].data(), f.bytes.data() + f.at(0, 0) + 5 * kStride[0], kStride[0]), "a wave that let copies go on read other bytes");
 }
 
+// A case names itself as it starts, so a run that is cut says where it stood.
+#define CASE(...) (std::cout << "expert tier: " #__VA_ARGS__ << std::endl, __VA_ARGS__)
+
+// The tier's needs, forecasts, streams, held passes, open layers, closes and faults.
+void tier_cases(const Fixture& f) {
+    CASE(shares_cover_an_expert());
+    CASE(reuse_reads_no_file(f));
+    CASE(hot_outranks_cold(f));
+    CASE(need_counts_every_pick());
+    CASE(device_alone_counts_picks());
+    CASE(shrink_frees_idle(f));
+    CASE(running_request_counts());
+    CASE(requests_counted_together());
+    CASE(shared_pull_asks_by_picks(f));
+    CASE(next_request_carries());
+    CASE(turns_without_memory());
+    CASE(ended_request_leaves());
+    CASE(ends_time_the_next_request());
+    CASE(profile_starts_needs());
+    CASE(shared_row_fades());
+    CASE(answer_joins_its_request());
+    CASE(ended_request_awaits_no_answer());
+    CASE(net_counts_follow_the_row());
+    CASE(open_requests_need_alike());
+    CASE(card_expert_needs_less());
+    CASE(card_expert_ranks_as_copies_cease());
+    CASE(prompt_turns_no_slots());
+    CASE(long_reply_without_pulls());
+    CASE(silent_rows_fade_alike());
+    CASE(swing_returns());
+    CASE(growth_is_no_swing(f));
+    CASE(swing_moves_no_expert(f));
+    CASE(failed_fill_takes_nothing());
+    CASE(cold_take_beside_pins());
+    CASE(frames_ask_large_pages());
+    CASE(warm_serves_first_pull(f));
+    CASE(warm_ranked_takes_profile_top());
+    CASE(forecast_reads_ahead(f));
+    CASE(step_and_its_forecast_share_frames(f));
+    CASE(records_forecast_as_rows(f));
+    CASE(some_rows_forecast_a_step(f));
+    CASE(rows_naming_an_expert_weigh(f));
+    CASE(reads_ahead_by_saving(f));
+    CASE(forecast_rows_lent());
+    CASE(forecast_only_where_it_serves(f));
+    CASE(reads_ahead_by_probability(f));
+    CASE(chance_follows_place(f));
+    CASE(chance_follows_layer(f));
+    CASE(places_fit_their_layer());
+    for (const bool picked : {true, false}) CASE(picked_read_ahead_waits_for_its_pull(f, picked));
+    CASE(higher_need_cancels_read_ahead(f));
+    CASE(forecast_weighs_as_picks(f));
+    CASE(unread_frame_ranks_by_need(f));
+    CASE(forecast_takes_second_copy_first(f));
+    CASE(step_ends_its_forecasts(f));
+    CASE(next_names_follow_their_replies(f));
+    CASE(route_head_reads_ahead(f));
+    CASE(route_head_orders_stream(f));
+    CASE(route_head_two_passes(f));
+    for (bool first : {false, true}) CASE(sources_join_before_a_cancel(f, first));
+    CASE(cancelled_read_settles_what_it_pushed_out(f));
+    CASE(named_again_while_cancelled(f));
+    CASE(frames_in_step(f));
+    CASE(prompt_displaces_none(f));
+    CASE(slot_record_follows_cards());
+    CASE(slot_record_after_rollback());
+    CASE(adds_from_runs());
+    CASE(links_count_busy_time(f));
+    CASE(held_layer_reads_once(f));
+    CASE(held_layers_by_pass(f));
+    CASE(held_survives_unheld_wave(f));
+    CASE(early_layer_turns_ordinary(f));
+    CASE(behind_every_pass(f));
+    CASE(stream_reads_next_layer(f));
+    CASE(stream_gives_way(f));
+    CASE(stream_leaves_running_room(f));
+    CASE(stream_between_two_passes(f));
+    CASE(stream_tail_takes_free_frames(f));
+    CASE(stream_skips_failed_read(f));
+    CASE(stream_ends_with_its_pass(f));
+    CASE(pass_ends_without_memory(f));
+    CASE(step_names_its_pass());
+    CASE(plan_has_no_empty_round(f));
+    CASE(plan_takes_view(f));
+    CASE(plan_follows_the_tier(f));
+    CASE(open_layer_lends_by_need(f));
+    CASE(open_layer_spares_layers_ahead(f));
+    CASE(close_keeps_needed_experts(f));
+    CASE(close_copies_needed_experts(f));
+    CASE(close_beside_others(f));
+    CASE(close_leaves_experts(f));
+    CASE(replies_keep_needed_slots());
+    CASE(room_names_nothing(f));
+    CASE(uneven_layers_lend_room(f));
+    CASE(fault_keeps_lent_lists(f));
+    CASE(fault_forgets_returned_slot(f));
+    CASE(fault_at_told(f));
+    CASE(fault_empties_unserved_layer(f));
+    CASE(fault_empties_lent_room(f));
+    CASE(fault_during_reset(f));
+    CASE(fault_between_pools(f));
+    CASE(drain_ends_looks(f));
+    CASE(faulted_ring_takes_no_wave(f));
+    CASE(ring_closes_and_ends_holds(f));
+    CASE(rolled_back_pass_leaves_other_hold(f));
+}
+
+// Many random waves, which read the most from the disk.
+void wave_cases(const std::filesystem::path& dir, const Fixture& f) {
+    CASE(random_slots_hold_the_file(dir));
+    CASE(late_copies_back_hold_the_file(f));
+}
+
+// The ring and the device beside the tier: tickets, landings, registered frames, copies back and guesses.
+void ring_cases(const std::filesystem::path& dir, const Fixture& f) {
+    CASE(ended_pass_by_its_own_waves(f));
+    CASE(empty_wave_leaves_reused_half(f));
+    CASE(late_ticket_fills(f));
+    CASE(device_reads_frames_in_place(f));
+    CASE(registrar_counts_a_throw());
+    CASE(drop_waits_beside_the_reader(f));
+    CASE(registrar_outlives_tier(f));
+    CASE(ring_holds_frames_a_half(f));
+    CASE(disk_wait_goes_on(f));
+    CASE(ring_lands_frames(f));
+    CASE(waves_overlap(f));
+    CASE(joined_wave_has_one_beside(f));
+    CASE(ended_joins_are_news_once(f));
+    CASE(next_wave_lands_beside_a_read(f));
+    CASE(queued_landing_waits_for_backs(f));
+    CASE(next_wave_is_looked_at_while_a_read_is_held(f));
+    CASE(failure_ends_both_waves(f));
+    CASE(refused_read_fails_its_wave(f));
+    CASE(empty_wave_beside_a_read(f));
+    CASE(overlapped_waves_evict(f));
+    CASE(leaver_takes_registered_frame(f));
+    CASE(late_failed_copy_back(f));
+    CASE(one_copy(f));
+    CASE(load_registers_after(f));
+    CASE(leaver_causes(f));
+    CASE(prompt_leaves_layers_ahead(f));
+    CASE(held_pass_keeps_its_leavers(f));
+    CASE(prompt_rows_weigh(f));
+    CASE(prompt_pass_ends(f));
+    CASE(one_reader_a_layer());
+    CASE(moved_slot_keeps_its_expert(f));
+    CASE(guess_holds_ready_frame(f));
+    CASE(router_copy_keeps_bits());
+    CASE(stage_counts_what_landed(f));
+    CASE(ring_copies_guess_ahead(f, false));
+    CASE(ring_copies_guess_ahead(f, true));
+    for (const bool flying : {true, false})
+        for (const bool refuse : {false, true}) CASE(landing_joins_part_of_a_guess(dir, flying, refuse));
+    for (const bool fails : {false, true}) CASE(joined_read_lands_by_stack(dir, fails));
+    CASE(guess_wait_ends_on_tag(f));
+    CASE(guess_follows_router(f));
+    CASE(newest_step_guessed_first(f));
+    CASE(guesses_follow_their_pass(f));
+    CASE(forecast_covers_tiered_layers());
+    CASE(record_is_one_steps());
+    CASE(record_makes_guess(f));
+    CASE(second_run_names(f));
+}
+
 int main(int argc, char** argv) {
     try {
-        const bool random = argc > 2 && std::string(argv[2]) == "random";
-        if (argc != 2 && !(random && (argc == 3 || argc == 6))) throw std::runtime_error("usage: llmx-expert-tier-test DIRECTORY [random [FIRST_SEED SEEDS STEPS]]");
+        const std::string part = argc > 2 ? argv[2] : "";
+        const bool all = argc == 2, random = part == "random";
+        if (!all && !(argc == 3 && (part == "tier" || part == "waves" || part == "ring")) && !(random && (argc == 3 || argc == 6))) throw std::runtime_error("usage: llmx-expert-tier-test DIRECTORY [tier | waves | ring | random [FIRST_SEED SEEDS STEPS]]");
         const std::filesystem::path dir = std::filesystem::u8path(argv[1]);
         std::filesystem::create_directories(dir);
         if (random) {
@@ -7159,155 +7329,9 @@ int main(int argc, char** argv) {
             return 0;
         }
         const Fixture f = make_file(dir);
-        shares_cover_an_expert();
-        random_slots_hold_the_file(dir);
-        reuse_reads_no_file(f);
-        hot_outranks_cold(f);
-        need_counts_every_pick();
-        device_alone_counts_picks();
-        shrink_frees_idle(f);
-        running_request_counts();
-        requests_counted_together();
-        shared_pull_asks_by_picks(f);
-        next_request_carries();
-        turns_without_memory();
-        ended_request_leaves();
-        ends_time_the_next_request();
-        profile_starts_needs();
-        shared_row_fades();
-        answer_joins_its_request();
-        ended_request_awaits_no_answer();
-        net_counts_follow_the_row();
-        open_requests_need_alike();
-        card_expert_needs_less();
-        card_expert_ranks_as_copies_cease();
-        prompt_turns_no_slots();
-        long_reply_without_pulls();
-        silent_rows_fade_alike();
-        swing_returns();
-        growth_is_no_swing(f);
-        swing_moves_no_expert(f);
-        failed_fill_takes_nothing();
-        cold_take_beside_pins();
-        frames_ask_large_pages();
-        warm_serves_first_pull(f);
-        warm_ranked_takes_profile_top();
-        forecast_reads_ahead(f);
-        step_and_its_forecast_share_frames(f);
-        records_forecast_as_rows(f);
-        some_rows_forecast_a_step(f);
-        rows_naming_an_expert_weigh(f);
-        reads_ahead_by_saving(f);
-        forecast_rows_lent();
-        forecast_only_where_it_serves(f);
-        reads_ahead_by_probability(f);
-        chance_follows_place(f);
-        chance_follows_layer(f);
-        places_fit_their_layer();
-        for (const bool picked : {true, false}) picked_read_ahead_waits_for_its_pull(f, picked);
-        higher_need_cancels_read_ahead(f);
-        forecast_weighs_as_picks(f);
-        unread_frame_ranks_by_need(f);
-        forecast_takes_second_copy_first(f);
-        step_ends_its_forecasts(f);
-        next_names_follow_their_replies(f);
-        route_head_reads_ahead(f);
-        route_head_orders_stream(f);
-        route_head_two_passes(f);
-        for (bool first : {false, true}) sources_join_before_a_cancel(f, first);
-        cancelled_read_settles_what_it_pushed_out(f);
-        named_again_while_cancelled(f);
-        frames_in_step(f);
-        prompt_displaces_none(f);
-        slot_record_follows_cards();
-        slot_record_after_rollback();
-        adds_from_runs();
-        links_count_busy_time(f);
-        held_layer_reads_once(f);
-        held_layers_by_pass(f);
-        held_survives_unheld_wave(f);
-        early_layer_turns_ordinary(f);
-        behind_every_pass(f);
-        stream_reads_next_layer(f);
-        stream_gives_way(f);
-        stream_leaves_running_room(f);
-        stream_between_two_passes(f);
-        stream_tail_takes_free_frames(f);
-        stream_skips_failed_read(f);
-        stream_ends_with_its_pass(f);
-        pass_ends_without_memory(f);
-        step_names_its_pass();
-        plan_has_no_empty_round(f);
-        plan_takes_view(f);
-        plan_follows_the_tier(f);
-        open_layer_lends_by_need(f);
-        open_layer_spares_layers_ahead(f);
-        close_keeps_needed_experts(f);
-        close_copies_needed_experts(f);
-        late_copies_back_hold_the_file(f);
-        close_beside_others(f);
-        close_leaves_experts(f);
-        replies_keep_needed_slots();
-        room_names_nothing(f);
-        uneven_layers_lend_room(f);
-        fault_keeps_lent_lists(f);
-        fault_forgets_returned_slot(f);
-        fault_at_told(f);
-        fault_empties_unserved_layer(f);
-        fault_empties_lent_room(f);
-        fault_during_reset(f);
-        fault_between_pools(f);
-        drain_ends_looks(f);
-        faulted_ring_takes_no_wave(f);
-        ring_closes_and_ends_holds(f);
-        rolled_back_pass_leaves_other_hold(f);
-        ended_pass_by_its_own_waves(f);
-        empty_wave_leaves_reused_half(f);
-        late_ticket_fills(f);
-        device_reads_frames_in_place(f);
-        registrar_counts_a_throw();
-        drop_waits_beside_the_reader(f);
-        registrar_outlives_tier(f);
-        ring_holds_frames_a_half(f);
-        disk_wait_goes_on(f);
-        ring_lands_frames(f);
-        waves_overlap(f);
-        joined_wave_has_one_beside(f);
-        ended_joins_are_news_once(f);
-        next_wave_lands_beside_a_read(f);
-        queued_landing_waits_for_backs(f);
-        next_wave_is_looked_at_while_a_read_is_held(f);
-        failure_ends_both_waves(f);
-        refused_read_fails_its_wave(f);
-        empty_wave_beside_a_read(f);
-        overlapped_waves_evict(f);
-        leaver_takes_registered_frame(f);
-        late_failed_copy_back(f);
-        one_copy(f);
-        load_registers_after(f);
-        leaver_causes(f);
-        prompt_leaves_layers_ahead(f);
-        held_pass_keeps_its_leavers(f);
-        prompt_rows_weigh(f);
-        prompt_pass_ends(f);
-        one_reader_a_layer();
-        moved_slot_keeps_its_expert(f);
-        guess_holds_ready_frame(f);
-        router_copy_keeps_bits();
-        stage_counts_what_landed(f);
-        ring_copies_guess_ahead(f, false);
-        ring_copies_guess_ahead(f, true);
-        for (const bool flying : {true, false})
-            for (const bool refuse : {false, true}) landing_joins_part_of_a_guess(dir, flying, refuse);
-        for (const bool fails : {false, true}) joined_read_lands_by_stack(dir, fails);
-        guess_wait_ends_on_tag(f);
-        guess_follows_router(f);
-        newest_step_guessed_first(f);
-        guesses_follow_their_pass(f);
-        forecast_covers_tiered_layers();
-        record_is_one_steps();
-        record_makes_guess(f);
-        second_run_names(f);
+        if (all || part == "tier") tier_cases(f);
+        if (all || part == "waves") wave_cases(dir, f);
+        if (all || part == "ring") ring_cases(dir, f);
         std::cout << "expert tier: " << checks << " checks passed\n";
         return 0;
     } catch (const std::exception& e) {

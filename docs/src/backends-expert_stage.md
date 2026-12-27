@@ -18,4 +18,4 @@ It belongs to a device's expert ring ([backends-expert_ring](backends-expert_rin
 - Each piece's word has a value of its own and is compared for equality, so a word left from an earlier copy never counts for a later one.
 - `ExpertSlots::RingCounts` takes the guesses begun, refused, used whole or in part and wrong, and the bytes used, landed in vain and still under way at the wave, which `--verbose` prints as the `expert guesses:` line.
 
-CTest `expert-tier` checks the stage and the ring over a fake device whose copies land when the test says so (`stage_counts_what_landed`, `ring_copies_guess_ahead`).
+CTest `expert-tier-ring` checks the stage and the ring over a fake device whose copies land when the test says so (`stage_counts_what_landed`, `ring_copies_guess_ahead`).

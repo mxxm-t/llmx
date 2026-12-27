@@ -7,6 +7,7 @@ The records, each change's block as it landed or was measured and each landing s
 
 | Feature                                  | Status   |
 |------------------------------------------|----------|
+| The expert tier's directed cases as three CTests (issue 3356) | Done, tests only: `expert-tier`, cut at its 60 s on a hosted Windows runner with a slow disk, runs as `expert-tier`, `expert-tier-waves` and `expert-tier-ring` side by side ([tests](TESTS.md)), each with 180 s, and names each case as it starts; every case and check is kept. `late_copies_back_hold_the_file`, the longest, made a reader with its threads and 1 MB of ring for every wave and now uses them again; the swing cases' 5.7 s are waits between the budget's readings. No case writes a file of more than 9 MB, so none got smaller. |
 | Random sequences against the expert tier's record (issue 2498) | Done: CTest `expert-tier-random` ([tests](TESTS.md)) runs 62 fixed seeds in about 5 s; 16 planted faults of the kinds the tier has had are each found, one of them by no directed check. It found one fault, now repaired: a pass's room that the device refused named an expert again in the slot a close had moved it out of, so a later pull there counted it off its card. 3000 more seeds of 400 steps ran clean on Windows. |
 | Inputs past binary16's range at int8 (issue 2768) | Done: the half tiles form such a row's sums again from its F32 inputs, behind a loop that is no longer than without it on any ROCm or CUDA target ([DEVICE-TUNING](DEVICE-TUNING.md)), and `half_range` passes on an MI50. Measured there on ordinary int8 prompts, F16 weights are level with main and F8_E4M3 weights 0.3 to 0.6% slower, at three places of the kernels; the one launch behind a repair is 8 to 10% slower, as any launch after a long wait of the host is on main. Left: `half_range` and a timing on an NVIDIA card, where neither has run. It is held by `half_range` in backend-rocm and backend-cuda, by hand on an MI50 and an NVIDIA card, since no hosted runner has either. Vulkan's F8_E4M3 tile at int8 still rounds its inputs to binary16. |
 | A prompt chunk that fails takes no other request with it (issue 2955) | Done: a pass that fails as it is formed has the round planned again (`form_round`), and `server-passes-cpu`'s `failed_chunk` holds it on one device and on a split, on hosted runners. |
@@ -255,7 +256,7 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 - **Goal:** find why a slot once held 224 bytes that are not its expert's, and repair it.
 - **Done:** the slot check of `llmx-model-logits` prints what tells the source of wrong bytes, and `file-reader`, `read-queue`, `load-progress` and `expert-tier` read with system reads cut short whose withheld bytes are spoiled ([TESTS](TESTS.md)).
-  `expert-tier` also has copies back that land late, and `backend-rocm` holds a copy back to the ticket of the kernel that wrote its slot.
+  `expert-tier-waves` also has copies back that land late, and `backend-rocm` holds a copy back to the ticket of the kernel that wrote its slot.
 - **Left:** the cause.
 - **Gotchas:** a read the system cuts short has already written what it withholds, so a test that only clips the count passes without the retry.
 

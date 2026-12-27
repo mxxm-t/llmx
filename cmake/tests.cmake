@@ -56,7 +56,11 @@ llmx_test(cli-output tests/cli_output.cpp LINK llmx-backends PROPERTIES TIMEOUT 
 llmx_test(notes tests/notes.cpp PROPERTIES TIMEOUT 180)
 llmx_test(load-progress tests/load_progress.cpp INCLUDE ${CMAKE_CURRENT_SOURCE_DIR}/tools ARGS ${CMAKE_CURRENT_BINARY_DIR}/load-progress-fixture.gguf PROPERTIES TIMEOUT 30)
 llmx_test(file-reader tests/file_reader.cpp ARGS ${CMAKE_CURRENT_BINARY_DIR}/file-reader-fixtures PROPERTIES TIMEOUT 180)
-llmx_test(expert-tier tests/expert_tier.cpp ARGS ${CMAKE_CURRENT_BINARY_DIR}/expert-tier-fixtures PROPERTIES TIMEOUT 60)
+# One program in parts that run side by side, each in a folder of its own; the limit is three times the 60 s at which a slow disk had the undivided test cut (issue 3356).
+llmx_test(expert-tier tests/expert_tier.cpp ARGS ${CMAKE_CURRENT_BINARY_DIR}/expert-tier-fixtures tier PROPERTIES TIMEOUT 180)
+add_test(NAME expert-tier-waves COMMAND llmx-expert-tier-test ${CMAKE_CURRENT_BINARY_DIR}/expert-tier-waves-fixtures waves)
+add_test(NAME expert-tier-ring COMMAND llmx-expert-tier-test ${CMAKE_CURRENT_BINARY_DIR}/expert-tier-ring-fixtures ring)
+set_tests_properties(expert-tier-waves expert-tier-ring PROPERTIES TIMEOUT 180)
 # Its random sequences alone, over a fixed list of seeds (docs/TESTS.md).
 add_test(NAME expert-tier-random COMMAND llmx-expert-tier-test ${CMAKE_CURRENT_BINARY_DIR}/expert-tier-random-fixtures random)
 set_tests_properties(expert-tier-random PROPERTIES TIMEOUT 120)

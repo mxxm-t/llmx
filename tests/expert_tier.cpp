@@ -37,6 +37,7 @@
 #include "backends/expert_tier.hpp"
 #include "core/job_threads.hpp"
 #include "format/file_reader.hpp"
+#include "count_picks.hpp"
 #include "cut_reads.hpp"
 
 // Whether this thread's allocations fail, for the calls that must end a pass with no memory left.
@@ -101,7 +102,7 @@ struct Tier : Heard, backend::ExpertTier {
         of[row] = {adds, reply ? uint64_t(std::lround(rows)) : 0};
         if (adds) tell(layer, uint64_t(1) << row, of);
         std::vector<uint32_t>& p = picked.at(layer);
-        p.at(row * (p.size() / (1 + backend::kExpertTurns) / 2) + e) += adds;
+        count_picks(p.at(row * (p.size() / (1 + backend::kExpertTurns) / 2) + e), adds);
     }
     // A reply's step of `layer` picked `experts`, one a row and place.
     void count(uint32_t layer, std::initializer_list<uint32_t> experts) {
@@ -332,12 +333,12 @@ void need_counts_every_pick() {
         Tier t(kStride[0] + kStride[1] + kStride[2], kExperts, 0, [] { return std::optional<size_t>(2 * frame()); }, reads());
         t.add_layer(kExperts, 0, kStride, {}, {});
         pull(t, 0, 6, true), pull(t, 1, 7, true), pull(t, 1, 7, true);
-        t.picked[0][6] += 5 * Tier::kPick;
+        count_picks(t.picked[0][6], 5 * Tier::kPick);
         require(pull(t, 1, 8, true) == false && t.holds(0, 6) && t.holds(0, 7), "an expert one row picked took the frame of one more rows picked");
         pull(t, 1, 8, true), pull(t, 1, 8, true);
         require(t.holds(0, 6) && !t.holds(0, 7) && t.holds(0, 8), "an expert its card serves lost its frame to one fewer rows picked");
         // A prompt's rows count as a reply's do, with no wave between.
-        t.picked[0][9] += 20 * Tier::kPick;
+        count_picks(t.picked[0][9], 20 * Tier::kPick);
         require(pull(t, 0, 9, true) && t.holds(0, 9) && t.holds(0, 6), "a prompt's picks gave no need, or the least needed expert did not go");
     }
     {
@@ -348,13 +349,13 @@ void need_counts_every_pick() {
         t.heard_from(0, t.picked[0].data());
         pull(t, 0, 4, true), pull(t, 0, 4, true);
         require(t.holds(0, 4), "a first pull took no free frame");
-        t.picked[0][3] += 4 * Tier::kPick;
+        count_picks(t.picked[0][3], 4 * Tier::kPick);
         require(pull(t, 0, 3, true) && t.holds(0, 3) && !t.holds(0, 4), "the picks of a count past its wrap were lost, or its start counted");
-        t.picked[0][3] -= 2 * Tier::kPick;
+        count_picks(t.picked[0][3], 0u - 2 * Tier::kPick);
         const Wave other{{0, 5}};
         Tier::Use u[1];
         t.take(0, other.pairs.data(), 1, u), t.done(u, 1, true);
-        t.picked[0][3] += 2 * Tier::kPick;
+        count_picks(t.picked[0][3], 2 * Tier::kPick);
         require(!pull(t, 0, 4, true) && t.holds(0, 3), "a count read as it stood before took need away");
     }
 }
@@ -403,8 +404,8 @@ struct Asked {
         t.tell(0, uint64_t(1) << turn.row(), of);
     }
     void store_answer(const Tier::Turn& turn, std::initializer_list<std::pair<uint32_t, uint32_t>> by, bool whole = true) {
-        for (const auto& [e, rows] : by) t.picked[0][backend::ExpertSlots::answers_at(kExperts) + turn.row() * kExperts + e] += rows * Tier::kPick;
-        t.picked[0][backend::ExpertSlots::whole_at(kExperts) + turn.row()] += whole;
+        for (const auto& [e, rows] : by) count_picks(t.picked[0][backend::ExpertSlots::answers_at(kExperts) + turn.row() * kExperts + e], rows * Tier::kPick);
+        count_picks(t.picked[0][backend::ExpertSlots::whole_at(kExperts) + turn.row()], whole, std::memory_order_release);
     }
     void step(const Tier::Turn& turn, uint32_t e, uint32_t rows = 1, bool reply = true) { t.tick(rows * Tier::kPick), t.add(0, turn.row(), e, rows, reply); }
     // A wave of expert `e` whose rows picked nothing the table does not say, into a slot the pool does not have, so no card holds it after, and whether it has a frame then.
@@ -450,7 +451,7 @@ void ended_request_leaves() {
     // The next history gets the row free longest, one never used, and what a late step counted for the ended request is nobody's.
     Tier::Turn c = s.start();
     require(c.row() != a.row() && c.row() != b.row() && s.t.counts().turns == 3 && s.t.counts().turns_on == 0, "a request took a row in use, or the one freed last");
-    s.t.picked[0][a.row() * kExperts + 9] += 5000 * Tier::kPick;
+    count_picks(s.t.picked[0][a.row() * kExperts + 9], 5000 * Tier::kPick);
     // The first history goes on: its picks weigh again as they did, and the late ones do not.
     const uint32_t was = a.row();
     s.t.start_turn(a);
@@ -835,8 +836,8 @@ void open_requests_need_alike() {
         s.t.tell(0, uint64_t(1) << turn[0].row() | uint64_t(1) << turn[1].row(), of);
         const auto count = [&](int i) {
             uint32_t* const row = s.t.picked[0].data() + turn[i].row() * kExperts;
-            if (i) row[1] += 8 * 256, row[2] += 8 * 256;
-            else row[1] += 1024 * 32;
+            if (i) count_picks(row[1], 8 * 256), count_picks(row[2], 8 * 256);
+            else count_picks(row[1], 1024 * 32);
         };
         if (first < 2) count(first);
         if (first == 2) count(0), count(1);
@@ -4318,8 +4319,8 @@ void rows_naming_an_expert_weigh(const Fixture& f) {
             const auto held = tier.begin_pass(pass, true);
             tier.plan(0, h, 4, 2, 1, pass, 400);
             tier.settle();
-            picks[5] += 7;
-            for (const uint32_t e : {3u, 5u}) picks[backend::ExpertSlots::answers_at(kExperts) + e] += 11;
+            count_picks(picks[5], 7);
+            for (const uint32_t e : {3u, 5u}) count_picks(picks[backend::ExpertSlots::answers_at(kExperts) + e], 11);
             tier.come(pass, 1), tier.come(pass, 2);
         }
         const Tier::Counts c = tier.counts();

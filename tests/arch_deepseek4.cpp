@@ -36,6 +36,7 @@
 #include "model/layer_split.hpp"
 #include "model/place.hpp"
 #include "model/runtime.hpp"
+#include "count_picks.hpp"
 #include "cut_passes.hpp"
 #include "loading_backend.hpp"
 #include "placed_file.hpp"
@@ -5569,17 +5570,14 @@ void held_room(const std::string& path) {
         const Run r = load(1, true, 1, 96);
         r.cards[0]->reply_ms = 2;
         // The device's part of the picks: each step of replies picks every expert, so they need more slots than the pool has.
-        std::map<const backend::Buffer*, std::map<size_t, std::vector<uint32_t>>> picked;
-        r.cards[0]->on_step = [&](const backend::MoeStep& m) {
+        r.cards[0]->on_step = [](const backend::MoeStep& m) {
             if (m.held != backend::HeldStep::none || !m.slots->picks.buffer) return;
             const size_t n = m.slots->n_expert;
-            std::vector<uint32_t>& p = picked[m.slots->picks.buffer][m.slots->picks.offset];
-            p.resize(backend::ExpertSlots::answers_at(n));
-            for (uint32_t& word : p) word += backend::ExpertTier::kPick;
-            r.cards[0]->write(*m.slots->picks.buffer, m.slots->picks.offset * 4, p.data(), p.size() * 4);
             backend::ExpertTier::Rows of[1 + backend::kExpertTurns];
             for (backend::ExpertTier::Rows& row : of) row = {uint32_t(n * backend::ExpertTier::kPick), 1};
             m.slots->tier->tell(m.slots->tier_layer, (uint64_t(2) << backend::kExpertTurns) - 1, of);
+            uint32_t* const table = (uint32_t*)const_cast<void*>(m.slots->picks.buffer->host_ptr()) + m.slots->picks.offset;
+            for (size_t at = 0; at < backend::ExpertSlots::answers_at(n); ++at) count_picks(table[at], backend::ExpertTier::kPick);
         };
         const Req late{prompt_of(3, 40, uint32_t(V)), 4};
         size_t widest[2] = {0, 0};

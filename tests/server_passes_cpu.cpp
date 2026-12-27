@@ -25,12 +25,16 @@
 // Fails the calling thread's Nth allocation after arming, once (round_without_memory).
 static thread_local size_t fail_allocation = 0;
 static thread_local bool allocation_failed = false;   // whether it did since the arming
+// While no_memory is set every allocation of a thread that asks for it fails (loop_failures).
+static std::atomic<bool> no_memory{false};
+static thread_local bool runs_short = false;
 
 void* operator new(std::size_t n) {
     if (fail_allocation && --fail_allocation == 0) {
         allocation_failed = true;
         throw std::bad_alloc();
     }
+    if (runs_short && no_memory) throw std::bad_alloc();
     if (void* p = std::malloc(n ? n : 1)) return p;
     throw std::bad_alloc();
 }
@@ -443,6 +447,61 @@ void failure_refused(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, 
     require(r->finish() == "error" && r->error() == "injected", std::string("the planted request ended with ") + r->finish() + " " + r->error());
     require(why.find("injected") != std::string::npos, "collect() took a request that failed: " + (why.empty() ? "no refusal" : why));
     require(!refused([] { same(Reply{}, Reply{}, "two empty replies"); }).empty(), "same() took two replies without a token as equal");
+}
+
+// A throw in a round with the passes of two replies in flight over two stages: a runtime error ends both and the next reply is as alone.
+// A logic error ends the loop: every request ends, later ones are refused, and the failure is said, here with no memory left for the scheduler's thread.
+void loop_failures(const gguf::GGUFModel& weights, uint32_t vocab) {
+    const bpe::Tokenizer tok(weights);
+    const size_t pool = 32 * kBlock;
+    const std::vector<Req> reqs{{prompt_of(3, 40, vocab), 60}, {prompt_of(5, 30, vocab), 60}, {prompt_of(7, 30, vocab), 6}};
+    const std::vector<Reply> ref = alone(on(weights, [] { return cpus(1); }), tok, pool, reqs);
+    for (const bool logic : {false, true}) {
+        const std::string what = logic ? "a logic error in a round: " : "a runtime error in a round: ";
+        auto model = on(weights, [] { return cpus(2); })(pool, kUbatch);
+        server::Scheduler sched(*model, tok, kSeqs, 64, 2);
+        const std::logic_error broken("planted: a broken rule of the scheduler");
+        std::atomic<bool> thrown{false};
+        std::atomic<size_t> told{0};
+        size_t seen = 0;
+        sched.on_flights = [&](const std::vector<server::Flight>& f) {
+            if (thrown || f.size() < 2 || ++seen < 6) return;
+            thrown = true;
+            if (!logic) throw std::runtime_error("planted: a round that fails");
+            no_memory = true;
+            throw broken;
+        };
+        sched.on_failed = [&](const std::string&) { ++told; };
+        const auto a = sched.submit(reqs[0].prompt, params_of(reqs[0])), b = sched.submit(reqs[1].prompt, params_of(reqs[1]));
+        Running runner(sched, [&] {
+            runs_short = true;
+            sched.run();
+        });
+        // Ahead of the runner's end where a check throws, since a loop without memory never ends.
+        struct Refill {
+            ~Refill() { no_memory = false; }
+        } refill;
+        within_a_minute([&] { return !a->finish().empty() && !b->finish().empty(); }, what + "a request never ended");
+        // The scheduler's thread gets its memory back only after both requests have ended without it.
+        no_memory = false;
+        require(thrown && a->finish() == "error" && b->finish() == "error" && !a->error().empty() && !b->error().empty(), what + "the two replies did not both end with the error");
+        if (logic) {
+            std::string refusal;
+            try {
+                sched.submit(reqs[2].prompt, params_of(reqs[2]));
+            } catch (const server::NotServing& e) {
+                refusal = e.what();
+            }
+            require(!refusal.empty() && !sched.failure().empty(), what + "a later request was not refused");
+        } else {
+            const auto next = sched.submit(reqs[2].prompt, params_of(reqs[2]));
+            same(ref[2], drain(*next), what + "the request after it");
+            sched.stop();
+        }
+        runner.join();
+        require(told == (logic ? 1u : 0u) && sched.failure().empty() == !logic, what + "the failure was not said as it is");
+        ++checks;
+    }
 }
 
 // The last stage's twentieth submission throws, failing the pass it records: that pass's requests end with the error, and with passes in flight beside it the others run to their ends as alone.
@@ -2417,20 +2476,15 @@ void round_without_memory(const gguf::GGUFModel& weights, uint32_t vocab, Short 
             fail_allocation = nth;
         };
         const auto hit = sched.submit(reqs[0].prompt, params(reqs[0]));
-        std::string left;
         Running runner(sched, [&] {
-            try {
-                sched.run();
-            } catch (const std::exception& e) {
-                left = e.what();
-            }
+            sched.run();
             fail_allocation = 0;
             over = true;
         });
         within_a_minute([&] { return over || !hit->finish().empty(); }, what + "its request never ended");
         if (over) {
             // A scheduler whose loop left by a throw holds a request nobody ends, so nothing here waits for it.
-            std::cerr << "server-passes-cpu: " << what << "the scheduler's loop ended (" << left << "), and with it the server\n";
+            std::cerr << "server-passes-cpu: " << what << "the scheduler's loop ended (" << sched.failure() << "), and with it the server\n";
             std::_Exit(1);
         }
         const auto next = sched.submit(reqs[1].prompt, params(reqs[1]));
@@ -4182,6 +4236,8 @@ int main() {
         round_without_memory(served(kSplit), (uint32_t)kSplit.vocab, Short::admission);
         round_without_memory(served(kSplit), (uint32_t)kSplit.vocab, Short::fed);
         round_without_memory(served_hybrid(kHybrid, true), (uint32_t)kHybrid.vocab, Short::draft);
+        begins("loop_failures");
+        loop_failures(served(kSplit), (uint32_t)kSplit.vocab);
         begins("timed_cpu");
         timed_cpu(served(kSplit), (uint32_t)kSplit.vocab);
         begins("recorded_stages");

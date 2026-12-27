@@ -370,13 +370,8 @@ void refused_beside(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok) {
         if (sent) went_on = went_on || !h->finish().empty();
         else if (replying && ++passes == 8) h = submit(bad), sent = true;
     };
-    std::string left;
     std::thread runner([&] {
-        try {
-            sched.run();
-        } catch (const std::exception& e) {
-            left = e.what();
-        }
+        sched.run();
         over = true;
     });
     Reply got, next;
@@ -388,7 +383,7 @@ void refused_beside(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok) {
         within_a_minute([&] { return over || (sent && !h->finish().empty()); }, what + ": its request never ended");
         if (over) {
             // A scheduler whose loop left by a throw holds requests nobody ends, so nothing here waits for them.
-            std::fprintf(stderr, "image-cache: FAIL %s: the scheduler's loop ended (%s), and with it the server\n", what.c_str(), left.c_str());
+            std::fprintf(stderr, "image-cache: FAIL %s: the scheduler's loop ended (%s), and with it the server\n", what.c_str(), sched.failure().c_str());
             std::_Exit(1);
         }
         got = drain(*b);

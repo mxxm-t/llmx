@@ -48,6 +48,11 @@ struct QueueFull : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 
+// The loop stopped serving after a failure (Scheduler::stop_serving), so no request is taken any more.
+struct NotServing : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
 // A request whose prompt is past what Scheduler::prompt_room gives it.
 struct TooLong : std::runtime_error {
     using std::runtime_error::runtime_error;
@@ -429,11 +434,20 @@ public:
     }
 
     // The loop, in the caller's thread, until stop(): rounds over the model's pass API with up to slots_.size() passes in flight (docs/SERVER.md, the round).
-    // The only thread that calls the model.
+    // The only thread that calls the model; a throw that ends the loop ends here, and `failure` then says why.
     void run() {
+        try {
+            rounds();
+        } catch (const std::exception& e) {
+            stop_serving(e.what());
+        }
+    }
+private:
+    void rounds() {
         if (stage_ms) record_.priced = stage_ms;
         record_.to_end = !model_.pipelined() && model_.stage_count() > 1;
-        std::vector<std::shared_ptr<Request>> active;   // in order of first admission
+        std::vector<std::shared_ptr<Request>>& active = active_;
+        active.reserve(max_seqs_);   // so a request's place in it takes no memory (Cache::seated)
         // Destroyed after the lock below, also where its block is left by the stop or a throw: the idle growth's slabs are made outside the lock (Cache::run_growth).
         struct Growth {
             Cache& cache;
@@ -443,7 +457,8 @@ public:
                 } catch (...) {}
             }
         };
-        for (;;) {
+        // One round; false once the server stops.
+        const auto round = [&] {
             {
                 const Growth growth{cache_};
                 std::unique_lock<std::mutex> lk(m_);
@@ -464,7 +479,7 @@ public:
                 if (!ahead && bound) cv_.wait_until(lk, *bound, due);
                 else if (!ahead) cv_.wait(lk, due);
                 if (active.empty() && !flying() && model_.holds_rows()) gather(lk);
-                if (stopping_) break;
+                if (stopping_) return false;
                 if (warm_ended_ && active.empty() && !flying()) forget_warm_up();
                 seen_ = arrivals_;
                 cache_.host_pressure();
@@ -478,7 +493,9 @@ public:
             acted_ = false;
             encoded_ = false;
             freed_ = false;
+            at_ = At::collecting;
             collect(active);
+            at_ = At::round;
             cache_.copies_retired();
             // Stages on the host compute as they are recorded, so they wait until every device stage of the round is on its way.
             std::vector<std::pair<size_t, size_t>> host;
@@ -494,10 +511,7 @@ public:
             }
             for (const size_t k : steps.retire)
                 if (slots_[k].live && !slots_[k].stopping) retire(active, k);
-            for (size_t i = 0; i < active.size();) {
-                if (!active[i]->finish_pending_.empty() && !active[i]->seq_.in_flight()) finish(active, i, active[i]->finish_pending_, active[i]->error_pending_);
-                else ++i;
-            }
+            end_decided(active);
             cache_.complete_jobs(active, lines());
             // Cancelled requests leave before the next pass, and a request in flight once its pass has retired.
             for (size_t i = 0; i < active.size();) {
@@ -550,7 +564,7 @@ public:
                                       [&](const std::shared_ptr<Request>& r) { return cache_.reading(lines(), *r); },
                                       [&](const std::shared_ptr<Request>& r) {
                                           if (!cache_.enter(r, active)) return false;
-                                          if (flying() || active.size() > 1) prefetch_prompt_lookups(*r, r->seq_.length());
+                                          if (r->finish_pending_.empty() && (flying() || active.size() > 1)) prefetch_prompt_lookups(*r, r->seq_.length());
                                           return true;
                                       },
                                       [](const std::shared_ptr<Request>& r) { return r->line_; });
@@ -558,12 +572,15 @@ public:
                     active_count_.store(requests(active));
                     paused_count_.store(paused_.size());
                 }
+                // One whose admission threw may lack its row classes, so it ends before anything below reads it.
+                end_decided(active);
                 for (size_t i = 0; i < active.size(); ++i)
                     if (active[i]->proof_ && !active[i]->seq_.in_flight()) cache_.prove(lines(), *active[i]);
                 cache_.follow_up(active, lines());
                 cache_.complete_jobs(active, lines());
                 cache_.count_jobs(active);
-                try {
+                {
+                    at_ = At::forming;
                     // A pass is formed when its first stage can be recorded, so it takes the requests ready then and not those of a stage's time before.
                     // Before a pass is formed, so a short prompt does not join a job's.
                     stop_passes(active, false);
@@ -577,9 +594,7 @@ public:
                     const auto left = std::find_if(active.begin(), active.end(), [](const std::shared_ptr<Request>& r) { return !r->job_ && !r->stalled_ && !r->seq_.in_flight() && r->finish_pending_.empty() && Cache::image_stop(*r) > r->seq_.length(); });
                     if (nothing && left != active.end()) throw std::logic_error("server: a round with active requests formed an empty pass: " + left_out(active, **left, requests(active)));
                     await_room(active, nothing && stalled_now_);
-                } catch (const std::exception& e) {
-                    fail_all(active, e.what());
-                    host.clear();
+                    at_ = At::round;
                 }
                 checkpoints_.store(model_.checkpoint_slots() - model_.checkpoints_free());
                 if (timed_) round_.assembly_ms += ms_since(room_start) - formed_stages_ms_ - formed_chains_ms_;
@@ -598,6 +613,15 @@ public:
                 const auto bound = soonest(cache_.next_disk_bound(lines()), cache_.encoder().bound());
                 if (bound) cv_.wait_until(lk, *bound, woken);
                 else cv_.wait(lk, woken);
+            }
+            return true;
+        };
+        for (bool serving = true; serving;) {
+            try {
+                serving = round();
+                failed_rounds_ = 0;
+            } catch (const std::exception& e) {
+                round_failed(active, e);
             }
         }
         abort_all();
@@ -632,6 +656,7 @@ public:
         in_flight_.store(0);
     }
 
+public:
     // The model's cache pools, the scheduler's and the cache's alike.
     static Pools pools_of(const infer::Model& model) {
         Pools p;
@@ -656,7 +681,8 @@ public:
             std::unique_lock<std::mutex> lk(m_);
             warm_ended_ = true;
             cv_.notify_all();
-            cv_.wait(lk, [&] { return !warm_ended_ || stopping_; });
+            cv_.wait(lk, [&] { return !warm_ended_ || stopping_ || failed_; });
+            if (failed_) throw NotServing(refusal());
             if (!error.empty() && (!warm_gave_up_ || stopping_)) throw std::runtime_error("server: the warm-up request failed: " + error);
             if (!warm_error_.empty()) throw std::runtime_error("server: the state before the warm-up was not restored: " + warm_error_);
             if (error.empty()) return;
@@ -718,6 +744,14 @@ public:
         }
         cv_.notify_all();
     }
+
+    // Why the loop stopped serving, or empty while it serves.
+    std::string failure() {
+        std::lock_guard<std::mutex> lk(m_);
+        return failed_ ? refusal() : std::string();
+    }
+    // Called on the scheduler thread once the loop has stopped serving after a failure, with the reason, and a second later again where it throws; set before run.
+    std::function<void(const std::string&)> on_failed;
 
     // A pass as it retires, for a test that replays the passes in their order through Model::forward: each entry's request, the history it found, its rows, its extent and whether it wanted logits, and a copy of each wanting row in entry order.
     struct Retired {
@@ -786,6 +820,7 @@ private:
     }
     // A made request into the queue at its place in line, under the lock; a continuation keeps the id it was given, so a reply keeps one id across a shift.
     void enqueue(const std::shared_ptr<Request>& r) {
+        if (failed_) throw NotServing(refusal());
         if (!r->id_ && !r->warm_) r->id_ = ++request_ids_;
         queue_.insert(std::upper_bound(queue_.begin(), queue_.end(), r, [](const auto& a, const auto& b) { return a->line_ < b->line_; }), r);
         ++arrivals_;
@@ -1278,14 +1313,12 @@ private:
         f.base = take_rows(logit_rows_, k, f.want);
         if (f.base == logit_rows_.size) throw std::logic_error("server: no logits rows for a fed pass");
         model_.fed_pass(ctx_, s, k, entries_.data(), entries_.size(), f.base, true);
+        take_flight(f);
         price(f);
         f.pieces = 0;
         f.pieces_host_ms = 0;
         f.wait_ms = std::numeric_limits<double>::infinity();
         f.continues = false;
-        f.live = true;
-        f.formed = ++formed_;
-        f.ran = 0;
         f.replies = true;
         f.joined = false;
         f.fed = true;
@@ -1633,13 +1666,13 @@ private:
                 try {
                     verified = model_.draft_round(ctx_, k, ask, entries_.data(), entries_.size(), verify_idx, f.base, apart, [this] { quiet(); });
                 } catch (const std::exception& e) {
+                    // Before the note, which allocates.
+                    const bool begun = ctx_.passes[k].in_flight;
+                    if (begun) take_flight(f);
                     core::note("server: a draft round failed (%s)", e.what());
                     ++draft_failures_;
-                    if (ctx_.passes[k].in_flight) {
+                    if (begun) {
                         price(f);
-                        f.live = true;
-                        f.formed = ++formed_;
-                        f.ran = 0;
                         f.replies = f.decoders > 0 || joined;
                         f.joined = joined;
                         f.fed = false;
@@ -1655,6 +1688,7 @@ private:
                     return Formed::undone;
                 }
                 if (verified) {
+                    take_flight(f);
                     const auto past = std::find_if(drafted_out.begin(), drafted_out.end(), [&](uint32_t id) { return id >= model_.n_vocab(); });
                     const size_t valid_k = std::min(entries_[verify_idx].n - 1, (size_t)(past - drafted_out.begin()));
                     fed_draft.r->verify_.assign(1, fed_draft.r->last_id_);
@@ -1695,8 +1729,10 @@ private:
                 }
             }
         }
-        if (!round_ran)
+        if (!round_ran) {
             model_.begin_pass(ctx_, k, entries_.data(), entries_.size(), f.base, apart);
+            take_flight(f);
+        }
         for (size_t e = 0; e < entries_.size(); ++e) {
             const Request& m = *f.members[e];
             const size_t next_at = f.from[e] + entries_[e].n;
@@ -1717,9 +1753,6 @@ private:
         }
         continued_ += continuing;
         f.continues = continuing;
-        f.live = true;
-        f.formed = ++formed_;
-        f.ran = 0;
         f.replies = f.decoders > 0 || joined;
         f.joined = joined;
         f.fed = false;
@@ -1790,10 +1823,17 @@ private:
         return Formed::pass;
     }
 
+    // The pass the model has just begun in f's slot is in flight here too, called before anything else may throw, so abort_all finds every pass the model holds.
+    void take_flight(Slot& f) noexcept {
+        f.live = true;
+        f.formed = ++formed_;
+        f.ran = 0;
+    }
+
     // A pass's work as the price table keys it, each stage's predicted time and its rows by kind, for the service record (docs/SERVER.md, The price table); it changes nothing a pass holds.
     void price(Slot& f) {
         f.work = PassWork{};
-        f.work.beside = join_rows() > 0;
+        f.work.beside = join_rows(&f) > 0;
         RowKinds kinds;
         for (size_t e = 0; e < entries_.size(); ++e) {
             const infer::BatchEntry& x = entries_[e];
@@ -2774,10 +2814,10 @@ private:
                    return !r->job_ && !r->cancel_.load() && (replying(*r) || (r->seq_.length() < history_tokens(*r) && joins(*r)));
                });
     }
-    // The rows a pass may take that joins a held pass in flight, between whose groups each stage records it (advance), 0 where none is held.
-    size_t join_rows() const {
+    // The rows a pass may take that joins a held pass in flight, between whose groups each stage records it (advance), 0 where none is held but `own`.
+    size_t join_rows(const Slot* own = nullptr) const {
         for (size_t k = 0; k < slots_.size(); ++k)
-            if (slots_[k].live && slots_[k].ran < model_.stage_count() && model_.pass_held(ctx_, k)) return model_.apart_rows(ctx_);
+            if (&slots_[k] != own && slots_[k].live && slots_[k].ran < model_.stage_count() && model_.pass_held(ctx_, k)) return model_.apart_rows(ctx_);
         return 0;
     }
     // The slot of the held pass formed last, SIZE_MAX where none is held; those before it are past the first stage or end sooner.
@@ -3128,12 +3168,78 @@ private:
         }
     }
 
+    // What becomes of a throw that left a round, the one place that decides it (docs/SERVER.md, the round); called in its catch, it throws on what ends the server.
+    // Terminal are a throw out of collect, whose reports it lost, a logic error from outside the forming of a pass, a second failing round in a row and a throw of fail_all.
+    void round_failed(std::vector<std::shared_ptr<Request>>& active, const std::exception& e) {
+        const At at = std::exchange(at_, At::round);
+        failed_rounds_ = at == At::forming ? 0 : failed_rounds_ + 1;
+        if (at == At::collecting || (at != At::forming && (failed_rounds_ > 1 || dynamic_cast<const std::logic_error*>(&e)))) throw;
+        const std::shared_ptr<Request> between = std::exchange(moving_, nullptr);
+        if (between) end_failed(*between, e.what());
+        // Outside the forming of a pass, or with a request between two lists, a kept history may be half changed, so all of them go.
+        fail_all(active, e.what(), at != At::forming || between);
+        if (between) cache_.release(*between, active);
+        std::lock_guard<std::mutex> lk(m_);
+        // One admitted as the throw came stands in its line still.
+        for (auto* waiting : {&queue_, &paused_})
+            for (auto it = waiting->begin(); it != waiting->end();) it = (*it)->finished_ || *it == between ? waiting->erase(it) : it + 1;
+        paused_count_.store(paused_.size());
+        in_flight_.store(0);
+        apart_to_come_.store(0);
+        checkpoints_.store(model_.checkpoint_slots() - model_.checkpoints_free());
+    }
+    // Ends r's channel with the error, also where no memory is left for its text.
+    static void end_failed(Request& r, const char* what) {
+        try {
+            r.end("error", what);
+        } catch (const std::bad_alloc&) {
+            r.end("error", kNoMemory);
+        }
+    }
+
+    // The loop has ended by a throw: every request ends with the error, later ones are refused (enqueue), and nothing is written to disk.
+    // Memory may have run out and passes may still run, so only the messages need memory, and no slot, sequence or history is released before the recorders are joined.
+    void stop_serving(const char* what) {
+        {
+            std::lock_guard<std::mutex> lk(m_);
+            failed_ = true;
+            try {
+                failure_ = what;
+            } catch (const std::bad_alloc&) {
+                failure_ = kNoMemory;
+            }
+            if (moving_) end_failed(*moving_, what);
+            for (const auto& r : active_) end_failed(*r, what);
+            for (const auto* waiting : {&queue_, &paused_})
+                for (const auto& r : *waiting) end_failed(*r, what);
+            live_.count = live_.total = 0;
+            active_count_.store(0);
+            paused_count_.store(0);
+            in_flight_.store(0);
+        }
+        cv_.notify_all();
+        for (bool told = false; !told;) {
+            try {
+                core::note("server: no longer serving after a failure (%s)", failure_.c_str());
+                if (on_failed) on_failed(failure_);
+                told = true;
+            } catch (const std::exception&) {
+                std::this_thread::sleep_for(std::chrono::seconds(1));
+            }
+        }
+        quiet();
+        cache_.abandon();
+    }
+    // What a request is told once the loop has stopped serving; under the lock.
+    std::string refusal() const { return "server: no longer serving after a failure: " + failure_; }
+
     // A round that the scheduler's own rules cannot go on with abandons every pass in flight, and every active request ends with the error rather than the loop.
-    void fail_all(std::vector<std::shared_ptr<Request>>& active, const std::string& what) {
+    // With `all` every kept history goes too, not only those whose rows are not known to be whole.
+    void fail_all(std::vector<std::shared_ptr<Request>>& active, const std::string& what, bool all = false) {
         abort_all();
         for (size_t i = 0; i < active.size();) finish(active, i, "error", what);
         // A kept history whose rows are not known to be whole goes too, so nothing holds a lost row and later reads count from here.
-        cache_.drop_unchecked();
+        cache_.drop_unchecked(all);
         sums_failed_ = model_.settle_rows(ctx_, false) == infer::Lost::sum || sums_failed_;
     }
 
@@ -3218,7 +3324,8 @@ private:
         std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return slots_[a].formed < slots_[b].formed; });
         std::vector<size_t> taken;
         for (size_t k : order) {
-            if (std::find(taken.begin(), taken.end(), k) == taken.end()) {
+            // A throw between a pass's end in the model and its slot's leaves nothing to abandon.
+            if (ctx_.passes[k].in_flight && std::find(taken.begin(), taken.end(), k) == taken.end()) {
                 const std::vector<size_t> later = abandon(k);
                 taken.insert(taken.end(), later.begin(), later.end());
             }
@@ -3375,6 +3482,7 @@ private:
     // A paused request's history goes to a donor, even short of a full block, which it takes back whole on resuming unless something evicted it, and the request to the paused requests in order of first admission; the donor it left, or 0.
     uint64_t pause(std::vector<std::shared_ptr<Request>>& active, size_t i, bool yielded = false) {
         auto r = active[i];
+        moving_ = r;
         r->paused_as_ = r->donor_ = cache_.park(active, lines(), i, history(*r), 1);
         active_count_.store(requests(active));
         record_.finish_slice_run(r->slice_run_, false, false);
@@ -3390,6 +3498,7 @@ private:
         r->line_ = yielded ? ++lines_ : 0;
         paused_.insert(std::upper_bound(paused_.begin(), paused_.end(), r, [](const auto& a, const auto& b) { return std::make_pair(a->line_, a->admission_) < std::make_pair(b->line_, b->admission_); }), r);
         paused_count_.store(paused_.size());
+        moving_ = nullptr;
         return r->donor_;
     }
 
@@ -3509,10 +3618,19 @@ private:
         }
     }
 
+    // Ends every active request whose end is decided and that no pass in flight holds.
+    void end_decided(std::vector<std::shared_ptr<Request>>& active) {
+        for (size_t i = 0; i < active.size();) {
+            if (!active[i]->finish_pending_.empty() && !active[i]->seq_.in_flight()) finish(active, i, active[i]->finish_pending_, active[i]->error_pending_);
+            else ++i;
+        }
+    }
+
     // A finished request becomes a donor through park, and one line on stderr records it.
     void finish(std::vector<std::shared_ptr<Request>>& active, size_t i, const std::string& why,
                 const std::string& err = "") {
         auto r = active[i];
+        moving_ = r;
         r->finished_ = true;
         record_.finish_slice_run(r->slice_run_, why == "error", false);
         r->slice_run_.reset();
@@ -3526,6 +3644,7 @@ private:
             cache_.release(*r, active);
             r->seq_ = infer::Sequence{};
             if (r->warm_) active_count_.store(requests(active)), r->end(why, err);
+            moving_ = nullptr;
             return;
         }
         if (why == "error") {
@@ -3564,6 +3683,7 @@ private:
                          (err.empty() ? end : end + " (" + err + ")").c_str(), paused, stalled, late, restore_line(r->restore(), t).c_str());
         }
         r->end(end, end == why ? err : "");
+        moving_ = nullptr;
     }
 
     // What a request's restores cost, for its line: the spans as their parts and remainders, adding to its time to first token, and the figures that overlap them; empty where it neither waited for a read nor restored.
@@ -3761,6 +3881,13 @@ private:
     size_t waits_ = 0;          // under the lock
     size_t recomputed_ = 0;     // under the lock
     bool stopping_ = false;
+    bool failed_ = false;       // under the lock, the loop serves no more (stop_serving); written by the scheduler thread alone
+    std::string failure_;       // under the lock, why
+    std::vector<std::shared_ptr<Request>> active_;   // the scheduler thread's, in order of first admission; declared before the recorders, so a failed loop's requests outlive them
+    std::shared_ptr<Request> moving_;                // the scheduler thread's: the request `finish` or `pause` moves, in no list meanwhile, which a throw there ends
+    enum class At { round, collecting, forming };
+    At at_ = At::round;          // the scheduler thread's: where the round stands, which decides what a throw ends (round_failed)
+    size_t failed_rounds_ = 0;   // rounds in a row that failed outside the forming of a pass
     double prompt_ms_row_ = 0;         // the scheduler thread's, a pass's milliseconds a prompt row, measured; 0 until a pass has
     static constexpr size_t kMeasuredRows = 64;   // the prompt rows a pass needs for its time to give a row's
     Cache cache_{model_, m_, pools_, max_seqs_, host_cap_, limit_, wait_bound_, read_wait_, recompute_row_ms_, epoch_};

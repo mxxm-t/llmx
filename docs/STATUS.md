@@ -233,6 +233,17 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** a control run that tells code placement from spread in the mixture model's reply; on an R9700 `tiles` at this head and the short turns under `--numerics relaxed`.
 - **Gotchas:** the limits count units as the runtime reports them, 32 on an R9700; a change of the block shape is timed at the 2048 rows of a full pass too; of gfx9 only the MI50 is measured, so gfx90a and gfx942 take its limit with equal bits and a time nobody read.
 
+### A failed round ends its requests, not the server (2026-12-27, branch fix/loop-catch on fix/abort-pass-older, issue 3366)
+
+- **Goal:** one request's failure outside a pass no longer ends `serve` for every user, and a broken state ends it in order.
+- **Fault (read):** the scheduler's loop had no catch around admission, growth, a pass's end and its clean-up, so a throw there left the thread and ended the program.
+- **Done:** `Cache::enter` ends the request it cannot admit; `Scheduler::round_failed` meets every other throw of a round with `fail_all`, or throws on to `run`, whose `stop_serving` ends every request, refuses later ones and lets `serve` end nonzero with nothing flushed to disk.
+- **Found by the test:** a request whose admission threw stood among the active ones without its row classes, and `plan` read them in the same round (a crash); `Scheduler::end_decided` now ends it right after admission.
+  A pass was the scheduler's only some allocations after the model had begun it, on main too, so a throw between kept its slot taken and failed every later request; `Scheduler::take_flight` now follows each begin at once, in a draft round that fails too, whose note allocates.
+- **Tests:** `round_without_memory`, in a round that admits, one that feeds a pass and one that drafts, and `loop_failures` in `server-passes-cpu`, `refused_beside` in `image-cache`.
+- **Left:** the exit status of `serve` after a failed loop is read only; the landing checks, among them the timing round against main.
+- **Gotchas:** memory that runs out inside a `noexcept` function (`rewind`, `roll_back`) still ends the program.
+
 ### A failed pass leaves an older one alone (2026-12-27, branch fix/abort-pass-older)
 
 - **Goal:** abandoning a pass leaves every pass alone that it does not feed.

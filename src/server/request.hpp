@@ -27,6 +27,9 @@
 
 namespace server {
 
+// The error a request ends with where memory is too short for its own text: short enough that a string holds it without an allocation.
+inline constexpr const char* kNoMemory = "no host memory";
+
 // A request's sampling settings, with the defaults and ranges of infer::Sampling, and what only a request has: no cap and log-probabilities.
 struct SampleParams : infer::Sampling {
     // No cap from the client, or one past the room its prompt leaves: submit sets max_tokens to that room, and its blocks are reserved as it grows.

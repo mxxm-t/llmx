@@ -268,12 +268,16 @@ public:
         ready_ = true;
         ended_ = std::chrono::steady_clock::now();
     }
-    // The start failed with `error`, which the record keeps until the process ends.
+    // The start failed with `error`, or the server stopped serving behind it, which the record keeps until the process ends.
     void fail(const std::string& error) {
         std::lock_guard<std::mutex> lk(m_);
         if (!phases_.empty()) close(phases_.back(), "failed", std::chrono::steady_clock::now());
         error_ = utf8_sanitize(error);
         ended_ = std::chrono::steady_clock::now();
+    }
+    bool failed() const {
+        std::lock_guard<std::mutex> lk(m_);
+        return !error_.empty();
     }
     // The `startup` object of /v1/health.
     std::string json() const {
@@ -296,15 +300,10 @@ public:
         return "{\"started_unix\":" + std::to_string(started_) + ",\"elapsed_s\":" + jmini::number(float(seconds(t0_, ended_ ? *ended_ : now))) + ",\"phase\":" + jmini::quote(phase) +
                (error_.empty() ? std::string() : ",\"error\":" + jmini::quote(error_)) + ",\"phases\":[" + phases + "]}";
     }
-    // /v1/health's body while the server starts: its status, the server's and the requests' objects in their shapes, and the record.
+    // /v1/health's body while the server starts and once it has failed: its status, the server's and the requests' objects in their shapes, and the record.
     std::string starting() const {
-        bool failed;
-        {
-            std::lock_guard<std::mutex> lk(m_);
-            failed = !error_.empty();
-        }
         const std::string numerics = std::string(LLMX_NUMERICS).substr(0, 16);
-        return std::string("{\"status\":\"") + (failed ? "failed" : "starting") + "\",\"server\":{\"version\":" + jmini::quote(LLMX_VERSION_STRING) + ",\"numerics\":" + jmini::quote(numerics) +
+        return std::string("{\"status\":\"") + (failed() ? "failed" : "starting") + "\",\"server\":{\"version\":" + jmini::quote(LLMX_VERSION_STRING) + ",\"numerics\":" + jmini::quote(numerics) +
                ",\"uptime_s\":" + std::to_string(std::max<int64_t>(0, (int64_t)std::time(nullptr) - started_)) + ",\"model\":" + jmini::quote(model_) +
                "},\"requests\":{\"now\":{\"active\":0,\"queued\":0,\"paused\":0,\"kv_tokens\":0}},\"startup\":" + json() + "}";
     }
@@ -354,7 +353,7 @@ public:
         const std::optional<Route> route = route_of(req.path);
         const bool shape = route && compat(*route);
         try {
-            if (req.method == "GET" && req.path == "/v1/health") return health(c);
+            if (req.method == "GET" && req.path == "/v1/health") return startup_ && startup_->failed() ? c.respond(503, "application/json", startup_->starting()) : health(c);
             if (req.method == "GET" && req.path == "/v1/live") return c.respond(200, "application/json", "{\"status\":\"ok\"}");
             if (req.method == "GET" && req.path == "/v1/models") return models(c);
             if (req.method == "POST" && req.path == "/v1/tokenize") return tokenize(c, req);
@@ -1638,6 +1637,7 @@ private:
         try { r = sched_.submit(std::move(ids), params, parts.stable, parts.start, received, fitted.dropped, std::move(parts.given), std::move(parts.spans)); }
         catch (const TooLong& e) { throw BadRequest(413, e.what()); }
         catch (const QueueFull& e) { throw BadRequest(503, e.what()); }
+        catch (const NotServing& e) { throw BadRequest(503, e.what()); }
         catch (const std::exception& e) { throw BadRequest(400, e.what()); }
         coming.reset();
         admitted();
@@ -2164,6 +2164,11 @@ inline void serve(infer::Model& model, const bpe::Tokenizer& tok, const chat::Ch
                      started.passes == 1 ? "" : "es", model.stage_count(), model.stage_count() == 1 ? "" : "s", started.samplers,
                      started.samplers == 1 ? "" : "s");
     Api api(model, tok, format, sched, cfg, &front.startup(), &front.unauthorized());
+    // A failed loop ends the server: open connections get 503 and health the reason while they drain, and serve then throws, so the process ends nonzero and a supervisor restarts it.
+    sched.on_failed = [&](const std::string& why) {
+        front.startup().fail(why);
+        front.listener().close();
+    };
     std::thread runner([&] { sched.run(); });
     try {
         sched.warm();
@@ -2183,6 +2188,7 @@ inline void serve(infer::Model& model, const bpe::Tokenizer& tok, const chat::Ch
     runner.join();
     // Connection threads still draining end with their requests cancelled.
     front.drain();
+    if (const std::string why = sched.failure(); !why.empty()) throw std::runtime_error(why);
 }
 
 } // namespace server

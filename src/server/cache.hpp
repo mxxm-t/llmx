@@ -335,16 +335,22 @@ public:
     void on_defer(infer::Model::Defer defer) { defer_ = std::move(defer); }
     // Whether rows were lost and are not all dropped yet (Model::rows_lost).
     void on_lost(std::function<bool()> lost) { rows_lost_ = std::move(lost); }
-    // Every kept history whose rows are not known to be whole is dropped with no copy made, as rows were lost (Scheduler::fail_all).
-    void drop_unchecked() {
+    // Every kept history whose rows are not known to be whole is dropped with no copy made, as rows were lost (Scheduler::fail_all); with `all` the whole ones too.
+    void drop_unchecked(bool all = false) {
         std::lock_guard<std::mutex> lk(m_);
+        // A job admitted as a throw came stands in its line still.
+        jobs_.erase(std::remove_if(jobs_.begin(), jobs_.end(), [](const std::shared_ptr<Request>& j) { return j->finished_; }), jobs_.end());
+        drop_histories(all);
+    }
+    // drop_unchecked's work; under the lock.
+    void drop_histories(bool all) {
         size_t n = 0;
         for (size_t i = donors_.size(); i-- > 0;)
-            if (!checked(donors_[i])) drop_donor(i, false), ++n;
+            if (all || !checked(donors_[i])) drop_donor(i, false), ++n;
         for (size_t i = host_.size(); i-- > 0;)
-            if (!checked(host_[i])) drop_host(i), ++n;
+            if (all || !checked(host_[i])) drop_host(i), ++n;
         for (size_t i = bounds_.size(); i-- > 0;)
-            if (!checked(bounds_[i])) drop_bound(i), ++n;
+            if (all || !checked(bounds_[i])) drop_bound(i), ++n;
         if (n) core::note("server: cache: %zu kept histories dropped, their rows not known to be whole as the round failed", n);
     }
     // Donors holding a history whose restore failed are dropped, their blocks back with no copy made (Scheduler::history_failed).
@@ -540,6 +546,13 @@ public:
         while (!bounds_.empty()) drop_bound(0);
         note_room(active);
     }
+    // The stop after a failed loop: reads and the disk tier's thread end, nothing is flushed, and no row or slab is released, since a device may still use it.
+    void abandon() {
+        for (Streaming& s : streams_) s.read->cancel();
+        for (Streaming& s : streams_)
+            while (!s.read->idle()) std::this_thread::yield();
+        if (disk_) disk_->close();
+    }
     static constexpr size_t npos = std::numeric_limits<size_t>::max();
     // A loss as `gone` reports it: the kind, the rows, and the history they were of, valid during the call.
     struct Moved {
@@ -605,9 +618,29 @@ public:
         }
         return WaitingPin{*this};
     }
+    // Admits r as `admits_now` does; where that throws, r ends with the error before the round forms a pass (Scheduler::end_decided) and every kept history goes, since the throw may have left one half moved.
+    // A logic error goes on to the round's catch (Scheduler::round_failed); under the lock.
+    bool enter(const std::shared_ptr<Request>& r, std::vector<std::shared_ptr<Request>>& active) {
+        try {
+            return admits_now(r, active);
+        } catch (const std::logic_error&) {
+            throw;
+        } catch (const std::exception& e) {
+            not_restored(*r, "the request could not be admitted", e);
+            seated(r, active);
+            drop_histories(true);
+            return true;
+        }
+    }
+    // r's place in `active`, in order of first admission; takes no memory, since the scheduler reserves the places.
+    void seated(const std::shared_ptr<Request>& r, std::vector<std::shared_ptr<Request>>& active) {
+        if (!r->admission_) r->admission_ = ++admissions_;
+        active.insert(std::upper_bound(active.begin(), active.end(), r, [](const auto& a, const auto& b) { return a->admission_ < b->admission_; }), r);
+        unpin_waiting(r.get());
+    }
     // Admits a queued or paused request if make_room finds room without pausing anyone, reserving its history and max_tokens, or uncapped a growth step: its own donor taken back, a fork of what `served` found, or a fresh sequence.
     // A donor it takes back or shares every full block of goes first, one it forks otherwise last, and a forked donor make_room takes is consumed, the shared blocks counted once; under the lock.
-    bool enter(const std::shared_ptr<Request>& r, std::vector<std::shared_ptr<Request>>& active) {
+    bool admits_now(const std::shared_ptr<Request>& r, std::vector<std::shared_ptr<Request>>& active) {
         struct Admitting {
             const Request*& who;
             ~Admitting() { who = nullptr; }
@@ -799,11 +832,9 @@ public:
         if (r->job_) moved(Move::job_started, "server: cache: a job started, rows %zu to %zu to read", shared, r->prompt_.size());
         else stale(r->prompt_, nullptr, "a request admitted reads them");
         r->need_ = std::move(need);
-        if (!r->admission_) r->admission_ = ++admissions_;
         r->edge_steps_ = 1;
         r->stepped_ = Clock::now();
-        active.insert(std::upper_bound(active.begin(), active.end(), r, [](const auto& a, const auto& b) { return a->admission_ < b->admission_; }), r);
-        unpin_waiting(r.get());
+        seated(r, active);
         return true;
     }
     void host_pressure();
@@ -1612,7 +1643,12 @@ private:
                     if (!have) r.cache_state_.tails.push_back(t);
                 }
         }
-        give_media(r);
+        // An image the model refuses is this request's own fault, so r alone ends with the error.
+        try {
+            give_media(r);
+        } catch (const std::exception& e) {
+            not_restored(r, "an image could not be given", e);
+        }
         if (!first) return;
         if (shared) {
             r.reused_.store(shared);
@@ -1679,7 +1715,11 @@ private:
     static void not_restored(Request& r, const char* what, const std::exception& e) {
         if (!r.finish_pending_.empty()) return;
         r.finish_pending_ = "error";
-        r.error_pending_ = std::string(what) + ": " + e.what();
+        try {
+            r.error_pending_ = std::string(what) + ": " + e.what();
+        } catch (const std::bad_alloc&) {
+            r.error_pending_ = kNoMemory;
+        }
     }
     // Gives r's sequence its images from media_next_ on until one it reads needs rows it lacks, an image's last rows taken where r keeps them (kept_tail).
     void give_ready_media(Request& r) {

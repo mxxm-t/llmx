@@ -2406,14 +2406,15 @@ std::unique_ptr<infer::Model> twice_faulted(const gguf::GGUFModel& weights, cons
     return std::move(infer::place_model(infer::gguf_weights(weights), {device}, request, options).model);
 }
 
-// A backend that is no CPU, so a lone chain's ids are read on the device by its verify (Model::draft_round), which it counts.
+// A backend that is no CPU, so a lone chain's ids are read on the device by its verify (Model::draft_round).
+// It counts those reads, two a verify: one embeds the verify's rows, one the drafter's rows of the same pass (Architecture::draft_rows).
 struct DraftRounds : backend::CpuBackend {
-    size_t verifies = 0;
+    size_t chain_reads = 0;
     DraftRounds() { set_threads(1); }
     bool is_cpu() const override { return false; }
     size_t decode_columns() const override { return 16; }
     void embed_ids(backend::Slice dst, backend::WeightView weight, size_t nin, size_t nrows, backend::CSlice ids, size_t count) override {
-        verifies += count > 1;
+        chain_reads += count > 1;
         CpuBackend::embed_ids(dst, weight, nin, nrows, ids, count);
     }
 };
@@ -2459,19 +2460,19 @@ void round_without_memory(const gguf::GGUFModel& weights, uint32_t vocab, Short 
         // The scheduler thread's own, read here once it has ended; the armed round ends where the next one begins, and later ones say nothing about it.
         enum class Armed { not_yet, now, past } armed = Armed::not_yet;
         bool met = false;
-        size_t verifies = 0;
+        size_t chain_reads = 0;
         sched.on_flights = [&](const std::vector<server::Flight>& flights) {
             if (armed == Armed::past) return;
             if (armed == Armed::now) {
                 fail_allocation = 0;
                 met = allocation_failed;
-                verifies = device->verifies - verifies;
+                chain_reads = device->chain_reads - chain_reads;
                 armed = Armed::past;
                 return;
             }
             if (kind != Short::admission && std::none_of(flights.begin(), flights.end(), [&](const server::Flight& f) { return f.live && (draft || f.fed); })) return;
             armed = Armed::now;
-            verifies = device->verifies;
+            chain_reads = device->chain_reads;
             allocation_failed = false;
             fail_allocation = nth;
         };
@@ -2500,8 +2501,8 @@ void round_without_memory(const gguf::GGUFModel& weights, uint32_t vocab, Short 
             as_alone(ref[0], drain(*hit), what + "its request");
         }
         require(armed == Armed::past, what + "no such round ran to its end");
-        // The round nothing failed in is what the ones before it were cut from.
-        require(met || !draft || verifies == 1, what + std::to_string(verifies) + " verifies were recorded behind their chains in the whole round");
+        // The round nothing failed in is what the ones before it were cut from: one verify behind its chain.
+        require(met || !draft || chain_reads == 2, round + " with no allocation failing read its chain's ids " + std::to_string(chain_reads) + " times, not the 2 of one verify");
         fired += met;
         ++checks;
     }

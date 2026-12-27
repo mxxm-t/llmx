@@ -168,7 +168,7 @@ extern "C" __global__ void __launch_bounds__(kThreads) llmx_q8_0_routed16_pair(R
 LLMX_ROUTED(llmx_q8_0_routed16_walk2, short, q8_0_walk<2>)
 LLMX_ROUTED(llmx_q8_0_routed16_walk3, short, q8_0_walk<3>)
 LLMX_ROUTED(llmx_q8_0_routed16_walk5, short, q8_0_walk<5>)
-// The routed down product and llmx_moe_combine's weighted sum in one launch (backend_core.hpp, matmul_experts_add): a block owns kWalkOut outputs of token row blockIdx.y, its wave j walking entry j's rows of its expert.
+// The routed down product and llmx_moe_combine's weighted sum in one launch (expert_core.hpp, matmul_experts_add): a block owns kWalkOut outputs of token row blockIdx.y, its wave j walking entry j's rows of its expert.
 // Each sum keeps the walk's lanes and tree so each entry has its one-column product's bits, and kWalkOut lanes add the entries' sums in moe_combine's order (docs/src/backends-gpu.md, int8 twin).
 constexpr unsigned kWalkEntries = 8, kWalkOut = 8;
 template <int H, typename T, typename M>
@@ -257,7 +257,7 @@ LLMX_WALK_COMBINE_CONV(llmx_q8_0_routed16_walk2_add_conv, 2, short)
 LLMX_WALK_COMBINE_CONV(llmx_q8_0_routed16_walk3_add_conv, 3, short)
 LLMX_WALK_COMBINE_CONV(llmx_q8_0_routed16_walk5_add_conv, 5, short)
 LLMX_WALK_COMBINE_CONV(llmx_q8_0_routed_half8_walk_add_conv, 1, signed char)
-// The routed gate and up products with their GLU and twin in one launch (backend_core.hpp, walk_glu): a block owns kGluOut GLU outputs of one entry, its wave w walking every kGluWaves-th row (docs/DEVICE-TUNING.md).
+// The routed gate and up products with their GLU and twin in one launch (expert_core.hpp, walk_glu): a block owns kGluOut GLU outputs of one entry, its wave w walking every kGluWaves-th row (docs/DEVICE-TUNING.md).
 // Each sum keeps the walk's lanes and tree and the block's last wave out forms the GLU and twin as silu_mul does, so the outputs have the bits of the products and silu_mul; an entry without an expert writes nothing.
 constexpr unsigned kGluOut = 32, kGluRows = 4, kGluWaves = kGluOut / kGluRows;
 #if GPU_DOT4 && GPU_WAVE == 64

@@ -485,7 +485,7 @@ __device__ inline RowCall pair_call(const RowCall& a, const RowCall& b) {
     c.cluster = s ? b.cluster : a.cluster;
     return c;
 }
-// Up to four calls of one column in one launch, each on its own twin, call i taking the blocks from start[i - 1] (call 0 from block 0), an unused call starting past the grid (backend_core.hpp, inputs_list).
+// Up to four calls of one column in one launch, each on its own twin, call i taking the blocks from start[i - 1] (call 0 from block 0), an unused call starting past the grid (product_core.hpp, inputs_list).
 struct RowList {
     RowCall c[4];
     const signed char* q[4];

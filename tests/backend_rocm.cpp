@@ -1612,7 +1612,7 @@ void norm_row64(Backend& g) {
         const auto l = gpu_take_launches(g);
         size_t row64 = 0, twin = 0;
         for (const auto& [k, v] : l) row64 += k.rfind("llmx_rms_norm_row64", 0) == 0 ? v : 0, twin += k.find("_twin") != std::string::npos ? v : 0;
-        // The last product before the call decides whether it writes a twin (backend_core.hpp, twin_out).
+        // The last product before the call decides whether it writes a twin (product_core.hpp, twin_out).
         require((rows >= cross && twin == 1) == (row64 == 1), at + ": the 64-thread build runs from the crossover where the norm writes a twin");
         const std::vector<float> all = read(g, *ob, rows * n);
         bool alone = true;

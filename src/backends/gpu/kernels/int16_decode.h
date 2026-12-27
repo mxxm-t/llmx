@@ -755,7 +755,7 @@ __device__ inline unsigned mx_signed(unsigned x) {
     return (pos & ~neg) | (minus & neg);
 }
 // MXFP4's row lane: two lanes a block, lane t the nibbles of half t of all 16 bytes, so values 16t to 16t + 15, the quarters 2t and 2t + 1, from one scale and one five-word gather.
-// Its two chains keep each quarter's terms in an accumulator of their own, and the host gives the row half the lanes the four quarters would take (backend_core.hpp, row_cluster), so every sum has the four-lane order's bits.
+// Its two chains keep each quarter's terms in an accumulator of their own, and the host gives the row half the lanes the four quarters would take (product_core.hpp, row_cluster), so every sum has the four-lane order's bits.
 struct MXFP4Lane {
     static constexpr int lanes = 2, segments = 1, values = 16, chains = 2;
     unsigned q[5], off;

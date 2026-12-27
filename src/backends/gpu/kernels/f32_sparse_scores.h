@@ -620,7 +620,7 @@ LLMX_SPARSE_TILE(tile_terms, true, kSparseTileHeads, kSparseTileWide, kSparseSte
 LLMX_SPARSE_TILE(tile32_terms, true, kSparseTileHeads32, kSparseTileWide32, kSparseStep32)
 #undef LLMX_SPARSE_TILE
 
-// The few-row pair's builds; the host picks one from the device's units (backend_core.hpp, sparse_attention_sink, sparse_few_heads and sparse_few_two).
+// The few-row pair's builds; the host picks one from the device's units (attention_core.hpp, sparse_attention_sink, sparse_few_heads and sparse_few_two).
 #define LLMX_SPARSE_SCORES_ARGS                                                                                                                                                 \
     float *pt, float *tmax, const float **kept, unsigned *counts, const float *q, const float *kv, const unsigned *ids, const float *aux, const unsigned *rows,                 \
         const unsigned *entries, unsigned heads, unsigned dim, unsigned k, unsigned entry_k, float scale, unsigned kv_rows, unsigned tokens, unsigned bt,                     \

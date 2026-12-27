@@ -354,10 +354,7 @@ public:
     };
     // The repack table's row for a marked matrix of an int8 run that keeps copies, live where a live row of another table reads its layout (plan_rows); no row keeps the file's rows.
     // It counts nothing, as a fit's estimate asks it too: repack_matrix counts the row once it schedules the repack.
-    gpu_plan::Choice repack_layout(uint32_t type, size_t nin, size_t rows, MatrixReader reader) const {
-        if (!copies_) return {};
-        return gpu_plan::repack(kRepackRows, live_[(size_t)gpu_plan::Op::repack], {{(int)type, kAnyT, kAnyT}, rows, nin, 1, 1, (run_dtype_ == Dtype::int8 ? gpu_plan::kInt8 : 0u) | (reader == MatrixReader::router ? gpu_plan::kOwnRouter : 0u)}, false);
-    }
+    gpu_plan::Choice repack_layout(uint32_t type, size_t nin, size_t rows, MatrixReader reader) const;
 private:
     Dtype run_dtype_ = Dtype::f16;   // set_run_dtype's, which repack_layout reads
     bool copies_ = true;
@@ -365,109 +362,12 @@ private:
 public:
     // A load's repack of a whole product matrix in place, once its rows are whole: at once for a written matrix, or at the write that completes a streamed upload (wrote).
     // A host buffer or a matrix sharing its buffer keeps the file's rows, and so does a device out of memory at the pack.
-    size_t repack_extra_bytes(uint8_t id, size_t nin, size_t rows, size_t file_bytes) const {
-        if (id == kCopyBF16) return alloc_bytes(size_mul(size_mul(nin, rows), 2));
-        if (id == kCopyQ8T) return alloc_bytes(file_bytes);
-        const size_t packed = alloc_bytes(layout_bytes(id, nin, rows)), raw = alloc_bytes(file_bytes);
-        return packed > raw ? packed - raw : 0;
-    }
-    size_t repack_peak_bytes(uint8_t id, size_t nin, size_t rows, size_t file_bytes) const {
-        if (id == kCopyBF16) return alloc_bytes(size_mul(size_mul(nin, rows), 2));
-        if (id == kCopyQ8T) return alloc_bytes(file_bytes);
-        return alloc_bytes(layout_bytes(id, nin, rows));
-    }
-    bool repack_matrix(WeightView weight, size_t nin, size_t rows, MatrixReader reader = MatrixReader::product) override {
-        const gpu_plan::Choice row = weight.data.buffer ? repack_layout(weight.type, nin, rows, reader) : gpu_plan::Choice{};
-        const uint8_t id = layout_of(row);
-        if (!id) return false;
-        GpuBuffer<Api>& b = const_cast<GpuBuffer<Api>&>(as_gpu<Api>(*weight.data.buffer));
-        const uint8_t had = b.layout ? b.layout : b.half ? kCopyBF16 : b.q8_tile ? kCopyQ8T : b.pending;
-        if (had) return had == id && b.layout_rows == rows && b.layout_nin == nin && !weight.data.offset;
-        if (b.host_ptr() || weight.data.offset || b.size() != quant::row_bytes(weight.type, nin, rows)) return false;
-        const size_t extra = repack_extra_bytes(id, nin, rows, b.size());
-        if (repack_budget_ != SIZE_MAX && size_add(repack_used_, extra) > repack_budget_) {
-            const Fallback fb = (id == kCopyBF16 || id == kCopyQ8T) ? Fallback::copy_memory : Fallback::repack_memory;
-            return fell_back(fb, [&] { return std::to_string(rows) + " x " + std::to_string(nin) + " matrix keeps generic layout: leftover fit budget full"; }), false;
-        }
-        repack_used_ = size_add(repack_used_, extra);
-        b.pending = id, b.layout_rows = rows, b.layout_nin = nin, b.pending_rule = took(gpu_plan::Op::repack, row).id;
-        return b.tracks || pack_matrix(b);
-    }
-    bool repack_experts(WeightView first, WeightView second, size_t nin, size_t rows, size_t experts, size_t picks) override {
-        if (!copies_ || run_dtype_ != Dtype::int8 || !first.data.buffer || first.data.buffer == second.data.buffer) return false;
-        const bool pair = second.data.buffer != nullptr;
-        const auto choice = gpu_plan::repack(kRepackRows, live_[(size_t)gpu_plan::Op::repack],
-            {{(int)first.type, pair ? (int)second.type : kAnyT, kAnyT}, experts, nin, rows, picks, gpu_plan::kInt8}, true);
-        const auto id = layout_of(choice);
-        const bool planar = choice.pick == gpu_plan::Pick::mxfp4_planar_repack && !pair;
-        if (!planar && (choice.pick != gpu_plan::Pick::expert_repack || (pair ? id != kLayoutExp80 && id != kLayoutQ4Pair : id != kLayoutExp20))) return false;
-        const size_t total = size_mul(rows, experts);
-        const auto whole = [&](WeightView weight) {
-            const GpuBuffer<Api>& b = as_gpu<Api>(*weight.data.buffer);
-            return !b.host_ptr() && !weight.data.offset && !weight.scale_count && !b.layout && !b.pending && !b.half && !b.q8_tile &&
-                   b.size() == quant::row_bytes(weight.type, nin, total);
-        };
-        if (!whole(first) || (pair && !whole(second))) return false;
-        const Ruled rule = took(gpu_plan::Op::repack, choice);
-        for (const WeightView& weight : {first, second}) {
-            if (!weight.data.buffer) break;
-            auto& b = const_cast<GpuBuffer<Api>&>(as_gpu<Api>(*weight.data.buffer));
-            b.pending = id, b.layout_rows = total, b.layout_nin = nin, b.pending_rule = rule.id;
-            if (!b.tracks) pack_matrix(b);
-        }
-        return true;
-    }
+    size_t repack_extra_bytes(uint8_t id, size_t nin, size_t rows, size_t file_bytes) const;
+    size_t repack_peak_bytes(uint8_t id, size_t nin, size_t rows, size_t file_bytes) const;
+    bool repack_matrix(WeightView weight, size_t nin, size_t rows, MatrixReader reader = MatrixReader::product) override;
+    bool repack_experts(WeightView first, WeightView second, size_t nin, size_t rows, size_t experts, size_t picks) override;
     // The pack of a marked matrix's whole file rows on the same stream as their upload: the records go to fresh memory and take the buffer's place, the file's rows freed behind the pack.
-    bool pack_matrix(GpuBuffer<Api>& b) {
-        const uint8_t id = b.pending;
-        const size_t rows = b.layout_rows, nin = b.layout_nin;
-        const Ruled rule{{}, b.pending_rule};
-        b.pending = 0;
-        if (id == kLayoutMxfp4Planar4) {
-            launch(rule, kPackMXFP4Planar4, (unsigned)(rows / 4), 1, Args((unsigned char*)b.data(), (unsigned)(nin / 32)));
-            b.layout = id;
-            return true;
-        }
-        if (id == kLayoutExp20) {
-            launch(rule, kExp20Pack, (unsigned)(rows / 32), 1, Args((unsigned*)b.data()));
-            b.layout = id;
-            return true;
-        }
-        if (id == kLayoutExp80 || id == kLayoutQ4Pair) {
-            launch(rule, id == kLayoutQ4Pair ? kQ4PairPack : kExp80Pack, (unsigned)(rows / layout_rows_group(id)), 1, Args((unsigned*)b.data()));
-            b.layout = id;
-            return true;
-        }
-        const size_t extra = repack_extra_bytes(id, nin, rows, b.size());
-        if (!headroom(repack_peak_bytes(id, nin, rows, b.size()))) {
-            repack_used_ = repack_used_ > extra ? repack_used_ - extra : 0;
-            const Fallback fb = (id == kCopyBF16 || id == kCopyQ8T) ? Fallback::copy_memory : Fallback::repack_memory;
-            return fell_back(fb, [&] { return std::to_string(rows) + " x " + std::to_string(nin) + " matrix keeps generic layout: no headroom above reserved pass memory"; }), false;
-        }
-        auto refund = [&](bool ok) {
-            if (!ok) repack_used_ = repack_used_ > extra ? repack_used_ - extra : 0;
-            return ok;
-        };
-        if (id == kCopyBF16) return refund(copy_half(b, rule));
-        if (id == kCopyQ8T) return refund(copy_q8_tile(b, rule));
-        BufferPtr fresh;
-        try {
-            fresh = alloc(layout_bytes(id, nin, rows), Memory::device);
-        } catch (const DeviceOutOfMemory&) {
-            repack_used_ = repack_used_ > extra ? repack_used_ - extra : 0;
-            return fell_back(Fallback::repack_memory, [&] { return std::to_string(rows) + " x " + std::to_string(nin) + " Q4_K matrix keeps the file's rows: no memory for its repack"; }), false;
-        }
-        GpuBuffer<Api>& f = const_cast<GpuBuffer<Api>&>(as_gpu<Api>(*fresh));
-        // Every pack takes (file rows, records, rows, superblocks a row), a thread for each row superblock.
-        const unsigned long long n = rows, kblocks = nin / 256;
-        const Kernel pack = kPackQ4KTile8;
-        launch(rule, pack, (unsigned)((n * kblocks + kThreads - 1) / kThreads), 1, Args((const unsigned*)b.data(), (unsigned*)f.data(), n, kblocks));
-        b.swap_memory(f);
-        b.layout = id;
-        fresh.reset();
-        record();   // the ticket the file's rows are freed behind
-        return true;
-    }
+    bool pack_matrix(GpuBuffer<Api>& b);
     // Whether the device has `peak` bytes beside what a pass keeps, always so for a load without a repack budget.
     bool headroom(size_t peak) {
         if (repack_budget_ == SIZE_MAX) return true;
@@ -478,24 +378,8 @@ public:
         return fits(memory_free()) || fits(memory_available());
     }
     // The BF16 copy of a marked F32 matrix beside its rows, on the stream after their upload, under a ticket of its own that exact_half reads before the flag; no host wait.
-    bool copy_q8_tile(GpuBuffer<Api>& b, const Ruled& rule) {
-        try {
-            Api::check(Api::set_device(dev_.index), "set_device");
-            b.q8_tile = std::make_shared<GpuBuffer<Api>>(b.size(), false, graves_, false, 0);
-        } catch (const DeviceOutOfMemory&) {
-            b.q8_tile.reset();
-            return fell_back(Fallback::copy_memory, [&] { return std::to_string(b.layout_rows) + " x " + std::to_string(b.layout_nin) + " Q8_0 matrix keeps no tile copy: no memory for it"; }), false;
-        }
-        const unsigned nblk = (unsigned)(b.layout_nin / 32), nout = (unsigned)b.layout_rows;
-        launch(rule, kPackQ8Tile8, nout / 64u, nblk, Args((const unsigned char*)b.data(), (unsigned char*)as_gpu<Api>(*b.q8_tile).data(), nblk, nout), 1, 64);
-        return true;
-    }
-    const uint8_t* q8_tile_of(const WeightView& weight, size_t nin, size_t nout) const {
-        if (weight.type != quant::GGML_TYPE_Q8_0 || !weight.data.buffer || weight.data.offset) return nullptr;
-        const GpuBuffer<Api>& b = as_gpu<Api>(*weight.data.buffer);
-        if (!b.q8_tile || b.layout_nin != nin || b.layout_rows != nout) return nullptr;
-        return (const uint8_t*)as_gpu<Api>(*b.q8_tile).data();
-    }
+    bool copy_q8_tile(GpuBuffer<Api>& b, const Ruled& rule);
+    const uint8_t* q8_tile_of(const WeightView& weight, size_t nin, size_t nout) const;
     bool copy_half(GpuBuffer<Api>& b, const Ruled& rule) {
         const size_t n = size_mul(b.layout_rows, b.layout_nin);
         try {
@@ -791,23 +675,10 @@ public:
         }
     }
 
-    void matmul(WeightView weight, CSlice X, Slice Y, size_t nin, size_t nout, size_t nbatch, RowRuns runs, Dtype dtype) override {
-        product(weight, X, Y, nin, nout, nbatch, false, runs, dtype);
-    }
+    void matmul(WeightView weight, CSlice X, Slice Y, size_t nin, size_t nout, size_t nbatch, RowRuns runs, Dtype dtype) override;
     // The output head's products, which kernel_times names with " head" after their kernel's.
-    void matmul_logits(WeightView weight, CSlice X, Slice Y, size_t nin, size_t nout, size_t nbatch, RowRuns runs, Dtype dtype, float cap) override {
-        head_ = timing_;
-        try {
-            product(weight, X, Y, nin, nout, nbatch, false, runs, dtype, cap);
-        } catch (...) {
-            head_ = false;
-            throw;
-        }
-        head_ = false;
-    }
-    void matmul_add(WeightView weight, CSlice X, Slice Y, size_t nin, size_t nout, size_t nbatch, RowRuns runs, Dtype dtype) override {
-        product(weight, X, Y, nin, nout, nbatch, true, runs, dtype);
-    }
+    void matmul_logits(WeightView weight, CSlice X, Slice Y, size_t nin, size_t nout, size_t nbatch, RowRuns runs, Dtype dtype, float cap) override;
+    void matmul_add(WeightView weight, CSlice X, Slice Y, size_t nin, size_t nout, size_t nbatch, RowRuns runs, Dtype dtype) override;
     // A group's projections as a range, so a run of them is a group too.
     struct Items {
         const Projection* first;
@@ -818,228 +689,15 @@ public:
     };
     // F32 projections of up to kGroupRows rows keeping one-row bits take one exact launch; other projections of own inputs (Projection::in) take one launch where inputs_list holds them.
     // Else each run of one input is a group of that input, until the rest of the group is one launch.
-    void matmul_group(std::initializer_list<Projection> projections, CSlice X, size_t nin, size_t nbatch, RowRuns runs, Dtype dtype) override {
-        const Items all{projections.begin(), projections.size()};
-        if (exact_group(all, X, nin, nbatch, runs, dtype)) return;
-        if (!own_inputs(projections)) return project_group(all, X, nin, nbatch, runs, dtype);
-        for (size_t i = 0; i < all.n;) {
-            if (inputs_list({all.first + i, all.n - i}, X, nin, nbatch, runs, dtype)) return;
-            const CSlice in = input_of(all.first[i], X);
-            size_t j = i + 1;
-            while (j < all.n && same_input(input_of(all.first[j], X), in)) ++j;
-            project_group({all.first + i, j - i}, in, nin, nbatch, runs, dtype);
-            i = j;
-        }
-    }
+    void matmul_group(std::initializer_list<Projection> projections, CSlice X, size_t nin, size_t nbatch, RowRuns runs, Dtype dtype) override;
     static bool same_input(CSlice a, CSlice b) { return a.buffer == b.buffer && a.offset == b.offset; }
     // F32 projections that keep their one-row bits (f32_rows_exact), each of X or its own input, take one launch of the one-row product a row where dense_group's group_f32 row holds them, each output the bits of its own call.
-    bool exact_group(Items projections, CSlice X, size_t nin, size_t nbatch, RowRuns runs, Dtype dtype) {
-        // Up to three projections of X whose rows the column builds take stay there (project_group), which loads each weight once for every row; own inputs leave that row.
-        bool own = false;
-        for (const Projection& p : projections) own = own || p.in.buffer;
-        gpu_plan::Call call = columns_call(kF32T, nbatch, nin);
-        call.cols = projections.size();
-        if (own) call.flags = 0;
-        const Ruled rule = nin && nbatch ? ask(gpu_plan::Op::dense_group, kDenseGroupRows, call) : Ruled{};
-        bool exact = rule.pick == gpu_plan::Pick::group_f32;
-        for (const Projection& p : projections)
-            exact = exact && p.weight.data.buffer && p.weight.type == quant::GGML_TYPE_F32 && p.rows && !as_gpu<Api>(*p.out.buffer).host_ptr() && input_of(p, X).buffer &&
-                    f32_rows_exact(p.weight, nin, nbatch, runs, dtype);
-        if (!exact) return false;
-        ExactGroup g{};
-        size_t n = 0, most = 0;
-        for (const Projection& p : projections) {
-            const CSlice x = input_of(p, X);
-            check_weight(p.weight, nin, "matrix", 1);
-            check_grid(p.weight, nin, p.rows, 1);
-            span(*x.buffer, x.offset * sizeof(float), size_mul(size_mul(nbatch, nin), sizeof(float)));
-            span(*p.weight.data.buffer, p.weight.data.offset * sizeof(float), quant::row_bytes(p.weight.type, nin, p.rows));
-            span(*p.out.buffer, p.out.offset * sizeof(float), size_mul(size_mul(nbatch, p.rows), sizeof(float)));
-            g.w[n] = bytes(p.weight.data), g.y[n] = f32(p.out), g.x[n] = f32(x), g.nout[n++] = p.rows;
-            most = std::max(most, p.rows);
-        }
-        unsigned long long ni = nin;
-        const Args args(g, ni);
-        // A row of at most 16 (32) values a chain's lane takes 16 (32) lanes an output, as the kernel's exact_lanes gives them (kernels/f32.gpu).
-        const size_t wave = dev_.caps.subgroup_size, chains = kThreads / wave, lanes = nin <= 16 * chains ? 16 : nin <= 32 * chains && wave > 32 ? 32 : wave;
-        const size_t per = kThreads / lanes;
-        const auto kept = kept_;
-        launch(took(rule), kMatmulGroupF32, (unsigned)((most + per - 1) / per), (unsigned)n, args, (unsigned)nbatch);
-        kept_ = kept;
-        for (size_t i = 0; i < n; ++i) forget_written(g.y[i], nbatch * g.nout[i]);
-        record_matrix_path(MatrixPath::f32);
-        return true;
-    }
+    bool exact_group(Items projections, CSlice X, size_t nin, size_t nbatch, RowRuns runs, Dtype dtype);
     // One twin of X serves every projection of the group.
-    void project_group(Items projections, CSlice X, size_t nin, size_t nbatch, RowRuns runs, Dtype dtype) {
-        // Integer projections into device memory take one twin and up to six a product_twin call in the order given, which launches each three, or six where a pair build holds them.
-        // Past three, a prompt tile gives each projection its own call's split, so a row keeps the bits of its own matmul; up to three share the split of their summed tiles.
-        bool together = projections.size() > 1 && nin && nbatch;
-        for (const Projection& p : projections)
-            together = together && p.weight.data.buffer && integer(p.weight, dtype) && p.weight.type == projections.begin()->weight.type && p.rows &&
-                       !as_gpu<Api>(*p.out.buffer).host_ptr();
-        if (together) {
-            Proj proj[6];
-            size_t n = 0, left = projections.size();
-            span(*X.buffer, X.offset * sizeof(float), size_mul(size_mul(nin, nbatch), sizeof(float)));
-            for (const Projection& p : projections) {
-                check_weight(p.weight, nin, "matrix", 1);
-                span(*p.weight.data.buffer, p.weight.data.offset * sizeof(float), quant::row_bytes(p.weight.type, nin, p.rows));
-                span(*p.out.buffer, p.out.offset * sizeof(float), size_mul(size_mul(p.rows, nbatch), sizeof(float)));
-                proj[n++] = proj_of(p.weight, f32(p.out), nin, p.rows, dtype == Dtype::int8);
-                --left;
-                if (n < 6 && left) continue;
-                product_twin(*type_kernels(projections.begin()->weight.type)->twin, proj, n, X, nin, nbatch, false, runs, dtype == Dtype::int8, projections.size() > 3);
-                n = 0;
-            }
-            return;
-        }
-        // Up to three exact projections of one type (up to six for single-row BF16 under group_bf16) into disjoint device memory take one launch, each output with the bits of its own call.
-        // The launch counts the dense_group row that takes it (took), so a group that leaves the row counts none.
-        const TypeKernels* kinds = projections.size() ? type_kernels(projections.begin()->weight.type) : nullptr;
-        const bool group = kinds && projections.size() > 1 && projections.size() <= 6 && nin && nbatch && X.buffer;
-        const bool up3 = projections.size() <= 3;
-        bool brain = group && up3 && dtype == Dtype::bf16 && nbatch <= kBF16ColsRows && generated_rows(nbatch, runs) && !as_gpu<Api>(*X.buffer).host_ptr() && kernels_[kBF16TileBF16];
-        const Ruled grouped = group ? ask(gpu_plan::Op::dense_group, kDenseGroupRows, columns_call((int)kinds->type, nbatch, nin)) : Ruled{};
-        bool columns = up3 && grouped.pick == gpu_plan::Pick::column_builds, group_bf16 = grouped.pick == gpu_plan::Pick::group_bf16;
-        for (auto p = projections.begin(); (columns || brain || group_bf16) && p != projections.end(); ++p) {
-            const bool fits = p->weight.data.buffer && p->weight.type == projections.begin()->weight.type && !integer(p->weight, dtype) && !p->weight.scales.buffer && p->rows && p->out.buffer &&
-                              !as_gpu<Api>(*p->out.buffer).host_ptr() && !overlaps(CSlice(p->out), size_mul(p->rows, nbatch), X, size_mul(nin, nbatch));
-            columns = columns && fits && all_columns(*kinds, p->weight, f32(X), nin, nbatch, runs, dtype);
-            brain = brain && fits && prompt_tile(*kinds, p->weight, bytes(p->weight.data), f32(X), nin, nbatch, runs, dtype) == kBF16TileBF16;
-            group_bf16 = group_bf16 && fits && prompt_tile(*kinds, p->weight, bytes(p->weight.data), f32(X), nin, nbatch, runs, dtype) == kKernels;
-            for (auto q = projections.begin(); (columns || brain || group_bf16) && q != p; ++q)
-                if (overlaps(CSlice(p->out), size_mul(p->rows, nbatch), CSlice(q->out), size_mul(q->rows, nbatch))) columns = brain = group_bf16 = false;
-        }
-        if (columns || brain || group_bf16) {
-            Proj proj[6];
-            size_t n = 0;
-            span(*X.buffer, X.offset * sizeof(float), size_mul(size_mul(nin, nbatch), sizeof(float)));
-            for (const Projection& p : projections) {
-                check_weight(p.weight, nin, "matrix", 1);
-                check_grid(p.weight, nin, p.rows, 1);
-                span(*p.weight.data.buffer, p.weight.data.offset * sizeof(float), quant::row_bytes(p.weight.type, nin, p.rows));
-                span(*p.out.buffer, p.out.offset * sizeof(float), size_mul(size_mul(p.rows, nbatch), sizeof(float)));
-                proj[n++] = {bytes(p.weight.data), f32(p.out), p.rows};
-            }
-            if (columns) exact_columns(*kinds, grouped, proj, n, f32(X), nin, nbatch, 0);
-            else if (brain) brain_columns(proj, n, f32(X), true, nin, nbatch, 0);
-            else {
-                const size_t per = kThreads / dev_.caps.subgroup_size;
-                GroupBF16Call call{};
-                for (size_t m = 0; m < n; ++m) {
-                    call.w[m] = proj[m].w, call.y[m] = proj[m].y, call.nout[m] = proj[m].nout;
-                    call.start[m + 1] = call.start[m] + (unsigned)((proj[m].nout + per - 1) / per);
-                }
-                for (size_t m = n; m < 6; ++m) call.start[m + 1] = call.start[n];
-                unsigned long long ni = nin;
-                const int add = 0;
-                const Args args(call, f32(X), ni, add);
-                const Proj& p1 = proj[n > 1 ? 1 : 0];
-                const Proj& p2 = proj[n > 2 ? 2 : 0];
-                const Proj& p3 = proj[n > 3 ? 3 : 0];
-                const Proj& p4 = proj[n > 4 ? 4 : 0];
-                const Proj& p5 = proj[n > 5 ? 5 : 0];
-                launch_writing(took(grouped),
-                               {{proj[0].y, proj[0].nout}, {p1.y, p1.nout}, {p2.y, p2.nout}, {p3.y, p3.nout}, {p4.y, p4.nout}, {p5.y, p5.nout}},
-                               kMatmulGroupBF16, call.start[6], 1, args);
-            }
-            record_matrix_path((columns || group_bf16) ? MatrixPath::f32 : MatrixPath::bf16_mma);
-            return;
-        }
-        // Each integer call finds its input's kept twin itself, which may be blocks of a larger kept twin rather than the slot's start.
-        for (const Projection& p : projections) {
-            if (!p.weight.data.buffer) throw std::runtime_error(Api::prefix + "projection without storage");
-            product(p.weight, X, p.out, nin, p.rows, nbatch, false, runs, dtype);
-        }
-    }
+    void project_group(Items projections, CSlice X, size_t nin, size_t nbatch, RowRuns runs, Dtype dtype);
     // A group of two or three inputs at one generated column, each run of one input's projections cut into calls of at most three: two calls as one pair launch, three or four as one list launch, each call on its input's twin.
     // Two inputs' twins are found or built in the two slots, three must lie in kept twins, and each row keeps the bits of its own matmul; false where no pair or list build holds the group.
-    bool inputs_list(Items projections, CSlice X, size_t nin, size_t nbatch, RowRuns runs, Dtype dtype) {
-        const Projection* p = projections.first;
-        const size_t n = projections.n;
-        if (nbatch != 1 || !nin || n < 2) return false;
-        // The calls' first projections and their inputs, and the group's distinct inputs.
-        size_t first[kListCalls + 1], calls = 0, inputs = 0;
-        CSlice in[kListCalls], distinct[kListCalls];
-        for (size_t i = 0; i < n;) {
-            const CSlice x = input_of(p[i], X);
-            size_t j = i + 1;
-            while (j < n && j - i < 3 && same_input(input_of(p[j], X), x)) ++j;
-            if (calls == kListCalls || as_gpu<Api>(*x.buffer).host_ptr()) return false;
-            if (!inputs || !same_input(distinct[inputs - 1], x)) {
-                for (size_t d = 0; d < inputs; ++d)
-                    if (same_input(distinct[d], x)) return false;
-                distinct[inputs++] = x;
-            }
-            first[calls] = i, in[calls++] = x;
-            i = j;
-        }
-        first[calls] = n;
-        if (inputs < 2 || inputs > 3) return false;
-        for (size_t i = 0; i < n; ++i)
-            if (!p[i].weight.data.buffer || !integer(p[i].weight, dtype) || p[i].weight.type != p[0].weight.type || !p[i].rows || as_gpu<Api>(*p[i].out.buffer).host_ptr()) return false;
-        const RowRun whole[1] = {{1, 1}};
-        const RowRuns all = runs.n ? runs : RowRuns{whole, 1};
-        for (size_t r = 0; r < all.n; ++r)
-            if (!on_rows(all.runs[r].extent)) return false;
-        const TwinKernels& tk = *type_kernels(p[0].weight.type)->twin;
-        const bool int8 = dtype == Dtype::int8;
-        const int form = !int8 ? 0 : nin / 32 % 2 ? 1 : 2;
-        const TwinKernels& rk = row_form(tk, nin, int8);
-        size_t total = 0;
-        for (size_t i = 0; i < n; ++i) total += p[i].rows;
-        const auto [build, per, rule] = calls_build(rk, form, nin, total, calls);
-        if (build == kKernels) return false;
-        const TwinMap map = twin_map(all, 1, nin);
-        if (inputs == 3)
-            for (size_t d = 0; d < inputs; ++d)
-                if (!twin_kept(f32(distinct[d]), nin / 32, int8, map)) return false;
-        Proj proj[3 * kListCalls];
-        for (size_t i = 0; i < n; ++i) {
-            check_weight(p[i].weight, nin, "matrix", 1);
-            span(*p[i].weight.data.buffer, p[i].weight.data.offset * sizeof(float), quant::row_bytes(p[i].weight.type, nin, p[i].rows));
-            span(*p[i].out.buffer, p[i].out.offset * sizeof(float), size_mul(p[i].rows, sizeof(float)));
-            proj[i] = {bytes(p[i].weight.data), f32(p[i].out), p[i].rows, scales(p[i].weight)};
-        }
-        twin_span(int8, 1, nin);
-        size_t at = 0;
-        unsigned xrow = 0, xblock = 0;
-        map.locate(0, at, xrow, xblock);
-        const size_t qb = int8 ? 32 : 64;
-        // Each distinct input's twin in group order, so the first is found or built and kept before the second takes the other slot.
-        TwinPlanes twin[kListCalls];
-        for (size_t d = 0; d < inputs; ++d) {
-            span(*distinct[d].buffer, distinct[d].offset * sizeof(float), size_mul(nin, sizeof(float)));
-            twin[d] = twin_of(distinct[d], 1, nin, int8, map, false);
-        }
-        const auto twin_at = [&](size_t c) {
-            size_t d = 0;
-            while (!same_input(distinct[d], in[c])) ++d;
-            return twin[d];
-        };
-        unsigned long long ni = nin;
-        int add = 0;
-        if (calls == 2) {
-            const TwinPlanes ta = twin_at(0), tb = twin_at(1);
-            rows_pair(rk, form, proj, n, first[1], 0, nin, 1, ta.q + at * qb, ta.d + at, tb.q + at * qb, tb.d + at, ni, add);
-        } else {
-            RowList l{};
-            unsigned blocks = 0;
-            for (size_t c = 0; c < calls; ++c) {
-                const TwinPlanes t = twin_at(c);
-                l.c[c] = row_call(proj + first[c], first[c + 1] - first[c], 0, rk, nin);
-                l.q[c] = t.q + at * qb, l.dx[c] = t.d + at;
-                if (c) l.start[c - 1] = blocks;
-                blocks += (unsigned)((l.c[c].total + per - 1) / per);
-            }
-            for (size_t c = calls; c < kListCalls; ++c) l.start[c - 1] = blocks;
-            launch(took(rule), build, blocks, 1, Args(l, ni, add));
-        }
-        record_matrix_path(int8 ? MatrixPath::block_int8 : MatrixPath::block_int16);
-        for (size_t i = 0; i < n; ++i) forget_written(proj[i].y, proj[i].nout);
-        return true;
-    }
+    bool inputs_list(Items projections, CSlice X, size_t nin, size_t nbatch, RowRuns runs, Dtype dtype);
     std::vector<Dtype> native_dtypes() const override { return {Dtype::f16, Dtype::f32, Dtype::int8}; }
     void set_repack_budget(size_t bytes) override { repack_budget_ = bytes; repack_used_ = 0; }
     bool set_run_dtype(Dtype dtype, bool copies) override {
@@ -1067,159 +725,28 @@ public:
         return halves + form + twins + (dev_.caps.integer_dot ? std::string(" rows, and tiles on the ") + (dtype == Dtype::int8 ? "8" : "16") + "-bit dot), f32 (" : " rows and tiles), f32 (") + exact + ")";
     }
     // A prompt's embedding widens its submission, so the first chunk, flushed before its first product, launches no runs either.
-    void embed(Slice dst, WeightView weight, size_t nin, size_t nrows, const uint32_t* ids, size_t count) override {
-        const TypeKernels& kinds = check_weight(weight, nin, "embedding", 1);
-        check_grid(weight, nin, nrows, 1);
-        if (!count) return;
-        gathered(count);
-        if (nrows > UINT32_MAX) throw std::runtime_error(Api::prefix + "an embedding of more rows than 32-bit ids name");
-        span(*weight.data.buffer, weight.data.offset * sizeof(float), quant::row_bytes(weight.type, nin, nrows));
-        gather(kinds.embed, dst, bytes(weight.data), nin, (const unsigned*)pass_arg(ids, count * sizeof(uint32_t)), count, nrows, &kinds, &weight);
-    }
+    void embed(Slice dst, WeightView weight, size_t nin, size_t nrows, const uint32_t* ids, size_t count) override;
     // embed's gather with the ids read where the device holds them; the kernel writes a zero row for an id of `nrows` or more.
-    void embed_ids(Slice dst, WeightView weight, size_t nin, size_t nrows, CSlice ids, size_t count) override {
-        const TypeKernels& kinds = check_weight(weight, nin, "embedding", 1);
-        check_grid(weight, nin, nrows, 1);
-        if (!count) return;
-        gathered(count);
-        if (nrows > UINT32_MAX) throw std::runtime_error(Api::prefix + "an embedding of more rows than 32-bit ids name");
-        if (!ids.buffer) throw std::runtime_error(Api::prefix + "operand without storage");
-        span(*weight.data.buffer, weight.data.offset * sizeof(float), quant::row_bytes(weight.type, nin, nrows));
-        span(*ids.buffer, ids.offset * sizeof(float), size_mul(count, sizeof(float)));
-        gather(kinds.embed, dst, bytes(weight.data), nin, (const unsigned*)f32(ids), count, nrows, &kinds, &weight);
-    }
+    void embed_ids(Slice dst, WeightView weight, size_t nin, size_t nrows, CSlice ids, size_t count) override;
     // For each row of `n` logits the id of the largest (Backend::argmax_rows), in slices of the profile's argmax_slice ids merged a row; no ids is refused, as Vulkan refuses it.
-    void argmax_rows(Slice ids, CSlice logits, size_t rows, size_t n, CSlice after = {}, size_t skip = SIZE_MAX) override {
-        if (!op_checks::argmax_rows(refusals(), ids, logits, rows, n, after)) return;
-        const size_t slice = std::max<size_t>(1, std::min(dev_.profile.argmax_slice, n)), nslice = (n + slice - 1) / slice;
-        if (size_mul(rows, nslice) > UINT32_MAX) throw std::runtime_error(Api::prefix + "argmax over too many slices");
-        const float* lp = f32(logits);
-        unsigned* ip = (unsigned*)f32(ids);
-        const unsigned* ap = after.buffer ? (const unsigned*)f32(after) : nullptr;
-        const size_t need = argmax_parts_bytes(rows, n);
-        if (nslice > 1 && (!argmax_parts_ || argmax_parts_->size() < need)) argmax_parts_ = alloc(need, Memory::device);
-        float* pp = nslice > 1 ? (float*)as_gpu<Api>(*argmax_parts_).data() : nullptr;
-        unsigned nn = (unsigned)n, sl = (unsigned)slice, ns = (unsigned)nslice, sk = (unsigned)std::min(skip, n);
-        const Args args(lp, ip, pp, nn, sl, ns, ap, sk);
-        launch(kArgmaxSlices, (unsigned)(rows * nslice), 1, args);
-        if (nslice > 1) {
-            const Args margs(pp, ip, nn, ns, ap);
-            launch(kArgmaxMerge, (unsigned)rows, 1, margs, 1, 64);
-        }
-    }
+    void argmax_rows(Slice ids, CSlice logits, size_t rows, size_t n, CSlice after = {}, size_t skip = SIZE_MAX) override;
     // argmax_rows' slices into partials, then a row's partials into its candidate (Backend::argmax_part).
-    void argmax_part(Slice cands, CSlice logits, size_t rows, size_t n, size_t first, size_t slot, size_t slots, size_t skip = SIZE_MAX) override {
-        const unsigned own = (unsigned)part_skip(skip, first, n);
-        if (!op_checks::argmax_part(refusals(), cands, logits, rows, n, first, slot, slots, own)) return;
-        const size_t slice = std::max<size_t>(1, std::min(dev_.profile.argmax_slice, n)), nslice = (n + slice - 1) / slice;
-        if (size_mul(rows, nslice) > UINT32_MAX) throw std::runtime_error(Api::prefix + "argmax over too many slices");
-        const size_t need = argmax_parts_bytes(rows, n);
-        if (!argmax_parts_ || argmax_parts_->size() < need) argmax_parts_ = alloc(need, Memory::device);
-        float* pp = (float*)as_gpu<Api>(*argmax_parts_).data();
-        unsigned* none = nullptr;
-        const unsigned* no_after = nullptr;
-        unsigned nn = (unsigned)n, sl = (unsigned)slice, ns = (unsigned)nslice, f = (unsigned)first, at = (unsigned)slot, w = (unsigned)slots;
-        const Args args(f32(logits), none, pp, nn, sl, ns, no_after, own);
-        launch(kArgmaxSlices, (unsigned)(rows * nslice), 1, args);
-        const Args pargs((const float*)pp, f32(cands), ns, f, at, w);
-        launch(kArgmaxPart, (unsigned)rows, 1, pargs, 1, 64);
-    }
-    void argmax_pick(Slice ids, CSlice cands, size_t rows, size_t slots, size_t n, CSlice after = {}) override {
-        if (!op_checks::argmax_pick(refusals(), ids, cands, rows, slots, n, after)) return;
-        const unsigned* ap = after.buffer ? (const unsigned*)f32(after) : nullptr;
-        unsigned nn = (unsigned)n, w = (unsigned)slots;
-        const Args args(f32(cands), (unsigned*)f32(ids), nn, w, ap);
-        launch(kArgmaxPick, (unsigned)rows, 1, args, 1, 64);
-    }
+    void argmax_part(Slice cands, CSlice logits, size_t rows, size_t n, size_t first, size_t slot, size_t slots, size_t skip = SIZE_MAX) override;
+    void argmax_pick(Slice ids, CSlice cands, size_t rows, size_t slots, size_t n, CSlice after = {}) override;
     // A block a row's run of columns, its taps summed in order by fused multiply-adds as the CPU sums them, then added to the row.
-    void mix_rows(Slice dst, CSlice table, size_t width, size_t table_rows, const uint32_t* idx, const float* weight, size_t rows, size_t taps) override {
-        if (!op_checks::mix_rows(refusals(), dst, table, width, table_rows, idx, weight, rows, taps)) return;
-        const size_t picks = rows * taps;
-        const Args args(f32(dst), f32(table), (const unsigned*)pass_arg(idx, picks * sizeof(uint32_t)), (const float*)pass_arg(weight, picks * sizeof(float)),
-                        (unsigned long long)width, (unsigned)taps);
-        launch(kMixRows, (unsigned)((width + kThreads - 1) / kThreads), (unsigned)rows, args);
-    }
+    void mix_rows(Slice dst, CSlice table, size_t width, size_t table_rows, const uint32_t* idx, const float* weight, size_t rows, size_t taps) override;
     // Whether a layer norm or a gate-first norm of rows of n values runs on blocks of one wave, to the same bits (kernels/f32.gpu, llmx_layer_norm_rows_wave).
     bool wave_norm(size_t n) const { return !generic_ && n <= kThreads; }
     unsigned norm_threads(size_t n) const { return wave_norm(n) ? (unsigned)dev_.caps.subgroup_size : kThreads; }
     // The vision encoder's ops (docs/VISION.md, section 3): a block a row for the norm and the bias, a thread an element for gelu.
-    void layer_norm_rows(Slice dst, CSlice src, CSlice w, CSlice b, size_t rows, size_t n, size_t stride, float eps) override {
-        if (n > INT32_MAX) throw std::runtime_error(Api::prefix + "invalid layer norm dimensions");
-        if (!op_checks::layer_norm_rows(refusals(), dst, src, w, b, rows, n, stride, eps)) return;
-        int nn = (int)n;
-        unsigned long long st = stride;
-        const Args args(f32(dst), f32(src), f32(w), f32(b), nn, st, eps);
-        launch(wave_norm(n) ? kLayerNormRowsWave : kLayerNormRows, (unsigned)rows, 1, args, 1, norm_threads(n));
-    }
-    void gelu(Slice dst, CSlice src, size_t n, GeluForm form) override {
-        if (!n) return;
-        for (const CSlice& x : {CSlice(dst), src}) span(*x.buffer, x.offset * sizeof(float), size_mul(n, sizeof(float)));
-        unsigned long long nn = n;
-        int erf_form = form == GeluForm::erf;
-        const Args args(f32(dst), f32(src), nn, erf_form);
-        launch(kGelu, (unsigned)((n + kThreads - 1) / kThreads), 1, args);
-    }
-    void add_bias(Slice dst, CSlice bias, size_t rows, size_t width, CSlice scale = {}) override {
-        if (!width || width > UINT32_MAX || rows > UINT32_MAX) throw std::runtime_error(Api::prefix + "invalid bias dimensions");
-        if (!rows) return;
-        span(*dst.buffer, dst.offset * sizeof(float), size_mul(size_mul(rows, width), sizeof(float)));
-        span(*bias.buffer, bias.offset * sizeof(float), size_mul(width, sizeof(float)));
-        if (scale.buffer) span(*scale.buffer, scale.offset * sizeof(float), size_mul(width, sizeof(float)));
-        unsigned wd = (unsigned)width;
-        const float* sc = scale.buffer ? f32(scale) : nullptr;
-        const Args args(f32(dst), f32(bias), sc, wd);
-        launch(kAddBias, (unsigned)rows, 1, args);
-    }
-    void column_softplus(Slice dst, CSlice src, size_t rows, size_t width, bool join) override {
-        if (!rows || !width || width > UINT32_MAX || rows > UINT32_MAX) throw std::runtime_error(Api::prefix + "invalid column softplus dimensions");
-        span(*dst.buffer, dst.offset * sizeof(float), size_mul(width, sizeof(float)));
-        span(*src.buffer, src.offset * sizeof(float), size_mul(size_mul(rows, width), sizeof(float)));
-        unsigned n = (unsigned)rows, wd = (unsigned)width;
-        int joined = join;
-        const Args args(f32(dst), f32(src), n, wd, joined);
-        launch(kColumnSoftplus, (unsigned)((width + kThreads - 1) / kThreads), 1, args);
-    }
+    void layer_norm_rows(Slice dst, CSlice src, CSlice w, CSlice b, size_t rows, size_t n, size_t stride, float eps) override;
+    void gelu(Slice dst, CSlice src, size_t n, GeluForm form) override;
+    void add_bias(Slice dst, CSlice bias, size_t rows, size_t width, CSlice scale = {}) override;
+    void column_softplus(Slice dst, CSlice src, size_t rows, size_t width, bool join) override;
     // The elementwise row ops: a thread a float of a row, the grid's height stepping over rows (kernels/f32.gpu).
-    void copy_rows(Slice dst, size_t dst_stride, CSlice src, size_t src_stride, size_t rows, size_t width, bool add) override {
-        const size_t dn = op_checks::copy_rows(refusals(), dst, dst_stride, src, src_stride, rows, width);
-        if (!dn) return;
-        const GpuBuffer<Api>&db = as_gpu<Api>(*dst.buffer), &sb = as_gpu<Api>(*src.buffer);
-        db.check_write();
-        float* d = f32(dst);
-        // Wrapped host memory (wrap_host) is at another address for a kernel.
-        const float* s = sb.host_ptr() ? (const float*)sb.device_ptr() + src.offset : f32(src);
-        unsigned long long ds = dst_stride, ss = src_stride, nr = rows;
-        unsigned wd = (unsigned)width;
-        int a = add;
-        const Args args(d, s, ds, ss, nr, wd, a);
-        launch_writing({{d, dn}}, kCopyRows, u32((width + kThreads - 1) / kThreads), (unsigned)std::min<size_t>(rows, 65535), args);
-        // A streamed weight's rows count as its writes do (alloc_weight), rows apart each on their own.
-        if (dst_stride == width) wrote(db, dst.offset * sizeof(float), dn * sizeof(float));
-        else if (db.tracks)
-            for (size_t r = 0; r < rows; ++r) wrote(db, (dst.offset + r * dst_stride) * sizeof(float), width * sizeof(float));
-    }
-    void clamped_relu_sq(Slice dst, CSlice src, size_t n, float cap) override {
-        if (!op_checks::clamped_relu_sq(refusals(), dst, src, n, cap)) return;
-        float* d = f32(dst);
-        const float* sp = f32(src);
-        unsigned long long nn = n;
-        const TwinOut t = twin_out(dst, n, twin_map({}, 1, n));
-        if (t.q) {
-            const Args args(d, sp, nn, cap, t.q, t.d, t.s);
-            launch_writing({{d, n}}, t.int8 ? kClampedReluSqTwin8 : kClampedReluSqTwin16, u32((n + kThreads - 1) / kThreads), 1, args);
-            keep(t, d, n);
-        } else {
-            const Args args(d, sp, nn, cap);
-            launch_writing({{d, n}}, kClampedReluSq, u32((n + kThreads - 1) / kThreads), 1, args);
-        }
-    }
-    void softcap(Slice x, size_t n, float cap) override {
-        if (!op_checks::softcap(refusals(), x, n, cap)) return;
-        float* d = f32(x);
-        unsigned long long nn = n;
-        const Args args(d, nn, cap);
-        launch_writing({{d, n}}, kSoftcap, u32((n + kThreads - 1) / kThreads), 1, args);
-    }
+    void copy_rows(Slice dst, size_t dst_stride, CSlice src, size_t src_stride, size_t rows, size_t width, bool add) override;
+    void clamped_relu_sq(Slice dst, CSlice src, size_t n, float cap) override;
+    void softcap(Slice x, size_t n, float cap) override;
     // The host's copies of llmx_normed_gate_mix's item and call (kernels/f32_exact_rows.h, GateStep and GateSteps), field for field.
     struct GateStep {
         const float *h, *m, *d0, *d1;
@@ -1241,163 +768,13 @@ public:
     static_assert(sizeof(GateStep) == 112 && sizeof(GateSteps) == 376 && offsetof(GateSteps, normed) == 368, "GateSteps is the kernel's layout");
     // Items with down steps at one generated row as one launch of llmx_normed_gate_mix (kernels/f32.gpu) under gate_mix:0: F32 down, forget and gain weights of rank kGateRank and widths of 256 to 2304 in steps of 256.
     // Blocks of an item meet at grid barriers, so the grid is as many blocks as the compute units hold at one each; with norms the outputs lie one after another and keep one twin (docs/src/backends-gpu.md).
-    bool gate_steps(std::initializer_list<GateMixItem> items, size_t rows, size_t width, RowRuns runs, float eps) {
-        const size_t n = items.size(), packed = width;
-        const GateMixItem* it = items.begin();
-        const size_t cu = std::max(1u, dev_.caps.compute_units), B = 32 * n <= cu ? 32 : 16;
-        if (rows != 1 || !generated_rows(rows, runs) || !n || n > 3 || dev_.caps.subgroup_size != 64 || width % kThreads || width / kThreads > kNormHeldSteps || width / 16 > kGateCols || B * n > cu ||
-            !std::isfinite(eps) || eps <= 0.0f)
-            return false;
-        const Ruled rule = ask(gpu_plan::Op::gate_mix, kGateMixPlan, {{(int)it[0].down.into.weight.type, kAnyT, kAnyT}, n, width, kGateRank, 1});
-        if (rule.pick != gpu_plan::Pick::gate_steps) return false;
-        const bool normed = it[0].norm.buffer != nullptr;
-        NormPlan p[3];
-        uintptr_t bits = 0;
-        for (size_t i = 0; i < n; ++i) {
-            const GateMixItem& g = it[i];
-            const NormProduct& d = g.down.into;
-            if (g.form != MixForm::tanh || !d.weight.data.buffer || d.weight.type != quant::GGML_TYPE_F32 || d.nout != kGateRank || !d.y.buffer || as_gpu<Api>(*d.y.buffer).host_ptr() ||
-                !same_input(g.down_w, it[0].down_w) || !g.forget.weight.data.buffer || !g.gain.weight.data.buffer || g.forget.weight.type != quant::GGML_TYPE_F32 ||
-                g.gain.weight.type != quant::GGML_TYPE_F32 || g.rank != kGateRank || g.forget.rows != width || g.gain.rows != width || !same_input(g.forget.in, d.y) ||
-                !same_input(g.gain.in, d.y) || !g.norm.buffer != !normed || as_gpu<Api>(*g.out.buffer).host_ptr())
-                return false;
-            p[i] = norm_plan(g.down, it[0].down_w, 1, 2, width);
-            if (p[i].split != p[0].split) return false;
-            bits |= (uintptr_t)p[i].s | (uintptr_t)p[i].s2 | (uintptr_t)f32(g.down.into.y) | (uintptr_t)bytes(d.weight.data) | (uintptr_t)bytes(g.forget.weight.data) |
-                    (uintptr_t)bytes(g.gain.weight.data);
-        }
-        // What an item writes meets nothing another item reads or writes, nor its own inputs but h at exactly its out where there is no norm.
-        for (size_t i = 0; i < n; ++i) {
-            const GateMixItem& g = it[i];
-            const CSlice low = g.down.into.y, mix = normed ? g.f : CSlice(g.out);
-            for (size_t j = 0; j < n; ++j) {
-                const GateMixItem& o = it[j];
-                const CSlice reads[6] = {o.h, o.m, CSlice(o.down.into.y), p[j].an ? o.down.src : CSlice{}, p[j].bn ? p[j].rest : CSlice{}, o.norm};
-                const size_t extents[6] = {packed, packed, kGateRank, p[j].an, p[j].bn, o.norm.buffer ? packed : 0};
-                for (size_t r = 0; r < 6; ++r) {
-                    if (!reads[r].buffer || !extents[r]) continue;
-                    if (r != 2 && overlaps(low, kGateRank, reads[r], extents[r])) return false;
-                    if (r == 2 && j != i && overlaps(low, kGateRank, reads[r], extents[r])) return false;
-                    // An item's own down sources are read before its first barrier, so its mix may meet them; its low row is read by every block after it.
-                    const bool own = j == i && (r == 3 || r == 4 || (r == 0 && !normed && same_input(mix, o.h)));
-                    if (!own && overlaps(mix, packed, reads[r], extents[r])) return false;
-                    if (normed && overlaps(g.out, packed, reads[r], extents[r])) return false;
-                }
-                if (j != i && (overlaps(mix, packed, normed ? o.f : CSlice(o.out), packed) || overlaps(g.out, packed, o.out, packed))) return false;
-            }
-            if (normed && overlaps(g.out, packed, mix, packed)) return false;
-        }
-        TwinOut t{};
-        if (normed) {
-            for (size_t i = 0; i < n; ++i)
-                if (it[i].out.buffer != it[0].out.buffer || it[i].out.offset != it[0].out.offset + i * packed) return false;
-            const TwinMap all = twin_map(runs, 1, size_mul(n, width));
-            if (all.regions && !all.flat()) return false;
-            t = twin_out(it[0].out, size_mul(n, packed), all);
-        }
-        if (bits % 16) return false;
-        GateSteps a{};
-        const size_t qsize = t.int8 ? 1 : 2, blocks = packed / 32;
-        for (size_t i = 0; i < n; ++i) {
-            const GateMixItem& g = it[i];
-            check_weight(g.down.into.weight, 2 * width, "matrix", 1);
-            check_grid(g.down.into.weight, 2 * width, kGateRank, 1);
-            span(*g.down.into.weight.data.buffer, g.down.into.weight.data.offset * sizeof(float), quant::row_bytes(quant::GGML_TYPE_F32, 2 * width, kGateRank));
-            span(*g.down.into.y.buffer, g.down.into.y.offset * sizeof(float), kGateRank * sizeof(float));
-            for (const Projection* pr : {&g.forget, &g.gain}) {
-                check_weight(pr->weight, kGateRank, "matrix", 1);
-                check_grid(pr->weight, kGateRank, width, 1);
-                span(*pr->weight.data.buffer, pr->weight.data.offset * sizeof(float), quant::row_bytes(quant::GGML_TYPE_F32, kGateRank, width));
-            }
-            a.it[i] = {f32(g.h), f32(g.m), p[i].s, p[i].s2, bytes(g.down.into.weight.data), bytes(g.forget.weight.data), bytes(g.gain.weight.data), f32(g.down.into.y),
-                       normed ? (float*)f32(g.f) : f32(g.out), f32(g.out), normed ? f32(g.norm) : nullptr, !t.q ? nullptr : (uint8_t*)t.q + i * packed * qsize,
-                       !t.q ? nullptr : t.d + i * blocks, !t.s ? nullptr : (uint8_t*)t.s + i * blocks * 4 * qsize};
-        }
-        a.down_w = f32(it[0].down_w), a.bar = step_counter() + 16, a.width = unsigned(width), a.cols = unsigned(width / B), a.split = p[0].split, a.eps = eps, a.normed = normed;
-        const Kernel k = !t.q ? kNormedGateMix : t.int8 ? kNormedGateMixTwin8 : kNormedGateMixTwin16;
-        const Args args(a);
-        launch_writing(took(rule), {{a.it[0].out, normed ? n * packed : 0}, {a.it[0].mix, packed}, {a.it[0].low, kGateRank}, {a.it[1].mix, n > 1 ? packed : 0}, {a.it[1].low, n > 1 ? kGateRank : 0},
-                        {a.it[2].mix, n > 2 ? packed : 0}, {a.it[2].low, n > 2 ? kGateRank : 0}},
-                       k, unsigned(B), unsigned(n), args);
-        if (t.q) keep_twin({a.it[0].out, size_mul(n, packed), t.int8, t.map, t.slot, t.s != nullptr, true});
-        for (size_t i = 0; i < 2 * n; ++i) record_matrix_path(MatrixPath::f32);
-        return true;
-    }
+    bool gate_steps(std::initializer_list<GateMixItem> items, size_t rows, size_t width, RowRuns runs, float eps);
     // With norms, rows of up to 4096 values lying row after row and apart from every item's inputs take the held norm with the mix as its values, up to three items a launch whose outputs are adjacent (kernels/f32_row_ops.h, llmx_tanh_norm_16).
     // A sigmoid_lerp item runs unfused (llmx_tanh_gate_mix's lerp form, then rms_norm_rows).
-    void tanh_gate_mix(std::initializer_list<GateMixItem> items, size_t rows, size_t width, size_t out_stride, size_t h_stride, size_t m_stride, RowRuns runs, float eps) override {
-        if (!width || width > UINT32_MAX || out_stride < width || h_stride < width || m_stride < width) throw std::runtime_error(Api::prefix + "invalid gate mix dimensions");
-        if (!rows) return;
-        const auto strided = [&](size_t stride) { return size_add(size_mul(rows - 1, stride), width); };
-        const size_t packed = size_mul(rows, width);
-        for (const GateMixItem& it : items) {
-            floats(it.out, strided(out_stride)), floats(it.h, strided(h_stride)), floats(it.m, strided(m_stride));
-            floats(it.f, packed);
-            if (it.form == MixForm::tanh) floats(it.g, packed);
-            if (it.norm.buffer) floats(it.norm, width);
-        }
-        if (gate_steps(items, rows, width, runs, eps)) return;
-        gate_downs(items, rows, width, eps, runs);
-        if (mix_tile(items, rows, width, out_stride, h_stride, m_stride, runs, eps)) return;
-        gate_products(items, rows, runs);
-        const TwinMap map = twin_map(runs, rows, width);
-        bool held = out_stride == width && width % 32 == 0 && width <= 16 * kThreads && (!map.regions || map.flat());
-        for (const GateMixItem& it : items) {
-            held = held && it.norm.buffer && it.form == MixForm::tanh;
-            for (const GateMixItem& o : items)
-                held = held && !overlaps(it.out, packed, o.h, strided(h_stride)) && !overlaps(it.out, packed, o.m, strided(m_stride)) && !overlaps(it.out, packed, o.f, packed) &&
-                       !overlaps(it.out, packed, o.g, packed) && (&o == &it || !overlaps(it.out, packed, o.out, packed));
-        }
-        if (held) {
-            // Up to three items whose outputs lie one after another in device memory share a launch and one twin of all their rows.
-            const TwinMap all = twin_map(runs, rows, size_mul(items.size(), width));
-            bool along = items.size() <= kHeldMixItems && (!all.regions || all.flat());
-            for (const GateMixItem& it : items)
-                along = along && it.out.buffer == items.begin()->out.buffer && it.out.offset == items.begin()->out.offset + size_t(&it - items.begin()) * packed &&
-                        !as_gpu<Api>(*it.out.buffer).host_ptr();
-            if (along) return held_mix(items.begin(), items.size(), rows, width, h_stride, m_stride, runs, eps);
-            for (const GateMixItem& it : items) held_mix(&it, 1, rows, width, h_stride, m_stride, runs, eps);
-            return;
-        }
-        for (const GateMixItem& it : items) gate_mix(it.out, it.h, it.m, it.f, it.g, rows, width, out_stride, h_stride, m_stride, it.form, runs, it.norm, eps);
-    }
+    void tanh_gate_mix(std::initializer_list<GateMixItem> items, size_t rows, size_t width, size_t out_stride, size_t h_stride, size_t m_stride, RowRuns runs, float eps) override;
     // Items whose forget and gain are wide F32 weights of one input take f32_tile's mix build under tile_mix:0 on prompt runs the tile cannot split, without writing f or g; under --kernels generic the products and then the mix run.
     // Their norms then run in place in item order after every mix, so the k and v twins take the two slots as the held pair's do (kernels/int16.gpu, llmx_f32_tile_mix).
-    bool mix_tile(std::initializer_list<GateMixItem> items, size_t rows, size_t width, size_t out_stride, size_t h_stride, size_t m_stride, RowRuns runs, float eps) {
-        const RowRun whole[1] = {{rows, 2}};
-        const RowRuns all = runs.n ? runs : RowRuns{whole, 1};
-        bool tile = out_stride == width && items.size();
-        for (size_t r = 0; r < all.n; ++r) tile = tile && !on_rows(all.runs[r].extent);
-        const size_t packed = size_mul(rows, width);
-        for (const GateMixItem& it : items) {
-            const Projection &f = it.forget, &g = it.gain;
-            const size_t nblk = it.rank / 32;
-            tile = tile && it.form == MixForm::tanh && f.weight.data.buffer && g.weight.data.buffer && f.weight.type == quant::GGML_TYPE_F32 && g.weight.type == quant::GGML_TYPE_F32 && f.weight.wide && g.weight.wide && f.rows == width &&
-                   g.rows == width && nblk && it.rank % 32 == 0 && f.in.buffer && same_input(f.in, g.in) && !as_gpu<Api>(*it.out.buffer).host_ptr() &&
-                   split_blocks(dev_.profile, dev_.caps, 1, nblk, dev_.profile.float_tile_split_per_cu) == nblk && !overlaps(it.out, packed, f.in, size_mul(rows, it.rank));
-        }
-        if (!tile) return false;
-        const Ruled rule = ask(gpu_plan::Op::tile_mix, kTileMixPlan, {{kF32T, kAnyT, kAnyT}, rows, items.begin()->rank, width, items.size()});
-        if (rule.pick != gpu_plan::Pick::mix_in_tile) return false;
-        for (const GateMixItem& it : items) {
-            for (const Projection* p : {&it.forget, &it.gain}) {
-                check_weight(p->weight, it.rank, "matrix", 1);
-                check_grid(p->weight, it.rank, width, 1);
-                span(*p->weight.data.buffer, p->weight.data.offset * sizeof(float), quant::row_bytes(quant::GGML_TYPE_F32, it.rank, width));
-            }
-            span(*it.forget.in.buffer, it.forget.in.offset * sizeof(float), size_mul(size_mul(rows, it.rank), sizeof(float)));
-            TileCall c{};
-            c.w[0] = bytes(it.forget.weight.data), c.w[1] = bytes(it.gain.weight.data), c.y[0] = f32(it.out), c.nout[0] = c.nout[1] = width, c.nproj = 2, c.nin = it.rank, c.nrows = rows;
-            c.kper = (unsigned)(it.rank / 32), c.parts = 1;
-            const TileMix mx{f32(it.h), f32(it.m), h_stride, m_stride};
-            const Args args(c, (const float*)f32(it.forget.in), mx);
-            launch_writing(took(rule), {{c.y[0], packed}}, kF32TileMix, u32((width + kTileOut - 1) / kTileOut), u32((rows + kTileRows - 1) / kTileRows), args);
-        }
-        for (const GateMixItem& it : items)
-            if (it.norm.buffer) rms_norm_rows(it.out, it.out, it.norm, rows, width, out_stride, eps, runs);
-        record_matrix_path(MatrixPath::f32);
-        return true;
-    }
+    bool mix_tile(std::initializer_list<GateMixItem> items, size_t rows, size_t width, size_t out_stride, size_t h_stride, size_t m_stride, RowRuns runs, float eps);
     // The host's copy of f32_tile's mix operands (kernels/int16_float_tiles.h, TileMix), field for field.
     struct TileMix {
         const float* h;
@@ -1407,34 +784,9 @@ public:
     static_assert(sizeof(TileMix) == 32 && offsetof(TileMix, m_stride) == 24, "TileMix is the kernel's layout");
     static constexpr size_t kHeldMixItems = 3;   // kernels/f32.gpu, LLMX_NORM_MIX's items
     // One to three items of the held mix norm, their outputs one after another, as one launch, blockIdx.y the item, and one twin of all their rows kept, which a product of any one item's rows reads (find_twin).
-    void held_mix(const GateMixItem* items, size_t n, size_t rows, size_t width, size_t h_stride, size_t m_stride, RowRuns runs, float eps) {
-        const size_t packed = size_mul(rows, width);
-        const TwinOut t = twin_out(items[0].out, size_mul(n, packed), twin_map(runs, rows, size_mul(n, width)));
-        const size_t qsize = t.int8 ? 1 : 2, blocks = packed / 32;
-        GateNorm g[kHeldMixItems]{};
-        for (size_t i = 0; i < n; ++i) {
-            const GateMixItem& it = items[i];
-            g[i] = {f32(it.out), {f32(it.h), f32(it.m), f32(it.f), f32(it.g), h_stride, m_stride}, f32(it.norm), !t.q ? nullptr : (uint8_t*)t.q + i * packed * qsize,
-                    !t.q ? nullptr : t.d + i * blocks, !t.s ? nullptr : (uint8_t*)t.s + i * blocks * 4 * qsize};
-        }
-        const Kernel k = !t.q ? kTanhNorm16 : t.int8 ? kTanhNorm16Twin8 : kTanhNorm16Twin16;
-        int in = (int)width;
-        const Args args(g[0], g[1], g[2], in, eps);
-        // One part a row, since each part would recompute the whole row's mix for its sum (docs/src/backends-gpu.md).
-        launch_writing({{g[0].dst, size_mul(n, packed)}}, k, (unsigned)rows, (unsigned)n, args, 1, kNormThreads);
-        if (t.q) keep_twin({g[0].dst, size_mul(n, packed), t.int8, t.map, t.slot, t.s != nullptr, true});
-    }
+    void held_mix(const GateMixItem* items, size_t n, size_t rows, size_t width, size_t h_stride, size_t m_stride, RowRuns runs, float eps);
     void gate_mix(Slice out, CSlice h, CSlice m, CSlice f, CSlice g, size_t rows, size_t width, size_t out_stride, size_t h_stride, size_t m_stride, MixForm form, RowRuns runs,
-                  CSlice norm, float eps) override {
-        const auto strided = [&](size_t stride) { return size_add(size_mul(rows - 1, stride), width); };
-        const int lerp = form == MixForm::sigmoid_lerp;
-        float* o = f32(out);
-        unsigned long long nr = rows, os = out_stride, hs = h_stride, ms = m_stride;
-        unsigned wd = (unsigned)width;
-        const Args args(o, f32(h), f32(m), f32(f), lerp ? nullptr : f32(g), nr, wd, os, hs, ms, lerp);
-        launch_writing({{o, strided(out_stride)}}, kTanhGateMix, u32((width + kThreads - 1) / kThreads), (unsigned)std::min<size_t>(rows, 65535), args);
-        if (norm.buffer) rms_norm_rows(out, out, norm, rows, width, out_stride, eps, runs);
-    }
+                  CSlice norm, float eps) override;
     // The host's copy of llmx_tanh_norm_16's mix argument (kernels/f32.gpu, GateMix), field for field.
     struct GateMix {
         const float* h;
@@ -1455,43 +807,7 @@ public:
     };
     static_assert(sizeof(GateNorm) == 88 && offsetof(GateNorm, s) == 80, "GateNorm is the kernel's layout");
     // Every item in one launch, a block a (row, head) of all the items' heads in order, or a segment of lanes a (row, head) where every head fits the lanes build and its blocks fill every compute unit (docs/src/backends-gpu.md).
-    void l2_clip(std::initializer_list<ClipRows> items, size_t rows, RowRuns) override {
-        if (items.size() > kClipItems) throw std::runtime_error(Api::prefix + "invalid l2 clip dimensions");
-        ClipArgs a{};
-        std::pair<const void*, size_t> written[kClipItems] = {};
-        size_t heads = 0;
-        for (const ClipRows& it : items) {
-            const size_t width = size_mul(it.heads, it.dim);
-            if (!it.heads || !it.dim || it.dim > UINT32_MAX || it.stride < width || !std::isfinite(it.threshold)) throw std::runtime_error(Api::prefix + "invalid l2 clip dimensions");
-            heads += it.heads;
-            if (heads > 65535) throw std::runtime_error(Api::prefix + "invalid l2 clip dimensions");
-            if (!rows) continue;
-            const size_t n = size_add(size_mul(rows - 1, it.stride), width);
-            floats(it.x, n);
-            if (it.scale.buffer) floats(it.scale, width);
-            if (it.row_scale.buffer) floats(it.row_scale, rows);
-            ClipItem& c = a.item[a.n];
-            c = {f32(it.x), it.scale.buffer ? f32(it.scale) : nullptr, it.row_scale.buffer ? f32(it.row_scale) : nullptr, it.stride, (unsigned)it.dim, (unsigned)it.heads,
-                 it.threshold, 0};
-            written[a.n++] = {c.x, n};
-        }
-        if (!rows || !a.n) return;
-        // As launch_writing, for a count of writes known only here.
-        const auto kept = kept_;
-        size_t pow2 = 1;
-        for (unsigned i = 0; i < a.n; ++i)
-            while (pow2 < a.item[i].dim) pow2 *= 2;
-        const size_t lanes = std::min<size_t>(pow2, dev_.caps.subgroup_size), units = size_mul(rows, heads), per = kThreads / lanes, blocks = (units + per - 1) / per;
-        // The lanes' segments fill the device where their blocks give every compute unit one.
-        const uint16_t fills = blocks >= std::max(1u, dev_.caps.compute_units) ? gpu_plan::kFills : 0;
-        const Ruled r = units <= UINT32_MAX - kThreads ? plan(gpu_plan::Op::clip_rows, kClipRows, {{kAnyT, kAnyT, kAnyT}, rows, pow2, heads, 1, fills}) : Ruled{};
-        if (r.pick == gpu_plan::Pick::l2_lanes)
-            launch(r, kL2ClipLanes, u32(blocks), 1, Args(a, (unsigned)heads, (unsigned)lanes, (unsigned)(pow2 / lanes), (unsigned)units));
-        else
-            launch(kL2Clip, u32(rows), (unsigned)heads, Args(a));
-        kept_ = kept;
-        for (unsigned i = 0; i < a.n; ++i) forget_written((const float*)written[i].first, written[i].second);
-    }
+    void l2_clip(std::initializer_list<ClipRows> items, size_t rows, RowRuns) override;
     // The host's copy of llmx_query_mix's argument (kernels/f32_row_ops.h, QueryMixArgs), field for field.
     struct QueryMixItem {
         float* out;
@@ -1516,469 +832,44 @@ public:
                   "QueryMixArgs is the kernel's layout");
     // Every item in one launch, a block a (row, query) of all the items' queries in order (kernels/f32.gpu).
     // A lone normed item of a held row is normed in its block with the twin a product reads next (llmx_query_mix_norm under query_norm:0), the planes of several queries one twin of parts; other normed items take rms_norm_rows after the mixes.
-    void query_mix(std::initializer_list<QueryMixRows> items, size_t rows, size_t dim, size_t stride, float eps, RowRuns runs) override {
-        std::pair<const void*, size_t> written[kQueryMixItems] = {};
-        size_t queries = 0;
-        QueryMixArgs a = query_mix_args(items, rows, dim, stride, eps, written, queries);
-        if (!rows) return;
-        const QueryMixRows& first = *items.begin();
-        const TwinMap map = twin_map(runs, rows, dim);
-        const size_t nq = first.nq;
-        const Ruled normed = items.size() == 1 && first.norm[0].buffer && (!map.regions || map.flat()) ? ask(gpu_plan::Op::query_norm, kQueryNormPlan, {{kAnyT, kAnyT, kAnyT}, rows, dim, first.n, nq}) : Ruled{};
-        if (normed.pick == gpu_plan::Pick::mix_norm) {
-            // Several queries' planes are one twin of parts whose rows lie query after query, so only a single row has it serve a product of one plane.
-            const bool plane_twin = nq == 1 || rows == 1;
-            const TwinOut t = dim % 32 == 0 && plane_twin ? twin_out(first.out, size_mul(rows, size_mul(nq, dim)), nq == 1 ? map : twin_map(runs, rows, size_mul(nq, dim))) : TwinOut{};
-            for (size_t q = 0; q < nq; ++q) a.w[q] = f32(first.norm[q]);
-            a.norm_eps = first.norm_eps;
-            a.tq = t.q, a.td = t.d, a.ts = t.s, a.level = !t.q ? 0 : t.int8 ? 2 : 1;
-            // A row runs in parts of kThreads values, at most one block a compute unit, as rms_norm_rows' parts.
-            a.parts = (unsigned)std::max<size_t>(1, std::min((dim + kThreads - 1) / kThreads, std::max(1u, dev_.caps.compute_units) / size_mul(rows, nq)));
-            launch_writing(took(normed), {written[0]}, kQueryMixNorm, u32(rows), (unsigned)(nq * a.parts), Args(a));
-            if (t.q) keep_twin({f32(first.out), size_mul(rows, size_mul(nq, dim)), t.int8, t.map, t.slot, t.s != nullptr, nq > 1});
-            return;
-        }
-        // As launch_writing, for a count of writes known only here.
-        const auto kept = kept_;
-        const unsigned count = a.count;
-        // With a row a compute unit or more, the call fills the device for the row form, a launch an item whose block loads a row once for all its queries.
-        static constexpr Kernel row_form[kQueryMixRowsItems] = {kQueryMixRows1, kQueryMixRows2, kQueryMixRows3, kQueryMixRows4, kQueryMixRows5};
-        const uint16_t fills = rows >= std::max(1u, dev_.caps.compute_units) ? gpu_plan::kFills : 0;
-        unsigned rest = 0, most = 0;
-        for (unsigned i = 0; i < a.count; ++i) {
-            const Ruled r = plan(gpu_plan::Op::query_mix_rows, kQueryRows, {{kAnyT, kAnyT, kAnyT}, rows, dim, a.item[i].n, 1, fills});
-            if (r.pick != gpu_plan::Pick::query_rows) {
-                most = std::max(most, a.item[i].n);
-                a.item[rest++] = a.item[i];
-                continue;
-            }
-            QueryMixArgs one = a;
-            one.item[0] = a.item[i], one.count = 1;
-            launch(r, row_form[a.item[i].n - 1], u32(rows), 1, Args(one));
-            queries -= a.item[i].nq;
-        }
-        a.count = rest;
-        // Mixes of at most kQueryMixFew items each take the build of that many, whose registers allow four waves a SIMD where the full build holds one.
-        if (a.count) {
-            const Ruled r = plan(gpu_plan::Op::query_mix_few, kQueryFewRows, {{kAnyT, kAnyT, kAnyT}, rows, dim, most});
-            launch(r, r.pick == gpu_plan::Pick::query_few ? kQueryMix4 : kQueryMix, u32(rows), (unsigned)queries, Args(a));
-        }
-        kept_ = kept;
-        for (unsigned i = 0; i < count; ++i) forget_written((const float*)written[i].first, written[i].second);
-        for (const QueryMixRows& it : items)
-            for (size_t q = 0; it.norm[0].buffer && q < it.nq; ++q) rms_norm_rows(Slice{it.out.buffer, it.out.offset + q * dim}, Slice{it.out.buffer, it.out.offset + q * dim}, it.norm[q], rows, dim, it.nq * dim, it.norm_eps, runs);
-    }
+    void query_mix(std::initializer_list<QueryMixRows> items, size_t rows, size_t dim, size_t stride, float eps, RowRuns runs) override;
     // query_mix's checks and its kernel argument, each item's output and its floats in `written`, and the items' queries counted in `queries`.
-    QueryMixArgs query_mix_args(std::initializer_list<QueryMixRows> items, size_t rows, size_t dim, size_t stride, float eps, std::pair<const void*, size_t>* written, size_t& queries) {
-        if (!items.size() || items.size() > kQueryMixItems || !dim || dim > UINT32_MAX || !(eps >= 0.0f)) throw std::runtime_error(Api::prefix + "invalid query mix dimensions");
-        QueryMixArgs a{};
-        a.stride = stride;
-        a.dim = (unsigned)dim;
-        a.eps = eps;
-        for (const QueryMixRows& it : items) {
-            if (!it.n || it.n > 16 || !it.nq || stride < size_mul(it.n, dim)) throw std::runtime_error(Api::prefix + "invalid query mix dimensions");
-            if (it.norm[0].buffer && (it.nq > kQueryMixNorms || !it.norm[it.nq - 1].buffer)) throw std::runtime_error(Api::prefix + "a normed query mix without a norm for each query");
-            queries += it.nq;
-            if (queries > 65535) throw std::runtime_error(Api::prefix + "invalid query mix dimensions");
-            if (!rows) continue;
-            const size_t on = size_mul(rows, size_mul(it.nq, dim));
-            floats(it.out, on);
-            floats(it.src, size_add(size_mul(rows - 1, stride), size_mul(it.n, dim)));
-            floats(it.queries, size_mul(it.nq, dim));
-            for (size_t q = 0; it.norm[0].buffer && q < it.nq; ++q) floats(it.norm[q], dim);
-            for (const QueryMixRows& o : items) {
-                bool hits = overlaps(it.out, on, o.src, size_add(size_mul(rows - 1, stride), size_mul(o.n, dim))) || overlaps(it.out, on, o.queries, size_mul(o.nq, dim)) ||
-                            (&o != &it && overlaps(it.out, on, o.out, size_mul(rows, size_mul(o.nq, dim))));
-                for (size_t q = 0; o.norm[0].buffer && q < o.nq; ++q) hits = hits || overlaps(it.out, on, o.norm[q], dim);
-                if (hits) throw std::runtime_error(Api::prefix + "a query mix whose output overlaps its items");
-            }
-            a.item[a.count] = {f32(it.out), f32(it.src), f32(it.queries), (unsigned)it.n, (unsigned)it.nq};
-            written[a.count] = {a.item[a.count].out, on};
-            ++a.count;
-        }
-        return a;
-    }
-    void gather_rows(Slice dst, CSlice src, size_t width, const uint32_t* rows, size_t count) override {
-        if (!op_checks::gather_rows(refusals(), dst, src, width, rows, count)) return;
-        gather(kGather, dst, f32(src), width, (const unsigned*)pass_arg(rows, count * sizeof(uint32_t)), count, UINT32_MAX);
-    }
-    void rms_norm_rows(Slice dst, CSlice src, CSlice w, size_t rows, size_t n, size_t stride, float eps, RowRuns runs) override {
-        if (!rows) return;
-        const size_t last = size_add(size_mul(rows - 1, stride), n);
-        span(*dst.buffer, dst.offset * sizeof(float), size_mul(last, sizeof(float)));
-        span(*src.buffer, src.offset * sizeof(float), size_mul(last, sizeof(float)));
-        span(*w.buffer, w.offset * sizeof(float), size_mul(n, sizeof(float)));
-        float* d = f32(dst);
-        const float* s = f32(src);
-        const float* wp = f32(w);
-        int in = (int)n;
-        unsigned long long st = stride;
-        if (n > 32 * kThreads) {
-            const Args args(d, s, wp, in, st, eps);
-            return launch(kRmsNorm, (unsigned)rows, 1, args);
-        }
-        // Rows of up to 8192 values take a held build, which writes the twin beside them where a product reads one next.
-        const TwinOut t = stride == n && n % 32 == 0 ? twin_out(dst, rows * n, twin_map(runs, rows, n)) : TwinOut{};
-        const bool wide = n > 16 * kThreads;
-        const Kernel k = !t.q ? (wide ? kRmsNorm32 : kRmsNorm16) : t.int8 ? (wide ? kRmsNorm32Twin8 : kRmsNorm16Twin8) : (wide ? kRmsNorm32Twin16 : kRmsNorm16Twin16);
-        void* q = t.q;
-        float* td = t.d;
-        TwinMap map = t.map;
-        const Kernel build = twin_build(k, map);
-        // Rows of at least four a compute unit that write a twin fill the device for the 64-thread build, up to a bound where a map lays the twin out (docs/src/backends-gpu.md).
-        const size_t cu = std::max(1u, dev_.caps.compute_units);
-        const bool fills = t.q && rows >= 4 * cu && (build == k || rows <= (n <= 10 * kThreads ? 64 : 16) * cu) && ((uintptr_t)d | (uintptr_t)s | (uintptr_t)wp) % 16 == 0;
-        const Ruled r = plan(gpu_plan::Op::norm_rows, kNormRows, {{kAnyT, kAnyT, kAnyT}, rows, n, 1, 1, (uint16_t)((t.int8 ? gpu_plan::kInt8 : 0) | (fills ? gpu_plan::kFills : 0))});
-        if (r.pick == gpu_plan::Pick::norm_row64) {
-            const Kernel k64 = t.int8 ? kRmsNormRow64Twin8 : kRmsNormRow64Twin16, b64 = twin_build(k64, map);
-            Args a(d, s, wp, in, st, eps, q, td, t.s);
-            if (b64 != k64) a.put(map);
-            launch_writing(r, {{d, size_mul(rows, n)}}, b64, (unsigned)rows, 1, a, 1, 64);
-            keep(t, d, rows * n);
-            return;
-        }
-        // A row runs in parts of about kNormPart values, at most one block a compute unit, each repeating the row's sum and writing its own share in whole twin blocks (docs/src/backends-gpu.md, kernels/f32.gpu).
-        // In place it runs as one part, since a part's writes would reach another's sum.
-        const size_t units = cu / rows;
-        const unsigned parts = overlaps(CSlice(dst), rows * stride, src, rows * stride) ? 1 : (unsigned)std::max<size_t>(1, std::min((n + kNormPart - 1) / kNormPart, units));
-        Args args(d, s, wp, in, st, eps, parts, q, td, t.s);
-        if (build != k) args.put(map);
-        launch_writing({{d, size_mul(rows, std::max<size_t>(n, stride))}}, build, (unsigned)rows, parts, args, 1, parts > 1 && build == k ? kThreads : kNormThreads);
-        keep(t, d, rows * n);
-    }
+    QueryMixArgs query_mix_args(std::initializer_list<QueryMixRows> items, size_t rows, size_t dim, size_t stride, float eps, std::pair<const void*, size_t>* written, size_t& queries);
+    void gather_rows(Slice dst, CSlice src, size_t width, const uint32_t* rows, size_t count) override;
+    void rms_norm_rows(Slice dst, CSlice src, CSlice w, size_t rows, size_t n, size_t stride, float eps, RowRuns runs) override;
     void norm_rope_partial(Slice dst, CSlice src, size_t rows, size_t src_stride, size_t src_head_stride, size_t heads, size_t head_dim,
-                           size_t rope_dim, CSlice w, float eps, CSlice cos, CSlice sin, const uint32_t* pos, const RopeForm& form, RopeStreams streams) override {
-        if (!heads || !head_dim || !rope_dim || rope_dim % 2 || rope_dim > head_dim || form.offset > head_dim - rope_dim)
-            throw std::runtime_error(Api::prefix + "invalid partial rope dimensions");
-        if (!form.plain() && head_dim > 8 * kThreads) throw std::runtime_error(Api::prefix + "a rope form over a head wider than " + std::to_string(8 * kThreads));
-        if (!streams.count || (streams.count > 1 && !streams.of)) throw std::runtime_error(Api::prefix + "a rope of several streams without their pairs");
-        if (rows && !pos) throw std::runtime_error(Api::prefix + "partial rope without positions");
-        if (!rows) return;
-        const size_t width = size_mul(heads, head_dim), half = rope_dim / 2;
-        span(*dst.buffer, dst.offset * sizeof(float), size_mul(size_mul(rows, width), sizeof(float)));
-        const size_t last = size_add(size_add(size_mul(rows - 1, src_stride), size_mul(heads - 1, src_head_stride)), head_dim);
-        span(*src.buffer, src.offset * sizeof(float), size_mul(last, sizeof(float)));
-        if (w.buffer) span(*w.buffer, w.offset * sizeof(float), size_mul(head_dim, sizeof(float)));
-        const size_t npos = size_mul(rows, streams.count);
-        const size_t table = size_mul(size_add(*std::max_element(pos, pos + npos), 1), half * sizeof(float));
-        span(*cos.buffer, cos.offset * sizeof(float), table);
-        span(*sin.buffer, sin.offset * sizeof(float), table);
-        float* d = f32(dst);
-        const float* s = f32(src);
-        if ((const float*)d == s && (src_stride != width || src_head_stride != head_dim))
-            throw std::runtime_error(Api::prefix + "partial rope in place over heads that are not contiguous");
-        const unsigned* p = (const unsigned*)pass_arg(pos, npos * sizeof(uint32_t));
-        unsigned long long dst_stride = width, ss = src_stride, shs = src_head_stride;
-        int hd = (int)head_dim, hf = (int)half;
-        const float* wp = w.buffer ? f32(w) : nullptr;
-        const float* c = f32(cos);
-        const float* sn = f32(sin);
-        if (streams.count == 1 && form.plain()) {
-            const Args args(d, s, dst_stride, ss, shs, hd, hf, wp, eps, c, sn, p);
-            return launch(kNormRope, (unsigned)rows, (unsigned)heads, args);
-        }
-        for (size_t i = 0; i < half && streams.count > 1; ++i)
-            if (streams.of[i] >= streams.count) throw std::runtime_error(Api::prefix + "a rope pair of a stream past the row's");
-        const unsigned char* of = streams.count > 1 ? (const unsigned char*)pass_arg(streams.of, half) : nullptr;
-        int count = (int)streams.count;
-        // The adjacent, offset and inverse forms take their own kernel, which forms the norm and the pairs as the CPU does (kernels/f32.gpu, llmx_norm_rope_form).
-        if (!form.plain()) {
-            unsigned hdu = (unsigned)head_dim, hfu = (unsigned)half, cu = (unsigned)count, adj = form.adjacent, off = (unsigned)form.offset, inv = form.inverse, hu = (unsigned)heads;
-            unsigned long long items = size_mul(rows, heads);
-            const Args args(d, s, dst_stride, ss, shs, hdu, hfu, wp, eps, c, sn, p, of, cu, adj, off, inv, hu, items);
-            const size_t waves = kThreads / dev_.caps.subgroup_size;   // a wave a (row, head)
-            return launch(kNormRopeForm, (unsigned)((items + waves - 1) / waves), 1, args);
-        }
-        const Args args(d, s, dst_stride, ss, shs, hd, hf, wp, eps, c, sn, p, of, count);
-        launch(kNormRopeStreams, (unsigned)rows, (unsigned)heads, args);
-    }
-    void sigmoid_mul(Slice dst, CSlice x, CSlice gate, size_t rows, size_t heads, size_t dim, size_t gate_stride, size_t gate_head_stride, RowRuns runs) override {
-        const size_t n = op_checks::sigmoid_mul(refusals(), dst, x, gate, rows, heads, dim, gate_stride, gate_head_stride);
-        if (!n) return;
-        const size_t width = heads * dim;
-        float* d = f32(dst);
-        const float* xp = f32(x);
-        const float* g = f32(gate);
-        unsigned long long nn = n, wd = width, dd = dim, gs = gate_stride, ghs = gate_head_stride;
-        StreamTwin t = stream_twin(dst, rows, width, runs);
-        const Args args(d, xp, g, nn, wd, dd, gs, ghs, t.q, t.d, t.s, t.level, t.map, t.major);
-        launch_writing({{d, n}}, kSigmoidMul, (unsigned)((n + kThreads - 1) / kThreads), 1, args);
-        keep(t.t, d, n);
-    }
-    void tanh_gate_add(Slice dst, CSlice x, CSlice y, CSlice gate, size_t rows, size_t heads, size_t dim, size_t gate_stride) override {
-        const size_t n = op_checks::tanh_gate_add(refusals(), dst, x, y, gate, rows, heads, dim, gate_stride);
-        if (!n) return;
-        const size_t width = heads * dim;
-        float* d = f32(dst);
-        unsigned long long nn = n, wd = width, dd = dim, gs = gate_stride;
-        const Args args(d, f32(x), f32(y), f32(gate), nn, wd, dd, gs);
-        launch_writing({{d, n}}, kTanhGateAdd, (unsigned)((n + kThreads - 1) / kThreads), 1, args);
-    }
-    void gated_rms_norm(Slice dst, CSlice x, CSlice z, CSlice w, size_t rows, size_t heads, size_t dim, float eps, RowRuns runs, NormGate gate) override {
-        if (heads > INT32_MAX || dim > INT32_MAX) throw std::runtime_error(Api::prefix + "a gated norm past 32-bit heads");
-        const bool first = gate == NormGate::silu_first;
-        const size_t n = op_checks::gated_rms_norm(refusals(), dst, x, z, w, rows, heads, dim, gate);
-        if (!n) return;
-        float* d = f32(dst);
-        const float* xp = f32(x);
-        const float* zp = f32(z);
-        const float* wp = f32(w);
-        int dm = (int)dim, sig = gate == NormGate::sigmoid, hd = (int)heads;
-        StreamTwin t = stream_twin(dst, rows, size_mul(heads, dim), runs, dim % 32 == 0);
-        // The gate before the norm takes its own kernel, so the qwen35 norm's build is unchanged (kernels/f32_streams.h, llmx_gated_rms_norm_first).
-        if (first) {
-            const Args args(d, xp, zp, wp, dm, hd, eps, t.q, t.d, t.s, t.level, t.map, t.major);
-            launch_writing({{d, n}}, wave_norm(dim) ? kGatedRmsNormFirstWave : kGatedRmsNormFirst, (unsigned)size_mul(rows, heads), 1, args, 1, norm_threads(dim));
-        } else {
-            const Args args(d, xp, zp, wp, dm, eps, sig, t.q, t.d, t.s, t.level, t.map, t.major);
-            launch_writing({{d, n}}, kGatedRmsNorm, (unsigned)size_mul(rows, heads), 1, args);
-        }
-        keep(t.t, d, n);
-    }
+                           size_t rope_dim, CSlice w, float eps, CSlice cos, CSlice sin, const uint32_t* pos, const RopeForm& form, RopeStreams streams) override;
+    void sigmoid_mul(Slice dst, CSlice x, CSlice gate, size_t rows, size_t heads, size_t dim, size_t gate_stride, size_t gate_head_stride, RowRuns runs) override;
+    void tanh_gate_add(Slice dst, CSlice x, CSlice y, CSlice gate, size_t rows, size_t heads, size_t dim, size_t gate_stride) override;
+    void gated_rms_norm(Slice dst, CSlice x, CSlice z, CSlice w, size_t rows, size_t heads, size_t dim, float eps, RowRuns runs, NormGate gate) override;
     // The view count, then five words a view (first row, rows, history length, source slot, destination slot), as the state kernels read them.
-    static std::vector<unsigned> state_table(const StateView* views, size_t n_views) {
-        std::vector<unsigned> tab{(unsigned)n_views};
-        size_t row0 = 0;
-        for (size_t i = 0; i < n_views; ++i) {
-            const StateView& v = views[i];
-            if (v.storage != views[0].storage) throw std::runtime_error(Api::prefix + "state views of two storages in one call");
-            if (v.length > UINT32_MAX || row0 + v.nq > UINT32_MAX) throw std::runtime_error(Api::prefix + "a state view past 32-bit rows");
-            tab.insert(tab.end(), {(unsigned)row0, (unsigned)v.nq, (unsigned)v.length, (unsigned)v.src, (unsigned)v.dst});
-            row0 += v.nq;
-        }
-        return tab;
-    }
+    static std::vector<unsigned> state_table(const StateView* views, size_t n_views);
     // A block a (view, V head, 32 V columns), in the Vulkan shader's order (kernels/f32_streams.h, llmx_gated_delta_rule).
     void gated_delta_rule(Slice out, CSlice qkv, CSlice alpha, CSlice b, CSlice a, CSlice dt_bias, size_t layer, const StateView* views, size_t n_views,
-                          float decay_floor = -std::numeric_limits<float>::infinity()) override {
-        const size_t rows = check_state_views(views, n_views, layer);
-        if (!rows) return;
-        const std::vector<unsigned> tab = state_table(views, n_views);
-        const StateStorage& ss = *views[0].storage;
-        const StateShape& sh = ss.shape();
-        const size_t Hk = sh.k_heads, Hv = sh.v_heads, Dk = sh.k_dim, Dv = sh.v_dim, C = sh.channels(), R = sh.steps;
-        // Several steps a token or a decay floor take the delta product builds, which stage a token's steps as sub-tokens (kernels/f32_streams.h, gated_delta_rule).
-        const bool product = R != 1 || decay_floor != -std::numeric_limits<float>::infinity();
-        if (!R || !(decay_floor < std::numeric_limits<float>::infinity())) throw std::runtime_error(Api::prefix + "a delta rule of no steps or a decay floor of +inf or NaN");
-        // A column's K rows sit 16 in each of eight lanes, and a block stages 128 of each q and k row.
-        if (Dk > 128) throw std::runtime_error(Api::prefix + "a linear-attention K head wider than 128");
-        span(*out.buffer, out.offset * sizeof(float), size_mul(size_mul(rows, Hv * Dv), sizeof(float)));
-        span(*qkv.buffer, qkv.offset * sizeof(float), size_mul(size_mul(rows, C), sizeof(float)));
-        span(*alpha.buffer, alpha.offset * sizeof(float), size_mul(size_mul(rows, Hv), sizeof(float)));
-        span(*b.buffer, b.offset * sizeof(float), size_mul(size_mul(rows, size_mul(R, Hv)), sizeof(float)));
-        for (const CSlice& g : {a, dt_bias}) span(*g.buffer, g.offset * sizeof(float), size_mul(Hv, sizeof(float)));
-        const size_t blocks = (Dv + 31) / 32, grid = size_mul(size_mul(n_views, Hv), blocks);
-        if (grid > INT32_MAX || C > UINT32_MAX || size_mul(most_rows(views, n_views), R) > UINT32_MAX)
-            throw std::runtime_error(Api::prefix + "a delta rule past the launch's grid");
-        float* o = f32(out);
-        const float* u = f32(qkv);
-        const float* al = f32(alpha);
-        const float* bp = f32(b);
-        const float* ap = f32(a);
-        const float* dt = f32(dt_bias);
-        float* st = f32(Slice{&ss.layer(layer), 0});
-        const unsigned* tp = (const unsigned*)pass_arg(tab.data(), tab.size() * sizeof(unsigned));
-        unsigned cc = (unsigned)C, hk = (unsigned)Hk, hv = (unsigned)Hv, dk = (unsigned)Dk, dv = (unsigned)Dv, nb = (unsigned)blocks;
-        unsigned long long slot = ss.slot_floats(layer);
-        float scale = (float)(1.0 / std::sqrt((double)Dk)), eps = kL2NormEps;
-        // A call's outputs are the most rows a view holds, which the short build's row takes up to 8 of; the staged count changes no bits (kernels/f32.gpu).
-        const Ruled r = plan(gpu_plan::Op::delta_rule, kDeltaRuleRows, {{kAnyT, kAnyT, kAnyT}, n_views, Dv, most_rows(views, n_views)});
-        const bool short_build = r.pick == gpu_plan::Pick::delta_short;
-        if (product) {
-            unsigned steps = (unsigned)R;
-            float least = decay_floor;
-            const Args args(o, u, al, bp, ap, dt, st, tp, cc, hk, hv, dk, dv, slot, nb, scale, eps, steps, least);
-            return launch(r, short_build ? kGatedDeltaProductShort : kGatedDeltaProduct, (unsigned)grid, 1, args);
-        }
-        const Args args(o, u, al, bp, ap, dt, st, tp, cc, hk, hv, dk, dv, slot, nb, scale, eps);
-        launch(r, short_build ? kGatedDeltaRuleShort : kGatedDeltaRule, (unsigned)grid, 1, args);
-    }
-    static size_t most_rows(const StateView* views, size_t n_views) {
-        size_t most = 0;
-        for (size_t i = 0; i < n_views; ++i) most = std::max(most, views[i].nq);
-        return most;
-    }
+                          float decay_floor = -std::numeric_limits<float>::infinity()) override;
+    static size_t most_rows(const StateView* views, size_t n_views);
     // Rows a conv thread walks, a chunk of a view; at least the three a window holds, so only a view's first chunk reads the rows it carries in.
     static constexpr size_t kConvChunk = 16;
-    void causal_conv_silu(Slice out, CSlice x, CSlice w, size_t layer, const StateView* views, size_t n_views) override {
-        const size_t rows = check_state_views(views, n_views, layer);
-        if (!rows) return;
-        std::vector<unsigned> tab = state_table(views, n_views);
-        size_t chunks = 0;
-        for (size_t i = 0; i < n_views; ++i)
-            for (size_t b0 = 0; b0 < views[i].nq; b0 += kConvChunk, ++chunks) tab.insert(tab.end(), {(unsigned)i, (unsigned)b0});
-        const StateStorage& ss = *views[0].storage;
-        const StateShape& sh = ss.shape();
-        const size_t C = sh.channels();
-        for (const CSlice& v : {CSlice(out), x}) span(*v.buffer, v.offset * sizeof(float), size_mul(size_mul(rows, C), sizeof(float)));
-        span(*w.buffer, w.offset * sizeof(float), size_mul(size_mul(C, kConvTaps), sizeof(float)));
-        if (chunks > 65535 || C > UINT32_MAX) throw std::runtime_error(Api::prefix + "a conv past the launch's grid");
-        float* o = f32(out);
-        const float* xp = f32(x);
-        const float* wp = f32(w);
-        float* st = f32(Slice{&ss.layer(layer), 0});
-        const unsigned* tp = (const unsigned*)pass_arg(tab.data(), tab.size() * sizeof(unsigned));
-        unsigned cc = (unsigned)C, chunk = (unsigned)kConvChunk;
-        unsigned long long slot = ss.slot_floats(layer), carried = size_mul(sh.v_heads, sh.matrix_floats());
-        const Args args(o, xp, wp, st, tp, cc, slot, carried, chunk);
-        launch(kCausalConvSilu, (unsigned)((C + kThreads - 1) / kThreads), (unsigned)chunks, args);
-    }
+    void causal_conv_silu(Slice out, CSlice x, CSlice w, size_t layer, const StateView* views, size_t n_views) override;
     // A delta step whose products already ran, in one launch of llmx_delta_product_step where the plan's row and the state's shape hold it: every slot but conv the base's bits.
-    bool product_step(const DeltaStep& d, size_t rows, size_t layer, const StateView* views, size_t n_views, RowRuns runs) {
-        if (!rows || !n_views || !views[0].storage || d.norm_gate != NormGate::silu_first || !(d.decay_floor < std::numeric_limits<float>::infinity())) return false;
-        const StateShape& sh = views[0].storage->shape();
-        const size_t H = sh.v_heads, Dv = sh.v_dim, C = sh.channels(), R = sh.steps;
-        if (sh.k_heads != H || !R || R > gpu_shape::kDeltaProductSteps || d.alpha.rows != H || d.beta.rows != R * H || d.gate.rows != size_mul(H, Dv) || d.qkv.rows != C) return false;
-        // The launch counts its blocks and a channel's weight bytes in 32 bits; the three launches serve what is past them.
-        const size_t blocks = size_mul(n_views, H);
-        if (C > UINT32_MAX / (kConvTaps * sizeof(float)) || blocks > INT32_MAX) return false;
-        const gpu_plan::Call call{{kAnyT, kAnyT, kAnyT}, n_views, sh.k_dim, Dv, most_rows(views, n_views)};
-        if (ask(gpu_plan::Op::delta_product_step, kDeltaProductRows, call).pick != gpu_plan::Pick::delta_product_one) return false;
-        if (check_state_views(views, n_views, layer) != rows) throw std::runtime_error(Api::prefix + "a delta step whose views do not cover its rows");
-        check_runs(rows, runs);
-        const StateStorage& ss = *views[0].storage;
-        const size_t V = size_mul(H, Dv), n = size_mul(rows, V);
-        const auto held = [&](const CSlice& c, size_t floats) { span(*c.buffer, c.offset * sizeof(float), size_mul(floats, sizeof(float))); };
-        held(d.qkv.out, size_mul(rows, C)), held(d.gate.out, n), held(d.alpha.out, size_mul(rows, H)), held(d.beta.out, size_mul(rows, R * H));
-        held(d.conv_w, size_mul(C, kConvTaps)), held(d.a, H), held(d.dt_bias, H), held(d.norm, V), held(d.out, n);
-        const std::vector<unsigned> tab = state_table(views, n_views);
-        StreamTwin t = stream_twin(d.out, rows, V, runs, Dv % 32 == 0);
-        float* o = f32(d.out);
-        const Args args(o, f32(CSlice(d.qkv.out)), f32(d.conv_w), f32(CSlice(d.alpha.out)), f32(CSlice(d.beta.out)), f32(d.a), f32(d.dt_bias), f32(Slice{&ss.layer(layer), 0}),
-                        (const unsigned*)pass_arg(tab.data(), tab.size() * sizeof(unsigned)), f32(CSlice(d.gate.out)), f32(d.norm), (unsigned)C, (unsigned)H, (unsigned)R, (unsigned long long)ss.slot_floats(layer),
-                        (unsigned long long)size_mul(H, sh.matrix_floats()), (float)(1.0 / std::sqrt((double)sh.k_dim)), kL2NormEps, d.eps, d.decay_floor, t.q, t.d, t.s, t.level, t.map, t.major);
-        launch_writing(plan(gpu_plan::Op::delta_product_step, kDeltaProductRows, call), {{o, n}}, kDeltaProductStep, (unsigned)blocks, 1, args);
-        keep(t.t, o, n);
-        return true;
-    }
+    bool product_step(const DeltaStep& d, size_t rows, size_t layer, const StateView* views, size_t n_views, RowRuns runs);
     // Where delta_holds, the products and then one launch of llmx_delta_step (docs/src/backends-gpu.md, delta_step), every slot but conv the base's bits.
     void delta_step(const DeltaStep& d, CSlice mixed, size_t nin, size_t rows, size_t layer, const StateView* views, size_t n_views, RowRuns runs = {},
-                    Dtype dtype = Dtype::f16) override {
-        if (d.projected) {
-            if (!product_step(d, rows, layer, views, n_views, runs)) Backend::delta_step(d, mixed, nin, rows, layer, views, n_views, runs, dtype);
-            return;
-        }
-        check_products(d);
-        if (!delta_holds(d, nin, rows, layer, views, n_views, runs, dtype) || d.norm_gate == NormGate::silu_first || n_views == 0 ||
-            views[0].storage->shape().steps != 1 || d.decay_floor != -std::numeric_limits<float>::infinity())
-            return Backend::delta_step(d, mixed, nin, rows, layer, views, n_views, runs, dtype);
-        check_runs(rows, runs);
-        widen(rows);
-        const StateStorage& ss = *views[0].storage;
-        const StateShape& sh = ss.shape();
-        const size_t Hv = sh.v_heads, C = sh.channels(), V = size_mul(Hv, sh.v_dim), n = size_mul(rows, V);
-        span(*mixed.buffer, mixed.offset * sizeof(float), size_mul(size_mul(rows, nin), sizeof(float)));
-        for (const Projection* p : {&d.alpha, &d.beta}) {
-            check_weight(p->weight, nin, "delta step matrix", 1);
-            span(*p->weight.data.buffer, p->weight.data.offset * sizeof(float), quant::row_bytes(p->weight.type, nin, Hv));
-            span(*p->out.buffer, p->out.offset * sizeof(float), size_mul(size_mul(rows, Hv), sizeof(float)));
-        }
-        span(*d.conv_w.buffer, d.conv_w.offset * sizeof(float), size_mul(size_mul(C, kConvTaps), sizeof(float)));
-        for (const CSlice& g : {d.a, d.dt_bias}) span(*g.buffer, g.offset * sizeof(float), size_mul(Hv, sizeof(float)));
-        span(*d.norm.buffer, d.norm.offset * sizeof(float), size_mul(sh.v_dim, sizeof(float)));
-        // Form 3 reads alpha and beta from the base's own products, of any type and class.
-        // Otherwise generated rows give the same bits in any group, so they take qkv and gate as one; a prompt, a short one on the rows included, takes the two products, since the tile splits by the group's outputs.
-        const int form = delta_form(d, nin, rows, runs, dtype);
-        if (form == 3) delta_products(d, mixed, nin, rows, runs, dtype);
-        else {
-            unordered(true);
-            if (generated_rows(rows, runs)) matmul_group({d.qkv, d.gate}, mixed, nin, rows, runs, dtype);
-            else {
-                matmul(d.qkv.weight, mixed, d.qkv.out, nin, d.qkv.rows, rows, runs, dtype);
-                matmul(d.gate.weight, mixed, d.gate.out, nin, d.gate.rows, rows, runs, dtype);
-            }
-            unordered(false);
-        }
-        span(*d.out.buffer, d.out.offset * sizeof(float), size_mul(n, sizeof(float)));
-        block_counters();
-        const std::vector<unsigned> tab = state_table(views, n_views);
-        // The half-block form reads the int8 twin of the rows the products just took, the kept twin, generated rows lying row after row.
-        const uint8_t* xq = nullptr;
-        const float* xd = nullptr;
-        if (form == 2) {
-            const RowRun whole[1] = {{rows, 1}};
-            const TwinPlanes twin = twin_of(mixed, rows, nin, true, twin_map(runs.n ? runs : RowRuns{whole, 1}, rows, nin), false);
-            xq = twin.q, xd = twin.d;
-        }
-        StreamTwin t = stream_twin(d.out, rows, V, runs, sh.v_dim % 32 == 0);
-        const DeltaStepArgs A{f32(d.out), f32(d.qkv.out), f32(d.conv_w), f32(mixed), bytes(d.alpha.weight.data), bytes(d.beta.weight.data), f32(d.alpha.out),
-                              f32(d.beta.out), f32(d.a), f32(d.dt_bias), f32(Slice{&ss.layer(layer), 0}), (const unsigned*)pass_arg(tab.data(), tab.size() * sizeof(unsigned)),
-                              f32(d.gate.out), f32(d.norm), (unsigned*)as_gpu<Api>(*delta_counter_).data(), (unsigned)C, (unsigned)sh.k_heads, (unsigned)Hv, (unsigned)nin,
-                              ss.slot_floats(layer), size_mul(Hv, sh.matrix_floats()), (float)(1.0 / std::sqrt((double)sh.k_dim)), kL2NormEps, d.eps, 0u, t.q, t.d, t.s, t.level,
-                              t.major, t.map, (unsigned)sh.k_dim, (unsigned)sh.v_dim, (const int8_t*)xq, xd, (unsigned)form, d.norm_gate == NormGate::sigmoid ? 1u : 0u};
-        const Ruled r = plan(gpu_plan::Op::delta_step, kDeltaStepRows, delta_call(sh, views, n_views));
-        const bool split = r.pick == gpu_plan::Pick::delta_split;
-        const Kernel step = r.pick == gpu_plan::Pick::delta_row ? kDeltaStepRow : r.pick == gpu_plan::Pick::delta_row_two ? kDeltaStepRowOcc2 : split ? kDeltaStepSplit : kDeltaStep;
-        const unsigned blocks = (unsigned)size_mul(size_mul(n_views, Hv), split ? sh.v_dim / 32 : size_t(1));
-        if (form == 3) launch_writing(r, {{A.o, n}}, step, blocks, 1, Args(A));
-        else launch_writing(r, {{A.o, n}, {A.ao, size_mul(rows, Hv)}, {A.bo, size_mul(rows, Hv)}}, step, blocks, 1, Args(A));
-        keep(t.t, A.o, n);
-    }
+                    Dtype dtype = Dtype::f16) override;
     static_assert(kConvTaps == 4, "llmx_delta_step's conv takes four taps");
     // Whether F32 products of `weight` over these rows take each row's one-row bits: no prompt row takes an F32 tile (product, half_product), whose alignment is assumed met.
-    bool f32_rows_exact(const WeightView& weight, size_t nin, size_t rows, RowRuns runs, Dtype dtype) const {
-        return prompt_tile(*type_kernels(quant::GGML_TYPE_F32), weight, nullptr, nullptr, nin, rows, runs, dtype) == kKernels || generated_rows(rows, runs);
-    }
+    bool f32_rows_exact(const WeightView& weight, size_t nin, size_t rows, RowRuns runs, Dtype dtype) const;
     // How llmx_delta_step takes alpha and beta (kernels/f32_delta_step.h, DeltaStepArgs form): summed in-kernel in the order the base's products take, or, form 3, read from those products.
     // F32 rows that ask for no wide tile and the F32 class's Q8_0 rows take exact_sum, the int8 class's generated Q8_0 rows of an even block count the row kernel's half-block order, and every other type and class form 3.
-    static int delta_form(const DeltaStep& d, size_t nin, size_t rows, RowRuns runs, Dtype dtype) {
-        const uint32_t t = d.alpha.weight.type;
-        if (d.beta.weight.type != t) return 3;
-        if (t == quant::GGML_TYPE_F32) return d.alpha.weight.wide || d.beta.weight.wide ? 3 : 0;
-        if (t != quant::GGML_TYPE_Q8_0) return 3;
-        if (dtype == Dtype::f32 || dtype == Dtype::bf16) return 1;
-        return dtype == Dtype::int8 && nin / 32 % 2 == 0 && generated_rows(rows, runs) ? 2 : 3;
-    }
+    static int delta_form(const DeltaStep& d, size_t nin, size_t rows, RowRuns runs, Dtype dtype);
     // Whether a step has the shape llmx_delta_step holds (docs/src/backends-gpu.md, delta_step), with state rows on four-float boundaries.
-    bool delta_holds(const DeltaStep& d, size_t nin, size_t rows, size_t layer, const StateView* views, size_t n_views, RowRuns runs, Dtype dtype) const {
-        if (!nin || nin > UINT32_MAX || !n_views || n_views > kDeltaViews || !views[0].storage) return false;
-        const StateStorage& ss = *views[0].storage;
-        const StateShape& sh = ss.shape();
-        const auto width = [](size_t w) { return w && w <= kDeltaHead && w % 4 == 0; };
-        if (!width(sh.k_dim) || !width(sh.v_dim) || !sh.k_heads || sh.v_heads % sh.k_heads || size_mul(n_views, sh.k_heads) > kDeltaCounters) return false;
-        size_t total = 0;
-        for (size_t i = 0; i < n_views; ++i) {
-            if (!views[i].nq || views[i].nq > kDeltaRows || views[i].storage != &ss) return false;
-            total += views[i].nq;
-        }
-        if (total != rows || layer >= ss.layers() || ss.slot_floats(layer) % 4 || size_mul(sh.v_heads, sh.matrix_floats()) % 4) return false;
-        // A block runs a view's rows in turn over a whole V head, or over 32 V columns where the split's row holds the step, so views of several rows need blocks for half the compute units.
-        // Where the backend has the split, a step its row holds takes llmx_delta_step under --kernels generic, the twin of the split's bits.
-        if (total > n_views && 2 * size_mul(n_views, sh.v_heads) < dev_.caps.compute_units &&
-            !(kernels_[kDeltaStepSplit] && row_of(gpu_plan::Op::delta_step, delta_call(sh, views, n_views)).pick == gpu_plan::Pick::delta_split))
-            return false;
-        return d.alpha.rows == sh.v_heads && d.beta.rows == sh.v_heads && d.gate.rows == size_mul(sh.v_heads, sh.v_dim) && d.qkv.rows == sh.channels();
-    }
+    bool delta_holds(const DeltaStep& d, size_t nin, size_t rows, size_t layer, const StateView* views, size_t n_views, RowRuns runs, Dtype dtype) const;
     // A delta step's call: its (view, K head) pairs, K and V head widths and the most rows a view holds.
     // kFills says V blocks of 32 columns give half the compute units blocks where whole V heads do not, with a counter for every (view, head), and kPastUnits that whole V heads give more blocks than compute units.
-    gpu_plan::Call delta_call(const StateShape& sh, const StateView* views, size_t n_views) const {
-        size_t most = 0;
-        for (size_t i = 0; i < n_views; ++i) most = std::max(most, views[i].nq);
-        const size_t heads = size_mul(n_views, sh.v_heads), cu = dev_.caps.compute_units;
-        const bool fills = 2 * heads < cu && 2 * size_mul(heads, sh.v_dim / 32) >= cu && size_mul(n_views, sh.k_heads + sh.v_heads) <= kDeltaCounters;
-        return {{kAnyT, kAnyT, kAnyT}, size_mul(n_views, sh.k_heads), sh.k_dim, sh.v_dim, most, uint32_t((fills ? gpu_plan::kFills : 0) | (heads > cu ? gpu_plan::kPastUnits : 0))};
-    }
+    gpu_plan::Call delta_call(const StateShape& sh, const StateView* views, size_t n_views) const;
     // The Flash-Next stream ops (kernels/f32.gpu), plain F32 outputs whose products make their own twins; every refusal comes before any launch.
     // Items whose products all run the norm inside them go three a launch of llmx_matmul_normed_f32 under normed_product:0; the rest run as single calls, in order.
-    void group_rms_norm_items(const NormRows* items, size_t n, CSlice w, size_t rows, size_t groups, size_t dim, float eps, RowRuns runs) override {
-        if (!groups || !dim || !std::isfinite(eps) || eps <= 0.0f) throw std::runtime_error(Api::prefix + "invalid grouped norm dimensions or epsilon");
-        if (!rows) return;
-        for (size_t i = 0; i < n;) {
-            const size_t k = std::min<size_t>(3, n - i);
-            NormPlan p[3];
-            for (size_t j = 0; j < k; ++j) p[j] = norm_plan(items[i + j], w, rows, groups, dim);
-            size_t m = 0;
-            while (m < k && norm_inside(items + i, p, m, w, rows, groups * dim, runs)) ++m;
-            const Ruled rule = m ? ask(gpu_plan::Op::normed_product, kNormedProductPlan, {{kF32T, kAnyT, kAnyT}, rows, groups * dim, items[i].into.nout, m}) : Ruled{};
-            if (rule.pick == gpu_plan::Pick::norm_in_product) {
-                normed_products(rule, items + i, p, m, w, rows, groups, dim, eps);
-            } else {
-                norm_rows(items[i], p[0], w, rows, groups, dim, eps, runs);
-                m = 1;
-            }
-            i += m;
-        }
-    }
+    void group_rms_norm_items(const NormRows* items, size_t n, CSlice w, size_t rows, size_t groups, size_t dim, float eps, RowRuns runs) override;
     // A grouped norm item checked against its shape: its pointers, source strides and extents.
     struct NormPlan {
         float* d = nullptr;
@@ -1989,271 +880,19 @@ public:
         size_t an = 0, bn = 0;
         bool in_place = false;
     };
-    NormPlan norm_plan(const NormRows& it, CSlice w, size_t rows, size_t groups, size_t dim) {
-        const Slice dst = it.dst;
-        const CSlice src = it.src;
-        const size_t width = size_mul(groups, dim), n = size_mul(rows, width), blocks = size_mul(rows, groups);
-        const NormSource f = it.from.resolve(src, groups, width);
-        if (f.split > groups || f.stride < size_mul(f.split, dim) || f.rest_stride < size_mul(groups - f.split, dim)) throw std::runtime_error(Api::prefix + "invalid grouped norm sources");
-        NormPlan p;
-        p.in_place = f.contiguous(src, groups, width) && dst.buffer == src.buffer && dst.offset == src.offset;
-        // Each source's extent, rows stride floats apart.
-        p.an = f.split ? size_add(size_mul(rows - 1, f.stride), f.split * dim) : 0;
-        p.bn = f.split < groups ? size_add(size_mul(rows - 1, f.rest_stride), (groups - f.split) * dim) : 0;
-        span(*dst.buffer, dst.offset * sizeof(float), size_mul(n, sizeof(float)));
-        if (p.an) span(*src.buffer, src.offset * sizeof(float), size_mul(p.an, sizeof(float)));
-        if (p.bn) span(*f.rest.buffer, f.rest.offset * sizeof(float), size_mul(p.bn, sizeof(float)));
-        span(*w.buffer, w.offset * sizeof(float), size_mul(width, sizeof(float)));
-        if (!p.in_place && ((p.an && overlaps(dst, n, src, p.an)) || (p.bn && overlaps(dst, n, f.rest, p.bn))))
-            throw std::runtime_error(Api::prefix + "grouped norm output must be disjoint or exactly in place");
-        if (overlaps(dst, n, w, width)) throw std::runtime_error(Api::prefix + "grouped norm output overlaps its weights");
-        if (blocks > INT32_MAX || dim > UINT32_MAX || f.split > UINT32_MAX) throw std::runtime_error(Api::prefix + "a grouped norm past the launch's grid");
-        p.d = f32(dst);
-        p.s = p.an ? f32(src) : f32(f.rest);
-        p.s2 = p.bn ? f32(f.rest) : p.s;
-        p.rest = f.rest, p.st = f.stride, p.st2 = f.rest_stride, p.split = unsigned(f.split);
-        return p;
-    }
+    NormPlan norm_plan(const NormRows& it, CSlice w, size_t rows, size_t groups, size_t dim);
     // Whether item m's product runs the norm inside it beside items 0 to m - 1: up to kGroupRows rows that keep their one-row bits (f32_rows_exact), an F32 product the shared memory fits, item 0's nout and split.
     // Its y lies on the device apart from w, every other y and every source, since the launch reads them while it writes.
-    bool norm_inside(const NormRows* items, const NormPlan* p, size_t m, CSlice w, size_t rows, size_t width, RowRuns runs) {
-        const NormProduct& into = items[m].into;
-        const size_t yn = size_mul(rows, into.nout);
-        if (!into.weight.data.buffer || !rows || rows > kGroupRows || into.weight.type != quant::GGML_TYPE_F32 || !f32_rows_exact(into.weight, width, rows, runs, into.dtype) || width > kNormWidth ||
-            !into.y.buffer || as_gpu<Api>(*into.y.buffer).host_ptr() || overlaps(into.y, yn, w, width) || (m && (into.nout != items[0].into.nout || p[m].split != p[0].split)))
-            return false;
-        for (size_t j = 0; j <= m; ++j) {
-            const NormProduct& o = items[j].into;
-            const size_t on = size_mul(rows, o.nout);
-            if ((p[j].an && overlaps(into.y, yn, items[j].src, p[j].an)) || (p[j].bn && overlaps(into.y, yn, p[j].rest, p[j].bn))) return false;
-            if (j < m && ((overlaps(o.y, on, into.y, yn)) || (p[m].an && overlaps(o.y, on, items[m].src, p[m].an)) || (p[m].bn && overlaps(o.y, on, p[m].rest, p[m].bn))))
-                return false;
-        }
-        return true;
-    }
+    bool norm_inside(const NormRows* items, const NormPlan* p, size_t m, CSlice w, size_t rows, size_t width, RowRuns runs);
     // Up to three items' products in one launch of llmx_matmul_normed_f32, blockIdx.y the item and blockIdx.z the row: every block forms its item's normed row in shared memory and leaves dst unwritten (kernels/f32.gpu).
-    void normed_products(const Ruled& rule, const NormRows* items, const NormPlan* p, size_t n, CSlice w, size_t rows, size_t groups, size_t dim, float eps) {
-        const size_t width = groups * dim, nout = items[0].into.nout;
-        for (size_t i = 0; i < n; ++i) {
-            check_weight(items[i].into.weight, width, "matrix", 1);
-            check_grid(items[i].into.weight, width, nout, 1);
-        }
-        if (!nout) return;
-        NormItems a{};
-        uintptr_t bits = (uintptr_t)f32(w);
-        for (size_t i = 0; i < n; ++i) {
-            const NormProduct& into = items[i].into;
-            span(*into.weight.data.buffer, into.weight.data.offset * sizeof(float), quant::row_bytes(into.weight.type, width, nout));
-            span(*into.y.buffer, into.y.offset * sizeof(float), size_mul(size_mul(rows, nout), sizeof(float)));
-            a.W[i] = bytes(into.weight.data), a.Y[i] = f32(into.y), a.src0[i] = p[i].s, a.src1[i] = p[i].s2, a.st[i] = p[i].st, a.st2[i] = p[i].st2;
-            bits |= (uintptr_t)p[i].s | (uintptr_t)p[i].s2 | (uintptr_t)a.W[i];
-            if (rows > 1) bits |= uintptr_t(p[i].st | p[i].st2) * sizeof(float);
-        }
-        a.w = f32(w), a.groups = unsigned(groups), a.dim = unsigned(dim), a.split = p[0].split, a.eps = eps;
-        unsigned long long no = nout;
-        const Args args(no, a);
-        // At most 2 groups of up to kNormHeldSteps * 256 floats on aligned rows, every row's source on 16 bytes, take the held form, two waves a block (kernels/f32_exact_rows.h, normed_held).
-        const bool held = dev_.caps.subgroup_size == 64 && groups <= 2 && dim % kThreads == 0 && dim / kThreads <= kNormHeldSteps && bits % 16 == 0;
-        const size_t waves = held ? 2 : kThreads / dev_.caps.subgroup_size;
-        const size_t yn = size_mul(rows, nout);
-        launch_writing(took(rule), {{a.Y[0], yn}, {a.Y[1], n > 1 ? yn : 0}, {a.Y[2], n > 2 ? yn : 0}}, kMatmulNormedF32, (unsigned)((nout + waves - 1) / waves), unsigned(n), args, unsigned(rows),
-                       held ? unsigned(2 * 64) : kThreads, held ? 0u : u32(size_mul(width, sizeof(float))));
-        for (size_t i = 0; i < n; ++i) record_matrix_path(MatrixPath::f32);
-    }
+    void normed_products(const Ruled& rule, const NormRows* items, const NormPlan* p, size_t n, CSlice w, size_t rows, size_t groups, size_t dim, float eps);
     // One item as the norm's own launch, then its product.
-    void norm_rows(const NormRows& it, const NormPlan& p, CSlice w, size_t rows, size_t groups, size_t dim, float eps, RowRuns runs) {
-        const size_t width = size_mul(groups, dim), n = size_mul(rows, width), blocks = size_mul(rows, groups);
-        const float* wp = f32(w);
-        StreamTwin t = stream_twin(it.dst, rows, width, runs, dim % 32 == 0);
-        // Four values a thread only where every operand lies on 16 bytes and every source row stays there, since a slice's offset may be any float.
-        int four = dim % 4 == 0 && p.st % 4 == 0 && p.st2 % 4 == 0 && ((uintptr_t)p.d | (uintptr_t)p.s | (uintptr_t)p.s2 | (uintptr_t)wp) % 16 == 0;
-        // Slices of a group, each repeating its reduction, up to what gives four blocks a compute unit (Vulkan's split, fc6f53415); one in place, where a slice's writes would meet another's reads.
-        const size_t fill = (4 * size_t(std::max(1u, dev_.caps.compute_units)) + blocks - 1) / blocks;
-        const size_t slices = p.in_place ? 1 : std::max<size_t>(1, std::min((dim + 1023) / 1024, fill));
-        const Ruled r = plan(gpu_plan::Op::group_norm, kGroupNormRows, {{kAnyT, kAnyT, kAnyT}, rows, dim, groups, 1, four && slices == 1 ? gpu_plan::kFills : 0u});
-        if (r.pick == gpu_plan::Pick::group_norm_cached) {
-            const Args cargs(p.d, p.s, p.s2, p.st, p.st2, p.split, wp, unsigned(groups), unsigned(dim), eps, t.q, t.d, t.s, t.level, t.map, t.major);
-            launch_writing(r, {{p.d, n}}, kGroupRmsNormCached, (unsigned)blocks, 1, cargs);
-        } else {
-            const Args args(p.d, p.s, p.s2, p.st, p.st2, p.split, wp, unsigned(groups), unsigned(dim), eps, t.q, t.d, t.s, t.level, t.map, t.major, four);
-            launch_writing(r, {{p.d, n}}, kGroupRmsNorm, (unsigned)blocks, (unsigned)slices, args);
-        }
-        keep(t.t, p.d, n);
-        norm_product(it.dst, it.into, rows, width, runs);
-    }
-    void silu_scaled(Slice dst, CSlice src, size_t rows, size_t width, float scale, RowRuns runs) override {
-        const size_t n = op_checks::silu_scaled(refusals(), dst, src, rows, width, scale, runs);
-        if (!n) return;
-        float* d = f32(dst);
-        const float* s = f32(src);
-        unsigned long long nn = n;
-        StreamTwin t = stream_twin(dst, rows, width, runs);
-        const Args args(d, s, nn, scale, t.q, t.d, t.s, t.level, t.map, t.major);
-        launch_writing({{d, n}}, kSiluScaled, (unsigned)((n + kThreads - 1) / kThreads), 1, args);
-        keep(t.t, d, n);
-    }
-    void mix_streams(Slice dst, CSlice src, CSlice gate, size_t rows, size_t streams, size_t dim, RowRuns runs) override {
-        const size_t out_n = op_checks::mix_streams(refusals(), dst, src, gate, rows, streams, dim, runs);
-        if (!out_n) return;
-        if (streams > UINT32_MAX || dim > UINT32_MAX) throw std::runtime_error(Api::prefix + "a stream mix past 32-bit streams or widths");
-        float* d = f32(dst);
-        const float* s = f32(src);
-        const float* g = f32(gate);
-        unsigned long long nn = out_n;
-        unsigned st = (unsigned)streams, dm = (unsigned)dim;
-        StreamTwin t = stream_twin(dst, rows, dim, runs);
-        const bool aligned = (!t.level || dim % 32 == 0) && ((uintptr_t)d | (uintptr_t)s | (uintptr_t)g) % 16 == 0;
-        const Ruled r = plan(gpu_plan::Op::stream_mix, kStreamMixRows, {{kAnyT, kAnyT, kAnyT}, rows, dim, streams, 1, aligned ? gpu_plan::kFills : 0u});
-        if (r.pick == gpu_plan::Pick::stream_mix_four) {
-            const Args fargs(d, s, g, st, dm, t.q, t.d, t.s, t.level, t.map, t.major);
-            launch_writing(r, {{d, out_n}}, kMixStreamsFour, (unsigned)((dim / 4 + kThreads - 1) / kThreads), (unsigned)rows, fargs);
-        } else {
-            const Args args(d, s, g, nn, st, dm, t.q, t.d, t.s, t.level, t.map, t.major);
-            launch_writing(r, {{d, out_n}}, kMixStreams, (unsigned)((out_n + kThreads - 1) / kThreads), 1, args);
-        }
-        keep(t.t, d, out_n);
-    }
+    void norm_rows(const NormRows& it, const NormPlan& p, CSlice w, size_t rows, size_t groups, size_t dim, float eps, RowRuns runs);
+    void silu_scaled(Slice dst, CSlice src, size_t rows, size_t width, float scale, RowRuns runs) override;
+    void mix_streams(Slice dst, CSlice src, CSlice gate, size_t rows, size_t streams, size_t dim, RowRuns runs) override;
     // The hyper-connection mix as persistent launches (kernels/int16_hc.h, llmx_hc_mix) for generated rows over 8-bit activations on a 64-lane wave, up to 8 columns a launch; the chain of ops otherwise.
     // A column gives the one-column launch's bits in any build, so verify rows mix as the decode row would; on a shape the entry fits, every generated row follows the entry rule (entry, entry_rows).
-    void hyper_mix(Slice out, CSlice x, const HyperMix& m, size_t rows, size_t streams, size_t dim, size_t low_rank, float eps, RowRuns runs, Dtype dtype) override {
-        const bool inj = m.inject.data.buffer != nullptr;
-        const size_t width = streams * dim;
-        const bool generated = rows && generated_rows(rows, runs);
-        // Q8_0 and Q4_K rows mix at int8 alone; the f16 class keeps the chain (docs/src/backends-gpu.md).
-        const bool q8 = m.down.type == quant::GGML_TYPE_Q8_0;
-        const MixShape shape{m.down.type, m.up.type, inj ? m.inject.type : MixShape::kNoInject, streams, dim, low_rank, eps, dtype};
-        bool fits = hc_fits(shape) && m.down.data.buffer && m.up.data.buffer && file_rows({m.down.data, m.up.data});
-        if (fits)
-            for (const CSlice& v : {CSlice(out), x, m.norm, CSlice(m.normed), CSlice(m.low), CSlice(m.gates), inj ? CSlice(m.inject_gates) : x})
-                if (!v.buffer || as_gpu<Api>(*v.buffer).host_ptr()) fits = false;
-        // A launch of n columns is ceil(low rank / 4) down blocks and a block an inject output of a column.
-        const auto grid = [&](size_t n) { return (unsigned)((low_rank + 3) / 4 + (inj ? streams * n : 0)); };
-        // One Q8_0 column of four streams of at most 2048 with an inject and a low rank of at most 256 takes llmx_hc_mix_q8, with llmx_hc_mix's bits, and 2 to 128 such columns one llmx_hc_mix_q8c (kernels/int16_hc.h, hc_mix_q8 and hc_mix_q8c).
-        const uint16_t hc_flags = (uint16_t)((inj ? gpu_plan::kInject : 0) | (dtype == Dtype::int8 ? gpu_plan::kInt8 : 0));
-        const auto hc_pick = [&](size_t n) { return ask(gpu_plan::Op::hyper_mix, kHcMixRows, {{(int)m.down.type, kAnyT, kAnyT}, streams, dim, low_rank, n, hc_flags}); };
-        const bool hc_q8_fits = hc_pick(1).pick == gpu_plan::Pick::hc_mix_q8;
-        const size_t per_launch = hc_q8_fits ? gpu_shape::kHcQ8Rows : kHcColumns;
-        // A launch of n columns runs the kernel of the row that takes n; where none does, kKernels, the call runs the chain.
-        const auto build = [&](size_t n) {
-            switch (hc_pick(n).pick) {
-                case gpu_plan::Pick::hc_mix_q8c: return kHcMixQ8C;
-                case gpu_plan::Pick::hc_mix_q8: return kHcMixQ8;
-                case gpu_plan::Pick::hc_mix: return kHcMix;
-                case gpu_plan::Pick::hc_mix8: return kHcMix8;
-                case gpu_plan::Pick::hc_mix_q4k: return kHcMixQ4K;
-                case gpu_plan::Pick::hc_mix8_q4k: return kHcMix8Q4K;
-                default: return kKernels;
-            }
-        };
-        // One column adds the norm blocks; more take llmx_hc_mix_q8c's grid, whose rule the kernel shares (gpu_shape::hc_q8_grid, hc_q8_teams).
-        const auto bgrid = [&](size_t n) {
-            if (!hc_q8_fits || n == 1) return grid(n) + (hc_q8_fits ? gpu_shape::kHcQ8NormBlocks : 0u);
-            return (unsigned)gpu_shape::hc_q8_grid((unsigned)n, grid(1) - grid(0), grid(0), (unsigned)(dim / 32), resident(hc_per_cu_[10], kHcMixQ8C), dev_.caps.compute_units);
-        };
-        // A shape the entry fits mixes every generated row under the entry rule, whatever the rows in the call, so a row's bits never depend on them.
-        const bool entry_rule = fits && q8 && entry_fits(streams, dim, low_rank, inj);
-        if (entry_rule && !generated && std::any_of(runs.runs, runs.runs + runs.n, [](const RowRun& r) { return r.extent == 1; })) {
-            mix_by_class(out, x, m, streams, dim, low_rank, eps, runs, dtype);
-            return;
-        }
-        fits = fits && generated;
-        const auto hc_wide_q8 = [&](size_t n) { return hc_pick(n).pick == gpu_plan::Pick::hc_wide_q8; };
-        if (fits && !entry_rule)
-            for (size_t left = rows; left && fits;) {
-                const size_t n = std::min(left, per_launch);
-                left -= n;
-                if (!hc_wide_q8(n)) fits = build(n) != kKernels && hc_resident(build(n), bgrid(n));
-            }
-        if (!fits) {
-            Backend::hyper_mix(out, x, m, rows, streams, dim, low_rank, eps, runs, dtype);
-            return;
-        }
-        span(*out.buffer, out.offset * sizeof(float), size_mul(rows, dim * sizeof(float)));
-        for (const CSlice& v : {x, CSlice(m.normed), CSlice(m.gates)}) span(*v.buffer, v.offset * sizeof(float), size_mul(rows, width * sizeof(float)));
-        span(*m.norm.buffer, m.norm.offset * sizeof(float), width * sizeof(float));
-        span(*m.low.buffer, m.low.offset * sizeof(float), size_mul(rows, low_rank * sizeof(float)));
-        span(*m.down.data.buffer, m.down.data.offset * sizeof(float), quant::row_bytes(m.down.type, width, low_rank));
-        span(*m.up.data.buffer, m.up.data.offset * sizeof(float), quant::row_bytes(m.up.type, low_rank, width));
-        if (inj) {
-            span(*m.inject.data.buffer, m.inject.data.offset * sizeof(float), size_mul(streams, width) * sizeof(float));
-            span(*m.inject_gates.buffer, m.inject_gates.offset * sizeof(float), size_mul(rows, streams * sizeof(float)));
-        }
-        if (entry_rule) {
-            const gpu_plan::Call ec{{(int)m.down.type, kAnyT, kAnyT}, streams, dim, low_rank, 1, hc_flags};
-            const bool held = rows == 1 && pending_ && pending_->inject && pending_->rows == 1 && pending_->dst == f32(x) && pending_->streams == streams && pending_->dim == dim &&
-                              (!pending_->take || pending_->take->members == 2);
-            const Ruled er = held ? ask(gpu_plan::Op::hyper_entry, kHcEntryPlan, ec) : Ruled{};
-            if (er.pick == gpu_plan::Pick::hc_entry) entry(out, x, m, streams, dim, low_rank, eps, runs, er);
-            else entry_rows(out, x, m, rows, streams, dim, low_rank, eps, runs, ec);
-            return;
-        }
-        // The launch's scratch: the two barrier counters first, which the allocation zeroes and every launch leaves at zero, then each stream's root, the twin's scales and the twin, for a launch's columns.
-        // The counters keep their offset whatever the shape, so a launch on scratch a wider mix used reads zeros there, never that mix's twin bytes.
-        const HcLayout hl = hc_layout(std::min(rows, per_launch), streams, width);
-        const size_t rr_at = hl.rr_at, nd_at = hl.nd_at, nq_at = hl.nq_at, need = hl.need;
-        // A K-quant row's cluster, the generic rows' (row_cluster), so a fused row keeps their bits; Q8_0's half-block rows take none.
-        const unsigned dcl = q8 ? 0 : row_cluster(*type_kernels(m.down.type)->twin, width), ucl = q8 ? 0 : row_cluster(*type_kernels(m.up.type)->twin, low_rank);
-        // The shape llmx_hc_join takes (kernels/int16_hc.h, hc_mix_fused): one row whose pending join, the inject and a pair's take, it runs before its norm with their bits.
-        // A Q8_0 column llmx_hc_mix_q8 takes joins in its stream blocks (llmx_hc_join_q8), a stream's values a thread's kHcJoinA.
-        const Kernel jk = q8 ? kHcJoinQ8 : kHcJoinQ4K;
-        const Ruled join_rule = hc_join(shape);
-        const bool joins = q8 ? join_rule.pick == gpu_plan::Pick::hc_join_q8 && hc_resident(jk, bgrid(1)) : hc_joins_q4k(shape);
-        std::optional<Pending> jp;
-        if (joins && rows == 1 && pending_ && pending_->inject && pending_->rows == 1 && pending_->dst == f32(x) && pending_->streams == streams && pending_->dim == dim && (!pending_->take || (!q8 && pending_->take->members == 2))) {
-            // The pending join leaves before the allocation, whose held fill would issue it first and leave the launch nothing to take.
-            jp = pending_;
-            pending_.reset();
-        }
-        // Generated rows' pending inject (inject_streams), which one llmx_hc_mix_q8c launch of all the rows takes into its stream blocks.
-        if (joins && hc_q8_fits && rows >= 2 && rows <= per_launch && pending_ && pending_->inject && !pending_->take && pending_->rows == rows && pending_->dst == f32(x) &&
-            pending_->streams == streams && pending_->dim == dim) {
-            jp = pending_;
-            pending_.reset();
-        }
-        if (!hc_scratch_ || hc_scratch_->size() < need) {
-            try {
-                hc_scratch_ = alloc(need, Memory::device);
-            } catch (...) {
-                if (jp) pending_ = jp;
-                throw;
-            }
-        }
-        uint8_t* sc = (uint8_t*)as_gpu<Api>(*hc_scratch_).data();
-        forget_twins();
-        // The output's twin in the launch's class, row after row, at int8.
-        StreamTwin t = stream_twin(out, rows, dim, runs);
-        if (t.major || t.level != 2) t = {};
-        for (size_t at = 0; at < rows;) {
-            const size_t n = std::min(rows - at, per_launch);
-            const HcMix a{f32(x) + at * width, f32(m.norm), bytes(m.down.data), inj ? f32(m.inject.data) : nullptr, bytes(m.up.data), f32(m.normed) + at * width,
-                          (signed char*)(sc + nq_at), (float*)(sc + nd_at), f32(m.low) + at * low_rank, inj ? f32(m.inject_gates) + at * streams : nullptr,
-                          f32(m.gates) + at * width, f32(out) + at * dim, t.q ? (signed char*)t.q + at * dim : nullptr, t.q ? t.d + at * dim / 32 : nullptr,
-                          (float*)(sc + rr_at), (unsigned*)sc, (unsigned)streams, (unsigned)dim, (unsigned)low_rank, (unsigned)n, eps, 1.0f / float(streams), dcl, ucl};
-            const Ruled mixed = hc_pick(n);
-            // A row counts where the mix launches under it; a join launches under its own.
-            if (mixed.pick == gpu_plan::Pick::hc_wide_q8 || build(n) == kHcMixQ8C || !jp) took(mixed);
-            if (mixed.pick == gpu_plan::Pick::hc_wide_q8) {
-                const unsigned ys = n >= 32 ? 8u : 3u;
-                launch(mixed, kHcWidePrep, (unsigned)(streams * n), 1, Args(HcRows{a, jp ? jp->block : nullptr, jp ? jp->gate : nullptr, jp ? jp->dst : nullptr}));
-                const unsigned inject = (unsigned)((n + ys - 1) / ys);
-                launch(mixed, kHcWideDown, inject + (unsigned)((low_rank + 3) / 4), ys, Args(a));
-                launch(mixed, kHcWideUpMix, (unsigned)(dim / 32), ys, Args(a), 1, 512);
-            } else if (build(n) == kHcMixQ8C) {
-                launch(mixed, kHcMixQ8C, bgrid(n), 1, Args(HcRows{a, jp ? jp->block : nullptr, jp ? jp->gate : nullptr, jp ? jp->dst : nullptr}));
-            } else if (jp && q8) {
-                launch(took(join_rule), kHcJoinQ8, bgrid(n), 1, Args(HcRows{a, jp->block, jp->gate, jp->dst}));
-            } else if (jp) {
-                const TakeDesc* k = jp->take ? &*jp->take : nullptr;
-                const HcJoin j{a, k ? k->own : jp->block, jp->gate, jp->dst, k ? k->peers : nullptr, k ? k->half_at : 0, k ? k->cap : 0, k ? k->timeout : 0, k ? k->tick : 0, k ? 2u : 1u, k ? (unsigned)k->rank : 0u};
-                launch(took(join_rule), jk, grid(n), 1, Args(j));
-                if (k) take_status_ = k->status;
-            } else {
-                launch(mixed, build(n), bgrid(n), 1, Args(a));
-            }
-            at += n;
-        }
-        keep(t.t, f32(out), rows * dim);
-    }
+    void hyper_mix(Slice out, CSlice x, const HyperMix& m, size_t rows, size_t streams, size_t dim, size_t low_rank, float eps, RowRuns runs, Dtype dtype) override;
     // The kernel's argument, laid out as kernels/int16_hc.h's HcMix.
     struct HcMix {
         const float* x;
@@ -2322,14 +961,7 @@ public:
         return ask(gpu_plan::Op::hyper_entry, kHcEntryPlan, hc_call(s)).pick == gpu_plan::Pick::hc_entry && entry_fits(s.streams, s.dim, s.low_rank, s.inject != MixShape::kNoInject, false);
     }
     // Whether the fused mix takes down and up rows of these types: both Q8_0, or both Q4_K in whole blocks with the up row's cluster on 16 lanes (kernels/int16_hc.h, hc_mix's lane_row).
-    bool hc_rows(uint32_t down, uint32_t up, size_t width, size_t low) const {
-        if (down != up) return false;
-        // The chain's int8 rows take the half-block order, the fused mix's, only at an even block count (matmul's form), so an odd count in either product runs the chain.
-        if (down == quant::GGML_TYPE_Q8_0) return width / 32 % 2 == 0 && low / 32 % 2 == 0;
-        if (down != quant::GGML_TYPE_Q4_K) return false;
-        const TwinKernels& tk = *type_kernels(down)->twin;
-        return width % tk.block_values == 0 && low % tk.block_values == 0 && row_cluster(tk, low) <= 16 && row_cluster(tk, width) <= 64;
-    }
+    bool hc_rows(uint32_t down, uint32_t up, size_t width, size_t low) const;
     // The workgroups of build k the device holds at once: its occupancy a compute unit, read once into `per_cu`, times the units.
     size_t resident(int& per_cu, int k) {
         if (per_cu < 0) {
@@ -2341,105 +973,20 @@ public:
     }
     // Whether a grid of the build is resident at once, which its barriers need; a grid past it is said once and runs the chain.
     // `say` counts and names a refusal, which a sum that only asks for the mix after it leaves to the mix.
-    bool hc_resident(int k, unsigned grid, bool say = true) {
-        const size_t i = k == kHcMix ? 0 : k == kHcMix8 ? 1 : k == kHcEntry ? 2 : k == kHcEntryRows ? 3 : k == kHcMixQ4K ? 4 : k == kHcMix8Q4K ? 5 : k == kHcJoinQ4K ? 6 : k == kHcMixQ8 ? 8 : k == kHcJoinQ8 ? 9 : k == kHcMixQ8C ? 10 : k == kHcEntryRow ? 11 : k == kHcStep ? 12 : 7;
-        const bool ok = size_t(grid) <= resident(hc_per_cu_[i], k);
-        if (!ok && say)
-            fell_back(Fallback::hc_resident, [&] {
-                return "the hyper-connections' " + std::to_string(grid) + " workgroups exceed the " + std::to_string(hc_per_cu_[i]) + " a compute unit times " + std::to_string(dev_.caps.compute_units) +
-                       " units resident on " + identity() + "; it runs as separate launches";
-            });
-        return ok;
-    }
+    bool hc_resident(int k, unsigned grid, bool say = true);
     // The pending inject and the mix after it as one launch (kernels/int16_hc.h, llmx_hc_entry), on a shape whose grid of streams * dim / 1280 * low / 32 blocks is resident.
     // The scratch holds the two barrier counters first, zero between launches, then the down, square and inject partials.
     static constexpr size_t kEntryGroup = 1280;   // kernels/int16_hc.h, kEntGroup
-    bool entry_fits(size_t streams, size_t dim, size_t low, bool inj, bool say = true) {
-        if (streams > 8 || dim % kEntryGroup || low % 64 || low > 512 || (inj && streams > low / 32 - 1)) return false;
-        const size_t nb = streams * (dim / 1280) * (low / 32);
-        return nb <= UINT32_MAX && (dim / 32 + nb - 1) / nb * streams * 32 <= 512 && hc_resident(kHcEntry, (unsigned)nb, say) && hc_resident(kHcEntryRows, (unsigned)nb, say) && hc_resident(kHcEntryRow, (unsigned)nb, say);
-    }
+    bool entry_fits(size_t streams, size_t dim, size_t low, bool inj, bool say = true);
     // A call of generated rows beside prompt runs, on a shape the entry fits: each stretch of one class mixes alone, the generated rows under the entry rule and the prompt runs by the chain.
-    void mix_by_class(Slice out, CSlice x, const HyperMix& m, size_t streams, size_t dim, size_t low, float eps, RowRuns runs, Dtype dtype) {
-        const size_t width = streams * dim;
-        const bool inj = m.inject.data.buffer != nullptr;
-        size_t at = 0;
-        for (size_t r = 0; r < runs.n;) {
-            const bool gen = runs.runs[r].extent == 1;
-            size_t e = r;
-            while (e < runs.n && (runs.runs[e].extent == 1) == gen) ++e;
-            std::vector<RowRun> part(runs.runs + r, runs.runs + e);
-            for (RowRun& p : part) p.end -= at;
-            const size_t n = part.back().end;
-            HyperMix s = m;
-            s.normed.offset += at * width, s.low.offset += at * low, s.gates.offset += at * width;
-            if (inj) s.inject_gates.offset += at * streams;
-            hyper_mix({out.buffer, out.offset + at * dim}, {x.buffer, x.offset + at * width}, s, n, streams, dim, low, eps, {part.data(), part.size()}, dtype);
-            at += n;
-            r = e;
-        }
-    }
+    void mix_by_class(Slice out, CSlice x, const HyperMix& m, size_t streams, size_t dim, size_t low, float eps, RowRuns runs, Dtype dtype);
     static constexpr size_t kEntryArena = 7168;   // the floats of its LDS arena, kEntArena in kernels/int16_hc.h
     // The scratch of a launch of n rows: the two barrier counters, then each row's down, square and inject partials; both builds take kEntryColumns' size, so the buffer is made once.
-    static size_t entry_need(size_t n, size_t streams, size_t dim, size_t low) {
-        const size_t ng = streams * (dim / kEntryGroup);
-        return 64 + n * (ng * low + ng + ng * streams) * sizeof(float);
-    }
-    void entry_scratch(size_t need) {
-        if (!hc_entry_scratch_ || hc_entry_scratch_->size() < need) hc_entry_scratch_ = alloc(need, Memory::device);
-    }
+    static size_t entry_need(size_t n, size_t streams, size_t dim, size_t low);
+    void entry_scratch(size_t need);
     // Rows the inject already ran on, each with the one-row entry's bits: under hyper_entry:1 llmx_hc_entry_rows takes 2 to kEntryColumns rows a launch, as many as its arena holds, and llmx_hc_entry_row one otherwise.
-    void entry_rows(Slice out, CSlice x, const HyperMix& m, size_t rows, size_t streams, size_t dim, size_t low, float eps, RowRuns runs, gpu_plan::Call ec) {
-        const bool inj = m.inject.data.buffer != nullptr;
-        const size_t width = streams * dim, nb = streams * (dim / kEntryGroup) * (low / 32);
-        entry_scratch(entry_need(kEntryColumns, streams, dim, low));
-        uint8_t* sc = (uint8_t*)as_gpu<Api>(*hc_entry_scratch_).data();
-        forget_twins();
-        StreamTwin t = stream_twin(out, rows, dim, runs);
-        if (t.major || t.level == 1) t = {};
-        const size_t per = low / 4 + low / 32 + streams * 32 * (low / 64) + streams * 32;
-        for (size_t at = 0; at < rows;) {
-            ec.cols = std::min({rows - at, kEntryColumns, kEntryArena / per});
-            const Ruled er = ec.cols > 1 ? ask(gpu_plan::Op::hyper_entry, kHcEntryPlan, ec) : Ruled{};
-            const size_t n = er.pick == gpu_plan::Pick::hc_entry_rows ? ec.cols : 1;
-            const HcEntry a{const_cast<float*>(f32(x)) + at * width, nullptr, nullptr, f32(m.norm), bytes(m.down.data), bytes(m.up.data), inj ? f32(m.inject.data) : nullptr, (float*)(sc + 64),
-                            f32(m.low) + at * low, inj ? f32(m.inject_gates) + at * streams : nullptr, f32(out) + at * dim, t.q ? (signed char*)t.q + at * dim : nullptr,
-                            t.q ? t.d + at * dim / 32 : nullptr, (unsigned*)sc, nullptr, 0, 0, 0, 0, (unsigned)streams, (unsigned)dim, (unsigned)low, 1u, 0u, (unsigned)n, eps,
-                            1.0f / float(streams)};
-            if (n > 1) launch(took(er), kHcEntryRows, (unsigned)nb, 1, Args(a));
-            else launch(kHcEntryRow, (unsigned)nb, 1, Args(a));
-            at += n;
-        }
-        keep(t.t, f32(out), rows * dim);
-    }
-    void entry(Slice out, CSlice x, const HyperMix& m, size_t streams, size_t dim, size_t low, float eps, RowRuns runs, const Ruled& rule) {
-        const bool inj = m.inject.data.buffer != nullptr;
-        const size_t nb = streams * (dim / kEntryGroup) * (low / 32), need = entry_need(kEntryColumns, streams, dim, low);
-        // The pending join leaves before the allocation, whose held fill would issue it first and leave the launch nothing to take.
-        const Pending p = *pending_;
-        pending_.reset();
-        if (!hc_entry_scratch_ || hc_entry_scratch_->size() < need) {
-            try {
-                entry_scratch(need);
-            } catch (...) {
-                pending_ = p;
-                throw;
-            }
-        }
-        uint8_t* sc = (uint8_t*)as_gpu<Api>(*hc_entry_scratch_).data();
-        forget_twins();
-        StreamTwin t = stream_twin(out, 1, dim, runs);
-        if (t.major || t.level == 1) t = {};
-        // With a pending take, the block is this member's own partial and the kernel adds its peer's from the staging half the push filled.
-        const TakeDesc* k = p.take ? &*p.take : nullptr;
-        const HcEntry a{p.dst, k ? k->own : p.block, p.gate, f32(m.norm), bytes(m.down.data), bytes(m.up.data), inj ? f32(m.inject.data) : nullptr, (float*)(sc + 64), f32(m.low),
-                        inj ? f32(m.inject_gates) : nullptr, f32(out), t.q ? (signed char*)t.q : nullptr, t.q ? t.d : nullptr, (unsigned*)sc, k ? k->peers : nullptr,
-                        k ? k->half_at : 0, k ? k->cap : 0, k ? k->timeout : 0, k ? k->tick : 0, (unsigned)streams, (unsigned)dim, (unsigned)low, k ? 2u : 1u, k ? (unsigned)k->rank : 0u,
-                        1u, eps, 1.0f / float(streams)};
-        launch(took(rule), kHcEntry, (unsigned)nb, 1, Args(a));
-        if (k) take_status_ = k->status;
-        keep(t.t, f32(out), dim);
-    }
+    void entry_rows(Slice out, CSlice x, const HyperMix& m, size_t rows, size_t streams, size_t dim, size_t low, float eps, RowRuns runs, gpu_plan::Call ec);
+    void entry(Slice out, CSlice x, const HyperMix& m, size_t streams, size_t dim, size_t low, float eps, RowRuns runs, const Ruled& rule);
     // The kernel's argument, laid out as kernels/int16_hc.h's HcEntry.
     struct HcEntry {
         float* x;
@@ -2508,15 +1055,7 @@ public:
         if (p.inject) launch_inject(p.dst, p.block, p.gate, p.rows, p.streams, p.dim);
     }
     // One stream injection launch: multi-row 16-byte aligned prompts take llmx_inject_streams_four via stream_inject:0, one-row decode keeps llmx_inject_streams.
-    void launch_inject(float* d, const float* b, const float* g, size_t rows, size_t streams, size_t dim) {
-        const bool aligned = ((uintptr_t)d | (uintptr_t)b) % 16 == 0;
-        const Ruled r = plan(gpu_plan::Op::stream_inject, kStreamInjectRows, {{kAnyT, kAnyT, kAnyT}, rows, dim, streams, 1, aligned ? gpu_plan::kFills : 0u});
-        const Args args(d, b, g, (unsigned)streams, (unsigned)dim);
-        if (r.pick == gpu_plan::Pick::stream_inject_four)
-            launch(r, kInjectStreamsFour, (unsigned)((dim / 4 + kThreads - 1) / kThreads), (unsigned)rows, args);
-        else
-            launch(r, kInjectStreams, (unsigned)(rows * streams * ((dim + kThreads - 1) / kThreads)), 1, args);
-    }
+    void launch_inject(float* d, const float* b, const float* g, size_t rows, size_t streams, size_t dim);
     // The collective's take, held as the pending join after every member's push went to its stream.
     void pend_take(const TakeDesc& k) {
         materialize();
@@ -2553,122 +1092,19 @@ public:
     }
     // The row that takes a step of `rows` rows whose mixes are a product of an F32 matrix of hc * dim by nout.
     Ruled step_rule(size_t hc, size_t dim, size_t nout, size_t rows) const { return ask(gpu_plan::Op::hyper_step, kHcStepRows, {{kF32T, kAnyT, kAnyT}, hc, dim, nout, rows}); }
-    bool hold_expand(const Args& args, unsigned blocks, float* x, const float* f, const float* post, const float* comb, size_t rows, size_t hc, size_t dim) {
-        if (!step_rule(hc, dim, (hc + 2) * hc, rows).id || !hc_resident(kHcStep, gpu_shape::kHcStepBlocks)) return false;
-        materialize();
-        raise_failed();
-        hc_part();
-        forget_twins();
-        step_ = HyperStep{args, blocks, x, f, post, comb};
-        opened_ = true;
-        return true;
-    }
+    bool hold_expand(const Args& args, unsigned blocks, float* x, const float* f, const float* post, const float* comb, size_t rows, size_t hc, size_t dim);
     // A one-row F32 product of exactly the held expansion's streams joins it.
-    bool hold_mixes(const WeightView& weight, const uint8_t* w, const float* x, float* y, size_t nin, size_t nout, const Args& args, Kernel k, unsigned blocks) {
-        if (!step_ || step_->fn || weight.type != quant::GGML_TYPE_F32 || x != step_->x || nin != size_t(gpu_shape::kHcStepStreams) * gpu_shape::kHcStepDim || nout != gpu_shape::kHcStepMixes) return false;
-        forget_written(y, nout);
-        step_->fn = w, step_->mixes = y, step_->product = args, step_->exact = k, step_->outs = blocks;
-        return true;
-    }
+    bool hold_mixes(const WeightView& weight, const uint8_t* w, const float* x, float* y, size_t nin, size_t nout, const Args& args, Kernel k, unsigned blocks);
     // llmx_hc_step's chains and, after them, its grid's words, zero between launches; a fresh buffer is no kept twin's input.
-    float* hc_part() {
-        if (!hc_part_) {
-            const auto kept = kept_;
-            const auto mg = moe_group_;
-            const size_t chains = gpu_shape::kHcStepPart * sizeof(float), words = gpu_shape::kHcStepWords * sizeof(unsigned);
-            hc_part_ = alloc(chains + words, Memory::device);
-            hold_fill((uint8_t*)as_gpu<Api>(*hc_part_).data() + chains, words);
-            kept_ = kept;
-            moe_group_ = mg;
-        }
-        return (float*)as_gpu<Api>(*hc_part_).data();
-    }
+    float* hc_part();
     BufferPtr hc_scratch_, hc_entry_scratch_, hc_part_, topk_work_;
     int hc_per_cu_[13] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
     bool flush_held_ = false;   // the operation just held is a whole sum, flushed by hold at once
     int conv_sum_per_cu_ = -1, conv_mix_per_cu_ = -1, select_coop_per_cu_ = -1;
-    void inject_streams(Slice dst, CSlice block, CSlice gate, size_t rows, size_t streams, size_t dim) override {
-        const size_t n = op_checks::inject_streams(refusals(), dst, block, gate, rows, streams, dim);
-        if (!n) return;
-        const size_t gn = rows * streams;
-        const size_t chunks = (dim + kThreads - 1) / kThreads;
-        if (gn > INT32_MAX / chunks || dim > UINT32_MAX) throw std::runtime_error(Api::prefix + "a stream injection past the launch's grid");
-        float* d = f32(dst);
-        const float* b = f32(block);
-        const float* g = f32(gate);
-        unsigned st = (unsigned)streams, dm = (unsigned)dim;
-        // The inject of one row, or of the rows and streams llmx_hc_mix_q8c takes, waits for the mix after it, which may run it in its launch (hyper_mix); any other operation issues it first.
-        // The call alone decides, so the first inject takes the path of every later one.
-        if ((rows == 1 ? streams <= 8 : rows <= gpu_shape::kHcQ8Rows && streams == 4) && !as_gpu<Api>(*dst.buffer).host_ptr() && !as_gpu<Api>(*block.buffer).host_ptr() && !as_gpu<Api>(*gate.buffer).host_ptr()) {
-            // The take of the sum this inject reads joins it, so the mix after may take both.
-            std::optional<TakeDesc> take;
-            if (pending_ && pending_->take && !pending_->take->whole && !pending_->inject && pending_->take->out == b && pending_->take->n == dm) {
-                take = pending_->take;
-                pending_.reset();
-            }
-            materialize();
-            forget_twins();
-            pending_ = Pending{take, true, d, b, g, st, dm, (unsigned)rows};
-            opened_ = true;
-            return;
-        }
-        launch_inject(d, b, g, rows, streams, dim);
-    }
-    void signed_sqrt_gate(Slice dst, CSlice key, CSlice query, CSlice value, size_t rows, size_t groups, size_t dim, RowRuns runs, ZeroSign zero) override {
-        if (!op_checks::signed_sqrt_gate(refusals(), dst, key, query, value, rows, groups, dim, runs)) return;
-        const size_t blocks = rows * groups;
-        if (blocks > INT32_MAX || dim > UINT32_MAX) throw std::runtime_error(Api::prefix + "a signed square-root gate past the launch's grid");
-        float* d = f32(dst);
-        const float* k = f32(key);
-        const float* q = f32(query);
-        const float* v = f32(value);
-        unsigned g = (unsigned)groups, dm = (unsigned)dim;
-        float scale = 1.0f / std::sqrt(float(dim));
-        unsigned kept = zero == ZeroSign::kept ? 1u : 0u;
-        const Args args(d, k, q, v, g, dm, scale, kept);
-        launch(kSignedSqrtGate, (unsigned)blocks, 1, args);
-    }
+    void inject_streams(Slice dst, CSlice block, CSlice gate, size_t rows, size_t streams, size_t dim) override;
+    void signed_sqrt_gate(Slice dst, CSlice key, CSlice query, CSlice value, size_t rows, size_t groups, size_t dim, RowRuns runs, ZeroSign zero) override;
     // The depthwise conv's tail, SiLU and given-residual subset: a thread a channel of a chunk of a view, chunks at least the history long so only a view's first chunk reads or leaves its carried rows (kernels/f32.gpu).
-    void conv_one(Slice out, CSlice x, const DepthwiseConv& a, size_t layer, const StateView* views, size_t n_views) override {
-        if (a.history == ConvHistory::ring) {
-            const ConvRows one{out, x, a};
-            conv_ring(&one, 1, layer, views, n_views, false);
-            return;
-        }
-        if (!op_checks::tail_conv(refusals(), out, x, a)) lacks(Op::depthwise_conv_ring);
-        const CSlice residual = a.residual, w = a.w;
-        const size_t channels = a.channels, taps = a.taps, dilation = a.dilation;
-        const size_t rows = check_state_views(views, n_views, layer);
-        if (!rows) return;
-        std::vector<unsigned> tab = state_table(views, n_views);
-        const StateStorage& ss = *views[0].storage;
-        const size_t history = size_mul(taps - 1, dilation), n = size_mul(rows, channels), wn = size_mul(channels, taps);
-        const size_t prefix = ss.shape().slot_floats(), slot = ss.slot_floats(layer);
-        if (slot < size_add(prefix, size_mul(history, channels))) throw std::runtime_error(Api::prefix + "recurrent slot lacks dilated conv history");
-        for (const CSlice& v : {CSlice(out), x, residual}) span(*v.buffer, v.offset * sizeof(float), size_mul(n, sizeof(float)));
-        span(*w.buffer, w.offset * sizeof(float), size_mul(wn, sizeof(float)));
-        if ((overlaps(out, n, residual, n) && !(out.buffer == residual.buffer && out.offset == residual.offset)) || overlaps(out, n, x, n) || overlaps(out, n, w, wn))
-            throw std::runtime_error(Api::prefix + "dilated conv output may only alias the residual exactly");
-        const CSlice state{&ss.layer(layer), 0};
-        const size_t sn = ss.layer(layer).size() / sizeof(float);
-        if (overlaps(out, n, state, sn) || overlaps(x, n, state, sn) || overlaps(residual, n, state, sn) || overlaps(w, wn, state, sn))
-            throw std::runtime_error(Api::prefix + "dilated conv operand overlaps recurrent state storage");
-        const size_t chunk = std::max(kConvChunk, history);
-        size_t chunks = 0;
-        for (size_t i = 0; i < n_views; ++i)
-            for (size_t b0 = 0; b0 < views[i].nq; b0 += chunk, ++chunks) tab.insert(tab.end(), {(unsigned)i, (unsigned)b0});
-        if (chunks > 65535 || channels > UINT32_MAX || taps > UINT32_MAX || history > UINT32_MAX) throw std::runtime_error(Api::prefix + "a dilated conv past the launch's grid");
-        float* o = f32(out);
-        const float* xp = f32(x);
-        const float* rp = f32(residual);
-        const float* wp = f32(w);
-        float* st = f32(Slice{&ss.layer(layer), 0});
-        const unsigned* tp = (const unsigned*)pass_arg(tab.data(), tab.size() * sizeof(unsigned));
-        unsigned cc = (unsigned)channels, tt = (unsigned)taps, dl = (unsigned)dilation, hs = (unsigned)history, ch = (unsigned)chunk;
-        unsigned long long sl = slot, pf = prefix;
-        const Args args(o, xp, rp, wp, st, tp, cc, tt, dl, hs, sl, pf, ch);
-        launch(kDilatedConvSiluAdd, (unsigned)((channels + kThreads - 1) / kThreads), (unsigned)chunks, args);
-    }
+    void conv_one(Slice out, CSlice x, const DepthwiseConv& a, size_t layer, const StateView* views, size_t n_views) override;
     // The host's copy of llmx_conv_ring's argument (kernels/f32_conv_ring.h, ConvArgs), field for field.
     static constexpr size_t kConvItems = 2;
     static constexpr size_t kConvRaw = (256 + 3) * 16;   // as kernels/f32.gpu
@@ -2707,101 +1143,12 @@ public:
                   "ConvArgs is the kernel's layout");
     // Ring items that touch none of each other's writes, up to kConvItems, share one launch; any other list runs as the single calls in order.
     // A launch of one row a view takes its items' post steps and their KV writes where the heads allow (docs/src/backends-gpu.md, ring convolution items).
-    ConvDone depthwise_conv_items(const ConvRows* items, size_t n, size_t layer, const StateView* views, size_t n_views, const ConvKv* kv) override {
-        const size_t rows = check_state_views(views, n_views, layer);
-        if (!rows || !n) return ConvDone::none;
-        if (conv_in_store(items, n, rows, layer, views, n_views)) return ConvDone::posts;
-        const auto out_n = [&](const DepthwiseConv& a) { return size_add(size_mul(rows - 1, a.out_stride ? a.out_stride : a.channels), a.channels); };
-        // Whether p's output and ring meet nothing q reads or writes.
-        const auto apart = [&](const ConvRows& p, const ConvRows& q) {
-            const DepthwiseConv &a = p.conv, &b = q.conv;
-            const size_t on = out_n(a), xn = size_mul(rows, b.channels);
-            const size_t dn = b.dyn.buffer ? size_add(size_mul(rows - 1, b.dyn_stride), size_mul(b.dyn_heads, b.taps)) : 0;
-            return !overlaps(p.out, on, q.out, out_n(b)) && !overlaps(p.out, on, q.x, xn) && !overlaps(p.out, on, b.w, size_mul(b.channels, b.taps)) &&
-                   !(b.residual.buffer && overlaps(p.out, on, b.residual, xn)) && !(dn && overlaps(p.out, on, b.dyn, dn)) &&
-                   (size_add(a.ring_offset, size_mul(a.ring_rows, a.channels)) <= b.ring_offset || size_add(b.ring_offset, size_mul(b.ring_rows, b.channels)) <= a.ring_offset);
-        };
-        bool shared = n <= kConvItems;
-        for (size_t i = 0; shared && i < n; ++i) {
-            shared = items[i].conv.history == ConvHistory::ring;
-            for (size_t j = 0; shared && j < i; ++j) shared = apart(items[i], items[j]) && apart(items[j], items[i]);
-        }
-        bool posts = shared && rows == n_views;
-        for (size_t i = 0; posts && i < n; ++i) {
-            const DepthwiseConv& a = items[i].conv;
-            const size_t D = a.post_heads ? a.channels / a.post_heads : 0;
-            posts = a.post == ConvPost::none || (D && a.channels % a.post_heads == 0 && !(D & (D - 1)) && D % dev_.caps.subgroup_size == 0 && D <= kThreads && !a.accumulate &&
-                                                 (a.post == ConvPost::l2_clip || (a.post_w.buffer && (!a.out_stride || a.out_stride == a.channels))));
-        }
-        bool stores = posts && kv && kv->n_views == n_views && kv->views;
-        for (size_t v = 0; stores && v < n_views; ++v) stores = views[v].nq == 1 && kv->views[v].nq == 1;
-        if (stores) {
-            GpuKVStorage<Api>& s = storage(kv->views[0]);
-            const size_t heads = s.heads(kv->layer), dim = s.dim(kv->layer);
-            for (size_t i : {kv->k, kv->v}) {
-                const DepthwiseConv& a = items[i].conv;
-                stores = stores && a.post != ConvPost::none && a.post_heads == heads && a.channels == heads * dim && (!a.out_stride || a.out_stride == a.channels);
-            }
-        }
-        if (shared) {
-            conv_ring(items, n, layer, views, n_views, posts, stores ? kv : nullptr);
-            return !posts ? ConvDone::none : stores ? ConvDone::posts_kv : ConvDone::posts;
-        }
-        for (size_t i = 0; i < n; ++i) conv_one(items[i].out, items[i].x, items[i].conv, layer, views, n_views);
-        return ConvDone::none;
-    }
+    ConvDone depthwise_conv_items(const ConvRows* items, size_t n, size_t layer, const StateView* views, size_t n_views, const ConvKv* kv) override;
     // One ring convolution of a row with no product or post step and the mix after it, in one launch where every mix item takes llmx_query_mix4 (conv_ring); otherwise the two calls.
-    bool depthwise_conv_mix(const ConvRows* items, size_t n, size_t layer, const StateView* views, size_t n_views, const RowMix& then) override {
-        const size_t rows = check_state_views(views, n_views, layer);
-        const DepthwiseConv& c = items[0].conv;
-        if (n != 1 || rows != 1 || n_views != 1 || items[0].from.weight.data.buffer || items[0].from.step || c.history != ConvHistory::ring || c.post != ConvPost::none ||
-            then.dim > kQueryMixHeld || then.mix.norm[0].buffer || (then.before && then.before->norm[0].buffer))
-            return false;
-        std::pair<const void*, size_t> written[kQueryMixItems] = {};
-        size_t queries = 0;
-        const QueryMixArgs m = then.before ? query_mix_args({*then.before, then.mix}, rows, then.dim, then.stride, then.eps, written, queries)
-                                           : query_mix_args({then.mix}, rows, then.dim, then.stride, then.eps, written, queries);
-        for (unsigned i = 0; i < m.count; ++i)
-            if (m.item[i].n > kQueryMixFew) return false;
-        if (conv_ring(items, 1, layer, views, n_views, true, nullptr, &m)) return true;
-        if (then.before) query_mix({*then.before, then.mix}, rows, then.dim, then.stride, then.eps, {});
-        else query_mix({then.mix}, rows, then.dim, then.stride, then.eps, {});
-        return true;
-    }
+    bool depthwise_conv_mix(const ConvRows* items, size_t n, size_t layer, const StateView* views, size_t n_views, const RowMix& then) override;
     // A one-row ring convolution with its input as residual and no other step, over one view that keeps its slot, runs in its product's store where that product takes a one-column Q8_0 row kernel.
     // Otherwise the list's products run as their own calls and the convolutions after them, as llmx_conv_ring computes them (kernels/int16.gpu, ConvCols); false then.
-    bool conv_in_store(const ConvRows* items, size_t n, size_t rows, size_t layer, const StateView* views, size_t n_views) {
-        const ConvProduct& p = items[0].from;
-        const DepthwiseConv& a = items[0].conv;
-        const StateStorage& ss = *views[0].storage;
-        const std::vector<unsigned> tab = state_table(views, n_views);
-        const bool fits = n == 1 && (p.weight.data.buffer || p.step) && rows == 1 && n_views == 1 && tab[2] == 1 && tab[4] == tab[5] && a.history == ConvHistory::ring && a.dilation == 1 &&
-                          a.taps && a.taps <= 4 && a.ring_rows >= a.taps - 1 && a.ring_rows <= UINT32_MAX && a.channels && a.channels <= UINT32_MAX && !a.dyn.buffer &&
-                          a.act == ConvAct::none && a.residual_from == ConvResidual::input && a.post == ConvPost::none && a.divisor > 0.0f && std::isfinite(a.divisor) &&
-                          items[0].x.buffer == p.y.buffer && items[0].x.offset == p.y.offset &&
-                          (p.step ? !overlaps(items[0].out, a.channels, p.h, p.nin) && !overlaps(items[0].out, a.channels, p.step->act, size_mul(p.step->k, p.step->gate.rows))
-                                  : !overlaps(items[0].out, a.channels, p.x, p.nin)) &&
-                          ss.slot_floats(layer) >= size_add(a.ring_offset, size_mul(a.ring_rows, a.channels));
-        if (!fits) {
-            conv_products(items, n, rows);
-            return false;
-        }
-        floats(a.w, size_mul(a.channels, a.taps));
-        const ConvStore m{f32(a.w), f32(Slice{&ss.layer(layer), 0}) + size_t(tab[5]) * ss.slot_floats(layer) + a.ring_offset, f32(items[0].out) + size_t(tab[1]) * (a.out_stride ? a.out_stride : a.channels),
-                          (unsigned)a.channels, (unsigned)a.taps, (unsigned)a.ring_rows, tab[3], a.divisor, a.accumulate ? 1 : 0};
-        conv_stored_ = false;
-        if (p.step) {
-            // Only the step's routed down with its combine takes it (walk_combine), never a product before it.
-            combine_store_ = &m;
-            moe_step(*p.step, p.h, p.y, p.nin, rows, p.runs, p.dtype);
-            combine_store_ = nullptr;
-        } else {
-            conv_store_ = &m;
-            matmul(p.weight, p.x, p.y, p.nin, a.channels, rows, p.runs, p.dtype);
-            conv_store_ = nullptr;
-        }
-        return conv_stored_;
-    }
+    bool conv_in_store(const ConvRows* items, size_t n, size_t rows, size_t layer, const StateView* views, size_t n_views);
     // The host's copy of llmx_conv_ring_sum's sum (kernels/f32_conv_ring.h, ConvSum).
     struct ConvSum {
         const void* p;
@@ -2811,141 +1158,9 @@ public:
     static_assert(sizeof(ConvSum) == 56 && offsetof(ConvSum, members) == 48, "ConvSum is the kernel's layout");
     // depthwise_conv over a ring, a block cw channels of an item (16 to kThreads by the longest view) and its lanes the view's rows (kernels/f32_conv_ring.h, llmx_conv_ring).
     // With `mix`, the query mix after it runs in the launch where its blocks fit the convolution's resident grid of kThreads-channel blocks (llmx_conv_ring_mix4); true then.
-    bool conv_ring(const ConvRows* items, size_t n_items, size_t layer, const StateView* views, size_t n_views, bool posts, const ConvKv* kv = nullptr, const QueryMixArgs* mix = nullptr) {
-        const size_t rows = check_state_views(views, n_views, layer);
-        if (!rows) return false;
-        if (n_views > 65535) throw std::runtime_error(Api::prefix + "a ring convolution past the launch's grid");
-        const StateStorage& ss = *views[0].storage;
-        const size_t slot = ss.slot_floats(layer);
-        ConvArgs args{};
-        size_t blocks = 0;
-        for (size_t i = 0; i < n_items; ++i) {
-            args.item[i] = ring_item(items[i], rows, ss, layer);
-            const DepthwiseConv& a = items[i].conv;
-            if (posts && a.post != ConvPost::none) {
-                if (a.post == ConvPost::rms_norm) floats(a.post_w, a.channels);
-                args.item[i].post_w = a.post == ConvPost::rms_norm ? f32(a.post_w) : nullptr;
-                args.item[i].post = a.post == ConvPost::l2_clip ? 1u : 2u;
-                args.item[i].post_dim = (unsigned)(a.channels / a.post_heads);
-                args.item[i].post_limit = a.post_limit;
-            }
-        }
-        if (kv) {
-            const KvTargets t = kv_targets(kv->layer, kv->views, kv->n_views);
-            t.s->validate_auxiliary(kv->layer, CSlice{}, t.rows);
-            args.kc = t.kc, args.vc = t.vc, args.kv_blocks = t.blocks, args.bt = (unsigned)kBlockTokens, args.kv_views = (unsigned)t.rows;
-            args.item[kv->k].kv_side = 1, args.item[kv->k].kv_half = t.k_half;
-            args.item[kv->v].kv_side = 2, args.item[kv->v].kv_half = t.v_half;
-        }
-        // The rows of a view take lanes up to 16, the next power of two of the longest view, so a one-row call, which alone takes a post step, keeps a thread a channel.
-        size_t longest = 0, lanes = 1;
-        for (size_t v = 0; v < n_views; ++v) longest = std::max(longest, views[v].nq);
-        while (!posts && lanes < 16 && lanes < longest) lanes *= 2;
-        static_assert(kConvRaw / (kThreads / 2) > 6, "the widest staged block, kThreads / 2 channels, stages more rows than its three lags");
-        args.cw = (unsigned)(kThreads / lanes);
-        for (size_t i = 0; i < n_items; ++i) blocks += args.item[i].blocks = (args.item[i].C + args.cw - 1) / args.cw;
-        // A pending whole sum of the one item's input, which the blocks push and take before they read it (kernels/f32_conv_ring.h, llmx_conv_ring_sum) under conv_ring:0 where the grid is resident.
-        // A collective joined for ring convolutions holds such sums whole only where that row is live on every member (GpuCollective::sum_in_place), so under --kernels generic the sum is its own launch before llmx_conv_ring.
-        const size_t C = args.item[0].C;
-        const gpu_plan::Call whole{{kAnyT, kAnyT, kAnyT}, longest, C, 0, n_views, gpu_plan::kWholeSum};
-        std::optional<TakeDesc> sum;
-        Ruled sum_rule{};
-        if (pending_ && pending_->take && pending_->take->whole && !pending_->inject && n_items == 1) {
-            const TakeDesc& k = *pending_->take;
-            size_t covered = 0;
-            for (size_t v = 0; v < n_views; ++v) covered += views[v].nq;
-            const Ruled r = ask(gpu_plan::Op::conv_ring, kConvRingPlan, whole);
-            if (r.pick == gpu_plan::Pick::ring_sum && k.out == args.item[0].x && k.own == k.out && k.n == size_mul(rows, C) && covered == rows && C % 4 == 0 && args.cw % 4 == 0 && ((uintptr_t)k.out & 15) == 0) {
-                const size_t held = resident(conv_sum_per_cu_, kConvRingSum);
-                if (size_mul(blocks, n_views) <= held) {
-                    sum = k, sum_rule = r;
-                    pending_.reset();
-                } else {
-                    fell_back(Fallback::conv_resident, [&] {
-                        return "a ring convolution's " + std::to_string(size_mul(blocks, n_views)) + " workgroups exceed the " + std::to_string(held) + " resident on " + identity() + "; its whole sum runs as its own launch";
-                    });
-                }
-            }
-        }
-        // The mix after a one-row convolution in its launch under conv_ring:1, which takes the sum too where conv_ring:0 took it.
-        const unsigned queries = mix ? mix->item[0].nq + (mix->count > 1 ? mix->item[1].nq : 0) : 0;
-        const Ruled mix_rule = mix && n_items == 1 && n_views == 1 && args.cw == kThreads && C % kThreads == 0
-                                   ? ask(gpu_plan::Op::conv_ring, kConvRingPlan, {{kAnyT, kAnyT, kAnyT}, longest, C, queries, n_views, sum ? gpu_plan::kWholeSum : 0u})
-                                   : Ruled{};
-        const bool mixes = mix_rule.pick == gpu_plan::Pick::ring_mix && queries <= blocks && blocks <= resident(conv_mix_per_cu_, kConvRingMix4);
-        // A taken sum whose launch throws is pending again, so it is not lost to a peer that waits for it.
-        try {
-            const std::vector<unsigned> tab = state_table(views, n_views);
-            args.st = f32(Slice{&ss.layer(layer), 0});
-            args.tab = (const unsigned*)pass_arg(tab.data(), tab.size() * sizeof(unsigned));
-            args.slot = slot;
-            args.n = (unsigned)n_items;
-            if (sum) {
-                const ConvSum cs{sum->peers, sum->n, sum->cap, sum->half_at, sum->timeout, sum->tick, sum->members, sum->rank};
-                take_status_ = sum->status;
-                if (mixes) launch(took(mix_rule), kConvRingMix4, u32(blocks), 1, Args(args, cs, *mix, conv_mix_bar()));
-                else launch(took(sum_rule), kConvRingSum, u32(blocks), (unsigned)n_views, Args(args, cs));
-                sum.reset();
-                // A convolution whose sum the collective held stays held, and the group's flush issues the members together (GpuCollective::summed); any other goes to its stream as it is recorded, as the sum it replaces did.
-                if (whole_due()) flush();
-                return mixes;
-            }
-        } catch (...) {
-            if (sum) pending_ = Pending{sum, false, nullptr, nullptr, nullptr, 0, 0};
-            throw;
-        }
-        if (mixes) {
-            launch(took(mix_rule), kConvRingMix4, u32(blocks), 1, Args(args, ConvSum{}, *mix, conv_mix_bar()));
-            return true;
-        }
-        // A view of kConvPartsFrom rows or more whose items write no input of their own runs in parts of kConvPart rows under conv_ring:2, a thread a channel (llmx_conv_ring_parts).
-        bool own_input = false;
-        for (size_t i = 0; i < n_items; ++i) own_input = own_input || args.item[i].o == args.item[i].x;
-        const Ruled parts = !posts && !kv && !own_input ? ask(gpu_plan::Op::conv_ring, kConvRingPlan, {{kAnyT, kAnyT, kAnyT}, longest, C, 0, n_views}) : Ruled{};
-        if (parts.pick == gpu_plan::Pick::ring_parts) {
-            args.parts = 1, args.cw = (unsigned)kThreads, blocks = 0;
-            for (size_t i = 0; i < n_items; ++i) blocks += args.item[i].blocks = (args.item[i].C + kThreads - 1) / kThreads;
-            launch(took(parts), kConvRingParts, u32(blocks), (unsigned)n_views, Args(args), u32((longest + kConvPart - 1) / kConvPart));
-            return false;
-        }
-        launch(kConvRing, u32(blocks), (unsigned)n_views, Args(args));
-        return false;
-    }
+    bool conv_ring(const ConvRows* items, size_t n_items, size_t layer, const StateView* views, size_t n_views, bool posts, const ConvKv* kv = nullptr, const QueryMixArgs* mix = nullptr);
     // One ring convolution's checks and its launch item.
-    ConvItem ring_item(const ConvRows& item, size_t rows, const StateStorage& ss, size_t layer) {
-        const Slice out = item.out;
-        const CSlice x = item.x;
-        const DepthwiseConv& a = item.conv;
-        if (a.dilation != 1 || !a.taps || a.taps > 4) throw std::runtime_error(Api::prefix + "a ring convolution takes dilation 1 and one to four taps");
-        const size_t C = a.channels, T = a.taps, R = a.ring_rows;
-        const bool dynamic = a.dyn.buffer != nullptr, given = a.residual_from == ConvResidual::given;
-        if (!C || C > UINT32_MAX || !(a.divisor > 0.0f) || !std::isfinite(a.divisor) || given != (a.residual.buffer != nullptr) ||
-            (dynamic && (!a.dyn_heads || C % a.dyn_heads || a.dyn_stride < size_mul(a.dyn_heads, T))))
-            throw std::runtime_error(Api::prefix + "invalid depthwise convolution dimensions");
-        if (!R || R < T - 1 || R > UINT32_MAX) throw std::runtime_error(Api::prefix + "depthwise convolution ring shorter than its history");
-        const size_t n = size_mul(rows, C), wn = size_mul(C, T), slot = ss.slot_floats(layer);
-        const size_t dn = dynamic ? size_add(size_mul(rows - 1, a.dyn_stride), size_mul(a.dyn_heads, T)) : 0;
-        if (slot < size_add(a.ring_offset, size_mul(R, C))) throw std::runtime_error(Api::prefix + "depthwise convolution history outside the state slot");
-        const size_t os = a.out_stride ? a.out_stride : C, on = size_add(size_mul(rows - 1, os), C);
-        const bool strided = os != C || a.accumulate;
-        if (os < C) throw std::runtime_error(Api::prefix + "depthwise convolution output rows overlap");
-        floats(out, on);
-        floats(x, n);
-        floats(a.w, wn);
-        if (given) floats(a.residual, n);
-        if (dynamic) floats(a.dyn, dn);
-        const auto exact = [](CSlice p, CSlice q) { return p.buffer == q.buffer && p.offset == q.offset; };
-        if ((overlaps(out, on, x, n) && (strided || !exact(out, x))) || (given && overlaps(out, on, a.residual, n) && (strided || !exact(out, a.residual))))
-            throw std::runtime_error(Api::prefix + "depthwise convolution output must be disjoint or exactly its input or residual");
-        if (overlaps(out, on, a.w, wn) || (dynamic && overlaps(out, on, a.dyn, dn))) throw std::runtime_error(Api::prefix + "depthwise convolution output overlaps its taps");
-        const CSlice state{&ss.layer(layer), 0};
-        const size_t sn = ss.layer(layer).size() / sizeof(float);
-        if (overlaps(out, on, state, sn) || overlaps(x, n, state, sn) || overlaps(a.w, wn, state, sn) || (given && overlaps(a.residual, n, state, sn)) || (dynamic && overlaps(a.dyn, dn, state, sn)))
-            throw std::runtime_error(Api::prefix + "depthwise convolution operands overlap the state layer");
-        return {f32(out), f32(x), f32(a.w), dynamic ? f32(a.dyn) : nullptr, given ? f32(a.residual) : nullptr, a.ring_offset, a.dyn_stride, os, (unsigned)C, (unsigned)T, (unsigned)R,
-                dynamic ? (unsigned)(C / a.dyn_heads) : 1u, u32((C + kThreads - 1) / kThreads), a.act == ConvAct::silu, a.residual_from == ConvResidual::input ? 1 : given ? 2 : 0,
-                a.accumulate, a.divisor, 0};
-    }
+    ConvItem ring_item(const ConvRows& item, size_t rows, const StateStorage& ss, size_t layer);
     // The host's copy of attention_rel_sink's key operands (kernels/f32_attention_rel.h, RelKeys), field for field.
     struct RelKeys {
         const float* kn;
@@ -2969,1094 +1184,93 @@ public:
     static constexpr size_t kRelTileValues = 16;   // kernels/f32.gpu, the most relative values a row the tile stages
     static constexpr size_t kRelScratchBytes = size_t(16) << 20;   // the most scratch one launch of the row kernel's key parts takes
     // The rows a launch of the row kernel takes at `parts` key parts a row: all of them in one part, else as many as kRelScratchBytes and the block counters hold.
-    static size_t rel_slice_rows(size_t heads, size_t parts, size_t D) {
-        if (parts <= 1) return SIZE_MAX;
-        return std::max<size_t>(1, std::min(kDeltaCounters / heads, kRelScratchBytes / attention_parts_bytes(1, heads, parts, D)));
-    }
+    static size_t rel_slice_rows(size_t heads, size_t parts, size_t D);
     // A block a (row, query head) for the scores and values, then a launch storing the new [k|v] rows (kernels/f32_rel_sink.h, llmx_attention_rel_sink and llmx_rel_sink_store).
     // Without tile rows the row kernel also gates its output and writes the gated output's twin, and stores the new rows itself where no block reads a slot it writes.
     void attention_rel_sink(Slice out, Slice q, CSlice k_new, CSlice v_new, Slice rel, CSlice table, CSlice sink, size_t heads, size_t kv_heads, size_t D, size_t R,
                             size_t extent, size_t window, float scale, size_t layer, const StateView* rings, const KVView* pool, size_t n_views, size_t ring_offset,
-                            size_t ring_rows, RowRuns runs = {}, const OutputGate& gate = {}, const RelClip& clip = {}) override {
-        if (!heads || !kv_heads || heads % kv_heads || !D || !R || !extent || !std::isfinite(scale) || bool(rings) == bool(pool) ||
-            (rings && (!ring_rows || (window && ring_rows + 1 < window) || !window)))
-            throw std::runtime_error(Api::prefix + "invalid relative attention dimensions");
-        if (D > kThreads || kThreads % D || R > 32 || heads > 65535 || extent > UINT32_MAX || window > UINT32_MAX || ring_rows > UINT32_MAX)
-            throw std::runtime_error(Api::prefix + "relative attention takes heads of at most 256 floats dividing 256 and at most 32 relative values");
-        const size_t KD = size_mul(kv_heads, D), HD = size_mul(heads, D), row_w = 2 * KD;
-        std::vector<unsigned> tab(size_mul(n_views, 7));
-        size_t rows = 0;
-        RelKeys a{};
-        if (rings) {
-            rows = check_state_views(rings, n_views, layer);
-            if (rows && rings[0].storage->slot_floats(layer) < size_add(ring_offset, size_mul(ring_rows, row_w)))
-                throw std::runtime_error(Api::prefix + "relative attention ring outside the state slot");
-            for (size_t i = 0; i < n_views; ++i) tab[7 * i + 3] = u32(rings[i].src), tab[7 * i + 4] = u32(rings[i].dst);
-            if (rows) {
-                a.st = f32(CSlice{&rings[0].storage->layer(layer), 0});
-                a.slot = rings[0].storage->slot_floats(layer);
-            }
-            a.ring = ring_offset;
-            a.R = u32(ring_rows);
-        } else {
-            GpuKVStorage<Api>& s = storage(pool[0]);
-            for (size_t i = 0; i < n_views; ++i) {
-                if (&storage(pool[i]) != &s) throw std::runtime_error(Api::prefix + "relative attention over views of different storages");
-                const size_t used = s.check_view(pool[i], layer, true);
-                if (s.auxiliary_pool(layer) != 1 || s.auxiliary_pool_width(layer) != row_w || !s.auxiliary_buffer(layer))
-                    throw std::runtime_error(Api::prefix + "relative attention over a pool that is not one [k|v] row a position");
-                tab[7 * i + 5] = u32(tab.size());
-                tab.insert(tab.end(), pool[i].blocks, pool[i].blocks + used);
-                rows = size_add(rows, pool[i].nq);
-            }
-            a.aux = f32(CSlice{s.auxiliary_buffer(layer).get(), 0});
-            a.block_floats = s.auxiliary_block_bytes(layer) / sizeof(float);
-            a.rows_floats = u32(s.auxiliary_rows_bytes(layer) / sizeof(float));
-            a.width = u32(row_w);
-        }
-        for (size_t i = 0, first = 0; i < n_views; ++i) {
-            const size_t nq = rings ? rings[i].nq : pool[i].nq, length = rings ? rings[i].length : pool[i].length;
-            tab[7 * i] = u32(first), tab[7 * i + 1] = u32(nq), tab[7 * i + 2] = u32(length);
-            if (size_add(length, nq) > UINT32_MAX) throw std::runtime_error(Api::prefix + "relative attention past 32-bit positions");
-            first += nq;
-        }
-        if (!rows) return;
-        for (size_t i = 0; i < n_views; ++i) {
-            const size_t nq = tab[7 * i + 1], own = rings ? nq : (pool[i].extent ? pool[i].extent : nq);
-            tab[7 * i + 6] = u32(std::min<size_t>(nq ? run_extent(runs, rows, tab[7 * i], own) : own, UINT32_MAX));
-        }
-        if (n_views > 65535 || rows > UINT32_MAX) throw std::runtime_error(Api::prefix + "relative attention past the launch's grid");
-        floats(out, size_mul(rows, HD));
-        floats(q, size_mul(rows, HD));
-        floats(k_new, size_mul(rows, KD));
-        floats(v_new, size_mul(rows, KD));
-        floats(rel, size_mul(rows, size_mul(heads, R)));
-        floats(table, size_mul(R, extent));
-        floats(sink, size_mul(rows, heads));
-        for (const auto& [in, n] : std::initializer_list<std::pair<CSlice, size_t>>{{q, HD}, {k_new, KD}, {v_new, KD}, {rel, heads * R}, {sink, heads}})
-            if (overlaps(out, size_mul(rows, HD), in, size_mul(rows, n))) throw std::runtime_error(Api::prefix + "relative attention output overlaps an input");
-        a.kn = f32(k_new);
-        a.vn = f32(v_new);
-        a.kd = u32(KD);
-        // The views and block table in device memory, as the other attention ops take theirs: a pooled row reads a block index a key, which over PCIe cost 11 us a global layer (docs/DEVICE-TUNING.md).
-        a.tab = (const unsigned*)pass_arg(tab.data(), tab.size() * sizeof(unsigned));
-        float* o = f32(out);
-        unsigned nv = u32(n_views), hh = u32(heads), kvh = u32(kv_heads), dd = u32(D), nr = u32(R), ex = u32(extent), wn = u32(window);
-        // Views of a prompt whose extent reaches the profile's attention_tile_rows take the tile, the rest the row kernel: by the prompt's extent, its row class (row_class), never by the call's.
-        const size_t tile_rows = D == 128 && R <= kRelTileValues ? dev_.profile.attention_tile_rows : 0;
-        // Where a kv head serves gpu_shape::kRelTileGroup query heads, the plan's rel_tile:0 takes them all in a block and stages each key once, with the one-head tile's bits (llmx_attention_rel_tile_g3).
-        const Ruled tile_rule = tile_rows ? ask(gpu_plan::Op::rel_tile, kRelTilePlan, {{kAnyT, kAnyT, kAnyT}, 1, heads % kv_heads ? 0 : heads / kv_heads}) : Ruled{};
-        const bool tile_group = tile_rule.pick == gpu_plan::Pick::rel_tile_g3;
-        const size_t tq = tile_group ? gpu_shape::kRelGroupRows : gpu_shape::kRelTileRows;
-        size_t tiles = 0, narrow = 0;
-        for (size_t i = 0; i < n_views; ++i) {
-            const size_t nq = tab[7 * i + 1];
-            if (tile_rows && tab[7 * i + 6] >= tile_rows) tiles += (nq + tq - 1) / tq;
-            else narrow += nq;
-        }
-        // Both tiles read and write a row's output in 16-byte words, and no other build has their bits, so a tile call refuses an output off 16 bytes before anything launches.
-        if (tiles && ((uintptr_t)o & 15)) throw std::runtime_error(Api::prefix + "relative attention's prompt tile needs its output on 16 bytes");
-        const unsigned tr = u32(tile_rows);
-        // A block takes gq query heads of one kv head, 3 or 4 dividing the kv head's group, in the lanes build where heads are 128 wide with at most 16 relative values; other shapes take the one-head row kernel.
-        size_t gq = 1;
-        for (size_t d = 3; d <= gpu_shape::kRelGroup; ++d)
-            if ((heads / kv_heads) % d == 0) gq = d;
-        if (D != 128 || R > 16) gq = 1;
-        // The grid depth is the most key parts a narrow row takes (gpu_shape::rel_lane_parts in the lanes build, else rel_parts).
-        // The lanes builds run 256-thread blocks; the plan's lanes row, live under --numerics relaxed, takes the _wide builds, whose 512 threads and fewer parts sum in another order (docs/PRECISION.md).
-        const Ruled lane_rule = gq > 1 ? plan(gpu_plan::Op::attention_lanes, kLaneRows, {}) : Ruled{};
-        const bool wide_lanes = lane_rule.pick == gpu_plan::Pick::rel_lanes_wide;
-        const unsigned lane_threads = wide_lanes ? gpu_shape::kRelLaneWideThreads : gpu_shape::kRelLaneThreads;
-        size_t most = 1;
-        for (size_t i = 0; i < n_views; ++i) {
-            const size_t nq = tab[7 * i + 1], end = size_add(tab[7 * i + 2], nq);
-            const unsigned keys = u32(window ? std::min(window, end) : end);
-            if (nq && !(tile_rows && tab[7 * i + 6] >= tile_rows)) most = std::max<size_t>(most, gq > 1 ? gpu_shape::rel_lane_parts(keys, lane_threads) : gpu_shape::rel_parts(keys));
-        }
-        // The row kernel clips q and rel as it stages them where a block holds one head and the row one key part; otherwise, and with tile rows, which read q from memory, the clip is its own launch first.
-        // Every part block and every head of a group would repeat the clip's barriers: 4 us a call at three heads, more than the launch (docs/src/backends-gpu.md).
-        const bool clip_in = clip.q_limit > 0.0f && !tiles && gq == 1 && most == 1;
-        if (!clip_in) clip_rel(q, rel, heads, D, R, clip);
-        const float *cq = nullptr, *cr = nullptr, *cs = nullptr;
-        if (clip_in) {
-            if (clip.q_scale.buffer) span(*clip.q_scale.buffer, clip.q_scale.offset * sizeof(float), size_mul(HD, sizeof(float))), cq = f32(clip.q_scale);
-            if (clip.rel_scale.buffer) span(*clip.rel_scale.buffer, clip.rel_scale.offset * sizeof(float), size_mul(size_mul(heads, R), sizeof(float))), cr = f32(clip.rel_scale);
-            if (clip.row_scale.buffer) span(*clip.row_scale.buffer, clip.row_scale.offset * sizeof(float), size_mul(rows, sizeof(float))), cs = f32(clip.row_scale);
-        }
-        if (tiles) {
-            const size_t blocks = size_mul(tiles, tile_group ? kv_heads : heads);
-            if (blocks > UINT32_MAX) throw std::runtime_error(Api::prefix + "relative attention past the launch's grid");
-            const RelTile rt{a, f32(rel), f32(table), f32(sink), nr, ex, wn, u32(tile_rows)};
-            if (tile_group) launch(took(tile_rule), kAttentionRelTileG3, u32(blocks), 1, Args(f32(q), o, rt, int(nv), int(hh), int(kvh), scale), 1, gpu_shape::kRelGroupThreads);
-            else launch(kAttentionRelTile, u32(blocks), 1, Args(f32(q), o, rt, int(nv), int(hh), int(kvh), scale), 1, gpu_shape::kRelGroupThreads);
-        }
-        // A ring slot a row stores into holds a position no row reads once nq <= ring_rows + 1 - window; a pooled row past the length is never read from the pool.
-        bool in_place = !tiles && heads / gq * kThreads >= row_w;
-        for (size_t i = 0; rings && i < n_views; ++i) in_place = in_place && rings[i].src == rings[i].dst && rings[i].nq + window <= ring_rows + 1;
-        const bool gated = gate.gate.buffer && !tiles && gate.rows == rows;
-        const float* gp = nullptr;
-        unsigned long long gs = 0, ghs = 0;
-        if (gated) {
-            const size_t last = size_add(size_add(size_mul(rows - 1, gate.stride), size_mul(heads - 1, gate.head_stride)), D);
-            span(*gate.gate.buffer, gate.gate.offset * sizeof(float), size_mul(last, sizeof(float)));
-            gp = f32(gate.gate), gs = gate.stride, ghs = gate.head_stride;
-        }
-        const StreamTwin t = gated ? stream_twin(out, rows, HD, gate.runs, D % 32 == 0) : StreamTwin{};
-        const int store = in_place ? 1 : 0;
-        // Rows run in slices whose parts fit the scratch and the counters (rel_slice_rows).
-        const size_t slice = std::min(rows, rel_slice_rows(heads, most, D));
-        float* pp = nullptr;
-        unsigned* cp = nullptr;
-        if (narrow && most > 1) {
-            const size_t need = attention_parts_bytes(slice, heads, most, D);
-            if (!parts_ || parts_->size() < need) parts_ = alloc(need, Memory::device);
-            pp = (float*)as_gpu<Api>(*parts_).data();
-            cp = block_counters();
-        }
-        for (size_t g0 = 0; narrow && g0 < rows; g0 += slice) {
-            Args args(o, f32(q), f32(rel), f32(table), f32(sink), a, nv, hh, kvh, dd, nr, ex, wn, scale, tr, gp, gs, ghs, store, t.q, t.d, t.s, t.level, t.map, t.major, pp, cp, u32(g0));
-            // Only the one-head instance takes the clip (the lanes builds never clip); a group of three or four heads takes its lanes build, ring or pooled keys alike.
-            if (gq == 1) args.put(cq), args.put(cr), args.put(cs), args.put(clip_in ? clip.q_limit : 0.0f), args.put(clip.rel_limit);
-            const Kernel lanes = gq == 3 ? (wide_lanes ? kAttentionRelLanesG3Wide : kAttentionRelLanesG3) : (wide_lanes ? kAttentionRelLanesG4Wide : kAttentionRelLanesG4);
-            launch(lane_rule, gq == 1 ? kAttentionRelSink : lanes, u32(std::min(slice, rows - g0)), u32(heads / gq), args, u32(most), gq == 1 ? kThreads : lane_threads);
-        }
-        // A row chunk a workgroup beside the row's column blocks, at most kStoreChunks, so a prompt's rows store in parallel; a ring moving to another slot copies every row, chunked as those.
-        constexpr size_t kStoreChunks = 64;
-        if (!in_place) {
-            size_t longest = 1;
-            for (size_t i = 0; i < n_views; ++i) longest = std::max<size_t>(longest, rings && rings[i].src != rings[i].dst ? ring_rows : tab[7 * i + 1]);
-            const unsigned cols = u32((row_w + kThreads - 1) / kThreads), chunks = u32(std::min(longest, kStoreChunks));
-            launch(kRelSinkStore, cols * chunks, u32(n_views), Args(a, cols, chunks));
-        }
-        if (gated) keep(t.t, o, size_mul(rows, HD));
-        else if (gate.gate.buffer) sigmoid_mul(out, out, gate.gate, gate.rows, heads, D, gate.stride, gate.head_stride, gate.runs);
-    }
+                            size_t ring_rows, RowRuns runs = {}, const OutputGate& gate = {}, const RelClip& clip = {}) override;
     // DeepSeek-V4.1's layer ops (docs/DEEPSEEK4.md, section 4.2), a kernel each (kernels/f32.gpu); the pooled-row ops read the auxiliary plane through pooled_table.
     void hc_coeffs(Slice pre, Slice post, Slice comb, CSlice mixes, CSlice stream, CSlice scale, CSlice base, size_t rows, size_t hc, size_t dim, float norm_eps, float eps,
-                   size_t iters) override {
-        hc_launch(&pre, post, comb, mixes, stream, scale, base, eps, iters, nullptr, {}, {}, rows, hc, dim, norm_eps);
-    }
-    void hc_collapse_norm(Slice dst, CSlice stream, CSlice pre, CSlice w, size_t rows, size_t hc, size_t dim, float eps, HcWeights weights = HcWeights::per_row) override {
-        hc_launch(nullptr, {}, {}, {}, stream, {}, {}, 0.0f, 0, &dst, pre, w, rows, hc, dim, eps, weights);
-    }
+                   size_t iters) override;
+    void hc_collapse_norm(Slice dst, CSlice stream, CSlice pre, CSlice w, size_t rows, size_t hc, size_t dim, float eps, HcWeights weights = HcWeights::per_row) override;
     void hc_coeffs_collapse(Slice pre, Slice post, Slice comb, CSlice mixes, CSlice stream, CSlice scale, CSlice base, float hc_eps, size_t iters, Slice dst, CSlice pre_in,
-                            CSlice w, size_t rows, size_t hc, size_t dim, float eps) override {
-        hc_launch(&pre, post, comb, mixes, stream, scale, base, hc_eps, iters, &dst, pre_in, w, rows, hc, dim, eps);
-    }
+                            CSlice w, size_t rows, size_t hc, size_t dim, float eps) override;
     void hc_expand(Slice dst, CSlice f, CSlice stream, CSlice post, CSlice comb, size_t rows, size_t hc, size_t dim,
-                   CombOrder order = CombOrder::source_dest, HcWeights weights = HcWeights::per_row) override {
-        if (hc > 16) throw std::runtime_error(Api::prefix + "invalid mHC expansion dimensions");
-        if (!op_checks::hc_expand(refusals(), dst, f, stream, post, comb, rows, hc, dim, weights)) return;
-        const size_t fn = rows * dim;
-        float* o = f32(dst);
-        const float *fp = f32(f), *x = f32(stream), *p = f32(post), *c = f32(comb);
-        unsigned h = (unsigned)hc, d = u32(dim);
-        unsigned js = order == CombOrder::source_dest ? h : 1u, ks = order == CombOrder::source_dest ? 1u : h;
-        const bool own = weights == HcWeights::per_row;
-        unsigned each = own ? h : 0u;
-        unsigned long long lanes = fn;
-        const Args args(o, fp, x, p, c, h, d, js, ks, lanes, each);
-        const unsigned blocks = u32((fn + kThreads - 1) / kThreads);
-        const bool in_place = dst.buffer == stream.buffer && dst.offset == stream.offset;
-        if (own && in_place && order == CombOrder::source_dest && hold_expand(args, blocks, o, fp, p, c, rows, hc, dim)) return;
-        const Ruled r = plan(gpu_plan::Op::hyper_expand, kHcExpandRows, {{kAnyT, kAnyT, kAnyT}, rows, dim, hc});
-        if (r.pick == gpu_plan::Pick::hc_expand_three)
-            launch(r, kHcExpandThree, u32((dim + kThreads - 1) / kThreads), (unsigned)rows, Args(o, fp, x, p, c, d, js, ks, each));
-        else
-            launch(r, kHcExpand, blocks, 1, args);
-    }
+                   CombOrder order = CombOrder::source_dest, HcWeights weights = HcWeights::per_row) override;
     // qdq and pack are one kernel, a lane a value (kernels/f32_model_formats.h, llmx_model_format_qdq), writing values in place or each row's packed blocks to `out`.
-    void model_format(float* out, size_t stride, CSlice x, size_t count, size_t dim, ModelFormat format) {
-        const size_t block = format_block_values(format);
-        float* p = const_cast<float*>(f32(x));
-        unsigned long long blocks = count / block;
-        unsigned fm = unsigned(format), row_blocks = u32(dim / block), st = u32(stride), words = u32(format_words(format, dim));
-        float inv8 = 1.0f / quant::model_formats::FP8_MAX, inv4 = 1.0f / quant::model_formats::FP4_MAX;
-        const Args args(p, out, blocks, fm, inv8, inv4, row_blocks, st, words);
-        // A pack writes its rows at the decode position's ring slot, so it launches alone (positional); in place the arguments are the same every token.
-        launch(kModelFormatQdq, u32((count + kThreads - 1) / kThreads), 1, args, 1, kThreads, 0, out != nullptr);
-    }
-    void model_format_qdq(Slice x, size_t count, ModelFormat format) override {
-        if (op_checks::model_format_qdq(refusals(), x, count, format)) model_format(nullptr, 0, x, count, format_block_values(format), format);
-    }
-    void model_format_pack(Slice out, size_t stride, CSlice x, size_t rows, size_t dim, ModelFormat format) override {
-        if (op_checks::model_format_pack(refusals(), out, stride, x, rows, dim, format)) model_format(f32(out), stride, x, rows * dim, dim, format);
-    }
+    void model_format(float* out, size_t stride, CSlice x, size_t count, size_t dim, ModelFormat format);
+    void model_format_qdq(Slice x, size_t count, ModelFormat format) override;
+    void model_format_pack(Slice out, size_t stride, CSlice x, size_t rows, size_t dim, ModelFormat format) override;
     // topk_rows and candidate_blocks are one kernel, a row a block (kernels/f32_indexer.h, llmx_topk_rows).
-    void topk_rows(Slice ids, CSlice scores, CSlice lens, size_t rows, size_t n, size_t k, uint32_t offset) override {
-        if (!op_checks::topk_rows(refusals(), ids, scores, lens, rows, n, k, offset)) return;
-        topk_select(ids, scores, lens, rows, n, k, k, offset, 0, 1, n);
-    }
+    void topk_rows(Slice ids, CSlice scores, CSlice lens, size_t rows, size_t n, size_t k, uint32_t offset) override;
     // A DSpine drafter's ops, each a kernel of kernels/f32.gpu doing the CPU's arithmetic (Backend::unit_rows and the three after it).
-    void unit_rows(Slice dst, Slice norms, CSlice src, size_t rows, size_t n, float gain, float eps, RowScale mode) override {
-        if (!op_checks::unit_rows(refusals(), dst, norms, src, rows, n)) return;
-        if (rows > UINT32_MAX) throw std::runtime_error(Api::prefix + "unit rows of more rows than a grid holds");
-        unsigned long long nn = n;
-        int m = mode == RowScale::rms ? 0 : mode == RowScale::l2 ? 1 : 2;
-        const Args args(f32(dst), norms.buffer ? f32(norms) : (float*)nullptr, f32(src), nn, gain, eps, m);
-        launch(kUnitRows, (unsigned)rows, 1, args);
-    }
-    void sigmoid_gate_rows(Slice msg, CSlice q, CSlice s, CSlice v, CSlice bias, CSlice scale, size_t rows, size_t width, const uint32_t* q_rows, const uint32_t* from) override {
-        if (width > UINT32_MAX) throw std::runtime_error(Api::prefix + "code messages wider than 32 bits name");
-        if (!op_checks::sigmoid_gate_rows(refusals(), msg, q, s, v, bias, scale, rows, width, q_rows, from)) return;
-        unsigned wd = (unsigned)width;
-        const Args args(f32(msg), f32(q), f32(s), f32(v), f32(bias), f32(scale), wd, (const unsigned*)pass_arg(q_rows, rows * sizeof(uint32_t)),
-                        (const unsigned*)pass_arg(from, rows * sizeof(uint32_t)));
-        launch(kSigmoidGateRows, (unsigned)((width + kThreads - 1) / kThreads), (unsigned)rows, args);
-    }
+    void unit_rows(Slice dst, Slice norms, CSlice src, size_t rows, size_t n, float gain, float eps, RowScale mode) override;
+    void sigmoid_gate_rows(Slice msg, CSlice q, CSlice s, CSlice v, CSlice bias, CSlice scale, size_t rows, size_t width, const uint32_t* q_rows, const uint32_t* from) override;
     // The head rows gathered by the embedding's kernel into scratch, then a block a (candidate, group) sums each of the group's rows against its candidate.
     void matmul_at_ids(Slice out, CSlice x, CSlice w, size_t w_stride, WeightView head, size_t width, size_t nrows, CSlice ids, size_t groups, size_t k, size_t per,
-                       CSlice add, size_t add_stride) override {
-        if (k > UINT32_MAX || nrows > UINT32_MAX) throw std::runtime_error(Api::prefix + "invalid grouped row dot dimensions");
-        if (!op_checks::matmul_at_ids(refusals(), out, x, w, w_stride, width, nrows, ids, groups, k, per, add, add_stride)) return;
-        const size_t picks = groups * k;
-        const size_t need = size_mul(size_mul(picks, width), sizeof(float));
-        if (!dot_rows_ || dot_rows_->size() < need) dot_rows_ = alloc(need, Memory::device);
-        embed_ids(Slice{dot_rows_.get(), 0}, head, width, nrows, ids, picks);
-        unsigned long long wd = width;
-        unsigned nr = (unsigned)nrows, kk = (unsigned)k, pp = (unsigned)per;
-        unsigned long long ws = w_stride, as = add_stride;
-        const Args args(f32(out), f32(x), f32(w), (const float*)as_gpu<Api>(*dot_rows_).data(), (const unsigned*)f32(ids), wd, nr, kk, pp, ws,
-                        add.buffer ? f32(add) : (const float*)nullptr, as);
-        launch(kMatmulAtIds, kk, (unsigned)groups, args);
-    }
+                       CSlice add, size_t add_stride) override;
     void tap_weighted_rows(Slice dst, CSlice src, size_t width, const uint32_t* idx, size_t rows, size_t taps, CSlice base, CSlice coeff, size_t coeff_stride, size_t group,
-                           bool accumulate) override {
-        if (width > UINT32_MAX || taps > UINT32_MAX) throw std::runtime_error(Api::prefix + "invalid tap weighted rows dimensions");
-        size_t sn;
-        if (!op_checks::tap_weighted_rows(refusals(), dst, src, width, idx, rows, taps, base, coeff, coeff_stride, group, sn)) return;
-        if (rows > UINT32_MAX) throw std::runtime_error(Api::prefix + "tap weighted rows of more rows than a grid holds");
-        unsigned wd = (unsigned)width, tp = (unsigned)taps, gp = (unsigned)group;
-        unsigned long long cs = coeff_stride;
-        int acc = accumulate ? 1 : 0;
-        const Args args(f32(dst), sn ? f32(src) : (const float*)nullptr, f32(base), f32(coeff), (const unsigned*)arg(idx, size_mul(rows, taps) * sizeof(uint32_t)), wd, tp, cs, gp, acc);
-        launch(kTapWeightedRows, (unsigned)((width + kThreads - 1) / kThreads), (unsigned)rows, args);
-    }
-    void chain_pick(Slice next, CSlice score, CSlice cand, size_t seqs, size_t steps, size_t k) override {
-        if (seqs > UINT32_MAX || steps > UINT32_MAX || k > UINT32_MAX) throw std::runtime_error(Api::prefix + "a chain of more sequences, steps or candidates than 32 bits name");
-        if (!op_checks::chain_pick(refusals(), next, score, cand, seqs, steps, k)) return;
-        unsigned sq = (unsigned)seqs, st = (unsigned)steps, kk = (unsigned)k;
-        const Args args((unsigned*)f32(next), f32(score), (const unsigned*)f32(cand), sq, st, kk);
-        launch(kChainPick, (unsigned)((seqs + kThreads - 1) / kThreads), 1, args);
-    }
-    void candidate_blocks(Slice blocks, CSlice scores, CSlice lens, size_t rows, size_t n, size_t block_size, size_t k) override {
-        if (!op_checks::candidate_blocks(refusals(), blocks, scores, lens, rows, n, block_size, k)) return;
-        const size_t items = (n + block_size - 1) / block_size;
-        topk_select(blocks, scores, lens, rows, n, k, std::min(k, items), 0, 1, block_size, items);
-    }
-    void compress_pool(Slice out, CSlice kv, CSlice score, CSlice w, size_t groups, size_t ratio, size_t dim, float eps) override {
-        if (!op_checks::compress_pool(refusals(), out, kv, score, w, groups, ratio, dim, eps)) return;
-        float* o = f32(out);
-        const float *k = f32(kv), *s = f32(score), *wp = f32(w);
-        unsigned r = u32(ratio), d = u32(dim);
-        const Args args(o, k, s, wp, r, d, eps);
-        launch(kCompressPool, u32(groups), 1, args);
-    }
+                           bool accumulate) override;
+    void chain_pick(Slice next, CSlice score, CSlice cand, size_t seqs, size_t steps, size_t k) override;
+    void candidate_blocks(Slice blocks, CSlice scores, CSlice lens, size_t rows, size_t n, size_t block_size, size_t k) override;
+    void compress_pool(Slice out, CSlice kv, CSlice score, CSlice w, size_t groups, size_t ratio, size_t dim, float eps) override;
     void sparse_attention_sink(Slice out, CSlice q, CSlice kv, CSlice ids, CSlice sink, size_t rows, size_t heads, size_t dim, size_t kv_rows, size_t k, float scale,
                                size_t layer, const KVView* views, size_t n_views, CSlice entry_ids, size_t entry_k, ModelFormat kv_format,
-                               ModelFormat entry_format, const SinkTerms& terms = {}) override {
-        const op_checks::SparseFloats nf = op_checks::sparse_attention_sink(refusals(), rows, heads, dim, kv_rows, k, scale, n_views, entry_ids, entry_k, kv_format, terms);
-        if (!nf.out) return;
-        const size_t kw = format_words(kv_format, dim), ew = format_words(entry_format, dim), qn = nf.out, kvn = nf.kv, idn = nf.ids, en = nf.entries, bn = nf.bias, gn = nf.gate, tn = nf.tail, tail_rows = nf.tail_rows;
-        if (size_add(kv_rows, tail_rows) >= UINT32_MAX) throw std::runtime_error(Api::prefix + "sparse attention names more rows than U32 ids hold");
-        for (const auto& [s, count] : {std::pair<CSlice, size_t>{out, qn}, {q, qn}, {kv, kvn}, {sink, heads}}) floats(s, count);
-        if (!terms.host_ids) floats(ids, idn);
-        if (en) floats(entry_ids, en);
-        if (bn) floats(terms.place_bias, bn);
-        if (gn) floats(terms.gate, gn);
-        if (tn) floats(terms.tail, tn);
-        if (overlaps(out, qn, q, qn) || overlaps(out, qn, kv, kvn) || (!terms.host_ids && overlaps(out, qn, ids, idn)) || overlaps(out, qn, sink, heads) || (en && overlaps(out, qn, entry_ids, en)) ||
-            (bn && overlaps(out, qn, terms.place_bias, bn)) || (gn && overlaps(out, qn, terms.gate, gn)) || (tn && overlaps(out, qn, terms.tail, tn)))
-            throw std::runtime_error(Api::prefix + "sparse attention output must be disjoint from its inputs");
-        const PooledTable t = n_views ? pooled_table(layer, views, n_views, rows, ew, "sparse attention", false) : PooledTable{};
-        float* o = f32(out);
-        const float *qp = f32(q), *kp = f32(kv), *sk = f32(sink);
-        const unsigned* ip = terms.host_ids ? (const unsigned*)pass_arg(terms.host_ids, idn * sizeof(uint32_t)) : (const unsigned*)f32(ids);
-        const unsigned* ep = en ? (const unsigned*)f32(entry_ids) : nullptr;
-        const float* aux = t.aux;
-        const unsigned* tab = t.rows;
-        const float *bias = bn ? f32(terms.place_bias) : nullptr, *gate = gn ? f32(terms.gate) : nullptr, *tail = tn ? f32(terms.tail) : nullptr;
-        const unsigned gt = terms.gate_form == GateForm::tanh ? 1u : 0u;
-        const float* tail_end = tail ? tail + tn : nullptr;
-        const unsigned trows = u32(tail_rows);
-        // A call passing any term takes the pairs' _terms builds, which follow the plain builds in the same order (kernels/f32.gpu).
-        constexpr int terms_at = kSparseScoresFew16Terms - kSparseScoresFew16;
-        static_assert(kSparseValuesTile32Terms - kSparseValuesTile32 == terms_at && kSparseScoresFew16Terms == kSparseValuesTile32 + 1, "the _terms builds mirror the plain ones");
-        const auto built = [&](Kernel kn) { return bias || gate || tail ? Kernel(kn + terms_at) : kn; };
-        unsigned h = u32(heads), d = u32(dim), kk = u32(k), ek = u32(entry_k), kr = u32(kv_rows), tokens = t.tokens, bt = (unsigned)kBlockTokens, rf = t.rows_floats, width = t.width;
-        unsigned long long bf = t.block_floats;
-        unsigned kf = unsigned(kv_format), ef = unsigned(entry_format), kws = u32(kw);
-        // The scratch holds a chunk of rows of at most 32 MiB: the scores by kept row and head, each tile's maxima, the kept rows and their two counts (kernels/f32.gpu).
-        const size_t named = size_add(k, entry_k);
-        const SinkLayout sl = sink_layout(rows, named, heads);
-        const size_t chunk = sl.chunk, den_at = sl.den_at, kept_at = sl.kept_at, counts_at = sl.counts_at, need = sl.need;
-        if (!sparse_ || sparse_->size() < need) sparse_ = alloc(need, Memory::device);
-        uint8_t* sc = (uint8_t*)as_gpu<Api>(*sparse_).data();
-        float *pt = (float*)sc, *den = (float*)(sc + den_at);
-        const float** kept = (const float**)(sc + kept_at);
-        unsigned* counts = (unsigned*)(sc + counts_at);
-        const unsigned nm = u32(named);
-        // The pair's arguments and grid follow the named rows, which grow toward the top-k from token to token, so a layer's call naming another count than its last launches alone.
-        if (sparse_named_.size() <= layer) sparse_named_.resize(layer + 1, 0);
-        const bool alone = sparse_named_[layer] != named;
-        sparse_named_[layer] = named;
-        for (size_t first = 0; first < rows; first += chunk) {
-            const size_t n = std::min(chunk, rows - first);
-            const unsigned fr = u32(first);
-            // From kSparseWideRows rows the tile pair runs, sparse_rows' 32-head build at up to 32 heads; below them the few-row pair, its heads a block from the device's units, so that its blocks fill them.
-            if (n >= kSparseWideRows) {
-                const Ruled rule = plan(gpu_plan::Op::sparse_rows, kSparseRows, {{kAnyT, kAnyT, kAnyT}, n, heads, dim});
-                const bool h32 = rule.pick == gpu_plan::Pick::sparse_tile32;
-                const size_t tw = h32 ? kSparseTileWide32 : kSparseTileWide;
-                launch(rule, built(h32 ? kSparseScoresTile32 : kSparseScoresTile), u32((named + tw - 1) / tw), u32(n),
-                       Args(pt, den, kept, counts, qp, kp, ip, aux, tab, ep, h, d, kk, ek, scale, kr, tokens, bt, bf, rf, width, kf, ef, kws, fr, bias, tail, trows), 1, kThreads, 0, alone);
-                launch(rule, built(h32 ? kSparseValuesTile32 : kSparseValuesTile), u32((dim + tw - 1) / tw), u32(n),
-                       Args(o, (const float*)pt, (const float*)den, (const float* const*)kept, (const unsigned*)counts, sk, h, d, nm, kf, ef, fr, gate, gt, tail, tail_end), 1, kThreads, 0, alone);
-                continue;
-            }
-            // The scores ask sparse_rows and the values sparse_values, each by the heads a block the device's units choose (cols), the values also by two columns a lane (kFills); the generic pair takes kSparseFewLeast heads.
-            // Scores at twice kSparseFewMost heads take the register-tiled build, tiles twice as wide; the values kernel reads its tiles' maxima at that width.
-            const auto heads_of = [](gpu_plan::Pick p) {
-                return p == gpu_plan::Pick::sparse_few32 ? 32 : p == gpu_plan::Pick::sparse_few16 || p == gpu_plan::Pick::sparse_few16x2 || p == gpu_plan::Pick::values_few16 ? 16 :
-                       p == gpu_plan::Pick::sparse_few8 || p == gpu_plan::Pick::values_few8 ? 8 : p == gpu_plan::Pick::sparse_few4 || p == gpu_plan::Pick::values_few4 ? 4 : kSparseFewLeast;
-            };
-            const Ruled scores_rule = plan(gpu_plan::Op::sparse_rows, kSparseRows, {{kAnyT, kAnyT, kAnyT}, n, heads, dim, sparse_few_heads(dev_.caps, n, heads, named, dim, kSparseFewWide, kSparseFewMost, kSparseFewLeast)});
-            const size_t th = heads_of(scores_rule.pick), sw = th == 32 ? 2 * kSparseFewWide : kSparseFewWide, want = std::min(th, kSparseFewMost);
-            const bool fills = sparse_few_two(dev_.caps, n, heads, dim, kSparseFewWide, want, kSparseFewMost, kSparseFewTwoPerUnit);
-            const Ruled values_rule = plan(gpu_plan::Op::sparse_values, kSparseValueRows, {{kAnyT, kAnyT, kAnyT}, n, heads, dim, want, (uint16_t)(fills ? gpu_plan::kFills : 0)});
-            const size_t tv = heads_of(values_rule.pick);
-            const bool two = values_rule.pick == gpu_plan::Pick::sparse_few16x2;
-            const auto by_heads = [](size_t w, Kernel k32, Kernel k16, Kernel k8, Kernel k4, Kernel k2) { return w == 32 ? k32 : w == 16 ? k16 : w == 8 ? k8 : w == 4 ? k4 : k2; };
-            const unsigned tile = u32(sw), vw = u32((two ? 2 : 1) * kSparseFewWide);
-            launch(scores_rule, built(by_heads(th, kSparseScoresFew32, kSparseScoresFew16, kSparseScoresFew8, kSparseScoresFew4, kSparseScoresFew2)), u32((named + sw - 1) / sw), u32(n),
-                   Args(pt, den, kept, counts, qp, kp, ip, aux, tab, ep, h, d, kk, ek, scale, kr, tokens, bt, bf, rf, width, kf, ef, kws, fr, bias, tail, trows),
-                   u32((heads + th - 1) / th), u32(th == 32 ? 256 : th * kSparseFewWide), 0, alone);
-            launch(values_rule, built(two ? kSparseValuesFew16x2 : by_heads(tv, kSparseValuesFew16, kSparseValuesFew16, kSparseValuesFew8, kSparseValuesFew4, kSparseValuesFew2)), u32((dim + vw - 1) / vw), u32(n),
-                   Args(o, (const float*)pt, (const float*)den, (const float* const*)kept, (const unsigned*)counts, sk, h, d, nm, tile, kf, ef, fr, gate, gt, tail, tail_end),
-                   u32((heads + tv - 1) / tv),
-                   u32(tv * kSparseFewWide), 0, alone);
-        }
-    }
+                               ModelFormat entry_format, const SinkTerms& terms = {}) override;
     void indexer_scores(Slice out, CSlice q, size_t layer, const KVView* views, size_t n_views, CSlice w, float w_scale, size_t heads, size_t dim, ModelFormat key_format,
-                        size_t n, CSlice blocks, size_t block_k, size_t block_size, IndexForm form = IndexForm::weighted_relu) override {
-        if (form == IndexForm::raw_blocks) {
-            if (w.buffer || blocks.buffer || block_k || key_format != ModelFormat::f32)
-                throw std::runtime_error(Api::prefix + "raw index scores take no weights, candidate blocks or key format but f32");
-            return raw_index_scores(out, q, layer, views, n_views, heads, dim, n, block_size);
-        }
-        if (!heads || heads > 1024 || !dim || n >= UINT32_MAX || (blocks.buffer && !block_size) || !std::isfinite(w_scale))
-            throw std::runtime_error(Api::prefix + "invalid index score dimensions");
-        size_t rows = 0;
-        for (size_t vi = 0; vi < n_views && views; ++vi) rows = size_add(rows, views[vi].nq);
-        if (!rows || !n) return;
-        const size_t key_words = format_words(key_format, dim);
-        const PooledTable t = pooled_table(layer, views, n_views, rows, key_words, "index scores", false);
-        const size_t on = size_mul(rows, n), qn = size_mul(rows, size_mul(heads, dim)), wn = size_mul(rows, heads), bn = blocks.buffer ? size_mul(rows, block_k) : 0;
-        for (const auto& [s, count] : {std::pair<CSlice, size_t>{out, on}, {q, qn}, {w, wn}}) floats(s, count);
-        if (bn) floats(blocks, bn);
-        if (overlaps(out, on, q, qn) || overlaps(out, on, w, wn) || (bn && overlaps(out, on, blocks, bn))) throw std::runtime_error(Api::prefix + "index scores output must be disjoint from its inputs");
-        for (size_t vi = 0; vi < n_views; ++vi)
-            if (views[vi].nq && size_add(views[vi].length, views[vi].nq) / t.tokens > n) throw std::runtime_error(Api::prefix + "index scores narrower than a row's groups");
-        if (rows > 65535) throw std::runtime_error(Api::prefix + "index scores of more rows than a launch holds");
-        float* o = f32(out);
-        const float *qp = f32(q), *wp = f32(w);
-        const float* aux = t.aux;
-        const unsigned* tab = t.rows;
-        const unsigned* bp = bn ? (const unsigned*)f32(blocks) : nullptr;
-        unsigned nn = u32(n), h = u32(heads), d = u32(dim), tokens = t.tokens, bt = (unsigned)kBlockTokens, rf = t.rows_floats, width = t.width, bk = bn ? u32(block_k) : 0u,
-                 bs = u32(block_size);
-        unsigned long long bf = t.block_floats;
-        unsigned kf = unsigned(key_format), kws = u32(key_words);
-        // Two tile blocks fit a unit: half its shared memory under HIP, where a block may take it all, and a block's cap under CUDA, whose units hold two such blocks (Api::shared_block_cap).
-        // Rows of a view in runs of kIndexTileRows share each decoded key in the tile kernel, taken where its work fills the device (tile_fills_twice); rows a view each, as decode's, keep a block a row.
-        const size_t tile_shared = size_mul(size_add(kIndexTileRows, kIndexTilePositions), size_mul(dim + 4, sizeof(float))), tile_bytes = size_add(tile_shared, kIndexTileFixed);
-        const bool fills = dim % 4 == 0 && rows >= size_mul(n_views, kIndexTileRows / 4) && tile_bytes <= (Api::shared_block_cap ? dev_.caps.shared_bytes : dev_.caps.shared_bytes / 2) &&
-            tile_fills_twice(dev_.caps, tile_bytes, kIndexTileRows, kIndexTilePositions, rows, n);
-        bool has_first = false;
-        for (size_t vi = 0; vi < n_views; ++vi) has_first = has_first || views[vi].first != 0;
-        if (!has_first) {
-            const Ruled tile_rule = plan(gpu_plan::Op::index_scores, kIndexScoreRows, {{kAnyT, kAnyT, kAnyT}, rows, dim, heads, 1, (uint16_t)((key_format == ModelFormat::fp4_power ? gpu_plan::kFp4Keys : 0) | (fills ? gpu_plan::kFills : 0))});
-            const gpu_plan::Pick tile = tile_rule.pick;
-            if (tile != gpu_plan::Pick::family) {
-                const Args args(o, qp, aux, tab, wp, bp, nn, u32(rows), h, d, w_scale, tokens, bt, bf, rf, width, bk, bs, kf, kws);
-                // FP4 power keys of the one dim the integer builds read take them: the model rounds the query to FP4 power values first (deepseek4's model_format_qdq).
-                if (tile == gpu_plan::Pick::index_int_tile)
-                    return launch(tile_rule, kIndexerScoresInt, u32((n + kIndexIntPositions - 1) / kIndexIntPositions), u32((rows + kIndexIntRows - 1) / kIndexIntRows), args);
-                if (tile == gpu_plan::Pick::index_int_row)
-                    return launch(tile_rule, kIndexerScoresIntRow, u32((n + kIndexIntRowPositions - 1) / kIndexIntRowPositions), u32(rows), args);
-                return launch(tile_rule, kIndexerScoresTile, u32((n + kIndexTilePositions - 1) / kIndexTilePositions), u32((rows + kIndexTileRows - 1) / kIndexTileRows), args, 1, kIndexTileThreads,
-                              u32(tile_shared));
-            }
-        }
-        const unsigned* sp = nullptr;
-        if (has_first) {
-            std::vector<unsigned> starts;
-            starts.reserve(rows);
-            for (size_t vi = 0; vi < n_views; ++vi) starts.insert(starts.end(), views[vi].nq, u32(views[vi].first));
-            sp = (const unsigned*)pass_arg(starts.data(), starts.size() * sizeof(unsigned));
-        }
-        unsigned per = std::max(1u, (unsigned)kThreads / h);
-        const Args args(o, qp, aux, tab, wp, bp, nn, h, d, w_scale, tokens, bt, bf, rf, width, bk, bs, kf, kws, per, sp);
-        launch(kIndexerScores, u32((n + per - 1) / per), (unsigned)rows, args);
-    }
+                        size_t n, CSlice blocks, size_t block_k, size_t block_size, IndexForm form = IndexForm::weighted_relu) override;
     // indexer_scores' raw form over the token rows of the layer's auxiliary plane, kRawIndexRows rows by 4 heads and one block a block (kernels/f32_indexer.h, llmx_raw_index_scores).
-    void raw_index_scores(Slice out, CSlice q, size_t layer, const KVView* views, size_t n_views, size_t heads, size_t dim, size_t n, size_t block_size) {
-        if (!heads || !dim || !block_size || n >= UINT32_MAX || size_mul(n, block_size) >= UINT32_MAX) throw std::runtime_error(Api::prefix + "invalid index score dimensions");
-        if (!views && n_views) throw std::runtime_error(Api::prefix + "raw index scores without views");
-        size_t rows = 0;
-        for (size_t vi = 0; vi < n_views; ++vi) {
-            rows = size_add(rows, views[vi].nq);
-            if (views[vi].nq && (size_add(views[vi].length, views[vi].nq) + block_size - 1) / block_size > n) throw std::runtime_error(Api::prefix + "raw index scores narrower than a row's blocks");
-        }
-        if (!rows) return;
-        const PooledTable t = pooled_table(layer, views, n_views, rows, dim, "raw index scores", true);
-        const size_t on = size_mul(rows, size_mul(heads, n)), qn = size_mul(rows, size_mul(heads, dim));
-        floats(out, on);
-        floats(q, qn);
-        if (overlaps(out, on, q, qn)) throw std::runtime_error(Api::prefix + "index scores output must be disjoint from its inputs");
-        if (!n) return;
-        if ((rows + kRawIndexRows - 1) / kRawIndexRows > 65535) throw std::runtime_error(Api::prefix + "raw index scores of more rows than a launch holds");
-        const Args args(f32(out), f32(q), t.aux, t.rows, u32(rows), u32(heads), u32(dim), u32(n), u32(block_size), (unsigned)kBlockTokens, t.block_floats);
-        launch(kRawIndexScores, u32(n), u32((rows + kRawIndexRows - 1) / kRawIndexRows), args, 1, kRawIndexThreads);
-    }
-    void pool_write(size_t layer, const KVView* views, size_t n_views, CSlice rows) override {
-        if (!n_views) return;
-        if (!views) throw std::runtime_error(Api::prefix + "pooled rows written without views");
-        GpuKVStorage<Api>& s = storage(views[0]);
-        for (size_t vi = 0; vi < n_views; ++vi) {
-            if (&storage(views[vi]) != &s) throw std::runtime_error(Api::prefix + "pooled rows written to views of different storages");
-            s.check_view(views[vi], layer, true);
-        }
-        const size_t tokens = s.auxiliary_pool(layer), width = s.auxiliary_pool_width(layer);
-        if (!tokens || !s.auxiliary_buffer(layer)) throw std::runtime_error(Api::prefix + "pooled rows written to a layer that keeps none of their width");
-        // Each group's first float in the plane, in view order and each view's groups in order.
-        const size_t block_floats = s.auxiliary_block_bytes(layer) / sizeof(float), rows_floats = s.auxiliary_rows_bytes(layer) / sizeof(float);
-        std::vector<unsigned long long> at;
-        for (size_t vi = 0; vi < n_views; ++vi)
-            for (size_t g = views[vi].length / tokens; g < size_add(views[vi].length, views[vi].nq) / tokens; ++g) {
-                const size_t t = g * tokens;
-                at.push_back((unsigned long long)views[vi].blocks[t / kBlockTokens] * block_floats + rows_floats + (t % kBlockTokens) / tokens * width);
-            }
-        if (at.empty()) return;
-        const size_t n = size_mul(at.size(), width);
-        floats(rows, n);
-        float* aux = f32(Slice{s.auxiliary_buffer(layer).get(), 0});
-        const float* src = f32(rows);
-        const unsigned long long* ap = (const unsigned long long*)pass_arg(at.data(), at.size() * sizeof(unsigned long long));
-        unsigned wd = u32(width);
-        unsigned long long nn = n;
-        const Args args(aux, src, ap, wd, nn);
-        launch(kPoolWrite, u32((n + kThreads - 1) / kThreads), 1, args);
-    }
+    void raw_index_scores(Slice out, CSlice q, size_t layer, const KVView* views, size_t n_views, size_t heads, size_t dim, size_t n, size_t block_size);
+    void pool_write(size_t layer, const KVView* views, size_t n_views, CSlice rows) override;
     // A GLU's kernel form (kernels/quant.h, glu_value), its caps checked.
-    static int glu_form(const Glu& glu) {
-        const float limit = glu.limit, up_limit = glu.up_limit;
-        const GluForm form = glu.form;
-        if (!(limit >= 0.0f) || !std::isfinite(limit)) throw std::runtime_error(Api::prefix + "a SwiGLU limit that is negative or not finite");
-        if (form == GluForm::softcap ? !(limit > 0.0f) || !(up_limit > 0.0f) || !std::isfinite(up_limit) : up_limit != 0.0f)
-            throw std::runtime_error(Api::prefix + "a softcap GLU needs positive finite caps, and only it takes an up limit");
-        return form == GluForm::softcap ? 2 : form == GluForm::quick_gelu;
-    }
-    void silu_mul(Slice dst, CSlice gate, CSlice up, size_t n, Glu glu, RowRuns runs) override {
-        const float limit = glu.limit, up_limit = glu.up_limit;
-        const int fm = glu_form(glu);
-        if (!n) return;
-        for (const CSlice& s : {CSlice(dst), gate, up}) span(*s.buffer, s.offset * sizeof(float), size_mul(n, sizeof(float)));
-        float* d = f32(dst);
-        const float* g = f32(gate);
-        const float* u = f32(up);
-        unsigned long long nn = n;
-        const size_t rows = runs.n ? runs.runs[runs.n - 1].end : 0;
-        const TwinOut t = twin_out(dst, n, rows && n % rows == 0 && n / rows % 32 == 0 ? twin_map(runs, rows, n / rows) : twin_map({}, 1, n));
-        void* q = t.q;
-        float* td = t.d;
-        TwinMap map = t.map;
-        const Kernel k = !t.q ? kSiluMul : t.int8 ? kSiluMulTwin8 : kSiluMulTwin16, build = twin_build(k, map);
-        Args args(d, g, u, nn, limit, fm, up_limit, q, td, t.s);
-        if (build != k) args.put(map);
-        launch_writing({{d, n}}, build, (unsigned)((n + kThreads - 1) / kThreads), 1, args);
-        keep(t, d, n);
-    }
+    static int glu_form(const Glu& glu);
+    void silu_mul(Slice dst, CSlice gate, CSlice up, size_t n, Glu glu, RowRuns runs) override;
     // A row a block of 64, its reductions in one tree of 64 pairs (kernels/f32_moe_route.h, llmx_moe_route), or a wave a row where kRouteKeyRows takes the call.
-    void route_experts(CSlice scores, size_t rows, size_t n_expert, size_t k, const RouteRule& rule, Slice ids, Slice weights) override {
-        if (!k || k > n_expert || k > 256 || n_expert > 1024) throw std::runtime_error(Api::prefix + "routing takes 1 to 256 of at most 1024 experts");
-        if (rule.score != RouteRule::Score::softmax && !std::isfinite(rule.scale)) throw std::runtime_error(Api::prefix + "a routing scale that is not finite");
-        if (!rows) return;
-        span(*scores.buffer, scores.offset * sizeof(float), size_mul(size_mul(rows, n_expert), sizeof(float)));
-        for (const Slice& s : {ids, weights}) span(*s.buffer, s.offset * sizeof(float), size_mul(size_mul(rows, k), sizeof(float)));
-        const float* sc = f32(scores);
-        float* id = f32(ids);
-        float* w = f32(weights);
-        unsigned ne = (unsigned)n_expert, kk = (unsigned)k;
-        int norm = rule.normalize;
-        // The sqrt_softplus and sigmoid rules take a wave a row in the CPU's order, a logit-space bias its own build (kernels/f32_route_step.h, LLMX_ROUTE_BIASED).
-        if (rule.score != RouteRule::Score::softmax) {
-            const int sig = rule.score == RouteRule::Score::sigmoid;
-            if (rule.logit_bias && (!sig || !rule.bias.buffer)) throw std::runtime_error(Api::prefix + "a logit-space selection bias needs the sigmoid rule and a bias");
-            if (!sig) rule.factory_eps(Api::prefix);
-            if (!(rule.eps >= 0.0f) || !std::isfinite(rule.eps)) throw std::runtime_error(Api::prefix + "a routing eps that is negative or not finite");
-            float eps = rule.eps;
-            if (rule.bias.buffer) floats(rule.bias, size_mul(rows - 1, rule.bias_stride) + n_expert);
-            const float* bias = rule.bias.buffer ? f32(rule.bias) : nullptr;
-            unsigned long long nr = rows, stride = rule.bias_stride;
-            float scale = rule.scale;
-            const Args args(sc, bias, id, w, nr, ne, kk, norm, scale, stride, sig, eps);
-            return launch_writing({{id, size_mul(rows, k)}, {w, size_mul(rows, k)}}, rule.logit_bias ? kRouteBiasedLogit : kRouteBiased, u32(rows), 1, args, 1, 64);
-        }
-        rule.softmax_only(Api::name);
-        const Args args(sc, id, w, ne, kk, norm);
-        const Ruled r = plan(gpu_plan::Op::route_rows, kRouteKeyRows, {{kAnyT, kAnyT, kAnyT}, rows, 1, n_expert, k});
-        if (r.pick == gpu_plan::Pick::route_keys) return launch_writing(r, {{id, size_mul(rows, k)}, {w, size_mul(rows, k)}}, kMoeRouteKeys, (unsigned)rows, 1, args, 1, dev_.caps.subgroup_size);
-        launch_writing({{id, size_mul(rows, k)}, {w, size_mul(rows, k)}}, kMoeRoute, (unsigned)rows, 1, args, 1, 64);
-    }
-    void matmul_experts(std::initializer_list<Projection> projections, CSlice X, size_t nin, size_t nrows, const Routing& routing, RowRuns runs, Dtype dtype) override {
-        const size_t entries = size_mul(nrows, routing.k);
-        if (projections.size() > 3) throw std::logic_error(Api::prefix + "more than three routed projections");
-        if (!entries || !projections.size()) return;
-        check_runs(nrows, runs);
-        span(*X.buffer, X.offset * sizeof(float), size_mul(size_mul(nrows, nin), sizeof(float)));
-        routed_runs(projections.begin(), projections.size(), X, nin, nrows, routing, false, runs, dtype);
-    }
+    void route_experts(CSlice scores, size_t rows, size_t n_expert, size_t k, const RouteRule& rule, Slice ids, Slice weights) override;
+    void matmul_experts(std::initializer_list<Projection> projections, CSlice X, size_t nin, size_t nrows, const Routing& routing, RowRuns runs, Dtype dtype) override;
     // The slots' products land in scratch, then each row's weighted sum in slot order joins Y (kernels/f32_moe_route.h, llmx_moe_combine).
     void matmul_experts_add(WeightView weight, CSlice X, Slice Y, size_t nin, size_t nout, size_t nrows, const Routing& routing, RowRuns runs, Dtype dtype,
-                            const Buffer* from) override {
-        const size_t entries = size_mul(nrows, routing.k);
-        if (from && (!entries || !nout)) repeat_row(Y, *from, nrows, nout);
-        if (!entries || !nout) return;
-        if (from) span(*from, 0, size_mul(nout, sizeof(float)));
-        if (walk_combine(weight, X, Y, nin, nout, nrows, routing, runs, dtype, from)) return;
-        routed_parts(weight, X, nin, nout, nrows, routing, runs, dtype);
-        combine_parts(Y, nout, nrows, routing, from);
-    }
+                            const Buffer* from) override;
     // Each entry's product into moe_out_, an entry of no expert left as it was.
-    void routed_parts(WeightView weight, CSlice X, size_t nin, size_t nout, size_t nrows, const Routing& routing, RowRuns runs, Dtype dtype) {
-        const size_t entries = size_mul(nrows, routing.k);
-        check_runs(nrows, runs);
-        span(*X.buffer, X.offset * sizeof(float), size_mul(size_mul(entries, nin), sizeof(float)));
-        const size_t out_bytes = moe_out_bytes(entries, nout);
-        if (!moe_out_ || moe_out_->size() < out_bytes) moe_out_ = alloc(out_bytes, Memory::device);
-        const Projection one{weight, Slice{moe_out_.get(), 0}, nout};
-        routed_runs(&one, 1, X, nin, nrows, routing, true, runs, dtype);
-    }
+    void routed_parts(WeightView weight, CSlice X, size_t nin, size_t nout, size_t nrows, const Routing& routing, RowRuns runs, Dtype dtype);
     // moe_out_'s parts, each row's weighted sum in j order, joining Y.
-    void combine_parts(Slice Y, size_t nout, size_t nrows, const Routing& routing, const Buffer* from = nullptr) {
-        const size_t k = routing.k, entries = size_mul(nrows, k);
-        span(*Y.buffer, Y.offset * sizeof(float), size_mul(size_mul(nrows, nout), sizeof(float)));
-        span(*routing.weights.buffer, routing.weights.offset * sizeof(float), size_mul(entries, sizeof(float)));
-        float* y = f32(Y);
-        const float* part = (const float*)as_gpu<Api>(*moe_out_).data();
-        const float* w = f32(routing.weights);
-        const float* id = f32(routing.ids);
-        unsigned long long nr = nrows, no = nout;
-        unsigned kk = (unsigned)k;
-        // The rows start from `from`'s row, read in this launch (stride 0), or from Y itself.
-        const float* y0 = from ? (const float*)as_gpu<Api>(*from).data() : y;
-        unsigned long long y0s = from ? 0 : nout;
-        const Args args(y, part, w, id, nr, no, kk, y0, y0s);
-        const auto aligned = [](const float* p) { return ((uintptr_t)p & 15) == 0; };
-        // A call's rows are its entries; the four-wide build's 16-byte loads and stores need its operands on 16 bytes.
-        const Ruled r = aligned(y) && aligned(y0) && aligned(part) ? plan(gpu_plan::Op::moe_combine, kCombineRows, {{kAnyT, kAnyT, kAnyT}, entries, 1, nout}) : Ruled{};
-        if (r.pick == gpu_plan::Pick::combine4) {
-            launch_writing(r, {{y, size_mul(nrows, nout)}}, kMoeCombine4, (unsigned)((nrows * nout / 4 + kThreads - 1) / kThreads), 1, args);
-            return;
-        }
-        launch_writing({{y, size_mul(nrows, nout)}}, kMoeCombine, (unsigned)((nrows * nout + kThreads - 1) / kThreads), 1, args);
-    }
+    void combine_parts(Slice Y, size_t nout, size_t nrows, const Routing& routing, const Buffer* from = nullptr);
     // A routed down whose product the walk build would take adds its entries' weighted sum in the product's launch, up to kWalkEntries entries a row (kernels/int16_routed_kernels.h, q8_0_walk_combine).
     // Each entry keeps its one-column bits and the sum moe_combine's order, so the launch gives the two launches' bits; false leaves the call to them.
-    bool walk_combine(WeightView weight, CSlice X, Slice Y, size_t nin, size_t nout, size_t nrows, const Routing& routing, RowRuns runs, Dtype dtype, const Buffer* from) {
-        constexpr size_t kWalkEntries = 8, kWalkOut = 8;   // kernels/int16.gpu
-        const size_t k = routing.k, entries = size_mul(nrows, k);
-        if (k > kWalkEntries || nrows > kGridY || weight.type != quant::GGML_TYPE_Q8_0 || !integer(weight, dtype)) return false;
-        const bool int8 = dtype == Dtype::int8, conv = combine_store_ && nrows == 1 && nout == combine_store_->C;
-        const TypeKernels& kinds = check_weight(weight, nin, "expert matrix", routing.n_expert);
-        const TwinKernels& rk = row_form(*kinds.twin, nin, int8);
-        for (size_t i = 0; i < runs.n; ++i)
-            if (runs.runs[i].extent >= kinds.twin->tile_from[1][int8]) return false;
-        // The int8 build holds one half-block step a lane, an entry an expert, the calls routed_runs gives llmx_q8_0_routed_half8s1; the 16-bit walk takes the calls the grouped builds leave.
-        if (int8 ? rk.routed[2] != kRoutedHalf8 || entries > routing.distinct() : rk.routed[0] != kRouted16 || (rk.groups(entries, routing.distinct(), false) && routing.group_count() <= gpu_shape::kGroupExperts)) return false;
-        const uint32_t flags = (int8 ? gpu_plan::kInt8 : 0) | gpu_plan::kCombine | (conv ? gpu_plan::kConvStore : 0) | (outputs(size_mul(nout, entries)) & gpu_plan::kManyOutputs) |
-                               (nin / 32 < dev_.caps.subgroup_size ? gpu_plan::kShortRow : 0);
-        const Ruled rule = ask(gpu_plan::Op::routed_rows, kRoutedRows, {{kQ8T, kAnyT, kAnyT}, entries, nin, nout, 1, flags});
-        if (rule.pick != gpu_plan::Pick::q8_walk_add && rule.pick != gpu_plan::Pick::q8_add_conv) return false;
-        if (!int8 && rk.groups(entries, routing.distinct(), false)) ungrouped(routing);
-        const unsigned* ids = (const unsigned*)f32(routing.ids);
-        const Projection one{weight, Y, nout};
-        RoutedCall c = routed_call(&one, 1, nin, rk, ids, 1, routing.n_expert);
-        const Kernel adds[4] = {kRouted16Walk2Add, kRouted16Walk3Add, kRouted16Walk5Add, kRoutedHalf8WalkAdd},
-                     conv_adds[4] = {kRouted16Walk2AddConv, kRouted16Walk3AddConv, kRouted16Walk5AddConv, kRoutedHalf8WalkAddConv};
-        const unsigned passes = gpu_shape::walk_passes(dev_.caps.subgroup_size, nin);
-        const int h = int8 ? 3 : passes == 2 ? 0 : passes == 3 ? 1 : 2;
-        check_grid(weight, nin, nout, routing.n_expert);
-        span(*weight.data.buffer, weight.data.offset * sizeof(float), quant::row_bytes(weight.type, nin, size_mul(routing.n_expert, nout)));
-        span(*routing.ids.buffer, routing.ids.offset * sizeof(float), size_mul(entries, sizeof(float)));
-        twin_span(int8, entries, nin);
-        auto [q, d, xs] = twin_of(X, entries, nin, int8, twin_map({}, entries, nin), false);
-        (void)xs;
-        float* y = f32(Y);
-        const float* w = f32(routing.weights);
-        const float* y0 = from ? (const float*)as_gpu<Api>(*from).data() : y;
-        unsigned long long ni = nin, y0s = from ? 0 : nout;
-        unsigned kk = (unsigned)k;
-        const Args args(c, q, d, ni, y, w, y0, y0s, kk);
-        const unsigned blocks = (unsigned)((nout + kWalkOut - 1) / kWalkOut), threads = unsigned(64 * kWalkEntries);
-        if (rule.pick == gpu_plan::Pick::q8_add_conv) {
-            launch_writing(took(rule), {{y, nout}, {combine_store_->out, nout}}, conv_adds[h], blocks, 1, Args(c, q, d, ni, y, w, y0, y0s, kk, *combine_store_), 1, threads);
-            conv_stored_ = true;
-        } else
-            launch_writing(took(rule), {{y, size_mul(nrows, nout)}}, adds[h], blocks, (unsigned)nrows, args, 1, threads);
-        record_matrix_path(int8 ? MatrixPath::block_int8 : MatrixPath::block_int16);
-        return true;
-    }
-    void moe_act(const MoeStep& m, CSlice h, size_t nin, size_t rows, const Routing& routing, RowRuns runs, Dtype dtype) override {
-        if (!walk_glu(m.gate, m.up, m.act, m.glu, h, nin, rows, &routing, runs, dtype)) Backend::moe_act(m, h, nin, rows, routing, runs, dtype);
-    }
-    void glu_products(const Projection& gate, const Projection& up, Slice act, Glu glu, CSlice X, size_t nin, size_t rows, RowRuns runs, Dtype dtype) override {
-        if (rows != 1 || gate.in.buffer || up.in.buffer || !walk_glu(gate, up, act, glu, X, nin, rows, nullptr, runs, dtype)) Backend::glu_products(gate, up, act, glu, X, nin, rows, runs, dtype);
-    }
+    bool walk_combine(WeightView weight, CSlice X, Slice Y, size_t nin, size_t nout, size_t nrows, const Routing& routing, RowRuns runs, Dtype dtype, const Buffer* from);
+    void moe_act(const MoeStep& m, CSlice h, size_t nin, size_t rows, const Routing& routing, RowRuns runs, Dtype dtype) override;
+    void glu_products(const Projection& gate, const Projection& up, Slice act, Glu glu, CSlice X, size_t nin, size_t rows, RowRuns runs, Dtype dtype) override;
     // Gate and up products that both take the walk build at eight rows a wave, or in the int8 class the half-block build at most three steps a lane, form their GLU and flat twin in their launch (kernels/int16_routed_kernels.h, q8_0_walk_glu).
     // Routed, an entry is a row's pick, and dense the one row is the one entry of expert 0; each output keeps the bits of the products and silu_mul, and false leaves the act to them.
-    bool walk_glu(const Projection& gate, const Projection& up, Slice act_s, const Glu& glu, CSlice h, size_t nin, size_t nrows, const Routing* routing, RowRuns runs, Dtype dtype) {
-        constexpr size_t kGluOut = 32, kGluWaves = 8;   // kernels/int16.gpu
-        const size_t k = routing ? routing->k : 1, n_expert = routing ? routing->n_expert : 1, distinct = routing ? routing->distinct() : 1, entries = size_mul(nrows, k), ff = gate.rows;
-        const char* what = routing ? "expert matrix" : "matrix";
-        const Projection gu[2] = {gate, up};
-        const bool int8 = dtype == Dtype::int8;
-        if (!entries || entries > kGridY || !ff || ff % kGluOut || up.rows != ff || !integer(gu, 2, dtype)) return false;
-        for (const Buffer* b : {h.buffer, (const Buffer*)act_s.buffer, (const Buffer*)gate.out.buffer, (const Buffer*)up.out.buffer})
-            if (as_gpu<Api>(*b).host_ptr()) return false;
-        const TypeKernels& kinds = check_weight(gate.weight, nin, what, n_expert);
-        const TwinKernels& rk = row_form(*kinds.twin, nin, int8);
-        for (size_t i = 0; i < runs.n; ++i)
-            if (runs.runs[i].extent >= kinds.twin->tile_from[0][int8]) return false;
-        // The int8 build is a routed call's, an entry an expert, which reads each expert's rows once as the grouped build would; the 16-bit walk takes the calls the grouped builds leave.
-        if (int8 ? !routing || rk.routed[2] != kRoutedHalf8 || entries > distinct : rk.routed[0] != kRouted16 || (routing && rk.groups(entries, distinct, false) && routing->group_count() <= gpu_shape::kGroupExperts)) return false;
-        // The 16-bit build holds eight rows a wave, so its call states kManyOutputs where its outputs at eight a wave give each compute unit row_walk_waves_per_cu waves.
-        const uint32_t flags = int8 ? gpu_plan::kInt8 : outputs(size_mul(ff, entries)) & gpu_plan::kManyOutputs;
-        const Ruled rule = ask(gpu_plan::Op::routed_glu, kGluRows, {{(int)gate.weight.type, (int)up.weight.type, kAnyT}, entries, nin, 2 * ff, 1, flags, (uint8_t)(exp80(gate.weight.data) ? kLayoutExp80 : 0)});
-        if (rule.pick != gpu_plan::Pick::q8_walk_glu) return false;
-        if (!int8 && routing && rk.groups(entries, distinct, false)) ungrouped(*routing);
-        if (exp80(gate.weight.data) && !int8) throw std::logic_error("exp80 expects int8");
-        const Kernel kernel = exp80(gate.weight.data) ? kExp80Glu : int8 ? kRoutedHalf8Walk3Glu : gpu_shape::walk_passes(dev_.caps.subgroup_size, nin) == 3 ? kRouted16Walk3Glu : kRouted16Walk5Glu;
-        const unsigned* ids = routing ? (const unsigned*)f32(routing->ids) : nullptr;
-        RoutedCall c = routed_call(gu, 2, nin, rk, ids, k, n_expert);
-        const float limit = glu.limit, up_limit = glu.up_limit;
-        const int form = glu_form(glu);
-        check_runs(nrows, runs);
-        span(*h.buffer, h.offset * sizeof(float), size_mul(size_mul(nrows, nin), sizeof(float)));
-        if (routing) span(*routing->ids.buffer, routing->ids.offset * sizeof(float), size_mul(entries, sizeof(float)));
-        span(*act_s.buffer, act_s.offset * sizeof(float), size_mul(size_mul(entries, ff), sizeof(float)));
-        for (const Projection& p : gu) {
-            check_weight(p.weight, nin, what, n_expert);
-            check_grid(p.weight, nin, p.rows, n_expert);
-            span(*p.weight.data.buffer, p.weight.data.offset * sizeof(float), quant::row_bytes(p.weight.type, nin, size_mul(n_expert, p.pitch ? p.pitch : p.rows)));
-        }
-        twin_span(int8, nrows, nin);
-        auto [q, d, xs] = twin_of(h, nrows, nin, int8, twin_map({}, nrows, nin), false);
-        (void)xs;
-        // The act's twin goes to the slot h's twin does not hold, as silu_mul's would, in the call's class.
-        float* act = f32(act_s);
-        const size_t n = entries * ff;
-        const TwinOut t = twin_out(act_s, n, twin_map({}, 1, n), (int8 ? 2 : 1) | (want_sums_ ? 4 : 0));
-        unsigned long long ni = nin;
-        const Args args(c, q, d, ni, act, t.q, t.d, t.s, limit, form, up_limit);
-        launch_writing(took(rule), {{act, n}}, kernel, (unsigned)(ff / kGluOut), (unsigned)entries, args, 1, unsigned(64 * kGluWaves));
-        keep(t, act, n);
-        for (const Projection& p : gu) forget_written(f32(p.out), n);
-        record_matrix_path(int8 ? MatrixPath::block_int8 : MatrixPath::block_int16);
-        return true;
-    }
-    void add(Slice dst, CSlice src, size_t n) override {
-        if (!n) return;
-        for (const CSlice& s : {CSlice(dst), src}) span(*s.buffer, s.offset * sizeof(float), size_mul(n, sizeof(float)));
-        float* d = f32(dst);
-        const float* s = f32(src);
-        unsigned long long nn = n;
-        const Args args(d, s, nn);
-        launch(kAdd, (unsigned)((n + kThreads - 1) / kThreads), 1, args);
-    }
+    bool walk_glu(const Projection& gate, const Projection& up, Slice act_s, const Glu& glu, CSlice h, size_t nin, size_t nrows, const Routing* routing, RowRuns runs, Dtype dtype);
+    void add(Slice dst, CSlice src, size_t n) override;
 
     KVLayout kv_layout() const override { return {kBlockTokens}; }
     std::unique_ptr<BlockKVStorage> kv_alloc(size_t layers, size_t n_head_kv, size_t head_dim, size_t max_tokens, KVType k_type, KVType v_type,
                                         const std::vector<size_t>& auxiliary_widths, const std::vector<AuxiliaryPool>& auxiliary_pools,
-                                        const std::vector<KVShape>& layer_shapes) override {
-        const std::vector<KVShape> shapes = BlockKVStorage::shapes(Api::name, layers, n_head_kv, head_dim, layer_shapes);
-        if (shapes.empty()) throw std::runtime_error(Api::prefix + "invalid KV storage shape");
-        for (const KVShape& shape : shapes) {
-            if (shape.heads && shape.dim == 0) throw std::runtime_error(Api::prefix + "invalid KV storage shape");
-            if (shape.heads && shape.dim > kThreads) throw std::runtime_error(Api::prefix + "a KV head wider than " + std::to_string(kThreads) + " is not implemented");
-        }
-        return std::make_unique<GpuKVStorage<Api>>(*this, shapes, max_tokens, k_type, v_type, auxiliary_widths, auxiliary_pools);
-    }
-    void kv_write(size_t layer, const KVView* views, size_t n_views, CSlice k, CSlice v, CSlice auxiliary) override {
-        if (n_views && !views) throw std::runtime_error(Api::prefix + "KV write without views");
-        if (!n_views) {
-            if (auxiliary.buffer) throw std::runtime_error(Api::prefix + "auxiliary KV rows supplied without views");
-            return;
-        }
-        const KvTargets t = kv_targets(layer, views, n_views);
-        GpuKVStorage<Api>& s = *t.s;
-        const size_t floats = size_mul(size_mul(t.rows, s.heads(layer)), s.dim(layer));
-        span(*k.buffer, k.offset * sizeof(float), size_mul(floats, sizeof(float)));
-        span(*v.buffer, v.offset * sizeof(float), size_mul(floats, sizeof(float)));
-        // A layer's auxiliary rows go into its own plane of the same blocks, token-major, through the shared storage's copies (BlockKVStorage::write_aux).
-        s.validate_auxiliary(layer, auxiliary, t.rows);
-        if (!t.rows) return;
-        s.write_aux(layer, views, n_views, auxiliary);
-        void* kc = t.kc;
-        void* vc = t.vc;
-        const float* kp = f32(k);
-        const float* vp = f32(v);
-        const int* bp = t.blocks;
-        const int* sp = t.slots;
-        unsigned heads = (unsigned)s.heads(layer), dim = (unsigned)s.dim(layer);
-        int bt = (int)kBlockTokens, kh = t.k_half, vh = t.v_half;
-        // A thread an element, so a narrow head leaves no lane of a block idle.
-        if (floats > UINT32_MAX) throw std::runtime_error("kv_write: more than 2^32 elements in one write");
-        unsigned n = (unsigned)floats;
-        const Args args(kc, vc, kp, vp, bp, sp, heads, dim, bt, kh, vh, n);
-        launch(kKvWrite, (unsigned)((floats + kThreads - 1) / kThreads), 1, args);
-    }
+                                        const std::vector<KVShape>& layer_shapes) override;
+    void kv_write(size_t layer, const KVView* views, size_t n_views, CSlice k, CSlice v, CSlice auxiliary) override;
     // q and k normed and rotated and the KV write in one launch under rope_kv:0, where every head fits a block and k's and v's rows are dense; otherwise the ops one at a time.
     void norm_rope_kv(Slice q, size_t q_stride, size_t n_head, CSlice q_w, Slice k, CSlice v, size_t kv_stride, size_t n_head_kv, CSlice k_w,
-                      const RopeArgs& rope, size_t rows, size_t layer, const KVView* views, size_t n_views) override {
-        const size_t dim = 2 * rope.half;
-        const Ruled rule = rows && n_views && n_head && n_head_kv && rope.half && kv_stride == size_mul(n_head_kv, dim)
-                               ? ask(gpu_plan::Op::rope_kv, kRopeKvPlan, {{kAnyT, kAnyT, kAnyT}, rows, dim, size_add(n_head, n_head_kv), 1})
-                               : Ruled{};
-        if (rule.pick != gpu_plan::Pick::rope_write)
-            return Backend::norm_rope_kv(q, q_stride, n_head, q_w, k, v, kv_stride, n_head_kv, k_w, rope, rows, layer, views, n_views);
-        if (!views) throw std::runtime_error(Api::prefix + "KV write without views");
-        if (!rope.pos) throw std::runtime_error(Api::prefix + "partial rope without positions");
-        const KvTargets t = kv_targets(layer, views, n_views);
-        GpuKVStorage<Api>& s = *t.s;
-        if (t.rows != rows || !s.holds(layer, n_head_kv, dim)) throw std::runtime_error(Api::prefix + "norm_rope_kv inputs do not match the KV storage");
-        span(*q.buffer, q.offset * sizeof(float), size_mul(size_add(size_mul(rows - 1, q_stride), size_mul(n_head, dim)), sizeof(float)));
-        for (const CSlice& x : {CSlice(k), v}) span(*x.buffer, x.offset * sizeof(float), size_mul(size_mul(rows, kv_stride), sizeof(float)));
-        for (const CSlice& w : {q_w, k_w})
-            if (w.buffer) span(*w.buffer, w.offset * sizeof(float), size_mul(dim, sizeof(float)));
-        const size_t table = size_mul(size_add(*std::max_element(rope.pos, rope.pos + rows), 1), rope.half * sizeof(float));
-        span(*rope.cos.buffer, rope.cos.offset * sizeof(float), table);
-        span(*rope.sin.buffer, rope.sin.offset * sizeof(float), table);
-        float* qp = f32(q);
-        float* kp = f32(k);
-        const float* vp = f32(v);
-        const float* qw = q_w.buffer ? f32(q_w) : nullptr;
-        const float* kw = k_w.buffer ? f32(k_w) : nullptr;
-        const float* c = f32(rope.cos);
-        const float* sn = f32(rope.sin);
-        const unsigned* p = (const unsigned*)pass_arg(rope.pos, rows * sizeof(uint32_t));
-        unsigned long long qs = q_stride;
-        int nh = (int)n_head, nkv = (int)n_head_kv, hf = (int)rope.half, bt = (int)kBlockTokens, kh = t.k_half, vh = t.v_half;
-        float eps = rope.eps;
-        void* kc = t.kc;
-        void* vc = t.vc;
-        const int* bp = t.blocks;
-        const int* sp = t.slots;
-        const Args args(qp, qs, nh, qw, kp, vp, nkv, kw, hf, eps, c, sn, p, kc, vc, bp, sp, bt, kh, vh);
-        launch(took(rule), kNormRopeKv, (unsigned)rows, (unsigned)(n_head + n_head_kv), args);
-    }
+                      const RopeArgs& rope, size_t rows, size_t layer, const KVView* views, size_t n_views) override;
     // Partial norm-rope on strided Q, dense K (with KV write and device-side auxiliary copy), and optional indexer Q heads in one launch under rope_kv_aux:0 (kernels/f32_row_ops.h, llmx_norm_rope_kv_aux).
-    void norm_rope_kv_aux(const NormRopeKvAux& a, size_t rows, size_t layer, const KVView* views, size_t n_views) override {
-        const size_t D = a.head_dim, half = a.rope_dim / 2;
-        if (!rows || !n_views || !a.n_head || !a.n_head_kv || !D || !a.rope_dim || a.rope_dim % 2 || a.rope_dim > D || a.streams.count != 1 ||
-            (a.n_head_iq && (!a.iq_dim || a.rope_dim > a.iq_dim)))
-            return Backend::norm_rope_kv_aux(a, rows, layer, views, n_views);
-        if (!views) throw std::runtime_error(Api::prefix + "KV write without views");
-        if (!a.pos) throw std::runtime_error(Api::prefix + "partial rope without positions");
-        const KvTargets t = kv_targets(layer, views, n_views);
-        GpuKVStorage<Api>& s = *t.s;
-        if (t.rows != rows || !s.holds(layer, a.n_head_kv, D)) throw std::runtime_error(Api::prefix + "norm_rope_kv_aux inputs do not match the KV storage");
-        const size_t aux_w = s.auxiliary_width(layer);
-        const Ruled rule = ask(gpu_plan::Op::rope_kv_aux, kRopeKvAuxPlan, {{kAnyT, kAnyT, kAnyT}, rows, D, a.n_head_iq ? a.iq_dim : 0, aux_w});
-        if (rule.pick != gpu_plan::Pick::rope_write_aux) return Backend::norm_rope_kv_aux(a, rows, layer, views, n_views);
-        s.validate_auxiliary(layer, a.auxiliary, rows);
-        const size_t q_dst_stride = size_mul(a.n_head, D), kv_stride = size_mul(a.n_head_kv, D), iq_stride = size_mul(a.n_head_iq, a.iq_dim);
-        const size_t q_dst_floats = size_mul(rows, q_dst_stride), kv_floats = size_mul(rows, kv_stride), iq_floats = size_mul(rows, iq_stride);
-        const size_t q_src_floats = size_add(size_add(size_mul(rows - 1, a.q_src_stride), size_mul(a.n_head - 1, a.q_src_head_stride)), D);
-        const bool q_in_place = a.q.buffer == a.q_src.buffer && a.q.offset == a.q_src.offset && a.q_src_stride == q_dst_stride && a.q_src_head_stride == D;
-        if ((!q_in_place && overlaps(a.q, q_dst_floats, a.q_src, q_src_floats)) ||
-            overlaps(a.q, q_dst_floats, a.k, kv_floats) || overlaps(a.q, q_dst_floats, a.v, kv_floats) ||
-            (a.n_head_iq && (overlaps(a.q, q_dst_floats, a.iq, iq_floats) || overlaps(a.k, kv_floats, a.iq, iq_floats) || overlaps(a.v, kv_floats, a.iq, iq_floats))) ||
-            (aux_w && (overlaps(a.q, q_dst_floats, a.auxiliary, size_mul(rows, aux_w)) || overlaps(a.k, kv_floats, a.auxiliary, size_mul(rows, aux_w)) ||
-                       (a.n_head_iq && overlaps(a.iq, iq_floats, a.auxiliary, size_mul(rows, aux_w))))))
-            return Backend::norm_rope_kv_aux(a, rows, layer, views, n_views);
-        span(*a.q.buffer, a.q.offset * sizeof(float), size_mul(q_dst_floats, sizeof(float)));
-        span(*a.q_src.buffer, a.q_src.offset * sizeof(float), size_mul(q_src_floats, sizeof(float)));
-        for (const CSlice& x : {CSlice(a.k), a.v}) span(*x.buffer, x.offset * sizeof(float), size_mul(kv_floats, sizeof(float)));
-        for (const CSlice& w : {a.q_w, a.k_w})
-            if (w.buffer) span(*w.buffer, w.offset * sizeof(float), size_mul(D, sizeof(float)));
-        if (a.n_head_iq) {
-            span(*a.iq.buffer, a.iq.offset * sizeof(float), size_mul(iq_floats, sizeof(float)));
-            if (a.iq_w.buffer) span(*a.iq_w.buffer, a.iq_w.offset * sizeof(float), size_mul(a.iq_dim, sizeof(float)));
-        }
-        const size_t table = size_mul(size_add(*std::max_element(a.pos, a.pos + rows), 1), half * sizeof(float));
-        span(*a.cos.buffer, a.cos.offset * sizeof(float), table);
-        span(*a.sin.buffer, a.sin.offset * sizeof(float), table);
-        float* qp = f32(a.q);
-        const float* qs = f32(a.q_src);
-        unsigned long long qds = q_dst_stride, qss = a.q_src_stride, qsh = a.q_src_head_stride;
-        int nh = (int)a.n_head, nkv = (int)a.n_head_kv, niq = (int)a.n_head_iq, idim = (int)a.iq_dim, dm = (int)D, hf = (int)half;
-        const float* qw = a.q_w.buffer ? f32(a.q_w) : nullptr;
-        float* kp = f32(a.k);
-        const float* vp = f32(a.v);
-        const float* kw = a.k_w.buffer ? f32(a.k_w) : nullptr;
-        float* iqp = a.n_head_iq ? f32(a.iq) : nullptr;
-        const float* iqw = a.n_head_iq && a.iq_w.buffer ? f32(a.iq_w) : nullptr;
-        float eps = a.eps;
-        const float* c = f32(a.cos);
-        const float* sn = f32(a.sin);
-        const unsigned* p = (const unsigned*)pass_arg(a.pos, rows * sizeof(uint32_t));
-        void* kc = t.kc;
-        void* vc = t.vc;
-        const int* bp = t.blocks;
-        const int* sp = t.slots;
-        int bt = (int)kBlockTokens, kh = t.k_half, vh = t.v_half;
-        float* aux_dst = aux_w ? (float*)as_gpu<Api>(*s.auxiliary_buffer(layer)).data() : nullptr;
-        const float* aux_src = aux_w ? f32(a.auxiliary) : nullptr;
-        unsigned long long aux_bf = aux_w ? s.auxiliary_block_bytes(layer) / sizeof(float) : 0ull;
-        int aw = (int)aux_w;
-        const Args args(qp, qs, qds, qss, qsh, nh, qw, kp, vp, nkv, kw, iqp, niq, idim, iqw, dm, hf, eps, c, sn, p, kc, vc, bp, sp, bt, kh, vh, aux_dst, aux_src, aux_bf, aw);
-        launch(took(rule), kNormRopeKvAux, (unsigned)rows, (unsigned)(a.n_head + a.n_head_kv + a.n_head_iq), args);
-    }
+    void norm_rope_kv_aux(const NormRopeKvAux& a, size_t rows, size_t layer, const KVView* views, size_t n_views) override;
     void attention(CSlice Q, size_t layer, const KVView* views, size_t n_views, Slice out, int n_head, int n_head_kv, int head_dim,
-                   const AttentionTerms* terms = nullptr) override {
-        attend(Q, layer, views, n_views, out, n_head, n_head_kv, head_dim, true, terms);
-    }
+                   const AttentionTerms* terms = nullptr) override;
     // The gate rewrites the output and writes the twin a product reads, so the attention writes none of its own; attention with terms applies it in its final store.
     void gated_attention(CSlice Q, size_t layer, const KVView* views, size_t n_views, Slice out, int n_head, int n_head_kv, int head_dim, const OutputGate& g,
-                         const AttentionTerms* terms = nullptr) override {
-        if (attend(Q, layer, views, n_views, out, n_head, n_head_kv, head_dim, false, terms, &g)) return;
-        sigmoid_mul(out, out, g.gate, g.rows, (size_t)n_head, (size_t)head_dim, g.stride, g.head_stride, g.runs);
-    }
+                         const AttentionTerms* terms = nullptr) override;
     // Rows of causal views below the tile rows, heads 256 wide, one rope stream and each gate beside its q head in raw, take a launch a row in row order once the call holds one row or a row reaches gated_shared_from.
     // The rule reads a row's own history, so a row has the same bits alone and beside others; views that take the tiles and every other call take the base's four calls.
-    void gated_attention_layer(const GatedLayer& in, size_t layer, const KVView* views, size_t n_views, Slice out, int n_head, int n_head_kv, int head_dim, const OutputGate& g) override {
-        const auto by_row = [&](const KVView& v) { return v.causal && !v.window && !v.first && (v.extent ? v.extent : v.nq) < dev_.profile.attention_tile_rows; };
-        const bool shape = n_views && views && head_dim == 256 && in.streams.count == 1 && in.rope_dim && in.rope_dim % 2 == 0 && in.rope_dim <= (size_t)head_dim && in.pos && in.q_w.buffer &&
-                           in.k_w.buffer && n_head > 0 && n_head_kv > 0 && n_head % n_head_kv == 0 && g.gate.buffer == in.raw.buffer && g.gate.offset == in.raw.offset + (size_t)head_dim &&
-                           g.stride == 2 * (size_t)n_head * (size_t)head_dim && g.head_stride == 2 * (size_t)head_dim;
-        const bool sharable = shape && in.rope_dim == 64 && n_head / n_head_kv >= 2 && n_head / n_head_kv <= 8 && (size_t)n_head_kv <= kDeltaCounters && kernels_[kAttentionGatedShared256] &&
-                              dev_.profile.gated_shared_from != SIZE_MAX && storage(views[0]).k_type() == KVType::f16 && storage(views[0]).v_type() == KVType::f16;
-        bool rows_go = false, all_by_row = true;
-        for (size_t i = 0; shape && i < n_views; ++i) {
-            if (!views[i].nq) continue;
-            all_by_row = all_by_row && by_row(views[i]);
-            rows_go = rows_go || (by_row(views[i]) && (g.rows == 1 || (sharable && views[i].length + views[i].nq >= dev_.profile.gated_shared_from)));
-        }
-        if (!rows_go) return Backend::gated_attention_layer(in, layer, views, n_views, out, n_head, n_head_kv, head_dim, g);
-        GpuKVStorage<Api>& s = storage(views[0]);
-        s.validate_auxiliary(layer, CSlice{}, 1);
-        if (!s.holds(layer, (size_t)n_head_kv, (size_t)head_dim)) throw std::runtime_error(Api::prefix + "attention outside the KV view");
-        const KvTargets t = kv_targets(layer, views, n_views);
-        const size_t D = (size_t)head_dim, Hq = (size_t)n_head, Hkv = (size_t)n_head_kv, half = in.rope_dim / 2, floats = Hq * D, rows = g.rows;
-        if (t.rows != rows) throw std::runtime_error(Api::prefix + "gated attention rows differ from its views' rows");
-        span(*in.raw.buffer, in.raw.offset * sizeof(float), size_mul(size_mul(2 * Hq * D, rows), sizeof(float)));
-        span(*in.k.buffer, in.k.offset * sizeof(float), size_mul(size_mul(Hkv * D, rows), sizeof(float)));
-        span(*in.v.buffer, in.v.offset * sizeof(float), size_mul(size_mul(Hkv * D, rows), sizeof(float)));
-        span(*out.buffer, out.offset * sizeof(float), size_mul(size_mul(floats, rows), sizeof(float)));
-        for (const CSlice& w : {in.q_w, in.k_w}) span(*w.buffer, w.offset * sizeof(float), size_mul(D, sizeof(float)));
-        const size_t most_pos = *std::max_element(in.pos, in.pos + rows), table_bytes = size_mul(size_add(most_pos, 1), half * sizeof(float));
-        span(*in.cos.buffer, in.cos.offset * sizeof(float), table_bytes);
-        span(*in.sin.buffer, in.sin.offset * sizeof(float), table_bytes);
-        const unsigned* pp = (const unsigned*)pass_arg(in.pos, rows * sizeof(uint32_t));
-        const float *raw0 = f32(in.raw), *qw = f32(in.q_w), *kw = f32(in.k_w), *kr0 = f32(in.k), *vp0 = f32(in.v), *c = f32(in.cos), *sn = f32(in.sin);
-        float* o = f32(out);
-        float eps = in.eps, scale = 1.0f / std::sqrt((float)head_dim);
-        int hf = (int)half, hq = n_head, hkv = n_head_kv, bt = (int)kBlockTokens, kh = t.k_half, vh = t.v_half;
-        // A view on the base's calls breaks the output into parts, so no twin of the whole is written then.
-        StreamTwin tw = all_by_row ? stream_twin(out, rows, floats, g.runs) : StreamTwin{};
-        // Sized for the most splits and the shared row's parts and slots, so the pointer stays put as a row's splits grow and whichever kernel it takes.
-        const size_t need = std::max(attention_parts_bytes(1, Hq, dev_.profile.attention_split_max_wide, D), sharable ? gated_shared_bytes(Hq) : 0);
-        size_t row = 0;
-        for (size_t vi = 0; vi < n_views; ++vi) {
-            const KVView& view = views[vi];
-            if (!view.nq) continue;
-            if (!by_row(view)) {
-                GatedLayer part = in;
-                part.q.offset += row * floats;
-                part.raw.offset += row * 2 * floats;
-                part.k.offset += row * Hkv * D;
-                part.v.offset += row * Hkv * D;
-                part.pos += row;
-                OutputGate gate = g;
-                gate.gate.offset += row * 2 * floats;
-                gate.rows = view.nq;
-                gate.runs = {};
-                Backend::gated_attention_layer(part, layer, &view, 1, {out.buffer, out.offset + row * floats}, n_head, n_head_kv, head_dim, gate);
-                row += view.nq;
-                continue;
-            }
-            const size_t used = s.check_view(view, layer, false);
-            for (size_t b = 0; b < view.nq; ++b, ++row) {
-                // The row's end, its block and slot, then the view's blocks, in one pass argument, so every pointer keeps its place as the table grows a block (runs).
-                const size_t at = view.length + b, len = at + 1;
-                std::vector<int32_t> table{(int32_t)len, view.blocks[at / kBlockTokens], (int32_t)(at % kBlockTokens)};
-                table.insert(table.end(), view.blocks, view.blocks + used);
-                const int *ep = (const int*)pass_arg(table.data(), table.size() * sizeof(int32_t)), *target = ep + 1, *tp = ep + 3;
-                const float *raw = raw0 + row * 2 * floats, *kr = kr0 + row * Hkv * D, *vp = vp0 + row * Hkv * D;
-                const unsigned* pr = pp + row;
-                int at_row = (int)row;
-                if (sharable && len >= dev_.profile.gated_shared_from) {
-                    // Every compute unit takes a block a kv head at every length, so a decode's launch keeps one shape.
-                    const size_t units = gated_shared_parts(), slots_at = gated_shared_slots(Hq);
-                    if (!parts_ || parts_->size() < need) parts_ = alloc(need, Memory::device);
-                    unsigned* counter = block_counters();
-                    float *parts = (float*)as_gpu<Api>(*parts_).data(), *slots = parts + slots_at;
-                    int np = (int)units;
-                    const Args args(raw, qw, kr, vp, kw, eps, c, sn, pr, o, t.kc, t.vc, tp, ep, target, hq, hkv, scale, np, parts, slots, counter, tw.q, tw.d, tw.s, tw.level, tw.map, tw.major, at_row);
-                    launch_writing({{o + row * floats, floats}}, kAttentionGatedShared256, u32(size_mul(Hkv, units)), 1, args, 1, 8 * dev_.caps.subgroup_size);
-                    continue;
-                }
-                // The grid takes the splits rounded up to a power of two and the kernels count the length's own splits from the end, so a decode's launches change shape 7 times over a context, not every chunk (runs).
-                int chunk = (int)dev_.profile.attention_split_chunk, max_parts = (int)dev_.profile.attention_split_max_wide;
-                const size_t splits = attention_splits(D, len);
-                size_t pow2 = 1;
-                while (pow2 < splits) pow2 *= 2;
-                const int width = (int)std::min(pow2, (size_t)max_parts);
-                if (width > 1 && (!parts_ || parts_->size() < need)) parts_ = alloc(need, Memory::device);
-                float* parts = width > 1 ? (float*)as_gpu<Api>(*parts_).data() : nullptr;
-                const int tl = width > 1 ? 0 : tw.level;
-                const Args args(raw, qw, kr, vp, kw, eps, c, sn, pr, hf, o, t.kc, t.vc, tp, ep, target, hq, hkv, bt, kh, vh, scale, width, chunk, max_parts, parts, tw.q, tw.d, tw.s, tl, tw.map, tw.major, at_row);
-                launch_writing({{o + row * floats, floats}}, kAttentionGated256, (unsigned)(Hq * width), 1, args);
-                if (width > 1) {
-                    const Args margs(parts, o, ep, chunk, max_parts, raw, tw.q, tw.d, tw.s, tw.level, tw.map, tw.major, at_row, hq);
-                    launch_writing({{o + row * floats, floats}}, kAttentionGatedMerge256, (unsigned)Hq, 1, margs);
-                }
-            }
-        }
-        if (all_by_row) keep(tw.t, o, size_mul(rows, floats));
-    }
+    void gated_attention_layer(const GatedLayer& in, size_t layer, const KVView* views, size_t n_views, Slice out, int n_head, int n_head_kv, int head_dim, const OutputGate& g) override;
     // The shared gated row's parts a kv head, a part a compute unit, at most the 64 lanes its merge holds one in, and its scratch: the parts, then a slot a q head on a 64-byte boundary.
     size_t gated_shared_parts() const { return std::clamp<size_t>(dev_.caps.compute_units, 1, 64); }
     size_t gated_shared_slots(size_t heads) const { return (attention_parts_bytes(1, heads, gated_shared_parts(), 256) / sizeof(float) + 15) / 16 * 16; }
     size_t gated_shared_bytes(size_t heads) const { return size_mul(size_add(gated_shared_slots(heads), size_mul(heads, 256)), sizeof(float)); }
     // Returns whether it applied `gate`, which only attention with terms takes.
     bool attend(CSlice Q, size_t layer, const KVView* views, size_t n_views, Slice out, int n_head, int n_head_kv, int head_dim, bool twin, const AttentionTerms* terms = nullptr,
-                const OutputGate* gate = nullptr) {
-        if (n_views && !views) throw std::runtime_error(Api::prefix + "attention without views");
-        // Terms of neither part are no terms, with the bits of the call without them.
-        if (terms && !terms->rank && !terms->rel.buffer && !terms->table.buffer && !terms->sink.buffer) terms = nullptr;
-        if (n_head <= 0 || n_head_kv <= 0 || n_head % n_head_kv != 0 || head_dim <= 0 || head_dim > (int)kThreads)
-            throw std::runtime_error(Api::prefix + "invalid attention dimensions");
-        if (!n_views) return false;
-        GpuKVStorage<Api>& s = storage(views[0]);
-        if (!s.holds(layer, (size_t)n_head_kv, (size_t)head_dim)) throw std::runtime_error(Api::prefix + "attention outside the KV view");
-        // Views whose extent reaches attention_tile_rows, causal of 128- or 256-wide heads or non-causal of 64-wide, take the tile kernel, the rest the chunk kernel, by the view's extent and never by the call's rows.
-        const size_t tile_rows = dev_.profile.attention_tile_rows;
-        std::vector<int32_t> table, firsts, ends, wide, starts, narrow_rows;
-        std::vector<RowRun> runs;   // the views as the rows' runs, for the layout of the twin written beside the output
-        int32_t row0 = 0;
-        bool windowed = false;
-        for (size_t vi = 0; vi < n_views; ++vi) {
-            const KVView& view = views[vi];
-            if (&storage(view) != &s) throw std::runtime_error(Api::prefix + "attention over views of different storages");
-            const size_t used = s.check_view(view, layer, false);
-            const int32_t first = (int32_t)table.size();
-            table.insert(table.end(), view.blocks, view.blocks + used);
-            const size_t extent = view.extent ? view.extent : view.nq;
-            const bool tiled = !terms && !view.window && !view.first && extent >= tile_rows && (view.causal ? head_dim == 128 || head_dim == 256 : head_dim == 64) && view.nq;
-            if (tiled) wide.insert(wide.end(), {row0, (int32_t)view.nq, (int32_t)view.length, first, 0});
-            // A windowed row's end is its span, the positions from its start, the later of its window's start and the view's first held position, through its own or a non-causal view's last (CpuBackend::attention).
-            for (size_t b = 0; b < view.nq; ++b) {
-                if (!tiled) narrow_rows.push_back((int32_t)firsts.size());
-                const size_t own = view.length + b + 1, end = view.causal ? own : view.length + view.nq, anchor = view.tail_window && !view.causal ? view.length + view.nq : own, begin = std::max(view.first, view.window && anchor > view.window ? anchor - view.window : 0);
-                firsts.push_back(first);
-                ends.push_back(tiled ? 0 : (int32_t)(end - begin));
-                starts.push_back((int32_t)begin);
-                windowed = windowed || begin;
-            }
-            row0 += (int32_t)view.nq;
-            if (view.nq) runs.push_back({(size_t)row0, extent});
-        }
-        const size_t rows = firsts.size(), nr = narrow_rows.size();
-        if (!rows) return false;
-        const AttentionTileShape pt = attention_tile_shape(head_dim, n_head, s, wide);
-        const bool narrow = nr != 0;
-        const size_t floats = size_mul(size_mul(rows, (size_t)n_head), (size_t)head_dim);
-        span(*Q.buffer, Q.offset * sizeof(float), size_mul(floats, sizeof(float)));
-        span(*out.buffer, out.offset * sizeof(float), size_mul(floats, sizeof(float)));
-        const float* q = f32(Q);
-        float* o = f32(out);
-        const void* kc = as_gpu<Api>(*s.k_buffer(layer)).data();
-        const void* vc = as_gpu<Api>(*s.v_buffer(layer)).data();
-        // The firsts, ends, tile views, under a window the starts, the rows of the per-row kernels and the table in one set, which every layer of the pass reads alike; the table last, so the others keep their places as it grows a block (runs).
-        std::vector<int32_t> set(firsts.begin(), firsts.end());
-        set.insert(set.end(), ends.begin(), ends.end());
-        set.insert(set.end(), wide.begin(), wide.end());
-        if (windowed) set.insert(set.end(), starts.begin(), starts.end());
-        set.insert(set.end(), narrow_rows.begin(), narrow_rows.end());
-        set.insert(set.end(), table.begin(), table.end());
-        const int* fp = (const int*)pass_arg(set.data(), set.size() * sizeof(int32_t));
-        const int* ep = fp + rows;
-        const int* sp = ep + rows + wide.size();
-        const int* np = sp + (windowed ? starts.size() : 0);
-        const int* tp = np + nr;
-        int ratio = n_head / n_head_kv, bt = (int)kBlockTokens;
-        int kh = s.k_type() == KVType::f16, vh = s.v_type() == KVType::f16;
-        float scale = 1.0f / std::sqrt((float)head_dim);
-        if (terms) {
-            attend_terms(*terms, views, n_views, ends, out, q, o, kc, vc, tp, fp, ep, windowed ? sp : nullptr, rows, n_head, n_head_kv, head_dim, kh, vh, scale, gate);
-            return true;
-        }
-        if (!wide.empty()) attention_tiles(pt, q, o, kc, vc, tp, ep + rows, (int)(wide.size() / 5), n_head, n_head_kv, kh, vh, scale);
-        // Rows of the tile kernel's views were answered above: the per-row kernel and its merge launch over the other rows alone (np), the chunk kernel skips them by their end of 0.
-        // Heads 128 and 256 wide take the per-row kernel, its splits chunks of each row's length, as many as the longest row needs (a shorter row's extra splits are empty), within the profile's limit for the width.
-        if (narrow && (head_dim == 128 || head_dim == 256)) {
-            int longest = 0;
-            for (int32_t e : ends) longest = std::max(longest, e);
-            int chunk = (int)dev_.profile.attention_split_chunk, nsplit = (int)attention_splits((size_t)head_dim, (size_t)longest);
-            int max_parts = (int)(head_dim == 256 ? dev_.profile.attention_split_max_wide : dev_.profile.attention_split_max);
-            // The rows the parts held take their splits and merge at once and the rest take turns in them, each row's parts its own, so the turns give one launch's bits (per_row_rows).
-            const size_t per_row = attention_parts_bytes(1, (size_t)n_head, (size_t)nsplit, (size_t)head_dim);
-            if (nsplit > 1 && (!parts_ || parts_->size() < per_row)) parts_ = alloc(size_mul(per_row, nr), Memory::device);
-            const size_t turn = nsplit > 1 ? std::min(nr, parts_->size() / per_row) : nr;
-            float* vp = nsplit > 1 ? (float*)as_gpu<Api>(*parts_).data() : nullptr;
-            // With no row on the tile kernel, the kernel that writes the output writes the twin the output projection reads beside it.
-            const TwinOut t = twin && wide.empty() && !windowed ? twin_out(out, floats, twin_map({runs.data(), runs.size()}, rows, (size_t)n_head * head_dim)) : TwinOut{};
-            void* tq = t.q;
-            float* td = t.d;
-            void* ts = t.s;
-            TwinMap map = t.map;
-            int tl = !t.q ? 0 : t.int8 ? 2 : 1, none = 0;
-            for (size_t r0 = 0; r0 < nr; r0 += turn) {
-                const size_t n = std::min(turn, nr - r0);
-                const int* rp = np + r0;
-                if (windowed) {
-                    const Args args(q, o, kc, vc, tp, fp, ep, rp, n_head, n_head_kv, bt, kh, vh, scale, nsplit, chunk, max_parts, vp, sp);
-                    launch(head_dim == 256 ? kAttentionVec256Window : kAttentionVecWindow, (unsigned)(n * n_head * nsplit), 1, args);
-                } else {
-                    const Kernel k = head_dim == 256 ? kAttentionVec256 : kAttentionVec, build = twin_build(k, map);
-                    Args args(q, o, kc, vc, tp, fp, ep, rp, n_head, n_head_kv, bt, kh, vh, scale, nsplit, chunk, max_parts, vp, tq, td, ts, nsplit > 1 ? none : tl);
-                    if (build != k) args.put(map);
-                    launch(build, (unsigned)(n * n_head * nsplit), 1, args);
-                }
-                if (nsplit > 1) {
-                    const Kernel mk = head_dim == 256 ? kAttentionVecMerge256 : kAttentionVecMerge, mbuild = twin_build(mk, map);
-                    Args margs(vp, o, rp, n_head, nsplit, tq, td, ts, tl);
-                    if (mbuild != mk) margs.put(map);
-                    launch(mbuild, (unsigned)(n * n_head), 1, margs);
-                }
-            }
-            keep(t, o, floats);
-            return false;
-        }
-        if (!narrow) return false;
-        // Each row's history in chunks of its own, merged in order (kernels/f32.gpu), so its bits do not depend on the call.
-        const size_t need = attention_parts_bytes(rows, (size_t)n_head, kChunks, (size_t)head_dim);
-        if (!parts_ || parts_->size() < need) parts_ = alloc(need, Memory::device);
-        float* pp = (float*)as_gpu<Api>(*parts_).data();
-        if (windowed) {
-            const Args args(q, pp, kc, vc, tp, fp, ep, n_head, ratio, n_head_kv, head_dim, bt, kh, vh, scale, sp);
-            launch(kAttentionChunkWindow, (unsigned)rows, (unsigned)n_head, args, kChunks);
-        } else {
-            const Args args(q, pp, kc, vc, tp, fp, ep, n_head, ratio, n_head_kv, head_dim, bt, kh, vh, scale);
-            launch(kAttentionChunk, (unsigned)rows, (unsigned)n_head, args, kChunks);
-        }
-        const Args merge(pp, o, ep, n_head, head_dim);
-        launch(kAttentionMerge, (unsigned)rows, (unsigned)n_head, merge);
-        return false;
-    }
+                const OutputGate* gate = nullptr);
 
     // The prompt tile a call of heads head_dim wide over storage s takes, its rows a block, its threads and the call's tiles, counted once it launches (attention_tiles).
     struct AttentionTileShape {
@@ -4066,431 +1280,30 @@ public:
         int tiles;
     };
     // Chooses the tile for the views in `wide`, five numbers each as attention_tiles takes them, and writes each view's first tile there.
-    AttentionTileShape attention_tile_shape(int head_dim, int n_head, const GpuKVStorage<Api>& s, std::vector<int32_t>& wide) const {
-        // An f16 cache asks attention_tile's rows: the gfx906 assembly, which stages whole tiles of 8 tokens and so needs blocks of a multiple of 8, then the tiles that stage halves, each with the f32 staging's bits (kernels/f32.gpu).
-        static_assert(kBlockTokens % 8 == 0 && kThreads == 256, "llmx_attention_tile256_gfx906 stages 8 tokens a tile in groups of 256 threads");
-        const bool halves = s.k_type() == KVType::f16 && s.v_type() == KVType::f16;
-        const auto tiles_of = [&](unsigned rows) {
-            int n = 0;
-            for (size_t i = 0; i < wide.size(); i += 5) wide[i + 4] = n, n += (int)((wide[i + 1] + rows - 1) / rows);
-            return n;
-        };
-        // The rows' columns are the call's blocks of 16 rows a compute unit, rounded up; its rows are those blocks and its outputs the ones of 32, each to 10 blocks of twice the rows, so many short views show as 10 where one long view shows 20.
-        const int tiles16 = tiles_of(gpu_shape::kAttentionFewRows), tiles32 = tiles_of(gpu_shape::kAttentionMidRows), tiles64 = tiles_of(2 * gpu_shape::kAttentionMidRows);
-        const auto tenths = [](int small, int large) { return (unsigned long long)((small * 10ll + large - 1) / std::max(1, large)); };
-        const unsigned long long few_blocks = (unsigned long long)tiles16 * n_head, units = std::max(1u, dev_.caps.compute_units);
-        const Ruled rule = halves ? ask(gpu_plan::Op::attention_tile, kAttentionRows, {{kAnyT, kAnyT, kAnyT}, tenths(tiles16, tiles32), (unsigned long long)head_dim, tenths(tiles32, tiles64), (few_blocks + units - 1) / units}) : Ruled{};
-        const Kernel plain = head_dim == 256 ? kAttentionTile256 : head_dim == 64 ? kAttentionTile64 : kAttentionTile;
-        const Kernel k = rule.pick == gpu_plan::Pick::attention_tile256_gfx906 ? kAttentionTile256Gfx906 : rule.pick == gpu_plan::Pick::tile256_halves ? kAttentionTile256Halves :
-                         rule.pick == gpu_plan::Pick::tile_halves_few ? kAttentionTileHalvesFew : rule.pick == gpu_plan::Pick::tile_halves_mid ? kAttentionTileHalvesMid :
-                         rule.pick == gpu_plan::Pick::tile_halves ? kAttentionTileHalves : plain;
-        if (rule.pick == gpu_plan::Pick::coop_attention) return {rule, kAttentionTileMma, gpu_shape::kAttentionMmaRows, gpu_shape::kAttentionMmaThreads, tiles_of(gpu_shape::kAttentionMmaRows)};
-        const bool few = k == kAttentionTileHalvesFew, mid = k == kAttentionTileHalvesMid, staged = few || mid || k == kAttentionTileHalves || k == kAttentionTile256Halves;
-        const unsigned wave = dev_.caps.subgroup_size, rows = few ? gpu_shape::kAttentionFewRows : mid ? gpu_shape::kAttentionMidRows : gpu_shape::attention_tile_queries((unsigned)head_dim, staged, wave);
-        return {rule, k, rows, gpu_shape::attention_tile_threads(staged, wave), tiles_of(rows)};
-    }
+    AttentionTileShape attention_tile_shape(int head_dim, int n_head, const GpuKVStorage<Api>& s, std::vector<int32_t>& wide) const;
     // The prompt tile over `nviews` descriptors {row0, nq, length, table offset, first tile}, pt.tiles tiles of pt.rows rows in all, causal or, at 64-wide heads, non-causal; attention and the dense rows of sparse attention share it.
     void attention_tiles(const AttentionTileShape& pt, const float* q, float* o, const void* kc, const void* vc, const int* tp, const int* wv, int nviews, int n_head, int n_head_kv, int kh,
-                         int vh, float scale) {
-        const Args args(q, o, kc, vc, tp, wv, nviews, n_head, n_head_kv, (int)kBlockTokens, kh, vh, scale);
-        launch(took(pt.rule), pt.k, (unsigned)(pt.tiles * n_head), 1, args, 1, pt.threads);
-    }
+                         int vh, float scale);
 
     // Attention with terms: every row on attention_terms (kernels/f32.gpu), heads 128 wide three query heads a block where a KV head's group divides by three, else one, and heads 256 wide one.
     // The gate and the twin and the shape by head groups and device are described in docs/src/backends-gpu.md (attention with terms).
     void attend_terms(const AttentionTerms& terms, const KVView* views, size_t n_views, const std::vector<int32_t>& ends, Slice out, const float* q, float* o, const void* kc, const void* vc,
-                      const int* tp, const int* fp, const int* ep, const int* sp, size_t rows, int n_head, int n_head_kv, int head_dim, int kh, int vh, float scale, const OutputGate* gate) {
-        attention_terms_rows(terms, views, n_views);
-        if ((head_dim != 128 && head_dim != 256) || terms.rank > 16)
-            throw std::runtime_error(Api::prefix + "attention terms need heads 128 or 256 wide and at most 16 relative values a head");
-        const bool wide = head_dim == 256;
-        if (terms.rank) {
-            span(*terms.rel.buffer, terms.rel.offset * sizeof(float), size_mul(size_mul(size_mul(rows, (size_t)n_head), terms.rank), sizeof(float)));
-            span(*terms.table.buffer, terms.table.offset * sizeof(float), size_mul(size_mul(terms.rank, terms.extent), sizeof(float)));
-        }
-        if (terms.sink.buffer) span(*terms.sink.buffer, terms.sink.offset * sizeof(float), size_mul(size_mul(rows, (size_t)n_head), sizeof(float)));
-        const unsigned g = !wide && (n_head / n_head_kv) % 3 == 0 ? 3u : 1u, groups = u32(rows * (size_t)n_head / g), cus = std::max(1u, dev_.caps.compute_units);
-        // A row's part budget is its own head groups' and the device's, so its bits do not depend on what shares its call.
-        const unsigned parts = std::clamp(cus * 8 / (u32(n_head) / g * (kThreads / 64)), 1u, 16u);
-        // Each row's parts follow its own count and do not grow with it (shapes.h terms_parts), so the call takes the most any row needs, from the host's ends (ep is device memory).
-        unsigned nsplit = 1;
-        for (int32_t e : ends) nsplit = std::max(nsplit, gpu_shape::terms_parts(u32(e), parts, kThreads / 16));
-        const size_t need = attention_parts_bytes(rows, (size_t)n_head, nsplit, (size_t)head_dim);
-        if (nsplit > 1 && (!parts_ || parts_->size() < need)) parts_ = alloc(need, Memory::device);
-        float* pp = nsplit > 1 ? (float*)as_gpu<Api>(*parts_).data() : nullptr;
-        if (!terms_counter_ || terms_counter_->size() < size_t(groups) * sizeof(unsigned)) {
-            terms_counter_ = alloc(size_t(groups) * sizeof(unsigned), Memory::device);
-            hold_fill(as_gpu<Api>(*terms_counter_).data(), size_t(groups) * sizeof(unsigned));
-        }
-        unsigned* counter = (unsigned*)as_gpu<Api>(*terms_counter_).data();
-        const float* rel = terms.rank ? f32(terms.rel) : nullptr;
-        const float* table = terms.rank ? f32(terms.table) : nullptr;
-        const float* sink = terms.sink.buffer ? f32(terms.sink) : nullptr;
-        const Kernel k = wide ? kAttentionTerms256G1 : g == 1 ? kAttentionTermsG1 : kAttentionTermsG3;
-        const size_t HD = size_mul((size_t)n_head, (size_t)head_dim);
-        const bool gated = gate && gate->gate.buffer && gate->rows == rows;
-        const float* gp = nullptr;
-        unsigned long long gs = 0, ghs = 0;
-        if (gated) {
-            const size_t last = size_add(size_add(size_mul(rows - 1, gate->stride), size_mul((size_t)n_head - 1, gate->head_stride)), (size_t)head_dim);
-            span(*gate->gate.buffer, gate->gate.offset * sizeof(float), size_mul(last, sizeof(float)));
-            gp = f32(gate->gate), gs = gate->stride, ghs = gate->head_stride;
-        }
-        const StreamTwin t = gated ? stream_twin(out, rows, HD, gate->runs) : StreamTwin{};
-        const Args args(q, o, kc, vc, tp, fp, ep, sp, u32(n_head), u32(n_head_kv), u32(kBlockTokens), kh, vh, scale, parts, pp, counter, rel, table, u32(terms.rank), u32(terms.extent), sink,
-                        gp, gs, ghs, t.q, t.d, t.s, t.level, t.map, t.major);
-        launch(k, u32(rows), u32(n_head) / g, args, nsplit);
-        if (gated) keep(t.t, o, size_mul(rows, HD));
-        else if (gate && gate->gate.buffer) sigmoid_mul(out, out, gate->gate, gate->rows, (size_t)n_head, (size_t)head_dim, gate->stride, gate->head_stride, gate->runs);
-    }
+                      const int* tp, const int* fp, const int* ep, const int* sp, size_t rows, int n_head, int n_head_kv, int head_dim, int kh, int vh, float scale, const OutputGate* gate);
 
     // Attention over each row's selection slots through the dense bodies' sparse builds, per-row for heads 128 and 256 wide and chunked otherwise.
     // A row's slots are its group's ids, each a power of two of positions (kernels/f32_attention_chunk.h, slot_token), and its splits follow the slots alone, never the call.
     void sparse_attention(CSlice Q, size_t layer, const KVView* views, size_t n_views, CSlice ids, size_t id_stride, Slice out, int n_head, int n_head_kv,
-                          int head_dim, size_t groups, size_t block_size, size_t dense) override {
-        sparse_attend(Q, layer, views, n_views, ids, id_stride, out, n_head, n_head_kv, head_dim, groups, block_size, dense, nullptr);
-    }
+                          int head_dim, size_t groups, size_t block_size, size_t dense) override;
     void gated_sparse_attention(CSlice Q, size_t layer, const KVView* views, size_t n_views, CSlice ids, size_t id_stride, Slice out, int n_head, int n_head_kv,
-                                int head_dim, const OutputGate& g, size_t groups, size_t block_size, size_t dense) override {
-        if (sparse_attend(Q, layer, views, n_views, ids, id_stride, out, n_head, n_head_kv, head_dim, groups, block_size, dense, &g)) return;
-        output_gate(out, (size_t)n_head, (size_t)head_dim, g);
-    }
+                                int head_dim, const OutputGate& g, size_t groups, size_t block_size, size_t dense) override;
     // Returns whether it applied `g` (in the split merge, when every row takes the sparse split path with nsplit > 1).
     bool sparse_attend(CSlice Q, size_t layer, const KVView* views, size_t n_views, CSlice ids, size_t id_stride, Slice out, int n_head, int n_head_kv,
-                       int head_dim, size_t groups, size_t block_size, size_t dense, const OutputGate* g) {
-        if (!block_size || (block_size & (block_size - 1))) throw std::runtime_error(Api::prefix + "sparse attention blocks of a size that is not a power of two");
-        unsigned shift = 0;
-        while ((size_t(1) << shift) < block_size) ++shift;
-        if (!n_views) return false;
-        if (!views) throw std::runtime_error(Api::prefix + "sparse attention without views");
-        if (!id_stride || shift > 16 || id_stride > (size_t)INT32_MAX >> shift || n_head <= 0 || n_head_kv <= 0 || n_head % n_head_kv || head_dim <= 0 ||
-            head_dim > (int)kThreads || !groups || size_t(n_head_kv) % groups)
-            throw std::runtime_error(Api::prefix + "invalid sparse attention dimensions");
-        GpuKVStorage<Api>& s = storage(views[0]);
-        if (!s.holds(layer, (size_t)n_head_kv, (size_t)head_dim)) throw std::runtime_error(Api::prefix + "sparse attention outside the KV view");
-        // A prompt's rows that see at most `dense` positions take attention's causal tile, as attention would choose it by the view's extent; their end of 0 skips them below.
-        std::vector<int32_t> table, firsts, ends, wide, starts;
-        bool has_first = false;
-        int32_t row0 = 0;
-        for (size_t vi = 0; vi < n_views; ++vi) {
-            const KVView& view = views[vi];
-            if (!view.nq) throw std::runtime_error(Api::prefix + "invalid sparse attention dimensions");
-            if (&storage(view) != &s) throw std::runtime_error(Api::prefix + "sparse attention over views of different storages");
-            const size_t used = s.check_view(view, layer, false);
-            const int32_t first = (int32_t)table.size();
-            table.insert(table.end(), view.blocks, view.blocks + used);
-            const size_t extent = view.extent ? view.extent : view.nq;
-            const bool tiled = dense > view.length && !view.first && extent >= dev_.profile.attention_tile_rows && (head_dim == 128 || head_dim == 256);
-            const size_t taken = tiled ? std::min(view.nq, dense - view.length) : 0;
-            if (taken) wide.insert(wide.end(), {row0, (int32_t)taken, (int32_t)view.length, first, 0});
-            has_first = has_first || view.first != 0;
-            for (size_t b = 0; b < view.nq; ++b) {
-                firsts.push_back(first);
-                ends.push_back(b < taken ? 0 : (int32_t)(view.length + b + 1));
-                starts.push_back((int32_t)view.first);
-            }
-            row0 += (int32_t)view.nq;
-        }
-        const size_t rows = firsts.size(), floats = size_mul(size_mul(rows, (size_t)n_head), (size_t)head_dim), selected = size_mul(size_mul(rows, groups), id_stride);
-        const size_t slots = id_stride << shift;
-        if (!Q.buffer || !ids.buffer || !out.buffer) throw std::runtime_error(Api::prefix + "operand without storage");
-        span(*Q.buffer, Q.offset * sizeof(float), size_mul(floats, sizeof(float)));
-        span(*ids.buffer, ids.offset * sizeof(float), size_mul(selected, sizeof(uint32_t)));
-        span(*out.buffer, out.offset * sizeof(float), size_mul(floats, sizeof(float)));
-        if (overlaps(out, floats, Q, floats) || overlaps(out, floats, ids, selected) || out.buffer == s.k_buffer(layer).get() ||
-            out.buffer == s.v_buffer(layer).get() || out.buffer == s.auxiliary_buffer(layer).get())
-            throw std::runtime_error(Api::prefix + "sparse attention output overlaps an input");
-        const float* q = f32(Q);
-        float* o = f32(out);
-        const unsigned* idp = (const unsigned*)f32(ids);
-        const void* kc = as_gpu<Api>(*s.k_buffer(layer)).data();
-        const void* vc = as_gpu<Api>(*s.v_buffer(layer)).data();
-        const AttentionTileShape pt = attention_tile_shape(head_dim, n_head, s, wide);
-        // Firsts, ends, tile views and optional starts before the table, so their places stay as it grows a block (runs).
-        std::vector<int32_t> set(firsts.begin(), firsts.end());
-        set.insert(set.end(), ends.begin(), ends.end());
-        set.insert(set.end(), wide.begin(), wide.end());
-        if (has_first) set.insert(set.end(), starts.begin(), starts.end());
-        set.insert(set.end(), table.begin(), table.end());
-        const int* fp = (const int*)pass_arg(set.data(), set.size() * sizeof(int32_t));
-        const int* ep = fp + rows;
-        const int* sp = has_first ? ep + rows + wide.size() : nullptr;
-        const int* tp = ep + rows + wide.size() + (has_first ? rows : 0);
-        int ratio = n_head / n_head_kv, bt = (int)kBlockTokens, kh = s.k_type() == KVType::f16, vh = s.v_type() == KVType::f16, stride = (int)slots, ng = (int)groups;
-        float scale = 1.0f / std::sqrt((float)head_dim);
-        if (head_dim == 128 || head_dim == 256) {
-            // The leading tiled rows are not launched; tiled rows past a sparse one get zeros from the merge (SPARSE) and are written over by the tile after it.
-            size_t lead = 0;
-            while (lead < rows && !ends[lead]) ++lead;
-            const size_t left = rows - lead, per = size_mul(groups, id_stride), at = size_mul(lead, size_mul((size_t)n_head, (size_t)head_dim));
-            if (left) {
-                const size_t ids_per = sparse_split_ids(slots);
-                int chunk = (int)ids_per, nsplit = (int)((slots + ids_per - 1) / ids_per);
-                const size_t need = attention_parts_bytes(left, (size_t)n_head, (size_t)nsplit, (size_t)head_dim);
-                if (nsplit > 1 && (!parts_ || parts_->size() < need)) parts_ = alloc(need, Memory::device);
-                float* vp = nsplit > 1 ? (float*)as_gpu<Api>(*parts_).data() : nullptr;
-                if (has_first) {
-                    const Args args(q + at, o + at, kc, vc, tp, fp + lead, ep + lead, n_head, n_head_kv, bt, kh, vh, scale, nsplit, chunk, vp, idp + size_mul(lead, per), stride, shift, ng, sp + lead);
-                    launch(head_dim == 256 ? kSparseVec256 : kSparseVec, (unsigned)(left * n_head * nsplit), 1, args);
-                } else {
-                    // Heads of a KV head share a block, each head its one-head bits (kernels/f32_attention_vec.h, sparse_vec_grouped), where the groups fill the compute units, as the Vulkan backend chooses.
-                    // sparse_vec's rows take the heads a block that fill the units (cols) and, for 256-wide heads whose split holds at most a block's slots, the profile's phased builds (kFills), a thread a slot with the same bits.
-                    const size_t units = size_t(dev_.caps.compute_units), heads = left * size_t(n_head);
-                    const auto fills = [&](int g, size_t per_unit) { return ratio % g == 0 && heads / size_t(g) * size_t(nsplit) >= per_unit * units; };
-                    const bool phased = head_dim == 256 && ids_per <= kThreads && dev_.profile.sparse_phased;
-                    const int want = phased ? (fills(8, 2 * kSparsePhasedFill) ? 8 : fills(4, kSparsePhasedFill) ? 4 : fills(2, kSparsePhasedFill) ? 2 : 1) : fills(4, 1) ? 4 : 1;
-                    const Ruled rule = plan(gpu_plan::Op::sparse_vec, kSparseVecRows, {{kAnyT, kAnyT, kAnyT}, left, (unsigned long long)head_dim, ids_per, (unsigned long long)want, (uint16_t)(dev_.profile.sparse_phased ? gpu_plan::kFills : 0)});
-                    const gpu_plan::Pick p = rule.pick;
-                    const int hb = p == gpu_plan::Pick::vec_g8_phased ? 8 : p == gpu_plan::Pick::vec_g4_phased || p == gpu_plan::Pick::vec_g4 ? 4 : p == gpu_plan::Pick::vec_g2_phased ? 2 : 1;
-                    const Kernel k = p == gpu_plan::Pick::vec_g8_phased ? kSparseVec256G8Phased : p == gpu_plan::Pick::vec_g4_phased ? kSparseVec256G4Phased : p == gpu_plan::Pick::vec_g2_phased ? kSparseVec256G2Phased :
-                                     p == gpu_plan::Pick::vec_phased ? kSparseVec256Phased : p == gpu_plan::Pick::vec_g4 ? (head_dim == 256 ? kSparseVec256G4 : kSparseVecG4) : head_dim == 256 ? kSparseVec256 : kSparseVec;
-                    if (p == gpu_plan::Pick::family) {
-                        const Args args(q + at, o + at, kc, vc, tp, fp + lead, ep + lead, n_head, n_head_kv, bt, kh, vh, scale, nsplit, chunk, vp, idp + size_mul(lead, per), stride, shift, ng, sp);
-                        launch(rule, k, (unsigned)(left * n_head * nsplit), 1, args);
-                    } else {
-                        const Args args(q + at, o + at, kc, vc, tp, fp + lead, ep + lead, n_head, n_head_kv, bt, kh, vh, scale, nsplit, chunk, vp, idp + size_mul(lead, per), stride, shift, ng);
-                        launch(rule, k, (unsigned)(left * (n_head / hb) * nsplit), 1, args);
-                    }
-                }
-                if (nsplit > 1) {
-                    bool fuse_gate = g && g->gate.buffer && wide.empty() && lead == 0 && g->rows == rows && rows > 0;
-                    const size_t glast = fuse_gate ? size_add(size_add(size_mul(rows - 1, g->stride), size_mul((size_t)n_head - 1, g->head_stride)), (size_t)head_dim) : 0;
-                    if (fuse_gate && overlaps(out, floats, g->gate, glast)) fuse_gate = false;
-                    if (fuse_gate) {
-                        span(*g->gate.buffer, g->gate.offset * sizeof(float), size_mul(glast, sizeof(float)));
-                        const float* gp = f32(g->gate);
-                        unsigned long long gs = g->stride, ghs = g->head_stride;
-                        StreamTwin tw = stream_twin(out, rows, size_mul((size_t)n_head, (size_t)head_dim), g->runs);
-                        const Args margs(vp, o, n_head, nsplit, gp, gs, ghs, tw.q, tw.d, tw.s, tw.level, tw.map, tw.major);
-                        launch_writing({{o, floats}}, head_dim == 256 ? kSparseVecMerge256Gated : kSparseVecMergeGated, (unsigned)(left * n_head), 1, margs);
-                        keep(tw.t, o, floats);
-                        return true;
-                    }
-                    const Args margs(vp, o + at, n_head, nsplit);
-                    launch(head_dim == 256 ? kSparseVecMerge256 : kSparseVecMerge, (unsigned)(left * n_head), 1, margs);
-                }
-            }
-            if (!wide.empty()) attention_tiles(pt, q, o, kc, vc, tp, ep + rows, (int)(wide.size() / 5), n_head, n_head_kv, kh, vh, scale);
-            return false;
-        }
-        const size_t need = attention_parts_bytes(rows, (size_t)n_head, kChunks, (size_t)head_dim);
-        if (!parts_ || parts_->size() < need) parts_ = alloc(need, Memory::device);
-        float* pp = (float*)as_gpu<Api>(*parts_).data();
-        const Args args(q, pp, kc, vc, tp, fp, ep, n_head, ratio, n_head_kv, head_dim, bt, kh, vh, scale, idp, stride, shift, ng, sp);
-        launch(kSparseChunk, (unsigned)rows, (unsigned)n_head, args, kChunks);
-        const Args margs(pp, o, ep, n_head, head_dim, stride);
-        launch(kSparseMerge, (unsigned)rows, (unsigned)n_head, margs);
-        return false;
-    }
+                       int head_dim, size_t groups, size_t block_size, size_t dense, const OutputGate* g);
 
     // The indexer in Vulkan's design: each view's groups pooled, then at most 16 rows at once scored and selected (docs/src/backends-gpu.md).
-    void pool_kv(size_t layer, const KVView* views, size_t n_views, const IndexArgs& index, CSlice key_norm, CSlice cos, CSlice sin, const GroupPositions& positions) override {
-        if (!n_views) return;
-        const IndexCall c = index_call(layer, views, n_views, index, key_norm, cos, sin, positions, false);
-        pool_views(c, views, n_views, index);
-    }
+    void pool_kv(size_t layer, const KVView* views, size_t n_views, const IndexArgs& index, CSlice key_norm, CSlice cos, CSlice sin, const GroupPositions& positions) override;
     void select_kv(CSlice query, size_t layer, const KVView* views, size_t n_views, Slice ids, const IndexArgs& index, CSlice key_norm, CSlice cos, CSlice sin,
-                   const GroupPositions& positions) override {
-        if (!n_views) return;
-        const IndexCall c = index_call(layer, views, n_views, index, key_norm, cos, sin, positions, true);
-        if (!c.rows) return;
-        const size_t width = size_mul(index.heads, index.dim), stride = size_add(index.budget, index.compression - 1);
-        const size_t queries = size_mul(c.rows, width), outputs = size_mul(c.rows, stride);
-        span(*query.buffer, query.offset * sizeof(float), size_mul(queries, sizeof(float)));
-        if (!ids.buffer) throw std::runtime_error(Api::prefix + "operand without storage");
-        span(*ids.buffer, ids.offset * sizeof(float), size_mul(outputs, sizeof(uint32_t)));
-        if (overlaps(ids, outputs, query, queries) || overlaps(ids, outputs, key_norm, index.dim) || overlaps(ids, outputs, cos, c.rope_values) ||
-            overlaps(ids, outputs, sin, c.rope_values))
-            throw std::runtime_error(Api::prefix + "index selection output overlaps an input");
-        if (ids.buffer == c.s->auxiliary_buffer(layer).get() || ids.buffer == c.s->k_buffer(layer).get() || ids.buffer == c.s->v_buffer(layer).get())
-            throw std::runtime_error(Api::prefix + "index selection output overlaps KV storage");
-        // The scores of the rows one scoring launch takes (score_rows), bounded by the call's longest view.
-        const size_t score_bytes = select_score_bytes(c.rows, c.longest, index.compression);
-        if (score_bytes && (!scores_ || scores_->size() < score_bytes)) scores_ = alloc(score_bytes, Memory::device);
-        const float* q = f32(query);
-        unsigned* out = (unsigned*)f32(ids);
-        float* sc = score_bytes ? f32(Slice{scores_.get(), 0}) : nullptr;
-        unsigned heads = u32(index.heads), dim = u32(index.dim), compression = u32(index.compression), budget = u32(index.budget), ostride = u32(stride), bt = (unsigned)kBlockTokens;
-        float* aux = c.aux;
-        unsigned long long block_floats = c.block_floats;
-        unsigned rows_floats = c.rows_floats;
-        float scale = 1.0f / std::sqrt((float)index.dim);
-        // The wide form's state for the call's most slices, made before the first launch and zeroed as it is made (alloc); each call's emission clears its histograms.
-        size_t most_slices = 0;
-        const size_t select_state_from = std::min(dev_.profile.select_wide_from, dev_.profile.select_coop_from);
-        for (size_t vi = 0; vi < n_views; ++vi) {
-            const size_t count = pooled_groups(views[vi].length + views[vi].nq, views[vi], index.compression);
-            if (views[vi].nq && count >= select_state_from) {
-                if (count >= dev_.profile.select_wide_from) most_slices = std::max(most_slices, (count + kSelectSlice - 1) / kSelectSlice);
-                if (count >= dev_.profile.select_coop_from) most_slices = std::max(most_slices, std::min<size_t>(kSelectCoopMaxSlices, (count + 255) / 256));
-            }
-        }
-        const size_t state_bytes = select_state_bytes(most_slices);
-        if (most_slices && (!select_state_ || select_state_->size() < state_bytes)) select_state_ = alloc(state_bytes, Memory::device);
-        unsigned* state = most_slices ? (unsigned*)f32(Slice{select_state_.get(), 0}) : nullptr;
-        pool_views(c, views, n_views, index);
-        const size_t whole = index.whole();
-        std::vector<unsigned> all_rows;
-        for (size_t vi = 0; vi < n_views; ++vi) {
-            const KVView& v = views[vi];
-            if (!v.nq) continue;
-            const size_t taken = whole + v.first > v.length ? std::min(v.nq, whole + v.first - v.length) : 0;
-            for (size_t r = 0; r < taken; ++r) {
-                all_rows.push_back(u32(c.row0[vi] + r));
-                all_rows.push_back(u32(v.length + r + 1));
-                all_rows.push_back(u32(v.first));
-            }
-        }
-        // Every fitting row across all views takes its visible positions in order in one launch; pass_arg deduplicates the descriptor table across layers in a pass.
-        if (!all_rows.empty()) {
-            const unsigned* rp = (const unsigned*)pass_arg(all_rows.data(), all_rows.size() * sizeof(unsigned));
-            const Args args(out, rp, ostride);
-            launch(kKvIndexAll, u32(all_rows.size() / 3), 1, args);
-        }
-        struct BatchView {
-            size_t vi, taken, count;
-        };
-        std::vector<BatchView> narrow_batch, coop_batch, wide_batch;
-        // A selection asks its row by its count and the profile's bound for the shared selection (kFills) and the wide one's (kLong); the row is counted where its launch is made (took), not where a view is sorted into a batch.
-        const size_t coop_res = kernels_[kKvIndexSelectCoop] ? resident(select_coop_per_cu_, kKvIndexSelectCoop) : 0;
-        const auto select_row = [&](size_t rows, size_t count, bool coop, bool wide) {
-            const uint16_t flags = (uint16_t)((coop ? gpu_plan::kFills : 0) | (wide ? gpu_plan::kLong : 0));
-            return gpu_plan::plan(kSelectKvRows, live_[(size_t)gpu_plan::Op::select_kv], {{kAnyT, kAnyT, kAnyT}, rows, count, 1, 1, flags});
-        };
-        const auto score_row = [&](size_t rows) { return gpu_plan::plan(kKvScoreRows, live_[(size_t)gpu_plan::Op::kv_scores], {{kAnyT, kAnyT, kAnyT}, rows, dim}); };
-        const auto run_single = [&](size_t vi, size_t taken, size_t count, bool wide) {
-            const KVView& v = views[vi];
-            unsigned groups = u32(count), skip = u32(v.first), slices = u32((count + kSelectSlice - 1) / kSelectSlice);
-            const int* blocks = c.blocks + c.first[vi];
-            const unsigned* no_desc = nullptr;
-            // The scores of as many rows as the score buffer holds in one launch (score_rows), then their selections 16 rows a launch.
-            const size_t chunk = score_rows(v.nq - taken, count);
-            for (size_t part = taken; part < v.nq; part += chunk) {
-                const size_t prows = std::min(chunk, v.nq - part);
-                const float* qp = q + (c.row0[vi] + part) * width;
-                const unsigned phist = u32(v.length + part);
-                const gpu_plan::Choice tile = count ? score_row(prows) : gpu_plan::Choice{};
-                if (tile.pick == gpu_plan::Pick::kv_scores_tile) {
-                    const Args sargs(qp, aux, sc, blocks, phist, groups, heads, dim, compression, bt, block_floats, rows_floats, scale, skip, u32(prows));
-                    launch(took(gpu_plan::Op::kv_scores, tile), kKvIndexScoresTile, u32((count + 31) / 32), u32((prows + 31) / 32), sargs);
-                } else if (count) {
-                    const Args sargs(qp, aux, sc, blocks, phist, groups, heads, dim, compression, bt, block_floats, rows_floats, scale, skip, no_desc);
-                    launch(kKvIndexScores, u32((count + 7) / 8), u32(prows), sargs);
-                }
-                const gpu_plan::Choice pick = select_row(prows, count, count >= dev_.profile.select_coop_from && prows <= kSelectRows && coop_res / prows >= 2, wide);
-                const bool use_coop = pick.pick == gpu_plan::Pick::select_coop;
-                if (!use_coop && !wide) {
-                    const Args args(sc, out + (c.row0[vi] + part) * stride, phist, groups, compression, budget, ostride, skip, no_desc);
-                    launch(kKvIndexSelect, u32(prows), 1, args);
-                    continue;
-                }
-                for (size_t row = part; row < part + prows; row += kSelectRows) {
-                    const size_t rows = std::min<size_t>(kSelectRows, part + prows - row);
-                    const float* srow = sc + (row - part) * count;
-                    unsigned* o = out + (c.row0[vi] + row) * stride;
-                    unsigned hist = u32(v.length + row);
-                    if (use_coop) {
-                        const size_t cs = std::min(std::min<size_t>(kSelectCoopMaxSlices, coop_res / rows), (count + 255) / 256);
-                        const unsigned slice_sz = u32((count + cs - 1) / cs);
-                        const Args args(srow, o, state, hist, groups, compression, budget, ostride, slice_sz, u32(cs), skip, no_desc);
-                        launch(took(gpu_plan::Op::select_kv, pick), kKvIndexSelectCoop, u32(cs), (unsigned)rows, args);
-                        continue;
-                    }
-                    if (pick.pick != gpu_plan::Pick::select_wide) {
-                        const Args args(srow, o, hist, groups, compression, budget, ostride, skip, no_desc);
-                        launch(kKvIndexSelect, (unsigned)rows, 1, args);
-                        continue;
-                    }
-                    const Ruled wide_rule = took(gpu_plan::Op::select_kv, pick);
-                    for (unsigned stage = 0; stage < 5; ++stage) {
-                        const Args args(srow, o, state, hist, groups, compression, budget, ostride, stage, slices, skip, no_desc);
-                        launch(wide_rule, kKvIndexSelectWide, slices, (unsigned)rows, args);
-                    }
-                }
-            }
-        };
-        for (size_t vi = 0; vi < n_views; ++vi) {
-            const KVView& v = views[vi];
-            if (!v.nq) continue;
-            const size_t count = pooled_groups(v.length + v.nq, v, index.compression);
-            const bool wide = count >= dev_.profile.select_wide_from;
-            const size_t taken = whole + v.first > v.length ? std::min(v.nq, whole + v.first - v.length) : 0;
-            if (taken >= v.nq) continue;
-            const size_t rem = v.nq - taken;
-            const gpu_plan::Pick pick = select_row(rem, count, count >= dev_.profile.select_coop_from, wide).pick;
-            if (!count || score_row(rem).pick == gpu_plan::Pick::kv_scores_tile) {
-                run_single(vi, taken, count, wide);
-            } else if (pick == gpu_plan::Pick::select_coop) {
-                coop_batch.push_back({vi, taken, count});
-            } else if (pick == gpu_plan::Pick::select_wide) {
-                wide_batch.push_back({vi, taken, count});
-            } else {
-                narrow_batch.push_back({vi, taken, count});
-            }
-        }
-        // Batch multi-view non-tiled rows into one scoring and one selection (or one coop launch / five wide stages per chunk), preserving single-view bits.
-        enum class Mode { narrow, coop, wide };
-        const auto run_batch = [&](const std::vector<BatchView>& batch, Mode mode) {
-            if (batch.empty()) return;
-            if (batch.size() == 1) {
-                run_single(batch[0].vi, batch[0].taken, batch[0].count, mode == Mode::wide);
-                return;
-            }
-            const size_t score_cap = scores_ ? scores_->size() / sizeof(float) : 0;
-            const size_t row_cap = mode == Mode::narrow ? SIZE_MAX : mode == Mode::coop ? std::min<size_t>(kSelectRows, coop_res / 2) : kSelectRows;
-            std::vector<unsigned> desc;
-            size_t score_used = 0, max_count = 0, batch_rows = 0, most_groups = 0;   // most_groups: the largest key groups of a view whose rows the batch holds
-            const auto flush = [&] {
-                if (!batch_rows) return;
-                const unsigned* dp = (const unsigned*)pass_arg(desc.data(), desc.size() * sizeof(unsigned));
-                const unsigned z = 0u;
-                const Args sargs(q, aux, sc, c.blocks, z, z, heads, dim, compression, bt, block_floats, rows_floats, scale, z, dp);
-                launch(kKvIndexScores, u32((max_count + 7) / 8), u32(batch_rows), sargs);
-                if (mode == Mode::narrow) {
-                    const Args args(sc, out, z, z, compression, budget, ostride, z, dp);
-                    launch(kKvIndexSelect, u32(batch_rows), 1, args);
-                } else if (mode == Mode::coop) {
-                    const size_t max_s = std::min<size_t>(kSelectCoopMaxSlices, coop_res / batch_rows);
-                    const size_t cs = std::max<size_t>(2, std::min(max_s, (max_count + 255) / 256));
-                    const unsigned slice_sz = u32((max_count + cs - 1) / cs);
-                    const Args args(sc, out, state, z, z, compression, budget, ostride, slice_sz, u32(cs), z, dp);
-                    launch(took(gpu_plan::Op::select_kv, select_row(batch_rows, most_groups, true, false)), kKvIndexSelectCoop, u32(cs), u32(batch_rows), args);
-                } else {
-                    const unsigned slices = u32((max_count + kSelectSlice - 1) / kSelectSlice);
-                    const Ruled wide_rule = took(gpu_plan::Op::select_kv, select_row(batch_rows, max_count, false, true));
-                    for (unsigned stage = 0; stage < 5; ++stage) {
-                        const Args args(sc, out, state, z, z, compression, budget, ostride, stage, slices, z, dp);
-                        launch(wide_rule, kKvIndexSelectWide, slices, u32(batch_rows), args);
-                    }
-                }
-                desc.clear();
-                score_used = max_count = batch_rows = most_groups = 0;
-            };
-            for (const BatchView& bv : batch) {
-                const KVView& v = views[bv.vi];
-                for (size_t r = bv.taken; r < v.nq; ++r) {
-                    const size_t vis = v.length + r + 1;
-                    const size_t rcount = vis > v.first ? (vis - v.first) / index.compression : 0;
-                    if (batch_rows && (batch_rows >= row_cap || score_used + rcount > score_cap)) flush();
-                    const unsigned row_idx = u32(c.row0[bv.vi] + r);
-                    desc.push_back(row_idx);
-                    desc.push_back(row_idx);
-                    desc.push_back(u32(c.first[bv.vi]));
-                    desc.push_back(u32(vis));
-                    desc.push_back(u32(v.first));
-                    desc.push_back(u32(score_used));
-                    score_used += rcount;
-                    max_count = std::max(max_count, rcount);
-                    most_groups = std::max(most_groups, bv.count);
-                    ++batch_rows;
-                }
-            }
-            flush();
-        };
-        run_batch(narrow_batch, Mode::narrow);
-        run_batch(coop_batch, Mode::coop);
-        run_batch(wide_batch, Mode::wide);
-    }
+                   const GroupPositions& positions) override;
 
     DeviceProfile& profile() override { return dev_.profile; }
     DeviceCaps& caps() override { return dev_.caps; }
@@ -4527,138 +1340,29 @@ public:
         uint32_t* xchg = nullptr;
         size_t chunks = 0;
     };
-    RingSlots ring_slots(ExpertRing& ring, const ExpertSlots& c) {
-        RingSlots r;
-        r.chunks = ring.stacks(c, Api::prefix, [&](size_t i, const ExpertSlots::Stack& s, size_t stride) {
-            r.st.ring[i] = (const void*)as_gpu<Api>(ring.entries(i)).device_ptr();
-            r.st.dst[i] = (void*)as_gpu<Api>(*s.dst).data();
-            r.st.stride[i] = stride / 16;
-        });
-        r.xchg = (uint32_t*)as_gpu<Api>(ring.exchange_buffer()).device_ptr();
-        return r;
-    }
+    RingSlots ring_slots(ExpertRing& ring, const ExpertSlots& c);
     // A wave's pull behind its half's ticket, with the card's cache dropped where the wave may have `landed` bytes: `chunks` blocks an expert's stack for each of the half's `pairs`.
     // `told` is the ring's copy of the exchange in device memory, or null (ExpertRing::Landed).
-    void launch_pull(unsigned* xchg, uint32_t* half, size_t pairs, unsigned chunks, const ExpertStacks& st, uint64_t seq, const unsigned* pulls, const Buffer* told, bool landed = false) {
-        if (landed) hold_landed((uint64_t*)half, seq);
-        else hold_wait((uint64_t*)half, seq);
-        const unsigned* const near_half = told ? (const unsigned*)as_gpu<Api>(*told).data() + ((unsigned*)half - xchg) : nullptr;
-        launch(kExpertPull, u32(pairs * chunks), 3, Args((const unsigned*)half, xchg + ExpertRing::kFault, st, chunks, (unsigned long long)(ExpertRing::kChunk / 16), (unsigned long long)seq, pulls, near_half));
-    }
+    void launch_pull(unsigned* xchg, uint32_t* half, size_t pairs, unsigned chunks, const ExpertStacks& st, uint64_t seq, const unsigned* pulls, const Buffer* told, bool landed = false);
     // Wave `seq`'s pull, which reads a guessed expert's landed bytes from the half's staging buffer where the ring has one.
-    void ring_pull(ExpertRing& ring, const ExpertSlots& c, const RingSlots& r, uint64_t seq) {
-        const Buffer* const stage = ring.stage(seq);
-        const ExpertRing::Landed landed = ring.reads_landed(seq);
-        ExpertStacks st = r.st;
-        st.stage = stage ? as_gpu<Api>(*stage).data() : nullptr, st.staged = ExpertRing::staged(ring.half());
-        launch_pull((unsigned*)r.xchg, r.xchg + ring.half_at(seq), ring.half(), u32(r.chunks), st, seq, (const unsigned*)f32(c.state) + c.counts_at() + 2 + (seq & 1), landed.told, stage || landed.read);
-        if (stage) ring.pulled(submit());
-    }
+    void ring_pull(ExpertRing& ring, const ExpertSlots& c, const RingSlots& r, uint64_t seq);
     // A closing layer's most needed experts move from the slots it gives back into its own, before the lend that returns those (ExpertLend::need, whose words are in the state).
-    void keep_experts(const ExpertSlots& c, const ExpertLend& d) {
-        // The ring its steps used, since after a fault no expert is worth keeping and raise() must not run between the tier's return and the lend it stands for.
-        if (!ring_ || ring_->faulted()) return;
-        ExpertRing& ring = *ring_;
-        const RingSlots r = ring_slots(ring, c);
-        ExpertRing::Source src = ExpertRing::closing(c, d);
-        src.by_tag = Api::batched_events;
-        // An expert that loses its slot is copied back as a step's waves do.
-        if (in_frames(c) && back_.ring) src.back = this;
-        unsigned* state = (unsigned*)f32(c.state);
-        unsigned* words = state + c.lend_at();
-        ring.close(c, d, [&](bool) {
-            const uint64_t seq = ring.next();
-            launch_writing({{state - c.pool_from(), c.pool_from() + c.words()}}, kExpertKeep, 1, 1,
-                           Args(state, r.xchg + ring.half_at(seq), words + 1, u32(d.slots.size()), words + d.own_at(c), u32(d.own(c).size()), words + d.need_at(), u32(ring.half()), (unsigned long long)seq,
-                                u32(c.owner_at()), u32(c.age_at()), u32(c.counts_at()), u32(c.picks_at()), c.tag, u32(ExpertSlots::layer_words(c.n_expert)), u32(c.n_expert)), 1, 64);
-            ring.request(submit(), seq, src);
-            return seq;
-        }, [&](uint64_t seq) { ring_pull(ring, c, r, seq); });
-    }
+    void keep_experts(const ExpertSlots& c, const ExpertLend& d);
     // One block on the compute stream, which runs every wave, pull and round of the pool's layers.
-    void expert_lend(const ExpertSlots& c, const ExpertLend& d) override {
-        const std::vector<uint32_t> words = d.words(c);
-        write(*c.state.buffer, (c.state.offset + c.lend_at()) * sizeof(uint32_t), words.data(), words.size() * sizeof(uint32_t));
-        if (!d.need.empty()) keep_experts(c, d);
-        unsigned* pool = (unsigned*)f32(c.state) - c.pool_from();
-        const size_t lw = ExpertSlots::layer_words(c.n_expert);
-        launch_writing({{pool, c.pool_from() + c.words()}}, kExpertLend, 1, 1,
-                       Args(pool, (unsigned*)f32(c.state) + c.lend_at(), u32(c.n_expert), u32(lw), u32(c.pool_from() + c.owner_at()), d.stays() ? u32(d.need_at()) : 0u,
-                            u32(c.pool_from() + c.age_at()), u32(c.pool_from() + c.picks_at()), c.tag));
-    }
+    void expert_lend(const ExpertSlots& c, const ExpertLend& d) override;
     // A frame locked for every device at the host's own address, so one base and a frame's number reach every frame (kernels/f32_expert_ring.h, ExpertStacks).
     // The handle's drop waits for no stream, so the tier's pins alone keep a frame until no pull or copy may touch it.
-    std::shared_ptr<void> pin_frame(void* memory, size_t bytes) override {
-        if constexpr (!kPins<Api>) return nullptr;
-        else {
-            if (!memory || !bytes || !register_host<Api>(memory, bytes, true)) return nullptr;
-            return std::shared_ptr<void>(memory, [](void* p) { unregister_host<Api>(p); });
-        }
-    }
+    std::shared_ptr<void> pin_frame(void* memory, size_t bytes) override;
     // One engine call of each slot's stacks, off the step's thread; refused before the wave's submission `after` is done, since the engine reads past the device's cache, which holds a pull's bytes until then.
-    bool queue_expert_slots(const ExpertSlots& c, const uint32_t* slots, uint8_t* const* dst, const ExpertShape* const* shapes, size_t n, Ticket after) override {
-        for (size_t p = 0; p < n; ++p)
-            if (slots[p] >= c.slots) throw std::logic_error(std::string(Api::prefix) + "queue_expert_slots outside the slots");
-        if constexpr (!Api::lands) return false;
-        else {
-            if (after > tickets_.last() || !done(after)) throw std::logic_error(std::string(Api::prefix) + "queue_expert_slots before its wave ended");
-            // Each stack lands where the ring and the warm fill read it, at[i] of its layer's shape into the frame; an absent stack has a stride of 0 and no copy.
-            size_t copies = 0;
-            for (size_t p = 0; p < n; ++p)
-                for (size_t i = 0; i < shapes[p]->stacks; ++i) copies += shapes[p]->stride[i] != 0;
-            return !copies || slot_call({}, copies, [&](typename CopyRing<Api>::Call& call) {
-                for (size_t p = 0; p < n; ++p) {
-                    const ExpertShape& shape = *shapes[p];
-                    for (size_t i = 0; i < shape.stacks; ++i) {
-                        if (!shape.stride[i]) continue;
-                        const auto e = back_.ring.copy(call, dst[p] + shape.at[i], (const uint8_t*)as_gpu<Api>(*c.stack[i].dst).data() + slots[p] * c.stack[i].stride, shape.stride[i]);
-                        if (e != Api::kSuccess) return e;
-                    }
-                }
-                return Api::kSuccess;
-            });
-        }
-    }
+    bool queue_expert_slots(const ExpertSlots& c, const uint32_t* slots, uint8_t* const* dst, const ExpertShape* const* shapes, size_t n, Ticket after) override;
     // Whether this device's pulls read `c`'s tier frames in place: where an expert starts on a 16-byte unit of its frame and the tier's registrar pins them for this device's kind (pin_frame).
     // --kernels generic reads every pull from the ring, the twin.
-    bool in_frames(const ExpertSlots& c) {
-        if (!kPins<Api> || generic_ || !c.tier) return false;
-        const ExpertShape shape = c.shape();
-        for (size_t i = 0; i < shape.stacks; ++i)
-            if (shape.at[i] % 16) return false;
-        return c.tier->registrar(typeid(*this), [this](void* memory, size_t bytes) { return pin_frame(memory, bytes); });
-    }
+    bool in_frames(const ExpertSlots& c);
     // The engine for the copies back is opened once and where pulls read frames in place alone, so a backend with no tiered layer takes none; one that cannot open it copies nothing back.
-    void ready_frames(const ExpertSlots& c) override {
-        ExpertRing::of(ring_, *this, c, Api::prefix);
-        has_ring_.store(true, std::memory_order_relaxed);
-        if constexpr (Api::lands) {
-            if (!in_frames(c)) return;
-            Api::check(Api::set_device(dev_.index), "set_device");
-            bool engine = false;
-            {
-                const std::lock_guard<std::mutex> lock(back_.m);
-                if (back_.ring || back_.ring.held_up()) return;
-                engine = back_.ring.open(dev_, true, &land_.ring);
-            }
-            if (engine && !land_.ring.by_kernel()) return;
-            // A step here waits on the stream beside too, so where a kernel copies it is made now and the rings run clear of it.
-            if (!host_stream_) open_stream(host_stream_);
-            move_ring(land_);
-            const std::lock_guard<std::mutex> lock(back_.m);
-            if (!engine) open_by_kernel(back_, true);
-        } else (void)in_frames(c);
-    }
+    void ready_frames(const ExpertSlots& c) override;
     // The word is written through device_ptr(), the address the pull waits on, which may differ from the host's.
-    bool ticket_expert_slots(const Buffer& words, size_t at, uint64_t value) override {
-        if (at % sizeof(uint64_t) || at + sizeof(uint64_t) > words.size()) throw std::logic_error(std::string(Api::prefix) + "ticket_expert_slots outside its buffer");
-        if constexpr (!Api::lands) return false;
-        else return slot_call({(uint64_t*)((uint8_t*)as_gpu<Api>(words).data() + at), value, as_gpu<Api>(words).weak_from_this().lock(), {}}, 1, [&](typename CopyRing<Api>::Call& call) { return back_.ring.word(call, (uint8_t*)as_gpu<Api>(words).device_ptr() + at, value); });
-    }
-    void wait_expert_slots() override {
-        wait_copies(back_);
-        if (copies_failed()) throw std::runtime_error(Api::prefix + "a copy of a slot back to host memory failed or did not end within 10 s");
-    }
+    bool ticket_expert_slots(const Buffer& words, size_t at, uint64_t value) override;
+    void wait_expert_slots() override;
     // A copy that failed after it was taken is the backend's failure, latched here for its next check.
     bool copies_failed() override {
         if constexpr (!Api::lands) return false;
@@ -4688,114 +1392,20 @@ public:
     };
     static_assert(sizeof(ExpertAdds) == 32 && offsetof(ExpertAdds, turns) == 8 && offsetof(ExpertAdds, word) == 16 && offsetof(ExpertAdds, by_row) == 20 && offsetof(ExpertAdds, table) == 24);
     // What a step of layer `c` adds, of rows of `k` entries, as its first kernel reads it.
-    ExpertAdds expert_adds(const ExpertSlots& c, const ExpertRing::Adds& a, size_t k) {
-        return {a.rows.empty() ? nullptr : (const unsigned*)pass_arg(a.rows.data(), a.bytes()), a.turns, a.word, ExpertRing::Adds::by_row(k), picks_table(c)};
-    }
+    ExpertAdds expert_adds(const ExpertSlots& c, const ExpertRing::Adds& a, size_t k);
     // Where a layer's steps store the picks they counted for the host (ExpertSlots::picks), as the device addresses it, or null.
-    static unsigned* picks_table(const ExpertSlots& c) {
-        if (!c.picks.buffer) return nullptr;
-        span(*c.picks.buffer, c.picks.offset * sizeof(uint32_t), ExpertSlots::turn_words(c.n_expert) * sizeof(uint32_t));
-        return (unsigned*)as_gpu<Api>(*c.picks.buffer).device_ptr() + c.picks.offset;
-    }
+    static unsigned* picks_table(const ExpertSlots& c);
     bool partial_expert_caches() const override { return Api::partial_expert_caches; }
     // A cached step: route, mark the picks, then rounds of waves and products in ExpertRing::run's order, each round's down products kept as parts until one combine in j order (docs/src/backends-gpu.md, expert cache).
     // `told` where the step already recorded its guesses, one that was given back.
-    void cached_step(const MoeStep& m, Slice h, Slice y, size_t nin, size_t rows, RowRuns runs, Dtype dtype, bool told = false) {
-        if (m.zero) repeat_row(y, *m.zero, rows, nin);
-        moe_router(m, h, nin, rows, runs);
-        ring_step(m, nin, rows, runs, [&](ExpertRing& ring, const ExpertRing::Plan& planned, auto&& wave, auto&& pull, auto&& round) {
-            const size_t out_bytes = moe_out_bytes(size_mul(rows, m.k), nin);
-            if (!moe_out_ || moe_out_->size() < out_bytes) moe_out_ = alloc(out_bytes, Memory::device);
-            ring.finish(*this, planned, m, h, y, nin, rows, runs, dtype, CSlice{expert_ids_.get(), 0}, wave, pull, round);
-        }, told);
-    }
+    void cached_step(const MoeStep& m, Slice h, Slice y, size_t nin, size_t rows, RowRuns runs, Dtype dtype, bool told = false);
     // The routed picks of a cache's step marked, then `go` runs the ring's waves, pulls and rounds (ExpertRing::run); a round leaves each entry's slot in expert_ids_.
     template <class Go>
-    void ring_step(const MoeStep& m, size_t nin, size_t rows, RowRuns runs, Go&& go, bool told = false) {
-        const ExpertSlots& c = *m.slots;
-        const size_t n_expert = m.router.rows, entries = size_mul(rows, m.k);
-        ExpertRing::check_step(m, Api::prefix);
-        ExpertRing& ring = ExpertRing::of(ring_, *this, c, Api::prefix);
-        has_ring_.store(true, std::memory_order_relaxed);
-        RingSlots slots = ring_slots(ring, c);
-        ExpertStacks& st = slots.st;
-        const ExpertRing::Adds adds = ExpertRing::adds_of(rows, runs);
-        ExpertRing::Source src = ExpertRing::source(c, rows, adds, m.held, m.pass);
-        const ExpertRing::Plan planned = ring.plan(entries, c, src);
-        // A held pass runs its layer more than once, so no step of it guesses.
-        bool guess = !told && c.coming && m.held == HeldStep::none;
-        src.by_tag = Api::batched_events;
-        const ExpertShape shape = c.shape();
-        static_assert(sizeof(st.off) / sizeof(st.off[0]) == ExpertShape::kMost, "a frame offset by stack");
-        if (in_frames(c)) {
-            st.frames = c.tier->data(), st.frame = c.tier->pitch() / 16;
-            for (size_t i = 0; i < shape.stacks; ++i) st.off[i] = shape.at[i] / 16;
-            src.place = true;
-            // Its waves copy the slots they give away back into registered frames, on the engine the load opened (ready_frames); a caller that opened none copies nothing back.
-            if (back_.ring) src.back = this;
-        }
-        if (!expert_ids_ || expert_ids_->size() < entries * sizeof(unsigned)) expert_ids_ = alloc(entries * sizeof(unsigned), Memory::device);
-        unsigned* state = (unsigned*)f32(c.state);
-        unsigned* ids = (unsigned*)f32(m.ids);
-        unsigned* round_ids = (unsigned*)as_gpu<Api>(*expert_ids_).data();
-        uint32_t* const xchg = slots.xchg;
-        const unsigned ne = u32(n_expert), en = u32(entries), sl = u32(c.usable()), hw = u32(ring.half()), fl = u32(c.flags_at());
-        launch_writing({{state, c.words()}}, kExpertMark, 1, 1, Args((const unsigned*)ids, state, ne, en, u32(c.age_at()), u32(c.counts_at()), fl, u32(c.picks_at()), expert_adds(c, adds, m.k)));
-        // The net's launches follow the first wave where another ranks by them, so that they run while its pulls wait for the host.
-        bool asks = c.net != nullptr;
-        const auto count_net = [&] {
-            if (asks) ask_net(c, ids, state, m.k, runs);
-            asks = false;
-        };
-        if (planned.rounds * planned.waves < 2) count_net();
-        const auto wave = [&](bool land, bool last) {
-            const uint64_t seq = ring.next();
-            launch_writing({{state - c.pool_from(), c.pool_from() + c.words()}}, kExpertWave, 1, 1,
-                           Args(state, xchg + ring.half_at(seq), ne, sl, hw, (unsigned long long)seq, u32(c.list_at()), u32(c.owner_at()), u32(c.age_at()), u32(c.counts_at()), fl, c.tag, u32(src.leaves), u32(ExpertSlots::layer_words(n_expert))), 1, 64);
-            const Ticket waved = submit();
-            ring.request(waved, seq, src, last, land);
-            count_net();
-            // The guess follows the first wave on the stream and the reader's call for it, so it holds up neither the wave nor its pulls.
-            if (guess) foretell(ring, c, m.residual, m.pass, nin, rows, m.k);
-            guess = false;
-            return seq;
-        };
-        const auto pull = [&](uint64_t seq) { ring_pull(ring, c, slots, seq); };
-        const auto round = [&](size_t, bool last) {
-            launch_writing({{round_ids, entries}, {state, c.words()}}, kExpertRound, 1, 1,
-                           Args((const unsigned*)ids, round_ids, state, (unsigned*)xchg + ExpertRing::kUnplaced, ne, en, fl, u32(last), last && src.leaves ? sl : 0u, u32(c.list_at()), u32(c.owner_at()), u32(c.age_at())));
-        };
-        go(ring, planned, wave, pull, round);
-    }
+    void ring_step(const MoeStep& m, size_t nin, size_t rows, RowRuns runs, Go&& go, bool told = false);
     // A second run's picks (MoeStep::again): each entry's slot, or none with weight 0, for the products, and the record of the picks, which the ring's reader hands the tier.
-    const unsigned* seated(const MoeStep& m, size_t rows) {
-        const ExpertSlots& c = *m.slots;
-        if (rows != 1 || m.k > gpu_shape::kGuessIds || m.held != HeldStep::none || m.again->size() < ExpertRecord::kBytes || !m.pass || !c.tier)
-            throw std::logic_error(Api::prefix + "a second run of more than a row, of more picks than a record holds or under no host tier");
-        ExpertRing& ring = ExpertRing::of(ring_, *this, c, Api::prefix);
-        if (!expert_ids_ || expert_ids_->size() < m.k * sizeof(unsigned)) expert_ids_ = alloc(m.k * sizeof(unsigned), Memory::device);
-        unsigned* const out = (unsigned*)as_gpu<Api>(*expert_ids_).data();
-        launch_writing({{out, m.k}, {f32(m.weights), m.k}}, kExpertSeated, 1, 1,
-                       Args((const unsigned*)f32(m.ids), out, (const unsigned*)f32(c.state), f32(m.weights), (unsigned long long*)as_gpu<Api>(*m.again).device_ptr(), (unsigned long long)m.pass, u32(m.k),
-                            u32(m.router.rows), u32(c.tier_layer)), 1, 64);
-        flush();
-        ring.look({(const uint64_t*)m.again->host_ptr(), c.tier, c.tier_layer, c.tier_layer, m.pass, 0, true});
-        return out;
-    }
+    const unsigned* seated(const MoeStep& m, size_t rows);
     // A second run's step in the base's ops, where no fused row takes it: the products of the entries in slots, joined as a cache's step joins its rounds'.
-    void again_step(const MoeStep& m, Slice h, Slice y, size_t nin, size_t rows, RowRuns runs, Dtype dtype) {
-        if (m.zero) repeat_row(y, *m.zero, rows, nin);
-        moe_router(m, h, nin, rows, runs);
-        seated(m, rows);
-        const size_t out_bytes = moe_out_bytes(m.k, nin), ff = m.gate.rows;
-        if (!moe_out_ || moe_out_->size() < out_bytes) moe_out_ = alloc(out_bytes, Memory::device);
-        const Routing in_slots{CSlice{expert_ids_.get(), 0}, m.weights, m.k, m.slots->slots};
-        matmul_experts({m.gate, m.up}, h, nin, rows, in_slots, runs, dtype);
-        silu_mul(m.act, m.gate.out, m.up.out, m.k * ff, m.glu, scale_runs(runs, m.k, *m.scratch));
-        routed_parts(m.down, m.act, ff, nin, rows, in_slots, runs, dtype);
-        combine_parts(y, nin, rows, in_slots);
-        moe_shared(m, h, y, nin, rows, runs, dtype);
-    }
+    void again_step(const MoeStep& m, Slice h, Slice y, size_t nin, size_t rows, RowRuns runs, Dtype dtype);
     // A prompt's picks at the layer join its counts, the net answers at its half to be judged, and as it ends the net's answer joins the adds the step's last waves rank by and the counts of its request's answers.
     struct ExpertExpect {
         const float* net;
@@ -4810,42 +1420,12 @@ public:
     static_assert(ExpertNet::kMostExperts == gpu_shape::kExpectExperts && ExpertNet::kMostHidden == gpu_shape::kExpectHidden && ExpertNet::kShares == gpu_shape::kExpectShares && ExpertNet::kSumLanes == gpu_shape::kExpectSumLanes && ExpertNet::kAnswerLanes == gpu_shape::kExpectAnswerLanes, "the file's bounds and the launches' lanes are the kernels'");
     static_assert(2 * ExpertNet::kSets * gpu_shape::kExpectMost <= 1u << 28, "the answers of every set fit a flag word's adds");
     static_assert(unsigned(ExpertNet::Ask::half) == 1 && unsigned(ExpertNet::Ask::whole) == 2 && unsigned(ExpertNet::Ask::weighed) == 3, "the kernel's kAsk");
-    void ask_net(const ExpertSlots& c, const unsigned* ids, unsigned* state, size_t k, RowRuns runs) {
-        const ExpertNet& n = *c.net;
-        const size_t words = ExpertNet::seen_words(c.n_expert), left = ExpertNet::work_words(c.n_expert, n.hidden);
-        float* const work = (float*)f32(n.seen) + ExpertNet::work_at(c.n_expert);
-        const unsigned sums = u32((n.hidden * ExpertNet::kSumLanes + kThreads - 1) / kThreads), answers = u32((c.n_expert * ExpertNet::kAnswerLanes + kThreads - 1) / kThreads);
-        ExpertNet::each(runs, [&](const RowRun& r, size_t from, size_t rows, bool starts, ExpertNet::Ask ask) {
-            unsigned* const seen = (unsigned*)f32(n.seen) + r.turn * words;
-            launch_writing({{seen, words}}, kExpertSeen, 1, 1, Args(ids + from * k, seen, u32(c.n_expert), u32(rows), u32(k), u32(starts)));
-            if (ask == ExpertNet::Ask::none) return;
-            const ExpertExpect e{f32(n.net), ids + (from + rows - 1) * k, seen, state, picks_table(c), work, u32(c.n_expert), u32(n.hidden), u32(k), u32(c.flags_at()), u32(c.picks_at()),
-                                 u32(ExpertSlots::answers_at(c.n_expert) + r.turn * c.n_expert), u32(ExpertSlots::whole_at(c.n_expert) + r.turn), n.weight * float(ExpertTier::kPick), unsigned(ask)};
-            launch_writing({{work, left}}, kExpertHidden, sums, 1, Args(e));
-            launch_writing({{work, left}}, kExpertAnswer, answers, 1, Args(e));
-            if (ask == ExpertNet::Ask::half) return launch_writing({{seen, words}}, kExpertExpect, 1, 1, Args(e));
-            launch_writing({{state, c.words()}}, kExpertExpect, 1, 1, Args(e));
-            if (c.counts) c.counts->asked.fetch_add(1, std::memory_order_relaxed), c.counts->judged.fetch_add(ask == ExpertNet::Ask::weighed, std::memory_order_relaxed);
-        });
-    }
+    void ask_net(const ExpertSlots& c, const unsigned* ids, unsigned* state, size_t k, RowRuns runs);
     bool asks_net() const override { return true; }
     // One row's picks pulled into slots in one round, each entry's slot for the fused kernels behind it.
-    const unsigned* pull_slots(const MoeStep& m, size_t nin, RowRuns runs) {
-        ring_step(m, nin, 1, runs, [](ExpertRing& ring, const ExpertRing::Plan& planned, auto&& wave, auto&& pull, auto&& round) { ring.run(planned, wave, pull, round, [] {}, [] { return false; }, [] { return size_t(0); }); });
-        return (const unsigned*)as_gpu<Api>(*expert_ids_).data();
-    }
+    const unsigned* pull_slots(const MoeStep& m, size_t nin, RowRuns runs);
     // The guess kernel takes a BF16 router of whole eight-value steps, one stream or four; a refusal counts as guess_shape.
-    bool takes_guess(const ExpertAhead& a, size_t nin) override {
-        if (!kernels_[kExpertGuessBF16] || nin % 8 || nin * a.streams > 1024 * gpu_shape::kGuessParts / (256 / dev_.caps.subgroup_size) || (a.streams != 1 && a.streams != gpu_shape::kGuessStreams) ||
-            a.experts > gpu_shape::kGuessExperts || a.router.type != quant::GGML_TYPE_BF16) {
-            fell_back(Fallback::guess_shape, [&] {
-                return "the expert guess does not take a router of type " + std::to_string(a.router.type) + ", " + std::to_string(a.streams) + " streams, " + std::to_string(a.experts) + " experts and " +
-                       std::to_string(nin) + " values a row; the host guesses its layers";
-            });
-            return false;
-        }
-        return true;
-    }
+    bool takes_guess(const ExpertAhead& a, size_t nin) override;
     // The tests' bound on the guess's resident workgroups, below the device's own.
     void guess_cap(size_t cap) { guess_cap_ = cap; }
     struct ExpertGuess {
@@ -4859,400 +1439,42 @@ public:
     static_assert(offsetof(ExpertGuess, from) == 9 * sizeof(void*) && sizeof(ExpertGuess) == 120, "ExpertGuess mirrors the kernel's argument");
     // Records the guesses of the coming layers, the nearest first and each its own launch, since a grid that waits for its own blocks must be resident at once.
     // The tier's planner reads each record as it comes, and the ring's reader the nearest one's for a copy ahead.
-    void foretell(ExpertRing& ring, const ExpertSlots& c, const CSlice& x, uint64_t pass, size_t nin, size_t rows, size_t k) {
-        const bool tells = c.tier && c.foretells && pass && ExpertTier::short_step(rows, k) && c.tier->serves(c.tier_layer, ExpertTier::kAhead);
-        std::vector<ExpertTier::Line> lines;
-        Ticket first{};
-        for (size_t i = 0; i < c.coming; ++i) {
-            const ExpertAhead& a = c.next[i];
-            // Without the tier's forecasts only the layer whose copy may start now is guessed.
-            if (!tells && (i || !a.guesses)) break;
-            if (!foretell(a, c, x, pass, nin, rows)) continue;
-            if (lines.empty()) first = submit();
-            else flush();
-            lines.push_back({a.layer, (const uint64_t*)a.line->host_ptr()});
-            if (a.guesses) ring.look({lines.back().line, c.tier, c.tier_layer, a.layer, pass, a.guesses});
-        }
-        if (!tells || lines.empty()) return;
-        const Ticket last = submit();
-        c.tier->ahead_told([this, first] { wait(first); }, [this, first] { return done(first); }, [this, last] { return done(last); }, pass, c.tier_layer, lines, k);
-    }
+    void foretell(ExpertRing& ring, const ExpertSlots& c, const CSlice& x, uint64_t pass, size_t nin, size_t rows, size_t k);
     // Records the guess of layer a.layer's experts from the residual x: the rows' scale and mix, then its router in fixed point, whose last block writes the record (docs/src/backends-gpu.md, expert cache).
     // One launch where its grid is resident at once, which its wait for the mix needs, else the mix as a launch of its own before it.
-    bool foretell(const ExpertAhead& a, const ExpertSlots& c, const CSlice& x, uint64_t pass, size_t nin, size_t rows) {
-        if (!c.tier || !pass || a.layer <= c.tier_layer) return false;
-        // Prompt steps of more rows than the kernel takes make none by design.
-        if (!x.buffer || !rows || rows > gpu_shape::kGuessRows || !takes_guess(a, nin)) return false;
-        if (!guess_scratch_) {
-            guess_scratch_ = alloc(gpu_shape::kGuessScratch, Memory::device);
-            hold_fill(as_gpu<Api>(*guess_scratch_).data(), gpu_shape::kGuessScratch);
-        }
-        const auto f = [&](const CSlice& s) -> const float* { return s.buffer ? f32(s) : nullptr; };
-        const unsigned rule = a.score == RouteRule::Score::softmax ? 0u : a.score == RouteRule::Score::sqrt_softplus ? 1u : 2u;
-        ExpertGuess g{bytes(a.router.data), f32(x), f32(a.norm), f(a.bias), f(a.fn), f(a.base), f(a.scale), as_gpu<Api>(*guess_scratch_).data(), (unsigned long long*)as_gpu<Api>(*a.line).device_ptr(),
-                            pass, u32(nin), u32(a.experts), u32(rows), u32(a.streams), rule, a.layer, a.layer - c.tier_layer, a.eps, a.mix_eps};
-        const unsigned blocks = gpu_shape::guess_blocks(u32(nin), u32(a.experts), dev_.caps.subgroup_size);
-        if (const size_t held = std::min(resident(guess_per_cu_, kExpertGuessBF16), guess_cap_); blocks > held) {
-            fell_back(Fallback::guess_resident, [&] {
-                return "the expert guess's " + std::to_string(blocks) + " workgroups exceed the " + std::to_string(held) + " resident on " + identity() + "; its mix runs as its own launch";
-            });
-            launch_writing({}, kExpertGuessMix, u32(rows * gpu_shape::guess_mix_blocks(u32(nin), u32(a.streams))), 1, Args(g));
-            g.rule = rule | gpu_shape::kGuessMixed;
-        }
-        launch_writing({}, kExpertGuessBF16, blocks, 1, Args(g));
-        return true;
-    }
+    bool foretell(const ExpertAhead& a, const ExpertSlots& c, const CSlice& x, uint64_t pass, size_t nin, size_t rows);
     // The tests' call for the guess alone, as a step of `c` records it.
-    void guess_experts(const ExpertSlots& c, CSlice x, uint64_t pass, size_t nin, size_t rows) {
-        foretell(*ring_, c, x, pass, nin, rows, gpu_shape::kGuessIds);
-    }
+    void guess_experts(const ExpertSlots& c, CSlice x, uint64_t pass, size_t nin, size_t rows);
     // Around a pass that records between two waves of a cached step (ExpertRing::finish): the step's round and parts change places with a pair that pass may write, and `bytes` of device memory keep the step's flags.
-    const Buffer& set_round_aside(size_t bytes) {
-        if (!flags_aside_ || flags_aside_->size() < bytes) flags_aside_ = alloc(bytes, Memory::device);
-        take_round_back();
-        return *flags_aside_;
-    }
-    void take_round_back() {
-        std::swap(expert_ids_, ids_aside_);
-        std::swap(moe_out_, parts_aside_);
-    }
+    const Buffer& set_round_aside(size_t bytes);
+    void take_round_back();
     // A cache's step whose experts are all in slots needs no wave: one lookup after the route gives the fused kernels each pick's slot and the host a word, the step's number above its count of picks outside a slot.
     // The lookup: each entry's slot, or none, for the products, and the step's output saved for a step that is given back.
-    const unsigned* look_slots(const Ruled& rule, const ExpertSlots& c, const unsigned* ids, size_t entries, size_t n_expert, const float* y, size_t width, size_t k, const ExpertRing::Adds& adds) {
-        if (!look_hand_) look_hand_ = alloc(sizeof(uint64_t), Memory::host_coherent);
-        if (!expert_ids_ || expert_ids_->size() < entries * sizeof(unsigned)) expert_ids_ = alloc(entries * sizeof(unsigned), Memory::device);
-        if (const size_t need = look_save_bytes(1, width); !look_y_ || look_y_->size() < need) look_y_ = alloc(need, Memory::device);
-        unsigned* out = (unsigned*)as_gpu<Api>(*expert_ids_).data();
-        unsigned* state = (unsigned*)f32(c.state);
-        float* save = (float*)as_gpu<Api>(*look_y_).data();
-        launch_writing(rule, {{out, entries}, {save, width}, {state, c.words()}}, kExpertLook, 1, 1,
-                       Args(ids, out, state, (unsigned long long*)as_gpu<Api>(*look_hand_).device_ptr(), y, save, (unsigned)entries, (unsigned)n_expert, (unsigned)width, ++look_seq_, (unsigned)c.age_at(), (unsigned)c.counts_at(), (unsigned)c.picks_at(), expert_adds(c, adds, k)));
-        return out;
-    }
+    const unsigned* look_slots(const Ruled& rule, const ExpertSlots& c, const unsigned* ids, size_t entries, size_t n_expert, const float* y, size_t width, size_t k, const ExpertRing::Adds& adds);
     // Whether the latest lookup found every pick in a slot, counted for the layer either way: the host reads the word from host memory once the device wrote it, with no call of the device.
     // A lookup that does not answer in kGridTimeoutMs fails the step.
-    bool look_hit(const MoeStep& m, size_t entries, size_t rows, const ExpertRing::Adds& adds) {
-        raise_failed();
-        flush();
-        Api::before_host_poll(stream_);
-        const volatile uint64_t* hand = (const volatile uint64_t*)as_gpu<Api>(*look_hand_).data();
-        const auto t0 = std::chrono::steady_clock::now();
-        uint64_t word = *hand;
-        for (size_t spins = 1; (uint32_t)(word >> 32) != look_seq_; word = *hand, ++spins)
-            if (spins % 65536 == 0 && std::chrono::steady_clock::now() - t0 > std::chrono::milliseconds(kGridTimeoutMs))
-                throw std::runtime_error(Api::prefix + "an expert cache step whose lookup did not answer");
-        if ((uint32_t)word > entries) throw std::runtime_error(Api::prefix + "an expert cache step whose lookup counts more entries than it has");
-        const bool hit = !(uint32_t)word;
-        // A step without a wave ends the guesses for it here, one that is given back by its first wave.
-        if (ExpertTier* t = hit ? m.slots->tier : nullptr) t->come(m.pass, m.slots->tier_layer), ExpertRing::tell(*m.slots, adds, rows);
-        if (ExpertSlots::RingCounts* r = m.slots->counts) {
-            (hit ? r->look_steps : r->look_back).fetch_add(1, std::memory_order_relaxed);
-            if (hit && rows == 1) r->one_steps.fetch_add(1, std::memory_order_relaxed);
-        }
-        return hit;
-    }
+    bool look_hit(const MoeStep& m, size_t entries, size_t rows, const ExpertRing::Adds& adds);
     // Whether a step of these runs asks the end net at all, at a prompt's half or its end.
-    static bool net_asked(RowRuns runs) {
-        bool any = false;
-        ExpertNet::each(runs, [&](const RowRun&, size_t, size_t, bool, ExpertNet::Ask ask) { any = any || ask != ExpertNet::Ask::none; });
-        return any;
-    }
+    static bool net_asked(RowRuns runs);
     // The expert_slots row where a cache's step takes the lookup and the fused kernels: it states kSlotsCover where it expects every row's picks in slots kLookCover of the time (ExpertSlots::cover), since one that does not runs twice.
     // Several rows the expert-grouped kernels take keep the cache's step, since their group table holds experts and not slots, and so does a held step, whose waves keep and close its layer in the host's tier.
-    Ruled lookup_step(const MoeStep& m, const Ruled& fused, size_t nin, size_t rows, RowRuns runs, Dtype dtype) const {
-        // A prompt of one row that asks the net takes the ring's step, whose waves rank by the answer; the fused kernels take no other prompt's rows.
-        if (!fused.id || m.held != HeldStep::none || (m.slots->net && net_asked(runs))) return {};
-        const uint32_t flags = (dtype == Dtype::int8 ? gpu_plan::kInt8 : 0) | (std::pow(m.slots->cover, (double)rows * (double)m.k) >= gpu_plan::kLookCover ? gpu_plan::kSlotsCover : 0);
-        const Ruled look = ask(gpu_plan::Op::expert_slots, kSlotRows, {{(int)m.gate.weight.type, kAnyT, kAnyT}, rows, nin, m.gate.rows, m.k, flags});
-        const bool fits = look.pick == gpu_plan::Pick::expert_look && (rows == 1 || step_grouped(m, *m.shared, rows, nin, m.gate.rows, dtype == Dtype::int8).pick != gpu_plan::Pick::moe_grouped_q8);
-        return fits ? look : Ruled{};
-    }
+    Ruled lookup_step(const MoeStep& m, const Ruled& fused, size_t nin, size_t rows, RowRuns runs, Dtype dtype) const;
     // The fused step's row (kMoeStepRows) where it is live and fused_step or ungated_step holds the step, asked and not yet counted; `refused` takes their reason where they do not.
     // A row that is not live since a module of this device lacks its kernels is asked too, so a step it would hold is refused with that reason and never left silently.
-    Ruled fused_row(const MoeStep& m, CSlice h, size_t nin, size_t rows, RowRuns runs, Dtype dtype, const char*& refused) const {
-        if (!m.shared) return {};
-        const uint32_t flags = dtype == Dtype::int8 ? gpu_plan::kInt8 : 0;
-        const gpu_plan::Call call{{(int)m.gate.weight.type, (int)m.down.type, (int)m.shared->gate.weight.type}, rows, nin, m.gate.rows, m.k, flags};
-        Ruled r = ask(gpu_plan::Op::moe_step, kMoeStepRows, call);
-        const bool unbuilt = !r.id && !generic_ && dev_.caps.subgroup_size == 64;
-        if (unbuilt) r = named(gpu_plan::Op::moe_step, gpu_plan::plan(kMoeStepRows, ~live_[(size_t)gpu_plan::Op::moe_step], call));
-        if (!r.id) return r;
-        const bool ungated = r.pick == gpu_plan::Pick::step_ungated;
-        if (const char* const why = ungated ? ungated_step(m, h, nin, runs) : fused_step(m, h, nin, rows, runs, dtype)) return refused = why, Ruled{};
-        if (unbuilt) return refused = kWhyBuild, Ruled{};
-        return r;
-    }
+    Ruled fused_row(const MoeStep& m, CSlice h, size_t nin, size_t rows, RowRuns runs, Dtype dtype, const char*& refused) const;
     // Where the fused step's row takes a step, it is three launches (docs/src/backends-gpu.md): route with row gate and twin of h, every gate and up with their SiLU, the down with combine and shared down.
     // Each output keeps the bits of the base's ops (Backend::moe_step), which run every other step and every step under --kernels generic.
-    void moe_step(const MoeStep& m, Slice h, Slice y, size_t nin, size_t rows, RowRuns runs = {}, Dtype dtype = Dtype::f16) override {
-        const bool cached = m.slots != nullptr;
-        const char* refused = "";
-        const Ruled fused = fused_row(m, h, nin, rows, runs, dtype, refused);
-        const bool again = cached && m.again;
-        if (*refused && !again) fell_back(Fallback::fused_step, [&] { return std::string("a decode MoE step of ") + quant::storage_type(m.gate.weight.type)->name + " experts runs the generic kernels: " + refused; });
-        if (again && !fused.id) return again_step(m, h, y, nin, rows, runs, dtype);
-        const Ruled look = cached && !again ? lookup_step(m, fused, nin, rows, runs, dtype) : Ruled{};
-        const ExpertRing::Adds adds = look.id ? ExpertRing::adds_of(rows, runs) : ExpertRing::Adds{};
-        // Without the lookup one row whose picks fit the slots pulls what it misses and then takes the fused kernels too.
-        const bool pulls = cached && !again && !look.id && fused.id && rows == 1 && m.held == HeldStep::none && ExpertRing::of(ring_, *this, *m.slots, Api::prefix).one_round(m.k, *m.slots);
-        if (cached && !look.id && !pulls && !again) return cached_step(m, h, y, nin, rows, runs, dtype);
-        if (!fused.id) return Backend::moe_step(m, h, y, nin, rows, runs, dtype);
-        took(fused);
-        // Without a row gate the router launches first by itself, its input's norm and usually h's twin with it (moe_router).
-        const bool ungated = fused.pick == gpu_plan::Pick::step_ungated;
-        if (ungated) moe_router(m, h, nin, rows, runs);
-        else moe_input(m, h, nin, rows, runs);
-        check_runs(rows, runs);
-        widen(rows);
-        const MoeShared& s = *m.shared;
-        // A cache's routed stacks hold its slots, which the products read through the lookup.
-        const size_t k = m.k, ff = m.gate.rows, ne = m.router.rows, held = m.slots ? m.slots->slots : ne, entries = size_mul(rows, k);
-        const uint32_t gt = m.gate.weight.type;
-        span(*h.buffer, h.offset * sizeof(float), size_mul(size_mul(rows, nin), sizeof(float)));
-        span(*y.buffer, y.offset * sizeof(float), size_mul(size_mul(rows, nin), sizeof(float)));
-        for (const Projection* p : {&m.router, &m.gate, &m.up, &s.gate, &s.up, &s.row_gate}) {
-            if (ungated && (p == &s.row_gate || p == &m.router)) continue;
-            const bool routed = p == &m.gate || p == &m.up;
-            span(*p->out.buffer, p->out.offset * sizeof(float), size_mul(routed ? size_mul(entries, ff) : size_mul(rows, p->rows), sizeof(float)));
-            check_weight(p->weight, nin, "moe step matrix");
-            span(*p->weight.data.buffer, p->weight.data.offset * sizeof(float), quant::row_bytes(p->weight.type, nin, routed ? size_mul(held, ff) : p->rows));
-        }
-        check_weight(m.down, ff, "expert matrix");
-        check_weight(s.down, ff, "moe step matrix");
-        span(*m.down.data.buffer, m.down.data.offset * sizeof(float), quant::row_bytes(m.down.type, ff, size_mul(held, nin)));
-        span(*s.down.data.buffer, s.down.data.offset * sizeof(float), quant::row_bytes(s.down.type, ff, nin));
-        span(*m.act.buffer, m.act.offset * sizeof(float), size_mul(size_mul(entries, ff), sizeof(float)));
-        span(*s.act.buffer, s.act.offset * sizeof(float), size_mul(size_mul(rows, ff), sizeof(float)));
-        for (const Slice& r : {m.ids, m.weights}) span(*r.buffer, r.offset * sizeof(float), size_mul(entries, sizeof(float)));
-        // The shared act's twin: rows ff-value rows of int8, or int16 at the f16 class, then their block scales from the half.
-        const bool int8 = dtype == Dtype::int8;
-        const size_t sact_half = step_twin_bytes(rows, ff, int8) / 2;
-        if (!step_twin_ || step_twin_->size() < 2 * sact_half) step_twin_ = alloc(2 * sact_half, Memory::device);
-        const size_t out_bytes = moe_out_bytes(entries, nin);
-        if (!moe_out_ || moe_out_->size() < out_bytes) moe_out_ = alloc(out_bytes, Memory::device);
-        const float* x = f32(h);
-        // The twin of h unless kept, and the routed act's twin in the other slot, both kept as the base's products keep them.
-        const TwinMap hm = twin_map({}, rows, nin), am = twin_map({}, entries, ff);
-        // Without a row gate no launch of the step fills h's twin, so twin_of builds it or gives its rows of a longer kept one.
-        const TwinPlanes built = ungated ? twin_of(h, rows, nin, int8, hm, false) : TwinPlanes{};
-        const bool h_kept = ungated || find_twin(x, rows * nin / 32, int8, hm, false, twin_bytes(hm.total, int8));
-        const TwinPlanes ht = ungated ? built : twin_planes((uint8_t*)as_gpu<Api>(*twin_[twin_slot_]).data(), hm.total, int8);
-        uint8_t* hq = ht.q;
-        float* hd = ht.d;
-        if (!h_kept) keep_twin({x, rows * nin, int8, hm, twin_slot_});
-        float* act = f32(m.act);
-        forget_written(act, entries * ff);
-        (void)find_twin(act, entries * ff / 32, int8, am, false, twin_bytes(am.total, int8));
-        const TwinPlanes at = twin_planes((uint8_t*)as_gpu<Api>(*twin_[twin_slot_]).data(), am.total, int8);
-        uint8_t* aq = at.q;
-        float* ad = at.d;
-        const size_t act_slot = twin_slot_;
-        // The shared act's twin, which only the fused down reads, in a buffer of its own: no twin slot is written while the launch writing it reads them.
-        uint8_t* sq = (uint8_t*)as_gpu<Api>(*step_twin_).data();
-        float* sd = (float*)(sq + sact_half);
-        unsigned* ids = (unsigned*)f32(m.ids);
-        float* const rg = ungated ? nullptr : f32(s.row_gate.out);
-        StepRoute r{bytes(m.router.weight.data), x, f32(m.router.out), nin, ne, ungated ? nullptr : bytes(s.row_gate.weight.data), rg, hq, hd, h_kept ? 0 : rows * nin / 32,
-                          ids, f32(m.weights), (unsigned)ne, (unsigned)k, m.rule.normalize ? 1 : 0, int8 ? 0u : 1u, step_counter(), (unsigned)rows};
-        if (const Ruled grouped = took(step_grouped(m, s, rows, nin, ff, int8)); grouped.pick == gpu_plan::Pick::moe_grouped_q8) {
-            const unsigned kGrpChunk = rows <= 16 ? (unsigned)std::min<size_t>(rows, 4) : 8u;
-            const unsigned max_groups = rows <= kGrpChunk ? (unsigned)(std::min(ne, entries) + 1)
-                                                          : (unsigned)((entries + kGrpChunk - 1) / kGrpChunk + std::min(ne, entries) + (rows + kGrpChunk - 1) / kGrpChunk);
-            const size_t tab_bytes = moe_tab_bytes(max_groups, entries);
-            if (!moe_tab_ || moe_tab_->size() < tab_bytes) moe_tab_ = alloc(tab_bytes, Memory::device);
-            const size_t total_out_bytes = moe_out_bytes(entries + rows, nin);
-            if (!moe_out_ || moe_out_->size() < total_out_bytes) moe_out_ = alloc(total_out_bytes, Memory::device);
-            moe_group_ = {};
-            unsigned* tab = (unsigned*)as_gpu<Api>(*moe_tab_).data();
-            unsigned* order = tab + 4ull * max_groups;
-            float* mout = (float*)as_gpu<Api>(*moe_out_).data();
-            float* shout = mout + entries * nin;
-            const uint8_t* rh = kernels_[kMoeStepRouteGBF16] ? exact_half(m.router.weight) : nullptr;
-            const uint8_t* gh = rh ? exact_half(s.row_gate.weight) : nullptr;
-            if (gh) r.w = rh, r.gw = gh;
-            const StepRouteG rg_arg{r, tab, order, max_groups, kGrpChunk};
-            launch_step(grouped, gh ? kMoeStepRouteGBF16 : kMoeStepRouteG, (unsigned)(ne / 4 + 1), 1, Args(rg_arg));
-            const auto [g_off, g_stride] = window(m.gate, nin);
-            const auto [u_off, u_stride] = window(m.up, nin);
-            const auto [sg_off, sg_stride] = window(s.gate, nin);
-            const auto [su_off, su_stride] = window(s.up, nin);
-            (void)sg_stride;
-            (void)su_stride;
-            const StepUpG ug{bytes(m.gate.weight.data) + g_off, bytes(m.up.weight.data) + u_off, bytes(s.gate.weight.data) + sg_off, bytes(s.up.weight.data) + su_off,
-                             hq, hd, tab, order, f32(s.row_gate.out), f32(m.gate.out), f32(m.up.out), act,
-                             f32(s.gate.out), f32(s.up.out), f32(s.act), (unsigned long long)g_stride, (unsigned long long)u_stride, (unsigned)ff, (unsigned)k};
-            const bool g2 = rows > 64;
-            launch_step(grouped, g2 ? kMoeStepUpQ8G2 : kMoeStepUpQ8G, (unsigned)(ff / (g2 ? 32 : 8)), max_groups, Args(ug), kThreads, kGrpChunk * 2304u);
-            const StepDownG dg{bytes(m.down.data), bytes(s.down.data), act, f32(s.act), tab, order, mout, shout, (unsigned)ff, (unsigned)nin};
-            launch_step(grouped, kMoeStepDownQ8G, (unsigned)(nin / 64), max_groups, Args(dg));
-            float* y_ptr = f32(y);
-            const float* y0 = m.zero ? (const float*)as_gpu<Api>(*m.zero).data() : y_ptr;
-            unsigned long long nr = rows, no = nin, y0s = m.zero ? 0 : nin;
-            unsigned kk = (unsigned)k;
-            const Args cargs(y_ptr, mout, shout, f32(m.weights), ids, nr, no, kk, y0, y0s);
-            launch_step(grouped, kMoeCombine4Shared, (unsigned)((rows * nin + kThreads - 1) / kThreads), 1, cargs);
-            record_matrix_path(MatrixPath::block_int8);
-            const std::pair<const float*, size_t> written[] = {{f32(m.router.out), rows * ne}, {f32(s.row_gate.out), rows}, {(const float*)ids, entries}, {f32(m.weights), entries},
-                                                               {f32(m.gate.out), entries * ff}, {f32(m.up.out), entries * ff}, {f32(s.gate.out), rows * ff}, {f32(s.up.out), rows * ff},
-                                                               {f32(s.act), rows * ff}, {y_ptr, rows * nin}};
-            for (const auto& [p, n] : written) forget_written(p, n);
-            return;
-        }
-        // The router's and the row gate's types pick the build of their two exact decoders (TypeKernels::step_route), so each build holds its own decoders' registers alone.
-        // One row of 256 experts of the F32 pair takes the build without row loops (llmx_moe_step_route_j4), and the route_bf16 row the exact BF16 copies of both (exact_half), with the F32 build's bits.
-        if (!ungated) {
-            const uint8_t* rh = exact_half(m.router.weight);
-            const uint8_t* gh = rh ? exact_half(s.row_gate.weight) : nullptr;
-            const Ruled route = plan(gpu_plan::Op::moe_route, kRouteRows, {{(int)m.router.weight.type, (int)s.row_gate.weight.type, kAnyT}, rows, nin, ne, 1, 0, (uint8_t)(gh ? kCopyBF16 : 0)});
-            const bool j4 = route.pick != gpu_plan::Pick::family, bf16 = route.pick == gpu_plan::Pick::route_bf16;
-            if (bf16) r.w = rh, r.gw = gh;
-            launch_step(route.id ? route : fused, bf16 ? kMoeStepRouteJ4BF16 : j4 ? kMoeStepRouteJ4 : step_route_kernel(m.router.weight.type, s.row_gate.weight.type), (unsigned)(ne / 4 + 1), 1, Args(r));
-        }
-        // A cache's products read each entry's slot, and the step is given back if an entry had none (look_slots).
-        const unsigned* pick = again ? seated(m, rows) : pulls ? pull_slots(m, nin, runs) : cached ? look_slots(took(look), *m.slots, ids, entries, ne, f32(y), rows * nin, k, adds) : ids;
-        // The guesses read the residual before the step writes it; a step that pulls recorded them behind its first wave.
-        const bool told = cached && !pulls && !again && m.slots->foretells;
-        if (told) foretell(ExpertRing::of(ring_, *this, *m.slots, Api::prefix), *m.slots, m.residual, m.pass, nin, rows, k);
-        const TypeKernels& gk = *type_kernels(gt);
-        const Projection gu[2] = {m.gate, m.up};
-        // The shared expert's rows of h take the first block rows, so the routed entries start rows block rows on.
-        RoutedCall gc = routed_call(gu, 2, nin, *gk.twin, pick, k, held);
-        gc.first = 0ull - rows;
-        // A shared expert of the routed types takes the routed rows' kernels on its dense call (fused_step); a Q8_0 one its half-block rows.
-        const bool typed = s.gate.weight.type == gt && gt != quant::GGML_TYPE_Q8_0;
-        const Proj sp[2] = {{bytes(s.gate.weight.data), f32(s.gate.out), ff}, {bytes(s.up.weight.data), f32(s.up.out), ff}};
-        const RowCall sc = row_call(sp, 2, 0, typed ? *gk.twin : row_form(kQ8Twins, nin, int8), nin);
-        const StepUp u{gc, hq, hd, nin, act, aq, ad, sc, hq, hd, nin, f32(s.act), rg, sq, sd, (unsigned)rows, typed ? 1u : 0u};
-        // Q8_0's gate and up 2048 wide with a Q8_0 shared expert take two rows a wave in one load (docs/src/backends-gpu.md, moe_step).
-        const uint8_t layout = pair_layout(m.gate.weight.data);
-        const Ruled up_rule = took(step_up_row(m, nin, rows, int8));
-        const bool q8n = up_rule.pick == gpu_plan::Pick::moe_up_q8n;
-        const bool q4 = up_rule.pick == gpu_plan::Pick::moe_up_q4_640;
-        const bool q8w = up_rule.pick == gpu_plan::Pick::moe_up_q8_walk;
-        const Kernel up = ungated ? kMoeStepUpMXFP4 : q8w ? kMoeStepUpQ8Walk : layout == kLayoutQ4Pair ? kQ4PairUp : layout ? kExp80Up : q4 ? kMoeStepUpQ4K640 : q8n ? kMoeStepUpQ8N : step_up_kernel(int8 ? gk.twin->step_up : gk.twin->step_up16, step_chains(*gk.twin, nin), ff / 32 * (entries + rows));
-        const StepUpGlu ug{u, {m.glu.limit, s.glu.limit}, {m.glu.up_limit, s.glu.up_limit}, {glu_form(m.glu), glu_form(s.glu)}};
-        launch_step(up_rule.id ? up_rule : fused, up, (unsigned)(entries + rows), (unsigned)(ff / 32), ungated ? Args(ug) : Args(u), q8w ? gpu_shape::kStepWalkWaves * 64 : kThreads);
-        keep_twin({act, entries * ff, int8, am, act_slot});
-        const TypeKernels& dk = *type_kernels(m.down.type);
-        const Projection dn{m.down, Slice{moe_out_.get(), 0}, nin};
-        const RoutedCall dc = routed_call(&dn, 1, ff, *dk.twin, pick, 1, held);
-        const bool striped = exp20(m.down.data);
-        const Proj sdn{bytes(s.down.data), f32(y), nin};
-        const RowCall dsc = row_call(&sdn, 1, 0, typed ? *dk.twin : row_form(kQ8Twins, ff, int8), ff);
-        const float* y0 = m.zero ? (const float*)as_gpu<Api>(*m.zero).data() : f32(y);
-        const StepDown d{dc, aq, ad, ff, f32(m.weights), f32(y), (unsigned)k, typed ? 1u : 0u, dsc, sq, sd, ff, y0, m.zero ? 0 : nin};
-        // At int8, Q4_K's and Q6_K's one-block rows with a typed shared expert take a thread a row (kernels/int16_moe_step.h, down_rows1), which holds the block's 8 or 16 lanes, so the cluster is at least those.
-        // At f16, Q4_K's and Q5_K's take a team of 8 lanes a row, which their 8 lane units fill (LLMX_STEP_DOWN1).
-        const bool q6 = m.down.type == quant::GGML_TYPE_Q6_K;
-        const Kernel down1 = !int8 ? m.down.type == quant::GGML_TYPE_Q5_K ? kMoeStepDown1Q5K16 : kMoeStepDown1Q4K16 : q6 ? kMoeStepDown1Q6K : kMoeStepDown1Q4K;
-        const Ruled down = step_down_row(m, nin, rows, int8);
-        // The row holds whole blocks of 64 outputs (down_blocks); where the type's cluster at the row's width is another, the family runs and the row is not counted.
-        const bool rows1 = down.pick == gpu_plan::Pick::moe_down_rows1 && step_chains(*dk.twin, ff) == 0 && row_cluster(*dk.twin, ff) >= (q6 ? 16u : 8u);
-        // Q8_0's rows of at most 8 blocks at most 8 picks with a Q8_0 shared expert take 16 lanes a task, 8 rows a block of 320 threads (kernels/int16_moe_step.h, llmx_moe_step_down_q8_0_p16), with down<Q8_0>'s bits.
-        const bool q8p16 = down.pick == gpu_plan::Pick::moe_down_q8p16;
-        const bool q8_640 = down.pick == gpu_plan::Pick::moe_down_q8_640;
-        // The fixed build assumes consecutive Q5_1 expert matrices. A view with a longer stride keeps the ordinary two-chain build.
-        const bool q51 = down.pick == gpu_plan::Pick::moe_down_q51_640 && dc.c.cluster == 32 && !dc.first && dc.stride[0] == 2560 * (640 / 32) * 24;
-        const bool q6_512 = down.pick == gpu_plan::Pick::moe_down_q6_512 && dc.c.cluster == 32 && dsc.cluster == 32;
-        // Q8_0's at f16 take a wave an entry and one for the shared expert (kernels/int16_moe_step.h, walk_down).
-        const bool q8d = down.pick == gpu_plan::Pick::moe_down_q8_walk;
-        if (rows1 || q8p16 || q8_640 || q51 || q6_512 || q8d || ungated) took(down);
-        if (ungated) launch_step(down, kMoeStepDownMXFP4, (unsigned)rows, (unsigned)(nin / gpu_shape::kStepMxDownRows), Args(d));
-        else if (rows1 && !int8) launch_step(down, down1, (unsigned)rows, (unsigned)(nin / gpu_shape::kStepDown1Rows), Args(d));
-        else if (rows1) launch_step(down, down1, (unsigned)rows, (unsigned)(nin / 64), Args(d), (unsigned)(k + 1) * 64);
-        else if (q8p16) launch_step(down, kMoeStepDownQ8P16, (unsigned)rows, (unsigned)(nin / 8), Args(d), 320);
-        else if (q8_640) launch_step(down, striped ? kExp20Down : kMoeStepDownQ8640, (unsigned)rows, (unsigned)(nin / 4), Args(d));
-        else if (q8d) launch_step(down, ff * 2 <= gpu_shape::kStepWalkDownIn ? kMoeStepDownQ8WalkShort : kMoeStepDownQ8Walk, (unsigned)rows, (unsigned)(nin / gpu_shape::kStepWalkDownRows), Args(d), (unsigned)(k + 1) * 64);
-        else if (q51) launch_step(down, kMoeStepDownQ51640, (unsigned)rows, (unsigned)(nin / 8), Args(d));
-        else if (q6_512) launch_step(down, kMoeStepDownQ6K16512, (unsigned)rows, (unsigned)(nin / 8), Args(d));
-        else launch_step(fused, step_build(int8 ? dk.twin->step_down : dk.twin->step_down16, step_chains(*dk.twin, ff)), (unsigned)rows, (unsigned)(nin / 8), Args(d));
-        record_matrix_path(int8 ? MatrixPath::block_int8 : MatrixPath::block_int16);
-        const std::pair<const float*, size_t> written[] = {{f32(m.router.out), rows * ne}, {rg, rows}, {(const float*)ids, entries}, {f32(m.weights), entries},
-                                                           {f32(m.gate.out), entries * ff}, {f32(m.up.out), entries * ff}, {f32(s.gate.out), rows * ff}, {f32(s.up.out), rows * ff},
-                                                           {f32(s.act), rows * ff}, {f32(y), rows * nin}};
-        for (const auto& [p, n] : written)
-            if (p) forget_written(p, n);
-        if (!cached || pulls || again || look_hit(m, entries, rows, adds)) return;
-        // An entry without a slot: the step's output goes back to what it was, and the cache's step runs in its place, counted as a fallback (look_miss).
-        fell_back(Fallback::look_miss, [] { return std::string(); });
-        copy(*y.buffer, y.offset * sizeof(float), *look_y_, 0, rows * nin * sizeof(float));
-        cached_step(m, h, y, nin, rows, runs, dtype, told);
-    }
+    void moe_step(const MoeStep& m, Slice h, Slice y, size_t nin, size_t rows, RowRuns runs = {}, Dtype dtype = Dtype::f16) override;
     static constexpr size_t kRouteNormIn = 16 * kThreads;   // kernels/f32.gpu, the row route_step's input norm holds in shared memory
     // Whether a step has the shape the fused kernels hold (docs/src/backends-gpu.md, moe_step), h and every output in device memory.
     // One token row's sqrt_softplus or sigmoid router on a device of 64 or 32 lanes runs as one launch, its rows as exact_row gives them, a wave each, and the last block out picking (kernels/f32.gpu, llmx_route_step).
-    void moe_router(const MoeStep& m, Slice h, size_t nin, size_t rows, RowRuns runs) override {
-        const size_t ne = m.router.rows, k = m.k;
-        const uint32_t t = m.router.weight.type;
-        const bool sig = m.rule.score == RouteRule::Score::sigmoid;
-        if (m.rule.bias_stride || m.rule.logit_bias || (!sig && m.rule.score != RouteRule::Score::sqrt_softplus) || (sig && !(m.rule.eps >= 0.0f && std::isfinite(m.rule.eps))) || (dev_.caps.subgroup_size != 64 && dev_.caps.subgroup_size != 32) || k > ne ||
-            !std::isfinite(m.rule.scale))
-            return Backend::moe_router(m, h, nin, rows, runs);
-        // An F32 router with an exact BF16 copy is read from it, half the bytes to the same values.
-        gpu_plan::Call call{{(int)t, kAnyT, kAnyT}, rows, nin, ne, k};
-        const uint8_t* half = exact_half(m.router.weight);
-        Ruled step;
-        if (half) call.layout = kCopyBF16, step = ask(gpu_plan::Op::route_step, kRouteStepRows, call);
-        if (step.pick != gpu_plan::Pick::route_fused) half = nullptr, call.layout = 0, step = ask(gpu_plan::Op::route_step, kRouteStepRows, call);
-        if (step.pick != gpu_plan::Pick::route_fused) return Backend::moe_router(m, h, nin, rows, runs);
-        if (!sig) m.rule.factory_eps(Api::prefix);
-        check_weight(m.router.weight, nin, "router matrix");
-        span(*m.router.weight.data.buffer, m.router.weight.data.offset * sizeof(float), quant::row_bytes(t, nin, ne));
-        floats(h, nin);
-        floats(m.router.out, ne);
-        for (const Slice& r : {m.ids, m.weights}) floats(r, k);
-        if (m.rule.bias.buffer) floats(m.rule.bias, ne);
-        float* sc = f32(m.router.out);
-        unsigned* id = (unsigned*)f32(m.ids);
-        float* w = f32(m.weights);
-        const unsigned char* wt = half ? half : bytes(m.router.weight.data);
-        // The input's norm runs in the launch where its row fits the blocks' shared row and h is not its source: every block sums the row and writes its share of h and h's twin.
-        const MoeInput* in = m.input;
-        const bool held = in && nin <= kRouteNormIn && !overlaps(CSlice(h), nin, in->src, nin);
-        if (in && !held) moe_input(m, h, nin, rows, runs);
-        float* hd = f32(h);
-        const float *x = held ? f32(in->src) : hd, *bias = m.rule.bias.buffer ? f32(m.rule.bias) : nullptr;
-        if (held) floats(in->src, nin), floats(in->norm, nin);
-        const TwinOut tw = held && nin % 32 == 0 ? twin_out(h, nin, twin_map(runs, 1, nin)) : TwinOut{};
-        const float* nw = held ? f32(in->norm) : nullptr;
-        float neps = held ? in->eps : 0.0f;
-        void* tq = tw.q;
-        float* td = tw.d;
-        int level = !tw.q ? 0 : tw.int8 ? 2 : 1;
-        unsigned long long n = nin;
-        unsigned o = (unsigned)ne, kk = (unsigned)k;
-        int norm = m.rule.normalize ? 1 : 0;
-        float scale = m.rule.scale, eps = m.rule.eps;
-        const int score = sig;
-        const Args args(wt, x, sc, n, o, bias, id, w, kk, norm, scale, score, eps, step_counter(), nw, neps, hd, tq, td, level);
-        const size_t blocks = (ne + rows_per_block_ - 1) / rows_per_block_;
-        launch_writing(took(step), {{sc, ne}, {id, k}, {w, k}, {hd, held ? nin : 0}}, t == quant::GGML_TYPE_F32 && !half ? kRouteStepF32 : kRouteStepBF16, u32(blocks), 1, args);
-        if (held) keep(tw, hd, nin);
-    }
+    void moe_router(const MoeStep& m, Slice h, size_t nin, size_t rows, RowRuns runs) override;
 
     // The reasons a fused step gives for a step it has no kernel for (Fallback::fused_step).
     static constexpr const char *kWhyLayout = "a repacked matrix", *kWhyRule = "its routing rule or activation", *kWhyShape = "its shape", *kWhyRouter = "its router's or row gate's type", *kWhyTypes = "its experts' types",
                                 *kWhyShared = "its shared expert's types at this dtype", *kWhyBuild = "a kernel this device has no build of", *kWhyHost = "an operand in host memory";
     // Why llmx_moe_step_up_mxfp4 and its down do not take one generated row's step of the step_ungated row's types and bounds, as fused_step says it; the router keeps its own launch, so its rule is free.
-    const char* ungated_step(const MoeStep& m, CSlice h, size_t nin, RowRuns runs) const {
-        for (size_t i = 0; i < runs.n; ++i)
-            if (runs.runs[i].extent != 1) return "";
-        const MoeShared& s = *m.shared;
-        const size_t ff = m.gate.rows;
-        if (s.row_gate.weight.data.buffer) return kWhyRouter;
-        if (m.up.weight.type != quant::GGML_TYPE_MXFP4) return kWhyTypes;
-        if (s.up.weight.type != quant::GGML_TYPE_Q8_0 || s.down.type != quant::GGML_TYPE_Q8_0) return kWhyShared;
-        if (!file_rows({m.gate.weight.data, m.up.weight.data, m.down.data, s.gate.weight.data, s.up.weight.data, s.down.data})) return kWhyLayout;
-        // Rows the quad rows hold, whole pairs of Q8_0 blocks, more than 16 of them in the shared down, and output blocks of the down's 16 rows.
-        const TwinKernels& tk = *type_kernels(quant::GGML_TYPE_MXFP4)->twin;
-        for (const size_t n : {nin, ff})
-            if (n % 64 || !gpu_shape::quad_rows(row_cluster(tk, n), n / 32)) return kWhyShape;
-        if (ff <= 512 || m.up.rows != ff || s.gate.rows != ff || s.up.rows != ff || !m.router.rows || m.k > m.router.rows) return kWhyShape;
-        for (const Buffer* b : {h.buffer, (const Buffer*)m.gate.out.buffer, (const Buffer*)m.up.out.buffer, (const Buffer*)m.act.buffer, (const Buffer*)m.ids.buffer, (const Buffer*)m.weights.buffer,
-                                (const Buffer*)s.gate.out.buffer, (const Buffer*)s.up.out.buffer, (const Buffer*)s.act.buffer})
-            if (as_gpu<Api>(*b).host_ptr()) return kWhyHost;
-        return nullptr;
-    }
+    const char* ungated_step(const MoeStep& m, CSlice h, size_t nin, RowRuns runs) const;
     // The rows of a fused step's gate and up and of its down, asked and not yet counted: fused_step refuses a step by them and moe_step launches what they pick.
     static uint16_t step_flags(const MoeStep& m, bool int8) {
         const uint32_t gt = m.gate.weight.type;
@@ -5266,80 +1488,11 @@ public:
         return ask(gpu_plan::Op::moe_down, kStepDownRows, {{(int)m.down.type, (int)m.shared->down.type, kAnyT}, rows, m.gate.rows, nin, (unsigned long long)m.k, step_flags(m, int8), (uint8_t)(exp20(m.down.data) ? kLayoutExp20 : 0)});
     }
     // Why the fused step does not take a decode step its row holds, null where it takes it, and empty where a rule and not a missing kernel leaves the step to the base's products.
-    const char* fused_step(const MoeStep& m, CSlice h, size_t nin, size_t rows, RowRuns runs, Dtype dtype) const {
-        if (!rows) return "";
-        // A prompt's rows, a one-row tail among them, take the base's products, whose tiles the step does not give.
-        for (size_t i = 0; i < runs.n; ++i)
-            if (runs.runs[i].extent != 1) return "";
-        const bool int8 = dtype == Dtype::int8;
-        if (dev_.caps.subgroup_size != 64 || !m.shared || !m.shared->row_gate.weight.data.buffer) return "";
-        const MoeShared& s = *m.shared;
-        // Its kernels read the integer twins, so a step any of whose products the base computes in floats keeps the base's precision.
-        for (const WeightView* w : {&m.gate.weight, &m.up.weight, &m.down, &s.gate.weight, &s.up.weight, &s.down})
-            if (!integer(*w, dtype)) return "";
-        const size_t ff = m.gate.rows, ne = m.router.rows;
-        const uint32_t gt = m.gate.weight.type, dt = m.down.type;
-        const TypeKernels *gk = type_kernels(gt), *dk = type_kernels(dt);
-        // A repacked matrix takes the base's products, which read its layout (proj_of).
-        if (!file_rows({m.router.weight.data, s.row_gate.weight.data, s.gate.weight.data, s.up.weight.data, s.down.data})) return kWhyLayout;
-        if (!file_rows({m.down.data}) &&
-            (!exp20(m.down.data) || nin != 2560 || m.k != 10 || m.router.rows != 512 || m.slots || m.gate.rows != 640 ||
-             !s.down.data.buffer || s.down.data.offset || s.down.type != quant::GGML_TYPE_Q8_0)) return kWhyLayout;
-        if (!file_rows({m.gate.weight.data, m.up.weight.data}) &&
-            (nin != 2560 || m.k != 10 || m.router.rows != 512 || m.slots || !pair_layout(m.gate.weight.data) || pair_layout(m.gate.weight.data) != pair_layout(m.up.weight.data) ||
-             s.gate.weight.type != quant::GGML_TYPE_Q8_0 || s.up.weight.type != quant::GGML_TYPE_Q8_0)) return kWhyLayout;
-        if (m.rule.score != RouteRule::Score::softmax || m.rule.bias.buffer || m.rule.scale != 1.0f || m.glu.limit != 0.0f || m.glu.form != GluForm::silu || s.glu.form != GluForm::silu) return kWhyRule;
-        if (!ne || ne % 64 || ne > kStepExperts || !m.k || m.k > kStepPicks || !nin || nin % 256 || nin > kStepIn) return kWhyShape;
-        // Whole blocks; a routed Q8_0 down of an odd block count takes the base's quarter layout, which the step's half-block rows do not give, while the shared one takes it in the step (kernels/int16_moe_step.h, q8_quarter_lane).
-        if (!ff || ff % 32 || ff > kStepFf || m.up.rows != ff || s.gate.rows != ff || s.up.rows != ff) return kWhyShape;
-        if (dt == quant::GGML_TYPE_Q8_0 && ff / 32 % 2) return kWhyShape;
-        // The router and the row gate in a type with a route decoder (TypeKernels::step_route), each row as the one-row product gives it.
-        // Several rows of a type with a half tile take it in the base (product), whose bits exact_row does not give.
-        for (const uint32_t t : {m.router.weight.type, s.row_gate.weight.type}) {
-            const TypeKernels* tk = type_kernels(t);
-            if (!tk || tk->step_route < 0 || (rows > 1 && tk->half != kKernels)) return kWhyRouter;
-        }
-        if (s.row_gate.rows != 1) return kWhyShape;
-        if (m.up.weight.type != gt) return kWhyTypes;
-        if (&row_form(*gk->twin, nin, int8) != gk->twin || &row_form(*dk->twin, ff, int8) != dk->twin) return kWhyTypes;
-        // The shared expert in Q8_0, or of the routed lane_row types, whose down stages its act after the k entries' (kernels/int16_moe_step.h, down).
-        const bool q8_shared = s.gate.weight.type == quant::GGML_TYPE_Q8_0 && s.up.weight.type == quant::GGML_TYPE_Q8_0 && s.down.type == quant::GGML_TYPE_Q8_0;
-        const bool typed = s.gate.weight.type == gt && s.up.weight.type == gt && s.down.type == dt && gk->twin->row_lanes && dk->twin->row_lanes && (m.k + 1) * ff <= kStepPicks * kStepFf;
-        // At f16 a Q8_0 shared expert runs under Q8_0 experts alone, whose walks its rows take, at the one input width and down widths those are built for.
-        const bool walk = !int8 && q8_shared && gt == quant::GGML_TYPE_Q8_0 && dt == gt;
-        if (!typed && !(int8 ? q8_shared : walk)) return kWhyShared;
-        if (walk && (nin != gpu_shape::kStepWalkIn || ff > gpu_shape::kStepWalkDownIn)) return kWhyShape;
-        const Kernel up = int8 ? gk->twin->step_up : gk->twin->step_up16, down = int8 ? dk->twin->step_down : dk->twin->step_down16;
-        // The type's fused builds (TwinKernels step_up, step_down), whose rows take whole blocks on the routed product's cluster, at most the chains a lane of 16 holds (kernels/int16_hc.h, lane_row).
-        if (up == kKernels || down == kKernels) return kWhyTypes;
-        if ((gk->twin->row_lanes && !step_lanes(*gk->twin, nin, kStepIn)) || (dk->twin->row_lanes && !step_lanes(*dk->twin, ff, kStepFf))) return kWhyShape;
-        // The f16 builds are the dot module's, which a 64-lane card may lack.
-        if (!kernels_[step_build(up, step_chains(*gk->twin, nin))] || !kernels_[step_build(down, step_chains(*dk->twin, ff))]) return kWhyBuild;
-        // Packed experts, and Q8_0 at f16, have readers of their own, which no other build of the type stands in for; the base's packed readers take a step without one.
-        if (pair_layout(m.gate.weight.data) && step_up_row(m, nin, rows, int8).pick != gpu_plan::Pick::expert_rows) return kWhyBuild;
-        if (exp20(m.down.data) && step_down_row(m, nin, rows, int8).pick != gpu_plan::Pick::moe_down_q8_640) return kWhyBuild;
-        if (walk && (step_up_row(m, nin, rows, int8).pick != gpu_plan::Pick::moe_up_q8_walk || step_down_row(m, nin, rows, int8).pick != gpu_plan::Pick::moe_down_q8_walk)) return kWhyBuild;
-        if (as_gpu<Api>(*h.buffer).host_ptr()) return kWhyHost;
-        for (const Buffer* b : {m.router.out.buffer, m.gate.out.buffer, m.up.out.buffer, m.act.buffer, m.ids.buffer, m.weights.buffer, s.gate.out.buffer, s.up.out.buffer, s.act.buffer,
-                                s.row_gate.out.buffer})
-            if (as_gpu<Api>(*b).host_ptr()) return kWhyHost;
-        return nullptr;
-    }
+    const char* fused_step(const MoeStep& m, CSlice h, size_t nin, size_t rows, RowRuns runs, Dtype dtype) const;
 
     // The kernels launched since the last reading, by name, and their counts.
     // One pull over an exchange and stacks a test laid out (GpuExpertPull).
-    void pull_experts(const GpuExpertPull& p) {
-        ExpertStacks st{};
-        const size_t half = p.half ? p.half : ExpertRing::kHalf;
-        size_t longest = 0, at = p.lead;
-        for (int i = 0; i < 3; at += p.stride[i], ++i) {
-            st.ring[i] = as_gpu<Api>(*p.ring[i]).device_ptr(), st.dst[i] = as_gpu<Api>(*p.dst[i]).data(), st.stride[i] = p.stride[i] / 16, st.off[i] = at / 16;
-            longest = std::max(longest, p.stride[i]);
-        }
-        st.frames = p.frames, st.frame = p.frame / 16, st.stage = as_gpu<Api>(*p.stage).data(), st.staged = ExpertRing::staged(half);
-        unsigned* const xchg = (unsigned*)as_gpu<Api>(*p.exchange).device_ptr();
-        launch_pull(xchg, xchg + ExpertRing::kAlign, half, u32((longest + ExpertRing::kChunk - 1) / ExpertRing::kChunk), st, p.seq, (const unsigned*)as_gpu<Api>(*p.pulls).data(), p.told, p.told);
-    }
+    void pull_experts(const GpuExpertPull& p);
     std::map<std::string, size_t> take_launches() override {
         std::map<std::string, size_t> m;
         for (size_t k = 0; k < kKernels; ++k)
@@ -5447,11 +1600,7 @@ public:
         return push_rows(f32(rows), n, GroupTail{as_gpu<Api>(peers).data(), (unsigned*)as_gpu<Api>(tiles).data(), 0, n, members, rank, tile, 1u, f32(rows), kTimeout, kTick, kWalkTakers, 1});
     }
     // Marks the kept twin of the `values` floats at x as their only whole copy, which a striped norm leaves (forget_twins).
-    void sole_twin(CSlice X, size_t values) {
-        const float* x = f32(X);
-        if (!(kept_[0].x == x && kept_[0].values == values) && !(kept_[1].x == x && kept_[1].values == values)) throw std::runtime_error(Api::prefix + "a sole twin must be kept");
-        sole_ = {x, values};
-    }
+    void sole_twin(CSlice X, size_t values);
 
 private:
     // Whether a row of n values takes lane_row: one chain a lane unit, on a cluster at most the chains a lane of 16 holds at the widest row max (step_chains).
@@ -5543,79 +1692,12 @@ private:
     // The groups a view's rows complete, counted from its first held position (pooled_groups).
     static size_t new_groups(const KVView& v, size_t c) { return pooled_groups(size_add(v.length, v.nq), v, c) - pooled_groups(v.length, v, c); }
     IndexCall index_call(size_t layer, const KVView* views, size_t n_views, const IndexArgs& index, CSlice key_norm, CSlice cos, CSlice sin, const GroupPositions& positions,
-                         bool selecting) {
-        if (!views) throw std::runtime_error(Api::prefix + "index op without views");
-        if (!index.dim || index.dim > kThreads || !index.rope_dim || index.rope_dim % 2 || index.rope_dim > index.dim || !index.compression || !std::isfinite(index.eps) ||
-            index.eps <= 0 || (selecting && (!index.heads || !index.budget || index.budget % index.compression)))
-            throw std::runtime_error(Api::prefix + "invalid index dimensions");
-        if (positions.pos && (!positions.streams.count || (positions.streams.count > 1 && !positions.streams.of)))
-            throw std::runtime_error(Api::prefix + "invalid group position streams");
-        IndexCall c;
-        c.s = &storage(views[0]);
-        std::vector<int32_t> table;
-        for (size_t vi = 0; vi < n_views; ++vi) {
-            if (&storage(views[vi]) != c.s) throw std::runtime_error(Api::prefix + "index op over views of different storages");
-            const size_t used = c.s->check_view(views[vi], layer, false), visible = size_add(views[vi].length, views[vi].nq);
-            u32(visible);
-            c.first.push_back(table.size());
-            c.row0.push_back(c.rows);
-            c.gpos_at.push_back(vi ? c.gpos_at.back() + new_groups(views[vi - 1], index.compression) * positions.streams.count : 0);
-            table.insert(table.end(), views[vi].blocks, views[vi].blocks + used);
-            c.rows = size_add(c.rows, views[vi].nq);
-            c.longest = std::max(c.longest, visible);
-            c.max_rows = std::max(c.max_rows, views[vi].nq);
-        }
-        if (c.s->auxiliary_width(layer) != index.dim || c.s->auxiliary_pool(layer) != index.compression)
-            throw std::runtime_error(Api::prefix + "index op differs from the rows and groups its auxiliary blocks keep");
-        const auto& auxiliary = c.s->auxiliary_buffer(layer);
-        if (!auxiliary) throw std::runtime_error(Api::prefix + "index op without auxiliary key storage");
-        c.rope_values = size_mul(c.longest, index.rope_dim / 2);
-        for (const auto& [sl, count] : {std::pair<CSlice, size_t>{key_norm, index.dim}, {cos, c.rope_values}, {sin, c.rope_values}}) {
-            if (!sl.buffer) throw std::runtime_error(Api::prefix + "operand without storage");
-            span(*sl.buffer, sl.offset * sizeof(float), size_mul(count, sizeof(float)));
-        }
-        c.aux = f32(Slice{auxiliary.get(), 0});
-        c.w = f32(key_norm);
-        c.cs = f32(cos);
-        c.sn = f32(sin);
-        c.block_floats = c.s->auxiliary_block_bytes(layer) / sizeof(float);
-        c.rows_floats = u32(c.s->auxiliary_rows_bytes(layer) / sizeof(float));
-        c.blocks = (const int*)pass_arg(table.data(), table.size() * sizeof(int32_t));
-        if (positions.pos) {
-            const size_t n = c.gpos_at.back() + new_groups(views[n_views - 1], index.compression) * positions.streams.count;
-            c.streams = u32(positions.streams.count);
-            c.gpos = (const unsigned*)pass_arg(positions.pos, n * sizeof(uint32_t));
-            if (c.streams > 1) c.of = (const unsigned char*)pass_arg(positions.streams.of, index.rope_dim / 2);
-        }
-        return c;
-    }
+                         bool selecting);
     // The words of this API's refusals (backends/op_checks.hpp).
     static op_checks::Refusals refusals() { return {Api::prefix}; }
     // An operand of `count` floats, inside its allocation.
-    static void floats(const CSlice& s, size_t count) {
-        if (!s.buffer) throw std::runtime_error(Api::prefix + "operand without storage");
-        span(*s.buffer, s.offset * sizeof(float), size_mul(count, sizeof(float)));
-    }
-    void topk_select(Slice ids, CSlice scores, CSlice lens, size_t rows, size_t n, size_t stride, size_t picks, uint32_t offset, unsigned mode, size_t block_size, size_t items) {
-        unsigned* o = (unsigned*)f32(ids);
-        const float* s = f32(scores);
-        const unsigned* l = (const unsigned*)f32(lens);
-        unsigned nn = u32(n), st = u32(stride), pk = u32(picks), of = offset, md = mode, bs = u32(block_size), it = u32(items);
-        // A long row of mode 0 runs as chunks a block and a merge over their picks, the same ids (kernels/f32.gpu, modes 2 and 3).
-        const size_t chunk = dev_.profile.topk_chunk, need = mode == 0 ? topk_work_bytes(rows, items, picks) : 0;
-        if (need) {
-            const size_t chunks = items / chunk, cands = chunks * picks;
-            // The fit prices this buffer (scratch_sizes, slot 16); only a selection wider than its widths grows it here.
-            if (!topk_work_ || topk_work_->size() < need) topk_work_ = alloc(need, Memory::device);
-            unsigned* w = (unsigned*)as_gpu<Api>(*topk_work_).data();
-            unsigned two = 2, three = 3, ch = u32(chunk), cn = u32(cands);
-            launch(kTopkRows, u32(rows), u32(chunks), Args(w, s, l, nn, pk, pk, of, two, bs, it, (const unsigned*)nullptr, ch));
-            launch(kTopkRows, u32(rows), 1, Args(o, s, l, nn, st, pk, of, three, bs, cn, (const unsigned*)w, ch));
-            return;
-        }
-        const Args args(o, s, l, nn, st, pk, of, md, bs, it, (const unsigned*)nullptr, 0u);
-        launch(kTopkRows, u32(rows), 1, args);
-    }
+    static void floats(const CSlice& s, size_t count);
+    void topk_select(Slice ids, CSlice scores, CSlice lens, size_t rows, size_t n, size_t stride, size_t picks, uint32_t offset, unsigned mode, size_t block_size, size_t items);
     // The pooled rows a call's rows read (kernels/f32_indexer.h, pooled_at): for each row the offset of its view's block ids in the table and its position plus one, then the ids.
     struct PooledTable {
         const float* aux = nullptr;
@@ -5624,60 +1706,9 @@ private:
         unsigned long long block_floats = 0;
     };
     // With `tokens` the table reads the layer's token rows, which are dim wide, in place of its pooled rows.
-    PooledTable pooled_table(size_t layer, const KVView* views, size_t n_views, size_t rows, size_t dim, const char* op, bool tokens) {
-        if (!views) throw std::runtime_error(Api::prefix + op + " without views");
-        GpuKVStorage<Api>& s = storage(views[0]);
-        std::vector<unsigned> tab(size_mul(rows, 2)), blocks;
-        size_t r = 0;
-        for (size_t vi = 0; vi < n_views; ++vi) {
-            if (&storage(views[vi]) != &s) throw std::runtime_error(Api::prefix + op + " over views of different storages");
-            const size_t used = s.check_view(views[vi], layer, false);
-            const unsigned first = u32(size_add(tab.size(), blocks.size()));
-            blocks.insert(blocks.end(), views[vi].blocks, views[vi].blocks + used);
-            for (size_t i = 0; i < views[vi].nq; ++i, ++r) {
-                if (r == rows) throw std::runtime_error(Api::prefix + op + " views do not cover its rows");
-                tab[2 * r] = first;
-                tab[2 * r + 1] = u32(size_add(views[vi].length, i + 1));
-            }
-        }
-        if (r != rows) throw std::runtime_error(Api::prefix + op + " views do not cover its rows");
-        if (tokens ? s.auxiliary_width(layer) != dim : !s.auxiliary_pool(layer) || s.auxiliary_pool_width(layer) < dim)
-            throw std::runtime_error(Api::prefix + op + (tokens ? " reads auxiliary rows its layer does not keep at their width" : " reads pooled rows its layer does not keep"));
-        if (!s.auxiliary_buffer(layer)) throw std::runtime_error(Api::prefix + op + " reads an auxiliary plane its layer does not keep");
-        tab.insert(tab.end(), blocks.begin(), blocks.end());
-        PooledTable t;
-        t.aux = f32(CSlice{s.auxiliary_buffer(layer).get(), 0});
-        t.rows = (const unsigned*)pass_arg(tab.data(), tab.size() * sizeof(unsigned));
-        t.tokens = tokens ? 1u : u32(s.auxiliary_pool(layer));
-        t.width = u32(tokens ? dim : s.auxiliary_pool_width(layer));
-        t.rows_floats = tokens ? 0u : u32(s.auxiliary_rows_bytes(layer) / sizeof(float));
-        t.block_floats = s.auxiliary_block_bytes(layer) / sizeof(float);
-        return t;
-    }
+    PooledTable pooled_table(size_t layer, const KVView* views, size_t n_views, size_t rows, size_t dim, const char* op, bool tokens);
     // The groups every view's rows complete, pooled into their rows of the auxiliary blocks in one launch, a block a group (kernels/f32_kv_index.h, llmx_kv_index_pool).
-    void pool_views(const IndexCall& c, const KVView* views, size_t n_views, const IndexArgs& index) {
-        std::vector<unsigned> table;   // a view: the launch's groups up to its end, its first block, its first group's position row, its first group and its first held position
-        size_t total = 0;
-        for (size_t vi = 0; vi < n_views; ++vi) {
-            const size_t fresh = new_groups(views[vi], index.compression);
-            if (!fresh) continue;
-            total += fresh;
-            for (size_t word : {total, c.first[vi], c.gpos ? (size_t)c.gpos_at[vi] : size_t(0), pooled_groups(views[vi].length, views[vi], index.compression), views[vi].first}) table.push_back(u32(word));
-        }
-        if (!total) return;
-        const unsigned* tp = (const unsigned*)pass_arg(table.data(), table.size() * sizeof(unsigned));
-        float* aux = c.aux;
-        const float *w = c.w, *cs = c.cs, *sn = c.sn;
-        const int* blocks = c.blocks;
-        const unsigned* gpos = c.gpos;
-        const unsigned char* of = c.of;
-        unsigned nv = u32(table.size() / 5), dim = u32(index.dim), half = u32(index.rope_dim / 2), compression = u32(index.compression), bt = (unsigned)kBlockTokens;
-        unsigned rows_floats = c.rows_floats, streams = c.streams;
-        unsigned long long block_floats = c.block_floats;
-        float eps = index.eps;
-        const Args args(aux, w, cs, sn, blocks, gpos, of, tp, nv, dim, half, compression, bt, block_floats, rows_floats, eps, streams);
-        launch(kKvIndexPool, u32(total), 1, args);
-    }
+    void pool_views(const IndexCall& c, const KVView* views, size_t n_views, const IndexArgs& index);
     static constexpr size_t kSelectRows = 16, kSelectSlice = 1024, kSelectRowWords = 5124, kSelectBarWords = 16, kSelectCoopMaxSlices = 32;   // a selection's rows at most and the wide/coop state layout (kernels/f32.gpu)
 
     // Each scratch buffer's bytes for a call, the one formula its grow site and scratch_bytes share (docs/src/backends-gpu.md, Scratch).
@@ -5866,33 +1897,7 @@ private:
         const int* slots = nullptr;
         int k_half = 0, v_half = 0;
     };
-    KvTargets kv_targets(size_t layer, const KVView* views, size_t n_views) {
-        KvTargets t;
-        GpuKVStorage<Api>& s = storage(views[0]);
-        for (size_t vi = 0; vi < n_views; ++vi) {
-            if (&storage(views[vi]) != &s) throw std::runtime_error(Api::prefix + "KV views of different storages in one write");
-            s.check_view(views[vi], layer, true);
-            t.rows = size_add(t.rows, views[vi].nq);
-        }
-        t.s = &s;
-        if (!t.rows) return t;
-        // Each row's block, then each row's slot.
-        std::vector<int32_t> targets(2 * t.rows);
-        size_t r = 0;
-        for (size_t vi = 0; vi < n_views; ++vi)
-            for (size_t b = 0; b < views[vi].nq; ++b, ++r) {
-                const size_t at = views[vi].length + b;
-                targets[r] = views[vi].blocks[at / kBlockTokens];
-                targets[t.rows + r] = (int32_t)(at % kBlockTokens);
-            }
-        t.kc = as_gpu<Api>(*s.k_buffer(layer)).data();
-        t.vc = as_gpu<Api>(*s.v_buffer(layer)).data();
-        t.blocks = (const int*)pass_arg(targets.data(), targets.size() * sizeof(int32_t));
-        t.slots = t.blocks + t.rows;
-        t.k_half = s.k_type() == KVType::f16;
-        t.v_half = s.v_type() == KVType::f16;
-        return t;
-    }
+    KvTargets kv_targets(size_t layer, const KVView* views, size_t n_views);
     // Host values a kernel reads, copied into the argument ring.
     const void* arg(const void* src, size_t bytes);
     // Values a kernel reads, copied into device memory on the stream and found again by their bytes, so kernels do not read them over PCIe (docs/src/backends-gpu.md).
@@ -5941,245 +1946,45 @@ private:
     }
     // The weights the products and the embedding read: the types of kTypes, decoded exactly into F32 sums, in whole blocks.
     // A caller passing `experts` takes a scaled type's scales as the CPU's weight_scales admits them, one or one an expert, or a grid at row shift 0 or 7 (check_grid counts it); every other caller refuses scales.
-    static const TypeKernels& check_weight(const WeightView& w, size_t nin, const char* what, size_t experts = 0) {
-        const TypeKernels* t = type_kernels(w.type);
-        if (!t) throw std::runtime_error(std::string(Api::prefix + "an ") + what + " of type " + std::to_string(w.type) + " is not implemented");
-        if (!w.scales.buffer && (w.scale_count || w.scales.offset)) throw std::runtime_error(Api::prefix + "a weight scale count without storage");
-        if (!w.scales.buffer && t->scaled == Scaled::grid) throw std::runtime_error(std::string(Api::prefix + "an ") + t->name + " " + what + " needs its scale grid");
-        if (w.scales.buffer) {
-            if (t->scaled == Scaled::no || !experts) throw std::runtime_error(std::string(Api::prefix + "a scaled ") + what + " is not implemented");
-            if (t->scaled == Scaled::factor && w.scale_count != 1 && w.scale_count != experts) throw std::runtime_error(Api::prefix + "weight scales neither one nor one an expert");
-            if (t->scaled == Scaled::grid && ((w.scale_shift != 0 && w.scale_shift != 7) || !w.scale_count || w.scale_count % experts))
-                throw std::runtime_error(Api::prefix + "a scale grid of another row shift or count");
-            span(*w.scales.buffer, w.scales.offset * sizeof(float), size_mul(w.scale_count, sizeof(float)));
-        }
-        if (!w.data.buffer) throw std::runtime_error(std::string(Api::prefix + "an ") + what + " without storage");
-        if (nin % quant::storage_type(w.type)->block_size) throw std::runtime_error(std::string(Api::prefix + "a ") + t->name + " " + what + " row ends inside a block");
-        return *t;
-    }
+    static const TypeKernels& check_weight(const WeightView& w, size_t nin, const char* what, size_t experts = 0);
     // A grid type's scales against `experts` matrices of `nout` rows, one scale per 128 inputs of every 2^shift rows, as the CPU's fp8_scales counts them.
-    static void check_grid(const WeightView& w, size_t nin, size_t nout, size_t experts) {
-        if (type_kernels(w.type)->scaled == Scaled::grid && w.scale_count != gguf::fp8_grid_count(nin, nout, w.scale_shift, experts))
-            throw std::runtime_error(Api::prefix + "a scale grid that does not match its matrices");
-    }
+    static void check_grid(const WeightView& w, size_t nin, size_t nout, size_t experts);
     // The scale arguments a scaled type's exact family takes after its others: a factor's pointer, or a grid's pointer and row shift; routed calls add the step between experts' scales.
-    static void put_scales(Args& args, const TypeKernels& kinds, const WeightView& w, size_t experts = 0) {
-        if (kinds.scaled == Scaled::no) return;
-        args.put(scales(w));
-        if (experts) args.put((unsigned long long)(kinds.scaled == Scaled::grid ? w.scale_count / experts : w.scale_count == 1 ? 0 : 1));
-        if (kinds.scaled == Scaled::grid) args.put((unsigned long long)w.scale_shift);
-    }
+    static void put_scales(Args& args, const TypeKernels& kinds, const WeightView& w, size_t experts = 0);
     GpuKVStorage<Api>& storage(const KVView& v) {
         auto* s = dynamic_cast<GpuKVStorage<Api>*>(v.storage);
         if (!s) throw std::runtime_error(Api::prefix + "a KV view of another backend");
         return *s;
     }
     // A product of a type with twins outside the F32 class reads the activations' twin; every other product reads the activations as they are.
-    static bool integer(const WeightView& weight, Dtype dtype) {
-        const TypeKernels* t = type_kernels(weight.type);
-        // A factor an expert stays on the exact family: the twins take one factor a projection.
-        return t && t->twin && (dtype == Dtype::f16 || dtype == Dtype::int8) && !(t->scaled == Scaled::factor && weight.scale_count > 1);
-    }
+    static bool integer(const WeightView& weight, Dtype dtype);
     // A routed call's projections share one kernel, so it takes the twins only when each of them would.
-    static bool integer(const Projection* proj, size_t nproj, Dtype dtype) {
-        for (size_t p = 0; p < nproj; ++p)
-            if (!integer(proj[p].weight, dtype)) return false;
-        return true;
-    }
+    static bool integer(const Projection* proj, size_t nproj, Dtype dtype);
     // A cap above 0 softcaps the outputs after the product, a host output in device memory before it is copied over (matmul_logits).
     void product(const WeightView& weight, CSlice X, Slice Y, size_t nin, size_t nout, size_t nbatch, bool accumulate, RowRuns runs, Dtype dtype,
-                 float cap = 0.0f) {
-        const TypeKernels& kinds = check_weight(weight, nin, "matrix", 1);
-        check_grid(weight, nin, nout, 1);
-        if (!nin || !nout || !nbatch) return;
-        widen(nbatch);
-        span(*weight.data.buffer, weight.data.offset * sizeof(float), quant::row_bytes(weight.type, nin, nout));
-        span(*X.buffer, X.offset * sizeof(float), size_mul(size_mul(nin, nbatch), sizeof(float)));
-        span(*Y.buffer, Y.offset * sizeof(float), size_mul(size_mul(nout, nbatch), sizeof(float)));
-        // Kernels write a product a float a row, which over PCIe into pinned host memory took the 0.6B's head 3.3 ms of a token: a host output is formed in device memory and copied over whole.
-        if (as_gpu<Api>(*Y.buffer).host_ptr()) {
-            const size_t bytes_out = size_mul(size_mul(nout, nbatch), sizeof(float));
-            if (!staged_ || staged_->size() < bytes_out) staged_ = alloc(bytes_out, Memory::device);
-            if (accumulate) copy(*staged_, 0, *Y.buffer, Y.offset * sizeof(float), bytes_out);
-            product(weight, X, {staged_.get(), 0}, nin, nout, nbatch, accumulate, runs, dtype, cap);
-            copy(*Y.buffer, Y.offset * sizeof(float), *staged_, 0, bytes_out);
-            return;
-        }
-        if (cap != 0.0f) {
-            product(weight, X, Y, nin, nout, nbatch, accumulate, runs, dtype);
-            return softcap(Y, size_mul(nout, nbatch), cap);
-        }
-        if (integer(weight, dtype)) {
-            const Proj one[1] = {proj_of(weight, f32(Y), nin, nout, dtype == Dtype::int8)};
-            return product_twin(*kinds.twin, one, 1, X, nin, nbatch, accumulate, runs, dtype == Dtype::int8, false);
-        }
-        const uint8_t* w = bytes(weight.data);
-        const float* x = f32(X);
-        float* y = f32(Y);
-        unsigned long long ni = nin, no = nout;
-        int add = accumulate;
-        gpu_plan::Choice stood;
-        const Kernel tile = prompt_tile(kinds, weight, w, x, nin, nbatch, runs, dtype, &stood);
-        if (tile != kKernels) return half_product(kinds, tile, weight, w, x, y, nin, nout, nbatch, add, runs, !as_gpu<Api>(*X.buffer).host_ptr(), took(gpu_plan::Op::prompt_stand_in, stood), dtype == Dtype::int8);
-        if (const Ruled cols = on_columns(kinds, nbatch, nin); cols.id) {
-            const Proj one[1] = {{w, y, nout}};
-            exact_columns(kinds, cols, one, 1, x, nin, nbatch, add, &weight);
-        } else if (nbatch > 1) {
-            // Several rows take the blocked build, each output the bits of its one-row product (kernels/f32_exact_rows.h, exact_rows).
-            rows_launch(kinds, weight, w, x, y, ni, no, nbatch, add);
-        } else {
-            // One row takes a wave an output (kernels/f32_exact_rows.h, exact_wave).
-            Args args(w, x, y, ni, no, add);
-            put_scales(args, kinds, weight);
-            const size_t waves = kThreads / dev_.caps.subgroup_size;
-            const size_t per = waves * kinds.outputs;
-            const unsigned blocks = (unsigned)((nout + per - 1) / per);
-            if (add || !hold_mixes(weight, w, x, y, nin, nout, args, kinds.exact, blocks)) launch_writing({{y, nout}}, kinds.exact, blocks, 1, args);
-        }
-        // Every product here reads F32 activations, whatever dtype was asked for.
-        record_matrix_path(MatrixPath::f32);
-    }
+                 float cap = 0.0f);
     // The tile a call's prompt rows take outside the F32 class, on whole steps of 32 values (half_product), or kKernels where they take none; a fit asks it too, so the launching product counts `row` (took).
     // That is the BF16 tile at bf16, the half tile at f16 and int8, else the type's wide tile on F32 inputs whose weight asks for it (WeightView::wide) or as the plan's stand-in row for a 16-bit tile the module lacks.
-    Kernel prompt_tile(const TypeKernels& kinds, const WeightView& weight, const uint8_t* w, const float* x, size_t nin, size_t nbatch, RowRuns runs, Dtype dtype, gpu_plan::Choice* row = nullptr) const {
-        // At bf16 one row takes the decode columns' kernel too, so a row's bits never depend on how many rows its call has; a prompt's one-row tail takes its run's tile.
-        const bool one = nbatch == 1 && dtype == Dtype::bf16 && kinds.brain == kBF16TileBF16 && kernels_[kBF16TileBF16];
-        if ((nbatch < 2 && generated_rows(nbatch, runs) && !one) || dtype == Dtype::f32 || nin % 32 || ((uintptr_t)w | (uintptr_t)x) % 16) return kKernels;
-        const Kernel tile = dtype == Dtype::bf16 ? kinds.brain : kinds.half;
-        if (tile != kKernels && kernels_[tile]) return tile;
-        if (tile == kKernels && !weight.wide) return kKernels;
-        if (kinds.wide == kKernels || !kernels_[kinds.wide]) return kKernels;
-        // A weight that asks for the wide tile takes it; a stand-in is the plan's row, live under --numerics relaxed, for a call whose longest prompt reaches the profile's stand_in_rows_from.
-        if (tile == kKernels) return kinds.wide;
-        size_t reach = runs.n ? 0 : nbatch;
-        for (size_t r = 0; r < runs.n; ++r) reach = std::max(reach, runs.runs[r].extent);
-        const gpu_plan::Choice ch = gpu_plan::plan(kStandInRows, live_[(size_t)gpu_plan::Op::prompt_stand_in], {{(int)weight.type, kAnyT, kAnyT}, reach, nin, 1, 1, stand_in_reach(reach)});
-        if (ch.pick != gpu_plan::Pick::wide_stand_in) return kKernels;
-        if (row) *row = ch;
-        return kinds.wide;
-    }
+    Kernel prompt_tile(const TypeKernels& kinds, const WeightView& weight, const uint8_t* w, const float* x, size_t nin, size_t nbatch, RowRuns runs, Dtype dtype, gpu_plan::Choice* row = nullptr) const;
     // Whether a prompt of `extent` rows reaches the profile's stand_in_rows_from, below which the exact product is faster than the stand-in tile (kStandInRows); a call without runs counts as one prompt.
     uint16_t stand_in_reach(size_t extent) const { return extent >= dev_.profile.stand_in_rows_from ? gpu_plan::kStandInReach : 0; }
     // Use staged rows when the plan covers the product, otherwise use exact_rows.
     // Only the 2048-wide vector loads require aligned rows and 31-bit offsets.
-    void rows_launch(const TypeKernels& kinds, const WeightView& weight, const uint8_t* w, const float* x, float* y, unsigned long long nin, unsigned long long nout, unsigned long long nrows, int add) {
-        Args args(w, x, y, nin, nout, nrows, add);
-        put_scales(args, kinds, weight);
-        const unsigned long long limit = 0x7fffffffull;
-        const bool fits = ((uintptr_t)w | (uintptr_t)x) % 16 == 0 && (nrows + kRowsIn) * nin * 4 <= limit && (nout + kRowsOut) * nin * 4 <= limit;
-        const Ruled asked = ask(gpu_plan::Op::rows_staged, kStagedRows, {{(int)kinds.type, kAnyT, kAnyT}, nrows, nin, nout});
-        const Ruled rule = asked.id && (fits || kStagedRows[asked.rule].nin.lo != kStagedWidth) ? took(asked) : Ruled{};
-        const Kernel kernel = rule.id ? (Kernel)(kStagedRows[rule.rule].need_kernels[0] - 1) : kinds.rows;
-        const size_t outs = kernel == kRowsStagedBF16 || kernel == kRowsF32x12 ? kRowsWideOut : kRowsOut;
-        launch_writing(rule, {{y, size_mul(nout, nrows)}}, kernel, (unsigned)((nout + outs - 1) / outs), (unsigned)((nrows + kRowsIn - 1) / kRowsIn), args);
-    }
+    void rows_launch(const TypeKernels& kinds, const WeightView& weight, const uint8_t* w, const float* x, float* y, unsigned long long nin, unsigned long long nout, unsigned long long nrows, int add);
     // The exact_columns row that takes rows of an exact product on the type's column builds, asked and counted at the launch (exact_columns); past it a call, a prompt's among them, takes the 8-by-8 row block with the same bits.
     Ruled on_columns(const TypeKernels& kinds, size_t rows, size_t nin) const { return ask(gpu_plan::Op::exact_columns, kExactColRows, columns_call((int)kinds.type, rows, nin)); }
     // A column row's call: its rows say kColumnsUpto from two up to the profile's exact_cols_upto (DeviceProfile::exact_on_columns), which a row reads with its rows and width.
     gpu_plan::Call columns_call(int type, size_t rows, size_t nin) const { return {{type, kAnyT, kAnyT}, rows, nin, 1, 1, (uint16_t)(dev_.profile.exact_on_columns(rows) ? gpu_plan::kColumnsUpto : 0)}; }
     // Whether every row of an exact call the column rows hold reaches the column builds, as product and half_product choose: decode columns past any tile but the BF16 tile, whose bits they take, or rows of a call that takes none.
-    bool all_columns(const TypeKernels& kinds, const WeightView& weight, const float* x, size_t nin, size_t nbatch, RowRuns runs, Dtype dtype) const {
-        const Kernel tile = prompt_tile(kinds, weight, bytes(weight.data), x, nin, nbatch, runs, dtype);
-        return tile == kKernels || (generated_rows(nbatch, runs) && tile != kBF16TileBF16);
-    }
+    bool all_columns(const TypeKernels& kinds, const WeightView& weight, const float* x, size_t nin, size_t nbatch, RowRuns runs, Dtype dtype) const;
     // A call's prompt runs on the type's half tile, which rounds the activations to binary16 and sums in F32, or its wide tile on F32 inputs, and its decode columns on the exact product, so a column keeps its bits in any call.
     // The wide tile splits the inner dimension by the run's extent, as the twins' tile does (tile), so adjacent runs share a launch only where their splits agree.
     void half_product(const TypeKernels& kinds, Kernel tile, const WeightView& weight, const uint8_t* w, const float* x, float* y, size_t nin, size_t nout, size_t nbatch, int add, RowRuns runs,
-                      bool keep, const Ruled& stood, bool ranged) {
-        const RowRun whole[1] = {{nbatch, nbatch == 1 ? size_t(1) : size_t(2)}};
-        const RowRuns all = runs.n ? runs : RowRuns{whole, 1};
-        unsigned long long ni = nin, no = nout;
-        bool tiled = false, exact = false, wide = false;
-        // A stand-in leaves a prompt of extent below stand_in_rows_from on the exact product, so a prompt's path follows its own extent, not the call's rows.
-        const size_t below = tile == kinds.wide && kinds.half != kKernels ? dev_.profile.stand_in_rows_from : 2;
-        const auto on_exact = [&](const RowRun& n) { return runs.n ? n.extent < below : n.extent == 1; };
-        size_t begin = 0;
-        for (size_t r = 0; r < all.n; ++r) {
-            size_t end = all.runs[r].end;
-            if (end <= begin || end > nbatch) throw std::runtime_error(Api::prefix + "row runs out of order or past the call");
-            const bool column = on_exact(all.runs[r]);
-            const size_t tiles = split_tiles_of(all.runs[r].extent);
-            const auto same = [&](const RowRun& n) { return on_exact(n) == column && (column || tile != kinds.wide || split_tiles_of(n.extent) == tiles); };
-            while (r + 1 < all.n && same(all.runs[r + 1]) && all.runs[r + 1].end > end && all.runs[r + 1].end <= nbatch) end = all.runs[++r].end;
-            const size_t rows = end - begin;
-            float* yr = y + begin * nout;
-            const bool brain = column && tile == kBF16TileBF16;
-            if (brain && rows <= kBF16ColsRows) {
-                const Proj one[1] = {{w, yr, nout}};
-                brain_columns(one, 1, x + begin * nin, keep, nin, rows, add);
-                tiled = true;
-            } else if (brain) {
-                // Columns past the column kernel's rows take the tile, whose bits they have.
-                tile_launch(kinds, tile, weight, w, x + begin * nin, yr, nin, nout, rows, add, keep, ranged);
-                tiled = true;
-            } else if (const Ruled cols = column ? on_columns(kinds, rows, nin) : Ruled{}; cols.id) {
-                const Proj one[1] = {{w, yr, nout}};
-                exact_columns(kinds, cols, one, 1, x + begin * nin, nin, rows, add, &weight);
-                exact = true;
-            } else if (column) {
-                rows_launch(kinds, weight, w, x + begin * nin, yr, ni, no, rows, add);
-                exact = true;
-            } else if (tile == kinds.wide) {
-                TileCall c{};
-                const size_t nblk = nin / 32, gx = (nout + kTileOut - 1) / kTileOut;
-                const size_t kper = split_blocks(dev_.profile, dev_.caps, gx * tiles, nblk, dev_.profile.float_tile_split_per_cu);
-                c.w[0] = w, c.y[0] = yr, c.nout[0] = nout, c.nproj = 1, c.nin = nin, c.nrows = rows, c.add = add, c.kper = (unsigned)kper, c.parts = (unsigned)((nblk + kper - 1) / kper);
-                if (c.parts > 1) {
-                    const size_t need = tile_partials_bytes(c.parts, rows, nout);
-                    if (!partials_ || partials_->size() < need) partials_ = alloc(need, Memory::device);
-                    c.partials = (float*)as_gpu<Api>(*partials_).data();
-                }
-                const Args args(c, x + begin * nin);
-                launch_writing(stood, {{yr, size_mul(nout, rows)}}, kinds.wide, (unsigned)gx, (unsigned)((rows + kTileRows - 1) / kTileRows), args, c.parts);
-                if (c.parts > 1) {
-                    const size_t g = (nout * rows + kThreads - 1) / kThreads;
-                    const Args rargs(c, (unsigned)g);
-                    launch_writing({{yr, size_mul(nout, rows)}}, kTileReduce, (unsigned)std::min(g, std::max<size_t>(1, resident(reduce_per_cu_, kTileReduce))), 1, rargs);
-                }
-                wide = true;
-            } else {
-                tile_launch(kinds, tile, weight, w, x + begin * nin, yr, nin, nout, rows, add, keep, ranged);
-                tiled = true;
-            }
-            begin = end;
-        }
-        if (begin != nbatch) throw std::runtime_error(Api::prefix + "row runs short of the call");
-        // The tensor-core tile sums each group of 8 inside the instruction, so it is witnessed apart from the F16 class's IEEE sums and held to its own budget (docs/CUDA.md, BF16 prompt tile).
-        if (tiled) record_matrix_path(tile == kBF16TileBF16 ? MatrixPath::bf16_mma : tile == kBF16Tile ? MatrixPath::f16_mma : MatrixPath::f16);
-        if (exact || wide) record_matrix_path(MatrixPath::f32);
-    }
+                      bool keep, const Ruled& stood, bool ranged);
     // `ranged` is int8's, whose inputs keep their range: a half tile forms the sums of a row binary16 cannot hold again from F32 inputs; at f16 that overflow is the dtype's own (docs/PRECISION.md, section 5).
-    void tile_launch(const TypeKernels& kinds, Kernel tile, const WeightView& weight, const uint8_t* w, const float* x, float* y, size_t nin, size_t nout, size_t rows, int add, bool keep, bool ranged = false) {
-        TileCall c{};
-        c.w[0] = w, c.y[0] = y, c.nout[0] = nout, c.nproj = 1, c.nin = nin, c.nrows = rows, c.add = add, c.kper = (unsigned)(nin / 32), c.parts = 1, c.ranged = ranged;
-        // The BF16 tile reads X's BF16 twin over whole blocks of kTileRows rows on kBF16TileThreads threads (kernels/int16_float_tiles.h, bf16_tile_twin).
-        const bool brain = tile == kBF16TileBF16;
-        const unsigned row_tiles = (unsigned)((rows + kTileRows - 1) / kTileRows);
-        const bool tall = tile == kinds.half && kinds.half_tall != kKernels && kernels_[kinds.half_tall] && nout > kTileOut &&
-                          tile_rows_for(dev_.caps, dev_.profile, kTileOut, kTileOut, kTileOutTall, nout, row_tiles, nin, 0, false, 1) == kTileOutTall;
-        const size_t tile_out = tall ? kTileOutTall : kTileOut;
-        if (tall) tile = kinds.half_tall;
-        if (brain) c.xs = brain_twin(x, nin, rows, (unsigned)(row_tiles * (kTileRows / 8)), keep);
-        Args args(c, x);
-        put_scales(args, kinds, weight);
-        launch_writing({{y, size_mul(nout, rows)}}, tile, (unsigned)((nout + tile_out - 1) / tile_out), row_tiles, args, 1, brain ? kBF16TileThreads : kThreads);
-    }
+    void tile_launch(const TypeKernels& kinds, Kernel tile, const WeightView& weight, const uint8_t* w, const float* x, float* y, size_t nin, size_t nout, size_t rows, int add, bool keep, bool ranged = false);
     // X's `rows` rows as the BF16 twin over `tiles` 8-row tiles (llmx_twin_bf16), made once and, where `keep`, kept for the next product of the same activations at the same tiles.
-    const void* brain_twin(const float* x, size_t nin, size_t rows, unsigned tiles, bool keep) {
-        const size_t values = size_mul(rows, nin), entries = size_mul(size_mul(nin / 16, tiles), 32);
-        for (int i = 0; i < 2; ++i)
-            if (kept_[i].x == x && kept_[i].brain && kept_[i].values == values && kept_[i].tiles == tiles) {
-                if (i == 1) std::swap(kept_[0], kept_[1]);
-                twin_slot_ = kept_[0].slot;
-                return as_gpu<Api>(*twin_[twin_slot_]).data();
-            }
-        twin_slot_ = take_twin_slot(size_mul(entries, 8));
-        const void* xs = as_gpu<Api>(*twin_[twin_slot_]).data();
-        unsigned long long ni = nin, nr = rows;
-        launch_writing({}, kTwinBF16, (unsigned)((entries + kThreads - 1) / kThreads), 1, Args(x, xs, ni, nr, tiles));
-        if (keep) keep_twin({x, values, false, {}, twin_slot_, false, false, true, tiles});
-        return xs;
-    }
+    const void* brain_twin(const float* x, size_t nin, size_t rows, unsigned tiles, bool keep);
     // The most rows llmx_bf16_cols takes, four 8-row tiles, and the threads of its builds' blocks (kernels/int16_float_tiles.h, kBf16ColsWarps and kBf16PipeWarps).
     static constexpr size_t kBF16ColsRows = 32;
     static constexpr unsigned kBF16ColsThreads = 512, kBF16PipeThreads = 32, kBF16TileThreads = 128;
@@ -6194,75 +1999,15 @@ private:
         const uint8_t* q8_tile = nullptr; // the rows' Q8_0 packed tile copy (q8_tile_of), null without one
     };
     // A repacked Q4_K matrix's lt8 records, null for the file's rows; a layout no build here reads, or a view other than the whole matrix, throws.
-    const uint8_t* tile8_of(const WeightView& weight, size_t nin, size_t nout) {
-        if (!weight.data.buffer) return nullptr;
-        const GpuBuffer<Api>& b = as_gpu<Api>(*weight.data.buffer);
-        if (!b.layout) return nullptr;
-        if (b.layout != kLayoutLt8 || weight.type != quant::GGML_TYPE_Q4_K || weight.data.offset || b.layout_nin != nin || nout > b.layout_rows)
-            throw std::logic_error(Api::prefix + "a product no build reads from a repacked matrix (" + layout_name(b.layout) + ")");
-        return (const uint8_t*)b.data();
-    }
+    const uint8_t* tile8_of(const WeightView& weight, size_t nin, size_t nout);
     // A projection of `weight`: a repacked matrix's records stand for its rows, read only by the int8 builds.
-    Proj proj_of(const WeightView& weight, float* y, size_t nin, size_t nout, bool int8) {
-        const uint8_t* t = tile8_of(weight, nin, nout);
-        if (t && !int8) throw std::logic_error(Api::prefix + "a repacked matrix is read only by the int8 builds");
-        return {t ? t : bytes(weight.data), y, nout, scales(weight), t, t ? as_gpu<Api>(*weight.data.buffer).pending_rule : gpu_plan::RuleId(0), int8 ? q8_tile_of(weight, nin, nout) : nullptr};
-    }
+    Proj proj_of(const WeightView& weight, float* y, size_t nin, size_t nout, bool int8);
     // A BF16 decode call of `rows` rows over `blocks` 16-output blocks of `cols` projections, as the bf16_columns rows read it: one tile over 3 and up to 6 blocks a compute unit leaves the full build a second wave of a few blocks (kHalfWave).
     // Two or four tiles take the wide build under one block a compute unit and, at two tiles, from 3 to 4 (a group 3 to 5), where it timed faster (kWideTwin, docs/CUDA.md, BF16 decode columns).
-    gpu_plan::Call bf16_call(size_t rows, size_t nin, unsigned long long nout, unsigned long long blocks, size_t cols) const {
-        const unsigned long long cus = dev_.caps.compute_units;
-        const bool half = rows <= 8 && blocks > 3 * cus && blocks <= 6 * cus, wide = rows > 8 && (blocks < cus || (rows <= 16 && blocks >= 3 * cus && blocks < (cols > 1 ? 5 : 4) * cus));
-        return {{(int)quant::GGML_TYPE_BF16, kAnyT, kAnyT}, rows, nin, nout, cols, (half ? gpu_plan::kHalfWave : 0u) | (wide ? gpu_plan::kWideTwin : 0u)};
-    }
+    gpu_plan::Call bf16_call(size_t rows, size_t nin, unsigned long long nout, unsigned long long blocks, size_t cols) const;
     // X's `rows` rows for up to kTileProj projections of X on their bf16_columns row: a row of one tile or a wide row is one launch for all projections, a narrow row a launch a projection.
     // With no row, under --kernels generic, each projection takes the BF16 tile, whose bits the rows have.
-    void brain_columns(const Proj* proj, size_t n, const float* x, bool keep, size_t nin, size_t rows, int add) {
-        if (n > kTileProj) throw std::logic_error(Api::prefix + "more decode column projections than a call holds");
-        const unsigned tiles = rows <= 8 ? 1 : rows <= 16 ? 2 : 4;
-        unsigned long long ni = nin, nr = rows, outs = 0, blocks = 0;
-        for (size_t i = 0; i < n; ++i) outs += proj[i].nout, blocks += (proj[i].nout + 15) / 16;
-        const auto kernel_of = [](const Ruled& r) { return (Kernel)(kBF16ColRows[r.rule].need_kernels[0] - 1); };
-        const auto on_tile = [&](const Proj& p) { tile_launch(*type_kernels(quant::GGML_TYPE_BF16), kBF16TileBF16, WeightView{quant::GGML_TYPE_BF16, {}}, p.w, x, p.y, nin, p.nout, rows, add, keep); };
-        const Ruled whole = ask(gpu_plan::Op::bf16_columns, kBF16ColRows, bf16_call(rows, nin, outs, blocks, n));
-        if (!whole.id) {
-            for (size_t i = 0; i < n; ++i) on_tile(proj[i]);
-            return;
-        }
-        if (tiles == 1 || whole.pick == gpu_plan::Pick::bf16_twin_wide) {
-            // One launch of a 16-output block build for all n projections, each from its own block on, writing only their outputs.
-            TileCall c{};
-            unsigned at = 0;
-            for (size_t i = 0; i < n; ++i) {
-                c.w[i] = proj[i].w, c.y[i] = proj[i].y, c.nout[i] = proj[i].nout, c.start[i] = at;
-                at += (unsigned)((proj[i].nout + 15) / 16);
-            }
-            c.nproj = (unsigned)n, c.nin = nin, c.nrows = rows, c.add = add;
-            const void* xin = tiles == 1 ? (const void*)x : brain_twin(x, nin, rows, tiles, keep);
-            const auto kept = kept_;
-            const Kernel k = kernel_of(whole);
-            launch(took(whole), k, at, 1, Args(c, xin), 1, k == kBF16Cols1Half ? kBF16ColsThreads / 2 : kBF16ColsThreads);
-            kept_ = kept;
-            for (size_t i = 0; i < n; ++i) forget_written(proj[i].y, size_mul(proj[i].nout, rows));
-            return;
-        }
-        // A narrow row launches a projection at a time, and a projection whose own blocks take the wide build takes it alone.
-        const void* xs = brain_twin(x, nin, rows, tiles, keep);
-        const unsigned long long per = kBF16PipeThreads / 32;
-        for (size_t i = 0; i < n; ++i) {
-            unsigned long long no = proj[i].nout, w16 = (no + 15) / 16;
-            const Ruled r = n == 1 ? whole : ask(gpu_plan::Op::bf16_columns, kBF16ColRows, bf16_call(rows, nin, no, w16, 1));
-            if (r.pick == gpu_plan::Pick::bf16_twin_wide) {
-                brain_columns(proj + i, 1, x, keep, nin, rows, add);
-                continue;
-            }
-            if (!r.id) {
-                on_tile(proj[i]);
-                continue;
-            }
-            launch_writing(took(r), {{proj[i].y, size_mul(no, rows)}}, kernel_of(r), (unsigned)((w16 + per - 1) / per), 1, Args(proj[i].w, xs, proj[i].y, ni, no, nr, add), 1, kBF16PipeThreads);
-        }
-    }
+    void brain_columns(const Proj* proj, size_t n, const float* x, bool keep, size_t nin, size_t rows, int add);
     // The host's copy of the grouped one-row F32 product's call (kernels/f32_exact_rows.h, ExactGroup), field for field.
     struct ExactGroup {
         const uint8_t* w[6];
@@ -6325,28 +2070,7 @@ private:
     static constexpr ColsShape kColsGridShapes[2] = {{2, 2, 8, 0}, {1, 4, 8, 0}};
     // Rows of X on a type's column builds for up to three projections of one input in one launch, each output the bits of its one-row product (kernels/f32_exact_rows.h, exact_cols), counted under the row that took them.
     // The few-row build takes calls up to its block's rows, the many-row build the rest; a block's waves split the rows by the fewest powers of two that hold them, the others taking more outputs.
-    void exact_columns(const TypeKernels& kinds, const Ruled& rule, const Proj* proj, size_t n, const float* x, size_t nin, size_t nbatch, int add, const WeightView* scaled = nullptr) {
-        const unsigned wave = dev_.caps.subgroup_size;
-        const ColsShape* shapes = kinds.scaled == Scaled::grid ? kColsGridShapes : kColsShapes[wave == 32 ? 0 : 1];
-        const bool many = nbatch > (size_t(shapes[0].rows) << shapes[0].split);
-        const ColsShape& c = shapes[many];
-        unsigned ls = 0;
-        while (ls < c.split && (size_t(c.rows) << ls) < nbatch) ++ls;
-        const size_t per = size_t(c.waves >> ls) * c.outputs, block_rows = size_t(c.rows) << ls;
-        ColsCall call{};
-        for (size_t m = 0; m < n; ++m) {
-            call.w[m] = proj[m].w, call.y[m] = proj[m].y, call.nout[m] = proj[m].nout;
-            call.start[m + 1] = call.start[m] + (unsigned)((proj[m].nout + per - 1) / per);
-        }
-        for (size_t m = n; m < 3; ++m) call.start[m + 1] = call.start[n];
-        unsigned long long ni = nin, nr = nbatch;
-        Args args(call, x, ni, nr, ls, add);
-        if (scaled) put_scales(args, kinds, *scaled);
-        const Proj& p1 = proj[n > 1 ? 1 : 0];
-        const Proj& p2 = proj[n > 2 ? 2 : 0];
-        launch_writing(took(rule), {{proj[0].y, size_mul(proj[0].nout, nbatch)}, {p1.y, size_mul(p1.nout, nbatch)}, {p2.y, size_mul(p2.nout, nbatch)}}, static_cast<Kernel>(kinds.cols + (many ? 1 : 0)),
-                       call.start[3], (unsigned)((nbatch + block_rows - 1) / block_rows), args, 1, c.waves * wave);
-    }
+    void exact_columns(const TypeKernels& kinds, const Ruled& rule, const Proj* proj, size_t n, const float* x, size_t nin, size_t nbatch, int add, const WeightView* scaled = nullptr);
     // The host's copy of a routed tile call's groups (kernels/int16.gpu, TileGroups), field for field.
     struct TileGroups {
         const unsigned* tab;
@@ -6375,53 +2099,7 @@ private:
     static_assert(sizeof(TwinMap) == 120 && offsetof(TwinMap, pad) == 84 && offsetof(TwinMap, total) == 116, "TwinMap is the kernels' layout");
     // The twin's layout from each run's kernel: rows on the row builds (generated rows and short prompts) row after row, a tile prompt's rows block-major and padded to an odd multiple of 4 (docs/src/backends-gpu.md).
     // It moves where a value lies, never the value; without a prompt's run, or past the map's regions, every row lies row after row.
-    TwinMap twin_map(RowRuns runs, size_t rows, size_t nin) const {
-        TwinMap m{};
-        m.blocks = (unsigned)(nin / 32);
-        size_t total = 0, begin = 0;
-        unsigned n = 0;
-        bool major = false;
-        for (size_t r = 0; r < runs.n && begin < rows; ++r) {
-            const size_t end = std::min(runs.runs[r].end, rows);
-            const bool tile = !on_rows(runs.runs[r].extent);
-            if (end <= begin) continue;
-            if (n && (m.pad[n - 1] != 0) == tile) {
-                if (tile) total -= size_t(m.pad[n - 1]) * m.blocks;
-            } else {
-                if (n == TwinMap::kRegions) {
-                    major = false;
-                    break;
-                }
-                m.first[n] = (unsigned)begin;
-                m.base[n] = (unsigned)total;
-                ++n;
-            }
-            const size_t height = end - m.first[n - 1];
-            m.pad[n - 1] = tile ? (unsigned)((((height + 3) >> 2) | 1) << 2) : 0;
-            total += tile ? size_t(m.pad[n - 1]) * m.blocks : (end - begin) * m.blocks;
-            major = major || tile;
-            begin = end;
-        }
-        m.regions = n;
-        if (!major || begin != rows) {
-            m = TwinMap{};
-            m.regions = 1;
-            m.blocks = (unsigned)(nin / 32);
-            total = rows * (nin / 32);
-        }
-        if (total >= 0x80000000ull || rows * (nin / 32) >= 0x80000000ull) throw std::runtime_error(Api::prefix + "a twin of 2^31 blocks or more");
-        m.total = (unsigned)total;
-        // A block's row from its number, by a multiply and a shift: with 2^(L-1) < blocks <= 2^L, magic = ceil(2^(32 + L) / blocks) is exact for every block number below 2^32, and a number below 2^31 times it stays below 2^64.
-        if (!m.flat() && m.blocks) {
-            unsigned l = 0;
-            while ((1ull << l) < m.blocks) ++l;
-            m.shift = 32 + l;
-            const unsigned long long magic = ((1ull << m.shift) + m.blocks - 1) / m.blocks;
-            m.magic_lo = (unsigned)magic;
-            m.magic_hi = (unsigned)(magic >> 32);
-        }
-        return m;
-    }
+    TwinMap twin_map(RowRuns runs, size_t rows, size_t nin) const;
     // The host's copy of the row kernel's call (kernels/int16.gpu, RowCall), field for field.
     struct RowCall {
         const uint8_t* w[3];
@@ -6457,29 +2135,10 @@ private:
     bool conv_stored_ = false;
     // The lanes a row takes in the row kernel: a wave for Q8_0, else the power of two covering the row's lane units (kernels/int16.gpu, KRaw's Lane), at most the wave.
     // Q4_K and Q5_K take at most the profile's k45_row_lanes, as the Vulkan row plan has it; the width and type alone decide, so a row keeps its bits in every build.
-    unsigned row_cluster(const TwinKernels& tk, size_t nin) const {
-        const unsigned wave = dev_.caps.subgroup_size;
-        if (!tk.row_lanes) return wave;
-        const size_t units = nin / tk.block_values * tk.row_lanes;
-        unsigned cl = 1;
-        while (cl < wave && cl < units) cl *= 2;
-        if (tk.k45) cl = std::min(cl, std::max(8u, (unsigned)dev_.profile.k45_row_lanes));
-        // A lane holding several units takes their share of the lanes: MXFP4's row covers at least four units, so its cluster is at least two lanes.
-        return cl / tk.row_chains;
-    }
+    unsigned row_cluster(const TwinKernels& tk, size_t nin) const;
     // A row's lane form: in the F16 class the quarter form where its lane units fill the cluster's steps fuller than one lane a block, else one lane (docs/src/backends-gpu.md).
     // The int8 class takes one lane a block at every width, measured faster there; like row_cluster the form reads the row's width, type and class alone, so a dense row and a routed entry keep one order.
-    const TwinKernels& row_form(const TwinKernels& tk, size_t nin, bool int8) const {
-        if (!tk.quarter || int8) return tk;
-        const auto fill = [&](const TwinKernels& f, size_t& span) {
-            const size_t units = nin / f.block_values * f.row_lanes, cl = row_cluster(f, nin);
-            span = (units + cl - 1) / cl * cl;
-            return units;
-        };
-        size_t one_span, quarter_span;
-        const size_t one_units = fill(tk, one_span), quarter_units = fill(*tk.quarter, quarter_span);
-        return quarter_units * one_span > one_units * quarter_span ? *tk.quarter : tk;
-    }
+    const TwinKernels& row_form(const TwinKernels& tk, size_t nin, bool int8) const;
     // The host's copies of the routed calls (kernels/int16_routed.h, RoutedCall, and kernels/f32.gpu, RoutedExact), field for field.
     struct RoutedCall {
         RowCall c;
@@ -6659,384 +2318,30 @@ private:
     static_assert(sizeof(RoutedExact) == 40 && offsetof(RoutedExact, expert_bytes) == 32, "RoutedExact is the kernel's layout");
     // A routed call's `nrows` token rows, k entries each, in stretches by kernel: prompt rows from the role's `tile_from` on the routed tile, the rest on the row builds.
     // X holds a row a token, or for the down a row an entry.
-    void routed_runs(const Projection* proj, size_t nproj, CSlice X, size_t nin, size_t nrows, const Routing& routing, bool down, RowRuns runs, Dtype dtype) {
-        widen(nrows);
-        const size_t k = routing.k, per = down ? 1 : k;
-        const auto stretch = [&](size_t first, size_t count, bool tile) {
-            Projection at[3];
-            for (size_t p = 0; p < nproj; ++p) at[p] = proj[p], at[p].out = {proj[p].out.buffer, proj[p].out.offset + first * k * proj[p].rows};
-            const size_t xfirst = per == 1 ? first * k : first, xrows = per == 1 ? count * k : count;
-            routed(at, nproj, {X.buffer, X.offset + xfirst * nin}, nin, xrows, count * k, routing.at(first * k), per, dtype, tile);
-        };
-        if (!runs.n) return stretch(0, nrows, false);
-        const TypeKernels* kinds = type_kernels(proj[0].weight.type);
-        const size_t from = kinds && kinds->twin && integer(proj, nproj, dtype) ? kinds->twin->tile_from[down][dtype == Dtype::int8] : SIZE_MAX;
-        for_each_run(nrows, runs, [from](const RowRun& r) { return r.extent >= from; }, stretch);
-    }
+    void routed_runs(const Projection* proj, size_t nproj, CSlice X, size_t nin, size_t nrows, const Routing& routing, bool down, RowRuns runs, Dtype dtype);
     // A routed projection's first row's byte offset in its expert's matrix and the matrices' stride, a window of `rows` rows from `first` in matrices of `pitch` rows when given.
     // A factor a projection or an expert scales whole matrices, so a window keeps it; an F8_E4M3 grid's scales follow rows and do not.
-    std::pair<size_t, size_t> window(const Projection& p, size_t nin) const {
-        const uint32_t t = p.weight.type;
-        if (!p.first && !p.pitch) return {0, quant::row_bytes(t, nin, p.rows)};
-        if (t == quant::GGML_TYPE_F8_E4M3 || p.first > p.pitch || p.rows > p.pitch - p.first)
-            throw std::runtime_error(Api::prefix + "an expert row window outside its matrix, or over an F8_E4M3 grid");
-        return {quant::row_bytes(t, nin, p.first), quant::row_bytes(t, nin, p.pitch)};
-    }
+    std::pair<size_t, size_t> window(const Projection& p, size_t nin) const;
     // The stacks all in planar fours, which a window over a stack never is.
-    bool mxfp4_planar(const Projection* proj, size_t nproj) const {
-        if (!nproj || proj[0].weight.type != quant::GGML_TYPE_MXFP4) return false;
-        for (size_t p = 0; p < nproj; ++p)
-            if (proj[p].first || proj[p].pitch || (proj[p].rows & 3u) != 0 ||
-                as_gpu<Api>(*proj[p].weight.data.buffer).layout != kLayoutMxfp4Planar4) return false;
-        return true;
-    }
+    bool mxfp4_planar(const Projection* proj, size_t nproj) const;
     // The routed row builds' call over the stacks of `proj`, `per` entries a twin row, from entry 0.
-    RoutedCall routed_call(const Projection* proj, size_t nproj, size_t nin, const TwinKernels& rk, const unsigned* ids, size_t per, size_t n_expert) const {
-        RoutedCall c{};
-        const bool packed = expert_pair(proj, nproj, nin, per, n_expert) || exp20_down(proj, nproj, nin, per, n_expert) || mxfp4_planar(proj, nproj);
-        for (size_t p = 0; p < nproj; ++p) {
-            c.c.w[p] = (packed ? (const uint8_t*)as_gpu<Api>(*proj[p].weight.data.buffer).data() :
-                        bytes(proj[p].weight.data)) + window(proj[p], nin).first;
-            c.c.y[p] = f32(proj[p].out);
-            c.c.nout[p] = proj[p].rows;
-            c.c.f[p] = scales(proj[p].weight);
-            if (p) c.c.start[p - 1] = c.c.total;
-            c.c.total += proj[p].rows;
-            c.stride[p] = window(proj[p], nin).second;
-        }
-        c.c.nproj = (unsigned)nproj;
-        c.c.cluster = row_cluster(rk, nin);
-        c.ids = ids;
-        c.per = per;
-        c.n_expert = n_expert;
-        return c;
-    }
-    void routed(const Projection* proj, size_t nproj, CSlice X, size_t nin, size_t xrows, size_t entries, const Routing& routing, size_t per, Dtype dtype, bool tile) {
-        const uint32_t type = proj[0].weight.type;
-        const TypeKernels& kinds = check_weight(proj[0].weight, nin, "expert matrix", routing.n_expert);
-        span(*routing.ids.buffer, routing.ids.offset * sizeof(float), size_mul(entries, sizeof(float)));
-        for (size_t p = 0; p < nproj; ++p) {
-            if (proj[p].weight.type != type) throw std::runtime_error(Api::prefix + "routed projections of different types");
-            check_weight(proj[p].weight, nin, "expert matrix", routing.n_expert);
-            check_grid(proj[p].weight, nin, proj[p].rows, routing.n_expert);
-            const size_t pitch = proj[p].pitch ? proj[p].pitch : proj[p].rows;
-            span(*proj[p].weight.data.buffer, proj[p].weight.data.offset * sizeof(float), quant::row_bytes(type, nin, size_mul(routing.n_expert, pitch)));
-            span(*proj[p].out.buffer, proj[p].out.offset * sizeof(float), size_mul(size_mul(entries, proj[p].rows), sizeof(float)));
-            if (as_gpu<Api>(*proj[p].out.buffer).host_ptr()) throw std::runtime_error(Api::prefix + "a routed product into host memory");
-        }
-        const bool down = exp20_down(proj, nproj, nin, per, routing.n_expert);
-        const bool mxp = mxfp4_planar(proj, nproj);
-        const uint8_t layout = down ? kLayoutExp20 : mxp ? kLayoutMxfp4Planar4 : expert_pair(proj, nproj, nin, per, routing.n_expert);
-        const bool packed = layout != 0 && !mxp, q4 = layout == kLayoutQ4Pair;
-        if ((packed || mxp) && (dtype != Dtype::int8 || !integer(proj, nproj, dtype))) throw std::logic_error("packed experts require int8");
-        const unsigned* ids = (const unsigned*)f32(routing.ids);
-        const CSlice groups_by = routing.groups();
-        span(*groups_by.buffer, groups_by.offset * sizeof(float), size_mul(entries, sizeof(float)));
-        const unsigned* by = (const unsigned*)f32(groups_by);
-        unsigned long long ni = nin;
-        if (integer(proj, nproj, dtype)) {
-            const bool int8 = dtype == Dtype::int8;
-            const int form = !int8 ? 0 : nin / 32 % 2 ? 1 : 2;
-            const TwinKernels& rk = row_form(*kinds.twin, nin, int8);
-            twin_span(int8, xrows, nin);
-            auto [q, d, xs] = twin_of(X, xrows, nin, int8, twin_map({}, xrows, nin), tile && rk.tile_sums);
-            RoutedCall c = routed_call(proj, nproj, nin, rk, ids, per, routing.n_expert);
-            const size_t clusters = dev_.caps.subgroup_size / c.c.cluster;
-            // A half-block call of at most one entry an expert takes the one-column build an entry, which needs no grouping, where that build fills its steps: one under two spans of blocks, kSteps from four (kernels/int16.gpu).
-            const size_t blocks = nin / 32, sub = dev_.caps.subgroup_size;
-            const bool one_entry = rk.routed[form] == kRoutedHalf8 && entries <= routing.distinct() && (blocks < sub || blocks >= 2 * sub);
-            // The paired build reads two equal projections and at most two entries of one expert.
-            const auto pair_rows = [&](bool two) -> Ruled {
-                if (rk.routed[form] != kRouted16 || nproj != 2 || c.c.nout[0] != c.c.nout[1]) return {};
-                const Ruled r = ask(gpu_plan::Op::routed_rows, kRoutedRows, {{(int)type, (int)type, kAnyT}, entries, nin, c.c.total, 2});
-                if (r.pick != gpu_plan::Pick::q8_routed_pair) return {};
-                if (two) return r;
-                fell_back(Fallback::pair_group, [] { return std::string(); });
-                return {};
-            };
-            const bool groupable = routing.group_count() <= gpu_shape::kGroupExperts;
-            // The routed tile sums in its own order, a prompt row's bits, so a call it cannot group is refused rather than run by a row build.
-            if (tile && !groupable) throw std::runtime_error(Api::prefix + "a routed prompt groups at most " + std::to_string(gpu_shape::kGroupExperts) + " experts");
-            if (tile) {
-                // A prompt's entries in groups of up to 64 of one expert, each group a block row of the routed tile over its expert's rows (kernels/int16.gpu, TileGroups); the tile never splits, so each entry's sums are its own.
-                const unsigned chunk = kTileRows, groups = (unsigned)routing.group_room(entries, chunk);
-                unsigned* tab = moe_group_tab(ids, by, (unsigned)entries, (unsigned)routing.group_count(), groups, chunk);
-                const size_t nblk = nin / 32;
-                if (nblk * kTileOut * 34 + 64 > 0xffffffffull || (xrows * nblk) * 32 * (int8 ? 1 : 2) > 0xffffffffull)
-                    throw std::runtime_error(Api::prefix + "a routed tile's rows are too wide for its 32-bit offsets");
-                TileCall t{};
-                TileGroups tg{tab, 4ull * groups, per, 0, {}};
-                size_t gx = 0;
-                for (size_t p = 0; p < nproj; ++p) {
-                    t.w[p] = c.c.w[p];
-                    t.y[p] = c.c.y[p];
-                    t.nout[p] = proj[p].rows;
-                    t.f[p] = c.c.f[p];
-                    t.start[p] = (unsigned)gx;
-                    gx += (proj[p].rows + kTileOut - 1) / kTileOut;
-                    tg.stride[p] = c.stride[p];
-                }
-                t.nproj = (unsigned)nproj;
-                t.nin = nin;
-                t.kper = (unsigned)nblk;
-                t.parts = 1;
-                t.xrow = (unsigned)nblk;
-                t.xblock = 1;
-                t.xs = xs;
-                // A group runs in one build by its entries: thin or stream up to 8 (Q8_0's to 16), narrow up to 16, a K-type's mid up to 32, the 64-row tile past; a type's 8-bit narrow, or narrow and mid, builds are streams.
-                // Where stream_narrow is set the 8-bit stream also runs the narrow range; the other builds' workgroups return at once, and the thin build takes four output tiles a workgroup, a thread an output.
-                const Ruled rule = packed || int8 || route_only_.empty()
-                    ? plan(gpu_plan::Op::routed_tile, kRoutedTileRows, {{(int)type, packed ? (int)type : kAnyT, kAnyT}, entries, nin,
-                           packed ? c.c.total : gx * kTileOut, nproj, int8 ? (uint32_t)gpu_plan::kInt8 : 0u, layout}) : Ruled{};
-                if (packed && rule.pick != gpu_plan::Pick::expert_rows) throw std::logic_error("missing prompt reader for packed experts");
-                const Kernel thin = int8 ? kKernels : kinds.twin->routed_thin;
-                using Ranges = typename TwinKernels::Ranges;
-                const unsigned narrow = int8 && kinds.twin->ranges != Ranges::tiles ? kStreamLanes : kThreads, mid = int8 && kinds.twin->ranges == Ranges::both ? kStreamLanes : kThreads;
-                // Packed weights keep their readers. Only the matrix tile replaces every range.
-                const bool combined = rule.pick == gpu_plan::Pick::q51_stream;
-                const bool mat = rule.pick == gpu_plan::Pick::routed_mat_tile;
-                const std::pair<Kernel, unsigned> builds[5] = {
-                    {mxp ? kMxfp4pRoutedTile8 : q4 ? kQ4PairTile : down ? kExp20Tile : packed ? kExp80Tile : kinds.twin->routed_tile[int8], kThreads},
-                    {mxp ? kMxfp4pRoutedStream32_8 : q4 ? kQ4PairMid : kinds.twin->routed_mid[int8], mid},
-                    {mxp ? kMxfp4pRoutedStream16_8 : (combined || (int8 && kinds.twin->stream_narrow) ? kKernels : kinds.twin->routed_narrow[int8]), narrow},
-                    {thin, kThreads},
-                    {mxp ? kMxfp4pRoutedStream8 : q4 ? kQ4PairStream : down ? kExp20Stream : packed ? kExp80Stream : combined ? kRoutedQ51Stream16 : int8 ? kinds.twin->routed_stream : kKernels, kStreamLanes},
-                };
-                for (size_t first = 0; mat && first < groups; first += kGridY) {
-                    tg.first = first;
-                    const Args args(t, tg, q, d);
-                    launch(rule, kRoutedTileQ4K16Mat, (unsigned)gx, (unsigned)std::min<size_t>(kGridY, groups - first), args, 1, kThreads);
-                }
-                for (const auto& [kernel, threads] : builds)
-                    for (size_t first = 0; !mat && kernel != kKernels && first < groups && (route_only_.empty() || std::strstr(kKernelRows[kernel].name, route_only_.c_str())); first += kGridY) {
-                        tg.first = first;
-                        const Args args(t, tg, q, d);
-                        launch(rule, kernel, (unsigned)(kernel == thin ? (gx + 3) / 4 : gx), (unsigned)std::min<size_t>(kGridY, groups - first), args, 1, threads);
-                    }
-            } else if (groupable && rk.groups(entries, routing.distinct(), int8) && !one_entry && !(mxp && planar_entries_alone_)) {
-                // One expert's entries a group of the narrowest grouped build that holds their average, up to 8 or 4 in planar fours, each column the bits of its one-column product.
-                const size_t touched = std::min(routing.distinct(), entries), average = (entries + touched - 1) / touched;
-                const int width = average <= 2 ? 0 : average <= 4 || mxp ? 1 : 2;
-                unsigned chunk = 2u << width, groups = (unsigned)routing.group_room(entries, chunk);
-                unsigned* tab = moe_group_tab(ids, by, (unsigned)entries, (unsigned)routing.group_count(), groups, chunk);
-                unsigned long long order0 = 4ull * groups;
-                Ruled rule = packed || mxp ? ask(gpu_plan::Op::routed_rows, kRoutedRows,
-                    {{(int)type, mxp ? kAnyT : (int)type, kAnyT}, entries, nin, c.c.total, nproj, gpu_plan::kInt8, layout}) : pair_rows(width == 0);
-                if ((packed || mxp) && rule.pick != (mxp ? gpu_plan::Pick::mxfp4_planar_rows : gpu_plan::Pick::expert_rows)) throw std::logic_error("missing grouped reader for packed experts");
-                if (rk.routed[form] == kRouted16 && nproj == 1 && per == 1)
-                    rule = ask(gpu_plan::Op::routed_rows, kRoutedRows, {{(int)type, kAnyT, kAnyT}, entries, nin, c.c.total});
-                const bool pair = rule.pick == gpu_plan::Pick::q8_routed_pair, halves = rule.pick == gpu_plan::Pick::q8_routed_short;
-                const Kernel kernel = packed || mxp ? static_cast<Kernel>((mxp ? kMxfp4pQuadG2 : q4 ? kQ4PairG2 : down ? kExp20G2 : kExp80G2) + width) : pair ? kRoutedQ8Pair : halves ? static_cast<Kernel>(kRoutedQ8Short2 + width) : rk.grouped[form][width];
-                const size_t wave_rows = mxp ? kThreads / gpu_shape::kQuadLanes * gpu_shape::kQuadRows : 2 * rows_per_block_ * (halves || pair ? 2 : clusters);
-                (void)took(rule);
-                for (size_t first = 0; first < groups; first += kGridY) {
-                    c.first = first;
-                    const Args args(c, tab, order0, q, d, ni);
-                    launch(rule, kernel, (unsigned)((c.c.total + wave_rows - 1) / wave_rows), (unsigned)std::min<size_t>(kGridY, groups - first), args);
-                }
-            } else if (down) {
-                const Ruled rule = plan(gpu_plan::Op::routed_rows, kRoutedRows,
-                    {{(int)type, kAnyT, kAnyT}, entries, nin, c.c.total, 1, gpu_plan::kInt8, kLayoutExp20});
-                if (rule.pick != gpu_plan::Pick::expert_rows) throw std::logic_error("missing single down reader");
-                for (size_t first = 0; first < entries; first += kGridY) {
-                    c.first = first;
-                    launch(rule, kExp20Row, (unsigned)(c.c.total / rows_per_block_), (unsigned)std::min(kGridY, entries - first), Args(c, q, d, ni));
-                }
-            } else {
-                // Calls below the grouped builds' break-even take the one-column build an entry, as do one_entry's; a Q8_0 one asks routed_rows for the walk, the half-block build's single steps and the short rows of one projection an input row.
-                if (!groupable && rk.groups(entries, routing.distinct(), int8) && !one_entry) ungrouped(routing);
-                if (packed && !q4) throw std::logic_error("exp80 unexpected ungrouped rows");
-                (void)pair_rows(false);
-                Kernel kernel = rk.routed[form];
-                Ruled rule;
-                size_t wave_rows = block_rows(kernel, rk.two_rows[form][0], c.c.cluster, ni, size_mul(c.c.total, entries), &rule);
-                if (mxp) {
-                    rule = ask(gpu_plan::Op::routed_rows, kRoutedRows, {{(int)type, kAnyT, kAnyT}, entries, nin, c.c.total, nproj, gpu_plan::kInt8, kLayoutMxfp4Planar4});
-                    if (rule.pick != gpu_plan::Pick::mxfp4_planar_rows) throw std::logic_error("missing planar4 MXFP4 decode reader");
-                    kernel = kMxfp4pQuadRouted8;
-                    wave_rows = kThreads / gpu_shape::kQuadLanes * gpu_shape::kQuadRows;
-                }
-                if (kernel == kRouted16 || kernel == kRoutedHalf8) {
-                    const uint32_t flags = (int8 ? gpu_plan::kInt8 : 0) | (outputs(size_mul(c.c.total, entries)) & gpu_plan::kManyOutputs) | (blocks < sub ? gpu_plan::kShortRow : 0);
-                    rule = ask(gpu_plan::Op::routed_rows, kRoutedRows, {{(int)type, kAnyT, kAnyT}, entries, nin, c.c.total, 1, flags});
-                    if (rule.pick == gpu_plan::Pick::q8_routed_short && (nproj != 1 || per != 1)) rule = {};
-                    if (rule.pick == gpu_plan::Pick::q8_routed_short) kernel = kRoutedQ8Short;
-                    if (rule.pick == gpu_plan::Pick::q8_step1) kernel = kRoutedHalf8s1;
-                    if (rule.pick == gpu_plan::Pick::q8_walk) {
-                        const unsigned h = gpu_shape::walk_passes(dev_.caps.subgroup_size, nin);
-                        kernel = h == 2 ? kRouted16Walk2 : h == 3 ? kRouted16Walk3 : kRouted16Walk5, wave_rows = walk_rows(size_mul(c.c.total, entries));
-                    }
-                }
-                if (q4) {
-                    rule = ask(gpu_plan::Op::routed_rows, kRoutedRows, {{(int)type, (int)type, kAnyT}, entries, nin, c.c.total, nproj, gpu_plan::kInt8, layout});
-                    if (rule.pick != gpu_plan::Pick::expert_rows) throw std::logic_error("missing paired expert row reader");
-                    kernel = kQ4PairRow;
-                }
-                (void)took(rule);
-                for (size_t first = 0; first < entries; first += kGridY) {
-                    c.first = first;
-                    const Args args(c, q, d, ni);
-                    launch(rule, kernel, (unsigned)((c.c.total + wave_rows - 1) / wave_rows), (unsigned)std::min(kGridY, entries - first), args);
-                }
-            }
-            record_matrix_path(int8 ? MatrixPath::block_int8 : MatrixPath::block_int16);
-            for (size_t p = 0; p < nproj; ++p) forget_written(c.c.y[p], proj[p].rows * entries);
-            return;
-        }
-        const float* x = f32(X);
-        for (size_t p = 0; p < nproj; ++p) {
-            const auto [offset, stride] = window(proj[p], nin);
-            const uint8_t* w = bytes(proj[p].weight.data) + offset;
-            float* y = f32(proj[p].out);
-            unsigned long long no = proj[p].rows;
-            RoutedExact r{ids, 0, per, routing.n_expert, stride};
-            // An entry's outputs a wave each, as the one-row product takes them (kernels/f32_exact_rows.h, exact_wave).
-            const size_t per = kThreads / dev_.caps.subgroup_size * kinds.outputs;
-            for (; r.first < entries; r.first += kGridY) {
-                Args args(w, x, y, ni, no, r);
-                put_scales(args, kinds, proj[p].weight, routing.n_expert);
-                launch_writing({{y, size_mul(proj[p].rows, entries)}}, kinds.routed, (unsigned)((proj[p].rows + per - 1) / per), (unsigned)std::min<size_t>(kGridY, entries - r.first), args);
-            }
-        }
-        record_matrix_path(MatrixPath::f32);
-    }
+    RoutedCall routed_call(const Projection* proj, size_t nproj, size_t nin, const TwinKernels& rk, const unsigned* ids, size_t per, size_t n_expert) const;
+    void routed(const Projection* proj, size_t nproj, CSlice X, size_t nin, size_t xrows, size_t entries, const Routing& routing, size_t per, Dtype dtype, bool tile);
     // Points twin_slot_ at the twin of x's `blocks` blocks under `map`, with its half sums where `sums` asks: true where a kept twin holds it, which becomes the newer, false where a fresh slot waits for its build.
-    bool find_twin(const float* x, size_t blocks, bool int8, const TwinMap& map, bool sums, size_t need) {
-        want_twin_ = int8 ? 2 : 1;
-        for (int i = 0; i < 2; ++i)
-            if (serves_whole(kept_[i], x, blocks, int8, map, sums)) {
-                if (i == 1) std::swap(kept_[0], kept_[1]);
-                twin_slot_ = kept_[0].slot;
-                return true;
-            }
-        if (sole_.x && x < sole_.x + sole_.values && sole_.x < x + blocks * 32)
-            throw std::runtime_error(Api::prefix + "a product of a striped norm's output missed its sole twin, the only whole copy of those values");
-        twin_slot_ = take_twin_slot(need);
-        return false;
-    }
+    bool find_twin(const float* x, size_t blocks, bool int8, const TwinMap& map, bool sums, size_t need);
     // The twin of X's `rows` rows laid out by `map` (block-int8 for the int8 class), with its half sums where a tile reads it (`sums`), built unless a kept twin holds it.
-    TwinPlanes twin_of(CSlice X, size_t rows, size_t nin, bool int8, TwinMap map, bool sums) {
-        const size_t blocks = size_mul(rows, nin / 32), need = twin_bytes(map.total, int8);
-        const float* x = f32(X);
-        // A kept twin of rows lying row after row serves any whole blocks of them, as held_mix keeps one twin of several items' rows.
-        for (int i = 0; i < 2; ++i) {
-            const Kept& k = kept_[i];
-            if (!serves_part(k, x, blocks, int8, map, sums)) continue;
-            const size_t at = size_t(x - k.x) / 32;
-            if (i == 1) std::swap(kept_[0], kept_[1]);
-            twin_slot_ = kept_[0].slot;
-            const TwinPlanes t = twin_planes((uint8_t*)as_gpu<Api>(*twin_[twin_slot_]).data(), kept_[0].map.total, int8);
-            return {t.q + at * (int8 ? 32 : 64), t.d + at, (float*)((uint8_t*)t.s + at * (int8 ? 4 : 8))};
-        }
-        if (!find_twin(x, blocks, int8, map, sums, need)) {
-            const TwinPlanes t = twin_planes((uint8_t*)as_gpu<Api>(*twin_[twin_slot_]).data(), map.total, int8);
-            unsigned long long nb = blocks;
-            const Kernel k = int8 ? kTwin8 : kTwin16, build = twin_build(k, map);
-            Args args(x, t.q, t.d, sums ? t.s : nullptr, nb);
-            if (build != k) args.put(map);
-            launch_writing({}, build, (unsigned)((blocks + kThreads / 8 - 1) / (kThreads / 8)), 1, args);
-            // Kept for the next product of the same activations, unless the host may write them in place.
-            if (!as_gpu<Api>(*X.buffer).host_ptr()) keep_twin({x, blocks * 32, int8, map, twin_slot_, sums});
-        }
-        return twin_planes((uint8_t*)as_gpu<Api>(*twin_[twin_slot_]).data(), map.total, int8);
-    }
+    TwinPlanes twin_of(CSlice X, size_t rows, size_t nin, bool int8, TwinMap map, bool sums);
     // The half-block builds of up to 8 columns and k_rows address a column's twin by a 32-bit byte offset from the call's first column (kernels/int16.gpu); checked before any launch, for every integer call.
     // The check is conservative: it also refuses calls whose builds keep 64-bit offsets, whose twin would pass 4 GiB only at shapes no model has.
-    static void twin_span(bool int8, size_t columns, size_t nin) {
-        if (size_mul(size_mul(columns, nin), int8 ? 1 : 2) > 0xffffffffull) throw std::runtime_error(Api::prefix + "a row call's twin is too wide for its 32-bit offsets");
-    }
+    static void twin_span(bool int8, size_t columns, size_t nin);
     // The row kernel's call for the group's projections from column `at`, their output rows one after another.
-    RowCall row_call(const Proj* proj, size_t nproj, size_t at, const TwinKernels& rk, size_t nin) const {
-        RowCall c{};
-        for (size_t pi = 0; pi < nproj; ++pi) {
-            c.w[pi] = proj[pi].w;
-            c.y[pi] = proj[pi].y + at * proj[pi].nout;
-            c.nout[pi] = proj[pi].nout;
-            c.f[pi] = proj[pi].f;
-            if (pi) c.start[pi - 1] = c.total;
-            c.total += proj[pi].nout;
-        }
-        c.nproj = (unsigned)nproj;
-        c.cluster = row_cluster(rk, nin);
-        return c;
-    }
+    RowCall row_call(const Proj* proj, size_t nproj, size_t at, const TwinKernels& rk, size_t nin) const;
     // The twin of X, then each run on its kernel: generated rows and prompts below the crossover on the row kernel, kColumns at a time, longer prompts' rows on the tile.
     // Without runs a call is one run, on the row kernel below the crossover and from it on the tile at a split of one column tile, an extent of the crossover itself.
-    void product_twin(const TwinKernels& tk, const Proj* proj, size_t nproj, CSlice X, size_t nin, size_t nbatch, bool accumulate, RowRuns runs, bool int8, bool own) {
-        widen(nbatch);
-        const size_t qsize = int8 ? 1 : 2;
-        const RowRun whole[1] = {{nbatch, on_rows(nbatch) ? size_t(1) : std::max<size_t>(2, dev_.profile.prompt_rows_below)}};
-        const RowRuns all = runs.n ? runs : RowRuns{whole, 1};
-        TwinMap map = twin_map(all, nbatch, nin);
-        bool tiles = false;
-        for (size_t r = 0; r < all.n; ++r) tiles = tiles || !on_rows(all.runs[r].extent);
-        if (tiles) want_sums_ = tk.tile_sums;
-        twin_span(int8, std::min(nbatch, kColumns), nin);
-        const auto [q0, d0, s0] = twin_of(X, nbatch, nin, int8, map, tiles && tk.tile_sums);
-        unsigned long long ni = nin;
-        int add = accumulate;
-        size_t begin = 0;
-        for (size_t r = 0; r < all.n; ++r) {
-            size_t end = all.runs[r].end;
-            if (end <= begin || end > nbatch) throw std::runtime_error(Api::prefix + "row runs out of order or past the call");
-            // Adjacent runs share launches where both take the same kernel and split, one per sequence otherwise: a decode column, and a tile row, gives the same bits in any call.
-            const auto same = [&](const RowRun& a, const RowRun& b) {
-                return on_rows(a.extent) == on_rows(b.extent) && (on_rows(a.extent) || split_tiles_of(a.extent) == split_tiles_of(b.extent));
-            };
-            while (r + 1 < all.n && same(all.runs[r], all.runs[r + 1]) && all.runs[r + 1].end > end && all.runs[r + 1].end <= nbatch) end = all.runs[++r].end;
-            for (size_t at = begin; at < end;) {
-                // int8 rows of an even block count take the half-block order, on word loads; the F16 class keeps the quarter layout, measured faster for its widened weights (docs/STATUS.md).
-                const int form = !int8 ? 0 : nin / 32 % 2 ? 1 : 2;
-                const bool columns = on_rows(all.runs[r].extent);
-                size_t rows = columns ? std::min(end - at, kColumns) : end - at;
-                size_t first = 0;
-                unsigned xrow = 0, xblock = 0;
-                map.locate(at, first, xrow, xblock);
-                Ruled wide_rule;
-                if (columns) rows = chunk_columns(row_form(tk, nin, int8), form, map, at, end - at, rows, wide_rule);
-                const uint8_t* q = q0 + first * 32 * qsize;
-                const float* d = d0 + first;
-                const void* xs = (const uint8_t*)s0 + first * 4 * qsize;
-                if (columns) {
-                    // One launch for each three of the group's projections, their output rows one after another, or one for six where a pair build holds them.
-                    const TwinKernels& rk = row_form(tk, nin, int8);
-                    if (nproj > 3 && !rows_pair(rk, form, proj, nproj, 3, at, nin, rows, q, d, q, d, ni, add)) {
-                        for (size_t p0 = 0; p0 < nproj; p0 += 3) rows_launch(rk, form, row_call(proj + p0, std::min<size_t>(3, nproj - p0), at, rk, nin), nin, rows, q, d, ni, add, false, proj + p0, wide_rule);
-                    } else if (nproj <= 3) {
-                        rows_launch(rk, form, row_call(proj, nproj, at, rk, nin), nin, rows, q, d, ni, add, nproj == 1, proj, wide_rule);
-                    }
-                } else {
-                    // The split follows the run's extent, its row class, never the rows this call holds; a tile call takes up to kTileProj projections.
-                    tile(tk, proj, nproj, q, d, xs, xrow, xblock, at, rows, split_tiles_of(all.runs[r].extent), nin, add, int8, own);
-                }
-                at += rows;
-            }
-            begin = end;
-        }
-        if (begin != nbatch) throw std::runtime_error(Api::prefix + "row runs short of the call");
-        record_matrix_path(int8 ? MatrixPath::block_int8 : MatrixPath::block_int16);
-        for (size_t pi = 0; pi < nproj; ++pi) forget_written(proj[pi].y, proj[pi].nout * nbatch);
-    }
+    void product_twin(const TwinKernels& tk, const Proj* proj, size_t nproj, CSlice X, size_t nin, size_t nbatch, bool accumulate, RowRuns runs, bool int8, bool own);
     // The columns one row launch takes from column at, n left in the run: past kColumns the half-block build's every chunk in one launch, its chunk the grid's y (kernels/int16_row_kernels.h, llmx_q8_0_half8_16y).
     // A last chunk of 9 to 15 columns goes inside that launch and 1 to 8 keep their narrower build after it (docs/STATUS-2026-12.md, Dense Q8_0 past 16 columns in one launch).
-    size_t chunk_columns(const TwinKernels& rk, int form, const TwinMap& map, size_t at, size_t n, size_t rows, Ruled& rule) const {
-        const size_t wide = n / kColumns * kColumns + (n % kColumns > 8 ? n % kColumns : 0);
-        // Q8_0's half-block form alone has the chunked build, and its chunks read one contiguous map.
-        if (rk.two[form][4] != kHalf8x16) return rows;
-        size_t first0 = 0;
-        unsigned row0 = 0, block0 = 0;
-        map.locate(at, first0, row0, block0);
-        for (size_t k = 0; k < wide; k += kColumns) {
-            size_t first = 0;
-            unsigned row = 0, block = 0;
-            map.locate(at + k, first, row, block);
-            if (first != first0 + k * map.blocks || row != map.blocks || block != 1) return rows;
-        }
-        const Ruled taken = plan(gpu_plan::Op::dense_columns, kColumnRows, {{kQ8T, kAnyT, kAnyT}, rows, 1, 1, wide});
-        if (taken.pick != gpu_plan::Pick::columns_wide) return rows;
-        rule = taken;
-        return wide;
-    }
+    size_t chunk_columns(const TwinKernels& rk, int form, const TwinMap& map, size_t at, size_t n, size_t rows, Ruled& rule) const;
     // A row kernel build and the output rows a wave of it takes, R, so a twin load serves that many rows (kernels/int16.gpu).
     struct RowBuild {
         Kernel kernel;
@@ -7048,172 +2353,24 @@ private:
     static constexpr Kernel kHeldPair[kHeldSpans - 1] = {kHalf8x1h2Pair, kHalf8x1h3Pair, kHalf8x1h4Pair, kHalf8x1h5Pair, kHalf8x1h6Pair, kHalf8x1h7Pair, kHalf8x1h8Pair, kHalf8x1h9Pair};
     static constexpr Kernel kHeldList[kHeldSpans - 1] = {kHalf8x1h2List, kHalf8x1h3List, kHalf8x1h4List, kHalf8x1h5List, kHalf8x1h6List, kHalf8x1h7List, kHalf8x1h8List, kHalf8x1h9List};
     // The row build of a call of `rows` columns and `total` output rows, and the rows a block of it takes.
-    std::pair<RowBuild, size_t> rows_build(const TwinKernels& rk, int form, size_t nin, size_t rows, size_t total) {
-        const int build = rows <= 1 ? 0 : rows <= 2 ? 1 : rows <= 4 ? 2 : rows <= 8 ? 3 : 4;
-        // A one-column half-block row takes the build the rows_half and rows_steps rows give, each with the one-row build's bits, and the generic kHalf8x1 where none does (kernels/int16.gpu).
-        RowBuild rb{kKernels, 0};
-        if (rk.two[form][0] == kHalf8x1 && build == 0) {
-            const size_t blocks = nin / 32, span = dev_.caps.subgroup_size / 2;
-            const uint16_t flags = gpu_plan::kInt8 | (total >= dev_.profile.q8_decode_two_rows_from ? gpu_plan::kTwoRowOutputs : 0) | (blocks >= dev_.profile.q8_decode_four_steps_from ? gpu_plan::kFourStepRow : 0);
-            const gpu_plan::Call call{{kQ8T, kAnyT, kAnyT}, 1, nin, total, 1, flags};
-            Ruled r = ask(gpu_plan::Op::rows_half, kHalfRows, call);
-            if (!r.id) r = ask(gpu_plan::Op::rows_steps, kStepRows, call);
-            using gpu_plan::Pick;
-            // A held build is the one of the row's spans of blocks.
-            rb = r.pick == Pick::q8_held       ? RowBuild{kHeld[(blocks + span - 1) / span - 2], 1, r}
-                 : r.pick == Pick::q8_paired    ? RowBuild{kHalf8x1p, 2, r}
-                 : r.pick == Pick::q8_two_step1 ? RowBuild{kHalf8x1r2s1, 2, r}
-                 : r.pick == Pick::q8_two_step4 ? RowBuild{kHalf8x1r2s4, 2, r}
-                 : r.pick == Pick::q8_two_rows  ? RowBuild{kHalf8x1r2, 2, r}
-                 : r.pick == Pick::q8_step1     ? RowBuild{kHalf8x1s1, 1, r}
-                                                : rb;
-        }
-        // A Q8_0 call of two columns or more takes the build the rows_columns rows give, the narrowest half build of 11 to 15 columns that holds it or the four-row build, each with the two-row build's bits.
-        // The four-row build is asked by its waves at four rows a wave: row_four_waves_per_cu a compute unit, or row_four_waves_narrow for 2- to 4-column int8 half-block builds.
-        static constexpr Kernel kHalfWide[5] = {kHalf8x11, kHalf8x12, kHalf8x13, kHalf8x14, kHalf8x15};
-        if (rb.kernel == kKernels && build > 0 && rk.two[0][0] == kRows16x1) {
-            const uint32_t wpc = (form == 2 && build <= 2) ? dev_.profile.row_four_waves_narrow : dev_.profile.row_four_waves_per_cu;
-            const uint16_t flags = (form ? gpu_plan::kInt8 : 0) | (rows_a_cluster(dev_.caps, total, dev_.caps.subgroup_size, 4, wpc) == 4 ? gpu_plan::kFourRowOutputs : 0);
-            const Ruled r = ask(gpu_plan::Op::rows_columns, kColumnBuildRows, {{kQ8T, kAnyT, kAnyT}, 1, nin, total, rows, flags});
-            if (r.pick == gpu_plan::Pick::q8_half_wide) rb = {kHalfWide[std::max<size_t>(rows, 11) - 11], kQ8Twins.two_rows[2][4], r};
-            if (r.pick == gpu_plan::Pick::q8_five_columns) rb = {kHalf8x5r4, 4, r};
-            if (r.pick == gpu_plan::Pick::q8_four_rows) {
-                // In the dot module the four-row build addresses up to 2^build columns of 16-bit values with 32-bit offsets.
-                constexpr auto fits = [](size_t width, int b) { return width <= 0xffffffffu / (2u << b); };
-                static_assert(fits((1u << 30) - 32, 1) && !fits(1u << 30, 1));
-                static_assert(fits((1u << 29) - 32, 2) && !fits(1u << 29, 2));
-                static_assert(fits((1u << 28) - 32, 3) && !fits(1u << 28, 3));
-                if (!form && build <= 3 && dot_module_ && !fits(nin, build))
-                    fell_back(Fallback::row_offset, [] { return std::string("Q8_0 columns exceed the buffer offsets, using the two-row product"); });
-                else
-                    rb = {rk.four[form][build], 4, r};
-            }
-        }
-        if (rb.kernel == kKernels) rb = {rk.two[form][build], rk.two_rows[form][build]};
-        const size_t per = block_rows(rb.kernel, rb.rows, row_cluster(rk, nin), nin, total, &rb.rule);
-        return {rb, per};
-    }
+    std::pair<RowBuild, size_t> rows_build(const TwinKernels& rk, int form, size_t nin, size_t rows, size_t total);
     // One launch of a call's rows on the build its columns and rows take; push, a call of one projection, lets a held build's launch be held for its push (HeldPush).
     // Q4_K's 8-bit row builds on repacked matrices (`tiles`) take their lt8 twins with the same bits, one column on a 32-lane cluster the tile build, 8 rows a block.
     void rows_launch(const TwinKernels& rk, int form, const RowCall& c, size_t nin, size_t rows, const void* q, const float* d, unsigned long long ni, int add, bool push = false,
-                     const Proj* tiles = nullptr, const Ruled& wide = {}) {
-        auto [rb, per] = rows_build(rk, form, nin, rows, c.total);
-        int ncols = (int)rows;
-        // The in-place one-column build (block_rows) reads the file rows alone, so a repacked matrix takes the lt8 one-column copy at its own rows a block.
-        const bool place = rb.kernel == kPlaceRowsQ4K8x1;
-        const Kernel copy = rb.kernel == kRowsQ4K8x1 || place ? (c.cluster == 32 ? kRowsQ4KTile8 : kRowsQ4KT8x1) : rb.kernel >= kRowsQ4K8x2 && rb.kernel <= kRowsQ4K8x16 ? Kernel(kRowsQ4KT8x2 + (rb.kernel - kRowsQ4K8x2)) : kKernels;
-        const size_t marked = tiles ? size_t(std::count_if(tiles, tiles + c.nproj, [](const Proj& p) { return p.tile8 != nullptr; })) : 0;
-        const size_t held = copy != kKernels && kernels_[copy] ? marked : 0;
-        if (marked && !held) throw std::logic_error(Api::prefix + "a row build that does not know a repacked matrix's layout (lt8)");
-        if (held == c.nproj) {
-            RowCall t = c;
-            for (unsigned p = 0; p < c.nproj; ++p) t.w[p] = tiles[p].tile8;
-            const size_t tper = copy == kRowsQ4KTile8 ? 8 : place ? rb.rows * rows_per_block_ * (dev_.caps.subgroup_size / c.cluster) : per;
-            return launch(Ruled{{}, tiles[0].tile8_rule}, copy, (unsigned)((c.total + tper - 1) / tper), 1, Args(t, q, d, ni, ncols, add));
-        }
-        // A group of copies and raw rows takes a launch for each kind; a row has its bits in any grouping.
-        if (held) {
-            for (const bool kind : {true, false}) {
-                RowCall s{};
-                Proj sp[3];
-                for (unsigned p = 0; p < c.nproj; ++p) {
-                    if ((tiles[p].tile8 != nullptr) != kind) continue;
-                    s.w[s.nproj] = c.w[p], s.y[s.nproj] = c.y[p], s.nout[s.nproj] = c.nout[p], s.f[s.nproj] = c.f[p];
-                    if (s.nproj) s.start[s.nproj - 1] = s.total;
-                    s.total += c.nout[p];
-                    sp[s.nproj++] = tiles[p];
-                }
-                s.cluster = c.cluster;
-                rows_launch(rk, form, s, nin, rows, q, d, ni, add, false, sp, wide);
-            }
-            return;
-        }
-        const Ruled conv = conv_store_ && c.nproj == 1 && !add && rows == 1 && (rb.kernel == kRows16x1 || rb.kernel == kRows8x1)
-                               ? ask(gpu_plan::Op::conv_rows, kConvRows, {{kQ8T, kAnyT, kAnyT}, 1, nin, c.total, 1, (uint32_t)(form ? gpu_plan::kInt8 : 0)})
-                               : Ruled{};
-        if (conv.pick == gpu_plan::Pick::q8_conv) {
-            launch(took(conv), rb.kernel == kRows16x1 ? kRows16x1Conv : kRows8x1Conv, (unsigned)((c.total + per - 1) / per), 1, Args(c, q, d, ni, ncols, add, *conv_store_));
-            conv_stored_ = true;
-        } else {
-            // At a short input each wave holds its twin in one pass, so it walks four rows; a long input with few outputs gives each row a whole wave.
-            if (rb.kernel == kRows16x1) {
-                if (const Ruled r = ask(gpu_plan::Op::rows_place, kPlaceRows, {{kQ8T, kAnyT, kAnyT}, 1, nin, c.total, 1, outputs(c.total)}); r.id) {
-                    const bool walk = r.pick == gpu_plan::Pick::q8_walk1;
-                    rb.kernel = walk ? kRows16x1Walk1 : kRows16x1Single, rb.rule = r;
-                    per = (walk ? 4 : 1) * rows_per_block_;
-                }
-            }
-            // A call wider than kColumns (chunk_columns) takes the build's chunked form, its chunks the grid's y.
-            const unsigned chunks = (unsigned)((rows + kColumns - 1) / kColumns);
-            if (chunks > 1 && rb.kernel != kHalf8x16 && rb.kernel != kHalf8x16r4) throw std::logic_error(Api::prefix + "a row call past kColumns on a build without a chunked form");
-            if (chunks > 1) rb.kernel = rb.kernel == kHalf8x16 ? kHalf8x16y : kHalf8x16yr4;
-            launch(chunks > 1 ? wide : took(rb.rule), rb.kernel, (unsigned)((c.total + per - 1) / per), rb.kernel == kRows16x16r4 ? 2 : chunks, Args(c, q, d, ni, ncols, add));
-        }
-        for (size_t i = 0; i < kHeldSpans - 1; ++i)
-            if (push && rb.kernel == kHeld[i] && !add && !ops_.empty()) push_ = HeldPush{ops_.size() - 1, i, c.y[0], c.total, nin};
-    }
+                     const Proj* tiles = nullptr, const Ruled& wide = {});
     // The pair build (two calls) or list build (three or four) of one column's `total` summed rows under the rows_pair row that takes them, and the rows a block of it takes; kKernels where no row does.
     // The summed rows' build picks the row's kernel: a held build's spans its pair or list (int16_row_kernels.h, LLMX_HELD_PAIR, LLMX_HELD_LIST), the 16-bit row and its walks their pairs (LLMX_PAIR).
-    std::tuple<Kernel, size_t, Ruled> calls_build(const TwinKernels& rk, int form, size_t nin, size_t total, size_t calls) {
-        const auto [rb, per] = rows_build(rk, form, nin, 1, total);
-        size_t held = kHeldSpans - 1;
-        for (size_t i = 0; i < kHeldSpans - 1; ++i)
-            if (rb.kernel == kHeld[i]) held = i;
-        const Kernel pair16 = rb.kernel == kRows16x1 ? kRows16x1Pair : rb.kernel == kRows16x1Walk2 ? kRows16x1Walk2Pair : rb.kernel == kRows16x1Walk3 ? kRows16x1Walk3Pair : rb.kernel == kRows16x1Walk5 ? kRows16x1Walk5Pair : kKernels;
-        if (held == kHeldSpans - 1 && pair16 == kKernels) return {kKernels, per, Ruled{}};
-        const Ruled r = ask(gpu_plan::Op::rows_pair, kPairRows, {{kQ8T, kAnyT, kAnyT}, 1, nin, total, calls, (uint32_t)(form ? gpu_plan::kInt8 : 0)});
-        const Kernel k = held == kHeldSpans - 1 ? (r.pick == gpu_plan::Pick::q8_pair16 ? pair16 : kKernels)
-                         : r.pick == gpu_plan::Pick::q8_held_pair ? kHeldPair[held]
-                         : r.pick == gpu_plan::Pick::q8_held_list ? kHeldList[held]
-                                                                  : kKernels;
-        return {k, per, k == kKernels ? Ruled{} : r};
-    }
+    std::tuple<Kernel, size_t, Ruled> calls_build(const TwinKernels& rk, int form, size_t nin, size_t total, size_t calls);
     // Two to six projections of one column in one launch where their summed rows' build has a pair build (int16_row_kernels.h, LLMX_PAIR, LLMX_HELD_PAIR): the first `split` and the rest as two calls over the grid's y, the second on twin (qb, db).
     // Every row build keeps the one-row build's bits, so the summed rows choosing the build change no bits; false where no pair build holds the call.
     bool rows_pair(const TwinKernels& rk, int form, const Proj* proj, size_t nproj, size_t split, size_t at, size_t nin, size_t rows, const void* q, const float* d, const void* qb, const float* db,
-                   unsigned long long ni, int add) {
-        if (rows != 1 || split > 3 || nproj - split > 3) return false;
-        const RowCall a = row_call(proj, split, at, rk, nin), b = row_call(proj + split, nproj - split, at, rk, nin);
-        const auto [pair, per, rule] = calls_build(rk, form, nin, a.total + b.total, 2);
-        if (pair == kKernels) return false;
-        int ncols = 1;
-        launch(took(rule), pair, (unsigned)((std::max(a.total, b.total) + per - 1) / per), 2, Args(a, b, q, d, ni, ncols, add, qb, db));
-        return true;
-    }
+                   unsigned long long ni, int add);
     // The output rows a block of a one-column or dense row launch takes, R rows a cluster, where MXFP4's one-column 8-bit builds become the quad rows' builds and gpu_shape::kQuadLanes lanes a row by gpu_shape::quad_rows.
-    size_t block_rows(Kernel& k, size_t R, unsigned cluster, size_t nin, size_t rows, Ruled* rule = nullptr) {
-        // A dense one asks rows_place and a routed one routed_rows, whose mxfp4_quad rows hold the widths quad_rows takes at a 64-lane wave's 32-lane cluster.
-        if (k == kRowsMXFP48x1 || k == kRoutedMXFP48) {
-            const bool dense = k == kRowsMXFP48x1;
-            const gpu_plan::Call call{{kMXFP4T, kAnyT, kAnyT}, 1, nin, rows, 1, gpu_plan::kInt8};
-            if (const Ruled quad = dense ? ask(gpu_plan::Op::rows_place, kPlaceRows, call) : ask(gpu_plan::Op::routed_rows, kRoutedRows, call); quad.pick == gpu_plan::Pick::mxfp4_quad) {
-                k = dense ? kQuadRowsMXFP48x1 : kQuadRoutedMXFP48;
-                if (rule) *rule = quad;
-                return kThreads / gpu_shape::kQuadLanes * gpu_shape::kQuadRows;
-            }
-        }
-        // A one-column 16-bit Q8_0 row rows_place's q8_walk takes walks its rows (walk_rows; int16.gpu, q8_0_walk).
-        const gpu_plan::Choice walk = k == kRows16x1 ? gpu_plan::plan(kPlaceRows, live_[(size_t)gpu_plan::Op::rows_place], {{kQ8T, kAnyT, kAnyT}, 1, nin, rows, 1, outputs(rows)}) : gpu_plan::Choice{};
-        if (const unsigned h = gpu_shape::walk_passes(dev_.caps.subgroup_size, nin); h && walk.pick == gpu_plan::Pick::q8_walk) {
-            if (rule) *rule = named(gpu_plan::Op::rows_place, walk);
-            k = h == 2 ? kRows16x1Walk2 : h == 3 ? kRows16x1Walk3 : kRows16x1Walk5;
-            return walk_rows(rows);
-        }
-        // Q4_K's one-column 8-bit calls the regime table gives the in-place build take it at one row a lane set, kThreads / cluster rows a block (kernels/int16_k_rows.h, k45_rows1).
-        if (const Ruled place = k == kRowsQ4K8x1 ? ask(gpu_plan::Op::rows_place, kPlaceRows, {{kQ4KT, kAnyT, kAnyT}, 1, nin, rows}) : Ruled{}; place.pick == gpu_plan::Pick::q4_k_place) {
-            k = kPlaceRowsQ4K8x1;
-            if (rule) *rule = place;
-            return rows_per_block_ * (dev_.caps.subgroup_size / cluster);
-        }
-        return R * rows_per_block_ * (dev_.caps.subgroup_size / cluster);
-    }
+    size_t block_rows(Kernel& k, size_t R, unsigned cluster, size_t nin, size_t rows, Ruled* rule = nullptr);
     // The output rows a block of a walk build takes: eight rows a wave where `rows` still give each compute unit row_walk_waves_per_cu waves, else four.
     size_t walk_rows(size_t rows) const { return (rows / 8 >= size_t(dev_.profile.row_walk_waves_per_cu) * dev_.caps.compute_units ? 8 : 4) * rows_per_block_; }
     // A decode row's output flags (kernel_plan.hpp): many where at four a wave they give each compute unit row_walk_waves_per_cu waves, few at 8 a compute unit or less.
-    uint16_t outputs(size_t total) const {
-        const size_t units = dev_.caps.compute_units;
-        return (total / 4 >= dev_.profile.row_walk_waves_per_cu * units ? gpu_plan::kManyOutputs : 0) | (total <= 8 * units ? gpu_plan::kFewOutputs : 0);
-    }
+    uint16_t outputs(size_t total) const;
     void generic_kernels(bool on) override { generic_ = on, plan_rows(); }
     void relaxed_numerics(bool on) override { relaxed_ = on, plan_rows(); }
     // Each table's live rows, a bit each, among those whose modules, wave size, profile and kernels this backend has: the rows of the family's bits unless --kernels generic, and the rows of another order under --numerics relaxed.
@@ -7278,138 +2435,14 @@ private:
     }
     // The expert-grouped step's choice, which fused_step and moe_step both ask: the type of the experts' gate and down, of the shared expert's three and of the router and row gate where each group agrees.
     template <class Moe, class Shared>
-    Ruled step_grouped(const Moe& m, const Shared& s, size_t rows, size_t nin, size_t ff, bool int8) const {
-        const auto same = [](uint32_t a, uint32_t b, uint32_t c) { return a == b && b == c ? (int)a : gpu_plan::kMixedTypes; };
-        const gpu_plan::Call c{{same(m.gate.weight.type, m.down.type, m.down.type), same(s.gate.weight.type, s.up.weight.type, s.down.type), same(m.router.weight.type, s.row_gate.weight.type, s.row_gate.weight.type)},
-                               rows, nin, ff, 1, (uint16_t)(int8 ? gpu_plan::kInt8 : 0)};
-        return ask(gpu_plan::Op::moe_grouped, kStepGroupRows, c);
-    }
+    Ruled step_grouped(const Moe& m, const Shared& s, size_t rows, size_t nin, size_t ff, bool int8) const;
     // The prompt tile's call as kPromptTileRows reads it: the rows, the width, the widest projection's outputs and the projections, at the class and layout the tile runs in.
-    static gpu_plan::Call tile_call(int type, const Proj* proj, size_t nproj, size_t rows, size_t nin, bool int8, bool lt8) {
-        const size_t widest = std::max_element(proj, proj + nproj, [](const Proj& a, const Proj& b) { return a.nout < b.nout; })->nout;
-        return {{type, kAnyT, kAnyT}, rows, nin, widest, nproj, (uint16_t)(int8 ? gpu_plan::kInt8 : 0), (uint8_t)(lt8 ? kLayoutLt8 : 0)};
-    }
+    static gpu_plan::Call tile_call(int type, const Proj* proj, size_t nproj, size_t rows, size_t nin, bool int8, bool lt8);
     // Projections with Q4_K tile copies take the copy's build and the others the raw rows', a call for each kind at the whole group's split (`group_kper`), so a row keeps the group's parts and bits.
     void tile(const TwinKernels& tk, const Proj* proj, size_t nproj, const uint8_t* q, const float* d, const void* xs, unsigned xrow, unsigned xblock, size_t at, size_t rows, size_t tiles, size_t nin,
-              int add, bool int8, bool own, size_t group_kper = 0) {
-        const size_t nblk = nin / 32;
-        size_t own_kper[kTileProj] = {};
-        for (size_t pi = 0; own && pi < nproj; ++pi) own_kper[pi] = split_blocks(dev_.profile, dev_.caps, (proj[pi].nout + kTileOut - 1) / kTileOut * tiles, nblk);
-        if (own && std::any_of(own_kper, own_kper + nproj, [&](size_t k) { return k != own_kper[0]; })) {
-            bool taken[kTileProj] = {};
-            for (size_t a = 0; a < nproj; ++a) {
-                Proj same[kTileProj];
-                size_t n = 0;
-                for (size_t b = a; b < nproj && !taken[a]; ++b)
-                    if (!taken[b] && own_kper[b] == own_kper[a]) same[n++] = proj[b], taken[b] = b != a;
-                if (n) tile(tk, same, n, q, d, xs, xrow, xblock, at, rows, tiles, nin, add, int8, true, group_kper);
-                taken[a] = true;
-            }
-            return;
-        }
-        // The tall build where the profile's tile_rows_for takes the tallest height; the split stays the 64-output build's, so both builds give the same bits.
-        size_t outputs = 0, gx64 = 0;
-        for (size_t pi = 0; pi < nproj; ++pi) {
-            outputs += proj[pi].nout;
-            gx64 += (proj[pi].nout + kTileOut - 1) / kTileOut;
-        }
-        const size_t tall_from = int8 ? dev_.profile.qtile_tall_from_8bit : dev_.profile.qtile_tall_from;
-        // A gfx12 device runs the 16-bit Q4_K and Q8_0 tiles on its matrix unit, with the same grid, parts and bits (docs/DEVICE-TUNING.md, gfx12 matrix tile).
-        // A CUDA device from sm_80 runs the 16-bit Q8_0 tile at either height and the Q4_K and Q6_K tiles on its tensor cores.
-        const int mat_type = tk.tile[0] == kTileQ4K16 ? kQ4KT : tk.tile[0] == kTileQ6K16 ? kQ6KT : tk.tile[0] == kTile16 && !int8 ? kQ8T : kAnyT;
-        const Ruled mat_rule = ask(gpu_plan::Op::prompt_tile, kPromptTileRows, tile_call(mat_type, proj, nproj, rows, nin, int8, false));
-        const bool mat = mat_rule.pick == gpu_plan::Pick::mat_tile;
-        // CUDA's byte-plane tiles keep the height the 16-bit tile chose, and the gfx12 matrix tiles its 64-output grid.
-        const bool planes = mat && kPromptTileRows[mat_rule.rule].need_kernels[0] == kTile16Mma + 1;
-        const bool tall = (!mat || planes) && tk.tall[int8] != kKernels && kernels_[tk.tall[int8]] && tile_rows_for(dev_.caps, dev_.profile, kTileOut, kTileOut, kTileOutTall, outputs, tiles, nin, tall_from, int8) == kTileOutTall;
-        // A call of more than kTileRows rows takes the K-quants' square build, whose 128 rows read each weight half as often; the 64-row build keeps shorter calls from running half-empty blocks.
-        const bool square = tall && int8 && tk.square != kKernels && rows > kTileRows;
-        // The gfx12 Q8_0 matrix tile takes 128 outputs a workgroup and the byte planes 64 or, tall, 128; the split stays the 64-output build's for each.
-        const size_t per = tall || (mat && !planes && mat_type == kQ8T) ? kTileOutTall : kTileOut, trows = square ? kTileRowsTall : kTileRows;
-        const size_t kper = group_kper ? group_kper : own ? own_kper[0] : split_blocks(dev_.profile, dev_.caps, gx64 * tiles, nblk);
-        const size_t marked = size_t(std::count_if(proj, proj + nproj, [](const Proj& p) { return p.tile8 != nullptr; }));
-        const size_t held = int8 && !tall && tk.tile[1] == kTileQ4K8 && kernels_[kTileQ4KT8] ? marked : 0;
-        if (marked && !held) throw std::logic_error(Api::prefix + "a prompt tile that does not know a repacked matrix's layout (lt8)");
-        if (held && held < nproj) {
-            for (const bool kind : {true, false}) {
-                Proj sp[kTileProj];
-                size_t n = 0;
-                for (size_t pi = 0; pi < nproj; ++pi)
-                    if ((proj[pi].tile8 != nullptr) == kind) sp[n++] = proj[pi];
-                tile(tk, sp, n, q, d, xs, xrow, xblock, at, rows, tiles, nin, add, int8, own, kper);
-            }
-            return;
-        }
-        const size_t q8_held = live_[(size_t)gpu_plan::Op::prompt_tile] && int8 && !square && tk.tile[1] == kTile8 && kernels_[kQ8Tile8Gfx906]
-                               ? size_t(std::count_if(proj, proj + nproj, [](const Proj& p) { return p.q8_tile != nullptr; })) : 0;
-        if (q8_held && q8_held < nproj) {
-            for (const bool kind : {true, false}) {
-                Proj sp[kTileProj];
-                size_t n = 0;
-                for (size_t pi = 0; pi < nproj; ++pi)
-                    if ((proj[pi].q8_tile != nullptr) == kind) sp[n++] = proj[pi];
-                tile(tk, sp, n, q, d, xs, xrow, xblock, at, rows, tiles, nin, add, int8, own, kper);
-            }
-            return;
-        }
-        // The tile addresses a workgroup's weights and twin by 32-bit offsets off its first output and row, a Q8_0 block's 34 bytes bounding every twin type's bytes for 32 values.
-        if ((nin / 32) * per * 34 + 64 > 0xffffffffull || (trows * xrow + (nin / 32) * xblock) * 32 * (int8 ? 1 : 2) > 0xffffffffull)
-            throw std::runtime_error(Api::prefix + "a prompt tile's rows are too wide for its 32-bit offsets");
-        TileCall c{};
-        size_t gx = 0;
-        for (size_t pi = 0; pi < nproj; ++pi) {
-            c.w[pi] = held ? proj[pi].tile8 : proj[pi].w;
-            c.y[pi] = proj[pi].y + at * proj[pi].nout;
-            c.nout[pi] = proj[pi].nout;
-            c.f[pi] = proj[pi].f;
-            c.start[pi] = (unsigned)gx;
-            gx += (proj[pi].nout + per - 1) / per;
-        }
-        c.nproj = (unsigned)nproj;
-        c.nin = nin;
-        c.nrows = rows;
-        c.add = add;
-        c.xrow = xrow;
-        c.xblock = xblock;
-        c.xs = xs;
-        c.kper = (unsigned)kper;
-        c.parts = (unsigned)((nblk + kper - 1) / kper);
-        // A split call stays on the generic split, which the model timed faster at every split shape (docs/DEVICE-TUNING.md, gfx906 kernel set).
-        // A call whose every matrix is repacked takes the set's lt8 tile, with the file-row tile's loop and bits.
-        if (live_[(size_t)gpu_plan::Op::prompt_tile] && (!held || held == nproj) && int8 && !square && c.parts == 1 && tk.tile[1] == kTileQ4K8 && Api::KernelSet::q4k_tile8(*this, proj, nproj, q, d, xs, xrow, xblock, at, rows, nblk, add, held != 0)) return;
-        if (live_[(size_t)gpu_plan::Op::prompt_tile] && int8 && !square && c.parts == 1 && tk.tile[1] == kTile8 && Api::KernelSet::q8_tile8(*this, proj, nproj, q, d, xrow, xblock, at, rows, nblk, add)) return;
-        if (c.parts > 1) {
-            const size_t need = tile_partials_bytes(c.parts, rows, outputs);
-            if (!partials_ || partials_->size() < need) partials_ = alloc(need, Memory::device);
-            c.partials = (float*)as_gpu<Api>(*partials_).data();
-        }
-        const Args args(c, q, d);
-        if (mat) launch(took(mat_rule), planes ? (tall ? kTile16MmaTall : kTile16Mma) : (Kernel)(kPromptTileRows[mat_rule.rule].need_kernels[0] - 1), (unsigned)gx, (unsigned)((rows + trows - 1) / trows), args, c.parts);
-        else launch(held ? Ruled{{}, proj[0].tile8_rule} : Ruled{}, held ? kTileQ4KT8 : square ? tk.square : tall ? tk.tall[int8] : tk.tile[int8], (unsigned)gx, (unsigned)((rows + trows - 1) / trows), args, c.parts);
-        if (c.parts > 1) {
-            size_t g = 0;
-            for (size_t pi = 0; pi < nproj; ++pi) {
-                c.start[pi] = (unsigned)g;
-                g += (proj[pi].nout * rows + kThreads - 1) / kThreads;
-            }
-            const Args rargs(c, (unsigned)g);
-            launch(kTileReduce, (unsigned)std::min(g, std::max<size_t>(1, resident(reduce_per_cu_, kTileReduce))), 1, rargs);
-        }
-    }
+              int add, bool int8, bool own, size_t group_kper = 0);
     // Rows `ids` of a table through the type's gather kernel, ids on the device; an id of `nrows` or more gives a zero row.
-    void gather(Kernel k, Slice dst, const void* table, size_t width, const unsigned* ids, size_t count, size_t nrows, const TypeKernels* kinds = nullptr, const WeightView* weight = nullptr) {
-        span(*dst.buffer, dst.offset * sizeof(float), size_mul(size_mul(count, width), sizeof(float)));
-        float* d = f32(dst);
-        unsigned long long w = width;
-        unsigned nr = (unsigned)std::min<size_t>(nrows, UINT32_MAX);
-        // A launch holds kGridY rows, so more go in several, each row by its own id as in one launch.
-        const unsigned gx = (unsigned)((width + kThreads - 1) / kThreads);
-        for (size_t at = 0; at < count; at += kGridY) {
-            Args args(d + at * width, table, ids + at, w, nr);
-            if (kinds) put_scales(args, *kinds, *weight);
-            launch(k, gx, (unsigned)std::min(kGridY, count - at), args);
-        }
-    }
+    void gather(Kernel k, Slice dst, const void* table, size_t width, const unsigned* ids, size_t count, size_t nrows, const TypeKernels* kinds = nullptr, const WeightView* weight = nullptr);
     // Where a producer writes the twin of its output of `values` floats: once a product has read a twin, in that class, for an output of whole blocks in device memory.
     struct TwinOut {
         void* q = nullptr;
@@ -7420,97 +2453,16 @@ private:
         size_t slot = 0;
     };
     // Its rows lie as `map` lays them out (TwinMap), the layout the product's own runs give; the twin takes the half sums too, flat or mapped, where the last tiled product read them.
-    TwinOut twin_out(Slice dst, size_t values, const TwinMap& map) { return twin_out(dst, values, map, want_twin_ | (want_sums_ ? 4 : 0)); }
+    TwinOut twin_out(Slice dst, size_t values, const TwinMap& map);
     // The same at an explicit level, the class (1 block-int16, 2 block-int8) plus 4 for the half sums, 0 for none.
-    TwinOut twin_out(Slice dst, size_t values, const TwinMap& map, int level) {
-        forget_sole(f32(dst), values);
-        if (!(level & 3) || values % 32 || as_gpu<Api>(*dst.buffer).host_ptr()) return {};
-        const bool int8 = (level & 3) == 2;
-        const size_t slot = take_twin_slot(twin_bytes(map.total, int8));
-        const TwinPlanes t = twin_planes((uint8_t*)as_gpu<Api>(*twin_[slot]).data(), map.total, int8);
-        return {t.q, t.d, !(level & 4) ? nullptr : t.s, int8, map, slot};
-    }
+    TwinOut twin_out(Slice dst, size_t values, const TwinMap& map, int level);
     // A twin producer's build for `m`: the map-free one where every row lies row after row or no twin is written, the one reading the map otherwise (kernels/f32.gpu, _major).
     // The callers pass the map as the last argument only to the build that declares it.
-    static Kernel twin_build(Kernel k, const TwinMap& m) {
-        if (!m.regions || m.flat()) return k;
-        switch (k) {
-        case kSiluMulTwin16: return kSiluMulTwin16Major;
-        case kSiluMulTwin8: return kSiluMulTwin8Major;
-        case kRmsNorm16Twin16: return kRmsNorm16Twin16Major;
-        case kRmsNorm16Twin8: return kRmsNorm16Twin8Major;
-        case kRmsNorm32Twin16: return kRmsNorm32Twin16Major;
-        case kRmsNorm32Twin8: return kRmsNorm32Twin8Major;
-        case kRmsNormRow64Twin16: return kRmsNormRow64Twin16Major;
-        case kRmsNormRow64Twin8: return kRmsNormRow64Twin8Major;
-        case kAttentionVec: return kAttentionVecMajor;
-        case kAttentionVecMerge: return kAttentionVecMergeMajor;
-        case kAttentionVec256: return kAttentionVec256Major;
-        case kAttentionVecMerge256: return kAttentionVecMerge256Major;
-        case kTwin16: return kTwin16Major;
-        case kTwin8: return kTwin8Major;
-        default: return k;
-        }
-    }
+    static Kernel twin_build(Kernel k, const TwinMap& m);
     // A row's mHC coefficients where pre is given and its collapse and norm with pre_in into dst where dst is given, in one launch whose roles run side by side (kernels/f32_hc.h, llmx_hc_coeffs_collapse).
     void hc_launch(const Slice* pre, Slice post, Slice comb, CSlice mixes, CSlice stream, CSlice scale, CSlice base, float hc_eps, size_t iters, const Slice* dst, CSlice pre_in,
-                   CSlice w, size_t rows, size_t hc, size_t dim, float eps, HcWeights weights = HcWeights::per_row) {
-        if (pre && hc > 16) throw std::runtime_error(Api::prefix + "invalid mHC coefficient dimensions or epsilon");
-        if (pre) op_checks::hc_coeffs(refusals(), *pre, post, comb, mixes, stream, scale, base, rows, hc, dim, eps, hc_eps, iters);
-        const size_t dn = dst ? op_checks::hc_collapse_norm(refusals(), *dst, stream, pre_in, w, rows, hc, dim, eps, weights) : 0;
-        if (!rows) return;
-        float *a = nullptr, *b = nullptr, *c = nullptr, *o = nullptr;
-        const float *m = nullptr, *sc = nullptr, *bs = nullptr, *p = nullptr, *wp = nullptr;
-        if (pre) {
-            a = f32(*pre), b = f32(post), c = f32(comb), m = f32(mixes), sc = f32(scale), bs = f32(base);
-            u32(size_mul(hc, dim));
-        }
-        if (dst) o = f32(*dst), p = f32(pre_in), wp = f32(w);
-        const size_t n = rows * hc, mix = (hc + 2) * hc;
-        if (pre && dst) {
-            // One launch runs both halves, so neither half's outputs may reach the other's operands.
-            const std::pair<CSlice, size_t> outs[] = {{*pre, n}, {post, n}, {comb, n * hc}};
-            for (const auto& [s, count] : outs) {
-                if (overlaps(s, count, pre_in, n) || overlaps(s, count, w, dim)) throw std::runtime_error(Api::prefix + "mHC coefficient outputs overlap their inputs");
-                if (overlaps(*dst, dn, s, count)) throw std::runtime_error(Api::prefix + "mHC collapse output must be disjoint from its inputs");
-            }
-            if (overlaps(*dst, dn, mixes, rows * mix) || overlaps(*dst, dn, scale, 3) || overlaps(*dst, dn, base, mix))
-                throw std::runtime_error(Api::prefix + "mHC collapse output must be disjoint from its inputs");
-        }
-        const float* x = f32(stream);
-        // The held expansion and mixes of this row join it with the same bits, where what the launch writes while its blocks still read is apart from their inputs.
-        std::optional<HyperStep> held;
-        if (step_ && step_->fn && pre && dst && rows == 1 && hc == gpu_shape::kHcStepStreams && dim == gpu_shape::kHcStepDim && step_->x == x && step_->mixes == m) {
-            const auto apart = [](const void* a, size_t an, const void* b, size_t bn) { return (const float*)a + an <= (const float*)b || (const float*)b + bn <= (const float*)a; };
-            const HyperStep& s = *step_;
-            const size_t nc = n * hc, mn = rows * mix, xn = n * dim, wn = xn * mix;
-            bool free = apart(m, mn, sc, 3) && apart(m, mn, bs, mix);
-            for (const auto& [q, count] : {std::pair<const void*, size_t>{s.fn, wn}, {sc, 3}, {bs, mix}, {p, n}, {wp, dim}}) free = free && apart(x, xn, q, count);
-            for (const auto& [q, count] : {std::pair<const void*, size_t>{s.fn, wn}, {s.f, dn}, {s.post, n}, {s.comb, nc}}) free = free && apart(o, dn, q, count);
-            if (free) std::swap(held, step_);
-        }
-        float* const part = held ? hc_part() : nullptr;
-        unsigned h = u32(hc), d = u32(dim), it = u32(iters), collapses = dst ? u32(rows) : 0u, blocks = u32((pre ? rows : 0) + collapses), each = weights == HcWeights::per_row ? h : 0u;
-        // The output's twin beside it where a product reads one next, as rms_norm_rows writes it.
-        StreamTwin t = dst ? stream_twin(*dst, rows, dim, {}, dim % 32 == 0) : StreamTwin{};
-        if (held) {
-            const Args step(x, held->f, held->fn, m, sc, bs, a, b, c, it, hc_eps, o, p, wp, eps, part, part + gpu_shape::kHcStepPart, t.q, t.d, t.s, t.level, t.map, t.major);
-            launch_writing(took(step_rule(hc, dim, mix, rows)), {{o, dn}}, kHcStep, gpu_shape::kHcStepBlocks, 1, step);
-            return keep(t.t, o, dn);
-        }
-        const Ruled alone = dst && !pre ? plan(gpu_plan::Op::hyper_norm, kHcNormRows, {{kAnyT, kAnyT, kAnyT}, rows, dim, hc}) : Ruled{};
-        if (alone.pick == gpu_plan::Pick::hc_collapse_rows) {
-            launch_writing(alone, {{o, dn}}, kHcCollapseNorm, collapses, 1, Args(o, x, p, wp, h, d, eps, t.q, t.d, t.s, t.level, t.map, t.major, each));
-            return keep(t.t, o, dn);
-        }
-        const Args args(a, b, c, m, x, sc, bs, it, hc_eps, o, p, wp, h, d, eps, t.q, t.d, t.s, t.level, t.map, t.major, collapses, each);
-        if (dst) launch_writing({{o, dn}}, kHcCoeffsCollapse, blocks, 1, args, 1, 1024);   // kernels/f32.gpu, kCollapseThreads
-        else launch(kHcCoeffsCollapse, blocks, 1, args);
-        if (dst) keep(t.t, o, dn);
-    }
-    void keep(const TwinOut& t, const float* x, size_t values) {
-        if (t.q) keep_twin({x, values, t.int8, t.map, t.slot, t.s != nullptr});
-    }
+                   CSlice w, size_t rows, size_t hc, size_t dim, float eps, HcWeights weights = HcWeights::per_row);
+    void keep(const TwinOut& t, const float* x, size_t values);
     // A stream or gate op's twin of its `rows` rows `width` wide, written where a product reads one next and each row is whole blocks (kernels/f32.gpu, twin_at): where it goes, its level, its map and whether the map is read.
     struct StreamTwin {
         TwinOut t;
@@ -7520,10 +2472,7 @@ private:
         int level, major;
         TwinMap map;
     };
-    StreamTwin stream_twin(Slice dst, size_t rows, size_t width, RowRuns runs, bool whole = true) {
-        const TwinOut t = whole && width % 32 == 0 ? twin_out(dst, size_mul(rows, width), twin_map(runs, rows, width)) : TwinOut{};
-        return {t, t.q, t.d, t.s, !t.q ? 0 : t.int8 ? 2 : 1, t.q && t.map.regions && !t.map.flat() ? 1 : 0, t.map};
-    }
+    StreamTwin stream_twin(Slice dst, size_t rows, size_t width, RowRuns runs, bool whole = true);
     // A twin kept in its slot, which a product of the same activations reads instead of making its own; a launch or copy writing its input, any other launch, a write or an allocation forgets it.
     struct Kept {
         const float* x = nullptr;
@@ -7537,19 +2486,10 @@ private:
         unsigned tiles = 0;   // the BF16 twin's 8-row tiles
     };
     // Whether kept twin k is the twin of x's `blocks` blocks under `map`, or holds them as whole blocks of a parts twin (held_mix's).
-    static bool serves_whole(const Kept& k, const float* x, size_t blocks, bool int8, const TwinMap& map, bool sums) {
-        return k.x == x && !k.brain && k.values == blocks * 32 && k.int8 == int8 && k.map == map && (k.sums || !sums);
-    }
-    static bool serves_part(const Kept& k, const float* x, size_t blocks, bool int8, const TwinMap& map, bool sums) {
-        const bool linear = (!map.regions || map.flat()) && (!k.map.regions || k.map.flat());
-        return k.x && k.parts && linear && k.int8 == int8 && (!sums || k.sums) && x >= k.x && x + blocks * 32 <= k.x + k.values && (x - k.x) % 32 == 0 && !(x == k.x && k.values == blocks * 32);
-    }
+    static bool serves_whole(const Kept& k, const float* x, size_t blocks, bool int8, const TwinMap& map, bool sums);
+    static bool serves_part(const Kept& k, const float* x, size_t blocks, bool int8, const TwinMap& map, bool sums);
     // Whether a kept twin serves x's `blocks` blocks, so twin_of builds none.
-    bool twin_kept(const float* x, size_t blocks, bool int8, const TwinMap& map) const {
-        for (const Kept& k : kept_)
-            if (serves_whole(k, x, blocks, int8, map, false) || serves_part(k, x, blocks, int8, map, false)) return true;
-        return false;
-    }
+    bool twin_kept(const float* x, size_t blocks, bool int8, const TwinMap& map) const;
     // The one owner of forgetting kept twins: forget_written drops each whose input the `n` floats written at y meet, keeping the newer first, and forget_twins drops both.
     // Groups `ids` by the experts `by` names into `moe_tab_` once per unchanged key, so consecutive routed calls (e.g. gate+up then down) reuse the table.
     struct MoeGroupKey {
@@ -7560,74 +2500,16 @@ private:
         size_t tab_floats = 0;
     };
     MoeGroupKey moe_group_{};
-    unsigned* moe_group_tab(const unsigned* ids, const unsigned* by, unsigned entries, unsigned n_expert, unsigned groups, unsigned chunk) {
-        const size_t tab_bytes = moe_tab_bytes(groups, entries), tab_floats = tab_bytes / sizeof(float);
-        if (!moe_tab_ || moe_tab_->size() < tab_bytes) {
-            moe_tab_ = alloc(tab_bytes, Memory::device);
-            moe_group_ = {};
-        }
-        unsigned* tab = (unsigned*)as_gpu<Api>(*moe_tab_).data();
-        if (moe_group_.ids == ids && moe_group_.by == by && moe_group_.entries == entries && moe_group_.n_expert == n_expert &&
-            moe_group_.groups == groups && moe_group_.chunk == chunk && moe_group_.tab == tab)
-            return tab;
-        const Args gargs(ids, by, tab, entries, n_expert, groups, chunk);
-        launch_writing({{tab, tab_floats}}, kMoePlaces, 1, 1, gargs);
-        launch_writing({{tab, tab_floats}}, kMoeGroup, n_expert, 1, gargs);
-        moe_group_ = {ids, by, entries, n_expert, groups, chunk, tab, tab_floats};
-        return tab;
-    }
-    void forget_written(const float* y, size_t n) {
-        if (!n) return;   // an address inside a kept twin's input with nothing written there
-        forget_sole(y, n);
-        if (moe_group_.ids) {
-            const float* idp = (const float*)moe_group_.ids;
-            const float* byp = (const float*)moe_group_.by;
-            const float* tbp = (const float*)moe_group_.tab;
-            if ((y < idp + moe_group_.entries && idp < y + n) || (y < byp + moe_group_.entries && byp < y + n) || (tbp && y < tbp + moe_group_.tab_floats && tbp < y + n))
-                moe_group_ = {};
-        }
-        for (Kept& k : kept_)
-            if (k.x && y < k.x + k.values && k.x < y + n) k = {};
-        if (!kept_[0].x) std::swap(kept_[0], kept_[1]);
-    }
-    void forget_twins() {
-        moe_group_ = {};
-        const Kept h = is_sole(kept_[0]) ? kept_[0] : is_sole(kept_[1]) ? kept_[1] : Kept{};
-        kept_ = {h, Kept{}};
-    }
+    unsigned* moe_group_tab(const unsigned* ids, const unsigned* by, unsigned entries, unsigned n_expert, unsigned groups, unsigned chunk);
+    void forget_written(const float* y, size_t n);
+    void forget_twins();
     // A sole twin is the only whole copy of its values, which a striped norm leaves as stripes (docs/TENSOR-SPLIT.md, section 4.3): only a write into them drops it, and a product missing it throws (find_twin).
     // sole_twin marks one; forget_sole releases it where the `n` floats at y meet its values.
     bool is_sole(const Kept& k) const { return k.x && k.x == sole_.x && k.values == sole_.values; }
-    void forget_sole(const float* y, size_t n) {
-        if (!n || !sole_.x || !(y < sole_.x + sole_.values && sole_.x < y + n)) return;
-        for (Kept& k : kept_)
-            if (is_sole(k)) k = {};
-        if (!kept_[0].x) std::swap(kept_[0], kept_[1]);
-        sole_ = {};
-    }
+    void forget_sole(const float* y, size_t n);
     // The slot a new twin goes into, the one not holding the newer kept twin unless the older is sole, grown to `need` bytes; a twin kept there is dropped, and the choice follows the op sequence alone.
-    size_t take_twin_slot(size_t need) {
-        size_t slot = kept_[0].x ? 1 - kept_[0].slot : 0;
-        if (is_sole(kept_[1]) && kept_[1].slot == slot) {
-            slot = kept_[0].slot;
-            kept_ = {kept_[1], Kept{}};
-        }
-        if (kept_[1].x && kept_[1].slot == slot) kept_[1] = {};
-        if (!twin_[slot] || twin_[slot]->size() < need) {
-            // A fresh twin buffer is no kept twin's input, so the twin kept in the other slot stays.
-            const auto kept = kept_;
-            const auto mg = moe_group_;
-            twin_[slot] = alloc(need, Memory::device);
-            kept_ = kept;
-            moe_group_ = mg;
-        }
-        return slot;
-    }
-    void keep_twin(const Kept& k) {
-        forget_sole(k.x, k.values);
-        if (!is_sole(kept_[1])) kept_[1] = kept_[0];
-        kept_[0] = k;
-    }
+    size_t take_twin_slot(size_t need);
+    void keep_twin(const Kept& k);
     // A launch that writes only `writes`, an exact product's or a router's outputs: it keeps the twin a later product may read unless one of them meets its input.
     void launch_writing(std::initializer_list<std::pair<const void*, size_t>> writes, Kernel k, unsigned gx, unsigned gy, const Args& args, unsigned gz = 1, unsigned threads = kThreads,
                         unsigned shared = 0) {
@@ -8218,3 +3100,10 @@ void GpuKVStorage<Api>::retire(const BufferPtr&) {}
 
 #include "backends/gpu/collective_core.hpp"
 #include "backends/gpu/submit_core.hpp"
+#include "backends/gpu/repack_core.hpp"
+#include "backends/gpu/product_core.hpp"
+#include "backends/gpu/row_ops_core.hpp"
+#include "backends/gpu/hyper_core.hpp"
+#include "backends/gpu/attention_core.hpp"
+#include "backends/gpu/index_core.hpp"
+#include "backends/gpu/expert_core.hpp"

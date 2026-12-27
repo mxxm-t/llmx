@@ -40,7 +40,7 @@ __device__ __forceinline__ unsigned long long half_steps(unsigned long long nin)
 }
 
 // The F16 class's prompt tile for F16 weights, 64 or 128 outputs by 64 rows: activations rounded to binary16 as they are staged, summed in F32 by half dots in k order through a peeled two-stage loop (docs/src/backends-gpu.md).
-// A row's sums depend on nin alone, so a row keeps its bits wherever the tile falls and at either height (backend_core.hpp, half_product).
+// A row's sums depend on nin alone, so a row keeps its bits wherever the tile falls and at either height (product_core.hpp, half_product).
 template <int OUTS = kTileOut>
 __device__ void f16_tile(const TileCall& c, const float* X) {
     static_assert(OUTS == kTileOut || OUTS == kTileOutTall, "f16_tile takes 64 or 128 outputs");
@@ -671,7 +671,7 @@ template <int WARPS> __device__ void bf16_cols1(const unsigned* W, const float* 
 #endif
 
 // F8_E4M3's prompt tile, f16_tile's 64 by 64 over exact binary16 codes, each 128-input partial summed in F32 in k order and added times its grid scale as the CPU's fp8_dot adds it.
-// A row's sums depend on nin alone, so a row gives the same bits wherever the tile falls; the host takes it on 16-byte aligned rows, whose inputs the grid holds to whole blocks of 128 (backend_core.hpp, half_product).
+// A row's sums depend on nin alone, so a row gives the same bits wherever the tile falls; the host takes it on 16-byte aligned rows, whose inputs the grid holds to whole blocks of 128 (product_core.hpp, half_product).
 __device__ inline unsigned f8_half(unsigned c) {
     const unsigned e = (c >> 3) & 15, m = c & 7;
     unsigned v = e ? ((e + 8) << 10) | (m << 7) : (unsigned)__half_as_ushort(__float2half_rn((float)m * (1.0f / 512.0f)));

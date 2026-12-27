@@ -291,7 +291,7 @@ template <typename KT, int C, typename QT> constexpr TwinPlace twin_place() {
     return TwinPlace::call;
 }
 // A cluster of rc.cluster lanes computes R output rows for up to C generated rows; each lane adds its runs' terms into F32 in block order, and the cluster folds them by one xor tree.
-// The cluster and the lane follow the row's width and type alone (backend_core.hpp, row_cluster and row_form), so a row and a column keep their bits in every build.
+// The cluster and the lane follow the row's width and type alone (product_core.hpp, row_cluster and row_form), so a row and a column keep their bits in every build.
 template <typename KT, int C, typename QT, int R, int G, typename M = Cols, typename L = typename KRaw<KT>::Lane>
 __device__ void k_rows(const RowCall& rc, const QT* q, const float* dx, unsigned long long nin, int ncols, int add, const M& m = M{}) {
     constexpr int NV = L::values / 4, NW = sizeof(QT) == 2 ? 2 * NV : NV;

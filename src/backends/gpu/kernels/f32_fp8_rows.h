@@ -226,7 +226,7 @@ __device__ __forceinline__ void f8_cols_steps(const float* (&gr)[R], const unsig
         }
 }
 // The F8_E4M3 column build: R outputs by G rows of X a wave, each (output, row) the bits of f8_wave's output on that row alone, its lanes, chains, step order and tree; outputs and rows past the call repeat the last and are not written.
-// It takes the call's first matrix, since a scaled weight has a launch of its own (backend_core.hpp, exact_columns), and counts a row's units in 32 bits (on_columns).
+// It takes the call's first matrix, since a scaled weight has a launch of its own (product_core.hpp, exact_columns), and counts a row's units in 32 bits (on_columns).
 template <int R, int G>
 __device__ __forceinline__ void f8_cols(const ColsCall& c, const float* X, unsigned long long nin, unsigned long long nrows, int add, const float* grid, unsigned shift) {
     constexpr int J = kThreads / kWave, P = R * G;

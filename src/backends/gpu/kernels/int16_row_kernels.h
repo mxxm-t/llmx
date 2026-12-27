@@ -37,7 +37,7 @@ extern "C" __global__ void __launch_bounds__(kThreads) llmx_q8_0_rows16_1_walk1(
     }
 }
 #endif
-// The walk builds of one column, H passes a lane (backend_core.hpp, block_rows).
+// The walk builds of one column, H passes a lane (product_core.hpp, block_rows).
 #define LLMX_WALK(name, H)                                                                                                                                                 \
     extern "C" __global__ void __launch_bounds__(kThreads) name(RowCall c, const short* q, const float* dx, unsigned long long nin, int ncols, int add LLMX_SEEN) { \
         q8_0_walk<H>(c, q, dx, nin, ncols, add);                                                                                                         \
@@ -45,7 +45,7 @@ extern "C" __global__ void __launch_bounds__(kThreads) llmx_q8_0_rows16_1_walk1(
 LLMX_WALK(llmx_q8_0_rows16_1_walk2, 2)
 LLMX_WALK(llmx_q8_0_rows16_1_walk3, 3)
 LLMX_WALK(llmx_q8_0_rows16_1_walk5, 5)
-// A group of two to six projections of one column in one launch: two calls over the grid's y, each block taking its call's rows as the build does, call b on its own twin (backend_core.hpp, rows_pair).
+// A group of two to six projections of one column in one launch: two calls over the grid's y, each block taking its call's rows as the build does, call b on its own twin (product_core.hpp, rows_pair).
 #define LLMX_PAIR(name, body)                                                                                                                                                  \
     extern "C" __global__ void __launch_bounds__(kThreads) name(RowCall a, RowCall b, const short* q, const float* dx, unsigned long long nin, int ncols, int add, const short* qb, \
                                                                 const float* dxb LLMX_SEEN) {                                                                                        \
@@ -91,7 +91,7 @@ extern "C" __global__ void __launch_bounds__(kThreads) llmx_q8_0_half8_1p(RowCal
 extern "C" __global__ void __launch_bounds__(kThreads) llmx_q8_0_half8_1r2(RowCall c, const signed char* q, const float* dx, unsigned long long nin, int ncols, int add LLMX_SEEN) {
     q8_0_half_one<2, 2>(c, q, dx, nin, add);
 }
-// The one-column builds by row width: kNarrowSteps under two spans of blocks, kSteps at two rows a wave from the profile's q8_decode_four_steps_from (backend_core.hpp, product_twin).
+// The one-column builds by row width: kNarrowSteps under two spans of blocks, kSteps at two rows a wave from the profile's q8_decode_four_steps_from (product_core.hpp, product_twin).
 extern "C" __global__ void __launch_bounds__(kThreads) llmx_q8_0_half8_1s1(RowCall c, const signed char* q, const float* dx, unsigned long long nin, int ncols, int add LLMX_SEEN) {
     q8_0_half_one<1, kNarrowSteps>(c, q, dx, nin, add);
 }
@@ -108,7 +108,7 @@ LLMX_HELD(llmx_q8_0_half8_1h6, 6)
 LLMX_HELD(llmx_q8_0_half8_1h7, 7)
 LLMX_HELD(llmx_q8_0_half8_1h8, 8)
 LLMX_HELD(llmx_q8_0_half8_1h9, 9)
-// The held builds as pair builds: two calls over the grid's y, call b on its own twin, so up to six projections of one or two inputs take one launch (backend_core.hpp, rows_pair).
+// The held builds as pair builds: two calls over the grid's y, call b on its own twin, so up to six projections of one or two inputs take one launch (product_core.hpp, rows_pair).
 #define LLMX_HELD_PAIR(name, NS) extern "C" __global__ void __launch_bounds__(kThreads) name(RowCall a, RowCall b, const signed char* q, const float* dx, unsigned long long nin, int ncols, int add, const signed char* qb, const float* dxb LLMX_SEEN) { q8_0_half_held<NS>(pair_call(a, b), blockIdx.y ? qb : q, blockIdx.y ? dxb : dx, nin, add, blockIdx.x); }
 LLMX_HELD_PAIR(llmx_q8_0_half8_1h2_pair, 2)
 LLMX_HELD_PAIR(llmx_q8_0_half8_1h3_pair, 3)
@@ -118,7 +118,7 @@ LLMX_HELD_PAIR(llmx_q8_0_half8_1h6_pair, 6)
 LLMX_HELD_PAIR(llmx_q8_0_half8_1h7_pair, 7)
 LLMX_HELD_PAIR(llmx_q8_0_half8_1h8_pair, 8)
 LLMX_HELD_PAIR(llmx_q8_0_half8_1h9_pair, 9)
-// The held builds over a list of up to four calls, each block one call's rows on that call's twin (backend_core.hpp, inputs_list).
+// The held builds over a list of up to four calls, each block one call's rows on that call's twin (product_core.hpp, inputs_list).
 #define LLMX_HELD_LIST(name, NS) extern "C" __global__ void __launch_bounds__(kThreads) name(RowList l, unsigned long long nin, int add LLMX_SEEN) { const unsigned bx = blockIdx.x; const int i = (bx >= l.start[0]) + (bx >= l.start[1]) + (bx >= l.start[2]); q8_0_half_held<NS>(list_call(l, i), pick4(i, l.q[0], l.q[1], l.q[2], l.q[3]), pick4(i, l.dx[0], l.dx[1], l.dx[2], l.dx[3]), nin, add, bx - pick4(i, 0u, l.start[0], l.start[1], l.start[2])); }
 LLMX_HELD_LIST(llmx_q8_0_half8_1h2_list, 2)
 LLMX_HELD_LIST(llmx_q8_0_half8_1h3_list, 3)

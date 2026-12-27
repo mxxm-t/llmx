@@ -50,6 +50,16 @@ The host core and kernels a GPU backend over a vendor runtime is built from ([RO
 - `host_ring.hpp`: `HostRing`, the pinned ring through which the device's stream moves plain host memory, with the threads that copy its slots; the engine copies past the streams are `copy_ring.hpp`'s.
 - `collective_core.hpp`: a tensor group's collective (`GpuCollective`, docs/ROCM.md, step 4), which `backend_core.hpp` includes after the class; `join` takes two to sixteen devices of one backend and kind, each once, led by the backend it is called on.
 - `copy_ring.hpp`: `CopyRing`, the copies between host memory and the device in one direction, on one copy engine or by a small kernel on a stream of its own, for `land` and the copies of slots back.
+- The ops' bodies, members `GpuBackend` declares, are a file a concern, which `backend_core.hpp` includes after the class and `submit_core.hpp`; the class keeps every declaration with its comment, its data members and nested types, and its one-line members.
+  Each body is defined `inline`, as it was in the class, and no file depends on another of these: they meet in the class alone.
+  - `repack_core.hpp`: the repack of weights at load.
+  - `product_core.hpp`: the matrix products, their row builds and prompt tiles, the routed products, and the activations' twins with the rules that keep and forget them.
+  - `row_ops_core.hpp`: the ops on rows of activations: embedding, norms, gates, mixes, delta steps, convolutions, a drafter's row ops and the model formats.
+  - `hyper_core.hpp`: the hyper-connection mix, its entries, the expansion, the coefficients and the collapse.
+  - `attention_core.hpp`: the KV writes and the dense, gated and sparse attention.
+  - `index_core.hpp`: the indexer's scores, the pooled rows and the top-k selections.
+  - `expert_core.hpp`: the GLU and routed calls, the router, the fused step and the device's expert cache.
+  - In the class stay the constructor and destructor, `step_up_kernel`, whose return type is deduced, the `constexpr` members, the memory and copy calls, the plan's rows, the scratch sizes, the launches, what is held for a later launch, and the reports.
 - `submit_core.hpp`: the bodies of the submission engine's members that `GpuBackend` declares, which `backend_core.hpp` includes after the class, after `collective_core.hpp`; the class keeps their declarations with their comments, its data members and nested types, and its one-line members.
   The bodies are the tickets and their waits (`submit`, `record`, `wait`, `done`, `sync`, `raise`), the busy and kernel times (`busy_ms`, `device_ms`, `host_times`, `kernel_times`), the work beside the stream (`begin_beside`, `submit_beside`, `wait_device`), kernel and pass arguments (`arg`, `pass_arg`), launch failures (`launch_check`, `remember`, `device_failed`, `raise_failed`), held operations and their flush (`hold`, `issue`, `flush`, `flush_quiet`, the host ring slots `open_slot`, `close_slot`, `ring_copy`, `settle_ring`, `settle_word`), the backend's own launches (`flush_own`, `ready_own`, `launch_own`), pacing (`pace`, `timed_event`, `sum_stream`) and runs (`run_end`, `run_at`, `launch_one`, `find_run`).
   Each is defined `inline`, as it was in the class, and the compiled host code of the ROCm and CUDA backends and the gpu-core test is the same function for function as with the bodies in the class.

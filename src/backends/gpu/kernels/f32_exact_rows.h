@@ -163,7 +163,7 @@ __device__ inline void exact_row(const unsigned char* W, const float* X, float* 
     const float s = exact_sum<D, B>(W, X, nin, o, d);
     if (threadIdx.x % kWave == 0) Y[o] = add ? Y[o] + s : s;
 }
-// A column call: up to three matrices of one input, blocks [start[m], start[m + 1]) of the grid's first dimension taking matrix m (backend_core.hpp, exact_columns).
+// A column call: up to three matrices of one input, blocks [start[m], start[m + 1]) of the grid's first dimension taking matrix m (product_core.hpp, exact_columns).
 struct ColsCall {
     const unsigned char* w[3];
     float* y[3];
@@ -364,7 +364,7 @@ template <class D> __device__ void routed_exact(const unsigned char* W, const fl
     }
 LLMX_EXACT(f32, ExactF32)
 // The staged rows build: F32 or BF16 rows 2048 wide on gfx906, where it was measured, the bits of exact_rows from a tile staged in shared memory (docs/src/backends-gpu.md).
-// The host takes it only at that width, on 16-byte aligned rows whose byte offsets fit 31 bits (backend_core.hpp, rows_launch); elsewhere the module lacks it and every call takes exact_rows.
+// The host takes it only at that width, on 16-byte aligned rows whose byte offsets fit 31 bits (product_core.hpp, rows_launch); elsewhere the module lacks it and every call takes exact_rows.
 #if defined(__gfx906__)
 // A buffer resource bounded to `bytes`, so loads past a call's last row or output read 0 and need no clamp.
 __device__ __forceinline__ buffer_rsrc staged_rsrc(const void* p, size_t bytes) { return buffer_resource(p, (int)(bytes > 0x7fffffffu ? 0x7fffffffu : bytes)); }

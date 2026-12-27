@@ -488,7 +488,7 @@ inline std::vector<std::array<size_t, 2>> flash_shapes(uint32_t type) {
     return out;
 }
 
-// The exact column build a call of `rows` takes on a wave of `wave` lanes (backend_core.hpp, exact_columns): the few-row build up to its block's rows, 8 on wave32 and 16 on wave64, then the many-row build.
+// The exact column build a call of `rows` takes on a wave of `wave` lanes (product_core.hpp, exact_columns): the few-row build up to its block's rows, 8 on wave32 and 16 on wave64, then the many-row build.
 inline std::string cols_build(size_t rows, size_t wave, const std::string& type) { return "llmx_matmul_cols_" + std::string(rows <= (wave == 32 ? 8u : 16u) ? "few_" : "many_") + type; }
 
 // Each given exact type's product over several rows must give each output the bits of its row alone through the one-row build, plain and added, at each side of a block's outputs and rows.
@@ -1773,9 +1773,9 @@ struct Bits {
     // F16 weights, which have no BF16 tile, have their F32 call's bits at bf16, and BF16 weights where the module has none keep exact rows by default and take the wide tile only under relaxed numerics.
     void bf16_class(Backend& g, bool bf16_tile, bool relaxed = false) {
         const size_t R = 70, cu = caps.compute_units, half = (5 * cu + 1) / 2;
-        // The twin columns take the wide build under one 16-output block a compute unit and, at two tiles, from 3 to 4 for one projection or 3 to 5 for a group (backend_core.hpp, brain_columns).
+        // The twin columns take the wide build under one 16-output block a compute unit and, at two tiles, from 3 to 4 for one projection or 3 to 5 for a group (product_core.hpp, brain_columns).
         const auto wide_at = [cu](size_t blocks, size_t rows, size_t parts) { return blocks < cu || (rows <= 16 && blocks >= 3 * cu && blocks < (parts > 1 ? 5 : 4) * cu); };
-        // The one-tile columns take their half-width build from over 3 up to 6 blocks a compute unit (backend_core.hpp, brain_columns).
+        // The one-tile columns take their half-width build from over 3 up to 6 blocks a compute unit (product_core.hpp, brain_columns).
         const auto one_tile = [cu](size_t blocks) { return std::string(blocks > 3 * cu && blocks <= 6 * cu ? "llmx_bf16_cols1_half" : "llmx_bf16_cols1"); };
         for (const bool bf16 : {true, false})
             for (size_t nin : {size_t(32), size_t(96), size_t(2560)})
@@ -1904,7 +1904,7 @@ struct Bits {
                 }
     }
 
-    // The half tile's dispatch edges (backend_core.hpp, product): one launch where nin is a multiple of 32, the call has two rows or more and the weights and inputs sit on 16 bytes, the exact rows otherwise with the bits of the same call at F32.
+    // The half tile's dispatch edges (product_core.hpp, product): one launch where nin is a multiple of 32, the call has two rows or more and the weights and inputs sit on 16 bytes, the exact rows otherwise with the bits of the same call at F32.
     // Offsets count floats, so 1, 2 and 4 are 4, 8 and 16 bytes; a tile call at an offset has the bits of the aligned call, and a call whose runs are all decode columns takes no tile.
     void tile_edges(Backend& g, bool bf16_tile, bool relaxed = false) {
         const size_t nout = 65, maxin = 64, maxrows = 64;

@@ -224,7 +224,7 @@ __device__ inline void hc_bar(unsigned* bar, unsigned target) {
     fence_acquire_device();
 }
 
-// The fused mix's pending join (backend_core.hpp, hyper_mix): the inject's block and gates, the row's streams to write, and the take's fields as HcEntry has them.
+// The fused mix's pending join (hyper_core.hpp, hyper_mix): the inject's block and gates, the row's streams to write, and the take's fields as HcEntry has them.
 struct HcJoin {
     HcMix m;
     const float* blk;
@@ -434,7 +434,7 @@ __device__ inline void hc_mix_fused(const HcMix& a, const HcJoin* jn) {
         atomicExch(a.bar + 1, 0u);
     }
 }
-// Up to C columns' mixes, each with the one-column launch's bits (backend_core.hpp, hyper_mix): every phase repeats per column on the weights it already loaded, and C = 1 keeps the one-row index math.
+// Up to C columns' mixes, each with the one-column launch's bits (hyper_core.hpp, hyper_mix): every phase repeats per column on the weights it already loaded, and C = 1 keeps the one-row index math.
 // The host launches it only where every block is resident at once (hipModuleOccupancyMaxActiveBlocksPerMultiprocessor), with ceil(low / 4) down blocks then a block an inject output of a column.
 template <unsigned C, typename KT = rq::Q8_0, typename QT = signed char>
 __device__ inline void hc_mix(const HcMix& a) {
@@ -1260,10 +1260,10 @@ __device__ __forceinline__ void hc_mix_q8c(const HcMix& a, const float* __restri
 #if GPU_WAVE == 64
 extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_hc_mix_q8(HcMix a LLMX_SEEN) { hc_mix_q8<false>(a, nullptr); }
 GPU_CODE_STOP(llmx_hc_mix_q8_stop)
-// The same column with the pending join in its stream blocks (backend_core.hpp, hyper_mix's joins).
+// The same column with the pending join in its stream blocks (hyper_core.hpp, hyper_mix's joins).
 extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_hc_join_q8(HcRows a LLMX_SEEN) { hc_mix_q8<true>(a.m, &a); }
 GPU_CODE_STOP(llmx_hc_join_q8_stop)
-// Two to gpu_shape::kHcQ8Rows such columns a launch, with or without their pending inject (backend_core.hpp, hyper_mix).
+// Two to gpu_shape::kHcQ8Rows such columns a launch, with or without their pending inject (hyper_core.hpp, hyper_mix).
 extern "C" __global__ void __launch_bounds__(kThreads, 3) llmx_hc_mix_q8c(HcRows a LLMX_SEEN) { hc_mix_q8c(a.m, a.blk, a.gin, a.xw); }
 GPU_CODE_STOP(llmx_hc_mix_q8c_stop)
 #endif
@@ -1480,7 +1480,7 @@ extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_hc_mix(HcMix a LL
 extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_hc_mix8(HcMix a LLMX_SEEN) { hc_mix<8>(a); }
 #endif
 
-// A generated row's hyper-connection sublayer entry as one launch (Backend::hyper_mix's rule), launched where every block is resident and the shape fits (backend_core.hpp, entry_fits) on a 64-lane wave.
+// A generated row's hyper-connection sublayer entry as one launch (Backend::hyper_mix's rule), launched where every block is resident and the shape fits (hyper_core.hpp, entry_fits) on a 64-lane wave.
 // Block b is K group b / (low / 32) and 32 down rows of it, sharing the group's 8-bit twin of y = x * norm_w; the inject, squares and HC down precede one grid barrier, then roots, low, gates, HC up and the mix.
 namespace {
 constexpr unsigned kEntGroup = 1280, kEntA = kEntGroup / kThreads, kEntPairs = kEntGroup / 64, kEntTile = 32, kEntRowsWave = kEntTile / 4, kEntJ = kEntRowsWave / 2;
@@ -1722,7 +1722,7 @@ __device__ inline void hc_entry(const HcEntry& a) {
     }
 }
 #endif
-// The rows of one launch share one LDS arena: before the barrier each row's twin, its scales and a tree's 256 values, after it each row's low twin, its scales, its up partials and its gates (backend_core.hpp, entry_rows).
+// The rows of one launch share one LDS arena: before the barrier each row's twin, its scales and a tree's 256 values, after it each row's low twin, its scales, its up partials and its gates (hyper_core.hpp, entry_rows).
 constexpr unsigned kEntArena = 7168, kEntArena1 = kEntMaxLow / 4 + kEntMaxLow / 32 + kEntChunkRows * (kEntMaxLow / 64) + kEntChunkRows, kEntRowHeld = kEntUpHeld;
 static_assert(kEntCols * (kEntGroup / 4 + kEntGroup / 32 + kThreads) <= kEntArena, "the arena holds every row's twin, scales and tree values");
 // a.cols rows the inject already ran on, each with llmx_hc_entry's bits: the weights load once, every row's twin is in LDS at once, and each tree, partial, gate and mix step runs once for all rows.

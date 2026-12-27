@@ -1824,6 +1824,40 @@ The loss is 49 us a step, 0.19 us for each of its 253 launches (calculated), so 
 A second run took the page apart (same setup; free reply, median of five): the packed main gave 484.4 and one page up 472.6, with an empty page added behind the module and no address changed 483.7, and with the 14 descriptors of the kernels it launches a page up, the module's size kept, 483.7.
 With both changed together it gave 484.1, in a run where the packed main gave 481.8 and one page up 472.5, so neither costs it, alone or together, and the cause is not known.
 
+### How many visits a kernel timing under 1% needs (2026-12-27, issue 2996, PR 3263)
+
+The driver's load address is not the cause of the scatter between loads of one module file: one MI50, main's `int16dot` and `f32` modules, 16 loads of each at a time, three times over in each of two processes, every load timed in 40 visits of 100 launches in random order.
+
+| kernel, launched in a warm row | us a launch | scatter of one visit (sd) | the load's own part (sd) | odd against even visits |
+|---|---|---|---|---|
+| `llmx_q8_0_rows16_2`, 1024 x 1024, 2 rows | 15.51, 15.51 | 1.39%, 1.35% | 0.14%, 0.12% | r 0.14, 0.14 |
+| `llmx_rms_norm_16_twin16`, 2048 wide, 1 row | 13.27, 13.30 | 1.46%, 2.25% | none seen | r -0.19, -0.07 |
+
+The scatter is the sd against the mean of the 16 loads of a turn, before the correction of rule 3, which adds 3% to it.
+Every load lay at a multiple of 2 MB from its link address (192 loads, read through the ROCr loader extension), so the low 21 address bits come from the link alone and loading a file again cannot change them.
+An earlier bench with launches spread over 24 loads gives, cold, a load part of 0.07% for rows of 4096 or more outputs, 0.28% for shorter rows and 0.68% for norms, beside 0.26%, 0.85% and 2.38% for one visit of 96 launches (calculated from its raw rounds).
+All its processes used one shuffle seed: with three loads a cell the same arm was the slowest in 64 to 67% of the row rounds of two processes, chance 33%, and also when the modules were loaded in reverse, so its fixed launch order passed for a difference between loads.
+
+The rule for a kernel timing:
+1. Another shuffle seed for each process, and every arm visited once in each turn, in random order.
+2. A visit is about 100 launches of one arm behind 20 that are not counted; its figure is taken against the mean of its turn.
+3. With A arms in a turn, multiply the sd of a visit by sqrt(A / (A - 1)), since the turn's mean holds the arm itself: with two arms that doubles the visits, with 16 it adds 7%.
+4. A difference counts from two standard errors on, the standard error being sd x sqrt(2 / visits), with the corrected sd of that very run.
+   Visits an arm = 2 x (3.28 x sd / difference)^2 then find a true difference of that size in 9 of 10 runs, and with 2 in place of 3.28 in only half of them:
+
+| true difference | sd 1.5%: 9 of 10 runs | half the runs | sd 2.25%: 9 of 10 runs | half the runs |
+|---|---|---|---|---|
+| 1% | 49 | 18 | 110 | 41 |
+| 0.5% | 194 | 72 | 437 | 162 |
+| 0.3% | 539 | 200 | 1212 | 450 |
+
+5. At two standard errors about 1 cell in 20 passes by chance, so about 6 of 126 do: a cell picked from a sweep is confirmed in a run of its own.
+6. One load an arm is enough: more loads of a file add nothing that more visits do not.
+7. The link address is another matter and more visits do not remove it: the fused MoE step at a feed-forward width of 256, 1 row, reads 49.1 to 51.0 us over 16 places of two of its kernels with their code unchanged (one MI50, medians of four processes).
+   A change that moves kernels is told from its places by the steps above (Telling a small model's loss from its kernels' places, above).
+
+Not covered: other cards, other kernels in a warm row, and why the link address costs what it does.
+
 ### Contention
 
 tools/ab_runner.py flags a pair when either arm's whole-run CPU exceeds the session median by 25%, never drops it, and advances on mean and median paired ratio at least 0.97 with baseline wins under the binomial 5% threshold.

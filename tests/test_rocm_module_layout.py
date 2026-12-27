@@ -18,8 +18,9 @@ TAKES_PC = {"gfx906": [(GETPC,)], "gfx942": [(GETPC,)], "gfx1030": [(0xBE801F00,
             "gfx1201": [(0xBE804700, 0xBE810F01), (0xBE804700, 0xBF88FFFE, 0xBE810F01)]}
 
 
-def program(b_code, second=b"b", added=b"", arch="gfx906"):
-    """A program's bytes: kernels a (256 bytes), `second`, one letter, and with `added` code also x, in one module of target `arch`, 1000 bytes of padding after them."""
+def program(b_code, second=b"b", added=b"", arch="gfx906", functions=()):
+    """A program's bytes: kernels a (256 bytes), `second`, one letter, and with `added` code also x, in one module of target `arch`, 1000 bytes of padding after them.
+    `functions`, each a name, an address and a size, stand in .symtab alone, as those that kernels call do."""
     kernels, text, places = [(b"a", struct.pack("<I", 0x7E000280) * 63 + struct.pack("<I", END)), (second, b_code)], b"", []
     if added:
         kernels.append((b"x", added))
@@ -27,16 +28,17 @@ def program(b_code, second=b"b", added=b"", arch="gfx906"):
         places.append(TEXT + len(text))
         text += code + bytes(-len(code) % 256)
     text += bytes(1000)
-    names = b"\0" + b"".join(k + b"\0" for k, _ in kernels) + b"".join(k + b".kd\0" for k, _ in kernels)
-    rodata = b"".join(bytes(16) + struct.pack("<q", at - RODATA - 64 * i) + bytes(40) for i, at in enumerate(places))
+    names = b"\0" + b"".join(k + b"\0" for k, _ in kernels) + b"".join(k + b".kd\0" for k, _ in kernels) + b"".join(f + b"\0" for f, _, _ in functions)
+    rodata = b"".join(bytes(16) + struct.pack("<q", at - RODATA - 64 * i) + bytes(40) for i, at in enumerate(places)) + bytes(1024)
     sym = lambda name, kind, index, value, size: struct.pack("<IBBHQQ", names.index(b"\0" + name + b"\0") + 1, 0x10 | kind, 0, index, value, size)
     syms = bytes(24) + b"".join(sym(k, 2, 4, at, len(code)) for (k, code), at in zip(kernels, places))
     syms += b"".join(sym(k + b".kd", 1, 3, RODATA + 64 * i, 64) for i, (k, _) in enumerate(kernels))
+    every = syms + b"".join(sym(f, 2, 4, at, size) for f, at, size in functions)
     rela = struct.pack("<QQq", RODATA, layout.R_AMDGPU_RELATIVE64, TEXT)
     dynamic = struct.pack("<QQQQ", 6, 0x200, 0, 0)
     titles = b"\0.dynsym\0.dynstr\0.rodata\0.text\0.rela\0.dynamic\0.symtab\0.strtab\0.shstrtab\0"
     parts = [(b".dynsym", 11, 2, 0x200, syms, 2), (b".dynstr", 3, 2, 0x300, names, 0), (b".rodata", 1, 2, RODATA, rodata, 0), (b".text", 1, 6, TEXT, text, 0),
-             (b".rela", 4, 2, 0x400, rela, 1), (b".dynamic", 6, 3, 0x500, dynamic, 2), (b".symtab", 2, 0, 0, syms, 8), (b".strtab", 3, 0, 0, names, 0), (b".shstrtab", 3, 0, 0, titles, 0)]
+             (b".rela", 4, 2, 0x400, rela, 1), (b".dynamic", 6, 3, 0x500, dynamic, 2), (b".symtab", 2, 0, 0, every, 8), (b".strtab", 3, 0, 0, names, 0), (b".shstrtab", 3, 0, 0, titles, 0)]
     body, heads = bytearray(64 + 2 * 56), [bytes(64)]
     for name, kind, flags, address, data, link in parts:
         body += bytes(-len(body) % 256)
@@ -130,13 +132,60 @@ class Layout(unittest.TestCase):
         same = self.run_tool("compare", self.path("plain"), self.path("out"))
         self.assertIn("0 kernels differ", same.stdout)
 
+    def test_place_stops_an_overwritten_kernel(self):
+        end = struct.pack("<I", END)
+        Path(self.path("three")).write_bytes(program(end * 128, added=end * 60))
+        for name, move, over, placed in (("whole", f"0:b@{TEXT:x}", "a", "b"), ("middle", f"0:x@{TEXT + 0x200:x}", "b", "x"), ("padding", f"0:x@{TEXT + 0x400:x}", "", "x")):
+            with self.subTest(name):
+                self.assertEqual(self.run_tool("place", self.path("three"), self.path("out"), move).returncode, 0)
+                before, after = self.module("three"), self.module("out")
+                self.assertEqual(after.code(placed)[1:], before.code(placed)[1:])
+                for k in "abx":
+                    first = struct.unpack_from("<I", after.code(k)[1])[0]
+                    self.assertEqual(first == 0xBFFF0000, k in over, k)
+                    if k not in over and k != placed:
+                        self.assertEqual(after.code(k), before.code(k))
+
+    def test_place_refuses_copies_over_each_other(self):
+        for moves in ((f"0:a@{TEXT + 0x200:x}", f"0:b@{TEXT + 0x200:x}"), (f"0:a@{TEXT + 0x200:x}", f"0:a@{TEXT + 0x300:x}")):
+            r = self.run_tool("place", self.path("plain"), self.path("out"), *moves)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("two copies", r.stderr)
+            self.assertFalse(Path(self.path("out")).exists())
+
+    def test_place_refuses_a_function_that_kernels_call(self):
+        end = struct.pack("<I", END)
+        Path(self.path("calls")).write_bytes(program(end * 64, added=end * 60, functions=((b"sum", TEXT + 0x480, 0x20), (b"x_stop", TEXT + 0x580, 8))))
+        for at, refused in ((0x300, False), (0x400, True), (0x500, False)):
+            with self.subTest(hex(at)):
+                r = self.run_tool("place", self.path("calls"), self.path("out"), f"0:x@{TEXT + at:x}")
+                self.assertEqual((r.returncode != 0, "over sum" in r.stderr, Path(self.path("out")).exists()), (refused, refused, not refused))
+                Path(self.path("out")).unlink(missing_ok=True)
+
+    def test_place_refuses_a_grafted_module(self):
+        self.assertEqual(self.run_tool("graft", self.path("plain"), self.path("donated"), self.path("plain"), "0").returncode, 0)
+        r = self.run_tool("place", self.path("donated"), self.path("out"), f"0:a@{TEXT + 0x200:x}")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("no symbol table of its own", r.stderr)
+        self.assertFalse(Path(self.path("out")).exists())
+
+    def test_place_refuses_a_placed_program(self):
+        self.assertEqual(self.run_tool("place", self.path("plain"), self.path("placed"), f"0:a@{TEXT + 0x200:x}").returncode, 0)
+        for move in (f"0:b@{TEXT + 0x200:x}", f"0:b@{TEXT + 0x300:x}"):
+            r = self.run_tool("place", self.path("placed"), self.path("out"), move)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("a does not enter its own code", r.stderr)
+            self.assertFalse(Path(self.path("out")).exists())
+        self.assertEqual(self.run_tool("shift", self.path("plain"), self.path("shifted"), "0=1").returncode, 0)
+        self.assertEqual(self.run_tool("place", self.path("shifted"), self.path("out"), f"0:a@{TEXT + 0x1200:x}").returncode, 0)
+
     def test_place_fits_the_last_bytes_of_the_code(self):
         Path(self.path("short")).write_bytes(program(struct.pack("<I", END) * 50))
         self.assertEqual(self.run_tool("place", self.path("short"), self.path("out"), f"0:b@{TEXT + 0x500:x}").returncode, 0)
         self.assertEqual(self.module("out").code("b")[0], TEXT + 0x500)
 
     def test_place_refuses(self):
-        for name, move, word in (("reads", f"0:b@{TEXT + 512:x}", "constants"), ("plain", "0:a@2010", "boundary"), ("plain", "0:a@9000", "outside")):
+        for name, move, word in (("reads", f"0:b@{TEXT + 512:x}", "constants"), ("plain", "0:a@2010", "boundary"), ("plain", "0:a@9000", "outside"), ("plain", f"0:a@{RODATA + 256:x}", "outside the module's code")):
             r = self.run_tool("place", self.path(name), self.path("out"), move)
             self.assertNotEqual(r.returncode, 0)
             self.assertIn(word, r.stderr)

@@ -34,6 +34,10 @@
 #endif
 #include <windows.h>
 #endif
+#if defined(__linux__)
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
 
 namespace backend {
 namespace {
@@ -383,6 +387,32 @@ struct FakeApi {
         current_device = index;
         return kSuccess;
     }
+    // Zeroes memory; Linux takes a large block's whole pages back and gives zero pages at their next use, so a buffer no check fills takes neither memory nor time.
+    static void clear(void* dst, size_t bytes) {
+#if defined(__linux__)
+        const uintptr_t page = (uintptr_t)sysconf(_SC_PAGESIZE), at = (uintptr_t)dst, from = (at + page - 1) / page * page, to = (at + bytes) / page * page;
+        if (bytes >= kPaged && madvise((void*)from, to - from, MADV_DONTNEED) == 0) {
+            std::memset(dst, 0, from - at);
+            std::memset((void*)to, 0, at + bytes - to);
+            return;
+        }
+#endif
+        std::memset(dst, 0, bytes);
+    }
+    // calloc's memory, without the pass over a large block that calloc makes once its size has been freed before.
+    static void* zeroed(size_t bytes) {
+#if defined(__linux__)
+        if (bytes >= kPaged) {
+            void* const p = std::malloc(bytes);
+            if (p) clear(p, bytes);
+            return p;
+        }
+#endif
+        return std::calloc(1, bytes);
+    }
+#if defined(__linux__)
+    static constexpr size_t kPaged = size_t(1) << 20;   // from where clear() gives pages back
+#endif
     static Error malloc(void** p, size_t bytes) {
         if (fake.refuse_malloc) return kRefused;
         // The large, shape-only stack in the pack selection check never runs a payload.
@@ -393,7 +423,7 @@ struct FakeApi {
             if (fake.used + bytes > size_t(1) << 30) return kOutOfMemory;
         }
         *p = packed_place(bytes);
-        if (!*p) *p = unread ? std::malloc(bytes ? bytes : 1) : std::calloc(1, bytes ? bytes : 1);
+        if (!*p) *p = unread ? std::malloc(bytes ? bytes : 1) : zeroed(bytes ? bytes : 1);
         add_range(*p, bytes);
         fake.device_bytes += device_units(bytes ? bytes : 1);
         if (fake.counts) {
@@ -429,7 +459,7 @@ struct FakeApi {
             ++fake.pinned_calls;
             return kSuccess;
         }
-        *p = std::calloc(1, bytes ? bytes : 1);
+        *p = zeroed(bytes ? bytes : 1);
         if (coherent && bytes == sizeof(uint64_t)) std::memset(*p, 1, bytes);
         add_range(*p, bytes);
         {
@@ -582,10 +612,10 @@ struct FakeApi {
     static Error zero_async(void* dst, size_t bytes, Stream s) {
         if (unread) return kSuccess;
         if (fake.deferred) {
-            enqueue(s, [=] { std::memset(dst, 0, bytes); return true; });
+            enqueue(s, [=] { clear(dst, bytes); return true; });
             return kSuccess;
         }
-        std::memset(dst, 0, bytes);
+        clear(dst, bytes);
         return kSuccess;
     }
     static Error stream_create(Stream* s) {

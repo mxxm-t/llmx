@@ -39,6 +39,7 @@ struct VulkanSumTest {
     // A stand-in called before each queue call of every collective, null for none.
     static void probe(VkResult (*p)(const VulkanBackend&, bool receivers)) { VulkanCollective::queue_probe_ = p; }
     static size_t host_signals() { return VulkanCollective::host_signals_.load(); }
+    static VkSemaphore receive_timeline(Collective& c, size_t t) { return static_cast<VulkanCollective&>(c).rtimeline_.at(t); }
     static Ticket last(VulkanBackend& b) { return b.tickets_.last(); }
     static uint64_t closed(Collective& c) { return static_cast<VulkanCollective&>(c).received_; }
     static constexpr uint32_t kFirstChunk = VulkanBackend::kFirstChunk;
@@ -1004,14 +1005,32 @@ bool given_out(backend::VulkanBackend& d) {
     return false;
 }
 
+// `first` and up to three more devices like it.
+// A check that holds a queue at a gate opens its own: from then on Mesa submits that queue's work from another thread, so a later close's receivers may reach the kernel before their senders (docs/src/backends-vulkan.md).
+std::vector<std::unique_ptr<backend::VulkanBackend>> open_alike(std::unique_ptr<backend::VulkanBackend> first) {
+    std::vector<std::unique_ptr<backend::VulkanBackend>> devices;
+    devices.push_back(std::move(first));
+    for (int i = 1; i < 4; ++i) {
+        try {
+            auto next = std::make_unique<backend::VulkanBackend>(i);
+            if (!backend::VulkanSumTest::alike(*devices[0], *next)) continue;   // such as a processor's own graphics beside the cards
+            devices.push_back(std::move(next));
+        } catch (const std::exception&) {
+            break;
+        }
+    }
+    return devices;
+}
+
 // A close of two tagged groups sharing a member makes its three members' queue calls side by side.
 // A close failing on one member leaves the others' queued submissions made, and gives up receivers only where none reached the queue.
-size_t check_submit_faults(const std::vector<std::unique_ptr<backend::VulkanBackend>>& devices) {
+size_t check_submit_faults(size_t found) {
     constexpr size_t limit = 3072, rows = 4096;
-    if (devices.size() < 3) {
+    if (found < 3) {
         std::cout << "vulkan-sum: skip a close's queue calls of two tagged groups sharing a member, fewer than three devices\n";
         return 0;
     }
+    const auto devices = open_alike(std::make_unique<backend::VulkanBackend>(0));
     backend::VulkanBackend *d0 = devices[0].get(), *d1 = devices[1].get(), *d2 = devices[2].get();
     using T = backend::VulkanSumTest;
     std::string missed;
@@ -1065,6 +1084,64 @@ size_t check_submit_faults(const std::vector<std::unique_ptr<backend::VulkanBack
     }
     require(missed.empty(), missed.c_str());
     return checks;
+}
+
+// Host signals of the watched receive timeline, and those that came before the batch below theirs had signalled.
+VkSemaphore watched = VK_NULL_HANDLE;
+PFN_vkSignalSemaphore real_signal;
+PFN_vkGetSemaphoreCounterValue real_counter;
+std::atomic<size_t> signals_seen{0}, signals_early{0};
+VkResult VKAPI_PTR watch_signal(VkDevice d, const VkSemaphoreSignalInfo* si) {
+    uint64_t at = 0;
+    if (si->semaphore == watched) {
+        ++signals_seen;
+        if (real_counter(d, watched, &at) != VK_SUCCESS || at + 1 < si->value) ++signals_early;
+    }
+    return real_signal(d, si);
+}
+
+// A close that fails at a member's receive queue while the batch before it still runs there signals that member's timeline only after that batch has.
+size_t check_pending_give_up(size_t found) {
+    constexpr size_t limit = 3072, rows = 4096;
+    std::vector<std::unique_ptr<backend::VulkanBackend>> devices;
+    if (found >= 2) devices = open_alike(std::make_unique<backend::VulkanBackend>(0));
+    if (devices.size() < 2 || devices[0]->device()->exchange_host) {
+        std::cout << "vulkan-sum: skip a batch given up behind a pending one, no two devices with receive queues of their own\n";
+        return 0;
+    }
+    using T = backend::VulkanSumTest;
+    backend::VulkanBackend *d0 = devices[0].get(), *d1 = devices[1].get();
+    auto c = d0->join({d0, d1}, rows, 1);
+    require(c != nullptr, "no Vulkan collective over devices that share memory");
+    if (!T::tag(*c, limit)) {
+        std::cout << "vulkan-sum: skip a batch given up behind a pending one, a member lacking a receive queue, a clock or uncached memory\n";
+        return 0;
+    }
+    // Member 1's first batch waits at a gate, so member 0's receivers of it spin to their bound.
+    const VkSemaphore gate = T::gate(*d1);
+    c->sum_in_place(766, 1);
+    T::close(*d0);
+    c->sum_in_place(766, 1);
+    const backend::Fn saved = d0->device()->fn;
+    real_signal = saved.vkSignalSemaphore;
+    real_counter = saved.vkGetSemaphoreCounterValue;
+    watched = T::receive_timeline(*c, 0);
+    signals_seen = signals_early = 0;
+    d0->device()->fn.vkSignalSemaphore = watch_signal;
+    probe_fails = d0;
+    probe_receivers = true;
+    T::probe(fail_one);
+    T::close(*d0);
+    T::probe(nullptr);
+    d0->device()->fn = saved;
+    T::open_gate(*d1, gate);
+    const bool told = given_out(*d0);
+    c.reset();
+    T::destroy(*d1, gate);
+    require(signals_seen == 1, "a close failing at member 0's receive queue did not signal its timeline from the host once");
+    require(!signals_early, "a batch given up signalled its receive timeline while the batch before it was pending");
+    require(told, "a close failing behind a pending batch lost its failure");
+    return 3;
 }
 
 const backend::VulkanBackend* probe_frees = nullptr;   // the member whose receivers' call the gap probe stands before
@@ -1334,17 +1411,7 @@ int main() {
         std::cout << "vulkan-sum: " << flagged << " flagged sums of 2 to " << backend::kMaxTensorWidth << " members over 20 epochs, " << faults << " fault checks\n";
         const size_t tagged = check_tagged(*owner), tagged_faults = check_tagged_faults(*owner);
         std::cout << "vulkan-sum: " << tagged << " tagged sums of 2 to " << backend::kMaxTensorWidth << " members over 20 epochs, " << tagged_faults << " fault checks\n";
-        std::vector<std::unique_ptr<backend::VulkanBackend>> devices;
-        devices.push_back(std::move(owner));
-        for (int i = 1; i < 4; ++i) {
-            try {
-                auto next = std::make_unique<backend::VulkanBackend>(i);
-                if (!backend::VulkanSumTest::alike(*devices[0], *next)) continue;   // such as a processor's own graphics beside the cards
-                devices.push_back(std::move(next));
-            } catch (const std::exception&) {
-                break;
-            }
-        }
+        const auto devices = open_alike(std::move(owner));
         const size_t routed = check_route(devices);
         std::cout << "vulkan-sum: " << routed << " collective checks over " << devices.size() << " devices\n";
         check_tagged_barriers(devices);
@@ -1358,8 +1425,10 @@ int main() {
         std::cout << "vulkan-sum: " << freed << " checks of memory given back between a tagged batch's submissions\n";
         const size_t chunked = check_first_chunk(devices);
         std::cout << "vulkan-sum: " << chunked << " checks of a tagged sum at the end of an idle device's first chunk\n";
-        const size_t submit = check_submit_faults(devices);
+        const size_t submit = check_submit_faults(devices.size());
         std::cout << "vulkan-sum: " << submit << " checks of a close's queue calls side by side and failing on one member\n";
+        const size_t behind = check_pending_give_up(devices.size());
+        std::cout << "vulkan-sum: " << behind << " checks of a batch given up behind a pending one\n";
         const size_t refusals = check_tag_refusal(devices);
         std::cout << "vulkan-sum: " << refusals << " checks of the note a refused tagged route leaves\n";
         return 0;

@@ -495,6 +495,8 @@ def planted():
         return run(5, reply="abc\ncard time: rocm:%d reply: %.1f ms, busy %.1f: filling 0.0, the rest at least %.1f with the copies of %d experts; elsewhere 1.5%s" % (device, ms, ms / 2, ms / 3, ms, extra))
     def waited(what):
         return run(5, reply="abc\ncard time: prompt: the host waited 0.3 ms for %s" % what)
+    def shared(before, said):
+        return run(5, reply="abc\n" + common.strip_share_notes(before + "rocm: rocm:0 is " + said + "\n"))
     def sliced(how):
         return run(5, reply="abc\nserver: prompt slices on a split are the cut without prices" + how)
     same, asked = equal("base"), works(r"server\.threads=1$")
@@ -518,6 +520,10 @@ def planted():
         ("another word beside a device's times", same, card(20.5), card(20.5, extra=" idle"), "WRONG"),
         ("a wait for lookup rows in one run alone", same, run(5), waited("lookup rows"), None),
         ("another wait in one run alone", same, run(5), waited("sums"), "WRONG"),
+        ("a neighbour's end noted in one run alone", same, run(5), shared("", "no longer shared: grid barriers wait without a deadline"), None),
+        ("a neighbour's end noted behind unfinished progress", same, run(5), shared("Loading tensor data: 45%", "no longer shared: grid barriers wait without a deadline"), None),
+        ("a neighbour noted behind unfinished progress", same, run(5), shared("Loading tensor data: 45%", "shared with another process: grid barriers end at a 60 s deadline"), None),
+        ("another note behind unfinished progress", same, run(5), shared("Loading tensor data: 45%", "no longer there"), "WRONG"),
         ("a split's slices priced in one run alone", same, sliced(""), sliced("\nserver: prompt slices on a split are priced by every stage's line"), None),
         ("another word on a split's slices in one run alone", same, sliced(""), sliced("\nserver: prompt slices on a split are capped"), "WRONG"),
     ]

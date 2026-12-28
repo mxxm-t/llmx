@@ -328,8 +328,7 @@ int unit_checks(int index) {
     return failures;
 }
 
-// A row's MXFP4 decoder can use integer dots without ever creating a tile copy.
-// Fitting must reserve that copy only when the device's tile path can reach it.
+// The integer tile reads every weight type from the file's bytes, so a device that prefers it reserves no more scratch than one that does not.
 int scratch_copy_checks() {
     auto owner = std::make_unique<backend::VulkanBackend>(0);
     auto& b = *owner;
@@ -343,12 +342,12 @@ int scratch_copy_checks() {
             backend::PassWidths w;
             w.rows = 1 + free / (size_t(1) << 30);
             w.product_in = w.product_out = 4096;
-            const size_t copied = b.scratch_bytes(w);
+            const size_t integer = b.scratch_bytes(w);
             dev->profile.prefer_integer_dot = false;
-            const size_t direct = b.scratch_bytes(w);
-            const bool ok = direct + backend::kMxCopyBytes == copied;
+            const size_t other = b.scratch_bytes(w);
+            const bool ok = integer == other;
             std::cout << "scratch free=" << free << " row_dot=" << row_dot
-                      << " copy=" << copied << " no_copy=" << direct << (ok ? " PASS\n" : " FAIL\n");
+                      << " integer_tile=" << integer << " other=" << other << (ok ? " PASS\n" : " FAIL\n");
             if (!ok) ++failures;
         }
     }

@@ -159,7 +159,7 @@ void split_range(backend::Backend& b) {
         bool tile = false, reduce = false;
         for (const auto& item : b.kernel_times().kernels) {
             dispatched.insert(item.first);
-            tile |= item.first == "matmul_tile_q8mx_small" || item.first == "matmul_tile_q8mx";
+            tile |= item.first == "matmul_tile_mxfp4_dot_small" || item.first == "matmul_tile_mxfp4_dot";
             reduce |= item.first == "matmul_reduce_mxfp4";
         }
         const bool integer = record_dispatches(b);
@@ -395,9 +395,9 @@ void every_code(backend::Backend& b) {
     const backend::RowRun run{cols, 1024};
     b.matmul({type, input(wb)}, input(xb), {yb.get(), 0}, width, rows, cols, {&run, 1}, policy);
     b.read(*yb, 0, y.data(), y.size() * 4);
-    bool copied = false;
-    for (const auto& item : b.kernel_times().kernels) copied |= item.first == "copy_mxfp4";
-    require(copied == (policy == backend::Dtype::f16 && backend::vulkan_device_profile(b).prefer_integer_dot), "the MXFP4 codes missed the weight copy");
+    bool tile = false;
+    for (const auto& item : b.kernel_times().kernels) tile |= item.first.rfind("matmul_tile_mxfp4_dot", 0) == 0;
+    require(tile == (policy == backend::Dtype::f16 && backend::vulkan_device_profile(b).prefer_integer_dot), "the MXFP4 codes missed the integer tile");
     static const float values[8] = {0, .5f, 1, 1.5f, 2, 3, 4, 6};
     for (size_t c = 0; c < cols; ++c)
         for (size_t row = 0; row < rows; ++row) {
@@ -407,6 +407,25 @@ void every_code(backend::Backend& b) {
         }
     checked += y.size(); record_dispatches(b); ++cases;
 }
+}
+// The integer tile takes a call's MXFP4 matrices up to 256 MiB at 36 bytes a block (docs/src/backends-vulkan.md); one row more takes the f32 tile.
+void tile_bound(backend::Backend& b) {
+    if (!backend::vulkan_device_profile(b).prefer_integer_dot) return;
+    constexpr size_t width = 4096, cols = 65, most = (size_t(256) << 20) / (width / 32 * 36);
+    std::vector<uint8_t> w((most + 1) * (width / 32) * 17, 0x22);
+    for (size_t i = 0; i < w.size(); i += 17) w[i] = 127;
+    std::vector<float> x(cols * width, 1.0f);
+    auto wb = b.adopt(w.data(), w.size()), xb = b.adopt(x.data(), x.size() * 4), yb = b.alloc((most + 1) * cols * 4);
+    const backend::RowRun run{cols, cols};
+    for (size_t rows : {most, most + 1}) {
+        record_dispatches(b);
+        b.matmul({type, input(wb)}, input(xb), {yb.get(), 0}, width, rows, cols, {&run, 1}, policy);
+        std::vector<float> y(rows * cols);
+        b.read(*yb, 0, y.data(), y.size() * 4);
+        require(record_dispatches(b) == (rows == most), "the MXFP4 integer tile's bound moved");
+        for (float value : y) require(std::fabs(value - 4096) < .05f, "an MXFP4 matrix at the tile's bound differs from its fields");
+        checked += y.size(); ++cases;
+    }
 }
 int main() {
     try {
@@ -453,6 +472,9 @@ int main() {
         for (const std::string tile : {"matmul_tile_mxfp4", "matmul_tile_mxfp4_bf16"})
             require((lone_tiles.count(tile) || lone_tiles.count(tile + "_small")) && lone_tiles.count(tile + "_tall"), "the lone codes missed a low or a tall MXFP4 tile");
         require(lone_tiles.count("matmul_tile_mxfp4_narrow") && lone_tiles.count("matmul_tile_mxfp4_narrow_bf16"), "the lone codes missed the narrow MXFP4 tile");
+        require(!backend::vulkan_device_profile(*b).prefer_integer_dot || std::any_of(lone_tiles.begin(), lone_tiles.end(), [](const auto& tile) { return tile.rfind("matmul_tile_mxfp4_dot", 0) == 0; }), "the lone codes missed the integer MXFP4 tile");
+        policy = backend::Dtype::f16;
+        tile_bound(*b);
         require(dispatched.count("embed_mxfp4") != 0, "MXFP4 embedding was not dispatched");
         require(dispatched.count("matmul_reduce_mxfp4") != 0, "MXFP4 wide partial reduction was not dispatched");
         const auto& profile = backend::vulkan_device_profile(*b);
@@ -460,8 +482,7 @@ int main() {
         require((dispatched.count(row + "_1col") || dispatched.count(row + "_1col_2row")) && dispatched.count(row) && dispatched.count(row + "_grouped"), "MXFP4 row variants were not dispatched");
         require(dispatched.count("matmul_row_mxfp4_float_x_1col") != 0, "MXFP4 F32 row was not dispatched");
         if (profile.prefer_integer_dot) {
-            require(dispatched.count("copy_mxfp4") != 0, "MXFP4 weight copy was not dispatched");
-            require(dispatched.count("matmul_tile_q8mx_small") || dispatched.count("matmul_tile_q8mx"), "MXFP4 integer tile was not dispatched");
+            require(dispatched.count("matmul_tile_mxfp4_dot_small") || dispatched.count("matmul_tile_mxfp4_dot"), "MXFP4 integer tile was not dispatched");
         }
         for (const auto& name : dispatched) std::cout << "dispatched: " << name << '\n';
         std::cout << "MXFP4 policy paths: " << cases << " cases, " << checked << " outputs passed\n";

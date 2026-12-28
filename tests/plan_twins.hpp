@@ -560,7 +560,8 @@ inline backend::KVType cache_side(int type) { return type == int(quant::GGML_TYP
 // Eight query heads over two kv heads of `dim` values, 300 prompt rows after 200 tokens of an f16 cache, or of an untyped 128-wide call the rows whose blocks of 16 are c.cols a compute unit.
 // A call that names its cache sides, Vulkan's rows, runs at --dtype int8 exactly where it wants kInt8, and one that wants kFills with 32 query heads over 8 kv heads, whose paired workgroups fill every device.
 inline Floats attention(Backend& g, const Call& c, size_t compute_units, const backend::DeviceProfile& profile) {
-    const size_t hist = 200, dim = c.nin, rows = c.types[0] == gpu_plan::kAnyType && dim == 128 ? 16 * std::max<size_t>(1, c.cols * compute_units / 8) : 300;
+    // The rows stop at 32768, whose tables fit one slot of the argument ring, as those of 51200 on 128 compute units do not.
+    const size_t hist = 200, dim = c.nin, rows = c.types[0] == gpu_plan::kAnyType && dim == 128 ? std::min<size_t>(32768, 16 * std::max<size_t>(1, c.cols * compute_units / 8)) : 300;
     const bool typed = c.types[0] != gpu_plan::kAnyType, fills = c.flags & gpu_plan::kFills;
     const int heads = fills ? 32 : 8, kv = heads / 4;
     // Parts of 16 or 32 rows for a call whose rows or outputs give fewer than two small blocks to one of twice the rows (kAttentionRows), each of a prompt long enough for the tile.
@@ -1132,7 +1133,8 @@ inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
             return sparse_vec(g, std::max<size_t>(1, (rows * compute_units + 30) / 60), nin, (c.flags & gpu_plan::kFills) != 0, h.profile);
         case Op::index_scores: return scores(g, nin, (c.flags & gpu_plan::kFp4Keys) != 0, (c.flags & gpu_plan::kFills) != 0, rows, nout);
         // A call's columns are one int8 product's input rows at its width and outputs, whose outputs pick the 16-column build or its four-row form (kFourRowOutputs), so both chunked kernels run over the row's calls.
-        case Op::dense_columns: return product(g, t, nin, nout, c.cols, 1, Dtype::int8, false);
+        // Past two chunks the outputs grow to the four-row build's waves a compute unit (rows_a_cluster), so a device of any width launches that build too.
+        case Op::dense_columns: return product(g, t, nin, c.cols > 32 ? std::max<size_t>(nout, 4 * h.profile.row_four_waves_per_cu * compute_units) : nout, c.cols, 1, Dtype::int8, false);
         // Past one row, a group of exact projections at f32 that the column rows take in one launch.
         case Op::dense_group: {
             const size_t count = std::max<size_t>(2, c.cols);

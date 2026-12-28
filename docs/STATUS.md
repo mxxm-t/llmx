@@ -331,6 +331,17 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** the suite on a device, the landing gates. A server's automatic KV budget follows the free memory to the byte and still waits.
 - **Gotchas:** experts on the host keep the wait. PR 2560, still open, would drop the wait on ROCm under Windows, whose reading never shows another process's memory, so there this change would save nothing more; Linux ROCm, CUDA and Vulkan get it from here.
 
+### `backend-cuda` on cards before sm_80 and on wide ones (branch fix/cuda-test-cards)
+
+- **Goal:** the whole test passes on every card family; before this it had been run whole on an RTX 3090, 4090 and 5090 alone.
+- **Done, tests only:** the BF16 tiles' checks expect the tiles from sm_80 on, where the module has them (`GPU_FLOAT_MMA`). The dense column row's 48-column call grows its outputs until the four-row build is due, and the attention twin call stops at 32768 rows.
+- **Measured before the change (28 Dec 2026, PR 3544's program):** an RTX 2080 Ti had 4590 FAIL lines, all of BF16 calls that want kernels its module does not have. Its values are right: value 0 of the 32, 96 and 2560 wide calls is the double sum over the inputs as they are, and the check wanted the sum over inputs rounded to BF16.
+  An RTX 4090 had two: `llmx_q8_0_half8_16y_r4` never launched, and the attention call of 51200 rows threw `a ring take wider than a slot`, which ended the plan twins before their last rows.
+- **Measured with the change (28 Dec 2026, whole program on PR 3544's head, rented cards):** no FAIL line on an RTX 2080 Ti (4590 before), an RTX 4090 (2 before) and an RTX 5090 (2 before). `llmx_q8_0_half8_16y_r4` launches on all three and the plan twins run to their last row.
+  The attention rows 1 to 8 are not live on these cards, so the 32768-row call shows there that nothing throws and that both arms give the same bits, not that those rows' kernels ran.
+- **Left:** nothing but the landing.
+- **Gotchas:** `--ubatch` has no upper bound, so a pass of about 50000 rows on ROCm or CUDA would meet the same throw (read, not run).
+
 ### The held checks of `arch-deepseek4` count the scheduler's decisions (issue 2272)
 
 - **Goal:** the four checks of the replies' share beside a held prompt go red for a fault of the scheduler alone, and not on a machine with too few free processors.

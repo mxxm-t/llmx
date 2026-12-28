@@ -796,7 +796,7 @@ On a terminal, `generate` streams the reply on stdout and follows it with prompt
 Loading and generation progress go to stderr.
 
 One live row follows metadata, placement, weight transfer and preparation in the order they run.
-A message a device or the loader writes while the row is shown, such as `device 0: 80 of 230 marked matrices repacked in place`, takes a row of its own above it.
+A message a device or the loader writes while the row is shown, such as `rocm:0: 80 of 230 marked matrices repacked in place`, takes a row of its own above it.
 The transfer shows the percentage, bytes read and total size up to five times per second.
 Longer reads also show the average rate and estimated time remaining when space permits.
 A successful load leaves a summary of the weight payload and transfer time.

@@ -300,9 +300,9 @@ def norm(text):
         # The disk cache's start line gives its age limit in seconds, a setting and not a time.
         if not line.startswith("server: disk cache of"):
             line = re.sub(r"\b\d+(\.\d+)? ?(s|ms|us)\b", "T", line)
-        # A device's times in ms carry no unit of their own, and how many experts the rest covers follows them.
+        # A device's times in ms carry no unit of their own, and how many experts the rest covers follows them; the number in its name stays.
         if line.startswith("card time: "):
-            line = re.sub(r"(?<!device )-?\b\d+(\.\d+)?|T", "N", line)
+            line = re.sub(r"(?<!:)-?\b\d+(\.\d+)?|T", "N", line)
         line = re.sub(r"\b\d+ MiB free, keeping", "N free, keeping", line)
         line = re.sub(r"127\.0\.0\.1:\d+|server-\d+-\d+", "ADDR", line)
         out.append(line.replace("sampling threads beside", "sampling thread beside"))
@@ -487,7 +487,7 @@ def planted():
                  "reply " + reply, "server.threads=%d" % t, "passes.sampling_threads=%d" % s]
         return 0, "\n".join(lines), line, seen or {cpus}
     def card(ms, device=0, extra=""):
-        return run(5, reply="abc\ncard time: device %d reply: %.1f ms, busy %.1f: filling 0.0, the rest at least %.1f with the copies of %d experts; elsewhere 1.5%s" % (device, ms, ms / 2, ms / 3, ms, extra))
+        return run(5, reply="abc\ncard time: rocm:%d reply: %.1f ms, busy %.1f: filling 0.0, the rest at least %.1f with the copies of %d experts; elsewhere 1.5%s" % (device, ms, ms / 2, ms / 3, ms, extra))
     def waited(what):
         return run(5, reply="abc\ncard time: prompt: the host waited 0.3 ms for %s" % what)
     def sliced(how):

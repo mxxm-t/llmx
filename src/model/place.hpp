@@ -598,7 +598,7 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
         // A device that takes no partial cache by default (Backend::partial_expert_caches) leaves a fit that is not whole to the plan without slots.
         for (size_t d = 0; cached && d < backends.size(); ++d)
             if (!backends[d]->partial_expert_caches() && !whole_caches(*cached, weights, slots)) {
-                why = (d < request.names.size() ? request.names[d] : "device " + std::to_string(d)) + " takes whole expert caches only (issue 2129)";
+                why = device_name(request.names, d) + " takes whole expert caches only (issue 2129)";
                 refused = std::make_exception_ptr(std::runtime_error(why));
                 cached.reset();
             }
@@ -1480,6 +1480,7 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
     placed.options = options;
     placed.commit_note = std::move(commit.note);
     placed.commit_devices = commit.devices;
+    for (const DtypePlan::Device& d : dtype.devices) placed.placement.names.push_back(d.name);
     placed.dtype = std::move(dtype);
     return placed;
 }

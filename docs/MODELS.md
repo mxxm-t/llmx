@@ -118,7 +118,7 @@ ROCm runs the `TQ` types at exact F32 for every `--dtype`.
 | What you see | What it means | What to do |
 |---|---|---|
 | `error: inference: unsupported metadata general.architecture` | The file's family is not one in the table above. | Check `general.architecture` with `llmx info`; pick a supported model. |
-| `inference: PART needs tensor NAME of type TYPE, which the backend of device N does not support` | That GPU backend cannot run one of the file's weight types. | Take another type of the same model, or another device (Weight types, above). |
+| `inference: PART needs tensor NAME of type TYPE, which the backend of DEVICE does not support` | That GPU backend cannot run one of the file's weight types. | Take another type of the same model, or another device (Weight types, above). |
 | `GGUF: tensor NAME has unsupported tensor type N` | The file holds a weight type llmx does not read at all. | Take another file of the model. |
 | `error: pull: no GGUF file matches quant Q2_K` | The repository has no file of that type. | Look at the repository's file list and name a type it has. |
 | `placement: the model does not fit the devices' free memory even without its KV, ...` | The weights alone are larger than the devices' memory. | A smaller type, more GPUs, or `--cpu-moe` ([Serving](SERVING.md#common-problems)). |

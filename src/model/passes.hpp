@@ -2583,7 +2583,7 @@ inline void Model::open_room(ExecContext& ctx, const Pass& p, size_t d) {
             for (size_t o = 0; o < caches_.size(); ++o)
                 if (caches_[o].slots.tier && caches_[o].slots.tier_layer == bar->layer)
                     why = ": layer " + std::to_string(o) + (bar->open ? " is open for a prompt's steps" : " would keep fewer than a pass's step pulls");
-        throw std::runtime_error("inference: device " + std::to_string(d) + " cannot lend the " + std::to_string(at.slots) + " expert slots a prompt's rows take" + why);
+        throw std::runtime_error("inference: " + device_name(d) + " cannot lend the " + std::to_string(at.slots) + " expert slots a prompt's rows take" + why);
     }
     for (const RowLayout::Piece& q : at.pieces) {
         sc.pieces.push_back({q.base, std::min(q.rows, p.rows - q.base), sc.at});

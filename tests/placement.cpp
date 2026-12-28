@@ -2423,6 +2423,8 @@ void repack_never_shrinks_pass_or_cache() {
     };
     int still_reads = 0, back_reads = 0, later_reads = 0;
     const infer::PlannedModel still = experts_on_host(0, 0, still_reads), back = experts_on_host(room / 2, 0, back_reads), later = experts_on_host(room / 2, room / 8 * 5, later_reads);
+    require(still.placement.names == std::vector<std::string>{"cpu", "device 0", "device 1"} && infer::device_name(still.placement.names, 1) == "device 0" && infer::device_name({}, 1) == "device 1",
+            "a placement with the experts' CPU before its devices does not give each device the name it was asked for under");
     require(still.options.copies && !still.options.repack_budgets.empty(), "two devices with headroom for some copies beside experts on the host were given none, or room for all");
     require(still_reads >= infer::kSettleQuiet && back_reads > infer::kSettleQuiet && back.options.repack_budgets == still.options.repack_budgets,
             "the copies beside experts on the host were sized by the memory free before an ended process's came back");

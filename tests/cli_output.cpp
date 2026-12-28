@@ -440,13 +440,13 @@ bool load_notes() {
     {
         cli::TransferLine line(out, 80);
         line.stage("Allocating model");
-        core::note("device %d: %d of %d marked matrices repacked in place", 0, 80, 230);
+        core::note("%s: %d of %d marked matrices repacked in place", "rocm:0", 80, 230);
         core::note_detail("rocm: tensor group of devices 0, 1 timed its sums in place");
         core::verbose_notes(true);
         core::note_detail("rocm: tensor group of devices 0, 1 timed its sums in place");
         core::verbose_notes(false);
         const std::vector<std::string> rows = terminal_rows(out.str());
-        if (rows != std::vector<std::string>{"device 0: 80 of 230 marked matrices repacked in place", "rocm: tensor group of devices 0, 1 timed its sums in place", "  Allocating model"})
+        if (rows != std::vector<std::string>{"rocm:0: 80 of 230 marked matrices repacked in place", "rocm: tensor group of devices 0, 1 timed its sums in place", "  Allocating model"})
             return false;
     }
     return true;

@@ -72,13 +72,12 @@ inline void require_expert_cache(backend::Backend& device) {
 // nullopt where the request itself asks for none: a size or 0 named, a stream, or no experts on a CPU beside the devices.
 inline std::optional<std::string> default_slots_refusal(const ModelWeights& weights, const std::vector<backend::BackendPtr>& backends, const PlacementRequest& request) {
     if (!request.expert_auto || request.expert_cache || request.stream_from || !adds_host_for_experts(backends, request)) return std::nullopt;
-    const auto named = [&](size_t d) { return d < request.names.size() ? request.names[d] : "device " + std::to_string(d); };
     for (size_t d = 0; d < backends.size(); ++d) {
         if (!backends[d]->caches_experts()) {
             const std::string late = backends[d]->cache_undecided();
-            return named(d) + (late.empty() ? " caches no experts" : ": " + late);
+            return device_name(request.names, d) + (late.empty() ? " caches no experts" : ": " + late);
         }
-        if (backends[d]->memory_is_host()) return named(d) + " shares the host's memory";
+        if (backends[d]->memory_is_host()) return device_name(request.names, d) + " shares the host's memory";
     }
     const ModelPlan plan = plan_model(weights, request.drafter);
     bool any = false;
@@ -93,7 +92,7 @@ inline std::optional<std::string> default_slots_refusal(const ModelWeights& weig
             if (role.stream == Stream::none || !role.tensor) continue;
             const TensorView& t = weights.tensors[*role.tensor];
             for (size_t d = 0; d < backends.size(); ++d)
-                if (!backends[d]->supports_type(t.type)) return named(d) + " has no kernel for " + quant::storage_type(t.type)->name + " (" + t.name + ")";
+                if (!backends[d]->supports_type(t.type)) return device_name(request.names, d) + " has no kernel for " + quant::storage_type(t.type)->name + " (" + t.name + ")";
             if (role.stream != Stream::window) continue;
             if (role.kind != RoleKind::experts || !role.experts || role.experts > 0xffff || t.bytes % role.experts || weight_scale_count(weights, *role.tensor))
                 return at + "'s " + t.name + " is not a stack of equal experts the cache names";
@@ -103,7 +102,7 @@ inline std::optional<std::string> default_slots_refusal(const ModelWeights& weig
         for (const OpUse& u : layer.ops)
             if (u.part != Part::mixer)
                 for (size_t d = 0; d < backends.size(); ++d)
-                    if (!backends[d]->implements(u.op)) return named(d) + " does not implement " + backend::op_name(u.op) + " (" + at + ")";
+                    if (!backends[d]->implements(u.op)) return device_name(request.names, d) + " does not implement " + backend::op_name(u.op) + " (" + at + ")";
     }
     if (!any) return std::nullopt;
     return std::string();

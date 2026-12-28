@@ -551,7 +551,7 @@ inline DtypePlan resolve_dtype(backend::Dtype declared, const std::vector<backen
                 how = "fallback";
             }
         }
-        plan.devices.push_back({i < names.size() ? names[i] : "device " + std::to_string(i), how, backends[i]->dtype_path(d), d});
+        plan.devices.push_back({device_name(names, i), how, backends[i]->dtype_path(d), d});
     }
     // Where every device widened to one dtype, that is the run's.
     const backend::Dtype first = plan.devices.front().effective;

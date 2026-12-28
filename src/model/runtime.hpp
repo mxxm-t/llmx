@@ -95,11 +95,16 @@ class Model;
 // The least the host's expert tier leaves free of a host that had `free` bytes as the model was made: the fit's share, at most 4 GiB, since what a run takes between two readings does not grow with the machine.
 inline size_t tier_reserve_for(size_t free) { return std::min(core::host_reserve(free), size_t(4) << 30); }
 
+// Device `d`'s name in every message: the one it was asked for under, or its index where the caller named none.
+inline std::string device_name(const std::vector<std::string>& names, size_t d) { return d < names.size() ? names[d] : "device " + std::to_string(d); }
+
 // Where each tensor role runs, as an index into the model's backends, with empty meaning everything on device 0.
 // Per role rather than per layer, so a layer's mixer and its feed-forward block can sit on different devices, as expert offload places them (docs/EXECUTION.md).
 struct Placement {
     std::vector<int> mixer_device, ffn_device;
     int embed_device = 0, output_device = 0;
+    // The model's backends by name, the CPU added for experts first (plan_placement); empty where a caller placed the model itself.
+    std::vector<std::string> names;
     // Each stage of an embedded drafter's (LayerPlan::stages), on the device a split put it; empty where they run with the head.
     std::vector<int> draft_device;
     // A routed layer with its feed-forward block on a host and its mixer on a device runs a prompt of at least this many tokens on the device, its experts copied there for each pass.
@@ -841,7 +846,7 @@ public:
             if (!accepts(role, device)) {
                 const TensorView& t = weights.tensors[*role.tensor];
                 throw std::runtime_error("inference: " + part + " needs tensor " + t.name + " of type " + type_name(t.type) +
-                                         ", which the backend of device " + std::to_string(device) + " does not support");
+                                         ", which the backend of " + device_name(device) + " does not support");
             }
         };
         for (const Role& role : plan_.pass)
@@ -2040,6 +2045,8 @@ public:
     }
 
     const Topology& topology() const { return topology_; }
+    // A backend's name in messages and in /v1/health, by its index in topology() and experts().
+    std::string device_name(size_t d) const { return infer::device_name(place_.names, d); }
 
 private:
     std::vector<size_t> group_members(int first) const {

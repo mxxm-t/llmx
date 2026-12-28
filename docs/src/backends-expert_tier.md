@@ -94,7 +94,7 @@ The model records each move as one `Backend::expert_lend` on the layer's queue (
 The disk link is the read queue's (`reads()` gives the queue and `format::ReadQueue::link` its link, [read_queue](format-read_queue.md)), on which every file read of an expert counts, a wave's and a read ahead's, piece by piece; `counts()` gives it as `disk_ns`, `disk_reads` and `disk_peak`.
 A card's copy link is its ring's reader, which fills one wave at a time: `ExpertRing::Copy` times each wave's file reads and its copies, to the ring from memory and from a slot to a frame, on two clocks of its own and adds them to the layer's `ExpertSlots::RingCounts` as `disk_ns` and `copy_ns`, beside `read_ns`, the whole fill, and `wait_ns`, the reader's wait for the device to reach the wave.
 A wave that copies from memory and reads a file ends with its reads, so its `mixed` count and `held_ns`, the time from its last copy from memory to its end, measure what copies waited for reads of their own wave.
-`Model::expert_cache_report` prints them as the `expert links:` lines, one for the disk and one for each device and kind of pass, a decode line with its times a token, and `/v1/health` gives them as `experts.since_start.links` (docs/SERVER.md, Protocol).
+`Model::expert_cache_report` prints them as the `expert links:` lines, one for the disk and one for each device, by its name, and kind of pass, a decode line with its times a token, and `/v1/health` gives them as `experts.since_start.links` (docs/SERVER.md, Protocol).
 The card's compute is not among them: the host sees only how long the reader waited for a wave, in which the card ran its step, and how long it filled one, during which a pull may have waited.
 
 ## Forecasts

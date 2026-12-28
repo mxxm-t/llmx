@@ -30,7 +30,7 @@ inline void Model::card_time_report() noexcept {
                     for (const Experts::Device& x : e->devices)
                         if (x.index == d) k = phase ? x.decode : x.prompt;
                 const double fill = double(k.fill_ns) * ms, pull = double(k.pull_ns) * ms, empty = double(k.empty_ns) * ms, after = double(k.after_ns) * ms;
-                core::note("card time: device %zu %s: %.1f ms, busy %.1f: filling %.1f, copying %.1f, empty waves %.1f, after fills %.1f, the rest at least %.1f with the copies of %llu experts; elsewhere %.1f", d, phase ? "reply" : "prompt", phase_ms_[phase],
+                core::note("card time: %s %s: %.1f ms, busy %.1f: filling %.1f, copying %.1f, empty waves %.1f, after fills %.1f, the rest at least %.1f with the copies of %llu experts; elsewhere %.1f", device_name(d).c_str(), phase ? "reply" : "prompt", phase_ms_[phase],
                            busy, fill, pull, empty, after, busy - fill - pull - empty - after, (unsigned long long)k.rest_pulled, phase_ms_[phase] - busy);
             }
         }
@@ -118,8 +118,8 @@ inline void Model::expert_cache_report() noexcept {
                 for (const Experts::Device& d : e->devices)
                     for (const Experts::Link* k : {&d.prompt, &d.decode})
                         if (k->waves)
-                            core::note("expert links: device %zu %s: %llu waves, %.1f ms waiting for them, %.1f ms filling them, of it %.1f ms copying and %.1f ms reading files; %llu waves of both, whose copies waited %.1f ms for their reads%s",
-                                       d.index, k == &d.decode ? "decode" : "prompt", (unsigned long long)k->waves, double(k->idle_ns) * 1e-6, double(k->fill_ns) * 1e-6, double(k->copy_ns) * 1e-6, double(k->disk_ns) * 1e-6,
+                            core::note("expert links: %s %s: %llu waves, %.1f ms waiting for them, %.1f ms filling them, of it %.1f ms copying and %.1f ms reading files; %llu waves of both, whose copies waited %.1f ms for their reads%s",
+                                       device_name(d.index).c_str(), k == &d.decode ? "decode" : "prompt", (unsigned long long)k->waves, double(k->idle_ns) * 1e-6, double(k->fill_ns) * 1e-6, double(k->copy_ns) * 1e-6, double(k->disk_ns) * 1e-6,
                                        (unsigned long long)k->mixed, double(k->held_ns) * 1e-6,
                                        k == &d.decode ? (", a token " + std::to_string(double(k->fill_ns) * 1e-6 / tokens) + " ms filling, " + std::to_string(double(k->copy_ns) * 1e-6 / tokens) + " copying, " + std::to_string(double(k->disk_ns) * 1e-6 / tokens) + " reading").c_str() : "");
             }

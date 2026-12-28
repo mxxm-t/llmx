@@ -141,7 +141,7 @@ inline void Model::foresee_experts() {
             for (const size_t n : bytes)
                 if (n) taken = backend::size_add(taken, here->b->allocation_bytes(n));
             if (d < place_.guess_room.size() && taken > place_.guess_room[d]) {
-                if (!noted[d]) core::note("expert guesses: device %zu has no room beside its slots for the routers of later devices' layers, so the host guesses those layers", d);
+                if (!noted[d]) core::note("expert guesses: %s has no room beside its slots for the routers of later devices' layers, so the host guesses those layers", device_name(d).c_str());
                 noted[d] = 1;
                 return false;
             }

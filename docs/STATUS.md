@@ -267,6 +267,12 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** the landing gates. The issue's other three places (`VulkanCollective::close_open` and `tagged_sum`, `VulkanBackend::made`) are open.
 - **Gotchas:** found by reading, not seen on a card.
 
+### One name for a device in every message (2026-12-28, branch fix/device-names, issue 3193)
+- **Goal:** the notes of a run name a device as `--device` does, where they gave its index among the model's backends, in which the CPU that holds the experts is 0 and the first card 1.
+- **Done:** `Placement::names` holds the names and `device_name` gives one to the placement's refusals, that of a tensor type a backend lacks, the `card time`, `expert links`, `expert guesses` and repack notes and `/v1/health` ([runtime](src/model-runtime.md)); `qwen4exp-mtp` and `placement` hold it.
+- **Left:** the landing gates.
+- **Gotchas:** a script that reads `expert links: device 1` or `card time: device 1` reads the name, such as `rocm:0`, now. The history identity of a split keeps its indices, since saved caches carry it.
+
 ### MXFP4 rows of zeros on Vulkan (issue 3036, branch perf/mxfp4-zero-blocks, on PR 3034)
 
 - **Goal:** an f16 or int8 reply of an MXFP4 mixture runs its experts at the kernel's own speed.

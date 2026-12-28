@@ -335,7 +335,7 @@ In the same run, on a device whose gfx906 set loaded, a marked Q8_0 matrix of at
 `resident_bytes` prices the rows and the copy, 2 bytes a value; the pack (`llmx_pack_bf16_exact`) writes each value's high half and sets a host-coherent flag on a value with low bits, and records a ticket of its own.
 The fused step (`exact_half`) reads the flag only once that ticket is done, never waiting: until then, and for good where a value had low bits, when the copy is dropped, the route takes `llmx_moe_step_route_j4`.
 With both copies exact, one decode row takes `llmx_moe_step_route_j4_bf16` and two or more Q8_0 grouped decode rows at routed width at most 256 take `llmx_moe_step_route_g_bf16`, the same builds over the BF16 decoder, whose decoded values and sums are the F32 builds', so their bits are too; every other path reads the F32 rows, and a write into a matrix with a copy throws.
-The `device N: ... marked matrices repacked in place` line counts copies with the repacks.
+The `NAME: ... marked matrices repacked in place` line counts copies with the repacks.
 
 ## Byte planes on gfx11 and gfx12
 

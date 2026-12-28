@@ -293,7 +293,7 @@ inline void Model::resolve_tensors(const ModelWeights& weights, const AdoptWeigh
         for (size_t i = 0; i < 3 && !caches_[l].row.empty(); ++i) caches_[l].row[stack_role[l][i]].data = caches_[l].keep[i];
     if (place_.expert_tier) make_tier();
     for (const auto& [device, n] : repacked)
-        if (n.second) core::note("device %zu: %zu of %zu marked matrices repacked in place", device, n.second, n.first);
+        if (n.second) core::note("%s: %zu of %zu marked matrices repacked in place", device_name(device).c_str(), n.second, n.first);
 }
 
 } // namespace infer

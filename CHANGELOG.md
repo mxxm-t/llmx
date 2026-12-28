@@ -87,6 +87,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 ### Changed
 
+- Notes and refusals of a run name a card as `--device` does, `rocm:0`, not by an index that counted the CPU ([model runtime](docs/src/model-runtime.md)).
 - On an MI50 with ROCm replies late in a long chat are faster: Qwen3-8B Q8_0 after 16,512 tokens 38.0 to 40.3 tok/s ([figures](docs/DEVICE-TUNING.md)).
 - A start over several GPUs plans its layer split faster: 3.7 s to 0.02 s for 80 layers over eight ([layer split](docs/src/model-layer_split.md)).
 - BF16 prompts on an MI50 are read faster: Qwen3-8B 120 to 226 tok/s at 14 tokens, 249 to 278 at 2000 ([tuning](docs/DEVICE-TUNING.md)).

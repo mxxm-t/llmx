@@ -37,7 +37,7 @@ A usage error prints the whole help page first and the `error:` line last, so lo
 | `error: rocm: no HIP runtime (libamdhip64.so) could be opened` | The ROCm runtime is not installed. | Install ROCm 7 or 10, or use the `rocm7` image. |
 | `error: rocm: the HIP runtime did not initialise` | The runtime is there but cannot open the GPU. | Add your user to the `render` group and check that `rocminfo` lists the card; in Docker pass `--device /dev/kfd --device /dev/dri`. |
 | `error: rocm: no device 7 (1 seen)` | The number after `rocm:` is past the cards the runtime sees. | Count from 0 in the order `rocminfo` lists the GPUs. |
-| `inference: PART needs tensor NAME of type TYPE, which the backend of device N does not support` | That GPU backend cannot run one of the file's weight types. | Take another type of the same model, or another device ([Models](MODELS.md#weight-types)). |
+| `inference: PART needs tensor NAME of type TYPE, which the backend of DEVICE does not support` | That GPU backend cannot run one of the file's weight types. | Take another type of the same model, or another device ([Models](MODELS.md#weight-types)). |
 | `error: placement: the model does not fit the devices' free memory even without its KV, ...` | The weights alone are larger than the devices' free memory. | Split it over several GPUs ([Several GPUs](SEVERAL-GPUS.md)), keep a mixture-of-experts model's experts in system memory ([MoE offload](EXPERT-OFFLOAD.md)), or take a smaller file. |
 
 ## Several GPUs and MoE offload

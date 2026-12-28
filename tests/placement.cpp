@@ -1531,7 +1531,7 @@ void histories_fit_the_pool() {
 // With `rise_after`, it reports one byte free for that many reads before `room`, as a device does while it reclaims the memory of a process that has just ended; with `kept` it keeps that free beside a fit (Backend::memory_kept).
 struct SizedDevice : HostMemoryDevice {
     size_t room = 0, early = 1;
-    std::optional<size_t> kept;
+    std::optional<size_t> kept, whole;   // the memory it keeps free, and the memory it states in all
     bool copying = false, unknown = false;
     mutable int rise_after = 0, reads = 0;
     bool memory_is_host() const override { return false; }
@@ -1540,6 +1540,7 @@ struct SizedDevice : HostMemoryDevice {
         ++reads;
         return rise_after-- > 0 ? early : room;
     }
+    std::optional<size_t> memory_total() const override { return whole; }
     bool reads_in_place() const override { return !copying; }
     size_t memory_kept(size_t free) const override { return kept ? *kept : HostMemoryDevice::memory_kept(free); }
 };
@@ -1611,8 +1612,6 @@ void lookup_storage_planned() {
     const std::vector<infer::LookupCandidate> candidates{{tensor, source}};
     struct PlanningDevice : SizedDevice {
         size_t allocations = 0, adoptions = 0;
-        std::optional<size_t> whole;   // the memory it states in all
-        std::optional<size_t> memory_total() const override { return whole; }
         size_t memory_kept(size_t) const override { return 0; }
         backend::BufferPtr alloc(size_t bytes, backend::Memory where = backend::Memory::device) override {
             ++allocations;
@@ -2297,11 +2296,13 @@ void product_copies_fitted() {
 void repack_never_shrinks_pass_or_cache() {
     struct RepackChunkDevice : SizedDevice {
         size_t copy_bytes = 0, budget = SIZE_MAX, used = 0, packed = 0;
+        size_t between = 0;   // the memory free for a few readings before `room`, once a wait has ended at `early` and the copies are off again
         bool may_copy = false;
         size_t prompt_rows(size_t, size_t) const override { return 2048; }
         size_t prompt_rows_most(size_t, size_t) const override { return 8192; }
         bool set_run_dtype(backend::Dtype, bool copies) override {
             may_copy = copies;
+            if (between && !copies && reads >= infer::kSettleQuiet) early = std::exchange(between, 0), rise_after = 6;
             return copies && copy_bytes;
         }
         void set_repack_budget(size_t bytes) override { budget = bytes, used = 0; }
@@ -2315,6 +2316,7 @@ void repack_never_shrinks_pass_or_cache() {
         }
     };
     const gguf::GGUFModel file = infer::synthetic_model({2, 64, 128, 4, 2, 16, 64, 11u});
+    const gguf::GGUFModel moe = tiny_qwen_moe(2, 2 * 128, true);
     infer::ModelWeights weights = infer::gguf_weights(file);
     struct MarkedArch final : infer::Architecture {
         std::shared_ptr<const infer::Architecture> base;
@@ -2391,6 +2393,37 @@ void repack_never_shrinks_pass_or_cache() {
     require(idle.options.copies && !idle.options.repack_budgets.empty(), "two devices with headroom for some copies were given none, or room for all");
     require(late.ubatch == idle.ubatch && late.options.repack_budgets == idle.options.repack_budgets,
             "the copies were sized by the memory free before an ended process's came back");
+    // The same with the experts on the host, each device's room holding two copies but not those of a layer's four attention matrices: the copies' own wait reads the devices alone, not the host beside them.
+    infer::ModelWeights routed = infer::gguf_weights(moe);
+    routed.arch = std::make_shared<MarkedArch>(routed.arch);
+    const size_t room = size_t(1) << 28, one_copy = room / 3;
+    const auto experts_on_host = [&](size_t early, size_t between, int& reads) {
+        std::vector<backend::BackendPtr> two;
+        for (int i = 0; i < 2; ++i) {
+            auto dev = std::make_shared<RepackChunkDevice>();
+            dev->room = room, dev->early = early, dev->between = between, dev->rise_after = between ? std::numeric_limits<int>::max() : early ? 8 : 0;
+            dev->copying = true, dev->copy_bytes = one_copy;
+            dev->set_threads(1);
+            two.push_back(dev);
+        }
+        infer::PlacementRequest req;
+        req.names = {"device 0", "device 1"};
+        req.cpu_moe = -1;
+        infer::ModelOptions opt;
+        opt.copies = true, opt.kv_tokens = 64;
+        const infer::PlannedModel m = infer::plan_placement(routed, two, req, opt);
+        reads = static_cast<const SizedDevice&>(*two[0]).reads;
+        return m;
+    };
+    int still_reads = 0, back_reads = 0, later_reads = 0;
+    const infer::PlannedModel still = experts_on_host(0, 0, still_reads), back = experts_on_host(room / 2, 0, back_reads), later = experts_on_host(room / 2, room / 8 * 5, later_reads);
+    require(still.options.copies && !still.options.repack_budgets.empty(), "two devices with headroom for some copies beside experts on the host were given none, or room for all");
+    require(still_reads >= infer::kSettleQuiet && back_reads > infer::kSettleQuiet && back.options.repack_budgets == still.options.repack_budgets,
+            "the copies beside experts on the host were sized by the memory free before an ended process's came back");
+    // Memory that comes back in steps after the whole copies' wait ended: the first reading that shows it holds one copy a device, the settled one two.
+    require(still.options.repack_budgets.back() / one_copy == 2 && later_reads > 2 * infer::kSettleQuiet && later.options.repack_budgets == still.options.repack_budgets,
+            "the copies beside experts on the host were sized while memory was still coming back after the first wait");
+    checked += 3;
     // Auto-KV fit must also keep identical KV tokens and pass rows when repacks exceed spare headroom.
     const auto [bare_auto, da0] = place_at(tight_room, 0, false, true);
     const auto [kept_auto, da1] = place_at(tight_room, size_t(16) << 20, true, true);
@@ -5642,6 +5675,47 @@ void cached_slots_beside_lookup() {
         }
         require(slots[0] == slots[1], "one device gave other expert slots than a layer split over it");
     }
+    // Over two devices a table that stays in host memory at every reading does not stand for the slots, which wait for the memory an ended process gives back.
+    const auto two = [&](size_t early, int rise, size_t room) {
+        std::vector<backend::BackendPtr> on;
+        for (int i = 0; i < 2; ++i) {
+            auto d = std::make_shared<CachingDevice>();
+            d->room = room, d->early = early, d->rise_after = rise, d->whole = wide, d->copying = true;
+            d->set_threads(1);
+            on.push_back(d);
+        }
+        return on;
+    };
+    infer::PlacementRequest split_request = request;
+    split_request.names = {"device 0", "device 1"};
+    const auto over_two = [&](size_t early, int rise, size_t room, int& reads) {
+        const std::vector<backend::BackendPtr> on = two(early, rise, room);
+        const infer::PlannedModel m = infer::plan_placement(weights, on, split_request, options, candidates, false, host_room);
+        reads = static_cast<const SizedDevice&>(*on[0]).reads;
+        return m;
+    };
+    int idle_reads = 0, late_reads = 0, short_reads = 0;
+    const infer::PlannedModel idle = over_two(0, 0, wide, idle_reads);
+    require(idle_reads < infer::kSettleQuiet, ("two idle devices were read " + std::to_string(idle_reads) + " times before expert slots beside a lookup table were placed").c_str());
+    // Room for the whole KV budget and one slot a layer fewer than every expert, with less than one expert to spare, on the device that holds the most, so the slots alone depend on the memory that comes back.
+    size_t short_room = 0;
+    {
+        infer::ModelWeights stored = weights;
+        stored.tensors[tensor].row_source = source;
+        infer::store_lookup(stored.tensors[tensor], infer::LookupStorage::host, source);
+        const infer::LayerSplit split = infer::split_layers(infer::fit_footprint(stored, infer::device_held_plan(idle.architecture, split_request), idle.options, split_request),
+                                                            infer::budgets_for(two(0, 0, wide), split_request.names), infer::fitted_rows(split_request), {}, host_room, split_request.slots, std::nullopt, 0);
+        for (const auto& st : split.stages) short_room = std::max(short_room, st.weights + st.cache + st.other + size_t(st.count) * layer_bytes(n_expert - 1) + expert / 2);
+    }
+    const auto slots_of = [](const infer::PlannedModel& m) { return std::accumulate(m.placement.expert_slots.begin(), m.placement.expert_slots.end(), size_t(0)); };
+    const infer::PlannedModel cut = over_two(0, 0, short_room, short_reads);
+    require(cut.options.kv_tokens == idle.options.kv_tokens && cut.lookups == idle.lookups && slots_of(cut) >= layers && slots_of(cut) < slots_of(idle),
+            ("the tight devices hold " + std::to_string(slots_of(cut)) + " slots against " + std::to_string(slots_of(idle)) + " or cut the KV budget, so they do not show a wait for the slots alone").c_str());
+    require(short_reads >= infer::kSettleQuiet, "expert slots beside a lookup table short of every expert were placed without a wait");
+    const infer::PlannedModel late = over_two(short_room, 8, wide, late_reads);
+    require(late_reads > infer::kSettleQuiet, ("expert slots beside a lookup table were placed after " + std::to_string(late_reads) + " readings, before an ended process's memory was back").c_str());
+    require(late.placement.expert_slots == idle.placement.expert_slots && late.lookups == idle.lookups && late.options.kv_tokens == idle.options.kv_tokens, "expert slots beside a lookup table are not the idle devices' once an ended process's memory is back");
+    checked += 4;
     // `auto` without room for the table in host memory takes the storage that leaves less to read for a generated token, the experts without a slot or the table's rows.
     request.lookup_storage = infer::LookupStorage::automatic;
     const size_t table_bytes = weights.tensors[tensor].bytes, every = layers * n_expert * expert;
@@ -5676,6 +5750,89 @@ void cached_slots_beside_lookup() {
     require(chosen(least + every, left(over)).lookups[0] == infer::LookupStorage::host, "a named host storage did not take the host memory that `auto` leaves beside its share");
     require(left(over) < table_bytes + table_bytes / 4, "a lookup table `auto` could keep in host memory went elsewhere with a quarter more than its bytes free");
     checked += 2;
+}
+
+// Experts on the host over two devices are placed at the first reading where devices with all their memory free give the same slots, homes and rows held, and the memory is waited for where they do not.
+void expert_slots_start_at_once() {
+    constexpr size_t L = 12, E = 12;
+    gguf::GGUFModel file = tiny_qwen_moe((int)L, 2 * 128, true);
+    set_experts(file, E);
+    const infer::ModelWeights weights = infer::gguf_weights(file);
+    size_t expert = 0;
+    for (const infer::TensorView& t : weights.tensors)
+        if (t.name.rfind("blk.0.", 0) == 0 && t.name.find("_exps") != std::string::npos) expert += t.bytes / E;
+    struct CacheDevice : SizedDevice {
+        bool caches_experts() override { return true; }
+        size_t memory_kept(size_t) const override { return 0; }
+    };
+    const size_t roomy = size_t(1) << 28;
+    // Six slots a layer on average.
+    infer::PlacementRequest request;
+    request.names = {"a", "b"};
+    request.ubatch = 2;
+    request.cpu_moe = -1;
+    request.expert_cache = 6 * L * expert;
+    // Two devices of `whole` bytes in all that hold `early` free for `rise` reads and `room` after.
+    const auto devices = [](size_t early, int rise, size_t room, size_t whole) {
+        std::vector<backend::BackendPtr> on;
+        for (int d = 0; d < 2; ++d) {
+            auto device = std::make_shared<CacheDevice>();
+            device->early = early, device->rise_after = rise, device->room = room, device->whole = whole, device->copying = true;
+            device->set_threads(1);
+            on.push_back(device);
+        }
+        return on;
+    };
+    const auto place = [&](size_t early, int rise, size_t room, size_t whole, int& reads) {
+        const std::vector<backend::BackendPtr> on = devices(early, rise, room, whole);
+        const infer::PlannedModel p = infer::plan_placement(weights, on, request, {}, {}, true, size_t(1) << 40);
+        reads = static_cast<const SizedDevice&>(*on[0]).reads;
+        return p;
+    };
+    const auto same = [](const infer::PlannedModel& x, const infer::PlannedModel& y) {
+        const infer::Placement &a = x.placement, &b = y.placement;
+        return a.mixer_device == b.mixer_device && a.expert_slots == b.expert_slots && a.homes == b.homes && a.held_rows == b.held_rows && a.step_rows == b.step_rows && a.lends == b.lends;
+    };
+    const auto slots = [](const infer::PlannedModel& m) { return std::accumulate(m.placement.expert_slots.begin(), m.placement.expert_slots.end(), size_t(0)); };
+    int idle_reads = 0, held_reads = 0, late_reads = 0, short_reads = 0;
+    const infer::PlannedModel idle = place(0, 0, roomy, roomy, idle_reads);
+    require(slots(idle) == 6 * L, "two roomy devices did not take the expert slots asked for");
+    require(idle_reads < infer::kSettleQuiet, ("two idle devices were read " + std::to_string(idle_reads) + " times before their expert slots were placed, as if their memory had to settle").c_str());
+    // Memory another process keeps changes nothing where the slots asked for fit beside it.
+    for (const size_t part : {size_t(4), size_t(2)}) {
+        const infer::PlannedModel held = place(0, 0, roomy - roomy / part, roomy, held_reads);
+        require(same(held, idle) && held_reads < infer::kSettleQuiet, "free memory that stands still and holds the slots asked for was waited for, or changed them");
+    }
+    // Room for the whole KV budget and four slots a layer, two fewer than asked for, so memory coming back adds slots: it is waited for, and the placement is the idle devices'.
+    const infer::LayerSplit split = infer::split_layers(infer::fit_footprint(weights, infer::device_held_plan(idle.architecture, request), idle.options, request),
+                                                        infer::budgets_for(devices(0, 0, roomy, roomy), request.names), infer::fitted_rows(request), {}, size_t(1) << 40, request.slots, std::nullopt, 0);
+    backend::ExpertSlots state;
+    state.slots = 4, state.n_expert = E;
+    size_t tight = 0, less = 0, bare = 0;
+    for (const auto& st : split.stages) {
+        const size_t base = st.weights + st.cache + st.other, words = state.words() * sizeof(uint32_t);
+        tight = std::max(tight, base + size_t(st.count) * (words + 4 * expert)), less = std::max(less, base + size_t(st.count) * (words + 2 * expert)), bare += base / 2;
+    }
+    const infer::PlannedModel late = place(tight, 8, roomy, roomy, late_reads);
+    require(same(late, idle) && late_reads > infer::kSettleQuiet, "expert slots were placed before an ended process's memory was back");
+    const infer::PlannedModel cut = place(0, 0, tight, roomy, short_reads);
+    require(cut.options.kv_tokens == idle.options.kv_tokens && slots(cut) >= L && slots(cut) < 6 * L,
+            ("the tight devices cut the KV budget or hold " + std::to_string(slots(cut)) + " slots, so they do not show a wait for the slots alone").c_str());
+    require(short_reads >= infer::kSettleQuiet, "expert slots short of those asked for were placed without a wait");
+    // Memory another process takes while the wait runs: the slots are those of the room left, and a room of no expert a layer is refused.
+    int fallen_reads = 0, left_reads = 0;
+    const infer::PlannedModel fallen = place(tight, 8, less, roomy, fallen_reads), left = place(0, 0, less, roomy, left_reads);
+    require(fallen_reads > infer::kSettleQuiet && same(fallen, left) && slots(fallen) < slots(cut),
+            ("memory that fell during the wait left " + std::to_string(slots(fallen)) + " slots, against " + std::to_string(slots(left)) + " in the room it fell to and " + std::to_string(slots(cut)) + " before").c_str());
+    const std::vector<backend::BackendPtr> taken = devices(tight, 8, bare, roomy);
+    std::string why;
+    try {
+        const infer::PlannedModel p = infer::plan_placement(weights, taken, request, {}, {}, true, size_t(1) << 40);
+        why = "placed " + std::to_string(slots(p)) + " slots and " + std::to_string(p.options.kv_tokens) + " KV tokens";
+    } catch (const std::runtime_error&) {
+    }
+    require(why.empty() && static_cast<const SizedDevice&>(*taken[0]).reads > infer::kSettleQuiet, ("memory that fell during the wait to less than an expert a layer was not refused after it: " + why).c_str());
+    checked += 8;
 }
 
 // The experts a load puts in the slots (expert_homes): a device's missing experts go to as few of its layers as keep two thirds of theirs, every other layer is whole, and where they cannot the slots spread over every layer.
@@ -7209,6 +7366,7 @@ int main() {
         passes_match_alone();
         cached_slots_beside_lookup();
         whole_layers_first();
+        expert_slots_start_at_once();
         cached_experts_pipeline();
         tier_sized_as_filled();
         tier_beside_growing_store(0), tier_beside_growing_store(size_t(1) << 20), tier_beside_growing_store(0, size_t(64) << 20);

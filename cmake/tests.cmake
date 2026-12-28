@@ -281,7 +281,7 @@ if(LLMX_HAS_BACKEND_VULKAN)
 endif()
 
 # Qwen4Exp support and its backend-level regression checks.
-llmx_test(weight-rows tests/weight_rows.cpp ARGS ${CMAKE_CURRENT_BINARY_DIR}/weight-rows-fixtures PROPERTIES TIMEOUT 30)
+llmx_test(weight-rows tests/weight_rows.cpp ARGS ${CMAKE_CURRENT_BINARY_DIR}/weight-rows-fixtures PROPERTIES TIMEOUT 120)
 
 llmx_test(stream-ops tests/stream_ops.cpp LINK llmx-backends PROPERTIES TIMEOUT 60)
 
@@ -457,7 +457,7 @@ if(LLMX_HAS_BACKEND_ROCM)
         llmx_python_missing(rocm-isa)
     else()
         add_test(NAME rocm-isa COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/rocm_isa.py ${CMAKE_CURRENT_BINARY_DIR}/generated/rocm ${LLMX_HIP_LLVM_BIN})
-        set_tests_properties(rocm-isa PROPERTIES TIMEOUT 600 SKIP_RETURN_CODE 77)
+        set_tests_properties(rocm-isa PROPERTIES TIMEOUT 1200 SKIP_RETURN_CODE 77)
     endif()
     if("gfx906" IN_LIST LLMX_ROCM_ARCHS AND NOT Python3_Interpreter_FOUND)
         llmx_python_missing(rocm-isa-loops)

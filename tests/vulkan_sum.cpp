@@ -1144,6 +1144,66 @@ size_t check_pending_give_up(size_t found) {
     return 3;
 }
 
+VkResult VKAPI_PTR begin_fails(VkCommandBuffer, const VkCommandBufferBeginInfo*) { return VK_ERROR_OUT_OF_HOST_MEMORY; }
+
+// A tagged sum whose recording throws, at member 1's push after member 0's or at its add into the residual, leaves the senders it recorded to their batch's close and the members' chunk flush on.
+size_t check_record_throws(const std::vector<std::unique_ptr<backend::VulkanBackend>>& devices) {
+    constexpr size_t limit = 3072, rows = 766;
+    if (devices.size() < 2 || devices[0]->device()->exchange_host) {
+        std::cout << "vulkan-sum: skip a tagged sum whose recording throws, no two devices with receive queues of their own\n";
+        return 0;
+    }
+    using T = backend::VulkanSumTest;
+    backend::VulkanBackend* d[2] = {devices[0].get(), devices[1].get()};
+    std::string missed;
+    size_t checks = 0;
+    for (const bool push : {true, false}) {
+        auto c = d[0]->join({d[0], d[1]}, rows, 1);
+        require(c != nullptr, "no Vulkan collective over devices that share memory");
+        if (!T::tag(*c, limit)) {
+            std::cout << "vulkan-sum: skip a tagged sum whose recording throws, a member lacking a receive queue, a clock or uncached memory\n";
+            return checks;
+        }
+        const std::string at = push ? "a throw at member 1's push" : "a throw at member 1's add";
+        const auto expect = [&](bool ok, const char* what) {
+            if (!ok) missed += (missed.empty() ? "" : "; ") + at + " " + what;
+            ++checks;
+        };
+        std::vector<backend::BufferPtr> residual;
+        const std::vector<float> ones(rows, 1.0f);
+        for (size_t m = 0; m < 2; ++m) {
+            const backend::Slice p = c->partial(m);
+            residual.push_back(d[m]->alloc(rows * sizeof(float), backend::Memory::device));
+            d[m]->write(*p.buffer, p.offset * sizeof(float), ones.data(), rows * sizeof(float));
+            d[m]->write(*residual[m], 0, ones.data(), rows * sizeof(float));
+        }
+        for (size_t m = 0; m < 2; ++m) d[m]->sync();
+        // Member 1's stream holds nothing yet, so its push begins a command buffer, which fails; its add takes a residual that starts past its buffer.
+        const backend::Fn saved = d[1]->device()->fn;
+        if (push) d[1]->device()->fn.vkBeginCommandBuffer = begin_fails;
+        const uint64_t closed = T::closed(*c);
+        bool threw = false;
+        try {
+            c->sum_into({backend::Slice{residual[0].get(), 0}, backend::Slice{residual[1].get(), push ? 0 : 2 * rows}}, rows, 1);
+        } catch (const std::exception&) {
+            threw = true;
+        }
+        d[1]->device()->fn = saved;
+        expect(threw, "was lost");
+        expect(!d[0]->defer_chunk && !d[1]->defer_chunk, "left a member's chunk flush off");
+        d[0]->defer_chunk = d[1]->defer_chunk = false;
+        (void)d[0]->submit();
+        d[0]->submitter()->drain();
+        expect(T::closed(*c) == closed + 1, "let member 0's senders be submitted without their batch's close");
+        for (size_t m = 0; m < 2; ++m) d[m]->sync();
+        // Member 1 sent nothing after a failed push, so member 0's receivers give up; before a failed add every row was sent.
+        expect(c->gave_up() == push, push ? "is not told by the collective" : "gave up a sum whose rows were all sent");
+        c.reset();
+    }
+    require(missed.empty(), missed.c_str());
+    return checks;
+}
+
 const backend::VulkanBackend* probe_frees = nullptr;   // the member whose receivers' call the gap probe stands before
 
 // The gap a probe holds open on the queue thread, before the probed member's receivers' call, until the recording thread leaves it or 200 ms have passed, a fifth of a give-up.
@@ -1429,6 +1489,8 @@ int main() {
         std::cout << "vulkan-sum: " << submit << " checks of a close's queue calls side by side and failing on one member\n";
         const size_t behind = check_pending_give_up(devices.size());
         std::cout << "vulkan-sum: " << behind << " checks of a batch given up behind a pending one\n";
+        const size_t broken = check_record_throws(devices);
+        std::cout << "vulkan-sum: " << broken << " checks of a tagged sum whose recording throws\n";
         const size_t refusals = check_tag_refusal(devices);
         std::cout << "vulkan-sum: " << refusals << " checks of the note a refused tagged route leaves\n";
         return 0;

@@ -5272,10 +5272,10 @@ void joiner_beside_held(const std::string& path) {
         ++checks;
     }
     // An idle server's first prompt waits for one received before it was submitted, and one pass reads both; it waits as long as the older of the two has been underway and no longer, and for none received later (Scheduler::gather).
-    // Nor does it wait where no sequence is free for another.
-    enum class Other { sent, longer, never, later, full };
-    if (held_case(4)) for (const Other other : {Other::sent, Other::longer, Other::never, Other::later, Other::full}) {
-        const std::string what = std::string("a prompt beside one ") + (other == Other::sent ? "on its way" : other == Other::longer ? "on its way for longer" : other == Other::never ? "that never comes" : other == Other::later ? "received later" : "no sequence is free for");
+    // Nor does it wait where no sequence is free for another; one submitted in the round that lets the last request go waits as well (issue 3479).
+    enum class Other { sent, longer, never, later, full, leaving };
+    if (held_case(4)) for (const Other other : {Other::sent, Other::longer, Other::never, Other::later, Other::full, Other::leaving}) {
+        const std::string what = std::string("a prompt beside one ") + (other == Other::sent ? "on its way" : other == Other::longer ? "on its way for longer" : other == Other::never ? "that never comes" : other == Other::later ? "received later" : other == Other::full ? "no sequence is free for" : "on its way, sent as the last request leaves");
         infer::PlacedModel placed = made(13 << 19, 64, 2, 1);
         const size_t rows = placed.model->prefill_batch() / 4;
         const auto on_heap = std::make_unique<server::Scheduler>(*placed.model, tok, other == Other::full ? 1 : seqs, 64, 2, false, 0, nullptr, 0, false);
@@ -5283,16 +5283,29 @@ void joiner_beside_held(const std::string& path) {
         using Clock = server::Request::Clock;
         size_t first = 0;   // the prompts of the first pass
         Clock::time_point read_at{};   // when it had read them, before the server writes a line, whose file may hold its thread
+        std::optional<server::Scheduler::Coming> coming;
+        std::vector<std::shared_ptr<server::Request>> sent;
+        const std::shared_ptr<server::Request> last = other == Other::leaving ? sched.submit(prompt_of(9, rows, V), params({{}, 1})) : nullptr;   // its one pass is the last before the prompts
+        std::atomic<bool> leaves{false};   // that pass has retired and the first prompt is submitted, both on the scheduler's thread
         sched.on_retire = [&](const server::Scheduler::Retired& t) {
+            if (last && !leaves) {
+                coming.emplace(sched, Clock::now() - std::chrono::seconds(20));
+                sent.push_back(sched.submit(prompt_of(5, rows, V), params({{}, 2})));
+                leaves = true;
+                return;
+            }
             if (!first) first = t.requests.size(), read_at = Clock::now();
         };
         const auto took = other == Other::never ? std::chrono::milliseconds(50) : std::chrono::milliseconds(20000);
         const Clock::time_point begin = Clock::now(), received = begin - took;
-        std::optional<server::Scheduler::Coming> coming(std::in_place, sched, other == Other::later ? begin + std::chrono::hours(1) : received);
-        std::vector<std::shared_ptr<server::Request>> sent{sched.submit(prompt_of(5, rows, V), params({{}, 2}), std::numeric_limits<size_t>::max(), 0, other == Other::longer ? Clock::now() : received)};
+        if (!last) {
+            coming.emplace(sched, other == Other::later ? begin + std::chrono::hours(1) : received);
+            sent.push_back(sched.submit(prompt_of(5, rows, V), params({{}, 2}), std::numeric_limits<size_t>::max(), 0, other == Other::longer ? Clock::now() : received));
+        }
         std::thread runner([&] { sched.run(); });
         try {
-            if (other == Other::sent || other == Other::longer) {
+            if (last) within_a_minute([&] { return leaves.load(); }, what + ": the last request's pass never retired");
+            if (other == Other::sent || other == Other::longer || last) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
                 sent.push_back(sched.submit(prompt_of(3, rows, V), params({{}, 2})));
                 coming.reset();

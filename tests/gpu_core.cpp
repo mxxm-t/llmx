@@ -18,6 +18,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <exception>
 #include <fstream>
 #include <functional>
 #include <map>
@@ -110,6 +111,7 @@ struct FakeState {
     std::mutex functions_m;
     std::map<int, std::set<std::string>> functions;   // each device's functions, whose names' storage is their handles
     std::atomic<long> foreign{0};   // copies and copy kernels handed memory the Api neither allocated nor registered (plain host memory)
+    std::atomic<long> signal_fills{0};   // fills as long as a group member's signal block
     std::mutex ranges_m;
     std::map<uintptr_t, size_t> ranges;   // the Api's allocations and registrations, by start
     // While `counts`, mem_info gives what device memory leaves of its GiB, a free counted only `late` readings after it; under ranges_m.
@@ -424,9 +426,14 @@ struct FakeApi {
 #endif
         return std::calloc(1, bytes);
     }
-#if defined(__linux__)
-    static constexpr size_t kPaged = size_t(1) << 20;   // from where clear() gives pages back
-#endif
+    // New memory as a driver hands it out again, not zero: ones in every byte of a small block and in the first and last 4 KiB of a large one, so a clear left out or cut short is seen.
+    static void* used(size_t bytes) {
+        auto* const p = static_cast<uint8_t*>(zeroed(bytes));
+        const size_t end = bytes < kPaged ? bytes : 4096;
+        if (p) std::memset(p, 1, end), std::memset(p + bytes - end, 1, end);
+        return p;
+    }
+    static constexpr size_t kPaged = size_t(1) << 20;   // a large block, whose pages clear() gives back
     static Error malloc(void** p, size_t bytes) {
         if (fake.refuse_malloc) return kRefused;
         // The large, shape-only stack in the pack selection check never runs a payload.
@@ -437,7 +444,7 @@ struct FakeApi {
             if (fake.used + bytes > size_t(1) << 30) return kOutOfMemory;
         }
         *p = packed_place(bytes);
-        if (!*p) *p = unread ? std::malloc(bytes ? bytes : 1) : zeroed(bytes ? bytes : 1);
+        if (!*p) *p = unread ? std::malloc(bytes ? bytes : 1) : used(bytes ? bytes : 1);
         add_range(*p, bytes);
         fake.device_bytes += device_units(bytes ? bytes : 1);
         if (fake.counts) {
@@ -465,7 +472,7 @@ struct FakeApi {
     static bool in_arena(const void* p) {
         return !fake.arena.empty() && (const uint8_t*)p >= fake.arena.data() && (const uint8_t*)p < fake.arena.data() + fake.arena.size();
     }
-    static Error host_malloc(void** p, size_t bytes, bool coherent) {
+    static Error host_malloc(void** p, size_t bytes, bool) {
         if (fake.pinned_end_to_end && bytes == fake.pinned_block && fake.arena_used + bytes <= fake.arena.size()) {
             *p = fake.arena.data() + fake.arena_used;
             fake.arena_used += bytes;
@@ -473,8 +480,7 @@ struct FakeApi {
             ++fake.pinned_calls;
             return kSuccess;
         }
-        *p = zeroed(bytes ? bytes : 1);
-        if (coherent && bytes == sizeof(uint64_t)) std::memset(*p, 1, bytes);
+        *p = used(bytes ? bytes : 1);
         add_range(*p, bytes);
         {
             std::lock_guard<std::mutex> lock(fake.ranges_m);
@@ -625,6 +631,8 @@ struct FakeApi {
     }
     static Error zero_async(void* dst, size_t bytes, Stream s) {
         if (unread) return kSuccess;
+        if (!api_memory(dst, bytes)) return ++fake.foreign, kSuccess;
+        fake.signal_fills += bytes == kGroupSignalBytes;
         if (fake.deferred) {
             enqueue(s, [=] { clear(dst, bytes); return true; });
             return kSuccess;
@@ -2169,6 +2177,8 @@ void copy_back_checks(Require require) {
         ExpertTier tier(4096, 1, 0, [] { return std::optional<size_t>(size_t(1) << 30); }, reads);
         const size_t stride = 256;
         std::vector<uint8_t> frame(4 * stride, 0xee);
+        FakeApi::check(FakeApi::host_register(frame.data(), frame.size()), "host_register");   // as a tier's frames are
+        const std::shared_ptr<void> held(frame.data(), [](void* p) { (void)FakeApi::host_unregister(p); });
         BufferPtr dst = own->alloc(stride, Memory::device), words = own->alloc(sizeof(uint64_t), Memory::host_coherent);
         const auto word = [&] { return reinterpret_cast<const std::atomic<uint64_t>*>(words->host_ptr())->load(); };
         ExpertSlots c;
@@ -2449,6 +2459,19 @@ struct SeenPlain : NoPointers {
 };
 
 int main(int argc, char** argv) {
+    // An error nothing catches ends the run with a line of its own.
+    std::set_terminate([] {
+        try {
+            if (const std::exception_ptr e = std::current_exception()) std::rethrow_exception(e);
+            std::printf("FAIL the run was ended without an error\n");
+        } catch (const std::exception& e) {
+            std::printf("FAIL an error ended the run: %s\n", e.what());
+        } catch (...) {
+            std::printf("FAIL an error of no text ended the run\n");
+        }
+        std::fflush(stdout);
+        std::abort();
+    });
     int failures = 0;
     auto require = [&](bool ok, const std::string& what) {
         std::printf("%s %s\n", ok ? "PASS" : "FAIL", what.c_str());
@@ -2466,15 +2489,18 @@ int main(int argc, char** argv) {
             require(!p.early, where + "the call ran before every member's part was out, so the first part would wait for its peers until it gives up");
         }
     };
+    const auto none_outside = [&] { require(!fake.foreign, "every fill, and every copy a stream takes later, lies in the Api's memory: " + std::to_string(fake.foreign) + " outside"); };
     // `host-ring` runs the plain host cache's checks alone (CTest gpu-core-host-ring) and `copies` those of the copies beside the streams (gpu-core-copies); with no argument the rest run.
     if (argc > 1 && std::string(argv[1]) == "host-ring") {
         host_ring_checks(require);
+        none_outside();
         return failures ? 1 : 0;
     }
     if (argc > 1 && std::string(argv[1]) == "copies") {
         land_checks(require);
         behind_checks(require);
         copy_back_checks(require);
+        none_outside();
         return failures ? 1 : 0;
     }
     // The allocation units a device is opened with, alone on it and beside another process that takes or gives back memory between the readings of free memory; first by a figure that counts this process alone.
@@ -2486,8 +2512,34 @@ int main(int argc, char** argv) {
         const size_t small = core->allocation_bytes(4), large = core->allocation_bytes(AllocationUnits::kLargeFrom + 4);
         require(small == size_t(32) << 10 && large == kBlock, "units of 32 KiB and 2 MiB with another process taking " + std::to_string(neighbour) + " bytes a reading, pages of " + std::to_string(page) + ": " + std::to_string(small) + " and " + std::to_string(large));
     }
+    // A new buffer reads as zeros to its last byte, over memory the fake hands out used, at sizes around a page, the fake's large block and an allocation unit.
+    {
+        const auto core = make_core();
+        for (const Memory where : {Memory::device, Memory::host_visible, Memory::host_coherent})
+            for (const size_t bytes : {size_t(4), size_t(8), size_t(4096), size_t(4100), FakeApi::kPaged - 4, FakeApi::kPaged, kBlock + 12}) {
+                void* raw = nullptr;
+                FakeApi::check(where == Memory::device ? FakeApi::malloc(&raw, bytes) : FakeApi::host_malloc(&raw, bytes, where == Memory::host_coherent), "malloc");
+                const bool dirty = static_cast<const uint8_t*>(raw)[0] && static_cast<const uint8_t*>(raw)[bytes - 1];
+                FakeApi::check(where == Memory::device ? FakeApi::free(raw) : FakeApi::host_free(raw), "free");
+                const BufferPtr fresh = core->alloc(bytes, where);
+                core->sync();
+                const auto* const at = static_cast<const uint8_t*>(as_gpu<FakeApi>(*fresh).data());
+                const size_t zeros = size_t(std::find_if(at, at + bytes, [](uint8_t v) { return v != 0; }) - at);
+                require(dirty && zeros == bytes, std::string(where == Memory::device ? "a device" : where == Memory::host_visible ? "a pinned" : "a coherent") + " buffer of " + std::to_string(bytes) + " bytes over used memory reads as zeros: " + std::to_string(zeros));
+            }
+    }
     expert_ring_checks(require);
     expert_fault_checks(require);
+    // Which of three matrices alike a load repacks under a budget, a digit each.
+    const auto repacked = [](GpuBackend<FakeApi>& core, size_t budget, uint32_t type, size_t nin, size_t rows) {
+        core.set_repack_budget(budget);
+        std::string took;
+        for (int i = 0; i < 3; ++i) {
+            const BufferPtr w = core.alloc(quant::row_bytes(type, nin, rows), Memory::device);
+            took += core.repack_matrix({type, {w.get(), 0}}, nin, rows) ? '1' : '0';
+        }
+        return took;
+    };
     // Q4_K matrices repacked under a load's repack budget while the stream still holds the packs, so no replaced rows are free yet.
     {
         const unsigned saved_wave = fake.wave;
@@ -2539,6 +2591,33 @@ int main(int argc, char** argv) {
             if (!tight) require(!let_go, "a pack whose memory is free waits for no pack before it");
         }
         fake.deferred = false;
+        // The budget counts what a repack takes beside the file's rows, at a height whose records need one more allocation unit, and each new budget counts from nothing.
+        {
+            constexpr size_t tall = 1792, records = tall * nin / 256 * 148;
+            auto core = make_core();
+            core->set_run_dtype(Dtype::int8, true);
+            const size_t extra = core->allocation_bytes(records) - core->allocation_bytes(quant::row_bytes(type, nin, tall));
+            require(extra > 0 && extra < records, "a Q4_K repack of 1792 rows takes " + std::to_string(extra) + " bytes beside the file's rows");
+            for (const auto& [budget, want] : std::vector<std::pair<size_t, std::string>>{{2 * extra, "110"}, {2 * extra - 1, "100"}, {extra, "100"}, {extra - 1, "000"}, {0, "000"}, {SIZE_MAX, "111"}}) {
+                const std::string took = repacked(*core, budget, type, nin, tall);
+                require(took == want, "a repack budget of " + (budget == SIZE_MAX ? std::string("no end") : std::to_string(budget) + " bytes") + " repacks " + took + " of three Q4_K matrices, " + want + " expected");
+            }
+        }
+        // A pack refused for memory keeps the file's rows and gives its part of the budget back.
+        {
+            auto core = make_core();
+            core->set_run_dtype(Dtype::int8, true);
+            constexpr size_t tall = 1792;
+            const BufferPtr w = core->alloc(quant::row_bytes(type, nin, tall), Memory::device);
+            core->sync();
+            const auto marked = [&] { return core->repack_matrix({type, {w.get(), 0}}, nin, tall); };
+            core->set_repack_budget(core->allocation_bytes(tall * nin / 256 * 148) - core->allocation_bytes(w->size()));
+            fake.device_total = fake.device_bytes + core->allocation_bytes(4);
+            const bool cramped = marked();
+            fake.device_total = 0;
+            require(!cramped && !as_gpu<FakeApi>(*w).layout, "a Q4_K matrix keeps the file's rows on a device with no room for its pack");
+            require(marked(), "a pack refused for memory leaves the budget to the next one");
+        }
         FakeApi::KernelSet::set_module = nullptr;
         fake.wave = saved_wave, fake.units = saved_units;
     }
@@ -2784,6 +2863,12 @@ int main(int argc, char** argv) {
             require(!copied(2560, 512) && !copied(2560, 257), "a step's router past 256 experts has no copy, which no launch would read");
             require(copied(3072, 512, MatrixReader::router) && copied(2560, 257, MatrixReader::router), "a router of its own past 256 experts has the copy its one launch reads");
             require(!copied(3072, 256, MatrixReader::router) && !copied(3072, 513, MatrixReader::router), "a router of its own has no copy outside its launch's experts");
+            if (dtype == Dtype::int8 && wave == 64 && dot) {
+                const size_t copy = core->allocation_bytes(size_t(2) * 2048 * 256);
+                const std::string two = repacked(*core, 2 * copy, quant::GGML_TYPE_F32, 2048, 256), one = repacked(*core, 2 * copy - 1, quant::GGML_TYPE_F32, 2048, 256);
+                require(two == "110" && one == "100", "a repack budget counts a router's copy whole: " + two + " under two copies, " + one + " under a byte less");
+                core->set_repack_budget(SIZE_MAX);
+            }
             static_cast<Backend&>(*core).generic_kernels(true);
             require(!copied(3072, 512, MatrixReader::router), "no copy where the launch that reads it is off");
         }
@@ -3426,7 +3511,9 @@ int main(int argc, char** argv) {
     // The first sum of the first form, and one of a later form with only its second member's kernel giving up.
     for (const auto& [met, lost] : {std::pair<int, int>{0, 2}, std::pair<int, int>{31, 1}}) {
         FakeGroup g(2);
+        const long blocks = fake.signal_fills;
         GpuCollective<FakeApi> c(g.members, 16, 520, {GroupTransport::peer_writes});
+        require(fake.signal_fills - blocks == (long)g.members.size(), "a group over peer writes clears each member's signal block whole: " + std::to_string(fake.signal_fills - blocks) + " of " + std::to_string(g.members.size()));
         std::map<size_t, GpuSumPick> forms;
         fake.sums_met = met;
         fake.sums_lost = lost;
@@ -6036,5 +6123,6 @@ int main(int argc, char** argv) {
             b.wait(b.submit());
             require(fake.mallocs == made, std::string("tiled and short views") + (windowed ? " under a window" : "") + (replies ? " with replies" : "") + " allocate nothing past the priced scratch");
         }
+    none_outside();
     return failures ? 1 : 0;
 }

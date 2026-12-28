@@ -6,7 +6,7 @@ This page shows how, in the terminal and through the server, and what is refused
 
 ## Which models
 
-Image input works with the Qwen 3.5, 3.6 and 3.8 files, Qwen3.8-Flash-Next and Qwen4-35B-A3B (`qwen35`, `qwen35moe` and `qwen4exp`) and with Inkling-2-Mini on the CPU, Vulkan and ROCm, with Mistral 5 Nano and Flash (Preview, `nemochonk`) on the devices that run their text ([Models](MODELS.md); the check on the published Nano file is on the CPU), and with DeepSeek-V4.1-Flash's `-vl` files on Vulkan and ROCm ([Models](MODELS.md)).
+Image input works with the Qwen 3.5, 3.6 and 3.8 files, Qwen3.8-Flash-Next and Qwen4-35B-A3B (`qwen35`, `qwen35moe` and `qwen4exp`) and with Inkling-2-Mini on the CPU, Vulkan and ROCm, with Mistral 5 Nano and Flash (Preview, `nemochonk`) on the devices that run their text ([Models](MODELS.md); the published Nano file is checked on the CPU and on four MI50s under ROCm), and with DeepSeek-V4.1-Flash's `-vl` files on Vulkan and ROCm ([Models](MODELS.md)).
 Download the encoder from the same repository as the text file: it is a GGUF with `mmproj` in its name, such as `mmproj-BF16.gguf`, and it must be the one made for that model.
 Images are PNG or JPEG files.
 

@@ -51,7 +51,7 @@ Each type must be one the device runs (Weight types, below).
 
 CUDA is in development for the first four families, `deepseek41` and Mistral 5 Nano ([CUDA](CUDA.md)).
 Every family serves follow-up turns from the [conversation cache](CONVERSATION-CACHE.md).
-Image input (`--mmproj`) works with `qwen35`, `qwen35moe`, `qwen4exp` and Inkling-2-Mini on the CPU, Vulkan and ROCm, with Mistral 5 Nano and Flash where their text runs, the published Nano file measured on the CPU alone so far and a tiny test model on the CPU and through Vulkan on a Radeon VII, and with DeepSeek-V4.1-Flash's `-vl` files on Vulkan and ROCm ([Images](IMAGES.md)).
+Image input (`--mmproj`) works with `qwen35`, `qwen35moe`, `qwen4exp` and Inkling-2-Mini on the CPU, Vulkan and ROCm, with Mistral 5 Nano and Flash where their text runs, the published Nano file measured on the CPU and on four MI50s under ROCm and a tiny test model on the CPU and through Vulkan on a Radeon VII, and with DeepSeek-V4.1-Flash's `-vl` files on Vulkan and ROCm ([Images](IMAGES.md)).
 
 ## Which file to download
 

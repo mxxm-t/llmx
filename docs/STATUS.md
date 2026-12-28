@@ -123,6 +123,7 @@ The records, each change's block as it landed or was measured and each landing s
 | MiniMax-M3.1 (`minimax-m3`) | In progress (CPU math held to HF on tiny fixtures; block "MiniMax-M3.1" in [STATUS-2026-11](STATUS-2026-11.md)) |
 | Mistral 5 Flash Preview on the Mistral 5 module | In progress: runs on the CPU, held at F32 to the file reference on its MXFP4 file; devices left (block below) |
 | Mistral 5 Nano (`nemochonk`) | In progress: the trunk and its MTP drafter run on the CPU, held to the tiny goldens and, on the CPU at F32, to the file reference on the Nano MXFP4 file ([NEMOCHONK](NEMOCHONK.md)); the drafter on the real file and devices next (block "Mistral 5 Nano" above); on tensor groups and staged groups too ([TENSOR-SPLIT](TENSOR-SPLIT.md)), held at 16,384 tokens on ROCm to the file reference on a raw and a chat input ([PRECISION](PRECISION.md), Mistral 5 Nano 16k depth scores) |
+| Mistral 5 tool calls and reasoning in `serve` (issue 2520) | Done: calls and reasoning are read from the reply by token; components `nemochonk` and `server` hold it (record in [STATUS-2026-12](STATUS-2026-12.md)) |
 | Architecture modules: one runtime, a module per architecture, one registry | Done: merged at `3e73ffb` (record in [STATUS-2026-09](STATUS-2026-09.md)); the CPU timing on a quiet host follows |
 | More formats (safetensors, ...)          | In progress: safetensors directories, branch formats/safetensors; AWQ, branch formats/quant-awq; GPTQ, branch formats/quant-gptq; compressed-tensors int, branch formats/quant-compressed; FP8 E4M3 on the CPU, branch formats/quant-fp8 (blocks in [STATUS-2026-11](STATUS-2026-11.md)) |
 | JSON syntax and Unicode validation      | Done |
@@ -631,23 +632,15 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   The component also runs the image prompts over two CPU backends as a layer split, as a tensor group of two and as two stages of groups, held to the same bounds.
   On the published Nano file on the CPU at f32, one question about `photo-300x200.png` (122 positions) is within 3.35e-3 of the file reference's logits, its top-1 at 122 of 122, and the reply's first 48 tokens, still reasoning, describe the picture rightly.
   A model on device backends alone had dropped where its tensors lie in the file, so the encoder's break rows could not be read and every Mistral 5 image was refused on a card; `GGUFModel::release_payload` now keeps the places (found on a Radeon VII through Vulkan, CTest `gguf-shards`).
-  On the Radeon VII through Vulkan the `nemochonk` (its image checks included), `image`, `vision` and `chat` components pass on the tiny files; the Nano file has not run on a card.
+  On the Radeon VII through Vulkan the `nemochonk` (its image checks included), `image`, `vision` and `chat` components pass on the tiny files.
+  On four MI50s under ROCm (28 December, program 51ac1c28ed0d, layer split) the published Nano MXFP4 file answers the same question at `f16` within 0.151 of the file reference's logits, its top-1 at 122 of 122; at `int8`, the opt-in below the default precision, the largest error is 6.75 and the top-1 is 109 of 122, which no bound judges: this file has none for `int8` yet, so it is a measurement and no pass (Left).
+  Through `serve` there, a follow-up of a 637-token first prompt with two pictures reuses 576 tokens, and its 64-token reply equals a fresh server's.
+  That program is older than main's merged router and stream calls; the run has not been repeated since.
   The CPU suite passes on Linux (57 components, `baseline` skipped without its model).
   The published Nano file describes the same photo rightly through `serve` on the CPU ([IMAGES](IMAGES.md), Through the server).
-- **Left:** int8 and f16 on MI50s, the same question with its error against the reference; the drafter's acceptance after an image.
+- **Left:** a bound for `int8` on this file, and whether `int8` errs more on a prompt with a picture than on one without; the drafter's acceptance after an image.
 - **Gotchas:** the MTP block reads `[IMG]`'s embedding at every image row, and the file's template keeps a text before its image where mistral_common puts the image first ([NEMOCHONK](NEMOCHONK.md), The vision tower).
   A plan with `text_position_images` never feeds picked ids on the device (`passes.hpp`, `history.hpp`), so a later `embeds_fed` for Nano would be off for every file; the condition should then ask whether the sequence holds images.
-
-### Mistral 5 tool calls and reasoning in serve (2026-12-25, branch nemotools/stack on the landing stack, issue 2520)
-
-- **Goal:** `serve` takes tools for Mistral 5, reads its calls, and gives its reasoning apart from the reply.
-- **Done:** `ToolFormat::bracket` and `chat::Brackets` in `src/inference/chat.hpp`, chosen from the template's text; tags are read by token, and a request's control-token text is plain (`ModelPlan::literal_text`), both as mistral_common 1.13.1 does. The template's renders equal its encoder's text on the ten conversations compared.
-  A think token after a reply's first call is dropped, as mistral_common drops it, and a template that splits a message at `[/THINK]` answers 400 to a request holding that text (docs/SERVER.md).
-  Beside a picture, an `[IMG]` typed in the question, in a call and in its result reads as text (component `nemochonk`).
-  The whole `server` component passes on the Radeon VII through Vulkan, its three checks that send signals skipped on Windows.
-  The published Nano file calls a tool through `serve` on the CPU and answers from its result ([API](API.md), Tool calls).
-- **Left:** the same tool call and the server component on MI50s.
-- **Gotchas:** on `/v1/chat` a client's text has lost its tokens, so a tag it spells is read as the tag; mistral_common asks for call ids of nine letters or digits, which the template does not render, so llmx keeps its own ids.
 
 ### Even layer split with all experts on the CPU (2026-12-25, branch fix/split-host-experts-even, issue 2072)
 

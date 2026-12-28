@@ -285,7 +285,8 @@ SLICES_PRICED = re.compile(r"server: prompt slices on a split are (priced by eve
 
 def norm(text):
     """The lines of a run with its times, rates, progress, the probe lines of a device's queue and the kernel plan's record in matrix-paths left out.
-    The record names the rows a flag such as --kernels or --numerics makes live, which the run's ids and matrix paths already compare."""
+    The record names the rows a flag such as --kernels or --numerics makes live, which the run's ids and matrix paths already compare.
+    A cache type native reads as f32, the type its rows are stored in."""
     out = []
     for line in text.splitlines():
         line = re.sub(r"(Loading tensor data: [0-9% ]*)+", "", line).strip()
@@ -295,6 +296,7 @@ def norm(text):
         if line.startswith("matrix-paths: "):
             record = json.loads(line[len("matrix-paths: "):])
             record.pop("kernels", None)
+            record["cache"] = {side: "f32" if kept == "native" else kept for side, kept in record["cache"].items()}
             line = "matrix-paths: " + json.dumps(record)
         line = re.sub(r"\d+(\.\d+)?( \+- \d+(\.\d+)?)? tok/s", "T tok/s", line)
         # The disk cache's start line gives its age limit in seconds, a setting and not a time.

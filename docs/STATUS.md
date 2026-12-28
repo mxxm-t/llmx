@@ -1008,6 +1008,14 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** the cost of the stamps in a tensor group or a layer split, and of the profile on ROCm, is not measured.
 - **Gotchas:** two profiled runs compare only where their `queue:` lines agree.
 
+### The cache types in the matrix-paths line (2026-12-29, branch feat/matrix-paths-cache on main dc4e9eb51, issue 3873)
+
+- **Goal:** a kept run says which types K and V had, so `tools/depth_gate.py` can refuse limits made for others.
+- **Done:** `matrix_record` prints `cache` with `k` and `v` from `Model::cache_types`, and `common.matrix_paths` checks the key where a line has it.
+  `cli` holds the default and either side alone at f32, `deepseek4` native, and `reference-consumer` malformed and older lines.
+- **Left:** `tools/depth_gate.py` comparing the key with a path's cache, in the issue's other change; the gates of host code and landing.
+- **Gotchas:** `native` is the name the flag takes; its rows are stored in F32.
+
 ### Kernel plan: follow-ups
 
 - **Goal:** every backend chooses each faster kernel by a row of the kernel plan, with the generic path as its twin (`docs/src/backends-kernel_plan.md`).

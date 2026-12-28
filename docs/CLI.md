@@ -862,7 +862,7 @@ Its budget is in `docs/PRECISION.md`.
 | `int8` | blocks of 32 scaled to 8-bit integers; MXFP4 on Vulkan, which has no 8-bit build of it, as `f16` | as `f16` | F32 | outside `--dtype` |
 
 `logits`, `perplexity` and model `bench` write one `matrix-paths:` JSON record after computation when stderr is redirected or `--verbose` is set, and `generate` when `--verbose` is set.
-This record contains the effective `dtype`, a `devices` list of the matrix paths actually dispatched, and a `kernels` list of each device's kernel plan record in the same order.
+This record contains the effective `dtype`, a `devices` list of the matrix paths actually dispatched, `cache` with the types the model keeps K and V in (`k` and `v`, each `f16`, `f32` or `native`, whether a flag or the model's default chose it), and a `kernels` list of each device's kernel plan record in the order of `devices`.
 The correctness tools use the first two to select their precision bound; the startup capability description is not execution evidence.
 Numerical stdout is unchanged.
 
@@ -888,7 +888,7 @@ A fallback runs the generic kernel with the same bits, so it costs speed and nev
 Every device names its live rows by default and none under `--kernels generic`; the CPU's rows are its fast paths.
 `generate --verbose --dtype int8` of 32 tokens on Qwen3.5-0.8B Q4_K_M on one MI50 gives this line, its 34 live rows cut here to the first two and its other launches left out:
 ```
-matrix-paths: {"dtype":"int8","devices":[["block-int8"]],"kernels":[{"live":["rows_place:0","rows_place:1",...],"took":{"rows_place:0":2728},"launches":{"rows_place:0 llmx_q4_k_place8_1":2728},"fallbacks":{},"pulls":{},"lands":{},"unplanned":{...}}]}
+matrix-paths: {"dtype":"int8","devices":[["block-int8"]],"cache":{"k":"f16","v":"f16"},"kernels":[{"live":["rows_place:0","rows_place:1",...],"took":{"rows_place:0":2728},"launches":{"rows_place:0 llmx_q4_k_place8_1":2728},"fallbacks":{},"pulls":{},"lands":{},"unplanned":{...}}]}
 ```
 
 ## Rope scaling

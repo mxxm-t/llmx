@@ -22,9 +22,9 @@ def lines(args):
 
 
 def paths(out):
-    """The matrix-paths record with each device's kernel plan record cut to its live rows."""
+    """The matrix-paths record, its cache types included, with each device's kernel plan record cut to its live rows."""
     record = common.matrix_paths(out)
-    return record["dtype"], record["devices"], [device["live"] for device in record.get("kernels", [])]
+    return record["dtype"], record["devices"], record["cache"], [device["live"] for device in record.get("kernels", [])]
 
 
 def compare(model, text, drafter, seqs=1):

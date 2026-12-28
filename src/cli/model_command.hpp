@@ -350,7 +350,7 @@ inline void attach_drafts(Drafts& drafts, const infer::LoadedModel& loaded, cons
     });
 }
 
-// Completed diagnostic work, for the HF checker: the selected policy and paths actually dispatched, never the capability catalog, and each device's kernel plan record (docs/CLI.md, matrix-paths).
+// Completed diagnostic work, for the HF checker: the selected policy and paths actually dispatched, never the capability catalog, the types K and V are kept in, and each device's kernel plan record (docs/CLI.md, matrix-paths).
 inline void matrix_record(infer::LoadedModel& loaded) {
     const auto devices = loaded.model->take_matrix_paths();
     const auto kernels = loaded.model->take_kernel_paths();
@@ -360,12 +360,14 @@ inline void matrix_record(infer::LoadedModel& loaded) {
         for (size_t j = 0; j < devices[i].size(); ++j) std::cerr << (j ? "," : "") << jmini::quote(devices[i][j]);
         std::cerr << "]";
     }
+    const auto [kv_k, kv_v] = loaded.model->cache_types();
+    std::cerr << "],\"cache\":{\"k\":\"" << backend::kv_type_name(kv_k) << "\",\"v\":\"" << backend::kv_type_name(kv_v) << "\"}";
     const auto counts = [](const std::map<std::string, size_t>& m) {
         std::string o = "{";
         for (const auto& [k, n] : m) o += (o.size() > 1 ? "," : "") + jmini::quote(k) + ":" + std::to_string(n);
         return o + "}";
     };
-    std::cerr << "],\"kernels\":[";
+    std::cerr << ",\"kernels\":[";
     for (size_t i = 0; i < kernels.size(); ++i) {
         std::cerr << (i ? "," : "") << "{\"live\":[";
         for (size_t j = 0; j < kernels[i].live.size(); ++j) std::cerr << (j ? "," : "") << jmini::quote(kernels[i].live[j]);

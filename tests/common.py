@@ -844,11 +844,14 @@ def ppl_command(model, path, case, mode, ubatch=None):
 
 
 def matrix_paths(stderr):
-    """Exactly one completed CLI diagnostic witness, its effective dtype and each device's dispatched matrix paths, and each device's kernel plan record where the line carries it (a run before the record has none)."""
+    """Exactly one completed CLI diagnostic witness, its effective dtype and each device's dispatched matrix paths, and the types of K and V and each device's kernel plan record where the line carries them (an earlier binary's has neither)."""
     records = [line[len("matrix-paths: "):] for line in stderr.splitlines() if line.startswith("matrix-paths: ")]
     assert len(records) == 1, "missing or repeated matrix-path witness"
     record = json.loads(records[0])
-    assert isinstance(record, dict) and set(record) - {"kernels"} == {"dtype", "devices"}, "malformed matrix-path record"
+    assert isinstance(record, dict) and set(record) - {"cache", "kernels"} == {"dtype", "devices"}, "malformed matrix-path record"
+    if "cache" in record:
+        cache = record["cache"]
+        assert isinstance(cache, dict) and set(cache) == {"k", "v"} and all(t in ("f16", "f32", "native") for t in cache.values()), "malformed cache types in the matrix-path record"
     return record
 
 

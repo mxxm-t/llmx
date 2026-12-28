@@ -2337,7 +2337,7 @@ void repack_never_shrinks_pass_or_cache() {
         void head(const infer::HeadStep& s) const override { base->head(s); }
     };
     weights.arch = std::make_shared<MarkedArch>(weights.arch);
-    const auto place_at = [&](size_t room, size_t copy_bytes, bool copies, bool kv_auto) {
+    const auto place_at = [&](size_t room, size_t copy_bytes, bool copies, bool kv_auto, infer::CommitRoom commit = infer::system_commit_room()) {
         auto dev = std::make_shared<RepackChunkDevice>();
         dev->room = room;
         dev->copying = true;
@@ -2350,7 +2350,7 @@ void repack_never_shrinks_pass_or_cache() {
         infer::ModelOptions opt;
         opt.copies = copies;
         opt.kv_tokens = kv_auto ? 0 : 64;
-        return std::make_pair(infer::plan_placement(weights, {dev}, req, opt), dev);
+        return std::make_pair(infer::plan_placement(weights, {dev}, req, opt, {}, false, core::host_memory_available(), commit), dev);
     };
     // Bisect the exact room where bare fits at 8192 pass rows, then add 2 MiB of leftover headroom.
     auto fits_8192 = [&](size_t r) {
@@ -2374,6 +2374,12 @@ void repack_never_shrinks_pass_or_cache() {
     require(kept.options.kv_tokens == bare.options.kv_tokens, "repack/copy reduced KV below generic fit");
     require(kept.options.copies && !kept.options.repack_budgets.empty() && kept.options.repack_budgets[0] >= per_tensor,
             "leftover fit headroom did not grant per-tensor repack budget");
+    // Where the system states a commit room (Windows), the copies that fill the device are counted beside the split.
+    const size_t copied = place_at(tight_room, per_tensor, true, false, {size_t(1) << 40}).first.commit_devices, uncopied = place_at(tight_room, 0, false, false, {size_t(1) << 40}).first.commit_devices;
+    require(uncopied && copied >= uncopied + core::device_commit(kept.options.repack_budgets[0]),
+            ("the commit of the devices leaves out the copies that fill them: " + std::to_string(copied) + " bytes, " + std::to_string(uncopied) + " without copies, which take " +
+             std::to_string(kept.options.repack_budgets[0])).c_str());
+    ++checked;
     // Over two devices still taking back an ended process's memory the copies get the headroom of the settled memory, as over idle ones.
     const auto over_two = [&](size_t room, size_t early) {
         std::vector<backend::BackendPtr> two;
@@ -3569,6 +3575,74 @@ void kv_auto_commit() {
         require(part.options.kv_tokens == more.options.kv_tokens && part.commit_note.find("stays at") != std::string::npos, ("a page file that grows by a part did not give the budget of that room" + on).c_str());
         checked += 5;
     }
+}
+
+// The expert slots that fill a device beside a given KV budget count in the commit the load asks for and holds (issue 3718), and a room short of them changes no slot and is told.
+void slots_commit() {
+    const size_t layers = 4, experts = 64, stack = experts * (size_t(32) << 10), expert = 3 * stack / experts, card = size_t(20) << 20;
+    gguf::GGUFModel file = tiny_qwen_moe((int)layers, size_t(1) << 17, true);
+    set_experts(file, experts);
+    infer::ModelWeights weights = infer::gguf_weights(file);
+    for (infer::TensorView& t : weights.tensors)
+        if (t.name.find("_exps") != std::string::npos) t.bytes = stack;
+    struct CacheDevice : SizedDevice {
+        bool caches_experts() override { return true; }
+    };
+    const auto planned = [&](size_t cache, infer::CommitRoom commit, size_t host = 0, size_t cards = 1) {
+        std::vector<backend::BackendPtr> on;
+        infer::PlacementRequest request;
+        for (size_t i = 0; i < cards; ++i) {
+            auto device = std::make_shared<CacheDevice>();
+            device->room = card;
+            device->copying = true;
+            device->set_threads(1);
+            on.push_back(device);
+            request.names.push_back("device " + std::to_string(i));
+        }
+        request.ubatch = 2;
+        request.cpu_moe = -1;
+        request.expert_cache = cache;
+        request.slots = 2;
+        request.decode_rows = 4;
+        request.host_budget = host;
+        infer::ModelOptions options;
+        options.kv_tokens = 4096;
+        return infer::plan_placement(weights, on, request, options, {}, true, size_t(1) << 40, commit);
+    };
+    const auto slots = [](const infer::PlannedModel& p) { return std::accumulate(p.placement.expert_slots.begin(), p.placement.expert_slots.end(), size_t(0)); };
+    const auto free = planned(SIZE_MAX, {size_t(1) << 40});
+    const std::string what = ": " + std::to_string(free.commit_devices) + " bytes for " + std::to_string(slots(free)) + " slots of " + std::to_string(expert);
+    require(slots(free) > 8 * layers && free.commit_note.empty(), ("the slots fixture does not fill its device" + what).c_str());
+    require(free.commit_devices >= core::device_commit(slots(free) * expert), ("the commit of the devices leaves out the expert slots that fill them" + what).c_str());
+    require(free.commit_devices <= core::device_commit(card), ("the commit of the devices is more than they hold" + what).c_str());
+    // Over two devices the slots are tried before they are placed, and only the placed ones count.
+    const auto two = planned(SIZE_MAX, {size_t(1) << 40}, 0, 2);
+    require(slots(two) > slots(free) && two.commit_devices >= core::device_commit(slots(two) * expert) && two.commit_devices <= core::device_commit(2 * card),
+            ("the commit of two devices is not that of the slots placed on them: " + std::to_string(two.commit_devices) + " bytes for " + std::to_string(slots(two)) + " slots of " + std::to_string(expert)).c_str());
+    // The room a load of one slot a layer asks for holds that load, and is short for the slots that fill the device.
+    size_t asked = 0;
+    const auto grows = [&](size_t bytes) { return asked = bytes; };
+    planned(layers * expert, {size_t(1), grows});
+    const size_t room = asked;
+    const auto one = planned(layers * expert, {room}), tight = planned(SIZE_MAX, {room});
+    require(slots(one) == layers && one.commit_note.empty(), ("a room that holds the load was called short: " + one.commit_note).c_str());
+    require(slots(tight) == slots(free) && tight.options.kv_tokens == 4096 && tight.commit_note.find("a start can fail") != std::string::npos,
+            ("a room short of the slots changed the load or was not told" + what + ", now " + std::to_string(slots(tight)) + ", " + tight.commit_note).c_str());
+    const auto grown = planned(SIZE_MAX, {room, grows});
+    require(slots(grown) == slots(free) && asked >= core::commit_for(grown.commit_devices) && grown.commit_note.find("grows its page file") != std::string::npos,
+            ("the system was not asked for the slots' commit" + what + ", asked " + std::to_string(asked) + ", " + grown.commit_note).c_str());
+    // A room that is not granted holds the split's share alone, as without the slots, so what the hold is cut to leaves the host its part.
+    const size_t split = planned(layers * expert, {size_t(1)}).commit_devices, host = size_t(8) << 20;
+    require(split && tight.commit_devices == split,
+            ("a refused ask left the slots in the devices' share: " + std::to_string(tight.commit_devices) + " bytes, " + std::to_string(split) + " for the split").c_str());
+    size_t first = 0, asks = 0;
+    planned(layers * expert, {size_t(1), [&](size_t bytes) { return first = first ? first : bytes; }}, host);
+    const auto beside = planned(SIZE_MAX, {first, [&](size_t) { return ++asks, first; }}, host);
+    require(first >= core::commit_for(beside.commit_devices) + host,
+            ("a refused ask left the host less than its part: " + std::to_string(first) + " bytes of room, " + std::to_string(core::commit_for(beside.commit_devices)) + " held for the devices, " +
+             std::to_string(host) + " for the host").c_str());
+    require(asks && slots(beside) == slots(free) && beside.commit_note.find("a start can fail") != std::string::npos, ("a refused ask changed the slots or was not told: " + beside.commit_note).c_str());
+    checked += 10;
 }
 
 // After the fit the hold is the devices' share, so the loader's own host bytes find the room the fit counted for them; only Windows holds any.
@@ -7317,7 +7391,7 @@ int main() {
         std::vector<std::future<void>> waiting;
         split_parts_priced();
         mxfp4_widths();
-        for (void (*settling)() : {kv_fitted, preferred_chunk_fitted, group_chunk_fitted, widest_chunk_fitted, cached_chunk_fitted, kv_refused, lookup_storage_keeps_budget, kv_auto_fitted, kv_auto_commit, kv_commit_kept, kv_auto_pool_by_need, kv_auto_overstated, kv_auto_allocation_limit, encoder_charged, fit_cut_first_pass, settles_once, fit_cut_server_passes, experts_beside_split, replies_arena_fitted, lookup_storage_planned, lookup_storage_auto_host, lookup_storage_auto_driver_kept, lookup_keeps_pace, product_copies_fitted, repack_never_shrinks_pass_or_cache, repacked_matrices_priced, layer_split_fits, rounded_buffers_fit, slots_without_a_size, slots_cut_when_short, slots_cut_on_the_short_device, slots_cut_without_kv})
+        for (void (*settling)() : {kv_fitted, preferred_chunk_fitted, group_chunk_fitted, widest_chunk_fitted, cached_chunk_fitted, kv_refused, lookup_storage_keeps_budget, kv_auto_fitted, kv_auto_commit, slots_commit, kv_commit_kept, kv_auto_pool_by_need, kv_auto_overstated, kv_auto_allocation_limit, encoder_charged, fit_cut_first_pass, settles_once, fit_cut_server_passes, experts_beside_split, replies_arena_fitted, lookup_storage_planned, lookup_storage_auto_host, lookup_storage_auto_driver_kept, lookup_keeps_pace, product_copies_fitted, repack_never_shrinks_pass_or_cache, repacked_matrices_priced, layer_split_fits, rounded_buffers_fit, slots_without_a_size, slots_cut_when_short, slots_cut_on_the_short_device, slots_cut_without_kv})
             waiting.push_back(std::async(std::launch::async, settling));
         tensor_widths();
         expert_host_default();

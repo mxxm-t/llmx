@@ -249,6 +249,23 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
 
+### Vulkan dispatches past the device's workgroup counts (issue 3693, branch fix/vulkan-group-counts)
+
+- **Goal:** no Vulkan pass records a dispatch past `maxComputeWorkGroupCount` or refuses one in the middle of a pass.
+- **What the devices report (read from Mesa's source and vulkan.gpuinfo.org):** along x 65535 on Intel's Mesa driver up to 25.2 at least and on RADV up to Mesa 24.0, 2^32 - 1 on RADV from 25.0 and on AMD's Windows driver; along y 65535 nearly everywhere, RADV included.
+- **What reaches it (calculated):** `norm_rope_kv` takes rows times (heads + 2 x KV heads) workgroups, past 65535 from 1366 rows at 32 and 8 heads, with undefined behaviour.
+  Elementwise ops take rows times width / 256, past it at 4096 rows of 4096, and refused in the pass.
+  Attention, its merge and the group norms take rows times heads, from 2048 rows at 32 heads.
+  Along y index scores and `l2_clip` take a workgroup a row, past it from 65536 rows, which `--ubatch` does not bound.
+- **Done:** `launch` ([page](src/backends-vulkan.md)) cuts any dispatch past the counts, and the refusals of single ops are gone. A dispatch within the counts records what it did before.
+  The wide float tile counts the workgroups along x from its output rows, not `gl_NumWorkGroups`, and the grouped norm bounds its slices by the device's count, so no ordinary product or norm is refused for its size.
+- **Measured (one MI50, RADV, counts lowered in the test):** the seven cases of `vulkan-dispatch`, two kinds of index scores and an F32 and a Q8_0 product among them, keep every bit when cut, and the six that main refuses fail on the test commit. `vulkan-index`, `vulkan-lifetime` and `backend-vulkan` pass.
+  Of 621 compiled builds only the wide float tile's three differ from before its change, 1 to 3 instructions smaller and without a spill, so nothing was timed.
+- **Hand check:** `vulkan-dispatch` on a card, since no hosted runner has a device; the hosted `vulkan-dispatch-modules` holds the modules and the list.
+- **Left:** the landing gates.
+  Issue 3714: `wide_attention`, `pool_view`, `score_rows` and the half copy of `routed_call` still cut by a push constant of their own, and one cut in `launch` would change their shaders.
+- **Gotchas:** no device that reports 65535 along x has run it, so Intel's compiler has not taken a later piece's module.
+
 ### MXFP4 rows of zeros on Vulkan (issue 3036, branch perf/mxfp4-zero-blocks, on PR 3034)
 
 - **Goal:** an f16 or int8 reply of an MXFP4 mixture runs its experts at the kernel's own speed.

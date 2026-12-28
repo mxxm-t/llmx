@@ -416,8 +416,6 @@ inline void VulkanBackend::sparse_attention(CSlice query, size_t layer, const KV
         const size_t pairs = size_mul(sub.rows, size_t(n_head)) / hg;
         const size_t gx = std::min(pairs, size_t(dev_->props.limits.maxComputeWorkGroupCount[0]));
         const size_t gy = blocks_for(pairs, gx);
-        if (gy > dev_->props.limits.maxComputeWorkGroupCount[1])
-            throw std::runtime_error("vulkan: sparse attention exceeds the workgroup count limit");
         const KernelId kernel = head_dim == 256 ? sparse_attention_kernel(hg, storage, has_first)
                               : head_dim == 128 ? (has_first ? kv_variant(K_SPARSE_ATTENTION_VEC_FIRST, K_SPARSE_ATTENTION_VEC_K16_FIRST, storage)
                                                              : kv_variant(K_SPARSE_ATTENTION_VEC, K_SPARSE_ATTENTION_VEC_K16, storage))
@@ -592,7 +590,6 @@ inline void VulkanBackend::indexer_scores(Slice out, CSlice q, size_t layer, con
         throw std::runtime_error("vulkan: index scores output must be disjoint from its inputs");
     for (size_t vi = 0; vi < n_views; ++vi)
         if (views[vi].nq && size_add(views[vi].length, views[vi].nq) / pooled.tokens > n) throw std::runtime_error("vulkan: index scores narrower than a row's groups");
-    if (rows > dev_->props.limits.maxComputeWorkGroupCount[1]) throw std::runtime_error("vulkan: index scores of more rows than a dispatch holds");
     const struct { uint32_t rows, heads, dim, n; float w_scale; uint32_t tokens, bt, block_floats, rows_floats, width, block_k, block_size, key_format, key_words; }
         pc{u32(rows), u32(heads), u32(dim), u32(n), w_scale, pooled.tokens, pooled.plane.bt, pooled.plane.block_floats, pooled.plane.rows_floats, pooled.width,
            bn ? u32(block_k) : 0u, u32(block_size), uint32_t(key_format), u32(key_words)};
@@ -603,12 +600,11 @@ inline void VulkanBackend::indexer_scores(Slice out, CSlice q, size_t layer, con
     for (size_t vi = 0; vi < n_views && views; ++vi) any_first = any_first || views[vi].first != 0;
     const bool fills = rows >= size_mul(n_views, 4) && tile_fills_twice(dev_->caps, tile_bytes, 16, 32, rows, n);
     if (const gpu_plan::RuleId rule = took(gpu_plan::Op::index_scores, kIndexRows, {{kAnyT, kAnyT, kAnyT}, rows, dim, 1, 1, fills ? gpu_plan::kFills : 0u})) {
-        if (groups(n, 32) > dev_->props.limits.maxComputeWorkGroupCount[0]) throw std::runtime_error("vulkan: index scores of more positions than a dispatch holds");
         const Ruled ruled(*this, rule);
         return dispatch(any_first ? K_INDEXER_SCORES_TILE_FIRST : K_INDEXER_SCORES_TILE, {bind(out), bind(q), pooled.aux, tab, bind(w), bn ? bind(blocks) : bind(w)}, &pc, sizeof(pc), groups(n, 32), u32((rows + 15) / 16));
     }
     dispatch(any_first ? K_INDEXER_SCORES_FIRST : K_INDEXER_SCORES, {bind(out), bind(q), pooled.aux, tab, bind(w), bn ? bind(blocks) : bind(w)}, &pc, sizeof(pc),
-             std::min<uint32_t>(groups(n, std::max<size_t>(1, 256 / heads)), 65535), u32(rows));
+             std::min(groups(n, std::max<size_t>(1, 256 / heads)), dev_->props.limits.maxComputeWorkGroupCount[0]), u32(rows));
 }
 
 inline void VulkanBackend::raw_index_scores(Slice out, CSlice q, size_t layer, const KVView* views, size_t n_views, size_t heads, size_t dim, size_t n, size_t block_size) {
@@ -624,8 +620,6 @@ inline void VulkanBackend::raw_index_scores(Slice out, CSlice q, size_t layer, c
     if (floats_from(out) < on || floats_from(q) < qn) throw std::runtime_error("vulkan: index scores operand outside its allocation");
     if (overlaps(CSlice(out), on, q, qn)) throw std::runtime_error("vulkan: index scores output must be disjoint from its inputs");
     if (!n) return;
-    if (n > dev_->props.limits.maxComputeWorkGroupCount[0] || (rows + 15) / 16 > dev_->props.limits.maxComputeWorkGroupCount[1])
-        throw std::runtime_error("vulkan: raw index scores of more blocks or rows than a dispatch holds");
     u32(s.auxiliary_buffer(layer)->size() / sizeof(float));
     const struct { uint32_t rows, heads, dim, n, block_size, bt, block_floats, width; }
         pc{u32(rows), u32(heads), u32(dim), u32(n), u32(block_size), u32(kVkBlockTokens), u32(s.auxiliary_block_bytes(layer) / sizeof(float)), u32(dim)};

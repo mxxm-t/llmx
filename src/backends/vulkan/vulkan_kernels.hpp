@@ -1236,6 +1236,74 @@ uint32_t spirv_push_bytes(const uint32_t* words, size_t count) {
     return bytes;
 }
 
+// A copy of a module whose workgroups start at `base`, for the later pieces of a dispatch past the device's workgroup counts (VulkanBackend::launch).
+// Every load of gl_WorkGroupID and gl_GlobalInvocationID takes its part of the base on top; a module that reads gl_NumWorkGroups along a cut dimension is refused, since a piece has fewer.
+std::vector<uint32_t> based_module(const uint32_t* words, size_t count, std::array<uint32_t, 2> base) {
+    if (count < 5) throw std::logic_error("vulkan: a kernel module without a header");
+    enum : uint32_t { kExecutionMode = 16, kTypeInt = 21, kTypeVector = 23, kConstant = 43, kConstantComposite = 44, kSpecConstantComposite = 51, kFunction = 54, kLoad = 61, kAccessChain = 65,
+                      kInBoundsAccessChain = 66, kDecorate = 71, kCompositeExtract = 81, kIAdd = 128 };
+    enum : uint32_t { kLocalSize = 17, kBuiltIn = 11, kNumWorkgroups = 24, kWorkgroupSize = 25, kWorkgroupId = 26, kGlobalInvocationId = 28 };
+    const uint32_t bound = words[3];
+    const auto id = [&](uint32_t v) {
+        if (v >= bound) throw std::logic_error("vulkan: a kernel module id out of bounds");
+        return v;
+    };
+    // Per id: the builtin a variable is, or an access chain into it or a whole load of the counts reaches, and that chain's component, 3 for all of them.
+    std::vector<uint32_t> builtin(bound, 0), part(bound, 3), value(bound, 0);
+    std::array<uint32_t, 2> local{};
+    uint32_t uint_type = 0, vec_type = 0;
+    bool open_size = false;
+    std::vector<uint32_t> out(words, words + 5);
+    // The added constants: the base in workgroups and in invocations, a zero, and both as vectors.
+    enum : uint32_t { kGroupX, kGroupY, kThreadX, kThreadY, kZero, kGroups, kThreads, kAdded };
+    uint32_t next = bound + kAdded;
+    const auto emit = [&](std::initializer_list<uint32_t> w) { out.insert(out.end(), w.begin(), w.end()); };
+    const auto counts_read = [&](uint32_t dim) {
+        if (dim > 1 ? dim == 3 : base[dim] != 0) throw std::logic_error("vulkan: a kernel that reads its workgroup count along a cut dimension");
+    };
+    bool constants = false;
+    for (size_t at = 5; at < count;) {
+        const uint32_t op = words[at] & 0xffffu, len = words[at] >> 16;
+        if (!len || len > count - at) throw std::logic_error("vulkan: a malformed kernel module");
+        const uint32_t* w = words + at;
+        if (op == kExecutionMode && len >= 5 && w[2] == kLocalSize) local = {w[3], w[4]};
+        else if (op == kDecorate && len >= 4 && w[2] == kBuiltIn) builtin[id(w[1])] = w[3];
+        else if (op == kTypeInt && len >= 4 && w[2] == 32 && !w[3]) uint_type = id(w[1]);
+        else if (op == kTypeVector && len >= 4 && uint_type && w[2] == uint_type && w[3] == 3) vec_type = id(w[1]);
+        else if (op == kConstant && len >= 4) value[id(w[2])] = w[3];
+        else if (op == kSpecConstantComposite && len >= 3 && builtin[id(w[2])] == kWorkgroupSize) open_size = true;
+        else if (op == kFunction && !constants) {
+            constants = true;
+            if (!uint_type || !vec_type) throw std::logic_error("vulkan: a kernel module without workgroup ids");
+            const uint32_t c = uint32_t(4u << 16) | uint32_t(kConstant), v = uint32_t(6u << 16) | uint32_t(kConstantComposite);
+            emit({c, uint_type, bound + kGroupX, base[0], c, uint_type, bound + kGroupY, base[1], c, uint_type, bound + kThreadX, base[0] * local[0],
+                  c, uint_type, bound + kThreadY, base[1] * local[1], c, uint_type, bound + kZero, 0u, v, vec_type, bound + kGroups, bound + kGroupX, bound + kGroupY, bound + kZero,
+                  v, vec_type, bound + kThreads, bound + kThreadX, bound + kThreadY, bound + kZero});
+        } else if ((op == kAccessChain || op == kInBoundsAccessChain) && len == 5 && builtin[id(w[3])]) {
+            builtin[id(w[2])] = builtin[w[3]];
+            part[w[2]] = value[id(w[4])];
+        } else if (op == kCompositeExtract && len == 5 && builtin[id(w[3])] == kNumWorkgroups) counts_read(w[4]);
+        const uint32_t of = op == kLoad && len >= 4 ? builtin[id(w[3])] : 0;
+        const bool groups = of == kWorkgroupId, threads = of == kGlobalInvocationId;
+        if (threads && (open_size || !local[0])) throw std::logic_error("vulkan: a kernel whose invocation ids have no fixed workgroup size");
+        // A whole load of the counts is judged by the components taken from it.
+        if (of == kNumWorkgroups) {
+            if (part[w[3]] < 3) counts_read(part[w[3]]);
+            else builtin[id(w[2])] = kNumWorkgroups;
+        }
+        out.insert(out.end(), w, w + len);
+        if ((groups || threads) && part[w[3]] != 2) {
+            const uint32_t p = part[w[3]], add = p == 3 ? (groups ? kGroups : kThreads) : (groups ? kGroupX : kThreadX) + p;
+            out[out.size() - len + 2] = next;
+            emit({uint32_t(5u << 16) | uint32_t(kIAdd), w[1], id(w[2]), next, bound + add});
+            ++next;
+        }
+        at += len;
+    }
+    out[3] = next;
+    return out;
+}
+
 // The most storage buffers one kernel binds, which a device must take in one stage (missing_device_need).
 inline uint32_t kernel_storage_buffers() {
     uint32_t most = 0;

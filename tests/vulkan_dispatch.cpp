@@ -1,10 +1,14 @@
+// plan_twins.hpp comes first: on Windows the implementation includes dxgi.h, whose rpcndr.h makes `hyper` a macro, which is a function there.
+#include "plan_twins.hpp"
 // Include the implementation to lower the device's workgroup counts and to read every dispatch as it is recorded, without a model.
 #include "backends/vulkan/vulkan_backend.cpp"
-#include "plan_twins.hpp"
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <iostream>
 #include <memory>
+#include <set>
 
 namespace {
 struct Seen {
@@ -140,10 +144,146 @@ int cuts() {
     std::cout << "vulkan-dispatch: this device reports counts of " << d.props.limits.maxComputeWorkGroupCount[0] << " by " << d.props.limits.maxComputeWorkGroupCount[1] << '\n';
     return failures;
 }
+
+void require(bool ok, const std::string& what) {
+    if (!ok) throw std::runtime_error(what);
+}
+
+// The kernels that read their workgroup count along a dimension, a name ending in * for all it begins, and how the caller holds each within the device's count there.
+// A caller bounds its count by maxComputeWorkGroupCount itself, never by the size of its data; a kernel whose caller cannot takes the whole's count from its push constants and is cut.
+struct Whole {
+    const char* kernel;
+    char along;
+    const char* caller;
+};
+const Whole kWhole[] = {
+    {"softcap", 'x', "striding_groups in softcap"},
+    {"clamped_relu_sq", 'x', "striding_groups in clamped_relu_sq"},
+    {"gelu", 'x', "striding_groups in gelu"},
+    {"add_bias", 'x', "striding_groups in add_bias"},
+    {"column_softplus", 'x', "striding_groups in column_softplus"},
+    {"mix_rows", 'x', "striding_groups in mix_rows"},
+    {"indexer_scores", 'x', "indexer_scores, whose workgroups stride over the positions"},
+    {"indexer_scores_first", 'x', "indexer_scores, whose workgroups stride over the positions"},
+    {"sparse_attention*", 'x', "sparse_attention, which folds its pairs into rows of workgroups"},
+    {"copy_mxfp4", 'x', "copy_mxfp4, which folds its blocks into rows of workgroups"},
+    {"group_rms_norm", 'y', "group_rms_norm, whose slices stride over a group's chunks"},
+};
+
+bool names(const Whole& w, const std::string& kernel) {
+    const std::string n = w.kernel;
+    return n.back() == '*' ? kernel.compare(0, n.size() - 1, n, 0, n.size() - 1) == 0 : kernel == n;
+}
+
+// A module's instructions as word runs, the header left out.
+std::vector<std::vector<uint32_t>> instructions(const uint32_t* words, size_t count) {
+    std::vector<std::vector<uint32_t>> out;
+    for (size_t at = 5; at < count; at += words[at] >> 16) {
+        require((words[at] >> 16) && (words[at] >> 16) <= count - at, "a malformed module");
+        out.emplace_back(words + at, words + at + (words[at] >> 16));
+    }
+    return out;
+}
+
+// Every kernel's module with a first workgroup of (5, 0), (0, 7) and (5, 7) differs from its own by constants and by one sum after each load of a workgroup or invocation id, of the base along the component loaded.
+// `dir` keeps each module as a file for spirv-val.
+int modules(const char* dir) {
+    std::set<std::string> no_x, no_y, all;
+    size_t held = 0, sums = 0, idle = 0;
+    int failures = 0;
+    const std::array<uint32_t, 2> bases[] = {{5, 0}, {0, 7}, {5, 7}};
+    for (int id = 0; id < backend::K_COUNT; ++id)
+        for (const bool lanes : {false, true}) {
+            if (lanes && !backend::lanes_module(backend::KernelId(id))) continue;
+            const std::string name = std::string(backend::kKernelNames[id]) + (lanes ? "-lanes" : "");
+            all.insert(name);
+            std::vector<uint32_t> storage;
+            const auto info = backend::kernel_module(backend::KernelId(id), false, ~0u, storage, false, lanes);
+            const auto own = instructions(info.pCode, info.codeSize / sizeof(uint32_t));
+            for (const std::array<uint32_t, 2>& base : bases) try {
+                std::vector<uint32_t> words;
+                try {
+                    words = backend::based_module(info.pCode, info.codeSize / sizeof(uint32_t), base);
+                } catch (const std::logic_error&) {
+                    if (!base[1]) no_x.insert(name);
+                    if (!base[0]) no_y.insert(name);
+                    require(no_x.count(name) || no_y.count(name), "refused along both dimensions but along neither alone");
+                    continue;
+                }
+                if (dir) {
+                    std::filesystem::create_directories(dir);
+                    std::ofstream out(std::filesystem::path(dir) / (name + "-" + std::to_string(base[0]) + "-" + std::to_string(base[1]) + ".spv"), std::ios::binary);
+                    out.write(reinterpret_cast<const char*>(words.data()), std::streamsize(words.size() * sizeof(uint32_t)));
+                    require(bool(out.flush()), "cannot write a module");
+                }
+                std::map<uint32_t, uint32_t> kind, constant;     // an id variable or its chain to its builtin, a constant to its value
+                std::map<uint32_t, int> component;               // a chain to the component it reads
+                std::map<uint32_t, std::vector<uint32_t>> vector;
+                std::array<uint32_t, 2> local{};
+                const auto now = instructions(words.data(), words.size());
+                size_t o = 0, found = 0;
+                std::set<uint32_t> results;
+                for (size_t i = 0; i < now.size(); ++i) {
+                    const auto& w = now[i];
+                    const uint32_t op = w[0] & 0xffffu;
+                    if (op == 16 && w[2] == 17) local = {w[3], w[4]};
+                    if (op == 71 && w.size() == 4 && w[2] == 11 && (w[3] == 26 || w[3] == 28)) kind[w[1]] = w[3];
+                    if (op == 43) constant[w[2]] = w[3];
+                    if (op == 44) vector[w[2]] = {w.begin() + 3, w.end()};
+                    if ((op == 65 || op == 66) && kind.count(w[3])) kind[w[2]] = kind[w[3]], component[w[2]] = int(constant.at(w[4]));
+                    const bool loads = op == 61 && kind.count(w[3]) && !(component.count(w[3]) && component[w[3]] == 2);
+                    if (!loads) {
+                        if (o < own.size() && own[o] == w) ++o;
+                        else require(op == 43 || op == 44, "an instruction of its own is changed");
+                        continue;
+                    }
+                    require(i + 1 < now.size() && (now[i + 1][0] & 0xffffu) == 128 && now[i + 1][3] == w[2] && now[i + 1][1] == w[1], "a load of an id without its sum");
+                    const auto& sum = now[++i];
+                    std::vector<uint32_t> was = w;
+                    was[2] = sum[2];
+                    require(o < own.size() && own[o] == was, "a load of an id is not the module's own");
+                    require(results.insert(w[2]).second && w[2] >= info.pCode[3] && w[2] < words[3], "a loaded id is not a new one within the bound");
+                    ++o;
+                    ++found;
+                    const uint32_t each[2] = {kind[w[3]] == 28 ? base[0] * local[0] : base[0], kind[w[3]] == 28 ? base[1] * local[1] : base[1]};
+                    if (component.count(w[3])) require(constant.at(sum[4]) == each[component[w[3]]], "a component's sum is not its base");
+                    else {
+                        const auto& v = vector.at(sum[4]);
+                        require(v.size() == 3 && constant.at(v[0]) == each[0] && constant.at(v[1]) == each[1] && constant.at(v[2]) == 0, "a vector's sum is not the base");
+                    }
+                }
+                require(o == own.size(), "an instruction of its own is missing");
+                ++held;
+                sums += found;
+                idle += !found;
+            } catch (const std::exception& e) {
+                std::cerr << "vulkan-dispatch: " << name << " from " << base[0] << ", " << base[1] << ": " << e.what() << '\n';
+                ++failures;
+            }
+        }
+    // A kernel that comes to read its count needs a caller that keeps it whole, or its dispatch would be refused in the middle of a pass.
+    for (const std::string& n : all)
+        for (const char along : {'x', 'y'}) {
+            const bool refused = (along == 'x' ? no_x : no_y).count(n) != 0;
+            const bool listed = std::any_of(std::begin(kWhole), std::end(kWhole), [&](const Whole& w) { return w.along == along && names(w, n); });
+            if (refused == listed) continue;
+            std::cerr << "vulkan-dispatch: " << n << (refused ? " reads its workgroup count along " : " is listed but does not read its workgroup count along ") << along << (refused ? " and is not listed with the caller that keeps it whole\n" : "\n");
+            ++failures;
+        }
+    for (const Whole& w : kWhole) {
+        const auto builds = std::count_if(all.begin(), all.end(), [&](const std::string& n) { return names(w, n); });
+        std::cout << "vulkan-dispatch: never cut along " << w.along << ": " << w.kernel << ", " << builds << " builds, kept whole by " << w.caller << '\n';
+        if (!builds) ++failures;
+    }
+    if (!held) ++failures;
+    std::cout << "vulkan-dispatch: " << held << " modules from a later workgroup, " << sums << " sums of an id, " << idle << " modules without one, " << failures << " failures\n";
+    return failures;
+}
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
     try {
+        if (argc > 1 && std::string(argv[1]) == "--modules") return modules(argc > 2 ? argv[2] : nullptr) ? 1 : 0;
         return cuts() ? 1 : 0;
     } catch (const backend::VulkanUnavailable& e) {
         std::cerr << e.what() << '\n';

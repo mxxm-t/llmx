@@ -241,6 +241,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - In Chat, the buttons of the Settings page stay in place while it loads and when a connection warning appears ([chat](tools/chat_ui/README.md#conversations)).
 - A DSpark drafter's prompt pass of more than 65535 rows no longer ends in an error on ROCm or CUDA ([GPU](docs/src/backends-gpu.md)).
 - A ROCm or CUDA pass of about 50000 rows, as a large `--ubatch` makes, no longer ends in an error ([GPU](docs/src/backends-gpu.md)).
+- Long prompt passes work on Vulkan devices that take at most 65535 workgroups a dispatch ([Vulkan](docs/src/backends-vulkan.md)).
 - A ROCm, CUDA or Vulkan tensor group no longer drops to a slower path because the host stopped for a moment ([GPU](docs/src/backends-gpu.md)).
 - A request that `serve` cannot admit, for want of memory or a refused image, ends alone and no longer ends the server ([server](docs/SERVER.md)).
 - A client whose large body takes over 2 s to send still gets the 401 or other refusal of `serve`, not a reset ([server](docs/SERVER.md)).

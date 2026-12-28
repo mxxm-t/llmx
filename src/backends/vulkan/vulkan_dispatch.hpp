@@ -67,8 +67,10 @@ inline void VulkanBackend::check_push(KernelId id, const Kernel& k, size_t push_
         throw std::logic_error(std::string("vulkan: ") + kKernelNames[id] + " takes " + std::to_string(k.push) + " bytes of push constants, not " + std::to_string(push_bytes));
 }
 
-inline Kernel& VulkanBackend::kernel(KernelId id, int variant) {
-    Kernel& cached = kernels_[id][variant];
+// `base` is the first workgroup of a cut dispatch's later piece (launch), whose pipeline is kept beside the kernel's own.
+inline Kernel& VulkanBackend::kernel(KernelId id, int variant, std::array<uint32_t, 2> base) {
+    const bool based = base[0] || base[1];
+    Kernel& cached = based ? based_[{uint32_t(id), uint32_t(variant), base[0], base[1]}] : kernels_[id][variant];
     if (cached.pipeline) return cached;
     Kernel k;
     try {
@@ -79,7 +81,12 @@ inline Kernel& VulkanBackend::kernel(KernelId id, int variant) {
         std::vector<uint32_t> words;
         // Keep any patched SPIR-V alive until Vulkan consumes the create info.
         const bool lanes = lanes_tile(id, d.profile);
-        const auto mi = kernel_module(id, preserve, d.float_controls, words, d.profile.exact_forms, lanes);
+        auto mi = kernel_module(id, preserve, d.float_controls, words, d.profile.exact_forms, lanes);
+        if (based) {
+            words = based_module(mi.pCode, mi.codeSize / sizeof(uint32_t), base);
+            mi.pCode = words.data();
+            mi.codeSize = words.size() * sizeof(uint32_t);
+        }
         VkShaderModule module = VK_NULL_HANDLE;
         check(d.fn.vkCreateShaderModule(d.device, &mi, nullptr, &module), "vkCreateShaderModule");
         k.module = module;
@@ -217,20 +224,35 @@ inline void VulkanBackend::dispatch(KernelId id, std::initializer_list<Binding> 
     }
     if (bare_) since_ |= VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
     else settle(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
-    bind_kernel(cmd, id, k, bound.data(), push, push_bytes);
-    if (dev_->timestamps) {
-        stamp_before(cmd);
-        dev_->fn.vkCmdDispatch(cmd, groups_x, groups_y, 1);
-        stamp_after(cmd, id * kVariants + variant + (head_ ? kTimedKernels : 0));
-    } else {
-        dev_->fn.vkCmdDispatch(cmd, groups_x, groups_y, 1);
-    }
+    if (dev_->timestamps) stamp_before(cmd);
+    launch(cmd, id, variant, bound.data(), push, push_bytes, groups_x, groups_y);
+    if (dev_->timestamps) stamp_after(cmd, id * kVariants + variant + (head_ ? kTimedKernels : 0));
     if (!unordered_ && !bare_) barrier(cmd);
     // A pass is submitted in chunks so the device starts on the first while the host records the rest; the ordered timeline makes the last chunk's ticket cover them all.
     if (++chunk_ >= chunk_limit_ && !defer_chunk && !bare_) flush();
 }
 
-// A kernel's pipeline, its buffers as push descriptors and its push constants on `cmd`, for dispatch and for a command buffer of another queue (VulkanCollective's receivers).
+// The workgroups of one dispatch, bound and recorded: one command where the device's workgroup counts hold them, else pieces within the counts whose workgroup ids go on where the piece before ended.
+// The pieces are the workgroups the whole would run, so none waits for another and every bit is the whole's; the pipelines are made before anything is recorded.
+inline void VulkanBackend::launch(VkCommandBuffer cmd, KernelId id, int variant, const VkDescriptorBufferInfo* buffers, const void* push, size_t push_bytes, uint32_t groups_x, uint32_t groups_y) {
+    const uint32_t* most = dev_->props.limits.maxComputeWorkGroupCount;
+    if (groups_x <= most[0] && groups_y <= most[1]) {
+        bind_kernel(cmd, id, kernel(id, variant), buffers, push, push_bytes);
+        dev_->fn.vkCmdDispatch(cmd, groups_x, groups_y, 1);
+        return;
+    }
+    struct Piece { const Kernel* kernel; uint32_t x, y; };
+    std::vector<Piece> pieces;
+    for (uint64_t y = 0; y < groups_y; y += most[1])
+        for (uint64_t x = 0; x < groups_x; x += most[0])
+            pieces.push_back({&kernel(id, variant, {uint32_t(x), uint32_t(y)}), uint32_t(std::min<uint64_t>(most[0], groups_x - x)), uint32_t(std::min<uint64_t>(most[1], groups_y - y))});
+    for (const Piece& p : pieces) {
+        bind_kernel(cmd, id, *p.kernel, buffers, push, push_bytes);
+        dev_->fn.vkCmdDispatch(cmd, p.x, p.y, 1);
+    }
+}
+
+// A kernel's pipeline, its buffers as push descriptors and its push constants on `cmd`, for each command launch records.
 inline void VulkanBackend::bind_kernel(VkCommandBuffer cmd, KernelId id, const Kernel& k, const VkDescriptorBufferInfo* buffers, const void* push, size_t push_bytes) {
     const KernelSource& src = kKernels[id];
     std::vector<VkWriteDescriptorSet> writes(k.bindings);

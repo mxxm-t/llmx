@@ -171,8 +171,6 @@ inline void VulkanBackend::matmul_group_impl(const Projection* projections, size
             return matrix_tile(pr->weight.type, dtype) || (sixteen && integer_dot_tile(pr->weight.type) &&
                    (pr->weight.type != quant::GGML_TYPE_MXFP4 || original(pr)));
         };
-        if (gy > dev_->props.limits.maxComputeWorkGroupCount[1])
-            throw std::runtime_error("vulkan: dispatch exceeds the workgroup count limit");
         // On a device whose integer dot is native, quantized types take the integer-dot tile (shaders/matmul_tile_q.comp), which reads X's 16-bit twin, or under int8 its 8-bit twin, each made once for every projection that needs it.
         const size_t nblk = nin / 32;
         // The float tile, one projection a dispatch.
@@ -553,8 +551,6 @@ inline void VulkanBackend::row_dispatch(const RowPlan& plan, const std::vector<c
         start[i] = total;
         total += groups(live[i]->rows, per_group) * span;
     }
-    if (total > dev_->props.limits.maxComputeWorkGroupCount[0] || entries > dev_->props.limits.maxComputeWorkGroupCount[1])
-        throw std::runtime_error("vulkan: dispatch exceeds the workgroup count limit");
     // Unused projection slots bind the first one's buffers; no workgroup reaches them.
     const Projection& a = *live[0];
     const Projection& b = live.size() > 1 ? *live[1] : a;
@@ -707,7 +703,7 @@ inline void VulkanBackend::routed_parts(WeightView weight, CSlice X, size_t nin,
     });
 }
 
-// moe_out_'s parts, each row's weighted sum in j order joining Y, in as many dispatches as the workgroup count limit asks; an entry of no expert adds nothing.
+// moe_out_'s parts, each row's weighted sum in j order joining Y; an entry of no expert adds nothing.
 inline void VulkanBackend::combine_parts(Slice Y, size_t nout, size_t nrows, const Routing& routing) {
     const size_t k = routing.k, entries = nrows * k;
     if (!entries || !nout) return;
@@ -715,14 +711,8 @@ inline void VulkanBackend::combine_parts(Slice Y, size_t nout, size_t nrows, con
     if (floats_from(Y) < nrows * nout || floats_from(routing.ids) < entries || floats_from(routing.weights) < entries || !moe_out_ ||
         moe_out_->size() < entries * nout * sizeof(float))
         throw std::runtime_error("vulkan: matmul operand outside its allocation");
-    const size_t per = std::max<size_t>(1, size_t(dev_->props.limits.maxComputeWorkGroupCount[0]) * 256 / nout);
-    for (size_t first = 0; first < nrows; first += per) {
-        const size_t count = std::min(per, nrows - first);
-        const uint32_t pc[3] = {u32(count), u32(nout), u32(k)};
-        dispatch(K_MOE_COMBINE, {bind(at_float(Y, first * nout)), bind(CSlice(moe_out_.get(), first * k * nout)), bind(at_float(routing.weights, first * k)),
-                                 bind(at_float(routing.ids, first * k))},
-                 pc, sizeof(pc), groups(count * nout, 256), 1, 0, {count * nout});
-    }
+    const uint32_t pc[3] = {u32(nrows), u32(nout), u32(k)};
+    dispatch(K_MOE_COMBINE, {bind(Y), bind(CSlice(moe_out_.get(), 0)), bind(routing.weights), bind(routing.ids)}, pc, sizeof(pc), groups(nrows * nout, 256), 1, 0, {nrows * nout});
 }
 
 // One routed call over `nrows` token rows, k entries each, whose X has `xcols` columns: entry e reads column e / per, per being k when X is the token rows and 1 when it holds a column per entry.
@@ -786,8 +776,6 @@ inline void VulkanBackend::routed_call(const std::vector<const Projection*>& liv
         dispatch(K_MOE_GROUP, {idb, byb, tab}, gpc, sizeof(gpc), u32(n_group));
         group_tag_ = GroupTag{idb, byb, entries, n_group, chunk, max_tiles};
     }
-    if (max_tiles > dev_->props.limits.maxComputeWorkGroupCount[1])
-        throw std::runtime_error("vulkan: dispatch exceeds the workgroup count limit");
     const uint32_t order0 = u32(4 * max_tiles);
     if (!tile) {
         // Enough generated tokens that experts repeat: each run of one expert's entries a workgroup row of a grouped build, a column per entry, so the expert's rows are read once per run.

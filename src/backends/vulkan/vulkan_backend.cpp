@@ -31,6 +31,7 @@
 #include <exception>
 #include <functional>
 #include <limits>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -255,6 +256,7 @@ public:
                 for (VkPipeline p : variants) if (p) d.fn.vkDestroyPipeline(d.device, p, nullptr);
             for (auto& variants : kernels_)
                 for (Kernel& k : variants) destroy_kernel(k);
+            for (auto& k : based_) destroy_kernel(k.second);
             for (VkQueryPool q : queries_) d.fn.vkDestroyQueryPool(d.device, q, nullptr);
             if (busy_pool_) d.fn.vkDestroyQueryPool(d.device, busy_pool_, nullptr);
             if (timeline_) d.fn.vkDestroySemaphore(d.device, timeline_, nullptr);
@@ -1610,7 +1612,7 @@ public:
         // One in place, where a slice's writes would meet another's reads.
         const size_t fill = (4 * dev_->caps.compute_units + rows * group_count - 1) / (rows * group_count);
         const bool in_place = dst.buffer == src.buffer && dst.offset == src.offset;
-        const size_t slices = in_place ? 1 : std::max<size_t>(1, std::min((dim + 1023) / 1024, fill));
+        const size_t slices = in_place ? 1 : std::max<size_t>(1, std::min({(dim + 1023) / 1024, fill, size_t(dev_->props.limits.maxComputeWorkGroupCount[1])}));
         struct { uint32_t rows, groups, dim, quant, n, major; float eps; }
             pc{u32(rows), u32(group_count), u32(dim), quant ? 1u : 0u, u32(n), major, eps};
         const size_t slot = quant ? take_twin(n) : 0;
@@ -1838,7 +1840,6 @@ public:
         size_t chunks = 0;
         for (size_t i = 0; i < n_views; ++i)
             for (size_t b0 = 0; b0 < views[i].nq; b0 += kConvChunk, ++chunks) t.words.insert(t.words.end(), {u32(i), u32(b0)});
-        if (chunks > dev_->props.limits.maxComputeWorkGroupCount[1]) throw std::runtime_error("vulkan: dispatch exceeds the workgroup count limit");
         const struct { uint32_t C, slot, carried, chunk; }
             pc{u32(C), u32(t.storage->slot_floats(layer)), u32(sh.v_heads * sh.matrix_floats()), u32(kConvChunk)};
         dispatch(K_CAUSAL_CONV_SILU,
@@ -1953,9 +1954,7 @@ public:
         const size_t nsplit = tiled ? 1 : std::max<size_t>(1, (longest + kRelSinkSplitKeys - 1) / kRelSinkSplitKeys);
         (void)u32(size_mul(rows, HD));
         const size_t row_floats = tiled ? 0 : size_mul(heads, size_mul(nsplit, D + 2));
-        const size_t limit_rows = dev_->props.limits.maxComputeWorkGroupCount[1] / nsplit;
-        const size_t slice = tiled ? rows : std::max<size_t>(1, std::min({rows, limit_rows, kRelSinkSliceBytes / (row_floats * sizeof(float))}));
-        if (!slice || (!tiled && !limit_rows)) throw std::runtime_error("vulkan: relative attention of more keys than a dispatch holds");
+        const size_t slice = tiled ? rows : std::max<size_t>(1, std::min(rows, kRelSinkSliceBytes / (row_floats * sizeof(float))));
         const size_t scratch_floats = size_mul(slice, row_floats);
         if (scratch_floats && (!scratch_ || scratch_->size() < scratch_floats * sizeof(float))) grow(scratch_, scratch_floats * sizeof(float));
         const VkDescriptorBufferInfo scratch = scratch_floats ? VkDescriptorBufferInfo{scratch_->handle(), 0, VK_WHOLE_SIZE} : bind(out);
@@ -2054,8 +2053,6 @@ public:
             }
         }
         (void)u32(chunks);
-        if (chunks > dev_->props.limits.maxComputeWorkGroupCount[1])
-            throw std::runtime_error("vulkan: dispatch exceeds the workgroup count limit");
         (void)u32(t.words.size());
         const struct { uint32_t C, taps, dilation, history, slot, prefix, chunk; }
             pc{u32(channels), u32(taps), u32(dilation), u32(history), u32(t.storage->slot_floats(layer)),
@@ -2498,12 +2495,8 @@ private:
         return (uint32_t)v;
     }
 
-    uint32_t groups(size_t n, size_t per_group) const {
-        const size_t g = (n + per_group - 1) / per_group;
-        if (g > dev_->props.limits.maxComputeWorkGroupCount[0])
-            throw std::runtime_error("vulkan: dispatch exceeds the workgroup count limit");
-        return (uint32_t)g;
-    }
+    // A dispatch's workgroups for `n` things; launch cuts what the device's counts do not hold.
+    static uint32_t groups(size_t n, size_t per_group) { return u32((n + per_group - 1) / per_group); }
 
     // Bytes, and whole floats, from a slice's offset to the end of its buffer.
     static size_t bytes_from(CSlice s) {
@@ -2528,11 +2521,12 @@ private:
     static Binding args(const void* data, size_t bytes) { return Binding(data, bytes); }
     VkDescriptorBufferInfo place_words(const Binding& b);
     void destroy_kernel(Kernel& k) noexcept;
-    Kernel& kernel(KernelId id, int variant = 0);
+    Kernel& kernel(KernelId id, int variant = 0, std::array<uint32_t, 2> base = {});
     static void check_push(KernelId id, const Kernel& k, size_t push_bytes);
     void dispatch(KernelId id, std::initializer_list<Binding> buffers,
                   const void* push, size_t push_bytes, uint32_t groups_x, uint32_t groups_y = 1,
                   int variant = 0, std::initializer_list<size_t> extents = {});
+    void launch(VkCommandBuffer cmd, KernelId id, int variant, const VkDescriptorBufferInfo* buffers, const void* push, size_t push_bytes, uint32_t groups_x, uint32_t groups_y);
     void bind_kernel(VkCommandBuffer cmd, KernelId id, const Kernel& k, const VkDescriptorBufferInfo* buffers, const void* push, size_t push_bytes);
 
     // The open command buffer, beginning the next ring slot once its last submission has retired.
@@ -2777,6 +2771,8 @@ private:
     std::vector<std::shared_ptr<VulkanBuffer>> pending_[kRing];
     Arena arena_[kRing];
     Kernel kernels_[K_COUNT][kVariants];
+    // The later pieces' pipelines of cut dispatches, by kernel, variant and first workgroup (launch); empty where every dispatch fits the device's counts.
+    std::map<std::array<uint32_t, 4>, Kernel> based_;
     // A diagnostic backend's fused routed kernels without their row products (kernel, constant 14), for the instruction counts of backend-vulkan --isa.
     VkPipeline role_free_[K_COUNT][kVariants] = {};
 };

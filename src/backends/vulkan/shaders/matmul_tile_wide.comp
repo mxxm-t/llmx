@@ -89,7 +89,8 @@ void main() {
 #define WIDE_SUM acc
     // Each TILE_FOLD_K block sums from 0 in acc and folds into a running total in the workgroup's 16384 floats of fold scratch, element e of thread t at e * 256 + t so a wave's accesses are contiguous.
     const uint BS = TILE_FOLD_K / SK;
-    uint sbase = (gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x) * 16384u + tid;
+    // The workgroups along x are counted from nout, since gl_NumWorkGroups is a piece's own where the dispatch is cut (VulkanBackend::launch).
+    uint sbase = (gl_WorkGroupID.y * ((p.nout + TR - 1u) / TR) + gl_WorkGroupID.x) * 16384u + tid;
     uint wrow = row_base + lr, xcol = col_base + lr;
     float wv[8], xv[8];
     load(wrow, xcol, lk, wv, xv);

@@ -388,7 +388,7 @@ inline size_t lendable_slots(const std::vector<size_t>& counts, size_t floor) {
     for (const size_t c : counts) n += c - std::min(c, std::max<size_t>(1, floor));
     return n;
 }
-// A cached layer that keeps `slots` of its experts, whose three stacks take `stride` bytes an expert.
+// A cached layer that keeps `slots` of its experts, each of whose stacks takes its own `stride` bytes an expert.
 struct PoolLayer {
     size_t layer, slots, experts;
     std::vector<size_t> stride;
@@ -398,6 +398,7 @@ inline std::vector<std::vector<size_t>> pool_layers(const std::vector<PoolLayer>
     std::vector<std::vector<size_t>> pools;
     for (size_t j = 0; j < layers.size(); ++j) {
         const PoolLayer& l = layers[j];
+        if (std::count(l.stride.begin(), l.stride.end(), size_t(0))) throw std::logic_error("backend: layer " + std::to_string(l.layer) + " has a stack of 0 bytes an expert in its pool of slots");
         const auto pool = std::find_if(pools.begin(), pools.end(), [&](const std::vector<size_t>& p) {
             size_t total = l.slots;
             for (const size_t m : p) total += layers[m].slots;
@@ -656,6 +657,17 @@ struct WavePause {
     std::function<bool()> due;         // whether another pass goes before the next wave
     std::function<size_t()> run;       // records that pass, and gives its rows
 };
+// The latent a step's experts run in (MoeStep::latent): `down` takes the rows `x`, which the router reads too, to `in`, the experts sum into `sum`, and `up` raises the sum normed by `norm` into y.
+// Without `up`, on a member of a tensor group, y takes the shared expert alone and the caller joins the sums.
+struct MoeLatent {
+    Slice x;
+    WeightView down;
+    Slice in, sum;
+    size_t width = 0;
+    CSlice norm;
+    float eps = 0.0f;
+    WeightView up;
+};
 struct MoeStep {
     Projection router;
     size_t k;
@@ -677,6 +689,14 @@ struct MoeStep {
     // It leaves the cache as it was and writes its picks to this host-coherent record (ExpertRecord), which the tier takes as names for the pass itself.
     Buffer* again = nullptr;
     const WavePause* pause = nullptr;    // where given, asked between two waves and two rounds of the step
+    const MoeLatent* latent = nullptr;   // the latent the experts run in, or none, where they read h and add to y; `zero` then clears its sum
+    bool gated() const { return gate.weight.data.buffer != nullptr; }
+    // Whether every expert has a gate, reads h and adds to y, the only step a fused kernel or a plan row describes: asked before either reads the gate, whose width and type are 0 where there is none.
+    bool plain() const { return gated() && !latent && (!shared || shared->gate.weight.data.buffer); }
+    // The rows the router reads, the rows the experts' sum lies in and the width of both ends of an expert.
+    Slice routed(Slice h) const { return latent ? latent->x : h; }
+    Slice total(Slice y) const { return latent ? latent->sum : y; }
+    size_t width(size_t nin) const { return latent ? latent->width : nin; }
 };
 
 // The gate gated_rms_norm applies to each head: silu(z) or sigmoid(z) times the normed head, or silu_first, the head times silu(z) and then normed with its own dim of a heads x dim weight (docs/NEMOCHONK.md, GDP).
@@ -2087,37 +2107,66 @@ public:
 
     // The GLU of two products of X's rows into act, the dense form of moe_act: gate and up as matmul_group gives them, then silu_mul's GLU; a device may form act in one launch where it gives the same bits, leaving gate.out and up.out unwritten.
     virtual void glu_products(const Projection& gate, const Projection& up, Slice act, Glu glu, CSlice X, size_t nin, size_t rows, RowRuns runs, Dtype dtype) {
-        matmul_group({gate, up}, X, nin, rows, runs, dtype);
-        silu_mul(act, gate.out, up.out, rows * gate.rows, glu, runs);
+        if (gate.weight.data.buffer) matmul_group({gate, up}, X, nin, rows, runs, dtype);
+        else matmul(up.weight, X, up.out, nin, up.rows, rows, runs, dtype);
+        glu_act(act, gate, up, rows, glu, runs);
+    }
+    // The activation of `rows` rows of gate and up products, or where the expert has no gate clamped_relu_sq of up alone under the GLU's limit.
+    void glu_act(Slice act, const Projection& gate, const Projection& up, size_t rows, Glu glu, RowRuns runs = {}) {
+        if (gate.weight.data.buffer) return silu_mul(act, gate.out, up.out, rows * up.rows, glu, runs);
+        if (glu.form != GluForm::silu || !(glu.limit > 0.0f)) throw std::logic_error("backend: an expert without a gate has no GLU, only the limit of its activation");
+        clamped_relu_sq(act, up.out, rows * up.rows, glu.limit);
+    }
+    // The experts' products a step's activation reads: gate and up, or up alone.
+    void moe_products(const MoeStep& m, CSlice x, size_t nin, size_t rows, const Routing& routing, RowRuns runs, Dtype dtype) {
+        if (m.gated()) matmul_experts({m.gate, m.up}, x, nin, rows, routing, runs, dtype);
+        else matmul_experts({m.up}, x, nin, rows, routing, runs, dtype);
+    }
+    // The rows a step's experts read: h, or the latent formed from the step's own.
+    CSlice moe_enter(const MoeStep& m, CSlice h, size_t nin, size_t rows, RowRuns runs, Dtype dtype) {
+        const MoeLatent* l = m.latent;
+        if (!l) return h;
+        matmul(l->down, l->x, l->in, nin, l->width, rows, runs, dtype);
+        return l->in;
+    }
+    // What follows the experts' sum: a latent's norm and its raise into y, then the shared expert.
+    void moe_leave(const MoeStep& m, CSlice h, Slice y, size_t nin, size_t rows, RowRuns runs, Dtype dtype) {
+        if (const MoeLatent* l = m.latent; l && l->up.data.buffer) {
+            rms_norm_rows(l->sum, l->sum, l->norm, rows, l->width, l->width, l->eps, runs);
+            matmul(l->up, l->sum, y, l->width, nin, rows, runs, dtype);
+        }
+        moe_shared(m, h, y, nin, rows, runs, dtype);
     }
 
     // moe_step's routed act (after its routing, moe_router): the experts' gate and up products of h, then their GLU into m.act; a device may form the act in one launch where it gives the same bits, leaving m.gate.out and m.up.out unwritten.
     virtual void moe_act(const MoeStep& m, CSlice h, size_t nin, size_t rows, const Routing& routing, RowRuns runs, Dtype dtype) {
-        matmul_experts({m.gate, m.up}, h, nin, rows, routing, runs, dtype);
-        // The routed down projection reads the SiLU's output as entries row after row, so its twin lies flat.
-        silu_mul(m.act, m.gate.out, m.up.out, rows * m.k * m.gate.rows, m.glu);
+        moe_products(m, h, nin, rows, routing, runs, dtype);
+        // The routed down projection reads the activation's output as entries row after row, so its twin lies flat.
+        glu_act(m.act, m.gate, m.up, rows * m.k, m.glu);
     }
 
     // A routed feed-forward step over the normed rows h (MoeStep): routing, the experts' SwiGLU and weighted down sum, then a shared expert's SwiGLU under its row gate, joining y.
     // The base runs those ops in that order; a device may fuse them where it gives the same bits.
     virtual void moe_step(const MoeStep& m, Slice h, Slice y, size_t nin, size_t rows, RowRuns runs = {}, Dtype dtype = Dtype::f16) {
         if (m.slots) throw std::runtime_error("backend: no device expert cache on this backend");
-        const size_t n_expert = m.router.rows, ff = m.gate.rows;
-        moe_router(m, h, nin, rows, runs);
-        const Routing routing{m.ids, m.weights, m.k, n_expert};
-        moe_act(m, h, nin, rows, routing, runs, dtype);
-        matmul_experts_add(m.down, m.act, y, ff, nin, rows, routing, runs, dtype, m.zero);
-        moe_shared(m, h, y, nin, rows, runs, dtype);
+        const size_t width = m.width(nin);
+        moe_router(m, m.routed(h), nin, rows, runs);
+        const Routing routing{m.ids, m.weights, m.k, m.router.rows};
+        const CSlice x = moe_enter(m, h, nin, rows, runs, dtype);
+        moe_act(m, x, width, rows, routing, runs, dtype);
+        matmul_experts_add(m.down, m.act, m.total(y), m.up.rows, width, rows, routing, runs, dtype, m.zero);
+        moe_leave(m, h, y, nin, rows, runs, dtype);
     }
-    // A step's shared expert, its SwiGLU under its row gate joining y, where it has one.
+    // A step's shared expert, its GLU under its row gate joining y, or written there where a latent's sum stays apart, where it has one.
     void moe_shared(const MoeStep& m, CSlice h, Slice y, size_t nin, size_t rows, RowRuns runs, Dtype dtype) {
         if (!m.shared) return;
         const MoeShared& s = *m.shared;
         const bool gated = s.row_gate.weight.data.buffer != nullptr;
         if (gated) matmul(s.row_gate.weight, h, s.row_gate.out, nin, 1, rows, runs, dtype);
         glu_products(s.gate, s.up, s.act, s.glu, h, nin, rows, runs, dtype);
-        if (gated) sigmoid_mul(s.act, s.act, s.row_gate.out, rows, s.gate.rows, 1, 1, 0, runs);
-        matmul_add(s.down, s.act, y, s.gate.rows, nin, rows, runs, dtype);
+        if (gated) sigmoid_mul(s.act, s.act, s.row_gate.out, rows, s.up.rows, 1, 1, 0, runs);
+        if (m.latent && !m.latent->up.data.buffer) matmul(s.down, s.act, y, s.up.rows, nin, rows, runs, dtype);
+        else matmul_add(s.down, s.act, y, s.up.rows, nin, rows, runs, dtype);
     }
 
     // Copy the first `width` floats of `row` into each of `rows` rows of dst, then double the copied rows, so clearing needs no host buffer or per-token upload.

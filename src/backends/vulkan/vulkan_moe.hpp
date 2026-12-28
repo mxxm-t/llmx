@@ -47,6 +47,7 @@ inline KernelId moe_route_kernel(size_t n_expert) {
 inline VulkanBackend::StepFall VulkanBackend::moe_build(const MoeStep& m, size_t nin, size_t rows, RowRuns runs, Dtype dtype, MoePlan& plan) const {
     const DeviceProfile& prof = dev_->profile;
     plan = MoePlan{};
+    if (!m.plain()) return StepFall::glu;
     // The fused step is the plan row moe_step:0, whose box holds the step's rows, picks and blocks, so under --kernels generic every step takes the base's ops.
     if (gpu_plan::plan(kStepRows, live_[(size_t)gpu_plan::Op::moe_step], step_call(m, nin, rows)).pick != gpu_plan::Pick::step_four) return StepFall::generic;
     const MoeShared* s = m.shared;
@@ -137,10 +138,11 @@ inline void VulkanBackend::ring_pull(const ExpertRing& ring, const ExpertSlots& 
     const uint32_t hc[3] = {uint32_t(seq), ticks, hold_.load ? 2u : 0u};
     dispatch(K_HOLD, {bind(CSlice(&ring.exchange_buffer(), at))}, hc, sizeof(hc), 1);
     const ExpertShape shape = c.shape();
+    const size_t last = shape.stacks - 1;  // bound in an absent third stack's place, whose workgroups are not launched
     const uint32_t pc[9] = {u32(chunks), u32(ExpertRing::kChunk / 16), u32(shape.stride[0] / 16), u32(shape.stride[1] / 16), u32(shape.stride[2] / 16), u32(at), uint32_t(seq), u32(ExpertRing::kFault), u32(c.counts_at() + 2 + (seq & 1))};
-    dispatch(K_EXPERT_PULL, {whole(&ring.exchange_buffer()), whole(&ring.entries(0)), whole(&ring.entries(1)), whole(&ring.entries(2)), whole(c.stack[0].dst), whole(c.stack[1].dst),
-                             whole(c.stack[2].dst), bind(c.state)},
-             pc, sizeof(pc), u32(ring.half() * chunks), 3);
+    dispatch(K_EXPERT_PULL, {whole(&ring.exchange_buffer()), whole(&ring.entries(0)), whole(&ring.entries(1)), whole(&ring.entries(int(last))), whole(c.stack[0].dst), whole(c.stack[1].dst),
+                             whole(c.stack[last].dst), bind(c.state)},
+             pc, sizeof(pc), u32(ring.half() * chunks), u32(shape.stacks));
 }
 // A closing layer's most needed experts move from the slots it gives back into its own, before the lend that returns those (ExpertLend::need, whose words are in the state).
 inline void VulkanBackend::keep_experts(const ExpertSlots& c, const ExpertLend& d) {
@@ -217,13 +219,13 @@ inline void VulkanBackend::cached_step(const MoeStep& m, Slice h, Slice y, size_
     const StepFall why = moe_build(m, nin, rows, runs, dtype, plan);
     const bool fused = why == StepFall::fused && plan.route;
     step_fell(why == StepFall::fused && !plan.route ? StepFall::route : why);
-    if (m.zero) repeat_row(y, *m.zero, rows, nin);
+    if (m.zero) repeat_row(m.total(y), *m.zero, rows, m.width(nin));
     if (fused) {
         const Ruled ruled(*this, took(gpu_plan::Op::moe_step, kStepRows, step_call(m, nin, rows)));
         moe_input(m, h, nin, rows, runs);
         moe_route_step(m, h, nin, rows, m.rule.softmax_only("vulkan"));
     } else {
-        moe_router(m, h, nin, rows, runs);
+        moe_router(m, m.routed(h), nin, rows, runs);
     }
     if (!expert_ids_ || expert_ids_->size() < entries * sizeof(uint32_t)) grow(expert_ids_, entries * sizeof(uint32_t));
     const uint32_t ne = u32(n_expert), en = u32(entries), sl = u32(c.usable()), hw = u32(ring.half()), fl = u32(c.flags_at());
@@ -255,7 +257,7 @@ inline void VulkanBackend::cached_step(const MoeStep& m, Slice h, Slice y, size_
         const uint32_t rc[9] = {ne, en, fl, last ? 1u : 0u, u32(ExpertRing::kUnplaced), last && src.leaves ? sl : 0u, u32(c.list_at()), u32(c.owner_at()), u32(c.age_at())};
         dispatch(K_EXPERT_ROUND, {bind(m.ids), round_ids, state, xchg}, rc, sizeof(rc), 1, 1, 0, {0, entries, c.words(), xwords});
     };
-    if (!moe_out_ || moe_out_->size() < entries * nin * sizeof(float)) grow(moe_out_, entries * nin * sizeof(float));
+    if (const size_t bytes = entries * m.width(nin) * sizeof(float); !moe_out_ || moe_out_->size() < bytes) grow(moe_out_, bytes);
     ring.finish(*this, planned, m, h, y, nin, rows, runs, dtype, CSlice(expert_ids_.get(), 0), wave, pull, round);
 }
 

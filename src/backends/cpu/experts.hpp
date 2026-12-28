@@ -370,7 +370,7 @@ inline void CpuBackend::read_experts(std::initializer_list<Mat*> stacks, const s
 }
 
 inline bool CpuBackend::decode_step(const MoeStep& m, size_t nin, size_t rows, RowRuns runs, Dtype dtype) const {
-    if (dtype != Dtype::f16 || !rows || !m.k || m.slots) return false;
+    if (dtype != Dtype::f16 || !rows || !m.k || m.slots || !m.plain()) return false;
     bool decode = true;
     each_run(rows, runs, [&](size_t, size_t, bool d) { decode = decode && d; });
     const auto routed = [&](const WeightView& w, size_t width) { return w.data.buffer && decode_dot(w.type, width, dtype, true) != RowDot::none; };

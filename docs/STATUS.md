@@ -770,6 +770,14 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** the four rows, for which no fault of llmx is found and no bound is changed; the project owner's decision whether a rounding-only op's reference error is its worst over a fixed list of F32 orders; the commands in docs/TESTS.md once the reference tool's calibration, scorer and op replay land.
 - **Gotchas:** a flip found by pushing an input by 1e-5 relative is within reach of almost every attention row over its bound, so a row is excused only when the op meets its bound with llmx's own codes forced; a compiler change alone moves llmx's largest logit error from 4.89 to 3.28.
 
+### Mistral 5's experts from host memory (2026-12-28, branch feat/nemochonk-experts-cached, PR 2070)
+
+- **Goal:** Mistral 5 Nano on one 32 GB card and Flash on four, their experts in host memory and run on the card through the shared expert cache, with the ids of all experts on the cards.
+- **Done:** `MoeStep::latent` and experts without a gate in the shared step, ring and slots; component `nemochonk` holds three of eight experts a layer to the raw logits of all on the device, a held prompt included; `expert-tier` holds the stacks a step may take.
+  The component's part runs on a GPU device alone and no hosted runner has one, so its runs on an MI50 are the hand check; `llmx-arch-nemochonk-test FILE` runs such slots on a stand-in card on the CPU, which the hosted jobs reach.
+- **Left:** the device runs, the Nano file with its experts in host memory against all on the cards and against the CPU, and from those cells whether `--cpu-moe` alone gives two-stack layers slots.
+- **Gotchas:** no fused step takes these layers, so a decode step runs the base's ops; a tensor group refuses `--cpu-moe`, and with it the cache.
+
 ### Mistral 5 reads images (2026-12-25, branch nemotools/stack on the landing stack, issue 2519)
 
 - **Goal:** the `nemochonk` text model takes the Pixtral tower's rows, held to the reference over whole prompts with images.

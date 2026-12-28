@@ -155,12 +155,12 @@ inline bool GpuBackend<Api>::walk_combine(WeightView weight, CSlice X, Slice Y, 
 
 template <class Api>
 inline void GpuBackend<Api>::moe_act(const MoeStep& m, CSlice h, size_t nin, size_t rows, const Routing& routing, RowRuns runs, Dtype dtype) {
-    if (!walk_glu(m.gate, m.up, m.act, m.glu, h, nin, rows, &routing, runs, dtype)) Backend::moe_act(m, h, nin, rows, routing, runs, dtype);
+    if (!m.gated() || !walk_glu(m.gate, m.up, m.act, m.glu, h, nin, rows, &routing, runs, dtype)) Backend::moe_act(m, h, nin, rows, routing, runs, dtype);
 }
 
 template <class Api>
 inline void GpuBackend<Api>::glu_products(const Projection& gate, const Projection& up, Slice act, Glu glu, CSlice X, size_t nin, size_t rows, RowRuns runs, Dtype dtype) {
-    if (rows != 1 || gate.in.buffer || up.in.buffer || !walk_glu(gate, up, act, glu, X, nin, rows, nullptr, runs, dtype)) Backend::glu_products(gate, up, act, glu, X, nin, rows, runs, dtype);
+    if (rows != 1 || !gate.weight.data.buffer || gate.in.buffer || up.in.buffer || !walk_glu(gate, up, act, glu, X, nin, rows, nullptr, runs, dtype)) Backend::glu_products(gate, up, act, glu, X, nin, rows, runs, dtype);
 }
 
 template <class Api>
@@ -232,7 +232,8 @@ inline void GpuBackend<Api>::launch_pull(unsigned* xchg, uint32_t* half, size_t 
     if (landed) hold_landed((uint64_t*)half, seq);
     else hold_wait((uint64_t*)half, seq);
     const unsigned* const near_half = told ? (const unsigned*)as_gpu<Api>(*told).data() + ((unsigned*)half - xchg) : nullptr;
-    launch(kExpertPull, u32(pairs * chunks), 3, Args((const unsigned*)half, xchg + ExpertRing::kFault, st, chunks, (unsigned long long)(ExpertRing::kChunk / 16), (unsigned long long)seq, pulls, near_half));
+    const unsigned stacks = st.stride[2] ? 3 : 2;  // an expert without a gate has two
+    launch(kExpertPull, u32(pairs * chunks), stacks, Args((const unsigned*)half, xchg + ExpertRing::kFault, st, chunks, (unsigned long long)(ExpertRing::kChunk / 16), (unsigned long long)seq, pulls, near_half));
 }
 
 template <class Api>
@@ -371,10 +372,10 @@ inline unsigned* GpuBackend<Api>::picks_table(const ExpertSlots& c) {
 
 template <class Api>
 inline void GpuBackend<Api>::cached_step(const MoeStep& m, Slice h, Slice y, size_t nin, size_t rows, RowRuns runs, Dtype dtype, bool told) {
-    if (m.zero) repeat_row(y, *m.zero, rows, nin);
-    moe_router(m, h, nin, rows, runs);
+    if (m.zero) repeat_row(m.total(y), *m.zero, rows, m.width(nin));
+    moe_router(m, m.routed(h), nin, rows, runs);
     ring_step(m, nin, rows, runs, [&](ExpertRing& ring, const ExpertRing::Plan& planned, auto&& wave, auto&& pull, auto&& round) {
-        const size_t out_bytes = moe_out_bytes(size_mul(rows, m.k), nin);
+        const size_t out_bytes = moe_out_bytes(size_mul(rows, m.k), m.width(nin));
         if (!moe_out_ || moe_out_->size() < out_bytes) moe_out_ = alloc(out_bytes, Memory::device);
         ring.finish(*this, planned, m, h, y, nin, rows, runs, dtype, CSlice{expert_ids_.get(), 0}, wave, pull, round);
     }, told);
@@ -457,6 +458,7 @@ inline const unsigned* GpuBackend<Api>::seated(const MoeStep& m, size_t rows) {
 
 template <class Api>
 inline void GpuBackend<Api>::again_step(const MoeStep& m, Slice h, Slice y, size_t nin, size_t rows, RowRuns runs, Dtype dtype) {
+    if (!m.plain()) throw std::logic_error(Api::prefix + "a second run of a pass takes only gated experts of the model's width");
     if (m.zero) repeat_row(y, *m.zero, rows, nin);
     moe_router(m, h, nin, rows, runs);
     seated(m, rows);
@@ -626,7 +628,7 @@ inline typename GpuBackend<Api>::Ruled GpuBackend<Api>::lookup_step(const MoeSte
 
 template <class Api>
 inline typename GpuBackend<Api>::Ruled GpuBackend<Api>::fused_row(const MoeStep& m, CSlice h, size_t nin, size_t rows, RowRuns runs, Dtype dtype, const char*& refused) const {
-    if (!m.shared) return {};
+    if (!m.shared || !m.plain()) return {};
     const uint32_t flags = dtype == Dtype::int8 ? gpu_plan::kInt8 : 0;
     const Ruled r = ask(gpu_plan::Op::moe_step, kMoeStepRows, {{(int)m.gate.weight.type, (int)m.down.type, (int)m.shared->gate.weight.type}, rows, nin, m.gate.rows, m.k, flags});
     if (!r.id) return r;

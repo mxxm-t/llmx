@@ -249,6 +249,16 @@ inline void forecast_later(const Step& s, backend::Slice h) {
     loan->taken();
 }
 
+// A routed step as one backend op (Backend::moe_step) over the layer's slots where it is cached, its router's rows and picks handed to the forecasts and the route hook.
+inline void routed_step(const Step& s, const Weight& router, backend::MoeStep& m, backend::Slice h, backend::Slice y, const RouterTurn& turn = {}) {
+    m.slots = s.experts, m.held = s.held, m.residual = turn.residual, m.pass = s.pass, m.again = s.again, m.pause = s.pause;
+    if (!s.again) forecast_experts(s, router, m.routed(h), m.k, m.rule, turn), forecast_later(s, m.routed(h));
+    s.b.moe_step(m, h, y, router.nin, s.rows, s.runs, s.dtype);
+    if (s.again) return;
+    own_picks(s, m.ids, m.k, turn);
+    report_routes(s, m.k, m.ids, m.router.out, router.nout);
+}
+
 // Routed experts over the normed rows `h` as one backend op (Backend::moe_step), picked by `rule`, through `glu`, then `shared` gated into `row_gate`, joining the residual or a member's partial rows; `input` is MoeStep::input.
 // `g`, `u` and `act` hold k routed rows a token and the shared expert's after rows * k of them; `zero`, a row of zeros, clears the residual first, and a member's partial rows are cleared from the step's own.
 inline void moe_step(const Step& s, const Weight& router, const Weight& gate, const Weight& up, const Weight& down, size_t k, const backend::RouteRule& rule,
@@ -262,13 +272,8 @@ inline void moe_step(const Step& s, const Weight& router, const Weight& gate, co
         sh = {projection(shared->gate, past(g)), projection(shared->up, past(u)), shared->down.operand(), past(act),
               shared->row_gate ? projection(*shared->row_gate, row_gate) : backend::Projection{}, shared->glu};
     backend::MoeStep m{projection(router, scores), k, rule, ids, weights, projection(gate, g), projection(up, u), down.operand(), act,
-                             shared ? &sh : nullptr, zero ? zero : s.width > 1 ? s.zero : nullptr, s.scratch, glu, input, s.experts, s.held, turn.residual, s.pass};
-    m.again = s.again, m.pause = s.pause;
-    if (!s.again) forecast_experts(s, router, h, k, rule, turn), forecast_later(s, h);
-    s.b.moe_step(m, h, s.width > 1 ? s.partial : s.x, router.nin, s.rows, s.runs, s.dtype);
-    if (s.again) return;
-    own_picks(s, ids, k, turn);
-    report_routes(s, k, ids, scores, router.nout);
+                             shared ? &sh : nullptr, zero ? zero : s.width > 1 ? s.zero : nullptr, s.scratch, glu, input};
+    routed_step(s, router, m, h, s.width > 1 ? s.partial : s.x, turn);
 }
 
 // An MTP block's input (docs/SPECULATIVE.md, section 7): `pair` holds 2 * rows rows of E, the tokens' rows then the target's before them, normed in place by `enorm` and `hnorm`, joined token first through `side` and projected by `eh_proj`.

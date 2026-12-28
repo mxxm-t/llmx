@@ -210,6 +210,8 @@ public:
         p.slots[head_rows] = size_t(S * E);
         p.position_slots = {{index_scores, 1, size_t(c.top_k)}};
         if (first_moe >= 0) p.carried = {{shortcut, first_moe}};
+        // The feed-forward's own rows; h_rows and update hold a mixer part's too, and the shortcut the pass's, as every mixer part writes it before the first step.
+        p.step_slots = {router_logits, expert_ids, expert_weights, latent, act, routed_sum};
         p.index_width = size_t(S);
         p.kv_heads = 1;
         p.head_dim = size_t(HD);
@@ -474,35 +476,19 @@ private:
     void latent_moe(const Step& s, backend::Slice routed, backend::Slice shared, backend::Slice u) const {
         const Config& c = cfg_;
         const Weight* w = s.w;
-        const size_t E = size_t(c.n_embd), rows = s.rows, k = size_t(c.n_expert_used), X = size_t(c.n_expert), L = size_t(c.latent);
+        const size_t E = size_t(c.n_embd), L = size_t(c.latent);
         const bool group = s.width > 1;
-        const backend::Slice a = s.slot(act), sum = group ? backend::Slice{s.partial.buffer, s.partial.offset + rows * E} : s.slot(routed_sum);
-        const Weight &router = w[ffn_gate_inp], &up = w[ffn_up_exps], &down = w[ffn_down_exps];
+        const backend::Slice a = s.slot(act), sum = group ? backend::Slice{s.partial.buffer, s.partial.offset + s.rows * E} : s.slot(routed_sum);
         const backend::RouteRule rule = c.bias_space == BiasSpace::logit ? backend::RouteRule::sigmoid_logit_bias(w[exp_probs_b].slice(), c.routed_scale, true)
                                                                          : backend::RouteRule::sigmoid(w[exp_probs_b].slice(), c.routed_scale, true);
-        // The scores and the picks are one call, which a device may run as one launch with the same bits (Backend::moe_router).
-        backend::MoeStep route{};
-        route.router = {router.operand(), s.slot(router_logits), X};
-        route.k = k;
-        route.rule = rule;
-        route.ids = s.slot(expert_ids);
-        route.weights = s.slot(expert_weights);
-        s.b.moe_router(route, routed, E, rows, s.runs);
-        blocks::report_routes(s, k, s.slot(expert_ids), s.slot(router_logits), X);
-        const backend::Backend::Routing routing{s.slot(expert_ids), s.slot(expert_weights), k, X};
-        s.b.matmul(w[ffn_latent_down].operand(), routed, s.slot(latent), E, L, rows, s.runs, s.dtype);
-        s.b.matmul_experts({blocks::projection(up, a)}, s.slot(latent), L, rows, routing, s.runs, s.dtype);
-        s.b.clamped_relu_sq(a, a, rows * k * up.nout, kClamp);
-        s.b.matmul_experts_add(down.operand(), a, sum, down.nin, L, rows, routing, s.runs, s.dtype, s.tables[0].get());
-        if (!group) {
-            s.b.rms_norm_rows(sum, sum, w[ffn_routed_norm].slice(), rows, L, L, c.rms_eps, s.runs);
-            s.b.matmul(w[ffn_latent_up].operand(), sum, u, L, E, rows, s.runs, s.dtype);
-        }
-        const Weight &sup = w[ffn_up_shexp], &sdown = w[ffn_down_shexp];
-        s.b.matmul(sup.operand(), shared, a, E, sup.nout, rows, s.runs, s.dtype);
-        s.b.clamped_relu_sq(a, a, rows * sup.nout, kClamp);
-        if (group) s.b.matmul(sdown.operand(), a, s.partial, sdown.nin, E, rows, s.runs, s.dtype);
-        else s.b.matmul_add(sdown.operand(), a, u, sdown.nin, E, rows, s.runs, s.dtype);
+        const backend::Glu relu{kClamp};
+        // The shared expert runs after the experts' sum, so it takes their activation's rows.
+        const backend::MoeShared sh{{}, blocks::projection(w[ffn_up_shexp], a), w[ffn_down_shexp].operand(), a, {}, relu};
+        const backend::MoeLatent in{routed, w[ffn_latent_down].operand(), s.slot(latent), sum, L, w[ffn_routed_norm].slice(), c.rms_eps, group ? backend::WeightView{} : w[ffn_latent_up].operand()};
+        backend::MoeStep m{blocks::projection(w[ffn_gate_inp], s.slot(router_logits)), size_t(c.n_expert_used), rule, s.slot(expert_ids), s.slot(expert_weights), {},
+                           blocks::projection(w[ffn_up_exps], a), w[ffn_down_exps].operand(), a, &sh, s.tables[0].get(), s.scratch, relu};
+        m.latent = &in;
+        blocks::routed_step(s, w[ffn_gate_inp], m, shared, group ? s.partial : u);
     }
 
     float decay_floor() const { return cfg_.decay_min ? *cfg_.decay_min : -std::numeric_limits<float>::infinity(); }

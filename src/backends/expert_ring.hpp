@@ -114,6 +114,8 @@ public:
         for (Held& h : held_) h.frames.reserve(2 * kMaxHalf);
         for (int i = 0; i < 3; ++i) {
             entry_[i] = entry[i];
+            ring_[i] = nullptr;
+            if (!entry[i]) continue;
             mem_[i] = b.alloc(size_mul(2 * half, entry[i]), Memory::host_coherent);
             ring_[i] = (uint8_t*)const_cast<void*>(mem_[i]->host_ptr());
         }
@@ -858,6 +860,7 @@ public:
     // A cached step's own refusals, before its ring: another expert count, over 65535 slots or experts, a view past its experts or the pool (a lent list lies anywhere in it), or scaled stacks.
     static void check_step(const MoeStep& m, const std::string& prefix) {
         const ExpertSlots& c = *m.slots;
+        if (c.shape().stacks != (m.gated() ? 3 : 2) || (m.latent && !m.zero)) throw std::runtime_error(prefix + "an expert cache step of other stacks than its slots, or in a latent without its row of zeros");
         const size_t n_expert = m.router.rows;
         if (n_expert != c.n_expert || c.slots > 0xffff || n_expert > 0xffff || c.usable() > n_expert || c.usable() > c.slots || c.tag > 0xffff || m.gate.weight.scales.buffer ||
             m.up.weight.scales.buffer || m.down.scales.buffer)
@@ -884,14 +887,15 @@ public:
     template <class B, class Wave, class Pull, class Round>
     void finish(B& b, const Plan& p, const MoeStep& m, Slice h, Slice y, size_t nin, size_t rows, RowRuns runs, Dtype dtype, CSlice round_ids, Wave&& wave, Pull&& pull, Round&& round) const {
         const ExpertSlots& c = *m.slots;
-        const size_t k = m.k, ff = m.gate.rows, entries = size_mul(rows, k);
+        const size_t k = m.k, width = m.width(nin), entries = size_mul(rows, k);
+        const CSlice x = b.moe_enter(m, h, nin, rows, runs, dtype);
         const RowRuns entry_runs = scale_runs(runs, k, *m.scratch);
         // A round's products: entries outside it read no expert, so their parts keep the rounds before, which nothing else writes until the combine.
         const auto products = [&] {
             const Backend::Routing routing{round_ids, m.weights, k, c.slots, m.ids, m.router.rows, c.usable()};
-            b.matmul_experts({m.gate, m.up}, h, nin, rows, routing, runs, dtype);
-            b.silu_mul(m.act, m.gate.out, m.up.out, entries * ff, m.glu, entry_runs);
-            b.routed_parts(m.down, m.act, ff, nin, rows, routing, runs, dtype);
+            b.moe_products(m, x, width, rows, routing, runs, dtype);
+            b.glu_act(m.act, m.gate, m.up, entries, m.glu, entry_runs);
+            b.routed_parts(m.down, m.act, m.up.rows, width, rows, routing, runs, dtype);
         };
         // Another pass may run this layer: the step's flags are kept beside it, its round's ids and parts are not the ones that pass writes, and each expert it picks may take a slot of the round's.
         const auto due = [&] { return m.pause && m.pause->due(); };
@@ -909,8 +913,8 @@ public:
             return (std::min(picks, c.usable()) + half_ - 1) / half_;
         };
         run(p, wave, pull, round, products, due, pause);
-        b.combine_parts(y, nin, rows, Backend::Routing{m.ids, m.weights, k, m.router.rows});
-        b.moe_shared(m, h, y, nin, rows, runs, dtype);
+        b.combine_parts(m.total(y), width, rows, Backend::Routing{m.ids, m.weights, k, m.router.rows});
+        b.moe_leave(m, h, y, nin, rows, runs, dtype);
     }
 
     // After the recording thread has submitted wave `seq` under ticket t: the reader waits for t, then fills the wave's pulls and writes its ticket.

@@ -214,6 +214,7 @@ inline void Model::resolve_tensors(const ModelWeights& weights, const AdoptWeigh
         const size_t slots = place_.expert_slots[l];
         c.row = stream_[l];
         size_t k = 0, n_expert = 0;
+        std::vector<size_t> strides;   // of the stacks the layer has
         for (const Role& role : plan_.layers[l].roles) {
             if (role.stream != Stream::window) continue;
             const Weight& host = home_[l][role.id];
@@ -225,17 +226,19 @@ inline void Model::resolve_tensors(const ModelWeights& weights, const AdoptWeigh
                 throw std::runtime_error("--expert-cache: layer " + std::to_string(l) + " has a stack the host does not hold whole experts of");
             c.tensor[k] = *role.tensor;
             stack_role[l][k] = role.id;
+            strides.push_back(stride);
             c.slots.stack[k] = {nullptr, (const uint8_t*)host.data->host_ptr(), stride, host.data->file(), host.data->file_offset(), {}};
             ++k;
         }
-        if (k != 3) throw std::runtime_error("--expert-cache: layer " + std::to_string(l) + " has not three expert stacks");
+        // An expert without a gate has two stacks.
+        if (k < 2) throw std::runtime_error("--expert-cache: layer " + std::to_string(l) + " has not the two or three stacks of an expert");
         c.slots.n_expert = n_expert;
         // A layer with a slot for every expert has each in the slot of its number (fill_homes), so its steps run as a layer on the device.
         c.whole = slots >= n_expert;
         c.slots.slots = c.slots.view = slots;
         if (c.whole) {
             backend::Backend& b = *devices_[(size_t)stream_device_[l]]->b;
-            for (size_t i = 0; i < 3; ++i) {
+            for (size_t i = 0; i < k; ++i) {
                 backend::BufferPtr dst = b.alloc(backend::size_mul(slots, c.slots.stack[i].stride));
                 c.slots.stack[i].dst = dst.get();
                 c.keep.push_back(dst);
@@ -243,7 +246,7 @@ inline void Model::resolve_tensors(const ModelWeights& weights, const AdoptWeigh
             continue;
         }
         partial_cache_ = true;
-        partial[(size_t)stream_device_[l]].push_back({l, slots, n_expert, {c.slots.stack[0].stride, c.slots.stack[1].stride, c.slots.stack[2].stride}});
+        partial[(size_t)stream_device_[l]].push_back({l, slots, n_expert, std::move(strides)});
         c.counts = std::make_shared<std::array<backend::ExpertSlots::RingCounts, 2>>();
         c.slots.counts = c.counts->data();
         const size_t homes = l < place_.homes.size() ? std::min(place_.homes[l].size(), slots) : 0;
@@ -265,8 +268,9 @@ inline void Model::resolve_tensors(const ModelWeights& weights, const AdoptWeigh
         std::vector<std::vector<uint32_t>> dealt = backend::deal_slots(counts, plan_.widths.routed);
         for (size_t j = 0; j < pool.size(); ++j) caches_[pool[j]].slots.dealt = std::move(dealt[j]), caches_[pool[j]].pool = size_t(&pool - pools.data());
         const size_t n_expert = caches_[pool[0]].slots.n_expert, layer = backend::ExpertSlots::layer_words(n_expert);
+        const size_t stacks = caches_[pool[0]].slots.shape().stacks;
         backend::BufferPtr dst[3];
-        for (size_t i = 0; i < 3; ++i) dst[i] = b.alloc(backend::size_mul(slots, caches_[pool[0]].slots.stack[i].stride));
+        for (size_t i = 0; i < stacks; ++i) dst[i] = b.alloc(backend::size_mul(slots, caches_[pool[0]].slots.stack[i].stride));
         // Every slot starts empty, each layer's own listed; fill_homes gives the layers their homes once the host holds their bytes.
         backend::ExpertSlots first;
         first.slots = slots, first.n_expert = n_expert, first.pool_at = pool.size() * layer;
@@ -281,7 +285,7 @@ inline void Model::resolve_tensors(const ModelWeights& weights, const AdoptWeigh
             c.slots.state_owner = state;
             const std::vector<uint32_t> fresh = c.slots.fresh();
             std::copy(fresh.begin(), fresh.begin() + (std::ptrdiff_t)layer, words.begin() + (std::ptrdiff_t)(j * layer));
-            for (size_t i = 0; i < 3; ++i) {
+            for (size_t i = 0; i < stacks; ++i) {
                 c.slots.stack[i].dst = dst[i].get();
                 c.keep.push_back(dst[i]);
             }
@@ -290,7 +294,7 @@ inline void Model::resolve_tensors(const ModelWeights& weights, const AdoptWeigh
         b.write(*state, 0, words.data(), words.size() * sizeof(uint32_t));
     }
     for (size_t l = 0; l < n_layer; ++l)
-        for (size_t i = 0; i < 3 && !caches_[l].row.empty(); ++i) caches_[l].row[stack_role[l][i]].data = caches_[l].keep[i];
+        for (size_t i = 0; !caches_[l].row.empty() && i < caches_[l].slots.shape().stacks; ++i) caches_[l].row[stack_role[l][i]].data = caches_[l].keep[i];
     if (place_.expert_tier) make_tier();
     for (const auto& [device, n] : repacked)
         if (n.second) core::note("%s: %zu of %zu marked matrices repacked in place", device_name(device).c_str(), n.second, n.first);

@@ -63,6 +63,8 @@ What follows is read from the publisher's reference implementation; items marked
 - Routed: `latent = down(r)` (768), `sum_e w_e w2_e(a(w1_e latent))`, ungated experts, then `routed_norm` (RMSNorm over 768) and `up` to 3072.
 - Shared: `w2(a(w1 f))`, where `f = ffn_norm(read_ffn(S'))` reads the streams after the mixer's write; the layer's update is routed plus shared.
 - `a(x) = relu(16 tanh(x / 16))^2`, the clamped squared ReLU; the dense FFN is `w2(a(w1 f))` as well.
+- In llmx the layer is one `Backend::moe_step` with a latent and experts without a gate ([backends-backend](src/backends-backend.md)), so `--cpu-moe --expert-cache` runs its experts on the device from slots, as for the other routed models ([MOE-OFFLOAD](MOE-OFFLOAD.md)).
+  Without `--expert-cache`, `--cpu-moe` keeps them on the CPU.
 
 ### MTP
 

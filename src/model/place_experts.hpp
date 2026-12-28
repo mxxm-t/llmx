@@ -98,6 +98,7 @@ inline std::optional<std::string> default_slots_refusal(const ModelWeights& weig
                 return at + "'s " + t.name + " is not a stack of equal experts the cache names";
             ++stacks;
         }
+        if (stacks == 2) return at + "'s experts have no gate, and slots are not yet measured faster for them than the CPU; --expert-cache gives them slots";
         if (stacks != 3) return at + " has " + std::to_string(stacks) + " expert stacks, not 3";
         for (const OpUse& u : layer.ops)
             if (u.part != Part::mixer)

@@ -549,10 +549,12 @@ template <int DIM>
 __device__ inline void sparse_attention_vec_merge_gated(const float* partials, float* O, int n_head, int nsplit,
                                                         const float* gate, unsigned long long g_stride, unsigned long long g_head_stride,
                                                         void* tq, float* td, void* ts, int tlevel, const TwinMap& tm, int major) {
-    __shared__ float sw[kThreads], sl[kThreads];
     const int ch = blockIdx.x, h = ch % n_head, r = ch / n_head, lid = threadIdx.x;
     const unsigned long long rh = (unsigned long long)r * n_head + h;
+#if GPU_MERGE_EACH
+    // Every thread takes the largest maximum itself; written out here, since as a function that returns early it compiled to other code on gfx1201.
     const float* base = partials + (unsigned long long)ch * nsplit * (DIM + 2);
+    __shared__ float sw[kThreads], sl[kThreads];
     float M = -INFINITY;
     for (int i = 0; i < nsplit; ++i) M = fmaxf(M, base[i * (DIM + 2)]);
     if (lid < nsplit) {
@@ -570,6 +572,11 @@ __device__ inline void sparse_attention_vec_merge_gated(const float* partials, f
         L = fmaf(sl[i], c, L);
         A = fmaf(base[i * (DIM + 2) + 2 + lid], c, A);
     }
+#else
+    const float gv = lid < DIM ? gate[(unsigned long long)r * g_stride + (unsigned long long)h * g_head_stride + lid] : 0.0f;
+    float L, A;
+    if (!merge_sums<DIM>(partials + (unsigned long long)ch * nsplit * (DIM + 2), nsplit, L, A)) return;
+#endif
     const float o = !(L > 0.0f) ? 0.0f : A / L;
     const float y = o * (1.0f / (1.0f + expf(-gv)));
     O[rh * DIM + lid] = y;

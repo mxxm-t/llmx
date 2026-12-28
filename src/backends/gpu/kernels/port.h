@@ -58,6 +58,12 @@
 #endif
 // 1 where rel_lanes issues a step's loads after the step before it, the order measured on gfx906: HIP; CUDA issues them at the step, as the other order spills llmx_attention_rel_lanes_g4 at 128 registers on sm_86.
 #define GPU_REL_LANES_AHEAD 1
+// 1 where every thread of a gated sparse merge takes the splits' largest maximum itself: CUDA and 32-lane waves, where merge_sums was slower at some counts of splits (docs/DEVICE-TUNING.md).
+#if GPU_WAVE == 32
+#define GPU_MERGE_EACH 1
+#else
+#define GPU_MERGE_EACH 0
+#endif
 // llmx_delta_step_row's state loads and stores: nontemporal on gfx906, where they were measured, plain on every other target until it is measured there (docs/DEVICE-TUNING.md).
 #if defined(__gfx906__)
 #define GPU_STATE_LOAD(p) __builtin_nontemporal_load(p)
@@ -420,6 +426,7 @@ template <typename T, typename W> LLMX_PORT_BITS T port_word_as(W w) {
 #define GPU_SUDOT4 0
 #define GPU_DELTA_STATE_LATE 0
 #define GPU_REL_LANES_AHEAD 0
+#define GPU_MERGE_EACH 1
 // The delta step kernels state loads and stores, plain under CUDA until nontemporal ones are measured there.
 #define GPU_STATE_LOAD(p) (*(p))
 #define GPU_STATE_STORE(v, p) (*(p) = (v))

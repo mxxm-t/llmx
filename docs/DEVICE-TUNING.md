@@ -6816,3 +6816,86 @@ Calibrate a launch loop against a trace's median or against an older launch loop
 
 The model round never ran.
 In a decode of the 27B on two MI50s at tensor width 2 and 16384 tokens the loss would be about 7.6 us a layer, 0.5 ms a token over 63 layers (calculated).
+
+## Split merges with their loads in flight on one MI50 (2026-12-28, issue 3395, PR 3619)
+
+`llmx_sparse_attention_vec_merge256_gated` (Qwen4's decode) kept a merge of its own that waited for every split twice; `llmx_attention_vec_merge` (dense decode) calls `merge_sums`, four splits loaded and waited for together.
+Arms: main twice and two copies at other addresses; `sums`, the sparse kernel calling `merge_sums`; `g8` and `g16`, 8 and 16 splits loaded together; `r4` and `r8`, 4 and 8 splits in flight with a split's registers taken by a later one once it is summed.
+Kernels alone, no model, one MI50, ROCm, main 78d43cdf3's kernels plus the arms, 9 rounds, median us a launch, cold behind 32 KiB of other code, the slower of two addresses for r4 and r8; every arm has main's bits in all 72 cells, the output filled before each check (MEASURED).
+
+| Kernel | heads/rows/splits | main | sums | r4 | r8 |
+|---|---|---|---|---|---|
+| gated sparse, 256 wide | 8/1/2 | 4.86 | 3.90 | 4.06 | 4.51 |
+| gated sparse, 256 wide | 8/1/9 | 7.64 | 4.69 | 4.79 | 5.40 |
+| gated sparse, 256 wide | 8/1/16 | 10.19 | 5.35 | 5.55 | 5.82 |
+| dense, 128 wide | 32/1/2 | 3.66 | - | 3.65 | 4.36 |
+| dense, 128 wide | 32/1/8 | 4.04 | - | 4.22 | 4.42 |
+| dense, 128 wide | 32/1/64 | 10.44 | - | 10.63 | 10.60 |
+| dense, 128 wide | 32/4/64 | 13.67 | - | 12.24 | 11.98 |
+
+- The rule, frozen before the runs, asked for 90% wins from 4 splits on and no loss in any cell, cold and warm. `sums` wins all 32 sparse cells both ways and is the fastest there, so the sparse merges call `merge_sums` as it is.
+- The product's own code objects, main against the change on one MI50 (MEASURED, a later run, kernel alone, main's bits): 128 wide 2, 5, 9 and 16 splits 4.54 -> 3.79, 5.65 -> 3.86, 7.16 -> 4.33 and 9.31 -> 4.77 us; 256 wide 4.51 -> 3.73, 5.70 -> 3.86, 7.38 -> 4.41 and 9.30 -> 4.81.
+- For the dense merge no form passes: cold, r4 loses 20 of 40 cells and r8 33 of 40, though r8 wins 31 of 40 warm. g8 and g16 lost cold as well, their loads waited for all together. `merge_sums` stays at four.
+- Why a form that wins warm loses cold is not shown; more code to fetch is the guess. A handwritten loop, and a form for 48 splits and more at 4 rows, where r8 wins, were not tried.
+
+### The same merges on an RTX 3090 (2026-12-28, PR 3619)
+
+`merge_sums` in the gated sparse merges, main's code object against the change's on the same memory, kernel alone, no model, launches of 2 splits, main's bits (MEASURED; a level row lies inside main's distance to a second copy of itself).
+
+| Kernel | heads/rows/splits | main us | `merge_sums` us | change, median of 5 blocks | main against itself |
+|---|---|---|---|---|---|
+| gated sparse, 128 wide | 8/1/2 | 2.919 | 2.950 | +3.37% | 0.48% |
+| gated sparse, 128 wide | 8/3/2 | 2.895 | 2.898 | +0.09% | 0.01% |
+| gated sparse, 256 wide | 8/1/2 | 3.030 | 3.032 | +0.07% | 0.01% |
+| gated sparse, 256 wide | 8/3/2 | 2.905 | 2.933 | +0.96% | 0.02% |
+
+- The compiled code (READ, sm_86): main's own merge has none of the fault repaired on the MI50, since nvcc unrolls both of its loops up to 16 splits and issues their loads together. With `merge_sums` the code up to the first barrier is 412 instructions long in place of 233, with 59 loads in place of 32, 63 stores to shared memory in place of 2, and an exchange in five steps in place of none.
+- So under CUDA the two kernels keep main's form (`GPU_MERGE_EACH` in `kernels/port.h`), and `cuda-sass` holds them to no exchange before the barrier.
+- With it every one of the 358 F32 kernels has main's machine code on all eight default targets, sm_70 to sm_120 (READ, toolkit 12.9, no card). `merge_sums` puts five exchanges before the barrier on each of the eight. sm_70 shows one more `SHFL` in main's code and in this, under `@!PT`: it never runs, so it is no exchange.
+- Not timed on an NVIDIA card: more than 2 splits, and the dense merges with main's form in place of `merge_sums`.
+
+### The same merges on an R9700 (2026-12-28, PR 3619)
+
+Kernel alone, no model, one R9700 (gfx1201, ROCm under Windows), 256 wide, 8 heads, main's bits in every cell (MEASURED); warm is a launch behind itself, cold behind 32 KiB of other code.
+
+- Loaded one after another, every second load of the same file is 0.5 to 1.1 us slower cold in the median cell and level warm, whatever code it holds.
+  So each arm was loaded four times and compared within a class of loads (fast / slow); a figure of one load each says nothing below that.
+- Arms beside main: `merge_sums` as on the MI50; groups of four from 10 or from 12 splits on; the same with a select in place of the four branches; groups of four at up to 128 blocks a launch; and `e`, the exchange before the first barrier with main's loop, one split at a time.
+  In a first run of 32 cells (3 to 16 splits, 1 to 64 rows, 15 rounds) all but `e` were over 3% slower than main in both classes in some cell, most of them cold at 32 rows and 8 to 12 splits.
+- `e` was then judged in 14 cells of 31 rounds, and the cells over main by 0.5% once more in 93 rounds with the places exchanged. It lost four of them there, all cold:
+
+| rows/splits | main us, cold | `e`, cold, fast / slow | `e`, warm | verdict |
+|---|---|---|---|---|
+| 1/2 (repeat) | 3.31 | +8.8% / -7.5% | -2.8% | lost |
+| 1/3 (repeat) | 3.23 | -2.7% / -4.6% | -5.1% | level or faster |
+| 1/8 | 4.17 | -17.9% / -10.5% | -10.4% | faster |
+| 1/16 | 5.53 | -18.1% / -14.8% | -17.5% | faster |
+| 32/9 (repeat) | 3.62 | -1.1% / +0.8% | -9.8% | lost |
+| 64/2 (repeat) | 4.27 | +6.3% / +0.8% | -1.7% | lost |
+| 64/3 (repeat) | 4.37 | +3.6% / +0.3% | -1.0% | lost |
+| 64/9 | 4.98 | -6.9% / -7.7% | -7.6% | faster |
+| 64/16 | 13.73 | -16.3% / -14.4% | -21.8% | faster |
+
+- So 32-lane waves keep main's form (`GPU_MERGE_EACH`), written out in the kernel: as a function that returns early, the same statements compiled to 787 instructions in place of main's 772 on gfx1201, the loads in the same order (READ). Why the forms lose cold is not shown; more code to fetch before the first barrier is the guess at 2 and 3 splits.
+- Over in the repeat alone, so named and not judged: 64 rows and 5 splits, cold +0.6% in the fast class and -1.7% in the slow one.
+- gfx10 and gfx11 were not timed.
+
+**A second form, `a4` (2026-12-28, issue 3830), lost as well.** It reads the gate first and each split's maximum and sum in one load a lane, takes the largest maximum by an exchange from 4 splits on and by main's scalar loop below, and does not unroll the sums' loop.
+Same bench, card, bits and classes, eight loads an arm, 18 cells of 31 rounds and the cells over main by 0.5% again in 93; it was chosen in a run of its own from four forms, the exchange from 2, 4 or 5 splits or never. Main's code under a second name, a third arm of the repeat, was 0.1 to 1.0% faster than main in the five lost cells (MEASURED).
+
+| rows/splits | cold, fast loads, us, first run | the same, repeat | cold, slow loads, repeat | warm, repeat | verdict |
+|---|---|---|---|---|---|
+| 64/2 | 4.06 -> 4.27 (+5.2%) | 4.12 -> 4.36 (+5.6%) | 4.68 -> 4.61 (-1.7%) | 5.57 -> 5.53 (-0.8%) | lost |
+| 64/3 | 4.15 -> 4.46 (+7.6%) | 4.22 -> 4.44 (+5.3%) | 4.70 -> 4.71 (+0.2%) | 5.70 -> 5.73 (+0.5%) | lost |
+| 64/4 | 4.15 -> 4.26 (+2.8%) | 4.31 -> 4.42 (+2.7%) | 4.86 -> 4.68 (-3.5%) | 5.80 -> 5.69 (-1.8%) | lost |
+| 64/5 | 4.07 -> 4.10 (+0.6%) | 4.19 -> 4.25 (+1.4%) | 4.71 -> 4.46 (-5.1%) | 5.69 -> 5.49 (-3.6%) | lost |
+| 32/8 | 3.26 -> 3.31 (+1.5%) | 3.26 -> 3.40 (+4.3%) | 3.92 -> 3.80 (-3.1%) | 4.48 -> 4.32 (-3.5%) | lost |
+| 64/9 | 4.52 -> 4.31 (-4.7%) | 4.54 -> 4.36 (-3.9%) | 5.16 -> 4.61 (-10.6%) | 6.48 -> 6.06 (-6.6%) | faster |
+| 64/16 | 11.57 -> 8.68 (-25.0%) | 12.49 -> 9.96 (-20.2%) | 14.39 -> 11.46 (-20.4%) | 11.39 -> 8.80 (-22.8%) | faster |
+
+In the first run alone, `a4` was also 14.3% faster at 1/9 and 1.2% at 32/9 in the fast loads, and 2.9 to 17.8% at 1 row and 2 to 16 splits; at 1/33 it was within 1% warm and faster cold in slow loads.
+
+- The five losses are in the cold launches of fast loads alone; warm, in slow loads and behind a kernel that writes the merge's input again, the same cells are at most 0.5% over main in the repeat.
+- What they rule out: more code to fetch in all, since up to the store `a4` runs 19 lines of 64 bytes against main's 21 at 2 and 3 splits and 21 against 26 or 28 from 4 on (READ); and the exchange itself, which does not run at 2 and 3 splits. Up to the first barrier `a4` runs 11 lines, 13 with the exchange, against main's 10; that this is the cause is a guess.
+- Which counts a model runs (READ): Qwen4-35B-A3B's sparse layers, 10 of its 40, select 2048 + 4 - 1 slots a row at every context, so each of these launches has 9 splits. The lost counts do not occur there.
+- Next, not tried: a kernel of its own for 9 splits and more, chosen by the host from the count of splits, with main's kernel unchanged below. By the cold and warm figures at 1/9 it would save 0.5 to 0.9 us a launch, 5 to 9 us a token (CALCULATED).

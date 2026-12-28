@@ -417,6 +417,13 @@ class SkipRule(unittest.TestCase):
         args = argparse.Namespace(exe="x", only="a", jobs=4, gate="cpu", no_perf_floor=True, require_tools=False, device="rocm:0,rocm:1", dtype=None)
         self.assertEqual(run_tests.component_flags(args), ["--no-perf-floor", "--device=rocm:0,rocm:1"])
 
+    def test_the_executable_is_asked_for_where_a_component_runs_it(self):
+        with tempfile.TemporaryDirectory(prefix="llmx_gate_") as directory:
+            for only, found in (("arch-boundary", True), ("version", False), ("arch-boundary,version", False), ("docs", False)):
+                p = subprocess.run([sys.executable, "-X", "utf8", os.path.join(common.ROOT, "tests", "run_tests.py"), "--exe", os.path.join(directory, "none"), "--only", only],
+                                   capture_output=True, text=True, encoding="utf-8", errors="replace")
+                self.assertEqual((p.returncode == 0, "Executable not found" in p.stderr, "START" in p.stdout), (found, not found, found), p.stdout + p.stderr)
+
     def run_pair_gate(self, stop):
         """The exit status and output of a rocm-pair gate whose second component is `stop`."""
         import deepseek4, inkling2, qwen35, run_tests

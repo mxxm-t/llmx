@@ -1315,6 +1315,7 @@ public:
 
     DeviceProfile& profile() override { return dev_.profile; }
     DeviceCaps& caps() override { return dev_.caps; }
+    uintptr_t address(const Buffer& buffer) override { return (uintptr_t)as_gpu<Api>(buffer).device_ptr(); }
     // The shared gated row's scratch for `heads` q heads as the last call left it: its address, 0 before any, its slots' address and its parts a kv head.
     std::array<size_t, 3> gated_shared_scratch(size_t heads) {
         const size_t base = parts_ ? (size_t)as_gpu<Api>(*parts_).data() : 0;

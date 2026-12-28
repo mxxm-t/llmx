@@ -84,6 +84,7 @@ struct GpuTestHooks {
     virtual void delay_launches(std::chrono::microseconds delay) = 0;
     virtual DeviceProfile& profile() = 0;
     virtual DeviceCaps& caps() = 0;
+    virtual uintptr_t address(const Buffer& buffer) = 0;   // where a kernel reaches the first byte
 protected:
     ~GpuTestHooks() = default;
 };

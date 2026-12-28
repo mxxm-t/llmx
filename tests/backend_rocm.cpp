@@ -7852,6 +7852,41 @@ void sparse_dense_mixed(Backend& g) {
     }
 }
 
+// On an MI50 every layer's values start 68 KB past its keys modulo the 128 KB its memory channels repeat after, at each growth and shape, and every layer's keys and values hold what was written before a growth.
+void values_apart_from_keys(Backend& g) {
+    if (gpu_caps(g).device.find("MI60 / MI50") == std::string::npos) return;
+    const auto at = [&](const Buffer& b) { return dynamic_cast<GpuTestHooks&>(g).address(b); };
+    bool apart = true, kept = true;
+    for (const auto& [heads, dim] : std::vector<std::pair<size_t, size_t>>{{8, 128}, {16, 128}, {4, 256}, {5, 64}})
+        for (const auto& [kt, vt] : {std::pair(KVType::f16, KVType::f16), std::pair(KVType::f32, KVType::f32), std::pair(KVType::f32, KVType::f16)}) {
+            auto st = g.kv_alloc(3, heads, dim, 4096, kt, vt);
+            auto& s = dynamic_cast<BlockKVStorage&>(*st);
+            std::vector<std::vector<uint8_t>> before(2 * s.layers());
+            for (size_t id : {size_t(0), size_t(1), size_t(9), s.max_blocks() - 1}) {
+                s.ensure(id);
+                for (size_t l = 0; l < s.layers(); ++l)
+                    apart = apart && (at(*s.v_buffer(l)) - at(*s.k_buffer(l))) % (128 << 10) == 68 << 10;
+                // Each side is filled whole before any is read again, so sides that overlap show.
+                for (size_t side = 0; side < before.size(); ++side) {
+                    Buffer& b = side % 2 ? *s.v_buffer(side / 2) : *s.k_buffer(side / 2);
+                    std::vector<uint8_t> now(b.size());
+                    g.read(b, 0, now.data(), now.size());
+                    kept = kept && std::equal(before[side].begin(), before[side].end(), now.begin()) && std::all_of(now.begin() + (std::ptrdiff_t)before[side].size(), now.end(), [](uint8_t x) { return !x; });
+                    before[side].resize(now.size());
+                    for (size_t i = 0; i < now.size(); ++i) before[side][i] = (uint8_t)(i * 31 + id + 1 + 37 * side);
+                }
+                for (size_t side = 0; side < before.size(); ++side) g.write(side % 2 ? *s.v_buffer(side / 2) : *s.k_buffer(side / 2), 0, before[side].data(), before[side].size());
+                for (size_t side = 0; side < before.size(); ++side) {
+                    std::vector<uint8_t> now(before[side].size());
+                    g.read(side % 2 ? *s.v_buffer(side / 2) : *s.k_buffer(side / 2), 0, now.data(), now.size());
+                    kept = kept && now == before[side];
+                }
+            }
+        }
+    require(kept, "every layer's keys and values survive every growth and new blocks read as zeros");
+    require(apart, "every layer's values start 68 KB past its keys in the MI50's channel period");
+}
+
 // The fused norm_rope_kv against its twin under --kernels generic, the base's ops one at a time: q, k and both KV sides bit for bit, two sequences after histories, f32 and f16 caches, with and without the norms' weights.
 void fused_norm_rope_kv(Backend& g) {
     const size_t n_head = 8, n_head_kv = 2, dim = 128, half = dim / 2, qw = n_head * dim, kvw = n_head_kv * dim, ctx = 256;
@@ -13392,6 +13427,7 @@ int main(int argc, char** argv) {
         moe_checks::list_lengths(*g, gpu_take_launches, require);
         pair_rows_bits(*g);
         wide_q8_rows_bits(*g);
+        values_apart_from_keys(*g);
         fused_norm_rope_kv(*g);
         fused_norm_rope_kv_aux(*g);
         gated_sparse_attention_bits(*g);

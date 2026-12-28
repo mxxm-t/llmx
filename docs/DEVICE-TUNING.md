@@ -1944,6 +1944,34 @@ Every arm is main's or the block's program with code moved and no instruction ch
 - `llmx_group_sum`'s place carries about two thirds of what the whole module's page gives back.
 - One kernel moved alone costs 0.57%, so on the two models timed a step past the cache's 32 KB has no place that is safe to choose by hand, and a kernel put elsewhere in a module is timed on the large models too.
 
+### A reply step larger than the instruction cache: no rule for its places (2026-12-28, issue 3756)
+
+**No layout is chosen for Qwen3.6-35B-A3B.** One reply token runs 50.6 of its kernels' 81.9 KB of code on the IQ2_XXS file and 53.8 of 88.5 KB on the Q4_K_M file, against an instruction cache of 32 KB, and the map tried does not say which places are fast.
+All on ROCm int8, one MI50, 1 user, program fd8b458c5c, greedy text equal in every arm.
+
+An arm moves a whole module by 4 KB pages (`0+15` is the f32 module 15 pages up, `2+2` the int16dot module 2 up) or copies single kernels to other places (names).
+Lines loaded are the card's own count over the whole reply, in thousands a token.
+
+| arm | IQ2_XXS, tok/s | lines | arm | Q4_K_M, tok/s | lines |
+|---|---|---|---|---|---|
+| main | 114.91 | 214 | main | 150.60 and 150.30 | 299 |
+| 0+15 | 116.07 (+1.0%) | - | 2+2 | 152.53 (+1.3%) | 312 |
+| 0+16 | 115.89 (+0.9%) | 221 | 2+8 | 152.29 (+1.1%) | 294 |
+| kernels in launch order, side by side | 115.61 (+0.6%) | - | kernels in launch order, side by side | 150.78 (+0.3%) | - |
+| searched for few misses, two layouts | 113.90 and 112.47 (-0.9 and -2.1%) | 247 and 285 | searched for few misses, two layouts | 151.27 and 150.66 (+0.6 and +0.2%) | 319 and 325 |
+| searched for many misses | 114.36 (-0.5%) | 163 | searched for many misses | 149.94 (-0.2%) | 270 |
+
+IQ2_XXS is a median of 12 rounds, Q4_K_M of 8 against main's 150.30, and of 3 against main's 150.60 for its two shifts.
+The two best shifts of each file were found by trying 10 to 13 arms, so their gain is not shown to be more than the luck of the pick.
+
+- **The map fails here.** Kernels' lines laid into 256 sets of two, with the lines that really run found by a probe of every basic block, had to order the arms like the card's own count with a rank of 0.9, frozen before the run. It gives 0.95 on Qwen3-0.6B and 0.94 on Qwen3-8B, and -0.01 and 0.10 on the two 35B files.
+- On the Q4_K_M file the card's own count does not order the speeds either (0.04; 0.76 on IQ2_XXS, 0.88 on both small models; looked at afterwards), but its arms lie so close together that this may be the speeds' own noise.
+- **What reopens it:** speeds that can tell 0.5% apart, and then a map that holds on searched layouts.
+- **A launch of few waves reaches few of the 24 instruction caches:** 16 waves reach 4, 32 reach 6, 64 about 10 and 128 about 15, from the lines a cold launch asks for over the lines it runs. A map that knows this gives the lines loaded within 8% in 17 of 20 arms, and 28 to 36% too few in three of the four layouts that were searched with the map for few misses (looked at afterwards).
+- Traces of single launches did not settle where the time goes: copies that change no cache set moved the launches' sum by up to 5.6% of a token on the 35B files, against the 0.3% allowed.
+
+A step of up to 32 KB is another case: with at most two lines in every set Qwen3-0.6B Q8_0 replies at 488.3 tok/s against 460.7 (8 rounds) and Qwen3-8B Q8_0 at 90.88 against 89.96 (12 rounds), measured with copied kernels; PR 3329 builds that placement.
+
 ### How many visits a kernel timing under 1% needs (2026-12-27, issue 2996, PR 3263)
 
 The driver's load address is not the cause of the scatter between loads of one module file: one MI50, main's `int16dot` and `f32` modules, 16 loads of each at a time, three times over in each of two processes, every load timed in 40 visits of 100 launches in random order.

@@ -61,6 +61,12 @@ inline size_t check(const std::vector<backend::Backend*>& group, backend::Collec
                     const std::function<void(bool, const std::string&)>& require) {
     const size_t W = group.size();
     size_t checks = 0;
+    // A sum that gave up tells it only when asked, so a wrong member asks once every member is done.
+    const auto equal = [&](const std::vector<float>& got, const std::vector<float>& want, const char* what) {
+        const bool ok = std::memcmp(got.data(), want.data(), want.size() * sizeof(float)) == 0;
+        if (!ok) c.wait(0);
+        require(ok, ok || !c.gave_up() ? std::string(what) : std::string(what) + ", and the collective tells that a sum gave up");
+    };
     for (size_t offset : {size_t(0), size_t(7)})
         for (size_t rows : counts) {
             const size_t n = rows * width;
@@ -80,7 +86,7 @@ inline size_t check(const std::vector<backend::Backend*>& group, backend::Collec
                 group[m]->submit();
                 std::vector<float> got(n);
                 group[m]->read(*x[m], offset * sizeof(float), got.data(), n * sizeof(float));
-                require(std::memcmp(got.data(), into.data(), n * sizeof(float)) == 0, "a member's residual is not the oracle's sum in member order");
+                equal(got, into, "a member's residual is not the oracle's sum in member order");
             }
             for (size_t m = 0; m < W; ++m) {
                 const backend::Slice p = c.partial(m);
@@ -92,7 +98,7 @@ inline size_t check(const std::vector<backend::Backend*>& group, backend::Collec
                 std::vector<float> got(n);
                 const backend::Slice p = c.partial(m);
                 group[m]->read(*p.buffer, p.offset * sizeof(float), got.data(), n * sizeof(float));
-                require(std::memcmp(got.data(), in_place.data(), n * sizeof(float)) == 0, "a member's partial rows summed in place are not the oracle's sum in member order");
+                equal(got, in_place, "a member's partial rows summed in place are not the oracle's sum in member order");
             }
             checks += 2;
         }

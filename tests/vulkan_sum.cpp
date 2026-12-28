@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <memory>
@@ -1026,11 +1027,12 @@ std::vector<std::unique_ptr<backend::VulkanBackend>> open_alike(std::unique_ptr<
 // A close failing on one member leaves the others' queued submissions made, and gives up receivers only where none reached the queue.
 size_t check_submit_faults(size_t found) {
     constexpr size_t limit = 3072, rows = 4096;
-    if (found < 3) {
+    std::vector<std::unique_ptr<backend::VulkanBackend>> devices;
+    if (found >= 3) devices = open_alike(std::make_unique<backend::VulkanBackend>(0));
+    if (devices.size() < 3) {
         std::cout << "vulkan-sum: skip a close's queue calls of two tagged groups sharing a member, fewer than three devices\n";
         return 0;
     }
-    const auto devices = open_alike(std::make_unique<backend::VulkanBackend>(0));
     backend::VulkanBackend *d0 = devices[0].get(), *d1 = devices[1].get(), *d2 = devices[2].get();
     using T = backend::VulkanSumTest;
     std::string missed;
@@ -1405,6 +1407,40 @@ size_t check_first_chunk(const std::vector<std::unique_ptr<backend::VulkanBacken
     return checks;
 }
 
+// With Mesa's submit thread on for every queue a close's receivers may reach the kernel before their senders, so a group of dma-buf rows sums by fences and says why.
+size_t check_submit_thread(size_t found) {
+    static constexpr const char* kVariable = "MESA_VK_ENABLE_SUBMIT_THREAD";
+    std::vector<std::unique_ptr<backend::VulkanBackend>> devices;
+#if defined(_WIN32)
+    (void)found;
+#else
+    if (found >= 2 && !std::getenv(kVariable)) {
+        // Mesa reads the variable as it creates a device.
+        struct Threads {
+            Threads() { setenv(kVariable, "1", 1); }
+            ~Threads() { unsetenv(kVariable); }
+        } threads;
+        devices = open_alike(std::make_unique<backend::VulkanBackend>(0));
+    }
+#endif
+    if (devices.size() < 2 || devices[0]->device()->exchange_host || !devices[0]->device()->receive_queue) {
+        std::cout << "vulkan-sum: skip the sums under Mesa's submit thread, no two devices with receive queues of their own, or the variable is set already\n";
+        return 0;
+    }
+    struct Notes {
+        std::vector<std::string> seen{};
+        core::LiveLine line = core::hold_live_line([this](const std::string& note) { seen.push_back(note); });
+        ~Notes() { core::hold_live_line(std::move(line)); }
+    } notes;
+    const std::vector<backend::Backend*> group{devices[0].get(), devices[1].get()};
+    const std::unique_ptr<backend::Collective> c = devices[0]->join(group, 4096, 1);
+    require(c != nullptr, "no Vulkan collective over devices that share memory");
+    const size_t checks = group_sums::check(group, *c, 1, {1, 3, 766, 3072, 4096}, 9700u, [](bool ok, const std::string& what) { require(ok, ("under Mesa's submit thread " + what).c_str()); });
+    require(!c->gave_up() && backend::VulkanSumTest::tagged_sums(*c) == 0, "a sum took the tagged route under Mesa's submit thread");
+    require(notes.seen.size() == 1 && notes.seen[0].find(kVariable) != std::string::npos, "the sums' way under Mesa's submit thread is not one note that names the variable");
+    return checks;
+}
+
 // A member without a capability the tagged route needs leaves the group's sums to the fences, and one note names the device and what it lacks, with and without a host exchange (issue 1186).
 size_t check_tag_refusal(const std::vector<std::unique_ptr<backend::VulkanBackend>>& devices) {
     if (devices.size() < 2) {
@@ -1489,6 +1525,8 @@ int main() {
         std::cout << "vulkan-sum: " << submit << " checks of a close's queue calls side by side and failing on one member\n";
         const size_t behind = check_pending_give_up(devices.size());
         std::cout << "vulkan-sum: " << behind << " checks of a batch given up behind a pending one\n";
+        const size_t threaded = check_submit_thread(devices.size());
+        std::cout << "vulkan-sum: " << threaded << " sums under Mesa's submit thread\n";
         const size_t broken = check_record_throws(devices);
         std::cout << "vulkan-sum: " << broken << " checks of a tagged sum whose recording throws\n";
         const size_t refusals = check_tag_refusal(devices);

@@ -181,6 +181,15 @@ class Server:
             assert time.time() < deadline, "%s: %s" % (what, health)
             time.sleep(0.05)
 
+    def fate(self):
+        """For the message of a failed check: whether the server still runs, or how it ended, and the end of its log."""
+        try:
+            state = "the server ended with %d" % self.proc.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            state = "the server still runs"
+        self.log.seek(0)
+        return "%s; its log ends: %s" % (state, self.log.read()[-2000:])
+
     def close(self):
         Server.live.discard(self)
         common.stop_server(self.proc, self.log)
@@ -2666,6 +2675,7 @@ def check_auth(model, directory):
         for size in (1 << 20, 32 << 20):
             s = socket.create_connection(("127.0.0.1", srv.port), timeout=10)
             raw, end = b"", "the end of the stream"
+            began = time.monotonic()
             try:
                 s.sendall(b"POST /v1/generate HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n" % size + b"x" * size)
                 while True:
@@ -2675,8 +2685,9 @@ def check_auth(model, directory):
                     raw += chunk
             except ConnectionError as e:
                 end = repr(e)
+            took = time.monotonic() - began
             s.close()
-            assert raw.startswith(b"HTTP/1.1 401") and end == "the end of the stream", (size, raw[:80], end)
+            assert raw.startswith(b"HTTP/1.1 401") and end == "the end of the stream", (size, raw[:80], end, "after %.2f s" % took, srv.fate())
         status, challenge, health = call(srv.port, "GET", "/v1/health", key=first)
         assert status == 200 and health["requests"]["since_start"]["unauthorized"] == 6, (status, health["requests"]["since_start"])
     finally:

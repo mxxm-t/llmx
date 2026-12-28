@@ -241,13 +241,57 @@ void check_finish() {
         http::close_socket(s);
         return took;
     };
+    // A client that pauses for longer than the linger is closed by its pause, long before the drain's bound.
     http::Limits timed;
     timed.linger_ms = std::chrono::milliseconds(300);
-    require(refused_after(timed, "x", std::chrono::milliseconds(10)) >= timed.linger_ms, "a client that stays was closed before the linger's end");
+    const auto paused = refused_after(timed, "x", std::chrono::milliseconds(900));
+    require(paused >= timed.linger_ms && paused < std::chrono::seconds(10), "a client that pauses was not closed at the linger's end");
+    // One that drips a byte at a time never pauses that long, so the drain's bound closes it.
+    http::Limits dripped;
+    dripped.body_ms = std::chrono::milliseconds(300);
+    require(refused_after(dripped, "x", std::chrono::milliseconds(10)) < std::chrono::seconds(10), "a client that drips was not closed at the drain's bound");
     http::Limits counted;
     counted.linger_ms = std::chrono::seconds(60);
     counted.linger_bytes = 1 << 20;
     refused_after(counted, std::string(16 * 1024, 'x'), std::chrono::milliseconds(0));
+}
+
+// A request refused on its head whose 32 MiB come for longer than linger_ms without a pause of that length: the client sends its whole body, then reads its status and the end of the stream.
+void check_refused_slow_body() {
+    http::Listener listener("127.0.0.1", 0);
+    http::Lingering closing(4);
+    const http::Limits limits;
+    const std::string piece(128 * 1024, 'z');
+    const int pieces = 256;
+    const auto pause = limits.linger_ms * 3 / 2 / pieces;
+    const http::Socket s = connect_to(listener.port());
+    const std::string head = "POST /echo HTTP/1.1\r\nContent-Length: " + std::to_string(piece.size() * pieces) + "\r\n\r\n";
+    ::send(s, head.data(), (int)head.size(), http::kSendFlags);
+    http::Connection c = listener.accept();
+    http::Request req;
+    int status = 0;
+    require(c.read_head(req, limits, status), "the head of a request with a slow body");
+    c.respond(401, "text/plain", "no");
+    const auto began = std::chrono::steady_clock::now();
+    closing.finish(std::move(c), limits);
+    size_t sent = 0;
+    for (bool open = true; open && sent < piece.size() * pieces; std::this_thread::sleep_for(pause)) {
+        for (size_t off = 0; open && off < piece.size();) {
+            const int n = (int)::send(s, piece.data() + off, (int)(piece.size() - off), http::kSendFlags);
+            open = n > 0;
+            if (open) off += (size_t)n;
+        }
+        if (open) sent += piece.size();
+    }
+    const auto took = std::chrono::steady_clock::now() - began;
+    std::string raw;
+    char buf[512];
+    int last;
+    while ((last = (int)::recv(s, buf, sizeof(buf), 0)) > 0) raw.append(buf, (size_t)last);
+    http::close_socket(s);
+    require(sent == piece.size() * pieces, ("a client refused with a slow body could send only " + std::to_string(sent) + " bytes of its 32 MiB before the close, in " + std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(took).count()) + " ms").c_str());
+    require(took > limits.linger_ms, "the slow body came within the linger, so this check shows nothing");
+    require(last == 0 && raw.rfind("HTTP/1.1 401", 0) == 0, "a client refused with a slow body did not read its 401 and the end of the stream");
 }
 
 // Requests refused on their head while their bodies of 32 MiB still come, beside connections that stay: each client sends its whole body, then reads its status and the end of the stream.
@@ -334,6 +378,7 @@ int main() {
     try {
         check_finish();
         check_refused_bodies();
+        check_refused_slow_body();
         http::Listener listener("127.0.0.1", 0);
         const uint16_t port = listener.port();
         require(port != 0, "no port assigned");

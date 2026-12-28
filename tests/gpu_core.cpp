@@ -4318,6 +4318,134 @@ int main(int argc, char** argv) {
                 }
             }
     }
+    {
+        // The routed products' launches past a grid's height, a group or an entry a row: each part names its own first one in the argument `first` and nothing else of it differs.
+        struct Case {
+            const char* name;   // a kernel the case launches
+            unsigned wave;
+            Dtype dtype;
+            uint32_t type;
+            size_t nin, nout, experts, k, chunk;   // chunk: the entries of one expert a group holds, 0 where a launch counts entries
+            bool prompt;
+        };
+        constexpr size_t kGrid = 65535;
+        constexpr uint32_t q8 = quant::GGML_TYPE_Q8_0;
+        const std::vector<Case> cases{
+            {"llmx_q4_k_routed_tile16_mat", 32, Dtype::f16, quant::GGML_TYPE_Q4_K, 256, 64, 8, 8, 64, true},
+            {"llmx_q8_0_routed_tile16", 64, Dtype::f16, q8, 64, 64, 8, 8, 64, true},
+            {"llmx_q8_0_routed_tile8", 64, Dtype::int8, q8, 64, 64, 8, 8, 64, true},
+            {"llmx_q8_0_routed_half8_g8", 64, Dtype::int8, q8, 64, 8, 8, 8, 8, false},
+            {"llmx_exp20_row", 64, Dtype::int8, q8, 640, 2560, 512, 1, 0, false},
+            // An entry of 64 inputs is 2 blocks, an even count below the wave's 64 lanes, which kRoutedRows gives the half-block build in single steps at every height.
+            {"llmx_q8_0_routed_half8s1", 64, Dtype::int8, q8, 64, 8, 2048, 1, 0, false},
+            {"llmx_routed_f32", 64, Dtype::f32, quant::GGML_TYPE_F32, 64, 8, 8, 1, 0, false},
+        };
+        const unsigned saved_wave = fake.wave;
+        FakeApi::int16_dot_module = FakeApi::int16_image;
+        for (const Case& c : cases) {
+            fake.wave = c.wave;
+            auto core_p = make_core();
+            Backend& b = *core_p;
+            b.set_run_dtype(c.dtype, true);
+            // Only its address is read, so a buffer has its logical size and no memory.
+            const auto shape = [](size_t bytes) {
+                FakeApi::address_only = true;
+                auto buffer = std::make_unique<GpuBuffer<FakeApi>>(bytes, false, std::make_shared<Graves<FakeApi>>());
+                FakeApi::address_only = false;
+                return buffer;
+            };
+            const auto w = shape(quant::row_bytes(c.type, c.nin, c.nout * c.experts));
+            const WeightView view{c.type, {w.get(), 0}};
+            const bool down = !std::strcmp(c.name, "llmx_exp20_row");
+            if (down) {
+                require(b.repack_experts(view, {}, c.nin, c.nout, c.experts, 10), "the down stack of the routed cut packs");
+                b.wait(b.submit());
+            }
+            // Two launches of 64-entry groups already take 4.2 million entries, so those stop there.
+            for (const size_t height : c.prompt ? std::vector<size_t>{kGrid, kGrid + 1} : std::vector<size_t>{kGrid, kGrid + 1, 2 * kGrid + 3}) {
+                const size_t entries = c.chunk ? c.chunk * height - c.experts * (c.chunk - 1) : height, rows = entries / c.k;
+                const auto x = shape(entries * c.nin * sizeof(float)), y = shape(entries * c.nout * sizeof(float)), ids = shape(entries * sizeof(float));
+                Backend::Routing routing{{ids.get(), 0}, {ids.get(), 0}, c.k, c.experts};
+                // The packed down stack has 512 experts, which a grouped build takes; more experts than a grouping counts leave each entry its own row.
+                if (down) routing.own = {ids.get(), 0}, routing.experts = routing.most = 2048;
+                const RowRun run{rows, c.prompt ? rows : 1};
+                std::string error, heights;
+                fake.watched.clear();
+                fake.watching = true;
+                try {
+                    b.matmul_experts({{view, {y.get(), 0}, c.nout}}, {x.get(), 0}, c.nin, rows, routing, {&run, 1}, c.dtype);
+                    b.sync();
+                } catch (const std::exception& e) {
+                    error = e.what();
+                }
+                fake.watching = false;
+                std::map<std::string, std::vector<const GroupLaunch*>> builds;
+                for (const GroupLaunch& l : fake.watched)
+                    if (l.rows > 1) builds[l.name];
+                for (const GroupLaunch& l : fake.watched)
+                    if (const auto at = builds.find(l.name); at != builds.end()) at->second.push_back(&l);
+                const size_t parts = (height + kGrid - 1) / kGrid;
+                bool cut = error.empty() && builds.count(c.name), first = cut;
+                for (const auto& [name, launches] : builds) {
+                    heights += " " + name;
+                    cut = cut && launches.size() == parts;
+                    size_t place = SIZE_MAX;
+                    for (size_t p = 0; p < launches.size(); ++p) {
+                        const GroupLaunch &l = *launches[p], &from = *launches[0];
+                        heights += " " + std::to_string(l.rows);
+                        cut = cut && l.rows == std::min(kGrid, height - std::min(height, p * kGrid)) && l.blocks == from.blocks && l.threads == from.threads && l.args.size() == from.args.size();
+                        size_t moved = 0;
+                        for (size_t i = 0; cut && i < l.args.size(); i += 8) {
+                            uint64_t here = 0, there = 0;
+                            const size_t n = std::min<size_t>(8, l.args.size() - i);
+                            std::memcpy(&here, l.args.data() + i, n), std::memcpy(&there, from.args.data() + i, n);
+                            if (here == there) continue;
+                            ++moved;
+                            if (place == SIZE_MAX) place = i;
+                            first = first && place == i && there == 0 && here == p * kGrid;
+                        }
+                        first = first && moved == (p ? 1 : 0);
+                    }
+                }
+                const std::string what = std::string(c.name) + " at a height of " + std::to_string(height);
+                require(cut, what + " runs in " + std::to_string(parts) + " launches a build:" + heights + " " + error);
+                require(first, what + " names each launch's own first row alone");
+                try {
+                    b.wait(b.submit());
+                } catch (const std::exception&) {
+                }
+            }
+        }
+        {
+            // An exact product cut in parts writes only its own outputs, so the twin of its input stays.
+            fake.wave = 64;
+            auto core_p = make_core();
+            Backend& b = *core_p;
+            constexpr size_t entries = kGrid + 1, nin = 64, nout = 8, experts = 8;
+            BufferPtr w = b.alloc(quant::row_bytes(q8, nin, nout * experts), Memory::device), f = b.alloc(nin * nout * experts * sizeof(float), Memory::device);
+            BufferPtr x = b.alloc(entries * nin * sizeof(float), Memory::device), y = b.alloc(entries * nout * sizeof(float), Memory::device);
+            BufferPtr ids = b.alloc(entries * sizeof(float), Memory::device);
+            const Backend::Routing routing{{ids.get(), 0}, {ids.get(), 0}, 1, experts};
+            const RowRun run{entries, 1};
+            // The scratch is made before the first pass, as a placed model's is, since an allocation inside a call drops the kept twins.
+            backend::PassWidths widths;
+            widths.rows = entries, widths.routed = 1, widths.expert_in = nin, widths.expert_out = nout;
+            b.reserve_scratch(widths);
+            fake.watched.clear();
+            fake.watching = true;
+            for (const bool exact : {false, true, false})
+                b.matmul_experts({{{exact ? quant::GGML_TYPE_F32 : q8, {exact ? f.get() : w.get(), 0}}, {y.get(), 0}, nout}}, {x.get(), 0}, nin, entries, routing, {&run, 1}, Dtype::int8);
+            b.wait(b.submit());
+            fake.watching = false;
+            const auto count = [](const char* part) {
+                return std::count_if(fake.watched.begin(), fake.watched.end(), [&](const GroupLaunch& l) { return l.name.find(part) != std::string::npos; });
+            };
+            require(count("llmx_routed_f32") == 2 && count("llmx_twin") == 1,
+                    "a cut exact product keeps its input's twin: " + std::to_string(count("llmx_routed_f32")) + " exact launches, " + std::to_string(count("llmx_twin")) + " twins");
+        }
+        FakeApi::int16_dot_module = nullptr;
+        fake.wave = saved_wave;
+    }
     require(fake.runs == 0, "every run's exec is freed with the backend");
     require(fake.memory == 0 && fake.host == 0, "every device and host allocation is freed with the backend");
     require(fake.streams == 0 && fake.events == 0 && fake.modules == 0 && fake.signals == 0, "every stream, event, module and signal is released with the backend");

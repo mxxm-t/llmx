@@ -267,9 +267,10 @@ inline void ops(Backend& g, Backend& c, const Require& require, Bounds bound) {
         require(max_ulps(out[0], out[1]) <= bound.sigmoid_gate_rows, "sigmoid_gate_rows against the CPU within its bound");
     }
     // matmul_at_ids: one group's row alone and every candidate after each, an id past the table scoring -inf.
-    for (const size_t width : {size_t(5120), size_t(96)})
+    // The first call's 3 groups make the device's gather buffer, in which the 7 groups of 5120 take three turns.
+    for (const auto& [width, groups] : {std::pair<size_t, size_t>{5120, 3}, {5120, 7}, {96, 3}})
         for (const size_t per : {size_t(1), size_t(16)}) {
-            const size_t groups = 3, k = 16, nrows = 300;
+            const size_t k = 16, nrows = 300;
             const std::vector<float> x = row_classes::values(groups * per * width, 87), w = row_classes::values(width, 88), head = row_classes::values(nrows * width, 89);
             std::vector<uint32_t> ids(groups * k);
             for (size_t i = 0; i < ids.size(); ++i) ids[i] = i == 5 ? uint32_t(nrows) : uint32_t((i * 37) % nrows);
@@ -284,7 +285,7 @@ inline void ops(Backend& g, Backend& c, const Require& require, Bounds bound) {
                 out[kk] = read(b, *ob, groups * k * k);
             }
             require(max_ulps(out[0], out[1]) <= bound.matmul_at_ids,
-                    "matmul_at_ids " + std::to_string(width) + " wide, " + std::to_string(per) + " rows a group, against the CPU within its bound");
+                    "matmul_at_ids " + std::to_string(width) + " wide, " + std::to_string(groups) + " groups of " + std::to_string(per) + " rows, against the CPU within its bound");
         }
     // chain_pick: ties to the lower index, the same picks bit for bit.
     {

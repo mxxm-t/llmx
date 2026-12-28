@@ -188,4 +188,68 @@ inline gguf::GGUFModel tiny_mtp(const std::function<void(gguf::GGUFModel&)>& edi
     });
 }
 
+inline void booleans(gguf::GGUFModel& m, const std::string& key, const std::vector<bool>& values) {
+    gguf::MetaValue* v = meta(m, key);
+    v->vtype = gguf::V_ARRAY;
+    v->u = gguf::V_BOOL;
+    v->arr.clear();
+    for (bool b : values) {
+        gguf::MetaValue e;
+        e.vtype = gguf::V_BOOL;
+        e.b = b;
+        v->arr.push_back(e);
+    }
+}
+
+// The tiny model with a DSpine drafter joined as dflash::normalize_beside leaves it: 2 layers of 2 query heads and 1 KV head `DD` wide, a block of 4 rows, 3 candidates a row and a window of 3.
+inline gguf::GGUFModel tiny_dspine(uint64_t DD = 4) {
+    return tiny([DD](gguf::GGUFModel& m) {
+        set(m, "context_length", 512);
+        for (const auto& kv : std::vector<std::pair<std::string, uint64_t>>{{"block_count", 2}, {"block_size", 4}, {"selector_top_k", 3}, {"attention.head_count", 2},
+                                                                            {"attention.head_count_kv", 1}, {"attention.key_length", DD}, {"feed_forward_length", 6},
+                                                                            {"attention.sliding_window", 3}, {"mask_token_id", 1}})
+            set(m, "dflash." + kv.first, kv.second);
+        booleans(m, "dflash.attention.sliding_window_pattern", {true, true});
+        meta(m, "dflash.attention.causal")->vtype = gguf::V_BOOL;
+        meta(m, "dflash.attention.causal")->b = true;
+        for (const auto& list : std::vector<std::pair<std::string, std::vector<uint64_t>>>{{"dflash.target_layers", {1, 2}}, {"dflash.rope.dimension_sections", {DD / 2, 0, 0, 0}}}) {
+            gguf::MetaValue* v = meta(m, list.first);
+            v->vtype = gguf::V_ARRAY;
+            v->u = gguf::V_UINT32;
+            v->arr.clear();
+            for (uint64_t x : list.second) {
+                gguf::MetaValue e;
+                e.vtype = gguf::V_UINT32;
+                e.u = x;
+                v->arr.push_back(e);
+            }
+        }
+        constexpr uint64_t DH = 2, DKV = 1, DF = 6, CODES = 5, ROUTES = 3;
+        add_tensor(m, "dflash.fc.weight", {2 * E, E});
+        add_tensor(m, "dflash.enc.output_norm.weight", {E}, 0.1f, 1.0f);
+        add_tensor(m, "dflash.output_norm.weight", {E}, 0.1f, 1.0f);
+        add_tensor(m, "dflash.dspine_codebook.weight", {CODES, VOCAB});
+        add_tensor(m, "dflash.dspine_gate.weight", {CODES, ROUTES});
+        add_tensor(m, "dflash.dspine_pred_gate.weight", {CODES, ROUTES});
+        add_tensor(m, "dflash.dspine_prev.weight", {CODES, ROUTES});
+        add_tensor(m, "dflash.dspine_gate.bias", {ROUTES}, 0.1f);
+        for (int l = 0; l < 2; ++l) {
+            const std::string pre = "dflash.blk." + std::to_string(l) + ".";
+            add_tensor(m, pre + "attn_norm.weight", {E}, 0.1f, 1.0f);
+            add_tensor(m, pre + "attn_q.weight", {E, DH * DD});
+            add_tensor(m, pre + "attn_k.weight", {E, DKV * DD});
+            add_tensor(m, pre + "attn_v.weight", {E, DKV * DD});
+            add_tensor(m, pre + "attn_q_norm.weight", {DD}, 0.1f, 1.0f);
+            add_tensor(m, pre + "attn_k_norm.weight", {DD}, 0.1f, 1.0f);
+            add_tensor(m, pre + "attn_output.weight", {DH * DD, E});
+            add_tensor(m, pre + "ffn_norm.weight", {E}, 0.1f, 1.0f);
+            add_tensor(m, pre + "ffn_gate.weight", {E, DF});
+            add_tensor(m, pre + "ffn_up.weight", {E, DF});
+            add_tensor(m, pre + "ffn_down.weight", {DF, E});
+            add_tensor(m, pre + "dspine_read.weight", {E, CODES});
+            add_tensor(m, pre + "dspine_write.weight", {ROUTES, E});
+        }
+    });
+}
+
 }  // namespace tiny35

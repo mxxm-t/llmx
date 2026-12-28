@@ -1,8 +1,13 @@
 // gpu-core: the shared GPU host core (gpu/backend_core.hpp) over a fake Api backed by host memory, with no device (docs/TESTS.md).
 #include "backends/gpu/backend_core.hpp"
+#include "model/arch/dflash.hpp"
 #include "model/arch/qwen4exp.hpp"
+#include "model/arch/registry.hpp"
 #include "model/layer_split.hpp"
+#include "model/place.hpp"
 #include "op_refusals.hpp"
+#include "server/api.hpp"
+#include "tiny_qwen35.hpp"
 #include "twin_checks.hpp"
 
 #include <algorithm>
@@ -5582,6 +5587,61 @@ int main(int argc, char** argv) {
                                           std::to_string(fake.mallocs - made) + " made");
     }
     fake.units = 4;
+    // A DSpine or DFlash2 drafter's candidates' head rows (matmul_at_ids) lie in scratch its fit priced, for as many sequences as the load's shape drafts at once; more take turns in it (issue 3715).
+    const gguf::GGUFModel drafting = tiny35::tiny_dspine();
+    const infer::ModelWeights drafting_weights = infer::gguf_weights(drafting);
+    infer::LoadShape command;
+    command.logit_rows = command.mark_rows = 8;
+    const auto serving = [](size_t requests, size_t devices) { return server::load_shape(requests, 0, devices, 8, 0, {}); };
+    struct Drafted {
+        std::string by;
+        infer::LoadShape shape;
+        size_t groups, turns;
+    };
+    const std::vector<Drafted> drafted{{"a command", command, 1, 1}, {"a server of 8 on one device", serving(8, 1), 8, 1}, {"a server of 32 on one device", serving(32, 1), 32, 1},
+                                       {"a server of 4 on one device", serving(4, 1), 10, 3}, {"a server of 8 on two devices", serving(8, 2), 10, 2}};
+    for (const infer::dflash::Kind kind : {infer::dflash::Kind::dspine, infer::dflash::Kind::dflash2}) {
+        const bool spine = kind == infer::dflash::Kind::dspine;
+        constexpr size_t E = 1024, S = 256, K = 32, V = 300;
+        infer::dflash::Config d;
+        d.kind = kind, d.layers = 1, d.block = 8, d.window = 64, d.top_k = int(K), d.causal = {spine}, d.windowed = {true}, d.taps = {0};
+        d.heads = 8, d.kv_heads = 8, d.head_dim = 128, d.ff = 2048;
+        if (!spine) d.conv_taps = 4, d.conv_group = 8, d.selector_rank = int(S);
+        const std::vector<infer::TensorView> views{{"dflash.dspine_codebook.weight", {64, V}}, {"dflash.dspine_gate.bias", {64}}};
+        const infer::TensorIndex tensors(views);
+        infer::ModelPlan wide;
+        wide.vocab = V, wide.kv_heads = 8, wide.head_dim = 128;
+        wide.slots.resize(9);
+        const infer::dflash::Drafter drafter{d, 0, 100, 101, 0, 9, E, 0};
+        drafter.plan(tensors, wide);
+        // The tiny model's plan with this drafter's widths, so the sequences come from the shape as a load's do.
+        infer::ModelPlan plan = infer::plan_model(drafting_weights, true);
+        plan.widths = wide.widths;
+        const size_t width = spine ? E : S;
+        for (const Drafted& c : drafted) {
+            infer::PlacementRequest request;
+            request.decode_rows = c.shape.decode_rows, request.draft_rows = c.shape.draft_rows, request.slots = c.shape.slots, request.logit_rows = c.shape.logit_rows;
+            infer::ModelOptions options;
+            options.kv_tokens = 1024, options.state_slots = std::max<size_t>(1, c.shape.decode_rows), options.mark_slots = c.shape.mark_slots, options.mark_rows = c.shape.mark_rows;
+            const infer::Footprint fp = infer::fit_footprint(drafting_weights, plan, options, request);
+            const size_t groups = c.groups;
+            auto core = make_core();
+            Backend& b = *core;
+            b.reserve_scratch(infer::pass_widths(fp, infer::fitted_rows(request), request.logit_rows, true, infer::reply_rows(request)));
+            const auto floats = [&](size_t n) { return b.alloc(n * sizeof(float), Memory::device); };
+            BufferPtr head = floats(V * width), x = floats(groups * width), w = floats(groups * width), ids = floats(groups * K), out = floats(groups * K * K);
+            b.sync();
+            const long made = fake.mallocs;
+            const size_t from = fake.issued.size();
+            b.matmul_at_ids({out.get(), 0}, {x.get(), 0}, {w.get(), 0}, width, {quant::GGML_TYPE_F32, {head.get(), 0}}, width, V, {ids.get(), 0}, groups, K, 1, {}, 0);
+            b.sync();
+            size_t ran = 0;
+            for (size_t i = from; i < fake.issued.size(); ++i) ran += fake.issued[i].substr(0, fake.issued[i].find('|')) == "llmx_matmul_at_ids";
+            const std::string what = std::string(spine ? "a DSpine" : "a DFlash2") + " drafter's scores of " + std::to_string(groups) + " sequences for " + c.by;
+            require(fake.mallocs == made, what + " make no buffer past the priced scratch: " + std::to_string(fake.mallocs - made) + " made");
+            require(ran == c.turns, what + " take " + std::to_string(c.turns) + " launches: " + std::to_string(ran));
+        }
+    }
     // A module with the Q5_1 stream through sixteen takes both ranges in one launch.
     // The other modules still launch each range once.
     for (int mode : {0, 1, 2}) {

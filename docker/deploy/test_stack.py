@@ -12,6 +12,7 @@ import re
 import shutil
 import signal
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -612,7 +613,7 @@ class PhotoTests(unittest.TestCase):
             self.assertFalse(proxy.google(host), host)
         with page_proxy(refused=proxy.google) as address, mock.patch.object(proxy, "connect") as opened:
             self.assertEqual(through(address, b"CONNECT www.google.com:443 HTTP/1.1\r\n\r\n"), proxy.REFUSED)
-            self.assertEqual(through(address, b"GET http://www.gstatic.com/ HTTP/1.1\r\nHost: www.gstatic.com\r\n\r\n"), b"")
+            self.assertTrue(dropped(address, b"GET http://www.gstatic.com/ HTTP/1.1\r\nHost: www.gstatic.com\r\n\r\n"))
             opened.assert_not_called()
 
     def test_discovery_during_photo_search(self):
@@ -887,6 +888,16 @@ def through(address, request):
         return answer
 
 
+def dropped(address, request):
+    """Whether the proxy closes with no byte of an answer; a system may report a close over unread bytes as an abort or a reset."""
+    with socket.create_connection(address, timeout=5) as client:
+        try:
+            client.sendall(request)
+            return client.recv(65536) == b""
+        except (ConnectionAbortedError, ConnectionResetError):
+            return True
+
+
 def lan(*octets):
     """A private IPv4 address, written as its parts."""
     return ".".join(map(str, octets))
@@ -894,6 +905,29 @@ def lan(*octets):
 
 class ReaderTests(unittest.TestCase):
     """read_page and the proxy that is its browser's only way out."""
+
+    def test_a_dropped_connection_is_an_end_an_abort_or_a_reset_without_a_byte(self):
+        def ends(answer, linger):
+            with socket.create_server(("127.0.0.1", 0)) as server:
+                def serve():
+                    peer, _ = server.accept()
+                    with peer:
+                        peer.recv(65536)
+                        if answer:
+                            peer.sendall(answer)
+                        if linger:
+                            peer.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, linger)
+                worker = threading.Thread(target=serve)
+                worker.start()
+                try:
+                    return dropped(server.getsockname(), b"CONNECT example.com:443 HTTP/1.1\r\n\r\n")
+                finally:
+                    worker.join()
+
+        reset = struct.pack("hh" if os.name == "nt" else "ii", 1, 0)
+        self.assertTrue(ends(b"", b""))
+        self.assertTrue(ends(b"", reset))
+        self.assertFalse(ends(proxy.REFUSED, b""))
 
     def test_page_addresses(self):
         for url in ("https://example.com/a?b=1", "http://example.com:80/", "https://8.8.8.8/", "https://[2606:4700::1111]/",
@@ -965,13 +999,13 @@ class ReaderTests(unittest.TestCase):
                 # A private address, a redirect's target included, is refused: a tunnel gets 403 and a plain request no answer.
                 for host in ("127.0.0.1", "169.254.169.254", lan(10, 0, 0, 1), "localhost"):
                     self.assertEqual(through(address, f"CONNECT {host}:443 HTTP/1.1\r\n\r\n".encode()), proxy.REFUSED, host)
-                    self.assertEqual(through(address, f"GET http://{host}:{port}/ HTTP/1.1\r\nHost: {host}\r\n\r\n".encode()), b"", host)
+                    self.assertTrue(dropped(address, f"GET http://{host}:{port}/ HTTP/1.1\r\nHost: {host}\r\n\r\n".encode()), host)
                 self.assertEqual(through(address, b"CONNECT site.test:22 HTTP/1.1\r\n\r\n"), proxy.REFUSED)
-                self.assertEqual(through(address, f"GET https://site.test:{port}/ HTTP/1.1\r\n\r\n".encode()), b"")
+                self.assertTrue(dropped(address, f"GET https://site.test:{port}/ HTTP/1.1\r\n\r\n".encode()))
 
     def test_proxy_serves_its_browser_alone(self):
         with page_proxy("reader.invalid") as address:
-            self.assertEqual(through(address, b"CONNECT example.com:443 HTTP/1.1\r\n\r\n"), b"")
+            self.assertTrue(dropped(address, b"CONNECT example.com:443 HTTP/1.1\r\n\r\n"))
         with page_proxy("localhost") as address:
             self.assertEqual(through(address, b"CONNECT 127.0.0.1:443 HTTP/1.1\r\n\r\n"), proxy.REFUSED)
 

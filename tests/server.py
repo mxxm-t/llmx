@@ -4,6 +4,7 @@ import json
 import math
 import os
 import re
+import select
 import shutil
 import signal
 import socket
@@ -2766,15 +2767,36 @@ def check_methods_and_stop(model):
         srv.close()
 
 
+def hold_places(port, places, held):
+    """Fills `held` with silent connections until the server holds `places` of them and refuses one more with 503 in the native shape.
+    The readiness poll read its reply by its length, so its place can still count here and one connection more is refused; each refused one is replaced until the newest alone is, within 10 s, before the server gives up a silent one."""
+    deadline, refused = time.time() + 10, []
+    while True:
+        while len(held) <= places:
+            held.append(socket.create_connection(("127.0.0.1", port), timeout=30))
+        newest = held[-1]
+        assert select.select(held, [], [], max(0, deadline - time.time()))[0], "no server of %d places: of %d connections the last round refused %d" % (places, places + 1, len(refused))
+        # The server answers the refused in their order, so a second look also has those before the one that ended the wait.
+        refused = select.select(held, [], [], 0)[0]
+        for s in refused:
+            data = b""
+            while chunk := s.recv(4096):
+                data += chunk
+            head, _, raw = data.partition(b"\r\n\r\n")
+            assert head.startswith(b"HTTP/1.1 503") and "connections" in json.loads(raw.decode("utf-8"))["error"], data[:300]
+            held.remove(s)
+            s.close()
+        if refused == [newest]:
+            return
+
+
 def check_connection_cap(model):
     """Connections past what the server can serve, its seats and queue places and the reserve for the other routes, are answered 503 in their path's error shape and closed, and the server serves again once they leave."""
     srv = Server(model, "--max-seqs", "1", "--max-queue", "1")
     held = []
     try:
         # The cap is the seat and the queue place plus the routes' reserve of 16 connections (server::connection_limit), each held open without a request.
-        for _ in range(18):
-            held.append(socket.create_connection(("127.0.0.1", srv.port), timeout=30))
-        time.sleep(0.5)
+        hold_places(srv.port, 18, held)
         conn = http.client.HTTPConnection("127.0.0.1", srv.port, timeout=30)
         conn.request("GET", "/v1/live")
         reply = conn.getresponse()
@@ -2788,16 +2810,6 @@ def check_connection_cap(model):
         body = json.loads(reply.read().decode("utf-8"))
         conn.close()
         assert reply.status == 503 and isinstance(body.get("error"), dict) and "connections" in body["error"].get("message", ""), (reply.status, body)
-        silent = socket.create_connection(("127.0.0.1", srv.port), timeout=30)
-        data = b""
-        while True:
-            chunk = silent.recv(4096)
-            if not chunk:
-                break
-            data += chunk
-        silent.close()
-        head, _, raw = data.partition(b"\r\n\r\n")
-        assert head.startswith(b"HTTP/1.1 503") and "connections" in json.loads(raw.decode("utf-8"))["error"], data[:300]
         for s in held:
             s.close()
         held = []

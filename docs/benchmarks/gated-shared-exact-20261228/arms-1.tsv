@@ -1,0 +1,526 @@
+backend-rocm: on HIP device 0 (AMD Instinct MI60 / MI50 gfx906:sramecc+:xnack-) and 0 more
+gatedtime	8/2	1920	A.main	41.33	41.25	43.89	twin-bits	attention_gated256=20 attention_gated_merge256=20 copy_host=1 
+gatedtime	8/2	1920	B.asm	41.28	41.25	41.61	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	8/2	1920	C.compiled	41.28	41.26	41.61	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	8/2	1920	D.twin	41.29	41.22	41.63	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	8/2	1920	A2.main	41.28	41.18	41.68	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	8/2	1920	F.launch	41.28	41.26	41.68	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	8/2	1920	E.notail	41.36	41.24	41.60	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	8/2	3520	A.main	31.21	30.72	32.55	other-bits	attention_gated_shared256_main=20 
+gatedtime	8/2	3520	B.asm	33.94	33.12	34.77	twin-bits	attention_gated_shared256_gfx906=20 
+gatedtime	8/2	3520	C.compiled	52.50	52.42	54.15	twin-bits	attention_gated_shared256=20 
+gatedtime	8/2	3520	D.twin	61.60	61.37	61.72	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	8/2	3520	A2.main	31.01	30.19	31.75	other-bits	attention_gated_shared256_main=20 
+gatedtime	8/2	3520	F.launch	2.59	2.22	4.24	other-bits	attention_gated_shared256_gfx906_p4=20 
+gatedtime	8/2	3520	E.notail	22.65	22.24	23.50	other-bits	attention_gated_shared256_gfx906_p8=20 
+gatedtime	8/2	3840	A.main	32.99	32.15	33.81	other-bits	attention_gated_shared256_main=20 
+gatedtime	8/2	3840	B.asm	35.11	34.67	36.36	twin-bits	attention_gated_shared256_gfx906=20 
+gatedtime	8/2	3840	C.compiled	55.06	54.92	55.14	twin-bits	attention_gated_shared256=20 
+gatedtime	8/2	3840	D.twin	64.98	64.75	65.06	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	8/2	3840	A2.main	33.08	31.77	33.84	other-bits	attention_gated_shared256_main=20 
+gatedtime	8/2	3840	F.launch	2.58	2.39	2.64	other-bits	attention_gated_shared256_gfx906_p4=20 
+gatedtime	8/2	3840	E.notail	23.72	23.27	24.32	other-bits	attention_gated_shared256_gfx906_p8=20 
+gatedtime	8/2	7040	A.main	43.02	41.77	43.47	other-bits	attention_gated_shared256_main=20 
+gatedtime	8/2	7040	B.asm	47.95	47.06	49.24	twin-bits	attention_gated_shared256_gfx906=20 
+gatedtime	8/2	7040	C.compiled	62.71	62.50	63.03	twin-bits	attention_gated_shared256=20 
+gatedtime	8/2	7040	D.twin	101.27	101.18	101.32	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	8/2	7040	A2.main	42.66	41.72	43.07	other-bits	attention_gated_shared256_main=20 
+gatedtime	8/2	7040	F.launch	2.62	2.25	2.64	other-bits	attention_gated_shared256_gfx906_p4=20 
+gatedtime	8/2	7040	E.notail	37.22	36.12	38.30	other-bits	attention_gated_shared256_gfx906_p8=20 
+gatedtime	8/2	7680	A.main	43.54	42.02	43.87	other-bits	attention_gated_shared256_main=20 
+gatedtime	8/2	7680	B.asm	51.78	50.46	52.58	twin-bits	attention_gated_shared256_gfx906=20 
+gatedtime	8/2	7680	C.compiled	64.66	64.55	65.06	twin-bits	attention_gated_shared256=20 
+gatedtime	8/2	7680	D.twin	105.83	105.66	105.96	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	8/2	7680	A2.main	42.73	42.13	43.88	other-bits	attention_gated_shared256_main=20 
+gatedtime	8/2	7680	F.launch	2.66	2.25	2.76	other-bits	attention_gated_shared256_gfx906_p4=20 
+gatedtime	8/2	7680	E.notail	40.41	38.97	41.32	other-bits	attention_gated_shared256_gfx906_p8=20 
+gatedtime	8/2	12288	A.main	55.90	55.47	56.68	other-bits	attention_gated_shared256_main=20 
+gatedtime	8/2	12288	B.asm	60.47	58.77	60.56	twin-bits	attention_gated_shared256_gfx906=20 
+gatedtime	8/2	12288	C.compiled	75.48	75.04	75.83	twin-bits	attention_gated_shared256=20 
+gatedtime	8/2	12288	D.twin	159.49	159.11	160.11	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	8/2	12288	A2.main	56.25	55.87	56.68	other-bits	attention_gated_shared256_main=20 
+gatedtime	8/2	12288	F.launch	2.32	2.27	2.74	other-bits	attention_gated_shared256_gfx906_p4=20 
+gatedtime	8/2	12288	E.notail	50.42	49.15	51.13	other-bits	attention_gated_shared256_gfx906_p8=20 
+gatedtime	8/2	14080	A.main	61.26	60.44	62.05	other-bits	attention_gated_shared256_main=20 
+gatedtime	8/2	14080	B.asm	69.84	68.34	72.90	twin-bits	attention_gated_shared256_gfx906=20 
+gatedtime	8/2	14080	C.compiled	80.85	80.49	80.95	twin-bits	attention_gated_shared256=20 
+gatedtime	8/2	14080	D.twin	173.46	173.32	173.75	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	8/2	14080	A2.main	61.34	60.84	61.85	other-bits	attention_gated_shared256_main=20 
+gatedtime	8/2	14080	F.launch	2.33	2.27	2.98	other-bits	attention_gated_shared256_gfx906_p4=20 
+gatedtime	8/2	14080	E.notail	59.18	57.87	61.70	other-bits	attention_gated_shared256_gfx906_p8=20 
+gatedtime	8/2	14336	A.main	61.72	61.41	62.02	other-bits	attention_gated_shared256_main=20 
+gatedtime	8/2	14336	B.asm	71.75	68.76	73.89	twin-bits	attention_gated_shared256_gfx906=20 
+gatedtime	8/2	14336	C.compiled	81.52	81.34	82.38	twin-bits	attention_gated_shared256=20 
+gatedtime	8/2	14336	D.twin	174.60	174.19	174.69	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	8/2	14336	A2.main	61.57	60.59	61.96	other-bits	attention_gated_shared256_main=20 
+gatedtime	8/2	14336	F.launch	2.31	2.27	2.57	other-bits	attention_gated_shared256_gfx906_p4=20 
+gatedtime	8/2	14336	E.notail	59.66	58.29	62.57	other-bits	attention_gated_shared256_gfx906_p8=20 
+gatedtime	8/2	14848	A.main	62.09	60.99	62.49	other-bits	attention_gated_shared256_main=20 
+gatedtime	8/2	14848	B.asm	73.76	73.41	75.79	twin-bits	attention_gated_shared256_gfx906=20 
+gatedtime	8/2	14848	C.compiled	82.54	82.40	82.95	twin-bits	attention_gated_shared256=20 
+gatedtime	8/2	14848	D.twin	181.28	181.16	181.69	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	8/2	14848	A2.main	62.10	61.09	62.66	other-bits	attention_gated_shared256_main=20 
+gatedtime	8/2	14848	F.launch	2.44	2.28	2.81	other-bits	attention_gated_shared256_gfx906_p4=20 
+gatedtime	8/2	14848	E.notail	61.68	60.50	63.44	other-bits	attention_gated_shared256_gfx906_p8=20 
+gatedtime	8/2	15360	A.main	63.21	62.30	63.81	other-bits	attention_gated_shared256_main=20 
+gatedtime	8/2	15360	B.asm	74.62	72.93	77.32	twin-bits	attention_gated_shared256_gfx906=20 
+gatedtime	8/2	15360	C.compiled	85.85	85.07	86.26	twin-bits	attention_gated_shared256=20 
+gatedtime	8/2	15360	D.twin	184.58	184.20	184.71	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	8/2	15360	A2.main	62.93	62.13	63.54	other-bits	attention_gated_shared256_main=20 
+gatedtime	8/2	15360	F.launch	2.55	2.21	2.70	other-bits	attention_gated_shared256_gfx906_p4=20 
+gatedtime	8/2	15360	E.notail	62.95	61.29	65.77	other-bits	attention_gated_shared256_gfx906_p8=20 
+gatedtime	8/2	15616	A.main	64.89	64.53	66.01	other-bits	attention_gated_shared256_main=20 
+gatedtime	8/2	15616	B.asm	83.30	80.68	84.53	twin-bits	attention_gated_shared256_gfx906=20 
+gatedtime	8/2	15616	C.compiled	95.41	95.04	95.63	twin-bits	attention_gated_shared256=20 
+gatedtime	8/2	15616	D.twin	219.08	218.69	219.49	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	8/2	15616	A2.main	65.43	64.65	65.54	other-bits	attention_gated_shared256_main=20 
+gatedtime	8/2	15616	F.launch	2.54	2.26	2.66	other-bits	attention_gated_shared256_gfx906_p4=20 
+gatedtime	8/2	15616	E.notail	70.91	66.25	72.07	other-bits	attention_gated_shared256_gfx906_p8=20 
+gatedtime	8/2	16384	A.main	66.25	65.67	66.60	other-bits	attention_gated_shared256_main=20 
+gatedtime	8/2	16384	B.asm	84.82	82.39	85.85	twin-bits	attention_gated_shared256_gfx906=20 
+gatedtime	8/2	16384	C.compiled	97.55	97.11	99.11	twin-bits	attention_gated_shared256=20 
+gatedtime	8/2	16384	D.twin	225.28	224.78	225.51	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	8/2	16384	A2.main	65.82	65.26	66.43	other-bits	attention_gated_shared256_main=20 
+gatedtime	8/2	16384	F.launch	2.60	2.26	4.85	other-bits	attention_gated_shared256_gfx906_p4=20 
+gatedtime	8/2	16384	E.notail	71.30	67.84	73.05	other-bits	attention_gated_shared256_gfx906_p8=20 
+gatedtime	8/2	28160	A.main	95.29	94.50	95.82	other-bits	attention_gated_shared256_main=20 
+gatedtime	8/2	28160	B.asm	108.84	104.61	111.67	twin-bits	attention_gated_shared256_gfx906=20 
+gatedtime	8/2	28160	C.compiled	117.95	117.80	118.18	twin-bits	attention_gated_shared256=20 
+gatedtime	8/2	28160	D.twin	348.82	348.43	349.15	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	8/2	28160	A2.main	95.06	94.58	95.55	other-bits	attention_gated_shared256_main=20 
+gatedtime	8/2	28160	F.launch	2.41	2.34	2.84	other-bits	attention_gated_shared256_gfx906_p4=20 
+gatedtime	8/2	28160	E.notail	96.46	93.66	99.28	other-bits	attention_gated_shared256_gfx906_p8=20 
+gatedtime	8/2	30720	A.main	102.38	101.18	102.88	other-bits	attention_gated_shared256_main=20 
+gatedtime	8/2	30720	B.asm	117.45	113.70	119.17	twin-bits	attention_gated_shared256_gfx906=20 
+gatedtime	8/2	30720	C.compiled	127.08	125.86	127.54	twin-bits	attention_gated_shared256=20 
+gatedtime	8/2	30720	D.twin	386.41	386.10	386.95	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	8/2	30720	A2.main	102.49	101.76	103.32	other-bits	attention_gated_shared256_main=20 
+gatedtime	8/2	30720	F.launch	2.39	2.33	2.59	other-bits	attention_gated_shared256_gfx906_p4=20 
+gatedtime	8/2	30720	E.notail	105.00	103.76	106.27	other-bits	attention_gated_shared256_gfx906_p8=20 
+gatedtime	8/2	32768	A.main	110.40	108.39	111.27	other-bits	attention_gated_shared256_main=20 
+gatedtime	8/2	32768	B.asm	133.73	130.84	135.43	twin-bits	attention_gated_shared256_gfx906=20 
+gatedtime	8/2	32768	C.compiled	147.89	147.86	148.22	twin-bits	attention_gated_shared256=20 
+gatedtime	8/2	32768	D.twin	467.15	467.02	467.89	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	8/2	32768	A2.main	110.32	109.16	110.84	other-bits	attention_gated_shared256_main=20 
+gatedtime	8/2	32768	F.launch	2.33	2.31	2.61	other-bits	attention_gated_shared256_gfx906_p4=20 
+gatedtime	8/2	32768	E.notail	120.00	115.37	121.19	other-bits	attention_gated_shared256_gfx906_p8=20 
+gatedtime	4/2	1920	A.main	27.14	27.03	29.68	twin-bits	attention_gated256=20 attention_gated_merge256=20 copy_host=1 
+gatedtime	4/2	1920	B.asm	27.30	26.96	27.68	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	4/2	1920	C.compiled	27.19	27.10	27.40	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	4/2	1920	D.twin	27.18	27.00	27.40	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	4/2	1920	A2.main	27.14	26.97	27.44	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	4/2	1920	F.launch	27.15	27.10	27.39	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	4/2	1920	E.notail	27.16	27.05	28.89	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	4/2	3520	A.main	30.16	29.62	30.99	other-bits	attention_gated_shared256_main=20 
+gatedtime	4/2	3520	B.asm	33.40	33.08	36.07	twin-bits	attention_gated_shared256_gfx906=20 
+gatedtime	4/2	3520	C.compiled	49.39	49.21	50.44	twin-bits	attention_gated_shared256=20 
+gatedtime	4/2	3520	D.twin	40.83	40.65	40.98	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	4/2	3520	A2.main	30.25	29.43	31.35	other-bits	attention_gated_shared256_main=20 
+gatedtime	4/2	3520	F.launch	2.60	2.23	4.38	other-bits	attention_gated_shared256_gfx906_p4=20 
+gatedtime	4/2	3520	E.notail	23.21	22.51	24.48	other-bits	attention_gated_shared256_gfx906_p8=20 
+gatedtime	4/2	3840	A.main	31.79	31.33	32.35	other-bits	attention_gated_shared256_main=20 
+gatedtime	4/2	3840	B.asm	34.26	33.96	34.79	twin-bits	attention_gated_shared256_gfx906=20 
+gatedtime	4/2	3840	C.compiled	51.68	51.24	52.12	twin-bits	attention_gated_shared256=20 
+gatedtime	4/2	3840	D.twin	42.54	42.44	42.72	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	4/2	3840	A2.main	31.68	31.27	32.09	other-bits	attention_gated_shared256_main=20 
+gatedtime	4/2	3840	F.launch	2.56	2.23	2.86	other-bits	attention_gated_shared256_gfx906_p4=20 
+gatedtime	4/2	3840	E.notail	23.93	23.60	24.38	other-bits	attention_gated_shared256_gfx906_p8=20 
+gatedtime	4/2	7040	A.main	41.78	41.16	42.16	other-bits	attention_gated_shared256_main=20 
+gatedtime	4/2	7040	B.asm	47.11	44.59	47.47	twin-bits	attention_gated_shared256_gfx906=20 
+gatedtime	4/2	7040	C.compiled	61.83	61.62	62.09	twin-bits	attention_gated_shared256=20 
+gatedtime	4/2	7040	D.twin	65.01	64.70	65.05	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	4/2	7040	A2.main	41.69	40.40	42.53	other-bits	attention_gated_shared256_main=20 
+gatedtime	4/2	7040	F.launch	2.59	2.20	2.73	other-bits	attention_gated_shared256_gfx906_p4=20 
+gatedtime	4/2	7040	E.notail	37.13	34.62	37.99	other-bits	attention_gated_shared256_gfx906_p8=20 
+gatedtime	4/2	7680	A.main	42.14	41.49	42.59	other-bits	attention_gated_shared256_main=20 
+gatedtime	4/2	7680	B.asm	49.23	47.12	49.99	twin-bits	attention_gated_shared256_gfx906=20 
+gatedtime	4/2	7680	C.compiled	63.69	63.26	63.82	twin-bits	attention_gated_shared256=20 
+gatedtime	4/2	7680	D.twin	68.31	68.26	68.47	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	4/2	7680	A2.main	42.20	41.76	42.70	other-bits	attention_gated_shared256_main=20 
+gatedtime	4/2	7680	F.launch	2.34	2.25	2.69	other-bits	attention_gated_shared256_gfx906_p4=20 
+gatedtime	4/2	7680	E.notail	38.94	37.37	39.37	other-bits	attention_gated_shared256_gfx906_p8=20 
+gatedtime	4/2	12288	A.main	54.63	54.20	55.07	other-bits	attention_gated_shared256_main=20 
+gatedtime	4/2	12288	B.asm	58.13	57.03	58.39	twin-bits	attention_gated_shared256_gfx906=20 
+gatedtime	4/2	12288	C.compiled	72.58	72.48	72.92	twin-bits	attention_gated_shared256=20 
+gatedtime	4/2	12288	D.twin	98.30	98.27	98.42	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	4/2	12288	A2.main	54.65	54.39	54.97	other-bits	attention_gated_shared256_main=20 
+gatedtime	4/2	12288	F.launch	2.33	2.29	2.85	other-bits	attention_gated_shared256_gfx906_p4=20 
+gatedtime	4/2	12288	E.notail	49.36	47.39	50.04	other-bits	attention_gated_shared256_gfx906_p8=20 
+gatedtime	4/2	14080	A.main	59.98	59.17	60.42	other-bits	attention_gated_shared256_main=20 
+gatedtime	4/2	14080	B.asm	67.95	66.21	69.26	twin-bits	attention_gated_shared256_gfx906=20 
+gatedtime	4/2	14080	C.compiled	77.89	77.86	77.99	twin-bits	attention_gated_shared256=20 
+gatedtime	4/2	14080	D.twin	104.17	104.13	104.51	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	4/2	14080	A2.main	59.71	59.08	60.34	other-bits	attention_gated_shared256_main=20 
+gatedtime	4/2	14080	F.launch	2.31	2.27	2.68	other-bits	attention_gated_shared256_gfx906_p4=20 
+gatedtime	4/2	14080	E.notail	59.65	57.25	61.68	other-bits	attention_gated_shared256_gfx906_p8=20 
+gatedtime	4/2	14336	A.main	60.48	59.59	61.31	other-bits	attention_gated_shared256_main=20 
+gatedtime	4/2	14336	B.asm	69.20	66.29	70.87	twin-bits	attention_gated_shared256_gfx906=20 
+gatedtime	4/2	14336	C.compiled	78.71	78.35	78.80	twin-bits	attention_gated_shared256=20 
+gatedtime	4/2	14336	D.twin	104.92	104.60	105.01	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	4/2	14336	A2.main	60.14	59.62	61.28	other-bits	attention_gated_shared256_main=20 
+gatedtime	4/2	14336	F.launch	2.33	2.23	2.43	other-bits	attention_gated_shared256_gfx906_p4=20 
+gatedtime	4/2	14336	E.notail	59.99	57.87	61.61	other-bits	attention_gated_shared256_gfx906_p8=20 
+gatedtime	4/2	14848	A.main	60.93	60.38	61.36	other-bits	attention_gated_shared256_main=20 
+gatedtime	4/2	14848	B.asm	72.03	71.01	73.29	twin-bits	attention_gated_shared256_gfx906=20 
+gatedtime	4/2	14848	C.compiled	80.01	79.95	80.41	twin-bits	attention_gated_shared256=20 
+gatedtime	4/2	14848	D.twin	106.43	106.22	106.71	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	4/2	14848	A2.main	60.53	60.01	61.60	other-bits	attention_gated_shared256_main=20 
+gatedtime	4/2	14848	F.launch	2.38	2.28	2.71	other-bits	attention_gated_shared256_gfx906_p4=20 
+gatedtime	4/2	14848	E.notail	62.41	60.86	63.42	other-bits	attention_gated_shared256_gfx906_p8=20 
+gatedtime	4/2	15360	A.main	61.95	60.73	62.55	other-bits	attention_gated_shared256_main=20 
+gatedtime	4/2	15360	B.asm	72.22	68.83	73.86	twin-bits	attention_gated_shared256_gfx906=20 
+gatedtime	4/2	15360	C.compiled	82.12	82.03	82.26	twin-bits	attention_gated_shared256=20 
+gatedtime	4/2	15360	D.twin	107.56	107.41	107.84	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	4/2	15360	A2.main	61.62	60.92	62.25	other-bits	attention_gated_shared256_main=20 
+gatedtime	4/2	15360	F.launch	2.34	2.27	2.75	other-bits	attention_gated_shared256_gfx906_p4=20 
+gatedtime	4/2	15360	E.notail	63.23	57.96	64.57	other-bits	attention_gated_shared256_gfx906_p8=20 
+gatedtime	4/2	15616	A.main	63.54	62.86	64.07	other-bits	attention_gated_shared256_main=20 
+gatedtime	4/2	15616	B.asm	80.07	76.70	81.07	twin-bits	attention_gated_shared256_gfx906=20 
+gatedtime	4/2	15616	C.compiled	88.39	88.27	88.70	twin-bits	attention_gated_shared256=20 
+gatedtime	4/2	15616	D.twin	145.00	144.63	145.36	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	4/2	15616	A2.main	63.54	63.14	63.81	other-bits	attention_gated_shared256_main=20 
+gatedtime	4/2	15616	F.launch	2.41	2.29	2.78	other-bits	attention_gated_shared256_gfx906_p4=20 
+gatedtime	4/2	15616	E.notail	67.99	62.43	68.85	other-bits	attention_gated_shared256_gfx906_p8=20 
+gatedtime	4/2	16384	A.main	64.54	63.82	64.65	other-bits	attention_gated_shared256_main=20 
+gatedtime	4/2	16384	B.asm	80.89	77.52	82.54	twin-bits	attention_gated_shared256_gfx906=20 
+gatedtime	4/2	16384	C.compiled	92.03	91.66	92.13	twin-bits	attention_gated_shared256=20 
+gatedtime	4/2	16384	D.twin	149.57	149.25	149.72	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	4/2	16384	A2.main	64.41	63.82	64.65	other-bits	attention_gated_shared256_main=20 
+gatedtime	4/2	16384	F.launch	2.32	2.31	2.64	other-bits	attention_gated_shared256_gfx906_p4=20 
+gatedtime	4/2	16384	E.notail	66.28	62.66	68.48	other-bits	attention_gated_shared256_gfx906_p8=20 
+gatedtime	4/2	28160	A.main	93.82	93.47	94.19	other-bits	attention_gated_shared256_main=20 
+gatedtime	4/2	28160	B.asm	107.90	104.10	109.71	twin-bits	attention_gated_shared256_gfx906=20 
+gatedtime	4/2	28160	C.compiled	115.84	115.83	116.19	twin-bits	attention_gated_shared256=20 
+gatedtime	4/2	28160	D.twin	178.73	178.71	178.85	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	4/2	28160	A2.main	93.85	93.45	94.22	other-bits	attention_gated_shared256_main=20 
+gatedtime	4/2	28160	F.launch	2.39	2.37	2.48	other-bits	attention_gated_shared256_gfx906_p4=20 
+gatedtime	4/2	28160	E.notail	98.31	92.60	99.99	other-bits	attention_gated_shared256_gfx906_p8=20 
+gatedtime	4/2	30720	A.main	101.62	100.83	102.12	other-bits	attention_gated_shared256_main=20 
+gatedtime	4/2	30720	B.asm	114.66	110.85	117.44	twin-bits	attention_gated_shared256_gfx906=20 
+gatedtime	4/2	30720	C.compiled	122.89	122.45	123.30	twin-bits	attention_gated_shared256=20 
+gatedtime	4/2	30720	D.twin	186.28	186.18	186.64	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	4/2	30720	A2.main	101.27	100.41	101.69	other-bits	attention_gated_shared256_main=20 
+gatedtime	4/2	30720	F.launch	2.43	2.40	2.49	other-bits	attention_gated_shared256_gfx906_p4=20 
+gatedtime	4/2	30720	E.notail	102.46	99.15	105.85	other-bits	attention_gated_shared256_gfx906_p8=20 
+gatedtime	4/2	32768	A.main	109.04	108.29	109.62	other-bits	attention_gated_shared256_main=20 
+gatedtime	4/2	32768	B.asm	132.12	127.59	133.07	twin-bits	attention_gated_shared256_gfx906=20 
+gatedtime	4/2	32768	C.compiled	144.53	144.11	144.98	twin-bits	attention_gated_shared256=20 
+gatedtime	4/2	32768	D.twin	270.19	269.59	270.38	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	4/2	32768	A2.main	109.21	107.98	109.84	other-bits	attention_gated_shared256_main=20 
+gatedtime	4/2	32768	F.launch	2.47	2.40	6.36	other-bits	attention_gated_shared256_gfx906_p4=20 
+gatedtime	4/2	32768	E.notail	115.15	114.58	117.46	other-bits	attention_gated_shared256_gfx906_p8=20 
+gatedtime	16/2	1920	A.main	67.23	66.96	68.66	twin-bits	attention_gated256=20 attention_gated_merge256=20 copy_host=1 
+gatedtime	16/2	1920	B.asm	67.10	67.04	68.30	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	16/2	1920	C.compiled	67.20	67.08	67.45	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	16/2	1920	D.twin	67.21	67.02	67.41	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	16/2	1920	A2.main	67.18	67.12	67.48	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	16/2	1920	F.launch	67.16	67.01	67.29	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	16/2	1920	E.notail	67.18	67.04	67.46	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	16/2	3520	A.main	35.03	34.15	38.34	other-bits	attention_gated_shared256_main=20 
+gatedtime	16/2	3520	B.asm	37.17	36.72	41.00	twin-bits	attention_gated_shared256_gfx906=20 
+gatedtime	16/2	3520	C.compiled	63.45	62.27	63.85	twin-bits	attention_gated_shared256=20 
+gatedtime	16/2	3520	D.twin	101.09	100.80	101.36	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	16/2	3520	A2.main	35.07	34.36	36.54	other-bits	attention_gated_shared256_main=20 
+gatedtime	16/2	3520	F.launch	2.57	2.36	4.98	other-bits	attention_gated_shared256_gfx906_p4=20 
+gatedtime	16/2	3520	E.notail	25.83	24.69	35.92	other-bits	attention_gated_shared256_gfx906_p8=20 
+gatedtime	16/2	3840	A.main	37.00	35.79	37.30	other-bits	attention_gated_shared256_main=20 
+gatedtime	16/2	3840	B.asm	38.56	37.63	38.76	twin-bits	attention_gated_shared256_gfx906=20 
+gatedtime	16/2	3840	C.compiled	65.64	65.13	65.98	twin-bits	attention_gated_shared256=20 
+gatedtime	16/2	3840	D.twin	107.13	106.78	107.42	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	16/2	3840	A2.main	36.85	36.22	37.02	other-bits	attention_gated_shared256_main=20 
+gatedtime	16/2	3840	F.launch	2.62	2.19	11.73	other-bits	attention_gated_shared256_gfx906_p4=20 
+gatedtime	16/2	3840	E.notail	25.86	25.31	28.61	other-bits	attention_gated_shared256_gfx906_p8=20 
+gatedtime	16/2	7040	A.main	51.13	50.13	51.99	other-bits	attention_gated_shared256_main=20 
+gatedtime	16/2	7040	B.asm	53.34	52.88	53.68	twin-bits	attention_gated_shared256_gfx906=20 
+gatedtime	16/2	7040	C.compiled	72.35	72.18	72.77	twin-bits	attention_gated_shared256=20 
+gatedtime	16/2	7040	D.twin	174.44	174.26	176.64	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	16/2	7040	A2.main	50.96	50.48	51.39	other-bits	attention_gated_shared256_main=20 
+gatedtime	16/2	7040	F.launch	2.66	2.28	3.27	other-bits	attention_gated_shared256_gfx906_p4=20 
+gatedtime	16/2	7040	E.notail	40.59	40.37	41.14	other-bits	attention_gated_shared256_gfx906_p8=20 
+gatedtime	16/2	7680	A.main	51.37	50.02	52.31	other-bits	attention_gated_shared256_main=20 
+gatedtime	16/2	7680	B.asm	55.42	55.12	58.57	twin-bits	attention_gated_shared256_gfx906=20 
+gatedtime	16/2	7680	C.compiled	76.14	75.68	78.33	twin-bits	attention_gated_shared256=20 
+gatedtime	16/2	7680	D.twin	189.58	189.46	189.82	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	16/2	7680	A2.main	51.13	50.11	52.10	other-bits	attention_gated_shared256_main=20 
+gatedtime	16/2	7680	F.launch	2.68	2.56	5.87	other-bits	attention_gated_shared256_gfx906_p4=20 
+gatedtime	16/2	7680	E.notail	42.09	41.66	42.19	other-bits	attention_gated_shared256_gfx906_p8=20 
+gatedtime	16/2	12288	A.main	66.34	66.24	66.64	other-bits	attention_gated_shared256_main=20 
+gatedtime	16/2	12288	B.asm	70.66	69.94	71.16	twin-bits	attention_gated_shared256_gfx906=20 
+gatedtime	16/2	12288	C.compiled	91.80	91.46	92.27	twin-bits	attention_gated_shared256=20 
+gatedtime	16/2	12288	D.twin	305.88	305.43	306.45	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	16/2	12288	A2.main	66.30	66.04	66.69	other-bits	attention_gated_shared256_main=20 
+gatedtime	16/2	12288	F.launch	3.02	2.33	4.50	other-bits	attention_gated_shared256_gfx906_p4=20 
+gatedtime	16/2	12288	E.notail	58.77	58.68	59.94	other-bits	attention_gated_shared256_gfx906_p8=20 
+gatedtime	16/2	14080	A.main	75.32	74.72	75.77	other-bits	attention_gated_shared256_main=20 
+gatedtime	16/2	14080	B.asm	76.35	75.97	77.20	twin-bits	attention_gated_shared256_gfx906=20 
+gatedtime	16/2	14080	C.compiled	98.95	98.75	99.89	twin-bits	attention_gated_shared256=20 
+gatedtime	16/2	14080	D.twin	343.13	342.68	343.39	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	16/2	14080	A2.main	75.06	74.12	75.90	other-bits	attention_gated_shared256_main=20 
+gatedtime	16/2	14080	F.launch	2.38	2.25	3.14	other-bits	attention_gated_shared256_gfx906_p4=20 
+gatedtime	16/2	14080	E.notail	63.45	62.97	63.69	other-bits	attention_gated_shared256_gfx906_p8=20 
+gatedtime	16/2	14336	A.main	75.33	74.49	75.77	other-bits	attention_gated_shared256_main=20 
+gatedtime	16/2	14336	B.asm	76.37	75.90	77.06	twin-bits	attention_gated_shared256_gfx906=20 
+gatedtime	16/2	14336	C.compiled	99.59	99.43	101.22	twin-bits	attention_gated_shared256=20 
+gatedtime	16/2	14336	D.twin	347.22	346.67	347.49	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	16/2	14336	A2.main	75.47	74.93	76.03	other-bits	attention_gated_shared256_main=20 
+gatedtime	16/2	14336	F.launch	2.31	2.29	2.82	other-bits	attention_gated_shared256_gfx906_p4=20 
+gatedtime	16/2	14336	E.notail	63.59	62.68	63.84	other-bits	attention_gated_shared256_gfx906_p8=20 
+gatedtime	16/2	14848	A.main	75.40	74.55	75.92	other-bits	attention_gated_shared256_main=20 
+gatedtime	16/2	14848	B.asm	77.65	77.16	78.10	twin-bits	attention_gated_shared256_gfx906=20 
+gatedtime	16/2	14848	C.compiled	101.18	100.97	101.37	twin-bits	attention_gated_shared256=20 
+gatedtime	16/2	14848	D.twin	374.56	374.22	375.37	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	16/2	14848	A2.main	75.46	74.56	75.73	other-bits	attention_gated_shared256_main=20 
+gatedtime	16/2	14848	F.launch	2.55	2.31	3.07	other-bits	attention_gated_shared256_gfx906_p4=20 
+gatedtime	16/2	14848	E.notail	64.27	63.82	64.89	other-bits	attention_gated_shared256_gfx906_p8=20 
+gatedtime	16/2	15360	A.main	75.56	75.00	76.35	other-bits	attention_gated_shared256_main=20 
+gatedtime	16/2	15360	B.asm	79.15	78.70	79.59	twin-bits	attention_gated_shared256_gfx906=20 
+gatedtime	16/2	15360	C.compiled	102.88	102.53	103.14	twin-bits	attention_gated_shared256=20 
+gatedtime	16/2	15360	D.twin	384.58	384.08	387.34	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	16/2	15360	A2.main	76.13	74.54	76.57	other-bits	attention_gated_shared256_main=20 
+gatedtime	16/2	15360	F.launch	2.46	2.28	2.71	other-bits	attention_gated_shared256_gfx906_p4=20 
+gatedtime	16/2	15360	E.notail	65.45	65.14	66.27	other-bits	attention_gated_shared256_gfx906_p8=20 
+gatedtime	16/2	15616	A.main	77.87	77.55	78.04	other-bits	attention_gated_shared256_main=20 
+gatedtime	16/2	15616	B.asm	80.00	79.24	80.49	twin-bits	attention_gated_shared256_gfx906=20 
+gatedtime	16/2	15616	C.compiled	113.74	113.70	114.13	twin-bits	attention_gated_shared256=20 
+gatedtime	16/2	15616	D.twin	408.31	407.86	408.41	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	16/2	15616	A2.main	77.84	77.45	78.41	other-bits	attention_gated_shared256_main=20 
+gatedtime	16/2	15616	F.launch	2.35	2.29	2.71	other-bits	attention_gated_shared256_gfx906_p4=20 
+gatedtime	16/2	15616	E.notail	66.27	65.43	66.67	other-bits	attention_gated_shared256_gfx906_p8=20 
+gatedtime	16/2	16384	A.main	78.72	78.46	79.12	other-bits	attention_gated_shared256_main=20 
+gatedtime	16/2	16384	B.asm	82.02	81.21	82.46	twin-bits	attention_gated_shared256_gfx906=20 
+gatedtime	16/2	16384	C.compiled	116.23	115.85	116.29	twin-bits	attention_gated_shared256=20 
+gatedtime	16/2	16384	D.twin	423.86	423.68	424.44	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	16/2	16384	A2.main	78.69	78.34	79.17	other-bits	attention_gated_shared256_main=20 
+gatedtime	16/2	16384	F.launch	2.36	2.32	3.37	other-bits	attention_gated_shared256_gfx906_p4=20 
+gatedtime	16/2	16384	E.notail	67.96	67.18	68.50	other-bits	attention_gated_shared256_gfx906_p8=20 
+gatedtime	16/2	28160	A.main	116.18	114.98	116.42	other-bits	attention_gated_shared256_main=20 
+gatedtime	16/2	28160	B.asm	118.29	117.44	118.73	twin-bits	attention_gated_shared256_gfx906=20 
+gatedtime	16/2	28160	C.compiled	145.84	145.81	146.28	twin-bits	attention_gated_shared256=20 
+gatedtime	16/2	28160	D.twin	707.04	706.74	707.87	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	16/2	28160	A2.main	115.01	114.12	116.26	other-bits	attention_gated_shared256_main=20 
+gatedtime	16/2	28160	F.launch	2.42	2.39	2.95	other-bits	attention_gated_shared256_gfx906_p4=20 
+gatedtime	16/2	28160	E.notail	107.83	107.09	108.61	other-bits	attention_gated_shared256_gfx906_p8=20 
+gatedtime	16/2	30720	A.main	125.39	124.73	126.39	other-bits	attention_gated_shared256_main=20 
+gatedtime	16/2	30720	B.asm	123.27	122.17	123.70	twin-bits	attention_gated_shared256_gfx906=20 
+gatedtime	16/2	30720	C.compiled	149.55	149.25	149.97	twin-bits	attention_gated_shared256=20 
+gatedtime	16/2	30720	D.twin	780.46	779.57	781.19	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	16/2	30720	A2.main	124.15	123.01	125.40	other-bits	attention_gated_shared256_main=20 
+gatedtime	16/2	30720	F.launch	2.52	2.47	5.40	other-bits	attention_gated_shared256_gfx906_p4=20 
+gatedtime	16/2	30720	E.notail	111.28	110.76	111.70	other-bits	attention_gated_shared256_gfx906_p8=20 
+gatedtime	16/2	32768	A.main	135.85	135.42	136.69	other-bits	attention_gated_shared256_main=20 
+gatedtime	16/2	32768	B.asm	132.13	130.76	132.78	twin-bits	attention_gated_shared256_gfx906=20 
+gatedtime	16/2	32768	C.compiled	174.73	174.29	174.99	twin-bits	attention_gated_shared256=20 
+gatedtime	16/2	32768	D.twin	854.02	853.74	854.89	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	16/2	32768	A2.main	134.62	133.67	136.06	other-bits	attention_gated_shared256_main=20 
+gatedtime	16/2	32768	F.launch	2.59	2.48	3.24	other-bits	attention_gated_shared256_gfx906_p4=20 
+gatedtime	16/2	32768	E.notail	119.25	118.65	119.50	other-bits	attention_gated_shared256_gfx906_p8=20 
+gatedtime	8/1	1920	A.main	40.03	39.99	46.38	twin-bits	attention_gated256=20 attention_gated_merge256=20 copy_host=1 
+gatedtime	8/1	1920	B.asm	40.06	39.95	40.49	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	8/1	1920	C.compiled	40.00	39.95	40.41	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	8/1	1920	D.twin	40.05	39.97	40.24	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	8/1	1920	A2.main	40.00	39.84	40.17	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	8/1	1920	F.launch	40.04	40.00	40.61	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	8/1	1920	E.notail	40.02	39.93	40.16	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	8/1	3520	A.main	25.95	25.60	27.04	other-bits	attention_gated_shared256_main=20 
+gatedtime	8/1	3520	B.asm	29.30	28.79	30.66	twin-bits	attention_gated_shared256_gfx906=20 
+gatedtime	8/1	3520	C.compiled	41.34	41.26	42.15	twin-bits	attention_gated_shared256=20 
+gatedtime	8/1	3520	D.twin	57.41	57.16	57.52	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	8/1	3520	A2.main	25.89	25.44	26.42	other-bits	attention_gated_shared256_main=20 
+gatedtime	8/1	3520	F.launch	2.61	2.24	4.21	other-bits	attention_gated_shared256_gfx906_p4=20 
+gatedtime	8/1	3520	E.notail	18.00	16.93	18.63	other-bits	attention_gated_shared256_gfx906_p8=20 
+gatedtime	8/1	3840	A.main	26.75	26.37	27.13	other-bits	attention_gated_shared256_main=20 
+gatedtime	8/1	3840	B.asm	29.95	29.56	30.29	twin-bits	attention_gated_shared256_gfx906=20 
+gatedtime	8/1	3840	C.compiled	42.90	42.61	43.02	twin-bits	attention_gated_shared256=20 
+gatedtime	8/1	3840	D.twin	60.86	60.60	64.48	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	8/1	3840	A2.main	26.73	26.44	27.19	other-bits	attention_gated_shared256_main=20 
+gatedtime	8/1	3840	F.launch	2.59	2.24	2.79	other-bits	attention_gated_shared256_gfx906_p4=20 
+gatedtime	8/1	3840	E.notail	17.50	16.82	18.06	other-bits	attention_gated_shared256_gfx906_p8=20 
+gatedtime	8/1	7040	A.main	36.75	36.33	37.07	other-bits	attention_gated_shared256_main=20 
+gatedtime	8/1	7040	B.asm	41.45	39.70	42.11	twin-bits	attention_gated_shared256_gfx906=20 
+gatedtime	8/1	7040	C.compiled	47.60	47.40	48.04	twin-bits	attention_gated_shared256=20 
+gatedtime	8/1	7040	D.twin	95.06	94.99	95.96	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	8/1	7040	A2.main	36.69	36.48	37.27	other-bits	attention_gated_shared256_main=20 
+gatedtime	8/1	7040	F.launch	2.65	2.25	2.77	other-bits	attention_gated_shared256_gfx906_p4=20 
+gatedtime	8/1	7040	E.notail	29.49	28.34	29.75	other-bits	attention_gated_shared256_gfx906_p8=20 
+gatedtime	8/1	7680	A.main	35.99	35.59	37.15	other-bits	attention_gated_shared256_main=20 
+gatedtime	8/1	7680	B.asm	39.99	39.44	40.17	twin-bits	attention_gated_shared256_gfx906=20 
+gatedtime	8/1	7680	C.compiled	49.59	49.47	49.78	twin-bits	attention_gated_shared256=20 
+gatedtime	8/1	7680	D.twin	99.47	99.15	99.68	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	8/1	7680	A2.main	35.96	35.61	36.27	other-bits	attention_gated_shared256_main=20 
+gatedtime	8/1	7680	F.launch	2.64	2.25	3.55	other-bits	attention_gated_shared256_gfx906_p4=20 
+gatedtime	8/1	7680	E.notail	27.46	26.63	28.03	other-bits	attention_gated_shared256_gfx906_p8=20 
+gatedtime	8/1	12288	A.main	50.33	50.04	50.49	other-bits	attention_gated_shared256_main=20 
+gatedtime	8/1	12288	B.asm	53.66	53.31	53.77	twin-bits	attention_gated_shared256_gfx906=20 
+gatedtime	8/1	12288	C.compiled	58.82	58.71	59.05	twin-bits	attention_gated_shared256=20 
+gatedtime	8/1	12288	D.twin	155.80	155.48	156.17	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	8/1	12288	A2.main	50.22	49.93	50.54	other-bits	attention_gated_shared256_main=20 
+gatedtime	8/1	12288	F.launch	2.30	2.25	2.44	other-bits	attention_gated_shared256_gfx906_p4=20 
+gatedtime	8/1	12288	E.notail	41.80	41.27	42.56	other-bits	attention_gated_shared256_gfx906_p8=20 
+gatedtime	8/1	14080	A.main	51.82	51.35	52.18	other-bits	attention_gated_shared256_main=20 
+gatedtime	8/1	14080	B.asm	57.11	55.93	58.38	twin-bits	attention_gated_shared256_gfx906=20 
+gatedtime	8/1	14080	C.compiled	62.21	62.01	62.53	twin-bits	attention_gated_shared256=20 
+gatedtime	8/1	14080	D.twin	170.84	170.48	170.90	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	8/1	14080	A2.main	51.44	51.07	51.77	other-bits	attention_gated_shared256_main=20 
+gatedtime	8/1	14080	F.launch	2.29	2.23	2.78	other-bits	attention_gated_shared256_gfx906_p4=20 
+gatedtime	8/1	14080	E.notail	44.65	44.16	45.42	other-bits	attention_gated_shared256_gfx906_p8=20 
+gatedtime	8/1	14336	A.main	51.74	51.51	51.95	other-bits	attention_gated_shared256_main=20 
+gatedtime	8/1	14336	B.asm	57.80	56.63	58.35	twin-bits	attention_gated_shared256_gfx906=20 
+gatedtime	8/1	14336	C.compiled	62.56	62.44	62.83	twin-bits	attention_gated_shared256=20 
+gatedtime	8/1	14336	D.twin	171.89	171.59	172.06	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	8/1	14336	A2.main	51.69	51.60	52.12	other-bits	attention_gated_shared256_main=20 
+gatedtime	8/1	14336	F.launch	2.30	2.27	2.69	other-bits	attention_gated_shared256_gfx906_p4=20 
+gatedtime	8/1	14336	E.notail	45.04	44.32	45.84	other-bits	attention_gated_shared256_gfx906_p8=20 
+gatedtime	8/1	14848	A.main	51.43	50.90	51.74	other-bits	attention_gated_shared256_main=20 
+gatedtime	8/1	14848	B.asm	58.74	57.50	59.64	twin-bits	attention_gated_shared256_gfx906=20 
+gatedtime	8/1	14848	C.compiled	63.72	62.54	64.74	twin-bits	attention_gated_shared256=20 
+gatedtime	8/1	14848	D.twin	177.21	177.04	177.47	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	8/1	14848	A2.main	51.70	51.14	51.94	other-bits	attention_gated_shared256_main=20 
+gatedtime	8/1	14848	F.launch	2.30	2.27	3.39	other-bits	attention_gated_shared256_gfx906_p4=20 
+gatedtime	8/1	14848	E.notail	45.39	45.00	46.92	other-bits	attention_gated_shared256_gfx906_p8=20 
+gatedtime	8/1	15360	A.main	50.47	50.39	50.77	other-bits	attention_gated_shared256_main=20 
+gatedtime	8/1	15360	B.asm	55.02	54.23	55.15	twin-bits	attention_gated_shared256_gfx906=20 
+gatedtime	8/1	15360	C.compiled	64.63	64.55	65.04	twin-bits	attention_gated_shared256=20 
+gatedtime	8/1	15360	D.twin	179.97	179.57	180.02	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	8/1	15360	A2.main	50.48	50.19	50.87	other-bits	attention_gated_shared256_main=20 
+gatedtime	8/1	15360	F.launch	2.31	2.28	3.05	other-bits	attention_gated_shared256_gfx906_p4=20 
+gatedtime	8/1	15360	E.notail	42.48	42.14	42.75	other-bits	attention_gated_shared256_gfx906_p8=20 
+gatedtime	8/1	15616	A.main	57.56	57.44	57.87	other-bits	attention_gated_shared256_main=20 
+gatedtime	8/1	15616	B.asm	58.77	58.36	59.14	twin-bits	attention_gated_shared256_gfx906=20 
+gatedtime	8/1	15616	C.compiled	80.45	80.34	80.84	twin-bits	attention_gated_shared256=20 
+gatedtime	8/1	15616	D.twin	214.30	214.01	215.54	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	8/1	15616	A2.main	57.59	57.53	58.03	other-bits	attention_gated_shared256_main=20 
+gatedtime	8/1	15616	F.launch	2.34	2.30	2.71	other-bits	attention_gated_shared256_gfx906_p4=20 
+gatedtime	8/1	15616	E.notail	45.51	45.24	46.04	other-bits	attention_gated_shared256_gfx906_p8=20 
+gatedtime	8/1	16384	A.main	57.60	57.34	57.92	other-bits	attention_gated_shared256_main=20 
+gatedtime	8/1	16384	B.asm	57.06	56.59	59.59	twin-bits	attention_gated_shared256_gfx906=20 
+gatedtime	8/1	16384	C.compiled	80.83	80.54	80.92	twin-bits	attention_gated_shared256=20 
+gatedtime	8/1	16384	D.twin	218.97	218.55	219.28	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	8/1	16384	A2.main	57.66	57.42	58.00	other-bits	attention_gated_shared256_main=20 
+gatedtime	8/1	16384	F.launch	2.59	2.39	4.37	other-bits	attention_gated_shared256_gfx906_p4=20 
+gatedtime	8/1	16384	E.notail	43.37	42.97	43.47	other-bits	attention_gated_shared256_gfx906_p8=20 
+gatedtime	8/1	28160	A.main	79.69	79.57	80.03	other-bits	attention_gated_shared256_main=20 
+gatedtime	8/1	28160	B.asm	82.44	80.86	83.27	twin-bits	attention_gated_shared256_gfx906=20 
+gatedtime	8/1	28160	C.compiled	87.08	86.58	87.23	twin-bits	attention_gated_shared256=20 
+gatedtime	8/1	28160	D.twin	329.59	329.19	330.01	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	8/1	28160	A2.main	79.68	79.55	80.12	other-bits	attention_gated_shared256_main=20 
+gatedtime	8/1	28160	F.launch	2.45	2.39	2.64	other-bits	attention_gated_shared256_gfx906_p4=20 
+gatedtime	8/1	28160	E.notail	69.16	68.83	69.62	other-bits	attention_gated_shared256_gfx906_p8=20 
+gatedtime	8/1	30720	A.main	79.99	79.65	80.37	other-bits	attention_gated_shared256_main=20 
+gatedtime	8/1	30720	B.asm	81.69	81.30	82.22	twin-bits	attention_gated_shared256_gfx906=20 
+gatedtime	8/1	30720	C.compiled	90.43	90.20	90.48	twin-bits	attention_gated_shared256=20 
+gatedtime	8/1	30720	D.twin	362.19	361.69	362.45	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	8/1	30720	A2.main	79.99	79.69	80.45	other-bits	attention_gated_shared256_main=20 
+gatedtime	8/1	30720	F.launch	2.50	2.38	4.17	other-bits	attention_gated_shared256_gfx906_p4=20 
+gatedtime	8/1	30720	E.notail	69.13	68.73	69.26	other-bits	attention_gated_shared256_gfx906_p8=20 
+gatedtime	8/1	32768	A.main	87.95	87.44	88.32	other-bits	attention_gated_shared256_main=20 
+gatedtime	8/1	32768	B.asm	85.00	84.37	85.95	twin-bits	attention_gated_shared256_gfx906=20 
+gatedtime	8/1	32768	C.compiled	118.36	118.22	118.58	twin-bits	attention_gated_shared256=20 
+gatedtime	8/1	32768	D.twin	437.89	437.51	438.27	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	8/1	32768	A2.main	87.93	87.56	88.36	other-bits	attention_gated_shared256_main=20 
+gatedtime	8/1	32768	F.launch	2.45	2.40	2.49	other-bits	attention_gated_shared256_gfx906_p4=20 
+gatedtime	8/1	32768	E.notail	71.78	70.65	72.57	other-bits	attention_gated_shared256_gfx906_p8=20 
+gatedtime	16/4	1920	A.main	71.69	71.30	74.21	twin-bits	attention_gated256=20 attention_gated_merge256=20 copy_host=1 
+gatedtime	16/4	1920	B.asm	71.46	71.29	72.61	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	16/4	1920	C.compiled	71.60	71.26	71.73	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	16/4	1920	D.twin	71.57	71.21	71.72	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	16/4	1920	A2.main	71.56	71.26	71.68	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	16/4	1920	F.launch	71.60	71.15	71.69	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	16/4	1920	E.notail	71.70	71.33	71.74	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	16/4	3520	A.main	48.43	47.97	49.72	other-bits	attention_gated_shared256_main=20 
+gatedtime	16/4	3520	B.asm	52.14	52.04	53.11	twin-bits	attention_gated_shared256_gfx906=20 
+gatedtime	16/4	3520	C.compiled	79.23	78.77	80.09	twin-bits	attention_gated_shared256=20 
+gatedtime	16/4	3520	D.twin	108.00	107.88	108.74	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	16/4	3520	A2.main	48.30	48.00	48.68	other-bits	attention_gated_shared256_main=20 
+gatedtime	16/4	3520	F.launch	2.98	2.94	4.52	other-bits	attention_gated_shared256_gfx906_p4=20 
+gatedtime	16/4	3520	E.notail	40.53	40.10	41.28	other-bits	attention_gated_shared256_gfx906_p8=20 
+gatedtime	16/4	3840	A.main	50.89	50.69	50.93	other-bits	attention_gated_shared256_main=20 
+gatedtime	16/4	3840	B.asm	53.82	53.73	54.22	twin-bits	attention_gated_shared256_gfx906=20 
+gatedtime	16/4	3840	C.compiled	84.93	84.60	85.10	twin-bits	attention_gated_shared256=20 
+gatedtime	16/4	3840	D.twin	117.01	116.67	117.09	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	16/4	3840	A2.main	50.84	50.72	50.92	other-bits	attention_gated_shared256_main=20 
+gatedtime	16/4	3840	F.launch	2.98	2.89	3.33	other-bits	attention_gated_shared256_gfx906_p4=20 
+gatedtime	16/4	3840	E.notail	41.35	41.27	41.71	other-bits	attention_gated_shared256_gfx906_p8=20 
+gatedtime	16/4	7040	A.main	67.53	67.41	67.64	other-bits	attention_gated_shared256_main=20 
+gatedtime	16/4	7040	B.asm	72.45	72.35	72.59	twin-bits	attention_gated_shared256_gfx906=20 
+gatedtime	16/4	7040	C.compiled	96.32	96.19	97.10	twin-bits	attention_gated_shared256=20 
+gatedtime	16/4	7040	D.twin	184.17	184.06	184.64	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	16/4	7040	A2.main	67.45	67.42	67.81	other-bits	attention_gated_shared256_main=20 
+gatedtime	16/4	7040	F.launch	3.09	2.98	3.30	other-bits	attention_gated_shared256_gfx906_p4=20 
+gatedtime	16/4	7040	E.notail	60.82	60.46	60.86	other-bits	attention_gated_shared256_gfx906_p8=20 
+gatedtime	16/4	7680	A.main	70.15	70.03	70.47	other-bits	attention_gated_shared256_main=20 
+gatedtime	16/4	7680	B.asm	76.69	76.60	76.73	twin-bits	attention_gated_shared256_gfx906=20 
+gatedtime	16/4	7680	C.compiled	102.84	102.14	103.17	twin-bits	attention_gated_shared256=20 
+gatedtime	16/4	7680	D.twin	200.95	200.85	201.27	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	16/4	7680	A2.main	70.15	70.00	70.65	other-bits	attention_gated_shared256_main=20 
+gatedtime	16/4	7680	F.launch	3.11	2.92	3.18	other-bits	attention_gated_shared256_gfx906_p4=20 
+gatedtime	16/4	7680	E.notail	64.16	63.93	64.25	other-bits	attention_gated_shared256_gfx906_p8=20 
+gatedtime	16/4	12288	A.main	94.24	93.86	94.58	other-bits	attention_gated_shared256_main=20 
+gatedtime	16/4	12288	B.asm	102.43	102.02	102.53	twin-bits	attention_gated_shared256_gfx906=20 
+gatedtime	16/4	12288	C.compiled	119.72	119.55	120.03	twin-bits	attention_gated_shared256=20 
+gatedtime	16/4	12288	D.twin	328.71	328.29	328.93	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	16/4	12288	A2.main	94.24	94.10	94.58	other-bits	attention_gated_shared256_main=20 
+gatedtime	16/4	12288	F.launch	3.15	2.94	3.39	other-bits	attention_gated_shared256_gfx906_p4=20 
+gatedtime	16/4	12288	E.notail	92.06	91.71	92.18	other-bits	attention_gated_shared256_gfx906_p8=20 
+gatedtime	16/4	14080	A.main	98.37	97.93	98.71	other-bits	attention_gated_shared256_main=20 
+gatedtime	16/4	14080	B.asm	115.85	115.81	116.16	twin-bits	attention_gated_shared256_gfx906=20 
+gatedtime	16/4	14080	C.compiled	132.97	132.50	133.30	twin-bits	attention_gated_shared256=20 
+gatedtime	16/4	14080	D.twin	360.43	359.99	361.32	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	16/4	14080	A2.main	98.33	98.27	98.52	other-bits	attention_gated_shared256_main=20 
+gatedtime	16/4	14080	F.launch	3.07	2.96	3.21	other-bits	attention_gated_shared256_gfx906_p4=20 
+gatedtime	16/4	14080	E.notail	103.82	103.72	103.95	other-bits	attention_gated_shared256_gfx906_p8=20 
+gatedtime	16/4	14336	A.main	101.19	100.79	101.27	other-bits	attention_gated_shared256_main=20 
+gatedtime	16/4	14336	B.asm	116.68	116.54	116.71	twin-bits	attention_gated_shared256_gfx906=20 
+gatedtime	16/4	14336	C.compiled	133.84	133.75	134.24	twin-bits	attention_gated_shared256=20 
+gatedtime	16/4	14336	D.twin	366.25	365.35	366.74	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	16/4	14336	A2.main	101.11	100.82	101.27	other-bits	attention_gated_shared256_main=20 
+gatedtime	16/4	14336	F.launch	3.09	3.04	3.65	other-bits	attention_gated_shared256_gfx906_p4=20 
+gatedtime	16/4	14336	E.notail	104.57	104.49	104.75	other-bits	attention_gated_shared256_gfx906_p8=20 
+gatedtime	16/4	14848	A.main	105.87	105.77	106.28	other-bits	attention_gated_shared256_main=20 
+gatedtime	16/4	14848	B.asm	120.58	120.41	120.83	twin-bits	attention_gated_shared256_gfx906=20 
+gatedtime	16/4	14848	C.compiled	137.09	136.70	137.46	twin-bits	attention_gated_shared256=20 
+gatedtime	16/4	14848	D.twin	415.33	414.56	416.19	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	16/4	14848	A2.main	105.85	105.75	106.29	other-bits	attention_gated_shared256_main=20 
+gatedtime	16/4	14848	F.launch	3.08	2.96	3.55	other-bits	attention_gated_shared256_gfx906_p4=20 
+gatedtime	16/4	14848	E.notail	107.96	107.89	108.06	other-bits	attention_gated_shared256_gfx906_p8=20 
+gatedtime	16/4	15360	A.main	109.15	109.06	109.22	other-bits	attention_gated_shared256_main=20 
+gatedtime	16/4	15360	B.asm	124.15	123.89	124.25	twin-bits	attention_gated_shared256_gfx906=20 
+gatedtime	16/4	15360	C.compiled	142.83	142.44	142.98	twin-bits	attention_gated_shared256=20 
+gatedtime	16/4	15360	D.twin	429.58	429.23	430.01	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	16/4	15360	A2.main	109.15	108.82	109.22	other-bits	attention_gated_shared256_main=20 
+gatedtime	16/4	15360	F.launch	3.09	3.05	3.33	other-bits	attention_gated_shared256_gfx906_p4=20 
+gatedtime	16/4	15360	E.notail	111.27	111.15	111.60	other-bits	attention_gated_shared256_gfx906_p8=20 
+gatedtime	16/4	15616	A.main	114.60	113.75	114.97	other-bits	attention_gated_shared256_main=20 
+gatedtime	16/4	15616	B.asm	127.09	127.02	127.43	twin-bits	attention_gated_shared256_gfx906=20 
+gatedtime	16/4	15616	C.compiled	146.27	145.86	146.71	twin-bits	attention_gated_shared256=20 
+gatedtime	16/4	15616	D.twin	449.58	449.16	450.53	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	16/4	15616	A2.main	114.80	114.40	115.05	other-bits	attention_gated_shared256_main=20 
+gatedtime	16/4	15616	F.launch	3.13	3.08	3.87	other-bits	attention_gated_shared256_gfx906_p4=20 
+gatedtime	16/4	15616	E.notail	113.72	113.29	114.80	other-bits	attention_gated_shared256_gfx906_p8=20 
+gatedtime	16/4	16384	A.main	119.56	119.17	120.00	other-bits	attention_gated_shared256_main=20 
+gatedtime	16/4	16384	B.asm	132.35	132.11	132.55	twin-bits	attention_gated_shared256_gfx906=20 
+gatedtime	16/4	16384	C.compiled	150.39	150.26	150.42	twin-bits	attention_gated_shared256=20 
+gatedtime	16/4	16384	D.twin	469.14	468.31	469.68	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	16/4	16384	A2.main	119.16	118.80	119.67	other-bits	attention_gated_shared256_main=20 
+gatedtime	16/4	16384	F.launch	3.19	3.06	3.38	other-bits	attention_gated_shared256_gfx906_p4=20 
+gatedtime	16/4	16384	E.notail	118.37	118.15	118.60	other-bits	attention_gated_shared256_gfx906_p8=20 
+gatedtime	16/4	28160	A.main	181.27	180.85	182.12	other-bits	attention_gated_shared256_main=20 
+gatedtime	16/4	28160	B.asm	194.21	194.13	194.60	twin-bits	attention_gated_shared256_gfx906=20 
+gatedtime	16/4	28160	C.compiled	206.29	206.00	206.62	twin-bits	attention_gated_shared256=20 
+gatedtime	16/4	28160	D.twin	786.65	785.75	787.54	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	16/4	28160	A2.main	181.28	180.42	182.45	other-bits	attention_gated_shared256_main=20 
+gatedtime	16/4	28160	F.launch	3.30	3.02	3.31	other-bits	attention_gated_shared256_gfx906_p4=20 
+gatedtime	16/4	28160	E.notail	182.11	181.72	182.48	other-bits	attention_gated_shared256_gfx906_p8=20 
+gatedtime	16/4	30720	A.main	188.71	188.30	188.90	other-bits	attention_gated_shared256_main=20 
+gatedtime	16/4	30720	B.asm	209.58	209.41	209.98	twin-bits	attention_gated_shared256_gfx906=20 
+gatedtime	16/4	30720	C.compiled	225.02	224.57	225.29	twin-bits	attention_gated_shared256=20 
+gatedtime	16/4	30720	D.twin	884.56	883.73	884.61	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	16/4	30720	A2.main	188.32	187.86	188.75	other-bits	attention_gated_shared256_main=20 
+gatedtime	16/4	30720	F.launch	3.30	3.23	3.39	other-bits	attention_gated_shared256_gfx906_p4=20 
+gatedtime	16/4	30720	E.notail	196.82	196.57	197.07	other-bits	attention_gated_shared256_gfx906_p8=20 
+gatedtime	16/4	32768	A.main	196.17	195.77	196.27	other-bits	attention_gated_shared256_main=20 
+gatedtime	16/4	32768	B.asm	224.16	224.08	225.00	twin-bits	attention_gated_shared256_gfx906=20 
+gatedtime	16/4	32768	C.compiled	237.88	237.82	238.01	twin-bits	attention_gated_shared256=20 
+gatedtime	16/4	32768	D.twin	957.35	957.05	957.87	twin-bits	attention_gated256=20 attention_gated_merge256=20 
+gatedtime	16/4	32768	A2.main	195.84	195.42	196.28	other-bits	attention_gated_shared256_main=20 
+gatedtime	16/4	32768	F.launch	3.28	3.16	3.35	other-bits	attention_gated_shared256_gfx906_p4=20 
+gatedtime	16/4	32768	E.notail	210.84	210.00	211.18	other-bits	attention_gated_shared256_gfx906_p8=20 

@@ -6589,3 +6589,82 @@ Registers are the driver's own count on the R9700 and RADV's at wave32 on gfx120
 - **In a prompt** (MEASURED, one MI50, Vulkan, Qwen3-0.6B MXFP4 at f16, `bench --profile` over 2782 synthetic ids, 6 rounds): 18.7 ms with a thread a word, 23.7 with the second read and 11.2 with the kept form, of about 500 ms.
   The time of the copy alone predicted about 15 ms, so a kernel timed by itself understated its gain in the pass.
   A real prompt of 2716 tokens reads at 5245 -> 5323 tok/s, one of about 15,800 at 2504 -> 2519.
+
+## A gated shared row in the split's order on one MI50 (2026-12-28, null result, issue 3395, PR 3411)
+
+`llmx_attention_gated_shared256` reads each 64-key tile once for all query heads of a kv head and sums in an order of its own, at most 4e-6 from `llmx_attention_gated256` and its merge.
+PR 3411 wrote the same row in the split's order of sums, meant to give the split's bits, for 64-lane waves: a gfx906 assembly kernel, `llmx_attention_gated_shared256_gfx906`, and a compiled kernel of the same design.
+It did not land: on one MI50 the assembly is slower than main's kernel in 98 of 112 cells, and no rule on what is constant for a model picks the 11 cells it wins; a second run with removal arms gives the causes below.
+
+MEASURED, us a launch on one MI50 (gfx906, ROCm), main 4b4cbaaf5 against PR head 898e2a61a in one program (the PR's bench, which adds main's kernel as an arm of the backend test), f16 K and V, head width 256, one decode row.
+Medians of 9 rounds of 200 launches after 20 untimed ones, arms in turn with the order turned round every second round; main's kernel twice and the assembly at three code offsets (0, 4 and 8 KB) agree within 4.6 us in every cell.
+Each arm's launch counter names its own kernel.
+This record claims no equal bits: the bench never cleared an arm's output before the arm ran, so an arm that writes nothing or only a part shows the bytes of an arm before it, and the `twin-bits` in `mb-1.tsv` and `arms-1.tsv` are no proof.
+The times do not depend on that comparison, and the null result rests on them alone.
+Each cell is main / assembly; the lines are in `docs/benchmarks/gated-shared-exact-20261228/mb-1.tsv`.
+
+| History | Splits x keys | 8/1 | 4/2 | 6/2 | 8/2 | 12/2 | 16/2 | 12/3 | 16/4 | assembly slower in |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 2049 | 33 x 64 | 20.6 / 21.8 | 22.3 / 22.2 | 23.1 / 22.6 | 23.5 / 23.8 | 27.2 / 28.9 | 28.0 / 28.9 | 27.6 / 27.6 | 36.4 / 37.0 | 6 of 8 |
+| 3072 | 48 x 64 | 25.2 / 28.0 | 28.8 / 31.0 | 28.4 / 32.2 | 29.1 / 31.0 | 32.2 / 34.6 | 32.2 / 36.3 | 41.4 / 42.6 | 46.4 / 48.7 | 8 of 8 |
+| 4096 | 64 x 64 | 34.4 / 33.4 | 35.9 / 42.4 | 37.6 / 43.9 | 38.2 / 44.6 | 42.5 / 46.3 | 43.0 / 44.6 | 45.1 / 60.0 | 51.4 / 54.7 | 7 of 8 |
+| 6144 | 48 x 128 | 36.5 / 38.9 | 40.4 / 39.8 | 41.3 / 43.0 | 42.0 / 43.4 | 50.0 / 49.7 | 50.1 / 49.0 | 51.3 / 59.6 | 60.9 / 66.9 | 5 of 8 |
+| 8192 | 64 x 128 | 43.0 / 41.0 | 45.0 / 57.8 | 46.4 / 61.3 | 47.2 / 63.1 | 52.1 / 63.3 | 54.4 / 60.9 | 62.1 / 73.7 | 72.9 / 79.6 | 7 of 8 |
+| 8193 | 33 x 256 | 42.2 / 39.6 | 43.5 / 47.9 | 44.9 / 48.8 | 46.1 / 48.0 | 51.3 / 54.7 | 53.8 / 55.4 | 62.2 / 53.4 | 72.2 / 79.6 | 6 of 8 |
+| 12288 | 48 x 256 | 50.7 / 53.8 | 54.5 / 58.2 | 55.5 / 60.5 | 56.1 / 60.5 | 63.4 / 71.3 | 66.3 / 70.7 | 78.8 / 83.4 | 94.6 / 102.5 | 8 of 8 |
+| 14336 | 56 x 256 | 51.7 / 58.8 | 60.5 / 68.3 | 60.9 / 71.6 | 60.9 / 71.7 | 73.7 / 76.1 | 76.3 / 76.6 | 86.5 / 93.7 | 100.8 / 117.6 | 8 of 8 |
+| 15616 | 61 x 256 | 57.9 / 59.2 | 63.4 / 78.3 | 64.2 / 80.8 | 64.6 / 82.8 | 74.6 / 81.7 | 79.6 / 80.8 | 93.7 / 103.7 | 115.0 / 129.6 | 8 of 8 |
+| 16384 | 64 x 256 | 58.0 / 57.1 | 64.4 / 79.7 | 65.2 / 81.3 | 65.5 / 85.3 | 75.4 / 82.9 | 80.9 / 83.8 | 97.1 / 105.4 | 119.6 / 133.3 | 7 of 8 |
+| 24576 | 48 x 512 | 72.9 / 80.0 | 84.2 / 96.7 | 85.2 / 99.2 | 85.9 / 100.0 | 101.5 / 110.9 | 107.3 / 116.2 | 135.0 / 139.2 | 160.3 / 172.4 | 8 of 8 |
+| 28672 | 56 x 512 | 80.5 / 83.8 | 94.6 / 107.9 | 95.6 / 111.6 | 96.4 / 110.4 | 113.7 / 120.8 | 120.9 / 124.2 | 153.1 / 161.7 | 179.8 / 196.3 | 8 of 8 |
+| 32768 | 64 x 512 | 88.3 / 85.5 | 108.9 / 128.4 | 110.0 / 132.5 | 110.0 / 135.4 | 134.6 / 134.2 | 141.1 / 135.8 | 171.3 / 181.6 | 197.1 / 224.6 | 5 of 8 |
+| 49152 | 48 x 1024 | 120.9 / 123.1 | 150.6 / 169.7 | 151.2 / 174.2 | 151.0 / 176.9 | 184.0 / 198.4 | 195.6 / 203.7 | 244.3 / 246.7 | 282.4 / 310.9 | 8 of 8 |
+
+- The assembly beats the compiled kernel of its own design in 112 of 112 cells, by 4 to 41%, and the split with its merge by 1.2 to 6.3 times; the compiled kernel is 8 to 78% slower than main's in every cell.
+- Against main's kernel it wins 11 cells, is level in 3 (medians within 0.4%) and loses 98, by up to 34% (8/2 at 8192: 47.2 against 63.1 us); the table's last column counts every slower median, 99 in all.
+- No head pair wins at every length: 8/1 wins 5 of 14 and loses up to 11%.
+- At 3072 the two-kv-head cells run 48 whole splits on 48 of 60 blocks a kv head, with no split cut and no second turn, and the assembly is slower in 5 of 5, by 6 to 13%.
+- At the lengths of 33 or 48 splits up to 12288 it is slower in 33 of 40 cells, 6.1% at the median, and at those of 64 splits (4096, 8192, 16384, 32768) by 13, 20, 11 and 10% at the median.
+
+READ: both kernels read the same K and V (33.5 MB at 8/2 and 16384) and do the same 512 multiply-adds a key and query head, and main's kernel takes 2.6 us for 1000 keys at 8/2, about 800 GB/s, where the assembly takes 3.2.
+The split's order adds, by its design, a running maximum and a correction for every key of 8 streams in place of one for a 64-key tile, the multiply of 32 sums in every group of 8 keys where a maximum moved, a merge of the streams, and a merge of the splits one after another.
+Its unit of work is a split, where main's kernel deals 64-key tiles to one block a compute unit.
+At 8/2 and 16384 the assembly's schedule gives 60 blocks a kv head one whole split each and cuts only the other 4 splits into quarters, which 16 of those blocks take as a second task.
+A query head then writes 64 + 32 records of 1032 bytes, 792576 bytes over the eight heads, 297216 more than main's 60 records: under 1% of the K and V read, so the records do not explain the 19 us.
+A block's longest turn is 4 tiles and a quarter split of 64 keys from 4 tiles, against 5 tiles in main's kernel.
+
+MEASURED, a second run with removal arms (`docs/benchmarks/gated-shared-exact-20261228/arms-1.tsv`): the same program at bench head 8b49be425 on one MI50, 9 rounds, with the assembly's 4 and 8 KB copies turned into two arms, and forecasts for three candidates written down before the run.
+It has 70 cells of 8/2, 4/2, 16/2, 8/1 and 16/4 at 14 lengths of 48 to 64 splits, among them 60 splits at four split sizes, where every block of the assembly takes one whole split, none is cut or idle, and a block reads the same keys as in main's kernel.
+Main's kernel twice agrees within 3%, and five cells repeated from the first run come within 3%, but for 16/2 at 32768 (main 3.5% faster).
+
+| 8/2, splits x keys | main | assembly | loss | assembly without its tail | tail |
+|---|---|---|---|---|---|
+| 60 x 64 (3840) | 33.0 | 35.1 | +2.1 | 23.7 | 11.4 |
+| 60 x 128 (7680) | 43.5 | 51.8 | +8.2 | 40.4 | 11.4 |
+| 48 x 256 (12288) | 55.9 | 60.5 | +4.6 | 50.4 | 10.1 |
+| 60 x 256 (15360) | 63.2 | 74.6 | +11.4 | 63.0 | 11.7 |
+| 61 x 256 (15616) | 64.9 | 83.3 | +18.4 | 70.9 | 12.4 |
+| 64 x 256 (16384) | 66.3 | 84.8 | +18.6 | 71.3 | 13.5 |
+| 60 x 512 (30720) | 102.4 | 117.5 | +15.1 | 105.0 | 12.5 |
+| 64 x 512 (32768) | 110.4 | 133.7 | +23.3 | 120.0 | 13.7 |
+
+- The launch alone, the assembly ending at its first instruction, takes 2.3 to 3.3 us in every cell: launch setup is not the loss.
+- The deal is not the whole cause: with an equal deal, at 60 splits, the assembly still loses +2.1, +8.2, +11.4 and +15.1 us at 8/2 and +2.5, +7.1, +10.3 and +13.0 at 4/2, where the forecast for the deal was -3 to +1.
+- That loss grows with the keys, by 0.48 us for 1000 keys at 8/2 and 0.39 at 4/2 between 3840 and 30720 (calculated from the medians), and it is absent with 8 query heads a kv head: -0.14 at 16/2 and -0.06 at 8/1; at 16/4 it is 0.67, the largest of the five.
+- So with two kv heads the loss a key does not grow with the query heads, it is about the same at 2 and 4 a kv head and gone at 8, which the order of the sums cannot give, since its corrections, maxima and stream merges double from 4/2 to 8/2.
+  It lies in the assembly's tile round, which reads K and V at about 650 GB/s where main's kernel reads at about 790 with up to 4 query heads a kv head; which instruction of the round holds it is not measured.
+- Above 60 splits a second task adds a step with two kv heads: from 60 to 61 splits of 256 keys the loss goes from +11.4 to +18.4 us at 8/2 and from +10.3 to +16.5 at 4/2, while main's kernel takes 1.7 us more; at 16/4 the loss falls there, from 15.0 to 12.5 us.
+- The assembly's tail, the last block merging every split's record one after another and gating the output, takes 8.3 to 17.0 us a launch in all 70 cells, 5.9% of the launch at the least, against a 3% band of the code offsets; at 8/2 it goes from 10.1 us at 48 splits to 13.5 at 64 and does not move with the split size.
+  The forecast was 2 to 4 us, so the tail is three to four times what its instructions were guessed to cost; without it the assembly is faster than main's whole kernel in 51 of the 70 cells, where with it it is slower in 66.
+  It is not the surplus over main, though: at 60 splits of 64 keys the whole loss is 2.1 us, so main's kernel pays a tail of its own, which no arm measured.
+
+What stands: the hand form of the split's order is slower than main's compiled kernel in 98 of 112 cells, with three measured parts: a slower tile round with up to 4 query heads a kv head, a second task above 60 splits with two kv heads, and a fixed 2 to 3 us.
+The loss a key is not the order of the sums; the fixed part and the tail are not assigned, since the tail is the merge of the splits one after another, which the split's order asks for, and the arm without the corrections, which would decide it, was not run.
+NOT MEASURED: main's kernel without its merge, and the tail with its records loaded ahead, which keeps the order of the sums; if that tail came down to about 3 us (guessed), the assembly would win with 8 query heads a kv head at every length here and still lose with 2 to 4 above 14336 keys.
+
+The frozen calibration line failed for a reason of its own: it asked main's kernel for 98 us at 12/2 and 16384, the mean of 4032 calls in a traced decode of the 27B on 14 December.
+That trace has a median of 83.2 us, a minimum of 73.3 and 514 calls above 150 us, and the micro bench of the same day gave 74.5 us where this one gives 75.4.
+Calibrate a launch loop against a trace's median or against an older launch loop, not against a traced mean.
+
+The model round never ran.
+In a decode of the 27B on two MI50s at tensor width 2 and 16384 tokens the loss would be about 7.6 us a layer, 0.5 ms a token over 63 layers (calculated).

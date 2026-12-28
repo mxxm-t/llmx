@@ -1,7 +1,9 @@
 import concurrent.futures
+import errno
 import math
 import os
 import re
+import signal
 import subprocess
 import tempfile
 import time
@@ -556,7 +558,6 @@ def check_console(model):
     if os.name == "nt":
         print("cli console: POSIX pseudo-terminal unavailable [skip]")
         return
-    import errno
     import fcntl
     import pty
     import select
@@ -731,6 +732,51 @@ def check_kernel_record(model):
     return live
 
 
+def check_lost_output(model):
+    """A command whose output cannot be written ends with status 1 and one error line, except behind a reader that left, which SIGPIPE answers with no line where it stands and status 1 alone on Windows.
+    Returns the number of command lines and of ways to lose their output."""
+    cpu = ["--device", "cpu", "--tensor-width", "1", "--threads", "1"]
+    commands = [["--version"], ["info", model], ["logits", model, "abc", "--top", "3"] + cpu, ["perplexity", model, "abcabc"] + cpu,
+                ["generate", model, "abc", "--temp", "0", "-n", "2"] + cpu]
+    with open(model, "rb") as f:
+        ways = {"a file opened for reading": dict(stdout=f)}
+        if os.name != "nt":
+            ways["a closed descriptor"] = dict(preexec_fn=lambda: os.close(1))
+        if os.path.exists("/dev/full"):
+            full = open("/dev/full", "wb")
+            ways["a full disk"] = dict(stdout=full)
+        for args in commands:
+            for way, how in ways.items():
+                p = subprocess.run([common.exe_path()] + args, stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=60, **how)
+                lines = [line for line in p.stderr.decode("utf-8", "replace").splitlines() if "error" in line]
+                assert p.returncode == 1 and len(lines) == 1 and lines[0].startswith("error: cannot write the output"), (args, way, p.returncode, p.stderr)
+                assert way != "a full disk" or args[0] != "info" or lines[0].endswith(": " + os.strerror(errno.ENOSPC)), (args, way, p.stderr)
+        if "a full disk" in ways:
+            full.close()
+    for args in commands:
+        for signalled in (True, False) if os.name != "nt" else (False,):
+            read, write = os.pipe()
+            os.close(read)
+            try:
+                p = subprocess.run([common.exe_path()] + args, stdin=subprocess.DEVNULL, stdout=write, stderr=subprocess.PIPE, timeout=60, restore_signals=signalled)
+            finally:
+                os.close(write)
+            told = b"error" in p.stderr
+            assert p.returncode == (-signal.SIGPIPE if signalled else 1) and told == (os.name != "nt" and not signalled), (args, "a reader that left", signalled, p.returncode, p.stderr)
+    if os.path.exists("/proc/self/fd"):
+        # The number of a closed standard output goes to no file the run opens, or its text would land there.
+        with subprocess.Popen([common.exe_path(), "chat", model] + cpu, stdin=subprocess.PIPE, stderr=subprocess.DEVNULL, preexec_fn=lambda: os.close(1)) as p:
+            taken, deadline = None, time.monotonic() + 30
+            while taken != "/dev/null" and time.monotonic() < deadline and p.poll() is None:
+                try:
+                    taken = os.readlink("/proc/%d/fd/1" % p.pid)
+                except FileNotFoundError:
+                    time.sleep(0.01)
+            p.kill()
+        assert taken == "/dev/null", ("a closed standard output's number was left to", taken)
+    return len(commands), len(ways) + 1
+
+
 def check_verbose_frame():
     """`common.generate_text` finds a reply between every line `generate --verbose` can print after it, in the order the CLI prints them, and the lines named here are those its source prints."""
     lines = ["kv: allocated 8 bytes, peak 8 bytes, used 8 bytes, recurrent state 4 bytes f32", "lookup storage: layer 0=host", "lookup reads: kept 9, restarted 0, late 0",
@@ -770,6 +816,7 @@ def run():
         contexts = check_cut_context(directory)
         check_console(model)
         live = check_kernel_record(model)
+        lost = check_lost_output(model)
     check_usage_errors()
     taken, switches, refused, twice = check_help()
     print("cli: the lines generate --verbose prints after a reply told from it, a Vulkan and a ROCm device refused without the backend or without the device, experts on the CPU refused on a model without routed layers "
@@ -777,9 +824,10 @@ def run():
           "generate's KV budget of its prompt and reply (%d and %d bytes for -n 1 and 200), "
           "the part of the context a chat holds without --kv-tokens printed only where it is cut (%d cases%s), "
           "the kernel plan's record in matrix-paths (%d live rows by default, none under --kernels generic), "
+          "output that cannot be written ending %d commands with a failure in %d ways, "
           "usage errors exiting 2 with the command's page, and every help page shown without a model, "
           "with %d lines of the flags it lists taken, %d of them giving a switch twice, %d of the flags it does not list refused and %d repeated settings refused  [ok]"
-          % (devices, "noted" if noted else "not reached", "noted" if vulkan_noted else "not reached", budget[0], budget[1], contexts, ", the cut ones left out on Windows" if os.name == "nt" else "", live, taken, switches, refused, twice))
+          % (devices, "noted" if noted else "not reached", "noted" if vulkan_noted else "not reached", budget[0], budget[1], contexts, ", the cut ones left out on Windows" if os.name == "nt" else "", live, lost[0], lost[1], taken, switches, refused, twice))
     return True
 
 

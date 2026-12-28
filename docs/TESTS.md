@@ -2462,6 +2462,9 @@ Under `--cache-type` with a type other than f32 these components report SKIP, si
   The same line giving a flag with a value again is refused as a usage error, in the same spelling and in each other spelling its page lists, while the same line giving a switch again is taken, since the second changes nothing.
   The devices are made before the model is opened, so `--profile`'s line, which names `vulkan:0`, fails on that device instead where the build or the machine has none.
   Every flag another page lists, and one no page lists, is refused by a command whose page does not list it, as a usage error.
+  Five commands whose output cannot be written, on a standard output opened for reading, a closed one on POSIX and `/dev/full` where it exists, end with status 1 and one line `error: cannot write the output`.
+  Behind a pipe whose reader has left they end by SIGPIPE without a line, with status 1 and that line where the signal is ignored, and with status 1 and no line on Windows.
+  On Linux no file that llmx opens takes the number of a closed standard output.
   It needs no device, so it runs in every job.
 - **Round-trip** (`tests/roundtrip.py`): build a random F32 model and quantize it to Q8_0 and Q4_0 through the CLI, each dequantized and checked against its own bound.
   `dequantize` also gives every F8_E4M3 code's spec value bit for bit, NaN signs included, and F8_E4M3 weights under an F32 scale a tensor and one an expert as code times scale, and refuses an F8_E4M3 `.weight` without its `.scale`.

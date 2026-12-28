@@ -55,20 +55,36 @@ void take_profile(infer::PlacementRequest& req) {
     req.expert_seen.assign(4, {1.0, 0.8, 0.6, 0.4});
 }
 
-// A lookup table's source over `bytes` written to a file of its own, which main removes once every source and its reader are gone.
+// A reader of `path` that removes the file as it goes, so a failed check leaves none and a stopped run only those it was reading.
+// Windows removes no file that a second reader has open, so each reader of a file is made here and the last one to go removes it.
+std::shared_ptr<const format::FileReader> owning_reader(const std::filesystem::path& path, bool direct = false) {
+    return {new format::FileReader(path.u8string(), direct), [path](const format::FileReader* reader) {
+        delete reader;
+        std::error_code ignored;
+        std::filesystem::remove(path, ignored);
+    }};
+}
+
+// A lookup table's source over `bytes` written to a file of its own, told in `at`, which goes with the source's reader; main checks that none is left.
 std::vector<std::filesystem::path> table_files;
 std::mutex table_files_lock;
-std::shared_ptr<const infer::WeightRows> table_source(uint32_t type, size_t columns, size_t rows, const uint8_t* bytes, size_t size) {
+std::shared_ptr<const infer::WeightRows> table_source(uint32_t type, size_t columns, size_t rows, const uint8_t* bytes, size_t size, std::filesystem::path* at = nullptr) {
     std::unique_lock<std::mutex> lock(table_files_lock);
     const auto path = std::filesystem::temp_directory_path() /
         ("llmx-placement-table-" + std::to_string(std::random_device{}()) + "-" + std::to_string(table_files.size()) + ".bin");
     {
         std::ofstream out(path, std::ios::binary | std::ios::trunc);
         out.write(reinterpret_cast<const char*>(bytes), std::streamsize(size));
-        if (!out) throw std::runtime_error("cannot write " + path.string());
+        out.close();
+        if (!out) {
+            std::error_code left;
+            std::filesystem::remove(path, left);
+            throw std::runtime_error("cannot write " + path.string());
+        }
     }
     table_files.push_back(path);
-    return std::make_shared<const infer::WeightRows>(type, columns, rows, std::vector<infer::WeightRows::Part>{{std::make_shared<const format::FileReader>(path.u8string()), 0, size}});
+    if (at) *at = path;
+    return std::make_shared<const infer::WeightRows>(type, columns, rows, std::vector<infer::WeightRows::Part>{{owning_reader(path), 0, size}});
 }
 
 struct CountingCpu : backend::CpuBackend {
@@ -629,7 +645,8 @@ void external_lookup_fits() {
 
     const infer::ModelOptions options;
     const infer::Footprint mapped = infer::footprint(weights, plan, options);
-    weights.tensors[tensor].row_source = table_source(type, columns, rows_in_table, table.data(), table.size());
+    std::filesystem::path table_path;
+    weights.tensors[tensor].row_source = table_source(type, columns, rows_in_table, table.data(), table.size(), &table_path);
     const infer::Footprint external = infer::footprint(weights, plan, options);
     size_t mapped_layer_bytes = 0, external_layer_bytes = 0;
     for (const auto& matrix : mapped.layers[0]) mapped_layer_bytes += matrix.bytes;
@@ -644,7 +661,7 @@ void external_lookup_fits() {
 
     // Two direct tables on one set of threads: each counts its own windows and one of them the shared threads'.
     try {
-        const auto direct = std::make_shared<const format::FileReader>(table_files.back().u8string(), true);
+        const auto direct = owning_reader(table_path, true);
         infer::Role second = role;
         second.id = static_cast<uint16_t>(plan.role_ids++);
         plan.layers[1].roles.push_back(second);
@@ -6561,8 +6578,11 @@ void tier_beside_growing_store(size_t budget, size_t host = size_t(8) << 30) {
     }
     const std::filesystem::path path = std::filesystem::temp_directory_path() / ("llmx-tier-store-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".bin");
     std::ofstream(path, std::ios::binary | std::ios::trunc).write(reinterpret_cast<const char*>(bytes.data()), std::streamsize(bytes.size()));
-    table_files.push_back(path);
-    const auto file = std::make_shared<const format::FileReader>(path.u8string());
+    {
+        std::lock_guard<std::mutex> lock(table_files_lock);
+        table_files.push_back(path);
+    }
+    const auto file = owning_reader(path);
     // The store takes about three experts' bytes once it holds every row.
     const size_t page = core::page_size(), columns = 64, table_rows = host < (size_t(8) << 30) ? size_t(1) << 14 : 3 * ((expert + page - 1) / page * page) / (columns * sizeof(float));
     std::vector<float> table(columns * table_rows, 1.0f);
@@ -7508,8 +7528,8 @@ int main() {
         values_apart_priced_as_allocated();
         disturbed_units_price_held_rows();
         for (auto& settling : waiting) settling.get();
+        for (const auto& path : table_files) require(!std::filesystem::exists(path), "a file of the test's own outlived its reader");
         std::cout << "placement: " << checked << " checks across two, three and four CPU backends\n";
-        for (const auto& path : table_files) std::filesystem::remove(path);
         return 0;
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';

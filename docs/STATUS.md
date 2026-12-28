@@ -267,6 +267,12 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
 
+### `placement` removes its files as it reads (2026-12-28, branch test/placement-files, issue 2734)
+- **Goal:** a `placement` run that fails or is stopped leaves no lookup tables behind in the temp folder; 33 GB of them were found on one machine.
+- **Done:** each file goes with its last reader (`owning_reader`), and the test ends by checking that none is left. Tests only.
+- **Left:** the landing gates.
+- **Gotchas:** a run ended from outside leaves the files it was reading at that moment.
+
 ### MXFP4 rows of zeros on Vulkan (issue 3036, branch perf/mxfp4-zero-blocks, on PR 3034)
 
 - **Goal:** an f16 or int8 reply of an MXFP4 mixture runs its experts at the kernel's own speed.

@@ -363,6 +363,14 @@ void plan_refusals() {
         if (!infer::role_fits(role, views[index.at(role.name)].shape, quant::GGML_TYPE_F32)) unfit.insert(role.name);
     require(unfit == std::set<std::string>{"blk.3.attn_k.weight", "blk.3.attn_v.weight", "blk.3.ssm_beta.weight", "blk.3.ssm_conv1d.weight"},
             "a two-step layer's unfit roles are " + std::to_string(unfit.size()) + ", not attn_k, attn_v, ssm_beta and the conv");
+    // A stack of one expert may come without its third axis, which the reader drops when it is one.
+    infer::Role lone = {};
+    lone.kind = infer::RoleKind::experts;
+    lone.in = 4, lone.out = 3, lone.experts = 1;
+    const auto fits = [&](const std::vector<uint64_t>& shape) { return infer::role_fits(lone, shape, quant::GGML_TYPE_F32); };
+    require(fits({4, 3}) && fits({4, 3, 1}) && !fits({4, 3, 2}) && !fits({4, 2}) && !fits({4}), "a stack of one expert is not [in, out] with a third axis of one or none");
+    lone.experts = 2;
+    require(fits({4, 3, 2}) && !fits({4, 3}) && !fits({4, 6}), "a stack of two experts fits without its third axis");
     // A layer with no feed-forward part refuses a tensor of one; layer 1 is a lone GDP mixer.
     for (const char* stray : {"ffn_norm.weight", "ffn_up.weight", "ffn_gate_inp.weight"}) {
         Shapes extra = fixture_tensors(true);

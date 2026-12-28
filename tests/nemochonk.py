@@ -524,6 +524,19 @@ def _delta_launch(golden, directory):
     print("%s: one launch by default, no plan row under --kernels generic, and the same logits at %d positions, whole and token by token" % (name, len(golden["sequence"])))
 
 
+def _four_axes(golden, directory):
+    """The nano fixture written with all four axes of every tensor, the unused ones 1, as a file on the Hub has them: the logits of the file that leaves them out."""
+    name, config = "nemochonk four axes", golden["config"]
+    meta, tensors = fixture_nemochonk.map_nemochonk(config, fixture_nemochonk.make_state(config, golden["seed"]), seed=golden["seed"])
+    rows = []
+    for label, axes in (("own", 0), ("four", 4)):
+        path = os.path.join(directory, "tiny-nemochonk-axes-%s.gguf" % label)
+        write_gguf(path, meta, [(tensor, shape + [1] * (axes - len(shape)), kind, data) for tensor, shape, kind, data in tensors])
+        rows.append(common.sequence_rows(name, path, directory, golden["sequence"], config["vocab_size"], [], F32))
+    assert rows[0] == rows[1], "%s: the logits depend on the trailing axes of one" % name
+    print("%s: %d rows with the bits of the file without its trailing axes" % (name, len(rows[0])))
+
+
 def run(require=False):
     if (common.tensor_width() > 2 and common.tensor_width_skip("nemochonk")) or common.f32_cache_skip("nemochonk"):
         return common.SKIPPED
@@ -548,5 +561,6 @@ def run(require=False):
             _fixture(variant, document["fixtures"][variant], document["margin_floor"], directory, require)
         _overrun_lengths(document["fixtures"]["nano"], directory)
         _short_pool(document["fixtures"]["nano"], directory)
+        _four_axes(document["fixtures"]["nano"], directory)
         _images(directory, require)
     return True

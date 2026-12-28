@@ -236,6 +236,15 @@ int main(int argc, char** argv) {
         rejected(path, "rank5 complete header", one({1, 1, 1, 1, 1}, 0, 0, 4));
         accepted(path, "rank4", one({1, 1, 1, 1}, 0, 0, 4), {Bytes(4, 23)});
         accepted(path, "scalarF32", one({}, 0, 0, 4), {Bytes(4, 23)});
+        // ggml gives a trailing axis of one no meaning, so a file that writes all four reads as one that writes two or three.
+        struct Axes { std::vector<uint64_t> stored, read; };
+        for (const Axes& a : {Axes{{4, 3, 2, 1}, {4, 3, 2}}, Axes{{4, 3, 1, 1}, {4, 3}}, Axes{{4, 1, 1, 1}, {4, 1}}, Axes{{4, 1, 2, 1}, {4, 1, 2}},
+                              Axes{{4, 1, 1, 2}, {4, 1, 1, 2}}, Axes{{4, 1}, {4, 1}}, Axes{{4}, {4}}}) {
+            size_t bytes_of = 4;
+            for (uint64_t n : a.stored) bytes_of *= size_t(n);
+            const auto read = accepted(path, "trailing axes of one", one(a.stored, 0, 0, bytes_of), {Bytes(bytes_of, 23)});
+            require(read.tensors[0].ne == a.read, "a tensor of " + std::to_string(a.stored.size()) + " axes read as " + std::to_string(read.tensors[0].ne.size()) + ", not " + std::to_string(a.read.size()));
+        }
         accepted(path, "zero first extent", one({0, 4}, 0, 0, 0), {Bytes{}});
         accepted(path, "zero later extent", one({4, 0}, 0, 0, 0), {Bytes{}});
         accepted(path, "zero F32 product after huge dimensions", one({maximum, 2, 0}, 0, 0, 0), {Bytes{}});

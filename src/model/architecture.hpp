@@ -75,12 +75,13 @@ struct Role {
     backend::MatrixReader reader = backend::MatrixReader::product;   // what reads a marked matrix, which decides the copies a load keeps
 };
 
-// Whether a tensor of `shape` and `type` fits `role` by its kind: a stack's or a sided table's exact three axes, or `in` first, F32 for a norm or a table, `out` second for the rest, or rows inside `tensor_rows`, and every further axis one.
+// Whether a tensor of `shape` and `type` fits `role`: a stack's (one expert may lack the third) or a sided table's exact axes, `in` first, F32 for a norm or table, `out` second for the rest, or rows in `tensor_rows`; further axes are one.
 // A norm and a matrix or source of one column are vectors, whose second axis may be absent.
 inline bool role_fits(const Role& role, const std::vector<uint64_t>& shape, uint32_t type) {
     if (role.kind == RoleKind::experts) {
         const bool run = !role.tensor_rows || (role.first_row <= role.tensor_rows && role.out <= role.tensor_rows - role.first_row);
-        return run && shape.size() == 3 && shape[0] == role.in && shape[1] == (role.tensor_rows ? role.tensor_rows : role.out) && shape[2] == role.experts;
+        const bool lone = shape.size() == 2 && role.experts == 1;
+        return run && (lone || (shape.size() == 3 && shape[2] == role.experts)) && shape[0] == role.in && shape[1] == (role.tensor_rows ? role.tensor_rows : role.out);
     }
     if (role.kind == RoleKind::table && role.sides)
         return shape.size() == 3 && shape[0] == role.in && shape[2] == role.sides && shape[1] * role.sides == role.out && type == quant::GGML_TYPE_F32;

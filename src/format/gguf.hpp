@@ -478,6 +478,8 @@ inline uint64_t read_header(Reader& reader, GGUFModel& m) {
         reader.require(uint64_t(nd) * 8 + 12);
         t.ne.resize(nd);
         for (uint32_t d = 0; d < nd; d++) reader.read((char*)&t.ne[d], 8);
+        // ggml holds four axes for every tensor, so a trailing one past the second says nothing and some files write it.
+        while (t.ne.size() > 2 && t.ne.back() == 1) t.ne.pop_back();
         reader.read((char*)&t.type, 4);
         reader.read((char*)&t.offset, 8);
         m.tensors.push_back(std::move(t));

@@ -20,6 +20,7 @@ check their own type support; unknown and retired storage IDs are refused.
   wide its rows. The type and the row are checked before the element count,
   so a tensor refused for either is refused for it even when its dimensions
   also overflow.
+  The reader drops trailing axes of one past the second, which ggml gives no meaning and some files on the Hub write for every tensor.
 - `GGUFModel`: metadata KVs, tensor infos, and all tensor data addressed by
   per-tensor `offsets`: an in-memory model's in one `blob`, a file's data
   section in that file, one `Segment {path, file, start, base, size, first}` per

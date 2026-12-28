@@ -70,7 +70,7 @@ never sees devices, placements, stages or caches beyond what a call hands it.
   - A `RoleKind` says how a role's tensor is checked and whether the fit
     counts it as a product: `norm` is F32 `[in]`, `matrix` is `[in, out]`
     read by a product, of one column also stored as a vector `[in]`, `gather` is checked as a matrix and gathered by the
-    embedding, `experts` is exactly `[in, out, experts]`, and `table` is
+    embedding, `experts` is exactly `[in, out, experts]`, the third axis absent for one expert, and `table` is
     an F32 `[in, out]` an op reads whole, such as a convolution's taps, or
     one a role with `sides` set holds as exactly `[in, out / sides, sides]`,
     as a DFlash2 base's `[width, taps, 2]` does,

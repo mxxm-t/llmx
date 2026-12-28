@@ -299,6 +299,8 @@ inline Footprint footprint(const ModelWeights& weights, const ModelPlan& plan, c
     fp.widths.heads = (fp.widths.heads + width - 1) / width;
     fp.widths.context = kv_tokens(plan, options);
     fp.widths.vocab = width > 1 ? fp.output.rows : plan.vocab;
+    // A chain drafts the sequences that hold marks, one without a server, as the drafter's other room above counts them.
+    if (fp.widths.dot_ids) fp.widths.dot_groups = std::max<size_t>(1, options.mark_slots);
     fp.host_scratch_per_row = backend::size_mul(backend::size_mul(plan.index_width, sizeof(uint32_t)), width);
     ModelPlan covered = plan;
     cover_positions(covered, positions);

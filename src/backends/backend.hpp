@@ -1210,6 +1210,7 @@ struct PassWidths {
     bool float_head = false;            // on the head's device, the head's matrix is F32, F16 or BF16, a product of vocab outputs over logit_rows
     size_t streams = 0, mix_width = 0;  // a hyper-connection mix's streams and row, 0 without one
     size_t logit_rows = 0, vocab = 0;   // on the head's device, the logits rows a pass keeps in host memory and their width (a member's share)
+    size_t dot_ids = 0, dot_width = 0, dot_groups = 0;  // on the head's device, the candidates a drafted sequence's matmul_at_ids scores, their head row's width and the sequences a chain drafts, 0 without such a drafter
     size_t topk_picks = 0, topk_items = 0, topk_compression = 0;   // a topk_rows row's picks and its most scores, or the context's positions over topk_compression where that is set
 };
 

@@ -1798,11 +1798,11 @@ private:
         return {base, d, d + total};
     }
     // The scratch buffers in one order, and what passes of widths `w` grow each to.
-    static constexpr size_t kScratchBuffers = 19;
+    static constexpr size_t kScratchBuffers = 20;
     using ScratchSizes = std::array<size_t, kScratchBuffers>;
     BufferPtr* scratch_buffer(size_t i) {
         BufferPtr* const held[kScratchBuffers] = {&parts_, &sparse_, &moe_out_, &step_counter_, &step_twin_, &moe_tab_, &delta_counter_, &staged_,
-                                                  &partials_, &scores_, &argmax_parts_, &select_state_, &hc_scratch_, &twin_[0], &twin_[1], &expert_ids_, &topk_work_, &parts_aside_, &ids_aside_};
+                                                  &partials_, &scores_, &argmax_parts_, &select_state_, &hc_scratch_, &twin_[0], &twin_[1], &expert_ids_, &topk_work_, &parts_aside_, &ids_aside_, &dot_rows_};
         return held[i];
     }
     // The candidates a mode-0 selection of `rows` rows keeps between its chunks and their merge (topk_select), 0 where it runs a block a row.
@@ -1865,6 +1865,8 @@ private:
         if (w.streams) z[12] = hc_layout(std::min(R, size_t(gpu_shape::kHcQ8Rows)), w.streams, w.mix_width).need;
         const size_t topk_items = w.topk_compression ? (w.context + w.topk_compression - 1) / w.topk_compression : w.topk_items;
         z[16] = topk_work_bytes(R, topk_items, w.topk_picks);
+        // A drafter's candidates' head rows, of every sequence a chain drafts.
+        if (w.dot_ids) z[19] = gpu_plan::dot_rows_bytes(w.dot_groups, size_mul(size_mul(w.dot_ids, w.dot_width), sizeof(float)));
         // A twin slot holds a product's rows, a prompt's padded to an odd multiple of 4 in each of the map's regions (twin_map), or a routed call's entries, at the 16-bit class's bytes.
         const size_t pad = TwinMap::kRegions * 7;
         z[13] = z[14] = twin_bytes(std::max({size_mul(size_add(R, pad), w.product_in / 32), size_mul(size_add(entries, pad), w.expert_in / 32), size_mul(size_add(draft_rows, pad), w.draft_in / 32)}), false);
@@ -2906,7 +2908,7 @@ private:
     BufferPtr staged_;   // a product bound for host memory, formed here first
     BufferPtr partials_;   // the parts of a split tile call, grown as calls need
     BufferPtr scores_;   // the indexer's scores of 16 rows at most, grown as calls need
-    BufferPtr dot_rows_;   // matmul_at_ids's gathered head rows, grown as calls need
+    BufferPtr dot_rows_;   // matmul_at_ids's gathered head rows, priced (scratch_sizes)
     BufferPtr argmax_parts_;   // argmax_rows' slice maxima and ids, grown as calls need
     BufferPtr select_state_;   // the wide selection's histograms and slice counts, zero between calls
     size_t driver_scratch_ = 0;   // the runtime's private scratch for the kernels that spill, taken at their first launch

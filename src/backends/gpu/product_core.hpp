@@ -258,16 +258,22 @@ inline void GpuBackend<Api>::matmul_at_ids(Slice out, CSlice x, CSlice w, size_t
                    CSlice add, size_t add_stride) {
     if (k > UINT32_MAX || nrows > UINT32_MAX) throw std::runtime_error(Api::prefix + "invalid grouped row dot dimensions");
     if (!op_checks::matmul_at_ids(refusals(), out, x, w, w_stride, width, nrows, ids, groups, k, per, add, add_stride)) return;
-    const size_t picks = groups * k;
-    const size_t need = size_mul(size_mul(picks, width), sizeof(float));
-    if (!dot_rows_ || dot_rows_->size() < need) dot_rows_ = alloc(need, Memory::device);
-    embed_ids(Slice{dot_rows_.get(), 0}, head, width, nrows, ids, picks);
+    if (!groups) return;
+    // The groups whose rows the buffer held takes go at once and the rest take turns in it, each group's sums its own, so the turns give one launch's bits.
+    const size_t group = size_mul(size_mul(k, width), sizeof(float));
+    if (!dot_rows_ || dot_rows_->size() < group) dot_rows_ = alloc(gpu_plan::dot_rows_bytes(groups, group), Memory::device);
+    const size_t turn = std::min(groups, dot_rows_->size() / group);
     unsigned long long wd = width;
     unsigned nr = (unsigned)nrows, kk = (unsigned)k, pp = (unsigned)per;
     unsigned long long ws = w_stride, as = add_stride;
-    const Args args(f32(out), f32(x), f32(w), (const float*)as_gpu<Api>(*dot_rows_).data(), (const unsigned*)f32(ids), wd, nr, kk, pp, ws,
-                    add.buffer ? f32(add) : (const float*)nullptr, as);
-    launch(kMatmulAtIds, kk, (unsigned)groups, args);
+    for (size_t g = 0; g < groups; g += turn) {
+        const size_t n = std::min(turn, groups - g);
+        const CSlice picked{ids.buffer, ids.offset + g * k};
+        embed_ids(Slice{dot_rows_.get(), 0}, head, width, nrows, picked, n * k);
+        const Args args(f32(out) + g * k * k, f32(x) + g * per * width, f32(w) + g * w_stride, (const float*)as_gpu<Api>(*dot_rows_).data(), (const unsigned*)f32(picked), wd, nr, kk, pp, ws,
+                        add.buffer ? f32(add) + g * add_stride : (const float*)nullptr, as);
+        launch(kMatmulAtIds, kk, (unsigned)n, args);
+    }
 }
 
 template <class Api>

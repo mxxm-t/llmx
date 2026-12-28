@@ -316,6 +316,14 @@ constexpr bool sound(const Row (&rows)[N]) {
     return true;
 }
 
+// The head rows a matmul_at_ids launch gathers take at most this, or one group's where that is more; further groups take turns.
+inline constexpr size_t kDotRowsBytes = size_t(16) << 20;
+// The bytes a call of `groups` groups gathers at once, `group` bytes each, which the fit prices and the call takes.
+constexpr size_t dot_rows_bytes(size_t groups, size_t group) {
+    const size_t most = group && kDotRowsBytes / group ? kDotRowsBytes / group : 1;
+    return (groups < most ? groups : most) * group;
+}
+
 // A row as a record names it, its op and its place in the op's table ("hyper_mix:1").
 inline std::string rule_name(size_t op, size_t row) { return std::string(kOpNames[op]) + ":" + std::to_string(row); }
 // The live rows and the calls each row took into a backend's record (backend::KernelPaths), the counts read back to 0.

@@ -5588,6 +5588,8 @@ int main(int argc, char** argv) {
     }
     fake.units = 4;
     // A DSpine or DFlash2 drafter's candidates' head rows (matmul_at_ids) lie in scratch its fit priced, for as many sequences as the load's shape drafts at once; more take turns in it (issue 3715).
+    static_assert(gpu_plan::dot_rows_bytes(100, size_t(1) << 20) == gpu_plan::kDotRowsBytes && gpu_plan::dot_rows_bytes(3, gpu_plan::kDotRowsBytes + 4) == gpu_plan::kDotRowsBytes + 4,
+                  "a launch gathers at most kDotRowsBytes, or one sequence's rows where they are more");
     const gguf::GGUFModel drafting = tiny35::tiny_dspine();
     const infer::ModelWeights drafting_weights = infer::gguf_weights(drafting);
     infer::LoadShape command;

@@ -1746,13 +1746,19 @@ public:
         if (nrows >= UINT32_MAX) throw std::runtime_error("vulkan: invalid grouped row dot dimensions");
         if (!op_checks::matmul_at_ids(kRefusals, out, x, w, w_stride, width, nrows, ids, groups, k, per, add, add_stride)) return;
         if (!dev_->float64) lacks(Op::matmul_at_ids);
-        const size_t picks = groups * k;
-        const size_t need = size_mul(size_mul(picks, width), sizeof(float));
-        if (!dot_rows_ || dot_rows_->size() < need) grow(dot_rows_, need);
-        embed_ids(Slice{dot_rows_.get(), 0}, head, width, nrows, ids, picks);
+        if (!groups) return;
+        // The groups whose rows the buffer held takes go at once and the rest take turns in it, each group's sums its own, so the turns give one dispatch's bits.
+        const size_t group = size_mul(size_mul(k, width), sizeof(float));
+        if (!dot_rows_ || dot_rows_->size() < group) grow(dot_rows_, gpu_plan::dot_rows_bytes(groups, group));
+        const size_t turn = std::min(groups, dot_rows_->size() / group);
         const uint32_t pc[7] = {u32(width), u32(nrows), u32(k), u32(per), u32(w_stride), u32(add_stride), add.buffer ? 1u : 0u};
-        dispatch(K_ROWS_DOT_GROUP, {bind(out), bind(x), bind(w), bind(CSlice{dot_rows_.get(), 0}), bind(ids), add.buffer ? bind(add) : bind(w)}, pc, sizeof(pc), u32(k),
-                 u32(groups));
+        for (size_t g = 0; g < groups; g += turn) {
+            const size_t n = std::min(turn, groups - g);
+            const CSlice picked{ids.buffer, ids.offset + g * k}, wg{w.buffer, w.offset + g * w_stride};
+            embed_ids(Slice{dot_rows_.get(), 0}, head, width, nrows, picked, n * k);
+            dispatch(K_ROWS_DOT_GROUP, {bind(Slice{out.buffer, out.offset + g * k * k}), bind(CSlice{x.buffer, x.offset + g * per * width}), bind(wg), bind(CSlice{dot_rows_.get(), 0}),
+                                        bind(picked), add.buffer ? bind(CSlice{add.buffer, add.offset + g * add_stride}) : bind(wg)}, pc, sizeof(pc), u32(k), u32(n));
+        }
     }
     void tap_weighted_rows(Slice dst, CSlice src, size_t width, const uint32_t* idx, size_t rows, size_t taps, CSlice base, CSlice coeff, size_t coeff_stride, size_t group,
                            bool accumulate) override {
@@ -2713,7 +2719,7 @@ private:
     std::shared_ptr<VulkanBuffer> parts_;     // a split integer-dot tile call's partial sums
     std::shared_ptr<VulkanBuffer> xhalf_;     // the cooperative-matrix tile's f16 copy of its input
     std::shared_ptr<VulkanBuffer> argmax_parts_;   // an argmax's partials, a slice of a row each; likewise
-    std::shared_ptr<VulkanBuffer> dot_rows_;   // matmul_at_ids's gathered head rows, grown as calls need
+    std::shared_ptr<VulkanBuffer> dot_rows_;   // matmul_at_ids's gathered head rows, priced (scratch_sizes)
     std::shared_ptr<VulkanBuffer> moe_out_;   // a routed down projection's slots before they are combined, or a windowed stack's whole rows
     std::shared_ptr<VulkanBuffer> moe_tab_;   // a routed tile call's grouping (shaders/moe_group.comp)
     std::shared_ptr<VulkanBuffer> moe_count_; // the fused routed step's finished workgroups, zero between calls (shaders/moe_step_route.comp)
@@ -2732,7 +2738,7 @@ private:
     std::unique_ptr<ExpertRing> expert_ring_;
     static constexpr int kRingWaitMs = 2000;   // the longest a pull's hold waits for the reader, below the kernel driver's job timeout
     // The scratch buffers in one order, what passes of widths `w` grow each to, and the bytes the device takes for a buffer at the units probe_memory read.
-    static constexpr size_t kScratchBuffers = 16;
+    static constexpr size_t kScratchBuffers = 17;
     using ScratchSizes = std::array<size_t, kScratchBuffers>;
     ScratchSizes scratch_sizes(const PassWidths& w) const;
     std::shared_ptr<VulkanBuffer>* scratch_buffer(size_t i);

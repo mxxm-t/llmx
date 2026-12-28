@@ -305,6 +305,24 @@ inline void ops(Backend& g, Backend& c, const Require& require, Bounds bound) {
     }
 }
 
+// Seven sequences' candidate rows take three launches of `kernel` in the scratch a fit of three priced, so the call made no buffer of its own; `g` has scored none before.
+inline void priced_scores(Backend& g, const Launches& take, const std::string& kernel, const Require& require) {
+    constexpr size_t width = 5120, k = 16, nrows = 300, groups = 7;
+    backend::PassWidths widths;
+    widths.rows = 16, widths.dot_ids = k, widths.dot_width = width, widths.dot_groups = 3;
+    g.reserve_scratch(widths);
+    const std::vector<float> x = row_classes::values(groups * width, 87), w = row_classes::values(width, 88), head = row_classes::values(nrows * width, 89);
+    const std::vector<uint32_t> ids(groups * k, 7);
+    auto xb = g.adopt(x.data(), x.size() * 4), wb = g.adopt(w.data(), w.size() * 4), hb = g.adopt(head.data(), head.size() * 4), ib = g.adopt(ids.data(), ids.size() * 4), ob = g.alloc(groups * k * k * 4);
+    g.sync();
+    (void)take(g);
+    g.matmul_at_ids({ob.get(), 0}, {xb.get(), 0}, {wb.get(), 0}, 0, {quant::GGML_TYPE_F32, {hb.get(), 0}}, width, nrows, {ib.get(), 0}, groups, k, 1, {}, 0);
+    g.sync();
+    const auto ran = take(g);
+    const size_t launches = ran.count(kernel) ? ran.at(kernel) : 0;
+    require(launches == 3, "seven sequences' scores in the scratch priced for three take " + std::to_string(launches) + " launches, not 3");
+}
+
 // DFlash2's ops against the CPU at the 27B's shapes and a narrow one: tap_weighted_rows of two taps, a coefficient per 16 channels, both sides and accumulating, within `taps_ulps`,
 // and matmul_at_ids with a weight row a group and each candidate's own score added, within `dot_ulps`.
 // DFly2's tanh_gate_add, whose tanh both sides take from core/tanh.hpp, within `taps_ulps` apart and in place.

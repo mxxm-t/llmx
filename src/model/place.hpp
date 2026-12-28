@@ -1519,7 +1519,10 @@ inline std::vector<size_t> reserve_scratch(const ModelWeights& weights, const Pl
         if (!used[d] || !b) continue;
         // A held pass's feed-forward calls grow no buffer in flight, where the old one would wait in the graves beside it (held_bytes).
         if (pl.held_rows) b->reserve_scratch(held_widths(planned.architecture, pl.step_rows, pl.join_rows));
-        b->reserve_scratch(pass_widths(fp, rows, request.logit_rows ? request.logit_rows : rows, d >= head && d < head + width, reply_rows(request)));
+        backend::PassWidths w = pass_widths(fp, rows, request.logit_rows ? request.logit_rows : rows, d >= head && d < head + width, reply_rows(request));
+        // A drafter that scores candidates runs whole on the head group's first member (Model::draft_members).
+        if (d != head) w.dot_ids = 0;
+        b->reserve_scratch(w);
         if (d >= size_t(pl.embed_device) && d < size_t(pl.embed_device) + width)
             for (const backend::PassWidths& w : request.encoder.widths) b->reserve_scratch(w);
         arenas[d] = arena_bytes(fp, rows, std::max(reply_rows(request), pl.join_rows), [&b](size_t n) { return b->allocation_bytes(n); });

@@ -2,6 +2,7 @@
 
 Namespace `gpu_plan`, apart from any one vendor's API, so every backend, the CPU's included, chooses its specialized kernels the same way.
 It holds the ops that have rows (`Op`, named in `kOpNames`), what a row gives in place of the op's generic kernel (`Pick`), a call as its rows read it (`Call`), a row (`Row`) and the calls that read a table: `plan` gives the first live row holding a call, `repack` the load's row for a marked matrix, and `sound` asserts that a table fits its rule ids (`kRuleRows`) and that each row's tier and budget agree.
+`dot_rows_bytes` is no rule but the one size both GPU backends price and take for the head rows a `matmul_at_ids` call gathers, at most `kDotRowsBytes` or one group's.
 
 The kernel plan is the one place a backend chooses a faster kernel in place of an op's generic kernel, which every device runs and which stays the reference.
 An op that has such kernels has a table of rows, and a row is one measured box of a call: the weight types, call flags and spans it holds, the kernels and backend properties it needs, and its tier.

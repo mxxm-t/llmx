@@ -391,6 +391,7 @@ struct Drafter {
         if (d.kind != Kind::dflash) {
             p.widths.topk_picks = std::max(p.widths.topk_picks, size_t(d.top_k));
             p.widths.topk_items = std::max(p.widths.topk_items, size_t(p.vocab));
+            p.widths.dot_ids = size_t(d.top_k), p.widths.dot_width = size_t(dflash2 ? S : E);
         }
         // Then the block's: its codes, gates, messages, row norms and last raw rows, and the tail's refined rows, scores and candidates, R * K tail rows in R * block_size rows' room.
         const size_t f = (size_t(d.top_k) + size_t(d.block) - 1) / size_t(d.block), two = std::max<size_t>(2, f), K = size_t(d.top_k);

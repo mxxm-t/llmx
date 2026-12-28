@@ -3247,6 +3247,56 @@ void kv_refused() {
     checked += 4;
 }
 
+// A block drafter's candidate rows are priced for the sequences with a mark, so a KV budget the user gave stays whole and fewer sequences draft at once where the device is short, and a model without a drafter pays nothing.
+// On a tensor group the member that drafts makes them and the others do not.
+void drafted_sequences_fitted() {
+    struct Scoring : SizedDevice {
+        size_t made = 0;   // the most sequences reserve_scratch made candidate rows for
+        size_t memory_kept(size_t) const override { return 0; }
+        size_t scratch_bytes(const backend::PassWidths& w) const override { return w.dot_ids ? w.dot_groups << 23 : 0; }
+        void reserve_scratch(const backend::PassWidths& w) override {
+            if (w.dot_ids) made = std::max(made, w.dot_groups);
+        }
+    };
+    auto file = tiny35::tiny_dspine();
+    // Two K heads of half the width keep every row of the linear attention, and a group of two splits them.
+    tiny35::set(file, "ssm.group_count", 2);
+    tiny35::set(file, "ssm.state_size", tiny35::DK / 2);
+    const infer::ModelWeights weights = infer::gguf_weights(file);
+    infer::PlacementRequest request;
+    request.names = {"a"};
+    request.ubatch = 4;
+    request.decode_rows = 8;
+    request.fit_marks = true;
+    infer::ModelOptions options;
+    options.kv_tokens = 1024;
+    options.state_slots = options.mark_slots = options.mark_rows = 8;
+    const auto fitted = [&](size_t room, bool drafter) {
+        auto device = std::make_shared<Scoring>();
+        device->room = room;
+        device->copying = true;
+        const infer::ModelOptions got = infer::fitted_kv(weights, infer::plan_model(weights, drafter), {device}, request, options);
+        return std::pair<size_t, size_t>{got.kv_tokens, got.mark_slots};
+    };
+    const size_t roomy = size_t(1) << 30, three = size_t(28) << 20;   // three sequences' rows of 8 MiB and half of one, which holds the tiny model
+    const std::pair<size_t, size_t> all{1024, 8}, few{1024, 3};
+    require(fitted(roomy, true) == all, "a device with room did not hold the given KV budget beside every sequence's candidate rows");
+    require(fitted(three, true) == few, "a given KV budget did not stay whole beside the three sequences' candidate rows the device holds");
+    require(fitted(three, false) == all, "a model without a drafter was charged for candidate rows");
+    infer::PlannedModel planned;
+    planned.architecture = infer::plan_model(weights, true);
+    planned.options = options;
+    const auto drafting = std::make_shared<Scoring>(), other = std::make_shared<Scoring>();
+    planned.backends = {drafting, other};
+    planned.placement.mixer_device.assign(planned.architecture.layers.size(), 0);
+    planned.placement.ffn_device = planned.placement.mixer_device;
+    planned.placement.embed_device = planned.placement.output_device = 0;
+    planned.placement.width = request.width = 2;
+    infer::reserve_scratch(weights, planned, request);
+    require(drafting->made == 8 && !other->made, "a tensor group's candidate rows were not made on the member that drafts alone");
+    checked += 4;
+}
+
 // A lookup table never costs a server its KV budget or marks: host memory with room holds it, and without that room it is read from its file where the device holds it only beside fewer marks and checkpoint slots.
 void lookup_storage_keeps_budget() {
     const auto file = tiny35::tiny();
@@ -7398,6 +7448,7 @@ int main() {
         tensor_widths();
         expert_host_default();
         reply_rows_counted();
+        drafted_sequences_fitted();
         join_rows_priced();
         reply_runs_cut();
         expert_schedule();

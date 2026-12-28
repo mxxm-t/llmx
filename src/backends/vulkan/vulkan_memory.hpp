@@ -118,6 +118,8 @@ inline VulkanBackend::ScratchSizes VulkanBackend::scratch_sizes(const PassWidths
     }
     if (prof.prefer_integer_dot) z[5] = kMxCopyBytes;
     if (w.logit_rows && w.vocab > kVulkanArgmaxSlice) z[7] = size_mul(size_mul(w.logit_rows, (w.vocab + kVulkanArgmaxSlice - 1) / kVulkanArgmaxSlice), 3 * sizeof(uint32_t));
+    // A drafter's candidates' head rows, of every sequence a chain drafts.
+    if (w.dot_ids) z[16] = gpu_plan::dot_rows_bytes(w.dot_groups, size_mul(size_mul(w.dot_ids, w.dot_width), sizeof(float)));
     // A twin slot at the 8-bit form's bytes, which follows the 16-bit one, for a product's rows padded by at most seven columns or a routed call's entries.
     const auto twin = [](size_t n) { return x8_base_bytes(n) + (n + (n / 32) * 8) / 4 * 5; };
     const size_t n = std::max({size_mul(size_add(R, 7), w.product_in), size_mul(size_add(entries, 7), w.expert_in), size_mul(size_add(draft_rows, 7), w.draft_in)});
@@ -129,7 +131,7 @@ inline VulkanBackend::ScratchSizes VulkanBackend::scratch_sizes(const PassWidths
 
 inline std::shared_ptr<VulkanBuffer>* VulkanBackend::scratch_buffer(size_t i) {
     std::shared_ptr<VulkanBuffer>* const held[kScratchBuffers] = {&scratch_, &select_state_, &parts_, &moe_out_, &moe_tab_, &mx_copy_, &moe_count_, &argmax_parts_,
-                                                                  &twins_[0].buffer, &twins_[1].buffer, &twins_[2].buffer, &twins_[3].buffer, &expert_ids_, &xhalf_, &parts_aside_, &ids_aside_};
+                                                                  &twins_[0].buffer, &twins_[1].buffer, &twins_[2].buffer, &twins_[3].buffer, &expert_ids_, &xhalf_, &parts_aside_, &ids_aside_, &dot_rows_};
     return held[i];
 }
 

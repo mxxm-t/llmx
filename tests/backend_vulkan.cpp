@@ -910,19 +910,18 @@ size_t check_int8(backend::Backend& vk) {
     return values;
 }
 
-// A DSpine drafter's windowed attention and the four ops of its block against the CPU, on a backend that times its kernels so the window builds are seen to run (dspine_checks.hpp).
+// A DSpine drafter's windowed attention and the four ops of its block against the CPU, the window builds seen to run by the launches of each build (dspine_checks.hpp).
 // The ops in double need the device's shaderFloat64; without it they are refused and their checks are skipped.
 void check_dspine() {
-    const auto owner = backend::make_vulkan_backend(g_device, true);
+    const auto owner = backend::make_vulkan_backend(g_device);
     backend::Backend& vk = *owner;
     backend::CpuBackend cpu;
     // A kernel's dispatches since the last reading, its variants counted under its own name.
     const twin_checks::Launches take = [](backend::Backend& b) {
         std::map<std::string, size_t> ran;
-        for (const auto& [name, ms] : b.kernel_times().kernels) {
-            (void)ms;
+        for (const auto& [name, count] : backend::vulkan_take_launches(b)) {
             const size_t cut = name.find("_window");
-            ++ran[cut == std::string::npos ? name : name.substr(0, cut + 7)];
+            ran[cut == std::string::npos ? name : name.substr(0, cut + 7)] += count;
         }
         return ran;
     };
@@ -934,6 +933,7 @@ void check_dspine() {
         std::cout << "backend-vulkan: the DSpine ops in double skipped: the device has no shaderFloat64\n";
         return;
     }
+    dspine_checks::priced_scores(vk, take, "matmul_at_ids", req);
     dspine_checks::ops(vk, cpu, req, {1, 4, 1});
 }
 

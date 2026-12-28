@@ -244,6 +244,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 ### Fixed
 - Vulkan: a tensor group whose submission fails while the host is out of memory reports it, not ending the process ([Vulkan](docs/VULKAN.md)).
+- With a DSpine or DFlash2 drafter, `serve` no longer allocates card memory mid-request that its fit had not counted ([GPU](docs/src/backends-gpu.md)).
 - In Chat, the buttons of the Settings page stay in place while it loads and when a connection warning appears ([chat](tools/chat_ui/README.md#conversations)).
 - A DSpark drafter's prompt pass of more than 65535 rows no longer ends in an error on ROCm or CUDA ([GPU](docs/src/backends-gpu.md)).
 - A ROCm or CUDA pass of about 50000 rows, as a large `--ubatch` makes, no longer ends in an error ([GPU](docs/src/backends-gpu.md)).

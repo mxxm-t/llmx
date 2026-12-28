@@ -179,7 +179,7 @@ inline backend::PassWidths pass_widths(const Footprint& fp, size_t rows, size_t 
     w.rows = std::max(rows, fp.context_rows);
     w.logit_rows = head ? logit_rows : 0;
     w.float_head = head && float_product_out({fp.output}) > 0;
-    if (!head) w.vocab = w.draft_products = 0;
+    if (!head) w.vocab = w.draft_products = w.dot_ids = 0;
     return w;
 }
 

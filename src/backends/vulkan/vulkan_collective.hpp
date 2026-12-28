@@ -481,7 +481,19 @@ private:
         const uint32_t e = ++epoch_;
         if (runs_.empty() || runs_.back().n != n) runs_.push_back({n, e - 1, 0});
         ++runs_.back().epochs;
-        for (VulkanBackend* m : members_) m->defer_chunk = true;
+        // Listed before the first sender is recorded, so senders a throw below leaves in the streams go out with their batch's close, whose receivers give up at the bound.
+        std::vector<VulkanCollective*>& open = submitter_->open_batches;
+        if (std::find(open.begin(), open.end(), this) == open.end()) open.push_back(this);
+        // No chunk is flushed before the sum's last dispatch: a close in between would have receivers wait for senders not yet recorded.
+        struct Deferred {
+            const std::vector<VulkanBackend*>& members;
+            explicit Deferred(const std::vector<VulkanBackend*>& g) : members(g) {
+                for (VulkanBackend* m : members) m->defer_chunk = true;
+            }
+            ~Deferred() {
+                for (VulkanBackend* m : members) m->defer_chunk = false;
+            }
+        } deferred{members_};
         for (size_t m = 0; m < W; ++m) {
             VkDescriptorBufferInfo peers[kMaxTensorWidth];
             for (size_t k = 0; k < kMaxTensorWidth; ++k)
@@ -491,15 +503,11 @@ private:
             for (size_t k = 0; k < kMaxTensorWidth; ++k) recv[5 + k] = inline_ && k < W && k != m ? VkDescriptorBufferInfo{tags_[m][k]->handle(), 0, VK_WHOLE_SIZE} : ctl;
             members_[m]->tagged_push(partial(m), *ctl_[m], peers, n, e, m, W, gen_, slots_, cap_, inline_ ? recv : nullptr, residual ? (*residual)[m] : Slice{});
         }
-        // Listed before the adds, which are the sum's own and may fill a chunk: senders submitted without their batch's close hold their gates until a later one.
-        std::vector<VulkanCollective*>& open = submitter_->open_batches;
-        if (std::find(open.begin(), open.end(), this) == open.end()) open.push_back(this);
         if (residual && !inline_)
             for (size_t m = 0; m < W; ++m) {
                 const CSlice own{partial_[m].get(), 0};
                 members_[m]->sum_rows((*residual)[m], &own, 1, n, nullptr, false);
             }
-        for (VulkanBackend* m : members_) m->defer_chunk = false;
         ++tagged_sums_;
     }
 

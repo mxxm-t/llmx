@@ -367,6 +367,7 @@ While replies' passes wait without a break, a held prompt's steps run until they
   Both prices are the record's own measures at the replies' number and depth, and while one is missing, as when the prompt came first, the replies get `kReplyShare` of the device, as do replies whose passes verify drafts, whose rows change from pass to pass; the prompt keeps at least `kPromptShare`, a quarter, however many the replies are or slow their passes.
   The price table keeps the passes let in beside a held one in bands of their own (`kBesideBands`), so they do not move the price of the replies alone.
   Requests sent together reach an idle server moments apart, so its first pass waits for those its connections had read before the first was submitted (`Scheduler::Coming`), at most as long again as the oldest of them has been underway, and loads each expert once for all of them.
+  A prompt that comes in the round that leaves the server idle is admitted by the next one, after the same wait, unless a paused request waits, which that round resumes.
   It waits for no request with an image, whose pass holds no rows, nor where its own prompt has one or no sequence is free.
   A held pass whose prompts were all sent before each reply's own last prompt pass formed (`Request::read_at_`), each of at most `kTogetherPrompts` (2) times that reply's rows, is read as if with it: the replies let in keep the objective's gap (`gap_share`) and not the share.
   A prompt sent after that keeps the replies at their share, however shortly after it came.

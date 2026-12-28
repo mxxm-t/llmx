@@ -421,6 +421,7 @@ private:
         };
         // One round; false once the server stops.
         const auto round = [&] {
+            bool gathered = false;   // the round began idle with a prompt waiting, so gather has held it for those on their way
             {
                 const Growth growth{cache_};
                 std::unique_lock<std::mutex> lk(m_);
@@ -440,7 +441,10 @@ private:
                 if (active.empty() && !flying()) retirement_.any = false;
                 if (!ahead && bound) cv_.wait_until(lk, *bound, due);
                 else if (!ahead) cv_.wait(lk, due);
-                if (active.empty() && !flying() && model_.holds_rows()) gather(lk);
+                if (active.empty() && !flying() && model_.holds_rows()) {
+                    gather(lk);
+                    gathered = !queue_.empty();
+                }
                 if (stopping_) return false;
                 if (warm_ended_ && active.empty() && !flying()) forget_warm_up();
                 seen_ = arrivals_;
@@ -515,7 +519,10 @@ private:
                     // A request whose history is being read from disk keeps its place, and those behind it that fit pass it (docs/design/DISK-TIER.md, Restore); one submitted since the round began is looked for first.
                     cache_.prefetch(active, lines());
                     using Waiting = std::deque<std::shared_ptr<Request>>;
-                    if (!stalled) {
+                    // A prompt submitted since the round began, as the last request left or while nothing ran, is left to the next round, whose gather holds it for those sent with it.
+                    // Not where a paused request waits, which resumes in the round that frees its room.
+                    const bool gathers = !gathered && active.empty() && !flying() && model_.holds_rows() && paused_.empty() && !queue_.empty();
+                    if (!stalled && !gathers) {
                         const auto waiting = cache_.pin_waiting(active, paused_, queue_);
                         admit_waiting(paused_, queue_, [&] { return active.size() < max_seqs_; },
                                       [&](Waiting& q, size_t i) {

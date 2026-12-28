@@ -5323,6 +5323,50 @@ void joiner_beside_held(const std::string& path) {
         if (first != sent.size() || waited > 15) failed += "\n  " + what + ": " + std::to_string(first) + " prompts in the first pass, read after " + std::to_string(waited) + " s";
         ++checks;
     }
+    // A paused reply waits for no prompt on its way: it resumes in the round that lets the replies before it go, though a prompt came in that round.
+    if (held_case(4)) {
+        const std::string what = "a paused reply and a prompt sent as the replies before it leave";
+        using Clock = server::Request::Clock;
+        const std::vector<Req> asks{{prompt_of(5, 5, V)}, {prompt_of(3, 500, V), 500}, {prompt_of(9, 6, V)}};
+        infer::PlacedModel placed = made(size_t(13) << 23, 16, 1, 1, 0, 4, 0, 64);
+        const auto on_heap = std::make_unique<server::Scheduler>(*placed.model, tok, seqs, 64, 1, false, 0, nullptr, 0, false);
+        server::Scheduler& sched = *on_heap;
+        std::vector<std::shared_ptr<server::Request>> sent;
+        for (const Req& a : asks) sent.push_back(sched.submit(a.prompt, params(a)));
+        std::shared_ptr<server::Request> late;
+        std::optional<server::Scheduler::Coming> coming;
+        Clock::time_point left{};
+        double waited = 0;
+        std::atomic<bool> resumed{false};
+        sched.on_retire = [&](const server::Scheduler::Retired& t) {
+            if (!late) {
+                if (!sched.stats().pauses) return;
+                coming.emplace(sched, Clock::now() - std::chrono::seconds(20));
+                late = sched.submit(prompt_of(7, 6, V), params({{}, 2}));
+                sent[0]->cancel(), sent[1]->cancel();
+                left = Clock::now();
+            } else if (!resumed && std::find(t.requests.begin(), t.requests.end(), sent[2].get()) != t.requests.end()) {
+                waited = std::chrono::duration<double>(Clock::now() - left).count();
+                resumed = true;
+            }
+        };
+        std::thread runner([&] { sched.run(); });
+        try {
+            within_a_minute([&] { return resumed.load(); }, what + ": it never resumed");
+            coming.reset();
+            sent[2]->cancel();
+            collect(*late);
+        } catch (...) {
+            sched.stop();
+            runner.join();
+            throw;
+        }
+        sched.stop();
+        runner.join();
+        std::cout << "arch-deepseek4: " << what << ": resumed after " << waited << " s\n";
+        if (waited > 15) failed += "\n  " + what + ": resumed after " + std::to_string(waited) + " s";
+        ++checks;
+    }
     // Replies in passes that hold a card longer than a layer of the prompt does, so many over two devices that some always wait at each: the prompt is read while they run, and they take no more of a card within its stages than their share.
     // They keep to the passes of its round until its last slice has left the last card, and once it is read their passes run on both cards at once.
     if (held_case(6)) for (const auto& [stages, prompt] : {std::pair<size_t, size_t>{2, 720}, {2, 208}, {1, 720}}) {

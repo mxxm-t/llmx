@@ -284,6 +284,13 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
 
+### A route head's device buffers in the fit (2026-12-29, branch fix/price-route-heads, issue 3858)
+- **Goal:** the plan of a load with `--route-head` charges what the load allocates for the file's heads and end net.
+- **Done:** the load allocates by the sizes the plan prices (`RouteHeadFile::layer_buffers`, `shared_buffers`, `RouteHeadEnd::layer_buffers`), each buffer in the device's units; before, a head was priced as one matrix without its `sum`, and the scratch a device's heads share was not priced.
+  `arch-deepseek4` (`route_heads_priced`) compares the charge with the buffers made, and fails without the change.
+- **Left:** the review and the landing gates.
+- **Gotchas:** every device that runs layers is charged the shared scratch, one without a head too, since the split is chosen after the footprint.
+
 ### What a kernel's place costs, and the synthetic model's wide heads (2026-12-28, branch pageshift11/keepers, issue 2439)
 
 - **Goal:** keep what the block of a reply step's kernels (PR 3172, not landed) found: the kernel its lists missed, the figures, and the tests that do not need the block.

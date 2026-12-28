@@ -72,6 +72,7 @@ struct Footprint {
     std::vector<size_t> pooled;
     size_t tables = 0;                         // position tables: the host keeps them while the model lives, and every device that copies weights holds its own
     std::vector<size_t> table_buffers;         // each position table, a buffer of its own on such a device; one buffer of tables where empty
+    std::vector<size_t> shared_buffers;        // buffers the layers of one device share, which every device but the host is charged once (RouteHeadFile::shared_buffers)
     size_t activations_per_row = 0;            // one row of a pass's activations on each device
     size_t activation_slots = 0;               // the slots of a pass's arena, each aligned to 64 bytes (arena_offsets)
     size_t logits_per_row = 0;                 // one row of logits where the head runs
@@ -472,7 +473,8 @@ inline LayerSplit split_layers(const Footprint& fp, const std::vector<DeviceBudg
         size_t copies = 0;
         if (!devices[d].host) {
             if (fp.table_buffers.empty()) copies = taken(d, fp.tables);
-            for (size_t t : fp.table_buffers) copies = backend::size_add(copies, taken(d, t));
+            for (const std::vector<size_t>* buffers : {&fp.table_buffers, &fp.shared_buffers})
+                for (size_t b : *buffers) copies = backend::size_add(copies, taken(d, b));
         }
         size_t priced = devices[d].priced ? devices[d].priced(pass_widths(fp, rows, logit_rows.value_or(rows), last, reply_rows)) : 0;
         if (first) {

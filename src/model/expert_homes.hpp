@@ -178,28 +178,30 @@ inline void Model::foresee_experts() {
 
 inline void Model::make_route_heads(const RouteHeadFile& f) {
     std::map<int, std::pair<backend::BufferPtr, backend::BufferPtr>> scratch;
+    const auto [hidden, direct, mix, bias, out_bias, sum] = f.layer_buffers();
+    const auto [h_bytes, out_bytes] = f.shared_buffers();
     for (const RouteHeadLayer& r : f.layers) {
         const int d = stream_device_.at(r.source);
         if (d < 0 || caches_.at(r.source).row.empty() || r.target >= caches_.size() || !caches_[r.target].slots.tier) continue;
         backend::Backend& b = *devices_[(size_t)d]->b;
         auto& [h, out] = scratch[d];
-        if (!h) h = b.alloc(RouteAhead::kRows * f.hidden * sizeof(float)), out = b.alloc((RouteAhead::kRows + 1) * f.experts * sizeof(float));
+        if (!h) h = b.alloc(h_bytes), out = b.alloc(out_bytes);
         auto a = std::make_unique<RouteAhead>();
         const auto put = [&](const void* p, size_t bytes) {
             a->keep.push_back(b.alloc(bytes));
             b.write(*a->keep.back(), 0, p, bytes);
             return backend::Slice{a->keep.back().get(), 0};
         };
-        const auto matrix = [&](const uint16_t* p, size_t n) { return backend::WeightView{quant::GGML_TYPE_F16, put(p, n * sizeof(uint16_t))}; };
-        a->head.hidden = matrix(r.hidden, f.hidden * f.width);
-        a->head.direct = matrix(r.direct, f.experts * f.width);
-        a->head.mix = matrix(r.mix, f.experts * f.hidden);
-        a->head.bias = put(r.bias.data(), r.bias.size() * sizeof(float));
-        a->head.out_bias = put(r.out_bias.data(), r.out_bias.size() * sizeof(float));
+        const auto matrix = [&](const uint16_t* p, size_t bytes) { return backend::WeightView{quant::GGML_TYPE_F16, put(p, bytes)}; };
+        a->head.hidden = matrix(r.hidden, hidden);
+        a->head.direct = matrix(r.direct, direct);
+        a->head.mix = matrix(r.mix, mix);
+        a->head.bias = put(r.bias.data(), bias);
+        a->head.out_bias = put(r.out_bias.data(), out_bias);
         a->head.width = f.width, a->head.hidden_rows = f.hidden, a->head.experts = f.experts;
         a->head.h = {h.get(), 0}, a->out = {out.get(), 0}, a->any = {out.get(), RouteAhead::kRows * f.experts};
         a->keep.push_back(h), a->keep.push_back(out);
-        a->keep.push_back(b.alloc(f.experts * sizeof(float))), a->sum = {a->keep.back().get(), 0};
+        a->keep.push_back(b.alloc(sum)), a->sum = {a->keep.back().get(), 0};
         a->host = b.alloc(2 * f.experts * sizeof(float), backend::Memory::host_coherent);
         a->tier = tier_.get(), a->target = caches_[r.target].slots.tier_layer;
         caches_[r.source].head = std::move(a);
@@ -208,7 +210,7 @@ inline void Model::make_route_heads(const RouteHeadFile& f) {
 
 inline void Model::make_end_net(const RouteHeadEnd& f, size_t experts) {
     size_t without = 0;
-    const size_t words = backend::ExpertNet::words(experts, f.hidden);
+    const auto [seen, weights] = f.layer_buffers(experts);
     for (const RouteHeadEnd::Layer& r : f.layers) {
         if (r.layer >= caches_.size() || !caches_[r.layer].slots.tier || caches_[r.layer].whole) continue;
         ExpertCache& c = caches_[r.layer];
@@ -221,8 +223,8 @@ inline void Model::make_end_net(const RouteHeadEnd& f, size_t experts) {
         c.net = std::make_unique<backend::ExpertNet>();
         backend::ExpertNet& n = *c.net;
         const std::vector<uint8_t> packed = f.pack(r, experts);
-        n.hidden = f.hidden, n.weight = f.weight, n.seen = hold(words * sizeof(uint32_t));
-        const backend::Slice net = hold(packed.size());
+        n.hidden = f.hidden, n.weight = f.weight, n.seen = hold(seen);
+        const backend::Slice net = hold(weights);
         b.write(*net.buffer, 0, packed.data(), packed.size());
         n.net = net;
         c.slots.net = c.net.get();

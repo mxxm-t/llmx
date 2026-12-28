@@ -1,5 +1,6 @@
 #pragma once
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -49,9 +50,9 @@ struct RouteHeadEnd {
         put(l.a, 3 * experts * hidden * sizeof(uint16_t)), put(l.c, experts * hidden * sizeof(uint16_t));
         return out;
     }
-    // The device bytes a layer takes: its weights and the counts of the prompts in progress.
-    size_t layer_bytes(size_t experts) const {
-        return backend::ExpertNet::bytes(experts, hidden) + backend::ExpertNet::words(experts, hidden) * sizeof(uint32_t);
+    // The bytes of each device buffer a layer takes: the counts of the prompts in progress, and its weights as `pack` lays them out.
+    std::array<size_t, 2> layer_buffers(size_t experts) const {
+        return {backend::ExpertNet::words(experts, hidden) * sizeof(uint32_t), backend::ExpertNet::bytes(experts, hidden)};
     }
 };
 
@@ -78,13 +79,18 @@ struct RouteHeadFile {
     std::vector<RouteHeadLayer> layers;   // by source layer, ascending, none in a file that holds an end net alone
     RouteHeadEnd end;                     // no layers where the file holds none
     std::shared_ptr<const gguf::GGUFModel> file;   // keeps the matrices mapped
-    // The device bytes a layer's head takes.
-    size_t layer_bytes() const { return 2 * (hidden * width + experts * width + experts * hidden) + 4 * (hidden + experts); }
+    static constexpr size_t kRows = 256;   // the rows a product takes at once, which size the scratch
+    // The bytes of each device buffer a layer's head takes: `hidden`, `direct`, `mix`, `bias`, `out_bias` and RouteAhead::sum.
+    std::array<size_t, 6> layer_buffers() const {
+        return {2 * hidden * width, 2 * experts * width, 2 * experts * hidden, 4 * hidden, 4 * experts, 4 * experts};
+    }
+    // Those of the scratch the heads of one device share: RouteHead::h, and RouteAhead::out with `any` behind it.
+    std::array<size_t, 2> shared_buffers() const { return {4 * kRows * hidden, 4 * (kRows + 1) * experts}; }
 };
 
 // A source layer's head on its device (Step::head): its weights, the scratch the device's heads share, and the host memory its logits go to for the tier's planner (ExpertTier::ahead_head).
 struct RouteAhead {
-    static constexpr size_t kRows = 256;   // the rows a product takes at once, which size the scratch
+    static constexpr size_t kRows = RouteHeadFile::kRows;
     backend::Backend::RouteHead head;
     backend::Slice out;                    // kRows * experts floats
     backend::Slice any;                    // each expert's logits joined over a step's rows (Backend::column_softplus)

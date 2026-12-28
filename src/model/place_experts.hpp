@@ -175,10 +175,17 @@ inline void reserve_slot(Footprint& fp, const ModelWeights& weights, const Model
         if (ffn_on_host(request, plan.layers, l)) fp.layers[l].insert(fp.layers[l].end(), kept.begin(), kept.end());
     if (!request.head) return;
     const RouteHeadFile& h = *request.head;
+    const auto keep = [&](size_t l, const auto& buffers) {
+        for (const size_t bytes : buffers) fp.layers.at(l).push_back({quant::GGML_TYPE_F32, 0, 1, bytes});
+    };
     for (const RouteHeadLayer& r : h.layers)
-        if (ffn_on_host(request, plan.layers, r.source)) fp.layers.at(r.source).push_back({quant::GGML_TYPE_F16, h.width, h.hidden + h.experts, h.layer_bytes()});
+        if (ffn_on_host(request, plan.layers, r.source)) {
+            keep(r.source, h.layer_buffers());
+            const auto shared = h.shared_buffers();
+            fp.shared_buffers.assign(shared.begin(), shared.end());
+        }
     for (const RouteHeadEnd::Layer& r : h.end.layers)
-        if (ffn_on_host(request, plan.layers, r.layer)) fp.layers.at(r.layer).push_back({quant::GGML_TYPE_F16, h.experts, 4 * h.end.hidden, h.end.layer_bytes(h.experts)});
+        if (ffn_on_host(request, plan.layers, r.layer)) keep(r.layer, h.end.layer_buffers(h.experts));
 }
 
 // The held rows take at most one in kHeldShare of what each device of the split has left beyond a slot a cached layer (cached_slots), the slots the rest.

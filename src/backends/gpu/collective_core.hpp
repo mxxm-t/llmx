@@ -1021,13 +1021,21 @@ private:
     void turn_conservative() noexcept {
         fast_ = false;
         if (refused()) return core::note("%sa tensor group's sum was cancelled since a member's launch or device failed; the group's later sums take the conservative path", Api::prefix.c_str());
-        std::string late;
+        // The members whose launch of a take was refused, and those whose own kernel waited too long for a peer.
+        std::string lost, late;
+        size_t waited = 0;
         for (size_t m = 0; m < members_.size(); ++m)
-            if (host_load(&status_[m])) late += (late.empty() ? "" : ", ") + members_[m]->ordinal();
-        core::note("%sa tensor group's sum gave up waiting on %s; the group's later sums take the conservative path", Api::prefix.c_str(), late.c_str());
+            if (const unsigned word = host_load(&status_[m])) {
+                const bool refused_take = word == GpuBackend<Api>::kTakeRefused;
+                std::string& names = refused_take ? lost : late;
+                names += (names.empty() ? "" : ", ") + members_[m]->ordinal();
+                waited += !refused_take;
+            }
+        if (!lost.empty()) core::note("%sa launch on %s that takes a tensor group's sum failed; the group's later sums take the conservative path", Api::prefix.c_str(), lost.c_str());
+        if (waited) core::note("%s%s gave up waiting for %s in a tensor group's sum; the group's later sums take the conservative path", Api::prefix.c_str(), late.c_str(), waited > 1 ? "their peers" : "its peers");
     }
 
-    // A sum's kernel that gave up set its member's status word; the collective takes the conservative path from then on, decided here once.
+    // A sum's kernel that gave up, or a refused take, set its member's status word; the collective takes the conservative path from then on, decided here once.
     void settle() noexcept {
         if (fast_ && std::any_of(status_, status_ + members_.size(), [](unsigned& s) { return host_load(&s) != 0; })) turn_conservative();
     }
@@ -1131,7 +1139,7 @@ private:
     std::vector<BufferPtr> partial_;
     std::vector<typename Api::Event> ready_;   // per member, the event behind its pulls' copies
     std::vector<unsigned long long> timeout_, tick_;   // per member in its wall-clock ticks: a probe's kProbeTimeoutMs, else kSumTimeoutMs, and a millisecond
-    unsigned* status_ = nullptr;   // host memory, a word a member, set by a kernel that gave up, then the host's cancel word
+    unsigned* status_ = nullptr;   // host memory, a word a member, set by a kernel that gave up (1) or a refused take (kTakeRefused), then the host's cancel word
     std::vector<Ticket> last_, before_;   // per member, the ticket holding the last sum and the sum before it
     std::vector<typename Api::Stream> copy_stream_;   // per member under host writes, the stream its copies' copies go on
     std::vector<typename Api::Event> added_, sent_;   // per member, the events after its copies' first kernel and after its total's copies

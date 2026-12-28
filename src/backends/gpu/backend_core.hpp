@@ -1063,6 +1063,7 @@ public:
     std::optional<Pending> pending_;
     // A take's slots are armed again only by the take, so a flush that drops a held take turns its collective conservative (flush).
     unsigned* take_status_ = nullptr;
+    static constexpr unsigned kTakeRefused = 2;   // what that flush stores there, where a kernel that ran out of time stores 1; one that does so later overwrites it, and only the timeout is told
     void materialize() {
         issue_step();
         if (!pending_) return;

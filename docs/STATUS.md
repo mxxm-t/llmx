@@ -278,6 +278,12 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 ## Active feature blocks
 
 ### What a kernel's place costs, and the synthetic model's wide heads (2026-12-28, branch pageshift11/keepers, issue 2439)
+### A refused take of a tensor group's sum told as what it is (2026-12-28, branch fix/refused-take-told, issue 3759)
+- **Goal:** the line a ROCm or CUDA tensor group writes as it turns conservative says what happened: a launch the host could not make, or members whose wait for a peer ran out, by name.
+- **Done:** a refused take stores 2 in its member's status word where a kernel stores 1, and `turn_conservative` words the two apart; `gpu-core` holds both lines and the cancelled sum's on the fake device.
+- **Left:** the landing with its wave.
+- **Gotchas:** the text "gave up waiting on" is gone, so a script that looks for it looks for "gave up waiting"; no status word is read for its value anywhere else.
+
 
 - **Goal:** keep what the block of a reply step's kernels (PR 3172, not landed) found: the kernel its lists missed, the figures, and the tests that do not need the block.
 - **Done:** [DEVICE-TUNING](DEVICE-TUNING.md), Telling a small model's loss from its kernels' places, has the missing kernel, the block's gain on Qwen3-0.6B Q8_0 (451.8 to 485.5 reply tok/s on one MI50) and its loss on Qwen4-35B-A3B Q8_0 (141.71 to 139.78 on two at tensor width 2), taken apart in 12 arms.

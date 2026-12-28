@@ -1032,7 +1032,7 @@ inline void GpuBackend<Api>::launch_own() {
         if (host_ring_) settle_ring(ops, i);
         if (gate) host_store(gate, gated_);
         if (fenced) gate_fence().gate_leave();
-        if (take) host_store(take, 1u);
+        if (take) host_store(take, kTakeRefused);
         // A failure at or before the held sum's last launch leaves the sum without this member: its launched peers stop waiting now (the cancel word) and the group turns conservative.
         if (sum && i < sum_end) {
             host_store(sum, 1u);

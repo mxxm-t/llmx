@@ -1014,8 +1014,19 @@ inline Floats expert_pair(Backend& g, Op op, const Call& c) {
     const BufferPtr x = held(g, row_classes::values(rows * nin, 563)), ids = g.alloc(entries * 4);
     const BufferPtr gate = g.alloc(entries * ff * 4), up = g.alloc(entries * ff * 4);
     std::vector<uint32_t> index(entries);
-    // At 128 prompt rows the ends have 10 or 11 entries and the middle more than 16.
+    // At 128 rows the initial pattern gives expert 8 exactly 108 picks.
     for (size_t i = 0; i < entries; ++i) index[i] = uint32_t((ne - 1 + i % picks + (i / picks) % 12) % ne);
+    // Move 66 of those picks into groups of 1, 32, 16 and 17 for Q4_K.
+    // Weights repeat every 16 experts, so choose weights absent from the row.
+    if (type == quant::GGML_TYPE_Q4_K && op == Op::routed_tile && rows == 128) {
+        size_t first = 0, second = 0;
+        for (size_t i = 0; i < entries; ++i) {
+            if (index[i] != 8) continue;
+            if ((i / picks) % 12 < 5) {
+                if (++first <= 33) index[i] = first == 1 ? 29 : 30;
+            } else if (++second <= 33) index[i] = second <= 16 ? 34 : 35;
+        }
+    }
     g.write(*ids, 0, index.data(), entries * 4);
     const Backend::Routing routing{{ids.get(), 0}, {}, picks, ne};
     MoeStep m{};

@@ -40,6 +40,9 @@ No path rounds an input below the run's `--dtype`, under either mode.
 The classes judge paths that land from now on; a default of main keeps the gate it landed under.
 
 A class 1 path needs no flag, no HF run and no 16k run of its own, and no decision of the owner: its evidence is the generic path's, carried.
+A row's recorded extent alone selects its prompt or decode class (draft verification runs at extent 1, as decode).
+Within a class a row's bits do not depend on batch, chunk or neighbours.
+Each class holds its own generic twin's rule and the HF bound, and the two classes may differ in bits.
 It lands with:
 - A bit test against the generic kernel on every target of the test pool that takes it, through each build that can serve a row and at each build's size limits, with signed zeros, subnormals, infinities, NaNs, the largest finite values and a sum that depends on its order, such as 16777216, 1 and -16777216 against equal weights.
 - For a layout, every code of the stored type through each kind of position it has, and a refused pack falling back to the file's layout with its reason counted.

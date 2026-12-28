@@ -278,6 +278,13 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   No kernel, no shader and no path of a loaded model changes; `llmx bench` without a model keeps its shape, whose heads are as wide as its embedding.
 - **Left:** nothing in this change. PR 3329 places a step's kernels at load without moving any in the modules, for steps of at most 32 KB on one card; it leaves a tensor group's where they are, so Qwen4 at tensor width 2 keeps depending on main's places (issue 3756).
 
+### Q4_K prompt group boundaries (2026-12-28, test/q4-prompt-edges-16516, issue 1532)
+
+- **Goal:** exercise both ends of each Q4Pair prompt reader in the ROCm plan test.
+- **Done:** the same 128 rows now cover groups of 1, 16, 17 and 32 entries as well as 33 and 64. The MI50 ROCm plan check ran the Q4Pair stream, mid and tile readers at both ends of each prompt group range and passed. The host control, which leaves out one group size at a time, detected six of six, up from two (PR 3792).
+- **Left:** the landing.
+- **Gotchas:** the fixture repeats weights every 16 experts. Each row needs ten distinct sets of weights.
+
 ### A tagged sum whose recording throws (2026-12-28, branch fix/tagged-sum-record-throw on fix/give-up-behind-pending, issue 2677)
 - **Goal:** a call that fails while a Vulkan tensor group records a tagged sum leaves no sender outside its batch and no member with its chunk flush off.
 - **Done:** `tagged_sum` lists its collective as open before the first sender and turns the chunk flush on again on every way out; `vulkan-sum` makes a member's push and a member's add throw on two devices.

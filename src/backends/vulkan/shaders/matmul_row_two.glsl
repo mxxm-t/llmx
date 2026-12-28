@@ -332,6 +332,7 @@
                 [[unroll]] for (uint r = 0u; r < ROWS; ++r) {
                     uint o = wbr[r] + b * bw;
                     K45_WEIGHTS(o)
+                    K45_SCALES
                     nqr[r] = nq; hbr[r] = hbv; dlr[r] = dl; dhr[r] = dh; mlr[r] = ml; mhr[r] = mh;
                 }
                 uint bl = b * 8u + 2u * c;   // the low group's 32-block, the high group's is next

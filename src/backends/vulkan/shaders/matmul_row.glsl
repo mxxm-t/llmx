@@ -403,9 +403,21 @@ float symmetric_term(float d, vec2 xb, float dot) {
 #endif
 #if defined(LLMX_K4) || defined(LLMX_K5)
 float k45_term(float dl, float dh, float ml, float mh, vec4 xt, float pl, float ph, uint part) {
-    ml = part == 0u ? ml : 0.0;
-    mh = part == 0u ? mh : 0.0;
-    return dl * (xt.x * pl) + dh * (xt.z * ph) - (ml * xt.y + mh * xt.w);
+    // Precise, in the order RADV gives these sums: left free, AMD's Windows driver fuses the mins' products in one process and rounds them in another.
+    // In a lane without the mins the one-column build skips them, which holds 64 registers under AMD's Windows driver, and the others zero them, which keeps RADV from unrolling their column loop.
+    if (MAX_COLS > 1u) { ml = part == 0u ? ml : 0.0; mh = part == 0u ? mh : 0.0; }
+    precise float low = dl * (xt.x * pl), high = xt.z * ph;
+#ifdef LLMX_PRESERVE_F32
+    // RADV fuses these two sums on every card, in this order, where a module preserves denormals (docs/VULKAN.md, Kernel notes).
+    precise float mins = fma(mh, xt.w, ml * xt.y);
+    precise float term = fma(dh, high, low);
+    term = MAX_COLS > 1u || part == 0u ? term - mins : term;
+#else
+    precise float mins = ml * xt.y + mh * xt.w;
+    low = MAX_COLS > 1u || part == 0u ? low - mins : low;
+    precise float term = low + dh * high;
+#endif
+    return term;
 }
 #endif
 #ifdef LLMX_MXFP4
@@ -548,10 +560,13 @@ void affine_nibble_dots(uint word, uint high, uint at, XWT lo, XWT hi, inout QDO
     uvec4 nq = w128s[pi].w128[((o) + (q5 != 0u ? 12u : 4u) + c * 8u + h * 4u) / 4u]; \
     uvec4 hbv = uvec4(0u); \
     if (q5 != 0u) hbv = w128s[pi].w128[((o) + 4u + h * 4u) / 4u]; \
+    float dl, dh, ml, mh;
+// The header's scales and mins: the one-column build decodes them after the dots, which keeps it at 64 registers and four waves on gfx906 (docs/VULKAN.md, Kernel notes).
+#define K45_SCALES { \
     float scl, mnl, sch, mnh; \
     scale_min_pair(s0, s1, s2, c, scl, mnl, sch, mnh); \
-    float dl = dd.x * scl, dh = dd.x * sch; \
-    float ml = dd.y * mnl, mh = dd.y * mnh;
+    dl = dd.x * scl; dh = dd.x * sch; \
+    ml = dd.y * mnl; mh = dd.y * mnh; }
 // The low and high groups' dots, each scaled once, less the mins through the group sums.
 #define K45_TERM(dl, dh, ml, mh, xt) k45_term(dl, dh, ml, mh, xt, float(pl), float(ph), h)
 #endif

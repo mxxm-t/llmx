@@ -3240,6 +3240,78 @@ size_t check_cluster_row_builds(backend::Backend& vk) {
     return checks;
 }
 
+// The one-column Q4_K row build's registers on a Radeon VII, whose Windows driver reports them: 65 leave a SIMD three waves in place of four (docs/VULKAN.md, Kernel notes).
+// Read after check_cluster_row_builds, which compiles the build; 0 where the device is another or the driver reports nothing.
+size_t check_decode_registers(backend::Backend& vk) {
+    std::istringstream stats(vk.kernel_statistics());
+    if (backend::vulkan_device_caps(vk).device.find("Radeon VII") == std::string::npos) return 0;
+    const std::string build = "matmul_row_k4_1col:", name = " numUsedVgprs=";
+    size_t used = 0;
+    bool reports = false;
+    for (std::string line; std::getline(stats, line);) {
+        const size_t at = line.find(name);
+        reports = reports || at != std::string::npos;
+        if (at != std::string::npos && line.rfind(build, 0) == 0) used = std::stoul(line.substr(at + name.size()));
+    }
+    if (!reports) return 0;
+    require(used > 0, "the one-column Q4_K row build has no statistics");
+    require(used <= 64, ("the one-column Q4_K row build takes " + std::to_string(used) + " registers, over the 64 that leave four waves").c_str());
+    return used;
+}
+
+// A column of finite inputs whose blocks' scaled sums leave f32 is NaN in every row build that reads those sums, and the columns beside it keep the bits they have alone (docs/VULKAN.md, Batch invariance).
+size_t check_lost_columns(backend::Backend& vk, backend::Dtype dtype) {
+    const size_t nin = 2048, nout = 300, widest = 33, lost[2] = {1, 20};
+    size_t values = 0;
+    const char* fault = nullptr;
+    for (uint32_t type : {quant::GGML_TYPE_Q4_0, quant::GGML_TYPE_Q4_1, quant::GGML_TYPE_Q5_1, quant::GGML_TYPE_Q4_K, quant::GGML_TYPE_Q5_K}) {
+        if (backend::vulkan_row_reads_float(vk, type, dtype)) continue;
+        auto x = uniform(widest * nin, 330);
+        // One block of one sign in a column, and in the other two blocks whose sums have opposite signs.
+        std::fill_n(x.data() + lost[0] * nin + 96, 32, 1.3e37f);
+        std::fill_n(x.data() + lost[1] * nin + 32, 32, -1.3e37f);
+        std::fill_n(x.data() + lost[1] * nin + 1056, 32, 1.3e37f);
+        auto bytes = matrix(type, nin, nout, 331);
+        const auto bytes1 = matrix(type, nin, nout, 332);
+        // Every second row has codes of zero in the first column's block: its products stay finite there, so the stored sum alone decides, where other codes' products leave f32 too and give NaN beside an infinite sum.
+        const bool wide_block = type == quant::GGML_TYPE_Q4_K || type == quant::GGML_TYPE_Q5_K;
+        const size_t unit = wide_block ? 256 : 32, header = wide_block ? 16 : type == quant::GGML_TYPE_Q4_0 ? 2 : 4, block = quant::row_bytes(type, unit), row = quant::row_bytes(type, nin);
+        for (size_t r = 0; r < nout; r += 2) std::fill_n(bytes.data() + r * row + 96 / unit * block + header, block - header, uint8_t(0));
+        const auto xb = vk.adopt(x.data(), x.size() * sizeof(float)), w = vk.adopt(bytes.data(), bytes.size()), w1 = vk.adopt(bytes1.data(), bytes1.size());
+        const auto y = vk.alloc(widest * nout * sizeof(float)), y1 = vk.alloc(widest * nout * sizeof(float));
+        std::vector<float> one(widest * nout), got(widest * nout);
+        const std::string name = quant::storage_type(type)->name;
+        bool named = false;   // one line a type, and the check fails after the last type
+        auto same = [&](size_t n, const char* build) {
+            for (size_t col = 0; col < n; ++col)
+                for (size_t r = 0; r < nout; ++r, ++values) {
+                    const float a = one[col * nout + r], g = got[col * nout + r];
+                    const bool gone = col == lost[0] || col == lost[1];
+                    if (gone ? std::isnan(a) && std::isnan(g) : std::isfinite(a) && std::memcmp(&a, &g, sizeof a) == 0) continue;
+                    if (!named) std::fprintf(stderr, "  %s, %zu columns%s: column %zu row %zu alone %.9g got %.9g\n", name.c_str(), n, build, col, r, a, g);
+                    named = true;
+                    if (!fault) fault = gone ? "a column whose block sums leave f32 is not NaN in every row build" : "a column beside one whose block sums leave f32 differs from the same column alone";
+                }
+        };
+        for (size_t col = 0; col < widest; ++col) {
+            const backend::RowRun decode{1, 1};
+            vk.matmul({type, {w.get(), 0}}, {xb.get(), col * nin}, {y.get(), col * nout}, nin, nout, 1, {&decode, 1}, dtype);
+        }
+        vk.read(*y, 0, one.data(), one.size() * sizeof(float));
+        for (size_t n : {size_t(2), size_t(3), size_t(8), size_t(16), size_t(32), widest}) {
+            const backend::RowRun decode{n, 1};
+            vk.matmul({type, {w.get(), 0}}, {xb.get(), 0}, {y.get(), 0}, nin, nout, n, {&decode, 1}, dtype);
+            vk.read(*y, 0, got.data(), n * nout * sizeof(float));
+            same(n, "");
+            vk.matmul_group({{{type, {w.get(), 0}}, {y.get(), 0}, nout}, {{type, {w1.get(), 0}}, {y1.get(), 0}, nout}}, {xb.get(), 0}, nin, n, {&decode, 1}, dtype);
+            vk.read(*y, 0, got.data(), n * nout * sizeof(float));
+            same(n, " grouped");
+        }
+    }
+    require(!fault, fault ? fault : "");
+    return values;
+}
+
 // The decode-column cells: every type in `types` at 1 to 64 columns, and those in `wide` also at widths to 1024 (docs/TESTS.md, backend-vulkan).
 struct DecodeCells {
     std::vector<uint32_t> types, wide;
@@ -7425,12 +7497,16 @@ int main(int argc, char** argv) {
         const DecodeCells cells = default_decode_cells(*b);
         const size_t columns = check_decode_columns(*b, backend::Dtype::f16, cells);
         std::cout << "backend-vulkan: " << columns << " decode columns equal to the same columns alone\n";
+        std::cout << "backend-vulkan: " << check_lost_columns(*b, backend::Dtype::f16) << " outputs beside or in a column whose block sums leave f32, equal to the column alone or both NaN\n";
         std::cout << "backend-vulkan: " << check_f32_filling_builds(*backend::make_vulkan_backend(g_device, true)) << " F32 decode calls of 2 to 8 columns in one dispatch of the chunks their workgroups give\n";
         std::cout << "backend-vulkan: " << check_whole_chunks(*backend::make_vulkan_backend(g_device, true)) << " Q8_0 and Q4_K decode calls of whole chunks in one dispatch\n";
-        std::cout << "backend-vulkan: " << check_cluster_row_builds(*backend::make_vulkan_backend(g_device, true)) << " one-column calls in the rows a cluster their kernel and rows give, equal to a two-column call's first column\n";
+        const backend::BackendPtr rows_vk = backend::make_vulkan_backend(g_device, true);
+        std::cout << "backend-vulkan: " << check_cluster_row_builds(*rows_vk) << " one-column calls in the rows a cluster their kernel and rows give, equal to a two-column call's first column\n";
+        if (const size_t used = check_decode_registers(*rows_vk)) std::cout << "backend-vulkan: the one-column Q4_K row build takes " << used << " registers, four waves a SIMD\n";
         const auto native = b->native_dtypes();
         if (std::find(native.begin(), native.end(), backend::Dtype::int8) != native.end())
-            std::cout << "backend-vulkan: " << check_decode_columns(*b, backend::Dtype::int8, cells) << " int8 decode columns equal to the same columns alone\n";
+            std::cout << "backend-vulkan: " << check_decode_columns(*b, backend::Dtype::int8, cells) << " int8 decode columns equal to the same columns alone, and "
+                      << check_lost_columns(*b, backend::Dtype::int8) << " int8 outputs beside or in a column whose block sums leave f32\n";
         check_unseen_values(*backend::make_vulkan_backend(g_device, true));
         std::cout << "backend-vulkan: " << check_matrix_attention(*backend::make_vulkan_backend(g_device, true)) << " values of the default f16 prompt attention, equal to the generic split tile's\n";
         // The Q8_0 decode kernel on a backend taking the integer dot, which a device whose profile does not prefer it reaches only here.

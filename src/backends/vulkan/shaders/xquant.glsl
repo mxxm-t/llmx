@@ -80,6 +80,11 @@ vec2 xq_shift(vec2 v, int shift) {
     if (shift == 0) return v;
     return vec2(xq_shift(v.x, shift), xq_shift(v.y, shift));
 }
+// A block's scaled sum as the twins store it: NaN where it passes the largest float, so every build of a row that reads it gives NaN (docs/VULKAN.md, Batch invariance).
+uint xq_sum_bits(float sum) {
+    uint bits = floatBitsToUint(sum);
+    return (bits & 0x7FFFFFFFu) == 0x7F800000u ? 0x7FC00000u : bits;
+}
 float xq_input(float v, int shift) { return shift == 0 ? v : xq_shift(v, shift); }
 
 // Round half away from zero, as the host reference does, to at most `top` in magnitude.
@@ -116,7 +121,7 @@ void xquant16_block(uint i, float v, uint n) {
         uint t = n / 2u + 2u * blk;
         vec2 values = xq_shift(vec2(d, d * float(s + other)), -shift);
         xq[t] = floatBitsToUint(values.x);
-        xq[t + 1u] = floatBitsToUint(values.y);
+        xq[t + 1u] = xq_sum_bits(values.y);
     }
 }
 
@@ -144,7 +149,7 @@ void xquant16_word(vec4 v, bool live, uint w, uint blk, uint n) {
         uint t = n / 2u + 2u * blk;
         vec2 values = xq_shift(vec2(d, d * float(s + other)), -shift);
         xq[t] = floatBitsToUint(values.x);
-        xq[t + 1u] = floatBitsToUint(values.y);
+        xq[t + 1u] = xq_sum_bits(values.y);
     }
 }
 
@@ -190,7 +195,7 @@ void xquant8_block(uint i, float v, uint n, uint base, uint major) {
         uint t = tab + 2u * blk;
         vec2 values = xq_shift(vec2(d, d * float(s)), -shift);
         xq[t] = floatBitsToUint(values.x);
-        xq[t + 1u] = floatBitsToUint(values.y);
+        xq[t + 1u] = xq_sum_bits(values.y);
     }
 }
 
@@ -222,7 +227,7 @@ void xquant8_word(vec4 v, bool live, uint w, uint blk, uint n, uint base, uint m
         uint t = tab + 2u * blk;
         vec2 values = xq_shift(vec2(d, d * float(s + other)), -shift);
         xq[t] = floatBitsToUint(values.x);
-        xq[t + 1u] = floatBitsToUint(values.y);
+        xq[t + 1u] = xq_sum_bits(values.y);
     }
 }
 

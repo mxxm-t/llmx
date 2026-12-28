@@ -837,10 +837,10 @@ double reconstruction_step(float peak, int limit) {
     return std::max(double(scale), double(std::numeric_limits<float>::denorm_min()));
 }
 
-// The normalized shader product may round once before restoring a subnormal exponent, so permit two f32 steps.
+// The normalized shader product may round once before restoring a subnormal exponent, so permit two f32 steps; a sum past the largest float is stored as NaN.
 bool sum_close(float actual, double expected) {
     const float rounded = float(expected);
-    if (!std::isfinite(rounded)) return actual == rounded;
+    if (!std::isfinite(rounded)) return std::isnan(actual);
     if (!std::isfinite(actual)) return false;
     const double up = double(std::nextafter(rounded, std::numeric_limits<float>::infinity())) - rounded;
     const double down = double(rounded) - std::nextafter(rounded, -std::numeric_limits<float>::infinity());
@@ -875,6 +875,11 @@ void check(backend::VulkanBackend& b) {
             const uint32_t r = random_bits(seed);
             input.push_back(std::ldexp((r & 1) ? peak : -peak, -int((r >> 1) % 277)));
         }
+    }
+    // Equal inputs whose scaled sum leaves f32 at either width while each input and the scale stay finite.
+    for (float peak : {1.3e37f, -1.3e37f, 1e38f, -1e38f}) {
+        peaks.push_back(std::abs(peak));
+        input.insert(input.end(), 32, peak);
     }
     const uint32_t n = uint32_t(input.size());
     constexpr uint32_t guard = 64, sentinel = 0x12345678u;
@@ -1217,7 +1222,7 @@ void check_elementwise_reference(backend::VulkanBackend& preserved, backend::Vul
     }
 }
 
-// Every 16-bit twin word equals the host's run of the writer's arithmetic (xquant.glsl xq_div and xq_rdiv), the quantizer's and a producer's in either module, so a twin is one function of its floats (docs/TESTS.md).
+// Every 16-bit twin word equals the host's run of the writer's arithmetic (xquant.glsl xq_div, xq_rdiv and xq_sum_bits), the quantizer's and a producer's in either module, so a twin is one function of its floats (docs/TESTS.md).
 size_t check_twin_quotients(backend::VulkanBackend& b) {
     const size_t blocks = 4096, n = blocks * 32;
     std::mt19937 rng(91);
@@ -1262,6 +1267,7 @@ size_t check_twin_quotients(backend::VulkanBackend& b) {
                 if ((j & 3u) < 2u) words[k * 16 + 2 * (j >> 2) + (j & 3u)] = (uint32_t(q[j]) & 0xFFFFu) | (uint32_t(q[j + 2]) << 16);
             float values[2] = {d, d * float(s)};
             std::memcpy(&words[n / 2 + 2 * k], values, sizeof values);
+            if (std::isinf(values[1])) words[n / 2 + 2 * k + 1] = 0x7FC00000u;
         }
         return words;
     };

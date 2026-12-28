@@ -415,6 +415,7 @@
             for (uint b = group; b < nblocks; b += groups) {
                 uint o = wbase + b * bw;
                 K45_WEIGHTS(o)
+                if (MAX_COLS > 1u) K45_SCALES
                 uint bl = b * 8u + 2u * c;   // the low group's 32-block, the high group's is next
                 for (uint cc = 0u; cc < ncols; ++cc) {
                     uint col = XCOL(cc);
@@ -431,6 +432,7 @@
                         nibble_dots(nq.z, fifth(hbv.z, sl), fifth(hbv.z, sl + 8u), fifth(hbv.z, sh), fifth(hbv.z, sh + 8u), XA(lo), XA(hi), pl, ph);
                         nibble_dots(nq.w, fifth(hbv.w, sl), fifth(hbv.w, sl + 8u), fifth(hbv.w, sh), fifth(hbv.w, sh + 8u), XB(lo), XB(hi), pl, ph);
                     }
+                    if (MAX_COLS == 1u) K45_SCALES
                     vec4 xt = xq_pair(col, bl / 2u);   // d, ds of the low group, then the high
                     acc[cc] += K45_TERM(dl, dh, ml, mh, xt);
                 }

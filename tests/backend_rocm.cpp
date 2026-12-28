@@ -8007,58 +8007,6 @@ void fused_norm_rope_kv_aux(Backend& g) {
     require(ok, "the fused norm_rope_kv_aux matches separate norm_rope_partial + kv_write + auxiliary bit for bit in one launch");
 }
 
-// Gated sparse attention against sparse_attention + sigmoid_mul: bit-identical output and kept activation twin, with zero llmx_sigmoid_mul launches when split-merged.
-void gated_sparse_attention_bits(Backend& g) {
-    bool ok = true;
-    for (int head_dim : {128, 256})
-        for (size_t rows : {size_t(1), size_t(3)})
-            for (size_t stride : {size_t(300), size_t(64)}) {
-                const int n_head = 8, n_head_kv = 1;
-                const size_t qw = (size_t)n_head * (size_t)head_dim, kvw = (size_t)n_head_kv * (size_t)head_dim, hist = 320;
-                const std::vector<float> kh = row_classes::values(hist * kvw, 71), vh = row_classes::values(hist * kvw, 72);
-                const std::vector<float> qv = row_classes::values(rows * qw, 73), raw = row_classes::values(rows * 2 * qw, 74, 2.0f);
-                const std::vector<float> w_out = row_classes::values(16 * qw, 75);
-                std::vector<uint8_t> wq8(quant::row_bytes(quant::GGML_TYPE_Q8_0, qw, 16));
-                quant::quantize_row_q8_0(w_out.data(), wq8.data(), qw * 16 / 32);
-                std::vector<uint32_t> ids(rows * stride, 0xffffffffu);
-                for (size_t r = 0; r < rows; ++r)
-                    for (size_t i = 0; i < std::min(stride, hist - 5); ++i) ids[r * stride + i] = (uint32_t)i;
-                auto st = g.kv_alloc(1, (size_t)n_head_kv, (size_t)head_dim, 512, KVType::f16, KVType::f16);
-                infer::BlockPool pool;
-                pool.configure(st->max_blocks());
-                infer::KVSequence seq(&pool, g.kv_layout().block_tokens);
-                seq.prepare(hist);
-                const KVView init = seq.view(st.get());
-                auto khb = g.adopt(kh.data(), kh.size() * 4), vhb = g.adopt(vh.data(), vh.size() * 4);
-                g.kv_write(0, &init, 1, {khb.get(), 0}, {vhb.get(), 0});
-                seq.commit();
-                seq.prepare(rows);
-                const KVView view = seq.view(st.get());
-                auto qb = g.adopt(qv.data(), qv.size() * 4), ib = g.adopt(ids.data(), ids.size() * 4), rawb = g.adopt(raw.data(), raw.size() * 4);
-                auto ob1 = g.alloc(rows * qw * 4), ob2 = g.alloc(rows * qw * 4), yb1 = g.alloc(rows * 16 * 4), yb2 = g.alloc(rows * 16 * 4);
-                auto wb = g.adopt(wq8.data(), wq8.size());
-                const WeightView wv{quant::GGML_TYPE_Q8_0, {wb.get(), 0}};
-                const Backend::OutputGate gate{{rawb.get(), (size_t)head_dim}, rows, 2 * qw, 2 * (size_t)head_dim, {}};
-
-                g.sparse_attention({qb.get(), 0}, 0, &view, 1, {ib.get(), 0}, stride, {ob1.get(), 0}, n_head, n_head_kv, head_dim);
-                g.sigmoid_mul({ob1.get(), 0}, {ob1.get(), 0}, gate.gate, rows, (size_t)n_head, (size_t)head_dim, gate.stride, gate.head_stride);
-                g.matmul(wv, {ob1.get(), 0}, {yb1.get(), 0}, qw, 16, rows, {}, Dtype::int8);
-
-                gpu_take_launches(g);
-                g.gated_sparse_attention({qb.get(), 0}, 0, &view, 1, {ib.get(), 0}, stride, {ob2.get(), 0}, n_head, n_head_kv, head_dim, gate);
-                const auto ran = gpu_take_launches(g);
-                g.matmul(wv, {ob2.get(), 0}, {yb2.get(), 0}, qw, 16, rows, {}, Dtype::int8);
-                const auto after = gpu_take_launches(g);
-
-                const std::string mk = head_dim == 256 ? "llmx_sparse_attention_vec_merge256_gated" : "llmx_sparse_attention_vec_merge_gated";
-                if (stride > 256)
-                    ok = ok && ran.count(mk) && ran.at(mk) == 1 && !ran.count("llmx_sigmoid_mul") && !after.count("llmx_twin8");
-                ok = ok && same(read(g, *ob1, rows * qw), read(g, *ob2, rows * qw)) && same(read(g, *yb1, rows * 16), read(g, *yb2, rows * 16));
-                seq.abort();
-            }
-    require(ok, "gated_sparse_attention matches sparse_attention + sigmoid_mul and its kept int8 twin bit for bit");
-}
-
 // Grouped one-row BF16 matmul_group against separate matmul calls: bit for bit in one llmx_matmul_group_bf16 launch.
 void grouped_bf16_1row_bits(Backend& g) {
     const size_t nin = 2048, n0 = 512, n1 = 128;
@@ -13237,7 +13185,7 @@ int main(int argc, char** argv) {
             sparse_dense_route(*g);
             sparse_dense_mixed(*g);
             fused_norm_rope_kv_aux(*g);
-            gated_sparse_attention_bits(*g);
+            twin_checks::gated_sparse_attention_bits(*g, gpu_take_launches, require);
             halves_tiles(*g);
             attention_tiles::check_long(*g, gpu_take_launches, require, true, tile256_halves(*g)); attention_tiles::check_full(*g, gpu_take_launches, require);
             attention_tiles::check_matrix(*g, gpu_take_launches, require, matrix_attention(*g), [&](size_t rows, int heads) { return prompt_tile(*g, rows, heads); });
@@ -13430,7 +13378,7 @@ int main(int argc, char** argv) {
         values_apart_from_keys(*g);
         fused_norm_rope_kv(*g);
         fused_norm_rope_kv_aux(*g);
-        gated_sparse_attention_bits(*g);
+        twin_checks::gated_sparse_attention_bits(*g, gpu_take_launches, require);
         attention_twins(*g, Dtype::f16);
         attention_twins(*g, Dtype::int8);
         gated_attention_bits(*g, Dtype::f16);

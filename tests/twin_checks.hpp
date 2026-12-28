@@ -10,7 +10,9 @@
 #include "core/fp16.hpp"
 #include "core/job_threads.hpp"
 #include "format/weight_scales.hpp"
+#include "model/kv_cache.hpp"
 #include "quant/fp4.hpp"
+#include "quant/quant.hpp"
 #include "quant/types.hpp"
 #include "row_classes.hpp"
 
@@ -45,6 +47,8 @@ using backend::DeviceProfile;
 using backend::BufferPtr;
 using backend::Dtype;
 using backend::GateMixItem;
+using backend::KVType;
+using backend::KVView;
 using backend::MatrixPaths;
 using backend::Projection;
 using backend::NormGate;
@@ -3156,6 +3160,62 @@ inline void conv_sums(const std::vector<Backend*>& members, const Launches& laun
         }
     }
     std::printf("a sum in place then a ring convolution at width %zu runs as llmx_conv_ring_sum from the first call on a collective joined for ring convolutions, and the mix after it as llmx_conv_ring_mix4, with the separate launches' bits, which --kernels generic runs\n", W);
+}
+
+// Gated sparse attention against sparse_attention + sigmoid_mul: bit-identical output and kept activation twin, with zero llmx_sigmoid_mul launches when split-merged.
+inline void gated_sparse_attention_bits(Backend& g, const Launches& take, const Require& require) {
+    std::string launches, bits, twin;   // the cases each part failed in
+    for (int head_dim : {128, 256})
+        for (size_t rows : {size_t(1), size_t(3)})
+            // Splits of 256 slots: 2, 1, 6 full ones, and 9 of which the last 3 hold no selected id.
+            for (size_t stride : {size_t(300), size_t(64), size_t(1536), size_t(2304)}) {
+                const int n_head = 8, n_head_kv = 1;
+                const size_t qw = (size_t)n_head * (size_t)head_dim, kvw = (size_t)n_head_kv * (size_t)head_dim, hist = 1541;
+                const std::vector<float> kh = row_classes::values(hist * kvw, 71), vh = row_classes::values(hist * kvw, 72);
+                const std::vector<float> qv = row_classes::values(rows * qw, 73), raw = row_classes::values(rows * 2 * qw, 74, 2.0f);
+                const std::vector<float> w_out = row_classes::values(16 * qw, 75);
+                std::vector<uint8_t> wq8(quant::row_bytes(quant::GGML_TYPE_Q8_0, qw, 16));
+                quant::quantize_row_q8_0(w_out.data(), wq8.data(), qw * 16 / 32);
+                std::vector<uint32_t> ids(rows * stride, 0xffffffffu);
+                for (size_t r = 0; r < rows; ++r)
+                    for (size_t i = 0; i < std::min(stride, hist - 5); ++i) ids[r * stride + i] = (uint32_t)i;
+                auto st = g.kv_alloc(1, (size_t)n_head_kv, (size_t)head_dim, 2048, KVType::f16, KVType::f16);
+                infer::BlockPool pool;
+                pool.configure(st->max_blocks());
+                infer::KVSequence seq(&pool, g.kv_layout().block_tokens);
+                seq.prepare(hist);
+                const KVView init = seq.view(st.get());
+                auto khb = g.adopt(kh.data(), kh.size() * 4), vhb = g.adopt(vh.data(), vh.size() * 4);
+                g.kv_write(0, &init, 1, {khb.get(), 0}, {vhb.get(), 0});
+                seq.commit();
+                seq.prepare(rows);
+                const KVView view = seq.view(st.get());
+                auto qb = g.adopt(qv.data(), qv.size() * 4), ib = g.adopt(ids.data(), ids.size() * 4), rawb = g.adopt(raw.data(), raw.size() * 4);
+                auto ob1 = g.alloc(rows * qw * 4), ob2 = g.alloc(rows * qw * 4), yb1 = g.alloc(rows * 16 * 4), yb2 = g.alloc(rows * 16 * 4);
+                auto wb = g.adopt(wq8.data(), wq8.size());
+                const WeightView wv{quant::GGML_TYPE_Q8_0, {wb.get(), 0}};
+                const Backend::OutputGate gate{{rawb.get(), (size_t)head_dim}, rows, 2 * qw, 2 * (size_t)head_dim, {}};
+
+                g.sparse_attention({qb.get(), 0}, 0, &view, 1, {ib.get(), 0}, stride, {ob1.get(), 0}, n_head, n_head_kv, head_dim);
+                g.sigmoid_mul({ob1.get(), 0}, {ob1.get(), 0}, gate.gate, rows, (size_t)n_head, (size_t)head_dim, gate.stride, gate.head_stride);
+                g.matmul(wv, {ob1.get(), 0}, {yb1.get(), 0}, qw, 16, rows, {}, Dtype::int8);
+
+                take(g);
+                g.gated_sparse_attention({qb.get(), 0}, 0, &view, 1, {ib.get(), 0}, stride, {ob2.get(), 0}, n_head, n_head_kv, head_dim, gate);
+                const auto ran = take(g);
+                g.matmul(wv, {ob2.get(), 0}, {yb2.get(), 0}, qw, 16, rows, {}, Dtype::int8);
+                const auto after = take(g);
+
+                const std::string mk = head_dim == 256 ? "llmx_sparse_attention_vec_merge256_gated" : "llmx_sparse_attention_vec_merge_gated";
+                const std::string at = " [" + std::to_string(head_dim) + " wide, " + std::to_string(rows) + " rows, stride " + std::to_string(stride) + "]";
+                if (stride > 256 && !(ran.count(mk) && ran.at(mk) == 1 && !ran.count("llmx_sigmoid_mul") && !after.count("llmx_twin8"))) launches += at;
+                if (!same(read(g, *ob1, rows * qw), read(g, *ob2, rows * qw))) bits += at;
+                if (!same(read(g, *yb1, rows * 16), read(g, *yb2, rows * 16))) twin += at;
+                seq.abort();
+            }
+    require(launches.empty(), "gated_sparse_attention merges and gates its splits in one launch and keeps the int8 twin" + launches);
+    require(bits.empty(), "gated_sparse_attention matches sparse_attention + sigmoid_mul bit for bit" + bits);
+    require(twin.empty(), "gated_sparse_attention's kept int8 twin gives the products of one formed later bit for bit" + twin);
 }
 
 } // namespace twin_checks

@@ -388,6 +388,7 @@ void qwen35(const CudaDevice& d, Backend& g) {
         require(values > 0, "qwen35 ops: " + std::to_string(values) + " values against the CPU, " + std::to_string(runs) + " device runs bit for bit across views, orders and passes");
     });
     guarded("delta_step", [&] { twin_checks::delta_step_bits(g, d.caps, gpu_take_launches, require); });
+    guarded("gated_sparse_attention", [&] { twin_checks::gated_sparse_attention_bits(g, gpu_take_launches, require); });
 }
 
 // The nemochonk layers' ops by the checks backend-rocm shares (nemochonk_checks.hpp), each build they add proven to run.

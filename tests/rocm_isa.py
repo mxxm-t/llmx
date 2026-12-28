@@ -157,8 +157,9 @@ EXPERT_STEPS = ["llmx_expert_wave", "llmx_expert_keep", "llmx_expert_round", "ll
 SHARED = "llmx_attention_gated_shared256"
 # The one-row mHC step, built for 64-lane waves.
 HC_STEP = "llmx_hc_step"
-# The gated decode merge reads its splits' values with this many loads in flight (docs/src/backends-gpu.md, merge_sums), on every target.
-MERGE = "llmx_attention_gated_merge256"
+# The gated decode merges read their splits' values with this many loads in flight (docs/src/backends-gpu.md, merge_sums): the first on every target, the sparse ones on 64-lane targets alone.
+# On 32-lane targets the sparse ones keep a maximum each thread takes itself (GPU_MERGE_EACH in kernels/port.h).
+MERGES = ["llmx_attention_gated_merge256", "llmx_sparse_attention_vec_merge_gated", "llmx_sparse_attention_vec_merge256_gated"]
 MERGE_AHEAD = 4
 # The phased sparse attention builds, every cache type of a build in one kernel, hold no scratch and no spill on each target read.
 PHASED = ["llmx_sparse_attention_vec256" + g + "_phased" for g in ["", "_g2", "_g4", "_g8"]]
@@ -670,6 +671,16 @@ def ahead_finding(dis, ahead=MERGE_AHEAD):
     return None if most >= ahead else "at most %d global loads in flight in a loop, want %d" % (most, ahead)
 
 
+def exchange_finding(dis):
+    """None when the kernel moves no value between a wave's lanes before its first barrier, else what is wrong."""
+    ins = [m.group(1).strip() for m in (INS.search(l) for l in dis.splitlines()) if m]
+    bar = next((i for i, t in enumerate(ins) if t.startswith("s_barrier")), None)
+    if bar is None:
+        return "no barrier"
+    moved = [t for t in ins[:bar] if re.match(r"v_(permlane|readlane)|\w+_dpp", t)]
+    return "%d exchanges between lanes before the first barrier, the first %s" % (len(moved), moved[0]) if moved else None
+
+
 def block_rows_finding(dis, outs=12, most=8):
     """None when the staged rows hold a weight loop for each row count of a block up to `most`, each with that many products an output and every load off a scalar base and ahead of the first wait, else what is wrong."""
     rows = [(int(m.group(2), 16), m.group(1).strip()) for m in (INS.search(l) for l in dis.splitlines()) if m]
@@ -924,6 +935,11 @@ def planted():
              "ahead outside the loop": (dis((0x1000, four[0]), (0x1008, four[1]), (0x1010, four[2]), (0x1018, four[3])) + loop(*one), True), "ahead no loop": (dis(*[(0x2000 + 8 * i, t) for i, t in enumerate(four)]), True)}
     for name, (text, fails) in ahead.items():
         if (ahead_finding(text) is not None) != fails:
+            bad.append(name)
+    first, bar, dpp = "v_readfirstlane_b32 s2, v1", "s_barrier_wait 0xffff", "v_mov_b32_dpp v5, v1 quad_perm:[1,0,3,2] row_mask:0xf bank_mask:0xf"
+    for name, seq, fails in (("no exchange", [first, bar], False), ("exchange behind the barrier", [first, "s_barrier", dpp], False), ("exchange by dpp", [dpp, bar], True), ("exchange by permlane", ["v_permlanex16_b32 v2, v1, s2, s3", bar], True),
+                             ("exchange by readlane", ["v_readlane_b32 s3, v5, 16", bar], True), ("exchange without a barrier", [first], True)):
+        if (exchange_finding(dis(*[(4 * i, t) for i, t in enumerate(seq)])) is not None) != fails:
             bad.append(name)
     # A wave guard is read in a fragment as in the file that includes it.
     guarded = '#if GPU_WAVE == 64\nextern "C" __global__ void llmx_%s(int a) {}\n#endif\nextern "C" __global__ void llmx_%s(int a) {}\n'
@@ -1691,7 +1707,8 @@ def main():
         # The staged BF16 rows are built for gfx906 alone (kernels/f32_exact_rows.h, rows12).
         blocks = [("llmx_matmul_rows_staged_bf16", lambda d, s, n: block_rows_finding(d), "a loop for each count of rows, its loads off scalar bases and in flight together")] if t == "gfx906" else []
         early = [(EARLY, lambda d, s, n: early_finding(d), "code prefetch before the first vector load")]
-        merge = [(MERGE, lambda d, s, n: ahead_finding(d), "%d split values read in flight" % MERGE_AHEAD)]
+        merge = [(k, lambda d, s, n: ahead_finding(d), "%d split values read in flight" % MERGE_AHEAD) for k in (MERGES[:1] if t in WAVE32 else MERGES)]
+        merge += [(k, lambda d, s, n: exchange_finding(d), "no exchange between lanes before the first barrier") for k in MERGES[1:] if t in WAVE32]
         split_spill = [("llmx_delta_step_split", lambda d, s, n: spill_finding(notes, "llmx_delta_step_split"), "no scratch and no spill")]
         # Every target builds the shared gated row, a 32-lane wave holding two keys a lane.
         shared_spill = [(SHARED, lambda d, s, n: spill_finding(notes, SHARED), "no scratch and no spill")]

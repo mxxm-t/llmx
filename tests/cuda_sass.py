@@ -91,6 +91,8 @@ TALL_LOOP = {"llmx_q4_k_tile8_tall": 28, "llmx_q5_k_tile8_tall": 31, "llmx_q6_k_
 
 # The kernels that call the math library's erfcf (kernels/f32_row_ops.h, gelu_erf).
 ERFC_KERNELS = ("llmx_gelu", "llmx_expert_hidden")
+# The gated sparse merges, whose threads each take the largest maximum themselves (GPU_MERGE_EACH in kernels/port.h).
+EACH_KERNELS = ("llmx_sparse_attention_vec_merge_gated", "llmx_sparse_attention_vec_merge256_gated")
 # The tensor-group kernels, whose 16-byte stores (store_vector in kernels/port.h, a float4 to the output) nvcc split into four word stores from a plain store where one value goes to several places.
 GROUP_KERNELS = ("llmx_group_sum", "llmx_group_push", "llmx_group_take", "llmx_group_shares", "llmx_group_chain")
 
@@ -200,6 +202,12 @@ def split_stores(lines):
     return found
 
 
+def early_exchange(lines):
+    """Whether a kernel exchanges values between lanes before its first barrier, or has no barrier; an instruction under @!PT never runs (ptxas opens sm_70's kernels with such a SHFL)."""
+    first = next((i for i, l in enumerate(lines) if "BAR.SYNC" in l), None)
+    return first is None or any(re.search(r"\bSHFL\b", l) and "@!PT" not in l for l in lines[:first])
+
+
 def check_arch(arch, gen, cuobjdump, takers, spilled, objects):
     """The checks of one target's machine code, as (holds, what) pairs in their order."""
     found = []
@@ -225,6 +233,8 @@ def check_arch(arch, gen, cuobjdump, takers, spilled, objects):
     bad += [f"{fn} has no system-scope 16-byte store" for fn in GROUP_KERNELS if fn in funcs and not any(re.search(r"\bSTG\.E\.128\.STRONG\.SYS\b", l) for l in funcs[fn])]
     bad += [f"{fn} splits a 16-byte store at {split_stores(funcs[fn])[0].split(';')[0]}" for fn in GROUP_KERNELS if fn in funcs and split_stores(funcs[fn])]
     require(not bad, f"{arch}: the tensor-group sums store their 16-byte units whole" + (" (" + ", ".join(bad) + ")" if bad else ""))
+    bad = [f"{fn} has no SASS" for fn in EACH_KERNELS if not funcs.get(fn)] + [f"{fn} exchanges between lanes" for fn in EACH_KERNELS if early_exchange(funcs.get(fn, []))]
+    require(not bad, f"{arch}: the gated sparse merges take their maximum without an exchange between lanes" + (" (" + ", ".join(bad) + ")" if bad else ""))
     # The int8 class (docs/CUDA.md, step 4): the Q8_0 prompt tiles sum on the integer tensor cores and the 8-bit rows on the four-way dot.
     del funcs
     funcs = sass_by_function(cuobjdump, os.path.join(gen, "int16.fatbin"), arch)
@@ -315,6 +325,8 @@ def main():
     # The check itself: two divisions in a kernel that calls erfcf pass, and a third, or the two in another kernel, do not.
     planted = lambda fn, n: ".visible .entry %s(\n)\n{\n%s}\n" % (fn, "rcp.approx.ftz.f32 %f1, %f2;\n" * n)
     require(not flushes(planted("llmx_gelu", 2)) and flushes(planted("llmx_gelu", 3)) and flushes(planted("llmx_silu", 2)), "a planted third flushed division is seen, and one in a kernel without erfcf")
+    idle, real, bar = "/*0010*/ @!PT SHFL.IDX PT, RZ, RZ, RZ, RZ ;", "/*0400*/ SHFL.UP PT, R9, R8, 0x1, RZ ;", "/*0ee0*/ BAR.SYNC 0x0 ;"
+    require(not early_exchange([idle, bar, real]) and early_exchange([idle, real, bar]) and early_exchange([idle]), "a planted exchange before the barrier is seen, and one that never runs or follows it is not")
     for kernel in ("f32", "int16"):
         text = subprocess.run([cuobjdump, "-ptx", os.path.join(gen, kernel + ".fatbin")], capture_output=True, text=True, check=True).stdout
         asked = flushes(text)

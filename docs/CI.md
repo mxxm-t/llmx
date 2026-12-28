@@ -302,6 +302,10 @@ Off unless a landing that touches prompt, cache or attention code names them: `-
 That step is a device-against-CPU check: it holds a device to its own repeat and its tokens to llmx on the CPU, and is no comparison with HF.
 Timing, the speed matrix and builds are not part of it.
 
+A landing that must leave compiled kernels as they are compares them with main's by `tools/code_compare.py`, `shaders` for Vulkan and `cuda` for CUDA (docs/TESTS.md, Compiled-code compare).
+The kernels a change means to alter are named before the compile and judged by their code.
+Any other kernel is GREEN, or is RED for a text of changed source and passes its device gate on every target with such a row; every other RED and a VOID stop the landing.
+
 ## Mirror runs
 
 The owner's mirror server (`admin/llmx`) has one act_runner, Linux only that serves the Ubuntu 24.04 label, so a Windows or macOS job there would queue forever.

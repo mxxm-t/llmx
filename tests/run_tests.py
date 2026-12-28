@@ -64,6 +64,7 @@ import chat
 import threads
 import version
 import cli
+import code_compare_tool
 import flags
 import reference_generator
 import reference_consumer
@@ -276,6 +277,7 @@ def main():
                   ("reference-consumer", lambda: reference_consumer.run(require=args.require_tools)),
                   ("device-reference", lambda: device_reference.run(require=args.require_tools)),
                   ("skips", skips.run),
+                  ("code-compare", code_compare_tool.run),
                   ("roundtrip", roundtrip.run),
                   ("raw-blocks", lambda: raw_blocks.run(require=args.require_tools)),
                   ("perf", lambda: perf.run(enforce_floor=not args.no_perf_floor)),

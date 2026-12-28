@@ -2406,6 +2406,11 @@ Under `--cache-type` with a type other than f32 these components report SKIP, si
   Planted faults show each check catching what it is for: blocks of four sentences, of three and with a long line, a block of two sentences with an abbreviation not flagged, a wall replaced by another in a listed file, a dangling path, a broken link, an unpinned line number, a command line with a flag its program does not take, a script given a flag of a module it imports without handing it its arguments, a heading reference without backticks in a record, a missing heading of the same doc, a comment naming a doc that does not exist, a qualified name whose member only a string holds, a wrong flag and a wrong default in `docs/CLI.md`, a page for a file that does not exist, two CTests removed while this page describes them, a models row for an unregistered architecture, a read type marked Planned, an unread type marked Supported, a wrong 16-bit integer list, a flag no help page lists, a python script's flag not reported, a doc the Documentation section does not reach, a changelog not opened by Unreleased, a release heading without its date and one with an impossible date, a version out of order, another kind of subsection, a reference link, an entry of three sentences and one longer than 160 characters, a release version without notes and a moved version line in `CMakeLists.txt`, a tuning page without its speed matrix, a matrix older than 14 days, `tools/release_notes.py` failing a missing version section, an empty one and one without a `- ` entry naming the last release for an empty Unreleased and printing a relative link as a GitHub URL at the version's tag, one line of each kind of private data in a doc and a home path in a record, a character beyond ASCII in a comment and in a doc, and a listed finding that no longer occurs; a correct pinned line reference must give no finding, and a Windows SDK version and a script's bare `DEV` no `private` one.
 - **Arch boundary** (`tests/arch_boundary.py`, component `arch-boundary`): the runtime names no architecture. It reads the registered names from `src/model/arch/registry.hpp` and fails if one of them stands as a word, in its own case anywhere, comments and string literals included, and in any case outside a string literal, or a string literal begins with `blk.` or ends in `.weight` or `.bias`, in `src/model/*.hpp`, `src/inference/*.hpp`, `src/server/*.hpp`, `src/cli/*.cpp` or a header under `src/model/arch/` other than the registry, the modules it includes, a header declaring a class that implements `Architecture` and the sidecar drafter graphs its `DRAFTER_GRAPHS` lists (`src/model/arch/dflash.hpp`, which names a DFlash sidecar's tensors for the modules that pair one), which the modules share; a listed graph that declares no `struct Drafter` or that a file outside `src/model/arch/` includes is a finding. The parts its `DRAFTER_PARTS` lists (`src/model/arch/dfly2.hpp`) are read as shared headers with one allowance, a sidecar tensor's name appended to a prefix the module gives: a whole tensor name, a `blk.` literal or an architecture's name in one stays a finding, and so does a part that fewer than two registered modules include or that a file outside `src/model/arch/` does. The parts its `MODULE_PARTS` lists (`src/model/arch/qwen_mixers.hpp`), each the one owner of what several modules read alike, are held to the same and to more: only files of registered modules may include one, it includes no registered module's header, and beside a tail appended to the prefix the module gives, one may name that tail again only as the second name of a Hugging Face row `{"theirs", "ours"}`, whose first name is not a whole `model.` name. The layers below the model are not read, the tokenizer among them, whose pretokenizer names match architecture names.
   A self-test first holds it to planted texts and includes, among them a module part that one module includes, one the runtime or a shared header includes, one that includes a module's header, one that names an architecture, a whole tensor or a tail it does not append, and the same text in a header no list names, and to one name for each row of the registry's table, so a check that finds nothing because it reads nothing fails; it runs no binary.
+- **Compiled-code compare** (`tests/code_compare_tool.py`, component `code-compare`): `tools/code_compare.py` (Compiled-code compare, below) on made-up shader folders, sources and compiled texts, with no GPU toolkit.
+  Its planted cases must be refused: an empty shader list on either side or on both, a changed or missing file, a text that is missing, empty or cut off, a kernel that is gone, a function or table a kernel reaches that changed, is new or is missing, main not repeating itself, and a planted change that is not seen.
+  Each case of equal source is judged in every order of the three states of both sides and must give one answer, green where head's texts are main's own.
+  An inner declaration that hides an outer constant must change the kernel's cut in some 8000 written forms, among them names in parentheses, later declarators and names such as `final`.
+  It also holds the planted changes to the tree: each one's place stands once in the kernels' source, and every CUDA unit has one.
 - **Version** (`tests/version.py`): `--version` matches the CMake project
   version and build identifier format, and the usage banner starts with it.
   The numerics fingerprint it prints must be the one the test computes itself from the tree by `cmake/numerics-sources.txt`, so the build's two routes and the test cannot drift apart unseen.
@@ -2943,6 +2948,60 @@ The thread-count component also reads the completed perplexity matrix-path witne
 The dtype tests cover explicit overrides, emulation and wider fallback separately from auto; mixed-device placement must execute the per-device choices and refuse an incomplete device policy before allocation. The CLI checks all four dtype values on every non-server model command, plus missing, invalid and repeated values on all model commands. The server checks the exact health record and CLI/server generation parity at each value on the CPU. These focused checks do not replace conformance, independent HF or final merge gates.
 
 The `vulkan-quantization` offset-range regression checks zero rows beside a unit-weight row, independently encoded in Q4_0/Q4_1/Q5_0/Q5_1/Q4_K/Q5_K/Q6_K/Q8_0, through all six matrix calls with output guards. Nonzero cancelling minima, negative scales, odd block counts, guard boundaries and both activation signs are covered. The F16 policy is checked over finite binary16 inputs, including subnormal/normal boundaries and 65504, preserving zero exactly and the unit product within its independently bounded 16-bit reconstruction error. The original F32 extreme inputs are checked under explicit F32 on decode and prompts; decode must dispatch a row kernel and products keep F32 bounds. The backend test checks all eight quant types on original F32 inputs against double dots, with no activation-rounding allowance, at one, three and nine decode columns and a tile-width prompt; each decode column must equal the same column alone bit for bit. BF16 is checked through the same six matrix calls and through the double-dot and decode-batch checks against rounded inputs. A separate nearest-neighbour reference checks all finite BF16 encodings with five F32 tails and both signs, plus infinities and NaNs, using unit and non-BF16 F32 weights to prove that weights stay exact. It then runs F32 on the same backend as a control. Matrix sums can turn -0 into +0, so this checks zero values rather than a conversion's zero sign. This is additional range evidence, not the independent HF or full dtype-conformance gate. The BF16 batch-split regression holds F32, F16, BF16 and nine quantized weight types (Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, Q4_K, Q5_K, Q6_K and MXFP4) bit for bit across batches 63/64/65 and 127/128/129, logical extents 1/3/65/129, mixed decode and prompt runs, and ordinary, logits, additive and grouped matrix calls. Each call must witness BF16; the same logical row alone supplies its identity reference.
+
+## Compiled-code compare
+
+`tools/code_compare.py` holds the compiled kernels of a change to main's, and passes only where the last line says GREEN and the exit status is 0.
+
+```
+python -X utf8 tools/code_compare.py shaders MAIN_BUILD HEAD_BUILD
+python -X utf8 tools/code_compare.py cuda --image IMAGE --work DIR MAIN HEAD
+```
+
+The `shaders` compare holds the generated SPIR-V of two build trees, `generated/vulkan` and `generated/handoff`, by name and content; a side without files is RED, since two empty lists are equal and show nothing.
+
+The `cuda` compare compiles the CUDA units of two commits to PTX for every target of the build and judges each kernel.
+It runs on Linux as root, outside a container, with docker for the build image and a C compiler, and needs no GPU.
+cicc does not repeat its own text, since its choices follow its addresses and clocks: the tool runs the image's own cicc without address randomisation, with mappings at fixed addresses and clocks that count (`tools/steady_process.c`).
+Both commits have the same command line, environment, input name and folder, so only the source differs.
+Each is compiled once in three states, folders whose paths differ in length, and main once more in the first; every text is kept in `--work` and none is compiled a second time.
+
+The rule for a kernel, its code being its own text with all it reaches and only the unit's hash masked:
+
+| Kernel | Row |
+|---|---|
+| named in `--altered`, a file written before the run | judged by reading its code |
+| equal in each of the three states | green |
+| not equal, and the source it can reach is byte equal | green if everything it reaches in any text, functions and tables, has in every text of head a text that is one of main's; else RED |
+| not equal, and that source changed | green if every text of head, of the whole unit and of the unit cut to this kernel, is one of main's in the three states; else RED |
+| in one commit alone, or a text missing | RED |
+
+The source a kernel can reach is read by name from the preprocessed unit, with every overload and specialization of a name counted, so it is rather too much than too little.
+A definition's names are read only where its whole form is one the tool knows; any other, such as one with a name in parentheses, counts as not read and as reached by every kernel, so a change of it always shows.
+A row of the third kind is recorded as "same source, the compiler's own variation, not byte equal", with the kernel named.
+A unit whose two inputs are byte equal is not compiled.
+
+The run is VOID, which is no pass, if main's two texts of the first state differ or if a planted change, one a unit (`PLANTS` in the tool), is not seen in its kernels.
+It is RED if one unit or target is, and for a part of them (`--units`, `--targets`), which is for trials.
+
+RED means that the texts do not prove a kernel unchanged, not that the change is wrong, and a GREEN row stands whatever another row gives.
+After the texts are read no compile is added, no state changed and no row turned; what a RED asks for follows from its reason:
+
+| Reason | What it asks for |
+|---|---|
+| `RED changed source`, a cut or whole text of head is none of main's | that kernel's device gate on that target, as below |
+| any other RED, among them a missing or new function, a text or unit not read and a part of the units, and every VOID | the landing stops until the cause is found; no device run answers it |
+
+Under a `RED changed source` row stands each text of the kernel with its hash, the states that gave it, its file and the opcodes it counts otherwise than main's first.
+A difference beyond a few loads is explained before the device run, which is the gate every kernel change has (AGENTS.md, Merge gates), held to this:
+
+- Every target with such a row runs, on a card that takes that target's code and in a program built for that target alone. A target without a card stays open and is named as open in the pull request.
+- The program holds the text that made the row RED, named by its hash, and each text marked `none of main's` runs. A new compile may give one of main's texts instead, so the program is made from the kept file or its text's hash is compared.
+- Main's and head's programs get the same inputs, every output is filled with a pattern before each call, the launches name the kernel, and no word differs.
+- Timing goes main, head, main in turned order. Main against main spreads by at most 2%, else more rounds are run, and head is not slower than that spread.
+
+A row that passes is recorded as "RED in the text, equal bits and level time" with its target, never as green.
+If its bits differ or it is slower, the change has an effect, and the change's rows of equal source are read again before anything lands.
 
 ## Real-model checks by hand
 

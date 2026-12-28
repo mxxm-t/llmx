@@ -11,6 +11,7 @@ cpu reference-generator 158
 cpu reference-consumer 41
 cpu device-reference 9
 cpu skips 1
+cpu code-compare 1
 cpu roundtrip 8
 cpu raw-blocks 29
 cpu perf 1

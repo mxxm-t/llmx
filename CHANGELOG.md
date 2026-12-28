@@ -238,6 +238,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - On ROCm, Qwen4-35B-A3B Q8_0 at `--dtype int8` replies 1 to 2% faster to 12 users on two MI50s ([tuning](docs/DEVICE-TUNING.md)).
 
 ### Fixed
+- In Chat, the buttons of the Settings page stay in place while it loads and when a connection warning appears ([chat](tools/chat_ui/README.md#conversations)).
 - A ROCm, CUDA or Vulkan tensor group no longer drops to a slower path because the host stopped for a moment ([GPU](docs/src/backends-gpu.md)).
 - A request that `serve` cannot admit, for want of memory or a refused image, ends alone and no longer ends the server ([server](docs/SERVER.md)).
 - `llmx serve` no longer cuts short or refuses a reply when the client sent more than its request ([server](docs/SERVER.md)).

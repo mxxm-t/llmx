@@ -247,10 +247,31 @@
             <p>Appearance, connections, optional features, sign-in and backups.</p>
           </div>
           <div class="preference-grid">
+            <!-- The configuration moves no button that is here before it: cards of a fixed size come first, then the monitor's button above its text. -->
             <section class="settings-card">
               <h3>Appearance</h3>
               <p>Use the same theme across your conversations and runtime monitor.</p>
               <button data-action="theme" class="secondary-button">Switch light / dark theme</button>
+            </section>
+            <section class="settings-card">
+              <h3>Conversation</h3>
+              <p>Choose the instructions, sampling, thinking and tools of the open conversation.</p>
+              <button class="secondary-button" id="preferences-chat-settings" data-action="open-settings">Conversation settings</button>
+            </section>
+            <section class="settings-card">
+              <h3>Conversation backup</h3>
+              <p>Download a SQLite backup of all conversations and branches. Managed workspace files and checkpoints are not included.</p>
+              <div class="backup-actions">
+                <button id="backup-download" class="secondary-button">Download backup</button>
+                <button id="backup-restore" class="secondary-button">Restore backup</button>
+              </div>
+              <p id="backup-status" role="status" class="backup-status" hidden></p>
+              <input id="backup-file" type="file" accept=".sqlite,.sqlite3,.db,application/vnd.sqlite3" hidden>
+            </section>
+            <section class="settings-card" id="preferences-monitor-card">
+              <h3>Runtime monitor</h3>
+              <button class="secondary-button" data-view="monitor">Open monitor</button>
+              <p id="preferences-monitor">Loading monitor configuration.</p>
             </section>
             <section class="settings-card">
               <h3>Model connection</h3>
@@ -262,31 +283,15 @@
               <p id="preferences-auth">Checking authentication configuration.</p>
               <p>Connection and authentication are configured when the companion starts.</p>
             </section>
-            <section class="settings-card" id="preferences-monitor-card">
-              <h3>Runtime monitor</h3>
-              <p id="preferences-monitor">Loading monitor configuration.</p>
-              <button class="secondary-button" data-view="monitor">Open monitor</button>
-            </section>
             <section class="settings-card">
               <h3>Connected tools</h3>
               <p>Test connection checks the server and refreshes its tool list. It does not run tools.</p>
               <div id="preferences-tools"></div>
-              <button class="secondary-button" id="preferences-chat-settings" data-action="open-settings">Conversation settings</button>
             </section>
             <section class="settings-card" id="preferences-features-card" aria-labelledby="preferences-features-title">
               <h3 id="preferences-features-title">Optional features</h3>
               <p id="preferences-features-status" role="status" hidden></p>
               <div id="preferences-features"></div>
-            </section>
-            <section class="settings-card">
-              <h3>Conversation backup</h3>
-              <p>Download a SQLite backup of all conversations and branches. Managed workspace files and checkpoints are not included.</p>
-              <div class="backup-actions">
-                <button id="backup-download" class="secondary-button">Download backup</button>
-                <button id="backup-restore" class="secondary-button">Restore backup</button>
-              </div>
-              <p id="backup-status" role="status" class="backup-status" hidden></p>
-              <input id="backup-file" type="file" accept=".sqlite,.sqlite3,.db,application/vnd.sqlite3" hidden>
             </section>
           </div>
         </section>

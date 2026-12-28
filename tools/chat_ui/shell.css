@@ -183,6 +183,25 @@
   gap: 20px;
   max-width: 1120px;
 }
+/* Settings keeps the warning's place free, so its buttons stay where they are when the warning comes or goes. */
+.workspace[data-view=preferences] {
+  --warning-height: 43px;
+}
+.workspace[data-view=preferences] #banner {
+  flex-shrink: 0;
+  height: var(--warning-height);
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+.workspace[data-view=preferences] #banner[hidden] ~ .preferences-view {
+  margin-top: var(--warning-height);
+}
+.workspace[data-view=preferences] .preferences-view {
+  padding-top: 0;
+}
+.settings-card #preferences-monitor {
+  margin: 16px 0 0;
+}
 .settings-card {
   background: var(--panel);
   border: 1px solid var(--border);
@@ -984,6 +1003,9 @@
   .studio-view {
     padding: 20px 15px;
   }
+  .workspace[data-view=preferences] {
+    --warning-height: 61px;
+  }
   .preference-grid {
     grid-template-columns: 1fr;
     gap: 14px;
@@ -1241,7 +1263,8 @@
 .temporary-notice button {
   flex-shrink: 0;
 }
-.workspace:not([data-view=chat]) .temporary-notice {
+.workspace:not([data-view=chat]) .temporary-notice,
+.workspace:not([data-view=chat]) #compact-context-source {
   display: none;
 }
 

@@ -282,6 +282,9 @@ It does not lock the upstream model or control later server restarts.
 The composer settings button opens the Settings tab. Press it again to close
 the docked panel. On narrow screens, Close or Escape returns to the composer
 button. The Conversation settings link on the Settings page always opens it.
+On the Settings page that link, the theme and backup buttons and Open monitor
+do not move while the configuration loads. The page also keeps a place free for
+the warning that the model server or a tool server cannot be reached.
 
 Select the llmx wordmark to return to the Chat landing page. This keeps the
 draft of the conversation you left and adds no empty row to chat history.

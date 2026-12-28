@@ -833,17 +833,14 @@ inline void GpuBackend<Api>::routed(const Projection* proj, size_t nproj, CSlice
                 {thin, kThreads},
                 {mxp ? kMxfp4pRoutedStream8 : q4 ? kQ4PairStream : down ? kExp20Stream : packed ? kExp80Stream : combined ? kRoutedQ51Stream16 : int8 ? kinds.twin->routed_stream : kKernels, kStreamLanes},
             };
-            for (size_t first = 0; mat && first < groups; first += kGridY) {
+            const auto from = [&, q = q, d = d](size_t first) {
                 tg.first = first;
-                const Args args(t, tg, q, d);
-                launch(rule, kRoutedTileQ4K16Mat, (unsigned)gx, (unsigned)std::min<size_t>(kGridY, groups - first), args, 1, kThreads);
-            }
+                return Args(t, tg, q, d);
+            };
+            if (mat) launch_rows(rule, kRoutedTileQ4K16Mat, (unsigned)gx, groups, from);
             for (const auto& [kernel, threads] : builds)
-                for (size_t first = 0; !mat && kernel != kKernels && first < groups && (route_only_.empty() || std::strstr(kKernelRows[kernel].name, route_only_.c_str())); first += kGridY) {
-                    tg.first = first;
-                    const Args args(t, tg, q, d);
-                    launch(rule, kernel, (unsigned)(kernel == thin ? (gx + 3) / 4 : gx), (unsigned)std::min<size_t>(kGridY, groups - first), args, 1, threads);
-                }
+                if (!mat && kernel != kKernels && (route_only_.empty() || std::strstr(kKernelRows[kernel].name, route_only_.c_str())))
+                    launch_rows(rule, kernel, (unsigned)(kernel == thin ? (gx + 3) / 4 : gx), groups, from, threads);
         } else if (groupable && rk.groups(entries, routing.distinct(), int8) && !one_entry && !(mxp && planar_entries_alone_)) {
             // One expert's entries a group of the narrowest grouped build that holds their average, up to 8 or 4 in planar fours, each column the bits of its one-column product.
             const size_t touched = std::min(routing.distinct(), entries), average = (entries + touched - 1) / touched;
@@ -860,19 +857,18 @@ inline void GpuBackend<Api>::routed(const Projection* proj, size_t nproj, CSlice
             const Kernel kernel = packed || mxp ? static_cast<Kernel>((mxp ? kMxfp4pQuadG2 : q4 ? kQ4PairG2 : down ? kExp20G2 : kExp80G2) + width) : pair ? kRoutedQ8Pair : halves ? static_cast<Kernel>(kRoutedQ8Short2 + width) : rk.grouped[form][width];
             const size_t wave_rows = mxp ? kThreads / gpu_shape::kQuadLanes * gpu_shape::kQuadRows : 2 * rows_per_block_ * (halves || pair ? 2 : clusters);
             (void)took(rule);
-            for (size_t first = 0; first < groups; first += kGridY) {
+            launch_rows(rule, kernel, (unsigned)((c.c.total + wave_rows - 1) / wave_rows), groups, [&, q = q, d = d](size_t first) {
                 c.first = first;
-                const Args args(c, tab, order0, q, d, ni);
-                launch(rule, kernel, (unsigned)((c.c.total + wave_rows - 1) / wave_rows), (unsigned)std::min<size_t>(kGridY, groups - first), args);
-            }
+                return Args(c, tab, order0, q, d, ni);
+            });
         } else if (down) {
             const Ruled rule = plan(gpu_plan::Op::routed_rows, kRoutedRows,
                 {{(int)type, kAnyT, kAnyT}, entries, nin, c.c.total, 1, gpu_plan::kInt8, kLayoutExp20});
             if (rule.pick != gpu_plan::Pick::expert_rows) throw std::logic_error("missing single down reader");
-            for (size_t first = 0; first < entries; first += kGridY) {
+            launch_rows(rule, kExp20Row, (unsigned)(c.c.total / rows_per_block_), entries, [&, q = q, d = d](size_t first) {
                 c.first = first;
-                launch(rule, kExp20Row, (unsigned)(c.c.total / rows_per_block_), (unsigned)std::min(kGridY, entries - first), Args(c, q, d, ni));
-            }
+                return Args(c, q, d, ni);
+            });
         } else {
             // Calls below the grouped builds' break-even take the one-column build an entry, as do one_entry's; a Q8_0 one asks routed_rows for the walk, the half-block build's single steps and the short rows of one projection an input row.
             if (!groupable && rk.groups(entries, routing.distinct(), int8) && !one_entry) ungrouped(routing);
@@ -904,11 +900,10 @@ inline void GpuBackend<Api>::routed(const Projection* proj, size_t nproj, CSlice
                 kernel = kQ4PairRow;
             }
             (void)took(rule);
-            for (size_t first = 0; first < entries; first += kGridY) {
+            launch_rows(rule, kernel, (unsigned)((c.c.total + wave_rows - 1) / wave_rows), entries, [&, q = q, d = d](size_t first) {
                 c.first = first;
-                const Args args(c, q, d, ni);
-                launch(rule, kernel, (unsigned)((c.c.total + wave_rows - 1) / wave_rows), (unsigned)std::min(kGridY, entries - first), args);
-            }
+                return Args(c, q, d, ni);
+            });
         }
         record_matrix_path(int8 ? MatrixPath::block_int8 : MatrixPath::block_int16);
         for (size_t p = 0; p < nproj; ++p) forget_written(c.c.y[p], proj[p].rows * entries);
@@ -923,11 +918,12 @@ inline void GpuBackend<Api>::routed(const Projection* proj, size_t nproj, CSlice
         RoutedExact r{ids, 0, per, routing.n_expert, stride};
         // An entry's outputs a wave each, as the one-row product takes them (kernels/f32_exact_rows.h, exact_wave).
         const size_t per = kThreads / dev_.caps.subgroup_size * kinds.outputs;
-        for (; r.first < entries; r.first += kGridY) {
+        each_launch(entries, [&](size_t first, unsigned height) {
+            r.first = first;
             Args args(w, x, y, ni, no, r);
             put_scales(args, kinds, proj[p].weight, routing.n_expert);
-            launch_writing({{y, size_mul(proj[p].rows, entries)}}, kinds.routed, (unsigned)((proj[p].rows + per - 1) / per), (unsigned)std::min<size_t>(kGridY, entries - r.first), args);
-        }
+            launch_writing({{y, size_mul(proj[p].rows, entries)}}, kinds.routed, (unsigned)((proj[p].rows + per - 1) / per), height, args);
+        });
     }
     record_matrix_path(MatrixPath::f32);
 }

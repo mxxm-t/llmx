@@ -2518,10 +2518,19 @@ private:
     void launch(Kernel k, unsigned gx, unsigned gy, const Args& args, unsigned gz = 1, unsigned threads = kThreads, unsigned shared = 0, bool alone = false) {
         launch(Ruled{}, k, gx, gy, args, gz, threads, shared, alone);
     }
-    // A kernel without a rule whose grid height is a row each, kGridY rows a launch; args_of(at) names the operands from row `at` on.
+    // The one cut of a grid's height, a row, entry or group each: part(at, height) for at most kGridY of `rows` from `at` on.
+    template <class F>
+    static void each_launch(size_t rows, const F& part) {
+        for (size_t at = 0; at < rows; at += kGridY) part(at, (unsigned)std::min(kGridY, rows - at));
+    }
+    // A kernel launched so, under a plan's choice or none; args_of(at) names the operands from row `at` on.
+    template <class F>
+    void launch_rows(const Ruled& rule, Kernel k, unsigned gx, size_t rows, const F& args_of, unsigned threads = kThreads) {
+        each_launch(rows, [&](size_t at, unsigned height) { launch(rule, k, gx, height, args_of(at), 1, threads); });
+    }
     template <class F>
     void launch_rows(Kernel k, unsigned gx, size_t rows, const F& args_of) {
-        for (size_t at = 0; at < rows; at += kGridY) launch(k, gx, (unsigned)std::min(kGridY, rows - at), args_of(at));
+        launch_rows(Ruled{}, k, gx, rows, args_of);
     }
     // A launch under a plan's choice, which the record of the paths counts under its row where that row launches k (rule_of).
     void launch(const Ruled& rule, Kernel k, unsigned gx, unsigned gy, const Args& args, unsigned gz = 1, unsigned threads = kThreads, unsigned shared = 0, bool alone = false) {

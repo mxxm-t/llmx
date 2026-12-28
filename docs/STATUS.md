@@ -904,6 +904,14 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   The 41 components of the second job took 723 s against 1835 s added up, with `deepseek4` alone 720 s of it, at a host load of 72 to 96; a planted failure of `version` ended the run red.
 - **Left:** moving `tools/landing_gate.py --shards` onto `--jobs`, which would balance its parts by what each really takes.
 
+### One cut for launches past 65535 rows (2026-12-28, branch refactor/routed-launch-rows on fix/gpu-row-launch-parts, issue 3700)
+
+- **Goal:** the routed products cut their launches at `kGridY` in six loops of their own beside `launch_rows`.
+- **Done:** `each_launch` holds the one cut. `launch_rows` takes a plan's rule and a block's threads and serves the integer routed products, by groups or entries; the exact ones call `each_launch`, since they launch through `launch_writing`.
+  No launch, argument or count under a rule changes, and no kernel file does. `gpu-core` holds every form past the cut: a height and a first row of its own for each launch, all other argument bytes equal.
+- **Left:** its review and its landing.
+- **Gotchas:** a cut is reached from 65536 entries, 8192 rows at 8 experts a row, by the row builds and the exact products, and from 4.1 million entries by the tiles (calculated).
+
 ### Launches of a row each past 65535 rows (2026-12-28, branch fix/gpu-row-launch-parts on fix/gpu-ring-take, issue 3688)
 
 - **Goal:** HIP refuses a grid height over 65536 and CUDA one over 65535 (`kGridY`), `--ubatch` has no upper bound, and some kernels take the pass's rows as that height.
@@ -912,7 +920,6 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   Of the issue's nine launches the three hyper-connection ones run at most 65535 rows, since their plan rows end there and other kernels with no row height take more, and the two selections run 16 rows a launch.
   `gpu-core` holds the four with no card.
 - **Left:** index scores of more than 65535 rows are refused by name on ROCm, CUDA and Vulkan, in the pass and not at load (issue 3693).
-  The routed products cut their launches in six loops of their own, under a plan's rule (issue 3700).
 - **Gotchas:** Vulkan does not check a dispatch against `maxComputeWorkGroupCount` in general, and a base workgroup does not raise that limit, so a cut there moves the bindings.
 
 ### Lists of a pass wider than a slot of the argument ring (2026-12-28, branch fix/gpu-ring-take, issue 3684)

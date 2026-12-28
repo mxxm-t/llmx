@@ -143,7 +143,7 @@ struct Limits {
     std::chrono::milliseconds body_ms{30000};
     std::chrono::milliseconds body_ms_per_mib{4000};
     std::chrono::milliseconds send_ms{30000};
-    std::chrono::milliseconds linger_ms{2000};   // the most an answered connection waits for the client's end of stream before it closes (Lingering)
+    std::chrono::milliseconds linger_ms{2000};   // the longest pause in what an answered connection's client still sends before it closes (Lingering), whose whole drain has the time a body of its bytes has
     size_t linger_bytes = 64 * 1024 * 1024;      // the most it reads and drops meanwhile, a whole body refused on its head included
     std::chrono::milliseconds peek_ms{100};      // the most a refusal off the accept thread waits for the request line it shapes its answer by (Lingering::refuse)
 };
@@ -394,7 +394,7 @@ private:
     size_t body_length_ = 0;   // the body the head announced
 };
 
-// The one owner of closing a served connection: a socket closed with bytes unread resets, which can take the reply with it, so one thread drops what each client still sends and closes at its end of stream, a deadline or a count of bytes.
+// The one owner of closing a served connection: a close with bytes unread resets and can take the reply with it, so one thread drops what a client still sends and closes at its end of stream, a pause, a body's time or a count of bytes.
 // The thread starts with the object, since refuse runs where a thread could not be made, and it keeps at most `limit`, the oldest closed at its next round for one more, so no client holds a thread or a place by staying.
 class Lingering {
 public:
@@ -411,11 +411,11 @@ public:
     }
     // A connection whose request has its answer, or whose client has left: its sending side is shut at once and it closes as the refused ones do, while the caller goes on.
     void finish(Connection&& c, const Limits& limits) {
-        c.shut_send();
-        Item item{ std::move(c), std::chrono::steady_clock::now() + limits.linger_ms, nullptr, {}, limits.linger_ms, limits.linger_bytes };
+        Item item{ std::move(c), {}, nullptr, {}, limits.linger_ms, limits.linger_bytes, limits.body_ms, limits.body_ms_per_mib };
+        begin(item);
         if (drain(item)) push(std::move(item));
     }
-    // A connection answered by `answer` once its request line has come, or what of it came within `peek`, then drained until its end of stream or `linger`; the caller's thread does not wait for the client.
+    // A connection answered by `answer` once its request line has come, or what of it came within `peek`, then drained until its end of stream or a pause of `linger`; the caller's thread does not wait for the client.
     using Answer = std::function<void(Connection&, const std::string& head)>;
     void refuse(Connection&& c, Answer answer, std::chrono::milliseconds peek, std::chrono::milliseconds linger) {
         push({ std::move(c), std::chrono::steady_clock::now() + peek, std::move(answer), {}, linger });
@@ -430,17 +430,30 @@ private:
     static constexpr int kRoundMs = 20;
     struct Item {
         Connection c;
-        std::chrono::steady_clock::time_point deadline;   // the peek's end while `answer` waits, then the drain's
+        std::chrono::steady_clock::time_point deadline;   // the peek's end while `answer` waits, then the end of the pause the client may make
         Answer answer;
         std::string head;
         std::chrono::milliseconds linger{0};
         size_t left = Limits{}.linger_bytes;   // the bytes the drain may still drop
+        std::chrono::milliseconds body{Limits{}.body_ms}, per_mib{Limits{}.body_ms_per_mib};   // the time the whole drain has, and the more each MiB gives it
+        std::chrono::steady_clock::time_point end{};   // that time's end, so a client that drips never pauses and still closes
     };
+    // The start of an answered item's drain.
+    static void begin(Item& it) {
+        it.c.shut_send();
+        const auto now = std::chrono::steady_clock::now();
+        it.deadline = now + it.linger;
+        it.end = now + it.body;
+    }
     // One step of an answered item's drain: whether it stays open.
     static bool drain(Item& it) {
         bool ended = false;
-        it.left -= it.c.drop(std::min(kStepBytes, it.left), ended);
-        return !ended && it.left > 0 && std::chrono::steady_clock::now() < it.deadline;
+        const size_t dropped = it.c.drop(std::min(kStepBytes, it.left), ended);
+        const auto now = std::chrono::steady_clock::now();
+        it.left -= dropped;
+        it.end += std::chrono::microseconds(it.per_mib) * (long long)dropped / (1 << 20);
+        if (dropped) it.deadline = now + it.linger;
+        return !ended && it.left > 0 && now < it.deadline && now < it.end;
     }
     // An item that closes before its time, at the limit or a stop: answered if it still waits for that, and what has arrived dropped.
     static void end_now(Item& it) {
@@ -452,8 +465,7 @@ private:
         it.c.read_step(it.head, kPeekBytes);
         try { it.answer(it.c, it.head); } catch (...) {}
         it.answer = nullptr;
-        it.c.shut_send();
-        it.deadline = std::chrono::steady_clock::now() + it.linger;
+        begin(it);
     }
     // Hands an item to the thread, whose reads never hold the lock; an inbox at the limit closes its own oldest, so a burst within one round is bounded too.
     void push(Item&& item) {

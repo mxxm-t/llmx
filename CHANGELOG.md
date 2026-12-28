@@ -241,6 +241,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - In Chat, the buttons of the Settings page stay in place while it loads and when a connection warning appears ([chat](tools/chat_ui/README.md#conversations)).
 - A ROCm, CUDA or Vulkan tensor group no longer drops to a slower path because the host stopped for a moment ([GPU](docs/src/backends-gpu.md)).
 - A request that `serve` cannot admit, for want of memory or a refused image, ends alone and no longer ends the server ([server](docs/SERVER.md)).
+- A client whose large body takes over 2 s to send still gets the 401 or other refusal of `serve`, not a reset ([server](docs/SERVER.md)).
 - `llmx serve` no longer cuts short or refuses a reply when the client sent more than its request ([server](docs/SERVER.md)).
 - On Linux with two or more AMD cards, memory just allocated is no longer lost to a free of host memory beside it ([ROCm](docs/ROCM.md#host-memory)).
 - The `expert cache:` line at exit counts every wave, also the last ones that moved nothing ([model runtime](docs/src/model-runtime.md)).

@@ -273,6 +273,13 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** the landing gates.
 - **Gotchas:** a run ended from outside leaves the files it was reading at that moment.
 
+### A tagged batch given up behind a pending one (2026-12-28, branch fix/give-up-behind-pending, issue 3757)
+- **Goal:** a Vulkan tensor group whose queue call fails never signals a receive timeline from the host while an older batch is pending on it, which Vulkan forbids and which ends that batch's waits early.
+- **Done:** `give_up_receivers` waits on the queue thread for the member's last batch on its receive queue before the host signal; `vulkan-sum` holds it on two devices.
+- **Measured:** on two MI50s `vulkan-sum` fails on the test commit alone, on the early signal, and passes with the repair; the whole program then passed ten of ten runs on another pair.
+- **Left:** the landing gates. No hosted runner has two devices with receive queues, so this run by hand covers it.
+- **Gotchas:** the wait is on the way after a failed queue call alone and ends by the receivers' spin bound, about a second.
+
 ### MXFP4 rows of zeros on Vulkan (issue 3036, branch perf/mxfp4-zero-blocks, on PR 3034)
 
 - **Goal:** an f16 or int8 reply of an MXFP4 mixture runs its experts at the kernel's own speed.

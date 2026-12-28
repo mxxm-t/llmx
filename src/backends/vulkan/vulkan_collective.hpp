@@ -595,11 +595,12 @@ private:
     }
 
     // Receivers given up still reach their value, so no wait on them hangs; the give-up is told first, since a read may be behind that value.
-    // Those already on their receive queue signal it themselves, and a host signal beside a pending one would be invalid.
+    // Those already on their receive queue signal it themselves, and a host signal beside a pending one is invalid, so the member's last batch there, which ends by its spin bound, is waited for.
     void give_up_receivers(uint64_t value) noexcept {
         lost();
         for (size_t t = 0; !inline_ && t < members_.size(); ++t) {
             if (rsent_[t] >= value) continue;
+            (void)wait_received(t, rsent_[t]);
             const Device& d = *members_[t]->device();
             VkSemaphoreSignalInfo si{};
             ++host_signals_;

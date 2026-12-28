@@ -186,7 +186,7 @@ MERGE_AHEAD = 4
 # Every kernel that merges through merge_sums: on gfx906 the splits past the last four are read in one step (GPU_MERGE_GROUPS in kernels/port.h).
 GROUPED = MERGES + ["llmx_attention_vec_merge" + w for w in ["", "_major", "256", "256_major"]] + ["llmx_sparse_attention_vec_merge", "llmx_sparse_attention_vec_merge256"]
 # The phased sparse attention builds, every cache type of a build in one kernel, hold no scratch and no spill on each target read.
-PHASED = ["llmx_sparse_attention_vec256" + g + "_phased" for g in ["", "_g2", "_g4", "_g8"]]
+PHASED = ["llmx_sparse_attention_vec256" + g + "_phased" for g in ["", "_g2", "_g4", "_g8"]] + ["llmx_topk_rows"]
 # The gfx906 set's 256-wide tile in assembly (rocm/sets/gfx906), in a bundle of its own for xnack- alone: its metadata and its instructions as written.
 TILE, TILE_TARGET = "llmx_attention_tile256_gfx906", "hipv4-amdgcn-amd-amdhsa--gfx906:xnack-"
 TILE_META = {".vgpr_count": "127", ".sgpr_count": "72", ".group_segment_fixed_size": "17408", ".kernarg_segment_size": "76", ".max_flat_workgroup_size": "256"}

@@ -7598,3 +7598,46 @@ Qwen3.6-35B-A3B Q8_0 needs both cards and is not measured.
 
 **Compiled code** (gfx1201 and gfx1200, equal; read): the staged body has 2020 instructions at 123 vector registers and 20992 bytes of shared memory, the direct one 1879 at 90 and 2048 bytes, neither with scratch or spills.
 The staged step of two blocks holds the dense tile's 32 `v_wmma_i32_16x16x16_iu8`, 64 conversions, 64 multiplies, 64 `v_fmac`, 20 16-byte shared loads and 2 barriers, in 518 instructions against 501; the 17 more are scalar tests of whether a wave has entries.
+
+## Three-pass 11+11+10-bit radix topk_rows (2026-12-18, perf/ds4-decode-topk-ballot on 273be7ac9)
+
+Replacing the 8-pass 4-bit radix select and per-chunk double `block_rank` write loop in `llmx_topk_rows` (`src/backends/gpu/kernels/f32_indexer.h`) with a 3-pass 11+11+10-bit radix select over an 8 KiB block histogram, 6144-key unrolled register cache (`kCache = 24`) and single-barrier ballot write (`10` barriers total on the cached path vs `120`) speeds up every selection shape on MI50 (`gfx906`, hot clock, 100 batched iterations after warmup, `0` bit diffs against `main 273be7ac9` in every cell):
+
+| cell | main (us) | radix 11+11+10 (us) | speedup | bit diffs |
+|---|---|---|---|---|
+| small `n=64 k=16` | 12.78 | 12.79 | 1.00x | 0 |
+| small `n=256 k=16` | 12.85 | 11.38 | 1.13x | 0 |
+| small `n=512 k=64` | 13.22 | 11.65 | 1.13x | 0 |
+| `candidate_blocks n=128` | 72.89 | 11.61 | 6.28x | 0 |
+| `candidate_blocks n=512` | 75.27 | 11.96 | 6.29x | 0 |
+| mode-3 merge `n=2048 k=512` | 28.04 | 16.75 | 1.67x | 0 |
+| cached edge `n=6144 k=512` | 79.91 | 31.20 | 2.56x | 0 |
+| streamed edge `n=6145 k=512` | 82.46 | 48.73 | 1.69x | 0 |
+| streamed `n=7000 k=512` | 92.84 | 53.83 | 1.72x | 0 |
+| streamed `n=20000 k=512` | 241.31 | 140.16 | 1.72x | 0 |
+| MI50 `17k` `chunk=4096` (cached tail `5040`) | 118.07 | 47.15 | 2.50x | 0 |
+| MI50 `14500` `chunk=4096` (streamed tail `6308`) | 120.06 | 66.52 | 1.80x | 0 |
+| MI50 `19k` `chunk=4096` (streamed tail `6712`) | 136.85 | 72.54 | 1.89x | 0 |
+| MI50 `20k` `chunk=4096` (streamed tail `7712`) | 147.96 | 79.58 | 1.86x | 0 |
+| DSpine `248320 k=16` `chunk=4096` (streamed tail `6656`) | 115.32 | 64.75 | 1.78x | 0 |
+| prompt `64 x 2048 k=512` | 32.73 | 19.37 | 1.69x | 0 |
+| prompt `64 x 4096 k=512` | 61.46 | 26.82 | 2.29x | 0 |
+| prompt `512 x 4096 k=512` | 152.54 | 85.72 | 1.78x | 0 |
+
+Compiled register, shared-memory and spill counts across all 9 AMD targets (`rocm_isa.py` checks `llmx_topk_rows` for no scratch and no spills) and CUDA `sm_80/89/120` (`nvcc -Xptxas -v`, `0` B stack frame after replacing pass lookup arrays with ternaries):
+
+| target | regs (VGPR/SGPR or CUDA regs) | shared (B) | scratch / stack (B) | spills |
+|---|---|---|---|---|
+| `gfx906`, `gfx908` | 49 / 86 | 8408 | 0 | 0 |
+| `gfx90a` | 55 / 90 | 8408 | 0 | 0 |
+| `gfx942`, `gfx950` | 55 / 92 | 8408 | 0 | 0 |
+| `gfx1030`, `gfx1100`, `gfx1151`, `gfx1201` | 56 / 55 | 8616 | 0 | 0 |
+| CUDA `sm_80`, `sm_89` | 59 | 8616 | 0 | 0 |
+| CUDA `sm_120` | 80 | 8616 | 0 | 0 |
+
+Real-model 2x MI50 `tw2 int8` 3-round rotated timing (`Qwen3.8-27B Q8_0`, 256 greedy tokens, `.mon`-monitored, `256/256` greedy IDs identical across all rounds):
+
+| cell | main `273be7ac9` (tok/s) | radix 11+11+10 (tok/s) | delta | greedy IDs |
+|---|---|---|---|---|
+| `Qwen3.8-27B + DSpine-b16` | 77.13 (3319 ms) | 78.32 (3269 ms) | +1.54% (-50 ms) | 256/256 equal |
+| `Qwen3.8-27B + DFlash2` | 76.35 (3353 ms) | 77.02 (3324 ms) | +0.88% (-29 ms) | 256/256 equal |

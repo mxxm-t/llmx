@@ -12180,8 +12180,35 @@ void deepseek4(Backend& g) {
     require(priced(0, 101, 4) == g.allocation_bytes(3 * 39 * 101 * 4) && priced(248320, 16, 0) == g.allocation_bytes(3 * 1940 * 16 * 4), "the fit prices topk_rows' chunk candidates");
     chunk = 0;
     require(priced(0, 101, 4) == 0, "a selection a block a row is priced no scratch");
+    // A chunk of 4096 over 14500 items gives three chunks whose last holds 6308 items (> 6144), exercising mode 2's streamed path and mode 3's merge against the CPU bit for bit.
+    chunk = 4096;
+    {
+        const size_t rows = 4, n = 14500, k = 512;
+        std::vector<float> sc(rows * n);
+        uint32_t st = 14501u;
+        const float inf = std::numeric_limits<float>::infinity();
+        for (size_t i = 0; i < sc.size(); ++i) {
+            st = st * 1664525u + 1013904223u;
+            float v = -3.0f + 6.0f * float(st >> 8) * (1.0f / 16777216.0f);
+            if ((i / n) % 2) v = float(int(v * 1.5f));
+            if (i % 17 == 3) v = -inf;
+            if (i % 23 == 5) v = -0.0f;
+            sc[i] = v;
+        }
+        const std::vector<uint32_t> lens = {uint32_t(n), uint32_t(n / 2), 0u, uint32_t(n - 1)};
+        std::vector<float> lf(rows);
+        std::memcpy(lf.data(), lens.data(), rows * sizeof(float));
+        auto si = ds4::held(p, sc), li = ds4::held(p, lf);
+        auto o = p.out(rows * k);
+        gpu_take_launches(g);
+        p.cpu.topk_rows(o.cs(), si.cs(), li.cs(), rows, n, k, 9);
+        p.dev.topk_rows(o.vs(), si.vs(), li.vs(), rows, n, k, 9);
+        auto r = p.results(o);
+        require(gpu_take_launches(g)["llmx_topk_rows"] == 2, "chunk=4096 at n=14500 k=512 launches mode 2 chunks and mode 3 merge");
+        split += ds4::same(r.first, r.second, "topk_rows chunk=4096 n=14500 k=512 streamed tail differs from the CPU");
+    }
     chunk = kept;
-    require(parts == whole + 3, "topk_rows takes its chunks and merge on three of the selections");
+    require(parts == whole + 6, "topk_rows takes its chunks and merge on six of the selections");
     std::cout << "backend-rocm: deepseek4 ops: " << values << " values against the CPU, the formats, selections, routing picks, collapse, expansion, index scores, rope forms and taps bit for bit; " << split << " selection values a block a row and in chunks\n";
     // SinkTerms (a bias by place, a gate into out, F32 tail rows beside packed ones) through every sparse build the plain shapes reach.
     std::cout << "backend-rocm: deepseek4 sparse attention with SinkTerms: " << ds4::check_sparse_shapes(p, {}, true) << " values against the CPU\n";

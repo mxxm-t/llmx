@@ -211,7 +211,7 @@ size_t check_formats(Pair& p) {
 size_t check_selections(Pair& p) {
     size_t values = 0;
     const float inf = std::numeric_limits<float>::infinity();
-    for (size_t n : {7, 300, 5000}) {
+    for (size_t n : {7, 300, 5000, 6144, 6145, 20000}) {
         const size_t rows = 4;
         std::vector<float> s = uniform(rows * n, 11 + uint32_t(n), -3.0f, 3.0f);
         // Five levels in every other row, so ties fall at every cut; -inf and both zeros among them, and no NaN, which the selections refuse (backend.hpp).

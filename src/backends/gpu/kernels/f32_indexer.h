@@ -28,73 +28,154 @@ template <unsigned N = kThreads> __device__ unsigned block_rank(bool v, unsigned
     total = all;
     return before + (unsigned)__popcll(b & ((1ull << lane) - 1ull));
 }
-extern "C" __global__ void llmx_topk_rows(unsigned* ids, const float* scores, const unsigned* lens, unsigned n, unsigned stride, unsigned picks, unsigned offset,
-                                            unsigned mode, unsigned block_size, unsigned items, const unsigned* cand, unsigned chunk) {
-    __shared__ unsigned hist[kWaves][16], counts[kWaves];
+extern "C" __global__ void __launch_bounds__(kThreads) llmx_topk_rows(unsigned* ids, const float* scores, const unsigned* lens, unsigned n, unsigned stride, unsigned picks,
+                                                                      unsigned offset, unsigned mode, unsigned block_size, unsigned items, const unsigned* cand, unsigned chunk) {
+    // 3-pass 11+11+10-bit radix select over an 8 KiB shared histogram, with up to 6144 keys cached in unrolled VGPRs and a single-barrier write pass preserving exact index order.
+    constexpr unsigned kCache = 24u;
+    __shared__ unsigned hist[2048], wsum[kWaves], res_digit, res_above;
+    __shared__ unsigned char w_gt[kWaves][kCache], w_eq[kWaves][kCache];
     const unsigned long long r = blockIdx.x;
     const unsigned c = blockIdx.y, base = mode == 2u ? c * chunk : 0u;
     const float* row = scores + r * n + base;
     const unsigned* at = mode == 3u ? cand + r * items : nullptr;
     if (mode == 2u) items = c + 1u == gridDim.y ? items - base : chunk;
     unsigned* out = mode == 2u ? ids + (r * gridDim.y + c) * picks : ids + r * stride;
-    const unsigned len = lens[r], t = threadIdx.x, wave = t / kWave;
+    const unsigned len = lens[r], t = threadIdx.x, wave = t / kWave, lane = t % kWave;
     const unsigned pinned = mode == 1u && len && (len - 1u) / block_size < items ? (len - 1u) / block_size : kNoExpert;
-    // Each round counts the keys under the prefix found so far by their next four bits, a wave's histogram apiece, and takes the highest digit whose keys from the top reach the picks.
-    unsigned threshold = 0, need = 0;
-    if (picks) {
-        unsigned mask = 0;
-        need = picks;
-        for (int shift = 28; shift >= 0; shift -= 4) {
-            for (unsigned i = t; i < kWaves * 16u; i += kThreads) hist[i / 16u][i % 16u] = 0;
-            __syncthreads();
-            unsigned first = 0;
-            for (; first + 4u * kThreads <= items; first += 4u * kThreads) {
-                unsigned key[4];
+    const bool use_cache = items <= kCache * kThreads;
+    unsigned cached[kCache];
+    if (use_cache && picks) {
 #pragma unroll
-                for (unsigned u = 0; u < 4u; ++u) {
-                    const unsigned i = first + u * kThreads + t;
-                    key[u] = select_key(select_score(row, at ? at[i] : i, mode, n, block_size, pinned));
-                }
-#pragma unroll
-                for (unsigned u = 0; u < 4u; ++u)
-                    if ((key[u] & mask) == threshold) atomicAdd(&hist[wave][(key[u] >> shift) & 15u], 1u);
+        for (unsigned u = 0; u < kCache; ++u) {
+            if (u * kThreads < items) {
+                const unsigned i = u * kThreads + t;
+                cached[u] = i < items ? select_key(select_score(row, at ? at[i] : i, mode, n, block_size, pinned)) : 0u;
             }
-            for (unsigned i = first + t; i < items; i += kThreads) {
-                const unsigned key = select_key(select_score(row, at ? at[i] : i, mode, n, block_size, pinned));
-                if ((key & mask) == threshold) atomicAdd(&hist[wave][(key >> shift) & 15u], 1u);
-            }
-            __syncthreads();
-            unsigned digit = 0;
-            for (int b = 15; b >= 0; --b) {
-                unsigned h = 0;
-                for (unsigned w = 0; w < kWaves; ++w) h += hist[w][b];
-                if (h >= need) {
-                    digit = (unsigned)b;
-                    break;
-                }
-                need -= h;
-            }
-            __syncthreads();
-            threshold |= digit << shift;
-            mask |= 15u << shift;
         }
     }
-    unsigned ties = 0, kept = 0;
-    for (unsigned first = 0; first < items; first += kThreads) {
-        const unsigned i = first + t;
-        const bool live = i < items && picks;
-        const unsigned p = i < items ? (at ? at[i] : i) : 0u;
-        const float s = i < items ? select_score(row, p, mode, n, block_size, pinned) : -INFINITY;
-        const unsigned key = i < items ? select_key(s) : 0u;
-        unsigned tie_total, written_total;
-        const bool tie = live && key == threshold;
-        const unsigned tie_before = ties + block_rank(tie, tie_total, counts);
-        const bool picked = live && (key > threshold || (tie && tie_before < need));
-        const bool written = picked && (mode != 1u || s > -INFINITY);
-        const unsigned slot = block_rank(written, written_total, counts);
-        if (written) out[kept + slot] = mode == 1u ? i : mode == 2u ? base + i : (p < len ? p + offset : kNoExpert);
-        ties += tie_total;
-        kept += written_total;
+    unsigned threshold = 0, above = 0, need = picks;
+    if (picks && picks < items) {
+        for (int pass = 0; pass < 3; ++pass) {
+            const unsigned shift = pass == 0 ? 21u : (pass == 1 ? 10u : 0u);
+            const unsigned bins = pass < 2 ? 2048u : 1024u, bmask = bins - 1u;
+            const unsigned pm = pass == 0 ? 0u : (pass == 1 ? 0xFFE00000u : 0xFFFFFC00u);
+            for (unsigned i = t; i < bins; i += kThreads) hist[i] = 0u;
+            __syncthreads();
+            if (use_cache) {
+#pragma unroll
+                for (unsigned u = 0; u < kCache; ++u) {
+                    if (u * kThreads < items) {
+                        const unsigned i = u * kThreads + t, key = cached[u];
+                        if (i < items && (key & pm) == threshold) atomicAdd(&hist[(key >> shift) & bmask], 1u);
+                    }
+                }
+            } else {
+                for (unsigned i = t; i < items; i += kThreads) {
+                    const unsigned key = select_key(select_score(row, at ? at[i] : i, mode, n, block_size, pinned));
+                    if ((key & pm) == threshold) atomicAdd(&hist[(key >> shift) & bmask], 1u);
+                }
+            }
+            __syncthreads();
+            const unsigned cpt = bins / kThreads, hi_b = bins - 1u - t * cpt;
+            unsigned my_sum = 0;
+            for (unsigned j = 0; j < cpt; ++j) my_sum += hist[hi_b - j];
+            unsigned wp = my_sum;
+#pragma unroll
+            for (unsigned s = 1; s < kWave; s <<= 1) {
+                const unsigned prev = shuffle_up(wp, (int)s, kWave);
+                if (lane >= s) wp += prev;
+            }
+            if (lane == kWave - 1u) wsum[wave] = wp;
+            __syncthreads();
+            unsigned base_w = 0;
+#pragma unroll
+            for (unsigned w = 0; w < kWaves; ++w)
+                if (w < wave) base_w += wsum[w];
+            const unsigned end_c = above + base_w + wp, start_c = end_c - my_sum;
+            if (start_c < picks && end_c >= picks) {
+                unsigned run = start_c;
+                for (unsigned j = 0; j < cpt; ++j) {
+                    const unsigned b = hi_b - j, h = hist[b];
+                    if (run + h >= picks) {
+                        res_digit = b;
+                        res_above = run;
+                        break;
+                    }
+                    run += h;
+                }
+            }
+            __syncthreads();
+            threshold |= res_digit << shift;
+            above = res_above;
+        }
+        need = picks - above;
+    }
+    // In select_key order, s > -INFINITY holds iff key is in (select_key(-INFINITY), select_key(+INFINITY)] = (0x007FFFFFu, 0xFF800000u].
+    const auto not_neg_inf = [](unsigned k) { return k > 0x007FFFFFu && k <= 0xFF800000u; };
+    unsigned kept = 0;
+    if (use_cache && picks) {
+        const unsigned long long lmask = lane ? (1ull << lane) - 1ull : 0ull;
+        const bool valid_thresh = mode != 1u || not_neg_inf(threshold);
+#pragma unroll
+        for (unsigned u = 0; u < kCache; ++u) {
+            if (u * kThreads < items) {
+                const unsigned i = u * kThreads + t, key = cached[u];
+                const bool live = i < items;
+                const bool is_gt = live && key > threshold && (mode != 1u || not_neg_inf(key));
+                const bool is_eq = live && key == threshold;
+                const unsigned long long bg = wave_ballot(is_gt), be = wave_ballot(is_eq);
+                if (lane == 0u) {
+                    w_gt[wave][u] = (unsigned char)__popcll(bg);
+                    w_eq[wave][u] = (unsigned char)__popcll(be);
+                }
+            }
+        }
+        __syncthreads();
+        unsigned ties = 0;
+#pragma unroll
+        for (unsigned u = 0; u < kCache; ++u) {
+            if (u * kThreads < items) {
+                unsigned ties_w = ties, kept_w = kept;
+#pragma unroll
+                for (unsigned w = 0; w < kWaves; ++w) {
+                    const unsigned cg = w_gt[w][u], ce = w_eq[w][u];
+                    const unsigned take_e = ties < need ? (need - ties < ce ? need - ties : ce) : 0u;
+                    if (w == wave) ties_w = ties, kept_w = kept;
+                    ties += ce;
+                    kept += cg + (valid_thresh ? take_e : 0u);
+                }
+                const unsigned i = u * kThreads + t, key = cached[u];
+                const bool live = i < items;
+                const bool is_gt = live && key > threshold && (mode != 1u || not_neg_inf(key));
+                const bool is_eq = live && key == threshold;
+                const unsigned long long be = wave_ballot(is_eq);
+                const unsigned tie_before = ties_w + (unsigned)__popcll(be & lmask);
+                const bool written = is_gt || (is_eq && valid_thresh && tie_before < need);
+                const unsigned long long bw = wave_ballot(written);
+                if (written) {
+                    const unsigned slot = kept_w + (unsigned)__popcll(bw & lmask), p = at ? at[i] : i;
+                    out[slot] = mode == 1u ? i : mode == 2u ? base + i : (p < len ? p + offset : kNoExpert);
+                }
+            }
+        }
+    } else if (picks) {
+        unsigned ties = 0;
+        for (unsigned first = 0; first < items; first += kThreads) {
+            const unsigned i = first + t;
+            const bool live = i < items;
+            const unsigned p = live ? (at ? at[i] : i) : 0u;
+            const float s = live ? select_score(row, p, mode, n, block_size, pinned) : -INFINITY;
+            const unsigned key = live ? select_key(s) : 0u;
+            unsigned tie_total, written_total;
+            const bool tie = live && key == threshold;
+            const unsigned tie_before = ties + block_rank(tie, tie_total, wsum);
+            const bool picked = live && (key > threshold || (tie && tie_before < need));
+            const bool written = picked && (mode != 1u || s > -INFINITY);
+            const unsigned slot = block_rank(written, written_total, wsum);
+            if (written) out[kept + slot] = mode == 1u ? i : mode == 2u ? base + i : (p < len ? p + offset : kNoExpert);
+            ties += tie_total;
+            kept += written_total;
+        }
     }
     if (mode != 2u)
         for (unsigned i = kept + t; i < stride; i += kThreads) out[i] = kNoExpert;

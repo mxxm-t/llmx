@@ -3206,6 +3206,74 @@ void kv_refused() {
     checked += 4;
 }
 
+// A lookup table never costs a server its KV budget or marks: host memory with room holds it, and without that room it is read from its file where the device holds it only beside fewer marks and checkpoint slots.
+void lookup_storage_keeps_budget() {
+    const auto file = tiny35::tiny();
+    infer::ModelWeights weights = infer::gguf_weights(file);
+    weights.arch = std::make_shared<LookupArchitecture>(weights.arch);
+    const size_t columns = 16, rows = size_t(1) << 18, tensor = weights.tensors.size(), roomy = size_t(1) << 30, short_host = size_t(12) << 20;
+    std::vector<float> table(columns * rows);
+    weights.tensors.push_back({"placement.lookup", {columns, rows}, quant::GGML_TYPE_F32, reinterpret_cast<const uint8_t*>(table.data()), table.size() * sizeof(float)});
+    const std::vector<infer::LookupCandidate> candidates{{tensor, table_source(quant::GGML_TYPE_F32, columns, rows, weights.tensors[tensor].data, weights.tensors[tensor].bytes)}};
+    auto device = std::make_shared<SizedDevice>();
+    device->copying = true;
+    device->set_threads(1);
+    // A level reading above every room below, so no plan waits for the device's memory to settle.
+    device->room = roomy;
+    const std::vector<infer::DeviceBudget> level = infer::budgets_for({device}, {"device"});
+    infer::PlacementRequest request;
+    request.names = {"device"};
+    request.slots = 1;
+    request.decode_rows = 32;
+    infer::ModelOptions least;
+    least.state_slots = 32, least.mark_slots = 1, least.mark_rows = 8;
+    infer::ModelOptions asked = least;
+    asked.checkpoint_slots = asked.mark_slots = 32;
+    const size_t floor = std::min(infer::plan_model(weights).context_length, infer::kLookupKvFloor);
+    const auto planned = [&](const infer::PlacementRequest& r, const infer::ModelOptions& o, size_t room, size_t host) {
+        device->room = room;
+        std::vector<infer::DeviceBudget> quiet = level;
+        return infer::plan_placement(weights, {device}, r, o, candidates, false, host, infer::CommitRoom(std::nullopt), &quiet);
+    };
+    infer::PlacementRequest named = request;
+    named.lookup_storage = infer::LookupStorage::device;
+    infer::ModelOptions at_floor = least;
+    at_floor.kv_tokens = floor;
+    // The least room that holds the table on the device beside the floor and one mark, to a page.
+    const auto holds = [&](size_t room) {
+        try {
+            const auto p = planned(named, at_floor, room, short_host);
+            return p.options.kv_tokens >= floor && p.options.mark_slots == 1;
+        } catch (const std::runtime_error&) {
+            return false;
+        }
+    };
+    const size_t page = 4096, whole = size_t(64) << 20;
+    size_t lo = 0, hi = whole / page;
+    require(holds(whole), "the marks fixture's largest room does not hold the lookup table on the device");
+    while (hi - lo > 1) {
+        const size_t mid = (lo + hi) / 2;
+        (holds(mid * page) ? hi : lo) = mid;
+    }
+    request.kv_auto = request.fit_marks = request.fit_checkpoints = true;
+    infer::PlacementRequest from_file = request;
+    from_file.lookup_storage = infer::LookupStorage::file;
+    const auto kept = planned(request, asked, hi * page, short_host), file_plan = planned(from_file, asked, hi * page, short_host);
+    require(file_plan.options.kv_tokens > floor, "the budget fixture's least room gives no KV budget above the floor with the table in its file");
+    require(kept.lookups[0] == infer::LookupStorage::file && kept.options.kv_tokens == file_plan.options.kv_tokens && kept.options.mark_slots == file_plan.options.mark_slots,
+            ("a server's lookup table took its place from the KV budget: " + std::to_string(kept.options.kv_tokens) + " tokens and " + std::to_string(kept.options.mark_slots) + " marks, against " +
+             std::to_string(file_plan.options.kv_tokens) + " and " + std::to_string(file_plan.options.mark_slots) + " with the table in its file").c_str());
+    // The same server on a host with room for the table holds it there, and gives up neither tokens nor marks for it.
+    const auto hosted = planned(request, asked, hi * page, roomy);
+    require(hosted.lookups[0] == infer::LookupStorage::host && hosted.options.kv_tokens >= file_plan.options.kv_tokens && hosted.options.mark_slots >= file_plan.options.mark_slots,
+            ("a server's lookup table did not take the host memory that holds it: " + std::string(infer::lookup_storage_name(hosted.lookups[0])) + ", " + std::to_string(hosted.options.kv_tokens) + " tokens and " +
+             std::to_string(hosted.options.mark_slots) + " marks").c_str());
+    const auto wide = planned(request, asked, whole, short_host);
+    require(wide.lookups[0] == infer::LookupStorage::device && wide.options.mark_slots == 32 && wide.options.checkpoint_slots == 32,
+            "a device with room for its lookup table beside every mark and checkpoint slot did not keep all of them");
+    ++checked;
+}
+
 void kv_auto_fitted() {
     const auto weights = fixture();
     // The automatic budget (PlacementRequest::kv_auto): every whole block the device's free memory holds, past the context of 256, the blocks an explicit budget past it is cut to.
@@ -6935,7 +7003,7 @@ int main() {
         std::vector<std::future<void>> waiting;
         split_parts_priced();
         mxfp4_widths();
-        for (void (*settling)() : {kv_fitted, preferred_chunk_fitted, group_chunk_fitted, widest_chunk_fitted, cached_chunk_fitted, kv_refused, kv_auto_fitted, kv_auto_commit, kv_commit_kept, kv_auto_pool_by_need, kv_auto_overstated, kv_auto_allocation_limit, encoder_charged, fit_cut_first_pass, settles_once, fit_cut_server_passes, experts_beside_split, replies_arena_fitted, lookup_storage_planned, lookup_storage_auto_host, lookup_storage_auto_driver_kept, lookup_keeps_pace, product_copies_fitted, repack_never_shrinks_pass_or_cache, repacked_matrices_priced, layer_split_fits, rounded_buffers_fit, slots_without_a_size, slots_cut_when_short, slots_cut_on_the_short_device, slots_cut_without_kv})
+        for (void (*settling)() : {kv_fitted, preferred_chunk_fitted, group_chunk_fitted, widest_chunk_fitted, cached_chunk_fitted, kv_refused, lookup_storage_keeps_budget, kv_auto_fitted, kv_auto_commit, kv_commit_kept, kv_auto_pool_by_need, kv_auto_overstated, kv_auto_allocation_limit, encoder_charged, fit_cut_first_pass, settles_once, fit_cut_server_passes, experts_beside_split, replies_arena_fitted, lookup_storage_planned, lookup_storage_auto_host, lookup_storage_auto_driver_kept, lookup_keeps_pace, product_copies_fitted, repack_never_shrinks_pass_or_cache, repacked_matrices_priced, layer_split_fits, rounded_buffers_fit, slots_without_a_size, slots_cut_when_short, slots_cut_on_the_short_device, slots_cut_without_kv})
             waiting.push_back(std::async(std::launch::async, settling));
         tensor_widths();
         expert_host_default();

@@ -249,6 +249,29 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
 
+### A server's lookup table beside a drafter (2026-12-28, branch mtpwait4/table-host on fd8b458c5c, issue 3586)
+
+- **Goal:** loading a drafter costs `serve` nothing where nothing is drafted, with the longest request and every layout's speed as they are.
+- **Done:** no change of behaviour. `auto` holds the table in host memory with or without a drafter, and the slow servers of the issue ran in containers of 8 GB, which cannot hold its 20.27 GiB. `placement` holds that a server whose host has the room takes it with every mark and the KV budget of a table read from its file, and that without the room the budget stays whole.
+- **Measured, the table's place:** Qwen4-35B-A3B Q8_0, f16, `serve` with 16 users on two MI50s under ROCm, main 4b4cbaaf55, the MTP drafter loaded and nothing drafted, one run a cell, reply tok/s.
+
+| table, container memory limit | tensor width 2 | layer split |
+|---|---|---|
+| in host memory (`host`), 26 GB | 354.5 | 393.8 |
+| on the cards (`device`), 8 GB | 356.4 | 292.1 |
+| from its file (`auto`), 8 GB | 262.3 | 344.0 |
+
+- **Measured, `auto` with a container limit of 26 GB:** the same setup in a later run on other cards, one run a cell, reply tok/s without -> with the drafter loaded; all four servers held the table in host memory.
+
+| layout | layers a card, without -> with | KV tokens, without -> with | 16 users | 32 users |
+|---|---|---|---|---|
+| tensor width 2 | 40 on both | 681536 -> 491520 | 337.2 -> 346.5 (+2.8%) | 393.1 -> 397.8 (+1.2%) |
+| layer split | 20/20 -> 22/18 | 894976 -> 649216 | 402.6 -> 354.8 (-11.9%) | 459.5 -> 434.4 (-5.5%) |
+
+- **Left:** the layer split misses the bound written before the run, 95% of the speed without a drafter. The likely cause, not yet proven, is the split: the automatic KV budget takes the most tokens any split holds, and with the drafter on the last card that is 22/18. A run with both splits, each with and without the drafter, decides it, then the repair.
+  A host with less than about 24 GiB free (calculated) still reads the table from its file beside a drafter.
+- **Gotchas:** the file figures are from a pool with a failed disk. Figures of the two runs do not subtract from each other.
+
 ### Vulkan dispatches past the device's workgroup counts (issue 3693, branch fix/vulkan-group-counts)
 
 - **Goal:** no Vulkan pass records a dispatch past `maxComputeWorkGroupCount` or refuses one in the middle of a pass.

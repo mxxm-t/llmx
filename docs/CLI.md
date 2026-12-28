@@ -1061,6 +1061,8 @@ Every model command accepts `--lookup-storage auto|device|file|host` for the imm
 `device` keeps the whole table on the devices that run its layers; where it fits only with less KV room the KV budget is cut to fit, and where it does not fit at all the load is refused.
 `file` reads each pass's rows from the model file on the table's own reader threads and uploads only those packed rows: buffered reads in `--load-mode auto` and `mapped`, and direct reads in `direct`.
 `auto` holds the table in host memory, as `host` does, where the host's free memory less `--host-cache-bytes` and a tenth kept free holds it; otherwise it keeps the table on the devices where it fits beside the fitted KV budget, and otherwise reads it from the file.
+Where host memory does not hold the table, a server without `--kv-tokens` keeps it on the devices only where they also hold 8192 KV tokens and the drafter, marks and state checkpoints that fit without the table; otherwise the table is read from its file and the KV budget stays whole.
+On such a host a loaded drafter can therefore move the table to its file, where each pass waits for its rows; `--lookup-storage device` keeps it on the devices with fewer KV tokens, and freeing host memory for it keeps both.
 
 On Windows `auto` also counts the system commit, the commit limit less the commit charge.
 The AMD HIP and Vulkan drivers charge a device's memory to it as they allocate it, byte for byte or a little more.

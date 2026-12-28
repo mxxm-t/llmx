@@ -115,9 +115,11 @@ inline size_t kv_search_bound(size_t context, std::optional<size_t> free, size_t
 }
 
 // The system commit a fitted split takes: the host's need and budget, and on each device of a stage its weights, but those it reads in place, its cache and other bytes with what the driver charges past them (core::device_commit).
+// Without `host`, the devices' share alone: a device that reads its weights in place takes its bytes from the host's memory, not from the hold.
 inline size_t split_commit(const LayerSplit& split, const std::vector<DeviceBudget>& groups, const PlacementRequest& request, bool host = true) {
     size_t need = host ? backend::size_add(split.host, request.host_budget.value_or(0)) : 0;
     for (size_t s = 0; s < split.stages.size() && s < groups.size(); ++s) {
+        if (!host && groups[s].host) continue;
         const LayerSplit::Stage& st = split.stages[s];
         const size_t own = backend::size_add(groups[s].host ? 0 : st.weights, backend::size_add(st.cache, st.other));
         need = backend::size_add(need, backend::size_mul(groups[s].host ? own : core::device_commit(own), request.width));

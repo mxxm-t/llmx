@@ -1737,6 +1737,10 @@ With the queue thread held between a tagged batch's main submissions and its rec
 The sums must be in time and the oracle's, a buffer must be kept and go afterwards, the last two must wait for the gap's end and the others must not.
 A tagged sum into a residual is recorded after each count of dispatches an idle device's short first chunk holds, so that chunk ends at each dispatch of the sum: no submission may carry its senders without closing its batch, and the residuals must be right.
 
+`vulkan-dispatch` lowers the device's `maxComputeWorkGroupCount` and holds each call to its own bits under the counts the device reports: `norm_rope_kv` and attention over 48 rows of 32 heads, `add`, an F32 and a Q8_0 product cut along both dimensions, and index scores by tile and by row.
+It reads every `vkCmdDispatch`: none may pass the lowered counts, each call must pass them uncut, and `gelu`, whose workgroups stride over the elements, must stay one command.
+It needs a device, which no hosted runner has.
+
 `vulkan-index` drives the sparse-attention indexer's selection (`select_rows`) on chosen scores, with no model or cache: the one-workgroup and the wide selection must both give, every id of every row, the contract's selection written in the test, by raw score bits with the earlier group on equal bits, chronologically, then the causal tail and `UINT32_MAX`.
 Its scores are of five levels, of NaN of both signs, +inf, -0, +0, the smallest subnormal and 1, or spread, with equal top scores either side of a slice boundary, over 1023 to 1025, 2047 to 2049, 5000 and 38912 groups at compressions 4 and 1, budgets that take 512, 4 and all groups, and earlier rows of a batch seeing fewer groups than the last, their scores past them left large so a read of them shows.
 It also holds the wide selection to five dispatches and the other to one, and prints each one's device time from 1025 to 38912 groups without asserting it, both skipped on a device that times no dispatches.

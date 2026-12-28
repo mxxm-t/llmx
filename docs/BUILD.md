@@ -358,7 +358,7 @@ These targets exist only with `LLMX_HAS_BACKEND_VULKAN=ON`:
 - `llmx-vulkan`, the backend library the binary, tests and tools link, and `llmx-vulkan-shaders`, the step that compiles the shaders.
 - `llmx-backend-vulkan-test`, the CTest `backend-vulkan`, and `llmx-vulkan-lifetime-test`, the CTests `vulkan-buffer`, `vulkan-float-controls`, `vulkan-float-controls-device`, `vulkan-lifetime` and `vulkan-scratch`.
 - `llmx-vulkan-quantization-test`, the CTest `vulkan-quantization`, which checks packed activations and Q8 reconstruction at floating-point range boundaries.
-- `llmx-vulkan-index-test`, `llmx-vulkan-sum-test`, `llmx-mxfp4-vulkan-test` and `llmx-iq4-nl-vulkan-test`, the CTests `vulkan-index`, `vulkan-sum`, `mxfp4-vulkan` and `iq4-nl-vulkan`, and a `-vulkan` CTest beside several CPU tests, which runs that test on the first Vulkan device ([TESTS](TESTS.md)).
+- `llmx-vulkan-index-test`, `llmx-vulkan-dispatch-test`, `llmx-vulkan-sum-test`, `llmx-mxfp4-vulkan-test` and `llmx-iq4-nl-vulkan-test`, the CTests `vulkan-index`, `vulkan-dispatch`, `vulkan-sum`, `mxfp4-vulkan` and `iq4-nl-vulkan`, and a `-vulkan` CTest beside several CPU tests, which runs that test on the first Vulkan device ([TESTS](TESTS.md)).
 - The tools `llmx-multi-device-bench`, `llmx-moe-kernel-bench` and `llmx-vk-handoff`, which are not tests.
 
 These exist only with `LLMX_HAS_BACKEND_ROCM=ON`:

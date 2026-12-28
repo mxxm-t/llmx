@@ -236,6 +236,9 @@ if(LLMX_HAS_BACKEND_VULKAN)
     # Includes the private implementation to drive the indexer's kernels on chosen inputs.
     llmx_test(vulkan-index tests/vulkan_index.cpp INCLUDE ${LLMX_VULKAN_INCLUDE_DIR} LINK ${CMAKE_DL_LIBS} PROPERTIES TIMEOUT 300 SKIP_RETURN_CODE 77)
     add_dependencies(llmx-vulkan-index-test llmx-vulkan-shaders)
+    # Includes the private implementation to lower the device's workgroup counts and to read every dispatch.
+    llmx_test(vulkan-dispatch tests/vulkan_dispatch.cpp INCLUDE ${LLMX_VULKAN_INCLUDE_DIR} LINK ${CMAKE_DL_LIBS} PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
+    add_dependencies(llmx-vulkan-dispatch-test llmx-vulkan-shaders)
     # Includes the private implementation to drive a tensor group's sum kernel on one device.
     llmx_test(vulkan-sum tests/vulkan_sum.cpp INCLUDE ${LLMX_VULKAN_INCLUDE_DIR} LINK ${CMAKE_DL_LIBS} PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
     add_dependencies(llmx-vulkan-sum-test llmx-vulkan-shaders)

@@ -5,6 +5,71 @@ It holds the measured device limits, the rules that turn those limits into kerne
 The study of one kernel source per op family for the GPU core and Vulkan, with its microbenchmarks and migration order, is [KERNEL-SOURCE-STUDY](KERNEL-SOURCE-STUDY.md).
 The backends' own designs stay in [ROCM](ROCM.md), [VULKAN](VULKAN.md), [CUDA](CUDA.md) and [DEVICE-EXECUTION](DEVICE-EXECUTION.md); their dated records stay in [STATUS](STATUS.md) and the monthly files beside it.
 
+## Keys and values on the memory channels (2026-12-28)
+
+Decode attention reads a token's key and its value side by side.
+The runtime gives every large buffer an address on a 2 MiB line, so before this change every layer's keys and values lay at the same phase of the MI50's memory channels: 0 bytes apart modulo 128 KB in every layer of Qwen3-0.6B, Qwen3-8B, Qwen3.6-35B-A3B and Qwen3.8-27B, on one card, a layer split and a tensor group, and in a server with four requests.
+
+The sweep that chose the distance (measured): kernel times of main's decode attention, f16 cache, 128-wide heads, against the values moved later in steps of 4 KB: the geometric mean over 50 calls (five head counts, one row of 4000 and of 12156 tokens, 2, 4 and 16 rows, blocks in order and shuffled), ROCm, two MI50s, 0 differing words in 1650 cells a card.
+
+| Values later by | First card | Second card |
+|---|---|---|
+| 0 | 1 | 1 |
+| 4 KB | 0.965 | 0.965 |
+| 16 KB | 0.926 | 0.927 |
+| 32 KB | 0.911 | 0.911 |
+| 60 KB | 0.902 | 0.906 |
+| 64 KB | 0.913 | 0.915 |
+| 68 KB | 0.904 | 0.905 |
+| 96 KB | see below | 0.911 |
+| 124 KB | 0.947 | 0.946 |
+
+- The first card's 96 KB cell held one call disturbed to ten times its time, so its mean (0.957) says nothing.
+- The time has a period of 128 KB with steps of 8 KB inside it: 60 and 68 KB are quicker than 64.
+  `DeviceProfile::channel_period` and `channel_step` hold these two figures, and `value_lead` is half of each together, 68 KB.
+- By head count the first card gains 13 to 14% at 16/8, 32/16 and 32/8 heads, 5% at 20/10 and 2% at 24/6.
+- The second card runs at two levels 4 to 5% apart whatever the distance, so a distance timed by itself can read as a loss; both places have to be timed in turn.
+- A cache keeps the values of all its layers in one buffer with 128 KB of room a layer (`GpuBackend::alloc_values`), which costs less than a page of 2 MiB a layer.
+  Calculated for Qwen3-8B at f16: 6 MiB more at 4096 and at 16384 tokens, on caches of 576 and 2304 MiB, where a room in each layer's own buffer would cost 72 MiB at 4096.
+  Measured, Qwen3-8B Q8_0 in a server on one empty MI50, ROCm: the card holds 9666 MiB on main and 9672 with the change at 4096 tokens, and 11398 and 11404 at 16384, the same in both rounds.
+
+The chosen 68 KB against 0, on two MI50s the sweep had not used (measured): the same kernels, 11 rounds of 20 launches with both places timed in turn, 84 calls a card, each figure the geometric mean of the time at 68 KB over the time at 0.
+
+| Heads / cache heads | One row, 2000 | One row, 4000 | One row, 12156 | One row, 16300 | 2 rows, 8300 and 9236 | 4 rows, 5500 | 16 rows, 907 | First card | Second card |
+|---|---|---|---|---|---|---|---|---|---|
+| 16/8 | 0.889 | 0.792 | 0.844 | 0.784 | 0.887 | 0.823 | 0.948 | 0.850 | 0.851 |
+| 32/16 | 0.869 | 0.767 | 0.825 | 0.770 | 0.908 | 0.837 | 0.950 | 0.848 | 0.841 |
+| 32/8 | 0.924 | 0.835 | 0.817 | 0.732 | 0.896 | 0.840 | 0.957 | 0.855 | 0.854 |
+| 20/10 | 0.972 | 0.956 | 0.883 | 0.889 | 0.938 | 0.977 | 0.995 | 0.944 | 0.943 |
+| 16/4 | 0.970 | 0.959 | 0.950 | 0.935 | 0.972 | 0.940 | 0.992 | 0.959 | 0.960 |
+| 24/6 | 0.989 | 0.983 | 0.965 | 0.939 | 0.961 | 0.990 | 0.998 | 0.975 | 0.974 |
+| All | 0.934 | 0.878 | 0.879 | 0.837 | 0.926 | 0.898 | 0.973 | 0.904 | 0.902 |
+
+- Of the 168 calls 142 are more than 1% quicker and 26 are level, none is slower, and no output word differs; the worst call is at 0.999.
+- Keys and values both 68 KB later, so 0 apart again, take the time of 0 (0.999 and 0.998): the distance alone counts.
+- These are kernel times in a driver of their own, not model speeds, which the table below gives.
+  Inside the product (`bench --profile`, one MI50, measured once), the launches just after 16000 tokens take 158.0 ms in place of 213.3 with Qwen3-8B Q8_0 and 68.7 in place of 88.2 with Qwen3-0.6B Q8_0.
+- On Vulkan the same models and splits have their keys and values 0 bytes apart modulo 128 KB too (Mesa RADV, two MI50s); the time of a distance there, offsets under 4 KB and other cards are not measured.
+
+Model speed in tok/s, main 78d43cdf31 -> the change (measured): `bench` on MI50s, ROCm, f16 cache unless named, medians of 3 rounds with main run twice in each, 5 rounds for Qwen3.8-27B at 16000 tokens.
+The prompt is 512 tokens read at the start or after 16000 tokens, or the 4000 of each of four sequences, the reply 64 tokens after 512 or 16512, and the fixed ids 64 single-token passes from 0 or 16000, or 64 passes of four rows from 4000, which are pass speeds and not a reply's.
+
+| Model | Cards | History | Prompt | Reply | Fixed ids |
+|---|---|---|---|---|---|
+| Qwen3-0.6B Q8_0 | 1 | 16k | 1488.1 -> 1488.1 | 148.29 -> 155.22 | 121.25 -> 145.59 |
+| Qwen3-8B Q8_0 | 1 | none | 883.5 -> 882.5 | 75.38 -> 75.36 | 76.33 -> 76.42 |
+| Qwen3-8B Q8_0 | 1 | 16k | 407.1 -> 407.1 | 38.03 -> 40.28 | 31.16 -> 36.58 |
+| Qwen3-8B Q8_0, f32 cache | 1 | 16k | 329.2 -> 328.9 | 27.19 -> 29.61 | 23.68 -> 27.71 |
+| Qwen3-8B Q8_0, four sequences of 4000 tokens | 1 | 4k | 808.3 -> 807.7 | not measured | 139.17 -> 146.88 |
+| Qwen3.6-35B-A3B Q4_K_M | 1 | 16k | 1017.5 -> 1017.0 | 135.26 -> 135.25 | 134.43 -> 134.37 |
+| Qwen3-8B Q8_0 | 2, tensor width 2 | 16k | 671.7 -> 672.0 | 78.41 -> 78.89 | 70.66 -> 74.50 |
+| Qwen3.8-27B Q8_0 | 2, tensor width 2 | none | 500.8 -> 500.8 | 41.63 -> 41.83 | 41.33 -> 41.55 |
+| Qwen3.8-27B Q8_0 | 2, tensor width 2 | 16k | 387.5 -> 387.2 | 40.22 -> 40.20 | 39.70 -> 39.68 |
+| Qwen3.6-35B-A3B Q4_K_M | 2, tensor width 2 | 16k | 1489.5 -> 1489.4 | 162.35 -> 162.34 | 161.54 -> 161.15 |
+
+- Every round of the change lies above every round of main in the replies of Qwen3-0.6B and Qwen3-8B at 16k and in the four sequences; every other prompt and reply is level, none slower.
+- The gain follows the length of the history: Qwen3-8B on one card gains 17% on the fixed ids from 16000 tokens and 6% on the reply after 16512, where main itself is quicker; why main is slower at 16000 is not measured.
+
 ## BF16 prompts of any length (2026-12-26)
 
 `llmx_matmul_rows_staged_bf16` takes a prompt's rows 8 at a time, and until this change a last block of fewer rows took a second loop.

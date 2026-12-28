@@ -113,6 +113,10 @@ struct DeviceProfile {
     size_t attention_group_from = 2048;
     // GPU core only: a row's history, its own token included, from which a gated attention row shares each key tile among a kv head's q heads (docs/src/backends-gpu.md), SIZE_MAX never.
     size_t gated_shared_from = SIZE_MAX;
+    // GPU core only: the bytes after which the device's memory channels repeat and the finer step inside them, 0 where nobody measured them (docs/DEVICE-TUNING.md, Keys and values on the memory channels).
+    size_t channel_period = 0, channel_step = 0;
+    // How far past its keys in that period a layer's values start: half the period and half a step, so a token's key and value come from different channels.
+    size_t value_lead() const { return channel_period / 2 + channel_step / 2; }
     // Selected ids a split of the per-row sparse attention takes, the split doubling until the merge's 256 splits cover the stride; 256 was best on an MI50 at Flash-Next's 2051 ids (docs/STATUS.md).
     size_t sparse_split_ids = 256;
     // GPU core only: 256-wide splits of at most a block's slots take the phased builds; a test clears it to reach the one-head and four-head builds they are compared with.
@@ -209,6 +213,8 @@ inline const TunedDevice* tuned_devices(size_t& count) {
              p.exact_cols_upto = SIZE_MAX;
          }},
         {"MI60 / MI50", "HIP", [](DeviceProfile& p) {
+             p.channel_period = 128 << 10;
+             p.channel_step = 8 << 10;
              p.row_four_waves_narrow = 32;
              p.select_coop_from = 512;
              p.prompt_rows_below = 9;

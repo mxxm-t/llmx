@@ -1455,6 +1455,8 @@ public:
     }
     // The bytes alloc takes for a buffer of `bytes` as the device rounds it, so a fit counts what each cache buffer takes; never less for more bytes, since a fit takes the growth of a buffer as a difference.
     virtual size_t allocation_bytes(size_t bytes) const { return bytes; }
+    // Bytes each cache layer's values take beside their own in the one buffer that then holds every layer's, placed apart from the keys; 0 where each layer's values are a buffer of their own.
+    virtual size_t value_room() const { return 0; }
     // The most bytes one buffer alloc makes may take as allocation_bytes gives them, past which it fails however much memory is free; none where the device states no such limit.
     virtual std::optional<size_t> allocation_limit() const { return std::nullopt; }
     // Makes the copy resident_bytes counts for a product matrix of `rows` rows of `nin`, once as the model is built, so no pass makes it; later writes into the matrix keep it current.

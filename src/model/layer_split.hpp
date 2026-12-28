@@ -64,6 +64,7 @@ struct Footprint {
     bool tied = false;                         // the head reads the embedding table, adopted once where both sit on one device
     std::vector<size_t> cache;                 // each layer's cache: a KV layer's for every position the budget allows, a state layer's for every slot; none for every layer when empty
     std::vector<std::vector<size_t>> cache_buffers;   // the buffers of each layer's cache a device allocates on its own (K, V and auxiliary planes, the state), which it rounds (DeviceBudget::allocated)
+    std::vector<size_t> cache_values;   // the values' bytes among them, 0 for a layer of none, which a device with DeviceBudget::value_room keeps in one buffer for all its layers
     // Each layer's entry source (LayerPlan::entry_source) or -1, and its pooled rows, which a device running a reader of it and not it keeps again as a replica; empty where no layer reads another's.
     std::vector<int> reads;
     std::vector<size_t> pooled;
@@ -124,6 +125,7 @@ struct DeviceBudget {
     std::function<size_t(const backend::PassWidths&)> priced = nullptr;   // the scratch passes of those widths take there (Backend::scratch_bytes)
     std::function<size_t(size_t)> allocated = nullptr;                    // what a buffer of so many bytes takes there (Backend::allocation_bytes)
     std::optional<size_t> allocation_limit{};                             // the most one buffer may take there (Backend::allocation_limit)
+    size_t value_room = 0;                                                // what each layer's values take beside their own bytes in the one buffer they share there, 0 without one (Backend::value_room)
     std::vector<char> serves{};   // per device of the list, whether this one's crossings to it are ordered on the devices (Backend::handoff), with no host round trip
     bool visible_on_host = false;   // its host-visible buffers are host memory, off its own (Backend::visible_on_host)
     std::function<bool(const backend::GuessShape&)> guesses = nullptr;    // whether it guesses a coming layer of that shape (Backend::takes_guess)
@@ -194,6 +196,7 @@ inline std::vector<DeviceBudget> budgets_for(const std::vector<backend::BackendP
         budgets.back().priced = [b](const backend::PassWidths& w) { return b->scratch_bytes(w); };
         budgets.back().allocated = [b](size_t bytes) { return b->allocation_bytes(bytes); };
         budgets.back().allocation_limit = b->allocation_limit();
+        budgets.back().value_room = b->value_room();
         budgets.back().visible_on_host = b->visible_on_host();
         budgets.back().slot_stack_limit = b->slot_stack_limit();
         // Asked once a shape, as the backend counts each refusal.
@@ -358,15 +361,20 @@ inline LayerSplit split_layers(const Footprint& fp, const std::vector<DeviceBudg
         lookup_pass[l] = lookup_pass_bytes(lookup, rows);
         pass_lookups.push_back(lookup);
     }
-    // cached[d][i]: the cache of layers [0, i) on device d, each of a layer's buffers as the device allocates it.
-    std::vector<std::vector<size_t>> cached(N, std::vector<size_t>(L + 1, 0));
+    // cached[d][i]: the cache of layers [0, i) on device d, each of a layer's buffers as the device allocates it; apart[d][i] the values among them it keeps in one buffer with their room, which cached leaves out.
+    std::vector<std::vector<size_t>> cached(N, std::vector<size_t>(L + 1, 0)), apart = cached;
     for (size_t d = 0; d < N; ++d)
         for (size_t l = 0; l < L; ++l) {
             size_t c = fp.cache.empty() ? 0 : fp.cache[l];
             if (devices[d].allocated && l < fp.cache_buffers.size())
                 for (size_t b : fp.cache_buffers[l]) c = backend::size_add(c, devices[d].allocated(b) - b);
+            const size_t values = devices[d].value_room && l < fp.cache_values.size() ? fp.cache_values[l] : 0;
+            if (values) c -= taken(d, values);
+            apart[d][l + 1] = backend::size_add(apart[d][l], values ? backend::size_add(values, devices[d].value_room) : 0);
             cached[d][l + 1] = backend::size_add(cached[d][l], c);
         }
+    // The cache of layers [a, b) on device d.
+    auto cache_of = [&](size_t d, size_t a, size_t b) { return backend::size_add(cached[d][b] - cached[d][a], taken(d, apart[d][b] - apart[d][a])); };
     // The replicas a device running layers [i, i + k) keeps: each source before i that a layer there reads, its pooled rows once.
     auto replicas = [&](size_t i, size_t k) {
         size_t n = 0;
@@ -475,7 +483,7 @@ inline LayerSplit split_layers(const Footprint& fp, const std::vector<DeviceBudg
     };
     // What device d holds running layers [i, i + k), given whether it is the first and the last device that runs layers.
     auto need = [&](size_t d, size_t i, size_t k, bool first, bool last, const Host& h) {
-        return backend::size_add(backend::size_add(backend::size_add(prefix[d][i + k] - prefix[d][i], lookup_prefix[d][i + k] - lookup_prefix[d][i]), cached[d][i + k] - cached[d][i] + replicas(i, k) + (last ? fp.drafter_cache : 0)),
+        return backend::size_add(backend::size_add(backend::size_add(prefix[d][i + k] - prefix[d][i], lookup_prefix[d][i + k] - lookup_prefix[d][i]), cache_of(d, i, i + k) + replicas(i, k) + (last ? fp.drafter_cache : 0)),
                                  backend::size_add(backend::size_add(end_weights(d, first, last), last ? head_rows(d) : 0), overhead(d, h, first, last)));
     };
     auto fits = [&](size_t d, size_t bytes) { return !devices[d].bytes || bytes <= *devices[d].bytes; };
@@ -657,7 +665,7 @@ inline LayerSplit split_layers(const Footprint& fp, const std::vector<DeviceBudg
         for (const auto& [f, n] : runs) {
             const size_t a = (size_t)f, b = (size_t)(f + n);
             st.weights += prefix[d][b] - prefix[d][a];
-            st.cache += cached[d][b] - cached[d][a] + replicas(a, (size_t)n);
+            st.cache += cache_of(d, a, b) + replicas(a, (size_t)n);
             st.other = backend::size_add(st.other, lookup_prefix[d][b] - lookup_prefix[d][a]);
             for (size_t l = a; l < b; ++l)
                 if (lookup_device[l]) st.lookup_rows.push_back(lookup_device[l]);

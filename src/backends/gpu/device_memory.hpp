@@ -427,6 +427,9 @@ public:
         : p_(memory), device_(device), size_(bytes), host_(true), registered_(true), graves_(std::move(graves)) {
         if constexpr (Api::seen_args) graves_->seen.add(device_, bytes);
     }
+    // `bytes` of device memory from byte `off` of `whole`, which goes once its last part does.
+    GpuBuffer(std::shared_ptr<GpuBuffer<Api>> whole, size_t off, size_t bytes)
+        : p_(static_cast<uint8_t*>(whole->p_) + off), device_(static_cast<uint8_t*>(whole->device_) + off), size_(bytes), host_(false), graves_(whole->graves_), whole_(std::move(whole)) {}
     // Plain process memory (Memory::host), zero from calloc, so a large block faults on a ring thread rather than the caller; a drop with copies queued frees it after them.
     explicit GpuBuffer(size_t bytes) : size_(bytes), host_(true) {
         if (!bytes) return;
@@ -435,7 +438,7 @@ public:
         plain_.reset(p, [](uint8_t* q) { std::free(q); });
     }
     ~GpuBuffer() override {
-        if (!p_) return;
+        if (!p_ || whole_) return;
         if constexpr (Api::seen_args) graves_->seen.drop(device_);
         if (registered_) {
             {
@@ -493,6 +496,7 @@ public:
         std::swap(size_, o.size_);
         std::swap(tracked_, o.tracked_);
         std::swap(pages_, o.pages_);
+        std::swap(whole_, o.whole_);
     }
     // A write into a repacked matrix would mix the file's rows into its records.
     void check_write() const {
@@ -522,6 +526,7 @@ private:
     bool host_, coherent_ = false, registered_ = false;
     std::shared_ptr<Graves<Api>> graves_;
     std::shared_ptr<uint8_t> plain_;
+    std::shared_ptr<GpuBuffer<Api>> whole_;
 };
 
 } // namespace

@@ -86,6 +86,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 ### Changed
 
+- On an MI50 with ROCm replies late in a long chat are faster: Qwen3-8B Q8_0 after 16,512 tokens 38.0 to 40.3 tok/s ([figures](docs/DEVICE-TUNING.md)).
 - BF16 prompts on an MI50 are read faster: Qwen3-8B 120 to 226 tok/s at 14 tokens, 249 to 278 at 2000 ([tuning](docs/DEVICE-TUNING.md)).
 - On Vulkan, MXFP4 mixtures with rows of zeros read and reply faster, measured on a Qwen3.6-35B-A3B file we wrote from Q4_K_M ([figures](docs/STATUS.md)).
 - DeepSeek-V4.1's DSpark drafter runs the output head only for the drafts asked for, so short drafts take less time ([DeepSeek-V4.1](docs/DEEPSEEK4.md)).

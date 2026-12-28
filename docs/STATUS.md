@@ -957,6 +957,20 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** the cost of the stamps in a tensor group or a layer split, and of the profile on ROCm, is not measured.
 - **Gotchas:** two profiled runs compare only where their `queue:` lines agree.
 
+### Keys and values on different memory channels (2026-12-28, branch manyrows16/kv-phase on 312c56d3e2, issue 3634, PR 3638)
+
+- **Goal:** decode attention on an MI50 reads a token's key and value from different memory channels, with the same bits and next to no more memory.
+- **Done:** every layer's keys and values lay 0 bytes apart modulo 128 KB in each model and split looked at, on ROCm and Vulkan.
+  On ROCm the values of all layers now share one buffer, each layer's 68 KB past its keys in that period (`GpuBackend::alloc_values`, `DeviceProfile::value_lead`), and the fit prices that buffer; figures in `docs/DEVICE-TUNING.md`, Keys and values on the memory channels.
+  Measured on MI50s: the decode attention kernels take 0.90 of main's time over 84 calls on each of two cards, none slower and no word different, and a card holds 6 MiB more with Qwen3-8B Q8_0 at 4096 and at 16384 tokens.
+  `backend-rocm` passes whole with the change and fails at the values' place alone without it; greedy text after a prompt of about 15000 tokens is main's in 8 cells (Qwen3-0.6B, Qwen3-8B with f16, f32 and mixed caches, a layer split and tensor width 2, Qwen3.6-35B-A3B, Qwen3.8-27B).
+  Model tok/s against main 78d43cdf31, ROCm, ten cells of prompt and decode with none slower: after a history of 16512 tokens Qwen3-0.6B Q8_0 replies at 148.29 -> 155.22 and Qwen3-8B Q8_0 at 38.03 -> 40.28 on one card and 78.41 -> 78.89 on two at tensor width 2.
+  Qwen3.8-27B Q8_0 and Qwen3.6-35B-A3B Q4_K_M are level.
+  These programs were built on main 78d43cdf31 at 214fcaf3ef; the branch differs from it by its base, by `swap_memory` swapping `whole_` too and by docs.
+- **Left:** the same place on Vulkan, whose time is not measured.
+- **Gotchas:** no kernel changes, so the compiled code is main's.
+  A card can run at two speeds 4 to 5% apart, so both places are timed in turn.
+
 ### Kernel plan: follow-ups
 
 - **Goal:** every backend chooses each faster kernel by a row of the kernel plan, with the generic path as its twin (`docs/src/backends-kernel_plan.md`).

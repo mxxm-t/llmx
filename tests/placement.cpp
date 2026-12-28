@@ -6550,6 +6550,28 @@ void held_lookups_priced_as_allocated() {
     ++checked;
 }
 
+// A device that keeps every layer's values in one buffer, apart from their keys, is charged that buffer with a room a layer, as it allocates it; one that does not, a buffer a layer.
+void values_apart_priced_as_allocated() {
+    const size_t unit = size_t(2) << 20, room = size_t(128) << 10;
+    for (const auto& [values, apart_units] : {std::pair(unit, size_t(4)), std::pair(unit - room, size_t(3)), std::pair(unit - room + 4, size_t(4)), std::pair(unit / 2, size_t(2))}) {
+        infer::Footprint fit;
+        fit.layers.resize(4);
+        fit.cache = {2 * values, 2 * values, 0, 2 * values};
+        fit.cache_buffers = {{values, values}, {values, values}, {}, {values, values}};
+        fit.cache_values = {values, values, 0, values};
+        for (const bool apart : {false, true}) {
+            infer::DeviceBudget d;
+            d.name = "device";
+            d.bytes = size_t(1) << 30;
+            d.allocated = [=](size_t n) { return (n + unit - 1) / unit * unit; };
+            d.value_room = apart ? room : 0;
+            const size_t cache = infer::split_layers(fit, {d}, 1, {1}, size_t(1) << 30, 1, size_t(0)).stages[0].cache, want = (3 + (apart ? apart_units : 3)) * unit;
+            require(cache == want, ("three layers of " + std::to_string(values) + " bytes of values " + (apart ? "placed apart" : "in buffers of their own") + " are charged " + std::to_string(cache) + " bytes with their keys, not " + std::to_string(want)).c_str());
+        }
+    }
+    ++checked;
+}
+
 // A reading whose bytes no allocation unit gives leaves the small one at the 2 MiB of a failed reading, here beside large pages of 64 KiB.
 // Held rows' lookup staging grown past a mebibyte is still priced as growth, and no size is priced under a smaller one.
 void disturbed_units_price_held_rows() {
@@ -6971,6 +6993,7 @@ int main() {
         held_rows_leave_host_buffers();
         held_rows_price_lookups();
         held_lookups_priced_as_allocated();
+        values_apart_priced_as_allocated();
         disturbed_units_price_held_rows();
         for (auto& settling : waiting) settling.get();
         std::cout << "placement: " << checked << " checks across two, three and four CPU backends\n";

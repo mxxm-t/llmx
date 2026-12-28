@@ -151,6 +151,7 @@ public:
     GpuKVStorage(GpuBackend<Api>& owner, const std::vector<KVShape>& shapes, size_t max_tokens, KVType kt, KVType vt,
                   const std::vector<size_t>& auxiliary_widths, const std::vector<AuxiliaryPool>& auxiliary_pools);
 private:
+    std::vector<BufferPtr> alloc_values(const std::vector<size_t>& bytes, const std::vector<BufferPtr>& keys) override;
     void retire(const BufferPtr& old) override;
 };
 
@@ -489,6 +490,25 @@ public:
         Api::check(Api::set_device(dev_.index), "set_device");
         host_ring_->ready(), beside_ring_->ready();
     }
+    // Where the profile holds the device's channel layout, a cache's values lie in one buffer, each layer's DeviceProfile::value_lead past its keys in the channel period; none otherwise.
+    std::vector<BufferPtr> alloc_values(const std::vector<size_t>& bytes, const std::vector<BufferPtr>& keys) {
+        const size_t period = value_room();
+        size_t total = 0;
+        for (size_t b : bytes) total = b ? size_add(total, size_add(b, period)) : total;
+        if (!period || !total) return {};
+        const auto whole = std::static_pointer_cast<GpuBuffer<Api>>(alloc(total, Memory::device));
+        const uintptr_t base = address(*whole);
+        std::vector<BufferPtr> parts(bytes.size());
+        size_t at = 0;
+        for (size_t l = 0; l < bytes.size(); ++l) {
+            if (!bytes[l]) continue;
+            at += (address(*keys[l]) % period + dev_.profile.value_lead() + period - (base + at) % period) % period;
+            parts[l] = std::make_shared<GpuBuffer<Api>>(whole, at, bytes[l]);
+            at += bytes[l];
+        }
+        return parts;
+    }
+    size_t value_room() const override { return dev_.profile.channel_period; }
     // HIP allocates on the calling thread's current device, and a backend may be called from several threads.
     BufferPtr alloc(size_t bytes, Memory where) override {
         // Plain memory takes no HIP call; the device moves it through the host ring (docs/src/backends-gpu.md, Plain host memory).
@@ -3096,6 +3116,12 @@ template <class Api>
 GpuKVStorage<Api>::GpuKVStorage(GpuBackend<Api>& owner, const std::vector<KVShape>& shapes, size_t max_tokens, KVType kt, KVType vt,
                              const std::vector<size_t>& auxiliary_widths, const std::vector<AuxiliaryPool>& auxiliary_pools)
     : BlockKVStorage(owner, Api::name, kBlockTokens, shapes, max_tokens, kt, vt, auxiliary_widths, auxiliary_pools) {}
+
+template <class Api>
+std::vector<BufferPtr> GpuKVStorage<Api>::alloc_values(const std::vector<size_t>& bytes, const std::vector<BufferPtr>& keys) {
+    std::vector<BufferPtr> parts = static_cast<GpuBackend<Api>&>(owner()).alloc_values(bytes, keys);
+    return parts.empty() ? BlockKVStorage::alloc_values(bytes, keys) : parts;
+}
 
 // Dropping the old buffer is enough: its memory waits in the graves for the copies recorded before.
 template <class Api>

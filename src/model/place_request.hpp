@@ -59,6 +59,7 @@ inline Footprint footprint(const ModelWeights& weights, const ModelPlan& plan, c
             for (size_t l = 0; l < fp.cache_buffers.size(); ++l)
                 for (size_t b = 0; b < fp.cache_buffers[l].size() && b < o.cache_buffers[l].size(); ++b)
                     fp.cache_buffers[l][b] = std::max(fp.cache_buffers[l][b], o.cache_buffers[l][b]);
+            for (size_t l = 0; l < fp.cache_values.size(); ++l) fp.cache_values[l] = std::max(fp.cache_values[l], o.cache_values[l]);
             fp.drafter_cache = std::max(fp.drafter_cache, o.drafter_cache);
             fp.head_slice_per_row = std::max(fp.head_slice_per_row, o.head_slice_per_row);
         }
@@ -250,7 +251,7 @@ inline Footprint footprint(const ModelWeights& weights, const ModelPlan& plan, c
             }
     const bool reads = std::any_of(plan.layers.begin(), plan.layers.end(), [](const LayerPlan& l) { return l.entry_source >= 0; });
     for (const LayerPlan& layer : plan.layers) {
-        size_t bytes = 0;
+        size_t bytes = 0, values = 0;
         std::vector<size_t> buffers;
         // An entries layer takes its slots and its pooled rows, and saves nothing for a mark.
         if (keeps_kv(layer)) {
@@ -259,6 +260,7 @@ inline Footprint footprint(const ModelWeights& weights, const ModelPlan& plan, c
             const size_t k = backend::size_mul(plane, backend::kv_elem_bytes(options.kv_k)), v = backend::size_mul(plane, backend::kv_elem_bytes(options.kv_v));
             for (size_t b : {k, v, bytes - k - v})
                 if (b) buffers.push_back(b);
+            values = v;
         }
         if (reads) {
             fp.reads.push_back(layer.entry_source);
@@ -279,6 +281,7 @@ inline Footprint footprint(const ModelWeights& weights, const ModelPlan& plan, c
         }
         fp.cache.push_back(bytes);
         fp.cache_buffers.push_back(std::move(buffers));
+        fp.cache_values.push_back(values);
         if (layer.token_history) {
             const size_t slots = backend::size_add(backend::size_add(options.state_slots, options.checkpoint_slots), options.mark_slots);
             const size_t ids = backend::size_add(backend::size_mul(slots, layer.token_history), backend::size_mul(options.mark_slots, options.mark_rows));

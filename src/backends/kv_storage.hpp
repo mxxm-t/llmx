@@ -66,9 +66,13 @@ public:
         // A layer of no heads holds no K or V buffer, only its pooled rows.
         std::vector<BufferPtr> nk(layers()), nv(layers()), na(layers());
         try {
+            std::vector<size_t> values(layers());
             for (size_t l = 0; l < layers(); ++l) {
                 if (kblock_[l]) nk[l] = owner_->alloc(size_mul(want, kblock_[l]), Memory::device);
-                if (vblock_[l]) nv[l] = owner_->alloc(size_mul(want, vblock_[l]), Memory::device);
+                values[l] = size_mul(want, vblock_[l]);
+            }
+            nv = alloc_values(values, nk);
+            for (size_t l = 0; l < layers(); ++l) {
                 if (auxblock_[l]) na[l] = owner_->alloc(size_mul(want, auxblock_[l]), Memory::device);
                 if (k_[l]) owner_->copy(*nk[l], 0, *k_[l], 0, k_[l]->size());
                 if (v_[l]) owner_->copy(*nv[l], 0, *v_[l], 0, v_[l]->size());
@@ -189,6 +193,13 @@ protected:
 
     Backend& owner() const { return *owner_; }
 
+    // Every layer's values, zero-filled as alloc gives them, beside its `keys`, null for a layer of 0 bytes: a backend whose memory channels a key and its value would share places them apart.
+    virtual std::vector<BufferPtr> alloc_values(const std::vector<size_t>& bytes, const std::vector<BufferPtr>& keys) {
+        std::vector<BufferPtr> values(keys.size());
+        for (size_t l = 0; l < bytes.size(); ++l)
+            if (bytes[l]) values[l] = owner_->alloc(bytes[l], Memory::device);
+        return values;
+    }
     // An old buffer a growth has copied from, handed over before the new ones are published: a backend whose copies run after they are enqueued keeps it until they retire.
     virtual void retire(const BufferPtr& old) = 0;
     // The grown buffers, holding the history, before they replace the old ones: a backend that caches something of them takes it here.

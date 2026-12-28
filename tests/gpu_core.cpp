@@ -56,8 +56,9 @@ struct FakeState {
     std::atomic<long> memory{0}, mallocs{0}, host{0}, streams{0}, events{0}, modules{0}, launches{0}, runs{0};
     std::atomic<long> event_queries{0}, event_syncs{0}, not_ready_left{0};
     std::atomic<bool> refuse_malloc{false}, refuse_elapsed{false}, refuse_launch{false}, refuse_lend{false}, no_binary{false}, no_tile{false};
-    // Pinned blocks of the argument ring's size placed end to end in one arena, as a driver may place them, and a copy refused if it spans two, as CUDA refuses it.
+    // Pinned blocks of one ring's slot size placed end to end in one arena, as a driver may place them, and a copy refused if it spans two, as CUDA refuses it.
     bool pinned_end_to_end = false;
+    size_t pinned_block = size_t(1) << 20;
     std::vector<uint8_t> arena;
     size_t arena_used = 0;
     std::atomic<long> spanning{0};   // copies refused for spanning two of those blocks
@@ -452,7 +453,7 @@ struct FakeApi {
         return !fake.arena.empty() && (const uint8_t*)p >= fake.arena.data() && (const uint8_t*)p < fake.arena.data() + fake.arena.size();
     }
     static Error host_malloc(void** p, size_t bytes, bool coherent) {
-        if (fake.pinned_end_to_end && bytes == kPinnedBlock && fake.arena_used + bytes <= fake.arena.size()) {
+        if (fake.pinned_end_to_end && bytes == fake.pinned_block && fake.arena_used + bytes <= fake.arena.size()) {
             *p = fake.arena.data() + fake.arena_used;
             fake.arena_used += bytes;
             ++fake.host;
@@ -532,7 +533,7 @@ struct FakeApi {
         const Fed fed;
         fake.copy_stream = s;
         if (fake.copies_left >= 0 && fake.copies_left-- == 0) return fake.copies_left = 0, kRefused;
-        if (bytes && in_arena(src) && ((const uint8_t*)src - fake.arena.data()) / kPinnedBlock != ((const uint8_t*)src + bytes - 1 - fake.arena.data()) / kPinnedBlock) {
+        if (bytes && in_arena(src) && ((const uint8_t*)src - fake.arena.data()) / fake.pinned_block != ((const uint8_t*)src + bytes - 1 - fake.arena.data()) / fake.pinned_block) {
             ++fake.spanning;
             return kRefused;
         }
@@ -4174,6 +4175,89 @@ int main(int argc, char** argv) {
             require(fake.arena_used == 4 * FakeApi::kPinnedBlock && kRounds * kSets * 256 > 4 * FakeApi::kPinnedBlock, "the sets pass every slot boundary of the ring");
         }
         fake.pinned_end_to_end = false;
+        fake.arena.clear();
+    }
+    // Sets wider than a slot of the argument ring go through the staging ring, up to more than the whole of it, and so does a list its kernel reads in place where a slot holds it (pass_arg, arg).
+    // Each ring's slots sit end to end in turn, so a copy joined over two of them is refused.
+    for (const size_t block : {FakeApi::kPinnedBlock, kStageBytes}) {
+        const bool staged = block == kStageBytes;
+        fake.pinned_end_to_end = true;
+        fake.pinned_block = block;
+        fake.arena.assign(4 * block, 0);
+        fake.arena_used = 0;
+        fake.spanning = 0;
+        {
+            auto core_p = make_core();
+            GpuBackend<FakeApi>& core = *core_p;
+            Backend& b = core;
+            require(fake.arena_used == 4 * block, "a ring's four slots sit end to end in the arena");
+            const size_t slot = block / sizeof(uint32_t), kRows = 64, kNarrow = 100, kGrid = 65535;
+            const std::vector<size_t> sets = staged ? std::vector<size_t>{slot, slot + 1, 4 * slot + 7} : std::vector<size_t>{slot, slot + 1, 2 * slot, 5 * slot + 7};
+            BufferPtr x = b.alloc(sets.back() * sizeof(float), Memory::device), y = b.alloc(kRows * sizeof(float), Memory::device);
+            // Ids that differ from slot to slot, so a piece at another's place shows.
+            auto ids_of = [&](size_t n, size_t seed) {
+                std::vector<uint32_t> ids(n);
+                for (size_t i = 0; i < n; ++i) ids[i] = uint32_t((i * 7 + i / slot + seed) % kRows);
+                return ids;
+            };
+            // The list a launch's arguments name behind `before` pointers.
+            auto listed = [&](const std::string& k, const char* name, size_t before) {
+                const uint32_t* ids = nullptr;
+                const size_t at = std::strlen(name) + 1 + before * sizeof(void*);
+                if (k.rfind(std::string(name) + "|", 0) == 0) std::memcpy(&ids, k.data() + at, sizeof(ids));
+                return ids;
+            };
+            for (const size_t wide : sets) {
+                const std::string what = std::to_string(wide) + " ids";
+                const std::vector<uint32_t> head = ids_of(kNarrow, 1), body = ids_of(wide, 2), tail = ids_of(kNarrow, 3);
+                std::string error;
+                const uint32_t *h = nullptr, *w = nullptr, *t = nullptr, *again = nullptr;
+                bool exact = false;
+                const Ticket before = b.submit();
+                Ticket inside = before;
+                b.wait(before);
+                fake.issued.clear();
+                try {
+                    for (const auto* set : {&head, &body, &tail, &body}) b.gather_rows(Slice{x.get(), 0}, CSlice{y.get(), 0}, 1, set->data(), set->size());
+                    inside = b.last_ticket();   // before sync(), which records one of its own
+                    b.sync();
+                    const size_t launches = (wide + kGrid - 1) / kGrid;
+                    if (fake.issued.size() == 2 + 2 * launches) {
+                        h = listed(fake.issued[0], "llmx_gather", 2), w = listed(fake.issued[1], "llmx_gather", 2);
+                        t = listed(fake.issued[1 + launches], "llmx_gather", 2), again = listed(fake.issued[2 + launches], "llmx_gather", 2);
+                        exact = h && w && t && std::equal(head.begin(), head.end(), h) && std::equal(body.begin(), body.end(), w) && std::equal(tail.begin(), tail.end(), t);
+                    }
+                    b.wait(b.submit());
+                } catch (const std::exception& e) {
+                    error = e.what();
+                }
+                require(error.empty() && fake.spanning == 0, "a gather of " + what + " is taken, no copy spanning two pinned blocks: " + std::to_string(fake.spanning) + " refused " + error);
+                require(exact, "a gather of " + what + " and the narrow ones beside it read their own ids");
+                require(again == w, "a second gather of the same " + what + " in the submission reads the first's copy");
+                // A ticket recorded inside the pass is a slot taken again, which waits for the device: here the first slot of the wide list, once.
+                const bool wraps = staged && wide > 4 * slot;
+                require(error.empty() && inside == before + (wraps ? 1 : 0), "a gather of " + what + (wraps ? " comes round to its own slots" : " waits for no slot") + ": " + std::to_string(inside - before) + " tickets inside");
+            }
+            if (!staged) {
+                constexpr size_t kTaps = 8, kTapRows = 40000;
+                const std::vector<uint32_t> taps = ids_of(kTapRows * kTaps, 4);
+                std::string error;
+                bool exact = false;
+                fake.issued.clear();
+                try {
+                    b.tap_weighted_rows(Slice{x.get(), 0}, CSlice{y.get(), 0}, 1, taps.data(), kTapRows, kTaps, CSlice{y.get(), 0}, CSlice{x.get(), kTapRows}, kTaps, 1, false);
+                    b.sync();
+                    const uint32_t* read = fake.issued.size() == 1 ? listed(fake.issued[0], "llmx_tap_weighted_rows", 4) : nullptr;
+                    exact = read && std::equal(taps.begin(), taps.end(), read);
+                    b.wait(b.submit());
+                } catch (const std::exception& e) {
+                    error = e.what();
+                }
+                require(error.empty() && exact, "a tap sum whose list is wider than a slot reads its own taps: " + error);
+            }
+        }
+        fake.pinned_end_to_end = false;
+        fake.pinned_block = FakeApi::kPinnedBlock;
         fake.arena.clear();
     }
     require(fake.runs == 0, "every run's exec is freed with the backend");

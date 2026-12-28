@@ -141,7 +141,7 @@ def check_known_storage(directory):
         p = common.run_process(["detokenize", model, "104,101,108,108,111"], text=True)
         assert p.returncode == 0 and p.stdout == "hello\n", (p.returncode, p.stdout, p.stderr)
         p = common.run_process(["generate", model, "a", "-n", "1", "--device", "cpu", "--threads", "1"], text=True)
-        refusal = ("embedding needs tensor %s of type Q8_1 (9), which the backend of device 0 does not support" % name if used else
+        refusal = ("embedding needs tensor %s of type Q8_1 (9), which the backend of cpu does not support" % name if used else
                    "unused tensor %s of type Q8_1 (9) is not supported by any model backend" % name)
         assert p.returncode == 1 and not p.stdout and ("error: inference: " + refusal) in p.stderr, (p.returncode, p.stdout, p.stderr)
         outputs = [os.path.join(directory, "unsupported." + ext) for ext in ("json", "bin")]

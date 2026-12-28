@@ -430,7 +430,7 @@ def device_lacks_kernel(rc, out):
     if rc == 0 or not os.environ.get("LLMX_DEVICE"):
         return False
     match = re.search(r"inference: (?:embedding|head|layer [0-9]+'s (?:mixer|feed-forward part)) needs tensor [^\r\n]+ of type (?:[A-Z][A-Z0-9_]* \(([0-9]+)\)|([0-9]+)), "
-                      r"which the backend of device [0-9]+ does not support", out)
+                      r"which the backend of (?:device [0-9]+|[a-z]+(?::[0-9]+)?) does not support", out)
     if not match:
         match = re.search(r"unsupported (?:matrix|embedding) type ([0-9]+)\b", out)
     if not match:

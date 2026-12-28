@@ -279,6 +279,7 @@ std::pair<size_t, std::vector<float>> adopted_load(const flash_mtp::Files& files
     device->set_threads(1);
     infer::PlacementRequest request;
     request.dtype = backend::Dtype::f32;
+    request.names = {"card0"};
     struct Report {
         std::string line;
         core::LiveLine previous = core::hold_live_line([this](const std::string& text) {
@@ -288,7 +289,7 @@ std::pair<size_t, std::vector<float>> adopted_load(const flash_mtp::Files& files
     } report;
     auto loaded = infer::load_model(files.target_path, {device}, request, options(), {}, infer::LoadMode::mapped, files.side_path);
     const size_t offered = device->matrices + device->experts.size();
-    require(report.line == "device 0: 1 of " + std::to_string(offered) + " marked matrices repacked in place",
+    require(report.line == "card0: 1 of " + std::to_string(offered) + " marked matrices repacked in place",
             "expected " + std::to_string(offered) + " marked matrices including refused expert stacks, got " + report.line);
     require(device->pairs == layers + 1 && device->downs == layers + 1 && device->experts.size() == 3 * (layers + 1),
             "expected gate, up and down for each layer and the MTP head, got " +

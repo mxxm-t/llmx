@@ -592,7 +592,7 @@ class ReferenceConsumer(unittest.TestCase):
 
     def test_mxfp4_device_refusal_policy(self):
         import mxfp4
-        refusal = "error: inference: embedding needs tensor token_embd.weight of type MXFP4 (39), which the backend of device 0 does not support"
+        refusal = "error: inference: embedding needs tensor token_embd.weight of type MXFP4 (39), which the backend of vulkan:0 does not support"
         with patch.dict(os.environ, {"LLMX_DEVICE": ""}), patch.object(common, "run_f32_cache") as run:
             self.assertFalse(mxfp4.device_skip("unused.gguf"))
             run.assert_not_called()
@@ -778,7 +778,7 @@ class ReferenceConsumer(unittest.TestCase):
 
     def test_device_type_refusal_is_a_skip_only_for_a_selected_device(self):
         message = "error: inference: layer 3's feed-forward part needs tensor blk.3.ffn_up_exps.weight of type 39, which the backend of device 0 does not support"
-        for text in (message, message.replace("type 39", "type MXFP4 (39)"), message.replace("type 39", "type Q8_0 (8)")):
+        for text in (message, message.replace("device 0", "vulkan:0"), message.replace("type 39", "type MXFP4 (39)"), message.replace("type 39", "type Q8_0 (8)")):
             for device in ("", "vulkan:0"):
                 with patch.dict(os.environ, {"LLMX_DEVICE": device}):
                     self.assertEqual(common.device_lacks_kernel(1, text), bool(device))

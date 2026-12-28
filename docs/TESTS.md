@@ -633,6 +633,7 @@ logits and NLL against the independent HF fixture.
 
 `model-validation` checks Qwen configuration ranges/defaults, required tensor layouts and in-memory storage before model execution buffers are allocated.
 It covers tied/untied output, supported matrix types and singleton axes, the qwen3moe keys and routed roles, `attention.sliding_window` refused by name under each of qwen3, qwen3moe, qwen35, qwen35moe, qwen4exp, minimax-m3 and sensenova_loop, placements the model refuses, `place_model`'s refused requests and a pass past the context.
+It loads and runs `synthetic_model` with heads that are together wider than the embedding, as Qwen3-0.6B's are.
 It also requires an unsupported embedding, tied head on another device or late
 mixer weight to fail before any adoption or allocation. Two routed layers check
 that a destination missing a copied router or windowed expert type leaves only

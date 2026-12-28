@@ -764,6 +764,10 @@ void placement_checks() {
     rejects("every layer share zero", [&] { infer::place_model(weights, {cpu(), cpu()}, request, options); });
     request.shares = {1, -1};
     rejects("a negative layer share", [&] { infer::place_model(weights, {cpu(), cpu()}, request, options); });
+    // The synthetic model loads and runs with heads together wider than the embedding, as Qwen3-0.6B's are.
+    const gguf::GGUFModel wide_heads = infer::synthetic_model({1, 64, 96, 4, 2, 32, 64, 7u});
+    require(infer::Model(infer::gguf_weights(wide_heads), cpu()).prefill({1, 2, 3}).size() == 64, "a synthetic model with wide heads gives its logits");
+    ++checks;
 }
 
 void topology_checks() {

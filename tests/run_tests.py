@@ -77,6 +77,10 @@ import common
 import convert_nemochonk
 
 
+# The components that read the tree alone; docs is not one, since it holds the docs to the help pages the executable prints.
+TREE_ONLY = {"dead-code", "arch-boundary", "code-compare"}
+
+
 class Stopped(KeyboardInterrupt):
     """A signal that ends the run, such as a cap's SIGTERM; a component's `except Exception` and unittest's own catch leave it alone."""
 
@@ -250,7 +254,6 @@ def main():
             parser.error(str(e))
         args.require_tools = True
     common.EXE = os.path.abspath(args.exe)
-    common.exe_path()
     if args.device:
         os.environ["LLMX_DEVICE"] = args.device
     if args.dtype:
@@ -353,6 +356,8 @@ def main():
             parser.error("shard %s has no components" % args.shard)
         components = [(name, fn) for name, fn in components if name in part]
         print("shard %s: %s" % (args.shard, ", ".join(part)), flush=True)
+    if any(name not in TREE_ONLY for name, _ in components):
+        common.exe_path()
     results = []
     outcomes = []
     started, stopped, stdout = set(), False, sys.stdout

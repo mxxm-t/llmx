@@ -1867,13 +1867,13 @@ It also changes four kernels of that module, which `graft` names and this model 
 An unused kernel added to the same file gave 452.0 and is a fair control of the band, but it moves the kernels by its own number of pages, two there, so it does not lie where the change does.
 The shifted main here has the change's code addresses and not its descriptors', which moved by 2176 bytes.
 
-**Packing is no control.** The last column has `llmx_rms_norm_16_twin8`, `llmx_norm_rope_kv`, `llmx_attention_vec` and `llmx_silu_mul_twin8` copied to one 16 KB block (`place`) at the same address in every program, and main still loses 11 tok/s when the rest of its module moves by a page.
+**Packing these four is no control.** The last column has `llmx_rms_norm_16_twin8`, `llmx_norm_rope_kv`, `llmx_attention_vec` and `llmx_silu_mul_twin8` copied to one 16 KB block (`place`) at the same address in every program, and main still loses 11 tok/s when the rest of its module moves by a page.
 
 **No remedy was built.** The four packed gain 3.6% on Qwen3-0.6B where the modules lie as main has them, but 475.9 to 477.6 once the int16dot module moves by 1 to 3 pages, and 0.8 to 1.4% on Qwen3-8B Q8_0 (86.6 to between 87.3 and 87.8).
-The theory behind it, small kernels evicting each other from shared sets of the instruction cache, failed its frozen predictions: a pack made to share 37 sets still gave 479.4 on Qwen3-0.6B where at most 473 was predicted, and both packs made to collide gained on Qwen3-8B as the good ones did.
+The theory behind it, small kernels evicting each other from shared sets of the instruction cache, failed its frozen predictions here, where the step it was calculated for lacked a kernel (The missing kernel, below): a pack made to share 37 sets still gave 479.4 on Qwen3-0.6B where at most 473 was predicted, and both packs made to collide gained on Qwen3-8B as the good ones did.
 Read with rocprofv3 (SQ events 270 to 273, which its table lacks for gfx906 and an extra counter file adds), the norm misses 16 lines a launch in every placement; launches run one at a time there and seem to start with a cold cache, so the counters cannot show one kernel evicting another.
 
-**The other kernels' code has no part in it.** With those four packed, so that their code stands still, a page up of the f32 module still moves every descriptor and the code of the step's few other f32 kernels (`llmx_gather_q8_0`, `llmx_gather`, `llmx_copy_host`), and makes the module a page larger.
+**The code of the step's other three listed kernels has no part in it.** With those four packed, so that their code stands still, a page up of the f32 module still moves every descriptor and the code of the step's few other f32 kernels (`llmx_gather_q8_0`, `llmx_gather`, `llmx_copy_host`), and makes the module a page larger.
 `place` moves that code alone (same setup, median of five, prediction written down first):
 
 | main, four packed | reply tok/s | reply tok/s, fixed ids |
@@ -1887,7 +1887,62 @@ The free reply launches `llmx_argmax_slices` and `llmx_argmax_merge` once a step
 `llmx_copy_host` is the module's last kernel and went to another address with the same low 20 bits in the fourth row.
 The loss is 49 us a step, 0.19 us for each of its 253 launches (calculated), so it shows only where a step is about 2 ms long.
 A second run took the page apart (same setup; free reply, median of five): the packed main gave 484.4 and one page up 472.6, with an empty page added behind the module and no address changed 483.7, and with the 14 descriptors of the kernels it launches a page up, the module's size kept, 483.7.
-With both changed together it gave 484.1, in a run where the packed main gave 481.8 and one page up 472.5, so neither costs it, alone or together, and the cause is not known.
+With both changed together it gave 484.1, in a run where the packed main gave 481.8 and one page up 472.5, so neither costs it, alone or together.
+
+**The missing kernel (2026-12-26, the same main).** Past 512 positions every layer also runs `llmx_attention_vec_merge`, which the lists of launches, taken from short replies, did not show; it is not among the three above, and its place is what the page moved.
+Same setup, kernels moved inside main's binary, median of five on two cards, bounds written down first; the misses a layer are calculated from the map of lines to sets as it was measured then:
+
+| arm | misses a layer | reply tok/s, card 1 | reply tok/s, card 2 |
+|---|---|---|---|
+| main | 42 | 467.4 | 467.3 |
+| main, f32 module a page up | 159 | 451.7 | 451.5 |
+| four kernels packed | 2 | 484.3 | 483.8 |
+| four packed, module a page up | 45 | 472.8 | 472.4 |
+| the same, only the merge's code back | 2 | 483.7 | 483.2 |
+| four packed, only the merge's code a page up | 45 | 475.6 | 474.7 |
+| the five f32 kernels packed, module 0, 1 and 2 pages up | 0 | 487.2, 486.4, 487.6 | 486.4, 486.2, 487.1 |
+| the Q8_0 products packed too, 0, 1 and 2 pages up | 0 | 487.0, 481.9, 487.4 | 486.8, 481.8, 487.2 |
+
+Prompts are level in every arm.
+The last row's middle arm is 1.1% below its neighbours on both cards while its reply on fixed ids is not, and its cause is not known, so the calculated misses are not the whole cause.
+A list of a reply's kernels has to come from steps past 512 positions, and from steps, since a prompt of one token behind others takes a prompt's kernels.
+
+**One block built into the modules (2026-12-27, PR 3172, not landed).** The ten kernels of a dense int8 Q8_0 reply step stood in one block a module; programs of main f4275474b and of the block, each also with one unrelated kernel in front of the f32 module; int8, one MI50, 1 user, 512 + 256 tokens, median of five rounds with the order reversed each round, equal greedy text, bounds written down first:
+
+| model, card | | main | main + a kernel | block | block + a kernel |
+|---|---|---|---|---|---|
+| Qwen3-0.6B Q8_0, card 1 | reply tok/s | 451.8 | 452.2 | 485.5 | 487.3 |
+| | prompt tok/s | 15973 | 15940 | 15968 | 15953 |
+| Qwen3-0.6B Q8_0, card 2 | reply tok/s | 451.7 | 452.2 | 485.8 | 487.2 |
+| | prompt tok/s | 15835 | 15795 | 15821 | 15763 |
+| Qwen3-8B Q8_0, card 2 | reply tok/s | 87.09 | 86.51 | 87.58 | 87.61 |
+| | prompt tok/s | 1328.6 | 1328.3 | 1328.2 | 1326.4 |
+
+That main lies on a bad place: main's kernels have given 452 to 467 tok/s on the 0.6B by place alone, so the gain is the place and not a faster kernel.
+Card 1 gave no result for the 8B, since main fell to 82.0 tok/s in one round with the card at 98 to 100 C.
+
+**Why the block did not land: it moves the kernels of every other model (2026-12-28).** Qwen4-35B-A3B Q8_0, ROCm, `--dtype int8`, two MI50s at tensor width 2, 1 user, 1901 prompt and 1024 reply tokens, main f4275474b, 6 rounds in random order, equal ids in all runs, the rule written down first.
+Every arm is main's or the block's program with code moved and no instruction changed; the last column is the median of the rounds' own differences, and a single kernel is copied whole megabytes further, which the arm of 256 pages shows to be level:
+
+| arm | reply tok/s | against main |
+|---|---|---|
+| main, twice | 141.71, 141.72 | 0 |
+| the block | 139.78 | -1.33% |
+| the block, its f32 module one page up | 141.48 | -0.20% |
+| the block, its f32 module 256 pages up | 139.96 | -1.29% |
+| main with the block's f32 module | 142.64 | +0.69% |
+| main with the block's int16dot module | 141.18 | -0.43% |
+| main, only `llmx_q8_0_half8_1h2` at the block's place | 140.97 | -0.57% |
+| the block, only `llmx_group_sum` a page up | 140.86 | -0.62% |
+| the block, only `llmx_delta_step_row` a page up | 140.42 | -0.90% |
+| the block, only `llmx_moe_step_route_j4_bf16` a page up | 139.99 | -1.23% |
+| the block, the sparse attention layer's five kernels a page up | 140.02 | -1.16% |
+
+- Prompts are level, 3601 to 3609 tok/s.
+- The loss is the place of code, not the block's instructions, and it takes both modules: the block's f32 module alone gains 0.69%, its int16dot module alone loses 0.43%, and both together lose 1.33%, 1.6% below the sum of the two.
+- 256 pages keep the low 20 bits of every address and change nothing, so the bits under 1 MB decide.
+- `llmx_group_sum`'s place carries about two thirds of what the whole module's page gives back.
+- One kernel moved alone costs 0.57%, so on the two models timed a step past the cache's 32 KB has no place that is safe to choose by hand, and a kernel put elsewhere in a module is timed on the large models too.
 
 ### How many visits a kernel timing under 1% needs (2026-12-27, issue 2996, PR 3263)
 

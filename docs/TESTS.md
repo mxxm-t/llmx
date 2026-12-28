@@ -1107,7 +1107,7 @@ The automatic budget (`PlacementRequest::kv_auto`, a server without `--kv-tokens
 
 `prefill-scope` uses self-generated model fixtures to check caller-once execution,
 nesting/thread guards, allocation and microbatch boundaries, error draining and
-scope reuse. Windows-only `prefill-placement` covers real eligible topology,
+scope reuse. It also reads the extent of each attention's rows, by which a device picks its kernels: every slice of a prompt has the whole prompt's, a prompt of one token behind others counts them in, and the row of `Model::step` has a generated token's, as each row of a verify of drafts has, whose logits are also those of single steps bit for bit, so a tool that times or lists a reply's kernels has to run steps and not prompts of one token. Windows-only `prefill-placement` covers real eligible topology,
 unsupported topology fallback and synthetic apply/restore failures without
 requiring a six-core hosted runner; on six synthetic cores of two logical processors each, 2, 4 and 6 workers are placed and 1 worker passes through, every placed worker takes the one mask of each core's first logical processor, and 6 workers on 2 or 4 cores fall back. Neither replaces the independent HF gate.
 

@@ -89,7 +89,8 @@ names it.
   readers of a qwen3 file and a qwen3moe file, each the architecture over
   the configuration `read_config` reads.
 - `synthetic_model(name, ...)`: a model of this architecture with a given
-  shape and random weights, Q8_0 matrices and F32 norms, written as a file
+  shape and random weights, Q8_0 matrices and F32 norms, its heads together
+  as wide as the embedding or wider, written as a file
   of the dense entry `name` the registry passes, which it writes as
   `general.architecture` and as the prefix of every key; the registry's
   `synthetic_model` hands it to `bench` to time without a file.

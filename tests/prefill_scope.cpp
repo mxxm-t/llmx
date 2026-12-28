@@ -117,6 +117,7 @@ struct ObservedCpu : backend::CpuBackend {
     bool inside = false, passthrough = false, check_graph = false, fail_allocation = false;
     size_t early_allocs = 0;
     std::vector<size_t> batches;
+    std::vector<size_t> extents;  // each attention's, by which a device picks a prompt's or a reply's kernels
 
     // Activations are one backend allocation, so counting the calls is exact.
     // Matching their byte size instead stopped detecting anything the moment the nine vectors became one arena.
@@ -143,6 +144,7 @@ struct ObservedCpu : backend::CpuBackend {
 
     void matmul_group(std::initializer_list<backend::Projection> p, backend::CSlice x,
                       size_t nin, size_t nbatch, backend::RowRuns runs = {}, backend::Dtype dtype = backend::Dtype::f16) override {
+        if (p.size() == 3) extents.push_back(backend::run_extent(runs, nbatch, 0, nbatch));
         if (check_graph) {
             require(inside, "model projection outside prefill scope");
             if (p.size() == 3) batches.push_back(nbatch);
@@ -182,7 +184,7 @@ void check_model(bool tied) {
     for (const auto& prompt : {std::vector<uint32_t>{1, 2, 3}, {4}, {7, 6, 5, 4, 3, 2, 1}}) {
         model.reset(); control.reset();
         const int entries = cpu->entries, bodies = cpu->bodies;
-        cpu->batches.clear(); cpu->check_graph = true;
+        cpu->batches.clear(); cpu->extents.clear(); cpu->check_graph = true;
         const size_t early = cpu->early_allocs;
         before_scope = true;
         const auto actual = model.prefill(prompt);
@@ -193,10 +195,24 @@ void check_model(bool tied) {
         std::vector<size_t> expected;
         for (size_t i = 0; i < prompt.size(); i += 2) expected.push_back(std::min(size_t(2), prompt.size() - i));
         require(cpu->batches == expected && model.n_tokens() == int(prompt.size()), "physical batches changed");
+        require(cpu->extents == std::vector<size_t>(expected.size(), prompt.size()), "a prompt's slice does not have the prompt's extent");
+        cpu->extents.clear();
         exact(control.prefill({8}), model.prefill({8}));
+        require(cpu->extents == std::vector<size_t>{prompt.size() + 1}, "a prompt of one token behind others does not have their extent");
         require(cpu->entries == entries + 2 && cpu->bodies == bodies + 2, "follow-up scope count");
         cpu->check_graph = false;
+        cpu->extents.clear();
         exact(step_row(control, 9), step_row(model, 9));
+        require(cpu->extents == std::vector<size_t>{1}, "a reply's step does not have a generated token's extent");
+        // A verify of drafts, a pick and a draft behind it: generated tokens too, though one pass holds both.
+        const std::vector<uint32_t> verify{5, 6};
+        std::vector<float> alone = step_row(control, 5);
+        const std::vector<float> second = step_row(control, 6);
+        alone.insert(alone.end(), second.begin(), second.end());
+        cpu->extents.clear();
+        const float* rows = model.step(verify.data(), verify.size());
+        require(cpu->extents == std::vector<size_t>{1}, "a verify of drafts does not have a generated token's extent");
+        exact(alone, std::vector<float>(rows, rows + alone.size()));
         require(cpu->entries == entries + 2, "decode entered prefill scope");
         model_calls += 2;
     }

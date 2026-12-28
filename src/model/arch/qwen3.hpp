@@ -380,17 +380,18 @@ inline gguf::GGUFModel synthetic_model(const std::string& name, int n_layer, int
         }
     };
 
-    size_t kv_dim = (size_t)n_head_kv * head_dim;
+    // The heads together may be wider than the embedding, as Qwen3-0.6B's are.
+    const size_t q_dim = (size_t)n_head * head_dim, kv_dim = (size_t)n_head_kv * head_dim;
     add_tensor("token_embd.weight", n_embd, n_vocab, false);
     add_tensor("output.weight", n_embd, n_vocab, false);
     add_tensor("output_norm.weight", n_embd, 1, true);
     for (int l = 0; l < n_layer; l++) {
         std::string pre = "blk." + std::to_string(l) + ".";
         add_tensor(pre + "attn_norm.weight", n_embd, 1, true);
-        add_tensor(pre + "attn_q.weight", n_embd, n_embd, false);
+        add_tensor(pre + "attn_q.weight", n_embd, q_dim, false);
         add_tensor(pre + "attn_k.weight", n_embd, kv_dim, false);
         add_tensor(pre + "attn_v.weight", n_embd, kv_dim, false);
-        add_tensor(pre + "attn_output.weight", n_embd, n_embd, false);
+        add_tensor(pre + "attn_output.weight", q_dim, n_embd, false);
         add_tensor(pre + "attn_q_norm.weight", head_dim, 1, true);
         add_tensor(pre + "attn_k_norm.weight", head_dim, 1, true);
         add_tensor(pre + "ffn_norm.weight", n_embd, 1, true);

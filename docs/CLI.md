@@ -1064,6 +1064,8 @@ Every model command accepts `--lookup-storage auto|device|file|host` for the imm
 Where host memory does not hold the table, a server without `--kv-tokens` keeps it on the devices only where they also hold 8192 KV tokens and the drafter, marks and state checkpoints that fit without the table; otherwise the table is read from its file and the KV budget stays whole.
 On such a host a loaded drafter can therefore move the table to its file, where each pass waits for its rows; `--lookup-storage device` keeps it on the devices with fewer KV tokens, and freeing host memory for it keeps both.
 
+Beside a loaded drafter with 16 users on two MI50s, `device` was faster than the file at tensor width 2 and slower as a layer split.
+
 On Windows `auto` also counts the system commit, the commit limit less the commit charge.
 The AMD HIP and Vulkan drivers charge a device's memory to it as they allocate it, byte for byte or a little more.
 So a table in host memory or on the devices is taken only where that room holds the split's host memory, `--host-cache-bytes` and every device allocation beside the table.

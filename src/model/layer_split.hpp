@@ -1,11 +1,13 @@
 #pragma once
 #include <algorithm>
+#include <bitset>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <functional>
 #include <map>
 #include <memory>
+#include <numeric>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -322,11 +324,17 @@ inline void check_split(size_t devices, const std::vector<int>& shares) {
     if (!sum) throw std::runtime_error("split: every layer share is zero");
 }
 
+// What a test asks of split_layers' search and learns of it.
+struct SplitSearch {
+    bool whole = false;     // every set of devices is searched whole, the reference for the sets and runs left out
+    size_t priced = 0;      // the runs of layers priced on a device, added to by each split, which the search's time follows
+};
+
 // Consecutive layers per device in the order given: the best plan over every set of devices that could run layers, with every device and the host within its budget (docs/src/model-layer_split.md says what each holds).
 // `shares`, when given, is each device's proportion of the layers in place of the balance, still checked against the budgets, and `logit_rows` the logits rows kept where the head runs, in place of one for each of a pass's `rows`.
 inline LayerSplit split_layers(const Footprint& fp, const std::vector<DeviceBudget>& devices, size_t rows, const std::vector<int>& shares = {},
                                std::optional<size_t> host_free = std::nullopt, size_t slots = 1, std::optional<size_t> logit_rows = std::nullopt, size_t reply_rows = 0,
-                               size_t rounds = 0, bool alone = true) {
+                               size_t rounds = 0, bool alone = true, SplitSearch* told = nullptr) {
     if (devices.empty()) throw std::runtime_error("split: no devices");
     // Every arena a device keeps at once: a pass's, the model's own context's, a second run's and a server's replies' (Model::reserve_passes), each with its activations, lookup rows and host indices.
     const size_t arena_rows = backend::size_add(backend::size_add(rows, fp.context_rows), backend::size_add(fp.again_rows, reply_rows));
@@ -482,9 +490,13 @@ inline LayerSplit split_layers(const Footprint& fp, const std::vector<DeviceBudg
                                  backend::size_add(taken(d, backend::size_mul(kept, fp.argmax_per_row) - ids), taken(d, ids)));
     };
     // What device d holds running layers [i, i + k), given whether it is the first and the last device that runs layers.
+    // What it holds beside its layers and the host's needs is the same in every set, so it is worked out once.
+    std::vector<std::optional<size_t>> beside(4 * N);
     auto need = [&](size_t d, size_t i, size_t k, bool first, bool last, const Host& h) {
+        std::optional<size_t>& ends = beside[4 * d + (first ? 2 : 0) + (last ? 1 : 0)];
+        if (!ends) ends = backend::size_add(backend::size_add(end_weights(d, first, last), last ? head_rows(d) : 0), overhead(d, Host{}, first, last));
         return backend::size_add(backend::size_add(backend::size_add(prefix[d][i + k] - prefix[d][i], lookup_prefix[d][i + k] - lookup_prefix[d][i]), cache_of(d, i, i + k) + replicas(i, k) + (last ? fp.drafter_cache : 0)),
-                                 backend::size_add(backend::size_add(end_weights(d, first, last), last ? head_rows(d) : 0), overhead(d, h, first, last)));
+                                 backend::size_add(*ends, d == h.carrier ? h.need : 0));
     };
     auto fits = [&](size_t d, size_t bytes) { return !devices[d].bytes || bytes <= *devices[d].bytes; };
 
@@ -538,10 +550,17 @@ inline LayerSplit split_layers(const Footprint& fp, const std::vector<DeviceBudg
         Rank best{};
         std::vector<int> fixed = count;
         // One search cannot keep both maxima, so where the host runs experts a first one finds the least expert maximum and the second stays within it.
+        const bool cut = !told || !told->whole;
         size_t most_experts = L;
+        // The largest sets come first, since they reach the least busy plans, and a set that cannot beat the best plan so far is left out (docs/src/model-layer_split.md).
+        std::vector<size_t> sets(((size_t)1 << N) - 1);
+        std::iota(sets.begin(), sets.end(), size_t(1));
+        const auto size_of = [](size_t mask) { return std::bitset<16>(mask).count(); };
+        if (cut) std::stable_sort(sets.begin(), sets.end(), [&](size_t a, size_t b) { return size_of(a) > size_of(b); });
         const auto search = [&](bool experts) {
             found = false;
-            for (size_t mask = 1; mask < ((size_t)1 << N); ++mask) {
+            size_t best_set = 0, priced = 0;
+            for (const size_t mask : sets) {
                 std::vector<size_t> used;
                 bool ok = true;
                 for (size_t d = 0; d < N; ++d) {
@@ -550,6 +569,10 @@ inline LayerSplit split_layers(const Footprint& fp, const std::vector<DeviceBudg
                 }
                 const size_t J = used.size();
                 if (!ok || J > L) continue;
+                // Every device of a set runs a layer, so its host devices put as many on the host at least, and the busiest of the others runs their even share or more.
+                const size_t hosts = (size_t)std::count_if(used.begin(), used.end(), [&](size_t d) { return devices[d].host; });
+                const size_t busiest = cut && found && !best.first.first ? best.first.second : L;
+                if (cut && ((found && hosts > best.first.first) || (!hosts && (J * most_experts < on_card_before[L] || J * busiest < (experts ? on_card_before[L] : L))))) continue;
                 // The search charges one round; the rounds are chosen and checked on the plan it picks.
                 const Host h = host_for(used, 1);
                 if (!host_fits(h)) continue;
@@ -573,7 +596,8 @@ inline LayerSplit split_layers(const Footprint& fp, const std::vector<DeviceBudg
                                     if (last && i + k != L) break;
                                     if (joined(i + k)) continue;
                                     const size_t on_card = on_card_before[i + k] - on_card_before[i];
-                                    if (!devices[d].host && on_card > most_experts) break;
+                                    if (!devices[d].host && (on_card > most_experts || (experts ? on_card : k) > busiest)) break;
+                                    ++priced;
                                     const size_t base = need(d, i, k, first, last, h);
                                     if (!fits(d, base)) break;
                                     for (size_t n = last ? S - t : 0; t + n <= S; ++n) {
@@ -595,9 +619,11 @@ inline LayerSplit split_layers(const Footprint& fp, const std::vector<DeviceBudg
                     const Score& s = score[cell(J, L, S, c)];
                     if (s == none) continue;
                     const Rank rank{{s.first, s.second.first}, {c, s.second.second}};
-                    if (found && !(rank < best)) continue;
+                    // Equal plans go to the first set in the order of the devices' bits.
+                    if (found && (best < rank || (best == rank && best_set < mask))) continue;
                     found = true;
                     best = rank;
+                    best_set = mask;
                     std::fill(count.begin(), count.end(), 0);
                     std::fill(drafts.begin(), drafts.end(), 0);
                     for (size_t j = J, i = L, t = S, e = c; j > 0; --j) {
@@ -610,6 +636,7 @@ inline LayerSplit split_layers(const Footprint& fp, const std::vector<DeviceBudg
                     }
                 }
             }
+            if (told) told->priced += priced;
             return found;
         };
         if (fp.off_card.empty() || search(true)) {

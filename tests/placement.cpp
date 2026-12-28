@@ -3274,6 +3274,163 @@ void lookup_storage_keeps_budget() {
     ++checked;
 }
 
+// The search leaves out sets of devices and runs of layers that cannot win (split_layers): over a table of devices and models it must take the plan of the whole search and price few runs.
+void split_search_cut() {
+    const size_t MiB = size_t(1) << 20;
+    const auto taken = [&](const infer::Footprint& fp, const std::vector<infer::DeviceBudget>& devices, infer::SplitSearch& how) -> std::string {
+        try {
+            const infer::LayerSplit s = infer::split_layers(fp, devices, 2, {}, std::nullopt, 1, std::nullopt, 0, 0, true, &how);
+            std::string text = s.counts() + " rounds " + std::to_string(s.rounds) + " host " + std::to_string(s.host) + " drafts";
+            for (int d : s.draft_device) text += " " + std::to_string(d);
+            for (const auto& st : s.stages) text += " | " + std::to_string(st.weights) + " " + std::to_string(st.cache) + " " + std::to_string(st.other);
+            return text;
+        } catch (const std::runtime_error&) {
+            return "none";
+        }
+    };
+    const auto model = [&](size_t layers, size_t stages) {
+        infer::Footprint fp;
+        for (size_t l = 0; l < layers; ++l) fp.layers.push_back({infer::Matrix{0, 1, 1, MiB, true}});
+        fp.embedding = fp.output = infer::Matrix{0, 1, 1, MiB / 4, true};
+        fp.drafter = {infer::Matrix{0, 1, 1, MiB / 2, true}};
+        fp.drafter_stages.assign(stages, {infer::Matrix{0, 1, 1, MiB, true}});
+        return fp;
+    };
+    std::mt19937 draw(20261228);
+    size_t placed = 0, refused = 0, fewer = 0, mixed = 0;
+    // The last four cases of each count mix a host device, drafter stages, experts on the host and layers no split point falls between.
+    for (size_t n = 2; n <= 8; ++n)
+        for (int c = 0; c < 52; ++c) {
+            const size_t layers = std::array<size_t, 3>{5, 12, 24}[draw() % 3], stages = c % 4 == 1 || c >= 50 ? 3 : 0;
+            infer::Footprint fp = model(layers, stages);
+            if (c % 3 == 1)
+                for (auto& layer : fp.layers) layer[0].bytes = MiB / 2 + draw() % 4 * MiB / 4;
+            if (c % 8 == 3)
+                for (size_t l = 0; l < layers; ++l) fp.joined.push_back(l % 3 == 1 ? "a shared tensor" : "");
+            if (c % 6 == 2 || c == 48 || c == 51)
+                for (size_t l = 0; l < layers; ++l) fp.off_card.push_back(char(l < layers / 2 || draw() % 8 == 0));
+            // Rooms from a tenth under the layers' bytes in all to more than one device needs, alike or up to four times apart, and in some cases a device of the host's.
+            const size_t share = (layers + stages) * MiB * std::array<size_t, 6>{9, 11, 13, 16, 30, 100}[draw() % 6] / 10 / n;
+            std::vector<infer::DeviceBudget> devices(n);
+            for (size_t d = 0; d < n; ++d) {
+                devices[d].name = "d" + std::to_string(d);
+                devices[d].bytes = MiB / 2 + (c % 2 ? share * (1 + draw() % 4) / 2 : share);
+            }
+            const bool host = c % 8 == 7 || c == 48 || c == 49 || c == 51;
+            if (host) devices[draw() % n].host = true;
+            infer::SplitSearch whole, cut;
+            whole.whole = true;
+            const std::string want = taken(fp, devices, whole), got = taken(fp, devices, cut);
+            const std::string where = std::to_string(n) + " devices, case " + std::to_string(c) + ": ";
+            require(got == want, ("the shorter split search took another plan over " + where + got + ", against " + want).c_str());
+            require(cut.priced <= whole.priced, ("the shorter split search priced more over " + where + std::to_string(cut.priced)).c_str());
+            fewer += cut.priced < whole.priced;
+            ++(want == "none" ? refused : placed);
+            mixed += c >= 48 && want != "none";
+        }
+    require(placed > 100 && refused > 10 && fewer > 100 && mixed > 7, ("the split search's table is one-sided: " + std::to_string(placed) + " placed, " + std::to_string(refused) + " refused, " +
+                                                                       std::to_string(fewer) + " shortened, " + std::to_string(mixed) + " mixed").c_str());
+    // 80 layers over eight devices with room for all: the set of eight is searched and no smaller one.
+    const infer::Footprint deep = model(80, 0);
+    std::vector<infer::DeviceBudget> eight(8);
+    for (auto& d : eight) d.name = "d", d.bytes = 200 * MiB;
+    infer::SplitSearch whole, cut;
+    whole.whole = true;
+    const std::string want = taken(deep, eight, whole);
+    require(taken(deep, eight, cut) == want, "the shorter split search took another plan of 80 layers over eight devices");
+    require(cut.priced * 20 < whole.priced, ("the split search over eight devices priced " + std::to_string(cut.priced) + " runs, and " + std::to_string(whole.priced) + " whole").c_str());
+    // Eight layers whose heaviest pairs lie apart: four devices at two layers each are as good as five, so the set of four must not be left out, and its runs of three layers and more must be.
+    infer::Footprint pairs = model(8, 0);
+    const size_t halves[] = {1, 1, 2, 6, 6, 2, 1, 1};
+    for (size_t l = 0; l < 8; ++l) pairs.layers[l][0].bytes = halves[l] * MiB / 2;
+    eight.resize(5);
+    infer::SplitSearch every, some;
+    every.whole = true;
+    const std::string even = taken(pairs, eight, every), kept = taken(pairs, eight, some);
+    require(even.rfind("2/2/2/2/0 ", 0) == 0, ("four devices are not as good as five for eight layers in pairs: " + even).c_str());
+    require(kept == even, ("the shorter split search took another plan of eight layers in pairs: " + kept + ", against " + even).c_str());
+    require(some.priced * 4 < every.priced, ("the split search over five devices priced " + std::to_string(some.priced) + " runs, and " + std::to_string(every.priced) + " whole").c_str());
+    ++checked;
+}
+
+// Where devices keep a cache's values in one buffer of their own (DeviceBudget::value_room), a run's bytes are no sum over its layers: the shorter search must still take the whole one's plan, and no split tried one by one may be fitter.
+void split_search_values_apart() {
+    const size_t MiB = size_t(1) << 20;
+    std::mt19937 draw(20261229);
+    size_t placed = 0, refused = 0, fewer = 0, moved = 0;
+    for (size_t n = 2; n <= 4; ++n)
+        for (int c = 0; c < 40; ++c) {
+            const size_t layers = 5 + draw() % 4;
+            infer::Footprint fp;
+            size_t bytes = 0;
+            for (size_t l = 0; l < layers; ++l) {
+                const size_t weight = MiB / 2 + draw() % 4 * MiB / 4, plane = draw() % 5 * MiB / 4 + (draw() % 2 ? MiB / 16 : 0);
+                fp.layers.push_back({infer::Matrix{0, 1, 1, weight, true}});
+                fp.cache.push_back(2 * plane);
+                fp.cache_buffers.push_back({plane, plane});
+                fp.cache_values.push_back(plane);
+                bytes += weight + 2 * plane;
+            }
+            const bool experts = c % 4 == 3;
+            if (experts)
+                for (size_t l = 0; l < layers; ++l) fp.off_card.push_back(char(l < layers / 2));
+            std::vector<infer::DeviceBudget> devices(n);
+            const size_t share = bytes * std::array<size_t, 5>{8, 11, 13, 16, 30}[draw() % 5] / 10 / n;
+            for (size_t d = 0; d < n; ++d) {
+                devices[d].name = "d" + std::to_string(d);
+                devices[d].bytes = MiB + share * (2 + draw() % 3) / 3;
+                devices[d].allocated = [=](size_t b) { return (b + MiB - 1) / MiB * MiB; };
+                devices[d].value_room = d || c % 2 ? MiB / 8 : 0;
+            }
+            // The layers a device of the split that `shares` or the search gives, none where nothing fits.
+            const auto plan = [&](const std::vector<infer::DeviceBudget>& on, const std::vector<int>& shares, infer::SplitSearch* how) {
+                std::vector<int> counts;
+                try {
+                    const infer::LayerSplit s = infer::split_layers(fp, on, 2, shares, std::nullopt, 1, std::nullopt, 0, 1, true, how);
+                    for (const auto& st : s.stages) counts.push_back(st.count);
+                } catch (const std::runtime_error&) {
+                }
+                return counts;
+            };
+            const auto text = [](const std::vector<int>& counts) {
+                std::string t = counts.empty() ? "none" : "";
+                for (int k : counts) t += std::to_string(k) + " ";
+                return t;
+            };
+            infer::SplitSearch whole, cut;
+            whole.whole = true;
+            const std::vector<int> want = plan(devices, {}, &whole), got = plan(devices, {}, &cut);
+            const std::string where = std::to_string(n) + " devices, case " + std::to_string(c) + ": ";
+            require(got == want && cut.priced <= whole.priced, ("values apart: the shorter split search took another plan over " + where + text(got) + ", against " + text(want)).c_str());
+            fewer += cut.priced < whole.priced;
+            std::vector<infer::DeviceBudget> beside = devices;
+            for (auto& d : beside) d.value_room = 0;
+            moved += plan(beside, {}, nullptr) != got;
+            ++(got.empty() ? refused : placed);
+            if (experts) continue;
+            // Every split by its shares, which the search does not choose: the fewest layers on the busiest device among those that fit.
+            int least = 0;
+            std::vector<int> shares(n, 0);
+            const std::function<void(size_t, int)> each = [&](size_t d, int left) {
+                if (d + 1 == n) {
+                    shares[d] = left;
+                    if (const std::vector<int> fits = plan(devices, shares, nullptr); !fits.empty()) {
+                        const int busiest = *std::max_element(fits.begin(), fits.end());
+                        least = least ? std::min(least, busiest) : busiest;
+                    }
+                    return;
+                }
+                for (int k = 0; k <= left; ++k) shares[d] = k, each(d + 1, left - k);
+            };
+            each(0, int(layers));
+            require((got.empty() ? 0 : *std::max_element(got.begin(), got.end())) == least,
+                    ("values apart: the split search is not the best of every split over " + where + text(got) + ", against " + std::to_string(least) + " layers on the busiest").c_str());
+        }
+    require(placed > 40 && refused > 5 && fewer > 20 && moved > 3, ("values apart: the split search's table is one-sided: " + std::to_string(placed) + " placed, " + std::to_string(refused) + " refused, " +
+                                                                    std::to_string(fewer) + " shortened, " + std::to_string(moved) + " moved by the shared buffer").c_str());
+    ++checked;
+}
+
 void kv_auto_fitted() {
     const auto weights = fixture();
     // The automatic budget (PlacementRequest::kv_auto): every whole block the device's free memory holds, past the context of 256, the blocks an explicit budget past it is cut to.
@@ -7037,6 +7194,8 @@ int main() {
         stage_rounds();
         server_rounds();
         host_ffn_balances_on_card();
+        split_search_cut();
+        split_search_values_apart();
         for (bool devices : {false, true}) {
             pipelined_matches_single(devices);
             pipelined_failure_rolls_back(devices);

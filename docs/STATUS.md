@@ -249,10 +249,23 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
 
-### A server's lookup table beside a drafter (2026-12-28, branch mtpwait4/table-host on fd8b458c5c, issue 3586)
+### A server's lookup table beside a drafter, and a shorter split search (2026-12-28, branch mtpwait9/search on fd8b458c5c, issue 3586, PR 3592)
 
-- **Goal:** loading a drafter costs `serve` nothing where nothing is drafted, with the longest request and every layout's speed as they are.
-- **Done:** no change of behaviour. `auto` holds the table in host memory with or without a drafter, and the slow servers of the issue ran in containers of 8 GB, which cannot hold its 20.27 GiB. `placement` holds that a server whose host has the room takes it with every mark and the KV budget of a table read from its file, and that without the room the budget stays whole.
+- **Goal:** loading a drafter costs `serve` next to nothing where nothing is drafted, and a start over many devices does not wait for its plan.
+- **Done, the search:** `split_layers` leaves out the sets of devices and the runs of layers that cannot win, and every plan is the one of the whole search (`split_search_cut`).
+- **Measured, the plan's time:** one automatic plan of 80 layers over equal test devices on a CPU host, processor time in ms, the least of 3 runs. The new build ran before and after the old one; 306 other plans over 2 to 8 devices are the same in both builds.
+
+| devices | drafter | whole search | shorter search, before and after it |
+|---|---|---|---|
+| 2 | no | 9.2 | 5.8, 6.5 |
+| 2 | yes | 9.2 | 6.3, 6.8 |
+| 4 | no | 115.0 | 6.8, 7.5 |
+| 4 | yes | 137.5 | 9.0, 8.8 |
+| 8 | no | 3674.2 | 13.7, 16.3 |
+| 8 | yes | 4522.6 | 21.0, 30.1 |
+
+  With two devices the single runs of both builds overlap (6.3 to 9.6 against 9.2 to 9.7 with a drafter), so there the gain is small.
+- **Done, the table:** no change of behaviour. `auto` holds the table in host memory with or without a drafter, and the slow servers of the issue ran in containers of 8 GB, which cannot hold its 20.27 GiB. `placement` holds that a server whose host has the room takes it with every mark and the KV budget of a table read from its file, and that without the room the budget stays whole.
 - **Measured, the table's place:** Qwen4-35B-A3B Q8_0, f16, `serve` with 16 users on two MI50s under ROCm, main 4b4cbaaf55, the MTP drafter loaded and nothing drafted, one run a cell, reply tok/s.
 
 | table, container memory limit | tensor width 2 | layer split |
@@ -261,16 +274,23 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 | on the cards (`device`), 8 GB | 356.4 | 292.1 |
 | from its file (`auto`), 8 GB | 262.3 | 344.0 |
 
-- **Measured, `auto` with a container limit of 26 GB:** the same setup in a later run on other cards, one run a cell, reply tok/s without -> with the drafter loaded; all four servers held the table in host memory.
+- **Measured, `auto` at tensor width 2, 26 GB:** without -> with the drafter 337.2 -> 346.5 tok/s with 16 users and 393.1 -> 397.8 with 32, one run a cell.
+- **Measured, `auto` as a layer split, 26 GB:** the same model and build, two rounds a cell in opposite order, mean reply tok/s. Requests failed in both arms with a drafter and named shares (issue 3701), so their cells at 32 users are left out, and 21/19 has its first round alone: its second is void, since 11 of the first 16 requests failed.
 
-| layout | layers a card, without -> with | KV tokens, without -> with | 16 users | 32 users |
+| drafter | layers a card | KV tokens | 16 users | 32 users |
 |---|---|---|---|---|
-| tensor width 2 | 40 on both | 681536 -> 491520 | 337.2 -> 346.5 (+2.8%) | 393.1 -> 397.8 (+1.2%) |
-| layer split | 20/20 -> 22/18 | 894976 -> 649216 | 402.6 -> 354.8 (-11.9%) | 459.5 -> 434.4 (-5.5%) |
+| none | 20/20 (automatic) | 894976 | 410.9 | 470.9 |
+| loaded | 22/18 (automatic) | 649216 | 403.1 (-1.9%) | 461.4 (-2.0%) |
+| none | 22/18 (named) | 750336 | 410.4 (-0.1%) | 462.2 (-1.8%) |
+| loaded | 20/20 (named) | 563200 | 398.6 (-3.0%) | - |
+| loaded | 21/19 (named) | 630784 | 416.2, round 1 alone | - |
 
-- **Left:** the layer split misses the bound written before the run, 95% of the speed without a drafter. The likely cause, not yet proven, is the split: the automatic KV budget takes the most tokens any split holds, and with the drafter on the last card that is 22/18. A run with both splits, each with and without the drafter, decides it, then the repair.
+- **Dropped:** a rule that gave up to an eighth of the automatic KV tokens for the even split beside a drafter. Even stages are not what decides: 22/18 without a drafter is as fast as 20/20 with 16 users, and with a drafter 20/20 is the slowest. The drafter meets the bound of 95% with its own split.
+  In round 1 at 16 users 21/19 gave 416.2 tok/s against 401.8 for the automatic 22/18 and 409.9 without a drafter; one round does not show that it is faster, and issue 3701 comes before a repeat. The code stays on branch mtpwait7/wip.
+- **Left:** an earlier single round gave 402.6 -> 354.8 tok/s with 16 users (-11.9%) on two other cards. Its passes spent 2.5 ms more on recording than these, beside a CPU suite and a load average of 22 to 37 against 10 to 20 here, so a busy host is the likely cause, which is not proven.
+  With a drafter and named shares that fill the last card, requests fail with `malloc failed with hipErrorOutOfMemory`, 15 to 46 a server: issue 3701.
   A host with less than about 24 GiB free (calculated) still reads the table from its file beside a drafter.
-- **Gotchas:** the file figures are from a pool with a failed disk. Figures of the two runs do not subtract from each other.
+- **Gotchas:** the file figures are from a pool with a failed disk. Figures of different runs do not subtract from each other.
 
 ### Vulkan dispatches past the device's workgroup counts (issue 3693, branch fix/vulkan-group-counts)
 

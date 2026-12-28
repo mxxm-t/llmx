@@ -162,6 +162,7 @@ struct FakeState {
     std::atomic<bool> slow_release{false};   // giving a copy engine back takes 20 ms, long enough for another thread to come to a lock held meanwhile
     std::atomic<bool> fail_copy{false};   // the next engine copy fails after it was taken, which leaves its signal below 0 for good, as HSA reports it
     std::atomic<bool> held_up{false};              // no stream of the greatest priority runs beside a waiting one
+    std::atomic<bool> refuse_high{false};          // the runtime refuses such a stream with an error
     std::atomic<size_t> high_waits{0};                      // the waiting streams the last stream of the greatest priority was chosen clear of
     std::atomic<int*> high_apart{nullptr}, high{nullptr};   // the ring's stream it was to run beside, and itself
     std::atomic<bool> refuse_copy_kernel{false};   // the launches of a ring without an engine refused
@@ -642,6 +643,7 @@ struct FakeApi {
     }
     static Error stream_create_high(Stream* s, const std::vector<Stream>& waits, Stream apart) {
         if (fake.held_up || std::count(waits.begin(), waits.end(), nullptr)) return kNotReady;
+        if (fake.refuse_high) return kRefused;
         const Error e = stream_create(s);
         fake.high_waits = waits.size(), fake.high_apart = apart, fake.high = *s;
         return e;
@@ -1693,6 +1695,20 @@ void land_checks(Require require) {
             require(!r.core->lands() && !r.land({r.piece(frame, 0, 16)}, 1) && r.word() == 0, "a device with no stream clear of the waiting ones took a landing");
             const auto record = r.core->take_kernel_paths().lands;
             require(record.size() == 1 && record.count("held_up") && record.at("held_up") == 1, "a landing with no stream clear of the waiting ones was not counted as held_up");
+        }
+        {
+            // A group's sums take one more stream a member, and the runtime refuses the landings' new one: each member's ring is shut and a line names the error.
+            fake.engines = false;
+            FakeGroup g(2);
+            const bool before = g.members[0]->lands() && g.members[1]->lands();
+            size_t told = 0;
+            core::LiveLine shown = core::hold_live_line([&](const std::string& line) { told += line.find("the stream for copies to the device was refused with REFUSED") != std::string::npos && line.find("in place") != std::string::npos; });
+            fake.refuse_high = true;
+            { const GpuCollective<FakeApi> c(g.members, 1, 1027, {GroupTransport::peer_writes}); }
+            fake.refuse_high = false, fake.engines = true;
+            core::hold_live_line(std::move(shown));
+            require(before && !g.members[0]->lands() && !g.members[1]->lands(), "a ring whose new stream was refused stays open");
+            require(told == 2, "a copy ring shut by a refused stream says so once a member, not " + std::to_string(told) + " times");
         }
         // Without an engine, or with one that refuses its first copy, a kernel on the ring's own stream lands the call and is counted.
         for (const bool named : {false, true}) {

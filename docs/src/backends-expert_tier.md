@@ -109,6 +109,7 @@ The tier reads experts ahead of the step that picks them, from forecasts, so a d
   Every row's picks also join their experts' need (One need, below), and stay as the layer's own picks.
 - `ahead(wait, layer, h, rows, nin, k)` is the pass's call, a queue push: the planner thread calls `wait`, after which `h` holds the rows, and then plans; the pass waits for nothing, and past `kBacklog` (64) queued steps the oldest is dropped.
   A layer has one rows buffer, which `lend(layer)` lends to its step's forecast until the planner has made or dropped it; while it is lent the step is not forecast and is counted as busy, so a pass never writes rows the planner may still read.
+  A step holds what `lend` or `lend_head` gave as a `Loan` until its job is queued, so a throw between them gives the buffer back.
 - A step is forecast only where that can serve (`serves`): a layer the forecast covers, the step's own or one of the next `kAhead`, has an expert in its file alone, on no card and in no frame, or the planner makes the next layer's guess from the step's rows (Guesses, below).
   Elsewhere `lend` lends no buffer, so the step makes no copy, submission or planner job, and `unserved` counts it; a device leaves out its records for the tier likewise, and a route head forecasts only while its own layer has such an expert (`serves` for that layer alone).
   A held pass's steps still run the head and join their rows, so a forecast made once an expert is in its file alone again is of every row so far.

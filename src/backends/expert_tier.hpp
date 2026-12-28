@@ -1205,6 +1205,23 @@ public:
     void ahead_own(std::function<void()> wait, std::function<bool()> ready, uint64_t pass, uint32_t layer, const uint32_t* ids, size_t rows, size_t k);
     // Lends a logits buffer of the route head that forecasts `layer`, as lend does a layer's rows: that of a held pass's `last` step at the head's layer, or the other steps'.
     bool lend_head(uint32_t layer, bool last = false);
+    // The buffer lend or lend_head gave a step: it goes back to its layer where the step throws before the planner has its job (taken).
+    class Loan {
+    public:
+        explicit Loan(ExpertTier& t, uint32_t layer, bool head = false, bool last = false) : t_(&t), layer_(layer), head_(head), last_(last) {}
+        Loan(const Loan&) = delete;
+        Loan& operator=(const Loan&) = delete;
+        ~Loan() {
+            if (!t_) return;
+            std::lock_guard<std::mutex> lock(t_->m_);
+            t_->give_back(layer_, head_, last_);
+        }
+        void taken() { t_ = nullptr; }
+    private:
+        ExpertTier* t_;
+        uint32_t layer_;
+        bool head_, last_;
+    };
     // Pass `pass`'s call after an earlier layer's route head: once `wait` returns, `o` holds its logits of `layer`'s experts, `joined` over the step's rows where it has several, and the planner forecasts `layer` from them (plan_head).
     void ahead_head(std::function<void()> wait, uint64_t pass, uint32_t layer, const float* o, bool joined, bool last = false);
     // The step's picks join each expert's need (calibrate); then the forecast of the kAhead layers after `layer` and of its next token from its router input, whose named experts consider reads ahead.
@@ -1732,7 +1749,8 @@ private:
     // The planner's forecast of pass j.pass's step at layer j.layer from a route head's logits: each expert at its chance, which foresee weighs, but for those below kLeast.
     void plan_head(const Job& j);
     // A buffer a job reads goes back to its layer; with m_ held.
-    void give_back(const Job& j) { (j.head ? layers_[j.layer].head_lent[j.last] : layers_[j.layer].lent) = false; }
+    void give_back(const Job& j) { give_back(j.layer, j.head, j.last); }
+    void give_back(uint32_t layer, bool head, bool last) { (head ? layers_[layer].head_lent[last] : layers_[layer].lent) = false; }
     // Hands the planner a job, the oldest let go past kBacklog.
     void enqueue(Job j);
     // When the first step comes that names expert e of `layer`, as rate last found it.

@@ -333,7 +333,7 @@ inline void Scheduler::form_round(std::vector<std::shared_ptr<Request>>& active,
         // Under the reply share the replies go alone after each chunk until they have had their time.
         const bool owed = p.overlap && p.priced && debt_.due(p.turn_ms);
         if (p.overlap && passes_ > 1) {
-            rows = (owed || !due) && replying < p.packed && ready_decoders(active) ? Rows::generated : Rows::prompt;
+            rows = replies_first(due, owed, replying, p.packed) && ready_decoders(active) ? Rows::generated : Rows::prompt;
             if (owed && rows == Rows::prompt && replying) return;
         }
         // Cold, on one pass in flight the replies go alone first, so their pass is measured before a chunk rides it.

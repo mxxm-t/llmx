@@ -167,10 +167,12 @@ inline bool told_by_device(const Step& s, size_t k, const RouterTurn& turn) {
 inline void own_picks(const Step& s, backend::Slice ids, size_t k, const RouterTurn& turn) {
     const backend::ExpertSlots* c = s.experts;
     if (!told_by_device(s, k, turn) || !c->tier->lend(c->tier_layer)) return;
+    backend::ExpertTier::Loan loan(*c->tier, c->tier_layer);
     s.b.copy(*const_cast<backend::Buffer*>(c->ahead), 0, *ids.buffer, ids.offset * sizeof(uint32_t), s.rows * k * sizeof(uint32_t));
     backend::Backend* b = &s.b;
     const backend::Ticket ticket = s.b.submit();
     c->tier->ahead_own([b, ticket] { b->wait(ticket); }, [b, ticket] { return b->done(ticket); }, s.pass, c->tier_layer, (const uint32_t*)c->ahead->host_ptr(), s.rows, k);
+    loan.taken();
 }
 // A cached layer's step hands the host's tier the rows entering its router, or some of a long step's (ExpertTier::spread), in host-coherent memory under a submission only the tier's planner waits for (ExpertTier::ahead).
 // The tier takes its copy of the layer's router and rule at the layer's first step where the load gave it none (Model::foresee_experts), the one read that pass waits for.
@@ -183,12 +185,14 @@ inline void forecast_experts(const Step& s, const Weight& router, backend::Slice
     const std::vector<uint32_t> at = backend::ExpertTier::spread(s.rows);
     const size_t bytes = at.size() * router.nin * sizeof(float);
     if (told_by_device(s, k, turn) || !s.rows || bytes > c->ahead->size() || !t.lend(c->tier_layer)) return;
+    backend::ExpertTier::Loan loan(t, c->tier_layer);
     backend::Buffer& ahead = *const_cast<backend::Buffer*>(c->ahead);
     if (at.size() == s.rows) s.b.copy(ahead, 0, *h.buffer, h.offset * sizeof(float), bytes);
     else s.b.gather_rows({&ahead, 0}, h, router.nin, at.data(), at.size());
     backend::Backend* b = &s.b;
     const backend::Ticket ticket = s.b.submit();
     t.ahead([b, ticket] { b->wait(ticket); }, s.pass, c->tier_layer, (const float*)c->ahead->host_ptr(), at.size(), router.nin, k, [b, ticket] { return b->done(ticket); }, s.rows, s.head_step == backend::HeldStep::open);
+    loan.taken();
 }
 
 // A source layer's route head over the rows entering its router: the logits of a later layer's experts, joined over the rows, go to host memory under a submission the tier's planner waits for, so the pass does not (ExpertTier::ahead_head).
@@ -197,7 +201,9 @@ inline void forecast_later(const Step& s, backend::Slice h) {
     if (!a || !s.rows) return;
     // A held pass's steps at the layer join on the device whether or not a forecast can serve now, so each forecast is of all its rows so far and the last one's of the whole pass.
     const bool held = s.head_step != backend::HeldStep::none, last = s.head_step == backend::HeldStep::last, more = held && a->summed == s.pass;
+    std::optional<backend::ExpertTier::Loan> loan;
     if (!held && !(a->tier->serves(a->target) && a->tier->lend_head(a->target))) return;
+    if (!held) loan.emplace(*a->tier, a->target, true);
     if (held) a->summed = s.pass;
     // Few rows run in F32, whose kernels split a product's inner sums over a device where an F16 prompt tile runs them in series (docs/DEVICE-TUNING.md, F16 products of few rows); a forecast is no part of a row's result.
     const backend::Dtype dtype = s.rows <= backend::ExpertTier::kAheadRows ? backend::Dtype::f32 : s.dtype;
@@ -209,11 +215,13 @@ inline void forecast_later(const Step& s, backend::Slice h) {
         if (held || s.rows > 1) s.b.column_softplus(any, a->out, rows, experts, more || r > 0);
     }
     if (held && !(a->tier->serves(a->target) && a->tier->lend_head(a->target, last))) return;
+    if (held) loan.emplace(*a->tier, a->target, true, last);
     const size_t at = last ? experts : 0;
     s.b.copy(*a->host, at * sizeof(float), *any.buffer, any.offset * sizeof(float), experts * sizeof(float));
     backend::Backend* b = &s.b;
     const backend::Ticket ticket = s.b.submit();
     a->tier->ahead_head([b, ticket] { b->wait(ticket); }, s.pass, a->target, (const float*)a->host->host_ptr() + at, held || s.rows > 1, last);
+    loan->taken();
 }
 
 // Routed experts over the normed rows `h` as one backend op (Backend::moe_step), picked by `rule`, through the GLU `glu`, then `shared` gated into `row_gate`, joining the residual or a member's partial rows.

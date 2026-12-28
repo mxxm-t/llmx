@@ -231,7 +231,7 @@ The records, each change's block as it landed or was measured and each landing s
 | `vulkan-scratch` and `backend-rocm-scratch` read the memory after every pass (issue 2947) | Done, tests only: growth past half of the one-row control fails, a second fitted run decides, and a failure names its reason |
 | `backend-rocm`'s gated run check no longer depends on how long HIP takes to destroy a graph exec (part of issue 2735) | Done, test only: each step ends the destroy it caused before the next step builds, so the check counts builds, and every step must launch or build both its runs. How long a chain of destroys holds a decode run off is no longer tested, so the issue stays open |
 | A struct's field left out of an initializer (issue 2244) | Done: it fails the GCC and Clang builds, `-Werror=missing-field-initializers`, which the hosted Linux and macOS jobs hold; MSVC has no such warning |
-| A narrowing conversion in braces (issue 3250) | Done for GCC and Clang: it fails their builds, `-Werror=narrowing`, which the hosted Linux and macOS jobs hold; MSVC's C4838 is not an error yet |
+| A narrowing conversion in braces (issue 3250) | Done: it fails every build, `-Werror=narrowing` with GCC and Clang and `/we4838` with MSVC, which the hosted jobs hold |
 | A group sum that gave up is told by one word (issue 2483) | Done: the collective's status word; `backend-rocm` passes on two MI50s |
 | f32.gpu in fragments (issue 1359) | Done: 24 files `kernels/f32_*.h`, every ROCm code object the bytes of the single file's, the CUDA token streams and the PTX of sm_75 and sm_86 equal ([page](src/backends-gpu.md)) |
 | int16.gpu in fragments (issue 1359) | Done: 9 files `kernels/int16_*.h`, every ROCm code object the bytes of the single file's, the CUDA token streams equal; no hash of the CUDA module decides, since nvcc gives a few tile kernels another PTX from run to run on one file ([page](src/backends-gpu.md)) |
@@ -280,6 +280,14 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Done:** `CopyRing::move` returns what the runtime answered, and `move_ring` writes a line that names the direction, the error and what follows where it was a refusal; a ring with no stream clear of the waiting ones keeps its own line.
 - **Left:** the build job backlog80-ring3; point 1 of the issue, two backends of one process on one card, stays with the copy ring's stream.
 - **Gotchas:** the case is reached over the fake Api alone, so no card run belongs to it.
+
+### Four small faults (2026-12-28, branch fix/backlog-small-faults, issues 2355, 3078, 3250 and 3663)
+
+- **Goal:** a step that throws keeps no buffer of the expert tier, MSVC refuses a narrowing conversion in braces, `shift` moves a grafted module's symbols once, and a test holds that replies owed time go before a prompt that is due.
+- **Done:** `ExpertTier::Loan` gives a lent buffer back unless its job was queued; `/we4838` stands in `CMakeLists.txt` and `build.bat`; `tools/rocm_module_layout.py` moves a symbol table two sections share once; `server::replies_first` holds the scheduler's choice, unchanged, with its test.
+- **Measured:** the Linux build and its red arms pass. MSVC builds the change with its tests, and of six narrowing forms compiled alone with and without `/we4838` it refuses four only with the flag (C4838); the other two, `size_t` to `int` in a scalar or in a vector's list, it refuses either way (C2397).
+- **Left:** the landing gates.
+- **Gotchas:** `replies_first` repairs nothing, so its red arm is a planted fault (`owed ||` taken out) and not the test commit.
 
 ### `placement` removes its files as it reads (2026-12-28, branch test/placement-files, issue 2734)
 - **Goal:** a `placement` run that fails or is stopped leaves no lookup tables behind in the temp folder; 33 GB of them were found on one machine.

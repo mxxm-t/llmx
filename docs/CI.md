@@ -58,7 +58,7 @@ The full native run contains fifteen checks:
 
 The `dead-code` and `docs` components read the tree and `reference-generator` tests the Python reference tools; none of them runs llmx, so the macOS job and the Windows job's `build.bat` pass leave the three out (`run_tests.py --skip`).
 Every other job that runs the Python suite starts it with the dead-code and stale-docs checks, and every build makes an unused function of one translation unit, or an unused local, a compile error (AGENTS.md, Dead code and stale docs).
-The GCC and Clang builds also refuse a narrowing conversion in braces, which GCC alone only warns of, so a Linux build finds it before the macOS job does.
+Every build also refuses a narrowing conversion in braces, which GCC and MSVC alone only warn of, so a Linux or Windows build finds it before the macOS job does.
 
 The native `half-weights` test checks CPU F16/BF16 storage widening and products against independent finite-value decoding and F32 controls, under F32, F16, BF16 and int8 activation policies. The Python component compares 24 dense/MoE, tied/untied and storage/microbatch combinations through full-vocabulary captures and 64 greedy tokens with exactly widened F32 models. Its tool uses auto activation dtype and auto loading with F32 KV; incompatible requested dtype/load-mode settings and unavailable device weight kernels are explicit skips. The Vulkan native test checks finite half embeddings and products against widened F32 controls; device qualification is tracked in STATUS. These checks do not qualify real-model speed or replace the independent HF components.
 

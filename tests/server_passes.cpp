@@ -1424,6 +1424,9 @@ void rounds_by_hand() {
     // A prompt's pass forms before the replies' next only once more than a lap of theirs went since its last, and never a chunk more than the round's.
     require(!server::prompt_due(3, 3, 0, 5) && server::prompt_due(4, 3, 0, 5) && server::prompt_due(4, 3, 1, 5) && !server::prompt_due(9, 3, 2, 5) && !server::prompt_due(9, 0, 0, 2),
             "prompt work due before the replies' pass");
+    // Replies that are owed time go before a prompt that is due, and never in more passes than their share.
+    require(server::replies_first(true, true, 0, 2) && server::replies_first(false, false, 1, 2) && !server::replies_first(true, false, 0, 2) && !server::replies_first(false, true, 2, 2),
+            "the replies' pass before or behind a prompt that is due");
 }
 
 // The logits rows by hand: runs follow the newest and wrap to row 0, come back oldest first, and a run given back early waits for the ones before it.

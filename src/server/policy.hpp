@@ -785,6 +785,8 @@ inline size_t passes_in_flight(size_t slots, size_t stages, bool overlap, size_t
 }
 // Whether prompt work forms its pass before the replies form their next: `since` replies' passes were formed after its last one, more than a lap of their `packed`, and fewer than a chunk a stage are in flight of the `limit` passes.
 inline bool prompt_due(size_t since, size_t packed, size_t chunks, size_t limit) { return packed && since > packed && chunks + packed < limit; }
+// Whether the replies' pass forms before the prompt work that waits, with `replying` of their `packed` passes in flight: while they are owed time also before a prompt that is due.
+inline bool replies_first(bool due, bool owed, size_t replying, size_t packed) { return (owed || !due) && replying < packed; }
 // Replies while prompt work waits go in as few passes as the decode kernels' columns hold them, leaving prompt work a slot of `slots`, and in the one pass where there is one.
 inline size_t packed_passes(size_t decoders, size_t columns, size_t slots) {
     if (!decoders) return 0;

@@ -141,11 +141,15 @@ def shift(m, pages):
     kept.insert(next(i for i, h in enumerate(kept) if h[0] == PT_LOAD), [PT_LOAD, 4, 0, 0, 0, 0, by, PAGE])
     for i, h in enumerate(kept):
         struct.pack_into("<IIQQQQQQ", data, m.at + m.phoff + 56 * i, *h)
+    moved = set()  # the symbol tables' places in the file, one for both in a grafted module
     for i, s in enumerate(m.sections):
         body = m.at + s[4]
         if s[2] & 2:
             struct.pack_into("<Q", data, m.at + m.shoff + 64 * i + 16, s[3] + by)
         if s[1] in (SHT_SYMTAB, SHT_DYNSYM):
+            if s[4] in moved:
+                continue
+            moved.add(s[4])
             for a in range(body, body + s[5], 24):
                 index, value = struct.unpack_from("<HQ", data, a + 6)
                 if 0 < index < 0xFF00:

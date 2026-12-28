@@ -904,6 +904,16 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   The 41 components of the second job took 723 s against 1835 s added up, with `deepseek4` alone 720 s of it, at a host load of 72 to 96; a planted failure of `version` ended the run red.
 - **Left:** moving `tools/landing_gate.py --shards` onto `--jobs`, which would balance its parts by what each really takes.
 
+### Lists of a pass wider than a slot of the argument ring (2026-12-28, branch fix/gpu-ring-take, issue 3684)
+
+- **Goal:** a pass of many rows on ROCm or CUDA ended in "a ring take wider than a slot": from about 50000 rows in the attention of `backend-cuda`'s twin calls on a card of 128 compute units, and `--ubatch` has no upper bound.
+- **Done:** the limit was a list of host values over 1 MiB, a slot of the argument ring, whatever the card; the compute units only sized the test's call.
+  `pass_arg` copies such a list through the staging ring (`stage_`, four slots of 16 MiB), and `arg` sends one its kernel would read in place the same way, so no `--ubatch` is refused for it (docs/src/backends-gpu.md, Memory).
+  A list that fits a slot takes the copies it took before. Vulkan gives a list wider than its arena a buffer of its own and had no such limit.
+  `gpu-core` holds it with no card: lists of one argument slot to five, with no ticket recorded inside the pass, one staging slot, one id more and more than the whole staging ring, and the tap sum's.
+- **Left:** no real model has run a pass this wide. The launches whose grid height is the pass's rows and which are not cut past 65535 of them (`kGridY`) are issue 3688.
+- **Gotchas:** wide lists from about 32 MiB in one submission, 8.4 million host values, may wait for the device in the middle of a pass (calculated: a piece that does not fit the rest of a staging slot leaves that rest empty).
+
 ### Vulkan replies under --profile by queue (2026-12-26, branch fix/vulkan-queue-plan-flip on main f4275474b, issue 3077)
 
 - **Goal:** explain two starts of 41 on an MI50 that replied 17% slower for their whole life.

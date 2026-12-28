@@ -1622,9 +1622,9 @@ private:
         std::array<Ticket, kRingSlots> tags{};
         std::array<bool, kRingSlots> dirty{};   // read by work launched since the last submission
         size_t slot = 0, used = 0;
+        // `bytes` are at most a slot's: arg(), pass_arg() and the staging calls cut what is wider.
         void* take(GpuBackend<Api>& b, size_t bytes) {
             const size_t cap = slots[0]->size();
-            if (bytes > cap) throw std::logic_error(Api::prefix + "a ring take wider than a slot");
             bytes = (bytes + 255) & ~size_t(255);
             if (used + bytes > cap) {
                 // The next slot waits for the ticket that last covered its readers, and a slot read since the last submission has none yet, so only then does a wrap submit.

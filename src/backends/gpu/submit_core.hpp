@@ -275,6 +275,8 @@ inline void GpuBackend<Api>::raise(Ticket t) {
 
 template <class Api>
 inline const void* GpuBackend<Api>::arg(const void* src, size_t bytes) {
+    // Wider than a slot: read from device memory, which pass_arg fills from the staging ring.
+    if (bytes > kArgBytes) return pass_arg(src, bytes);
     void* p = args_.take(*this, std::max<size_t>(bytes, 1));
     std::memcpy(p, src, bytes);
     return p;
@@ -285,8 +287,6 @@ inline const void* GpuBackend<Api>::pass_arg(const void* src, size_t bytes) {
     bytes = std::max<size_t>(bytes, 1);
     for (const Upload& u : uploads_)
         if (u.at && u.bytes.size() == bytes && !std::memcmp(u.bytes.data(), src, bytes)) return u.at;
-    // The host copy first: a wrap of the argument ring records a ticket, which leaves the pass values in place.
-    const void* h = arg(src, bytes);
     const size_t take = (bytes + 255) & ~size_t(255);
     if (pass_.used + take > pass_.buffer->size()) {
         // A larger block, its start unused, so the values this submission took before stay where its launches read them, in the old block until the submission ends.
@@ -296,23 +296,33 @@ inline const void* GpuBackend<Api>::pass_arg(const void* src, size_t bytes) {
         // The new block's zero fill goes with the pass copies, which a flush under runs issues first, so it cannot land after the copies into it.
         if (!ops_.empty() && ops_.back().kind == Held::fill && ops_.back().dst == as_gpu<Api>(*pass_.buffer).data()) ops_.back().pass = true;
     }
-    void* d = (uint8_t*)as_gpu<Api>(*pass_.buffer).data() + pass_.used;
+    uint8_t* const at = (uint8_t*)as_gpu<Api>(*pass_.buffer).data() + pass_.used;
     pass_.used += take;
-    // Sets taken end to end in both rings since the last flush go by one copy, which grows over each, rather than a copy a set; a set that starts a ring slot starts a copy, as CUDA refuses one copy over two pinned blocks.
-    if (pass_.copy < ops_.size() && !args_.starts_slot(h) && (const uint8_t*)ops_[pass_.copy].src + pass_.copied == h && (uint8_t*)ops_[pass_.copy].dst + pass_.copied == d) {
-        ops_[pass_.copy].bytes = pass_.copied + bytes;
-        pass_.copied += take;
-    } else {
-        hold_copy(d, h, bytes, Api::kToDevice, "upload", HostEnd::src);
-        const bool held = !ops_.empty() && ops_.back().kind == Held::copy && ops_.back().dst == d;
-        if (held) ops_.back().pass = true;
-        pass_.copy = held ? ops_.size() - 1 : SIZE_MAX;
-        pass_.copied = take;
+    // A set wider than an argument slot goes through the staging ring, a slot of it at a time; a wrap of either ring records a ticket, which leaves the pass values in place.
+    const bool wide = bytes > kArgBytes;
+    Ring& from = wide ? stage_ : args_;
+    const size_t slot = wide ? kStageBytes : kArgBytes;
+    for (size_t done = 0; done < bytes; done += slot) {
+        const size_t n = std::min(bytes - done, slot);
+        uint8_t* const d = at + done;
+        void* const h = from.take(*this, n);
+        std::memcpy(h, (const uint8_t*)src + done, n);
+        // Sets taken end to end in a ring and in the block since the last flush go by one copy, which grows over each, rather than a copy a set; a set that starts a ring slot starts a copy, as CUDA refuses one copy over two pinned blocks.
+        if (pass_.copy < ops_.size() && !from.starts_slot(h) && (const uint8_t*)ops_[pass_.copy].src + pass_.copied == h && (uint8_t*)ops_[pass_.copy].dst + pass_.copied == d) {
+            ops_[pass_.copy].bytes = pass_.copied + n;
+            pass_.copied += (n + 255) & ~size_t(255);
+        } else {
+            hold_copy(d, h, n, Api::kToDevice, "upload", HostEnd::src);
+            const bool held = !ops_.empty() && ops_.back().kind == Held::copy && ops_.back().dst == d;
+            if (held) ops_.back().pass = true;
+            pass_.copy = held ? ops_.size() - 1 : SIZE_MAX;
+            pass_.copied = (n + 255) & ~size_t(255);
+        }
     }
     Upload& u = uploads_[next_upload_++ % kUploads];
     u.bytes.assign((const uint8_t*)src, (const uint8_t*)src + bytes);
-    u.at = d;
-    return d;
+    u.at = at;
+    return at;
 }
 
 template <class Api>

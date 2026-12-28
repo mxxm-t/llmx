@@ -163,10 +163,10 @@ inline void check(Backend& g, const Launches& launches, const Require& require, 
 }
 
 // A token's inf or NaN reaches the rows that see it and no earlier one, on `build` with heads `dim` wide over a cache of `kt` (docs/TESTS.md).
-inline void later_rows(Backend& g, const Launches& launches, const Require& require, const std::string& build, int dim = 128, KVType kt = KVType::f16, size_t rows = 40) {
-    const int n_head = 4;
+inline void later_rows(Backend& g, const Launches& launches, const Require& require, const std::string& build, int dim = 128, KVType kt = KVType::f16, size_t rows = 40,
+                       int n_head = 4, const std::vector<size_t>& hists = {37, 300}) {
     const size_t kvw = 2 * (size_t)dim, qw = (size_t)n_head * dim;
-    for (const size_t hist : {size_t(37), size_t(300)}) {
+    for (const size_t hist : hists) {
         const std::vector<float> q = row_classes::values(rows * qw, 63, 4.0f), k = row_classes::values((hist + rows) * kvw, 61), v = row_classes::values((hist + rows) * kvw, 62);
         const std::vector<float> clean = run(g, q, k, v, hist, rows, n_head, 2, dim, false, kt);
         require(std::all_of(clean.begin(), clean.end(), [](float x) { return std::isfinite(x); }), "a prompt of finite tokens after " + std::to_string(hist) + " has finite rows on " + build);
@@ -235,8 +235,8 @@ inline std::vector<SeenInf> seen_infs(size_t step) {
 
 // Each case of seen_infs in prompts of `rows` rows that start 0 to 63 tokens before the row looked at: its value as the products give it, and the bits of every row whatever rows share its block.
 // A matrix tile weighs a value in two parts, whose products with an inf may be NaN where a weight above 0 has a part that is not, so `parts` asks only that such a row is not finite.
-inline void seen_factors(Backend& g, const Launches& launches, const Require& require, const std::string& build, int dim = 128, KVType kt = KVType::f16, size_t rows = 40, bool parts = false) {
-    const int n_head = 4;
+inline void seen_factors(Backend& g, const Launches& launches, const Require& require, const std::string& build, int dim = 128, KVType kt = KVType::f16, size_t rows = 40, bool parts = false,
+                         int n_head = 4) {
     const size_t kvw = 2 * (size_t)dim, qw = (size_t)n_head * dim;
     const auto same = [](float a, float b) { return std::isnan(a) ? std::isnan(b) : std::memcmp(&a, &b, 4) == 0; };
     for (const SeenInf& c : seen_infs(2048 / dim)) {
@@ -284,8 +284,9 @@ struct ZeroSums {
 };
 
 // Sums of exactly -0 before a token whose values are inf, on `build` with heads `dim` wide over a cache of `kt`: the earlier rows keep the bits they have without it, the sign of zero included (docs/TESTS.md).
-inline void held_zero_signs(Backend& g, const Launches& launches, const Require& require, const std::string& build, int dim = 128, KVType kt = KVType::f16, size_t rows = 48) {
-    const int n_head = 4;
+// `weighs` says that the build adds a later finite token's product with a row's weight of 0; one that skips the token leaves the row's -0.
+inline void held_zero_signs(Backend& g, const Launches& launches, const Require& require, const std::string& build, int dim = 128, KVType kt = KVType::f16, size_t rows = 48,
+                            int n_head = 4, bool weighs = true) {
     const size_t kvw = 2 * (size_t)dim, qw = (size_t)n_head * dim;
     for (const size_t hist : {size_t(304), size_t(300)}) {
         const std::string after = " after " + std::to_string(hist) + " tokens on " + build;
@@ -308,7 +309,8 @@ inline void held_zero_signs(Backend& g, const Launches& launches, const Require&
             require(same(attend(bad), zeros), "infinite values" + row + " leave the earlier rows' sums at -0" + after);
             // A row's weight of 0 on a finite token is a product like any other, whether or not a value beside it, or one an earlier launch left in shared memory, is inf.
             const std::vector<float> finite = attend(ZeroSums(hist, rows, n_head, dim, at));
-            require(at % 16 == 0 || !std::signbit(finite[(at - 1) * qw + 2]), "finite values" + row + " take part in the earlier rows' signs of zero" + after);
+            if (weighs) require(at % 16 == 0 || !std::signbit(finite[(at - 1) * qw + 2]), "finite values" + row + " take part in the earlier rows' signs of zero" + after);
+            else require(same(finite, zeros), "finite values" + row + " leave the earlier rows' sums at -0" + after);
             require(same(attend(ZeroSums(hist, rows, n_head, dim, at, true)), finite), "one infinite value a head" + row + " leaves the earlier rows' bits" + after);
             require(same(attend(ZeroSums(hist, rows, n_head, dim, at)), finite), "finite values" + row + " give the same bits after a launch that held an infinite one" + after);
         }

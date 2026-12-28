@@ -7239,6 +7239,23 @@ void check_unseen_values(backend::Backend& vk) {
             return n ? std::map<std::string, size_t>{{name, n}} : std::map<std::string, size_t>{};
         };
     };
+    // The launch names do not tell the two sources of the causal tile apart, the profile does.
+    const std::string tile = backend::vulkan_device_profile(vk).attention_tile_lanes ? "attention_tile_lanes" : "attention_tile";
+    // Prompts that pair their tiles: 16 heads and rows enough for a workgroup of 64 on every compute unit, within one part of the history or across two (docs/TESTS.md).
+    const int heads = 16;
+    const size_t rows = 64 * std::max<size_t>(1, (backend::vulkan_device_caps(vk).compute_units + heads - 1) / heads), part = backend::vulkan_device_profile(vk).attention_tile_part;
+    size_t paired = 0, merged = 0;
+    // The launch counts only where every tile was of the paired build or none was, and a merge followed or none did, as the case says.
+    const auto exactly = [&](const std::string& name, bool pairs, bool splits) {
+        return [&paired, &merged, name, pairs, splits](backend::Backend& g) {
+            const std::map<std::string, size_t> took = backend::vulkan_take_launches(g);
+            size_t two = 0;
+            for (const auto& [build, count] : took) two += build.rfind("attention_tile", 0) == 0 && build.find("_paired") != std::string::npos ? count : 0;
+            const size_t tiles = builds_of(took, "attention_tile", {}), merges = builds_of(took, "attention_merge", {});
+            paired += two, merged += merges;
+            return tiles && two == (pairs ? tiles : 0) && (merges != 0) == splits ? std::map<std::string, size_t>{{name, tiles}} : std::map<std::string, size_t>{};
+        };
+    };
     // Every case runs, so a failure names each tile it reaches.
     size_t failed = 0;
     const auto held = [&](bool ok, const std::string& what) {
@@ -7248,8 +7265,33 @@ void check_unseen_values(backend::Backend& vk) {
         vk.generic_kernels(generic);
         for (const int dim : {128, 256})
             for (const backend::KVType t : {backend::KVType::f16, backend::KVType::f32}) {
-                const std::string name = "attention_tile, " + std::to_string(dim) + " wide, " + backend::kv_type_name(t) + (generic ? ", generic" : "");
+                const std::string name = tile + ".comp, " + std::to_string(dim) + " wide, " + backend::kv_type_name(t) + (generic ? ", generic" : "");
                 attention_tiles::later_rows(vk, launches("attention_tile", name), held, name, dim, t), attention_tiles::seen_factors(vk, launches("attention_tile", name), held, name, dim, t);
+                attention_tiles::held_zero_signs(vk, launches("attention_tile", name), held, name, dim, t, 48, 4, false);
+                const bool pairs = dim == 128 && !generic;
+                if (pairs) {
+                    const std::string two = name + ", paired";
+                    attention_tiles::later_rows(vk, exactly(two, true, false), held, two, dim, t, rows, heads), attention_tiles::seen_factors(vk, exactly(two, true, false), held, two, dim, t, rows, false, heads);
+                    attention_tiles::held_zero_signs(vk, exactly(two, true, false), held, two, dim, t, rows, heads, false);
+                    // Generic never pairs its tiles, so each row has the bits it has beside no second tile: sums of -0 before finite tokens or an inf, and the rows that see them.
+                    for (const size_t at : {size_t(1), size_t(16), size_t(22), size_t(39), rows - 2})
+                        for (const bool inf : {false, true}) {
+                            const attention_tiles::ZeroSums in(304, rows, heads, dim, at, inf);
+                            const auto attend = [&](bool alone) {
+                                backend::vulkan_take_launches(vk), vk.generic_kernels(alone);
+                                std::vector<float> o = attention_tiles::run(vk, in.q, in.k, in.v, 304, rows, heads, 2, dim, false, t);
+                                held(exactly(two, !alone, false)(vk).count(two) == 1, two + (alone ? " runs unpaired under generic" : " runs paired by default"));
+                                return o;
+                            };
+                            const std::vector<float> one = attend(true), pair = attend(false);
+                            size_t apart = 0;
+                            for (size_t i = 0; i < one.size(); ++i) apart += std::isnan(one[i]) ? !std::isnan(pair[i]) : std::memcmp(&one[i], &pair[i], 4) != 0;
+                            held(apart == 0, two + ": a row has the bits it has unpaired, " + (inf ? "one infinite value" : "finite values") + " at row " + std::to_string(at) + ", " + std::to_string(apart) + " values apart");
+                        }
+                }
+                // The tokens at rows 1 and 16 lie in the first part and those at 22 and 39 in the second, of which the rows before 20 see nothing.
+                const std::string split = name + (pairs ? ", paired, split" : ", split");
+                attention_tiles::later_rows(vk, exactly(split, pairs, true), held, split, dim, t, rows, heads, {part - 20});
             }
     }
     vk.generic_kernels(false);
@@ -7257,8 +7299,9 @@ void check_unseen_values(backend::Backend& vk) {
     const std::string why = plan_twins::rel_unseen(vk, 3);
     held(why.empty(), "attention_rel_sink_tile: " + why);
     held(builds_of(backend::vulkan_take_launches(vk), "attention_rel_sink_tile", {}) != 0, "the relative prompt attention takes attention_rel_sink_tile");
+    std::cout << "unseen values: " << paired << " launches of paired tiles and " << merged << " merges of split calls, " << heads << " heads by " << rows << " rows, parts of " << part << " tokens\n";
     require(failed == 0, "a token that is not finite changes no prompt row that does not see it");
-    std::cout << "backend-vulkan: a token that is not finite changes no prompt row that does not see it\n";
+    std::cout << "backend-vulkan: a token that is not finite changes no prompt row that does not see it, on " << tile << ".comp and attention_rel_sink_tile.comp\n";
 }
 
 int main(int argc, char** argv) {

@@ -5144,6 +5144,15 @@ int main(int argc, char** argv) {
                 const std::string at = (refused ? " where its module does not load" : " where its module loads") + std::string(wave == 32 ? " on 32-lane waves" : " on 64-lane waves");
                 auto takes = [&](const std::string& got, const std::string& want) { require(got == want, "a prompt takes " + want + at + ": " + got); };
                 takes(tile(256, KVType::f16, KVType::f16, 2), refused ? "llmx_attention_tile256_h " : "llmx_attention_tile256_gfx906 ");
+                // On 32-lane waves the 256-wide halves tile holds 64 rows a block, and 32 where that makes at most 14 blocks to 10 of 64 (gpu_shape::kAttentionWideShare); 64-lane waves hold 32 a block in one build.
+                if (refused) {
+                    struct Wide { size_t views, rows; bool mid; unsigned blocks32, blocks64; };
+                    for (const Wide& w : {Wide{1, 40, false, 4, 8}, Wide{1, 32, true, 4, 4}, Wide{1, 64, false, 4, 8}, Wide{1, 96, false, 8, 12}, Wide{4, 32, true, 16, 16}}) {
+                        takes(tile(256, KVType::f16, KVType::f16, 2, 4, w.views, w.rows), wave == 32 && w.mid ? "llmx_attention_tile256_h_mid " : "llmx_attention_tile256_h ");
+                        require(fake.watched.size() == 1 && fake.watched[0].blocks == (wave == 32 ? w.blocks32 : w.blocks64) && fake.watched[0].threads == 256,
+                                std::to_string(w.views) + " 256-wide f16 views of " + std::to_string(w.rows) + " rows and 4 heads launch " + std::to_string(wave == 32 ? w.blocks32 : w.blocks64) + " blocks of 256 threads" + at);
+                    }
+                }
                 // 40 rows of 4 heads are 12 blocks of 16 rows, the most the build of 16 rows takes on 4 units of 64 lanes or 2 of 32 and that of 32 rows on 1 of 32; past them come the 32 rows a block of 64-lane waves and the 64 of 32-lane ones.
                 struct Want { unsigned units; int heads; const char* build; unsigned blocks; };
                 const std::vector<Want> wants = wave == 32 ? std::vector<Want>{{2, 4, "llmx_attention_tile_h_few ", 12}, {1, 4, "llmx_attention_tile_h_mid ", 8}, {1, 8, "llmx_attention_tile_h ", 8}}

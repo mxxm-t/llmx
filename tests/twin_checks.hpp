@@ -180,7 +180,8 @@ inline const std::vector<FastPath>& fast_paths() {
         {Op::attention_tile, 5, {c(A, A, A, 20, 128, 20, 12), c(A, A, A, 20, 128, 20, 7)}, {c(A, A, A, 20, 128, 20, 13), c(A, A, A, 20, 64, 20, 7), c(A, A, A, 20, 256, 20, 7)}, "", ""},
         {Op::attention_tile, 6, {c(A, A, A, 20, 128, 10, 13), c(A, A, A, 20, 128, 16, 200)}, {c(A, A, A, 20, 128, 17, 200), c(A, A, A, 20, 64, 10, 13), c(A, A, A, 20, 256, 10, 13)}, "", ""},
         {Op::attention_tile, 7, {c(A, A, A, 20, 128, 20, 13), c(A, A, A, 20, 128, 20, 200)}, {c(A, A, A, 20, 64, 20, 13), c(A, A, A, 20, 256, 20, 13)}, "", ""},
-        {Op::attention_tile, 8, {c(A, A, A, 20, 256, 20, 1)}, {c(A, A, A, 20, 128, 20, 1), c(A, A, A, 20, 512, 20, 1)}, "", ""},
+        {Op::attention_tile, 8, {c(A, A, A, 20, 256, 10, 1), c(A, A, A, 20, 256, 14, 200)}, {c(A, A, A, 20, 256, 15, 200), c(A, A, A, 20, 128, 10, 13), c(A, A, A, 20, 512, 10, 1)}, "", ""},
+        {Op::attention_tile, 9, {c(A, A, A, 20, 256, 20, 1)}, {c(A, A, A, 20, 128, 20, 1), c(A, A, A, 20, 512, 20, 1)}, "", ""},
         {Op::sparse_rows, 0, {c(A, A, A, 8, 32, 128), c(A, A, A, 16, 8, 128)}, {c(A, A, A, 7, 32, 128), c(A, A, A, 8, 33, 128)}, "", ""},
         {Op::sparse_rows, 1, {c(A, A, A, 1, 64, 128, 32), c(A, A, A, 7, 64, 128, 32)}, {c(A, A, A, 8, 64, 128, 32), c(A, A, A, 1, 64, 128, 64)}, "", ""},
         {Op::sparse_rows, 2, {c(A, A, A, 2, 64, 128, 16)}, {c(A, A, A, 8, 64, 128, 16), c(A, A, A, 2, 64, 128, 2)}, "", ""},
@@ -382,7 +383,7 @@ inline size_t plan_edges(gpu_plan::Choice (*row_of)(gpu_plan::Op, const gpu_plan
     for (const FastPath& f : paths) require(f.rule == listed[(size_t)f.op]++, rule_id(f.op, f.rule) + ": the list holds the op's rows in order from 0");
     for (const FastPath& f : paths) {
         const std::string id = rule_id(f.op, f.rule);
-        // A call inside the box that an earlier row takes were every row live is this row's where the backend lacks a need of the earlier row's alone, as attention_tile:8's off gfx906.
+        // A call inside the box that an earlier row takes were every row live is this row's where the backend lacks a need of the earlier row's alone, as attention_tile:9's off gfx906.
         const gpu_plan::Row* own = row_at(f.op, f.rule);
         for (const gpu_plan::Call& in : f.inside) {
             const uint8_t rule = row_of(f.op, in).rule;

@@ -7170,14 +7170,15 @@ void scratch_reserved(const std::string& file, int index) {
     require(file_why.empty(), file + ": " + file_why);
 }
 
-// Whether the device's f16 cache takes the 256-wide prompt tile that stages halves, which the module builds for wave64 alone (kernels/f32_attention_rel.h, llmx_attention_tile256_h); every target builds the 128-wide one.
-bool tile256_stages_halves(Backend& g) { return g.identity().find(" gfx9") != std::string::npos; }
+// Whether the device's f16 cache takes the 256-wide prompt tile that stages halves, which is built in 64-lane waves alone, on gfx12 in the 64-lane module (kernels/wave64.gpu, llmx_attention_tile256_h); every target builds the 128-wide one.
+bool tile256_stages_halves(Backend& g) { return g.identity().find(" gfx9") != std::string::npos || g.identity().find(" gfx12") != std::string::npos; }
 
-// The 256-wide tile an f16 cache takes: the assembly on gfx906 where the build has its module, else its twin, and the f32 staging on a 32-lane device.
-std::string tile256_halves(Backend& g) {
+// The 256-wide tile an f16 cache takes for one prompt of `rows` rows: gfx906's assembly where the build has it, else the halves tile, on gfx12 its build of 32 rows a block where that makes hardly more blocks, else the f32 staging.
+std::string tile256_halves(Backend& g, size_t rows = 40) {
     if (!tile256_stages_halves(g)) return "llmx_attention_tile256";
     const bool hand = set_built && g.identity().find(" gfx906") != std::string::npos;
-    return hand ? "llmx_attention_tile256_gfx906" : "llmx_attention_tile256_h";
+    const bool mid = gpu_caps(g).subgroup_size == 32 && (rows + 31) / 32 * 10 <= (rows + 63) / 64 * 14;
+    return hand ? "llmx_attention_tile256_gfx906" : mid ? "llmx_attention_tile256_h_mid" : "llmx_attention_tile256_h";
 }
 
 // Whether the device takes the matrix prompt tile under --numerics relaxed, by the row that names it: a gfx12 card whose profile sets attention_matrix (kernels/wave64.gpu, llmx_attention_tile_mma).
@@ -7216,6 +7217,8 @@ void halves_tiles(Backend& g) {
         for (const size_t rows : {size_t(40), size_t(72), size_t(104)}) attention_tiles::later_rows(g, gpu_take_launches, require, build(rows), 128, KVType::f16, rows), attention_tiles::seen_factors(g, gpu_take_launches, require, build(rows), 128, KVType::f16, rows), attention_tiles::held_zero_signs(g, gpu_take_launches, require, build(rows + 8), 128, KVType::f16, rows + 8);
     }
     attention_tiles::later_rows(g, gpu_take_launches, require, tile256_halves(g), 256), attention_tiles::seen_factors(g, gpu_take_launches, require, tile256_halves(g), 256), attention_tiles::held_zero_signs(g, gpu_take_launches, require, tile256_halves(g), 256);
+    // 32 rows, the most one block of gfx12's smaller 256-wide build holds; on other devices the kernel above again.
+    attention_tiles::later_rows(g, gpu_take_launches, require, tile256_halves(g, 32), 256, KVType::f16, 32), attention_tiles::seen_factors(g, gpu_take_launches, require, tile256_halves(g, 32), 256, KVType::f16, 32), attention_tiles::held_zero_signs(g, gpu_take_launches, require, tile256_halves(g, 32), 256, KVType::f16, 32);
     attention_tiles::later_rows(g, gpu_take_launches, require, "llmx_attention_tile", 128, KVType::f32), attention_tiles::seen_factors(g, gpu_take_launches, require, "llmx_attention_tile", 128, KVType::f32), attention_tiles::held_zero_signs(g, gpu_take_launches, require, "llmx_attention_tile", 128, KVType::f32);
     attention_tiles::later_rows(g, gpu_take_launches, require, "llmx_attention_tile256", 256, KVType::f32), attention_tiles::seen_factors(g, gpu_take_launches, require, "llmx_attention_tile256", 256, KVType::f32), attention_tiles::held_zero_signs(g, gpu_take_launches, require, "llmx_attention_tile256", 256, KVType::f32);
     // Where 12 blocks are the most the build of 16 rows takes, 4 heads leave it past 48 rows and on gfx12 the build of 32 rows past 96; every count from 33 to 98 has the bits of the same rows in a prompt of 98 on the full build.
@@ -7556,20 +7559,26 @@ void routed_q8_without_set() {
     paired_q8_experts(*bare);
 }
 
-// llmx_attention_tile256_gfx906 against its twin on one device: a backend whose tile module is refused takes llmx_attention_tile256_h, with the assembly's bits.
+// llmx_attention_tile256_gfx906 against its twin on one device: a backend whose tile module is refused takes llmx_attention_tile256_h, with the assembly's bits, and a device without the assembly holds that kernel to the generic path's.
 // A NaN meets a NaN of any sign and payload (docs/PRECISION.md), which only the case with an infinite key, a NaN value and an infinite value may give.
 void tile_twin(Backend& g) {
-    if (tile256_halves(g) != "llmx_attention_tile256_gfx906") {
-        std::cout << "backend-rocm: tile twin skipped, " << g.identity() << " has no assembly tile\n";
+    const bool assembly = tile256_halves(g) == "llmx_attention_tile256_gfx906";
+    const std::string refusal = assembly ? " where the tile module is refused" : "";
+    if (!tile256_stages_halves(g)) {
+        std::cout << "backend-rocm: tile twin skipped, " << g.identity() << " stages no halves 256 wide\n";
         return;
     }
-    real_load = hip().hipModuleLoadData;
-    hip().hipModuleLoadData = refuse_tile;
-    BackendPtr twin = make_rocm_backend(used[0]);
-    hip().hipModuleLoadData = real_load;
+    BackendPtr refused;
+    if (assembly) {
+        real_load = hip().hipModuleLoadData;
+        hip().hipModuleLoadData = refuse_tile;
+        refused = make_rocm_backend(used[0]);
+        hip().hipModuleLoadData = real_load;
+    }
+    Backend* const twin = assembly ? refused.get() : &g;
     struct Case { int n_head, n_head_kv; size_t hist, rows; bool wild; };
     const Case cases[] = {{4, 2, 0, 40, false}, {4, 2, 37, 40, false}, {4, 2, 300, 40, false}, {2, 2, 61, 33, false}, {8, 1, 1000, 64, false}, {3, 1, 129, 95, false},
-                          {2, 1, 4096 + 37, 40, false}, {2, 1, 16384, 40, false}, {4, 2, 300, 40, true}};
+                          {2, 1, 4096 + 37, 40, false}, {2, 1, 16384, 40, false}, {4, 2, 300, 40, true}, {4, 2, 300, 32, false}, {2, 1, 4096 + 37, 32, false}, {4, 2, 300, 32, true}};
     for (const Case& cs : cases) {
         const int dim = 256;
         const size_t n = cs.hist + cs.rows, kvw = (size_t)cs.n_head_kv * dim;
@@ -7587,22 +7596,24 @@ void tile_twin(Backend& g) {
         std::string at = std::to_string(cs.n_head) + " heads over " + std::to_string(cs.n_head_kv) + ", " + std::to_string(cs.rows) + " rows after " + std::to_string(cs.hist) + " tokens";
         if (cs.wild) at += " with an infinite key, a NaN value and an infinite value";
         gpu_take_launches(g), gpu_take_launches(*twin), (void)twin->take_kernel_paths();
-        const std::vector<float> hand = attention_tiles::run(g, q, k, v, cs.hist, cs.rows, cs.n_head, cs.n_head_kv, dim, false);
         const std::vector<float> ref = attention_tiles::run(*twin, q, k, v, cs.hist, cs.rows, cs.n_head, cs.n_head_kv, dim, false);
-        require(gpu_take_launches(g).count("llmx_attention_tile256_gfx906") == 1, "a prompt of " + at + " takes llmx_attention_tile256_gfx906");
+        const std::vector<float> hand = assembly ? attention_tiles::run(g, q, k, v, cs.hist, cs.rows, cs.n_head, cs.n_head_kv, dim, false) : ref;
+        require(!assembly || gpu_take_launches(g).count("llmx_attention_tile256_gfx906") == 1, "a prompt of " + at + " takes llmx_attention_tile256_gfx906");
         const auto ran = gpu_take_launches(*twin);
-        require(twin->take_kernel_paths().took.count("attention_tile:8") == 1, "a prompt of " + at + " is attention_tile:8's where the tile module is refused");
-        // attention_tile:8's twin, which row 1 shadows on the first backend: the generic switch takes llmx_attention_tile256 with the same bits.
+        const std::string halves = assembly ? "llmx_attention_tile256_h" : tile256_halves(g, cs.rows), plan_row = halves == "llmx_attention_tile256_h" ? "attention_tile:9" : "attention_tile:8";
+        require(twin->take_kernel_paths().took.count(plan_row) == 1, "a prompt of " + at + " is " + plan_row + "'s" + refusal);
+        // The row's twin, which row 1 shadows on the first backend: the generic switch takes llmx_attention_tile256 with the same bits.
         twin->generic_kernels(true);
         const std::vector<float> plain = attention_tiles::run(*twin, q, k, v, cs.hist, cs.rows, cs.n_head, cs.n_head_kv, dim, false);
         const auto ran_plain = gpu_take_launches(*twin);
         twin->generic_kernels(false);
-        require(ran_plain.count("llmx_attention_tile256") == 1 && !ran_plain.count("llmx_attention_tile256_h"), "the generic switch takes llmx_attention_tile256 at " + at);
+        require(ran_plain.count("llmx_attention_tile256") == 1 && !ran_plain.count(halves), "the generic switch takes llmx_attention_tile256 at " + at);
         size_t off = 0;
         for (size_t i = 0; i < ref.size(); ++i) off += !(std::isnan(ref[i]) && std::isnan(plain[i])) && std::memcmp(&ref[i], &plain[i], 4) != 0;
-        std::printf("backend-rocm: attention_tile:8 twin, %s: %zu of %zu differ from llmx_attention_tile256\n", at.c_str(), off, ref.size());
-        require(plain.size() == ref.size() && off == 0, "attention_tile:8 has the generic path's bits at " + at);
-        require(ran.count("llmx_attention_tile256_h") == 1 && !ran.count("llmx_attention_tile256_gfx906"), "a prompt of " + at + " takes llmx_attention_tile256_h where the tile module is refused");
+        std::printf("backend-rocm: %s twin, %s: %zu of %zu differ from llmx_attention_tile256\n", plan_row.c_str(), at.c_str(), off, ref.size());
+        require(plain.size() == ref.size() && off == 0, plan_row + " has the generic path's bits at " + at);
+        require(ran.count(halves) == 1 && !ran.count("llmx_attention_tile256_gfx906"), "a prompt of " + at + " takes " + halves + refusal);
+        if (!assembly) continue;
         size_t differ = 0, nans = 0;
         for (size_t i = 0; i < hand.size(); ++i) {
             const bool both = std::isnan(hand[i]) && std::isnan(ref[i]);
@@ -7612,6 +7623,7 @@ void tile_twin(Backend& g) {
         std::printf("backend-rocm: tile twin, %s: %zu of %zu differ, %zu both NaN\n", at.c_str(), differ, hand.size(), nans);
         require(differ == 0 && (cs.wild ? nans != 0 : nans == 0), "llmx_attention_tile256_gfx906 has its twin's bits at " + at);
     }
+    if (!assembly) return;
     // Rows whose sums are exactly -0 before tokens they do not see, whose zeros the twin adds: finite ones, and an inf among them, which it leaves out.
     for (const size_t hist : {size_t(304), size_t(300)})
         for (const size_t from : {size_t(1), size_t(22), size_t(39), size_t(46), size_t(48)})
@@ -7755,7 +7767,9 @@ void sparse_dense_route(Backend& g) {
                 if (name.rfind("llmx_attention_tile", 0) == 0) tile += n;
                 if (name.rfind("llmx_sparse_attention_vec", 0) == 0) vec += n;
             }
-            require(tile == 1 && ran.count(head_dim == 256 ? "llmx_attention_tile256_gfx906" : "llmx_attention_tile_h") + (head_dim == 256 ? ran.count(tile256_stages_halves(g) ? "llmx_attention_tile256_h" : "llmx_attention_tile256") : ran.count("llmx_attention_tile_h_few") + ran.count("llmx_attention_tile_h_mid")) == 1,
+            // The three views' 40 and 33 tiled rows make 4 blocks of 32 rows to 2 of 64, as 40 rows alone do, and the 3 rows after 2048 tokens are a part block of gfx12's smaller 256-wide build.
+            const std::string wide = tile256_halves(g, cs.size() == 1 ? taken_all : 40);
+            require(tile == 1 && (head_dim == 256 ? ran.count(wide) || (wide == "llmx_attention_tile256_gfx906" && ran.count("llmx_attention_tile256_h")) : ran.count("llmx_attention_tile_h") + ran.count("llmx_attention_tile_h_few") + ran.count("llmx_attention_tile_h_mid") == 1),
                     at + "the rows under the dense limit run one launch of the f16 causal tile");
             require((taken_all == rows) == (vec == 0), at + "the sparse kernels run exactly where a row sees more than the dense limit");
             g.sparse_attention({qb.get(), 0}, 0, views.data(), views.size(), {ib.get(), 0}, stride, {sb.get(), 0}, n_head, n_head_kv, head_dim, 1, 1, 0);

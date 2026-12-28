@@ -170,7 +170,8 @@ inline void later_rows(Backend& g, const Launches& launches, const Require& requ
         const std::vector<float> q = row_classes::values(rows * qw, 63, 4.0f), k = row_classes::values((hist + rows) * kvw, 61), v = row_classes::values((hist + rows) * kvw, 62);
         const std::vector<float> clean = run(g, q, k, v, hist, rows, n_head, 2, dim, false, kt);
         require(std::all_of(clean.begin(), clean.end(), [](float x) { return std::isfinite(x); }), "a prompt of finite tokens after " + std::to_string(hist) + " has finite rows on " + build);
-        for (const size_t at : {size_t(1), size_t(16), size_t(22), size_t(39)})
+        for (const size_t at : {size_t(1), size_t(16), size_t(22), size_t(39)}) {
+            if (at >= rows) continue;
             for (const int what : {0, 1, 2}) {
                 std::vector<float> bk = k, bv = v;
                 const float bad = what == 2 ? std::nanf("") : INFINITY;
@@ -183,6 +184,7 @@ inline void later_rows(Backend& g, const Launches& launches, const Require& requ
                 require(std::memcmp(got.data(), clean.data(), at * qw * 4) == 0, name + " leave the earlier rows' bits");
                 require(what == 0 || std::any_of(got.begin() + at * qw, got.begin() + (at + 1) * qw, [](float x) { return !std::isfinite(x); }), name + " reach their own row");
             }
+        }
     }
 }
 
@@ -298,6 +300,7 @@ inline void held_zero_signs(Backend& g, const Launches& launches, const Require&
         const bool whole = (hist + rows) % 16 == 0;
         require(std::all_of(zeros.begin(), zeros.end(), [&](float x) { return x == 0.0f && (std::signbit(x) || !whole); }), "sums that underflow below zero are -0" + after);
         for (const size_t at : {size_t(1), size_t(16), size_t(22), size_t(39), rows - 2}) {
+            if (at >= rows) continue;
             const std::string row = " at row " + std::to_string(at);
             const auto same = [&](const std::vector<float>& x, const std::vector<float>& y) { return std::memcmp(x.data(), y.data(), at * qw * 4) == 0; };
             ZeroSums bad(hist, rows, n_head, dim, rows);

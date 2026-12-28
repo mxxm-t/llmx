@@ -147,7 +147,7 @@ HELD_TARGETS = ["gfx906", "gfx908", "gfx90a", "gfx942", "gfx950"]
 WAVE32_HELD = ["llmx_gated_delta_rule", "llmx_gated_delta_rule_short", "llmx_gated_delta_product", "llmx_gated_delta_product_short", "llmx_expert_look", "llmx_attention_tile", "llmx_attention_tile64", "llmx_attention_tile_h", "llmx_hc_expand3", "llmx_hc_collapse_norm"]
 # The 64-lane module's kernels, built for the gfx12 targets alone in place of their f32 module's 32-lane builds (kernels/wave64.gpu).
 # Each with the 64-lane waves a SIMD must have the registers for: a gfx12 SIMD holds 768 of them a lane, given out by 12.
-WAVE64_MODULE, WAVE64_KERNELS = "wave64.hipfb", {"llmx_attention_tile_h": 3, "llmx_attention_tile_h_few": 4, "llmx_attention_tile_h_mid": 4, "llmx_attention_tile_mma": 4}
+WAVE64_MODULE, WAVE64_KERNELS = "wave64.hipfb", {"llmx_attention_tile_h": 3, "llmx_attention_tile_h_few": 4, "llmx_attention_tile_h_mid": 4, "llmx_attention_tile_mma": 4, "llmx_attention_tile256_h": 3, "llmx_attention_tile256_h_mid": 4}
 
 
 def wave64_target(t):

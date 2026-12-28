@@ -149,6 +149,7 @@ pick | tile_halves | stages an f16 cache's keys and values as halves
 pick | tile_halves_few | the same with 16 rows a block, for calls of few rows or of many short parts of prompts
 pick | tile_halves_mid | the same with 32 rows a block, for calls between those of few rows and full passes or of many prompts of up to 32 rows
 pick | tile256_halves | stages an f16 cache's keys and values as halves, 256-wide heads
+pick | tile256_halves_mid | the same for 256-wide heads with 32 rows a block, for prompts or parts of them of up to 32 rows
 pick | sparse_tile32 | tiles of 256 kept rows for up to 32 heads
 pick | sparse_few16x2 | the values of 16 heads, two columns a lane
 pick | sparse_few32 | the scores of 32 heads a block in registers, over tiles twice as wide

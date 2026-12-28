@@ -13,6 +13,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -91,14 +92,14 @@ inline std::vector<DeviceBudget> emptied(std::vector<DeviceBudget> at, const std
 }
 
 // What `choose` gives at the reading `budgets` without the level wait, where devices with all their memory free give the same: memory coming back only adds options that fit, so no later reading changes it.
-// Otherwise at the reading the wait ends at, which `budgets` then holds; `choose` gives an empty optional where nothing fits.
-template <class Choose>
+// Otherwise at the reading the wait ends at, which `budgets` then holds; `choose` gives an empty optional where nothing fits, and `same` compares two.
+template <class Choose, class Same>
 inline auto choose_deferred(std::vector<DeviceBudget>& budgets, const std::vector<backend::BackendPtr>& backends, const std::vector<std::string>& names, std::vector<DeviceBudget>* quiet,
-                            Choose choose) {
+                            Choose choose, Same same) {
     std::vector<DeviceBudget> level = budgets;
     const auto open = choose(emptied(level, backends));
     auto now = choose(level);
-    if (!open || !now || !(*open == *now)) {
+    if (!open || !now || !same(*open, *now)) {
         settle(level, backends, names, [] { return true; }, true, quiet);
         now = choose(level);
     }
@@ -745,13 +746,15 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
     }
     backend::BackendPtr host;
     std::vector<backend::BackendPtr> all = backends;
-    std::vector<std::string> names = request.names;
+    // The names of `backends`, which every reading of their memory takes, and of `all`.
+    const std::vector<std::string>& names = request.names;
+    std::vector<std::string> all_names = names;
     if (adds_host_for_experts(backends, request)) {
         host = backend::make_cpu_backend();
         all.insert(all.begin(), host);
-        names.insert(names.begin(), "cpu");
+        all_names.insert(all_names.begin(), "cpu");
     }
-    DtypePlan dtype = resolve_dtype(weights.declared_dtype, all, names, request.dtype);
+    DtypePlan dtype = resolve_dtype(weights.declared_dtype, all, all_names, request.dtype);
     options.dtype = dtype.effective;
     options.device_dtypes.clear();
     for (const auto& d : dtype.devices) options.device_dtypes.push_back(d.effective);
@@ -800,8 +803,8 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
     // The fitted budget's reading of the devices is the one the split places its layers by, so both see the same settled memory.
     std::vector<DeviceBudget> budgets;
     const size_t asked = kv_tokens(plan, options);
-    // A split defers the fit's wait for level memory to its own check below, made with the lookup tables' storage where it has any; experts on the host keep the wait.
-    bool deferred = !adds_host_for_experts(backends, request);
+    // A split defers the fit's wait for level memory to its own check below, made with the lookup tables' storage and the expert slots where it has any.
+    bool deferred = true;
     const bool defers = deferred;
     const int unfitted_chunk = preferred;
     const ModelOptions unfitted = options;
@@ -924,6 +927,19 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
             split.host -= less, split.host_passes -= less;
         }
         place.passes_host = request.slots ? backend::size_add(split.host_passes, place.held_host) : 0;
+    };
+    // The expert slots of `split` at `reading` with what a pass holds beside them, for a choice to compare; empty without slots, and it throws where the fewest do not fit.
+    const bool slotted = adds_host_for_experts(backends, request) && request.expert_cache;
+    if (slotted)
+        for (const backend::BackendPtr& b : backends) require_expert_cache(*b);
+    const auto slots_at = [&](LayerSplit split, const std::vector<DeviceBudget>& reading) {
+        Placement p;
+        if (slotted) cache_slots(p, split, group_budgets(reading, request.width, sum_width(plan)));
+        return p;
+    };
+    const auto same_slots = [](const Placement& a, const Placement& b) {
+        const auto of = [](const Placement& p) { return std::tie(p.expert_slots, p.homes, p.held_rows, p.step_rows, p.join_rows, p.lends, p.guess_room, p.crossing_rows, p.wide_rows, p.held_host); };
+        return of(a) == of(b);
     };
     // All choices use the baseline fit's KV budget and the same reading of free memory; a table read from its file costs only its row staging.
     std::optional<LayerSplit> selected;
@@ -1163,17 +1179,22 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
                 int ubatch;
                 LayerSplit split;
                 std::vector<LayerSplit> refused_splits;
-                bool operator==(const Choice& o) const { return lookups == o.lookups && axes == o.axes && held == o.held && ubatch == o.ubatch && split == o.split && refused_splits == o.refused_splits; }
+                Placement slots;
+            };
+            const auto same = [&](const Choice& a, const Choice& b) {
+                return a.lookups == b.lookups && a.axes == b.axes && a.held == b.held && a.ubatch == b.ubatch && a.split == b.split && a.refused_splits == b.refused_splits && same_slots(a.slots, b.slots);
             };
             std::exception_ptr refused;
             const auto chosen_at = [&](const std::vector<DeviceBudget>& at) -> std::optional<Choice> {
+                Placement slots;
                 try {
                     choose_at(at);
+                    slots = slots_at(*selected, at);
                 } catch (const std::runtime_error&) {
                     refused = std::current_exception();
                     return std::nullopt;
                 }
-                Choice c{placed.lookups, {}, {}, request.ubatch, *selected, refused_splits};
+                Choice c{placed.lookups, {}, {}, request.ubatch, *selected, refused_splits, std::move(slots)};
                 for (const LayerPlan& layer : plan.layers)
                     for (const Role& role : layer.roles)
                         if (layer.lookup && role.id == layer.lookup->role) c.axes.push_back(role.shard.axis);
@@ -1181,7 +1202,7 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
                 return c;
             };
             std::vector<DeviceBudget> level = budgets;
-            if (!choose_deferred(level, backends, names, quiet, chosen_at)) std::rethrow_exception(refused);
+            if (!choose_deferred(level, backends, names, quiet, chosen_at, same)) std::rethrow_exception(refused);
             deferred = false;
         }
         // The automatic budget then fills what the chosen tables leave; the floor stands where it cannot be fitted again.
@@ -1260,18 +1281,29 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
             return split_layers(fp, at, rows, request.shares, split_room(), request.slots, request.logit_rows ? std::optional<size_t>(request.logit_rows) : std::nullopt,
                                 reply_rows(request), request.rounds, one_sequence(request));
         };
-        const auto fit = [&](const std::vector<DeviceBudget>& reading) -> std::optional<LayerSplit> {
+        struct Fit {
+            LayerSplit split;
+            Placement slots;
+        };
+        const auto fit = [&](const std::vector<DeviceBudget>& reading) -> std::optional<Fit> {
             try {
-                return split_at(reading);
+                LayerSplit at = split_at(reading);
+                Placement slots = deferred ? slots_at(at, reading) : Placement{};
+                return Fit{std::move(at), std::move(slots)};
             } catch (const std::runtime_error&) {
                 refused = std::current_exception();
                 return std::nullopt;
             }
         };
         // A split chosen with the lookup tables stands; the KV budget a deferred one was given already holds the whole request.
-        if (selected) split = selected;
-        else split = deferred ? choose_deferred(budgets, backends, names, quiet, fit) : fit(budgets);
-        if (!split) std::rethrow_exception(refused);
+        if (selected) {
+            split = selected;
+        } else {
+            const auto same = [&](const Fit& a, const Fit& b) { return a.split == b.split && same_slots(a.slots, b.slots); };
+            std::optional<Fit> at = deferred ? choose_deferred(budgets, backends, names, quiet, fit, same) : fit(budgets);
+            if (!at) std::rethrow_exception(refused);
+            split = std::move(at->split);
+        }
         selected = split;
         placed.placement = placement_for(*split, request.width);
         placed.placement.event_crossings = one_sequence(request);
@@ -1284,11 +1316,7 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
             ++place.embed_device;
             ++place.output_device;
             place.stream_from = request.stream_from;
-            if (request.expert_cache) {
-                for (size_t d = 0; d < backends.size(); ++d)
-                    require_expert_cache(*backends[d]);
-                cache_slots(place, *split, group_budgets(budgets, request.width, sum_width(plan)));
-            }
+            if (request.expert_cache) cache_slots(place, *split, group_budgets(budgets, request.width, sum_width(plan)));
         }
         placed.plan = split->describe(group_budgets(budgets, request.width, sum_width(plan)), request.width);
     } else if (!experts_host) {
@@ -1303,7 +1331,6 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
         for (size_t l = 0; l < n_layer; ++l)
             if (ffn_on_host(request, plan.layers, l)) place.ffn_device[l] = 0;
         if (request.expert_cache) {
-            require_expert_cache(*backends[0]);
             // The device's room is what the split of its one stage leaves: the split the lookup tables' storage was chosen at, so a table in host memory or read from its file takes none of it.
             const ModelPlan held = device_held_plan(plan, request);
             const std::vector<DeviceBudget> one = group_budgets(budgets, request.width, sum_width(plan));

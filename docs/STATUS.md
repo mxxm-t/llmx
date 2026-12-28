@@ -369,6 +369,27 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Checks on the wave of 27 Dec** (d722a6cd48, on af5ce6fc06): CTest and the CPU suite pass, with the device tests and `baseline` skipped there; what came after is docs alone.
 - **Left:** the card suites and the hosted run of the wave this lands in.
 
+### Experts on the host start without the wait for settled memory (issue 2535, branch startwait1/experts-start, on PR 2539)
+- **Goal:** a model over several devices with its experts on the host (`--cpu-moe`, `--expert-cache SIZE`) starts without the five seconds a fit waits, where no memory coming back could change its placement.
+- **Done:** `plan_placement` defers the wait for experts on the host too, and compares their slots, homes and held rows at the first reading and at devices whose whole memory is free ([place](src/model-place.md)). `placement` holds that two devices whose free memory stands still, idle or partly taken, are read fewer than `kSettleQuiet` times, and that memory coming back is waited for and gives the idle devices' placement. Memory that falls during the wait gives the slots of the room left, and a refusal where that holds no expert a layer.
+- **Measured** (two MI50s, ROCm, `generate` with a three-word prompt and 8 reply tokens, whole program from start to end, medians of 4 rounds in turned order after one warm-up round, PR 2539's 4b49f40021 -> 884f53a825, whose `src` is this change's but for the names a wait reads the devices by, and no new start waited; `sleeps` are the wait's 250 ms steps, counted as they happen):
+
+| model, dtype, start | seconds | saved a round | sleeps |
+|---|---|---|---|
+| Qwen3.6-35B-A3B Q4_K_M f16, two cards, `--cpu-moe --expert-cache 2500m` | 22.80 -> 18.21 | 4.36 to 7.99 | 20 -> 0 |
+| the same with `--expert-cache 20G` | 21.10 -> 12.58 | 4.33 to 12.30 | 20 -> 0 |
+| the same 20G, right after a server that filled both cards was killed | 20.56 -> 15.19 | 4.63 to 10.45 | 20 -> 0 |
+| the same model on one card, `--expert-cache 2500m` | 17.16 -> 17.23 | -9.05 to 1.76 | 0 -> 0 |
+| Qwen3-8B Q8_0 f16, whole on two cards | 4.16 -> 4.18 | -2.81 to 0.35 | 0 -> 0 |
+| Qwen3-8B Q8_0 f16, whole on one card | 4.04 -> 4.06 | -0.23 to 0.00 | 0 -> 0 |
+
+- The wait is 5 s; what a round saved above it is the spread of loading. Each cell gave one text and one count of slots in all its starts, and the start after the killed server the slots of idle cards.
+- **Held by placement alone:** that the wait still serves a server that is ending. On the cards the killed server's memory was back at the first reading in all 5 rounds, so the new program never had to wait there.
+- **Repaired after the round:** 884f53a825 refused every such start that had to wait, with "split: a name for every device", since the wait read the devices under the names of the list that also holds the host's CPU. `placement` found it and now holds the wait with expert slots, beside a lookup table and for copies that fit in part.
+- **Measured, a start that has to wait** (28 Dec 2026, two MI50s, ROCm, the same model and dtype, 4b49f40021 and 95eb68ab51, whose `src` is this change's on that base): at a KV pool of 2476692 tokens, where the slots fill what is left, both wait 20 steps in each of 2 starts and give the same 6629 slots and the same text. 884f53a825 refuses that start.
+- **Left:** a suite on a device, the landing gates.
+- **Gotchas:** the wait cannot end at the first readings that agree: an MI50 held an ended server's memory level for more than two seconds between two steps. Slots or an automatic KV budget that fill what is free follow it to the byte and still wait. One device waits only where the request does not fit whole.
+
 ### The held checks of `arch-deepseek4` count the scheduler's decisions (issue 2272)
 
 - **Goal:** the four checks of the replies' share beside a held prompt go red for a fault of the scheduler alone, and not on a machine with too few free processors.

@@ -132,6 +132,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - Qwen4-35B-A3B verifies 16 or more drafted rows about 6% faster on MI50s ([device tuning](docs/DEVICE-TUNING.md)).
 - Qwen4-35B-A3B Q8_0 verifies MTP drafts of 4 to 15 tokens 1.7 to 3.6% faster on two MI50s ([device tuning](docs/DEVICE-TUNING.md)).
 - Qwen4-35B-A3B at f16, split by layers over two idle cards that hold its lookup table, starts 5 s sooner; int8 as before ([place](docs/src/model-place.md)).
+- `--expert-cache SIZE` over several devices starts without the 5 s wait where their free memory holds it ([place](docs/src/model-place.md)).
 - A restart over several cards keeps as many repacked weights as a first start ([place](docs/src/model-place.md)).
 - A lone request keeps drafting after two misses at its start; Flash-Next with MTP decodes 12% faster from a cold start ([speculative](docs/SPECULATIVE.md)).
 - `docker/up.sh` replaces the plain `docker/compose.yaml` setup and keeps its conversations ([Deploy](docker/README.md#earlier-installations)).

@@ -3023,8 +3023,12 @@ private:
         if (!c.ring.by_kernel()) return;
         wait_copies(c);
         const std::lock_guard<std::mutex> lock(c.m);
-        c.ring.move(waiting_streams(), ring_beside(c));
+        const typename Api::Error e = c.ring.move(waiting_streams(), ring_beside(c));
         note_held_up(c);
+        if (e == Api::kSuccess || e == Api::kNotReady) return;
+        const bool back = &c == &back_;
+        core::note("%sthe stream for copies %s the device was refused with %s as the work took one more, so %s", Api::prefix.c_str(), back ? "from" : "to", Api::error_name(e),
+                   back ? "experts that leave the device are not copied back to host memory" : "the kernels read experts from host memory in place");
     }
     void note_held_up(const Copies& c) {
         if (c.ring.held_up() && !std::exchange(noted_held_up_, true)) core::note("%severy stream for copies beside the work stands still while the work waits, so the kernels read experts from host memory in place", Api::prefix.c_str());

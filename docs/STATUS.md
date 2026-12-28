@@ -274,6 +274,13 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** the landing gates. No hosted runner has two devices with receive queues, so this run by hand covers it.
 - **Gotchas:** after a failed push the batch's receivers spin to their bound, about a second, and the group's later sums go by fences.
 
+### A copy ring shut by a refused stream says so (2026-12-28, branch fix/ring-move-refusal-told on wave D c4163b59cb, issue 2990)
+
+- **Goal:** a device without copy engines that stops copying experts beside the work never does so silently.
+- **Done:** `CopyRing::move` returns what the runtime answered, and `move_ring` writes a line that names the direction, the error and what follows where it was a refusal; a ring with no stream clear of the waiting ones keeps its own line.
+- **Left:** the build job backlog80-ring3; point 1 of the issue, two backends of one process on one card, stays with the copy ring's stream.
+- **Gotchas:** the case is reached over the fake Api alone, so no card run belongs to it.
+
 ### `placement` removes its files as it reads (2026-12-28, branch test/placement-files, issue 2734)
 - **Goal:** a `placement` run that fails or is stopped leaves no lookup tables behind in the temp folder; 33 GB of them were found on one machine.
 - **Done:** each file goes with its last reader (`owning_reader`), and the test ends by checking that none is left. Tests only.

@@ -380,6 +380,7 @@ So `stream_create_high` holds the backend's streams that wait, tries up to 8 str
 `host_stream_`, made with the first tiered layer there, and a tensor group's `beside_stream_` join those that wait, so when one is made the rings move to streams chosen again.
 A backend with no tiered layer makes no `host_stream_` for its rings, since nothing there is copied back and nothing waits on it.
 Where none of the 8 runs, the ring stays shut with one line a backend on stderr, every landing asked for counts as `held_up`, no slot is copied back, and the kernels read the experts from host memory in place, which waits for no other stream.
+Where the runtime refuses the new stream of a move, the ring closes with a line that names the direction and the error, and later landings count as `unsupported`.
 With copy engines `host_stream_` opens at its first use, since a device has four compute pipes and a stream that waits can hold the others of its pipe: a second stream a backend is one more to meet on where ranks share a card.
 Only the test `backend-rocm-sixteen` has ranks share one, since `--device` refuses a card listed twice and so a group has one rank a card.
 

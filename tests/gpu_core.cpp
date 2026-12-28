@@ -61,7 +61,8 @@ struct GroupLaunch {
 struct FakeState {
     std::atomic<long> memory{0}, mallocs{0}, host{0}, streams{0}, events{0}, modules{0}, launches{0}, runs{0};
     std::atomic<long> event_queries{0}, event_syncs{0}, not_ready_left{0};
-    std::atomic<bool> refuse_malloc{false}, refuse_elapsed{false}, refuse_launch{false}, refuse_lend{false}, no_binary{false}, no_tile{false};
+    std::atomic<bool> refuse_malloc{false}, refuse_elapsed{false}, refuse_launch{false}, no_binary{false}, no_tile{false};
+    std::atomic<const char*> refuse_kernel{nullptr};   // the launches of this kernel are refused
     // Pinned blocks of one ring's slot size placed end to end in one arena, as a driver may place them, and a copy refused if it spans two, as CUDA refuses it.
     bool pinned_end_to_end = false;
     size_t pinned_block = size_t(1) << 20;
@@ -811,7 +812,8 @@ struct FakeApi {
     }
     static Error launch(Function f, unsigned gx, unsigned gy, unsigned, unsigned threads, unsigned, Stream s, void* args, size_t size) {
         if (gy > 65535) return kRefused;   // as CUDA refuses a grid higher than that, and HIP one over 65536
-        if (fake.refuse_launch || (fake.refuse_lend && std::string(f) == "llmx_expert_lend") || elsewhere(f)) return kRefused;
+        const char* const refused = fake.refuse_kernel;
+        if (fake.refuse_launch || (refused && std::string(f) == refused) || elsewhere(f)) return kRefused;
         ++fake.launches;
         // The copy kernel moves its bytes in the stream's order, from device-reachable memory only (Args: destination, source, bytes).
         if (std::string(f) == "llmx_copy_host") fake.host_copy_groups = gx;
@@ -1044,6 +1046,21 @@ struct FakeGroup {
             cards.push_back(std::make_unique<GpuBackend<FakeApi>>((int)m, timing));
             members.push_back(cards.back().get());
         }
+    }
+};
+
+// The notes written while it lives.
+struct Noted {
+    std::vector<std::string> lines;
+    core::LiveLine before = core::hold_live_line([this](const std::string& line) { lines.push_back(line); });
+    ~Noted() { core::hold_live_line(std::move(before)); }
+    bool has(const std::string& text) const {
+        return std::any_of(lines.begin(), lines.end(), [&](const std::string& l) { return l.find(text) != std::string::npos; });
+    }
+    std::string all() const {
+        std::string s;
+        for (const std::string& l : lines) s += "\n  " + l;
+        return s.empty() ? "no line" : s;
     }
 };
 
@@ -3635,6 +3652,7 @@ int main(int argc, char** argv) {
         const size_t W = 4, dead = 2;
         FakeGroup g(W);
         const std::string what = host_error ? "where the gone member's ticket reports a device error, " : "where nothing reports the gone member, ";
+        Noted noted;
         GpuCollective<FakeApi> c(g.members, 1, 1027, {GroupTransport::peer_writes});
         const std::vector<GroupLaunch> launched = recorded_sum(c, g, 1027);
         std::vector<SumArgs> args;
@@ -3674,6 +3692,10 @@ int main(int argc, char** argv) {
         require(status, what + "every live member's status word is set and the gone member's is not");
         require(!c.fast(), what + "the collective takes the conservative path for its later sums");
         if (!host_error) require(alone && first >= args[0].timeout, "no member gives up before its sum's deadline");
+        // The line names the members that waited, not the one that never came.
+        const std::string waited = g.members[0]->ordinal() + ", " + g.members[1]->ordinal() + ", " + g.members[3]->ordinal() + " gave up waiting for their peers in a tensor group's sum";
+        require(noted.has(host_error ? "a tensor group's sum was cancelled since a member's launch or device failed" : waited),
+                what + "the line tells the lost sum and the members that waited: " + noted.all());
         fake.dead = nullptr;
         // Told by the collective for good, however often it is asked, and thrown by no member; a member whose device failed throws that error alone.
         require(c.gave_up() && c.gave_up(), what + "the collective tells the sum that was lost, each time it is asked");
@@ -5277,6 +5299,37 @@ int main(int argc, char** argv) {
             const std::string generic = layer(type, 0);
             for (const std::string& got : {untold, generic}) require(has(got, "llmx_group_sum") && !has(got, "llmx_group_push") && !has(got, "llmx_group_take"), what + " not told of it or under --kernels generic is one llmx_group_sum: " + got);
         }
+        {
+            // A refused launch that takes a held sum after its push went out: the peer has its rows, nobody waited, and the line says so.
+            constexpr size_t dim = 1280;
+            FakeGroup g(2);
+            GpuCollective<FakeApi> c(g.members, 1, dim, {GroupTransport::peer_writes});
+            std::vector<Mixer> x;
+            for (GpuBackend<FakeApi>* m : g.members) x.emplace_back(*m, dim, streams, low, 1);
+            const Mixer::Weights w[2] = {x[0].weights(quant::GGML_TYPE_Q8_0), x[1].weights(quant::GGML_TYPE_Q8_0)};
+            const MixShape next{quant::GGML_TYPE_Q8_0, quant::GGML_TYPE_Q8_0, quant::GGML_TYPE_F32, streams, dim, low, 1e-6f, Dtype::int8};
+            Noted noted;
+            const size_t from = fake.issued.size();
+            bool threw[2] = {false, false};
+            c.sum_in_place(1, dim, &next);
+            for (size_t m = 0; m < 2; ++m) {
+                fake.refuse_kernel = m ? nullptr : "llmx_hc_entry";
+                try {
+                    x[m].round(quant::GGML_TYPE_Q8_0, w[m], CSlice(c.partial(m)), 1, {{1, 1}});
+                    (void)g.members[m]->submit();
+                } catch (const std::exception&) {
+                    threw[m] = true;
+                }
+            }
+            fake.refuse_kernel = nullptr;
+            c.wait(0);
+            size_t pushes = 0;
+            for (size_t i = from; i < fake.issued.size(); ++i) pushes += fake.issued[i].rfind("llmx_group_push", 0) == 0;
+            require(threw[0] && !threw[1] && pushes == 2, "a refused llmx_hc_entry throws on its member alone, after both members' pushes: " + std::to_string(pushes) + " pushes");
+            require(c.gave_up() && !c.fast(), "a sum whose take was refused is told by its collective, whose later sums are conservative");
+            require(noted.has("a launch on " + g.members[0]->ordinal() + " that takes a tensor group's sum failed") && !noted.has("gave up waiting"),
+                    "a refused take is told as a failed launch, not as a wait that ran out: " + noted.all());
+        }
         fake.wave = 32, fake.units = 4;
     }
     {
@@ -5990,7 +6043,7 @@ int main(int argc, char** argv) {
         {
             close.slots = {1}, close.lists = {{0, {0}}}, close.need.words.assign(ne, 0), close.serial = tier.serial(0);
             size_t from = fake.issued.size();
-            fake.refuse_lend = true;
+            fake.refuse_kernel = "llmx_expert_lend";
             bool threw = false;
             try {
                 b.expert_lend(es[0], close);
@@ -5998,7 +6051,7 @@ int main(int argc, char** argv) {
             } catch (const std::exception&) {
                 threw = true;
             }
-            fake.refuse_lend = false;
+            fake.refuse_kernel = nullptr;
             require(threw && ran(from) == "keep pull ", "a close whose lend was refused did not throw after its waves: " + ran(from));
             b.sync();
             from = fake.issued.size();

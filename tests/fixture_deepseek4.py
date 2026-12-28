@@ -14,9 +14,9 @@ import zlib
 from pathlib import Path
 
 try:
-    from .spec_decode import ARRAY, F32, MXFP4, STRING, write_gguf
+    from .spec_decode import ARRAY, F32, MXFP4, Q6_K, Q8_0, STRING, write_gguf
 except ImportError:
-    from spec_decode import ARRAY, F32, MXFP4, STRING, write_gguf
+    from spec_decode import ARRAY, F32, MXFP4, Q6_K, Q8_0, STRING, write_gguf
 
 
 GGUF_UINT32 = 4
@@ -240,6 +240,30 @@ def _mxfp4_rows(values, scales):
     return bytes(out)
 
 
+def _q8_0_rows(values, scales):
+    """Q8_0 blocks holding the same values exactly: every E2M1 value is a multiple of one half, so half the block's scale is d."""
+    return b"".join(struct.pack("<e32b", scale / 2, *(int(2 * v) for v in values[b * 32:(b + 1) * 32])) for b, scale in enumerate(scales))
+
+
+def _q6_k_rows(values, scales):
+    """Q6_K blocks of 256 holding the same values exactly: the scales are at least 1 / 8, so d is 1 / 16 and each sub-block of 16 takes its own multiple of it."""
+    if len(values) % 256:
+        raise ValueError("Q6_K holds 256 values a block")
+    out = bytearray()
+    for at in range(0, len(values), 256):
+        codes = [int(2 * v) + 32 for v in values[at:at + 256]]
+        low, high = bytearray(128), bytearray(64)
+        for i, code in enumerate(codes):
+            half, k, l = i // 128, i % 128 // 32, i % 32
+            low[64 * half + 32 * (k % 2) + l] |= (code & 15) << 4 * (k // 2)
+            high[32 * half + l] |= (code >> 4) << 2 * k
+        out += low + high + struct.pack("<16be", *(int(8 * scales[(at + 16 * j) // 32]) for j in range(16)), 1 / 16)
+    return bytes(out)
+
+
+ENGRAM_ROWS = {MXFP4: _mxfp4_rows, Q8_0: _q8_0_rows, Q6_K: _q6_k_rows}
+
+
 def _metadata(args, engram, layout):
     n = args["n_layers"]
     a = "deepseek41."
@@ -369,8 +393,9 @@ def gguf_name(name, layout):
     return "blk.%s.%s" % (layer, table[rest]) if rest in table else None
 
 
-def map_deepseek41(args, state, engram, layout):
-    """Return `(metadata, tensors)` of the tiny file in a layout, for `spec_decode.write_gguf`; every state entry is written once."""
+def map_deepseek41(args, state, engram, layout, engram_type=MXFP4):
+    """Return `(metadata, tensors)` of the tiny file in a layout, for `spec_decode.write_gguf`; every state entry is written once.
+    `engram_type` stores the fork layout's Engram tables, each type of ENGRAM_ROWS with the same values."""
     if layout not in LAYOUTS:
         raise ValueError("unknown deepseek41 layout %r" % (layout,))
     used, tensors = set(), []
@@ -393,7 +418,7 @@ def map_deepseek41(args, state, engram, layout):
         weight, scale = state[p + "engram.embed.weight"], state[p + "engram.embed.scale"]
         used.update((p + "engram.embed.weight", p + "engram.embed.scale"))
         if layout == "fork":
-            tensors.append(("blk.%d.engram_embed.weight" % layer, list(reversed(weight[0])), MXFP4, _mxfp4_rows(weight[1], scale[1])))
+            tensors.append(("blk.%d.engram_embed.weight" % layer, list(reversed(weight[0])), engram_type, ENGRAM_ROWS[engram_type](weight[1], scale[1])))
         else:
             q, k = state[p + "engram.q_weight"], state[p + "engram.k_weight"]
             product = [a * b for a, b in zip(q[1], k[1])]
@@ -413,9 +438,9 @@ def map_deepseek41(args, state, engram, layout):
     return _metadata(args, engram, layout), tensors
 
 
-def write_deepseek41(path, args, state, engram, layout):
+def write_deepseek41(path, args, state, engram, layout, engram_type=MXFP4):
     """Write the tiny file in a layout, replacing `path` only once it is complete."""
-    metadata, tensors = map_deepseek41(args, state, engram, layout)
+    metadata, tensors = map_deepseek41(args, state, engram, layout, engram_type)
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, staged_name = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=str(path.parent))

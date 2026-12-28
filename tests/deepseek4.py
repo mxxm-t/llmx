@@ -23,6 +23,7 @@ import time
 
 import common
 import fixture_deepseek4
+import spec_decode
 
 GOLDEN = os.path.join(common.ROOT, "tests", "data", "deepseek41_reference.json")
 DSPARK = os.path.join(common.ROOT, "tests", "data", "deepseek41_dspark.json")
@@ -97,6 +98,33 @@ def gate(path, directory, document):
     assert abs(mean - document["mean_nll"]) <= NLL_BOUND, "deepseek4: mean NLL %.9f against the reference's %.9f" % (mean, document["mean_nll"])
     print("deepseek4: %d runs, every position's 128 logits within %.3g of the reference (bound %g), each target's NLL within %.3g (bound %g), mean NLL %.9f against %.9f, no selection nearer a tie than %.3g"
           % (len(runs), worst[0], LOGIT_BOUND, worst[1], NLL_BOUND, mean, document["mean_nll"], closest))
+
+
+def engram_types(directory, document):
+    """Engram tables in Q8_0 and Q6_K, holding the MXFP4 table's values exactly, give its logits in every lookup storage.
+    The golden's rows are 32 wide, which Q6_K cannot hold, so its tables are 256 wide and compared without a reference."""
+    sequence = document["sequence"]
+    names = {spec_decode.MXFP4: "MXFP4", spec_decode.Q8_0: "Q8_0", spec_decode.Q6_K: "Q6_K"}
+    for width, types in ((document["args"]["engram_head_dim"], (spec_decode.Q8_0,)), (256, (spec_decode.Q8_0, spec_decode.Q6_K))):
+        args, state, engram = fixture_deepseek4.fixture_from_document(document, engram_head_dim=width)
+        want, rows = {}, None
+        for kind in (spec_decode.MXFP4,) + types:
+            _, tensors = fixture_deepseek4.map_deepseek41(args, state, engram, "fork", kind)
+            tables = [t for t in tensors if t[0].endswith("engram_embed.weight")]
+            assert len(tables) == len(args["engram_layer_ids"]) and all(t[2] == kind for t in tables), "deepseek4: the writer made no %s tables" % names[kind]
+            values = [list(spec_decode.decode(kind, t[3], t[1][0] * t[1][1])) for t in tables]
+            rows = rows or values
+            assert values == rows, "deepseek4: the writer's %s tables do not hold the MXFP4 tables' values" % names[kind]
+            path = str(fixture_deepseek4.write_deepseek41(os.path.join(directory, "engram.gguf"), args, state, engram, "fork", kind))
+            for storage in ("device", "file", "host"):
+                for name, flags in (("whole", []), ("decode", ["--per-token"]), ("ubatch 3", ["--ubatch", "3"])):
+                    got = common.sequence_rows("deepseek4", path, directory, sequence, 128, ["--lookup-storage", storage] + flags)
+                    if width == document["args"]["engram_head_dim"]:
+                        common.held_to_golden("deepseek4", "%s tables, %s, %s" % (names[kind], storage, name), got, document, "the reference's")
+                    assert got == want.setdefault((storage, name), got), \
+                        "deepseek4: %s Engram tables %d wide give other logits than MXFP4's (%s, --lookup-storage %s)" % (names[kind], width, name, storage)
+        print("deepseek4: Engram tables %d wide in %s give the MXFP4 table's logits from the device, the file and the host, whole, a token at a time and in passes of 3"
+              % (width, " and ".join(names[t] for t in types)))
 
 
 def cli_ids(model, prompt, n, cache):
@@ -498,6 +526,7 @@ def run(require=False):
                 print("deepseek4: SKIP - the device refuses the model at load (%s), so nothing was compared" % p.stderr.strip().splitlines()[-1])
                 return common.SKIPPED
         gate(fork, directory, document)
+        engram_types(directory, document)
         refused(str(paths["upstream"]), UPSTREAM)
         print("deepseek4: the upstream layout is refused by its key")
         refused(fork, "--cache-type-k: this model keeps its cache in native or f32, not f16", ["--cache-type-k", "f16", "--cache-type-v", "f32"])

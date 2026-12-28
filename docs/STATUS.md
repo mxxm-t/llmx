@@ -299,6 +299,12 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** the landing gates. No Windows start with experts on the host has been timed or counted.
 - **Gotchas:** product copies count as at most what the marked matrices a device reads add, which can be more than the backend makes. The time of a second ask that is refused is not measured.
 
+### DeepSeek-V4.1's Engram tables in Q8_0 and Q6_K (2026-12-28, branch test/engram-types, issue 1318)
+- **Goal:** a tiny file with its Engram tables in a type other than MXFP4 is read in every lookup storage, as the real Q8_0 set is.
+- **Done:** `map_deepseek41` takes the tables' type, and the `deepseek4` component compares Q8_0 and Q6_K with MXFP4 under `device`, `file` and `host` (`engram_types`, [TESTS](TESTS.md)). No code of llmx changed.
+- **Left:** the landing gates; the device side runs with the card suites.
+- **Gotchas:** the golden's rows are 32 wide and a Q6_K block holds 256 values, so Q6_K is held to the MXFP4 table at 256 and not to the reference.
+
 ### Vulkan dispatches past the device's workgroup counts (issue 3693, branch fix/vulkan-group-counts)
 
 - **Goal:** no Vulkan pass records a dispatch past `maxComputeWorkGroupCount` or refuses one in the middle of a pass.

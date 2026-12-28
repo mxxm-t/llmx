@@ -360,8 +360,7 @@ def written(p, path, requests):
 def run_serve(model, args, files, name):
     """Start a server with `args`, read /v1/health and send a completion, a chat and a prompt longer than 32 tokens; the exit status (0 for a server that came up), its log with the replies and health's stable paths.
     A pool at the model's context and 8 MiB of host cache unless the row names them, so a device's free memory changes no comparison."""
-    port = common.free_port()
-    argv = [common.exe_path(), "serve", model, "--no-auth", "--host", "127.0.0.1", "--port", str(port)] + [a.format(**files) for a in args]
+    argv = [common.exe_path(), "serve", model, "--no-auth", "--host", "127.0.0.1", "--port", "0"] + [a.format(**files) for a in args]
     argv += ([] if "--device" in args else ["--device", device()]) + ([] if "--kv-tokens" in args else common.pool_args(model)) + ([] if "--host-cache-bytes" in args else ["--host-cache-bytes", "8m"])
     handle, path = tempfile.mkstemp(suffix=".log")
     p = subprocess.Popen(argv, stdout=handle, stderr=subprocess.STDOUT)
@@ -369,8 +368,14 @@ def run_serve(model, args, files, name):
     lines = []
     try:
         deadline = time.time() + 120
-        up = False
+        up, port = False, None
         while time.time() < deadline and p.poll() is None:
+            if port is None:
+                with open(path, encoding="utf-8", errors="replace") as f:
+                    port = common.announced_port(f.read())
+            if port is None:
+                time.sleep(0.1)
+                continue
             try:
                 status, body = get("http://127.0.0.1:%d/v1/health" % port)
                 if status == 200 and json.loads(body).get("status") == "ok":

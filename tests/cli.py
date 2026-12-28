@@ -565,7 +565,7 @@ def check_console(model):
     import termios
     import urllib.request
 
-    def terminal(args, width, status=False, ready=None, conversation=False):
+    def terminal(args, width, status=False, ready=False, conversation=False):
         read, write = pty.openpty()
         try:
             fcntl.ioctl(write, termios.TIOCSWINSZ, struct.pack("4H", 24, width, 0, 0))
@@ -596,7 +596,8 @@ def check_console(model):
                         if conversation and b"You> " in data:
                             os.write(read, b"abc\n\x04")
                             conversation = False
-                        if ready is not None and b"Ready for requests" in data:
+                        if ready and b"Ready for requests" in data:
+                            ready = re.search(rb"Listening +(http://127\.0\.0\.1:[0-9]+)", data).group(1).decode()
                             with urllib.request.urlopen(ready + "/v1/health", timeout=5) as response:
                                 assert response.status == 200 and b'"status":"ok"' in response.read()
                             request = urllib.request.Request(ready + "/v1/generate", data=b'{"prompt":"abc","max_tokens":2,"temperature":0}',
@@ -605,7 +606,7 @@ def check_console(model):
                                 assert response.status == 200
                                 response.read()
                             p.terminate()
-                            ready = None
+                            ready = False
                     piped, err = p.communicate(timeout=10)
                     assert p.returncode == 0, (args, data, piped, err)
                     return bytes(data).replace(b"\r\n", b"\n"), piped or err or b""
@@ -685,11 +686,8 @@ def check_console(model):
     assert values == piped.stdout and b"matrix-paths:" in piped.stderr, piped
 
     def serve_console(pool):
-        port = str(common.free_port())
-        url = "http://127.0.0.1:" + port
-        args = ["serve", model, "--device", "cpu", "--threads", "1", "--host", "127.0.0.1", "--port", port, "--no-auth"] + pool
-        startup, stdout = terminal(args, 80, status=True, ready=url)
-        assert url.encode() in startup, startup
+        args = ["serve", model, "--device", "cpu", "--threads", "1", "--host", "127.0.0.1", "--port", "0", "--no-auth"] + pool
+        startup, stdout = terminal(args, 80, status=True, ready=True)
         return startup, stdout
 
     startup, stdout = serve_console([])

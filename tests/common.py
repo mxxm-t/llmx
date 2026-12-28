@@ -343,13 +343,10 @@ def check_drafts(name, model, prompt="ababab", n=9, chat=False, drafter="lookup"
     assert chats[0].stdout == chats[1].stdout, "%s: chat with drafts printed other text than without" % name
 
 
-def free_port():
-    """A loopback port the system has just handed out and nothing holds."""
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
+def announced_port(text):
+    """The port a server on --port 0 names in its log `text`, or None before it does: as it listens where it runs without a key, and as it serves in any case, while stderr is no terminal."""
+    named = re.search(r"^(?:server: no authentication: every client that reaches |serving .* on http://)127\.0\.0\.1:([0-9]+) ", text, re.M)
+    return int(named.group(1)) if named else None
 
 
 def server_key(command):
@@ -364,10 +361,10 @@ def server_key(command):
     return None
 
 
-def start_server(command, wait=120, stderr=subprocess.STDOUT):
-    """Start `command`, an `llmx serve` command line, on a free loopback port and return (process, port, log) once /v1/health answers ok.
-    The server logs a line per request, so its output goes to a temporary file: a pipe nobody reads would fill. A check of that very pipe gives it as `stderr`."""
-    port = free_port()
+def start_server(command, wait=120, stderr=subprocess.STDOUT, said=None):
+    """Start `command`, an `llmx serve` command line, on a loopback port the system gives it and return (process, port, log) once /v1/health answers ok.
+    The port is the one the server names, never one chosen here, which another program could take before the server binds it (issue 3795).
+    The server logs a line per request, so its output goes to a temporary file: a pipe nobody reads would fill. A check of that very pipe gives it as `stderr`, and as `said` a call that returns the bytes read from it so far."""
     # The log names the model by its file name, which on Linux can hold bytes that are not UTF-8, so reading it back replaces them rather than raising in place of the real error.
     log = tempfile.NamedTemporaryFile(mode="w+", encoding="utf-8", errors="replace")
     # Auth is on unless a command names its keys or asks for none, so a server of the suite serves its checks without a key.
@@ -375,24 +372,35 @@ def start_server(command, wait=120, stderr=subprocess.STDOUT):
     key = server_key(command)
     # The server writes through an opening of its own, so a check that seeks to read the log does not move where a line written meanwhile lands; Windows opens such a file twice only with O_TEMPORARY.
     with open(log.name, "wb", opener=lambda path, flags: os.open(path, flags | getattr(os, "O_TEMPORARY", 0))) as output:
-        proc = subprocess.Popen(list(command) + ["--host", "127.0.0.1", "--port", str(port)] + auth,
+        proc = subprocess.Popen(list(command) + ["--host", "127.0.0.1", "--port", "0"] + auth,
                                 stdout=output, stderr=stderr)
+    def written():
+        if said is not None:
+            return said().decode("utf-8", "replace")
+        log.seek(0)
+        return log.read()
+
     # Anything that ends the wait without a healthy server, a health reply that is not UTF-8 or not JSON included, stops the server before it goes up to the caller.
     try:
         deadline = time.time() + wait
+        port = None
         while time.time() < deadline:
             if proc.poll() is not None:
-                log.seek(0)
-                raise RuntimeError("server exited early: " + log.read())
+                raise RuntimeError("server exited early: " + written())
+            if port is None:
+                port = announced_port(written())
+            if port is None:
+                time.sleep(0.1)
+                continue
             try:
                 request = urllib.request.Request("http://127.0.0.1:%d/v1/health" % port, headers={"Authorization": "Bearer " + key} if key else {})
                 with urllib.request.urlopen(request, timeout=30) as r:
                     if json.load(r).get("status") == "ok":
                         return proc, port, log
             except OSError:
-                pass  # not listening yet
+                pass  # 503 while it starts
             time.sleep(0.1)
-        raise RuntimeError("server did not come up")
+        raise RuntimeError("server did not come up (%s): %s" % ("it named no port" if port is None else "port %d" % port, written()))
     except BaseException:
         stop_server(proc, log)
         raise

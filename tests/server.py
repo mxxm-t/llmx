@@ -3386,17 +3386,19 @@ def check_startup(model, directory, space):
     for ending in ("signal", "fault") + (("SIGTERM to process 1", "SIGINT to process 1") if space else ()):
         pipe = os.path.join(directory, "startup-%s.gguf" % ending.replace(" ", "-"))
         os.mkfifo(pipe)
-        port = common.free_port()
         log = tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace")
         first = ending.endswith("process 1")
-        proc = subprocess.Popen((space if first else []) + [common.exe_path()] + common.device_args(["serve", pipe, "--no-auth"], "f32") + ["--host", "127.0.0.1", "--port", str(port)],
+        proc = subprocess.Popen((space if first else []) + [common.exe_path()] + common.device_args(["serve", pipe, "--no-auth"], "f32") + ["--host", "127.0.0.1", "--port", "0"],
                                 stdout=log, stderr=subprocess.STDOUT)
         try:
             deadline = time.time() + 60
-            got = None
+            got = port = None
             while got is None or got[1]["startup"]["phase"] != "metadata":
                 assert proc.poll() is None and time.time() < deadline, "a server whose model is a pipe did not answer while it read the metadata: %s" % (got,)
-                got = starting_health(port)
+                if port is None:
+                    # The server writes through this very opening, so it is read without moving where the next line lands.
+                    port = common.announced_port(os.pread(log.fileno(), 65536, 0).decode("utf-8", "replace"))
+                got = starting_health(port) if port else None
                 time.sleep(0.05)
             status, health = got
             assert status == 503 and health["status"] == "starting", got
@@ -3498,7 +3500,7 @@ def check_log_held(model, cut=False, space=()):
     reader = threading.Thread(target=start, daemon=True)
     reader.start()
     try:
-        proc, port, log = common.start_server(list(space) + [common.exe_path()] + common.device_args(["serve", model, "--max-seqs", "2"] + common.pool_args(model), "f32"), stderr=write)
+        proc, port, log = common.start_server(list(space) + [common.exe_path()] + common.device_args(["serve", model, "--max-seqs", "2"] + common.pool_args(model), "f32"), stderr=write, said=lambda: b"".join(started))
     finally:
         os.close(write)
     up.set()

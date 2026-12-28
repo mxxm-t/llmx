@@ -424,10 +424,8 @@ __device__ inline void fifth_bits(unsigned h, unsigned (&v)[2]) {
         v[i] |= ((x & 1) | ((x & 2) << 7) | ((x & 4) << 14) | ((x & 8) << 21)) << 4;
     }
 }
-// Q4_0: an 18-byte block, 2-byte aligned, its scale and the lane's four nibble bytes' words as 16-bit loads; the values less 8, taken out of the integer sum.
-template <> struct KRaw<rq::Q4_0> {
-    static constexpr int offset = 8, halves = 1;
-    using Lane = Q40Lane;
+// The 18-byte block Q4_0 and IQ4_NL share, 2-byte aligned: its scale and the lane's eight nibble bytes as four 16-bit loads.
+struct NibbleRaw {
     unsigned short d, lo[4];
     __device__ void load(const unsigned char* b, unsigned, unsigned part) {
         const unsigned short* w = (const unsigned short*)b;
@@ -440,6 +438,11 @@ template <> struct KRaw<rq::Q4_0> {
         b.get(0, 0, e), b.get(2, 8 * (part & 1), lo);
         d = e[0];
     }
+};
+// Q4_0: the values less 8, taken out of the integer sum.
+template <> struct KRaw<rq::Q4_0> : NibbleRaw {
+    static constexpr int offset = 8, halves = 1;
+    using Lane = Q40Lane;
     __device__ void decode(unsigned, unsigned part, unsigned (&v)[2], float& ds, float& dmin) const {
         const unsigned sh = 4 * (part >> 1);
 #pragma unroll
@@ -470,7 +473,7 @@ template <> struct KRaw<rq::Q4_1> {
         dmin = -__half2float(__ushort_as_half((unsigned short)(dm >> 16)));
     }
 };
-// Q5_0: a 22-byte block, 2-byte aligned, its scale, 32 fifth bits and the lane's four nibble bytes' words as 16-bit loads; the values less 16, taken out of the integer sum.
+// Q5_0: a 22-byte block, 2-byte aligned, its scale, 32 fifth bits and the lane's eight nibble bytes as 16-bit loads; the values less 16, taken out of the integer sum.
 template <> struct KRaw<rq::Q5_0> {
     static constexpr int offset = 16, halves = 1;
     using Lane = Q50Lane;
@@ -518,22 +521,10 @@ template <> struct KRaw<rq::Q5_1> {
         dmin = -__half2float(__ushort_as_half((unsigned short)(dm >> 16)));
     }
 };
-// IQ4_NL: an 18-byte block, 2-byte aligned, its scale and the lane's eight nibble bytes as 16-bit loads; each nibble's value from the format's grid as a signed byte (rq::iq4_grid4).
-template <> struct KRaw<rq::IQ4_NL> {
+// IQ4_NL: each nibble's value from the format's grid as a signed byte (rq::iq4_grid4).
+template <> struct KRaw<rq::IQ4_NL> : NibbleRaw {
     static constexpr int offset = 0, halves = 1;
     using Lane = QuarterLane<rq::IQ4_NL>;   // one lane a block decodes 32 grid values and measured slower at every width (docs/STATUS.md)
-    unsigned short d, lo[4];
-    __device__ void load(const unsigned char* b, unsigned, unsigned part) {
-        const unsigned short* w = (const unsigned short*)b;
-        d = w[0];
-#pragma unroll
-        for (int i = 0; i < 4; ++i) lo[i] = w[1 + 4 * (part & 1) + i];
-    }
-    __device__ void load(const WBased& b, unsigned, unsigned part) {
-        unsigned short e[1];
-        b.get(0, 0, e), b.get(2, 8 * (part & 1), lo);
-        d = e[0];
-    }
     __device__ void decode(unsigned, unsigned part, unsigned (&v)[2], float& ds, float& dmin) const {
         const unsigned sh = 4 * (part >> 1);
 #pragma unroll

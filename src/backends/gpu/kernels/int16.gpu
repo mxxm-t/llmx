@@ -49,27 +49,27 @@ struct Row {
     unsigned long long nout;
     const float* f;
 };
+// The projection a row o of a call lies in, `local` its row there.
+// Fields are picked by adding differences, not by selecting between fields, which the compiler folds into an indexed load that keeps a routed call's copy in scratch.
+struct RowProj {
+    bool p1, p2;
+    unsigned long long local;
+    __device__ __forceinline__ RowProj(const RowCall& c, unsigned long long o) : p1(c.nproj > 1 && o >= c.start[0]), p2(c.nproj > 2 && o >= c.start[1]), local(o - pick(0, c.start[0], c.start[1])) {}
+    __device__ __forceinline__ unsigned long long pick(unsigned long long a, unsigned long long b, unsigned long long d) const { return a + (p1 ? b - a : 0) + (p2 ? d - b : 0); }
+    // The projection's weights, through the global space, so the compiler keeps global loads rather than flat ones, whose waits also hold the scalar loads.
+    __device__ __forceinline__ const unsigned char* weights(const RowCall& c) const {
+        return (const unsigned char*)(const GPU_GLOBAL_SPACE unsigned char*)pick((unsigned long long)c.w[0], (unsigned long long)c.w[1], (unsigned long long)c.w[2]);
+    }
+};
 // The kernels pass o through readfirstlane: it is one wave's, so the projection is chosen in scalar registers, which measured 3 to 4 percent faster on the 8B's rows.
-// The projection's fields are picked by adding differences, not by selecting between fields, which the compiler folds into an indexed load that keeps a routed call's copy in scratch.
-__device__ inline Row row_of(const RowCall& c, unsigned long long o, unsigned long long row_bytes) {
-    const bool p1 = c.nproj > 1 && o >= c.start[0], p2 = c.nproj > 2 && o >= c.start[1];
-    const auto pick = [&](unsigned long long a, unsigned long long b, unsigned long long d) { return a + (p1 ? b - a : 0) + (p2 ? d - b : 0); };
-    const unsigned long long local = o - pick(0, c.start[0], c.start[1]);
-    // Through the global space, so the compiler keeps global loads rather than flat ones, whose waits also hold the scalar loads.
-    const unsigned char* w = (const unsigned char*)(const GPU_GLOBAL_SPACE unsigned char*)pick((unsigned long long)c.w[0], (unsigned long long)c.w[1], (unsigned long long)c.w[2]);
-    float* y = (float*)(GPU_GLOBAL_SPACE float*)pick((unsigned long long)c.y[0], (unsigned long long)c.y[1], (unsigned long long)c.y[2]);
-    const float* f = (const float*)pick((unsigned long long)c.f[0], (unsigned long long)c.f[1], (unsigned long long)c.f[2]);
-    return {w + local * row_bytes, y + local, pick(c.nout[0], c.nout[1], c.nout[2]), f};
-}
-// row_of on tile copies (llmx_q4_k_tile8_pack): a projection's row is record row % Group of its tile of Group rows, `rec` bytes each, and `row_bytes` a row's records.
-template <unsigned Group> __device__ inline Row row_of_tile(const RowCall& c, unsigned long long o, unsigned long long row_bytes, unsigned long long rec) {
-    const bool p1 = c.nproj > 1 && o >= c.start[0], p2 = c.nproj > 2 && o >= c.start[1];
-    const auto pick = [&](unsigned long long a, unsigned long long b, unsigned long long d) { return a + (p1 ? b - a : 0) + (p2 ? d - b : 0); };
-    const unsigned long long local = o - pick(0, c.start[0], c.start[1]);
-    const unsigned char* w = (const unsigned char*)(const GPU_GLOBAL_SPACE unsigned char*)pick((unsigned long long)c.w[0], (unsigned long long)c.w[1], (unsigned long long)c.w[2]);
-    float* y = (float*)(GPU_GLOBAL_SPACE float*)pick((unsigned long long)c.y[0], (unsigned long long)c.y[1], (unsigned long long)c.y[2]);
-    const float* f = (const float*)pick((unsigned long long)c.f[0], (unsigned long long)c.f[1], (unsigned long long)c.f[2]);
-    return {w + (local / Group * Group) * row_bytes + (local % Group) * rec, y + local, pick(c.nout[0], c.nout[1], c.nout[2]), f};
+template <unsigned Group = 1> __device__ inline Row row_of(const RowCall& c, unsigned long long o, unsigned long long row_bytes, unsigned long long rec = 0) {
+    const RowProj p(c, o);
+    const unsigned long long local = p.local;
+    const unsigned char* w = p.weights(c);
+    float* y = (float*)(GPU_GLOBAL_SPACE float*)p.pick((unsigned long long)c.y[0], (unsigned long long)c.y[1], (unsigned long long)c.y[2]);
+    const float* f = (const float*)p.pick((unsigned long long)c.f[0], (unsigned long long)c.f[1], (unsigned long long)c.f[2]);
+    // On tile copies (llmx_q4_k_tile8_pack) a projection's row is record row % Group of its tile of Group rows, `rec` bytes each, and `row_bytes` a row's records.
+    return {w + (local / Group * Group) * row_bytes + (local % Group) * rec, y + local, p.pick(c.nout[0], c.nout[1], c.nout[2]), f};
 }
 
 // A row build's columns: column c reads twin column x(c) and writes output column y(c), c itself for a plain call.

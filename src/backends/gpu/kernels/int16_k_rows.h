@@ -160,14 +160,6 @@ __device__ void mxfp4_quad_rows(const RowCall& rc, const signed char* q, const f
 }
 
 #if GPU_WAVE == 64
-// Projection bank base and bank-local row index for a global row o of RowCall c (for 1, 2, or 3 planar4 banks).
-__device__ __forceinline__ void mxfp4p_row_bank(const RowCall& c, unsigned long long o, const unsigned char*& ebase, unsigned long long& local) {
-    const bool p1 = c.nproj > 1 && o >= c.start[0], p2 = c.nproj > 2 && o >= c.start[1];
-    const auto pick = [&](unsigned long long a, unsigned long long b, unsigned long long d) { return a + (p1 ? b - a : 0) + (p2 ? d - b : 0); };
-    local = o - pick(0, c.start[0], c.start[1]);
-    ebase = (const unsigned char*)(const GPU_GLOBAL_SPACE unsigned char*)pick((unsigned long long)c.w[0], (unsigned long long)c.w[1], (unsigned long long)c.w[2]);
-}
-
 // mxfp4_quad_pair over two neighbouring rows of one group of four, r the even one's place in it, and C columns staged a widest input apart: aligned nibble words and scale bytes, no byte_align, the same bits.
 template <int C>
 __device__ __forceinline__ void mxfp4p_quad_pair(const unsigned char* grp, unsigned r, unsigned p, unsigned kblocks, const int4* xs, const float* xds, float (&sum)[2][C]) {
@@ -225,11 +217,9 @@ __device__ void mxfp4p_quad_rows(const RowCall& rc, const signed char* q, const 
         const unsigned long long c0 = o0 < rc.total ? o0 : rc.total - 1;
         const unsigned long long c1 = o0 + 1 < rc.total ? o0 + 1 : rc.total - 1;
         // Every bank has a multiple of four rows and o0 is even, so both rows are one group's; a team past the end reads its last pair and stores nothing.
-        const unsigned char* bank;
-        unsigned long long local;
-        mxfp4p_row_bank(rc, c0, bank, local);
+        const RowProj at(rc, c0);
         float sum[2][C];
-        mxfp4p_quad_pair<C>(bank + (unsigned long long)(unsigned)(local >> 2) * (4u * row_bytes), (unsigned)local & 2u, p, kblocks, xs, xds, sum);
+        mxfp4p_quad_pair<C>(at.weights(rc) + (unsigned long long)(unsigned)(at.local >> 2) * (4u * row_bytes), (unsigned)at.local & 2u, p, kblocks, xs, xds, sum);
         Row r[2] = {row_of(rc, c0, row_bytes), row_of(rc, c1, row_bytes)};
 #pragma unroll
         for (int c = 0; c < C; ++c) {
@@ -314,8 +304,7 @@ __device__ void k_rows(const RowCall& rc, const QT* q, const float* dx, unsigned
 #pragma unroll
         for (int j = 0; j < R; ++j) {
             const unsigned long long oj = o + j < rc.total ? o + j : rc.total - 1;
-            if constexpr (LT > 1) r[j] = row_of_tile<LT>(rc, oj, row_bytes, LT == 4 ? 16 : LB);
-            else r[j] = row_of(rc, oj, row_bytes);
+            r[j] = row_of<LT>(rc, oj, row_bytes, LT == 4 ? 16 : LB);
         }
         constexpr int CH = LaneChains<L>::n;
         static_assert(CH == 1 || (CH == 2 && KNoMin<KT>::value), "two chains split the words of a type without a min");

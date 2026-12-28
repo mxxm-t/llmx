@@ -53,6 +53,8 @@ const savedFileReads = [];
 const browserRequests = [];
 const accountNetwork = [];
 const pdfWorkers = [];
+const pageLog = [];
+const openRequests = new Map();
 async function cdp(method, params = {}, sessionId) {
   const id = ++nextId;
   return new Promise((resolve, reject) => {
@@ -83,6 +85,19 @@ async function documentIdentity() {
   const {frameTree} = await cdp('Page.getFrameTree');
   return {loader: frameTree.frame.loaderId, origin: await evaluate('performance.timeOrigin')};
 }
+// What the page was doing when a wait for a new document ran out: its loader and state, what it loaded, and its log.
+async function documentDiagnosis(previous) {
+  const report = {previous};
+  try { report.frames = (({frame, childFrames = []}) => [frame, ...childFrames.map(child => child.frame)].map(({loaderId, url}) => ({loaderId, url})))((await cdp('Page.getFrameTree')).frameTree); }
+  catch (error) { report.frames = error.message; }
+  try {
+    report.page = await evaluate(`(() => { const entry = e => ({name:e.name, start:Math.round(e.startTime), end:Math.round(e.responseEnd)});
+      return {url:location.href, origin:performance.timeOrigin, readyState:document.readyState, now:Math.round(performance.now()),
+        navigation:performance.getEntriesByType('navigation').map(e => ({...entry(e), type:e.type, interactive:Math.round(e.domInteractive), loaded:Math.round(e.loadEventEnd)})),
+        resources:performance.getEntriesByType('resource').map(entry)}; })()`);
+  } catch (error) { report.page = error.message; }
+  return JSON.stringify({...report, unfinished: [...openRequests.values()], dialogs: nativeDialogs, exceptions: errors, log: pageLog.slice(-40)}, null, 1);
+}
 async function waitForDocument(previous, description) {
   const end = Date.now() + 12000;
   while (Date.now() < end) {
@@ -94,7 +109,7 @@ async function waitForDocument(previous, description) {
     }
     await delay(80);
   }
-  throw new Error('Timed out waiting for a new ready document: ' + description);
+  throw new Error('Timed out waiting for a new ready document: ' + description + '\nDocument state: ' + await documentDiagnosis(previous));
 }
 async function navigateDocument(target) {
   const previous = await documentIdentity(); const result = await cdp('Page.navigate', {url: target});
@@ -966,7 +981,7 @@ async function checkBrowserHistory() {
     window.fetch = async (path, config) => {
       const response = await original(path, config);
       if (path !== '/api/session' && path !== '/api/config') return response;
-      return new Promise(resolve => { window.releaseStartup[path] = () => resolve(response); });
+      return new Promise(resolve => { window.releaseStartup[path] = async change => resolve(change ? Response.json({...await response.json(), ...change}) : response); });
     };
   })()`});
   await reloadDocument();
@@ -984,6 +999,37 @@ async function checkBrowserHistory() {
   await wait(state(home,'chat'),'startup preserves selected conversation Settings');
   assert.equal(await evaluate("document.querySelector('#panel-settings').checkVisibility()"),true,'hydrating the view preserves conversation Settings');
   await back('?view=settings','preferences');
+  // The pointer is aimed while the configuration loads and pressed after it has arrived.
+  const settingsControls = ['#view-preferences [data-action="theme"]','#preferences-chat-settings','#backup-download','#preferences-monitor-card button'], moved = [];
+  for (const [width, height, change] of [[1440,1000],[320,740],[1440,1000,{upstream_available:false}],[320,740,{upstream_available:false}]]) {
+    const at = {width, server:change ? 'down' : 'up'};
+    await cdp('Emulation.setDeviceMetricsOverride', {width,height,deviceScaleFactor:1,mobile:width===320});
+    await reloadDocument();
+    await wait("typeof window.releaseStartup?.['/api/session']==='function'", 'held session response at '+width);
+    await evaluate("window.releaseStartup['/api/session']()");
+    await wait("typeof window.releaseStartup['/api/config']==='function'", 'held config response at '+width);
+    await evaluate("ChatShell.show('preferences')");
+    const places = () => evaluate(`${JSON.stringify(settingsControls)}.map(selector => {
+      const r=document.querySelector(selector).getBoundingClientRect(); return {selector, x:r.x+r.width/2, y:r.y+r.height/2};
+    })`);
+    await evaluate("document.querySelector('#preferences-chat-settings').scrollIntoView({block:'nearest'})");
+    const aimed = await places();
+    await evaluate(`window.releaseStartup['/api/config'](${JSON.stringify(change)})`);
+    await wait(state('?view=settings','preferences'),'Settings with its configuration at '+width);
+    assert.equal(await evaluate("document.querySelector('#banner').checkVisibility()"), Boolean(change), 'only an unreachable model server shows the warning');
+    const compare = async after => (await places()).forEach((now, i) => { if (Math.abs(now.x-aimed[i].x)>1 || Math.abs(now.y-aimed[i].y)>1) moved.push({...at, after, selector:now.selector, from:aimed[i].y, to:now.y}); });
+    await compare('configuration');
+    // A compacted chat's strip can come late too, and the warning goes when the server answers again.
+    for (const strip of change ? ['#compact-context-source','#banner'] : ['#compact-context-source']) {
+      const toggle = `{const strip=document.querySelector('${strip}');strip.hidden=!strip.hidden}`;
+      await evaluate(toggle); await compare(strip); await evaluate(toggle);
+    }
+    const point = {x:aimed[1].x, y:aimed[1].y, button:'left', clickCount:1};
+    await cdp('Input.dispatchMouseEvent', {type:'mousePressed', ...point});
+    await cdp('Input.dispatchMouseEvent', {type:'mouseReleased', ...point});
+    if (!await evaluate("document.querySelector('#panel-settings').checkVisibility()")) moved.push({...at, missed:'#preferences-chat-settings'});
+  }
+  assert.deepEqual(moved, [], 'loading the configuration moved a Settings control from under the pointer');
   await cdp('Page.removeScriptToEvaluateOnNewDocument', {identifier:startupOverride.identifier});
 }
 
@@ -1850,6 +1896,11 @@ try {
   socket.onmessage = event => {
     const data = JSON.parse(event.data);
     if (data.id && pending.has(data.id)) { const call = pending.get(data.id); pending.delete(data.id); clearTimeout(call.timeout); if (data.error) call.reject(new Error(JSON.stringify(data.error))); else call.resolve(data.result); }
+    if (data.method === 'Runtime.consoleAPICalled' && ['error', 'warning'].includes(data.params.type)) pageLog.push(data.params.type + ': ' + data.params.args.map(arg => arg.value ?? arg.description).join(' '));
+    if (data.method === 'Log.entryAdded') pageLog.push(data.params.entry.level + ': ' + data.params.entry.text + ' ' + (data.params.entry.url || ''));
+    if (data.method === 'Network.requestWillBeSent') openRequests.set(data.params.requestId, data.params.type + ' ' + data.params.request.url);
+    if (data.method === 'Network.loadingFailed') pageLog.push('request failed: ' + data.params.errorText + ' ' + openRequests.get(data.params.requestId));
+    if (['Network.loadingFinished', 'Network.loadingFailed'].includes(data.method)) openRequests.delete(data.params.requestId);
     if (data.method === 'Runtime.exceptionThrown') { const detail = data.params.exceptionDetails; errors.push(detail.exception?.description || detail.text); }
     if (data.method === 'Network.requestWillBeSent' && /\/api\/runs\/[^/]+\/events(?:\?|$)/.test(data.params.request.url)) runStreams.push(data.params.request.url);
     if (data.method === 'Network.requestWillBeSent' && data.params.request.method !== 'GET') apiMutations.push({url: data.params.request.url, method: data.params.request.method});
@@ -1882,7 +1933,7 @@ try {
     if (data.method === 'Page.javascriptDialogOpening') { nativeDialogs.push(data.params.type); cdp('Page.handleJavaScriptDialog', {accept: true, promptText: 'Research'}).catch(() => {}); }
     if (data.method === 'Page.fileChooserOpened') attachmentChooser = data.params;
   };
-  await cdp('Page.enable'); await cdp('Runtime.enable'); await cdp('DOM.enable'); await cdp('Network.enable');
+  await cdp('Page.enable'); await cdp('Runtime.enable'); await cdp('DOM.enable'); await cdp('Network.enable'); await cdp('Log.enable');
   if (pdfMode) await cdp('Target.setAutoAttach', {autoAttach:true,waitForDebuggerOnStart:true,flatten:true,filter:[{type:'worker'}]});
   await cdp('Emulation.setDeviceMetricsOverride', {width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false});
   await cdp('Emulation.setEmulatedMedia', {features: [{name: 'prefers-color-scheme', value: 'dark'}]});

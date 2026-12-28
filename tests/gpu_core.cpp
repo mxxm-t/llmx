@@ -5250,6 +5250,27 @@ int main(int argc, char** argv) {
             return q;
         };
         const RowRun run{1, 1};
+        // An odd block count takes whole blocks. Check it and both ends of each held half-block build.
+        static_assert(kHeldSpans == 9 && kHeldSpans32 == 5, "check all 24 wave64 and 12 wave32 held row cases");
+        const size_t span = wave / 2, most = wave == 64 ? kHeldSpans : kHeldSpans32;
+        for (size_t steps = 2; steps <= most; ++steps) {
+            for (size_t blocks : {(steps - 1) * span + 1, (steps - 1) * span + 2, steps * span}) {
+                const size_t width = blocks * 32;
+                const auto weights = b.alloc(quant::row_bytes(quant::GGML_TYPE_Q8_0, width, rows), Memory::device);
+                const auto input = b.alloc(width * sizeof(float), Memory::device);
+                fake.watched.clear();
+                fake.watching = true;
+                b.matmul(WeightView{quant::GGML_TYPE_Q8_0, {weights.get(), 0}}, CSlice{input.get(), 0}, Slice{y.get(), 0}, width, rows, 1, {&run, 1}, Dtype::int8);
+                b.wait(b.submit());
+                fake.watching = false;
+                const std::string kernel = blocks % 2 ? "llmx_q8_0_rows8_1" : "llmx_q8_0_half8_1h" + std::to_string(steps);
+                std::string got;
+                for (const auto& launch : fake.watched)
+                    if (launch.name.find("llmx_q8_0_") == 0) got += " " + launch.name;
+                if (got.empty()) for (const auto& launch : fake.watched) got += " " + launch.name;
+                require(got == " " + kernel, std::to_string(wave) + " lanes, " + std::to_string(blocks) + " Q8_0 blocks expect " + kernel + ", recorded" + got);
+            }
+        }
         const auto ran = [&](bool generic, size_t calls, Dtype dt) {
             b.generic_kernels(generic);
             b.wait(b.submit());

@@ -267,6 +267,13 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** the landing gates. The issue's other three places (`VulkanCollective::close_open` and `tagged_sum`, `VulkanBackend::made`) are open.
 - **Gotchas:** found by reading, not seen on a card.
 
+### Q8_0 held row dispatch (2026-12-28, test/q8-held-edges-16433, issue 1532)
+
+- **Goal:** check the INT8 kernel recorded at both ends of each held half-block range and on the odd block counts between them.
+- **Done:** gpu-core on 30a9e6d89297 recorded all 36 expected kernel names on the fake device. The docs and dead-code checks passed. The test now pins the eight wave64 spans and four wave32 spans it covers.
+- **Left:** rerun gpu-core on the Wave E stack with the new compile-time count check.
+- **Gotchas:** an odd block count takes whole blocks. Checking the selection table alone would miss this choice at the caller.
+
 ### One name for a device in every message (2026-12-28, branch fix/device-names, issue 3193)
 - **Goal:** the notes of a run name a device as `--device` does, where they gave its index among the model's backends, in which the CPU that holds the experts is 0 and the first card 1.
 - **Done:** `Placement::names` holds the names and `device_name` gives one to the placement's refusals, that of a tensor type a backend lacks, the `card time`, `expert links`, `expert guesses` and repack notes and `/v1/health` ([runtime](src/model-runtime.md)); `qwen4exp-mtp` and `placement` hold it.

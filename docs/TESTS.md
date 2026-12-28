@@ -1839,6 +1839,11 @@ It checks the Q5_1 prompt launches with and without the optional sixteen-entry s
 The routed expert device tests check which groups each stream writes and compare their values with the full call.
 It also checks the blocks of a cut pass's lane sum on its members' second streams at 2, 3, 4, 5 and 8 members: 8 where it adds to the residual at four or more, 4 in place and at two or three.
 Where the Api's stream word waits do not hold another device's stream (`crossing_words`, as HIP's on Windows), a handoff between two fake devices must still serve its reader over three rounds with the rows sent, each side's stream waiting for an event of the other's and no word waited for, and free its events, and it must not read as clear where the query of a take's event fails, a failure its reader's next call throws; a member order of the two at width 2 must refuse the tensor group exactly there.
+The fake device records the Q8_0 kernel selected for a single INT8 input column.
+On 64-lane waves it checks held builds of two through nine spans, and on 32-lane waves two through five.
+For each build, the first even block count beyond the previous span and the last count in the new span must use that build.
+The odd count between spans uses the whole-block reader.
+These checks cover dispatch. The device tests check the resulting values.
 It holds the norm's, the clip's and the query mixes' faster builds to their plan rows (docs/src/backends-gpu.md, Kernel selection): a norm of four rows a compute unit writing an int8 twin, a clip of 128 rows of 24 heads of 128 and a query mix of 3 items over a row a compute unit and over one row each launch its row's kernel under that row's rule id by default, and the generic kernel (`llmx_rms_norm_16_twin8`, `llmx_l2_clip`, `llmx_query_mix`) with no row under `--kernels generic`.
 A normed query mix of 3 items by 3 queries over one row launches `llmx_query_mix_norm` under `query_norm:0` by default, and `llmx_query_mix` and a norm a query with no row under `--kernels generic`.
 A grouped norm of one row of 2 groups of 256 into an F32 product launches `llmx_matmul_normed_f32` under `normed_product:0` by default, and `llmx_group_rms_norm` and then the product with no row under `--kernels generic`.

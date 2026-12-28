@@ -2518,6 +2518,11 @@ private:
     void launch(Kernel k, unsigned gx, unsigned gy, const Args& args, unsigned gz = 1, unsigned threads = kThreads, unsigned shared = 0, bool alone = false) {
         launch(Ruled{}, k, gx, gy, args, gz, threads, shared, alone);
     }
+    // A kernel without a rule whose grid height is a row each, kGridY rows a launch; args_of(at) names the operands from row `at` on.
+    template <class F>
+    void launch_rows(Kernel k, unsigned gx, size_t rows, const F& args_of) {
+        for (size_t at = 0; at < rows; at += kGridY) launch(k, gx, (unsigned)std::min(kGridY, rows - at), args_of(at));
+    }
     // A launch under a plan's choice, which the record of the paths counts under its row where that row launches k (rule_of).
     void launch(const Ruled& rule, Kernel k, unsigned gx, unsigned gy, const Args& args, unsigned gz = 1, unsigned threads = kThreads, unsigned shared = 0, bool alone = false) {
         raise_failed();

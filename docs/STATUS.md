@@ -904,6 +904,17 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   The 41 components of the second job took 723 s against 1835 s added up, with `deepseek4` alone 720 s of it, at a host load of 72 to 96; a planted failure of `version` ended the run red.
 - **Left:** moving `tools/landing_gate.py --shards` onto `--jobs`, which would balance its parts by what each really takes.
 
+### Launches of a row each past 65535 rows (2026-12-28, branch fix/gpu-row-launch-parts on fix/gpu-ring-take, issue 3688)
+
+- **Goal:** HIP refuses a grid height over 65536 and CUDA one over 65535 (`kGridY`), `--ubatch` has no upper bound, and some kernels take the pass's rows as that height.
+- **Done:** `launch_rows` cuts such a launch, and `gather`, `mix_rows`, `sigmoid_gate_rows` and `tap_weighted_rows` go through it; up to 65535 rows each is the one launch it was.
+  A prompt pass reaches the row mix through the taps of a DSpark drafter; the sigmoid gate and the tap sum take a drafter's own rows, 65536 of which need hundreds of requests drafting at once.
+  Of the issue's nine launches the three hyper-connection ones run at most 65535 rows, since their plan rows end there and other kernels with no row height take more, and the two selections run 16 rows a launch.
+  `gpu-core` holds the four with no card.
+- **Left:** index scores of more than 65535 rows are refused by name on ROCm, CUDA and Vulkan, in the pass and not at load (issue 3693).
+  The routed products cut their launches in six loops of their own, under a plan's rule (issue 3700).
+- **Gotchas:** Vulkan does not check a dispatch against `maxComputeWorkGroupCount` in general, and a base workgroup does not raise that limit, so a cut there moves the bindings.
+
 ### Lists of a pass wider than a slot of the argument ring (2026-12-28, branch fix/gpu-ring-take, issue 3684)
 
 - **Goal:** a pass of many rows on ROCm or CUDA ended in "a ring take wider than a slot": from about 50000 rows in the attention of `backend-cuda`'s twin calls on a card of 128 compute units, and `--ubatch` has no upper bound.

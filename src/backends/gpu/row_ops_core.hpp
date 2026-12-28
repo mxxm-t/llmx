@@ -81,9 +81,12 @@ template <class Api>
 inline void GpuBackend<Api>::mix_rows(Slice dst, CSlice table, size_t width, size_t table_rows, const uint32_t* idx, const float* weight, size_t rows, size_t taps) {
     if (!op_checks::mix_rows(refusals(), dst, table, width, table_rows, idx, weight, rows, taps)) return;
     const size_t picks = rows * taps;
-    const Args args(f32(dst), f32(table), (const unsigned*)pass_arg(idx, picks * sizeof(uint32_t)), (const float*)pass_arg(weight, picks * sizeof(float)),
-                    (unsigned long long)width, (unsigned)taps);
-    launch(kMixRows, (unsigned)((width + kThreads - 1) / kThreads), (unsigned)rows, args);
+    float* d = f32(dst);
+    const float* t = f32(table);
+    const unsigned* ids = (const unsigned*)pass_arg(idx, picks * sizeof(uint32_t));
+    const float* w = (const float*)pass_arg(weight, picks * sizeof(float));
+    launch_rows(kMixRows, (unsigned)((width + kThreads - 1) / kThreads), rows,
+                [&](size_t at) { return Args(d + at * width, t, ids + at * taps, w + at * taps, (unsigned long long)width, (unsigned)taps); });
 }
 
 template <class Api>
@@ -1354,9 +1357,11 @@ inline void GpuBackend<Api>::sigmoid_gate_rows(Slice msg, CSlice q, CSlice s, CS
     if (width > UINT32_MAX) throw std::runtime_error(Api::prefix + "code messages wider than 32 bits name");
     if (!op_checks::sigmoid_gate_rows(refusals(), msg, q, s, v, bias, scale, rows, width, q_rows, from)) return;
     unsigned wd = (unsigned)width;
-    const Args args(f32(msg), f32(q), f32(s), f32(v), f32(bias), f32(scale), wd, (const unsigned*)pass_arg(q_rows, rows * sizeof(uint32_t)),
-                    (const unsigned*)pass_arg(from, rows * sizeof(uint32_t)));
-    launch(kSigmoidGateRows, (unsigned)((width + kThreads - 1) / kThreads), (unsigned)rows, args);
+    float* m = f32(msg);
+    const float *qp = f32(q), *sp = f32(s), *vp = f32(v), *bp = f32(bias), *cp = f32(scale);
+    const unsigned* qr = (const unsigned*)pass_arg(q_rows, rows * sizeof(uint32_t));
+    const unsigned* fr = (const unsigned*)pass_arg(from, rows * sizeof(uint32_t));
+    launch_rows(kSigmoidGateRows, (unsigned)((width + kThreads - 1) / kThreads), rows, [&](size_t at) { return Args(m + at * width, qp, sp, vp, bp, cp, wd, qr + at, fr + at); });
 }
 
 template <class Api>
@@ -1365,12 +1370,14 @@ inline void GpuBackend<Api>::tap_weighted_rows(Slice dst, CSlice src, size_t wid
     if (width > UINT32_MAX || taps > UINT32_MAX) throw std::runtime_error(Api::prefix + "invalid tap weighted rows dimensions");
     size_t sn;
     if (!op_checks::tap_weighted_rows(refusals(), dst, src, width, idx, rows, taps, base, coeff, coeff_stride, group, sn)) return;
-    if (rows > UINT32_MAX) throw std::runtime_error(Api::prefix + "tap weighted rows of more rows than a grid holds");
     unsigned wd = (unsigned)width, tp = (unsigned)taps, gp = (unsigned)group;
     unsigned long long cs = coeff_stride;
     int acc = accumulate ? 1 : 0;
-    const Args args(f32(dst), sn ? f32(src) : (const float*)nullptr, f32(base), f32(coeff), (const unsigned*)arg(idx, size_mul(rows, taps) * sizeof(uint32_t)), wd, tp, cs, gp, acc);
-    launch(kTapWeightedRows, (unsigned)((width + kThreads - 1) / kThreads), (unsigned)rows, args);
+    float* d = f32(dst);
+    const float *s = sn ? f32(src) : nullptr, *b = f32(base), *c = f32(coeff);
+    const unsigned* ids = (const unsigned*)arg(idx, size_mul(rows, taps) * sizeof(uint32_t));
+    launch_rows(kTapWeightedRows, (unsigned)((width + kThreads - 1) / kThreads), rows,
+                [&](size_t at) { return Args(d + at * width, s, b, c + at * coeff_stride, ids + at * taps, wd, tp, cs, gp, acc); });
 }
 
 template <class Api>
@@ -1421,13 +1428,11 @@ inline void GpuBackend<Api>::gather(Kernel k, Slice dst, const void* table, size
     float* d = f32(dst);
     unsigned long long w = width;
     unsigned nr = (unsigned)std::min<size_t>(nrows, UINT32_MAX);
-    // A launch holds kGridY rows, so more go in several, each row by its own id as in one launch.
-    const unsigned gx = (unsigned)((width + kThreads - 1) / kThreads);
-    for (size_t at = 0; at < count; at += kGridY) {
+    launch_rows(k, (unsigned)((width + kThreads - 1) / kThreads), count, [&](size_t at) {
         Args args(d + at * width, table, ids + at, w, nr);
         if (kinds) put_scales(args, *kinds, *weight);
-        launch(k, gx, (unsigned)std::min(kGridY, count - at), args);
-    }
+        return args;
+    });
 }
 
 } // namespace

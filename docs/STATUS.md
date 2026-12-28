@@ -7,6 +7,16 @@ The records, each change's block as it landed or was measured and each landing s
 
 | Feature                                  | Status   |
 |------------------------------------------|----------|
+| Keys and values on different memory channels (issue 3634) | Done: on an MI50 with ROCm a layer's values lie half a channel period past its keys; Vulkan is not measured ([record](STATUS-2026-12.md)) |
+| A shorter split search over many devices (issue 3586) | Done: sets of devices and runs of layers that cannot win are left out ([record](STATUS-2026-12.md)) |
+| Experts on the host start without the wait for settled memory (issue 2535) | Done where memory coming back could not change the plan; repacks that fit only in part (issue 3739) still wait ([record](STATUS-2026-12.md)) |
+| The commit of expert slots and copies on Windows (issue 3718) | Done: a load asks for what fills the devices after the fit too ([record](STATUS-2026-12.md)) |
+| Lists of a pass wider than a slot of the argument ring (issue 3684) | Done on ROCm and CUDA ([record](STATUS-2026-12.md)) |
+| Launches of a row each past 65535 rows (issue 3688) | Done on ROCm and CUDA ([record](STATUS-2026-12.md)) |
+| One cut for the routed products' launches past 65535 rows (issue 3700) | Done on ROCm and CUDA; index scores of more rows are refused by name ([record](STATUS-2026-12.md)) |
+| Vulkan dispatches past the device's workgroup counts (issue 3693) | Done: a larger dispatch is cut into pieces ([record](STATUS-2026-12.md)) |
+| A wait on a device that does not end is told (issue 3106) | Done: a log line after 120 s, and `/v1/health` answers 503 until it ends ([record](STATUS-2026-12.md)) |
+| DeepSeek-V4.1's Engram tables in Q8_0 and Q6_K (issue 1318) | Done, tests only ([record](STATUS-2026-12.md)) |
 | Windows starts that failed on full cards (issue 2956) | Done: the fit asks the system for the commit a load lacks before the cards are filled and gives it back allocation by allocation; the default cache stays whole ([record](STATUS-2026-12.md)) |
 | The wait for settled memory beside lookup tables (issues 2535 and 2554) | Done: tables and split are planned at the first reading and at empty devices, and the fit waits only where the two differ; a server's automatic KV budget and repacks that fit only in part (issue 3739) still wait ([record](STATUS-2026-12.md)) |
 | `backend-cuda` on cards before sm_80 and on wide ones (issue 3678) | Done, tests only: no FAIL line on an RTX 2080 Ti, 4090 and 5090 ([record](STATUS-2026-12.md)) |
@@ -250,78 +260,6 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
 
-### A server's lookup table beside a drafter, and a shorter split search (2026-12-28, branch mtpwait9/search on fd8b458c5c, issue 3586, PR 3592)
-
-- **Goal:** loading a drafter costs `serve` next to nothing where nothing is drafted, and a start over many devices does not wait for its plan.
-- **Done, the search:** `split_layers` leaves out the sets of devices and the runs of layers that cannot win, and every plan is the one of the whole search (`split_search_cut`).
-- **Measured, the plan's time:** one automatic plan of 80 layers over equal test devices on a CPU host, processor time in ms, the least of 3 runs. The new build ran before and after the old one; 306 other plans over 2 to 8 devices are the same in both builds.
-
-| devices | drafter | whole search | shorter search, before and after it |
-|---|---|---|---|
-| 2 | no | 9.2 | 5.8, 6.5 |
-| 2 | yes | 9.2 | 6.3, 6.8 |
-| 4 | no | 115.0 | 6.8, 7.5 |
-| 4 | yes | 137.5 | 9.0, 8.8 |
-| 8 | no | 3674.2 | 13.7, 16.3 |
-| 8 | yes | 4522.6 | 21.0, 30.1 |
-
-  With two devices the single runs of both builds overlap (6.3 to 9.6 against 9.2 to 9.7 with a drafter), so there the gain is small.
-- **Done, the table:** no change of behaviour. `auto` holds the table in host memory with or without a drafter, and the slow servers of the issue ran in containers of 8 GB, which cannot hold its 20.27 GiB. `placement` holds that a server whose host has the room takes it with every mark and the KV budget of a table read from its file, and that without the room the budget stays whole.
-- **Measured, the table's place:** Qwen4-35B-A3B Q8_0, f16, `serve` with 16 users on two MI50s under ROCm, main 4b4cbaaf55, the MTP drafter loaded and nothing drafted, one run a cell, reply tok/s.
-
-| table, container memory limit | tensor width 2 | layer split |
-|---|---|---|
-| in host memory (`host`), 26 GB | 354.5 | 393.8 |
-| on the cards (`device`), 8 GB | 356.4 | 292.1 |
-| from its file (`auto`), 8 GB | 262.3 | 344.0 |
-
-- **Measured, `auto` at tensor width 2, 26 GB:** without -> with the drafter 337.2 -> 346.5 tok/s with 16 users and 393.1 -> 397.8 with 32, one run a cell.
-- **Measured, `auto` as a layer split, 26 GB:** the same model and build, two rounds a cell in opposite order, mean reply tok/s. Requests failed in both arms with a drafter and named shares (issue 3701), so their cells at 32 users are left out, and 21/19 has its first round alone: its second is void, since 11 of the first 16 requests failed.
-
-| drafter | layers a card | KV tokens | 16 users | 32 users |
-|---|---|---|---|---|
-| none | 20/20 (automatic) | 894976 | 410.9 | 470.9 |
-| loaded | 22/18 (automatic) | 649216 | 403.1 (-1.9%) | 461.4 (-2.0%) |
-| none | 22/18 (named) | 750336 | 410.4 (-0.1%) | 462.2 (-1.8%) |
-| loaded | 20/20 (named) | 563200 | 398.6 (-3.0%) | - |
-| loaded | 21/19 (named) | 630784 | 416.2, round 1 alone | - |
-
-- **Dropped:** a rule that gave up to an eighth of the automatic KV tokens for the even split beside a drafter. Even stages are not what decides: 22/18 without a drafter is as fast as 20/20 with 16 users, and with a drafter 20/20 is the slowest. The drafter meets the bound of 95% with its own split.
-  In round 1 at 16 users 21/19 gave 416.2 tok/s against 401.8 for the automatic 22/18 and 409.9 without a drafter; one round does not show that it is faster, and issue 3701 comes before a repeat. The code stays on branch mtpwait7/wip.
-- **Left:** an earlier single round gave 402.6 -> 354.8 tok/s with 16 users (-11.9%) on two other cards. Its passes spent 2.5 ms more on recording than these, beside a CPU suite and a load average of 22 to 37 against 10 to 20 here, so a busy host is the likely cause, which is not proven.
-  With a drafter and named shares that fill the last card, requests fail with `malloc failed with hipErrorOutOfMemory`, 15 to 46 a server: issue 3701.
-  A host with less than about 24 GiB free (calculated) still reads the table from its file beside a drafter.
-- **Gotchas:** the file figures are from a pool with a failed disk. Figures of different runs do not subtract from each other.
-
-### The commit of expert slots and copies on Windows (2026-12-28, branch r97duo76/commit-slots, issue 3718)
-- **Goal:** the commit a Windows load asks for, holds and notes covers the expert slots, held rows and product copies that fill the devices after the fit, on top of issue 2956.
-- **Done:** `plan_placement` counts them where the slots and the copy budgets are final and asks once more for the whole load; one not granted stays out of the hold, which keeps the host's part free ([place](src/model-place.md)); `placement` holds it with stated rooms (`slots_commit`).
-- **Left:** the landing gates. No Windows start with experts on the host has been timed or counted.
-- **Gotchas:** product copies count as at most what the marked matrices a device reads add, which can be more than the backend makes. The time of a second ask that is refused is not measured.
-
-### DeepSeek-V4.1's Engram tables in Q8_0 and Q6_K (2026-12-28, branch test/engram-types, issue 1318)
-- **Goal:** a tiny file with its Engram tables in a type other than MXFP4 is read in every lookup storage, as the real Q8_0 set is.
-- **Done:** `map_deepseek41` takes the tables' type, and the `deepseek4` component compares Q8_0 and Q6_K with MXFP4 under `device`, `file` and `host` (`engram_types`, [TESTS](TESTS.md)). No code of llmx changed.
-- **Left:** the landing gates; the device side runs with the card suites.
-- **Gotchas:** the golden's rows are 32 wide and a Q6_K block holds 256 values, so Q6_K is held to the MXFP4 table at 256 and not to the reference.
-
-### Vulkan dispatches past the device's workgroup counts (issue 3693, branch fix/vulkan-group-counts)
-
-- **Goal:** no Vulkan pass records a dispatch past `maxComputeWorkGroupCount` or refuses one in the middle of a pass.
-- **What the devices report (read from Mesa's source and vulkan.gpuinfo.org):** along x 65535 on Intel's Mesa driver up to 25.2 at least and on RADV up to Mesa 24.0, 2^32 - 1 on RADV from 25.0 and on AMD's Windows driver; along y 65535 nearly everywhere, RADV included.
-- **What reaches it (calculated):** `norm_rope_kv` takes rows times (heads + 2 x KV heads) workgroups, past 65535 from 1366 rows at 32 and 8 heads, with undefined behaviour.
-  Elementwise ops take rows times width / 256, past it at 4096 rows of 4096, and refused in the pass.
-  Attention, its merge and the group norms take rows times heads, from 2048 rows at 32 heads.
-  Along y index scores and `l2_clip` take a workgroup a row, past it from 65536 rows, which `--ubatch` does not bound.
-- **Done:** `launch` ([page](src/backends-vulkan.md)) cuts any dispatch past the counts, and the refusals of single ops are gone. A dispatch within the counts records what it did before.
-  The wide float tile counts the workgroups along x from its output rows, not `gl_NumWorkGroups`, and the grouped norm bounds its slices by the device's count, so no ordinary product or norm is refused for its size.
-- **Measured (one MI50, RADV, counts lowered in the test):** the seven cases of `vulkan-dispatch`, two kinds of index scores and an F32 and a Q8_0 product among them, keep every bit when cut, and the six that main refuses fail on the test commit. `vulkan-index`, `vulkan-lifetime` and `backend-vulkan` pass.
-  Of 621 compiled builds only the wide float tile's three differ from before its change, 1 to 3 instructions smaller and without a spill, so nothing was timed.
-- **Hand check:** `vulkan-dispatch` on a card, since no hosted runner has a device; the hosted `vulkan-dispatch-modules` holds the modules and the list.
-- **Left:** the landing gates.
-  Issue 3714: `wide_attention`, `pool_view`, `score_rows` and the half copy of `routed_call` still cut by a push constant of their own, and one cut in `launch` would change their shaders.
-- **Gotchas:** no device that reports 65535 along x has run it, so Intel's compiler has not taken a later piece's module.
-
 ### MXFP4 rows of zeros on Vulkan (issue 3036, branch perf/mxfp4-zero-blocks, on PR 3034)
 
 - **Goal:** an f16 or int8 reply of an MXFP4 mixture runs its experts at the kernel's own speed.
@@ -382,27 +320,6 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Checks on the wave of 27 Dec** (d722a6cd48, on af5ce6fc06): CTest and the CPU suite pass, with the device tests and `baseline` skipped there; what came after is docs alone.
 - **Left:** the card suites and the hosted run of the wave this lands in.
 
-### Experts on the host start without the wait for settled memory (issue 2535, branch startwait1/experts-start, on PR 2539)
-- **Goal:** a model over several devices with its experts on the host (`--cpu-moe`, `--expert-cache SIZE`) starts without the five seconds a fit waits, where no memory coming back could change its placement.
-- **Done:** `plan_placement` defers the wait for experts on the host too, and compares their slots, homes and held rows at the first reading and at devices whose whole memory is free ([place](src/model-place.md)). `placement` holds that two devices whose free memory stands still, idle or partly taken, are read fewer than `kSettleQuiet` times, and that memory coming back is waited for and gives the idle devices' placement. Memory that falls during the wait gives the slots of the room left, and a refusal where that holds no expert a layer.
-- **Measured** (two MI50s, ROCm, `generate` with a three-word prompt and 8 reply tokens, whole program from start to end, medians of 4 rounds in turned order after one warm-up round, PR 2539's 4b49f40021 -> 884f53a825, whose `src` is this change's but for the names a wait reads the devices by, and no new start waited; `sleeps` are the wait's 250 ms steps, counted as they happen):
-
-| model, dtype, start | seconds | saved a round | sleeps |
-|---|---|---|---|
-| Qwen3.6-35B-A3B Q4_K_M f16, two cards, `--cpu-moe --expert-cache 2500m` | 22.80 -> 18.21 | 4.36 to 7.99 | 20 -> 0 |
-| the same with `--expert-cache 20G` | 21.10 -> 12.58 | 4.33 to 12.30 | 20 -> 0 |
-| the same 20G, right after a server that filled both cards was killed | 20.56 -> 15.19 | 4.63 to 10.45 | 20 -> 0 |
-| the same model on one card, `--expert-cache 2500m` | 17.16 -> 17.23 | -9.05 to 1.76 | 0 -> 0 |
-| Qwen3-8B Q8_0 f16, whole on two cards | 4.16 -> 4.18 | -2.81 to 0.35 | 0 -> 0 |
-| Qwen3-8B Q8_0 f16, whole on one card | 4.04 -> 4.06 | -0.23 to 0.00 | 0 -> 0 |
-
-- The wait is 5 s; what a round saved above it is the spread of loading. Each cell gave one text and one count of slots in all its starts, and the start after the killed server the slots of idle cards.
-- **Held by placement alone:** that the wait still serves a server that is ending. On the cards the killed server's memory was back at the first reading in all 5 rounds, so the new program never had to wait there.
-- **Repaired after the round:** 884f53a825 refused every such start that had to wait, with "split: a name for every device", since the wait read the devices under the names of the list that also holds the host's CPU. `placement` found it and now holds the wait with expert slots, beside a lookup table and for copies that fit in part.
-- **Measured, a start that has to wait** (28 Dec 2026, two MI50s, ROCm, the same model and dtype, 4b49f40021 and 95eb68ab51, whose `src` is this change's on that base): at a KV pool of 2476692 tokens, where the slots fill what is left, both wait 20 steps in each of 2 starts and give the same 6629 slots and the same text. 884f53a825 refuses that start.
-- **Left:** a suite on a device, the landing gates.
-- **Gotchas:** the wait cannot end at the first readings that agree: an MI50 held an ended server's memory level for more than two seconds between two steps. Slots or an automatic KV budget that fill what is free follow it to the byte and still wait. One device waits only where the request does not fit whole.
-
 ### The held checks of `arch-deepseek4` count the scheduler's decisions (issue 2272)
 
 - **Goal:** the four checks of the replies' share beside a held prompt go red for a fault of the scheduler alone, and not on a machine with too few free processors.
@@ -416,34 +333,6 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   A slice formed 700 ms late passes `--held` and fails `--held-strict` in 1 of 5 prompts over 2 devices and 5 of 5 over 4; with nothing planted 21 and 10 steps are left there. The Mac's 6 steps left did not come up in 88 prompts of the old count, free or loaded, so what delays it there is not known.
 - **Left:** the pass that reads the short prompt in the slow-device case is outside the count until issue 3243 is repaired; the change that lands second takes out `to_come < all` in the test and the sentence in `docs/TESTS.md` that excepts it.
 - **Gotchas:** a pass late by time alone shows only in `--held-strict`, so each landing that touches the scheduler runs it with free processors or at a high CPU weight.
-
-### A wait on a device that does not end is told (2026-12-26, PR 3126, issue 3106)
-
-- **Goal:** a device whose queue stops without an error shows in the log and in `/v1/health`, where llmx said nothing and the health stayed "ok".
-- **Done:** `LongWaits` (`src/backends/long_waits.hpp`) holds the limit, 120 s, and the text; ROCm's and CUDA's ticket wait and Vulkan's timeline waits use it, and `/v1/health` answers 503 with the device while a wait is past the limit. A health poll that waits for the scheduler's lock asks the devices and whether its client has left every 2 ms, so it is answered at the limit and does not keep its connection. `gpu-core` holds the lines on a stalled stream of the stand-in runtime, `server-held` the health over a stand-in card. The health dashboard and the chat Monitor take the 503 as a server that is up and name the device beside the last sample.
-- **Left:** the landing gates. No card has been stopped to see the line on real hardware.
-- **Gotchas:** a wait never throws and never ends the process; ending it stays open in issue 3106 until a real case shows that such a wait does not come back. The runtime's blocking calls, `pace` among them, say nothing yet. A new submission still waits for the scheduler's lock as long as the stopped round holds it, and keeps its connection meanwhile (docs/SERVER.md, A device that does not answer).
-- **Measured (2026-12-27):** `bench` of three programs built alike on MI50s, tok/s at the median of 6 rounds in turned order: main f4275474b2, the level d4a9d4228d this change stood on, and the change at 7100e87ff9, not at the head that lands. A second card is `--tensor-width 2`. Greedy text of 64 tokens is equal in the three.
-
-  | Q8_0 model, prompt + reply tokens | layout | prompt: main / level / change | reply: main / level / change |
-  |---|---|---|---|
-  | Qwen3-0.6B, 512 + 256 | ROCm, one MI50 | 10924.0 / 11064.2 / 11063.2 | 438.7 / 442.1 / 442.1 |
-  | Qwen3-0.6B, 512 + 256 | Vulkan, one MI50 | 8757.3 / 8701.4 / 8693.5 | 363.5 / 363.5 / 362.6 |
-  | Qwen3-0.6B, 512 + 256 | Vulkan, two MI50s | 10649.4 / 10474.1 / 10529.9 | 310.0 / 305.1 / 306.8 |
-  | Qwen3-8B, 2048 + 128 | ROCm, one MI50 | 893.5 / 895.2 / 894.8 | 67.5 / 67.5 / 67.5 |
-  | Qwen3-8B, 2048 + 128 | Vulkan, one MI50 | 767.8 / 766.3 / 769.8 | 69.6 / 69.6 / 69.6 |
-  | Qwen3-8B, 2048 + 128 | Vulkan, two MI50s | 1263.0 / 1262.1 / 1261.2 | 105.4 / 105.5 / 105.3 |
-
-  Against its level the change is within 0.5% either way; the 0.6B prompt on Vulkan is slower than main at the level already, which issue 3467 takes up.
-
-  PRs 3346 and 3126 together (7e26a3aa76) against their base af5ce6fc06, Qwen3-0.6B Q8_0, 512 + 256, Vulkan on MI50s, tok/s at the median of 8 rounds in turned order (27 Dec, rig layout10-vk1 and -vk2):
-
-  | layout | prompt: base / PRs | reply: base / PRs |
-  |---|---|---|
-  | one MI50 | 8728.9 / 8718.8 (-0.14%, slower in 7 of 8) | 362.5 / 362.1 (-0.15%, slower in 5 of 8) |
-  | two MI50s, `--tensor-width 2` | 10561.0 / 10528.2 (-0.12%, slower in 4 of 8) | 312.4 / 308.9 (-1.45%, slower in 6 of 8) |
-
-  The percentages are medians of the paired rounds. The rule written before the run calls the PRs slower where that median is over 2% worse and at least 7 of 8 rounds are, so no cell is a loss by it; the reply on two cards is the largest difference, its cause is not known, and the rule does not name it noise.
 
 ### Prompt attention keeps an unseen inf or NaN out of a row (2026-12-24, on the landing stack train/20261225 as one change with PR 2291, issue 2266, PR 2280)
 
@@ -1026,34 +915,6 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   The 41 components of the second job took 723 s against 1835 s added up, with `deepseek4` alone 720 s of it, at a host load of 72 to 96; a planted failure of `version` ended the run red.
 - **Left:** moving `tools/landing_gate.py --shards` onto `--jobs`, which would balance its parts by what each really takes.
 
-### One cut for launches past 65535 rows (2026-12-28, branch refactor/routed-launch-rows on fix/gpu-row-launch-parts, issue 3700)
-
-- **Goal:** the routed products cut their launches at `kGridY` in six loops of their own beside `launch_rows`.
-- **Done:** `each_launch` holds the one cut. `launch_rows` takes a plan's rule and a block's threads and serves the integer routed products, by groups or entries; the exact ones call `each_launch`, since they launch through `launch_writing`.
-  No launch, argument or count under a rule changes, and no kernel file does. `gpu-core` holds every form past the cut: a height and a first row of its own for each launch, all other argument bytes equal.
-- **Left:** its review and its landing.
-- **Gotchas:** a cut is reached from 65536 entries, 8192 rows at 8 experts a row, by the row builds and the exact products, and from 4.1 million entries by the tiles (calculated).
-
-### Launches of a row each past 65535 rows (2026-12-28, branch fix/gpu-row-launch-parts on fix/gpu-ring-take, issue 3688)
-
-- **Goal:** HIP refuses a grid height over 65536 and CUDA one over 65535 (`kGridY`), `--ubatch` has no upper bound, and some kernels take the pass's rows as that height.
-- **Done:** `launch_rows` cuts such a launch, and `gather`, `mix_rows`, `sigmoid_gate_rows` and `tap_weighted_rows` go through it; up to 65535 rows each is the one launch it was.
-  A prompt pass reaches the row mix through the taps of a DSpark drafter; the sigmoid gate and the tap sum take a drafter's own rows, 65536 of which need hundreds of requests drafting at once.
-  Of the issue's nine launches the three hyper-connection ones run at most 65535 rows, since their plan rows end there and other kernels with no row height take more, and the two selections run 16 rows a launch.
-  `gpu-core` holds the four with no card.
-- **Left:** index scores of more than 65535 rows are refused by name on ROCm, CUDA and Vulkan, in the pass and not at load (issue 3693).
-- **Gotchas:** Vulkan does not check a dispatch against `maxComputeWorkGroupCount` in general, and a base workgroup does not raise that limit, so a cut there moves the bindings.
-
-### Lists of a pass wider than a slot of the argument ring (2026-12-28, branch fix/gpu-ring-take, issue 3684)
-
-- **Goal:** a pass of many rows on ROCm or CUDA ended in "a ring take wider than a slot": from about 50000 rows in the attention of `backend-cuda`'s twin calls on a card of 128 compute units, and `--ubatch` has no upper bound.
-- **Done:** the limit was a list of host values over 1 MiB, a slot of the argument ring, whatever the card; the compute units only sized the test's call.
-  `pass_arg` copies such a list through the staging ring (`stage_`, four slots of 16 MiB), and `arg` sends one its kernel would read in place the same way, so no `--ubatch` is refused for it (docs/src/backends-gpu.md, Memory).
-  A list that fits a slot takes the copies it took before. Vulkan gives a list wider than its arena a buffer of its own and had no such limit.
-  `gpu-core` holds it with no card: lists of one argument slot to five, with no ticket recorded inside the pass, one staging slot, one id more and more than the whole staging ring, and the tap sum's.
-- **Left:** no real model has run a pass this wide. The launches whose grid height is the pass's rows and which are not cut past 65535 of them (`kGridY`) are issue 3688.
-- **Gotchas:** wide lists from about 32 MiB in one submission, 8.4 million host values, may wait for the device in the middle of a pass (calculated: a piece that does not fit the rest of a staging slot leaves that rest empty).
-
 ### Vulkan replies under --profile by queue (2026-12-26, branch fix/vulkan-queue-plan-flip on main f4275474b, issue 3077)
 
 - **Goal:** explain two starts of 41 on an MI50 that replied 17% slower for their whole life.
@@ -1061,20 +922,6 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   docs/DEVICE-TUNING.md (What --profile costs on each Vulkan queue) has the table and the past records it touches, docs/VULKAN.md the rule. No code changes, and the queue plan's limits stay.
 - **Left:** the cost of the stamps in a tensor group or a layer split, and of the profile on ROCm, is not measured.
 - **Gotchas:** two profiled runs compare only where their `queue:` lines agree.
-
-### Keys and values on different memory channels (2026-12-28, branch manyrows16/kv-phase on 312c56d3e2, issue 3634, PR 3638)
-
-- **Goal:** decode attention on an MI50 reads a token's key and value from different memory channels, with the same bits and next to no more memory.
-- **Done:** every layer's keys and values lay 0 bytes apart modulo 128 KB in each model and split looked at, on ROCm and Vulkan.
-  On ROCm the values of all layers now share one buffer, each layer's 68 KB past its keys in that period (`GpuBackend::alloc_values`, `DeviceProfile::value_lead`), and the fit prices that buffer; figures in `docs/DEVICE-TUNING.md`, Keys and values on the memory channels.
-  Measured on MI50s: the decode attention kernels take 0.90 of main's time over 84 calls on each of two cards, none slower and no word different, and a card holds 6 MiB more with Qwen3-8B Q8_0 at 4096 and at 16384 tokens.
-  `backend-rocm` passes whole with the change and fails at the values' place alone without it; greedy text after a prompt of about 15000 tokens is main's in 8 cells (Qwen3-0.6B, Qwen3-8B with f16, f32 and mixed caches, a layer split and tensor width 2, Qwen3.6-35B-A3B, Qwen3.8-27B).
-  Model tok/s against main 78d43cdf31, ROCm, ten cells of prompt and decode with none slower: after a history of 16512 tokens Qwen3-0.6B Q8_0 replies at 148.29 -> 155.22 and Qwen3-8B Q8_0 at 38.03 -> 40.28 on one card and 78.41 -> 78.89 on two at tensor width 2.
-  Qwen3.8-27B Q8_0 and Qwen3.6-35B-A3B Q4_K_M are level.
-  These programs were built on main 78d43cdf31 at 214fcaf3ef; the branch differs from it by its base, by `swap_memory` swapping `whole_` too and by docs.
-- **Left:** the same place on Vulkan, whose time is not measured.
-- **Gotchas:** no kernel changes, so the compiled code is main's.
-  A card can run at two speeds 4 to 5% apart, so both places are timed in turn.
 
 ### Kernel plan: follow-ups
 

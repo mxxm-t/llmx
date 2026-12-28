@@ -243,6 +243,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - On ROCm, Qwen4-35B-A3B Q8_0 at `--dtype int8` replies 1 to 2% faster to 12 users on two MI50s ([tuning](docs/DEVICE-TUNING.md)).
 
 ### Fixed
+- Vulkan: a tensor group whose submission fails while the host is out of memory reports it, not ending the process ([Vulkan](docs/VULKAN.md)).
 - In Chat, the buttons of the Settings page stay in place while it loads and when a connection warning appears ([chat](tools/chat_ui/README.md#conversations)).
 - A DSpark drafter's prompt pass of more than 65535 rows no longer ends in an error on ROCm or CUDA ([GPU](docs/src/backends-gpu.md)).
 - A ROCm or CUDA pass of about 50000 rows, as a large `--ubatch` makes, no longer ends in an error ([GPU](docs/src/backends-gpu.md)).

@@ -617,6 +617,11 @@ public:
         s.signal.reserve(1 + signals.size());
         s.signal.push_back(timeline_);
         s.signal.insert(s.signal.end(), signals.begin(), signals.end());
+        if (submitter_) {
+            // A run for each ticket the queue thread has yet to settle and for this one, so giving any of them up allocates nothing (made).
+            std::lock_guard<std::mutex> lk(lost_mu_);
+            lost_.reserve(lost_.size() + size_t(tickets_.last() - made_ticket_.load(std::memory_order_acquire)) + 1);
+        }
         if (hold_.on) {
             // On a submitter the release travels with the submission, so the hold spins until the next work reaches the queue.
             if (submitter_ && hold_.pending) {
@@ -975,6 +980,7 @@ public:
         copies_done(copy_value_);
     }
     // On the submitter's thread, in ticket order: the call carrying `t` has been made, or given up (not `queued`), so no wait for it waits on its timeline value.
+    // It has nobody to throw to, so prepare() makes the room `lost_` may need.
     void made(Ticket t, bool queued) noexcept {
         if (queued) {
             good_ticket_.store(t, std::memory_order_release);

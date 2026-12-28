@@ -279,6 +279,12 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** the landing gates.
 - **Gotchas:** no hosted job builds the Linux ROCm tests with clang, since they build with GCC, so a hand check covers it: the object of `tests/backend_rocm.cpp`, red on the base and green here.
 
+### A Vulkan ticket given up without host memory (2026-12-28, branch fix/lost-ticket-room, issue 3283 place 3)
+- **Goal:** a tensor group's queue thread that gives a ticket up while the host has no memory goes on, where the process ended in `std::terminate`.
+- **Done:** `VulkanBackend::prepare` makes the room for the record of lost tickets before it takes a ticket, where a failure leaves the commands open and is thrown to the caller; `vulkan-lifetime` holds it (`lost_ticket_checks`).
+- **Left:** one run of `llmx-vulkan-lifetime-test --lost-tickets` on an MI50, red on the test commit and green here, then the landing gates. No hosted runner has a Vulkan device the backend takes, so the card suites cover it.
+- **Gotchas:** places 1 and 2 of the issue need two devices on the tagged route and are open.
+
 ### MXFP4 rows of zeros on Vulkan (issue 3036, branch perf/mxfp4-zero-blocks, on PR 3034)
 
 - **Goal:** an f16 or int8 reply of an MXFP4 mixture runs its experts at the kernel's own speed.

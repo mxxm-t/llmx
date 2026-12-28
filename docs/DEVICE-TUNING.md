@@ -6898,7 +6898,35 @@ In the first run alone, `a4` was also 14.3% faster at 1/9 and 1.2% at 32/9 in th
 - The five losses are in the cold launches of fast loads alone; warm, in slow loads and behind a kernel that writes the merge's input again, the same cells are at most 0.5% over main in the repeat.
 - What they rule out: more code to fetch in all, since up to the store `a4` runs 19 lines of 64 bytes against main's 21 at 2 and 3 splits and 21 against 26 or 28 from 4 on (READ); and the exchange itself, which does not run at 2 and 3 splits. Up to the first barrier `a4` runs 11 lines, 13 with the exchange, against main's 10; that this is the cause is a guess.
 - Which counts a model runs (READ): Qwen4-35B-A3B's sparse layers, 10 of its 40, select 2048 + 4 - 1 slots a row at every context, so each of these launches has 9 splits. The lost counts do not occur there.
-- Next, not tried: a kernel of its own for 9 splits and more, chosen by the host from the count of splits, with main's kernel unchanged below. By the cold and warm figures at 1/9 it would save 0.5 to 0.9 us a launch, 5 to 9 us a token (CALCULATED).
+- A kernel of its own for 9 splits and more, chosen by the host, was tried next: the section below.
+
+## A gated sparse merge of its own for 9 to 32 splits on one R9700 (2026-12-29, issue 3830, not in the product)
+
+Main's kernel would stay byte for byte for every other count; the host would pick the new one by the count of splits, which is constant for a loaded model (9 for Qwen4-35B-A3B).
+Kernel alone, no model: `llmx_sparse_attention_vec_merge256_gated`, 8 heads, gfx1201, ROCm under Windows, the rule frozen before the first launch, main's bits in every launch (MEASURED).
+
+| arm | what | choice, 15 rounds: mean ratio to main over the cells of 9 splits |
+|---|---|---|
+| a4 | the form of the section above | 0.890 |
+| k1 | the largest maximum by an exchange, no branch for few or many splits, one split after another | 0.903 |
+| k4 | k1 with four splits in flight in its loop | 0.838, out, among others 7.2 to 11.1% slower cold at 32 rows and 9 splits |
+| k8 | k1 with the first 8 splits' values loaded before the barrier | 0.784, out, among others 6.3 to 10.2% slower cold in the same cell |
+| k14 | the same with the first 4 | 0.827, the choice |
+
+`k14` against main, us; fast and slow are the two classes of loads, cold is behind 32 KiB of other code:
+
+| rows/splits | rounds | warm | cold, fast | cold, slow |
+|---|---|---|---|---|
+| 1/9 | 93 | 4.67 -> 3.73 | 4.67 -> 3.58 | 4.66 -> 3.29 |
+| 4/9 | 31 | 4.03 -> 3.07 | 2.99 -> 2.61 | 4.17 -> 3.08 |
+| 64/9 | 31 | 6.20 -> 5.32 | 4.62 -> 4.49 | 5.23 -> 4.58 |
+| 64/9 | 93 | 6.30 -> 5.39 | 4.57 -> 4.74 | 5.15 -> 4.99 |
+
+- It passed its rule: 11 to 28% faster warm in the 17 cells of the final run, and no cell of that run slower.
+- **Open:** at 64 rows and 9 splits the repeat was 3.9% slower cold in the fast class, in all four loads, where the final run was 2.8% faster. The rule only names a cell the final run had not sent, so this decided nothing, but "never slower" is not shown for that cell. Main's code under a second name was level in the same repeat, 4.56 against 4.57 us, so this is not the bench's noise.
+- **Not in the product:** at one row it saves 0.9 to 1.4 us a launch, 9 to 14 us a token over 10 layers, 0.1 to 0.2% of the 8.5 ms a token that model takes on this card at 118 tok/s (CALCULATED). The base and the layout control of the routed matrix tile's test (above, same kernels in another code layout) decoded at 117.7 and 118.7 tok/s in one of its three cells, 0.8% apart, and level in the other two, so by the rule no model round was run.
+- What helped: the first values loaded before the barrier (MEASURED, `k1` against `k14`), which takes four waits out of the loop (READ). All arms but `a4` issue the maxima's load first; what that alone gives was not timed.
+- Measured on gfx1201 alone.
 
 ## The shared gated row's merge with its heads and gate in whole loads on one MI50 and one R9700 (2026-12-28, issue 3395)
 

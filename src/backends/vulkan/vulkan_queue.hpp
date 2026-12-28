@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <mutex>
@@ -825,6 +826,9 @@ inline void Device::open(int index, bool diagnostics, const std::optional<QueueP
         if (d.receive_family != UINT32_MAX) d.families[d.family_count++] = (uint32_t)transfer;
     }
     di.pQueueCreateInfos = qi;
+    // Mesa reads its variable here too; any value but its words for no counts as set.
+    const char* threads = std::getenv("MESA_VK_ENABLE_SUBMIT_THREAD");
+    d.submit_threads = threads && *threads && !std::strchr("0nNfF", *threads);
     check(fn.vkCreateDevice(d.physical, &di, nullptr, &d.device), "vkCreateDevice");
 #define LLMX_VK_LOAD_DEVICE(name) \
     fn.name = (PFN_##name)fn.vkGetDeviceProcAddr(d.device, #name); \

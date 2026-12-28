@@ -297,6 +297,17 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   No kernel, no shader and no path of a loaded model changes; `llmx bench` without a model keeps its shape, whose heads are as wide as its embedding.
 - **Left:** nothing in this change. PR 3329 places a step's kernels at load without moving any in the modules, for steps of at most 32 KB on one card; it leaves a tensor group's where they are, so Qwen4 at tensor width 2 keeps depending on main's places (issue 3756).
 
+### A tensor group's sums under Mesa's submit thread (2026-12-29, branch fix/vulkan-submit-thread on fix/tagged-sum-record-throw, issue 3840)
+- **Goal:** a Vulkan tensor group sums right where `MESA_VK_ENABLE_SUBMIT_THREAD` makes Mesa submit every queue from a thread of its own.
+- **Done:** a device opened with the variable set keeps its groups' sums on fences and a note says why; `vulkan-sum` sums on two devices opened that way, and `group_sums::check` says when a sum gave up.
+- **Measured before the repair, two MI50s, Mesa 25.0.7:** Qwen3-0.6B Q8_0 at tensor width 2 ends with an error after its first token in 4 of 4 runs with the variable, and replies as one card does in 2 of 2 without it.
+  In `vulkan-sum` one of the first four tagged sums gives up in 4 of 4 runs, the collective tells it each time, and the 16 or 17 sums by fences after it are right.
+- **Measured with the repair (2afc97399), one MI50 pair, Vulkan, 1930 prompt and 64 greedy tokens of the same model at width 2:** with the variable set to 1 the reply is the plain run's in 3 of 3 runs, no sum gives up and the note is printed; the program without the repair gives up and ends with an error.
+  Replies decode at 206 tok/s without the variable, 202 with it at 0 and 128 to 165 with it at 1, one run each; `vulkan-sum` passes with 20 sums on 4 CPUs and on 1, and fails without the repair.
+- **Traced without the variable, four MI50s, widths 2 and 4, two runs each:** no more llmx threads submit than with it at 0 and no sum gives up, so Mesa starts no submit thread by itself there.
+- **Left:** the landing gates. No hosted runner has two devices with receive queues, so `vulkan-sum` by hand covers it.
+- **Gotchas:** Mesa 25.0.7 also starts the thread for a queue given a wait for a value that no submission signals yet, which the backend never makes; read in its source. Another Mesa version, longer runs and a server were not traced.
+
 ### A softmax router of one row in one launch (2026-12-27, branch perf/route-step-softmax, issue 1271)
 
 - **Goal:** one decoded row's softmax router takes one launch on ROCm in place of three, the norm, the product and the pick, wherever the fused MoE step does not hold it: experts of types it has no build for, and mixtures without a shared expert.

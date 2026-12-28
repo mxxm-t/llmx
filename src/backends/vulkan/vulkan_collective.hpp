@@ -385,6 +385,7 @@ private:
             need(d.device_clock, "device clock");
             need(d.uncached_memory, "uncached memory");
             need(d.timestamp_ns > 0, "timestamps");
+            need(host || !d.submit_threads, "queue calls in order under MESA_VK_ENABLE_SUBMIT_THREAD");
             if (!lacks.empty()) {
                 core::note("vulkan: %s has no %s, so the tensor group's sums go by fences", d.caps.device.c_str(), lacks.c_str());
                 return;

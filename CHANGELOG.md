@@ -257,6 +257,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - With a DSpine or DFlash2 drafter, `serve` no longer allocates card memory mid-request that its fit had not counted ([GPU](docs/src/backends-gpu.md)).
 - On ROCm without copy engines, a refused stream that ends the copying of experts beside the work is told in the log ([ROCm](docs/ROCM.md#streams)).
 - When a ROCm or CUDA tensor group's launch fails, the log names it and no longer blames a GPU that kept others waiting ([GPU](docs/src/backends-gpu.md)).
+- A Vulkan tensor group no longer ends in an error where `MESA_VK_ENABLE_SUBMIT_THREAD` is set ([Vulkan](docs/src/backends-vulkan.md)).
 - In Chat, the buttons of the Settings page stay in place while it loads and when a connection warning appears ([chat](tools/chat_ui/README.md#conversations)).
 - A DSpark drafter's prompt pass of more than 65535 rows no longer ends in an error on ROCm or CUDA ([GPU](docs/src/backends-gpu.md)).
 - A ROCm or CUDA pass of about 50000 rows, as a large `--ubatch` makes, no longer ends in an error ([GPU](docs/src/backends-gpu.md)).

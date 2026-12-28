@@ -337,6 +337,7 @@ struct Device {
     uint64_t stamp_mask = 0;     // the queue's valid timestamp bits; zero where its queue does not timestamp, so no submission is timed (busy_ms)
     bool uncached_memory = false;   // host memory the device reads past its caches (VK_AMD_device_coherent_memory), which a held queue's release counter takes
     bool device_clock = false;   // shaders read the device's clock (VK_KHR_shader_clock's shaderDeviceClock), which a held queue's wait is bounded by
+    bool submit_threads = false;   // Mesa submits every queue's work from a thread of its own, so queue calls need not reach the kernel in the order made; a driver that ignores the variable is only slower
     // The queue of the other compute family among queue_candidates, where a tensor group's persistent receivers run beside the senders; null with one candidate, which turns the tagged route off.
     uint32_t receive_family = UINT32_MAX;
     VkQueue receive_queue = VK_NULL_HANDLE;

@@ -49,7 +49,7 @@ struct SteppedCache : Room {
         };
         backend::MoeStep u = m;
         u.slots = nullptr;
-        swap(u.gate.weight.data);
+        if (u.gate.weight.data.buffer) swap(u.gate.weight.data);
         swap(u.up.weight.data);
         swap(u.down.data);
         backend::Backend::moe_step(u, h, y, nin, rows, runs, dtype);

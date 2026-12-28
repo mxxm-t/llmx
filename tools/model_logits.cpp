@@ -19,9 +19,10 @@
 #include "inference/load.hpp"
 #include "slot_check.hpp"
 
-static int integer(const char* value, int minimum, const char* name) {
+template <class T>
+static T integer(const char* value, T minimum, const char* name) {
     const std::string s(value);
-    int n = 0;
+    T n = 0;
     const auto parsed = std::from_chars(s.data(), s.data() + s.size(), n);
     if (parsed.ec != std::errc{} || parsed.ptr != s.data() + s.size() || n < minimum)
         throw std::runtime_error(std::string(name) + " is not an integer in range");
@@ -29,12 +30,14 @@ static int integer(const char* value, int minimum, const char* name) {
 }
 
 static int capture(int argc, const char* const* argv) {
-    if (argc < 8 || argc > 12) {
-        std::cerr << "usage: llmx-model-logits MODEL IDS OUTPUT_PREFIX DEVICE CACHE UBATCH CPU_EXPERTS [SHARES [TENSOR_WIDTH [DTYPE [SLOTS]]]]\n"
+    if (argc < 8 || argc > 13) {
+        std::cerr << "usage: llmx-model-logits MODEL IDS OUTPUT_PREFIX DEVICE CACHE UBATCH CPU_EXPERTS [SHARES [TENSOR_WIDTH [DTYPE [SLOTS [EXPERT_CACHE]]]]]\n"
                   << "  CACHE: f16 or f32; UBATCH: positive; CPU_EXPERTS: -1 for all, otherwise a count; six CPU threads\n"
                   << "  SHARES: comma-separated whole-number layer proportions, one per device or group; omitted or - uses automatic placement\n"
                   << "  TENSOR_WIDTH: devices each layer is split across, 1 by default; above 1 a device may be listed more than once\n"
-                  << "  DTYPE: activation precision, auto (the default), f16, bf16, f32 or int8\n";
+                  << "  DTYPE: activation precision, auto (the default), f16, bf16, f32 or int8\n"
+                  << "  SLOTS: a table file; every expert in a device slot is compared with the model's file\n"
+                  << "  EXPERT_CACHE: device bytes for slots of the CPU_EXPERTS layers' experts\n";
         return 2;
     }
     try {
@@ -55,6 +58,7 @@ static int capture(int argc, const char* const* argv) {
                 if (argv[10] == std::string(backend::dtype_name(d))) request.dtype = d;
             if (!request.dtype) throw std::runtime_error("DTYPE must be auto, f16, bf16, f32 or int8");
         }
+        if (argc > 12) request.expert_cache = integer(argv[12], size_t(1), "EXPERT_CACHE");
         std::ifstream input(std::filesystem::u8path(argv[2]));
         if (!input) throw std::runtime_error("cannot read token IDs");
         std::vector<uint32_t> ids;

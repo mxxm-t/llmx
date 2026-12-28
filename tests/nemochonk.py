@@ -186,6 +186,9 @@ def _fixture(variant, golden, margin_floor, directory, require):
     rows = common.sequence_rows(name, path, directory, prompt + greedy[:-1], vocab, ["--per-token"], F32)
     picks = [max(row, key=row.get) for row in rows[len(prompt) - 1:]]
     assert picks == greedy, "%s: teacher-forced greedy ids %s, the reference's %s" % (name, picks, greedy)
+    cached = _cached(name, path, directory, sequence, vocab, config, require)
+    if cached:
+        print("nemochonk %s: --expert-cache with 3 of 8 experts a layer in slots gives the logits of the experts all on the device; %s" % (variant, cached))
     mtp = _drafter(name, golden, paths, directory, require)
     common.arch_file_check(name, "llmx-arch-nemochonk-test", paths["trunk"], require)
     print("nemochonk %s: %d runs from 1 to %d tokens%s, every logit within %.3g of the reference's (bound %g), each target's NLL within %.3g (bound %g), "
@@ -194,6 +197,70 @@ def _fixture(variant, golden, margin_floor, directory, require):
     if mtp is not None:
         print("nemochonk %s: the MTP block's %d draft rows within %.3g of the reference's (bound %g), the routed input %s; generate with the drafter gives the ids without it"
               % (variant, len(golden["mtp_logits"]), mtp, LOGIT_BOUND, "the block's shortcut" if golden["config"]["mtp_shortcut"] else "the ffn-normed residual"))
+
+
+def _cached(name, path, directory, sequence, vocab, config, require):
+    """The expert cache's count line of a generate run, after --cpu-moe --expert-cache with three of eight experts a layer in slots gave the logits of the experts all on the device, and its greedy text.
+    `logits` prints six decimals: whole, a pass of more experts than slots in rounds, at --ubatch 3, token by token and with no expert kept in host memory; _slot_bits compares the floats. None off a GPU device, on a tensor group or where the device keeps no cache."""
+    if all(d == "cpu" for d in os.environ.get("LLMX_DEVICE", "cpu").split(",")) or common.tensor_width() > 1 or common.device_lacks_expert_cache(path):
+        return None
+    # An expert is its up and its down matrix, whose MXFP4 rows of 32 values take 17 bytes.
+    expert, routed = 2 * config["expert_hidden"] * config["latent"] // 32 * 17, sum(kind.endswith("E") for kind in fixture_nemochonk.blocks(config)[:-1])
+    size = 3 * routed * expert
+    cache = ["--cpu-moe", "--expert-cache", str(size)]
+    for flags, host in (([], []), (["--ubatch", "3"], []), (["--per-token"], []), (["--per-token"], ["--expert-host", "0"])):
+        plain = common.sequence_rows(name, path, directory, sequence, vocab, flags, F32)
+        slots = common.sequence_rows(name, path, directory, sequence, vocab, flags + cache + host, F32)
+        differ = sum(a != b for a, b in zip(plain, slots))
+        assert len(plain) == len(slots) == len(sequence) and not differ, "%s: %d of %d rows with 3 slots a layer (%s) differ from the experts on the device" % (name, differ, len(sequence), " ".join(flags + host) or "a whole pass")
+    bits = _slot_bits(name, path, directory, sequence, vocab, size, require)
+    args = ["generate", path, "ab", "-n", "24", "--temp", "0", "--ignore-eos"] + F32
+    runs = [common.run_process(args + more) for more in ([], cache)]
+    assert all(p.returncode == 0 for p in runs), "%s: %s" % (name, b"".join(p.stderr for p in runs).decode("utf-8", "replace")[-400:])
+    text = [[line for line in p.stdout.split(b"\n") if not line.startswith((b"pp:", b"tg:"))] for p in runs]
+    assert text[0] == text[1], "%s: generate with 3 slots a layer differs from the experts on the device" % name
+    counts = [line for line in runs[1].stderr.decode("utf-8", "replace").splitlines() if re.match(r"expert cache: \d+ slots, ", line)]
+    assert len(counts) == 1 and int(counts[0].split()[2]) == 3 * routed, "%s: not 3 slots in each of %d routed layers (%s)" % (name, routed, counts)
+    hits, pulled = (int(counts[0].split(", ")[i].split()[0]) for i in (1, 2))
+    assert hits and pulled > 3 * routed, "%s: generated tokens neither hit nor evicted (%s)" % (name, counts[0])
+    return "%s; %s" % (bits or "bits not compared", ", ".join(counts[0].split(", ")[:3]))
+
+
+def _slot_bits(name, path, directory, sequence, vocab, size, require):
+    """What llmx-model-logits compared: its batched, decode and greedy captures at f32 with `size` bytes of expert slots, byte for byte those of the experts all on the device, or None without the tool.
+    The sequence runs in one micro-batch, at 3 and at 8 rows, where the greedy capture's prefill is one held pass; every run has experts pulled into slots since the load, and each slot's bytes are the file's."""
+    tool = os.path.join(os.path.dirname(common.exe_path()), "llmx-model-logits" + (".exe" if os.name == "nt" else ""))
+    if not os.path.exists(tool):
+        assert not require, "nemochonk: llmx-model-logits is not beside the executable, and --require-tools asks for it"
+        print("%s: SKIP the bits of the expert slots - llmx-model-logits is not beside the executable" % name)
+        return None
+    ids, table = os.path.join(directory, "slots.ids"), os.path.join(directory, "%s.slots" % name.replace(" ", "-"))
+    with open(ids, "w") as f:
+        f.write(" ".join(str(i) for i in sequence))
+    landed, compared = 0, 0
+    for ubatch in (len(sequence), 3, 8):
+        captures = []
+        for kind, experts, more in (("device", "0", []), ("slots", "-1", [table, str(size)])):
+            prefix = os.path.join(directory, "%s-%d" % (kind, ubatch))
+            cmd = [tool, path, ids, prefix, os.environ["LLMX_DEVICE"], "f32", str(ubatch), experts, "-", "1", "f32"] + more
+            p = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", timeout=600)
+            assert p.returncode == 0, "%s: %s\n%s" % (name, " ".join(cmd), p.stderr[-800:])
+            captures.append({})
+            for phase, rows in (("batched", len(sequence)), ("decode", len(sequence)), ("greedy", 64)):
+                with open("%s.%s.bin" % (prefix, phase), "rb") as f:
+                    captures[-1][phase] = f.read()
+                assert len(captures[-1][phase]) == 4 * rows * vocab, "%s: the %s capture at ubatch %d is not %d rows" % (name, phase, ubatch, rows)
+        for phase, want in captures[0].items():
+            assert captures[1][phase] == want, "%s: the %s bytes at ubatch %d with experts in slots differ from the experts on the device" % (name, phase, ubatch)
+            compared += len(want)
+        # The last run is the slots'.
+        slots = json.loads(p.stdout)["slots"]
+        assert slots["landed"] > 0 and slots["wrong"] == 0, "%s: no expert was pulled into a slot at ubatch %d (%s)" % (name, ubatch, slots)
+        landed += slots["landed"]
+        if ubatch == 8:
+            held = re.search(r"held rows: a prompt slice holds up to (\d+) rows", p.stderr)
+            assert held and int(held[1]) > ubatch and len(sequence) > ubatch, "%s: --ubatch 8 with experts in slots holds no prompt past a micro-batch: %s" % (name, p.stderr[-800:])
+    return "%d bytes of raw logits equal, a held prompt's among them, with %d slots filled since the load" % (compared, landed)
 
 
 def _overrun_lengths(golden, directory):

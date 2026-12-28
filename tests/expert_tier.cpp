@@ -1748,8 +1748,10 @@ void plan_takes_view(const Fixture&) {
     c.view = 384, c.slots = 1327;
     require(ring.plan(4096 * 6, c, {}).rounds == 1, "a 4096-row step over a 384-slot view took more than one round");
     // A lend lists slots anywhere in the pool, so a view past its base's end is a step's, and only one past the pool or the experts is refused.
+    const backend::BufferPtr gate = static_cast<backend::Backend&>(dev).alloc(16);
     backend::MoeStep m{};
-    m.router.rows = 384, m.slots = &c;
+    m.router.rows = 384, m.slots = &c, m.gate.weight.data = {gate.get(), 0};
+    for (size_t i = 0; i < 3; ++i) c.stack[i].stride = kStride[i];
     const auto refused = [&] {
         try {
             Ring::check_step(m, "");
@@ -1762,6 +1764,23 @@ void plan_takes_view(const Fixture&) {
     require(!refused(), "a lent view longer than the layer's own slots was refused");
     c.view = 385;
     require(refused(), "a view past the layer's experts was taken");
+    // An expert without a gate has two stacks, and one with a gate three.
+    c.view = 384, c.stack[2].stride = 0;
+    require(refused(), "a step with a gate took slots of two stacks");
+    m.gate.weight.data = {};
+    require(!refused(), "a step without a gate was refused its two stacks");
+    c.stack[2].stride = kStride[2];
+    require(refused(), "a step without a gate took slots of three stacks");
+    // Layers with slots of their own are pooled by the strides of the stacks they have, and one of 0 bytes is refused.
+    const auto pools = [](std::vector<size_t> stride) {
+        try {
+            return backend::pool_layers({{0, 3, 8, stride}, {1, 3, 8, stride}}, size_t(1) << 20).size();
+        } catch (const std::logic_error&) {
+            return size_t(0);
+        }
+    };
+    require(pools({64, 64}) == 1 && pools({64, 64, 64}) == 1, "two layers of equal experts have not one pool");
+    require(pools({64, 64, 0}) == 0, "a stack of 0 bytes an expert was given a pool");
 }
 
 // A closing layer's most needed experts move from the slots it gives back into its own: their pairs read no file and count as no pull, and the next lend ranks that layer's slots last until the reader has the wave.

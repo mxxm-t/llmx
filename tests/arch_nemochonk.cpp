@@ -4,6 +4,7 @@
 #include <cstring>
 #include <functional>
 #include <iostream>
+#include <memory>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -14,8 +15,10 @@
 #include "format/gguf.hpp"
 #include "model/arch/nemochonk/model.hpp"
 #include "model/arch/registry.hpp"
+#include "model/place.hpp"
 #include "model/shard.hpp"
 #include "product_groups.hpp"
+#include "stepped_cache.hpp"
 
 namespace {
 int failures = 0;
@@ -428,16 +431,55 @@ void kept_inside(const char* path) {
     check_kept_inside(two);
 }
 
+// The fixture file `path` on a card with slots for three of its eight experts a layer, two stacks an expert, gives the bits of the model on the CPU at `dtype`, its layers' slots in one pool.
+void slotted(const char* path, backend::Dtype dtype) {
+    gguf::GGUFModel m = gguf::read_gguf(path);
+    gguf::map_payload(m);
+    const infer::ModelWeights weights = infer::gguf_weights(m);
+    size_t experts = 0, routed = 0;
+    for (const auto& t : weights.tensors) {
+        if (t.name.find("_exps") != std::string::npos) experts += t.bytes;
+        routed += t.name.find("ffn_down_exps") != std::string::npos;
+    }
+    infer::ModelOptions options;
+    options.dtype = dtype;
+    infer::Model whole(weights, backend::make_cpu_backend(), options);
+    auto card = std::make_shared<SteppedCache>();
+    card->room = size_t(1) << 28;
+    infer::PlacementRequest request;
+    request.names = {"card"};
+    request.ubatch = 16;
+    request.cpu_moe = -1;
+    request.expert_cache = experts / 8 * 3;
+    // A placement takes its dtype from the request, not from the options, and at f16 a token's MXFP4 rows meet quantized activations.
+    request.dtype = dtype;
+    infer::PlacedModel placed = infer::place_model(weights, std::vector<backend::BackendPtr>{card}, request, options);
+    placed.model->fill_homes(placed.model->home_stacks());
+    std::vector<uint32_t> prompt;
+    for (int i = 0; i < 40; ++i) prompt.push_back(uint32_t((i * 37 + 11) % 200 + 40));
+    const auto same = [&](const float* a, const float* b, size_t n, const char* what) {
+        if (std::memcmp(a, b, n * sizeof(float))) throw std::runtime_error(std::string(what) + " with three of eight experts a layer in slots gives other logits than the CPU at " + backend::dtype_name(dtype));
+    };
+    const std::vector<float> want = whole.prefill(prompt), got = placed.model->prefill(prompt);
+    if (want.empty() || want.size() != got.size()) throw std::runtime_error("a prompt gives no row of logits");
+    same(got.data(), want.data(), want.size(), "a prompt");
+    same(placed.model->step(61), whole.step(61), want.size(), "a token");
+    if (routed < 2 || !card->fewer || card->steps.size() != routed) throw std::runtime_error(std::to_string(card->steps.size()) + " of " + std::to_string(routed) + " routed layers ran over slots for some of their experts");
+    for (const auto& [layer, rows] : card->steps)
+        if (layer.first != card->steps.begin()->first.first) throw std::runtime_error("layers of equal experts have not one pool of slots");
+}
+
 int main(int argc, char** argv) {
     if (argc > 1) {
         try {
             product_groups::check_sent(argv[1]);
             kept_inside(argv[1]);
+            for (const backend::Dtype dtype : {backend::Dtype::f32, backend::Dtype::f16}) slotted(argv[1], dtype);
         } catch (const std::exception& e) {
             std::cerr << "FAIL: " << e.what() << "\n";
             return 1;
         }
-        std::cout << "arch-nemochonk: states kept inside a pass give the bits of passes ended at them\n";
+        std::cout << "arch-nemochonk: states kept inside a pass give the bits of passes ended at them, and experts in slots those of the CPU\n";
         return 0;
     }
     reads_fixtures();

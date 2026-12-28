@@ -1032,22 +1032,28 @@ void experts_checks(const std::string& path) {
     const float* next = in_memory.step(5);
     const std::vector<float> expected_next(next, next + expected.size());
     std::vector<size_t> plain;   // by mode, the bytes streamed without a cache
+    // Its free memory reads the same at each fit: the bytes it keeps free are a twentieth of that reading and part of its commit, and the host's own reading moves between two fits.
+    struct SteadyBackend : CopyingBackend {
+        std::optional<size_t> memory_available() const override { return size_t(1) << 30; }
+    };
     for (const infer::LoadMode mode : load_modes(path)) {
         infer::PlacementRequest request;
         request.names = {"cpu"};
         request.cpu_moe = -1;
         // A hold past the devices' share is cut as the fit ends, before the loader takes host memory of its own; only Windows holds any.
         core::CommitHold& hold = core::commit_hold();
-        const size_t share = core::commit_for(infer::plan_placement(infer::gguf_weights(source), {std::make_shared<CopyingBackend>()}, request, {}).commit_devices);
+        const size_t share = core::commit_for(infer::plan_placement(infer::gguf_weights(source), {std::make_shared<SteadyBackend>()}, request, {}).commit_devices);
         hold.hold(share + (size_t(64) << 20));
         const size_t before = hold.held();
         std::optional<size_t> at_build;
         const auto report = [&](const infer::LoadStep& step) {
             if (std::string(step.phase) == "allocate" && !at_build) at_build = hold.held();
         };
-        const auto loaded = infer::load_model(path, {std::make_shared<CopyingBackend>()}, request, {}, report, mode);
+        const auto loaded = infer::load_model(path, {std::make_shared<SteadyBackend>()}, request, {}, report, mode);
         require((before != 0) == core::commit_room().has_value(), "the system states a commit room and holds none, or the other way round");
-        require(at_build && (before ? *at_build <= share && share < before : !*at_build), "the hold kept the host's part of the commit from the fit to the build");
+        require(at_build && (before ? *at_build <= share && share < before : !*at_build),
+                ("the hold kept the host's part of the commit from the fit to the build: " + std::to_string(before) + " bytes held before the load, the devices' share " + std::to_string(share) + ", at the build " +
+                    (at_build ? std::to_string(*at_build) : std::string("not read"))).c_str());
         require(!hold.held(), "a load that ended kept a commit hold");
         plain.push_back(loaded->times.streamed);
         require(loaded->file.payload_size() != 0, "experts on the CPU lost the payload they read in place");

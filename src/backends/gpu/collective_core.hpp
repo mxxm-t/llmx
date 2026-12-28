@@ -190,7 +190,7 @@ inline std::string order_times(double picked, double listed, size_t n) {
 }
 constexpr double kOrderMargin = 0.04;    // how much faster than the groups it replaces a swap of devices must sum to be taken, so even links and noise keep the listing
 
-const char* transport_name(GroupTransport t) { return t == GroupTransport::peer_writes ? "peer writes" : t == GroupTransport::host_writes ? "host writes" : "peer pulls"; }
+inline const char* transport_name(GroupTransport t) { return t == GroupTransport::peer_writes ? "peer writes" : t == GroupTransport::host_writes ? "host writes" : "peer pulls"; }
 
 // A tensor group's ordered sum (docs/src/backends-gpu.md, the collective): each member's kernel, on its own stream, sends its partial rows to its peers in the transport and form the sum's size takes and adds them in member order.
 // A member waits for a late peer up to kSumTimeoutMs of its device's clock, and a sum that ran out or the host cancelled turns the collective to the conservative path for good, where each member pulls the peers' rows behind events.
@@ -1228,14 +1228,14 @@ GroupPath group_transport(const std::vector<GpuBackend<Api>*>& group, const std:
 }
 
 // The transports a group's picks name, or its first one's where nothing was timed, as transport_bit flags.
-unsigned picked_transports(const GroupPath& path) {
+inline unsigned picked_transports(const GroupPath& path) {
     unsigned by = path.forms.empty() && !path.transports.empty() ? transport_bit(path.transports[0]) : 0;
     for (const auto& [n, p] : path.forms) by |= transport_bit(p.transport);
     return by;
 }
 
 // What a collective of `path` stages: every kept transport where sizes past those timed may still pick it, else only what the picks name, and pulls where none is kept.
-std::vector<GroupTransport> staged_transports(const GroupPath& path, size_t n) {
+inline std::vector<GroupTransport> staged_transports(const GroupPath& path, size_t n) {
     if (path.transports.empty()) return {GroupTransport::pulls};
     if (n > path.timed && n >= kTimedFloor) return path.transports;
     const unsigned by = picked_transports(path);
@@ -1258,7 +1258,7 @@ inline std::vector<GroupTransport> named_transports(const std::map<size_t, GpuSu
     return named;
 }
 
-std::string device_list(const std::vector<int>& ids) {
+inline std::string device_list(const std::vector<int>& ids) {
     std::string names;
     for (int id : ids) names += (names.empty() ? "" : ", ") + std::to_string(id);
     return names;

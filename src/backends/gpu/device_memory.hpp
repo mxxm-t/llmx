@@ -81,7 +81,7 @@ struct Registrations {
     std::map<void*, Span> held;   // by address, with no view while it is let go
     std::condition_variable gone;   // an address left `held`
 };
-Registrations& registrations() {
+inline Registrations& registrations() {
     static Registrations r;
     return r;
 }

@@ -273,6 +273,12 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** the landing gates.
 - **Gotchas:** a script that reads `expert links: device 1` or `card time: device 1` reads the name, such as `rocm:0`, now. The history identity of a split keeps its indices, since saved caches carry it.
 
+### `backend-rocm`'s test builds with ROCm's clang as the host compiler (2026-12-28, branch fix/clang-unneeded, issue 3482)
+- **Goal:** `tests/backend_rocm.cpp` compiles under `/opt/rocm/llvm/bin/clang++`, where `-Werror=unused-function` also refuses a header's function that only templates name and the file never calls.
+- **Done:** the GPU core's plain functions `registrations`, `transport_name`, `picked_transports`, `staged_transports` and `device_list` are `inline`, as the others of its headers are. `picked_transports` was not reported, since `staged_transports` names it.
+- **Left:** the landing gates.
+- **Gotchas:** no hosted job builds the Linux ROCm tests with clang, since they build with GCC, so a hand check covers it: the object of `tests/backend_rocm.cpp`, red on the base and green here.
+
 ### MXFP4 rows of zeros on Vulkan (issue 3036, branch perf/mxfp4-zero-blocks, on PR 3034)
 
 - **Goal:** an f16 or int8 reply of an MXFP4 mixture runs its experts at the kernel's own speed.

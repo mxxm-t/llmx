@@ -809,9 +809,13 @@ struct GuessCard : SteppedCache {
     bool guesses = false;
     size_t made = 0;
     size_t mixer = kMixer;   // what a buffer of a layer's mixer rows takes, the largest a guess copies
+    bool in_units = false;   // a weight is priced in the units its buffer takes, as a GPU prices it
+    bool nets = false;       // says it runs the end net, whose buffers a load makes without a kernel
     static constexpr size_t kMixer = 4096;
     size_t allocation_bytes(size_t bytes) const override { return bytes == kMixer ? mixer : (bytes + 255) / 256 * 256; }
+    size_t resident_bytes(uint32_t, size_t, size_t, size_t bytes, bool, backend::MatrixReader) const override { return in_units ? allocation_bytes(bytes) : bytes; }
     size_t memory_kept(size_t) const override { return 0; }   // as a GPU, no share of its room, so a byte charged is a byte of room
+    bool asks_net() const override { return nets; }
     bool takes_guess(const backend::ExpertAhead& a, size_t) override { return guesses && a.router.type == quant::GGML_TYPE_BF16; }
     backend::BufferPtr alloc(size_t bytes, backend::Memory where) override {
         if (where == backend::Memory::device) made += allocation_bytes(bytes);
@@ -826,6 +830,7 @@ struct GuessPlans {
     const WeightsFile file;
     infer::ModelOptions options;
     infer::PlacementRequest request;
+    bool in_units = false;   // GuessCard::in_units and nets of every card
     static constexpr size_t kRoomy = size_t(1) << 26;
     GuessPlans(const std::string& name, size_t bf16, std::vector<int> shares)
         : m(fork([&](gguf::GGUFModel& f) {
@@ -848,13 +853,13 @@ struct GuessPlans {
     }
     infer::Placement planned(const std::vector<size_t>& rooms, bool guesses, size_t mixer = GuessCard::kMixer) const {
         const auto on = cards(rooms, guesses);
-        for (const auto& c : on) c->mixer = mixer;
+        for (const auto& c : on) c->mixer = mixer, c->in_units = c->nets = in_units;
         return infer::plan_placement(w, {on.begin(), on.end()}, request, options, {}, true, size_t(1) << 40).placement;
     }
     // What each card makes as the load fills the slots, where the guesses' copies are made.
     std::vector<size_t> filled(const std::vector<size_t>& rooms, size_t mixer = GuessCard::kMixer) const {
         const auto on = cards(rooms, true);
-        for (const auto& c : on) c->mixer = mixer;
+        for (const auto& c : on) c->mixer = mixer, c->in_units = c->nets = in_units;
         infer::PlacedModel placed = infer::place_model(w, {on.begin(), on.end()}, request, options, [&](size_t i, backend::Backend& b, const infer::shard::Held*) { return file.adopt(w, i, b); }, {}, true);
         std::vector<size_t> made;
         for (const auto& c : on) made.push_back(c->made);
@@ -906,6 +911,48 @@ void guesses_across_devices() {
     require(each_holds(at.planned({tight, second}, true), 1) && at.filled({tight, second})[0] == 0, "a device with no room beside its fewest slots copied what it guesses from");
     // A device whose slots hold every expert has no tier to guess for.
     require(beside_whole.get() == bare_whole.get(), "a device that holds every expert was charged for guesses");
+}
+
+// The room a plan needs more with a route head file than without is what the load allocates for it.
+// That is each head's weights and its sum, each a buffer of its own, one scratch the device's heads share, and the counts and the weights of each layer's end net.
+void route_heads_priced() {
+    GuessPlans at("route-heads", 0, {1});
+    at.in_units = true;
+    const size_t X = golden["n_routed_experts"], d = golden["dim"], hidden = 64, roomy = GuessPlans::kRoomy;
+    const auto least = [&] { return least_room(roomy, [&](size_t room) { return each_holds(at.planned({room}, true), 2); }); };
+    const size_t bare = least(), layers = at.planned({bare}, true).expert_slots.size();
+    require(layers > 2 && at.filled({bare})[0] == 0, "the load makes other buffers than a route head's as it fills the slots");
+    const std::vector<uint16_t> zeros(std::max({hidden * d, X * d, 3 * X * hidden}));
+    auto file = std::make_shared<infer::RouteHeadFile>();
+    file->lead = 1, file->width = d, file->experts = X, file->hidden = hidden;
+    for (size_t l = 0; l + 1 < layers; ++l) {
+        infer::RouteHeadLayer r;
+        r.source = l, r.target = l + 1, r.hidden = r.direct = r.mix = zeros.data();
+        r.bias.resize(hidden), r.out_bias.resize(X);
+        file->layers.push_back(std::move(r));
+    }
+    using Net = backend::ExpertNet;
+    file->end.hidden = hidden, file->end.weight = 1, file->end.shares.resize(Net::kShares);
+    for (size_t l = 0; l < layers; ++l) {
+        infer::RouteHeadEnd::Layer r;
+        r.layer = l, r.a = r.c = zeros.data();
+        r.rate.resize(X), r.bias.resize(X), r.profile.resize(X), r.h0.resize(hidden), r.b.resize(Net::kFeatures), r.v.resize(hidden * Net::kFeatures);
+        file->end.layers.push_back(std::move(r));
+    }
+    at.request.head = at.options.route_head = file;
+    const size_t room = least(), charged = room - bare;
+    const infer::Placement p = at.planned({room}, true);
+    require(std::all_of(p.expert_slots.begin(), p.expert_slots.end(), [&](size_t n) { return n == 2 && n < X; }), "a layer at the least room holds other than two of its experts, so not every head and end net has a tier to read for");
+    const auto units = [](std::initializer_list<size_t> buffers) {
+        size_t n = 0;
+        for (const size_t bytes : buffers) n += GuessCard().allocation_bytes(bytes);
+        return n;
+    };
+    const size_t rows = infer::RouteAhead::kRows, heads = (layers - 1) * units({2 * hidden * d, 2 * X * d, 2 * X * hidden, 4 * hidden, 4 * X, 4 * X}) + units({4 * rows * hidden, 4 * (rows + 1) * X});
+    const size_t want = heads + layers * units({4 * Net::words(X, hidden), Net::bytes(X, hidden)});
+    const size_t made = at.filled({room})[0];
+    require(made == want, ("the load made " + std::to_string(made) + " bytes for its route heads and end net, not " + std::to_string(want)).c_str());
+    require(charged == made, ("the placement charged " + std::to_string(charged) + " bytes for the " + std::to_string(made) + " its route heads and end net take").c_str());
 }
 
 // A device with room for every expert until a pass holds rows is charged for its copies only beside those rows, where the fewest slots may no longer fit: it then copies nothing, and its plan stands.
@@ -6898,6 +6945,7 @@ int main(int argc, char** argv) {
             positions();
             expert_cache_room();
             guesses_across_devices();
+            route_heads_priced();
             guesses_past_whole_layers();
             guesses_beside_held_rows();
             norm_product();

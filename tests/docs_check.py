@@ -957,6 +957,8 @@ def readme_findings(tree):
 CHANGELOG_KINDS = ("Added", "Changed", "Deprecated", "Removed", "Fixed", "Security")
 CHANGELOG_LINE_MAX = 160
 CHANGELOG_SENTENCES_MAX = 2
+# The entries each release has, so a line a rebase puts into a released section is found (docs/RELEASE.md, The changelog).
+RELEASED_ENTRIES = {"0.3.0": 165, "0.2.1": 11, "0.2.0": 16}
 CMAKE_VERSION = re.compile(r"^project\(llmx VERSION ([0-9.]+)", re.M)
 
 
@@ -988,6 +990,9 @@ def changelog_findings(tree):
             if newer and (version >= newer[0] or date > newer[1]):
                 add("order " + name, n, "versions go newest first, each older and no later than the one above it")
             newer = (version, date)
+        entries = sum(line.startswith("- ") for line in body)
+        if entries != RELEASED_ENTRIES.get(name, entries):
+            add("released " + name, n, "the section has %d entries and the release has %d; a new entry goes under Unreleased" % (entries, RELEASED_ENTRIES[name]))
         for i, line in enumerate(body, n + 1):
             if line.startswith("### ") and line[4:].strip() not in CHANGELOG_KINDS:
                 add("kind " + line[4:].strip(), i, "a subsection is one of " + ", ".join(CHANGELOG_KINDS))
@@ -1441,6 +1446,8 @@ def self_test(tree, found, listed):
             ("an entry of three sentences", ("changelog", CHANGELOG, "long entry - One. Two. Three.")),
             ("an entry longer than a line", ("changelog", CHANGELOG, "long entry - " + "x" * 38)),
             ("a release version without notes", ("changelog", CHANGELOG, "version 98.0.0"))]),
+        (changelog_findings, planted(tree, [(CHANGELOG, "## [0.3.0] - 2026-12-10", "## [0.3.0] - 2026-12-10\n\n- planted\n")]), [
+            ("an entry put into a released section", ("changelog", CHANGELOG, "released 0.3.0"))]),
         (changelog_findings, planted(tree, [("CMakeLists.txt", "project(llmx VERSION", "project(llmx")]), [
             ("a moved version line in CMakeLists.txt", ("changelog", CHANGELOG, "anchor project(llmx VERSION"))]),
         (matrix_findings, planted_text(tree, MATRIX_DOC, "# Device tuning\n"), [("a tuning page without its speed matrix", ("matrix", MATRIX_DOC, "missing"))]),

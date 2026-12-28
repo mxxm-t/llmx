@@ -84,6 +84,8 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - Chat renders DeepSeek-V4.1-Flash-1214's own template as its `encoding.py` does ([chat](docs/src/inference-chat.md)).
 - Serve reads DeepSeek-V4.1-Flash-1214's DSML tool calls, several to a reply, whole and streamed ([tool calls](docs/SERVER.md#tool-calls)).
 - The R9700's default Vulkan matrix tiles for Q8_0 and Q4_K pass a 16k-token check on raw text with Qwen4-35B-A3B ([precision](docs/PRECISION.md)).
+- Faster Q8_0 prompts on Vulkan cooperative-matrix devices ([device tuning](docs/DEVICE-TUNING.md#r9700-tuning-results-2026-11-28)).
+- Faster Q4_K prompts on the R9700 under Vulkan, 35 to 49% on Qwen4-35B-A3B ([device tuning](docs/DEVICE-TUNING.md#r9700-tuning-results-2026-11-28)).
 
 ### Changed
 
@@ -401,6 +403,14 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - A GPU wait another process blocks now fails after 30 s with an error instead of hanging ([GPU backends](docs/src/backends-gpu.md#grid-barrier-deadline)).
 - Qwen4 files no longer NFC-normalize prompt text, so accented text tokenizes as Qwen's tokenizer does ([Qwen4 files](docs/QWEN38-FLASH.md#14-qwen4-files)).
 - `serve` reads a waiting prompt beside replies slower than 8 tokens a second, not one chunk each 10 s ([SERVER](docs/SERVER.md#the-service-rule)).
+- On ROCm and CUDA, host memory running out as a pass is submitted no longer frees a kernel graph twice ([GPU backends](docs/src/backends-gpu.md)).
+- An R9700 under ROCm no longer keeps a second copy of a mixture model's routers that nothing reads ([GPU](docs/src/backends-gpu.md)).
+- With only part of a mixture's experts on a GPU, a prompt after a long one could give wrong output or a fault ([MoE offload](docs/MOE-OFFLOAD.md)).
+- A question beside slow replies is read, not left waiting: 27B on a GPU and CPU, first word 114 s, was over 220 s ([server](docs/SERVER.md#the-service-rule)).
+- A long question no longer stops a reply for seconds only to learn how long it takes to read ([server](docs/SERVER.md#prompt-shares)).
+- The expert cache no longer hangs on Windows ROCm when the experts a step needs are already in host memory ([ROCm](docs/ROCM.md#windows)).
+- Drafting with MTP at a wide `--draft-max` keeps its best draft length on a busy host ([drafting](docs/src/inference-spec.md)).
+- Mistral 5's activation function gives the same bits on the CPU and on ROCm and CUDA GPUs ([core-tanh](docs/src/core-tanh.md)).
 ### Changed
 
 - `serve` and `generate` share the model's one `SlicePeriods` record for pipelined prompt slicing ([slicing](docs/src/model-slicing.md)).
@@ -426,8 +436,6 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - Inkling-2-Mini runs on the CPU, Vulkan and ROCm ([Inkling-2](docs/INKLING2.md)).
 - SenseNova-Loop-9B runs on the CPU, with Vulkan and ROCm in development ([SenseNova-Loop](docs/SENSENOVA.md)).
 - Inkling-2-Mini reads images with `--mmproj` on the CPU, Vulkan and ROCm ([vision](docs/VISION.md#12-inkling-2-inkling2v)).
-- Faster Q8_0 prompts on Vulkan cooperative-matrix devices ([device tuning](docs/DEVICE-TUNING.md#r9700-tuning-results-2026-11-28)).
-- Faster Q4_K prompts on the R9700 under Vulkan, 35 to 49% on Qwen4-35B-A3B ([device tuning](docs/DEVICE-TUNING.md#r9700-tuning-results-2026-11-28)).
 - A `rocm10` release image runs llmx on the ROCm 10.2 runtime ([ROCm](docs/ROCM.md)).
 - A DFly2 drafter drafts beside Qwen4-35B-A3B on the CPU and ROCm ([speculative decoding](docs/SPECULATIVE.md)).
 - A DFly2 drafter (`--drafter FILE`) drafts beside DeepSeek-V4.1-Flash, not yet faster than plain decoding ([speculative decoding](docs/SPECULATIVE.md)).
@@ -530,14 +538,6 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 ### Fixed
 
-- On ROCm and CUDA, host memory running out as a pass is submitted no longer frees a kernel graph twice ([GPU backends](docs/src/backends-gpu.md)).
-- An R9700 under ROCm no longer keeps a second copy of a mixture model's routers that nothing reads ([GPU](docs/src/backends-gpu.md)).
-- With only part of a mixture's experts on a GPU, a prompt after a long one could give wrong output or a fault ([MoE offload](docs/MOE-OFFLOAD.md)).
-- A question beside slow replies is read, not left waiting: 27B on a GPU and CPU, first word 114 s, was over 220 s ([server](docs/SERVER.md#the-service-rule)).
-- A long question no longer stops a reply for seconds only to learn how long it takes to read ([server](docs/SERVER.md#prompt-shares)).
-- The expert cache no longer hangs on Windows ROCm when the experts a step needs are already in host memory ([ROCm](docs/ROCM.md#windows)).
-- Drafting with MTP at a wide `--draft-max` keeps its best draft length on a busy host ([drafting](docs/src/inference-spec.md)).
-- Mistral 5's activation function gives the same bits on the CPU and on ROCm and CUDA GPUs ([core-tanh](docs/src/core-tanh.md)).
 - Inkling-2-Mini on ROCm gives its earlier tokens again, 9% slower at 16k; `--numerics relaxed` keeps the speed ([precision](docs/PRECISION.md)).
 - `llmx logits` reserves KV for its prompt, not the whole context, which ran Qwen3-8B out of memory on a Radeon VII ([CLI](docs/src/cli-main.md)).
 - A request paused inside a block on a hybrid model and evicted to host memory comes back without recomputing its history ([Server](docs/SERVER.md)).

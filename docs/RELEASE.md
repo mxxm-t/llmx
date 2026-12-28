@@ -114,7 +114,7 @@ Each entry is one line of about 120 characters and one sentence, ends with a lin
 ### Cutting a release
 
 1. Pick a `main` commit whose landing gates passed ([STATUS](STATUS.md)) and whose hosted run is green.
-2. On a branch off it, set the version in both places the build reads (AGENTS.md, Checkpoints): `project(llmx VERSION X.Y.Z ...)` in `CMakeLists.txt` and `LLMX_RELEASE_VERSION` in `src/config.hpp`, and move the Unreleased lines of `CHANGELOG.md` under `## [X.Y.Z] - YYYY-MM-DD` (The changelog, above).
+2. On a branch off it, set the version in both places the build reads (AGENTS.md, Checkpoints): `project(llmx VERSION X.Y.Z ...)` in `CMakeLists.txt` and `LLMX_RELEASE_VERSION` in `src/config.hpp`, move the Unreleased lines of `CHANGELOG.md` under `## [X.Y.Z] - YYYY-MM-DD` (The changelog, above), and add the version and its number of entries to `RELEASED_ENTRIES` in `tests/docs_check.py`, so that no later line lands in the section.
    This change is docs-and-version only and lands like any other branch.
 3. Tag the landed commit `vX.Y.Z` and push the tag to GitHub.
    The workflow's first job refuses a tag on a commit `main` does not hold, that differs from either version or whose version has no notes in `CHANGELOG.md`, and the build scripts refuse a binary whose `--version` lacks the commit or reports a dirty tree.

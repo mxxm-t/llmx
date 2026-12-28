@@ -5,7 +5,12 @@
 
 What the model commands share, `ExecOptions` and `open_model` among it, is in [model_command](cli-model_command.md).
 
-As process 1 of a container, `main` sets a handler for SIGTERM and SIGINT that exits with 128 plus the signal, since Linux gives process 1 no default action for them; anywhere else the default action stays, and `serve` sets its own handler while it serves.
+`main` runs the command through `run_command`, which parses and dispatches, and `finish_output` then flushes standard output once and looks at its error state, which lasts from the first failed write, so no command and no streamed token checks its own.
+A command that succeeded but whose output was lost ends with status 1 and one error line; a command that failed keeps its status and its own line.
+On Windows a failed write to a pipe means that its reader has left and gives status 1 without a line; elsewhere SIGPIPE has ended the program by then, and only where the signal is ignored, as a parent may leave it, or for process 1 of a container, is the line printed.
+`hold_output_number` opens `/dev/null` for reading in place of a standard output closed at the start, so that a write to it fails and no file the run opens takes its number.
+
+As process 1 of a container, `run_command` sets a handler for SIGTERM and SIGINT that exits with 128 plus the signal, since Linux gives process 1 no default action for them; anywhere else the default action stays, and `serve` sets its own handler while it serves.
 
 Thin command-line entry point. Only argument parsing and glue live here; format
 logic is in `format/`, quantization in `quant/`, inference in `inference/`, and
@@ -33,7 +38,7 @@ Commands and their entry points:
   positional text in `tokenize`, `logits` and `perplexity` remains text.
   The pages are in [usage](cli-usage.md).
 - `--version` / `-V` prints the release version and build revision without loading a model. Extra arguments are a usage error.
-- Usage errors: a command line a command cannot take throws `UsageError`, and `main` prints that command's page on stderr (the overview for `--help` or `--version` followed by anything), then `error:` and the reason, and returns 2.
+- Usage errors: a command line a command cannot take throws `UsageError`, and `run_command` prints that command's page on stderr (the overview for `--help` or `--version` followed by anything), then `error:` and the reason, and returns 2.
   This covers a missing or extra argument, an unknown flag, a flag without its value, a number out of form or range and the refusals below, for every command, `serve` and `pull` included.
   An unknown command prints `unknown command:` and returns 2, bare `llmx` prints the overview on stdout and returns 1, and any other error prints `error:` and returns 1.
 - The flags' spellings, defaults and readers are in [flags](cli-flags.md).
@@ -43,7 +48,7 @@ Commands and their entry points:
   pass HF credentials to `hub::pull`, render status on stderr and print the
   verified model path on stdout. See [Hub acquisition](hub.md).
 
-- `quantize` / `dequantize`: the dispatch in `main` checks the argument count, and `cmd_quantize` maps the type name, `kQuantType` when omitted, through `format::quant_type_of`, a name quantize does not write being a usage error with exit status 2 before any file is opened.
+- `quantize` / `dequantize`: the dispatch in `run_command` checks the argument count, and `cmd_quantize` maps the type name, `kQuantType` when omitted, through `format::quant_type_of`, a name quantize does not write being a usage error with exit status 2 before any file is opened.
   Those are the CLI's two checks; `cmd_quantize` and `cmd_dequantize` then call `format::quantize_raw` and `format::dequantize_to_raw`, which check the tensors and files themselves (see [format-raw_convert](format-raw_convert.md)).
 - `info`: `cmd_info` (dump metadata + tensor list), each tensor's type named by the storage metadata, whether or not execution supports it.
 - `tokenize` / `detokenize`: `cmd_tokenize` / `cmd_detokenize`.

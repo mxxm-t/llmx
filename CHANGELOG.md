@@ -323,6 +323,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - `serve` on ROCm no longer answers requests with an error after a rare refused launch, `hipErrorInvalidValue` ([backends-gpu](docs/src/backends-gpu.md)).
 - Inkling 2 on a tensor group of cards with 32-lane waves (R9700, NVIDIA) no longer replies from a sum it never read ([tensor split](docs/TENSOR-SPLIT.md)).
 - With `--expert-cache` on one card, a prompt whose pass fails no longer stops `serve` while other replies run ([passes](docs/src/model-passes.md)).
+- A command whose output cannot be written, as on a full disk, ends with an error and status 1, not 0 ([CLI](docs/CLI.md#global-conventions)).
 
 - A card that guesses experts of the next card's layers counts the memory its copies take ([placement](docs/src/model-place.md)).
 - On Linux `serve` on two ROCm cards fails far less often at its start while another llmx process forms a group on them ([how](docs/ROCM.md#queue-watches)).

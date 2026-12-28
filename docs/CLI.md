@@ -51,6 +51,8 @@ An empty value that would read as the flag not given is refused as well: `--stop
 Numbers are decimal and within the flag's range, and a whole number is digits only, with no sign, space, base prefix or fraction.
 An unknown command prints `unknown command:` and exits with status 2.
 Any other failure, such as a file that cannot be read, prints `error:` and exits with status 1.
+So does a command whose standard output could not be written, on a full disk or a closed descriptor, with `error: cannot write the output` and the system's reason where it is still known.
+A reader that leaves early, as in `llmx info MODEL | head`, is no such failure: SIGPIPE ends llmx without a line, and on Windows, which has no such signal, it ends with status 1 without one.
 
 A `SIZE` is a whole number of bytes, or a number followed by one unit, in powers of 1024 and in any case: `b`, `k` (`kb`, `kib`), `m` (`mb`, `mib`), `g` (`gb`, `gib`) or `t` (`tb`, `tib`).
 So `4g`, `4gb`, `4GiB`, `4096mb` and `4294967296` are the same size.

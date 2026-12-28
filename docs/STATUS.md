@@ -629,6 +629,13 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   At a close the picks the host has not heard yet (issue 2324) add their request's share but not their part of the next request's chance, which needs a kernel change.
   Without copy back, the mean of pulls has not seen the next reply's after a long reply that pulled nothing, so that one's experts get frames only after some ten rows of pulls.
 
+### Output that cannot be written ends a command with a failure (2026-12-28, branch fix/cli-lost-output on main 78d43cdf3, issue 3702)
+
+- **Goal:** `generate`, `info`, `logits`, `perplexity` and every other command end with status 1 and one error line when standard output took none or only part of their text.
+- **Done:** `main` flushes standard output once after the command and looks at its error state (`finish_output`, [cli-main](src/cli-main.md)); nothing is checked per token. A closed standard output keeps its number, so no file the run opens receives the text. The `cli` component holds a standard output opened for reading, a closed one, `/dev/full` and a pipe whose reader left.
+- **Left:** the hosted run of the wave that lands it, the only one that runs the Windows and macOS sides.
+- **Gotchas:** an error that a network disk reports only at the close of the file is not seen. The files llmx writes itself throw through `format::OutputFile`, which checks its close, and are unchanged.
+
 ### DeepSeek-V4.1-Flash-1214 real-file gate (branch docs/dsv41-real-file-gate, docs only, issue 1214)
 
 - **Goal:** the 1214 file's correctness gate as decided on 2026-12-15: Part A, the layered check with float64 per-op bounds, and Part B, llmx against the reference's own one-ulp noise with limits frozen before llmx is scored (docs/DEEPSEEK4.md section 5 item 3, docs/PRECISION.md, Released files whose reference parts from itself).

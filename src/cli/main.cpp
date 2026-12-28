@@ -1,4 +1,5 @@
 #include <array>
+#include <cerrno>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -26,6 +27,7 @@
 #include <io.h>
 #else
 #include <csignal>
+#include <fcntl.h>
 #include <unistd.h>
 #endif
 
@@ -881,7 +883,7 @@ void serve_loaded(const std::string& model_path, const server::Config& cfg, cons
 
 #include "cli/usage.hpp"
 
-int main(int argc, char** argv) {
+static int run_command(int argc, char** argv) {
     const core::Utf8Args utf8_args(argc, argv);
 #if defined(_WIN32)
     SetConsoleOutputCP(CP_UTF8);
@@ -1206,4 +1208,34 @@ int main(int argc, char** argv) {
         std::cerr << "error: " << e.what() << "\n";
         return 1;
     }
+}
+
+// A closed standard output keeps its number, which the next file opened would otherwise take, and the command's text with it.
+static void hold_output_number() {
+#if !defined(_WIN32)
+    if (::fcntl(STDOUT_FILENO, F_GETFD) >= 0) return;
+    const int fd = ::open("/dev/null", O_RDONLY);
+    if (fd < 0 || fd == STDOUT_FILENO) return;
+    ::dup2(fd, STDOUT_FILENO);
+    ::close(fd);
+#endif
+}
+
+// The status a command ends with once what it wrote to standard output is out: std::cout and printf share that stream, whose error state lasts, so one look here covers every write before it.
+static int finish_output(int status) {
+    errno = 0;
+    const bool flushed = std::fflush(stdout) == 0;
+    const int reason = errno;
+    if ((flushed && !std::ferror(stdout)) || status) return status;
+#if defined(_WIN32)
+    // A pipe refuses a write once its reader has left, which ends a program silently elsewhere, by SIGPIPE.
+    if (GetFileType(GetStdHandle(STD_OUTPUT_HANDLE)) == FILE_TYPE_PIPE) return 1;
+#endif
+    std::cerr << "error: cannot write the output" << (flushed ? "" : std::string(": ") + std::strerror(reason)) << "\n";
+    return 1;
+}
+
+int main(int argc, char** argv) {
+    hold_output_number();
+    return finish_output(run_command(argc, argv));
 }

@@ -3327,6 +3327,35 @@ void kv_commit_host_part() {
     checked += 3;
 }
 
+// A device that reads its weights in place, the CPU, takes its cache from the host's memory and nothing from the hold, so the fit asks for its bytes and the devices' share leaves them out.
+void kv_commit_in_place() {
+    const auto weights = fixture();
+    const auto planned = [&](std::vector<bool> copies, size_t& asked) {
+        infer::PlacementRequest request;
+        std::vector<backend::BackendPtr> devices;
+        for (const bool copying : copies) {
+            auto device = std::make_shared<SizedDevice>();
+            device->room = size_t(8) << 20;
+            device->copying = copying;
+            device->set_threads(1);
+            devices.push_back(device);
+            request.names.push_back("device" + std::to_string(devices.size()));
+        }
+        if (copies.size() > 1) request.shares.assign(copies.size(), 1);
+        infer::ModelOptions options;
+        options.kv_tokens = 512;
+        const infer::CommitRoom room{size_t(1), [&asked](size_t bytes) { return asked = bytes; }};
+        return infer::plan_placement(infer::gguf_weights(weights), devices, request, options, {}, false, size_t(1) << 30, room).commit_devices;
+    };
+    size_t alone = 0, beside = 0, both = 0;
+    const size_t host = planned({false}, alone), mixed = planned({false, true}, beside), cards = planned({true, true}, both);
+    const std::string what = ": " + std::to_string(host) + " of " + std::to_string(alone) + " bytes asked alone, " + std::to_string(mixed) + " of " + std::to_string(beside) + " beside a card, " +
+                             std::to_string(cards) + " of " + std::to_string(both) + " on two cards";
+    require(alone && !host, ("the devices' share of the commit counts a cache in the host's memory" + what).c_str());
+    require(beside > mixed && mixed && mixed < cards, ("the devices' share of the commit beside the CPU is not the card's" + what).c_str());
+    checked += 2;
+}
+
 // What a build asks of the system's commit once the fit has asked (build_fitted): nothing where a refused hold covers the devices.
 // The host's part is small there, so the devices' share with its margin passes the hold.
 void kv_commit_kept() {
@@ -6879,6 +6908,7 @@ int main() {
         kv_default_refused();
         // It holds the process's one commit hold, which every build on the threads below cuts to its own share.
         kv_commit_host_part();
+        kv_commit_in_place();
         // The rest runs beside the cases whose fits come out short, each on a thread of its own.
         std::vector<std::future<void>> waiting;
         split_parts_priced();

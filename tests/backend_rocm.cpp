@@ -8156,7 +8156,10 @@ void gated_attention_layer_bits(Backend& g, Backend& cpu, Dtype dt, size_t Hq, s
     // A one-tile row comes first: its one part never merges over a counter that is not zero, where a longer row's early merge can set it back to zero.
     struct Case { size_t hist, rows, views, rope; KVType kt, vt; bool apart = false; size_t from = 0, units = 0; };
     // `units` sets the compute units the rows shared are dealt to; 65 tiles wrap at each of them.
-    const Case cases[] = {{40, 1, 1, 64, f16, f16, false, 1}, {4096, 1, 1, 64, f16, f16, false, 0, 1}, {4096, 1, 1, 64, f16, f16, false, 0, 8}, {4096, 1, 1, 64, f16, f16, false, 0, 64}, {4096, 1, 1, 64, f16, f16, false, 0, 128}, {0, 1, 1, 64, f16, f16}, {31, 1, 1, 64, f16, f16}, {32, 1, 1, 64, f32, f32}, {32, 1, 1, 256, f16, f16}, {223, 1, 1, 64, f16, f16}, {40, 3, 1, 64, f16, f16},
+    const Case cases[] = {{40, 1, 1, 64, f16, f16, false, 1}, {4096, 1, 1, 64, f16, f16, false, 0, 1}, {4096, 1, 1, 64, f16, f16, false, 0, 8}, {4096, 1, 1, 64, f16, f16, false, 0, 64}, {4096, 1, 1, 64, f16, f16, false, 0, 128},
+                          // 5, 6, 7, 8 and 13 parts: every count of records past the end in the merge's loop of four.
+                          {319, 1, 1, 64, f16, f16, false, 1, 64}, {383, 1, 1, 64, f16, f16, false, 1, 64}, {447, 1, 1, 64, f16, f16, false, 1, 64}, {511, 1, 1, 64, f16, f16, false, 1, 64}, {831, 1, 1, 64, f16, f16, false, 1, 64},
+                          {0, 1, 1, 64, f16, f16}, {31, 1, 1, 64, f16, f16}, {32, 1, 1, 64, f32, f32}, {32, 1, 1, 256, f16, f16}, {223, 1, 1, 64, f16, f16}, {40, 3, 1, 64, f16, f16},
                           {40, 1, 2, 64, f16, f16}, {40, 1, 1, 64, f16, f16, true}, {2047, 1, 1, 64, f16, f16}, {2048, 1, 1, 64, f32, f16}, {2048, 1, 1, 64, f16, f32}, {4095, 1, 1, 64, f32, f32},
                           {4095, 1, 1, 64, f32, f16}, {4095, 1, 1, 64, f16, f32}, {16384, 1, 1, 64, f32, f32}, {2048, 1, 1, 64, f16, f16}, {2049, 1, 1, 64, f16, f16}, {2079, 1, 1, 64, f16, f16},
                           {2110, 1, 1, 64, f16, f16}, {2111, 1, 1, 64, f16, f16}, {2112, 1, 1, 64, f16, f16}, {4094, 1, 1, 64, f16, f16}, {4095, 1, 1, 64, f16, f16}, {16382, 1, 1, 64, f16, f16},

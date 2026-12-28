@@ -644,6 +644,15 @@ def shared_finding(dis):
     if not load or not at("buffer_wbinvl1", bar[0], load[0]):
         return "the parts are read without an acquire after the counter"
     return None
+def whole_finding(dis, keys):
+    """None when the shared gated row's merge, behind its counter, loads each lane's maximum and sum together and the gate's four values together beside four part records, for `keys` keys a lane."""
+    ins = [m.group(1).strip() for m in (INS.search(l) for l in dis.splitlines()) if m]
+    last = max([i for i, t in enumerate(ins) if t.startswith("global_atomic_add")], default=len(ins))
+    two, four = (sum(t.split()[0] in names for t in ins[last:]) for names in (("global_load_dwordx2", "global_load_b64"), ("global_load_dwordx4", "global_load_b128")))
+    want = (MERGE_AHEAD + 1) * keys
+    return None if two >= keys and four >= want else "%d loads of a part's maximum and sum and %d of four floats behind the counter, want %d and %d" % (two, four, keys, want)
+
+
 def ahead_finding(dis, ahead=MERGE_AHEAD):
     """None when some loop of the kernel has `ahead` global loads in flight at once, the waits for loads followed around its back edge twice, else the most any loop has."""
     rows = [(int(m.group(2), 16), m.group(1).strip()) for m in (INS.search(l) for l in dis.splitlines()) if m]
@@ -940,6 +949,10 @@ def planted():
     for name, seq, fails in (("no exchange", [first, bar], False), ("exchange behind the barrier", [first, "s_barrier", dpp], False), ("exchange by dpp", [dpp, bar], True), ("exchange by permlane", ["v_permlanex16_b32 v2, v1, s2, s3", bar], True),
                              ("exchange by readlane", ["v_readlane_b32 s3, v5, 16", bar], True), ("exchange without a barrier", [first], True)):
         if (exchange_finding(dis(*[(4 * i, t) for i, t in enumerate(seq)])) is not None) != fails:
+            bad.append(name)
+    atom, pair, quad = "global_atomic_add v1, v1, v2, s[12:13] glc", "global_load_dwordx2 v[3:4], v[3:4], off", "global_load_dwordx4 v[4:7], v[2:3], off"
+    for name, seq, fails in (("whole loads", [atom, pair] + [quad] * 5, False), ("gate by floats", [atom, pair] + [quad] * 4 + ["global_load_dword v3, v[3:4], off"] * 4, True), ("heads apart", [atom] + ["global_load_dword v3, v[3:4], off"] * 2 + [quad] * 5, True), ("loads before the counter", [pair] + [quad] * 5 + [atom], True)):
+        if (whole_finding(dis(*[(4 * i, t) for i, t in enumerate(seq)]), 1) is not None) != fails:
             bad.append(name)
     # A wave guard is read in a fragment as in the file that includes it.
     guarded = '#if GPU_WAVE == 64\nextern "C" __global__ void llmx_%s(int a) {}\n#endif\nextern "C" __global__ void llmx_%s(int a) {}\n'
@@ -1709,6 +1722,7 @@ def main():
         early = [(EARLY, lambda d, s, n: early_finding(d), "code prefetch before the first vector load")]
         merge = [(k, lambda d, s, n: ahead_finding(d), "%d split values read in flight" % MERGE_AHEAD) for k in (MERGES[:1] if t in WAVE32 else MERGES)]
         merge += [(k, lambda d, s, n: exchange_finding(d), "no exchange between lanes before the first barrier") for k in MERGES[1:] if t in WAVE32]
+        merge.append((SHARED, lambda d, s, n, keys=2 if t in WAVE32 else 1: whole_finding(d, keys), "the parts' heads and the gate in whole loads"))
         split_spill = [("llmx_delta_step_split", lambda d, s, n: spill_finding(notes, "llmx_delta_step_split"), "no scratch and no spill")]
         # Every target builds the shared gated row, a 32-lane wave holding two keys a lane.
         shared_spill = [(SHARED, lambda d, s, n: spill_finding(notes, SHARED), "no scratch and no spill")]

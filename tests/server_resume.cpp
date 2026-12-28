@@ -30,7 +30,8 @@ namespace {
 // Each request alone on a fresh model, after the `setup` requests, which leave the donors a case needs; then the setup again and every request at once on another fresh model.
 // Each reply must equal its reply alone, and the run together must pause; passes are priced at 5 ms of decode rows and 2 ms of prompt rows, since a reply's measured price past the objective's gap leaves a prompt beside it unread.
 server::Scheduler::Stats alone_then_together(const Make& make, const bpe::Tokenizer& tok, size_t pool, int ubatch, size_t max_seqs,
-                                             const std::vector<Req>& setup, const std::vector<Req>& reqs, const std::string& what, bool settle = false) {
+                                             const std::vector<Req>& setup, const std::vector<Req>& reqs, const std::string& what, bool settle = false,
+                                             std::string* slices = nullptr) {
     const auto price = [](size_t, const server::PassWork& w) { return (w.decode_rows ? 5.0 : 0.0) + (w.chunks.empty() ? 0.0 : 2.0); };
     std::vector<std::vector<Req>> waves;
     for (const Req& s : setup) waves.push_back({s});
@@ -44,7 +45,19 @@ server::Scheduler::Stats alone_then_together(const Make& make, const bpe::Tokeni
     auto model = make(pool, ubatch);
     waves.push_back(reqs);
     server::Scheduler::Stats stats;
-    const std::vector<Reply> together = serve(*model, tok, max_seqs, waves, &stats, 0, 0, nullptr, 0, false, {}, price, settle);
+    // The prompt rows each pass read, as prompt length:rows, equal neighbours counted.
+    std::vector<std::pair<std::string, size_t>> read;
+    const auto note = [&](const server::Scheduler::Retired& t) {
+        for (size_t e = 0; e < t.requests.size(); ++e) {
+            if (t.from[e] >= t.requests[e]->prompt_tokens()) continue;
+            const std::string one = std::to_string(t.requests[e]->prompt_tokens()) + ":" + std::to_string(t.rows[e]);
+            if (!read.empty() && read.back().first == one) ++read.back().second;
+            else read.push_back({one, 1});
+        }
+    };
+    const std::vector<Reply> together = serve(*model, tok, max_seqs, waves, &stats, 0, 0, nullptr, 0, false, note, price, settle);
+    if (slices)
+        for (const auto& [one, times] : read) *slices += " " + one + "x" + std::to_string(times);
     require(stats.pauses >= 1, what + ": nothing paused");
     for (size_t i = 0; i < reqs.size(); ++i)
         same(alone[i], together[setup.size() + i], what + ", request " + std::to_string(i));
@@ -78,10 +91,11 @@ void follow_up(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab) {
     for (const auto& t : turn) again.push_back(t.id);
     const std::vector<uint32_t> more = prompt_of(6, 30, vocab);
     again.insert(again.end(), more.begin(), more.end());
-    const auto s = alone_then_together(make, tok, 1024, 0, 3, {first}, {{prompt_of(1, 9, vocab)}, {again}}, "a follow-up turn paused");
+    std::string slices;
+    const auto s = alone_then_together(make, tok, 1024, 0, 3, {first}, {{prompt_of(1, 9, vocab)}, {again}}, "a follow-up turn paused", false, &slices);
     // It sat out passes at the end of its 512-token reservation and was paused there, so a resume that forked nothing recomputes those 512 rows.
     require(s.taken_back == 0 && s.recomputed >= 4 * kBlock, "a follow-up turn paused: " + std::to_string(s.taken_back) + " taken back and " +
-            std::to_string(s.recomputed) + " rows recomputed, against 0 and at least 512");
+            std::to_string(s.recomputed) + " rows recomputed, against 0 and at least 512; prompt slices as length:rows x passes:" + slices);
 }
 
 // On a device, a 100-token prompt sharing the first block of a 600-token prompt's history, whose rows the longer prompt's tile split computed: it forks nothing, since the classes differ.

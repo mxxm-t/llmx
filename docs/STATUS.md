@@ -283,6 +283,12 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Done:** a refused take stores 2 in its member's status word where a kernel stores 1, and `turn_conservative` words the two apart; `gpu-core` holds both lines and the cancelled sum's on the fake device.
 - **Left:** the landing with its wave.
 - **Gotchas:** the text "gave up waiting on" is gone, so a script that looks for it looks for "gave up waiting"; no status word is read for its value anywhere else.
+### The linked check and a failed resume say more (2026-12-28, branch fix/backlog-small-faults-3, issues 2261 and 2383)
+
+- **Goal:** the linked dead-code check knows what the GPU core of the ROCm and CUDA products calls, and `server-resume`'s follow-up case prints the prompt's slices when it fails.
+- **Done:** a function a test keeps and the GPU core alone calls by name is no finding, so six lines of `tests/data/known_findings.txt` go. The follow-up case names the prompt rows of each pass, which its one failure (509 rows recomputed against 512) did not.
+- **Left:** seven lines with the same reason stay, since other code calls the same names or the call goes through the tier's own thread. The cause of issue 2383 is not known, so that issue stays open.
+
 
 
 - **Goal:** keep what the block of a reply step's kernels (PR 3172, not landed) found: the kernel its lists missed, the figures, and the tests that do not need the block.

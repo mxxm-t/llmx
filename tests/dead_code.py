@@ -1442,6 +1442,21 @@ def linux_only_names(texts):
     return names - compiled
 
 
+# The GPU core of the ROCm and CUDA products, which the linked build leaves out.
+GPU_CORE = ("src/backends/gpu/", "src/backends/rocm/", "src/backends/cuda/")
+
+
+def gpu_core_names(texts):
+    """The names of src/ functions that the GPU core alone calls, which the linked build cannot see called.
+    A name other src/ code calls too is left to the linker, as in linux_only_names."""
+    core, others = set(), set()
+    for p, t in texts.items():
+        if p.startswith("src/") and p.endswith(CPP_SUFFIXES):
+            for line in code_of(t).split("\n"):
+                (core if p.startswith(GPU_CORE) else others).update(calls(line))
+    return core - others
+
+
 CALL = re.compile(r"((?:[A-Za-z_]\w*\s*::\s*)*)([A-Za-z_]\w*)\s*\(")
 STATEMENT_WORDS = {"return", "else", "case", "throw", "new", "delete", "co_return", "co_await", "sizeof", "not", "and", "or", "do"}
 
@@ -1582,7 +1597,7 @@ def linked_findings(texts, build):
         if p.startswith("src/"):
             namespaces |= set(re.findall(r"\bnamespace\s+(\w+)", t))
     src = {p: code_of(t) for p, t in texts.items() if p.startswith("src/") and p.endswith(CPP_SUFFIXES)}
-    skip, reported = linux_only_names(texts), name_findings(texts)
+    skip, core, reported = linux_only_names(texts), gpu_core_names(texts), name_findings(texts)
     reported = {(k[1], k[2]) for k in reported if k[0] in ("unused", "test-only")}
     found = {}
     for sym in sorted(universe):
@@ -1612,6 +1627,9 @@ def linked_findings(texts, build):
         if re.search(r"(?:^|[;{}])[^;{}()]*\b(?:constexpr|consteval)\b[^;{}()]*\b" + re.escape(parts[-1]) + r"\s*\(", src[path]):
             continue
         if name_reported(src, reported, path, parts):
+            continue
+        # A function a test keeps and the GPU core calls has a product caller this build leaves out; one no executable keeps is still reported.
+        if "test" in where and parts[-1] in core and not path.startswith(GPU_CORE):
             continue
         check = "linked-test-only" if "test" in where else "linked-unreached"
         found[(check, path, readable(sym))] = ["kept by %s" % (", ".join(sorted(where)) or "no executable")]
@@ -1678,8 +1696,9 @@ def linked_self_test():
     """The linked check over made-up symbols: what is local to a function is left out however the function is qualified, and everything else no product keeps is reported."""
     tree = {"CMakeLists.txt": "llmx_program(llmx src/cli/main.cpp)\nllmx_test(planted tests/planted.cpp)\n",
             "src/core/planted.hpp": "namespace planted {\nstruct Tier {\n    int read(int n) const { return n; }\n    int read() { return 0; }\n};\n"
-                                    "template <class T> int use(T t) { return t.n; }\nint only(int n) { return n; }\n}\n",
-            "src/cli/main.cpp": "int main() { planted::Tier t; return t.read() + t.read(1) + planted::use(t) + planted::only(1); }\n",
+                                    "template <class T> int use(T t) { return t.n; }\nint only(int n) { return n; }\nint cored() { return 1; }\nint shared() { return 2; }\nint lost() { return 3; }\n}\n",
+            "src/backends/gpu/planted_core.hpp": "inline int core() { return planted::cored() + planted::shared() + planted::lost(); }\n",
+            "src/cli/main.cpp": "int main() { planted::Tier t; return t.read() + t.read(1) + planted::use(t) + planted::only(1) + planted::shared(); }\n",
             "tests/planted.cpp": "int main() { return planted::only(1); }\n"}
     product = {"planted::used%d()" % i for i in range(100)} | {"planted::Tier::read()"}
     local = {"planted::Tier::read(int)%s::%s" % (q, member) for q in ("", " const", " volatile", " const volatile", " &", " &&", " const &", " const &&")
@@ -1687,13 +1706,15 @@ def linked_self_test():
     # The last symbol only names a const method's local class among its parameters, so it is a function of its own.
     dead = {"planted::Tier::read(int) const", "int planted::use<planted::Tier>(planted::Tier)",
             "int planted::use<planted::Tier::read(int) const::Local>(planted::Tier::read(int) const::Local)"}
-    tested = {"planted::only(int)"}
+    # The GPU core alone calls `cored` and `lost`, and `shared` has another caller by name; only the first, which a test keeps, is no finding.
+    dead.add("planted::lost()")
+    tested, cored = {"planted::only(int)", "planted::shared()"}, {"planted::cored()"}
     expected = {("linked-unreached", "src/core/planted.hpp", readable(s)) for s in dead} | {("linked-test-only", "src/core/planted.hpp", s) for s in tested}
     with tempfile.TemporaryDirectory() as build:
         obj = os.path.join(build, "CMakeFiles", "llmx.dir", "src", "cli", "main.cpp.o")
         os.makedirs(os.path.dirname(obj))
         symbols = {os.path.join(build, exe): product for exe in ["llmx"] + list(HAND_BUILT.values())}
-        symbols.update({obj: product | local | dead | tested, os.path.join(build, "llmx-planted-test"): tested})
+        symbols.update({obj: product | local | dead | tested | cored, os.path.join(build, "llmx-planted-test"): tested | cored})
         for path in symbols:
             open(path, "wb").close()
         # The name check refuses a tree this small, and none of these is a finding of its own: every name is one the tree calls.

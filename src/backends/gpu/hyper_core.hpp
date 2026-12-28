@@ -430,7 +430,7 @@ inline void GpuBackend<Api>::hc_launch(const Slice* pre, Slice post, Slice comb,
         return keep(t.t, o, dn);
     }
     const Args args(a, b, c, m, x, sc, bs, it, hc_eps, o, p, wp, h, d, eps, t.q, t.d, t.s, t.level, t.map, t.major, collapses, each);
-    if (dst) launch_writing({{o, dn}}, kHcCoeffsCollapse, blocks, 1, args, 1, 1024);   // kernels/f32.gpu, kCollapseThreads
+    if (dst) launch_writing({{o, dn}}, kHcCoeffsCollapse, blocks, 1, args, 1, 1024);   // kernels/f32_hc.h, kCollapseThreads
     else launch(kHcCoeffsCollapse, blocks, 1, args);
     if (dst) keep(t.t, o, dn);
 }

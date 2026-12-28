@@ -676,11 +676,4 @@ inline double missed_bytes(const ModelWeights& weights, const ModelPlan& plan, c
     return missed * double(picks) * double(expert);
 }
 
-inline bool ffn_on_host(const PlacementRequest& request, const std::vector<LayerPlan>& layers, size_t l) {
-    if (!layers[l].routed) return false;
-    size_t before = 0;
-    for (size_t i = 0; i < l; ++i) before += layers[i].routed;
-    return request.cpu_moe < 0 || before < (size_t)request.cpu_moe;
-}
-
 } // namespace infer

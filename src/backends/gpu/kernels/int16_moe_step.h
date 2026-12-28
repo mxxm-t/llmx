@@ -244,7 +244,7 @@ __device__ inline void down_sum(const MfDown& a, unsigned xr, unsigned o0, float
 }
 
 // lane_row on a team of TL lanes, a team of 8 with the bits of a team of 16, whose 8 idle lanes add +0 to a row of 8 units on a cluster of 16.
-// The host gives a team of 8 a cluster of 8 or more (backend_core.hpp moe_step), so its row is one trip a lane.
+// The host gives a team of 8 a cluster of 8 or more (expert_core.hpp moe_step), so its row is one trip a lane.
 template <typename KT, int CN, typename QT, int TL>
 __device__ inline float team_row(const unsigned char* w, unsigned units, unsigned cl, unsigned p, const int4* lq, const float* ld) {
     const float s = lane_row<KT, CN, QT, typename KRaw<KT>::Lane, TL>(w, units, TL < 16 ? unsigned(TL) : cl, p, lq, ld);
@@ -470,7 +470,7 @@ __device__ inline void down_rows1(const MfDown& a) {
 
 } // namespace
 
-// The fused decode moe_step (backend_core.hpp moe_step): gate+up of every routed entry with the shared expert as the last block row, then the down with the combine and the shared down.
+// The fused decode moe_step (expert_core.hpp moe_step): gate+up of every routed entry with the shared expert as the last block row, then the down with the combine and the shared down.
 // The _w builds, the builds a chain count (_c2, _c4), the grid with block rows fastest and the code prefetch are described in docs/src/backends-gpu.md (moe_step).
 
 // Each thread loads one 64 B line of the build's code into L2, up to the stop function after it, as the compiler may place code past the last statement.
@@ -655,7 +655,7 @@ extern "C" __global__ void __launch_bounds__(256) llmx_moe_step_up_q8_0_n(MfGate
 }
 GPU_CODE_STOP(llmx_moe_step_up_q8_0_n_stop)
 LLMX_STEP_DOWN_CN(q8_0, rq::Q8_0, 1, signed char)
-// Q4_K's down of a 256-value row with a typed shared expert, at most 8 picks a row: a block 64 output rows on k + 1 waves (backend_core.hpp moe_step).
+// Q4_K's down of a 256-value row with a typed shared expert, at most 8 picks a row: a block 64 output rows on k + 1 waves (expert_core.hpp moe_step).
 extern "C" __global__ void __launch_bounds__(576) llmx_moe_step_down1_q4_k(MfDown a LLMX_SEEN) { down_rows1<rq::Q4_K, signed char>(a); }
 // Q6_K's, on its cluster of 16.
 extern "C" __global__ void __launch_bounds__(576) llmx_moe_step_down1_q6_k(MfDown a LLMX_SEEN) { down_rows1<rq::Q6_K, signed char>(a); }

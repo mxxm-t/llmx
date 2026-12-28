@@ -71,7 +71,7 @@ inline bool GpuBackend<Api>::exact_group(Items projections, CSlice X, size_t nin
     }
     unsigned long long ni = nin;
     const Args args(g, ni);
-    // A row of at most 16 (32) values a chain's lane takes 16 (32) lanes an output, as the kernel's exact_lanes gives them (kernels/f32.gpu).
+    // A row of at most 16 (32) values a chain's lane takes 16 (32) lanes an output, as the kernel's exact_lanes gives them (kernels/f32_exact_rows.h).
     const size_t wave = dev_.caps.subgroup_size, chains = kThreads / wave, lanes = nin <= 16 * chains ? 16 : nin <= 32 * chains && wave > 32 ? 32 : wave;
     const size_t per = kThreads / lanes;
     const auto kept = kept_;
@@ -1218,7 +1218,7 @@ inline size_t GpuBackend<Api>::block_rows(Kernel& k, size_t R, unsigned cluster,
             return kThreads / gpu_shape::kQuadLanes * gpu_shape::kQuadRows;
         }
     }
-    // A one-column 16-bit Q8_0 row rows_place's q8_walk takes walks its rows (walk_rows; int16.gpu, q8_0_walk).
+    // A one-column 16-bit Q8_0 row rows_place's q8_walk takes walks its rows (walk_rows; kernels/int16_rows.h, q8_0_walk).
     const gpu_plan::Choice walk = k == kRows16x1 ? gpu_plan::plan(kPlaceRows, live_[(size_t)gpu_plan::Op::rows_place], {{kQ8T, kAnyT, kAnyT}, 1, nin, rows, 1, outputs(rows)}) : gpu_plan::Choice{};
     if (const unsigned h = gpu_shape::walk_passes(dev_.caps.subgroup_size, nin); h && walk.pick == gpu_plan::Pick::q8_walk) {
         if (rule) *rule = named(gpu_plan::Op::rows_place, walk);

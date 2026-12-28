@@ -3,7 +3,7 @@
 Functions of namespace `infer` that the fit, the split and the build in [place.hpp](model-place.md) call, over the request and the planned model of [place_request](model-place_request.md).
 How they work together in a placement is on that page and in [MOE-OFFLOAD](../MOE-OFFLOAD.md).
 
-- Which experts: `ffn_on_host` says whether a layer's feed-forward block stays on the CPU, and `device_held_plan` is the plan the devices then hold.
+- Which experts: `device_held_plan` is the plan the devices hold where layers' feed-forward blocks stay on the CPU (`ffn_on_host` of the request).
 - Slots: `expert_slots` is the cap a layer, `slots_by_default` and `default_slots_refusal` say whether slots are taken without `--expert-cache`, and `require_expert_cache` refuses a device without them.
   `slot_matrices` and `reserve_slot` price them, `cached_slots` spreads a device's room over its layers, `expert_homes` picks the experts they hold from the load, and `cut_slots` takes slots back after a build ran a device short.
 - Held rows: `passes_hold` says whether a pass may hold rows, `held_bytes`, `held_host`, `held_lookups` and `join_bytes` price them, and `stage_room` and `fit_held_rows` fit them into lent slots.

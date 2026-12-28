@@ -834,7 +834,7 @@ template <> struct KRaw<rq::NVFP4> {
     }
 };
 // The quarter form: four lanes a 32-value sub-block, lane t its sub-block t / 4's values 8 (t % 4) to 8 (t % 4) + 7 through the type's KRaw, the tile's loads and arithmetic.
-// IQ4_NL's, IQ4_XS's, the IQ1, IQ2 and IQ3 types', Q1_0's and Q2_0's rows take it alone; a Q4_0, Q4_1, Q5_0 or Q5_1 row in the F16 class takes it or one lane a block by row_form (backend_core.hpp), and in the int8 class one lane a block.
+// IQ4_NL's, IQ4_XS's, the IQ1, IQ2 and IQ3 types', Q1_0's and Q2_0's rows take it alone; a Q4_0, Q4_1, Q5_0 or Q5_1 row in the F16 class takes it or one lane a block by row_form (product_core.hpp), and in the int8 class one lane a block.
 template <typename KT> struct QuarterLane {
     static constexpr int lanes = 4 * (KT::values / 32), segments = 1, values = 8;
     KRaw<KT> raw;

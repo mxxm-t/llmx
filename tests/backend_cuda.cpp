@@ -352,7 +352,7 @@ void types(const CudaDevice& d, Backend& g, Backend& cpu) {
     guarded("mxfp4_decode_bits", [&] { bits.mxfp4_decode_bits(g); });
     require(failures == before, "the F16 half tile, the Q8_0 and MXFP4 decode rows in the host's order and a decode call's columns each its column alone");
     guarded("twin_types", [&] {
-        // A K-type's 8-bit prompt takes its tall build where tile_rows_for picks 128 outputs over the extent's column tiles (backend_core.hpp tile, split_tiles_of), the square one above 64 rows.
+        // A K-type's 8-bit prompt takes its tall build where tile_rows_for picks 128 outputs over the extent's column tiles (product_core.hpp tile, split_tiles_of), the square one above 64 rows.
         // Where prompt_tile:10 and prompt_tile:11 are live the F16 class's Q4_K and Q6_K prompts run their 16-bit tiles on the tensor cores, whose bits those rows hold to the generic tile's.
         const backend::DeviceProfile prof = backend::profile_for(d.caps);
         const std::vector<std::string> live = g.take_kernel_paths().live;

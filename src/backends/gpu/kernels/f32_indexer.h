@@ -231,7 +231,7 @@ __device__ inline bool raw_before(float v, unsigned t, float bv, unsigned bt) {
     return v > bv;
 }
 // indexer_scores' raw form for kRawIndexRows rows by 4 heads and one block a block: out[r][h][b] is the largest dot of q[r][h] with the token row of a position of block b up to the row's own.
-// Each dot is the CPU's multiply-add chain in d order, staged 32 deep, and the maximum keeps the first NaN, else the largest and the earliest among equals, as cpu_backend.hpp's raw_index_scores does.
+// Each dot is the CPU's multiply-add chain in d order, staged 32 deep, and the maximum keeps the first NaN, else the largest and the earliest among equals, as cpu/index.hpp's raw_index_scores does.
 extern "C" __global__ void __launch_bounds__(kRawIndexThreads) llmx_raw_index_scores(float* out, const float* q, const float* aux, const unsigned* rows, unsigned nrows, unsigned heads,
                                                                                     unsigned dim, unsigned n, unsigned block_size, unsigned bt, unsigned long long block_floats) {
     constexpr unsigned TR = kRawIndexRows, TH = 4u, TQ = TR * TH, TT = 128u, TD = 32u, ST = TD + 1u, NT = kRawIndexThreads, NONE = 0xffffffffu;

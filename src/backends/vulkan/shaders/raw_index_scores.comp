@@ -1,7 +1,7 @@
 #version 450
 #extension GL_EXT_control_flow_attributes : require
 // indexer_scores' raw form for 16 rows by 4 heads and one block a workgroup: out[r][h][b] is the largest dot of q[r][h] with the auxiliary row of a position of block b up to the row's own.
-// Each dot is the CPU's multiply-add chain in d order, staged 32 deep; the maximum keeps the first NaN, else the largest value and the earliest position among equals, as cpu_backend.hpp's raw_index_scores does.
+// Each dot is the CPU's multiply-add chain in d order, staged 32 deep; the maximum keeps the first NaN, else the largest value and the earliest position among equals, as cpu/index.hpp's raw_index_scores does.
 layout(local_size_x = 256) in;
 layout(push_constant) uniform P { uint rows; uint heads; uint dim; uint n; uint block_size; uint bt; uint block_floats; uint width; } p;
 layout(set = 0, binding = 0) writeonly buffer O { float outv[]; };

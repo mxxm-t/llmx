@@ -29,9 +29,9 @@
 namespace backend {
 namespace {
 
-constexpr size_t kGroupMembers = kMaxTensorWidth;   // the kernel's kGroupMembers (kernels/f32.gpu)
+constexpr size_t kGroupMembers = kMaxTensorWidth;   // the kernel's kGroupMembers (kernels/group.h)
 
-// The kernel's view of the group (kernels/f32.gpu, GroupPeers), written once into each member's device memory and passed by address.
+// The kernel's view of the group (kernels/group.h, GroupPeers), written once into each member's device memory and passed by address.
 struct GroupPeers {
     float* stage[kGroupMembers];
     unsigned* signal[kGroupMembers];
@@ -39,7 +39,7 @@ struct GroupPeers {
     unsigned* cancel;
     unsigned* flush;
 };
-static_assert(kGroupMembers == 16 && sizeof(GroupPeers) == 280 && offsetof(GroupPeers, status) == 256 && offsetof(GroupPeers, cancel) == 264 && offsetof(GroupPeers, flush) == 272, "kernels/f32.gpu, GroupPeers");
+static_assert(kGroupMembers == 16 && sizeof(GroupPeers) == 280 && offsetof(GroupPeers, status) == 256 && offsetof(GroupPeers, cancel) == 264 && offsetof(GroupPeers, flush) == 272, "kernels/group.h, GroupPeers");
 constexpr size_t kGroupBlocks = 32;       // the kernel's signal slots a member, so the most blocks a chain or meeting takes
 constexpr unsigned kPushTile = 16;        // blocks of a walking held build whose rows go out together (kernels/int16_rows.h, held_push_tile)
 constexpr size_t kChainBlocks = 16, kChainUnits = 4096;  // the kernel's chain blocks each way and float4 units a chunk

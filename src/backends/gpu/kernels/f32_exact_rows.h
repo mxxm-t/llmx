@@ -803,7 +803,7 @@ struct ExactGroup {
     const float* x[6];
     unsigned long long nout[6];
 };
-// The lanes an output of exact_narrow takes: 16 or 32 where a row's values fit their chains, else the wave (backend_core.hpp, exact_lanes, is the host's copy).
+// The lanes an output of exact_narrow takes: 16 or 32 where a row's values fit their chains, else the wave (product_core.hpp has the host's copy).
 __device__ inline unsigned exact_lanes(unsigned long long n) {
     constexpr unsigned long long J = kThreads / kWave;
     return n <= 16 * J ? 16u : n <= 32 * J && kWave > 32 ? 32u : (unsigned)kWave;

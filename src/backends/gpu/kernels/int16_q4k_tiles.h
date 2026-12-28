@@ -2,7 +2,7 @@
 // Q4_K's tile copy on 64-lane waves and the 16-bit prompt tiles of Q4_K and Q8_0 on the gfx12 matrix unit, which int16.gpu includes after the moe_step.
 
 #if GPU_WAVE == 64
-// Q4_K's tile copy of a product matrix (backend_core.hpp tile8_of), a thread a row's block: 8-row tiles, block kb of a tile at kb * 8 * 148 and row r of it at + r * 148.
+// Q4_K's tile copy of a product matrix (product_core.hpp tile8_of), a thread a row's block: 8-row tiles, block kb of a tile at kb * 8 * 148 and row r of it at + r * 148.
 // A record is the block's d and dmin word, a word {sv 2c, sv 2c + 1, mv 2c, mv 2c + 1} for each chunk c as k45_scale_min decodes them, then the 128 quant bytes as stored.
 extern "C" __global__ void __launch_bounds__(kThreads) llmx_q4_k_tile8_pack(const unsigned* __restrict__ src, unsigned* __restrict__ dst, unsigned long long rows, unsigned long long kblocks) {
     const unsigned long long i = (unsigned long long)blockIdx.x * kThreads + threadIdx.x;

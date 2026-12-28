@@ -172,7 +172,7 @@ The least is 8192 tokens for each request served at once (`kPoolRequestTokens`) 
 - `--expert-cache SIZE` caps the slots; where every layer has its cap, the pool takes the rest.
 - A server whose requests are longer names its pool with `--kv-tokens`, and the slots take what that leaves.
 
-**The fill.** `Model::home_stacks` (`model/runtime.hpp`) names the runs of each stack the slots hold from the load, and the loader's stream sends them there: it reads them beside the devices' weights, in file order, in reads of up to 16 MiB with eight in flight, and the other experts stay in the file or go to host memory in the same reads (The experts the host keeps, below).
+**The fill.** `Model::home_stacks` (`model/expert_homes.hpp`) names the runs of each stack the slots hold from the load, and the loader's stream sends them there: it reads them beside the devices' weights, in file order, in reads of up to 16 MiB with eight in flight, and the other experts stay in the file or go to host memory in the same reads (The experts the host keeps, below).
 A copy out of the file's mapping takes a page a fault instead, which read a cold file at 0.16 to 0.22 GiB/s and 2.3 times the bytes against 1.4 to 1.5 GiB/s in the stream's order (docs/DEVICE-TUNING.md, Filling the expert slots from a cold file).
 A direct load sends them out of the host's copy as it is read, and a mapped load copies them from the mapping.
 `Model::fill_homes` then writes the layer's state with the map and the owners filled, so the first step finds its experts in slots and pulls nothing for them.
@@ -280,7 +280,7 @@ Without `--n-cpu-moe` or `--cpu-moe` there are no experts on the CPU to stream, 
 Expert homes, above, fill the cache's slots; what follows is the rest of the plan, homes that are fixed for the run on a slot map without the cache's clock and handshake.
 
 
-**Owner.** `model/place_experts.hpp`, which already owns `ffn_on_host` and `cached_slots`: one function, `expert_homes`, turns the profile, the split and each device's room into `Placement::homes`, per routed layer a bitmap of the experts on the layer's device.
+**Owner.** `model/place_experts.hpp`, which already owns `cached_slots`: one function, `expert_homes`, turns the profile, the split and each device's room into `Placement::homes`, per routed layer a bitmap of the experts on the layer's device.
 `split_layers` stays the split's one owner and gains one footprint term: a routed layer counts its non-expert tensors and a floor of experts, so the split is chosen without assuming a layer's whole stack fits.
 
 **The fill.** After the split fixes each layer's device and the KV, activations and reserve are taken, each device fills what is left with its own layers' experts, most picked a byte first, until the next expert does not fit.
@@ -339,7 +339,7 @@ At about one host pick a token over 48 layers, a step with a miss costs the host
 
 ## The lookup
 
-A cached layer's step of generated rows, a token alone or a token with its drafts in a verify pass, looks its picks up on the device (`llmx_expert_look`, `kernels/f32.gpu`; `Backend::moe_step` of the GPU core).
+A cached layer's step of generated rows, a token alone or a token with its drafts in a verify pass, looks its picks up on the device (`llmx_expert_look`, `kernels/f32_expert_ring.h`; `Backend::moe_step` of the GPU core).
 After the fused route, one launch reads the layer's map for each pick, writes its slot or none, copies the step's output aside, and stores the step's number above the count of picks without a slot in a word of host-coherent memory.
 The fused gate, up and down are recorded behind it on the slot ids, and the host flushes and reads the word from host memory, with no call of the device, while they run.
 With every pick in a slot the lookup also advances the layer's clock, takes it as the slots' age and counts the hits, an expert several rows pick once, so the cache's state is what the cache's own step leaves.

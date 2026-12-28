@@ -1,7 +1,7 @@
 #pragma once
 // f32.gpu's first launch of a fused decode moe_step: the router, the row gates, the picks and the twin of the input.
 
-// The fused decode moe_step's first launch (backend_core.hpp moe_step): the router's and row gate's F32 rows and the int8 twin of h, then the last block out routes as llmx_moe_route does on a 64-lane wave.
+// The fused decode moe_step's first launch (expert_core.hpp moe_step): the router's and row gate's F32 rows and the int8 twin of h, then the last block out routes as llmx_moe_route does on a 64-lane wave.
 #include <cstddef>
 
 namespace {
@@ -201,7 +201,7 @@ LLMX_MOE_STEP_ROUTE(_f16_bf16, ExactDecoded<rq::F16>, ExactDecoded<rq::BF16>)
 LLMX_MOE_STEP_ROUTE(_bf16_f32, ExactDecoded<rq::BF16>, ExactF32)
 LLMX_MOE_STEP_ROUTE(_bf16_f16, ExactDecoded<rq::BF16>, ExactDecoded<rq::F16>)
 LLMX_MOE_STEP_ROUTE(_bf16_bf16, ExactDecoded<rq::BF16>, ExactDecoded<rq::BF16>)
-// One row of 256 experts of the F32 pair, a decode step of Qwen4-35B-A3B's routed layers (backend_core.hpp moe_step).
+// One row of 256 experts of the F32 pair, a decode step of Qwen4-35B-A3B's routed layers (expert_core.hpp moe_step).
 extern "C" __global__ void __launch_bounds__(256) llmx_moe_step_route_j4(MfRoute a LLMX_SEEN) {
     step_route<ExactF32, ExactF32, 4>(a, [](unsigned line) { return GPU_CODE_PREFETCH_TO(llmx_moe_step_route_j4_stop, line, 448u); });
 }

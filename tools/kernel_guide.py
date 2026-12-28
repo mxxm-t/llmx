@@ -86,7 +86,7 @@ class Guide:
 
     def row_cards(self, row):
         """The narrowest set of cards among the kernels a row needs and its backend properties, and for a repack the widest among the rows that read its layout.
-        A repack row is live only where a live row of another table reads its layout (repack_layout in backends/gpu/backend_core.hpp)."""
+        A repack row is live only where a live row of another table reads its layout (repack_layout in backends/gpu/repack_core.hpp)."""
         t, order = self.kernels.tables, ("gfx906", "gfx1200, gfx1201", "NVIDIA from sm_80", "NVIDIA", "gfx906, NVIDIA", "AMD gfx9", "AMD", "AMD gfx9, NVIDIA", "all")
         # On 32-lane devices the 64-lane module's kernels run on gfx12 alone.
         wave64 = self.kernels.wave64 if "kWave32" in row["properties"] else ()

@@ -1424,7 +1424,7 @@ inline void delta_step_bits(Backend& g, const DeviceCaps& caps, const Launches& 
                 for (const auto& [nq, len] : views_at) holds = holds && nq <= 8;
                 // Views of one row each at 128 wide heads take the row kernel on 64-lane waves (backend_core.hpp delta_row), every other step the twin.
                 const bool row = rows == views_at.size() && sp.kd == 128 && sp.vd == 128 && caps.subgroup_size == 64;
-                // Alpha and beta of every type and class take the fused step, read from the base's products where it has no order of its own for them (backend_core.hpp delta_form).
+                // Alpha and beta of every type and class take the fused step, read from the base's products where it has no order of its own for them (row_ops_core.hpp delta_form).
                 // Views of several rows take llmx_delta_step where one block a (view, V head) fills half the compute units, or llmx_delta_step_split (V split in 32-column blocks) where that reaches half the compute units.
                 const bool split = holds && rows > views_at.size() && sp.vd >= 64 && sp.vd % 32 == 0 && 2 * views_at.size() * sp.hv < caps.compute_units &&
                                    2 * views_at.size() * sp.hv * (sp.vd / 32) >= caps.compute_units && views_at.size() * (sp.hk + sp.hv) <= 4096;

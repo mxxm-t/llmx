@@ -1118,7 +1118,7 @@ size_t check_ops(Pair& p, const Exact& exact = {}) {
     return values;
 }
 
-// The one-launch sqrt_softplus router (backend_core.hpp moe_router) against the base's matmul and route_experts on the same device, scores, picks and weights bit for bit.
+// The one-launch sqrt_softplus router (expert_core.hpp moe_router) against the base's matmul and route_experts on the same device, scores, picks and weights bit for bit.
 // Expert pairs share a weight row and a bias, so ties go to the lower id; BF16 rows are unaligned at width 4098 and aligned at 5120 for 384 experts, and a 513-expert or two-row call takes the base.
 void router(backend::Backend& g, const std::function<backend::DeviceCaps&(backend::Backend&)>& caps_of,
             const std::function<std::map<std::string, size_t>(backend::Backend&)>& launches, const std::function<void(bool, const std::string&)>& require) {

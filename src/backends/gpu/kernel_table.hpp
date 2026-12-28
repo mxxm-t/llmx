@@ -29,21 +29,21 @@ inline size_t layout_bytes(uint8_t id, size_t nin, size_t rows) {
 }
 
 constexpr unsigned kThreads = 256;         // the kernels' block size (kernels/f32.gpu)
-constexpr size_t kIndexIntRows = 32, kIndexIntPositions = 128, kIndexIntDim = 128, kIndexIntRowPositions = 64;   // llmx_indexer_scores_int's tile and the one dim it reads (kernels/f32.gpu)
+constexpr size_t kIndexIntRows = 32, kIndexIntPositions = 128, kIndexIntDim = 128, kIndexIntRowPositions = 64;   // llmx_indexer_scores_int's tile and the one dim it reads (kernels/f32_indexer.h)
 constexpr size_t kSparseWideRows = 8, kSparseTileWide = 128;   // the rows from which the sparse tile pair runs, and its tile width (kernels/f32_sparse_scores.h, kSparseTileWide)
 constexpr size_t kSparseTileHeads32 = 32, kSparseTileWide32 = 256;   // the heads up to which the pair's 32-head build runs, and its tile width (kernels/f32_sparse_scores.h, kSparseTileWide32)
-constexpr size_t kGateRank = 64, kGateCols = 144;   // kernels/f32.gpu, kGateRank and 16 groups of kGatePasses
+constexpr size_t kGateRank = 64, kGateCols = 144;   // kernels/f32_exact_rows.h, kGateRank and 16 groups of kGatePasses
 constexpr size_t kConvPartsFrom = 128;          // the longest view from which parts beat the staged build (docs/src/backends-gpu.md)
 // llmx_delta_step's limits: K and V heads up to kDeltaHead wide in multiples of 4, rows a view, views a launch and its (view, K head) counters.
 constexpr size_t kDeltaHead = 128, kDeltaRows = 8, kDeltaViews = 64, kDeltaCounters = 4096;
 constexpr size_t kEntryColumns = 8;   // llmx_hc_entry_rows' rows, kEntCols in kernels/int16_hc.h
-// The fused step kernels' own limits (kernels/f32.gpu mf_route, kernels/int16_moe_step.h gate_up and down): experts, picks, the width of h and the routed width ff.
+// The fused step kernels' own limits (kernels/f32_moe_step.h mf_route, kernels/int16_moe_step.h gate_up and down): experts, picks, the width of h and the routed width ff.
 constexpr size_t kStepExperts = 512, kStepPicks = 10, kStepIn = 2560, kStepFf = 640;
-constexpr size_t kRouteStepExperts = gpu_plan::kRouteStepExperts;   // kernels/f32.gpu, route_step's keys of eight a lane of 64 or sixteen a lane of 32
+constexpr size_t kRouteStepExperts = gpu_plan::kRouteStepExperts;   // kernels/f32_route_step.h, route_step's keys of eight a lane of 64 or sixteen a lane of 32
 constexpr size_t kHcColumns = 8;   // llmx_hc_mix8's columns, hc_mix<8> in kernels/int16_hc.h: a mix of more columns launches it once per 8
 constexpr size_t kQueryMixHeld = 9 * kThreads;     // the widest row llmx_query_mix_norm holds (kernels/f32_row_ops.h, kQueryMixSteps)
 constexpr size_t kQueryMixNormItems = 6;          // the most items it mixes
-constexpr size_t kQueryMixFew = 4;                // the most items a call's llmx_query_mix4 mixes (kernels/f32.gpu)
+constexpr size_t kQueryMixFew = 4;                // the most items a call's llmx_query_mix4 mixes (kernels/f32_row_ops.h)
 constexpr size_t kQueryMixRowsItems = 5;          // the most items the row form's builds mix (kernels/f32_row_ops.h, llmx_query_mix_rows1 to 5)
 constexpr size_t kColumns = 16;   // the row kernel's columns (kernels/int16.gpu)
 constexpr size_t kStagedWidth = 2048, kRowsWideOut = 12;   // the width of the vector loads and the output count of the wider scalar tile (kernels/f32.gpu)
@@ -70,12 +70,12 @@ struct TwinKernels {
     Kernel routed[3];
     Kernel grouped[3][3];
     Kernel routed_tile[2], routed_narrow[2], routed_mid[2];
-    Kernel routed_thin;     // the 16-bit twin's thin build (kernels/int16.gpu): MXFP4's groups of up to kThinRows entries (k_thin), Q8_0's of up to kNarrowRows (q8_0_thin)
+    Kernel routed_thin;     // the 16-bit twin's thin build (kernels/int16_routed.h): MXFP4's groups of up to kThinRows entries (k_thin), Q8_0's of up to kNarrowRows (q8_0_thin)
     Kernel routed_stream;   // the 8-bit twin's routed stream, groups of up to kStreamRows entries, Q8_0's up to kNarrowRows (kernels/int16_routed.h, routed_stream)
     float group_from[2];
     size_t tile_from[2][2];
     size_t block_values;   // a weight block's values
-    unsigned row_lanes;    // the row kernel's lane units a weight block (kernels/int16.gpu, KRaw's Lane), 0 where a wave takes a row
+    unsigned row_lanes;    // the row kernel's lane units a weight block (kernels/int16_decode.h, KRaw's Lane), 0 where a wave takes a row
     unsigned row_chains;   // the lane units a lane holds, each in an accumulator of its own: 2 for MXFP4 (kernels/int16_decode.h, MXFP4Lane), else 1
     bool k45;              // Q4_K or Q5_K, whose rows take at most the profile's k45_row_lanes
     const TwinKernels* quarter;   // the quarter form's row, routed and grouped builds (kernels/int16_decode.h, QuarterLane), which row_form may take instead
@@ -115,7 +115,7 @@ constexpr TwinKernels kQ8Twins = with_step16(with_step(TwinKernels{{{kRows16x1, 
                                      false,
                                      nullptr,
                                      false}, kMoeStepUpQ8, kMoeStepDownQ8), kMoeStepUpQ8Walk, kMoeStepDownQ8Walk);
-// A K-type's twins from its first kernel, its set in LLMX_KTYPE's order (kernels/int16.gpu), which the static_assert below holds.
+// A K-type's twins from its first kernel, its set in LLMX_KTYPE's order (kernels/int16_routed_kernels.h), which the static_assert below holds.
 constexpr auto k_twins = [](Kernel first, float group_from16, float group_from8, size_t up_from16, size_t up_from8, size_t down_from16, size_t down_from8, size_t block_values, unsigned row_lanes, bool k45) {
     const auto k = [first](int i) { return static_cast<Kernel>(first + i); };
     return TwinKernels{{{k(0), k(1), k(2), k(3), k(4)}, {k(5), k(6), k(7), k(8), k(9)}, {k(5), k(6), k(7), k(8), k(9)}},
@@ -140,7 +140,7 @@ constexpr auto k_twins = [](Kernel first, float group_from16, float group_from8,
             true,
             TwinKernels::Ranges::narrow};
 };
-// The quarter form of a 32-value type from its first quarter build, in LLMX_KQUARTER's order (kernels/int16.gpu): four lanes a block in the F16 class alone, its tiles the type's own.
+// The quarter form of a 32-value type from its first quarter build, in LLMX_KQUARTER's order (kernels/int16_routed_kernels.h): four lanes a block in the F16 class alone, its tiles the type's own.
 // row_form never takes it in the int8 classes, so those keep the base's builds.
 constexpr auto quarter_twins = [](const TwinKernels& base, Kernel first, float group_from16) {
     const auto k = [first](int i) { return static_cast<Kernel>(first + i); };
@@ -194,10 +194,10 @@ struct TypeKernels {
     Kernel cols;   // the column builds of the exact product, the few-row build and the many-row build after it (exact_columns); kKernels where the type has none
     Kernel half = kKernels;   // the F16 class's prompt tile, which reads the activations rounded to binary16 (half_product); kKernels where the type has none
     Scaled scaled = Scaled::no;   // the scales the exact family takes after its other arguments (kernels/f32.gpu): NVFP4's factors, F8_E4M3's grid and row shift
-    size_t outputs = 1;   // the outputs a wave takes in the one-row and routed exact products (kernels/f32.gpu): F8_E4M3's f8_wave takes four
+    size_t outputs = 1;   // the outputs a wave takes in the one-row and routed exact products (kernels/f32_fp8_rows.h): F8_E4M3's f8_wave takes four
     Kernel wide = kKernels;   // the prompt tile on F32 inputs and sums outside the F32 class, split by the run's extent (half_product); kKernels where the type has none
     Kernel brain = kKernels;   // the BF16 class's prompt tile, which reads the activations rounded to BF16 (half_product at --dtype bf16); kKernels where the type has none
-    int step_route = -1;   // the fused step route's index of this type's exact decoder, the builds' order in kernels/f32.gpu (step_route_kernel); -1 where the route has none
+    int step_route = -1;   // the fused step route's index of this type's exact decoder, the builds' order in kernels/f32_moe_step.h (step_route_kernel); -1 where the route has none
     Kernel half_tall = kKernels;   // the F16 class's tall prompt tile (128 outputs by 64 rows, tile_launch); kKernels where the type has none
 };
 constexpr TypeKernels kTypes[] = {
@@ -310,7 +310,7 @@ constexpr gpu_plan::Row kStagedRows[] = {
     {gpu_plan::Pick::staged_bf16, {(int)quant::GGML_TYPE_BF16, kAnyT, kAnyT}, {kRowsStagedBF16 + 1}, 0, 0, 0, {}, {2048, 2048}, {0, kRowsWideOut - 1}},
     {gpu_plan::Pick::staged_f32, {kF32T, kAnyT, kAnyT}, {kRowsF32x12 + 1}, 0, 0, 0, {65, ~0ull}, {2560, 2560}, {512, 512}},
 };
-// The twelve-output tiles read an input in every lane before they test the width (kernels/f32.gpu, rows12_block).
+// The twelve-output tiles read an input in every lane before they test the width (kernels/f32_exact_rows.h, rows12_block).
 constexpr bool staged_lanes_filled() {
     for (const gpu_plan::Row& r : kStagedRows)
         if ((r.need_kernels[0] == kRowsStagedBF16 + 1 || r.need_kernels[0] == kRowsF32x12 + 1) && r.nin.lo < kThreads) return false;

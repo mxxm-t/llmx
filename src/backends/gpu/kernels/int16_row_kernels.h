@@ -2,7 +2,7 @@
 // int16.gpu's row kernels, a build for each count of columns and rows.
 
 // Every kernel here runs blocks of kThreads, which __launch_bounds__ tells the compiler, since its default of 1024 threads spilled the tile's prefetch to scratch.
-// The row kernel's builds: R output rows a wave and G columns whose loads issue together, the host choosing by the call's columns and rows (backend_core.hpp, row_build).
+// The row kernel's builds: R output rows a wave and G columns whose loads issue together, the host choosing by the call's columns and rows (product_core.hpp, rows_launch).
 #define LLMX_ROWS(name, C, QT, R, G)                                                                                                                   \
     extern "C" __global__ void __launch_bounds__(kThreads) name(RowCall c, const QT* q, const float* dx, unsigned long long nin, int ncols, int add LLMX_SEEN) { \
         q8_0_rows<C, QT, R, G>(c, q, dx, nin, ncols, add);                                                                                             \
@@ -71,7 +71,7 @@ LLMX_ROWS(llmx_q8_0_rows8_4_r4, 4, signed char, 4, 4)
 LLMX_ROWS(llmx_q8_0_rows8_8, 8, signed char, 2, 4)
 LLMX_ROWS(llmx_q8_0_rows8_8_r4, 8, signed char, 4, 4)
 LLMX_ROWS(llmx_q8_0_rows8_16, 16, signed char, 4, 8)
-// The one-column builds whose store also runs a ring convolution (ConvCols, backend_core.hpp conv_in_store).
+// The one-column builds whose store also runs a ring convolution (ConvCols, row_ops_core.hpp conv_in_store).
 #define LLMX_ROWS_CONV(name, QT)                                                                                                                                \
     extern "C" __global__ void __launch_bounds__(kThreads) name(RowCall c, const QT* q, const float* dx, unsigned long long nin, int ncols, int add, ConvCols m LLMX_SEEN) { \
         q8_0_rows<1, QT, 2, 1, ConvCols>(c, q, dx, nin, ncols, add, m);                                                                                         \

@@ -1,5 +1,5 @@
 #version 450
-// A closing layer's wave (backend.hpp ExpertLend::need, kernels/f32.gpu llmx_expert_keep), one workgroup of 64: up to `ring` experts in lent slots, the most needed first, each take the own slot that is empty or least needed.
+// A closing layer's wave (backend.hpp ExpertLend::need, kernels/f32_expert_ring.h llmx_expert_keep), one workgroup of 64: up to `ring` experts in lent slots, the most needed first, each take the own slot that is empty or least needed.
 // A pull's entry word names the slot the expert leaves, and a wave of none writes its ticket itself.
 layout(local_size_x = 64) in;
 layout(push_constant) uniform P { uint lent; uint nlent; uint own; uint nown; uint need; uint ring; uint seq; uint owner; uint age; uint counts; uint picks; uint half_at; uint tag; uint base; uint layer_words; uint n_expert; } p;

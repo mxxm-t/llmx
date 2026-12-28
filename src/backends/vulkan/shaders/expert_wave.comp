@@ -1,7 +1,7 @@
 #version 450
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_ballot : require
-// A wave of the device expert cache (backend.hpp ExpertSlots, kernels/f32.gpu llmx_expert_wave), one workgroup of 64: up to `ring` picked experts not in slots, lowest id first, each take a listed slot first by class then age.
+// A wave of the device expert cache (backend.hpp ExpertSlots, kernels/f32_expert_ring.h llmx_expert_wave), one workgroup of 64: up to `ring` picked experts not in slots, lowest id first, each take a listed slot first by class then age.
 // With `leaves` wants and slots both go by what the step added to their picks, the least first (ExpertRing::Source::leaves); a wave of none writes its ticket itself.
 layout(local_size_x = 64) in;
 layout(push_constant) uniform P { uint n_expert; uint view; uint ring; uint seq; uint list; uint owner; uint age; uint counts; uint flags; uint half_at; uint tag; uint leaves; uint base; uint layer_words; } p;

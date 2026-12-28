@@ -1688,7 +1688,7 @@ def main():
                 fails += 1
         # The cache instructions read here are gfx906's.
         shared = [(SHARED, lambda d, s, n: shared_finding(d), "waits about the q slots and the counter")] if t == "gfx906" else []
-        # The staged BF16 rows are built for gfx906 alone (kernels/f32.gpu, rows12).
+        # The staged BF16 rows are built for gfx906 alone (kernels/f32_exact_rows.h, rows12).
         blocks = [("llmx_matmul_rows_staged_bf16", lambda d, s, n: block_rows_finding(d), "a loop for each count of rows, its loads off scalar bases and in flight together")] if t == "gfx906" else []
         early = [(EARLY, lambda d, s, n: early_finding(d), "code prefetch before the first vector load")]
         merge = [(MERGE, lambda d, s, n: ahead_finding(d), "%d split values read in flight" % MERGE_AHEAD)]

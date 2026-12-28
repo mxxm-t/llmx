@@ -65,7 +65,7 @@ constexpr size_t kSparseFewTwoPerUnit = 3;   // one-column blocks a compute unit
 constexpr size_t kEvents = 1024;           // tickets in flight before a submission waits for the oldest
 constexpr int64_t kWaitSpin = 50, kWaitNap = 30, kWaitMargin = 150;   // us: a host wait's first yields, its longest nap, and the least half-width of the window around its predicted end (wait_nap)
 constexpr size_t kArgBytes = size_t(1) << 20, kStageBytes = size_t(16) << 20;
-constexpr size_t kGroupSignalBytes = 12288;  // a group member's signal block before its staging (kernels/f32.gpu, GroupSignal)
+constexpr size_t kGroupSignalBytes = 12288;  // a group member's signal block before its staging (kernels/group.h, GroupSignal)
 
 } // namespace
 } // namespace backend
@@ -774,7 +774,7 @@ public:
         int normed;
     };
     static_assert(sizeof(GateStep) == 112 && sizeof(GateSteps) == 376 && offsetof(GateSteps, normed) == 368, "GateSteps is the kernel's layout");
-    // Items with down steps at one generated row as one launch of llmx_normed_gate_mix (kernels/f32.gpu) under gate_mix:0: F32 down, forget and gain weights of rank kGateRank and widths of 256 to 2304 in steps of 256.
+    // Items with down steps at one generated row as one launch of llmx_normed_gate_mix (kernels/f32_exact_rows.h) under gate_mix:0: F32 down, forget and gain weights of rank kGateRank and widths of 256 to 2304 in steps of 256.
     // Blocks of an item meet at grid barriers, so the grid is as many blocks as the compute units hold at one each; with norms the outputs lie one after another and keep one twin (docs/src/backends-gpu.md).
     bool gate_steps(std::initializer_list<GateMixItem> items, size_t rows, size_t width, RowRuns runs, float eps);
     // With norms, rows of up to 4096 values lying row after row and apart from every item's inputs take the held norm with the mix as its values, up to three items a launch whose outputs are adjacent (kernels/f32_row_ops.h, llmx_tanh_norm_16).
@@ -790,7 +790,7 @@ public:
         unsigned long long h_stride, m_stride;
     };
     static_assert(sizeof(TileMix) == 32 && offsetof(TileMix, m_stride) == 24, "TileMix is the kernel's layout");
-    static constexpr size_t kHeldMixItems = 3;   // kernels/f32.gpu, LLMX_NORM_MIX's items
+    static constexpr size_t kHeldMixItems = 3;   // kernels/f32_row_ops.h, LLMX_NORM_MIX's items
     // One to three items of the held mix norm, their outputs one after another, as one launch, blockIdx.y the item, and one twin of all their rows kept, which a product of any one item's rows reads (find_twin).
     void held_mix(const GateMixItem* items, size_t n, size_t rows, size_t width, size_t h_stride, size_t m_stride, RowRuns runs, float eps);
     void gate_mix(Slice out, CSlice h, CSlice m, CSlice f, CSlice g, size_t rows, size_t width, size_t out_stride, size_t h_stride, size_t m_stride, MixForm form, RowRuns runs,
@@ -1115,8 +1115,8 @@ public:
     void conv_one(Slice out, CSlice x, const DepthwiseConv& a, size_t layer, const StateView* views, size_t n_views) override;
     // The host's copy of llmx_conv_ring's argument (kernels/f32_conv_ring.h, ConvArgs), field for field.
     static constexpr size_t kConvItems = 2;
-    static constexpr size_t kConvRaw = (256 + 3) * 16;   // as kernels/f32.gpu
-    static constexpr size_t kConvPart = 8;                 // as kernels/f32.gpu
+    static constexpr size_t kConvRaw = (256 + 3) * 16;   // as kernels/f32_conv_ring.h
+    static constexpr size_t kConvPart = 8;                 // as kernels/f32_conv_ring.h
     struct ConvItem {
         float* o;
         const float* x;
@@ -1189,7 +1189,7 @@ public:
         unsigned NR, extent, window, tile_rows;
     };
     static_assert(sizeof(RelTile) == 120 && offsetof(RelTile, rel) == 80 && offsetof(RelTile, NR) == 104 && offsetof(RelTile, tile_rows) == 116, "RelTile is the kernel's layout");
-    static constexpr size_t kRelTileValues = 16;   // kernels/f32.gpu, the most relative values a row the tile stages
+    static constexpr size_t kRelTileValues = 16;   // kernels/f32_attention_rel.h, the most relative values a row the tile stages
     static constexpr size_t kRelScratchBytes = size_t(16) << 20;   // the most scratch one launch of the row kernel's key parts takes
     // The rows a launch of the row kernel takes at `parts` key parts a row: all of them in one part, else as many as kRelScratchBytes and the block counters hold.
     static size_t rel_slice_rows(size_t heads, size_t parts, size_t D);
@@ -1293,7 +1293,7 @@ public:
     void attention_tiles(const AttentionTileShape& pt, const float* q, float* o, const void* kc, const void* vc, const int* tp, const int* wv, int nviews, int n_head, int n_head_kv, int kh,
                          int vh, float scale);
 
-    // Attention with terms: every row on attention_terms (kernels/f32.gpu), heads 128 wide three query heads a block where a KV head's group divides by three, else one, and heads 256 wide one.
+    // Attention with terms: every row on attention_terms (kernels/f32_attention_vec.h), heads 128 wide three query heads a block where a KV head's group divides by three, else one, and heads 256 wide one.
     // The gate and the twin and the shape by head groups and device are described in docs/src/backends-gpu.md (attention with terms).
     void attend_terms(const AttentionTerms& terms, const KVView* views, size_t n_views, const std::vector<int32_t>& ends, Slice out, const float* q, float* o, const void* kc, const void* vc,
                       const int* tp, const int* fp, const int* ep, const int* sp, size_t rows, int n_head, int n_head_kv, int head_dim, int kh, int vh, float scale, const OutputGate* gate);
@@ -1330,7 +1330,7 @@ public:
     }
     // The device expert cache (ExpertSlots): the f32 module's mark, wave, pull and round kernels, and a ring a device whose reader fills the waves' misses (backends/expert_ring.hpp).
     bool caches_experts() override { return kernels_[kExpertWave] != nullptr; }
-    // The host's copy of kernels/f32.gpu's ExpertStacks, field for field: each stack's ring entries and slots and its expert's 16-byte units, then the host tier's frames, a frame's units and each stack's first unit in its frame.
+    // The host's copy of kernels/f32_expert_ring.h's ExpertStacks, field for field: each stack's ring entries and slots and its expert's 16-byte units, then the host tier's frames, a frame's units and each stack's first unit in its frame.
     struct ExpertStacks {
         const void* ring[3];
         void* dst[3];
@@ -1341,7 +1341,7 @@ public:
         unsigned long long staged;
     };
     static_assert(sizeof(ExpertStacks) == 128 && offsetof(ExpertStacks, dst) == 24 && offsetof(ExpertStacks, stride) == 48 && offsetof(ExpertStacks, frames) == 72 && offsetof(ExpertStacks, off) == 88 && offsetof(ExpertStacks, stage) == 112,
-                  "kernels/f32.gpu's ExpertStacks");
+                  "kernels/f32_expert_ring.h's ExpertStacks");
     // A layer's slots as a pull addresses them: the ring's entries and the slots by stack, the ring's exchange, and the chunks a pull copies.
     struct RingSlots {
         ExpertStacks st{};
@@ -1472,9 +1472,9 @@ public:
     // Where the fused step's row takes a step, it is three launches (docs/src/backends-gpu.md): route with row gate and twin of h, every gate and up with their SiLU, the down with combine and shared down.
     // Each output keeps the bits of the base's ops (Backend::moe_step), which run every other step and every step under --kernels generic.
     void moe_step(const MoeStep& m, Slice h, Slice y, size_t nin, size_t rows, RowRuns runs = {}, Dtype dtype = Dtype::f16) override;
-    static constexpr size_t kRouteNormIn = 16 * kThreads;   // kernels/f32.gpu, the row route_step's input norm holds in shared memory
+    static constexpr size_t kRouteNormIn = 16 * kThreads;   // kernels/f32_route_step.h, the row route_step's input norm holds in shared memory
     // Whether a step has the shape the fused kernels hold (docs/src/backends-gpu.md, moe_step), h and every output in device memory.
-    // One token row's sqrt_softplus or sigmoid router on a device of 64 or 32 lanes runs as one launch, its rows as exact_row gives them, a wave each, and the last block out picking (kernels/f32.gpu, llmx_route_step).
+    // One token row's sqrt_softplus or sigmoid router on a device of 64 or 32 lanes runs as one launch, its rows as exact_row gives them, a wave each, and the last block out picking (kernels/f32_route_step.h, llmx_route_step).
     void moe_router(const MoeStep& m, Slice h, size_t nin, size_t rows, RowRuns runs) override;
 
     // The reasons a fused step gives for a step it has no kernel for (Fallback::fused_step).
@@ -2017,7 +2017,7 @@ private:
         unsigned long long st[3], st2[3];
     };
     static_assert(sizeof(NormItems) == 168 && offsetof(NormItems, eps) == 116 && offsetof(NormItems, st2) == 144, "NormItems is the kernel's layout");
-    static constexpr size_t kNormHeldSteps = 9;   // kernels/f32.gpu, llmx_matmul_normed_f32's held forms
+    static constexpr size_t kNormHeldSteps = 9;   // kernels/f32_exact_rows.h, llmx_matmul_normed_f32's held forms
     // The host's copy of the tile kernel's call (kernels/int16.gpu, TileCall), field for field.
     static constexpr size_t kTileProj = 6;   // kernels/int16.gpu, kTileProj
     struct TileCall {
@@ -2124,13 +2124,13 @@ private:
     // The convolution conv_in_store hands the next product, and whether a launch ran it.
     const ConvStore *conv_store_ = nullptr, *combine_store_ = nullptr;
     bool conv_stored_ = false;
-    // The lanes a row takes in the row kernel: a wave for Q8_0, else the power of two covering the row's lane units (kernels/int16.gpu, KRaw's Lane), at most the wave.
+    // The lanes a row takes in the row kernel: a wave for Q8_0, else the power of two covering the row's lane units (kernels/int16_decode.h, KRaw's Lane), at most the wave.
     // Q4_K and Q5_K take at most the profile's k45_row_lanes, as the Vulkan row plan has it; the width and type alone decide, so a row keeps its bits in every build.
     unsigned row_cluster(const TwinKernels& tk, size_t nin) const;
     // A row's lane form: in the F16 class the quarter form where its lane units fill the cluster's steps fuller than one lane a block, else one lane (docs/src/backends-gpu.md).
     // The int8 class takes one lane a block at every width, measured faster there; like row_cluster the form reads the row's width, type and class alone, so a dense row and a routed entry keep one order.
     const TwinKernels& row_form(const TwinKernels& tk, size_t nin, bool int8) const;
-    // The host's copies of the routed calls (kernels/int16_routed.h, RoutedCall, and kernels/f32.gpu, RoutedExact), field for field.
+    // The host's copies of the routed calls (kernels/int16_routed.h, RoutedCall, and kernels/f32_exact_rows.h, RoutedExact), field for field.
     struct RoutedCall {
         RowCall c;
         unsigned long long stride[3];
@@ -2155,7 +2155,7 @@ private:
     static_assert(sizeof(ClipItem) == 48 && offsetof(ClipItem, threshold) == 40 && offsetof(ClipArgs, n) == 48 * kClipItems, "ClipArgs is the kernel's layout");
     // The exchange words the kernels and the reader share (ExpertRing): a half's 64-bit ticket first, so hold_wait reads it in place.
     static_assert(ExpertRing::kAlign % 2 == 0 && ExpertRing::kPairs % 2 == 0 && ExpertRing::kTicket == 0 && ExpertRing::kPulls == 2 && ExpertRing::kTag == 3 && kLandFailed == uint64_t(1) << 62,
-                  "kernels/f32.gpu's llmx_expert_wave and llmx_expert_pull exchange words");
+                  "kernels/f32_expert_ring.h's llmx_expert_wave and llmx_expert_pull exchange words");
     // The host's copies of the fused moe_step's calls (kernels/f32_moe_step.h, MfRoute, and kernels/int16_moe_step.h, MfGateUpS and MfDown), field for field.
     // The host's copy of llmx_delta_step's argument (kernels/f32_delta_step.h, DeltaStepArgs), field for field.
     struct DeltaStepArgs {

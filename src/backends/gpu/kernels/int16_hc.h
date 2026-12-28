@@ -107,7 +107,7 @@ struct HcMix {
     unsigned* bar;               // the barrier counter and the exit counter, zero between launches
     unsigned streams, dim, lowr, cols;   // a launch's columns, each row of x, normed, low, gates and out a column's
     float eps, scale;
-    unsigned dcl, ucl;           // a K type's down and up row clusters (backend_core.hpp row_cluster); 0 for Q8_0
+    unsigned dcl, ucl;           // a K type's down and up row clusters (product_core.hpp row_cluster); 0 for Q8_0
 };
 // A K-quant row on 16 lanes with the row kernels' bits at cluster cl (lane_row), its chain count read from cl as step_chains does.
 template <typename KT, typename QT>
@@ -1256,7 +1256,7 @@ __device__ __forceinline__ void hc_mix_q8c(const HcMix& a, const float* __restri
 }
 #endif
 } // namespace
-// Four streams of at most 2048 with an F32 inject and a low rank of at most 256, one column (backend_core.hpp, hc_q8_fits).
+// Four streams of at most 2048 with an F32 inject and a low rank of at most 256, one column (hyper_core.hpp, hc_q8_fits).
 #if GPU_WAVE == 64
 extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_hc_mix_q8(HcMix a LLMX_SEEN) { hc_mix_q8<false>(a, nullptr); }
 GPU_CODE_STOP(llmx_hc_mix_q8_stop)
@@ -1968,12 +1968,12 @@ __device__ inline void lane_unit(const L& raw, unsigned u, unsigned t, const int
         k_unit<KT, QT, CH>(ww, xw, xsum, ds, dm, xd, a, a2);
     }
 }
-// One row of any twin type on 16 lanes, p the lane of the 16, with k_rows' bits at a cluster of cl lanes (backend_core.hpp row_cluster) and CN chains a lane (step_chains); lanes below min(cl, 16) return the sum.
+// One row of any twin type on 16 lanes, p the lane of the 16, with k_rows' bits at a cluster of cl lanes (product_core.hpp row_cluster) and CN chains a lane (step_chains); lanes below min(cl, 16) return the sum.
 // TL is the team's lanes (16 unless a caller gives a row another team with one chain a lane) and pre the lane's first unit where the caller loaded it ahead; the chain order is in docs/src/backends-gpu.md (lane_row).
 template <typename KT, int CN, typename QT = signed char, typename L = typename KRaw<KT>::Lane, int TL = 16>
 __device__ inline float lane_row(const unsigned char* w, unsigned units, unsigned cl, unsigned p, const int4* lq, const float* ld, const L* pre = nullptr) {
     static_assert(TL == 16 || CN == 1, "a team of another width holds one chain a lane");
-    static_assert(!KFactor<KT>::value, "a row with a factor leaves the twin family (backend_core.hpp integer)");
+    static_assert(!KFactor<KT>::value, "a row with a factor leaves the twin family (product_core.hpp integer)");
     static_assert(TL % L::lanes == 0, "a lane keeps its position in the block at every step of the team");
     constexpr int CH = LaneChains<L>::n;
     const unsigned stride = CN > 1 ? 16u : cl < unsigned(TL) ? cl : unsigned(TL), t = p % L::lanes;
@@ -2047,6 +2047,6 @@ __device__ inline __attribute__((always_inline)) float hc_team_row(const unsigne
 #if GPU_WAVE == 64
 extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_hc_mix_q4_k(HcMix a LLMX_SEEN) { hc_mix<1, rq::Q4_K>(a); }
 extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_hc_mix8_q4_k(HcMix a LLMX_SEEN) { hc_mix<8, rq::Q4_K>(a); }
-// The one-column mix with the pending join in its first blocks, launched only on the shape hc_mix_fused takes (backend_core.hpp, hc_join_fits).
+// The one-column mix with the pending join in its first blocks, launched only on the shape hc_mix_fused takes (hyper_core.hpp, joins).
 extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_hc_join_q4_k(HcJoin a LLMX_SEEN) { hc_mix_fused<rq::Q4_K, signed char>(a.m, &a); }
 #endif

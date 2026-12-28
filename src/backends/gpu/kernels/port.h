@@ -770,7 +770,7 @@ __device__ __forceinline__ unsigned grid_check(unsigned word) {
     const bool late = failed || ((word & kGridStarted) && ((now - (start >> kGridCountBits)) & kGridMark) >= limit);
     return late ? 0u : !timed ? kGridSpinChecks : (word & kGridStarted) ? start : kGridStarted | now << kGridCountBits;
 }
-// A late wait's record: the backend's grid fault word, which fails it (backend_core.hpp, raise_failed).
+// A late wait's record: the backend's grid fault word, which fails it (submit_core.hpp, raise_failed).
 __device__ __forceinline__ void grid_fault() { atomic_store_relaxed_system((unsigned*)grid_uniform((unsigned long long)llmx_grid_guard.fault), 1u); }
 // Thread 0's wait until the counter reaches target, or until the deadline opens it for every block of the grid.
 __device__ __forceinline__ void grid_spin(unsigned* bar, unsigned target) {

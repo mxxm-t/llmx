@@ -91,7 +91,7 @@ struct EntryCols {
     __device__ unsigned long long y(int c) const { return e[c]; }
     __device__ void store(float* y, float s, int add, unsigned long long) const { *y = add ? *y + s : s; }
 };
-// One column whose output row o is also channel o of a ring convolution with its input as residual, as llmx_conv_ring computes it for one row of a view (kernels/f32.gpu).
+// One column whose output row o is also channel o of a ring convolution with its input as residual, as llmx_conv_ring computes it for one row of a view (kernels/f32_conv_ring.h).
 // The row's sum is stored, then the channel's history read, the sum written to the ring at len mod R and (sum + acc) / divisor stored or added to the output.
 struct ConvCols : Cols {
     const float* w;

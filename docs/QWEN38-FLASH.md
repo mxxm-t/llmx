@@ -216,7 +216,7 @@ HF top-k tie behavior is unspecified, so the tests claim no HF tie-membership pa
 | Numerical operations | Mathematical contracts in `src/backends/backend.hpp`; CPU implementations under `src/backends/cpu/`, Vulkan implementations and shaders under `src/backends/vulkan/` |
 | Persistent sequence state and rollback | The shared runtime, history and backend storage, extended by declared state requirements (section 4) rather than architecture-name branches |
 | Immutable lookup rows | `src/model/weight_rows.hpp` (`WeightRows`) reads bounded rows from a file; `TensorView::row_source` connects a declared lookup to the runtime, and `Model::start_lookup` and `Model::finish_lookup` in `src/model/passes.hpp` stage each pass's rows |
-| Lookup storage | `src/model/place.hpp`: `PlacementRequest::lookup_storage` and the fit choose `device` or `file` for each table (section 3) |
+| Lookup storage | `PlacementRequest::lookup_storage` (`src/model/place_request.hpp`) and the fit (`src/model/place.hpp`) choose `device` or `file` for each table (section 3) |
 | File opening, model spans and loading progress | `src/inference/load.hpp` builds each table's row source over its exact `format::FileSpan` before placement, and holds the buffered or direct reader the chosen storage reads through |
 | Memory fit and placement | `src/model/place.hpp`, `layer_split.hpp` and `shard.hpp` over the module's declarations |
 | CLI and server | Parse supported settings and invoke the existing model path; no hash, tensor-layout, loading or table-residency logic |

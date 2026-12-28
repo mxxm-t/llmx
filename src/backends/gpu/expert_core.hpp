@@ -109,7 +109,7 @@ inline void GpuBackend<Api>::combine_parts(Slice Y, size_t nout, size_t nrows, c
 
 template <class Api>
 inline bool GpuBackend<Api>::walk_combine(WeightView weight, CSlice X, Slice Y, size_t nin, size_t nout, size_t nrows, const Routing& routing, RowRuns runs, Dtype dtype, const Buffer* from) {
-    constexpr size_t kWalkEntries = 8, kWalkOut = 8;   // kernels/int16.gpu
+    constexpr size_t kWalkEntries = 8, kWalkOut = 8;   // kernels/int16_routed_kernels.h
     const size_t k = routing.k, entries = size_mul(nrows, k);
     if (k > kWalkEntries || nrows > kGridY || weight.type != quant::GGML_TYPE_Q8_0 || !integer(weight, dtype)) return false;
     const bool int8 = dtype == Dtype::int8, conv = combine_store_ && nrows == 1 && nout == combine_store_->C;
@@ -165,7 +165,7 @@ inline void GpuBackend<Api>::glu_products(const Projection& gate, const Projecti
 
 template <class Api>
 inline bool GpuBackend<Api>::walk_glu(const Projection& gate, const Projection& up, Slice act_s, const Glu& glu, CSlice h, size_t nin, size_t nrows, const Routing* routing, RowRuns runs, Dtype dtype) {
-    constexpr size_t kGluOut = 32, kGluWaves = 8;   // kernels/int16.gpu
+    constexpr size_t kGluOut = 32, kGluWaves = 8;   // kernels/int16_routed_kernels.h
     const size_t k = routing ? routing->k : 1, n_expert = routing ? routing->n_expert : 1, distinct = routing ? routing->distinct() : 1, entries = size_mul(nrows, k), ff = gate.rows;
     const char* what = routing ? "expert matrix" : "matrix";
     const Projection gu[2] = {gate, up};

@@ -1,7 +1,7 @@
 #version 450
 #extension GL_KHR_shader_subgroup_shuffle : require
 #extension GL_EXT_control_flow_attributes : require
-// The indexer's scores (score_rows in vulkan_backend.cpp): a workgroup scores 64 groups for up to ROWS query rows, four lanes a group, each row's heads in turn.
+// The indexer's scores (score_rows in vulkan_attention.hpp): a workgroup scores 64 groups for up to ROWS query rows, four lanes a group, each row's heads in turn.
 // Each dot is a tree of steps k = 128 to 1 over 256 slots, +0 past the width, nothing contracted: lane s adds its slots s + 4m for steps 128 to 4, its neighbours' for 2 and 1.
 layout(local_size_x = 256) in;
 layout(push_constant) uniform P { uint view; uint row; uint first; uint groups; uint heads; uint dim; uint compression; float scale; uint rows; uint bt; uint block_floats; uint rows_floats; uint skip; } p;

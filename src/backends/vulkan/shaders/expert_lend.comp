@@ -1,5 +1,5 @@
 #version 450
-// A lend over a pool's words from its first layer's state (backend.hpp ExpertLend::words, kernels/f32.gpu llmx_expert_lend): each slot goes empty, its owner's map entry cleared where it names the slot, and each list takes its layer's place.
+// A lend over a pool's words from its first layer's state (backend.hpp ExpertLend::words, kernels/f32_expert_ring.h): each slot goes empty, its owner's map entry cleared where it names the slot, and each list takes its layer's place.
 layout(local_size_x = 256) in;
 layout(push_constant) uniform P { uint n_expert; uint layer_words; uint owner; uint lend; uint need; uint age; uint picks; uint tag; } p;
 layout(set = 0, binding = 0) buffer S { uint pool[]; };

@@ -112,7 +112,7 @@ struct Moe {
                 }
     }
 
-    // Where `keyed`, a row of whole groups of 64 experts, at most 512, and at most 32 picks routes in llmx_moe_route_keys (backend_core.hpp route_experts), and every other row in llmx_moe_route; elsewhere every row routes in llmx_moe_route.
+    // Where `keyed`, a row of whole groups of 64 experts, at most 512, and at most 32 picks routes in llmx_moe_route_keys (expert_core.hpp route_experts), and every other row in llmx_moe_route; elsewhere every row routes in llmx_moe_route.
     // The same row with one more expert scored -inf takes llmx_moe_route, whose sums add that expert's exact 0, so both kernels must give the same ids and weights bit for bit.
     void routing_keys(Backend& g, bool keyed) {
         for (size_t n_expert : {64, 128, 256, 512})

@@ -1,7 +1,7 @@
 #pragma once
 // f32.gpu's linear-attention decode step in one launch, whole, split and for one row a view.
 
-// The linear-attention decode step (backend_core.hpp delta_step), field for field with the host's DeltaStepArgs.
+// The linear-attention decode step (row_ops_core.hpp delta_step), field for field with the host's DeltaStepArgs.
 struct DeltaStepArgs {
     float* o;                 // the delta rule's rows, then their gated norm in place, rows x v_heads x vd
     const float* x;           // the qkv product's rows, the conv's input, rows x C
@@ -14,7 +14,7 @@ struct DeltaStepArgs {
     const float* a;
     const float* dt_bias;
     float* st;                // the layer's state slots
-    const unsigned* tab;      // backend_core.hpp state_table
+    const unsigned* tab;      // row_ops_core.hpp state_table
     const float* z;           // the gate product's rows, rows x v_heads x vd
     const float* nw;          // the norm's weight, vd
     unsigned* counter;        // a counter a (view, K head), zero between launches
@@ -613,7 +613,7 @@ extern "C" __global__ void __launch_bounds__(kThreads, 1) llmx_delta_step_row(De
     }
     GPU_CODE_END(llmx_delta_step_row_end);
 }
-// llmx_delta_step_row's step and bits in a build of two blocks a compute unit (117 VGPRs on gfx906), for views whose whole heads pass the compute units (backend_core.hpp delta_row_two).
+// llmx_delta_step_row's step and bits in a build of two blocks a compute unit (117 VGPRs on gfx906), for views whose whole heads pass the compute units (kernel_plan.hpp delta_row_two).
 extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_delta_step_row_occ2(DeltaStepArgs A LLMX_SEEN) {
     constexpr unsigned kRows = 16, P = 4;
     typedef float v4f __attribute__((ext_vector_type(4)));

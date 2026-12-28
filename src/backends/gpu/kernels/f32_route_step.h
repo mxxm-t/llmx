@@ -71,7 +71,7 @@ __device__ inline void route_best(unsigned& be, float& bb, unsigned oe, float ob
 LLMX_ROUTE_BIASED(llmx_route_biased, s)
 LLMX_ROUTE_BIASED(llmx_route_biased_logit, x[e])
 
-constexpr unsigned kRouteStepExperts = 512;   // the most experts route_step takes, J = 8 a lane of 64 or 16 a lane of 32 (backend_core.hpp moe_router)
+constexpr unsigned kRouteStepExperts = 512;   // the most experts route_step takes, J = 8 a lane of 64 or 16 a lane of 32 (expert_core.hpp moe_router)
 // route_wave's picks before the last kWave of them, parked until the sum is known, and in a Scored build every expert's s and s + bias as route_scores leaves them, one set a launch for every key count.
 template <bool Scored>
 struct RouteShared {
@@ -182,7 +182,7 @@ __device__ __forceinline__ void route_pick(const float* x, const float* bias, un
         route_wave_far<J>(x, bias, id, wt, n_expert, k, normalize, scale, sig, eps, *pointer_hidden(&sh));
     } else route_wave<J, Scored>(x, bias, id, wt, n_expert, k, normalize, scale, sig, eps, sh);
 }
-// One token row's router in one launch (backend_core.hpp moe_router): a wave a router row as exact_row gives it, then the last block out picks on its first wave (route_wave), a Scored build after route_scores on all its threads.
+// One token row's router in one launch (expert_core.hpp moe_router): a wave a router row as exact_row gives it, then the last block out picks on its first wave (route_wave), a Scored build after route_scores on all its threads.
 // Its input's norm, where nw is set, runs first in every block (route_norm), the rows read the block's normed row, and the block then stores its share of h (route_norm_out).
 constexpr unsigned kRouteNormIn = 16 * kThreads;   // the most values route_norm holds, rms_norm_held's 16-value build
 // route_step's router rows load 144 bytes a lane a batch, a 2304-wide F32 row on 64 lanes in one batch instead of three (docs/DEVICE-TUNING.md, Patterns that worked, to 2026-11-23).

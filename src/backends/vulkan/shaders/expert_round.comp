@@ -1,5 +1,5 @@
 #version 450
-// A round of the device expert cache (kernels/f32.gpu llmx_expert_round), one workgroup: an entry whose expert the step still needs and is in a slot reads that slot, every other entry none; then those experts are done.
+// A round of the device expert cache (kernels/f32_expert_ring.h llmx_expert_round), one workgroup: an entry whose expert the step still needs and is in a slot reads that slot, every other entry none; then those experts are done.
 // The last round stores the count of picked experts still outside a slot at `unplaced`, a fault to the host, and with a `view` ages its experts' slots by what the step added to their picks.
 layout(local_size_x = 256) in;
 layout(push_constant) uniform P { uint n_expert; uint entries; uint flags; uint last; uint unplaced; uint view; uint list; uint owner; uint age; } p;

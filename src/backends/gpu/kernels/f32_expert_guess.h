@@ -68,7 +68,7 @@ __device__ inline void guess_mix_put(const ExpertGuess& g, unsigned p, unsigned 
         if (threadIdx.x % kWave == 0) out[j] = v;
     }
 }
-// 1 / rms(x) of each row, and its share of each stream as the target's own mixer weighs them, sigmoid(fn x / rms(x) * scale + base) + eps (kernels/f32.gpu, hc_coeffs), or 1 for a residual of one stream.
+// 1 / rms(x) of each row, and its share of each stream as the target's own mixer weighs them, sigmoid(fn x / rms(x) * scale + base) + eps (kernels/f32_hc.h, hc_coeffs_row), or 1 for a residual of one stream.
 // Every block sums the parts of all blocks in the same order, so each holds the same bits.
 __device__ inline void guess_mix_sum(const ExpertGuess& g, unsigned per, float (&pre)[kGuessRows][kGuessStreams], float (&unit)[kGuessRows]) {
     GuessScratch& s = *(GuessScratch*)g.scratch;

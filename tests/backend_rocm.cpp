@@ -12188,7 +12188,7 @@ struct SixteenPeers {
     unsigned* cancel;
     unsigned* flush;   // null: these forms write their peers' memory, so none flushes
 };
-static_assert(sizeof(SixteenPeers) == 280 && offsetof(SixteenPeers, status) == 256 && offsetof(SixteenPeers, cancel) == 264 && offsetof(SixteenPeers, flush) == 272, "kernels/f32.gpu, GroupPeers");
+static_assert(sizeof(SixteenPeers) == 280 && offsetof(SixteenPeers, status) == 256 && offsetof(SixteenPeers, cancel) == 264 && offsetof(SixteenPeers, flush) == 272, "kernels/group.h, GroupPeers");
 
 void sixteen_ranks() {
     HipFn& f = hip();

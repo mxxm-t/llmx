@@ -247,7 +247,7 @@ LLMX_WALK_COMBINE(llmx_q8_0_routed16_walk2_add, 2, short)
 LLMX_WALK_COMBINE(llmx_q8_0_routed16_walk3_add, 3, short)
 LLMX_WALK_COMBINE(llmx_q8_0_routed16_walk5_add, 5, short)
 LLMX_WALK_COMBINE(llmx_q8_0_routed_half8_walk_add, 1, signed char)
-// The same at one token row whose output is also a ring convolution's input with its input as residual, run in the store (ConvCols, backend_core.hpp conv_in_store).
+// The same at one token row whose output is also a ring convolution's input with its input as residual, run in the store (ConvCols, row_ops_core.hpp conv_in_store).
 #define LLMX_WALK_COMBINE_CONV(name, H, T)                                                                                                                                \
     extern "C" __global__ void __launch_bounds__(64 * kWalkEntries) name(RoutedCall rc, const T* q, const float* dx, unsigned long long nin, float* y, const float* weights, \
                                                                           const float* y0, unsigned long long y0s, unsigned k, ConvCols m LLMX_SEEN) {                              \
@@ -268,7 +268,7 @@ __device__ void q8_0_walk_glu(const RoutedCall& rc, const T* q, const float* dx,
     if (threadIdx.x == 0) done = 0;
     __syncthreads();
     const unsigned long long e = rc.first + blockIdx.y;
-    // Without ids (a dense call, backend_core.hpp glu_products) the entry is the one row of expert 0.
+    // Without ids (a dense call, expert_core.hpp glu_products) the entry is the one row of expert 0.
     const unsigned id = rc.ids ? rc.ids[e] : 0u;
     if (id >= rc.n_expert) return;
     const int lane = threadIdx.x % 64;

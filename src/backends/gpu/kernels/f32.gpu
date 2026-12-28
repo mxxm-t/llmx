@@ -566,7 +566,7 @@ extern "C" __global__ void llmx_norm_rope_form(float* dst, const float* src, uns
 
 #include "backends/gpu/kernels/f32_delta_step.h"
 
-// The device expert cache (backend.hpp ExpertSlots, ExpertRing), the Vulkan backend's expert_mark, expert_wave, expert_pull and expert_round in the same layout and order (docs/src/backends-gpu.md).
+// The device expert cache (backend.hpp ExpertSlots, expert_ring.hpp ExpertRing), the Vulkan backend's expert_mark, expert_wave, expert_pull and expert_round in the same layout and order (docs/src/backends-gpu.md).
 // An expert's flag word sums what the step's entries that picked it add to its count of picks, from bit kExpertAdds up.
 constexpr unsigned kExpertPicked = 1u, kExpertDone = 2u, kExpertPulled = 4u, kExpertReply = 8u, kExpertAdds = 4u;
 // What the rows of a step add to the counts of the experts they pick (ExpertRing::Adds): `word` where all add alike, else a word a row of entries (expert_word).
@@ -762,7 +762,7 @@ extern "C" __global__ void __launch_bounds__(64) llmx_pack_q8_0_tile8(const unsi
 
 #if GPU_DOT4_TAKEN
 constexpr unsigned kIndexIntRowPositions = 64u;
-// Four FP4 E2M1 nibbles packed one a byte decoded into doubled signed int8 values in [-12..12] via byte_perm, matching int16.gpu's mx_signed.
+// Four FP4 E2M1 nibbles packed one a byte decoded into doubled signed int8 values in [-12..12] via byte_perm, matching int16_decode.h's mx_signed.
 __device__ __forceinline__ unsigned index_mx_signed(unsigned x) {
     const unsigned idx = x & 0x07070707u, y = x << 4, neg = byte_perm(y, y << 8, 0x0B090A08u);
     const unsigned pos = byte_perm(0x0C080604u, 0x03020100u, idx), minus = byte_perm(0xF4F8FAFCu, 0xFDFEFF00u, idx);

@@ -1,5 +1,5 @@
 #pragma once
-// A device expert cache's waves (kernels/f32.gpu llmx_expert_wave, vulkan expert_wave.comp) against a host reference wave over the same state, word for word.
+// A device expert cache's waves (kernels/f32_expert_ring.h llmx_expert_wave, vulkan expert_wave.comp) against a host reference wave over the same state, word for word.
 #include <algorithm>
 #include <array>
 #include <cstddef>

@@ -292,6 +292,12 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   A host with less than about 24 GiB free (calculated) still reads the table from its file beside a drafter.
 - **Gotchas:** the file figures are from a pool with a failed disk. Figures of different runs do not subtract from each other.
 
+### The commit of expert slots and copies on Windows (2026-12-28, branch r97duo76/commit-slots, issue 3718)
+- **Goal:** the commit a Windows load asks for, holds and notes covers the expert slots, held rows and product copies that fill the devices after the fit, on top of issue 2956.
+- **Done:** `plan_placement` counts them where the slots and the copy budgets are final and asks once more for the whole load; one not granted stays out of the hold, which keeps the host's part free ([place](src/model-place.md)); `placement` holds it with stated rooms (`slots_commit`).
+- **Left:** the landing gates. No Windows start with experts on the host has been timed or counted.
+- **Gotchas:** product copies count as at most what the marked matrices a device reads add, which can be more than the backend makes. The time of a second ask that is refused is not measured.
+
 ### Vulkan dispatches past the device's workgroup counts (issue 3693, branch fix/vulkan-group-counts)
 
 - **Goal:** no Vulkan pass records a dispatch past `maxComputeWorkGroupCount` or refuses one in the middle of a pass.

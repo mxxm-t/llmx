@@ -153,10 +153,38 @@ inline size_t keep_device_commit(const PlannedModel& planned) {
 struct CommitFit {
     std::optional<size_t> room;   // CommitRoom::now, raised by what `grow` gave
     std::function<size_t(size_t)> grow = {};
-    size_t devices = 0;           // the commit the fitted split's device memory takes
+    size_t devices = 0;           // the commit the load's device memory takes
+    size_t taken = 0;             // that and the host's part
     size_t floor = 0;             // the tokens an automatic budget keeps whatever they commit, 0 for the model's context
+    bool refused = false;         // that the system gave less than the last ask
+    bool cut = false;             // that the room held an automatic budget down, which the note then says
     std::string note = {};        // that the room held an automatic budget down, or that the load takes more than the room; empty otherwise
 };
+
+// Asks the system for the room a load takes where it states less, so that its page file grows before a device is filled.
+inline void ask_commit(CommitFit& commit) {
+    const size_t need = core::commit_for(commit.taken);
+    if (!commit.grow || need <= *commit.room) return;
+    commit.room = std::max(*commit.room, commit.grow(need));
+    commit.refused = *commit.room < need;
+}
+
+inline std::string commit_gib(size_t bytes) {
+    char text[32];
+    std::snprintf(text, sizeof(text), "%.1f GiB", double(bytes) / double(size_t(1) << 30));
+    return text;
+}
+
+// What a load that takes more than the room is told, with what `avoids` it, or one whose room grew past the `before` bytes first read; empty otherwise.
+inline std::string commit_says(const CommitFit& commit, size_t before, const char* avoids) {
+    if (commit.taken > core::commit_usable(*commit.room))
+        return "the load takes about " + commit_gib(commit.taken) + " of the memory Windows can commit, device memory included, and " + commit_gib(*commit.room) +
+               " are left, so Windows has to grow its page file while the devices are filled and a start can fail; " + avoids + " avoids it";
+    if (commit.taken > core::commit_usable(before))
+        return "Windows grows its page file by about " + commit_gib(*commit.room - before) + " for this load, since it charges device memory to the memory it can commit and " +
+               commit_gib(before) + " were left";
+    return {};
+}
 
 // The options with the KV budget fitted, as every placement fits it: the most whole blocks of the largest size, at most the options' budget, at which the fit of model/layer_split.hpp places the model, refused when not one block fits.
 // Drafting never lowers a given budget the devices hold whole: the drafter, the marks (fit_marks) and the checkpoint slots (fit_checkpoints, `given_up`, `read`) go beside it, and a cut budget is cut with them (docs/SPECULATIVE.md, section 3).
@@ -193,16 +221,10 @@ inline ModelOptions fitted_kv(const ModelWeights& weights, const ModelPlan& plan
     // A cache of no slot is refused here by name rather than as a fit that does not hold (reserve_slot).
     // A cached layer's, raised for an automatic budget below.
     size_t expert_slots_kept = request.expert_cache && request.cpu_moe ? least_slots(plan, request, expert_slots(weights, plan, request)) : 1;
-    // The most system commit an automatic budget's split may take, set once its floor is known, what the last split that fits the devices takes, and whether the bound refused one.
+    // The most system commit an automatic budget's split may take, set once its floor is known, and whether the bound refused one; CommitFit::taken is what the last split that fits the devices takes.
     std::optional<size_t> commit_most;
-    size_t commit_taken = 0;
     bool commit_short = false;
     const std::optional<size_t> commit_before = commit ? commit->room : std::nullopt;
-    // Asks the system for the room the last split takes where it states less, so that its page file grows before a device is filled.
-    const auto ask_commit = [&] {
-        const size_t need = core::commit_for(commit_taken);
-        if (commit->grow && need > *commit->room) commit->room = std::max(*commit->room, commit->grow(need));
-    };
     const auto fits = [&](size_t tokens) {
         ModelOptions o = options;
         o.kv_tokens = tokens;
@@ -222,11 +244,11 @@ inline ModelOptions fitted_kv(const ModelWeights& weights, const ModelPlan& plan
                 const std::vector<DeviceBudget> groups = group_budgets(budgets, request.width, sum_width(plan));
                 const LayerSplit split = split_layers(fp, groups, rows, request.shares, host_room, std::max<size_t>(1, request.slots), logits, reply_rows(request), request.rounds, one_sequence(request));
                 if (!commit || !commit->room) return true;
-                commit_taken = split_commit(split, groups, request);
+                commit->taken = split_commit(split, groups, request);
                 commit->devices = split_commit(split, groups, request, false);
-                if (!commit_most || commit_taken <= *commit_most) return true;
+                if (!commit_most || commit->taken <= *commit_most) return true;
                 commit_short = true;
-                why = "the split takes " + std::to_string(commit_taken) + " bytes of system commit, of " + std::to_string(*commit_most);
+                why = "the split takes " + std::to_string(commit->taken) + " bytes of system commit, of " + std::to_string(*commit_most);
                 return false;
             } catch (const std::runtime_error& e) {
                 why = e.what();
@@ -342,8 +364,8 @@ inline ModelOptions fitted_kv(const ModelWeights& weights, const ModelPlan& plan
             const size_t floor = most();
             want = all;
             if (floor && fits(floor)) {
-                const size_t least = commit_taken;
-                if (const size_t whole = most(); whole && fits(whole)) ask_commit();
+                const size_t least = commit->taken;
+                if (const size_t whole = most(); whole && fits(whole)) ask_commit(*commit);
                 commit_most = std::max(core::commit_usable(*commit->room), least);
             }
         }
@@ -440,21 +462,13 @@ inline ModelOptions fitted_kv(const ModelWeights& weights, const ModelPlan& plan
         throw std::runtime_error("placement: the devices hold " + std::to_string(tokens) + " KV tokens beside the model, fewer than the " + std::to_string(need) +
                                  " the request needs (" + why + ")");
     if (commit && commit->room && fits(tokens)) {
-        ask_commit();
-        const auto gib = [](size_t bytes) {
-            char text[32];
-            std::snprintf(text, sizeof(text), "%.1f GiB", double(bytes) / double(size_t(1) << 30));
-            return std::string(text);
-        };
-        if (commit_taken > core::commit_usable(*commit->room))
-            commit->note = "the load takes about " + gib(commit_taken) + " of the memory Windows can commit, device memory included, and " + gib(*commit->room) +
-                           " are left, so Windows has to grow its page file while the devices are filled and a start can fail; a larger page file or a smaller --kv-tokens avoids it";
-        else if (commit_short)
-            commit->note = "the KV pool stays at " + std::to_string(tokens) + " tokens, since Windows charges device memory to the memory it can commit and " + gib(*commit->room) +
+        ask_commit(*commit);
+        commit->cut = commit_short && commit->taken <= core::commit_usable(*commit->room);
+        if (commit->cut)
+            commit->note = "the KV pool stays at " + std::to_string(tokens) + " tokens, since Windows charges device memory to the memory it can commit and " + commit_gib(*commit->room) +
                            " are left; a larger page file or --kv-tokens gives more";
-        else if (commit_taken > core::commit_usable(*commit_before))
-            commit->note = "Windows grows its page file by about " + gib(*commit->room - *commit_before) + " for this load, since it charges device memory to the memory it can commit and " +
-                           gib(*commit_before) + " were left";
+        else
+            commit->note = commit_says(*commit, *commit_before, "a larger page file or a smaller --kv-tokens");
     }
     options.kv_tokens = tokens;
     options.kv_backed = true;
@@ -888,6 +902,12 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
     // A device expert cache's rings take host memory beside every split; its slots take what the split leaves each device (cached_slots).
     const size_t rings = adds_host_for_experts(backends, request) ? expert_rings(weights, plan, request, backends.size()) : 0;
     const auto split_room = [&] { return host_room ? std::optional<size_t>(*host_room > rings ? *host_room - rings : 0) : std::nullopt; };
+    // The commit of the split that stands, and the device memory placed after the fit asked for it: slots past one a cached layer, held rows, the copies that guess layers, and product copies.
+    const auto count_commit = [&](const LayerSplit& split, const std::vector<DeviceBudget>& devices) {
+        commit.devices = split_commit(split, devices, request, false);
+        commit.taken = split_commit(split, devices, request);
+    };
+    size_t placed_late = 0;
     // The slots, their homes and the rows a pass holds, the held rows' host memory inside what the split leaves the host (held_host).
     // Where a held pass crosses a buffer at a time, the split's handoff buffers, counted at the fitted rows, go down to the rows a crossing takes (Placement::crossing_rows).
     const auto cache_slots = [&](Placement& place, LayerSplit& split, const std::vector<DeviceBudget>& devices) {
@@ -927,6 +947,22 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
             split.host -= less, split.host_passes -= less;
         }
         place.passes_host = request.slots ? backend::size_add(split.host_passes, place.held_host) : 0;
+        if (!commit.room) return;
+        // The split holds one slot a cached layer (reserve_slot), and the count is of this call alone, since slots_at tries slots before the ones that stand.
+        count_commit(split, devices);
+        placed_late = 0;
+        size_t expert = 0;
+        expert_slots(weights, plan, request, &expert);
+        for (const size_t d : used) {
+            const auto late = [&](size_t bytes) { placed_late = backend::size_add(placed_late, bytes); };
+            const auto bytes = [&](size_t n) { return layer_slots_bytes(weights, plan, request, devices[d], expert, n); };
+            for (const auto& [f, c] : split.stages[d].runs)
+                for (size_t l = size_t(f); l < size_t(f + c); ++l)
+                    if (const size_t n = place.expert_slots[l]) late(bytes(n) - bytes(1));
+            late(place.held_kept);
+            if (place.join_rows) late(join_bytes(plan, split.stages[d], devices[d], place.join_rows, reply_rows(request)));
+            if (place.guess_room[d + 1] != SIZE_MAX) late(place.guess_room[d + 1]);
+        }
     };
     // The expert slots of `split` at `reading` with what a pass holds beside them, for a choice to compare; empty without slots, and it throws where the fewest do not fit.
     const bool slotted = adds_host_for_experts(backends, request) && request.expert_cache;
@@ -1263,7 +1299,7 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
         }
         if (probed && !fits()) throw std::logic_error("placement: the chosen lookup storage does not fit");
         // The KV fit counted the tables as read from their files, and the hold is cut to the devices' share, so that share is taken again from the split that stands.
-        if (commit_room.now && selected) commit.devices = split_commit(*selected, group_budgets(budgets, request.width, sum_width(plan)), request, false);
+        if (commit_room.now && selected) count_commit(*selected, group_budgets(budgets, request.width, sum_width(plan)));
     }
     const bool experts_host = adds_host_for_experts(backends, request);
     if (backends.size() > 1 || !request.shares.empty()) {
@@ -1381,7 +1417,22 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
             }
         }
         tell(true);
-        std::vector<size_t> min_extra(all.size(), SIZE_MAX);
+        // The parts each marked matrix a device reads is split into, 0 for one it does not read, and what the copies of those it reads add.
+        std::vector<std::vector<size_t>> parts(all.size(), std::vector<size_t>(weights.tensors.size(), 0));
+        const Placement& on = placed.placement;
+        const auto reads = [&](const std::vector<Role>& roles, const auto& device) {
+            for (const Role& r : roles)
+                for (size_t m = 0, d = size_t(device(r)); r.tensor && *r.tensor < weights.tensors.size() && m < width && d + m < all.size(); ++m)
+                    parts[d + m][*r.tensor] = r.shard.axis == Axis::none ? 1 : width;
+        };
+        for (const int d : {on.embed_device, on.output_device}) reads(plan.pass, [&](const Role&) { return d; });
+        for (size_t l = 0; l < plan.layers.size(); ++l)
+            reads(plan.layers[l].roles, [&](const Role& r) { return on.mixer_device.empty() ? 0 : r.part == Part::ffn ? on.ffn_device[l] : on.mixer_device[l]; });
+        if (plan.drafter) {
+            reads(plan.drafter->roles, [&](const Role&) { return on.output_device; });
+            for (const int d : on.draft_device) reads(plan.drafter->roles, [&](const Role&) { return d; });
+        }
+        std::vector<size_t> min_extra(all.size(), SIZE_MAX), extra(all.size(), 0);
         for (size_t i = 0; i < all.size(); ++i) {
             if (!all[i] || !spare[i]) continue;
             for (const auto& [ti, reader] : marked_tensors) {
@@ -1391,7 +1442,9 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
                 for (size_t d = 1; d < t.shape.size(); ++d) rows *= size_t(t.shape[d]);
                 const size_t raw = all[i]->allocation_bytes(t.bytes);
                 const size_t res = all[i]->resident_bytes(t.type, size_t(t.shape[0]), rows, t.bytes, true, reader);
-                if (res > raw) min_extra[i] = std::min(min_extra[i], res - raw);
+                if (res <= raw) continue;
+                min_extra[i] = std::min(min_extra[i], res - raw);
+                if (parts[i][ti]) extra[i] = backend::size_add(extra[i], (res - raw) / parts[i][ti]);
             }
         }
         bool any_fits = false;
@@ -1399,6 +1452,7 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
         for (size_t i = 0; i < all.size(); ++i) {
             if (min_extra[i] != SIZE_MAX && spare[i] >= min_extra[i]) {
                 rbud[i] = spare[i];
+                placed_late = backend::size_add(placed_late, std::min(spare[i], extra[i]));
                 any_fits = true;
             }
         }
@@ -1412,6 +1466,15 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
             tell(false);
             core::note("placement: the model, its pass rows and its KV fit only without the devices' product copies, so its products read the matrices themselves");
         }
+    }
+    // The fit asked for its split alone, so the system is asked for the whole load here, before a device is filled, unless it refused that split already.
+    // What is not granted stays out of the devices' share, whose hold would take the host's part of the room (keep_device_commit); only the note tells of it.
+    if (commit.room && placed_late) {
+        const size_t late = core::device_commit(placed_late);
+        commit.taken = backend::size_add(commit.taken, late);
+        if (!commit.refused) ask_commit(commit);
+        if (commit.taken <= core::commit_usable(*commit.room)) commit.devices = backend::size_add(commit.devices, late);
+        if (const std::string says = commit_says(commit, *commit_room.now, "a larger page file"); !says.empty()) commit.note = commit.cut ? commit.note + "; " + says : says;
     }
     placed.backends = std::move(all);
     placed.options = options;

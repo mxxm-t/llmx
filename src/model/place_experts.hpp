@@ -320,6 +320,13 @@ inline size_t guess_bytes(const ModelPlan& plan, const PlacementRequest& request
     return bytes;
 }
 
+// What `n` slots of one cached layer take on `device`.
+inline size_t layer_slots_bytes(const ModelWeights& weights, const ModelPlan& plan, const PlacementRequest& request, const DeviceBudget& device, size_t expert, size_t n) {
+    size_t b = 0;
+    for (const Matrix& m : slot_matrices(weights, plan, request, expert, n)) b = backend::size_add(b, device.resident ? device.resident(m) : m.bytes);
+    return b;
+}
+
 // The slots each layer of experts on the CPU keeps on its mixer's device (Placement::expert_slots): what the split leaves the device, spread over its cached layers as it allocates them (DeviceBudget::resident).
 // A device of `lends` has no held rows charged to it, though they count in the choice of how many rows a pass holds (docs/src/model-place.md).
 inline std::vector<size_t> cached_slots(const ModelWeights& weights, const ModelPlan& plan, const PlacementRequest& request, const LayerSplit& split, const std::vector<DeviceBudget>& devices,
@@ -337,11 +344,7 @@ inline std::vector<size_t> cached_slots(const ModelWeights& weights, const Model
     for (size_t l = 0; l < plan.layers.size(); ++l)
         for (const Role& role : plan.layers[l].roles)
             if (role.stream == Stream::window && ffn_on_host(request, plan.layers, l)) experts = std::max<size_t>(experts, role.experts);
-    const auto layer_bytes = [&](const DeviceBudget& device, size_t n) {
-        size_t b = 0;
-        for (const Matrix& m : slot_matrices(weights, plan, request, expert, n)) b = backend::size_add(b, device.resident ? device.resident(m) : m.bytes);
-        return b;
-    };
+    const auto layer_bytes = [&](const DeviceBudget& device, size_t n) { return layer_slots_bytes(weights, plan, request, device, expert, n); };
     const auto cached = [&](const LayerSplit::Stage& st) {
         size_t layers = 0;
         for (const auto& [f, c] : st.runs)

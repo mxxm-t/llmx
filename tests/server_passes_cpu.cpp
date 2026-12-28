@@ -1938,7 +1938,7 @@ Make late_groups(const gguf::GGUFModel& weights, LateSum& plan, size_t groups, s
     }, 8, checkpoints, 0, 0, false, 2);
 }
 
-// A sum that gives up while the passes behind an expert's fault are drained is met as a lost sum: the reply in flight ends with the error though its rows were whole, and the prompt asked again gets its reply.
+// A sum that gives up while the passes behind an expert's fault are drained is met with it: the reply in flight goes on as its reply alone, and so does the prompt asked again.
 void sum_lost_behind_ring_fault(const gguf::GGUFModel& weights, uint32_t vocab) {
     const bpe::Tokenizer tok(weights);
     const size_t pool = 32 * kBlock;
@@ -1977,7 +1977,6 @@ void sum_lost_behind_ring_fault(const gguf::GGUFModel& weights, uint32_t vocab) 
         const auto a = sched.submit(lasting.prompt, params_of(lasting));
         Running runner(sched);
         const Reply first = collect(*a, true);
-        const std::string ended = a->finish();
         const auto again = sched.submit(lasting.prompt, params_of(lasting));
         const Reply second = collect(*again, true);
         sched.stop();
@@ -1989,7 +1988,8 @@ void sum_lost_behind_ring_fault(const gguf::GGUFModel& weights, uint32_t vocab) 
             continue;
         }
         require(plan.gave && plan.seen, "the sum planted behind an expert's fault was not met");
-        require(ended == "error", "a reply goes on behind a sum that gave up while an expert's fault was drained: it ended with " + ended);
+        require(a->finish() == "length", "a reply behind a sum that gave up while an expert's fault was drained ended with " + a->finish() + " " + a->error());
+        same(ref, first, "a reply behind a sum that gave up while an expert's fault was drained");
         require(again->finish() == "length", "the prompt asked again behind both ended with " + again->finish() + " " + again->error());
         same(ref, second, "the prompt asked again behind both");
     }
@@ -2025,17 +2025,20 @@ void given_up_in_forward(const gguf::GGUFModel& weights, uint32_t vocab) {
     ++checks;
 }
 
-// Whichever sum of a tensor group gives up on either member while requests are served, each reply is its reply alone or ends with an error.
-// Those requests asked again, which may take a kept history, get their replies alone.
-void given_up_in_serving(const gguf::GGUFModel& weights, uint32_t vocab) {
+// Whichever sum of a tensor group gives up on either member while requests are served, each reply is its reply alone, sampled ones too, and so is that of each request asked again, which may take a kept history.
+// A hybrid model, `checkpoints` above 0, goes back to a state it kept.
+void given_up_in_serving(const gguf::GGUFModel& weights, uint32_t vocab, size_t checkpoints = 0) {
     const bpe::Tokenizer tok(weights);
     const size_t pool = 32 * kBlock;
-    const std::vector<Req> reqs{{prompt_of(3, 200, vocab), 6}, {prompt_of(4, 5, vocab), 12}, {prompt_of(5, 40, vocab), 6}};
-    const std::vector<Reply> ref = alone(on(weights, [] { return cpus(2); }, 8, 0, 0, 0, false, 2), tok, pool, reqs);
+    const std::vector<Req> reqs{{prompt_of(3, 200, vocab), 6}, {prompt_of(4, 5, vocab), 12, {}, 0.8f, 11}, {prompt_of(5, 40, vocab), 6}};
+    const std::vector<Reply> ref = alone(on(weights, [] { return cpus(2); }, 8, checkpoints, 0, 0, false, 2), tok, pool, reqs);
     std::string first;
     const auto wrong = [&](server::Request& h, size_t i, const std::string& what, size_t& errors) {
         const Reply got = collect(h, true);
-        if (h.finish() == "error") return ++errors, false;
+        if (h.finish() == "error") {
+            if (first.empty()) first = what + ", request " + std::to_string(i) + ": " + h.error();
+            return ++errors, false;
+        }
         try {
             require(h.finish() == "length", "ended with " + h.finish() + " " + h.error());
             same(ref[i], got, "");
@@ -2051,14 +2054,16 @@ void given_up_in_serving(const gguf::GGUFModel& weights, uint32_t vocab) {
     };
     constexpr int kUnseen = 1 << 20;   // the host sees the word only by a wait
     size_t all = 0;
-    for (const auto& [groups, passes, member, behind] : {Run{1, 1, 0, 1}, Run{1, 1, 1, 3}, Run{1, 1, 1, kUnseen}, Run{2, 1, 1, 1}, Run{2, 2, 0, kUnseen}, Run{2, 2, 1, 2}, Run{2, 3, 0, 1}, Run{2, 3, 1, kUnseen}}) {
-        const std::string layout = std::to_string(groups) + " groups at P = " + std::to_string(passes) + ", member " + std::to_string(member) + " late, " + std::to_string(behind) + " behind";
+    std::vector<Run> runs{{1, 1, 1, kUnseen}, {2, 3, 1, kUnseen}};
+    if (!checkpoints) runs = {{1, 1, 0, 1}, {1, 1, 1, 3}, {1, 1, 1, kUnseen}, {2, 1, 1, 1}, {2, 2, 0, kUnseen}, {2, 2, 1, 2}, {2, 3, 0, 1}, {2, 3, 1, kUnseen}};
+    for (const auto& [groups, passes, member, behind] : runs) {
+        const std::string layout = std::to_string(groups) + " groups at P = " + std::to_string(passes) + ", member " + std::to_string(member) + " late, " + std::to_string(behind) + " behind" + (checkpoints ? ", a hybrid model" : "");
         size_t errors = 0, bad = 0, kept = 0, blamed = 0;
         const auto serve = [&](int at) {
             LateSum plan;
             plan.behind = behind;
             plan.member = member;
-            auto model = late_groups(weights, plan, groups)(pool, kUbatch);
+            auto model = late_groups(weights, plan, groups, checkpoints)(pool, kUbatch);
             plan.met = 0;
             plan.at = at;
             server::Scheduler sched(*model, tok, kSeqs, 64, passes);
@@ -2077,16 +2082,16 @@ void given_up_in_serving(const gguf::GGUFModel& weights, uint32_t vocab) {
             return at < 0 ? met : int(gave);
         };
         // How the passes form differs from run to run and with the machine's load, so a run that made fewer sums than the one planted is made again, and the planting ends at a sum 20 runs do not reach.
-        // Every run makes the passes of the longest prompt's chunks and of its reply's steps, so each of their sums is met.
-        const int counted = std::min({serve(-1), serve(-1), serve(-1)}), sure = int(2 * kSplit.layers * ((reqs[0].prompt.size() + kUbatch - 1) / kUbatch + reqs[0].cap - 1));
+        // Every run makes the passes of the longest prompt's chunks and of its reply's steps, so each of their sums is met; a hybrid model's layers differ in their sums, so there only the passes are counted.
+        const int counted = std::min({serve(-1), serve(-1), serve(-1)}), sure = int((checkpoints ? 1 : 2 * kSplit.layers) * ((reqs[0].prompt.size() + kUbatch - 1) / kUbatch + reqs[0].cap - 1));
         int sums = 0;
         for (int tries = 0; sums < counted && tries < 20;) serve(sums) ? (++sums, tries = 0) : ++tries;
         require(sums >= sure, "sum " + std::to_string(sums) + " of " + layout + " was never met, and every run makes " + std::to_string(sure));
         std::printf("%s: %d sums of %d counted planted and met, %d of them made by every run, %zu errors, %zu wrong, %zu asked again wrong, %zu asked again end with an error\n", layout.c_str(), sums, counted, sure, errors, bad, kept, blamed);
-        require(sums > 0 && errors > 0, layout + ": no request met a sum that gave up");
-        all += bad + kept + blamed;
+        require(sums > 0, layout + ": no request met a sum that gave up");
+        all += errors + bad + kept + blamed;
     }
-    require(!all, std::to_string(all) + " requests met a sum that gave up in another reply or in an error after it, first " + first);
+    require(!all, std::to_string(all) + " requests met a sum that gave up in another reply or in an error, first " + first);
     ++checks;
 }
 
@@ -2219,8 +2224,8 @@ void cancelled_while_queued(const gguf::GGUFModel& weights, uint32_t vocab) {
                 ++checks;
                 continue;
             }
-            require(b->finish() == (lost ? "error" : "length"), "the request behind it ended with " + b->finish() + " " + b->error() + ": " + what);
-            if (!lost) same(ref[1], got, what);
+            require(b->finish() == "length", "the request behind it ended with " + b->finish() + " " + b->error() + ": " + what);
+            same(ref[1], got, what);
             require((reused > 0) == (c == same_prompt), "the request behind it reused " + std::to_string(reused) + " tokens: " + what);
             require(c != copied || to_host > 0, "no copy went to host memory: " + what);
             require(ended == "length ", "the cancelled prompt asked again ended with " + ended + ": " + what);
@@ -2230,6 +2235,7 @@ void cancelled_while_queued(const gguf::GGUFModel& weights, uint32_t vocab) {
 }
 
 // A hybrid model's state copied to host memory at a message boundary behind a lost sum is dropped with it, though a kept history holds the boundary's rows, so an edit of that message gets its reply alone.
+// The request before the edit reads its prompt again and may keep the boundary anew, so what the edit takes up is not asked, only its reply.
 void boundary_behind_lost_sum(const gguf::GGUFModel& weights, uint32_t vocab) {
     const bpe::Tokenizer tok(weights);
     const size_t start = kBlock + 2, pool = 32 * kBlock;
@@ -2239,7 +2245,7 @@ void boundary_behind_lost_sum(const gguf::GGUFModel& weights, uint32_t vocab) {
         return ids;
     };
     const Req longer{after(12, 200), 3}, asked{after(13, 60), 3}, edit{after(14, 40), 3};
-    const std::vector<Reply> ref = alone(on(weights, [] { return cpus(2); }, 8, 2, 0, 0, false, 2), tok, pool, {edit});
+    const std::vector<Reply> ref = alone(on(weights, [] { return cpus(2); }, 8, 2, 0, 0, false, 2), tok, pool, {edit, asked});
     for (const bool lost : {true, false}) {
         LateSum plan;
         plan.member = 1;
@@ -2257,21 +2263,78 @@ void boundary_behind_lost_sum(const gguf::GGUFModel& weights, uint32_t vocab) {
         while (!plan.held) std::this_thread::yield();
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
         plan.held = false;
-        collect(*a, lost);
+        const Reply first = collect(*a, lost);
         const uint64_t kept = sched.stats().boundaries;
         const auto e = sched.submit(edit.prompt, params_of(edit), edit.prompt.size(), start);
         const Reply got = collect(*e);
-        const uint64_t hits = sched.stats().boundary_hits;
         sched.stop();
         runner.join();
         const std::string what = std::string("an edit past a boundary whose sum ") + (lost ? "is lost" : "holds");
-        require(a->finish() == (lost ? "error" : "length") && e->finish() == "length", what + " ended with " + e->finish() + ", the request before it with " + a->finish() + " " + a->error());
+        require(a->finish() == "length" && e->finish() == "length", what + " ended with " + e->finish() + ", the request before it with " + a->finish() + " " + a->error());
         // The run whose sum holds shows that the boundary is made before the edit comes.
-        // Behind a lost sum the count may be read before the drop, which follows the request's end, so the edit itself shows that nothing is taken up.
-        require((lost || kept == 1) && (!lost || !hits), what + ": " + std::to_string(kept) + " boundaries kept and " + std::to_string(hits) + " taken up");
+        require(lost || kept == 1, what + ": " + std::to_string(kept) + " boundaries kept");
         same(ref[0], got, what);
+        same(ref[1], first, what + ", the request before it");
         ++checks;
     }
+}
+
+// A message boundary that a request holds in its checkpoint slot until its first token goes with rows of its slice that are lost, so an edit of that message gets its reply alone.
+// An expert's fault comes in a slice that keeps the boundary beside the checkpoint; a sum is lost in the boundary's own slice, and a shorter prompt then holds the only other checkpoint slot as the boundary is read again.
+void held_boundary_behind_lost_rows(const gguf::GGUFModel& weights, uint32_t vocab) {
+    const bpe::Tokenizer tok(weights);
+    const size_t start = kBlock + 2;
+    const auto after = [&](uint32_t seed, size_t n) {
+        std::vector<uint32_t> ids = prompt_of(11, start, vocab), more = prompt_of(seed, n, vocab);
+        ids.insert(ids.end(), more.begin(), more.end());
+        return ids;
+    };
+    std::string bad;
+    for (const bool sum : {false, true}) {
+        const size_t pool = (sum ? 8 : 32) * kBlock, slots = sum ? 2 : 8;
+        const Req longer{after(12, 200), 3}, asked{after(13, sum ? 166 : 134), 3}, edit{after(14, 40), 3}, shorter{prompt_of(15, kBlock + 12, vocab), 120};
+        const std::vector<Reply> ref = alone(on(weights, [sum] { return cpus(sum ? 2 : 1); }, 8, slots, 0, 0, false, sum ? 2 : 1), tok, pool, {edit, asked, shorter});
+        LateSum plan;
+        plan.member = 1;
+        plan.behind = 1 << 20;
+        std::vector<std::shared_ptr<FaultAtRow>> devices;
+        auto model = sum ? late_groups(weights, plan, 1, slots)(pool, (int)kBlock) : on(weights, faults_at_row(devices, 1), 8, slots)(pool, 2 * (int)kBlock);
+        server::Scheduler sched(*model, tok, kSeqs, 64, 1, false, (size_t)1 << 30);
+        std::shared_ptr<server::Request> c;
+        Running runner(sched);
+        // A kept history holds the boundary's rows; for the sum it goes to host memory, so it holds no checkpoint slot.
+        collect(*sched.submit(longer.prompt, params_of(longer)));
+        if (sum) {
+            const Req evicting{prompt_of(16, 7 * kBlock - 16, vocab), 1};
+            collect(*sched.submit(evicting.prompt, params_of(evicting), 0));
+            plan.then = [&] { c = sched.submit(shorter.prompt, params_of(shorter)); };
+            plan.met = 0;
+            plan.at = 0;
+        } else {
+            devices[0]->rows = 0;
+            devices[0]->at = 1;
+        }
+        const auto a = sched.submit(asked.prompt, params_of(asked), asked.prompt.size(), start);
+        const Reply first = collect(*a, true);
+        const Reply beside = c ? collect(*c, true) : Reply{};
+        const auto e = sched.submit(edit.prompt, params_of(edit), edit.prompt.size(), start);
+        const Reply got = collect(*e, true);
+        const size_t reused = e->reused();
+        sched.stop();
+        runner.join();
+        const std::string what = std::string("\na boundary held behind ") + (sum ? "a lost sum: " : "an expert's fault: ");
+        if (sum ? !plan.gave : !devices[0]->came) bad += what + "the loss never came";
+        const auto check = [&](const server::Request& r, const Reply& want, const Reply& have, const std::string& who) {
+            if (r.finish() != "length") bad += what + who + " ended with " + r.finish() + " " + r.error();
+            else try { same(want, have, who); } catch (const std::exception& x) { bad += what + x.what(); }
+        };
+        check(*a, ref[1], first, "the request");
+        if (c) check(*c, ref[2], beside, "the shorter one");
+        check(*e, ref[0], got, "the edit");
+        if (reused != kBlock) bad += what + "the edit reused " + std::to_string(reused) + " tokens";
+    }
+    require(bad.empty(), bad);
+    ++checks;
 }
 
 // A sum that gave up is told though the context has grown since, its collective replaced by one for more rows.
@@ -4341,12 +4404,15 @@ int main() {
         given_up_in_forward(served(kSplit), (uint32_t)kSplit.vocab);
         begins("given_up_in_serving");
         given_up_in_serving(served(kSplit), (uint32_t)kSplit.vocab);
+        given_up_in_serving(served_hybrid(kHybridEven), (uint32_t)kHybridEven.vocab, kSeqs + 2);
         begins("given_up_then_cancelled");
         given_up_then_cancelled(served(kSplit), (uint32_t)kSplit.vocab);
         begins("cancelled_while_queued");
         cancelled_while_queued(served(kSplit), (uint32_t)kSplit.vocab);
         begins("boundary_behind_lost_sum");
         boundary_behind_lost_sum(served_hybrid(kHybridEven), (uint32_t)kHybridEven.vocab);
+        begins("held_boundary_behind_lost_rows");
+        held_boundary_behind_lost_rows(served_hybrid(kHybridEven), (uint32_t)kHybridEven.vocab);
         begins("given_up_before_growth");
         given_up_before_growth(served(kSplit), (uint32_t)kSplit.vocab);
         // One device plans a second pass where experts on the CPU have its slots, which they have without --expert-cache too.

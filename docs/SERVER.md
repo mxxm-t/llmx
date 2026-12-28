@@ -592,7 +592,7 @@ POST /v1/tokenize    {"text": "..."} or {"messages": [...]}
 POST /v1/detokenize  {"tokens": [ids]} -> {"text": "..."}
 GET  /v1/health      {"status": "ok", "server": {...}, "precision": {...}, "rope": {...},
                       "requests": {...}, "work": {...}, "reuse": {...}, "pressure": {...},
-                      "reread": {...}, "drafting": {...}, "passes": {...}}
+                      "held_queues": {...}, "reread": {...}, "drafting": {...}, "passes": {...}}
                      each group has "now" (true at this moment) and
                       "since_start" (counters), units in the names;
                       with --timing also "timing": {"rounds", "round_ms",
@@ -897,6 +897,16 @@ Short of that `GET /v1/live` goes on answering 200, and the server neither ends 
 On an AMD card one known cause is a reset of another card in the same machine, which `journalctl -k` shows as `GPU reset begin`.
 The limit and what it rests on are in [long_waits](src/backends-long_waits.md).
 
+## Queues the driver stops
+
+On Linux AMD's kernel driver stops all of a process's queues for a moment when the system moves or takes away host memory its cards use, and then lets them go on.
+That happens mostly while another program fills memory and the kernel makes room for large pages, also with much memory still available; every reply then stands still, on all cards at once, and no error follows.
+`GET /v1/health` gives the ms each ROCm card's queues were stopped since the server started under `held_queues.since_start`; a device whose driver does not say is left out, so the list is empty on other backends.
+The count is read once a second and covers stops that have ended.
+The first time it reaches 100 ms on a card, one line in the log gives the card, the time of all its stops together and the cause the driver names for the last one.
+In a container the driver gives the process no count until its first stop after the card was opened, so the count stands at 0 until then.
+What can be read where, and why 100 ms, are in [held_queues](src/backends-held_queues.md).
+
 ## Gates
 
 - **Correctness.** A greedy request through the server gives the same
@@ -1093,6 +1103,7 @@ A name carries its unit where it has one: `_bytes`, `_tokens`, `_ms`, `_s`.
     "scans": {"since_start": 5120}
   },
   "pressure": {"since_start": {"pauses": 0, "stalls": 0, "waits": 0, "recomputed_tokens": 0, "resumes_taking_history_back": 0}},
+  "held_queues": {"since_start": [{"device": "rocm:0", "ms": 354}]},
   "reread": {"since_start": {"jobs": 55, "rows": 31040, "cancelled": 3, "handed": 2}},
   "drafting": {"sources": ["lookup", "embedded"], "since_start": {"drafted": 4096, "kept": 2780,
                "by_position": [{"position": 1, "drafted": 1024, "kept": 901}],
@@ -1139,6 +1150,7 @@ A longer history match can borrow a shorter match's estimate without adding any 
 | `disk_refused` | `reuse.disk.since_start.refused` | `Stats` |
 | `pauses`, `stalls`, `waits`, `recomputed`, `taken_back` | `pressure.since_start.pauses`, `.stalls`, `.waits`, `.recomputed_tokens`, `.resumes_taking_history_back` | `Stats` |
 | `turns_without_memory` | `pressure.since_start.turns_without_memory` | `Stats` |
+| `Backend::held_queues` | `held_queues.since_start[]`, the devices whose driver says | `Model` |
 | `reprefills`, `reprefill_rows`, `reprefill_cancels` | `reread.since_start.jobs`, `.rows`, `.cancelled` | `Stats` |
 | `reprefill_handed` | `reread.since_start.handed` | `Stats` |
 | `drafted`, `kept` | `drafting.since_start.by_position[]` and their sums | `Stats` |

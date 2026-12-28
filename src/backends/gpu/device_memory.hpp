@@ -218,7 +218,7 @@ struct Graves {
     typename Api::Stream beside = nullptr;                                   // its beside stream once made, whose copies a drop also waits for
     std::function<void()> flush;                                    // issues the backend's held stream operations, before a drop waits for its stream
     std::function<void(Ticket)> await;                              // waits for a recorded ticket's work, without waiting for what was issued after it
-    std::function<void()> watch;                                    // reads whether another process shares the device, at most once a second
+    std::function<void()> watch;                                    // reads whether another process shares the device and how long its driver stopped the queues, at most once a second
     bool stop = false;                                              // set as the backend goes, which frees what is left and ends the thread
     std::thread thread;
     Allocations seen;                                               // the device's live spans, kept where Api::seen_args

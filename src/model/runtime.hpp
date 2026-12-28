@@ -1554,6 +1554,13 @@ public:
             if (const double s = d->b->long_waits.seconds(); s > out.seconds) out = {d->b->long_waits.device, s};
         return out;
     }
+    // The time in ms each device's driver has kept the process's queues stopped (Backend::held_queues), of the devices whose driver says; any thread may ask, and no lock is taken.
+    std::vector<std::pair<std::string, uint64_t>> held_queues() const {
+        std::vector<std::pair<std::string, uint64_t>> out;
+        for (const auto& d : devices_)
+            if (const auto ms = d->b->held_queues.ms()) out.emplace_back(d->b->held_queues.device, *ms);
+        return out;
+    }
     using Pacing = StageClock::Pacing;
     Pacing pacing() const { return clock_.pacing(); }
     // The host's own time recording a replies' stage s whole, without its waits for the residual, lookup rows and sums (pace_pass_stage, docs/SERVER.md, The service rule).

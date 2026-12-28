@@ -3,6 +3,7 @@
 
 #include "backends/device_profile.hpp"
 #include "backends/rocm/kfd.hpp"
+#include "backends/rocm/kfd_holds.hpp"
 #include "backends/rocm/rocm_runtime.hpp"
 
 #include <cstdio>

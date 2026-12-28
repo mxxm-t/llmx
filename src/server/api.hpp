@@ -441,7 +441,8 @@ private:
                    ",\"slabs_ms\":" + ms(x.slabs_ms) + ",\"slabs_largest_ms\":" + ms(x.slabs_largest_ms) + ",\"hold_ms\":" + ms(x.hold_ms) + ",\"hold_largest_ms\":" + ms(x.hold_largest_ms) +
                    ",\"enqueue_ms\":" + ms(x.enqueue_ms) + ",\"enqueue_largest_ms\":" + ms(x.enqueue_largest_ms) + ",\"copies_ms\":" + ms(x.copies_ms) + ",\"copies_largest_ms\":" + ms(x.copies_largest_ms) + "}}";
         };
-        std::string devices, positions, sources, live;
+        std::string devices, positions, sources, live, stopped;
+        for (const auto& [device, ms] : model_.held_queues()) stopped += (stopped.empty() ? "" : ",") + std::string("{\"device\":") + jmini::quote(device) + ",\"ms\":" + n(ms) + "}";
         for (size_t i = 0; i < s.live.count; ++i) {
             const auto& r = s.live.items[i];
             live += (i ? "," : "") + std::string("{\"id\":") + jmini::quote(request_id(r.id)) +
@@ -507,6 +508,7 @@ private:
                   ",\"boundaries\":{\"now\":{\"entries\":" + n(s.boundaries) + "},\"since_start\":{\"hits\":" + n(s.boundary_hits) + "}}" + misses_json(s) + restore_json(s.restore) + ",\"moves\":{\"since_start\":{" + moves(s) + "}}}" +
                   ",\"pressure\":{\"since_start\":{\"pauses\":" + n(s.pauses) + ",\"stalls\":" + n(s.stalls) + ",\"waits\":" + n(s.waits) +
                   ",\"recomputed_tokens\":" + n(s.recomputed) + ",\"resumes_taking_history_back\":" + n(s.taken_back) + ",\"turns\":" + n(s.yields) + ",\"turns_without_memory\":" + n(s.turns_without_memory) + "}}" +
+                  ",\"held_queues\":{\"since_start\":[" + stopped + "]}" +
                   ",\"reread\":{\"now\":{\"jobs\":" + n(s.jobs) + ",\"rows_left\":" + n(s.job_rows_left) + "},\"since_start\":{\"jobs\":" + n(s.reprefills) + ",\"rows\":" + n(s.reprefill_rows) + ",\"cancelled\":" + n(s.reprefill_cancels) + ",\"handed\":" + n(s.reprefill_handed) + ",\"rows_released\":" + n(s.reprefill_released) + "}}" +
                   ",\"drafting\":{\"sources\":[" + sources + "],\"since_start\":{\"drafted\":" + n(drafted) + ",\"kept\":" + n(kept) + ",\"failed\":" + n(s.draft_failures) + ",\"by_position\":[" + positions + "]" + ",\"by_source\":[" + by_source + "]" +
                   ",\"own_history\":{\"drafted\":" + n(own_drafted) + ",\"kept\":" + n(own_kept) + "}}}" +

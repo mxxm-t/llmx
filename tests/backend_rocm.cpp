@@ -276,6 +276,30 @@ void buffers(Backend& g) {
     }
 }
 
+#if defined(__linux__)
+// Pages taken away under a registration stop the queues, which the driver counts and the backend reads within its watch's second, in a container too, whose pid the driver does not know.
+void stopped_queues(Backend& g) {
+    const std::optional<uint64_t> before = g.held_queues.ms();
+    if (!before) {
+        std::cout << "backend-rocm: the driver does not say how long it stopped the queues, not checked\n";
+        return;
+    }
+    const size_t bytes = size_t(16) << 20;
+    core::HostPages pages(bytes);
+    std::memset(pages.data(), 1, bytes);
+    const BufferPtr view = g.wrap_host(pages.data(), bytes), d = g.alloc(bytes);
+    if (!view) throw std::runtime_error("backend-rocm: host pages could not be wrapped");
+    g.copy(*d, 0, *view, 0, bytes);
+    g.wait(g.submit());
+    for (const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(20); g.held_queues.ms() == before && std::chrono::steady_clock::now() < until; std::this_thread::sleep_for(std::chrono::milliseconds(50))) {
+        madvise(pages.data(), bytes, MADV_DONTNEED);
+        std::memset(pages.data(), 1, bytes);
+    }
+    std::cout << "backend-rocm: queues stopped for " << *before << " ms, then " << g.held_queues.ms().value_or(0) << " ms\n";
+    require(g.held_queues.ms() > before, "the driver stopped the queues and the backend did not read it");
+}
+#endif
+
 // Host memory a device copies from in place (Backend::wrap_host): the caller frees it once its views are gone, so a dropped view must leave it unregistered and the next memory at its address must read as itself.
 void host_views(Backend& g) {
     HipFn& f = hip();
@@ -13596,6 +13620,9 @@ int main(int argc, char** argv) {
         buffers(*g);
         host_frees_alone(*g);
         host_views(*g);
+#if defined(__linux__)
+        stopped_queues(*g);
+#endif
         refusals(*g);
         land_copies(*g);
         pull_from_stage(*g);

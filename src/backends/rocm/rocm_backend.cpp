@@ -438,6 +438,9 @@ struct HipApi {
     static Error wall_clock_khz(int* khz, int device) { return hip().hipDeviceGetAttribute(khz, hipDeviceAttributeWallClockRate, device); }
     // The other processes with queues on the device (kfd_use).
     static std::optional<DeviceUse> other_use(const Device& d) { return kfd_use(d.gpu_id); }
+    struct Holds : KfdHolds {
+        explicit Holds(const Device& d) : KfdHolds(d.gpu_id) {}
+    };
 };
 
 } // namespace

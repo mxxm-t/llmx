@@ -163,7 +163,7 @@ public:
     // With `timing` (make_backend's diagnostics), flush times each kernel, copy and fill for kernel_times.
     GpuBackend(int index, bool timing) : dev_(Api::device(index)), timing_(timing) {
         graves_->tickets = &tickets_;
-        long_waits.device = ordinal();
+        long_waits.device = held_queues.device = ordinal();
         Api::check(Api::set_device(index), "set_device");
         // The streams in the order docs/ROCM.md, Streams gives, so that each takes the hardware queue that order counts on.
         open_stream(stream_);
@@ -239,10 +239,11 @@ public:
         const std::optional<DeviceUse> use = Api::other_use(dev_);
         share_ = !use || use->processes;
         if (share_) arm(true, false), Api::check(Api::stream_sync(stream_), "stream_sync");
-        if (use)
-            graves_->watch = [this]() noexcept {
+        if (look_at_holds() || use)
+            graves_->watch = [this, says = use.has_value()]() noexcept {
+                look_at_holds();
                 int was = share_.load(std::memory_order_relaxed);
-                if (!(was & kShareInjected)) {
+                if (says && !(was & kShareInjected)) {
                     const std::optional<DeviceUse> now = Api::other_use(dev_);
                     share_.compare_exchange_strong(was, !now || now->processes, std::memory_order_relaxed);
                 }
@@ -3144,6 +3145,13 @@ private:
     uint64_t khz_ = 0;   // the device's wall clock
     bool splits_across_ = false;   // whether the f32 module takes a dense decode attention's launch as a grid with the splits in y (GPU_SPLITS_ACROSS, kernels/port.h)
     std::vector<char*> guards_;   // each module's llmx_grid_guard timeout on the device
+    // Takes the driver's count of the time this process's queues were stopped, false where it gives none; the constructor's call comes before the Graves thread's.
+    bool look_at_holds() noexcept {
+        const auto r = holds_.read();
+        if (r) held_queues.take(*r);
+        return r.has_value();
+    }
+    typename Api::Holds holds_{dev_};
     static constexpr int kShareInjected = 2;   // share_'s bit for a test's answer, which the watch leaves alone
     std::atomic<int> share_{0};   // bit 0: the last reading of whether another process shares the device, which the Graves thread updates
     bool armed_ = false;   // whether the guards hold the deadline, as last copied on the stream

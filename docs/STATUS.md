@@ -306,6 +306,7 @@ The records, each change's block as it landed or was measured and each landing s
 | The CPU backend in files by concern (issue 1359) | Done, moves only: `backends/cpu/storage.hpp` holds the buffers and KV storage, and `worker_pool.hpp`, `products.hpp`, `row_dots.hpp`, `row_ops.hpp`, `streams.hpp`, `attention.hpp`, `index.hpp`, `delta.hpp` and `experts.hpp` hold bodies `CpuBackend` declares ([page](src/backends-cpu.md)). |
 | The server's request in a file of its own (issue 1359) | Done: `src/server/request.hpp`, the last split of the issue ([page](src/server.md)) |
 | A command's first lookup rows read beside the weights (PR 2538) | Done: `load_model`'s `history` names the prompt; `weight-rows` and `llmx-qwen4exp-model-test` hold it |
+| Queues the driver stops, in the log and the health (issue 3710) | In review: `HeldQueues` and `KfdHolds`; the repair that ends the stops is a change of its own |
 | A waiting prompt without a price (issue 2933) | Done: its rows count at the dearest price of those waiting; `server-passes` holds it |
 | `backend-rocm`'s expert tier case fits a small temporary folder (issue 2857) | Done, tests only: it wrote three files of 1.6 GB in all without a look at the write, and in a folder of 1 GiB its step ended as "experts unread"; the files now end behind the experts whose bytes are set, 150 MB, and a failed write is named |
 | `gpu-core`'s prompt tile grids run on operands nobody zeroes (issue 2775) | Done, tests only: in 8 runs in turn with main's on 4 CPUs of a busy build machine the test took 5.1 to 12.9 s against main's 12.6 to 76.6, where CTest's limit is 60; all 63902 lines are equal and a planted wrong grid fails in both |
@@ -472,6 +473,13 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   A slice formed 700 ms late passes `--held` and fails `--held-strict` in 1 of 5 prompts over 2 devices and 5 of 5 over 4; with nothing planted 21 and 10 steps are left there. The Mac's 6 steps left did not come up in 88 prompts of the old count, free or loaded, so what delays it there is not known.
 - **Left:** the pass that reads the short prompt in the slow-device case is outside the count until issue 3243 is repaired; the change that lands second takes out `to_come < all` in the test and the sentence in `docs/TESTS.md` that excepts it.
 - **Gotchas:** a pass late by time alone shows only in `--held-strict`, so each landing that touches the scheduler runs it with free processors or at a high CPU weight.
+
+### Queues the driver stops are counted and told (2026-12-28, branch feat/held-queues, issue 3710)
+
+- **Goal:** a pause in which AMD's kernel driver holds all queues of the process shows in `/v1/health` and once in the log, where nothing said why replies stood still.
+- **Done:** `HeldQueues` holds the count and the line, `KfdHolds` reads the driver's count and cause, in a container too, and the GPU backends' watch takes a reading a second. `gpu-core`, `server-held` and, on a card, `backend-rocm` hold it.
+- **Left:** the landing gates.
+- **Gotchas:** it counts and tells, and ends no stop; the repair is issue 3710's. The driver adds a stop to its count once it has ended.
 
 ### Prompt attention keeps an unseen inf or NaN out of a row (2026-12-24, on the landing stack train/20261225 as one change with PR 2291, issue 2266, PR 2280)
 

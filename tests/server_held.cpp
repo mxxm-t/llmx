@@ -664,7 +664,7 @@ struct Polled {
         c.max_seqs = kSeqs;
         return c;
     }
-    // The route's answer, or nothing for a client that has `left` before the route is asked.
+    // The route's whole answer, to the end of its connection, or nothing for a client that has `left` before the route is asked.
     std::string health(bool left = false) {
         std::optional<Client> client(std::in_place, listener.port());
         {
@@ -677,7 +677,7 @@ struct Polled {
         }
         std::string got;
         char part[4096];
-        for (int n; client && got.find("}") == std::string::npos && (n = (int)::recv(client->s, part, sizeof(part), 0)) > 0;) got.append(part, size_t(n));
+        for (int n; client && (n = (int)::recv(client->s, part, sizeof(part), 0)) > 0;) got.append(part, size_t(n));
         return got;
     }
 };
@@ -711,6 +711,19 @@ void stuck_card(Fixture& f) {
     require(health_is(before, "200", "ok"), "the health is not ok before a card is stuck: " + before);
     require(health_is(during, "503", "waiting") && during.find("\"waiting\":{\"device\":\"card:7\",\"waited_s\":") != std::string::npos, "the health does not name the card that does not answer: " + during);
     require(health_is(after, "200", "ok"), "the health is not ok after the wait ended: " + after);
+    ++checks;
+}
+
+// The health route gives the time a card's driver kept the queues stopped, and names no device whose driver does not say.
+void stopped_queues(Fixture& f) {
+    infer::PlacedModel placed = f.placed(false);
+    f.card->held_queues.device = "card:7";
+    Polled server(*placed.model, f.tok);
+    const std::string before = server.health();
+    f.card->held_queues.take({354, "because a test says so"});
+    const std::string after = server.health();
+    require(before.find("\"held_queues\":{\"since_start\":[]}") != std::string::npos, "the health names a card whose driver does not say: " + before);
+    require(health_is(after, "200", "ok") && after.find("\"held_queues\":{\"since_start\":[{\"device\":\"card:7\",\"ms\":354}]}") != std::string::npos, "the health does not give the time the queues were stopped: " + after);
     ++checks;
 }
 
@@ -777,6 +790,7 @@ int main() {
         image_first(f);
         lone_request(f);
         stuck_card(f);
+        stopped_queues(f);
         stuck_round(f);
         std::cout << "server-held: " << checks << " checks pass\n";
         return 0;

@@ -227,6 +227,11 @@ struct CudaApi {
     }
     // The system does not say whether another process shares the device, so the grid barriers keep their deadline.
     static std::optional<DeviceUse> other_use(const Device&) { return std::nullopt; }
+    // Nor how long it kept queues stopped.
+    struct Holds {
+        explicit Holds(const Device&) {}
+        std::optional<HeldQueues::Reading> read() { return std::nullopt; }
+    };
 };
 
 } // namespace

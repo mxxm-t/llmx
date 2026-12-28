@@ -11,6 +11,9 @@
 #include "server/api.hpp"
 #include "tiny_qwen35.hpp"
 #include "twin_checks.hpp"
+#if defined(__linux__)
+#include "backends/rocm/kfd_holds.hpp"
+#endif
 
 #include <algorithm>
 #include <array>
@@ -22,6 +25,7 @@
 #include <cstring>
 #include <deque>
 #include <exception>
+#include <filesystem>
 #include <fstream>
 #include <functional>
 #include <map>
@@ -29,6 +33,7 @@
 #include <mutex>
 #include <new>
 #include <numeric>
+#include <optional>
 #include <set>
 #include <string>
 #include <tuple>
@@ -45,6 +50,7 @@
 #include <windows.h>
 #endif
 #if defined(__linux__)
+#include <fcntl.h>
 #include <sys/mman.h>
 #include <unistd.h>
 #endif
@@ -95,6 +101,7 @@ struct FakeState {
     std::atomic<long> refused_syncs{0};
     std::atomic<size_t> device_total{0}, device_bytes{0};   // a device's memory, 1 GiB free whatever is allocated while 0, and the bytes allocated on it
     std::atomic<int*> parked{nullptr};   // deferred mode: a stream whose operations stay in its queue
+    std::atomic<int64_t> stopped{-1};     // the ms the driver says it kept the queues stopped, -1 where it does not say
     std::atomic<int*> stalled{nullptr};   // a stream whose events a query reads as not yet reached
     std::vector<std::pair<int*, int*>> stream_waits;   // (waiting stream, the waited event's stream), the recording thread's
     bool recording = false, watching = false;
@@ -980,6 +987,13 @@ struct FakeApi {
         return kSuccess;
     }
     static std::optional<DeviceUse> other_use(const Device&) { return fake.other_use; }
+    struct Holds {
+        explicit Holds(const Device&) {}
+        std::optional<HeldQueues::Reading> read() {
+            const int64_t ms = fake.stopped;
+            return ms < 0 ? std::nullopt : std::optional<HeldQueues::Reading>({(uint64_t)ms, "because a test says so"});
+        }
+    };
 };
 
 
@@ -3523,6 +3537,69 @@ int main(int argc, char** argv) {
             require(held ? gave >= takes && gave < takes + (size_t(64) << 10) : !gave, "a device buffer of " + std::to_string(bytes) + " bytes takes " + std::to_string(gave) + " from the commit hold");
             hold.drop();
         }
+
+        // The time a driver kept the queues stopped is read as the backend opens and by its watch, and one line of the process tells of it once it is long enough.
+        {
+            std::mutex said_m;
+            std::vector<std::string> said;
+            core::LiveLine shown = core::hold_live_line([&](const std::string& line) {
+                std::lock_guard<std::mutex> lock(said_m);
+                said.push_back(line);
+            });
+            const std::optional<uint64_t> silent = make_core()->held_queues.ms();
+            fake.stopped = (int64_t)HeldQueues::kTold - 1;
+            std::optional<uint64_t> first, later, second;
+            size_t quiet = 1;
+            {
+                const auto a = make_core(), c = make_core();
+                first = a->held_queues.ms();
+                {
+                    std::lock_guard<std::mutex> lock(said_m);
+                    quiet = said.size();
+                }
+                fake.stopped = 354;
+                for (const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(20); std::chrono::steady_clock::now() < until && (a->held_queues.ms() != 354u || c->held_queues.ms() != 354u);)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                later = a->held_queues.ms(), second = c->held_queues.ms();
+            }
+            fake.stopped = -1;
+            core::hold_live_line(std::move(shown));
+            require(!silent, "a driver that does not say how long it stopped the queues is not read as 0");
+            require(first == HeldQueues::kTold - 1 && !quiet, "a short stop is counted and not told");
+            require(later == 354u && second == 354u, "the watch takes a driver's later count, on every device");
+            require(said.size() == 1 && said[0].find("queues stopped for 354 ms in all so far, the last time because a test says so;") != std::string::npos, "a long stop is told once a process, with its time and cause: " + std::to_string(said.size()) + " lines");
+        }
+#if defined(__linux__)
+        // KfdHolds over a pipe of events and a directory as the driver has them: the process's pid comes from the first stop, another event or process names nothing, and a count that is not there is not 0.
+        {
+            char dir[] = "/tmp/llmx-kfd-XXXXXX";
+            int ends[2] = {-1, -1};
+            require(mkdtemp(dir) && pipe(ends) == 0 && fcntl(ends[0], F_SETFL, O_NONBLOCK) == 0, "the driver's stand-in could not be made");
+            const std::string at = dir, stats = at + "/4711/stats_5593";
+            std::filesystem::create_directories(stats);
+            std::ofstream(stats + "/evicted_ms") << "354\n";
+            const auto send = [&](const std::string& s) { require(write(ends[1], s.data(), s.size()) == (ssize_t)s.size(), "an event could not be sent"); };
+            {
+                KfdHolds holds(ends[0], 5593, at + "/", 0);
+                const auto none = holds.read();
+                send("a 12 -4712 15d9 R\n");
+                const auto other = holds.read();
+                send("9 13 -4711 15d9 1\na 14 -4711 15d9 R\n9 15 -4712 15d9 2\n");
+                const auto stopped = holds.read();
+                send("9 16 -4711 15d9 2\n");
+                const auto moved = holds.read();
+                std::filesystem::remove(stats + "/evicted_ms");
+                const auto gone = holds.read();
+                require(none && !none->ms && other && !other->ms, "a process the driver never stopped was not read as 0 ms");
+                require(stopped && stopped->ms == 354 && stopped->why && std::strstr(stopped->why, "host memory"), "the driver's count and cause of this process were not read");
+                require(moved && moved->why && std::strstr(moved->why, "buffers of its own"), "a later stop's cause was not read");
+                require(!gone, "a count that is not there was read");
+            }
+            close(ends[1]);
+            std::filesystem::remove_all(at);
+            require(!KfdHolds(-1, 5593, at + "/", 0).read(), "a process without a pid or events was read");
+        }
+#endif
 
         // A wait past its limit goes on: one line names the device and the ticket and comes again as the wait has doubled, any thread reads that it lasts, and its end is told.
         {

@@ -66,6 +66,7 @@ delegated to a `backend::Backend`.
 - `Model::experts` gives a routed model's experts: their placement, which `place_experts` fixes at the load, and the counts since (docs/SERVER.md, Protocol).
   `count_picks` adds a stage's picks once the stage is recorded, from its rows and the stage's routed and host layers, `host_ffn` times the CPU on a host layer, `ffn_split` counts the experts it streams, and the pulls come from the slots' `RingCounts`.
   `long_wait` gives the device whose wait past its limit has lasted longest, without a lock ([long_waits](backends-long_waits.md)).
+  `held_queues` gives the ms each device's driver has kept the process's queues stopped, of the devices whose driver says ([held_queues](backends-held_queues.md)).
   `forget_counts` zeroes those counts, the pacing waits (`pacing`) and the lookup reads (`lookup_reads`), which a server's start calls once its warm-up ends ([SERVER](../SERVER.md), Warm-up).
   `restore_homes` then puts each partial cache back as `fill_homes` left it, a step for each layer on its stage's thread: a slot whose owner is not its home takes the home's bytes again (`ExpertRing::copy_expert`), and the state, the device's own counts among its words, the load's words (`home_words`, through `write_state`); the tier's record of the slots follows (`ExpertTier::reseat`).
 - The Model::topology accessor returns an immutable snapshot of the placement

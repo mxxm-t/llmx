@@ -731,6 +731,17 @@ def check_kernel_record(model):
     return live
 
 
+def check_cache_record(model):
+    """The matrix-paths line names the types K and V are kept in, each side by itself, whether a flag or the default chose them (docs/CLI.md, Precision)."""
+    kept = os.environ.get("LLMX_CACHE_TYPE") or "f16"
+    for flags, k, v in (([], kept, kept), (["--cache-type-k", "f32", "--cache-type-v", "f16"], "f32", "f16"), (["--cache-type-k", "f16", "--cache-type-v", "f32"], "f16", "f32")):
+        args = ["logits", model, "a", "--top", "1"] + flags
+        p = common.run_process(args, text=True)
+        assert p.returncode == 0, (args, p.returncode, p.stderr)
+        record = common.matrix_paths(p.stderr)
+        assert record.get("cache") == {"k": k, "v": v}, ("the matrix-paths line does not name the cache types the run kept", args, record.get("cache"), k, v)
+
+
 def check_lost_output(model):
     """A command whose output cannot be written ends with status 1 and one error line, except behind a reader that left, which SIGPIPE answers with no line where it stands and status 1 alone on Windows.
     Returns the number of command lines and of ways to lose their output."""
@@ -873,6 +884,7 @@ def run(require=False):
         contexts = check_cut_context(directory)
         check_console(model)
         live = check_kernel_record(model)
+        check_cache_record(model)
         lost = check_lost_output(model)
     check_usage_errors()
     taken, switches, refused, twice = check_help()
@@ -880,7 +892,7 @@ def run(require=False):
           "on %d device(s) by the flag's name, CPU thread counts %s on a placement without the CPU, Vulkan's kernel and numerics flags %s, info's architecture, layers and tensors, known unsupported storage metadata and execution refusals, "
           "generate's KV budget of its prompt and reply (%d and %d bytes for -n 1 and 200), "
           "the part of the context a chat holds without --kv-tokens printed only where it is cut (%d cases%s), "
-          "the kernel plan's record in matrix-paths (%d live rows by default, none under --kernels generic), "
+          "the kernel plan's record in matrix-paths (%d live rows by default, none under --kernels generic) and the types of K and V by default and with one side at f32, "
           "output that cannot be written ending %d commands with a failure in %d ways, "
           "usage errors exiting 2 with the command's page, and every help page shown without a model, "
           "with %d lines of the flags it lists taken, %d of them giving a switch twice, %d of the flags it does not list refused and %d repeated settings refused  [ok]"

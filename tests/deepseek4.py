@@ -529,7 +529,10 @@ def run(require=False):
         refused(fork, "--cache-type-k: this model keeps its cache in native or f32, not f16", ["--cache-type-k", "f16", "--cache-type-v", "f32"])
         refused(fork, "--cache-type-v: this model keeps its cache in native or f32, not f16", ["--cache-type-k", "f32", "--cache-type-v", "f16"])
         refused(fork, "--cache-type-k and --cache-type-v: this model keeps one cache type for both sides, not f32 and native", ["--cache-type-k", "f32", "--cache-type-v", "native"])
-        print("deepseek4: an f16 cache side and two different sides refused by the flags; native and the default print the f32 runs' logits")
+        for flags, kept in (([], os.environ.get("LLMX_CACHE_TYPE") or "native"), (NATIVE, "native"), (F32, "f32")):
+            p = common.run_process(["logits", fork, "a", "--top", "1"] + flags, text=True)
+            assert p.returncode == 0 and common.matrix_paths(p.stderr).get("cache") == {"k": kept, "v": kept}, "deepseek4: the matrix-paths line of %s does not name the %s cache: %s" % (flags, kept, p.stderr)
+        print("deepseek4: an f16 cache side and two different sides refused by the flags; native and the default print the f32 runs' logits, and the matrix-paths line names each run's type")
         vision(directory, fork, document)
         served = fixture_deepseek4.write_deepseek41(os.path.join(directory, "serve.gguf"), dict(args, max_seq_len=1024), state, engram, "fork")
         check_serve(served, "f32", True)

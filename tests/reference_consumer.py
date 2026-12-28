@@ -1616,6 +1616,17 @@ class MXFP4Consumer(unittest.TestCase):
             with self.subTest(text=text), self.assertRaises((AssertionError, ValueError)):
                 common.hf_execution(text)
 
+    def test_cli_witness_names_cache_types(self):
+        line = lambda extra: 'matrix-paths: {"dtype":"f32","devices":[["f32"]]%s}\n' % extra
+        record = common.matrix_paths(line(',"cache":{"k":"f32","v":"f16"},"kernels":[]'))
+        self.assertEqual(record["cache"], {"k": "f32", "v": "f16"})
+        self.assertEqual(common.hf_execution(line(',"cache":{"k":"native","v":"native"}')), {"logit": 2e-5, "nll": 1e-5})
+        # A binary before the key printed none, and its kept logs still read.
+        self.assertNotIn("cache", common.matrix_paths(line("")))
+        for cache in ('null', '"f16"', '{}', '{"k":"f16"}', '{"k":"f16","v":"f16","x":"f16"}', '{"k":"f16","v":"q8_0"}', '{"k":"f16","v":null}', '{"k":"f16","v":["f16"]}'):
+            with self.subTest(cache=cache), self.assertRaises(AssertionError):
+                common.matrix_paths(line(',"cache":' + cache))
+
     def test_thread_nll_uses_executed_precision(self):
         fixture = next(case for case in threads.f32.golden("baseline_f32.json")["fixtures"] if not case["tied"])
         nll = fixture["perplexity"][0]["mean_nll"]

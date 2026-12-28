@@ -636,19 +636,19 @@ public:
     ~Scheduler() { model_.on_stage_wait({}); }
 
     // Runs greedy and sampled requests through run() and a reply's passes before the server serves, and where a stage builds kernels on first use a whole ubatch's prompt and every decode width to max_seqs (docs/SERVER.md, Warm-up).
-    // Where a tensor group's sum gave up in it, it runs again, once on the group joined anew and after a second one on the slow path the sums keep.
+    // Where a tensor group's sum gave up in it, it runs once more on the group joined anew, which after a second one keeps the slow path.
     void warm() {
-        for (;;) {
+        for (bool anew = false;; anew = true) {
             const std::string error = warm_requests();
             std::unique_lock<std::mutex> lk(m_);
             warm_ended_ = true;
             cv_.notify_all();
             cv_.wait(lk, [&] { return !warm_ended_ || stopping_ || failed_; });
             if (failed_) throw NotServing(refusal());
-            if (!error.empty() && (!warm_gave_up_ || stopping_)) throw std::runtime_error("server: the warm-up request failed: " + error);
+            if (!error.empty()) throw std::runtime_error("server: the warm-up request failed: " + error);
             if (!warm_error_.empty()) throw std::runtime_error("server: the state before the warm-up was not restored: " + warm_error_);
-            if (error.empty()) return;
-            core::note("server: the warm-up runs once more, a tensor group's sum having given up in it (%s)", error.c_str());
+            if (anew || !warm_gave_up_ || stopping_) return;
+            core::note("server: the warm-up runs once more, a tensor group's sum having given up in it");
         }
     }
     // The warm-up's requests, each run to its end; the first error of one, or empty.
@@ -1959,7 +1959,7 @@ private:
     std::atomic<uint64_t> continued_{0};                                         // Stats::continued
     uint64_t lines_ = 0;        // the numbers of Request::line_, under the lock
     bool warm_ended_ = false;   // under the lock, the warm-up's requests ended and what they counted not yet forgotten (forget_warm_up)
-    bool sums_failed_ = false;   // a tensor group's sum gave up since the last warm-up ended (fail_all)
+    bool sums_failed_ = false;   // a tensor group's sum gave up since the last warm-up ended (recover)
     bool warm_gave_up_ = false;   // under the lock, a tensor group's sum gave up in the last warm-up (forget_warm_up)
     std::string warm_error_;    // under the lock, why forget_warm_up could not restore the expert slots or join a group anew, which ends the start
     // What a change of turn at the pool's edge takes (Growth::change over the last two timed, changed_ms_ the last), each from the yield (turned_) to the first pass retired that carries the request the turn went to.

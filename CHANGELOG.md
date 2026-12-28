@@ -251,6 +251,8 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - On ROCm, Qwen3.6-35B-A3B UD-IQ2_XXS replies 1.0 to 1.6% faster on one MI50 at f16 and int8 ([tuning](docs/DEVICE-TUNING.md)).
 
 ### Fixed
+- `serve`: a tensor group's sum that gives up waiting for a card no longer ends requests with an error; they go on, a little later ([serving](docs/SERVER.md)).
+- `serve`: on hybrid models, editing a message after an expert read had failed under it could give a wrong reply; the state behind it is now dropped.
 - Vulkan: a tensor group whose submission fails while the host is out of memory reports it, not ending the process ([Vulkan](docs/VULKAN.md)).
 - With a DSpine or DFlash2 drafter, `serve` no longer allocates card memory mid-request that its fit had not counted ([GPU](docs/src/backends-gpu.md)).
 - On ROCm without copy engines, a refused stream that ends the copying of experts beside the work is told in the log ([ROCm](docs/ROCM.md#streams)).

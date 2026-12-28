@@ -97,7 +97,7 @@ The records, each change's block as it landed or was measured and each landing s
 | A start whose warm-up meets a late tensor group sum (issue 2351) | Done: `llmx serve --tensor-width` runs the warm-up again on a group joined anew, and after a second give-up on the slow path. `server-passes-cpu`, `gpu-core`, `backend-rocm` and `backend-vulkan` plant it; greedy text of Qwen3-0.6B Q8_0 equals main's on the CPU, one MI50 and two at width 2. Landed with land-20261225 |
 | Host copies of a history whose hand-over a stage refuses (issue 2240) | Done: a part never begun leaves the copy's count, and a refused hand-over pauses the growth of kept copies for 30 s. `arch-qwen35` and `server-resume` plant both; `server-passes-cpu` under ThreadSanitizer reports nothing, and the greedy text equals main's as above. Landed with land-20261225 |
 | A sum of members that time their work keeps other threads' frees out (issue 2916) | Done: `gpu-core` holds it, and `backend-rocm` `timed_sums` on two, three and four devices; at tensor widths 2 and 4 no speed without `--profile` is a loss (record in [STATUS-2026-12](STATUS-2026-12.md)) |
-| A tensor group's sum that gives up while requests are served (issue 2440) | Step 1 done: the active requests end with an error in place of wrong text, and no history holds rows of the sum; steps 2 to 4 are open (block below) |
+| A tensor group's sum that gives up while requests are served (issue 2440) | Steps 1 and 2 done: no history holds rows of the sum, and the active requests read the rows not known to be whole again, none ending with an error; step 4 is open (block below) |
 | CLI/server load path (issue 1347) | Done: steps 1 to 3 landed with land-20261217b (blocks in [STATUS-2026-12](STATUS-2026-12.md)) |
 | CLI names no concrete backend (issue 1354) | Done: landed with land-20261217b (block in [STATUS-2026-12](STATUS-2026-12.md)) |
 | The experts' tier leaves a server's host budget once (issue 2197) | Done: the tier's room adds back what evicted prefixes and lookup rows have taken of `--host-cache-bytes`; `kv-cache` and `weight-rows` check it. No speed measured |
@@ -638,10 +638,13 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ### A tensor group's sum that gives up while requests are served (issue 2440, step 1 landed with land-20261225)
 
-- **Goal:** no reply and no kept history holds rows of a sum that gave up; first with an error, then by reading again.
-- **Done:** step 1: `Collective::gave_up` is true for good on the CPU's stand-in, ROCm, CUDA and Vulkan, `Model::rows_lost` compares it where rows are read or kept, and the scheduler ends the active requests with an error; a history kept before its last slice is done stays unchecked, with its copies, until that slice is done, and no pass waits for it; `server-passes-cpu`, `gpu-core`, `backend-rocm` and `backend-vulkan` plant it.
+- **Goal:** no reply and no kept history holds rows of a sum that gave up, and no request ends for one.
+- **Done:** step 1: `Collective::gave_up` is true for good on the CPU's stand-in, ROCm, CUDA and Vulkan, `Model::rows_lost` compares it where rows are read or kept, and no reply is given out on such rows; a history kept before its last slice is done stays unchecked, with its copies, until that slice is done, and no pass waits for it; `server-passes-cpu`, `gpu-core`, `backend-rocm` and `backend-vulkan` plant it.
   - `given_up_then_cancelled` cancels from inside the planted sum: its cancel from another thread came too late 12 times in 12 on the hosted Intel macOS runner, and its sums lay before the first whole block, where no history is kept.
-- **Left:** step 2 (active requests read again from row 0 without an error), step 3 (what is left of copies in host memory and on disk) and step 4 (the group joined anew).
+- **Done:** step 2: `Scheduler::recover` treats a lost sum as an expert that never came, but reads the rows again beside the other requests; a warm-up whose sum gave up runs once more on the group joined anew, and a third run is no longer needed.
+  A message boundary a request still holds for its first token goes with its lost rows (`Cache::drop_unchecked`), behind an expert's fault too, where it was kept before; `held_boundary_behind_lost_rows` plants both.
+  Step 3 is covered by the unchecked histories of step 1 (issue 2452), copies in host memory and on disk included.
+- **Left:** step 4 (the group joined anew while serving, which keeps the slow path today).
   Reply speed lost on Vulkan tensor groups with the stack that holds step 1, cause open (issue 2502): one user on four cards 202.3 -> 197.2 tok/s and 8 users on two cards 670.3 -> 654.4 tok/s, in the record of land-20261225 ([STATUS-2026-12](STATUS-2026-12.md)).
 - **Gotchas:** room taken from a history whose slice is still queued waits for that slice, as on main (`Model::reset`).
 

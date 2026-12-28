@@ -336,7 +336,10 @@ public:
     // Whether rows were lost and are not all dropped yet (Model::rows_lost).
     void on_lost(std::function<bool()> lost) { rows_lost_ = std::move(lost); }
     // Every kept history whose rows are not known to be whole is dropped with no copy made, as rows were lost (Scheduler::fail_all); with `all` the whole ones too.
-    void drop_unchecked(bool all = false) {
+    // So is the message boundary an active request still holds past its own whole rows (Model::proved): its prompt read again keeps the boundary anew.
+    void drop_unchecked(const std::vector<std::shared_ptr<Request>>& active, bool all = false) {
+        for (const auto& r : active)
+            if (const std::optional<size_t> at = model_.checkpoint(r->cache_state_.boundary_seq); at && *at > model_.proved(r->seq_)) boundary_out(*r, false);
         std::lock_guard<std::mutex> lk(m_);
         // A job admitted as a throw came stands in its line still.
         jobs_.erase(std::remove_if(jobs_.begin(), jobs_.end(), [](const std::shared_ptr<Request>& j) { return j->finished_; }), jobs_.end());

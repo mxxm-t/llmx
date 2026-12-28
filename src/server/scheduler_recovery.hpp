@@ -131,12 +131,12 @@ inline void Scheduler::take_back() {
 }
 
 inline void Scheduler::fail_pass(std::vector<std::shared_ptr<Request>>& active, size_t k, const std::string& what, const std::vector<size_t>& taken) {
-    // An expert that never came is no fault of this pass's requests alone.
-    if (model_.rows_lost(ctx_) == infer::Lost::expert) {
-        core::note("server: a pass failed behind an expert that never came (%s)", what.c_str());
+    // A lost sum or an expert that never came is no fault of this pass's requests alone.
+    if (const infer::Lost why = model_.rows_lost(ctx_); why != infer::Lost::none) {
+        core::note("server: a pass failed behind lost rows (%s)", what.c_str());
         std::vector<size_t> gone = taken;
         gone.push_back(k);
-        return recover(active, infer::Lost::expert, gone);
+        return recover(active, why, gone);
     }
     const std::vector<std::shared_ptr<Request>> members = slots_[k].members;
     // Rows restored from another build's files may have failed the pass, so it is formed again without them; one whose stages all ran may have given out tokens, so it is not.
@@ -178,13 +178,12 @@ inline void Scheduler::fail_all(std::vector<std::shared_ptr<Request>>& active, c
     abort_all();
     for (size_t i = 0; i < active.size();) finish(active, i, "error", what);
     // A kept history whose rows are not known to be whole goes too, so nothing holds a lost row and later reads count from here.
-    cache_.drop_unchecked(all);
+    cache_.drop_unchecked(active, all);
     sums_failed_ = model_.settle_rows(ctx_, false) == infer::Lost::sum || sums_failed_;
 }
 
 inline void Scheduler::recover(std::vector<std::shared_ptr<Request>>& active, infer::Lost why, const std::vector<size_t>& gone) {
     const std::string what = infer::lost_text(why);
-    if (why == infer::Lost::sum) return fail_all(active, what);
     // Each request that lost a pass, and the end of its last one's rows.
     std::vector<std::pair<const Request*, size_t>> lost;
     for (const Slot& s : slots_)
@@ -196,22 +195,22 @@ inline void Scheduler::recover(std::vector<std::shared_ptr<Request>>& active, in
         size_t to = 0;
         for (const auto& [m, end] : lost)
             if (m == &r) to = std::max(to, end);
-        const bool named = to && r.alone_to_;   // its own pass, read alone, was in flight
+        const bool named = to && r.alone_to_ && why == infer::Lost::expert;   // its own pass, read alone, was in flight
         // Rows of passes retired unproved, a prompt's chunks without logits, may hold the fault as well, so they are read again alone with the rows in flight.
         if (!model_.whole(r.seq_)) to = std::max(to, r.seq_.length());
-        // A job that lost rows ends at once, since the replies would wait while it read them alone; only the next turn's reuse is lost.
+        // A job that lost rows ends at once, since the replies would wait while it read them alone, or share their passes with rows read twice behind a sum; only the next turn's reuse is lost.
         if (named || (to && r.job_)) {
             finish(active, i, "error", what);
             continue;
         }
-        if (to) r.alone_to_ = std::max(r.alone_to_, to);
+        // No request's rows cause a lost sum, so those behind one are read again beside the others.
+        if (to && why == infer::Lost::expert) r.alone_to_ = std::max(r.alone_to_, to);
         ++i;
     }
-    cache_.drop_unchecked();
-    // A sum that gave up as the passes were drained ends every request, and so does a cache that could not be emptied, which serves no step.
-    const infer::Lost drained = model_.settle_rows(ctx_, false);
-    sums_failed_ = sums_failed_ || drained == infer::Lost::sum;
-    if (drained == infer::Lost::sum) return fail_all(active, infer::lost_text(drained));
+    cache_.drop_unchecked(active);
+    // A sum that gave up as the passes were drained is settled with them, since only rows proved whole before stay; the group's later sums go the slow path, so it gives up once at most.
+    sums_failed_ = model_.settle_rows(ctx_, false) == infer::Lost::sum || sums_failed_;
+    // A cache that could not be emptied serves no step, which ends every request.
     if (model_.rows_lost(ctx_) != infer::Lost::none) return fail_all(active, what);
     for (size_t i = 0; i < active.size();) {
         Request& r = *active[i];

@@ -131,6 +131,12 @@ struct FakeState {
     void* freed_exec = nullptr;                  // the address a held destroy has freed and not yet taken off, which the next build is given
     std::atomic<bool> hold_destroy{false};       // the next destroy stops between its two steps until this is cleared, 10 s at most
     std::atomic<bool> destroy_held{false};       // whether one is stopped there
+    bool keep_destroyed = false;                 // a destroyed exec's memory stays, in `destroyed`, so a second destroy of it is seen
+    std::set<void*> destroyed;
+    long destroyed_twice = 0;
+    int starve_at = 0;                           // this many run launches from now the thread's allocation `starve_nth` fails, or for 0 the next event record is refused
+    long starve_nth = 0;
+    bool refuse_event = false;
     bool refuse_upload = false;                  // the next build makes its exec and then fails, as a CUDA upload may
     // While set, a stream of one device is refused a word of a pinned block another device made, as an NVIDIA driver from 615 may refuse it (docs/CUDA.md, Stream words); registered memory is taken.
     std::atomic<bool> blocks_bound{false};
@@ -161,6 +167,7 @@ struct FakeState {
 };
 FakeState fake;
 thread_local int current_device = 0;   // the calling thread's, as set_device left it
+thread_local long failing = 0;         // the thread's allocation this many from now fails, 0 for none
 thread_local bool starved = false;     // no memory for this thread (operator new), which a starving fake sets from a copy's issue to its word's
 
 void add_range(const void* p, size_t bytes) {
@@ -700,6 +707,10 @@ struct FakeApi {
         return kSuccess;
     }
     static Error event_record(Event e, Stream s) {
+        if (fake.refuse_event) {
+            fake.refuse_event = false;
+            return kRefused;
+        }
         e->recorded = true;
         e->stream = s;
         if (fake.deferred) {
@@ -890,6 +901,10 @@ struct FakeApi {
             if (!fake.execs.count(exec)) return kRefused;
         }
         for (const std::string& k : *(std::vector<std::string>*)exec) fake.issued.push_back(k);
+        if (fake.starve_at && !--fake.starve_at) {
+            failing = fake.starve_nth;
+            fake.refuse_event = !fake.starve_nth;
+        }
         return kSuccess;
     }
     static Error run_destroy(void* exec) {
@@ -907,7 +922,8 @@ struct FakeApi {
         } else {
             std::lock_guard<std::mutex> lock(fake.execs_m);
             fake.execs.erase(exec);
-            delete (std::vector<std::string>*)exec;
+            if (!fake.keep_destroyed) delete (std::vector<std::string>*)exec;
+            else if (!fake.destroyed.insert(exec).second) ++fake.destroyed_twice;
         }
         --fake.runs;
         return kSuccess;
@@ -2393,7 +2409,8 @@ void expert_ring_checks(Require& require) {
 
 // Every allocation of the test, so a thread can be left without memory (starved).
 void* operator new(size_t n) {
-    if (void* p = backend::starved ? nullptr : std::malloc(n ? n : 1)) return p;
+    const bool fails = backend::starved || (backend::failing && !--backend::failing);
+    if (void* p = fails ? nullptr : std::malloc(n ? n : 1)) return p;
     throw std::bad_alloc();
 }
 void operator delete(void* p) noexcept { std::free(p); }
@@ -3868,6 +3885,69 @@ int main(int argc, char** argv) {
             settle();
             require(held > live + 64 && fake.runs < held, "execs whose destroys met a build are destroyed at the next ticket: " + std::to_string(held) + " live during the build, " + std::to_string(fake.runs) + " after");
         }
+    }
+    {
+        // A ticket that retires nine execs without memory for their graves, or whose event is refused: the submission throws, and each exec is still destroyed exactly once.
+        auto core_p = make_core();
+        GpuBackend<FakeApi>& core = *core_p;
+        Backend& b = core;
+        BufferPtr x = b.alloc(4096 * sizeof(float), Memory::device), y = b.alloc(4096 * sizeof(float), Memory::device);
+        b.wait(b.submit());
+        const long before = fake.runs;
+        size_t n = 0;
+        // Nine runs in one submission, each of adds of its own size from `first` on, an overlapping copy between them.
+        const auto record = [&](size_t first) {
+            for (size_t r = 0; r < 9; ++r) {
+                b.copy(*x, 16, *x, 0, 64);
+                for (int k = 0; k < 30; ++k) b.add(Slice{x.get(), 0}, CSlice{y.get(), 0}, first + r);
+            }
+        };
+        const auto settle = [&] {
+            b.wait(b.submit());
+            (void)b.memory_available();
+        };
+        for (; n < 72; n += 9)
+            for (int twice = 0; twice < 2; ++twice) {
+                record(1 + n);
+                settle();
+            }
+        require(fake.runs == before + 64, "eight submissions of nine runs fill the cache, " + std::to_string(fake.runs - before) + " execs");
+        fake.keep_destroyed = true;
+        bool whole = false;
+        // Submits nine new runs, the thread's allocation `nth` after the last launch failing, or for 0 the ticket's event refused, and gives whether that threw.
+        const auto turn = [&](long nth) {
+            record(1 + n);
+            settle();
+            // Armed before the recording, which issues the first runs as it goes.
+            fake.starve_at = 9;
+            fake.starve_nth = nth;
+            bool threw = false;
+            record(1 + n);
+            try {
+                (void)b.submit();
+            } catch (const std::exception&) {
+                threw = true;
+            }
+            whole = failing && !threw;
+            failing = 0;
+            require(!fake.starve_at, "the submission launches its nine runs");
+            fake.starve_at = 0;
+            settle();
+            settle();
+            n += 9;
+            return threw;
+        };
+        int refused = 0;
+        for (long nth = 1; nth < 64 && !whole; ++nth) refused += turn(nth);
+        const bool all = whole, event = turn(0);
+        const long twice = fake.destroyed_twice, left = fake.runs - before;
+        fake.keep_destroyed = false;
+        for (void* exec : fake.destroyed) delete (std::vector<std::string>*)exec;
+        fake.destroyed.clear();
+        fake.destroyed_twice = 0;
+        require(all && refused > 0, "a submission without memory for its execs' graves throws, and one with room for them does not, " + std::to_string(refused) + " refused");
+        require(event, "a submission whose ticket's event is refused throws");
+        require(!twice && left == 64, "execs retired by a ticket without memory are destroyed exactly once: " + std::to_string(twice) + " destroyed twice, " + std::to_string(left) + " of 64 left");
     }
     // A group's flush of a held sum issues each member's work in turn, building a member's runs between its launches, as HIP does.
     // Where runs build first (Api::build_runs_first, CUDA, whose build waits for its stream), it builds every member's runs before any member launches.

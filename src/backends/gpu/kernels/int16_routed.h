@@ -54,36 +54,19 @@ template <typename KT> struct StreamDecode {
         }
     }
 };
-// Q5_0's 22-byte blocks sit at even offsets, so its halves come from the words by shifts; a byte pointer into the words left them in scratch.
-template <> struct StreamDecode<rq::Q5_0> {
+// Q5_0 and Q4_0, whose blocks sit at even offsets: a block's halves come from the words by shifts, since a byte pointer into the words left them in scratch.
+template <typename KT> struct HalvesDecode {
     static constexpr int H = 1;
-    template <int NB> __device__ static void get(const StreamWords<rq::Q5_0, NB>& c, int i, unsigned, int (&v)[8], float (&ds)[1], float (&dm)[1]) {
-        const auto half = [&](unsigned k) { const unsigned b = i * rq::Q5_0::bytes + 2 * k; return (unsigned short)(c.w[b / 4] >> (8 * (b % 4))); };
+    template <int NB> __device__ static void get(const StreamWords<KT, NB>& c, int i, unsigned, int (&v)[8], float (&ds)[1], float (&dm)[1]) {
+        const auto half = [&](unsigned k) { const unsigned b = i * KT::bytes + 2 * k; return (unsigned short)(c.w[b / 4] >> (8 * (b % 4))); };
+        constexpr unsigned lo = KT::bytes / 2 - 8;   // the nibbles' first half, behind the scale and Q5_0's fifth bits
 #pragma unroll
         for (unsigned part = 0; part < 4; ++part) {
-            KRaw<rq::Q5_0> raw;
-            raw.d = half(0), raw.h[0] = half(1), raw.h[1] = half(2);
-#pragma unroll
-            for (unsigned t = 0; t < 4; ++t) raw.lo[t] = half(3 + 4 * (part & 1) + t);
-            unsigned u[2];
-            float d, m;
-            raw.decode(0, part, u, d, m);
-            v[2 * part] = (int)u[0], v[2 * part + 1] = (int)u[1];
-            if (part == 0) ds[0] = d, dm[0] = m;
-        }
-    }
-};
-// Q4_0's 18-byte blocks sit at even offsets, so its halves come from the words by shifts, as Q5_0's do.
-template <> struct StreamDecode<rq::Q4_0> {
-    static constexpr int H = 1;
-    template <int NB> __device__ static void get(const StreamWords<rq::Q4_0, NB>& c, int i, unsigned, int (&v)[8], float (&ds)[1], float (&dm)[1]) {
-        const auto half = [&](unsigned k) { const unsigned b = i * rq::Q4_0::bytes + 2 * k; return (unsigned short)(c.w[b / 4] >> (8 * (b % 4))); };
-#pragma unroll
-        for (unsigned part = 0; part < 4; ++part) {
-            KRaw<rq::Q4_0> raw;
+            KRaw<KT> raw;
             raw.d = half(0);
+            if constexpr (lo == 3) raw.h[0] = half(1), raw.h[1] = half(2);
 #pragma unroll
-            for (unsigned t = 0; t < 4; ++t) raw.lo[t] = half(1 + 4 * (part & 1) + t);
+            for (unsigned t = 0; t < 4; ++t) raw.lo[t] = half(lo + 4 * (part & 1) + t);
             unsigned u[2];
             float d, m;
             raw.decode(0, part, u, d, m);
@@ -92,6 +75,8 @@ template <> struct StreamDecode<rq::Q4_0> {
         }
     }
 };
+template <> struct StreamDecode<rq::Q5_0> : HalvesDecode<rq::Q5_0> {};
+template <> struct StreamDecode<rq::Q4_0> : HalvesDecode<rq::Q4_0> {};
 template <> struct StreamDecode<rq::Q8_0> {
     static constexpr int H = 1;
     template <int NB> __device__ static void get(const StreamWords<rq::Q8_0, NB>& c, int i, unsigned, int (&v)[8], float (&ds)[1], float (&dm)[1]) {

@@ -164,7 +164,7 @@ The host core and kernels a GPU backend over a vendor runtime is built from ([RO
   - `kernels/int16_decode.h`: weight blocks as lanes and quads: each type's codes, scales and mins, and the factor a sum takes.
   - `kernels/int16_k_rows.h`: row products of the decoded types: the MXFP4 quads, the K-quant rows and their 8-bit twins.
   - `kernels/int16_k_tiles.h`: prompt tile of the decoded types, on lanes and on the integer matrix cores.
-  - `kernels/int16_routed.h`: routed products: the prompt stream, the thin tile and the rows that read their weights by expert.
+  - `kernels/int16_routed.h`: routed products: the prompt stream, the thin tile and the rows that read their weights by expert. `HalvesDecode` decodes a block of Q4_0 and Q5_0 from the stream's words.
   - `kernels/int16_row_kernels.h`: row kernels, a build for each count of columns and rows.
   - `kernels/int16_routed_kernels.h`: routed kernels and the kernels of the decoded types.
 - `kernels/f32_attention_tile.h`: the prompt attention tile (`attention_tile`, its `load8` and `tile_values` and the `LLMX_ATTENTION_TILE` entry), a fragment `kernels/f32.gpu` includes where the tile's text stood, so its module keeps its order, and `kernels/wave64.gpu` includes again.

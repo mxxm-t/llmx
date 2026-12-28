@@ -27,6 +27,13 @@ inline Ticket GpuBackend<Api>::record() {
         slot_ticket_[i].store(0, std::memory_order_seq_cst);
         while (syncing_[i].load(std::memory_order_seq_cst)) std::this_thread::yield();
     }
+    if (!retired_runs_.empty()) {
+        // Ahead of the ticket and with their room made first, so a failed allocation leaves every exec here for the next ticket; the graves keep them until `t` is recorded.
+        std::lock_guard<std::mutex> lock(graves_->m);
+        graves_->held.reserve(graves_->held.size() + retired_runs_.size());
+        for (void* x : retired_runs_) graves_->held.push_back({t, x, Grave::run, 0});
+        retired_runs_.clear();
+    }
     if (!started_) start();
     fold(t);
     Api::check(Api::event_record(events_[i], stream_), "event_record");
@@ -35,11 +42,6 @@ inline Ticket GpuBackend<Api>::record() {
     ring_seq_[i].store(host_ring_->last, std::memory_order_relaxed);
     slot_ticket_[i].store(t, std::memory_order_release);
     tickets_.take();
-    if (!retired_runs_.empty()) {
-        std::lock_guard<std::mutex> lock(graves_->m);
-        for (void* x : retired_runs_) graves_->held.push_back({t, x, Grave::run, 0});
-        retired_runs_.clear();
-    }
     compute_last_ = t;
     graves_->recorded();
     opened_ = started_ = asked_ = waited_ = wide_ = ids_ = rows_ = work_ahead_ = false;

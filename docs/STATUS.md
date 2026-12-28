@@ -261,6 +261,12 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
 
+### Execs retired without host memory (2026-12-28, branch fix/retire-without-memory, issue 3283)
+- **Goal:** a ticket that finds no host memory for the graph execs it retires leaves each to be destroyed exactly once.
+- **Done:** `GpuBackend::record` makes the room in the graves and moves the execs before it takes the ticket; `gpu-core` leaves such a submission without that room, and refuses its event in another.
+- **Left:** the landing gates. The issue's other three places (`VulkanCollective::close_open` and `tagged_sum`, `VulkanBackend::made`) are open.
+- **Gotchas:** found by reading, not seen on a card.
+
 ### MXFP4 rows of zeros on Vulkan (issue 3036, branch perf/mxfp4-zero-blocks, on PR 3034)
 
 - **Goal:** an f16 or int8 reply of an MXFP4 mixture runs its experts at the kernel's own speed.

@@ -441,6 +441,34 @@ void held_steps(backend::Backend& b, const std::string& device) {
     step(200, 204, 2, HeldStep::last, 8);
     step(300, 300, 1, HeldStep::none, 9, false, true);
     step(0, 0, 300, HeldStep::none, 6);
+    // A step that throws once a buffer is lent gives it back: a later step at the layer is forecast again.
+    const auto throws = [&](const std::string& what, const std::function<void()>& call) {
+        bool threw = false;
+        try { call(); } catch (const std::exception&) { threw = true; }
+        require(threw, device + " route head: " + what + " did not throw");
+    };
+    infer::Step s{b, nullptr, nullptr, {}, 1, {}, nullptr, 0, nullptr, 0, 0, nullptr, nullptr, nullptr};
+    s.dtype = backend::Dtype::f32;
+    const backend::BufferPtr whole = a.host;
+    a.host = b.alloc(sizeof(float), backend::Memory::host_coherent);
+    s.head = &a;
+    for (const HeldStep held : {HeldStep::none, HeldStep::last}) {
+        s.head_step = held, s.pass = 10;
+        throws("a copy past the logits buffer", [&] { infer::blocks::forecast_later(s, {d.x.get(), 0}); });
+    }
+    a.host = whole;
+    step(500, 500, 1, HeldStep::none, 11);
+    step(500, 500, 1, HeldStep::last, 12);
+    // The same for the layer's own rows buffer (blocks::forecast_experts), with the router already given.
+    tier.router(target, std::vector<float>(c.width * c.experts, 1.0f), c.width, {});
+    backend::ExpertSlots slots;
+    const backend::BufferPtr rows = b.alloc(c.width * sizeof(float), backend::Memory::host_coherent);
+    slots.tier = &tier, slots.tier_layer = target, slots.ahead = rows.get();
+    infer::Weight router;
+    router.nin = c.width, router.nout = c.experts;
+    s.experts = &slots, s.head_step = HeldStep::none, s.pass = 13;
+    throws("a copy past the rows entering a router", [&] { infer::blocks::forecast_experts(s, router, {d.x.get(), d.x->size() / sizeof(float)}, 1, {}, {}); });
+    require(tier.lend(target), device + " route head: a step that threw kept its layer's rows buffer");
 }
 
 } // namespace

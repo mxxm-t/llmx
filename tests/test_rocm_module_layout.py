@@ -91,6 +91,15 @@ class Layout(unittest.TestCase):
         for k in "ab":
             self.assertEqual(out.code(k), donor.code(k))
 
+    def test_shift_moves_a_grafted_module_once(self):
+        self.assertEqual(self.run_tool("graft", self.path("plain"), self.path("grafted"), self.path("reads"), "0").returncode, 0)
+        self.assertEqual(self.run_tool("shift", self.path("grafted"), self.path("out"), "0=3").returncode, 0)
+        before, after = self.module("grafted"), self.module("out")
+        for k in "ab":
+            x, y = before.code(k), after.code(k)
+            self.assertEqual((y[0] - x[0], y[1:]), (3 * layout.PAGE, x[1:]))
+            self.assertEqual(after.descriptors[k] - before.descriptors[k], 3 * layout.PAGE)
+
     def test_graft_names_the_donors_other_kernels(self):
         plain, reads = struct.pack("<I", END) * 64, lambda by, add=ADD_LITERAL: struct.pack("<IIi", GETPC, add, by) + struct.pack("<I", END)
         Path(self.path("other register")).write_bytes(program(reads(-4096, ADD_LITERAL | 4)))

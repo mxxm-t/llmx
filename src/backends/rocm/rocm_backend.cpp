@@ -18,7 +18,7 @@
 #include <thread>
 
 // The kernel modules, linked in by llmx_embed_modules (cmake/embed_modules.cmake).
-extern "C" const unsigned char llmx_rocm_f32_module[], llmx_rocm_int16_module[];
+extern "C" const unsigned char llmx_rocm_f32_module[], llmx_rocm_int16_module[], llmx_rocm_route_module[];
 #if defined(LLMX_ROCM_DOT_MODULE)
 extern "C" const unsigned char llmx_rocm_int16dot_module[];
 #endif
@@ -36,6 +36,8 @@ namespace {
 constexpr const unsigned char* kF32Module = llmx_rocm_f32_module;
 // The F16 class's quantized products on a block-int16 twin (gpu/kernels/int16.gpu).
 constexpr const unsigned char* kInt16Module = llmx_rocm_int16_module;
+// One token row's softmax router (gpu/kernels/route.gpu).
+constexpr const unsigned char* kRouteModule = llmx_rocm_route_module;
 // The same kernels on the 16-bit integer dot, compiled for gfx906 alone and only where the build lists it; a device it holds no code object for runs the module above.
 #if defined(LLMX_ROCM_DOT_MODULE)
 constexpr const unsigned char* kInt16DotModule = llmx_rocm_int16dot_module;
@@ -220,6 +222,7 @@ struct HipApi {
     static constexpr const unsigned char* int16_module = kInt16Module;
     static constexpr const unsigned char* int16_dot_module = kInt16DotModule;
     static constexpr const unsigned char* wave64_module = kWave64Module;
+    static constexpr const unsigned char* route_module = kRouteModule;
     using KernelSet = Gfx906Set;
 
     static Device device(int index) {

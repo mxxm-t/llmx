@@ -2198,7 +2198,7 @@ void drafts() {
 }
 
 // The tiny MTP drafter keeping `layers` KV layers (ModelPlan::draft_kv_layers), its context rows written into each and its drafts reading the last, attending through a window of `window` positions where it is not 0 (KVView::window).
-struct LayeredDrafter final : infer::Architecture {
+struct LayeredDrafter : infer::Architecture {
     LayeredDrafter(std::shared_ptr<const infer::Architecture> base, size_t layers, size_t window) : base(std::move(base)), layers(layers), window(window) {}
     infer::ModelPlan plan(const infer::TensorIndex& t) const override { return base->plan(t); }
     void fill_tables(std::vector<std::vector<float>>& tables, const std::vector<infer::TensorView>& sources) const override { base->fill_tables(tables, sources); }
@@ -2595,6 +2595,54 @@ void held_drafter() {
     agrees(c, want_other, "drafts between the layers of a held prompt");
 }
 
+// The routed model with a route head at every layer, none of them cached: `again` keeps the steps from forecasting, so the head is only seen.
+struct HeadedLayers final : LayeredDrafter {
+    HeadedLayers(std::shared_ptr<const infer::Architecture> base, backend::Buffer* again) : LayeredDrafter(std::move(base), 1, 0), again(again) {}
+    void ffn(const infer::Step& s) const override {
+        infer::Step own = s;
+        own.head = &ahead;
+        own.again = again;
+        LayeredDrafter::ffn(own);
+    }
+    infer::RouteAhead ahead;
+    backend::Buffer* again;
+};
+
+// Counts the routed steps that norm their own input (MoeStep::input) and those that got their rows normed.
+struct InputSeen final : backend::CpuBackend {
+    size_t own = 0, given = 0;
+    InputSeen() { set_threads(1); }
+    void moe_step(const backend::MoeStep& m, backend::Slice h, backend::Slice y, size_t nin, size_t rows, backend::RowRuns runs, backend::Dtype dtype) override {
+        ++(m.input ? own : given);
+        backend::MoeStep plain = m;
+        plain.again = nullptr;
+        CpuBackend::moe_step(plain, h, y, nin, rows, runs, dtype);
+    }
+};
+
+// A layer with a route head has its rows normed before the step, since the head reads them ahead of the router, also where its own experts take no slots; without one the step norms its own input, to the same logits.
+void route_head_gets_normed_rows() {
+    const gguf::GGUFModel moe = routed(tiny());
+    const std::vector<uint32_t> prompt{1, 2, 3, 4, 5};
+    infer::ModelOptions options;
+    options.dtype = backend::Dtype::f32;
+    std::vector<float> logits[2];
+    for (const bool headed : {false, true}) {
+        infer::ModelWeights w = infer::gguf_weights(moe);
+        auto device = std::make_shared<InputSeen>();
+        const backend::BufferPtr again = device->alloc(64, backend::Memory::device);
+        if (headed) w.arch = std::make_shared<const HeadedLayers>(w.arch, again.get());
+        infer::Model model(w, {device}, infer::Placement{}, options);
+        infer::ExecContext ctx;
+        infer::Sequence s = model.make_sequence();
+        infer::BatchEntry e{&s, prompt.data(), prompt.size(), true};
+        model.forward(ctx, &e, 1);
+        logits[headed].assign(ctx.logits(0), ctx.logits(0) + VOCAB);
+        require(device->own + device->given && !(headed ? device->own : device->given), headed ? "a layer with a route head gives its step rows to norm that the head reads before it" : "a routed step without a route head got its rows normed");
+    }
+    require(logits[0] == logits[1], "a route head changes the logits");
+}
+
 // A card whose ring's reader is late: it takes no wave until sync, and each cached step records one wave that takes nothing, which writes its own ticket as the device does.
 struct LateReader final : SteppedCache {
     static constexpr backend::Ticket kLate = ~backend::Ticket(0);
@@ -2616,6 +2664,7 @@ struct LateReader final : SteppedCache {
     void moe_step(const backend::MoeStep& m, backend::Slice h, backend::Slice y, size_t nin, size_t rows, backend::RowRuns runs, backend::Dtype dtype) override {
         SteppedCache::moe_step(m, h, y, nin, rows, runs, dtype);
         if (!m.slots) return;
+        require(!m.input, "a cached layer's input is normed before its step, where the forecast reads it");
         const backend::ExpertSlots& c = *m.slots;
         const size_t entry[3] = {64, 64, 64};
         if (!ring) ring = std::make_unique<backend::ExpertRing>(*this, backend::ExpertRing::kHalf, entry);
@@ -3563,6 +3612,7 @@ int main(int argc, char** argv) {
             routed_drafter();
             held_drafter();
             report_counts_late_waves();
+            route_head_gets_normed_rows();
             dspine_yarn();
             dspine_block();
             dspine_image();

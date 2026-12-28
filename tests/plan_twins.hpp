@@ -483,8 +483,8 @@ inline Floats conv_step(Backend& g, size_t ff, size_t nin, Dtype dt) {
     p.y = {s->y.get(), 0}, p.nin = nin, p.runs = {one, 1}, p.dtype = dt, p.step = &s->m, p.h = {s->h.get(), 0};
     return conv(g, nin, p.y, p);
 }
-// One row's router of `type` over `ne` experts picking `k` by sigmoid: the scores, the picks and their weights.
-inline Floats route(Backend& g, uint32_t type, size_t nin, size_t ne, size_t k, bool mark = false) {
+// One row's router of `type` over `ne` experts picking `k` by sigmoid or softmax: the scores, the picks and their weights.
+inline Floats route(Backend& g, uint32_t type, size_t nin, size_t ne, size_t k, bool mark = false, bool soft = false) {
     Bytes raw = matrix(type, nin, ne, 571);
     // A marked F32 router holds BF16 values, so its copy is exact.
     if (mark)
@@ -495,7 +495,7 @@ inline Floats route(Backend& g, uint32_t type, size_t nin, size_t ne, size_t k, 
     const BufferPtr bias = held(g, row_classes::values(ne, 572)), h = held(g, row_classes::values(nin, 573));
     const BufferPtr scores = g.alloc(ne * 4), ids = g.alloc(k * 4), weights = g.alloc(k * 4);
     MoeStep m{};
-    m.router = Projection{{type, {router.get(), 0}}, {scores.get(), 0}, ne}, m.k = k, m.rule = backend::RouteRule::sigmoid({bias.get(), 0}, 8.0f, true, 1e-20f);
+    m.router = Projection{{type, {router.get(), 0}}, {scores.get(), 0}, ne}, m.k = k, m.rule = soft ? backend::RouteRule::softmax(true) : backend::RouteRule::sigmoid({bias.get(), 0}, 8.0f, true, 1e-20f);
     m.ids = {ids.get(), 0}, m.weights = {weights.get(), 0};
     const RowRun one[1] = {{1, 1}};
     g.moe_router(m, {h.get(), 0}, nin, 1, {one, 1});
@@ -1170,7 +1170,7 @@ inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
         case Op::conv_rows: return conv_product(g, nin, c.flags & gpu_plan::kInt8 ? Dtype::int8 : Dtype::f16);
         // The call's outputs are the gate's and the up's rows.
         case Op::routed_glu: return glu_step(g, nin, nout / 2, c.flags & gpu_plan::kInt8 ? Dtype::int8 : Dtype::f16);
-        case Op::route_step: return route(g, t, nin, nout, c.cols, marked);
+        case Op::route_step: return route(g, t, nin, nout, c.cols, marked, (c.flags & gpu_plan::kSoftmax) != 0);
         // A cache expected to find every pick serves a step from its slots and gives back one with half its experts in them; the lookup needs the fused step's 64-lane wave.
         case Op::expert_slots: {
             if (h.caps.subgroup_size != 64) return {};

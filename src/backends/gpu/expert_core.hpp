@@ -843,18 +843,19 @@ template <class Api>
 inline void GpuBackend<Api>::moe_router(const MoeStep& m, Slice h, size_t nin, size_t rows, RowRuns runs) {
     const size_t ne = m.router.rows, k = m.k;
     const uint32_t t = m.router.weight.type;
-    const bool sig = m.rule.score == RouteRule::Score::sigmoid;
-    if (m.rule.bias_stride || m.rule.logit_bias || (!sig && m.rule.score != RouteRule::Score::sqrt_softplus) || (sig && !(m.rule.eps >= 0.0f && std::isfinite(m.rule.eps))) || (dev_.caps.subgroup_size != 64 && dev_.caps.subgroup_size != 32) || k > ne ||
+    const bool sig = m.rule.score == RouteRule::Score::sigmoid, soft = m.rule.score == RouteRule::Score::softmax;
+    if (m.rule.bias_stride || m.rule.logit_bias || (!sig && !soft && m.rule.score != RouteRule::Score::sqrt_softplus) || (sig && !(m.rule.eps >= 0.0f && std::isfinite(m.rule.eps))) || (dev_.caps.subgroup_size != 64 && dev_.caps.subgroup_size != 32) || k > ne ||
         !std::isfinite(m.rule.scale))
         return Backend::moe_router(m, h, nin, rows, runs);
     // An F32 router with an exact BF16 copy is read from it, half the bytes to the same values.
-    gpu_plan::Call call{{(int)t, kAnyT, kAnyT}, rows, nin, ne, k};
-    const uint8_t* half = exact_half(m.router.weight);
+    gpu_plan::Call call{{(int)t, kAnyT, kAnyT}, rows, nin, ne, k, soft ? gpu_plan::kSoftmax : 0u};
+    const uint8_t* half = soft ? nullptr : exact_half(m.router.weight);
     Ruled step;
     if (half) call.layout = kCopyBF16, step = ask(gpu_plan::Op::route_step, kRouteStepRows, call);
     if (step.pick != gpu_plan::Pick::route_fused) half = nullptr, call.layout = 0, step = ask(gpu_plan::Op::route_step, kRouteStepRows, call);
     if (step.pick != gpu_plan::Pick::route_fused) return Backend::moe_router(m, h, nin, rows, runs);
-    if (!sig) m.rule.factory_eps(Api::prefix);
+    if (soft) m.rule.softmax_only(Api::name);
+    else if (!sig) m.rule.factory_eps(Api::prefix);
     check_weight(m.router.weight, nin, "router matrix");
     span(*m.router.weight.data.buffer, m.router.weight.data.offset * sizeof(float), quant::row_bytes(t, nin, ne));
     floats(h, nin);
@@ -885,7 +886,9 @@ inline void GpuBackend<Api>::moe_router(const MoeStep& m, Slice h, size_t nin, s
     const int score = sig;
     const Args args(wt, x, sc, n, o, bias, id, w, kk, norm, scale, score, eps, step_counter(), nw, neps, hd, tq, td, level);
     const size_t blocks = (ne + rows_per_block_ - 1) / rows_per_block_;
-    launch_writing(took(step), {{sc, ne}, {id, k}, {w, k}, {hd, held ? nin : 0}}, t == quant::GGML_TYPE_F32 && !half ? kRouteStepF32 : kRouteStepBF16, u32(blocks), 1, args);
+    const bool f32_rows = t == quant::GGML_TYPE_F32 && !half;
+    const Kernel build = soft ? f32_rows ? kRouteStepSoftmaxF32 : kRouteStepSoftmaxBF16 : f32_rows ? kRouteStepF32 : kRouteStepBF16;
+    launch_writing(took(step), {{sc, ne}, {id, k}, {w, k}, {hd, held ? nin : 0}}, build, u32(blocks), 1, args);
     if (held) keep(tw, hd, nin);
 }
 

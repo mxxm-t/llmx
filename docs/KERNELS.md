@@ -352,8 +352,10 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 
 | Kernel | What it does | When it is chosen | Result | Cards |
 |---|---|---|---|---|
-| `llmx_route_step_f32` | scores, picks and weights in one launch, the norm included | F32 weights, input rows 1, experts 1 to 512, experts picked a row 1 to 256 | exact | all |
-| `llmx_route_step_bf16` | scores, picks and weights in one launch, the norm included | BF16 weights, input rows 1, experts 1 to 512, experts picked a row 1 to 256<br>or F32 weights, input rows 1, experts 1 to 512, experts picked a row 1 to 256, the weights have a BF16 copy | exact | all |
+| `llmx_route_step_f32` | scores, picks and weights in one launch, the norm included | F32 weights, not a softmax router, input rows 1, experts 1 to 512, experts picked a row 1 to 256 | exact | all |
+| `llmx_route_step_bf16` | scores, picks and weights in one launch, the norm included | BF16 weights, not a softmax router, input rows 1, experts 1 to 512, experts picked a row 1 to 256<br>or F32 weights, not a softmax router, input rows 1, experts 1 to 512, experts picked a row 1 to 256, the weights have a BF16 copy | exact | all |
+| `llmx_route_step_softmax_f32` | scores, picks and weights in one launch, the norm included | F32 weights, a softmax router, input rows 1, experts 64 to 512, experts picked a row 1 to 32, experts in whole groups of 64 | exact | AMD |
+| `llmx_route_step_softmax_bf16` | scores, picks and weights in one launch, the norm included | BF16 weights, a softmax router, input rows 1, experts 64 to 512, experts picked a row 1 to 32, experts in whole groups of 64 | exact | AMD |
 
 ### Experts streamed from the host: a step that looks its picks up in their slots (`expert_slots`)
 

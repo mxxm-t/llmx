@@ -1,0 +1,26 @@
+// One token row's softmax router in one launch, over whole groups of 64 experts and at most 32 picks, the ROCm module `route`.
+// A module of its own, so that no kernel of the F32 module moves for it (docs/DEVICE-TUNING.md, One decoded row's softmax router).
+#if defined(__HIP__)
+#include "backends/gpu/kernels/port.h"
+#include "backends/gpu/kernels/quant.h"
+#include "backends/gpu/kernels/group.h"
+#include "backends/gpu/kernels/rows.h"
+#include "backends/gpu/kernels/shapes.h"
+#include "backends/gpu/kernels/f32_twin.h"
+
+constexpr int kThreads = 256;
+constexpr int kWave = GPU_WAVE;
+
+#include "backends/gpu/kernels/f32_exact_row.h"
+#include "backends/gpu/kernels/f32_route_keys.h"
+#include "backends/gpu/kernels/f32_route_row.h"
+
+// The compiler places blocks of mf_route past these builds' s_endpgm, so a stop function bounds their prefetch and not a label.
+#define LLMX_ROUTE_STEP_SOFTMAX(t, ...)                                                                               \
+    LLMX_ROUTE_STEP_BUILD(softmax_##t, GPU_CODE_PREFETCH_TO, llmx_route_step_softmax_##t##_stop, , __VA_ARGS__, true) \
+    GPU_CODE_STOP(llmx_route_step_softmax_##t##_stop)
+LLMX_ROUTE_STEP_SOFTMAX(f32, ExactF32)
+LLMX_ROUTE_STEP_SOFTMAX(bf16, ExactDecoded<rq::BF16>)
+#else
+#error "route.gpu is built for ROCm alone (CMakeLists.txt, LLMX_ROCM_KERNELS)"
+#endif

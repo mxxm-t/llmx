@@ -291,6 +291,24 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   No kernel, no shader and no path of a loaded model changes; `llmx bench` without a model keeps its shape, whose heads are as wide as its embedding.
 - **Left:** nothing in this change. PR 3329 places a step's kernels at load without moving any in the modules, for steps of at most 32 KB on one card; it leaves a tensor group's where they are, so Qwen4 at tensor width 2 keeps depending on main's places (issue 3756).
 
+### A softmax router of one row in one launch (2026-12-27, branch perf/route-step-softmax, issue 1271)
+
+- **Goal:** one decoded row's softmax router takes one launch on ROCm in place of three, the norm, the product and the pick, wherever the fused MoE step does not hold it: experts of types it has no build for, and mixtures without a shared expert.
+- **Done:** `llmx_route_step_softmax_f32` and `_bf16`, two builds of `route_step` with `mf_route` as their pick, behind the plan rows `route_step:3` and `:4`; `backend-rocm deepseek4` compares them with the base's launches bit for bit.
+  Qwen3.5's routed step hands its own norm over (`MoeStep::input`), so the launch holds the norm too; without it the launch saved one of the three and the reply was slower than main.
+  On every ROCm target the two builds are the only kernels that differ from the base's, with no scratch and no spill.
+  `arch-qwen35` holds that a layer with a route head still gets its rows normed before the step.
+- **Measured (Qwen3.6-35B-A3B UD-IQ2_XXS, ROCm, one MI50, one user, replies of 1024 tokens, 28 rounds, median reply tok/s, base 312c56d3e -> change e20695a148, the same lines on that base):** at f16 105.58 -> 106.69 after a prompt of 31 tokens and 100.43 -> 101.49 after one of 14144; at int8 114.58 -> 116.27 after a prompt of 31 tokens and 108.56 -> 110.31 after one of 14144; prompts level, texts equal.
+  The control, which loads the new module and launches what the base does, is level with the base, -0.09 to +0.01%, so the launch itself is worth 1.1 to 1.6% ([tuning](DEVICE-TUNING.md)).
+  Q4_K_M experts, which do not take the launch, are not slower: at f16 142.10 -> 142.06 after a prompt of 31 tokens and 133.22 -> 133.28 after one of 14144, at int8 150.16 -> 150.16 after a prompt of 31 tokens and 140.29 -> 140.38 after one of 14144.
+  The two builds are a module of their own (`kernels/route.gpu`), so every kernel of the base keeps its code and its offset in the module on nine targets; inside the F32 module they moved all of it, and main's own launches ran 1.1 to 1.3% slower at int8.
+- **Left:** the landing gates.
+- **Gotchas:** Q4_K and Q8_0 experts beside a shared expert take the fused step at int8 and f16, so those files launch neither build.
+  `llmx_route_step_bf16` still has the called row product on 32-lane waves, 248 VGPRs and 108 bytes of scratch as on main; it is timed on such a card before it changes.
+
+- **Left:** the landing gates.
+- **Gotchas:** `replies_first` repairs nothing, so its red arm is a planted fault (`owed ||` taken out) and not the test commit.
+
 ### MXFP4 rows of zeros on Vulkan (issue 3036, branch perf/mxfp4-zero-blocks, on PR 3034)
 
 - **Goal:** an f16 or int8 reply of an MXFP4 mixture runs its experts at the kernel's own speed.

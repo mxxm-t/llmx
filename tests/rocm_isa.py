@@ -24,6 +24,7 @@ WAVE32 = ["gfx1030", "gfx1100", "gfx1151", "gfx1201"]
 WAVE64_TILES = ["llmx_q4_kt_tile8"]
 INT16_SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "backends", "gpu", "kernels", "int16.gpu")
 F32_SRC = os.path.join(os.path.dirname(INT16_SRC), "f32.gpu")
+ROUTE_SRC = os.path.join(os.path.dirname(INT16_SRC), "route.gpu")
 
 
 def read_text(path):
@@ -145,6 +146,9 @@ def wave64_target(t):
 
 # On the 64-lane targets route_step's prefetch reads at most 448 lines of 64 bytes, and 512 in the BF16 build, which scores on every thread of its last block.
 ROUTE_STEPS, ROUTE_CAP, ROUTE_SCORED, ROUTE_SCORED_CAP = ["llmx_route_step_f32", "llmx_route_step_bf16"], 448 * 64, "llmx_route_step_bf16", 512 * 64
+# The softmax router's module, built for every target (kernels/route.gpu), and its kernels, whose prefetch ends at a stop function.
+# They hold no scratch on either wave: on 32 lanes a batch of their rows past 36 values a lane leaves the row product as a call that saves registers in memory.
+ROUTE_MODULE, ROUTE_KERNELS = "route.hipfb", ["llmx_route_step_softmax_f32", "llmx_route_step_softmax_bf16"]
 # The relative prompt tiles, held on every 64-lane target, where their folded totals fit two waves a SIMD.
 REL_TILES = ["llmx_attention_rel_tile", "llmx_attention_rel_tile_g3"]
 # Both relative tiles, builds of one body, read and write their rows' output at each fold in 16-byte words on every target that builds them.
@@ -1394,7 +1398,7 @@ ROWS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "ro
 # How far a row kernel's instruction count may move from the recorded one before the record is written again.
 BAND = 0.25
 # The bundle each home of kKernelRows names (backend_gpu/kernel_ids.hpp); either and wave64 fall back where the target lacks their module (home_bundle).
-HOMES = {"f32": "f32.hipfb", "int16": "int16.hipfb", "dot": "int16dot.hipfb", "wave64": WAVE64_MODULE, "tile": "tile256.hipfb", "set": "gfx906set.hipfb"}
+HOMES = {"f32": "f32.hipfb", "int16": "int16.hipfb", "dot": "int16dot.hipfb", "wave64": WAVE64_MODULE, "tile": "tile256.hipfb", "set": "gfx906set.hipfb", "route": ROUTE_MODULE}
 MODULES = set(HOMES.values())
 RECORD_KINDS = ("row", "dot", "plain")
 
@@ -1675,7 +1679,7 @@ def main():
     if not MIXES or not LANE_SPILLS or not PLANAR_LANES or not HC_WIDE or not GFX906_DOT:
         print("FAIL no fast path kernels read from %s" % TWIN_CHECKS)
         return 1
-    wave = wave_findings() + seen_findings(kernel_tables.with_fragments(F32_SRC, read_text) + kernel_tables.with_fragments(INT16_SRC, read_text))
+    wave = wave_findings() + seen_findings("".join(kernel_tables.with_fragments(s, read_text) for s in (F32_SRC, INT16_SRC, ROUTE_SRC)))
     for why in wave:
         print("FAIL " + why)
     if wave:
@@ -1760,6 +1764,7 @@ def main():
             print("%s %s %s %s" % ("FAIL" if why else "PASS", t, kernel, why or "no scratch and no spill"))
             fails += why is not None
         fails += wave64_check(gen, bin_dir, tool, tmp.name, t, sym)
+        fails += route_check(gen, bin_dir, tool, tmp.name, t, sym)
         for kernel in HELD_LANES if t in HELD_TARGETS else []:
             why = spill_finding(notes, kernel, True)
             print("%s %s %s %s" % ("FAIL" if why else "PASS", t, kernel, why or "no scratch and no vector spill"))
@@ -1879,6 +1884,30 @@ def wave64_check(gen, bin_dir, tool, tmp, t, f32_sym):
         why = lanes or spill_finding(notes, k) or waves_finding(notes, k, waves) or ("f32.hipfb builds it too, where the loader reads the 64-lane module's" if k in f32_funcs else None)
         print("%s %s %s %s %s" % ("FAIL" if why else "PASS", t, WAVE64_MODULE, k, why or "in 64-lane waves, %d a SIMD, with no scratch and no spill, and not in f32.hipfb" % waves))
         fails += why is not None
+    return fails
+
+
+def route_check(gen, bin_dir, tool, tmp, t, f32_sym):
+    """The faults of target t's softmax router module: its kernels alone, on pages of their own, each prefetching its code to its end with no scratch or spill and, in 64-lane waves, no longer than the prefetch reads, and none in the f32 module."""
+    path = os.path.join(gen, ROUTE_MODULE)
+    co = os.path.join(tmp, t + "-" + ROUTE_MODULE + ".co")
+    if not os.path.exists(path) or not unbundle(bin_dir, path, t, co):
+        print("FAIL %s %s: holds no code object for it" % (t, ROUTE_MODULE))
+        return 1
+    sym = subprocess.run([tool("llvm-readelf"), "-s", co], capture_output=True, text=True, check=True).stdout
+    notes = subprocess.run([tool("llvm-readelf"), "--notes", co], capture_output=True, text=True, check=True).stdout
+    where = t + " " + ROUTE_MODULE
+    fails = read_entries(sym, where)
+    held, f32 = ({f[-1][:-3] for f in (l.split() for l in s.splitlines()) if f and f[-1].endswith(".kd")} for s in (sym, f32_sym))
+    if held != set(ROUTE_KERNELS) or held & f32:
+        print("FAIL %s: holds %s, and f32.hipfb %s of them" % (where, " ".join(sorted(held)), " ".join(sorted(held & f32)) or "none"))
+        fails += 1
+    cap = ROUTE_CAP if t in HELD_TARGETS else None
+    for k in ROUTE_KERNELS:
+        fails += read_kernel(tool, co, sym, where, k, lambda d, s, n: prefetch_finding(d, s, n, 0), "code prefetch to the kernel's end")
+        fails += read_kernel(tool, co, sym, where, k, lambda d, s, n: spill_finding(notes, k), "no scratch and no spill")
+        if cap:
+            fails += read_kernel(tool, co, sym, where, k, lambda d, s, n: None if n <= cap else "%d bytes, past the prefetch's %d" % (n, cap), "code inside the prefetch's cap")
     return fails
 
 

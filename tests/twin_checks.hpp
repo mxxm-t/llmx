@@ -86,7 +86,7 @@ inline const std::vector<FastPath>& fast_paths() {
     constexpr int MX = (int)quant::GGML_TYPE_MXFP4, F16 = (int)quant::GGML_TYPE_F16, F8 = (int)quant::GGML_TYPE_F8_E4M3;
     constexpr uint16_t CU = gpu_plan::kColumnsUpto;
     constexpr uint32_t CM = gpu_plan::kCombine, CS = gpu_plan::kConvStore, SH = gpu_plan::kShortRow, SC = gpu_plan::kSlotsCover;
-    constexpr uint32_t HW = gpu_plan::kHalfWave, WT = gpu_plan::kWideTwin, PU = gpu_plan::kPastUnits, OR = gpu_plan::kOwnRouter;
+    constexpr uint32_t HW = gpu_plan::kHalfWave, WT = gpu_plan::kWideTwin, PU = gpu_plan::kPastUnits, OR = gpu_plan::kOwnRouter, SM = gpu_plan::kSoftmax;
     static const std::vector<FastPath> rows = {
         {Op::rows_place, 0, {c(Q4K, A, A, 1, 4096, 4096), c(Q4K, A, A, 1, 4096, 12288)}, {c(Q4K, A, A, 1, 4096, 12289), c(Q8, A, A, 1, 4096, 4096)}, "", ""},
         {Op::rows_place, 1, {c(Q8, A, A, 1, 512, 7680, 1, MO)}, {c(Q8, A, A, 1, 544, 7680, 1, MO), c(Q8, A, A, 1, 512, 7680)}, "", ""},
@@ -238,6 +238,8 @@ inline const std::vector<FastPath>& fast_paths() {
         {Op::route_step, 0, {c(F32, A, A, 1, 2048, 256, 8), c(F32, A, A, 1, 1024, 512, 10)}, {c(F32, A, A, 2, 2048, 256, 8), c(F32, A, A, 1, 2048, 513, 8), c(F32, A, A, 1, 2048, 256, 0), c(Q8, A, A, 1, 2048, 256, 8)}, "", ""},
         {Op::route_step, 1, {c(BF16, A, A, 1, 2048, 256, 8), c(BF16, A, A, 1, 1024, 512, 10)}, {c(BF16, A, A, 2, 2048, 256, 8), c(BF16, A, A, 1, 2048, 513, 8), c(BF16, A, A, 1, 2048, 256, 257)}, "", ""},
         {Op::route_step, 2, {c(F32, A, A, 1, 3072, 512, 10, 0, CB), c(F32, A, A, 1, 1024, 257, 8, 0, CB)}, {c(F32, A, A, 2, 3072, 512, 10, 0, CB), c(F32, A, A, 1, 3072, 513, 10, 0, CB), c(BF16, A, A, 1, 3072, 512, 10, 0, CB)}, "", ""},
+        {Op::route_step, 3, {c(F32, A, A, 1, 2048, 256, 8, SM), c(F32, A, A, 1, 1024, 512, 32, SM)}, {c(F32, A, A, 2, 2048, 256, 8, SM), c(F32, A, A, 1, 2048, 257, 8, SM), c(F32, A, A, 1, 2048, 576, 8, SM), c(F32, A, A, 1, 2048, 256, 33, SM)}, "", ""},
+        {Op::route_step, 4, {c(BF16, A, A, 1, 2048, 256, 8, SM), c(BF16, A, A, 1, 1024, 64, 1, SM)}, {c(BF16, A, A, 2, 2048, 256, 8, SM), c(BF16, A, A, 1, 2048, 257, 8, SM), c(BF16, A, A, 1, 2048, 256, 33, SM)}, "", ""},
         {Op::expert_slots, 0, {c(Q8, A, A, 1, 2560, 320, 10, I8 | SC), c(Q8, A, A, 3, 2560, 320, 10, I8 | SC), c(Q4K, A, A, 1, 2048, 512, 8, SC)}, {c(Q8, A, A, 1, 2560, 320, 10, I8)}, "", ""},
         {Op::norm_rows, 0, {c(A, A, A, 1, 2048, 1, 1, FI), c(A, A, A, 1, 8192, 1, 1, FI | I8)}, {c(A, A, A, 1, 2048, 1), c(A, A, A, 1, 8224, 1, 1, FI)}, "", ""},
         {Op::clip_rows, 0, {c(A, A, A, 1, 128, 24, 1, FI), c(A, A, A, 1, 32, 8, 1, FI)}, {c(A, A, A, 1, 256, 24, 1, FI), c(A, A, A, 1, 128, 24)}, "", ""},

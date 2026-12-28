@@ -208,6 +208,8 @@ enum : uint32_t { kBF16 = 1u << 20 };
 enum : uint32_t { kPastUnits = 1u << 21 };
 // A marked router whose scores and picks moe_router gives by itself (MatrixReader::router).
 enum : uint32_t { kOwnRouter = 1u << 22 };
+// A router whose rule is softmax (RouteRule::Score::softmax).
+enum : uint32_t { kSoftmax = 1u << 23 };
 constexpr double kLookCover = 0.75;
 // A type a row does not read, and the type of a call's weights that differ among themselves.
 constexpr int kAnyType = -1, kMixedTypes = -2;

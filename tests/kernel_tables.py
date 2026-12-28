@@ -14,6 +14,7 @@ PLAN = "src/backends/kernel_plan.hpp"
 VULKAN = "src/backends/vulkan/vulkan_backend.cpp"
 DEVICE_DIR = "src/backends/gpu/kernels/"
 WAVE64 = DEVICE_DIR + "wave64.gpu"
+ROUTE = DEVICE_DIR + "route.gpu"
 OPS = "tests/data/kernel_ops.txt"
 KERNEL = re.compile(r"__global__\s+void\b(?:[^;{}()]|\((?:[^()]|\([^()]*\))*\))*?\b(llmx_\w+)\s*\(")
 # A row of kKernelRows: id, name, home module and flags.
@@ -254,10 +255,10 @@ def read_ops(texts):
 
 
 def with_fragments(path, read):
-    """Kernel source `path` as the compiler reads it, the fragments of its own name it includes (int16.gpu's int16_*.h), and f32.gpu's in wave64.gpu, in place; read(path) gives a file's text."""
+    """Kernel source `path` as the compiler reads it, the fragments of its own name it includes (int16.gpu's int16_*.h), and f32.gpu's in wave64.gpu and route.gpu, in place; read(path) gives a file's text."""
     name = os.path.basename(path)
     where = path[: len(path) - len(name)]
-    pattern = r'^#include "backends/gpu/kernels/(%s_\w+\.h)"$' % ("f32" if path == WAVE64 else re.escape(name.split(".")[0]))
+    pattern = r'^#include "backends/gpu/kernels/(%s_\w+\.h)"$' % ("f32" if name in (os.path.basename(WAVE64), os.path.basename(ROUTE)) else re.escape(name.split(".")[0]))
     return re.sub(pattern, lambda m: read(where + m.group(1)), read(path), flags=re.M)
 
 

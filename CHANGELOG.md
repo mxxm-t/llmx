@@ -248,6 +248,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - In `serve` a prompt whose pass fails on a GPU no longer ends the other requests with it ([server](docs/SERVER.md)).
 - Long prompts beside replies are read in larger pieces after one slow first piece ([server](docs/SERVER.md#the-service-rule)).
 - With `--expert-cache` on a GPU, replies after a long held prompt could change, as some experts' outputs were lost ([MoE offload](docs/MOE-OFFLOAD.md)).
+- On ROCm, Qwen3.6-35B-A3B UD-IQ2_XXS replies 1.0 to 1.6% faster on one MI50 at f16 and int8 ([tuning](docs/DEVICE-TUNING.md)).
 
 ### Fixed
 - Vulkan: a tensor group whose submission fails while the host is out of memory reports it, not ending the process ([Vulkan](docs/VULKAN.md)).

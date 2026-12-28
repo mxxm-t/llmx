@@ -95,7 +95,9 @@ A layer's pieces are free functions of the namespace, for SenseNova-Loop's modul
   - `embed`, `ffn` and `head` are the shared pieces of
     [blocks](model-arch-blocks.md), the feed-forward block after the
     `post_attention_norm` norm: `swiglu` on qwen35, and on qwen35moe
-    `moe_step` with the shared expert and its gate, one backend op whose
+    `moe_step` with the shared expert and its gate, one backend op that norms
+    its own input (`MoeStep::input`) unless a group's sum wrote it or a
+    forecast of experts reads it before the step, and whose
     base runs the routed experts, then the shared expert's gate as a
     one-column `matmul` and its SwiGLU scaled by that row gate, each adding
     into the residual. `mixer` norms the residual with

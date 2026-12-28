@@ -371,6 +371,7 @@ struct FakeApi {
     static inline bool unread = false;   // allocations and fills leave the memory as it is, for calls whose values no check reads
     static inline const unsigned char* int16_dot_module = nullptr;
     static constexpr const unsigned char* wave64_module = nullptr;
+    static constexpr const unsigned char* route_module = nullptr;
     // A set with the tile's code object alone, so a test can refuse it, and the set's own while a test names one.
     struct KernelSet : NoKernelSet {
         static constexpr const unsigned char* tile_module = tile_image;

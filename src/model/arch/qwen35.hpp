@@ -419,14 +419,17 @@ public:
         const Weight* w = s.w;
         const size_t E = (size_t)cfg_.n_embd;
         const backend::Slice h = s.slot(1), g = s.slot(7), u = s.slot(8), act = s.slot(9);
-        blocks::enter(s, w[post_attention_norm], h, E, cfg_.rms_eps);
+        // The routed step norms its own input, which a device may run in the router's launch, but where a forecast of this or a later layer's experts reads `h` before it.
+        const bool own = cfg_.n_expert && !s.normed && !s.experts && !s.head;
+        const backend::MoeInput in{s.x, w[post_attention_norm].slice(), cfg_.rms_eps};
+        if (!own) blocks::enter(s, w[post_attention_norm], h, E, cfg_.rms_eps);
         if (!cfg_.n_expert) {
             blocks::swiglu(s, w[ffn_gate], w[ffn_up], w[ffn_down], h, g, u, act);
             return;
         }
         const blocks::SharedExpert shared{w[ffn_gate_shexp], w[ffn_up_shexp], w[ffn_down_shexp], &w[ffn_gate_inp_shexp]};
         blocks::moe_step(s, w[ffn_gate_inp], w[ffn_gate_exps], w[ffn_up_exps], w[ffn_down_exps], (size_t)cfg_.n_expert_used, backend::RouteRule::softmax(cfg_.expert_norm),
-                         h, g, u, act, s.slot(10), s.slot(11), s.slot(12), &shared, s.slot(13));
+                         h, g, u, act, s.slot(10), s.slot(11), s.slot(12), &shared, s.slot(13), nullptr, {}, {}, own ? &in : nullptr);
     }
 
     void head(const HeadStep& s) const override { blocks::head(s, s.w[output_norm], s.w[output], cfg_.rms_eps, s.slot(1)); }

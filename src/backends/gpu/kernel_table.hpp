@@ -284,9 +284,11 @@ constexpr gpu_plan::Row kGluRows[] = {
 };
 // One token row's router of up to kRouteStepExperts experts and 256 picks in one launch, its norm included, by the router's type (moe_router).
 constexpr gpu_plan::Row kRouteStepRows[] = {
-    {gpu_plan::Pick::route_fused, {kF32T, kAnyT, kAnyT}, {kRouteStepF32 + 1}, 0, 0, 0, {1, 1}, {}, {1, kRouteStepExperts}, {1, 256}},
-    {gpu_plan::Pick::route_fused, {(int)quant::GGML_TYPE_BF16, kAnyT, kAnyT}, {kRouteStepBF16 + 1}, 0, 0, 0, {1, 1}, {}, {1, kRouteStepExperts}, {1, 256}},
-    {gpu_plan::Pick::route_fused, {kF32T, kAnyT, kAnyT}, {kRouteStepBF16 + 1, kPackBF16Exact + 1}, 0, 0, 0, {1, 1}, {}, {1, kRouteStepExperts}, {1, 256}, {}, {}, gpu_plan::Tier::bits, nullptr, kCopyBF16, gpu_plan::Budget::twin, 1},
+    {gpu_plan::Pick::route_fused, {kF32T, kAnyT, kAnyT}, {kRouteStepF32 + 1}, 0, gpu_plan::kSoftmax, 0, {1, 1}, {}, {1, kRouteStepExperts}, {1, 256}},
+    {gpu_plan::Pick::route_fused, {(int)quant::GGML_TYPE_BF16, kAnyT, kAnyT}, {kRouteStepBF16 + 1}, 0, gpu_plan::kSoftmax, 0, {1, 1}, {}, {1, kRouteStepExperts}, {1, 256}},
+    {gpu_plan::Pick::route_fused, {kF32T, kAnyT, kAnyT}, {kRouteStepBF16 + 1, kPackBF16Exact + 1}, 0, gpu_plan::kSoftmax, 0, {1, 1}, {}, {1, kRouteStepExperts}, {1, 256}, {}, {}, gpu_plan::Tier::bits, nullptr, kCopyBF16, gpu_plan::Budget::twin, 1},
+    {gpu_plan::Pick::route_fused, {kF32T, kAnyT, kAnyT}, {kRouteStepSoftmaxF32 + 1}, 0, gpu_plan::kSoftmax, gpu_plan::kSoftmax, {1, 1}, {}, {64, kStepExperts}, {1, 32}, {}, {}, gpu_plan::Tier::bits, gpu_plan::expert_groups},
+    {gpu_plan::Pick::route_fused, {(int)quant::GGML_TYPE_BF16, kAnyT, kAnyT}, {kRouteStepSoftmaxBF16 + 1}, 0, gpu_plan::kSoftmax, gpu_plan::kSoftmax, {1, 1}, {}, {64, kStepExperts}, {1, 32}, {}, {}, gpu_plan::Tier::bits, gpu_plan::expert_groups},
 };
 // An expert cache's step that expects its picks in slots (lookup_step) looks them up in one launch and gives a step with a pick outside them back to the cache's step.
 constexpr gpu_plan::Row kSlotRows[] = {

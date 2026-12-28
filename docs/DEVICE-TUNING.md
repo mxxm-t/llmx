@@ -6961,3 +6961,51 @@ On an R9700 (gfx1201, ROCm under Windows), the same bench at main's own two addr
 - On gfx906 `q`'s loop has main's waits, four loads and a wait for each before the next four (READ in the listing).
 - In a whole model `s` is level: Qwen3.6-35B-A3B Q4_K_M after a prompt of 17858 tokens replies 0.30% faster on one MI50 and 0.21% on two at tensor width 2, inside the runs' spread (MEASURED, 6 rounds, main's greedy ids).
 - Forms that failed: eight loads waited for together, and loads through an integer address, which are flat and drain at every wait.
+
+## One decoded row's softmax router in one launch on one MI50 (2026-12-28, issue 1271, PR 3412)
+
+Where the fused MoE step does not take a step, main routes one decoded row in three launches: the norm, the router's product and the pick (`llmx_moe_route_keys`).
+`llmx_route_step_softmax_f32` does all three in one.
+
+MEASURED, reply tok/s of Qwen3.6-35B-A3B UD-IQ2_XXS, ROCm, one MI50, one user, greedy, 1024 new tokens in every run.
+Medians of 28 rounds a row with the arms in turn over all six orders; every run counts, and all texts are equal.
+The base is 312c56d3e and the change e20695a14; the control is the change with one line of the host changed, so that it loads the new module and looks up none of its kernels, and launches what the base does.
+
+| `--dtype` | Prompt | base | control | change | change against base | change against control | control against base | rounds ahead of base | prompt tok/s, base / change |
+|---|---|---|---|---|---|---|---|---|---|
+| f16 | 31 tokens | 105.58 | 105.59 | 106.69 | +1.1% | +1.1% | +0.01% | 28 of 28 | 296.1 / 296.4 |
+| f16 | 14144 tokens | 100.43 | 100.38 | 101.49 | +1.0% | +1.2% | +0.00% | 24 of 28 | 1606.7 / 1606.8 |
+| int8 | 31 tokens | 114.58 | 114.46 | 116.27 | +1.6% | +1.6% | -0.09% | 28 of 28 | 335.5 / 335.8 |
+| int8 | 14144 tokens | 108.56 | 108.57 | 110.31 | +1.6% | +1.6% | -0.04% | 26 of 28 | 2015.0 / 2015.5 |
+
+- The change is ahead of the base in 52 of 56 rounds at f16 and 54 at int8, and of the control in 52 and 55. The rule, frozen before the runs, wanted both medians above 0 in both cells, the prompt not more than 0.5% slower and at least 36 rounds ahead.
+- The control is level with the base by the rule set before the runs, within 0.3% in every cell and ahead or behind in fewer than 36 of 56 rounds, so the added module costs a file that does not take the launch nothing that shows.
+
+MEASURED, the same with Q4_K_M experts, which take the fused step and not this launch, 28 rounds a row, base against change:
+
+| `--dtype` | Prompt | base | change | change against base | rounds ahead / behind | prompt tok/s, base / change |
+|---|---|---|---|---|---|---|
+| f16 | 31 tokens | 142.10 | 142.06 | -0.03% | 12 / 16 | 438.3 / 438.2 |
+| f16 | 14144 tokens | 133.22 | 133.28 | +0.01% | 14 / 14 | 1724.3 / 1725.0 |
+| int8 | 31 tokens | 150.16 | 150.16 | +0.08% | 15 / 13 | 514.7 / 515.4 |
+| int8 | 14144 tokens | 140.29 | 140.38 | +0.09% | 18 / 9 | 2122.2 / 2122.4 |
+
+MEASURED before, with the two builds inside the F32 module, the same model, card and runs.
+The base is fd8b458c5, and the control is the base with the change's kernel modules grafted in (`tools/rocm_module_layout.py`), so it has the change's code layout and main's three launches.
+
+| `--dtype` | Prompt | base | control | change | change against base | change against control | rounds ahead of base | prompt tok/s, base / change |
+|---|---|---|---|---|---|---|---|---|
+| f16 | 31 tokens | 105.66 | 106.04 | 107.10 | +1.4% | +1.0% | 25 of 28 | 295.6 / 295.7 |
+| f16 | 14144 tokens | 100.47 | 101.34 | 101.93 | +1.5% | +0.6% | 28 of 28 | 1604.7 / 1604.5 |
+| int8 | 31 tokens | 114.87 | 113.34 | 116.04 | +1.0% | +2.4% | 27 of 28 | 336.7 / 337.3 |
+| int8 | 14144 tokens | 108.87 | 107.68 | 110.13 | +1.2% | +2.3% | 28 of 28 | 2090.2 / 2090.9 |
+
+- The rule was frozen before the runs, for each dtype by itself: both medians above 0 in both cells, the prompt not more than 0.5% slower, and the change ahead of the base in at least 36 of 56 rounds. At f16 it is ahead in 53, and ahead of the control in 55; at int8 in 55 and 56.
+- The control is 0.4% and 0.9% faster than the base at f16 and 1.3% and 1.1% slower at int8, most likely by the place of the kernels alone, the only difference found. So the launch gives 0.6 to 1.0% at f16 and 2.3 to 2.4% at int8.
+- MEASURED, the place by itself (int8, 31 prompt tokens, one MI50, 28 rounds in turn, reply tok/s): the base 114.69, the base with its F32 module moved up by 1 page 113.67 (median difference -0.88%, behind in 27 rounds), by 16 pages 115.69 (+0.87%, ahead in 27), and the control 113.11 (-1.33%, behind in 28).
+- READ from the programs of these runs (`tools/rocm_module_layout.py`, gfx906): the change's two kernels stood in the middle of the F32 module and moved the 31 kernels behind them by 60 KB, `llmx_delta_step_row` among them, and the 343 before them by one page of 4 KB, since the module's own tables in front of the code grew by 4.5 KB. No kernel moved within its page, none has other instructions, though 80 of them have other distances to the module's constants, and the other modules did not move.
+- The two kernels are now a module of their own (`kernels/route.gpu`), loaded after the others. At the F32 module's end they would still have moved every kernel by a page (calculated), since the tables of two more kernels are 4.5 KB. READ from the programs, 312c56d3e against the change: on nine targets every kernel the base has keeps its code, its descriptor and its offset in the module. The table under "MEASURED before" is from before that change.
+- The card's clocks were read between the runs and not during them, so throttling is not ruled out by a reading; the arms took turns, and no run was left out.
+- A first form, whose launch did not hold the norm, was slower than main (int8, 116.3 -> 115.2 tok/s, on an older base): it saved one launch of two, and its code prefetch and its search for the last block out cost about as much as that launch.
+
+MEASURED, a microbenchmark of the product's code objects, one MI50, 2048 inputs, 256 experts, F32, 8 picks, 15 rounds of 64 calls, us a call: the three launches 15.36, the norm and then the first form 15.87, all in one launch 13.39, and 12.94 with the row's 32 values a lane in one batch, which is the form here.

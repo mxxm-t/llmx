@@ -224,12 +224,12 @@ inline void forecast_later(const Step& s, backend::Slice h) {
     loan->taken();
 }
 
-// Routed experts over the normed rows `h` as one backend op (Backend::moe_step), picked by `rule`, through the GLU `glu`, then `shared` gated into `row_gate`, joining the residual or a member's partial rows.
+// Routed experts over the normed rows `h` as one backend op (Backend::moe_step), picked by `rule`, through `glu`, then `shared` gated into `row_gate`, joining the residual or a member's partial rows; `input` is MoeStep::input.
 // `g`, `u` and `act` hold k routed rows a token and the shared expert's after rows * k of them; `zero`, a row of zeros, clears the residual first, and a member's partial rows are cleared from the step's own.
 inline void moe_step(const Step& s, const Weight& router, const Weight& gate, const Weight& up, const Weight& down, size_t k, const backend::RouteRule& rule,
                      backend::Slice h, backend::Slice g, backend::Slice u, backend::Slice act, backend::Slice scores, backend::Slice ids, backend::Slice weights,
                      const SharedExpert* shared = nullptr, backend::Slice row_gate = {}, const backend::Buffer* zero = nullptr, backend::Glu glu = {},
-                     const RouterTurn& turn = {}) {
+                     const RouterTurn& turn = {}, const backend::MoeInput* input = nullptr) {
     const size_t routed = s.rows * k * gate.nout;
     const auto past = [&](backend::Slice slot) { return backend::Slice{slot.buffer, slot.offset + routed}; };
     backend::MoeShared sh{};
@@ -237,7 +237,7 @@ inline void moe_step(const Step& s, const Weight& router, const Weight& gate, co
         sh = {projection(shared->gate, past(g)), projection(shared->up, past(u)), shared->down.operand(), past(act),
               shared->row_gate ? projection(*shared->row_gate, row_gate) : backend::Projection{}, shared->glu};
     backend::MoeStep m{projection(router, scores), k, rule, ids, weights, projection(gate, g), projection(up, u), down.operand(), act,
-                             shared ? &sh : nullptr, zero ? zero : s.width > 1 ? s.zero : nullptr, s.scratch, glu, nullptr, s.experts, s.held, turn.residual, s.pass};
+                             shared ? &sh : nullptr, zero ? zero : s.width > 1 ? s.zero : nullptr, s.scratch, glu, input, s.experts, s.held, turn.residual, s.pass};
     m.again = s.again, m.pause = s.pause;
     if (!s.again) forecast_experts(s, router, h, k, rule, turn), forecast_later(s, h);
     s.b.moe_step(m, h, s.width > 1 ? s.partial : s.x, router.nin, s.rows, s.runs, s.dtype);

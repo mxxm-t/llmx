@@ -3,7 +3,7 @@
 
 // Expert routing (backend.hpp route_experts), a row a block of kRouteThreads: the softmax over the row's experts, then k picks of the largest probability, ties to the lower id, in Vulkan's order (moe_route.glsl).
 // Each reduction is the 64-pair tree, lane t adding lane t + s at level s, so a row's picks and weights do not depend on the wave size (docs/src/backends-gpu.md).
-constexpr unsigned kRouteThreads = 64, kRouteExperts = 1024, kNoExpert = 0xffffffffu;
+constexpr unsigned kRouteThreads = 64, kRouteExperts = 1024;
 template <typename T, typename Op>
 __device__ inline T route_tree(T v, T* red, Op op) {
     const unsigned t = threadIdx.x;

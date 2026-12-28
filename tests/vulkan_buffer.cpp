@@ -3337,7 +3337,7 @@ int float_control_checks(const char* output_dir = nullptr) {
     constexpr uint32_t supported = backend::kMxfp4Controls | backend::kF16InputControls;
     const backend::KernelId ids[] = {backend::K_MATMUL_ROW_MXFP4, backend::K_MATMUL_ROW_MXFP4_DOT,
         backend::K_MATMUL_ROW_MXFP4_FLOAT_X, backend::K_MATMUL_TILE_MXFP4,
-        backend::K_MATMUL_TILE_MXFP4_BF16, backend::K_MATMUL_REDUCE_MXFP4, backend::K_MATMUL_TILE_Q8MX};
+        backend::K_MATMUL_TILE_MXFP4_BF16, backend::K_MATMUL_REDUCE_MXFP4, backend::K_MATMUL_TILE_MXFP4_DOT};
     int failures = 0;
     for (const auto id : ids) {
         std::vector<uint32_t> storage;

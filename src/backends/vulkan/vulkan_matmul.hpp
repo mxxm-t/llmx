@@ -144,31 +144,17 @@ inline void VulkanBackend::matmul_group_impl(const Projection* projections, size
     const bool sixteen = dtype == Dtype::f16 || dtype == Dtype::int8;
     if (dtype == Dtype::bf16 || kernel_choice == 1 || (kernel_choice < 0 && nbatch >= tile_from(projections, count, nin, dtype))) {
         const size_t gy = (nbatch + 63) / 64;
-        std::vector<Projection> copies;
-        std::vector<CSlice> packed;
-        copies.reserve(live.size());
-        auto original = [&](const Projection* pr) -> const CSlice* {
-            for (size_t i = 0; i < copies.size(); ++i) if (pr == &copies[i]) return &packed[i];
-            return nullptr;
-        };
-        size_t copy_at = 0;
-        if (sixteen && dev_->profile.prefer_integer_dot) {
-            for (const Projection*& pr : live) {
-                if (pr->weight.type != quant::GGML_TYPE_MXFP4) continue;
-                const size_t bytes = size_mul(pr->rows, size_mul(nin / 32, kMxCopyBlock));
-                if (bytes > kMxCopyBytes - copy_at) continue;
-                copy_mxfp4(pr->weight.data, pr->rows, nin, copy_at);
-                packed.push_back(pr->weight.data);
-                WeightView copied = pr->weight;
-                copied.data = CSlice(mx_copy_.get(), copy_at / sizeof(float));
-                copies.push_back(Projection{copied, pr->out, pr->rows});
-                pr = &copies.back();
-                copy_at += (bytes + 255) & ~size_t(255);
-            }
+        std::vector<const Projection*> past;   // the MXFP4 matrices past the integer tile's bound
+        size_t mx_bytes = 0;
+        for (const Projection* pr : live) {
+            if (pr->weight.type != quant::GGML_TYPE_MXFP4) continue;
+            const size_t bytes = size_mul(pr->rows, size_mul(nin / 32, kMxTileBlock));
+            if (bytes > kMxTileBytes - mx_bytes) past.push_back(pr);
+            else mx_bytes += (bytes + 255) & ~size_t(255);
         }
         auto integer = [&](const Projection* pr) {
             return matrix_tile(pr->weight.type, dtype) || (sixteen && integer_dot_tile(pr->weight.type) &&
-                   (pr->weight.type != quant::GGML_TYPE_MXFP4 || original(pr)));
+                   std::find(past.begin(), past.end(), pr) == past.end());
         };
         // On a device whose integer dot is native, quantized types take the integer-dot tile (shaders/matmul_tile_q.comp), which reads X's 16-bit twin, or under int8 its 8-bit twin, each made once for every projection that needs it.
         const size_t nblk = nin / 32;
@@ -300,19 +286,13 @@ inline void VulkanBackend::matmul_group_impl(const Projection* projections, size
             const uint32_t pc[16] = {u32(nin), u32(nbatch), group[0]->weight.type, accumulate && parts == 1 ? 1u : 0u, u32(kper),
                                      u32(group.size()), t.nout[0], t.start[0], t.nout[1], t.start[1], t.nout[2], t.start[2], halfx ? 1u : 0u, 0, u32(nbatch), xpad};
             const Projection &a = *t.p[0], &b = *t.p[1], &c = *t.p[2];
-            const int small = t.height == kTileRowsSmall ? 1 : 0;
             // Each output's floats, an unused slot repeating the first's.
             const std::array<size_t, 3> reach{nbatch * a.rows, nbatch * b.rows, nbatch * c.rows};
             if (parts > 1) {
                 const size_t bytes = parts_bytes();
                 if (!parts_ || parts_->size() < bytes) grow(parts_, bytes);
                 const VkDescriptorBufferInfo pb{parts_->handle(), 0, VK_WHOLE_SIZE};
-                if (mx)
-                    dispatch(t.kernel, {pb, pb, pb, bind(a.weight.data), bind(b.weight.data), bind(c.weight.data), xt, xt, xt,
-                                       bind(*original(t.p[0])), bind(*original(t.p[1])), bind(*original(t.p[2]))},
-                             pc, sizeof(pc), u32(t.gx), u32(cg * parts), small);
-                else
-                    dispatch_qtile(t, {pb, pb, pb}, xt, xh, pc, u32(cg * parts));
+                dispatch_qtile(t, {pb, pb, pb}, xt, xh, pc, u32(cg * parts));
                 const size_t n0 = nbatch * a.rows, n1 = group.size() > 1 ? nbatch * b.rows : 0,
                              n2 = group.size() > 2 ? nbatch * c.rows : 0;
                 const size_t start1 = groups(n0, 256), start2 = start1 + groups(n1, 256);
@@ -321,10 +301,6 @@ inline void VulkanBackend::matmul_group_impl(const Projection* projections, size
                                         u32(n1 ? start1 : start2 + groups(n2, 256)), u32(n2 ? start2 : start2 + groups(n2, 256) + 1)};
                 dispatch(mx ? K_MATMUL_REDUCE_MXFP4 : K_MATMUL_REDUCE, {bind(a.out), bind(b.out), bind(c.out), pb}, rc, sizeof(rc),
                          u32(start2 + groups(n2, 256)), 1, 0, {reach[0], reach[1], reach[2]});
-            } else if (mx) {
-                dispatch(t.kernel, {bind(a.out), bind(b.out), bind(c.out), bind(a.weight.data), bind(b.weight.data), bind(c.weight.data), xt, xt, xt,
-                                   bind(*original(t.p[0])), bind(*original(t.p[1])), bind(*original(t.p[2]))},
-                         pc, sizeof(pc), u32(t.gx), u32(cg), small, {reach[0], reach[1], reach[2]});
             } else {
                 dispatch_qtile(t, {bind(a.out), bind(b.out), bind(c.out)}, xt, xh, pc, u32(cg), reach);
             }
@@ -879,17 +855,6 @@ inline void VulkanBackend::dispatch_qtile(const QTile& tile, std::array<VkDescri
     else
         dispatch(tile.kernel, {output[0], output[1], output[2], bind(a.weight.data), bind(b.weight.data), bind(c.weight.data), activation, activation, grouping},
                  pc, sizeof(pc), u32(tile.gx), groups_y, variant, {reach[0], reach[1], reach[2]});
-}
-
-// One bounded stream-ordered scratch holds this call's exact float-scale copies.
-inline void VulkanBackend::copy_mxfp4(CSlice data, size_t rows, size_t nin, size_t at) {
-    const size_t blocks = size_mul(rows, nin / 32);
-    if (!mx_copy_) grow(mx_copy_, kMxCopyBytes);
-    const VkDescriptorBufferInfo output{mx_copy_->handle(), at, VK_WHOLE_SIZE};
-    const uint32_t pc[] = {u32(blocks)};
-    const size_t total = (blocks + 255) / 256;
-    const size_t gx = std::min(total, size_t(most_groups()));
-    dispatch(K_COPY_MXFP4, {bind(data), output}, pc, sizeof(pc), u32(gx), u32(groups(total, gx)));
 }
 
 // Whether all runs take one integer-dot tile call, independent of weight type.

@@ -7641,3 +7641,23 @@ Real-model 2x MI50 `tw2 int8` 3-round rotated timing (`Qwen3.8-27B Q8_0`, 256 gr
 |---|---|---|---|---|
 | `Qwen3.8-27B + DSpine-b16` | 77.13 (3319 ms) | 78.32 (3269 ms) | +1.54% (-50 ms) | 256/256 equal |
 | `Qwen3.8-27B + DFlash2` | 76.35 (3353 ms) | 77.02 (3324 ms) | +0.88% (-29 ms) | 256/256 equal |
+
+## MXFP4 blocks read by the integer tile itself on one MI50 (2026-12-27, issue 3357)
+
+Vulkan (RADV), f16, a microbenchmark of 24 shapes and column counts, 15 rounds, device time of the copy, the tile and its reduce; the sum is over Qwen3-0.6B's four products at 512 and 2782 columns.
+
+| How the tile gets its weights | Sum, ms | Shapes that lose against the copy |
+|---|---:|---|
+| a copy in each call | 10.656 | |
+| the file's blocks, codes widened to bytes and then to 16-bit pairs | 10.468 | one, 0.6% (3072 inputs, 1024 outputs, 2782 columns) |
+| the file's blocks, codes straight to 16-bit pairs | 10.404 | none |
+| a copy made once and kept, about 400 MB for this model | 10.318 | |
+
+- A whole prompt of 2782 tokens spends 11.21 ms in the copy and 267.21 in the tile, against 268.48 in the tile alone: decoding in the tile costs 1.3 ms of the 11.2 it saves.
+- The finished change against its base (2a073e3f17 -> 08f8685ef5, Qwen3-0.6B MXFP4 at f16, 12 rounds, prompt tok/s medians, 2026-12-30): 3079.7 -> 3237.0 at 141 tokens (+5.4%), 5329.2 -> 5456.0 at 2716 (+2.4%) and 2522.1 -> 2549.2 at 15474 (+1.1%), replies from 0.2% slower to 0.3% faster.
+- Eight codes decode at once: their magnitudes as nibbles of one word, then positive less negative in 16-bit lanes, so no step goes through bytes.
+- On five RADV targets at 32, 64 and 128 rows the registers and waves equal the copying tile's, with no spill, for 142 to 245 more instructions (compiled code, 2026-12-28).
+- Where a rare test stands decides the registers: the test for a block of zeros, first written in the dot loop over the staged words that loop had just read, kept those words in registers and took an MI50 from 64, 84 and 128 registers to 84, 128 and 228, one wave fewer at each height, though its branch almost never runs.
+  The thread that stages the block's scale now reads the block again in that branch, which gives the registers and waves back on every target.
+- An R9700 under Windows runs its f32 tile for these weights by default, so it neither gains nor loses.
+- The kept copy's bits differed in some shapes on two cards, a fault of the benchmark alone: it found its copies by the address of a buffer that an earlier shape had freed. Each of the 7 shapes that differed in a whole run on the second card was right when run alone; the two ways that read the file gave the copy's bits in every shape on both cards.

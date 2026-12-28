@@ -173,7 +173,6 @@ const Whole kWhole[] = {
     {"indexer_scores", 'x', "indexer_scores, whose workgroups stride over the positions"},
     {"indexer_scores_first", 'x', "indexer_scores, whose workgroups stride over the positions"},
     {"sparse_attention*", 'x', "sparse_attention, which folds its pairs into rows of workgroups"},
-    {"copy_mxfp4", 'x', "copy_mxfp4, which folds its blocks into rows of workgroups"},
     {"group_rms_norm", 'y', "group_rms_norm, whose slices stride over a group's chunks"},
 };
 

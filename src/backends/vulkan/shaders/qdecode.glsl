@@ -11,14 +11,10 @@ int fp4_value(uint code) {
     value = magnitude < 2 ? magnitude : value;
     return (code & 8u) != 0u ? -value : value;
 }
-// The magnitudes of fp4_value for the eight codes of each word, a nibble each: codes 4 to 7 add 0, 1, 2 and 5 to themselves.
-uvec4 fp4_magnitudes(uvec4 codes) {
-    uvec4 high = codes & 0x44444444u, low = codes & (high - (high >> 2u));
+// The magnitudes of fp4_value for a word's eight codes, a nibble each: codes 4 to 7 add 0, 1, 2 and 5 to themselves.
+uint fp4_magnitudes(uint codes) {
+    uint high = codes & 0x44444444u, low = codes & (high - (high >> 2u));
     return (codes & 0x77777777u) + low + (((low + 0x11111111u) & 0x44444444u) >> 1u);
-}
-// fp4_value of the codes in the low nibbles of each word's bytes, a signed byte each: 128 plus the positive or minus the negative magnitude, then the top bit turned, so no byte borrows.
-uvec4 fp4_bytes(uvec4 positive, uvec4 negative) {
-    return (((positive & 0x0f0f0f0fu) | 0x80808080u) - (negative & 0x0f0f0f0fu)) ^ 0x80808080u;
 }
 // Half the unsigned E4M3 scale, for the doubled E2M1 values. Byte 127 is zero.
 float nvfp4_scale(uint code) {

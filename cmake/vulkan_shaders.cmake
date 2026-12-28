@@ -367,11 +367,10 @@ set(LLMX_VK_MODULES
     matmul_tile_mxfp4_narrow_bf16=matmul_tile=LLMX_MXFP4+LLMX_PRESERVE_F32+LLMX_TILE_NARROW+LLMX_BF16
     matmul_tile_mxfp4_bf16=matmul_tile=LLMX_MXFP4+LLMX_PRESERVE_F32+LLMX_BF16
     matmul_reduce_mxfp4=matmul_reduce=LLMX_MXFP4+LLMX_PRESERVE_F32
-    copy_mxfp4
     matmul_row_mxfp4=matmul_row=LLMX_MXFP4+LLMX_PRESERVE_F32
     matmul_row_mxfp4_dot=matmul_row=LLMX_MXFP4+LLMX_DOT+LLMX_PRESERVE_F32
     matmul_row_mxfp4_float_x=matmul_row=LLMX_MXFP4+LLMX_FLOAT_X+LLMX_PRESERVE_F32
-    matmul_tile_q8mx=matmul_tile_q=LLMX_Q8+LLMX_Q8MX+LLMX_PRESERVE_F32
+    matmul_tile_mxfp4_dot=matmul_tile_q=LLMX_Q8+LLMX_MXFP4_DOT+LLMX_PRESERVE_F32
     kv_index_pool
     kv_index_scores_tile
     kv_index_select

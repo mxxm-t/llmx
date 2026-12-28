@@ -2374,7 +2374,6 @@ public:
     void dispatch_qtile(const QTile& tile, std::array<VkDescriptorBufferInfo, 3> output,
                         VkDescriptorBufferInfo activation, VkDescriptorBufferInfo grouping,
                         const uint32_t (&pc)[16], uint32_t groups_y, std::array<size_t, 3> reach = {});
-    void copy_mxfp4(CSlice data, size_t rows, size_t nin, size_t at);
     VkDescriptorBufferInfo padded_f32(CSlice data, uint32_t type, size_t rows, size_t nin);
     void refresh_padded(VulkanBuffer& b, size_t off, size_t bytes);
     bool tile_reads(size_t nin, size_t nbatch, RowRuns runs) const;
@@ -2717,7 +2716,6 @@ private:
     size_t kernel_calls_[kTimed] = {0};
     void stamp_before(VkCommandBuffer cmd);
     void stamp_after(VkCommandBuffer cmd, int kind);
-    std::shared_ptr<VulkanBuffer> mx_copy_; // copies of one call, reused in queue order
     std::shared_ptr<VulkanBuffer> parts_;     // a split integer-dot tile call's partial sums
     std::shared_ptr<VulkanBuffer> xhalf_;     // the cooperative-matrix tile's f16 copy of its input
     std::shared_ptr<VulkanBuffer> argmax_parts_;   // an argmax's partials, a slice of a row each; likewise
@@ -2741,7 +2739,7 @@ private:
     std::unique_ptr<ExpertRing> expert_ring_;
     static constexpr int kRingWaitMs = 2000;   // the longest a pull's hold waits for the reader, below the kernel driver's job timeout
     // The scratch buffers in one order, what passes of widths `w` grow each to, and the bytes the device takes for a buffer at the units probe_memory read.
-    static constexpr size_t kScratchBuffers = 17;
+    static constexpr size_t kScratchBuffers = 16;
     using ScratchSizes = std::array<size_t, kScratchBuffers>;
     ScratchSizes scratch_sizes(const PassWidths& w) const;
     std::shared_ptr<VulkanBuffer>* scratch_buffer(size_t i);

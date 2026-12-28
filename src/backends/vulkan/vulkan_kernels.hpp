@@ -323,12 +323,11 @@ namespace {
     X(K_MATMUL_TILE_MXFP4_BF16, "matmul_tile_mxfp4_bf16", kSpvMatmulTileMxfp4Bf16, sizeof(kSpvMatmulTileMxfp4Bf16), 6, nullptr, nullptr, 0, kPreserve32 | kSpecial64, 0) \
     X(K_MATMUL_TILE_MXFP4_BF16_TALL, "matmul_tile_mxfp4_bf16_tall", kSpvMatmulTileMxfp4Bf16, sizeof(kSpvMatmulTileMxfp4Bf16), 6, nullptr, nullptr, 0, kPreserve32 | kSpecial64, 0) \
     X(K_MATMUL_REDUCE_MXFP4, "matmul_reduce_mxfp4", kSpvMatmulReduceMxfp4, sizeof(kSpvMatmulReduceMxfp4), 2, kMatmulReduceCounts, nullptr, 0, kPreserve32 | kSpecial64, 0) \
-    X(K_COPY_MXFP4, "copy_mxfp4", kSpvCopyMxfp4, sizeof(kSpvCopyMxfp4), 2, nullptr) \
     X(K_MATMUL_ROW_MXFP4, "matmul_row_mxfp4", kSpvMatmulRowMxfp4, sizeof(kSpvMatmulRowMxfp4), 12, kMatmulRowCounts, nullptr, 0, kPreserve32 | kSpecial64, 0, true) \
     X(K_MATMUL_ROW_MXFP4_DOT, "matmul_row_mxfp4_dot", kSpvMatmulRowMxfp4Dot, sizeof(kSpvMatmulRowMxfp4Dot), 12, kMatmulRowCounts, nullptr, 0, kPreserve32 | kSpecial64, 0, true) \
     X(K_MATMUL_ROW_MXFP4_FLOAT_X, "matmul_row_mxfp4_float_x", kSpvMatmulRowMxfp4FloatX, sizeof(kSpvMatmulRowMxfp4FloatX), 12, kMatmulRowCounts, nullptr, 0, kPreserve32 | kSpecial64, 0, true) \
-    X(K_MATMUL_TILE_Q8MX, "matmul_tile_q8mx", kSpvMatmulTileQ8mx, sizeof(kSpvMatmulTileQ8mx), 6, kMatmulTileQ8mxCounts, nullptr, 0, kPreserve32 | kSpecial64, 0) \
-    X(K_MATMUL_TILE_Q8MX_TALL, "matmul_tile_q8mx_tall", kSpvMatmulTileQ8mx, sizeof(kSpvMatmulTileQ8mx), 6, kMatmulTileQ8mxCounts, nullptr, 0, kPreserve32 | kSpecial64, 0) \
+    X(K_MATMUL_TILE_MXFP4_DOT, "matmul_tile_mxfp4_dot", kSpvMatmulTileMxfp4Dot, sizeof(kSpvMatmulTileMxfp4Dot), 5, kMatmulTileQCounts, nullptr, 0, kPreserve32 | kSpecial64, 0) \
+    X(K_MATMUL_TILE_MXFP4_DOT_TALL, "matmul_tile_mxfp4_dot_tall", kSpvMatmulTileMxfp4Dot, sizeof(kSpvMatmulTileMxfp4Dot), 5, kMatmulTileQCounts, nullptr, 0, kPreserve32 | kSpecial64, 0) \
     X(K_ARGMAX_ROWS, "argmax_rows", kSpvArgmaxRows, sizeof(kSpvArgmaxRows), 4, nullptr) \
     X(K_EMBED_IDS, "embed_ids", kSpvEmbedIds, sizeof(kSpvEmbedIds), 4, nullptr) \
     X(K_DELTA_RULE_SHORT, "delta_rule_short", kSpvDeltaRuleShort, sizeof(kSpvDeltaRuleShort), 8, nullptr) \
@@ -558,7 +557,7 @@ const WeightKernels weight_formats[] = {
      K_MATMUL_TILE_IQ4_XS, K_MATMUL_TILE_IQ4_XS_TALL, K_COUNT, K_COUNT, K_COUNT, false, false, &DeviceProfile::lookup_integer_dot, &DeviceProfile::moe_tile_from_q4},
     {quant::GGML_TYPE_MXFP4, RowLayout::groups32, K_EMBED_MXFP4, K_EMBED_IDS_MXFP4, K_MATMUL_ROW_MXFP4, K_MATMUL_ROW_MXFP4_DOT, K_MATMUL_ROW_MXFP4_FLOAT_X,
      K_MATMUL_TILE_MXFP4, K_MATMUL_TILE_MXFP4_TALL, K_MATMUL_TILE_MXFP4_BF16, K_MATMUL_TILE_MXFP4_BF16_TALL,
-     K_MATMUL_TILE_Q8MX, K_MATMUL_TILE_Q8MX_TALL, K_COUNT, K_COUNT, K_COUNT, false, true, &DeviceProfile::lookup_integer_dot, &DeviceProfile::moe_tile_from},
+     K_MATMUL_TILE_MXFP4_DOT, K_MATMUL_TILE_MXFP4_DOT_TALL, K_COUNT, K_COUNT, K_COUNT, false, true, &DeviceProfile::lookup_integer_dot, &DeviceProfile::moe_tile_from},
     {quant::GGML_TYPE_NVFP4, RowLayout::values, K_EMBED, K_EMBED_IDS, K_MATMUL_ROW_NVFP4, K_MATMUL_ROW_NVFP4, K_MATMUL_ROW_NVFP4,
      K_MATMUL_TILE_NVFP4, K_MATMUL_TILE_NVFP4_TALL, K_MATMUL_TILE_NVFP4_BF16, K_MATMUL_TILE_NVFP4_BF16_TALL,
      K_COUNT, K_COUNT, K_COUNT, K_COUNT, K_COUNT, false, false, &DeviceProfile::prefer_integer_dot, &DeviceProfile::moe_tile_from},
@@ -664,7 +663,7 @@ inline bool kernel_builds(KernelId id, const DeviceCaps& caps) { return !matrix_
 inline bool is_tile_kernel(KernelId id) {
     if (low_bits_tile_type(id) != UINT32_MAX) return true;
     if (is_nvfp4_tile(id) || is_fp8_tile(id)) return true;
-    if (id == K_MATMUL_TILE_Q8MX || id == K_MATMUL_TILE_Q8MX_TALL) return true;
+    if (id == K_MATMUL_TILE_MXFP4_DOT || id == K_MATMUL_TILE_MXFP4_DOT_TALL) return true;
     if (id == K_MATMUL_TILE_MXFP4 || id == K_MATMUL_TILE_MXFP4_TALL || id == K_MATMUL_TILE_MXFP4_NARROW || id == K_MATMUL_TILE_MXFP4_NARROW_BF16 ||
         id == K_MATMUL_TILE_MXFP4_BF16 || id == K_MATMUL_TILE_MXFP4_BF16_TALL) return true;
     switch (id) {
@@ -935,7 +934,6 @@ const uint32_t kExpertPullCounts[4] = {1, 3, 3, 1};
 // The integer-dot tile's outputs and weights, three of each, and the reduce's outputs.
 const uint32_t kMatmulTileQCounts[5] = {3, 3, 1, 1, 1};
 const uint32_t kMatmulTileIq3Counts[6] = {3, 3, 1, 1, 1, 1};
-const uint32_t kMatmulTileQ8mxCounts[6] = {3, 3, 1, 1, 1, 3};
 const uint32_t kMatmulReduceCounts[2] = {3, 1};
 // The float tiles' reduce also reads the weights as 16-bit values and as floats, and the inputs, to sum again an output whose parts left f32.
 const uint32_t kMatmulReduceFloatCounts[5] = {3, 1, 1, 1, 1};

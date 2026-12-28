@@ -81,6 +81,7 @@ The records, each change's block as it landed or was measured and each landing s
 | One owner for the mixers Qwen 3.5 and Qwen4 share (issue 3401) | Done, no change of behaviour: `arch/qwen_mixers.hpp` ([page](src/model-arch-qwen_mixers.md)) holds the keys, tensors, tensor-group split and Hugging Face names both modules repeated; `arch-qwen35`, `arch-qwen4exp` and `tensor-split` reach them |
 | One owner for curl's status and body reads, the direct I/O unit and the end of a copy to host memory | Done: `read_curl` ([hub](src/hub.md)), `direct_granule` ([reader](src/format-file_reader.md)) and `Model::hand_out` ([histories](src/model-history.md)) replace two copies each; a range of blocks copied through a `Defer` now carries its images as the page says, which nothing read yet; `hub-transport`, `format-output` and `image-prompt` hold them |
 | One owner for the operand and overlap checks of both sparse attentions (issue 3414) | Done, no change of results: `op_checks.hpp` ([page](src/backends-op_checks.md)) checks the sizes, views, allocations and overlaps the CPU, the GPU core and Vulkan each repeated, and each backend keeps the limits of its own kernels. The answers that differed are one: bad sizes are refused without views too, a view of no rows is refused on Vulkan, and an offset whose bytes wrap is refused on ROCm and CUDA, and in the sink form on Vulkan too. `backend-errors` and `gpu-core` hold them, and `backend-rocm` and `backend-vulkan` on a card: each refuses 125 bad calls and passes on one MI50, as does `sparse-attention`, and the test commit fails on the CPU, the GPU core and Vulkan. The compiled kernels of ROCm, CUDA and Vulkan are byte equal to the base's |
+| Vulkan's integer tile reads MXFP4 weights from the file's bytes (issue 3357) | In review: no weight copy in a pass and 256 MiB less scratch a card on integer-tile devices; Qwen3-0.6B MXFP4 at f16 on one MI50 reads a prompt of 2716 tokens at 5456.0 tok/s, before 5329.2, with equal texts; the red and green checks on a card are open (block below) |
 | One owner for checks and steps the backends repeated (issue 3401) | Done, no change of results: the tail convolution's and sparse attention's checks stand in `op_checks.hpp`, the gate mix's and the convolution list's steps in `Backend`, the plan record's rows in `kernel_plan.hpp` and the submit of one timeline value in `vulkan_queue.hpp`. One refusal went: Vulkan no longer refuses a sparse attention of no rows whose tail or gate form has no buffer, as no other backend did |
 | One owner for what the vision towers read and check alike | Done; the one change is that the Pixtral tower refuses an `image_std` of zero as the others do: `arch/vision_tower.hpp` ([page](src/model-arch-vision_tower.md)) holds what four modules repeated; `arch-qwen3vl-vision` and the suite's `vision` hold the refusals and the rows |
 | CTest `gpu-core` at its 60 s limit on busy machines (issue 3559) | Done, tests only: no hang in 305 runs; the fake device cleared 64 MiB of pinned blocks for every device a check makes, and now gives such pages back untouched ([tests](TESTS.md)), with every size and check as before: on a loaded host processor time fell from 17.8 to 3.4 s, peak memory from 1413 to 266 MiB and the runs over 60 s from 16 to 0 of 45 (medians, old and new beside each other) |
@@ -395,7 +396,7 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - The `serve` runs are of an earlier head of this branch, whose tiles found a block of zeros another way, against PR 3034's code.
 - **An ordinary file lost about 1% of its prompt to the weight copy** (Qwen3-0.6B, fe80121a86 -> this change's first form, cold shader cache, 12 rounds): 3336 -> 3301 tok/s at f16 and 3384 -> 3341 at int8, replies level. Its f16 and int8 prompts run the integer tile on a copy of the weights that every pass makes again; the test for a block of zeros read the block's 16 bytes once more in each wave, and `copy_mxfp4` went from 18.76 to 23.75 ms of a 510 ms prompt with every other kernel level.
 - The copy now gives a block to one thread, which reads its 17 bytes as five words, tests and widens a word's eight codes at once and writes all nine words.
-- Its arithmetic works on the eight codes of a word at once, a nibble each (`fp4_magnitudes` and `fp4_bytes` in `qdecode.glsl`, beside `fp4_value`), since a first form that widened four codes at a time took 72 vector registers in place of 48 and 12 waves in place of 16 on gfx1201 at wave32.
+- Its arithmetic works on the eight codes of a word at once, a nibble each (`fp4_magnitudes` in `qdecode.glsl`, beside `fp4_value`, which the integer tile now uses on the file's own blocks, issue 3357), since a first form that widened four codes at a time took 72 vector registers in place of 48 and 12 waves in place of 16 on gfx1201 at wave32.
 - **The copy alone** (one MI50, Vulkan, the 196 matrices of Qwen3-0.6B, a barrier after each, 40 rounds in turned order, twice): 2.37 ms for PR 3034's copy, 3.16 for this change's first form, 1.89 for five words with four codes at a time and 1.90 for this one. A loop over the four words that the compiler does not unroll takes 4.46.
   Every block equals a CPU copy's, except that PR 3034's copy keeps the scale of a block of zeros by design, so it differs in the 9514 such blocks the check plants and in no other.
 - On an R9700 under Windows (AMD's driver 26.12.1, the quieter of two cards) the same four take 1.47, 1.60, 1.15 and 1.11 ms, and the driver gives them 17, 18, 43 and 23 vector registers; it does not say which wave size it picked.
@@ -488,6 +489,40 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Measured:** on one MI50 at f16 Qwen3-8B Q8_0 reads 16 new tokens after 16000 at 68.0 -> 83.5 tok/s and 40 after 2000 at 321.1 -> 338.7, and 256 tokens with no history at 879.0 -> 877.8; its reply after 16080 is 33.56 -> 33.60 and that of Qwen3.6-35B-A3B Q4_K_M after 2005 is 114.2 -> 113.4, with equal ids.
 - **Left:** a control run that tells code placement from spread in the mixture model's reply; on an R9700 `tiles` at this head and the short turns under `--numerics relaxed`.
 - **Gotchas:** the limits count units as the runtime reports them, 32 on an R9700; a change of the block shape is timed at the 2048 rows of a full pass too; of gfx9 only the MI50 is measured, so gfx90a and gfx942 take its limit with equal bits and a time nobody read.
+
+### Vulkan's integer tile reads MXFP4 weights from the file's bytes (2026-12-27, branch copypass2/mxfp4-tile-reads-file, issue 3357, PR 3454)
+
+- **Goal:** a dense MXFP4 prompt on an integer-tile device copies no weights in its passes.
+- **Done:** `matmul_tile_mxfp4_dot` turns each code word of the file straight into 16-bit pairs; `copy_mxfp4` and its 256 MiB of scratch are gone, since nothing else read them.
+- **Kept:** which matrices take the integer tile. The copy's 256 MiB stay as the bound `kMxTileBytes`, which holds no memory; lifting it changes the arithmetic of the matrices past it and needs its own HF check (issue 3452).
+- **Measured** (08f8685ef5 against its base 2a073e3f17, one MI50, RADV, Qwen3-0.6B MXFP4 at f16, 12 rounds in turned order, medians in tok/s, the change as the median of the rounds' ratios; equal texts in every cell):
+
+  | Prompt | Prompt, before | Prompt, after | Reply, before | Reply, after |
+  |---|---:|---:|---:|---:|
+  | 141 tokens | 3079.7 | 3237.0 (+5.4%) | 357.6 | 357.2 (-0.2%) |
+  | 2716 tokens | 5329.2 | 5456.0 (+2.4%) | 272.1 | 272.9 (+0.3%) |
+  | 2716 tokens, empty shader cache | 3468.3 | 3551.5 (+2.2%) | 235.3 | 235.6 (level) |
+  | 15474 tokens | 2522.1 | 2549.2 (+1.1%) | 156.6 | 156.9 (+0.2%) |
+
+  The prompt was faster in all 12 rounds of every cell, and the base run a second time in each round stayed within 0.4% of itself.
+  `--profile` shows `matmul_tile_mxfp4_dot` in the new program and `copy_mxfp4` with `matmul_tile_q8mx` in the old one, at 128 and at 2782 tokens.
+- **Measured on the prototype** (6e83f7957d of PR 3047 with the ways of reading as arms, one MI50, RADV, Qwen3-0.6B MXFP4 at f16, 12 rounds, prompt tok/s medians; equal texts in every cell, equal bits in 36 products of `mxfp4-vulkan` and 24 shapes of a microbenchmark):
+
+  | Prompt | Copy in each pass | File, by bytes | File, by pairs (kept) |
+  |---|---:|---:|---:|
+  | 2716 tokens | 5316.4 | 5434.4 | 5448.7 (+2.5%) |
+  | 2716 tokens, empty shader cache | 3464.6 | 3535.4 | 3538.5 (+2.1%) |
+  | 15474 tokens | 2518.5 | 2544.0 | 2545.5 (+1.1%) |
+
+  Replies are level or up to 0.4% faster. [DEVICE-TUNING](DEVICE-TUNING.md) has the kernel times.
+- **Blocks of zeros** (PR 3047's rule): the thread that stages a block's scale reads the block's codes again only where that scale lies outside the safe range, and gives the block scale 0 where they are all zero, as the copy did, so every row keeps its bits.
+  A first form tested the staged codes in the dot loop, which kept every word of a thread's rows in registers: 20, 44 and 100 more on an MI50 at 32, 64 and 128 rows, and one wave fewer at each.
+- **Tests:** on a device with the integer tile the base fails `mxfp4-vulkan`, whose codes at every place of a block miss the new tile, and `vulkan-lifetime`, which finds 256 MiB more scratch.
+  No hosted runner has such a device, so a card run is the proof; `vulkan-buffer`, on the fake API, never reaches either check.
+- **Card run** (2026-12-30, 08f8685ef5, whose source and test changes are the ones here, one MI50, RADV): `mxfp4-vulkan` (1317 cases), `vulkan-lifetime`, `backend-vulkan` and `vulkan-dispatch` pass; the base fails the first two, and a build with a planted fault fails `mxfp4-vulkan` at its blocks of zeros.
+- **Left:** the Vulkan suite and the hosted run, both the landing's.
+- **Gotchas:** the prototype was measured before the rule for blocks of zeros stood in the tile; its table is kept for the two ways of reading it compares.
+  Routed experts never took the copy or this tile, so a model whose MXFP4 weights are all experts sees no change.
 
 ### An expert cache's fault names its cause (2026-12-26, branch fix/ring-fault-cause on main f4275474b, issue 2880)
 

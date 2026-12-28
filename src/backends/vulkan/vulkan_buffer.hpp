@@ -18,9 +18,10 @@
 namespace backend {
 namespace {
 
-const size_t kMxCopyBytes = size_t(256) << 20;
 const size_t kFloatPartBytes = size_t(256) << 20;
-const size_t kMxCopyBlock = 36; // one F32 scale and 32 signed codes
+// The MXFP4 matrices of one call that take the integer tile, at 36 bytes a block of 32 values; those past it take the f32 tile (docs/src/backends-vulkan.md).
+const size_t kMxTileBytes = size_t(256) << 20;
+const size_t kMxTileBlock = 36;
 const size_t kF32Pad = 32;   // floats after each row of a padded F32 matrix (padded_f32)
 // The matrix shapes that get a copy with kF32Pad floats after each row, one rule for padded_f32, which makes the copy, and resident_bytes, which counts it.
 // F32 rows a multiple of 256 floats wide would otherwise all read the same memory channel (docs/VULKAN.md).

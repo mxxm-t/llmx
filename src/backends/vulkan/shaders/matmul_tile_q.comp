@@ -38,7 +38,7 @@ int dot_word(uvec2 w, uvec2 x, int acc) { return dot_pairs(w, x, acc); }
 #ifdef LLMX_IQ1
 #include "iq1_layout.glsl"
 #endif
-#ifdef LLMX_Q8MX
+#ifdef LLMX_MXFP4_DOT
 #extension GL_ARB_gpu_shader_fp64 : require
 #endif
 #include "float_controls.glsl"
@@ -55,7 +55,7 @@ layout(push_constant) uniform P {
     uint nout0; uint start0; uint nout1; uint start1; uint nout2; uint start2;
     uint per; uint order0; uint xcols; uint xpad;
 } p;
-#ifdef LLMX_Q8MX
+#ifdef LLMX_MXFP4_DOT
 layout(set = 0, binding = 0) buffer Y { uint ybits[]; } ys[3];
 #else
 layout(set = 0, binding = 0) buffer Y { float y[]; } ys[3];
@@ -68,10 +68,8 @@ layout(set = 0, binding = 3) readonly buffer XS { vec2 xs[]; };
 // A routed call is never split.
 layout(set = 0, binding = 4) readonly buffer T { uint tab[]; };
 uint pi = 0u;   // this workgroup's projection, uniform across it
-#ifdef LLMX_Q8MX
-// MXFP4 uses exact float-scale copies and retains packed weights for range repair.
-layout(set = 0, binding = 5) readonly buffer WM { uint w[]; } wm[3];
-#define QBYTE(i) ((wm[pi].w[(i) >> 2u] >> (8u * ((i) & 3u))) & 255u)
+#ifdef LLMX_MXFP4_DOT
+#define QBYTE(i) ((ws[pi].w32[(i) >> 2u] >> (8u * ((i) & 3u))) & 255u)
 #endif
 #if defined(LLMX_LOOKUP) || defined(LLMX_Q50) || defined(LLMX_K23)
 #define QBYTE(i) ((ws[pi].w32[(i) >> 2u] >> (8u * ((i) & 3u))) & 255u)
@@ -82,7 +80,7 @@ layout(set = 0, binding = 5) readonly buffer WM { uint w[]; } wm[3];
 #define TQ_WORD(i) ws[pi].w32[i]
 #endif
 #endif
-#if defined(LLMX_Q8MX) || defined(LLMX_LOOKUP) || defined(LLMX_Q50) || defined(LLMX_K23)
+#if defined(LLMX_MXFP4_DOT) || defined(LLMX_LOOKUP) || defined(LLMX_Q50) || defined(LLMX_K23)
 #include "qdecode.glsl"
 #endif
 #if defined(LLMX_LOW_BITS_DOT) && !defined(LLMX_Q1_0) && !defined(LLMX_I8)
@@ -150,7 +148,24 @@ float lookup_input(uint col, uint b, uint j) {
 #define K23_WORD(i) ws[pi].w32[i]
 #include "k23_dot.glsl"
 #endif
-#ifdef LLMX_Q8MX
+#ifdef LLMX_MXFP4_DOT
+// Four code bytes of a block, which follow its scale byte at bit `shift` of word `low`.
+uint mxfp4_codes(uint low, uint high, uint shift) { return ((low >> 8u) >> shift) | (high << (24u - shift)); }
+// Whether all 32 codes of the block at byte `at` are zeros of either sign.
+bool mxfp4_zero_block(uint at) {
+    uint codes = 0u;
+    for (uint m = 0u; m < 4u; ++m) codes |= mxfp4_codes(ws[pi].w32[(at >> 2u) + m], ws[pi].w32[(at >> 2u) + m + 1u], (at & 3u) * 8u);
+    return (codes & 0x77777777u) == 0u;
+}
+// The eight codes of a word as doubled signed values in 16-bit pairs: the low nibbles of its four bytes, then the high ones.
+void mxfp4_pairs(uint codes, out TWORD low, out TWORD high) {
+    uint magnitudes = fp4_magnitudes(codes), signs = (codes >> 3u) & 0x11111111u;
+    uint negative = magnitudes & ((signs << 4u) - signs), positive = magnitudes ^ negative;
+    low = uvec2(pack32(i16vec2(unpack16(positive & 0x000f000fu)) - i16vec2(unpack16(negative & 0x000f000fu))),
+                pack32((i16vec2(unpack16(positive & 0x0f000f00u)) - i16vec2(unpack16(negative & 0x0f000f00u))) >> int16_t(8)));
+    high = uvec2(pack32((i16vec2(unpack16(positive & 0x00f000f0u)) - i16vec2(unpack16(negative & 0x00f000f0u))) >> int16_t(4)),
+                 pack32(i16vec2(unpack16(positive) >> uint16_t(12)) - i16vec2(unpack16(negative) >> uint16_t(12))));
+}
 // Range repair uses exact decoded weights and the same reconstructed 16-bit inputs as the integer dot.
 double mxfp4_wide_q(uint row, uint col, uint begin, uint end) {
     double sum = 0.0;
@@ -308,7 +323,7 @@ void main() {
     }
     float acc[MROWS][4];
     for (uint i = 0u; i < MROWS; ++i) for (uint j = 0u; j < 4u; ++j) acc[i][j] = 0.0;
-#ifdef LLMX_Q8MX
+#ifdef LLMX_MXFP4_DOT
     uint wide = 0u;
 #endif
 #if defined(LLMX_LOOKUP) || defined(LLMX_K23)
@@ -440,22 +455,39 @@ void main() {
             }
             store_x(k0, kend, xin, xcol, xseg, xv, xf);
         }
-#elif defined(LLMX_Q8MX)
+#elif defined(LLMX_MXFP4_DOT)
         {
-            // An MXFP4 copy's blocks (copy_mxfp4.comp), nine aligned words: the float scale, then the 32 codes a byte each, so a thread loads its words and the scale word.
-            uint qv[STEP][WW + 1u];
+            // MXFP4, 17-byte blocks: a scale byte, then 16 bytes whose low nibbles are values 0 to 15 and high nibbles 16 to 31, so staged words w and w + 4 come of one code word.
+            // A thread loads its code words and the word before, which for a row's first thread holds the scale byte.
+            const uint SPT = WW >= 2u ? WW / 2u : 1u;   // code words a thread takes
+            uint qv[STEP][SPT + 1u], qs[STEP];
             bool okw[STEP];
             for (uint s = 0u; s < STEP; ++s) {
                 uint kb = k0 + s;
                 okw[s] = row < nout && kb < kend;
-                uint ob = okw[s] ? (wr * nblk + kb) * 9u : 0u;
-                for (uint m = 0u; m < WW; ++m) qv[s][m] = ws[pi].w32[ob + 1u + wseg * WW + m];
-                qv[s][WW] = ws[pi].w32[ob];
+                uint ob = okw[s] ? (wr * nblk + kb) * MXFP4_BYTES : 0u;
+                qs[s] = (ob & 3u) * 8u;
+                for (uint m = 0u; m <= SPT; ++m) qv[s][m] = ws[pi].w32[(ob >> 2u) + (WW >= 2u ? wseg * SPT : (wseg & 3u)) + m];
             }
             for (uint s = 0u; s < STEP; ++s)
-                for (uint m = 0u; m < WW; ++m) wq[s * 8u + wseg * WW + m][wrow] = WIDEN(okw[s] ? qv[s][m] : 0u);
+                for (uint m = 0u; m < SPT; ++m) {
+                    TWORD low, high;
+                    mxfp4_pairs(okw[s] ? mxfp4_codes(qv[s][m], qv[s][m + 1u], qs[s]) : 0u, low, high);
+                    if (WW >= 2u) {
+                        wq[s * 8u + wseg * SPT + m][wrow] = low;
+                        wq[s * 8u + 4u + wseg * SPT + m][wrow] = high;
+                    } else {
+                        wq[s * 8u + wseg][wrow] = wseg < 4u ? low : high;
+                    }
+                }
             if (wseg == 0u)
-                for (uint s = 0u; s < STEP; ++s) wsc[s * TILE_ROWS + wrow] = okw[s] ? uintBitsToFloat(qv[s][WW]) : 0.0;
+                for (uint s = 0u; s < STEP; ++s) {
+                    float d = okw[s] ? mxfp4_scale((qv[s][0] >> qs[s]) & 255u) : 0.0;
+                    // A block whose codes are all zero adds exactly nothing at any scale, so it takes scale 0 and its row needs no wide sum.
+                    // Its words are read again here, since a test in the dot loop would keep every staged word of the thread's rows in registers.
+                    if (wide_weight(d) && mxfp4_zero_block((wr * nblk + k0 + s) * MXFP4_BYTES)) d = 0.0;
+                    wsc[s * TILE_ROWS + wrow] = d;
+                }
             store_x(k0, kend, xin, xcol, xseg, xv, xf);
         }
 #elif defined(LLMX_Q8)
@@ -606,7 +638,7 @@ void main() {
         vec2 c0 = xsc[s * COLS + tc * 4u], c1 = xsc[s * COLS + tc * 4u + 1u];
         vec2 c2 = xsc[s * COLS + tc * 4u + 2u], c3 = xsc[s * COLS + tc * 4u + 3u];
 #endif
-#ifdef LLMX_Q8MX
+#ifdef LLMX_MXFP4_DOT
         if (wide_scale(c0)) wide |= 1u;
         if (wide_scale(c1)) wide |= 2u;
         if (wide_scale(c2)) wide |= 4u;
@@ -648,7 +680,7 @@ void main() {
             // The scales' product, then its product with the sum, each rounded before the add.
             // The general build rounds them so too, since its minimum term, zero for Q8_0, stands between the last product and the add.
             float d = wsc[s * TILE_ROWS + TROW(i)];
-#ifdef LLMX_Q8MX
+#ifdef LLMX_MXFP4_DOT
             if (wide_weight(d)) wide |= 1u << (4u + i);
 #endif
 #ifdef LLMX_LOOKUP
@@ -745,7 +777,7 @@ void main() {
                 col = cv ? tab[p.order0 + first + tc * 4u + j] : 0u;
             }
             if (cv) {
-#ifdef LLMX_Q8MX
+#ifdef LLMX_MXFP4_DOT
                 bool repair = ((wide >> j) & 1u) != 0u || ((wide >> (4u + i)) & 1u) != 0u || isnan(acc[i][j]) || isinf(acc[i][j]);
                 double value = repair ? mxfp4_wide_q(row, col, kbeg * 32u, kend * 32u) : double(acc[i][j]);
                 uint index = yo + col * nout + row;

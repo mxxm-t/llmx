@@ -777,11 +777,11 @@ inline constexpr double kPromptWaitMs = 10000;
 // Whether a prompt is quick while the reply objective is unmet: its whole remaining cost and the replies-only pass fit within the step gap's cap by the measured prices.
 // A quick prompt runs whole in a pass shared with the replies, at most every other replies' pass, shortest first, so a newcomer never waits the wait bound and no reply step lies further apart than the cap.
 inline bool quick_prompt(double remaining_ms, double replies_ms) { return remaining_ms > 0 && remaining_ms + replies_ms <= kMaxStepGapMs; }
-// The passes a round keeps in flight of the `slots` reserved: one a stage, and while prompt rows and replies overlap the replies' `replies` passes beside one chunk pass a stage.
-// So a reply's step meets one chunk at every stage whatever the slots, which the layout plans by: more chunk passes would each take the whole budget, fewer would leave a stage idle.
-inline size_t passes_in_flight(size_t slots, size_t stages, bool overlap, size_t replies) {
+// The passes a round keeps in flight of the `slots` reserved: one a stage, with the replies' `replies` passes beside them while prompt rows overlap; past the last chunk, running replies get one place beside the `chunks` in flight.
+// So a reply's step meets one chunk at every stage, as the layout plans, and past the last chunk a replies' pass need not wait for a chunk's to retire (docs/SERVER.md, The service rule).
+inline size_t passes_in_flight(size_t slots, size_t stages, bool overlap, size_t replies, size_t chunks) {
     const size_t S = std::max<size_t>(1, stages);
-    return std::min(slots, overlap ? S + replies : S);
+    return std::min(slots, overlap ? S + replies : replies ? std::max(S, chunks + 1) : S);
 }
 // Whether prompt work forms its pass before the replies form their next: `since` replies' passes were formed after its last one, more than a lap of their `packed`, and fewer than a chunk a stage are in flight of the `limit` passes.
 inline bool prompt_due(size_t since, size_t packed, size_t chunks, size_t limit) { return packed && since > packed && chunks + packed < limit; }

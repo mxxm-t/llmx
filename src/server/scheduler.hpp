@@ -914,6 +914,15 @@ private:
     size_t flights_live() const {
         return (size_t)std::count_if(slots_.begin(), slots_.end(), [](const Slot& k) { return k.live; });
     }
+    // The passes in flight of clients' prompt rows alone; a job's buys no reply a place, and a held pass has a place of its own (join_rows).
+    size_t chunks_in_flight() const {
+        size_t n = 0;
+        for (size_t k = 0; k < slots_.size(); ++k) {
+            const Slot& s = slots_[k];
+            n += s.live && !s.decoders && !model_.pass_held(ctx_, k) && !std::all_of(s.members.begin(), s.members.end(), [](const std::shared_ptr<Request>& m) { return m->job_; });
+        }
+        return n;
+    }
     // A free slot for a pass; slots_.size() when none.
     size_t free_slot() const { return (size_t)(std::find_if(slots_.begin(), slots_.end(), [](const Slot& s) { return !s.live; }) - slots_.begin()); }
     // What a pass is formed of: every ready request's rows, the generating requests' alone, or one prompt's chunk alone.

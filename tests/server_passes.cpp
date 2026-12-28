@@ -1028,7 +1028,10 @@ struct Sim {
             }
         }
         if (!owes) debt.clear();
-        const size_t limit = server::passes_in_flight(P, S, overlap, packed);
+        const size_t chunks = (size_t)std::count_if(slots.begin(), slots.end(), [&](const Pass& q) {
+            return q.live && !q.decoders && std::any_of(q.ids.begin(), q.ids.end(), [&](uint64_t id) { return find(id) < active.size() && !active[find(id)].job; });
+        });
+        const size_t limit = server::passes_in_flight(P, S, overlap, packed, chunks);
         const auto live = [&] { return (size_t)std::count_if(slots.begin(), slots.end(), [](const Pass& q) { return q.live; }); };
         for (size_t k = free_slot(); k != npos && live() < limit; k = free_slot()) {
             std::vector<const Req*> ready_now;
@@ -2822,9 +2825,15 @@ void service_by_hand() {
         }
     }
     // A round keeps a pass a stage in flight, and the one more only while prompt rows and replies overlap.
-    require(server::passes_in_flight(3, 2, false, 1) == 2 && server::passes_in_flight(3, 2, true, 1) == 3 && server::passes_in_flight(1, 1, false, 0) == 1 && server::passes_in_flight(5, 4, false, 0) == 4 &&
-                server::passes_in_flight(2, 4, false, 0) == 2 && server::passes_in_flight(4, 2, true, 1) == 3 && server::passes_in_flight(2, 2, true, 1) == 2 && server::passes_in_flight(6, 2, true, 2) == 4,
+    require(server::passes_in_flight(3, 2, false, 1, 0) == 2 && server::passes_in_flight(3, 2, true, 1, 0) == 3 && server::passes_in_flight(1, 1, false, 0, 0) == 1 && server::passes_in_flight(5, 4, false, 0, 0) == 4 &&
+                server::passes_in_flight(2, 4, false, 0, 0) == 2 && server::passes_in_flight(4, 2, true, 1, 0) == 3 && server::passes_in_flight(2, 2, true, 1, 0) == 2 && server::passes_in_flight(6, 2, true, 2, 0) == 4,
             "the passes kept in flight were not a stage's each, with one more only beside replies");
+    // Past the last chunk the replies keep one place beside a chunk a stage, where they had none, and with fewer chunks in flight a pass a stage as before.
+    require(server::passes_in_flight(3, 2, false, 1, 2) == 3 && server::passes_in_flight(3, 2, false, 2, 1) == 2 && server::passes_in_flight(4, 3, false, 1, 3) == 4 && server::passes_in_flight(4, 3, false, 1, 2) == 3 &&
+                server::passes_in_flight(2, 2, false, 1, 2) == 2 && server::passes_in_flight(1, 1, false, 1, 1) == 1 && server::passes_in_flight(6, 2, true, 2, 2) == 4,
+            "the replies' place beside a prompt's last chunks was not one more than the chunks in flight");
+    // A prompt read alone keeps a pass a stage however many of its chunks are in flight.
+    require(server::passes_in_flight(3, 2, false, 0, 2) == 2 && server::passes_in_flight(4, 3, false, 0, 3) == 3 && server::passes_in_flight(6, 2, false, 0, 5) == 2, "a prompt read alone took the place meant for replies");
     require(server::packed_passes(0, 16, 4) == 0 && server::packed_passes(1, 16, 4) == 1 && server::packed_passes(16, 16, 4) == 1 && server::packed_passes(17, 16, 4) == 2, "replies were not packed by the columns");
     require(server::packed_passes(4, 1, 2) == 1 && server::packed_passes(4, 1, 3) == 2 && server::packed_passes(40, 16, 1) == 1 && server::packed_share(4, 1) == 4 && server::packed_share(5, 2) == 3,
             "the replies' passes left prompt work no slot, or their share missed a reply");

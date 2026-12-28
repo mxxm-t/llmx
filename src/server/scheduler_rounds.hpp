@@ -85,7 +85,7 @@ inline Scheduler::Plan Scheduler::plan(const std::vector<std::shared_ptr<Request
         p.rows = l.rows;
         p.gap_ms = l.gap_ms;
     }
-    p.limit = passes_in_flight(passes_, S, p.overlap, p.packed);
+    p.limit = passes_in_flight(passes_, S, p.overlap, p.packed, chunks_in_flight());
     p.share = packed_share(decoders, p.packed);
     // Where a prompt's pass waits no held one is recorded, so the prices are those without one beside them.
     p.stages_ms = decode_prices(band, p.share);

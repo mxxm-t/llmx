@@ -471,6 +471,32 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** nothing here. A shared kernel edit on the way there asks for the CUDA comparison again. On the R9700 a second form lost too, cold at 2 to 5 and at 8 splits (docs/DEVICE-TUNING.md), so 32-lane waves keep main's form, which `rocm-isa` holds to no exchange before the first barrier; a kernel of its own from 9 splits on was faster alone, by too little, as calculated, to show in a model; no model round was run (issue 3830).
 - **Gotchas:** no form with more splits in flight passed for the dense merge, so `merge_sums` is unchanged. The 128-wide kernel changes too: 2, 5, 9 and 16 splits take 3.79, 3.86, 4.33 and 4.77 us on one MI50 against 4.54, 5.65, 7.16 and 9.31, kernel alone.
 
+### A reply keeps its place beside a prompt's last chunks (issue 3339, branch fix/last-chunk-reply-place)
+
+- **Goal:** on a split no running reply waits out a whole chunk once a prompt's last chunk is formed.
+- **Done:** `passes_in_flight` takes the clients' chunk passes in flight (`Scheduler::chunks_in_flight`) and gives the replies one place beside them, where the round fell back to a pass a stage and two chunks over two stages left none; a prompt read with no reply running takes no such place.
+  Keeping the replies packed until those chunks retire was tried beside it and left out (PR 3340).
+- **Tests:** `server-passes-cpu` `last_chunk` holds it in the scheduler, that the last chunk still gets its turns included; `server-passes` holds the rule by hand and in its replays.
+- **Measured:** `serve`, ROCm, Qwen3.8-27B Q8_0, no drafter, six servers an arm in turn, medians, landing J 2a073e3f17 against this change on it (7adcf68310); every line of the rule frozen before the runs is met in both cells (PR 3340).
+
+  | Cards, prompt beside replies | longest wait past the last chunk, s | prompt's first word, s | replies, tok/s |
+  |---|---|---|---|
+  | 4 MI50, two stages of width 2, 2048 beside 1, first question | 0.126 -> 0.058 | 4.440 -> 4.480 (+0.9%) | 19.84 -> 20.31 |
+  | the same, second question | 0.122 -> 0.058 | 3.885 -> 3.920 (+0.9%) | 20.82 -> 21.23 |
+  | 2 MI50, layer split, 2048 beside 4, first question | 0.174 -> 0.171 | 7.760 -> 7.835 (+1.0%) | 17.04 -> 17.80 |
+  | the same, second question | 0.514 -> 0.478 | 5.615 -> 5.645 (+0.5%) | 16.02 -> 16.47 |
+  | 2 MI50, layer split, 8192 beside 1 | 0.493 -> 0.433 | 19.885 -> 20.065 (+0.9%) | 3.21 -> 3.39 |
+
+  On two cards a gain is claimed for the first question alone, whose median lies below every value of the base.
+  One of the six servers with this change had a reply wait 2.07 s at that question, against at most 1.12 s in the base: two 512-row chunks were formed 10 ms apart before the replies' pass came back, while the prompt still had rows left, where this change's limit is the base's.
+- **Left:** the server component on one MI50, then the landing.
+  The cells ran on landing J and do not hold the figures of a later main; what landed since does not take the place away (READ).
+  A short prompt beside another prompt or behind a ride (2919) needs a replies' pass that carries a prompt's rows, and 0 of the 8034 passes of the 24 servers did.
+  The turn rule of issue 3014 (`leaves_turns`) refuses only a second replies' pass, and this place is always the first one's.
+  A reply still waits behind the jobs' passes in flight as before, since those count for no place.
+- **Gotchas:** PR 3016 keeps a second replies' pass from a chunk's stage by the stages' prices (`leaves_turns`) and leaves this limit as it was; the two rules hold beside each other.
+  PR 3171's test has the same `Lasting` stage, so whichever lands second keeps one of the two.
+
 ### The held checks of `arch-deepseek4` count the scheduler's decisions (issue 2272)
 
 - **Goal:** the four checks of the replies' share beside a held prompt go red for a fault of the scheduler alone, and not on a machine with too few free processors.

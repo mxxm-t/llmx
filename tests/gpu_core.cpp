@@ -784,6 +784,7 @@ struct FakeApi {
         return kSuccess;
     }
     static Error launch(Function f, unsigned gx, unsigned gy, unsigned, unsigned threads, unsigned, Stream s, void* args, size_t size) {
+        if (gy > 65535) return kRefused;   // as CUDA refuses a grid higher than that, and HIP one over 65536
         if (fake.refuse_launch || (fake.refuse_lend && std::string(f) == "llmx_expert_lend") || elsewhere(f)) return kRefused;
         ++fake.launches;
         // The copy kernel moves its bytes in the stream's order, from device-reachable memory only (Args: destination, source, bytes).
@@ -4259,6 +4260,63 @@ int main(int argc, char** argv) {
         fake.pinned_end_to_end = false;
         fake.pinned_block = FakeApi::kPinnedBlock;
         fake.arena.clear();
+    }
+    {
+        // Kernels whose grid height is a row each take more rows than a launch holds in parts, each naming its own rows (launch_rows).
+        auto core_p = make_core();
+        Backend& b = *core_p;
+        constexpr size_t kGrid = 65535, kMost = 2 * kGrid + 3, kWidth = 2, kTaps = 3;
+        BufferPtr x = b.alloc(kMost * kWidth * sizeof(float), Memory::device), y = b.alloc(kMost * kTaps * sizeof(float), Memory::device);
+        const std::vector<uint32_t> ids(kMost * kTaps, 0);
+        const std::vector<float> weights(kMost * kTaps, 1.0f);
+        b.wait(b.submit());
+        const Slice out{x.get(), 0};
+        const CSlice in{y.get(), 0};
+        // Each kernel's pointers in the order it takes them, with the bytes a row moves each by.
+        struct Case {
+            const char* name;
+            std::vector<size_t> steps;
+            std::function<void(size_t)> call;
+        };
+        const std::vector<Case> cases{
+            {"llmx_gather", {kWidth * 4, 0, 4}, [&](size_t rows) { b.gather_rows(out, in, kWidth, ids.data(), rows); }},
+            {"llmx_mix_rows", {kWidth * 4, 0, kTaps * 4, kTaps * 4}, [&](size_t rows) { b.mix_rows(out, in, kWidth, 1, ids.data(), weights.data(), rows, kTaps); }},
+            {"llmx_sigmoid_gate_rows", {kWidth * 4, 0, 0, 0, 0, 0}, [&](size_t rows) { b.sigmoid_gate_rows(out, in, in, in, in, in, rows, kWidth, ids.data(), ids.data()); }},
+            {"llmx_tap_weighted_rows", {kWidth * 4, 0, 0, kTaps * 4, kTaps * 4}, [&](size_t rows) { b.tap_weighted_rows(out, in, kWidth, ids.data(), rows, kTaps, in, in, kTaps, kWidth, false); }},
+        };
+        for (const Case& c : cases)
+            for (const size_t rows : {kGrid, kGrid + 1, kMost}) {
+                const std::string what = std::string(c.name) + " of " + std::to_string(rows) + " rows";
+                std::string error, heights;
+                fake.watched.clear();
+                fake.watching = true;
+                try {
+                    c.call(rows);
+                    b.sync();
+                } catch (const std::exception& e) {
+                    error = e.what();
+                }
+                fake.watching = false;
+                const size_t parts = (rows + kGrid - 1) / kGrid;
+                bool own = error.empty() && fake.watched.size() == parts;
+                for (size_t p = 0; p < fake.watched.size(); ++p) {
+                    const GroupLaunch& l = fake.watched[p];
+                    heights += " " + std::to_string(l.rows);
+                    // A part past its own rows would write past the output, so its height is held too.
+                    own = own && l.name == c.name && l.rows == std::min(kGrid, rows - p * kGrid);
+                    for (size_t i = 0; own && i < c.steps.size(); ++i) {
+                        const uint8_t *first = nullptr, *here = nullptr;
+                        std::memcpy(&first, fake.watched[0].args.data() + i * sizeof(void*), sizeof(first));
+                        std::memcpy(&here, l.args.data() + i * sizeof(void*), sizeof(here));
+                        own = here == first + p * kGrid * c.steps[i];
+                    }
+                }
+                require(own, what + " runs in " + std::to_string(parts) + " launches, each of its own rows alone, heights:" + heights + " " + error);
+                try {
+                    b.wait(b.submit());
+                } catch (const std::exception&) {
+                }
+            }
     }
     require(fake.runs == 0, "every run's exec is freed with the backend");
     require(fake.memory == 0 && fake.host == 0, "every device and host allocation is freed with the backend");

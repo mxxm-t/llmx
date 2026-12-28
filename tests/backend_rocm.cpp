@@ -7181,7 +7181,7 @@ std::string tile256_halves(Backend& g, size_t rows = 40) {
     return hand ? "llmx_attention_tile256_gfx906" : mid ? "llmx_attention_tile256_h_mid" : "llmx_attention_tile256_h";
 }
 
-// Whether the device takes the matrix prompt tile under --numerics relaxed, by the row that names it: a gfx12 card whose profile sets attention_matrix (kernels/wave64.gpu, llmx_attention_tile_mma).
+// Whether the device takes the matrix prompt tile under --numerics relaxed, by the row that names it: a gfx12 card whose profile sets attention_matrix (kernels/wave64.gpu, attention_mma_pass).
 bool matrix_attention(Backend& g) {
     const gpu_plan::Row* row = row_at(gpu_plan::Op::attention_tile, 0);
     const bool has = gpu_profile(g).attention_matrix && g.identity().find(" gfx120") != std::string::npos;
@@ -7240,9 +7240,19 @@ void halves_tiles(Backend& g) {
     std::printf("backend-rocm: %u compute units of %u-lane waves, %u bytes of shared memory each\n", own, gpu_caps(g).subgroup_size, gpu_caps(g).shared_bytes);
     if (matrix_attention(g)) {
         g.relaxed_numerics(true);
-        attention_tiles::later_rows(g, gpu_take_launches, require, "llmx_attention_tile_mma"), attention_tiles::seen_factors(g, gpu_take_launches, require, "llmx_attention_tile_mma", 128, KVType::f16, 40, true);
+        for (const int dim : {128, 256}) {
+            const std::string build = dim == 256 ? "llmx_attention_tile256_mma" : "llmx_attention_tile_mma";
+            attention_tiles::later_rows(g, gpu_take_launches, require, build, dim), attention_tiles::seen_factors(g, gpu_take_launches, require, build, dim, KVType::f16, 40, true);
+        }
         g.relaxed_numerics(false);
     }
+}
+
+// The matrix tiles of 128-wide heads, and on a device that has them of 256-wide ones, each beside the default tile of its width.
+void matrix_tiles(Backend& g) {
+    const bool matrix = matrix_attention(g);
+    attention_tiles::check_matrix(g, gpu_take_launches, require, matrix, [&](size_t rows, int heads) { return prompt_tile(g, rows, heads); });
+    if (matrix) attention_tiles::check_matrix(g, gpu_take_launches, require, true, [&](size_t rows, int) { return tile256_halves(g, rows); }, 256);
 }
 
 // Every row of the plan that keeps the generic path's bits, from the plan's own tables: each row live on the device runs with each kernel it launches, and no other row's kernels launch.
@@ -13415,7 +13425,7 @@ int main(int argc, char** argv) {
             sparse_dense_mixed(*g);
             halves_tiles(*g);
             attention_tiles::check_long(*g, gpu_take_launches, require, true, tile256_halves(*g)); attention_tiles::check_full(*g, gpu_take_launches, require);
-            attention_tiles::check_matrix(*g, gpu_take_launches, require, matrix_attention(*g), [&](size_t rows, int heads) { return prompt_tile(*g, rows, heads); });
+            matrix_tiles(*g);
             tile_twin(*g);
             std::cout << (failures ? "backend-rocm tiles: FAIL\n" : "backend-rocm tiles: PASS\n");
             return failures ? 1 : 0;
@@ -13445,7 +13455,7 @@ int main(int argc, char** argv) {
             twin_checks::gated_sparse_attention_bits(*g, gpu_take_launches, require);
             halves_tiles(*g);
             attention_tiles::check_long(*g, gpu_take_launches, require, true, tile256_halves(*g)); attention_tiles::check_full(*g, gpu_take_launches, require);
-            attention_tiles::check_matrix(*g, gpu_take_launches, require, matrix_attention(*g), [&](size_t rows, int heads) { return prompt_tile(*g, rows, heads); });
+            matrix_tiles(*g);
             tile_twin(*g);
             dspine_checks::window(*g, *c, gpu_take_launches, require);
             dspine_checks::window_noncausal(*g, *c, gpu_take_launches, require);
@@ -13652,7 +13662,7 @@ int main(int argc, char** argv) {
         sparse_dense_mixed(*g);
         halves_tiles(*g);
         attention_tiles::check_long(*g, gpu_take_launches, require, true, tile256_halves(*g)); attention_tiles::check_full(*g, gpu_take_launches, require);
-        attention_tiles::check_matrix(*g, gpu_take_launches, require, matrix_attention(*g), [&](size_t rows, int heads) { return prompt_tile(*g, rows, heads); });
+        matrix_tiles(*g);
         tile_twin(*g);
         dspine_checks::window(*g, *c, gpu_take_launches, require);
         dspine_checks::window_noncausal(*g, *c, gpu_take_launches, require);

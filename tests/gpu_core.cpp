@@ -5178,14 +5178,23 @@ int main(int argc, char** argv) {
                 // The matrix tile needs the profile's switch and --numerics relaxed together, and holds 64 rows a block of 256 threads.
                 b.relaxed_numerics(true);
                 takes(tile(128, KVType::f16, KVType::f16, 2), exact);
+                const std::string wide = tile(256, KVType::f16, KVType::f16, 2);
+                require(wide.find("_mma") == std::string::npos, "a 256-wide prompt takes no matrix tile without the profile's switch" + at + ": " + wide);
                 b.relaxed_numerics(false);
                 core.profile().attention_matrix = true;
                 b.relaxed_numerics(true);
                 takes(tile(128, KVType::f16, KVType::f16, 2), "llmx_attention_tile_mma ");
                 require(fake.watched.size() == 1 && fake.watched[0].blocks == 4 && fake.watched[0].threads == 256, "the matrix tile takes 40 rows of 4 heads in 4 blocks of 256 threads" + at);
                 takes(tile(128, KVType::f32, KVType::f16, 2), "llmx_attention_tile ");
+                // Heads 256 wide take the matrix tile of their own at any number of rows, the assembly's device included.
+                for (const size_t rows : {size_t(32), size_t(40), size_t(96)}) {
+                    takes(tile(256, KVType::f16, KVType::f16, 2, 4, 1, rows), "llmx_attention_tile256_mma ");
+                    require(fake.watched.size() == 1 && fake.watched[0].blocks == (rows + 63) / 64 * 4 && fake.watched[0].threads == 256, "the 256-wide matrix tile takes " + std::to_string(rows) + " rows of 4 heads in blocks of 64 rows and 256 threads" + at);
+                }
+                takes(tile(256, KVType::f32, KVType::f16, 2), "llmx_attention_tile256 ");
                 b.relaxed_numerics(false);
                 takes(tile(128, KVType::f16, KVType::f16, 2), exact);
+                takes(tile(256, KVType::f16, KVType::f16, 2), wide);
                 takes(tile(256, KVType::f32, KVType::f32, 2), "llmx_attention_tile256 ");
                 takes(tile(256, KVType::f16, KVType::f32, 2), "llmx_attention_tile256 ");
                 takes(tile(256, KVType::f32, KVType::f16, 2), "llmx_attention_tile256 ");

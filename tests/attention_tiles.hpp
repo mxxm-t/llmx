@@ -319,16 +319,16 @@ inline void held_zero_signs(Backend& g, const Launches& launches, const Require&
 struct MatrixCase {
     std::string name;
     size_t hist, rows, past;
-    int heads, kv;
+    int heads, kv, dim;
     std::vector<float> q, k, v;
     size_t tokens() const { return hist + rows + past; }
 };
 inline float half(float x) { return f16_to_f32(f32_to_f16(x)); }
 // Fills K and V by token, KV head and element, and Q by row and element; every K and V value is rounded to f16.
 template <class K, class V, class Q>
-MatrixCase matrix_case(const std::string& name, size_t hist, size_t rows, K&& k, V&& v, Q&& q, size_t past = 0, int heads = 1, int kv = 1) {
-    MatrixCase c{name, hist, rows, past, heads, kv, {}, {}, {}};
-    const size_t dim = 128, n = c.tokens();
+MatrixCase matrix_case(const std::string& name, size_t hist, size_t rows, K&& k, V&& v, Q&& q, size_t past = 0, int heads = 1, int kv = 1, int wide = 128) {
+    MatrixCase c{name, hist, rows, past, heads, kv, wide, {}, {}, {}};
+    const size_t dim = wide, n = c.tokens();
     c.k.resize(n * kv * dim), c.v.resize(c.k.size()), c.q.resize(rows * heads * dim);
     for (size_t i = 0; i < c.k.size(); ++i) c.k[i] = half(k(i / dim / kv, i / dim % kv, i % dim)), c.v[i] = half(v(i / dim / kv, i / dim % kv, i % dim));
     for (size_t i = 0; i < c.q.size(); ++i) c.q[i] = q(i / dim, i % dim);
@@ -336,9 +336,9 @@ MatrixCase matrix_case(const std::string& name, size_t hist, size_t rows, K&& k,
 }
 // The case through the backend, the cache written past the view first.
 inline std::vector<float> run(Backend& g, const MatrixCase& c, bool alone = false) {
-    const size_t qw = (size_t)c.heads * 128, n = c.tokens();
+    const size_t qw = (size_t)c.heads * c.dim, n = c.tokens();
     auto kb = g.adopt(c.k.data(), c.k.size() * 4), vb = g.adopt(c.v.data(), c.v.size() * 4), qb = g.adopt(c.q.data(), c.q.size() * 4), ob = g.alloc(c.rows * qw * 4);
-    auto st = g.kv_alloc(1, c.kv, 128, std::max<size_t>(1024, n), KVType::f16, KVType::f16);
+    auto st = g.kv_alloc(1, c.kv, c.dim, std::max<size_t>(1024, n), KVType::f16, KVType::f16);
     infer::BlockPool pool;
     pool.configure(st->max_blocks());
     infer::KVSequence s(&pool, g.kv_layout().block_tokens);
@@ -348,7 +348,7 @@ inline std::vector<float> run(Backend& g, const MatrixCase& c, bool alone = fals
     for (size_t b = 0; b < (alone ? c.rows : 1); ++b) {
         KVView view = all;
         view.length = c.hist + b, view.nq = alone ? 1 : c.rows, view.extent = c.rows, view.causal = true;
-        g.attention({qb.get(), b * qw}, 0, &view, 1, {ob.get(), b * qw}, c.heads, c.kv, 128);
+        g.attention({qb.get(), b * qw}, 0, &view, 1, {ob.get(), b * qw}, c.heads, c.kv, c.dim);
     }
     std::vector<float> out = read(g, *ob, c.rows * qw);
     s.abort();
@@ -358,10 +358,10 @@ inline std::vector<float> run(Backend& g, const MatrixCase& c, bool alone = fals
 struct MatrixReference {
     std::vector<double> out, mass, bound, lost;
 };
-// A score errs by the unit's cuts over its 8 chained steps, 2^-19 of its absolute product sum, and by Q's floor, 2^-40 of the row's largest value; a weight and the weights' sum each err by twice that and their own two parts' 2^-22.
+// A score errs by 2^-22 of its absolute product sum for each chained step of 16 elements and by Q's floor, 2^-40 of the row's largest value; a weight and the weights' sum each err by twice that and their own two parts' 2^-22.
 // The IEEE joins add the root of their count, and a weight's floor is 2^-40 of the row's maximum whatever its own size.
 inline MatrixReference matrix_reference(const MatrixCase& c) {
-    const size_t dim = 128;
+    const size_t dim = c.dim;
     MatrixReference r;
     const double scale = 1.0 / std::sqrt((double)dim), floor = std::ldexp(1.0, -40);
     std::vector<double> s;
@@ -379,7 +379,7 @@ inline MatrixReference matrix_reference(const MatrixCase& c) {
                 s[t] = a * scale, top = std::max(top, s[t]), products = std::max(products, abs), keys = std::max(keys, ks);
             }
             for (double& x : s) sum += (x = std::exp(x - top));
-            const double score = std::ldexp(products * scale, -19) + floor * qmax * scale * keys;
+            const double score = std::ldexp(products * scale * (double)(dim / 16), -22) + floor * qmax * scale * keys;
             const double rel = 4.0 * score + std::ldexp(1.0, -20) + std::ldexp(std::sqrt((double)(n + 15) / 16), -22);
             std::vector<double> o(dim), m(dim), all(dim), lost(dim);
             for (size_t t = 0; t < n; ++t) {
@@ -409,11 +409,12 @@ inline MatrixError matrix_error(const std::vector<float>& got, const MatrixRefer
     }
     return e;
 }
-// Heads 128 wide over an f16 cache under --numerics relaxed: llmx_attention_tile_mma where the device has it (`matrix`), else the default tile, the one `tile` names for a call's rows and heads; without the flag the default tile in every case.
+// Heads `dim` wide, 128 or 256, over an f16 cache: under --numerics relaxed the matrix tile of that width where the device has it (`matrix`), and in every other case the default tile, which `tile` names for a call's rows and heads.
 // Cases whose weights are 0 or tied take the default tile's bits, the rest a bound from their own inputs (docs/TESTS.md, backend-rocm).
-inline void check_matrix(Backend& g, const Launches& launches, const Require& require, bool matrix, const std::function<std::string(size_t, int)>& tile) {
-    const std::string mma = "llmx_attention_tile_mma";
-    const float unit = 11.3137085f;   // sqrt(128), so a score is the element of K
+inline void check_matrix(Backend& g, const Launches& launches, const Require& require, bool matrix, const std::function<std::string(size_t, int)>& tile, int dim = 128) {
+    const std::string mma = dim == 256 ? "llmx_attention_tile256_mma" : "llmx_attention_tile_mma", wide = std::to_string(dim) + " wide, ";
+    const float unit = std::sqrt((float)dim);   // so a score is the element of K
+    const auto make = [&](const std::string& name, size_t hist, size_t rows, auto&& k, auto&& v, auto&& q, size_t past = 0, int heads = 1, int kv = 1) { return matrix_case(wide + name, hist, rows, k, v, q, past, heads, kv, dim); };
     const auto noise = [](size_t seed, size_t i) {
         uint32_t x = (uint32_t)(i * 2654435761u) ^ (uint32_t)(seed * 40503u + 977u);
         x ^= x >> 15, x *= 2246822519u, x ^= x >> 13, x *= 3266489917u, x ^= x >> 16;
@@ -434,17 +435,17 @@ inline void check_matrix(Backend& g, const Launches& launches, const Require& re
         return got;
     };
     std::vector<float> plain;
-    // Equal bits. over: finite scores 2^127 * 10 / sqrt(128) either side of zero; small: every score comes from elements of Q 2^-4 or 2^-15 of the row's largest, and the maximum moves with the keys.
+    // Equal bits. over: finite scores 2^127 * 10 / sqrt(dim) either side of zero; small: every score comes from elements of Q 2^-4 or 2^-15 of the row's largest, and the maximum moves with the keys.
     std::vector<MatrixCase> same;
     for (const size_t odd : {size_t(0), size_t(1)})
         for (const size_t hist : {size_t(0), size_t(37), size_t(4032)})
-            same.push_back(matrix_case("scores of +-2^127, " + std::to_string(odd) + " first, after " + std::to_string(hist), hist, 45, [=](size_t t, size_t, size_t e) { return e ? 0.0f : t % 2 == odd ? 10.0f : -10.0f; },
+            same.push_back(make("scores of +-2^127, " + std::to_string(odd) + " first, after " + std::to_string(hist), hist, 45, [=](size_t t, size_t, size_t e) { return e ? 0.0f : t % 2 == odd ? 10.0f : -10.0f; },
                                        [=](size_t t, size_t, size_t e) { return (t % 2 == odd ? 1.0f : -64.0f) * (float)(1 + (t + e) % 5); }, [](size_t, size_t e) { return e ? 0.0f : std::ldexp(1.0f, 127); }, 7));
     for (const int down : {4, 15})
-        same.push_back(matrix_case("scores from 2^-" + std::to_string(down) + " of Q's largest", 300, 45, [](size_t t, size_t, size_t e) { return e ? 2048.0f * (float)(t * 7 % 31) : 0.0f; },
+        same.push_back(make("scores from 2^-" + std::to_string(down) + " of Q's largest", 300, 45, [](size_t t, size_t, size_t e) { return e ? 2048.0f * (float)(t * 7 % 31) : 0.0f; },
                                    [](size_t t, size_t, size_t e) { return (float)((t * 5 + e) % 17) - 8.0f; }, [=](size_t, size_t e) { return e ? 1.0f : std::ldexp(1.0f, down); }, 3));
     for (const MatrixCase& c : same) {
-        const std::vector<float> got = both(c, plain), want = host(c.q, c.k, c.v, c.hist, c.rows, c.heads, c.kv, 128);
+        const std::vector<float> got = both(c, plain), want = host(c.q, c.k, c.v, c.hist, c.rows, c.heads, c.kv, dim);
         size_t bad = 0, wrong = 0;
         for (size_t i = 0; i < want.size(); ++i) bad += got[i] != want[i], wrong += plain[i] != want[i];
         require(wrong == 0, c.name + ": the default tile gives the exact result, " + std::to_string(wrong) + " differ");
@@ -465,37 +466,38 @@ inline void check_matrix(Backend& g, const Launches& launches, const Require& re
     };
     // A flat tail of 64k keys below one maximum whose values are 0, so every output is the tail's; then one straddling the floor of 2^-40.
     for (const float under : {22.5f, 28.5f})
-        held(matrix_case("65536 keys " + std::to_string((int)under) + " below the maximum", 65536, 40, [=](size_t t, size_t, size_t e) { return e > 1 ? 0.0f : t == 7 ? (e ? 0.0f : under) : e ? (under < 25.0f ? 2.5f : 1.5f) * noise(1, t) : 0.0f; },
-                         [&](size_t t, size_t, size_t e) { return t == 7 ? 0.0f : 1.0f + 0.5f * noise(2, t * 128 + e); }, [=](size_t, size_t e) { return e > 1 ? 0.0f : unit; }), under < 25.0f);
+        held(make("65536 keys " + std::to_string((int)under) + " below the maximum", 65536, 40, [=](size_t t, size_t, size_t e) { return e > 1 ? 0.0f : t == 7 ? (e ? 0.0f : under) : e ? (under < 25.0f ? 2.5f : 1.5f) * noise(1, t) : 0.0f; },
+                         [&](size_t t, size_t, size_t e) { return t == 7 ? 0.0f : 1.0f + 0.5f * noise(2, t * dim + e); }, [=](size_t, size_t e) { return e > 1 ? 0.0f : unit; }), under < 25.0f);
     // Two keys near 50 whose chunk sums reach 400 either side of zero, 2^-6 apart; V tells their weights apart.
-    held(matrix_case("two keys near 50 from cancelling sums", 1000, 40, [&](size_t t, size_t, size_t e) { return t == 3 || t == 900 ? (e / 16 & 1 ? -24.25f : 25.0f) * (1.0f + 0.001f * (float)(e % 5)) + (t == 900 && !e ? 0.0625f : 0.0f) : 0.1f * noise(3, t * 128 + e); },
+    const float low = dim == 256 ? -24.625f : -24.25f;
+    held(make("two keys near 50 from cancelling sums", 1000, 40, [&](size_t t, size_t, size_t e) { return t == 3 || t == 900 ? (e / 16 & 1 ? low : 25.0f) * (1.0f + 0.001f * (float)(e % 5)) + (t == 900 && !e ? 0.0625f : 0.0f) : 0.1f * noise(3, t * dim + e); },
                      [](size_t t, size_t, size_t e) { return t == 3 ? 1.0f : t == 900 ? -2.0f : e & 1 ? 0.25f : -0.25f; }, [=](size_t, size_t) { return unit; }));
     // One-signed values under one high key: the unit cuts toward zero, and the joins keep that cut from growing with the history.
     // The mean is held at 4 standard deviations of what rounds the weights' sum, ulp / sqrt(12) for each of a growing sum's steps, with the rows of a case counted as one sample (docs/TESTS.md, backend-rocm).
-    for (const size_t seed : {size_t(0), size_t(1), size_t(2)})
+    for (size_t seed = 0; seed < (dim == 256 ? 1 : 3); ++seed)
         for (const bool repeated : {false, true})
             for (const size_t hist : {size_t(16384), size_t(65536)}) {
                 const std::string name = "one-signed values after " + std::to_string(hist) + ", seed " + std::to_string(seed) + (repeated ? ", one query" : "");
-                const auto e = held(matrix_case(name, hist, 40, [&](size_t t, size_t, size_t e) { return e ? 0.05f * noise(4 + 10 * seed, t * 128 + e) : t == 7 ? 8.0f : 0.0f; },
-                                                [&](size_t t, size_t, size_t e) { return 1.0f + 0.25f * std::fabs(noise(5 + 10 * seed, t * 128 + e)); },
-                                                [&](size_t b, size_t e) { return e ? 2.0f * noise(6 + 10 * seed, (repeated ? 0 : b) * 128 + e) : unit; }));
+                const auto e = held(make(name, hist, 40, [&](size_t t, size_t, size_t e) { return e ? 0.05f * noise(4 + 10 * seed, t * dim + e) : t == 7 ? 8.0f : 0.0f; },
+                                                [&](size_t t, size_t, size_t e) { return 1.0f + 0.25f * std::fabs(noise(5 + 10 * seed, t * dim + e)); },
+                                                [&](size_t b, size_t e) { return e ? 2.0f * noise(6 + 10 * seed, (repeated ? 0 : b) * dim + e) : unit; }));
                 const double left = 4.0 * std::ldexp(1.0, -23) / std::sqrt(12.0) * std::sqrt((double)(hist / 16 + 3) / 3.0);
                 require(std::fabs(e.first.away) <= left && std::fabs(e.second.away) <= left, name + ": the mean error is no more than the weights' sum's own rounding leaves, " + std::to_string(left * 1e7) + "e-7");
             }
     double rel[4];
     int at = 0;
     for (const size_t hist : {size_t(0), size_t(4096), size_t(14336), size_t(65536)})
-        rel[at++] = held(matrix_case("random values after " + std::to_string(hist), hist, 40, [&](size_t t, size_t, size_t e) { return noise(7, t * 128 + e); }, [&](size_t t, size_t, size_t e) { return 2.0f * noise(8, t * 128 + e); },
-                                     [&](size_t b, size_t e) { return 4.0f * noise(9, b * 128 + e); })).first.rel;
-    require(rel[3] <= 2.0 * rel[1] && rel[2] <= 2.0 * rel[1], "random values: the error after 14336 and 65536 tokens is within twice that after 4096");
+        rel[at++] = held(make("random values after " + std::to_string(hist), hist, 40, [&](size_t t, size_t, size_t e) { return noise(7, t * dim + e); }, [&](size_t t, size_t, size_t e) { return 2.0f * noise(8, t * dim + e); },
+                                     [&](size_t b, size_t e) { return 4.0f * noise(9, b * dim + e); })).first.rel;
+    require(rel[3] <= 2.0 * rel[1] && rel[2] <= 2.0 * rel[1], wide + "random values: the error after 14336 and 65536 tokens is within twice that after 4096");
     // Histories across the 16-key steps with NaN past the view, two query heads a KV head; the rising case rescales the sums at every step. A row alone is its row in the prompt.
     for (const size_t hist : {size_t(15), size_t(16), size_t(17), size_t(31), size_t(32), size_t(33), size_t(300)})
         for (const bool rise : {false, true}) {
             const size_t rows = hist == 300 ? 109 : 45, end = hist + rows;
             const float nan = std::nanf("");
-            const MatrixCase c = matrix_case(std::string(rise ? "a rising maximum" : "a step's edge") + " after " + std::to_string(hist), hist, rows,
-                                             [&](size_t t, size_t h, size_t e) { return t >= end ? nan : e || !rise ? noise(10 + h, t * 128 + e) : 0.25f * (float)t; }, [&](size_t t, size_t h, size_t e) { return t >= end ? nan : noise(20 + h, t * 128 + e); },
-                                             [&](size_t b, size_t e) { return e || !rise ? 4.0f * noise(30, b * 128 + e) : unit; }, 19, 4, 2);
+            const MatrixCase c = make(std::string(rise ? "a rising maximum" : "a step's edge") + " after " + std::to_string(hist), hist, rows,
+                                             [&](size_t t, size_t h, size_t e) { return t >= end ? nan : e || !rise ? noise(10 + h, t * dim + e) : 0.25f * (float)t; }, [&](size_t t, size_t h, size_t e) { return t >= end ? nan : noise(20 + h, t * dim + e); },
+                                             [&](size_t b, size_t e) { return e || !rise ? 4.0f * noise(30, b * dim + e) : unit; }, 19, 4, 2);
             held(c);
             g.relaxed_numerics(true);
             const std::vector<float> whole = run(g, c), rows_alone = run(g, c, true);

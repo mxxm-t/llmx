@@ -150,7 +150,7 @@ inline const std::vector<FastPath>& fast_paths() {
         {Op::moe_step, 1, {c(MX, MX, Q8, 1, 5120, 1152, 6, I8), c(MX, MX, Q8, 1, 3072, 640, 1, I8)},
          {c(MX, MX, Q8, 2, 5120, 1152, 6, I8), c(MX, MX, Q8, 1, 5120, 1152, 6), c(MX, MX, Q8, 1, 5120, 1152, 7, I8), c(MX, MX, Q8, 1, 5120, 2432, 6, I8), c(MX, MX, Q8, 1, 5248, 1152, 6, I8), c(MX, MX, Q4K, 1, 5120, 1152, 6, I8), c(MX, Q4K, Q8, 1, 5120, 1152, 6, I8)},
          "", ""},
-        {Op::attention_tile, 0, {c(A, A, A, 1, 128, 1)}, {c(A, A, A, 1, 64, 1), c(A, A, A, 1, 256, 1)}, "", ""},
+        {Op::attention_tile, 0, {c(A, A, A, 1, 128, 1), c(A, A, A, 1, 256, 1)}, {c(A, A, A, 1, 64, 1), c(A, A, A, 1, 512, 1)}, "", ""},
         {Op::attention_tile, 1, {c(A, A, A, 1, 256, 1)}, {c(A, A, A, 1, 128, 1), c(A, A, A, 1, 512, 1)}, "llmx_attention_tile256_gfx906", "assembled"},
         {Op::hyper_mix, 0, {c(Q8, A, A, 4, 2048, 256, 16, IJ | I8), c(Q8, A, A, 4, 1664, 192, 128, IJ | I8), c(Q8, A, A, 4, 2048, 256, 128, IJ | I8)}, {c(Q8, A, A, 4, 2048, 256, 15, IJ | I8), c(Q8, A, A, 4, 2048, 256, 129, IJ | I8), c(Q8, A, A, 4, 1696, 192, 16, IJ | I8), c(Q8, A, A, 4, 2048, 240, 16, IJ | I8), c(Q8, A, A, 5, 2048, 256, 16, IJ | I8), c(Q8, A, A, 4, 2048, 256, 16, IJ)}, "llmx_hc_wide_prep llmx_hc_wide_down llmx_hc_wide_up_mix", "no-spill"},
         {Op::hyper_mix, 1, {c(Q8, A, A, 4, 2048, 256, 2, IJ | I8), c(Q8, A, A, 4, 2048, 256, 15, IJ | I8)}, {c(Q8, A, A, 4, 2048, 256, 1, IJ | I8), c(Q8, A, A, 4, 2048, 257, 2, IJ | I8), c(Q8, A, A, 4, 2048, 256, 2, IJ)}, "llmx_hc_mix_q8c", "prefetch-stop no-vector-spill"},

@@ -129,7 +129,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - Such a server holds 8192 tokens a request unless `--kv-tokens` names its pool ([CLI](docs/CLI.md)).
 - Qwen4-35B-A3B verifies 16 or more drafted rows about 6% faster on MI50s ([device tuning](docs/DEVICE-TUNING.md)).
 - Qwen4-35B-A3B Q8_0 verifies MTP drafts of 4 to 15 tokens 1.7 to 3.6% faster on two MI50s ([device tuning](docs/DEVICE-TUNING.md)).
-- A model with lookup tables (Qwen4) over several idle devices starts 5 s sooner ([place](docs/src/model-place.md)).
+- Qwen4-35B-A3B at f16, split by layers over two idle cards that hold its lookup table, starts 5 s sooner; int8 as before ([place](docs/src/model-place.md)).
 - A restart over several cards keeps as many repacked weights as a first start ([place](docs/src/model-place.md)).
 - A lone request keeps drafting after two misses at its start; Flash-Next with MTP decodes 12% faster from a cold start ([speculative](docs/SPECULATIVE.md)).
 - `docker/up.sh` replaces the plain `docker/compose.yaml` setup and keeps its conversations ([Deploy](docker/README.md#earlier-installations)).

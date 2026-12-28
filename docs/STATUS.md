@@ -7,6 +7,10 @@ The records, each change's block as it landed or was measured and each landing s
 
 | Feature                                  | Status   |
 |------------------------------------------|----------|
+| Windows starts that failed on full cards (issue 2956) | Done: the fit asks the system for the commit a load lacks before the cards are filled and gives it back allocation by allocation; the default cache stays whole ([record](STATUS-2026-12.md)) |
+| The wait for settled memory beside lookup tables (issues 2535 and 2554) | Done: tables and split are planned at the first reading and at empty devices, and the fit waits only where the two differ; a server's automatic KV budget and repacks that fit only in part (issue 3739) still wait ([record](STATUS-2026-12.md)) |
+| `backend-cuda` on cards before sm_80 and on wide ones (issue 3678) | Done, tests only: no FAIL line on an RTX 2080 Ti, 4090 and 5090 ([record](STATUS-2026-12.md)) |
+| Output that cannot be written (issue 3702) | Done: every command ends with status 1 and one error line when standard output took none or only part of its text ([record](STATUS-2026-12.md)) |
 | The `placement` test's own waits (issue 3556) | Repaired: its fits read their fake devices' memory without the 250 ms between two reads, of which the main thread slept 107.2 s in a run of 144.2 s; reads, checks and the 240 s limit are unchanged |
 | Comments and pages that name a file its function has left (issue 3446) | Done, no change of code: after the file splits of issue 1359 the comments, the assertion texts and the pages name the file a body stands in now, and `ffn_on_host` is defined in `model/place_request.hpp`, which declares and calls it |
 | The gated delta rule without its always-false flag (issue 3401) | Done, no change of results: a block's first token takes its decay and `m` without a test in `delta_rule.comp`, since `have_m` was cleared at the end of every block and set nowhere else. `gated_delta_rule` of `kernels/f32_streams.h` lost it too, with no change of code: the ROCm code objects of all 13 targets and the CUDA kernels of all 8 are those of the base |
@@ -245,17 +249,6 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
 
-### On Windows a load has the page file grow before its cards are filled (2026-12-27, branch fix/commit-cap, issue 2956)
-- **Goal:** no more starts that fail with `hipErrorLaunchFailure` on Windows because the default cache fills the cards past what the system can commit, with the cache and the start time main has.
-- **Cause (measured, two R9700s, 95.9 GiB of RAM, 48 GiB of commit left at a start):** Windows charges device memory to the system commit, 31.9 GiB for a card of 30.95. HIP alone fails 12 of 120 starts with two full cards and 9 of 60 with one full card and the commit taken by the host, and 0 of 60 with half-filled cards. llmx at 389120 tokens fails 4 of 40, at 240000 0 of 40.
-- **Not the repair (measured):** issuing a load's fills after its last allocation (PR 3196): 6 of 37 failed starts against 8 of 37 on main, with 6 GiB of commit held beside.
-- **What avoids it (measured, HIP alone, failed of 60 starts each):** one full card with the commit 16 GiB short 15, two full cards with nothing held 4; 0.5, 1, 2, 4 or 8 GiB of commit left on one full card, or two half cards, 0; the page file grown first and the commit given back at once 5; grown and each allocation's bytes given back just before it, with 4 GiB held to the end, 0.
-- **Done:** the fit asks the system for the commit a load lacks in one call and holds it on the host (`core::CommitHold`), so the page file grows first; each device allocation gives its bytes back just before the driver takes them, and the twentieth past them stays held until the load ends; the host's part goes back as soon as the split is known. The default cache stays whole. Where the system refuses, `fitted_kv` holds an automatic budget to the room there is, never below the model's context, and other programs keep a twentieth of it, which `build_fitted` does not ask for again; a given `--kv-tokens` stays, with a note. Linux states no room and is as before.
-- **Measured (Qwen3-8B Q8_0, f16 cache, `serve` on two R9700s, ROCm, main 7daf2e564 against the hold, half of the starts with 6 GiB of commit held beside):** failed starts 14 of 80 -> 0 of 80, default cache 389120 tokens in both. The budget held to the room alone also fails none, but leaves 227328 tokens.
-- **Its start (measured, 40 starts an arm in each case, medians of the ready starts):** the first hold took the commit in pieces of 1 GiB, and a second time for the server's host cache, and started in 13.4 s against main's 11.0 s; asked for once, and not for the host cache, a start takes 11.8 s -> 11.1 s, with 6 GiB held 11.9 s -> 10.4 s. Failed starts 6 of 40 -> 0 of 40, with 6 GiB held 7 of 40 -> 0 of 40, the default cache as before. Vulkan on both cards: failed 0 of 10 -> 0 of 10, a start 12.6 s -> 12.5 s. A 1963-token prompt reads at the same speed in both, 3835 to 3863 tok/s on main and 3855 to 3884 with the hold, apart from slow runs that both arms have, 2 of 4 on main (2605 and 2952) and 1 of 6 with the hold (2572), cause not known; two more runs of main failed to start. 128 tokens of reply decode at 59.3 -> 59.3 tok/s (medians of 6 rounds).
-- **Left:** the landing gates.
-- **Gotchas:** a larger fixed page file raises the room, and the budget with it. Expert slots under `--cpu-moe` are chosen before the room is read; a load they carry past it only gets the note. A page file that has to grow again while a server's host cache fills beside full cards is not measured, on main neither (issue 3351).
-
 ### MXFP4 rows of zeros on Vulkan (issue 3036, branch perf/mxfp4-zero-blocks, on PR 3034)
 
 - **Goal:** an f16 or int8 reply of an MXFP4 mixture runs its experts at the kernel's own speed.
@@ -315,32 +308,6 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   The rebase onto the wave of 27 Dec left every shader and Vulkan file of this change as it was, so these and the timings carry over.
 - **Checks on the wave of 27 Dec** (d722a6cd48, on af5ce6fc06): CTest and the CPU suite pass, with the device tests and `baseline` skipped there; what came after is docs alone.
 - **Left:** the card suites and the hosted run of the wave this lands in.
-
-### A split beside lookup tables starts without the wait for settled memory (issue 2535, branch wip/r97duo23-settle, on fix/commit-cap)
-- **Goal:** a model with lookup tables over several idle devices starts without the five seconds a fit waits for an ended process's memory.
-- **Done:** `plan_placement` makes the tables' storage and the split at the first reading and again at devices whose whole memory is free (`Backend::memory_total`), and waits only where the two differ ([place](src/model-place.md)); `placement` reads two idle devices fewer than `kSettleQuiet` times, 23 on main, and still waits where a card gives memory back, states no total, or where the commit room refused another split at the first reading. Beside the commit room of issue 2956 `placement` holds two joint cases: a room that grows as asked gives the table to the devices without a wait and asks for no more than their split takes, and a first ask refused with the next granted waits and gives the same split. Product copies that fit in part are sized by the settled memory; before this change a plain split over several devices sized them by its first reading, so a restart beside an ending process kept fewer of them.
-- **Measured (probe builds on main d5bc91430 with the early rows of issue 2420 and the Windows tensor groups of PR 2401 in both arms, this change in one; two R9700s, Windows, ROCm, Qwen4-35B-A3B Q8_0, 2005-token prompt, median of 3 from the program's start, every run's text equal):**
-
-  | layout | first token before | after | the plan alone |
-  |---|---|---|---|
-  | layer split | 14.68 s (14.60 to 14.72) | 9.68 s (9.65 to 9.74) | 5093 ms -> 5 |
-  | tensor width 2, probe only | 19.06 s (18.82 to 19.40) | 13.95 s (13.92 to 14.05) | 9236 ms -> 4112, the sums' timing |
-
-  Prompt 1042 and 1045 ms, 885 and 880; reply 84.1 and 84.5 tok/s, 110.5 and 112.3. A list with the first form of the rule started 5.1 s sooner as a layer split (10.82 to 5.71 s), and an 8B without tables was level.
-- **Measured on two MI50s (Linux, ROCm, Qwen4-35B-A3B Q8_0, d600191cc4 against main 23ded9fa34, 1901-token prompt, 64 greedy tokens, 3 rounds, one text a layout):** from the program's start to the first token, medians, 35.02 -> 30.30 s as a layer split and 40.31 -> 34.87 s at tensor width 2. Prompt 1498.7 -> 1500.5 and 2560.9 -> 2559.2 tok/s, reply 81.7 -> 83.1 and 103.2 -> 103.1 tok/s.
-- **Left:** the suite on a device, the landing gates. A server's automatic KV budget follows the free memory to the byte and still waits.
-- **Gotchas:** experts on the host keep the wait. PR 2560, still open, would drop the wait on ROCm under Windows, whose reading never shows another process's memory, so there this change would save nothing more; Linux ROCm, CUDA and Vulkan get it from here.
-
-### `backend-cuda` on cards before sm_80 and on wide ones (branch fix/cuda-test-cards)
-
-- **Goal:** the whole test passes on every card family; before this it had been run whole on an RTX 3090, 4090 and 5090 alone.
-- **Done, tests only:** the BF16 tiles' checks expect the tiles from sm_80 on, where the module has them (`GPU_FLOAT_MMA`). The dense column row's 48-column call grows its outputs until the four-row build is due, and the attention twin call stops at 32768 rows.
-- **Measured before the change (28 Dec 2026, PR 3544's program):** an RTX 2080 Ti had 4590 FAIL lines, all of BF16 calls that want kernels its module does not have. Its values are right: value 0 of the 32, 96 and 2560 wide calls is the double sum over the inputs as they are, and the check wanted the sum over inputs rounded to BF16.
-  An RTX 4090 had two: `llmx_q8_0_half8_16y_r4` never launched, and the attention call of 51200 rows threw `a ring take wider than a slot`, which ended the plan twins before their last rows.
-- **Measured with the change (28 Dec 2026, whole program on PR 3544's head, rented cards):** no FAIL line on an RTX 2080 Ti (4590 before), an RTX 4090 (2 before) and an RTX 5090 (2 before). `llmx_q8_0_half8_16y_r4` launches on all three and the plan twins run to their last row.
-  The attention rows 1 to 8 are not live on these cards, so the 32768-row call shows there that nothing throws and that both arms give the same bits, not that those rows' kernels ran.
-- **Left:** nothing but the landing.
-- **Gotchas:** `--ubatch` has no upper bound, so a pass of about 50000 rows on ROCm or CUDA would meet the same throw (read, not run).
 
 ### The held checks of `arch-deepseek4` count the scheduler's decisions (issue 2272)
 
@@ -628,13 +595,6 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Gotchas:** requests past the 63 with a row of picks of their own share row 0; a held prompt's picks count from its first row.
   At a close the picks the host has not heard yet (issue 2324) add their request's share but not their part of the next request's chance, which needs a kernel change.
   Without copy back, the mean of pulls has not seen the next reply's after a long reply that pulled nothing, so that one's experts get frames only after some ten rows of pulls.
-
-### Output that cannot be written ends a command with a failure (2026-12-28, branch fix/cli-lost-output on main 78d43cdf3, issue 3702)
-
-- **Goal:** `generate`, `info`, `logits`, `perplexity` and every other command end with status 1 and one error line when standard output took none or only part of their text.
-- **Done:** `main` flushes standard output once after the command and looks at its error state (`finish_output`, [cli-main](src/cli-main.md)); nothing is checked per token. A closed standard output keeps its number, so no file the run opens receives the text. The `cli` component holds a standard output opened for reading, a closed one, `/dev/full` and a pipe whose reader left.
-- **Left:** the hosted run of the wave that lands it, the only one that runs the Windows and macOS sides.
-- **Gotchas:** an error that a network disk reports only at the close of the file is not seen. The files llmx writes itself throw through `format::OutputFile`, which checks its close, and are unchanged.
 
 ### DeepSeek-V4.1-Flash-1214 real-file gate (branch docs/dsv41-real-file-gate, docs only, issue 1214)
 

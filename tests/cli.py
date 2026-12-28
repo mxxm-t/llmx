@@ -571,13 +571,18 @@ def check_console(model):
             with subprocess.Popen([common.exe_path()] + args, stdin=write if conversation else subprocess.DEVNULL,
                                   stdout=subprocess.PIPE if status and not conversation else write,
                                   stderr=write if status else subprocess.PIPE) as p:
-                os.close(write)
-                write = None
                 data = bytearray()
                 deadline = time.monotonic() + 30
                 try:
                     while True:
-                        assert select.select([read], [], [], max(0, deadline - time.monotonic()))[0], (args, data)
+                        # macOS drops what is unread 0.6 s after the last close of the write end, so it stays open here until the child has ended and the terminal is empty.
+                        ended = p.poll() is not None
+                        if not select.select([read], [], [], 0 if ended else 0.05)[0]:
+                            assert time.monotonic() < deadline, (args, data)
+                            if ended and write is not None:
+                                os.close(write)
+                                write = None
+                            continue
                         try:
                             chunk = os.read(read, 4096)
                         except OSError as err:

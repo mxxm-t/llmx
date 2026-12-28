@@ -1974,6 +1974,43 @@ int submission_memory_checks() {
     return ok ? 0 : 1;
 }
 
+// Tickets given up on a queue thread with no host memory: each settles with an allocation armed to fail on that thread, which it must not make, since a settle has nobody to throw to.
+// A good submission parts the rounds, so no given-up ticket follows another and each takes a run of its own in the backend's record.
+int lost_ticket_checks(int device) {
+    static constexpr int kRounds = 9;
+    auto base = backend::make_vulkan_backend(device);
+    auto& b = dynamic_cast<backend::VulkanBackend&>(*base);
+    const auto thread = std::make_shared<backend::VulkanSubmitter>();
+    b.submit_through(thread);
+    int unspent = 0, thrown = 0, named = 0, kept = 0;
+    std::vector<backend::Ticket> good, lost;
+    for (int i = 0; i < kRounds; ++i) {
+        good.push_back(b.submit());
+        b.wait(good.back());
+        // Said before the give-up, which ends the process where the settle allocates.
+        std::cout << "lost_tickets round=" << i << std::endl;
+        std::atomic<bool> release{false};
+        thread->run({[&] { holds_within(10, [&] { return release.load(); }); throw std::runtime_error("planted"); }, [] {}});
+        thread->run({[] {}, [] { allocation_countdown = 1; }});
+        lost.push_back(b.submit());
+        thread->run({[] {}, [&] { unspent += allocation_countdown == 1; allocation_countdown = -1; }});
+        release = true;
+        thread->drain();
+        try { thread->raise(); } catch (const std::runtime_error&) { ++thrown; }
+    }
+    good.push_back(b.submit());
+    b.wait(good.back());
+    for (const backend::Ticket t : lost)
+        try { b.raise(t); } catch (const std::runtime_error&) { ++named; }
+    for (const backend::Ticket t : good)
+        try { b.raise(t); ++kept; } catch (const std::runtime_error&) {}
+    b.submit_alone();
+    b.sync();
+    const bool ok = unspent == kRounds && thrown == kRounds && named == kRounds && kept == kRounds + 1;
+    std::cout << "lost_tickets unspent=" << unspent << " thrown=" << thrown << " named=" << named << " kept=" << kept << (ok ? " PASS\n" : " FAIL\n");
+    return ok ? 0 : 1;
+}
+
 int collective_checks() {
     backend::BackendPtr first = backend::make_vulkan_backend(0), second;
     try {
@@ -4040,9 +4077,10 @@ int main(int argc, char** argv) {
         }
         // `--shared-parts [DEVICE]`: the split parts of a call of four projections alone, on Vulkan device DEVICE, 0 when not given.
         if ((argc == 2 || argc == 3) && std::string(argv[1]) == "--shared-parts") return shared_parts_checks(argc == 3 ? std::atoi(argv[2]) : 0) ? 1 : 0;
+        if ((argc == 2 || argc == 3) && std::string(argv[1]) == "--lost-tickets") return lost_ticket_checks(argc == 3 ? std::atoi(argv[2]) : 0) ? 1 : 0;
         if (argc == 2 && std::string(argv[1]) == "--queue") {
             const int failures = unit_checks(0) + queue_checks() + queue_plan_device_checks() + dictionary_checks() + kernel_checks() + query_checks(false) + query_checks(true) + padded_refresh_checks() +
-                                 loader_weight_checks() + scratch_copy_checks() + hold_checks() + hold_probe_checks(0) + hold_timing_checks(0) + collective_checks() + lent_checks() + wait_beside_recording() + args_slot_checks() + unordered_checks() + tile_split_cap_checks() + tile_split_deep_checks() + shared_parts_checks(0);
+                                 loader_weight_checks() + scratch_copy_checks() + hold_checks() + hold_probe_checks(0) + hold_timing_checks(0) + lost_ticket_checks(0) + collective_checks() + lent_checks() + wait_beside_recording() + args_slot_checks() + unordered_checks() + tile_split_cap_checks() + tile_split_deep_checks() + shared_parts_checks(0);
             return failures ? 1 : 0;
         }
         if (argc != 1) return 2;

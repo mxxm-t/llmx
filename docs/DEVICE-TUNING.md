@@ -6899,3 +6899,37 @@ In the first run alone, `a4` was also 14.3% faster at 1/9 and 1.2% at 32/9 in th
 - What they rule out: more code to fetch in all, since up to the store `a4` runs 19 lines of 64 bytes against main's 21 at 2 and 3 splits and 21 against 26 or 28 from 4 on (READ); and the exchange itself, which does not run at 2 and 3 splits. Up to the first barrier `a4` runs 11 lines, 13 with the exchange, against main's 10; that this is the cause is a guess.
 - Which counts a model runs (READ): Qwen4-35B-A3B's sparse layers, 10 of its 40, select 2048 + 4 - 1 slots a row at every context, so each of these launches has 9 splits. The lost counts do not occur there.
 - Next, not tried: a kernel of its own for 9 splits and more, chosen by the host from the count of splits, with main's kernel unchanged below. By the cold and warm figures at 1/9 it would save 0.5 to 0.9 us a launch, 5 to 9 us a token (CALCULATED).
+
+## The shared gated row's merge with its heads and gate in whole loads on one MI50 and one R9700 (2026-12-28, issue 3395)
+
+The block that ends last merges up to 64 records in groups of four, and around that loop main read a record's maximum and then its sum, and the gate's four values one after another, each load waited for before the next.
+Arms: `eight` keeps eight records in flight with a tail written out three ways; `t` is one loop of eight; `q` is one loop of four. All three read a record's maximum and sum in one load and the gate in one load before the loop.
+Kernel alone, no model, one row, 14 cells (8/2, 16/2 and 16/4 query/key heads, 2049 to 16384 keys), one MI50, ROCm, the product's flags, 31 rounds, each arm against main at the same address, two addresses, cold behind 32 KiB of other code; main's bits in every cell (MEASURED).
+
+| Arm | code, bytes (main 10788) | warm, mean | cold, mean | cold, worst cell |
+|---|---|---|---|---|
+| eight | 12180 | 1.0 to 9.2% faster | 2.6% faster to 3.1% slower | 5 cells over 0.5% slower |
+| t | 11084 | 3.91% faster | 1.97% faster | 0.21% faster |
+| q | 10740 | 3.75% faster | 1.96% faster | 0.95% faster |
+
+A second run, the same bench, cells and rule, with arm `s`: main's loop as it is, with the loads of the heads and the gate as `q` has them (MEASURED).
+
+| Arm | code, bytes | warm, mean | cold, mean | cold, worst cell |
+|---|---|---|---|---|
+| s | 10664 | 4.33% faster | 3.18% faster | 1.56% faster |
+| q | 10740 | 4.02% faster | 2.09% faster | 0.66% faster |
+
+On an R9700 (gfx1201, ROCm under Windows), the same bench at main's own two addresses with main's sparse merges in front, 28 cells (8/2 and 16/2 heads, 257 to 16384 keys, 32 and 64 parts), 31 rounds, main's bits (MEASURED).
+
+| Arm | warm, mean | cold, mean | cold, worst cell |
+|---|---|---|---|
+| s | 5.05% faster | 4.31% faster | 0.73% faster |
+| q | 2.25% faster | 1.95% faster | 0.30% slower |
+
+- `eight` passed a first rule that took the slowest of main's copies, and main itself moves by up to 4.7% between two addresses: a cold figure is compared at equal addresses.
+- `s` is the product: no cell is slower than main's. The rule, written before its run, also asked that its means be within 0.3% of `q`'s cold and 0.5% warm, and both are better, on the MI50 and on the R9700.
+  The gain therefore comes from the loads around the loop, not from the loop.
+- In the F32 module with this change and PR 3619's no other kernel changes size and none moves on gfx906, gfx1100 and gfx1201; on gfx942 138 kernels move by whole pages of 4096 bytes (READ, the symbol tables against wave E's).
+- On gfx906 `q`'s loop has main's waits, four loads and a wait for each before the next four (READ in the listing).
+- In a whole model `s` is level: Qwen3.6-35B-A3B Q4_K_M after a prompt of 17858 tokens replies 0.30% faster on one MI50 and 0.21% on two at tensor width 2, inside the runs' spread (MEASURED, 6 rounds, main's greedy ids).
+- Forms that failed: eight loads waited for together, and loads through an integer address, which are flat and drain at every wait.

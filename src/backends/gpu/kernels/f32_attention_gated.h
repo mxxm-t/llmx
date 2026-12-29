@@ -366,20 +366,28 @@ extern "C" __global__ void __launch_bounds__(kSharedThreads) llmx_attention_gate
     if (tid == 0) counter[kvh] = 0;
     if (!live) return;
     const float* base = partials + (unsigned long long)h * filled * 258;
-    float ma[K], wl[K];
+    SharedWord2 ml[K];
+    SharedPart gate[K];
+    float ma[K], wl[K], S[K][4] = {};
     unsigned wa[K];
+    // A record's maximum and sum come in one load and the gate's four values in one ahead of the merge, so no value of the gate is waited for behind the loop.
 #pragma unroll
-    for (int u = 0; u < K; ++u) ma[u] = lane + u * GPU_WAVE < filled ? base[(lane + u * GPU_WAVE) * 258] : -INFINITY;
+    for (int u = 0; u < K; ++u) {
+        ml[u] = *(const SharedWord2*)(base + min(lane + u * GPU_WAVE, filled - 1) * 258);
+        gate[u] = *(const SharedPart*)(raw + (unsigned long long)h * 512 + 256 + (lane + u * GPU_WAVE) * 4);
+    }
+#pragma unroll
+    for (int u = 0; u < K; ++u) ma[u] = lane + u * GPU_WAVE < filled ? __builtin_bit_cast(float, ml[u].x) : -INFINITY;
     const float M = wave_max(K == 2 ? fmaxf(ma[0], ma[K - 1]) : ma[0]);
 #pragma unroll
     for (int u = 0; u < K; ++u) {
-        const float la = lane + u * GPU_WAVE < filled ? base[(lane + u * GPU_WAVE) * 258 + 1] : 0.0f;
+        const unsigned ly = ml[u].y;   // a bit cast of the vector's member itself reads its first word
+        const float la = lane + u * GPU_WAVE < filled ? __builtin_bit_cast(float, ly) : 0.0f;
         const float wt = isinf(ma[u]) ? 0.0f : expf(ma[u] - M);
         wa[u] = __builtin_bit_cast(unsigned, wt);
         wl[u] = wt * la;
     }
     const float Ls = shared_sum(wl);
-    float S[K][4] = {};
 #pragma unroll 1
     for (int i = 0; i < filled; i += 4) {
         SharedPart x[4][K];
@@ -400,7 +408,7 @@ extern "C" __global__ void __launch_bounds__(kSharedThreads) llmx_attention_gate
         const unsigned long long o = ((unsigned long long)row * n_head + h) * 256 + (lane + u * GPU_WAVE) * 4;
 #pragma unroll
         for (int e = 0; e < 4; ++e) {
-            S[u][e] = S[u][e] / Ls * (1.0f / (1.0f + expf(-raw[(unsigned long long)h * 512 + 256 + (lane + u * GPU_WAVE) * 4 + e])));
+            S[u][e] = S[u][e] / Ls * (1.0f / (1.0f + expf(-gate[u][e])));
             O[o + e] = S[u][e];
         }
         if (!tlevel) continue;

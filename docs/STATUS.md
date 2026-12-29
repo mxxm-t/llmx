@@ -359,6 +359,16 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Compiled code (READ, 13 ROCm targets):** no kernel changes but these two, and on the 32-lane targets they are main's; none spills.
 - **Left:** nothing here. A shared kernel edit on the way there asks for the CUDA comparison again. On the R9700 a second form lost too, cold at 2 to 5 and at 8 splits (docs/DEVICE-TUNING.md), so 32-lane waves keep main's form, which `rocm-isa` holds to no exchange before the first barrier; a kernel of its own from 9 splits on is issue 3830.
 - **Gotchas:** no form with more splits in flight passed for the dense merge, so `merge_sums` is unchanged. The 128-wide kernel changes too: 2, 5, 9 and 16 splits take 3.79, 3.86, 4.33 and 4.77 us on one MI50 against 4.54, 5.65, 7.16 and 9.31, kernel alone.
+
+### The shared gated row reads its parts' heads and its gate in whole loads (2026-12-28, branch perf/gated-shared-merge-ahead-2 on PR 3619, issue 3395, PR 3631)
+- **Goal:** the merge at the end of `llmx_attention_gated_shared256` waits for memory once for its parts' maxima and sums and reads its gate before its loop, in place of two waits and four behind it.
+- **Done:** the change and its failing test (rocm-isa asks for the heads and the gate in whole loads behind the counter; backend-rocm adds rows of 5, 6, 7, 8 and 13 tiles). The loop is main's. Kernel alone on one MI50, 14 cells at main's own two addresses: 4.33% faster warm and 3.18% behind 32 KiB of other code on average, no cell slower, main's bits; on an R9700, 28 cells from 257 positions on, 5.05% and 4.31%, no cell slower ([DEVICE-TUNING](DEVICE-TUNING.md)).
+  Compiled code (READ, 13 ROCm targets, with PR 3619): no kernel changes but this one and that PR's two, and none spills. `backend-rocm`'s attention section passes on an MI50.
+  Whole model (MEASURED, ROCm, f16, one request, 256 tokens replied, 6 rounds, this change alone at 486c5daac7 against main's program at ab9fd5f2c0 run twice): level, with main's greedy ids in all 108 starts.
+  After a prompt of 17858 tokens Qwen3.6-35B-A3B Q4_K_M replies at 131.28 -> 131.67 tok/s on one MI50 and 158.89 -> 159.23 on two at tensor width 2, inside the runs' spread; the control without this kernel, Qwen3-8B Q8_0 on one MI50, at 38.86 -> 38.87.
+- **Left:** nothing but the landing behind PR 3619.
+- **Gotchas:** CUDA does not build this kernel. The form with eight records in flight was faster warm but up to 3.1% slower behind other code. `bench --profile` takes its decode profile behind `--depth`, so a profile that shows this kernel on an MI50 gives a depth of 2048 or more.
+
 ### The held checks of `arch-deepseek4` count the scheduler's decisions (issue 2272)
 
 - **Goal:** the four checks of the replies' share beside a held prompt go red for a fault of the scheduler alone, and not on a machine with too few free processors.
@@ -966,7 +976,7 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 - **Goal:** every backend chooses each faster kernel by a row of the kernel plan, with the generic path as its twin (`docs/src/backends-kernel_plan.md`).
 - **Done:** F1 to F12 landed; their blocks are the records headed Kernel plan in [STATUS-2026-12](STATUS-2026-12.md), F10 step 4 was decided as no row (issue 1343), and F11 is the plan's description in that page.
-- **Left:** issue 1148, an exact `llmx_attention_gated_shared256`, whose line in `tests/data/known_findings.txt` goes with it. The relative prompt tiles no longer spill on gfx90a, gfx942 and gfx950 (issue 1329), read in the compiled code; their speed there is not timed, since the test pool has no such card.
+- **Left:** nothing is being built. `llmx_attention_gated_shared256` keeps its own order of sums and its line in `tests/data/known_findings.txt`: the forms with the split's bits were slower than it on the MI50 (98 of 112 cells) and on the R9700 (13 of 16 lengths) (issue 3395). The relative prompt tiles no longer spill on gfx90a, gfx942 and gfx950 (issue 1329), read in the compiled code; their speed there is not timed, since the test pool has no such card.
   `llmx_hc_mix_q8c` runs 5 to 15 columns on two teams of blocks (issue 1250): Qwen4-35B-A3B Q8_0 at int8 serves 12 users 1.0 to 1.9% faster over four rounds on two MI50s, and 1, 4 and 8 users level ([device tuning](DEVICE-TUNING.md#two-teams-of-down-and-up-blocks-in-llmx_hc_mix_q8c-on-one-mi50-2026-12-25-issue-1250)).
 - **Gotchas:** a build of the generic body at another block count is the op's own blocking and no row; a row is chosen from what is constant for the loaded model on the device, never from what ran before.
 

@@ -530,6 +530,8 @@ What the kernels' comments leave out, file by file and in file order: their layo
   A part takes every `parts`-th tile, and `parts` is the compute units whatever the length, so a decode keeps its grid; parts past the tiles return at once.
   Each wave stores its q head to the slot of that q head, which every part's block fills with the same value and no flag, and reads it back as scalars, so the block releases the stores, waits at a barrier and drops the scalar cache before the loads.
   The block finishing a kv head last, by the counter of `block_counters`, acquires the parts, merges them, applies the gate and writes the twin, and leaves the counter at zero.
+  The merge loads each part's maximum and sum together, and the gate before its loop.
+  Its loop loads four parts' records, then sums them; past the last part it repeats that part with weight 0.
   The part holding the new token writes k and v to the cache and puts them in its staged tile as well.
   The other waves' load of that key tile can be issued before the store, so the staged k is needed; the value tile's load follows two barriers the storing wave reaches after its store, so on gfx9 the staged v rewrites the value the load already had.
 - The linear attention's causal conv of four taps, then SiLU (backend.hpp, causal_conv_silu), a thread a channel of a chunk of up to `chunk` rows of one view, as the CPU's multiply and fused multiply-adds in tap order, so a row is the same however its view is cut.

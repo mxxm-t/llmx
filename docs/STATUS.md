@@ -7,6 +7,13 @@ The records, each change's block as it landed or was measured and each landing s
 
 | Feature                                  | Status   |
 |------------------------------------------|----------|
+| `placement` removes its files as it reads (issue 2734) | Done, tests only ([record](STATUS-2026-12.md)) |
+| A tagged batch given up behind a pending one (issue 3757) | Done: it waits for the member's batch before it signals from the host; checked by hand on MI50s ([record](STATUS-2026-12.md)) |
+| A tagged sum whose recording throws (issue 2677) | Done: its collective stays listed and the chunk flush goes on again; checked by hand on MI50s ([record](STATUS-2026-12.md)) |
+| A copy ring shut by a refused stream says so (issue 2990, point 2) | Done; point 1, two backends of one process on one card, is open ([record](STATUS-2026-12.md)) |
+| Four small faults (issues 2355, 3078, 3250 and 3663) | Done ([record](STATUS-2026-12.md)) |
+| A copy still being made gives its host memory to a better one (issue 3169) | Done ([record](STATUS-2026-12.md)) |
+| Q4_K prompt group boundaries in the ROCm plan test (issue 1532) | Done, tests only; the issue stays open ([record](STATUS-2026-12.md)) |
 | Execs retired without host memory (issue 3283, place 1 of 4) | Done on ROCm and CUDA; `VulkanCollective::close_open` and `tagged_sum` are open ([record](STATUS-2026-12.md)) |
 | A Vulkan ticket given up without host memory (issue 3283) | Done: the room for it is made before a ticket is taken ([record](STATUS-2026-12.md)) |
 | One name for a device in every message (issue 3193) | Done: notes, refusals and `/v1/health` name a device as `--device` does ([record](STATUS-2026-12.md)) |
@@ -62,7 +69,7 @@ The records, each change's block as it landed or was measured and each landing s
 | `backend-rocm-sixteen` without copy engines (issue 2964) | Done, test only: its ranks share one card, where an upload above 16 KiB could stand behind another rank's sum, so each sequence's uploads end before its sums start ([ROCM](ROCM.md), Streams); by hand on an MI50, since no hosted runner has the card. |
 | CPU dispatches on a busy host (issue 2800) | Done: the caller runs the parts no worker has begun; two CPU backends in one test program gain, a mixture with its experts on the CPU and a quiet Windows CPU are level ([record](STATUS-2026-12.md)) |
 | A pass reads the bytes a copy engine landed | Done: cached steps land experts with it; backend-rocm's `landed_reads` holds it, by hand on an MI50, since no hosted runner has the card. |
-| Kernel placement in the ROCm modules (issue 2439) | In progress: places alone move a reply by up to 8% on Qwen3-0.6B Q8_0 and 1.3% on Qwen4-35B-A3B Q8_0, and a block of kernels built into the modules did not land, since it slowed Qwen4 (block below); open are PR 3329, which places a step's kernels at load, and issue 3756, a tensor group's steps; a control gives main's host code a change's modules (`graft`, `tools/rocm_module_layout.py`; [DEVICE-TUNING](DEVICE-TUNING.md), Telling a small model's loss from its kernels' places); the change that adds kernels for streamed experts has no host cost by it; neither the launched descriptors' place nor the module's size, alone or together, makes a page slower. A reply step larger than the 32 KB instruction cache, Qwen3.6-35B-A3B's, gets no placement: the map of the cache fails its frozen test there, and no layout tried gave more than 1.3%, picked afterwards (issue 3756). `compare` tells a distance to constants from another instruction on every target the ROCm build has (issue 2566). `place` makes each kernel its copies lie over enter an illegal instruction, so a run that launches one stops and gives no result: a timing arm had a copy inside `llmx_rms_norm_16`, which its profile did not list |
+| Kernel placement in the ROCm modules (issue 2439) | In progress: places alone move a reply by up to 8% on Qwen3-0.6B Q8_0 and 1.3% on Qwen4-35B-A3B Q8_0, and a block of kernels built into the modules did not land, since it slowed Qwen4 (block below); open is PR 3329, which places a step's kernels at load; a control gives main's host code a change's modules (`graft`, `tools/rocm_module_layout.py`; [DEVICE-TUNING](DEVICE-TUNING.md), Telling a small model's loss from its kernels' places); the change that adds kernels for streamed experts has no host cost by it; neither the launched descriptors' place nor the module's size, alone or together, makes a page slower. A reply step larger than the 32 KB instruction cache, Qwen3.6-35B-A3B's, gets no placement: the map of the cache fails its frozen test there, and no layout tried gave more than 1.3%, picked afterwards (issue 3756). `compare` tells a distance to constants from another instruction on every target the ROCm build has (issue 2566). `place` makes each kernel its copies lie over enter an illegal instruction, so a run that launches one stops and gives no result: a timing arm had a copy inside `llmx_rms_norm_16`, which its profile did not list |
 | Range splits of the large host files (issue 1359) | Done: `server/cache_room.hpp`, `cache_disk.hpp` and `cache_donors.hpp`, `model/place_request.hpp` and `place_experts.hpp`, `cli/flags.hpp` and `usage.hpp`, `gpu/host_words.hpp`, `fences.hpp`, `device_memory.hpp` and `host_ring.hpp` hold whole definitions moved unchanged, each included where they stood. The Windows build's compiled code is the same by function before and after the splits: 9 objects, none changed. |
 | Bodies of `GpuBackend` by concern (issue 1359) | Done: `gpu/repack_core.hpp`, `product_core.hpp`, `row_ops_core.hpp`, `hyper_core.hpp`, `attention_core.hpp`, `index_core.hpp` and `expert_core.hpp` hold 227 member bodies moved unchanged ([backends-gpu](src/backends-gpu.md)); the class keeps their declarations. The Windows build's compiled code is the same by function before and after the splits: 9 objects, none changed. |
 | Split checks whose second stage held no layers (issue 2546) | Done: tensor-split gives its two groups of two an equal share of the layers each, and it and `split` fail when a stage holds none (`common.check_stages`); the dense, qwen3moe, qwen35, qwen35moe and qwen4exp fixtures pass with layers on both groups, so no fault of llmx was behind it |
@@ -278,48 +285,6 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   No kernel, no shader and no path of a loaded model changes; `llmx bench` without a model keeps its shape, whose heads are as wide as its embedding.
 - **Left:** nothing in this change. PR 3329 places a step's kernels at load without moving any in the modules, for steps of at most 32 KB on one card; it leaves a tensor group's where they are, so Qwen4 at tensor width 2 keeps depending on main's places (issue 3756).
 
-### Q4_K prompt group boundaries (2026-12-28, test/q4-prompt-edges-16516, issue 1532)
-
-- **Goal:** exercise both ends of each Q4Pair prompt reader in the ROCm plan test.
-- **Done:** the same 128 rows now cover groups of 1, 16, 17 and 32 entries as well as 33 and 64. The MI50 ROCm plan check ran the Q4Pair stream, mid and tile readers at both ends of each prompt group range and passed. The host control, which leaves out one group size at a time, detected six of six, up from two (PR 3792).
-- **Left:** the landing.
-- **Gotchas:** the fixture repeats weights every 16 experts. Each row needs ten distinct sets of weights.
-
-### A tagged sum whose recording throws (2026-12-28, branch fix/tagged-sum-record-throw on fix/give-up-behind-pending, issue 2677)
-- **Goal:** a call that fails while a Vulkan tensor group records a tagged sum leaves no sender outside its batch and no member with its chunk flush off.
-- **Done:** `tagged_sum` lists its collective as open before the first sender and turns the chunk flush on again on every way out; `vulkan-sum` makes a member's push and a member's add throw on two devices.
-- **Measured:** on two MI50s `vulkan-sum` fails on the test commit alone, on the chunk flush and on the senders outside their batch, and passes with the repair; the whole program then passed ten of ten runs on another pair.
-- **Left:** the landing gates. No hosted runner has two devices with receive queues, so this run by hand covers it.
-- **Gotchas:** after a failed push the batch's receivers spin to their bound, about a second, and the group's later sums go by fences.
-
-### A copy ring shut by a refused stream says so (2026-12-28, branch fix/ring-move-refusal-told on wave D c4163b59cb, issue 2990)
-
-- **Goal:** a device without copy engines that stops copying experts beside the work never does so silently.
-- **Done:** `CopyRing::move` returns what the runtime answered, and `move_ring` writes a line that names the direction, the error and what follows where it was a refusal; a ring with no stream clear of the waiting ones keeps its own line.
-- **Left:** the build job backlog80-ring3; point 1 of the issue, two backends of one process on one card, stays with the copy ring's stream.
-- **Gotchas:** the case is reached over the fake Api alone, so no card run belongs to it.
-
-### Four small faults (2026-12-28, branch fix/backlog-small-faults, issues 2355, 3078, 3250 and 3663)
-
-- **Goal:** a step that throws keeps no buffer of the expert tier, MSVC refuses a narrowing conversion in braces, `shift` moves a grafted module's symbols once, and a test holds that replies owed time go before a prompt that is due.
-- **Done:** `ExpertTier::Loan` gives a lent buffer back unless its job was queued; `/we4838` stands in `CMakeLists.txt` and `build.bat`; `tools/rocm_module_layout.py` moves a symbol table two sections share once; `server::replies_first` holds the scheduler's choice, unchanged, with its test.
-- **Measured:** the Linux build and its red arms pass. MSVC builds the change with its tests, and of six narrowing forms compiled alone with and without `/we4838` it refuses four only with the flag (C4838); the other two, `size_t` to `int` in a scalar or in a vector's list, it refuses either way (C2397).
-- **Left:** the landing gates.
-- **Gotchas:** `replies_first` repairs nothing, so its red arm is a planted fault (`owed ||` taken out) and not the test commit.
-
-### `placement` removes its files as it reads (2026-12-28, branch test/placement-files, issue 2734)
-- **Goal:** a `placement` run that fails or is stopped leaves no lookup tables behind in the temp folder; 33 GB of them were found on one machine.
-- **Done:** each file goes with its last reader (`owning_reader`), and the test ends by checking that none is left. Tests only.
-- **Left:** the landing gates.
-- **Gotchas:** a run ended from outside leaves the files it was reading at that moment.
-
-### A tagged batch given up behind a pending one (2026-12-28, branch fix/give-up-behind-pending, issue 3757)
-- **Goal:** a Vulkan tensor group whose queue call fails never signals a receive timeline from the host while an older batch is pending on it, which Vulkan forbids and which ends that batch's waits early.
-- **Done:** `give_up_receivers` waits on the queue thread for the member's last batch on its receive queue before the host signal; `vulkan-sum` holds it on two devices.
-- **Measured:** on two MI50s `vulkan-sum` fails on the test commit alone, on the early signal, and passes with the repair; the whole program then passed ten of ten runs on another pair.
-- **Left:** the landing gates. No hosted runner has two devices with receive queues, so this run by hand covers it.
-- **Gotchas:** the wait is on the way after a failed queue call alone and ends by the receivers' spin bound, about a second.
-
 ### MXFP4 rows of zeros on Vulkan (issue 3036, branch perf/mxfp4-zero-blocks, on PR 3034)
 
 - **Goal:** an f16 or int8 reply of an MXFP4 mixture runs its experts at the kernel's own speed.
@@ -386,7 +351,7 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Measured:** Qwen4-35B-A3B Q8_0 at int8 on two MI50s (ROCm, tensor width 2, one request, 256 tokens replied, median of 6 rounds, main's program twice) is level with main and its greedy ids are main's: after about 2k tokens the prompt reads at 3562.22 -> 3564.45 tok/s and the reply at 143.94 -> 144.41, after about 16k at 3262.02 -> 3265.01 and 138.16 -> 138.44. One of the change's six replies after 16k ran at 132.96, main's slowest at 137.84. The profile of both cards lists `llmx_sparse_attention_vec_merge256_gated`. The gain of 0.1 to 0.3% is inside the rounds' spread, so CHANGELOG has no line.
   `gated_sparse_attention_bits` passes on an MI50, and all 358 F32 kernels have main's machine code on each of the eight CUDA targets. `backend-cuda` runs that test from here on; it passed on the RTX 3090 with the form before.
 - **Compiled code (READ, 13 ROCm targets):** no kernel changes but these two, and on the 32-lane targets they are main's; none spills.
-- **Left:** nothing but the landing. A shared kernel edit on the way there asks for the CUDA comparison again. On the R9700 a second form lost too, cold at 2 to 5 and at 8 splits (docs/DEVICE-TUNING.md), so 32-lane waves keep main's form, which `rocm-isa` holds to no exchange before the first barrier; a kernel of its own from 9 splits on is issue 3830.
+- **Left:** nothing here. A shared kernel edit on the way there asks for the CUDA comparison again. On the R9700 a second form lost too, cold at 2 to 5 and at 8 splits (docs/DEVICE-TUNING.md), so 32-lane waves keep main's form, which `rocm-isa` holds to no exchange before the first barrier; a kernel of its own from 9 splits on is issue 3830.
 - **Gotchas:** no form with more splits in flight passed for the dense merge, so `merge_sums` is unchanged. The 128-wide kernel changes too: 2, 5, 9 and 16 splits take 3.79, 3.86, 4.33 and 4.77 us on one MI50 against 4.54, 5.65, 7.16 and 9.31, kernel alone.
 ### The held checks of `arch-deepseek4` count the scheduler's decisions (issue 2272)
 
@@ -630,13 +595,6 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Second try (2026-12-27):** prompts 2 and 3, which end in a reply people wrote, are refused too, at 0.417 and 0.482 of the raw input's median window where 0.5 is the least ([PRECISION](PRECISION.md), Qwen4-35B-A3B 16k depth limits).
   The protocol was fixed before their ids existed and draws no further prompt; no limit was made and llmx read neither.
 - **Left:** the input stays "not qualified"; another way needs a new protocol and the project owner's word (issue 2939).
-
-### A copy still being made gives its host memory to a better one (issue 3169)
-
-- **Goal:** a conversation that came back keeps its copy in a full host tier also where the copy it replaces has no slab yet.
-- **Done:** `Cache::host_room` counts the slabs a dropped entry's stages have yet to make (`Model::host_slabs`), where it counted none and refused the better copy; `copy_over_pending` in `server-resume` holds it.
-  The drop waits for that slab on the scheduler's thread, as every drop of such an entry does; handing it over on the stage's thread would save the wait and is an issue of its own.
-- **Left:** the landing gates.
 
 ### A tensor group's sum that gives up while requests are served (issue 2440, step 1 landed with land-20261225)
 

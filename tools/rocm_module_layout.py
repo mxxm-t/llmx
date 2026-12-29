@@ -3,7 +3,8 @@
 
   list EXE [--arch gfx906]                      the program's modules of one target, numbered, with their kernels' count and code
   compare EXE EXE [KERNEL...]                   each kernel whose code or descriptor differs, and a count of those that differ only in their distances to the module's constants,
-                                                which are not compared themselves;
+                                                which are not compared themselves; modules are paired by their kernels' names, written 1/2 where their numbers differ,
+                                                and a module of one program only is named and its kernels counted as different;
                                                 with names, each of these kernels with its code and descriptor address in both
   graft EXE OUT DONOR MODULE...                 EXE with DONOR's modules in place of its own, which every kernel of EXE's must be in, then `compare EXE OUT`:
                                                 a run that launches a kernel it names measures that kernel's change too
@@ -186,19 +187,35 @@ def outside(code, generation):
     return found
 
 
+def pairs(mods, others):
+    """The numbers of the modules that share most of their kernels' names, in order among equals, None beside a module that shares none or whose partners are taken."""
+    shares = sorted((-len(m.descriptors.keys() & o.descriptors.keys()) / len(m.descriptors.keys() | o.descriptors.keys()), i, j) for i, m in enumerate(mods) for j, o in enumerate(others))
+    of = {}
+    for share, i, j in shares:
+        if share and i not in of and j not in of.values():
+            of[i] = j
+    return [(i, of.get(i)) for i in range(len(mods))] + [(None, j) for j in range(len(others)) if j not in of.values()]
+
+
 def compare(mods, others, names):
-    if len(others) != len(mods):
-        sys.exit("the programs have different modules")
     for k in names:
         if not any(k in m.descriptors for m in mods + others):
             sys.exit(f"no module has {k}")
     differ = moved = 0
-    for i, (m, o) in enumerate(zip(mods, others)):
-        for k in names or sorted(m.descriptors | o.descriptors):
-            if k not in m.descriptors or k not in o.descriptors:
-                if k in m.descriptors or k in o.descriptors:
+    for i, j in pairs(mods, others):
+        m, o = None if i is None else mods[i], None if j is None else others[j]
+        first, second = (x.descriptors if x else {} for x in (m, o))
+        at_module = j if i is None else i if j is None or i == j else f"{i}/{j}"
+        if not names and not (first and second):
+            lone = first or second
+            differ += len(lone)
+            print(f"module {at_module} is in the {'first' if first else 'second'} program only: {len(lone)} kernels, {min(lone)} to {max(lone)}")
+            continue
+        for k in names or sorted(first | second):
+            if k not in first or k not in second:
+                if k in first or k in second:
                     differ += 1
-                    print(f"{i}:{k} is in the {'first' if k in m.descriptors else 'second'} program only")
+                    print(f"{at_module}:{k} is in the {'first' if k in first else 'second'} program only")
                 continue
             (at, a, fixed), (to, b, other) = m.code(k), o.code(k)
             words = {j for j in range(0, max(len(a), len(b)), 4) if a[j:j + 4] != b[j:j + 4]}
@@ -210,7 +227,7 @@ def compare(mods, others, names):
             else:
                 what, differ = f"DIFFERENT: {len(a)} and {len(b)} bytes, {len(words)} words, descriptor {'same' if fixed == other else 'different'}", differ + 1
             if names or what.startswith("DIFFERENT"):
-                print(f"{i}:{k} {at:#x} {to:#x} descriptor {m.descriptors[k]:#x} {o.descriptors[k]:#x} {what}")
+                print(f"{at_module}:{k} {at:#x} {to:#x} descriptor {first[k]:#x} {second[k]:#x} {what}")
     print(f"{differ} kernels differ, {moved} more only in their distances to constants")
 
 

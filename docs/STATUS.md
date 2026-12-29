@@ -7,6 +7,7 @@ The records, each change's block as it landed or was measured and each landing s
 
 | Feature                                  | Status   |
 |------------------------------------------|----------|
+| The module layout tool compares programs of different module counts (issue 4003) | Done, tools only (Comparing programs of different module counts, below) |
 | A route head's device buffers in the fit (issue 3858) | Done ([record](STATUS-2026-12.md)) |
 | Vulkan cuts a wide dispatch by push constant in one place (issue 3714) | Done ([record](STATUS-2026-12.md)) |
 | Launches no plan row decided are in the kernel record (issue 3820) | Done; the CUDA plan twin has not run on a card ([record](STATUS-2026-12.md)) |
@@ -295,6 +296,16 @@ passes at `b266650` and `9511a4a` cover those smaller releases.
 See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
+
+### Comparing programs of different module counts (issue 4003, branch fix/module-layout-compare-pairs)
+
+- **Goal:** `tools/rocm_module_layout.py compare` reads the kernels of two programs that hold another number of modules.
+- **Cause (READ):** it ended at the module count, before it read a kernel, so a script that counted its lines found none and took that for no difference.
+- **Done:** modules are paired by the kernel names they share, a module of one program only is named and its kernels count as different, and a pair whose numbers differ carries both.
+  `graft` keeps the module count, so its comparison is as before.
+- **MEASURED (29 Dec 2026):** two gfx906 programs of 4 and 5 modules, which main refuses, give the route module by name and the 3 kernels that differ, the ones a separate script found.
+- **Tests:** `tests/test_rocm_module_layout.py`, in the hosted static job: a module more in front and behind, one fewer, another order, and a named kernel of the added module.
+- **Left:** nothing.
 
 ### What a kernel's place costs, and the synthetic model's wide heads (2026-12-28, branch pageshift11/keepers, issue 2439)
 

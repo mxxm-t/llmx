@@ -31,7 +31,7 @@
 #include <unistd.h>
 #endif
 
-#include "config.hpp"
+#include "core/build_id.hpp"
 #include "core/args.hpp"
 #include "core/list.hpp"
 #include "cli/bench.hpp"
@@ -915,7 +915,7 @@ static int run_command(int argc, char** argv) {
         if (argc == 3 && long_spelling(argv[2]) == "--help" && print_usage(cmd, std::cout)) return 0;
         if (long_spelling(cmd) == "--version") {
             if (argc > 2) throw UsageError(cmd + " takes nothing after it");
-            std::cout << "llmx " << LLMX_VERSION_STRING << " numerics " << std::string(LLMX_NUMERICS).substr(0, 16) << "\n";
+            std::cout << "llmx " << build_id::version() << " numerics " << std::string(build_id::numerics()).substr(0, 16) << "\n";
             return 0;
         }
 

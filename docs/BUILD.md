@@ -54,7 +54,7 @@ In PowerShell, type `.\build.bat` and `.\llmx.exe --version`.
 
 `build.bat` asks `vswhere.exe`, which the Visual Studio Installer keeps in `%ProgramFiles(x86)%\Microsoft Visual Studio\Installer`, for the newest installation that has the x64 C++ tools, and loads that installation's compiler environment through `vcvars64.bat`, so any Command Prompt or PowerShell window works.
 If `vswhere.exe` is missing, or no installation has the C++ tools, it stops and says which.
-It compiles `src\cli\main.cpp` in one `cl` call and writes `llmx.exe` to the repository root, with its version header in `build\plain-generated` and the object file `main.obj` beside `llmx.exe`; git ignores all three.
+It compiles `src\cli\main.cpp` and `src\core\build_id.cpp` in one `cl` call and writes `llmx.exe` to the repository root, with its version header in `build\plain-generated` and the object files `main.obj` and `build_id.obj` beside `llmx.exe`; git ignores all three.
 It builds the CPU backend only: the Vulkan backend and the native tests need CMake.
 CI runs `build.bat` on its Windows runner too, requires the binary to report the same version as the CMake build, and runs the tests on it.
 

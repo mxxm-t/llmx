@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 #include "backends/devices.hpp"
+#include "core/build_id.hpp"
 #include "core/args.hpp"
 #include "core/json.hpp"
 #include "core/list.hpp"
@@ -114,7 +115,7 @@ static int capture(int argc, const char* const* argv) {
         slot_check::Counts slots;
         if (argc > 11) slots = slot_check::run(model, loaded->file.files, argv[11], std::cerr);
         const auto* arch = loaded->file.find("general.architecture");
-        std::cout << "{\"version\":" << jmini::quote(LLMX_VERSION_STRING) << ",\"architecture\":" << jmini::quote(arch ? arch->s : "") << ",\"vocab\":" << vocab << ",\"tokens\":[";
+        std::cout << "{\"version\":" << jmini::quote(build_id::version()) << ",\"architecture\":" << jmini::quote(arch ? arch->s : "") << ",\"vocab\":" << vocab << ",\"tokens\":[";
         for (size_t i = 0; i < ids.size(); ++i) std::cout << (i ? "," : "") << ids[i];
         std::set<uint32_t> types;
         for (const auto& tensor : loaded->file.tensors) types.insert(tensor.type);

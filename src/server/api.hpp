@@ -20,7 +20,7 @@
 #include <thread>
 #include <vector>
 #include "core/json.hpp"
-#include "config.hpp"
+#include "core/build_id.hpp"
 #include "core/notes.hpp"
 #include "core/utf8.hpp"
 #include "format/file_digest.hpp"
@@ -302,8 +302,8 @@ public:
     }
     // /v1/health's body while the server starts and once it has failed: its status, the server's and the requests' objects in their shapes, and the record.
     std::string starting() const {
-        const std::string numerics = std::string(LLMX_NUMERICS).substr(0, 16);
-        return std::string("{\"status\":\"") + (failed() ? "failed" : "starting") + "\",\"server\":{\"version\":" + jmini::quote(LLMX_VERSION_STRING) + ",\"numerics\":" + jmini::quote(numerics) +
+        const std::string numerics = std::string(build_id::numerics()).substr(0, 16);
+        return std::string("{\"status\":\"") + (failed() ? "failed" : "starting") + "\",\"server\":{\"version\":" + jmini::quote(build_id::version()) + ",\"numerics\":" + jmini::quote(numerics) +
                ",\"uptime_s\":" + std::to_string(std::max<int64_t>(0, (int64_t)std::time(nullptr) - started_)) + ",\"model\":" + jmini::quote(model_) +
                "},\"requests\":{\"now\":{\"active\":0,\"queued\":0,\"paused\":0,\"kv_tokens\":0}},\"startup\":" + json() + "}";
     }
@@ -477,10 +477,10 @@ private:
             by_source += (i ? "," : "") + std::string("{\"source\":") + jmini::quote(kSources[i]) + ",\"by_position\":[" + at + "]}";
         }
         const infer::Model::LookupReads reads = model_.lookup_reads();
-        const std::string numerics = std::string(LLMX_NUMERICS).substr(0, 16);
+        const std::string numerics = std::string(build_id::numerics()).substr(0, 16);
         const int64_t up = (int64_t)std::time(nullptr) - started_;
         c.respond(200, "application/json",
-                  "{\"status\":\"ok\",\"server\":{\"version\":" + jmini::quote(LLMX_VERSION_STRING) + ",\"numerics\":" + jmini::quote(numerics) +
+                  "{\"status\":\"ok\",\"server\":{\"version\":" + jmini::quote(build_id::version()) + ",\"numerics\":" + jmini::quote(numerics) +
                   ",\"uptime_s\":" + n((uint64_t)std::max<int64_t>(0, up)) + ",\"model\":" + jmini::quote(cfg_.model_name) +
                   ",\"context_tokens\":" + n(model_.context_length()) + ",\"request_tokens\":" + n(sched_.token_limit()) + ",\"kv_tokens\":" + n(model_.kv_tokens_total()) + ",\"cache_type_k\":" + jmini::quote(backend::kv_type_name(model_.cache_types().first)) +
                   ",\"cache_type_v\":" + jmini::quote(backend::kv_type_name(model_.cache_types().second)) + ",\"threads\":" + n((uint64_t)model_.threads_available()) +

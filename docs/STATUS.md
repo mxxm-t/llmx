@@ -369,6 +369,16 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
 
+### A new commit compiles one unit (2026-12-29, branch fix/revision-one-unit, issue 4155)
+
+- **Goal:** the commit's revision was text in 18 of the 113 units of a CPU build, among them the largest, so each new commit compiled them again although their code was the same.
+- **Done:** `src/core/build_id.cpp` alone reads `llmx-build-info.hpp` (the revision, the numerics fingerprint, the flags and the shader compiler's version), in CMake and in `build.bat`, and `build-info-order` names any other source that does. The texts of `--version`, `/v1/health` and the disk tier are the same but for the fingerprint's value, which moves once with this landing, as `src`, `CMakeLists.txt` and `build.bat` are among its sources.
+- **Measured (4fdb979330 on landing J 2a073e3f17, Linux, 4 threads):** after an empty commit, and with a changed tracked file, `src/core/build_id.cpp` alone compiles; every program is linked again, 112 of them in 52 s, of which 18 use the unit. `--version` follows the commit and the dirty mark, the two-source build in one call names itself the same, and CTest `build-info-order`, `disk-store`, `cli-output` and `server-auth` and the suite's `version` and `server` pass.
+  The time of an empty commit's build, one run each beside the host's other builds (load 54 with the change, 40 without): 14 s, 1 unit compiled and 112 programs linked, against 969 s on landing J, 61 units of which the build cache missed 18, and 65 programs linked (job buildq30-rev-two, 2026-12-30).
+  The links to every program are 14 of those seconds at most, so no list of the programs that use the unit is kept.
+- **Left:** the Windows builds of both routes, which the hosted run gives.
+- **Gotchas:** a compile of `src/cli/main.cpp` by hand needs `src/core/build_id.cpp` and its header too. The fingerprint is read there as well, so a change of a shader alone compiles no other C++ unit for its sake.
+
 ### bench --phases (2026-12-31, branch feat/bench-phases on landing N's 88463179f6, issue 4433)
 
 - **Goal:** a timing that reads one phase of `bench --model` does not pay for the others. With four users after 16000 tokens (Qwen3-8B Q8_0, int8, one MI50) a process takes 427 s, and the replies a prompt-and-fixed-decode table never reads are about 45% of it.

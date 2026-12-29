@@ -454,7 +454,7 @@ The first set is ROCm's gfx906 set (`src/backends/rocm/sets/gfx906/`, `docs/src/
 - A file's comments follow these rules once the file is touched, and a branch's files are swept before it merges.
 
 - CPU and shared runtime code use headers (`#pragma once` + `inline`),
-  compiled via `src/cli/main.cpp`. The optional Vulkan backend has its own
+  compiled via `src/cli/main.cpp`. `src/core/build_id.cpp` alone holds the build's identity. The optional Vulkan backend has its own
   compiled translation unit. Keep one TU per logical unit when adding `.cpp` files.
 - Include paths are relative to `src/` root: `#include "format/gguf.hpp"`.
 - Every source file under `src/` is described in `docs/src/`: a page per file

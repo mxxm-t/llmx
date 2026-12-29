@@ -1188,7 +1188,7 @@ New, with where each comes from:
 
 | New | Source |
 |---|---|
-| `server.version`, `server.numerics` | `LLMX_VERSION_STRING` and the first 16 characters of `LLMX_NUMERICS`, as `--version` prints them |
+| `server.version`, `server.numerics` | `build_id::version()` and the first 16 characters of `build_id::numerics()`, as `--version` prints them |
 | `server.uptime_s` | seconds since the `Api` was made (`started_` is already kept) |
 | `server.context_tokens` | `Model::context_length()`, the model file's context; `/v1/models` gives what a request may hold (`Scheduler::token_limit`) |
 | `server.devices` | the names in `Config::dtype.devices` |

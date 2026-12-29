@@ -8,6 +8,7 @@
 #include <string_view>
 #include <utility>
 #include <vector>
+#include "core/build_id.hpp"
 #include "cli/flags.hpp"
 #include "cli/model_command.hpp"
 #include "inference/drafts.hpp"
@@ -118,7 +119,7 @@ bool print_usage(const std::string& command, std::ostream& out) {
         }
         out << '\n';
     };
-    page << "llmx " << LLMX_VERSION_STRING << " - ground-up LLM runtime\n\n";
+    page << "llmx " << build_id::version() << " - ground-up LLM runtime\n\n";
     if (command.empty()) {
         page
             << "Usage: llmx <command> [arguments] [options]\n\n"

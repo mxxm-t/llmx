@@ -3,9 +3,6 @@
 #pragma once
 
 #define LLMX_RELEASE_VERSION "@PROJECT_VERSION@"
-// The revision, the numerics fingerprint and what else the build gives the disk tier's identity (cmake/build-info.cmake), with no fallback, since an object compiled without them would name another build.
-#include "llmx-build-info.hpp"
-#define LLMX_VERSION_STRING LLMX_RELEASE_VERSION "+" LLMX_BUILD_REVISION
 
 // Backends compiled in besides the CPU, which is always built: the Vulkan, ROCm and CUDA backends are opt-in and need their SDKs at build time, ROCm on Linux and Windows and CUDA on Linux only.
 #define LLMX_HAS_BACKEND_VULKAN @LLMX_BACKEND_VULKAN_FLAG@

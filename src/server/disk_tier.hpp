@@ -17,7 +17,7 @@
 #if defined(__GLIBC__)
 #include <gnu/libc-version.h>
 #endif
-#include "config.hpp"
+#include "core/build_id.hpp"
 #include "core/notes.hpp"
 #include "core/sha.hpp"
 #include "format/file_digest.hpp"
@@ -43,10 +43,10 @@ struct BuildFacts {
 };
 inline BuildFacts build_facts() {
     BuildFacts b;
-    b.revision = LLMX_BUILD_REVISION;
-    b.numerics = LLMX_NUMERICS;
-    b.flags = LLMX_BUILD_FLAGS;
-    b.shaders = LLMX_GLSLC_VERSION;
+    b.revision = build_id::revision();
+    b.numerics = build_id::numerics();
+    b.flags = build_id::flags();
+    b.shaders = build_id::shaders();
     b.libm = "unrecorded";
 #if defined(_MSC_VER)
     b.compiler = "msvc " + std::to_string(_MSC_FULL_VER);
@@ -533,7 +533,7 @@ public:
                     start_.adopted = store->adopted().size();
                 }
                 core::note("server: disk cache in %s, writes %s the file cache, numerics %.16s, %zu entries adopted", store->directory().u8string().c_str(),
-                             store->direct() ? "around" : "through", LLMX_NUMERICS, store->adopted().size());
+                             store->direct() ? "around" : "through", build_id::numerics(), store->adopted().size());
                 for (const std::string& why : store->refused()) core::note("server: a kept directory was not adopted, %s; it is kept until its age limit", why.c_str());
                 refused_dirs_ = store->refused().size();
             } catch (const std::exception& e) {

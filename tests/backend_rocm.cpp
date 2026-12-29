@@ -2760,7 +2760,10 @@ void routed_mat_tile(Backend& g, uint32_t type, const std::string& name) {
     struct Shape {
         size_t nin, ff, nproj, k;
     };
-    for (const Shape sh : {Shape{2048, 512, 2, 2}, Shape{512, 2048, 1, 2}, Shape{2304, 77, 2, 1}, Shape{256, 1000, 1, 1}, Shape{2048, 512, 3, 2}}) {
+    std::vector<Shape> shapes = {{2048, 512, 2, 2}, {512, 2048, 1, 2}, {2304, 77, 2, 1}, {256, 1000, 1, 1}, {2048, 512, 3, 2}};
+    // Q8_0's blocks are 32 values, so its rows may end in half of a two-block step.
+    if (type == quant::GGML_TYPE_Q8_0) shapes.push_back({2080, 200, 2, 2});
+    for (const Shape& sh : shapes) {
         const size_t nin = sh.nin, ff = sh.ff, k = sh.k, entries = rows * k;
         std::vector<uint32_t> idv(entries);
         for (size_t r = 0; r < rows; ++r) {
@@ -2805,11 +2808,12 @@ void routed_mat_tile(Backend& g, uint32_t type, const std::string& name) {
             took += has(tl, mat);
         } else require(!has(tl, mat), cell + ": a device without the kernel never runs the routed matrix tile");
     }
-    if (gfx12) require(took == 5, "the routed matrix tile of " + name + " ran in each cell: " + std::to_string(took) + " of 5");
+    if (gfx12) require(took == shapes.size(), "the routed matrix tile of " + name + " ran in each cell: " + std::to_string(took) + " of " + std::to_string(shapes.size()));
     std::cout << "routed_mat_tile " << name << ": " << took << " routed matrix-tile calls\n";
 }
 void routed_mat_tile(Backend& g) {
     routed_mat_tile(g, quant::GGML_TYPE_Q4_K, "q4_k");
+    routed_mat_tile(g, quant::GGML_TYPE_Q8_0, "q8_0");
     for (const auto& [type, name] : kMatTypes) routed_mat_tile(g, type, name);
 }
 

@@ -2,6 +2,7 @@ import http.client
 import io
 import json
 import os
+import socket
 import tempfile
 import threading
 import time
@@ -319,6 +320,39 @@ class WorkspaceHTTPTests(unittest.TestCase):
         empty = workspace.save_project(dict(name="Empty", paths=[]))
         self.assertEqual(self.request("GET", route.replace(project["id"], empty["id"]), cookie=cookie)[0], 400)
         self.assertEqual(self.request("GET", route.replace(project["id"], "absent"), cookie=cookie)[0], 404)
+
+    def refused(self, line, headers, parts, length=None):
+        """The bytes a connection gives until the server ends it, with the body sent in parts after the request's head."""
+        length = sum(map(len, parts)) if length is None else length
+        head = [line + " HTTP/1.1", "Host: 127.0.0.1:%d" % self.port, "Content-Type: application/json", "Content-Length: %d" % length, *headers]
+        with socket.create_connection(("127.0.0.1", self.port), timeout=3) as sock:
+            sock.sendall("\r\n".join([*head, "", ""]).encode())
+            for part in parts:
+                time.sleep(0.1)
+                sock.sendall(part)
+            answer = b""
+            while chunk := sock.recv(65536):
+                answer += chunk
+        return answer
+
+    def test_a_refusal_is_read_whole_when_the_body_comes_late(self):
+        cookie, route = "Cookie: " + self.login(), "POST /api/workspace/projects"
+        for name, line, headers, status in (
+                ("no request header", route, [cookie], 403),
+                ("another origin", route, [cookie, "X-Chat-Request: 1", "Origin: https://other.invalid"], 403),
+                ("not signed in", route, ["X-Chat-Request: 1"], 401),
+                ("a protected page, not signed in", "POST /preview/page", ["X-Chat-Request: 1"], 401),
+                ("no such route", "POST /api/absent", [cookie, "X-Chat-Request: 1"], 404),
+                ("no such method", "PUT /api/workspace/projects", [cookie, "X-Chat-Request: 1"], 501)):
+            with self.subTest(name):
+                try:
+                    answer = self.refused(line, headers, [b"x" * 40000] * 3)
+                except OSError as error:
+                    self.fail("the connection broke before its answer was read: %r" % error)
+                head, _, body = answer.partition(b"\r\n\r\n")
+                self.assertEqual(head.split(b" ")[1], str(status).encode())
+                size = next(int(field.split(b":")[1]) for field in head.split(b"\r\n") if field.lower().startswith(b"content-length:"))
+                self.assertEqual(len(body), size, "one answer and nothing after it")
 
     def test_projects_routes_auth_round_trip_and_version_conflicts(self):
         route = "/api/workspace/projects"

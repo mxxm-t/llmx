@@ -2973,6 +2973,48 @@ void server_follow(const std::string& fork) {
         std::cout << "arch-deepseek4: a chat's next message goes on with its last one's picks in the server, whether or not it forks a row and also while that one runs, chats of one system prompt or with another image do not, an idle job neither takes nor keeps any, and "
                   << all.size() << " requests with " << stats.pauses << " pauses, " << stats.recomputed << " rows read again, stay " << c.turns << "\n";
     }
+    // A chat's next message that pauses between its admission and its first pass starts from the chat's picks once it is back: its image has no rows until it has paused for a writer's growth, both taking 3 of the pool's 6 blocks.
+    {
+        TierServer s(file.path, tok, false, 768, cache);
+        const auto shown = [&](uint32_t seed, size_t n) {
+            std::vector<uint32_t> t = text(seed, n);
+            std::fill_n(t.begin(), 4, image_id);
+            return t;
+        };
+        const auto flag = [] { return std::make_shared<std::atomic<bool>>(false); };
+        const auto begun = flag(), written = flag(), seen = flag();
+        // The prompt's first rows are the image, encoded already or once `open`; `on` is set as the server begins its encode.
+        const auto image = [&](uint8_t seed, std::shared_ptr<const std::atomic<bool>> open, std::shared_ptr<std::atomic<bool>> on = {}) {
+            infer::MediaRun run;
+            run.rows = 4, run.grid_h = run.grid_w = 2;
+            run.digest.fill(seed);
+            const auto rows = std::make_shared<const std::vector<float>>(run.rows * D, float(seed) / 8);
+            if (!open) run.encoded = rows;
+            server::Scheduler::Images images;
+            images.runs = {run};
+            images.encode = [rows, open, on](size_t) {
+                if (on) *on = true;
+                return server::ImageSteps{[] {}, [rows, open] { return !open || *open ? rows : nullptr; }, 1};
+            };
+            return images;
+        };
+        const std::vector<uint32_t> first = shown(20, 40);
+        s.ask(first, SIZE_MAX, image(1, nullptr));
+        // The server encodes one image at a time, the shorter prompt's first, so the message comes once the writer's encode has begun or it would keep the writer from its own.
+        // The writer reads its prompt once both are admitted, so its first growth, 256 tokens on, finds the message waiting for its image.
+        const auto writer = s.send(shown(21, 100), SIZE_MAX, 0, image(2, written, begun));
+        within_a_minute([&] { return begun->load(); }, "arch-deepseek4: a writer's image encode begun");
+        const auto next = s.send(join(first, text(22, 16)), SIZE_MAX, 0, image(1, seen));
+        within_a_minute([&] { const auto now = s.sched->stats(); return now.active == 2 && !now.queued; }, "arch-deepseek4: a writer and a chat's next message admitted");
+        *written = true;
+        within_a_minute([&] { return s.sched->stats().pauses > 0; }, "arch-deepseek4: a message paused before its first pass");
+        require(s.d->tier->counts().turns == 2, "the message that paused had begun a pass");
+        *seen = true;
+        drain(*writer), drain(*next);
+        require(s.sched->stats().pauses == 1 && s.d->tier->counts().turns == 3, "a chat, a writer and a message that paused once count as " + std::to_string(s.d->tier->counts().turns) + " requests with " + std::to_string(s.sched->stats().pauses) + " pauses");
+        s.on(1, "a message that paused before its first pass");
+        std::cout << "arch-deepseek4: a chat's next message that pauses between its admission and its first pass goes on with the chat's picks\n";
+    }
 }
 
 // A request whose history the server loses stays one request of the experts' ranking and reads that history again: its restore fails on a stage's thread, its disk proof starts over from its fork, or that proof fails.

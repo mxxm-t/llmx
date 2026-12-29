@@ -547,6 +547,18 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   After them raw texts, a 16k prompt, four chats and the server with four requests. A recording of 70 new texts, long ones and seven kinds of chats among them, is prepared for the limits frozen on 23 December.
 - **Gotchas:** a tensor group refuses the file at the load. The net reads the rows its history's prompts ran while the request kept its row of picks, so a prefix another request ran is not in its counts, nor are the replies between. A chat's next message takes its counts over where no other request has had their row since; else it has an empty set, and the net reads the rows it runs again and the new ones, as the figures above for new rows alone do. A reply read again after a pause ends its history as a prompt but is not asked again: a request keeps its first answer (`RowRun::answered`), while its picks count again as they do without the net.
 
+### A cancelled write to the disk cache flushes nothing (2026-12-29, branch fix/resume-flush-stop, issue 3994)
+
+- **Goal:** a stop under `--disk-cache-keep` that has given up ends without another flush, and `server-resume` counts the flush's own limit instead of the disk's speed.
+- **Done:** `DiskStore::write` looks for a cancel after its last chunk too, where a cancel there went through the file's last flush before the file was removed; `disk-store` holds it.
+  `server-resume`'s flush nothing of which lands takes the time from the chunk's end to the cancel, 19 to 45 s as before, where it timed the whole stop.
+- **Cause (read):** the stop waits for every call to the disk however long it takes (`docs/design/DISK-TIER.md`, When it gives up), so its length has no bound on a disk that stands, and the whole stop took 51.7 s in one run on a loaded build server whose log shows the flush giving up at its 20 s.
+- **Measured (CPU, one build server):** 17 busy threads on the test's one processor add 0.2 s to the stop, so the 31.7 s beyond the limit were very likely calls to the disk and not a thread without a turn.
+  That server's file system took up to 27.2 s for one commit within an hour of that run, and since its start 20 calls had waited longer than 17 s to begin a change.
+  Which call of the failed run stood is not known, as that run did not time them.
+  With the chunk's write held 32 s the old check fails at 52.0 s and the new one passes; with the flush's limit at 50 and at 10 s the new one fails.
+- **Left:** nothing.
+
 ### A request waits for a donor's write no longer than it is worth (issues 2431 and 2432)
 
 - **Goal:** a request that needs the room of a history not yet on disk waits neither longer than computing that history again takes nor for a disk that stands still.

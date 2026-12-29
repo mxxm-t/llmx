@@ -260,6 +260,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - [Chat](tools/chat_ui/README.md) on Windows no longer loses the reason when it refuses a request.
 - On Vulkan an F32 model's fit counts its padded copies again, so it no longer runs out of memory; less may fit ([backend](docs/src/backends-vulkan.md)).
 - `--kv-tokens` larger than a card really holds gives a shorter cache in place of an out of memory error at the start ([server](docs/SERVER.md)).
+- `serve`: a disk cache write cancelled in its last piece ends without flushing the file it removes ([disk cache](docs/design/DISK-TIER.md)).
 - Vulkan: a tensor group whose submission fails while the host is out of memory reports it, not ending the process ([Vulkan](docs/VULKAN.md)).
 - With a DSpine or DFlash2 drafter, `serve` no longer allocates card memory mid-request that its fit had not counted ([GPU](docs/src/backends-gpu.md)).
 - On ROCm without copy engines, a refused stream that ends the copying of experts beside the work is told in the log ([ROCm](docs/ROCM.md#streams)).

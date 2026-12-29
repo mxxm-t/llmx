@@ -55,7 +55,7 @@ public:
         uint64_t max_age = 0;        // seconds after an entry's last use when sweeps and adoption delete it, 0 for never (--disk-cache-max-age)
         std::chrono::milliseconds pace{0};   // a pause after each chunk written or read, a write's cut short by a cancel, which tests hold a call in flight with
         // For tests: a step of a claim or an adoption fails where this says so (claim-sync, provenance, repair), the start's probe (probe) or a chunk of a write (write) or a read (read).
-        // It is also told as a write's file goes into its last flush (sync) and once a write's end has reached its caller (write-ended), its answers ignored.
+        // It is also told as a write's pause begins and ends (paused, resumed), as its file goes into its last flush (sync) and once its end has reached its caller (write-ended), its answers ignored.
         std::function<bool(const char* step)> fault;
     };
     // What a finished call reports: whether it succeeded, and if not, why.
@@ -786,12 +786,17 @@ private:
                 progress({true, false, c * kChunk + n, std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count()});
                 serve_reads();
                 if (options_.pace.count()) {
-                    std::unique_lock<std::mutex> lk(m_);
-                    rest();
-                    cv_.wait_for(lk, options_.pace, [&] { return j.cancelled.load() || stopping_; });
-                    working_ = true;
+                    if (options_.fault) options_.fault("paused");
+                    {
+                        std::unique_lock<std::mutex> lk(m_);
+                        rest();
+                        cv_.wait_for(lk, options_.pace, [&] { return j.cancelled.load() || stopping_; });
+                        working_ = true;
+                    }
+                    if (options_.fault) options_.fault("resumed");
                 }
             }
+            if (j.cancelled) throw std::runtime_error("cancelled");
             progress({true, true, payload, write_progress().seconds});
             core::HostPages h(head);
             std::memset(h.data(), 0, head);

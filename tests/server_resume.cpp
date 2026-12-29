@@ -4989,6 +4989,16 @@ void disk_flush(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab) {
                 if (std::string(step) == "write") std::this_thread::sleep_for(std::chrono::seconds(9));
                 return false;
             };
+        // How long nothing landed before the stop cancelled the write, from the first chunk's end on: the disk's own calls, which the stop waits for however long they take, are no part of it.
+        std::chrono::steady_clock::time_point paused;
+        double still_s = 0;
+        if (form == 1)
+            options.fault = [&paused, &still_s](const char* step) {
+                const auto now = std::chrono::steady_clock::now();
+                if (std::string(step) == "paused") paused = now;
+                if (std::string(step) == "resumed") still_s += std::chrono::duration<double>(now - paused).count();
+                return false;
+            };
         auto model = make(2048, 16);
         double stop_s = 0;
         {
@@ -5036,7 +5046,7 @@ void disk_flush(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab) {
         }
         const size_t files = disk.files(".kv").size(), want = form == 0 || form == 3 ? 3 : form == 1 ? 0 : form == 2 ? 2 : 1;
         require(files == want && disk.files(".tmp").empty(), what + ": " + std::to_string(files) + " entry files and " + std::to_string(disk.files(".tmp").size()) + " temporary ones left, against " + std::to_string(want) + " and 0");
-        if (form == 1) require(stop_s >= 19 && stop_s < 45, what + ": the stop took " + std::to_string(stop_s) + " s, against 20 s with nothing written");
+        if (form == 1) require(still_s >= 19 && still_s < 45, what + ": the stop gave up after " + std::to_string(still_s) + " s with nothing written, against 20 s, and took " + std::to_string(stop_s) + " s in all");
     }
 }
 

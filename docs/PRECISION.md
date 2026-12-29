@@ -284,7 +284,7 @@ The record [nemochonk-nano-16k-depth-20261224](benchmarks/nemochonk-nano-16k-dep
 - **chatS0** is prompt 0 with the reference's reply of seed 0. The reference reads its last 512 targets at a mean NLL of 0.982 against 1.398 on the raw input, inside the band of 0.699 to 2.795. Its limits were frozen before llmx read its ids.
 - **raw16k** was read by llmx since 2026-12-21, before its limits were made from the reference arms alone.
 - **The default path's arms** are one draw of the rounding in three orders: `rounded_arms.py` beside the record rounds the input of the experts' products, the file's only quantized weights, as the kernels do, and K and V to binary16; every other product and all sums stay float32. K and V stay at 25.6 at most, far inside binary16.
-- **First arms set aside.** The first rounded arms gave NaN, and no limit was made from them: the script divided 32767 by the block's largest value, which is infinite below 9.6e-35 and is reached behind the squared ReLU's dead neurons. The script now shifts tiny and huge blocks as the kernels do and stops at a value that is not finite (md5 a4a943dd). A second change before any arm ran makes both of its divisions round once (md5 74a06e72, the file kept).
+- **First arms set aside.** The first rounded arms gave NaN, and no limit was made from them: the script divided 32767 by the block's largest value, which is infinite below 9.6e-35 and is reached behind the squared ReLU's dead neurons. The script now shifts tiny and huge blocks as the kernels do and stops at a value that is not finite (md5 a4a943dd). A second change before any arm ran makes both of its divisions round once (md5 74a06e72, the file up to 2026-12-28; its later form gives the same bits for these arms).
 - **Seen early.** The project's coordinator saw the sampling figures of seed 0 by mistake before its fit was recorded, passed none on and took no part in that verdict or in the limits of chatS0.
 - The rounding script of the Qwen4-35B-A3B record below, `cal16_round.py`, has the same gap for such tiny blocks; its arms hold no NaN, and its limits stay.
 
@@ -313,6 +313,39 @@ The limits were committed before any of these runs was scored, and `runs-raw16k.
   The first set holds renderD131, and so does one part of the rounded reference run of chatS0. That card had computed wrong results in int8 kernels before the host's restart; its checks here passed, but the check has not been shown to catch that fault.
 - **Older runs.** The runs of 2026-12-21 on raw16k at float32 are inside today's limits: 0 misses, RMS(e) 0.0168 and abs mean(e) 0.00047 as a layer split, 0 misses, 0.0182 and 0.00125 at width 4. They used renderD133, a card since found to compute wrong results, so they are a record only and decide nothing.
 - **Not covered:** the processor, Vulkan and CUDA on this file at this length, tensor width 2, `--numerics relaxed` and `--dtype int8`, reply steps of one token after 16k, since all scored rows are read as a prompt, several requests at once, the MTP drafter, images, and Mistral 5 Flash. The width-4 runs have no profile naming their experts' kernels, and the probe's planted faults are not written, since no run needed the probe (issue 2748).
+
+### Mistral 5 Nano 16k limits at int8 (rule 2026-12-28, limits frozen 2026-12-29)
+
+The limits above hold float32 and the default path; this rule gives `--dtype int8` limits of its own on NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf (issue 3352). It was written before any int8 reference arm ran.
+
+- **Arms:** `rounded_arms.py` beside the record runs `8g32`, `8h32` and `8r32`: the experts' inputs rounded per block of 32 at 127 levels as the kernels do, K and V in binary16, every other product and all sums in float32. They are one draw of the rounding in three orders of sums.
+- **Inputs:** rows 15872 to 16383 of raw16k, chatS0 and chat1, a chat of 16,384 ids (SHA-256 2c33e2114c3f) that llmx has not read. chat1 is scored against its own `g32` arm.
+- **Fit:** chat1 counts if its canonical mean NLL lies in 0.699 to 2.795 and `h32` has no miss against `g32`. If not, int8 rests on raw16k and chatS0 alone and is not qualified at 16k; no third chat is taken.
+- **RMS(e), per input:** twice the largest of the three arms, with no floor.
+- **Abs mean(e), per input:** the larger of twice the largest arm's abs mean and 2.58 times the largest arm's standard error (`standard_error` of `depth_gate.spread`), the 1% point of a mean that is only noise.
+- **Misses, per input:** the larger of twice the largest arm's misses and the smallest m with P(Poisson(r) > m) of at most 1%.
+  r is what rounding alone is expected to give on the same 512 rows, the largest of the three arms: over the rows whose reference top-two gap g is above the tie of 0.1, half the share of rows on which the arm moved that gap by g or more, summed.
+- **How far a miss may lie:** for each miss, the reference's logit of its first token minus that of the token the run chose is at most the largest movement of the top-two gap in any of the three arms on the same 512 rows. A token outside the reference's top 20 fails.
+- **Runs:** exact and `--numerics relaxed` at tensor width 4 are held to the same limits. Only runs made after the limits are committed count, and no limit is widened afterwards.
+- **Known when it was written:** on raw16k at int8 relaxed, main's path had 0 misses, RMS(e) 0.0589 and mean +0.00108; the binary16 prompt tile of PR 2769 had 1 miss, 0.0476 and -0.00223.
+  Also known then, and named here since 2026-12-29: on the older chat16k input at int8 relaxed, main's path had 36 misses and RMS(e) 0.4874 and the tile 30 misses and 0.5418, far above every limit here; that input is not used because it is wiki text inside one user message, which the reference itself reads at a mean NLL of 4.73, above the band's 2.795.
+  Its runs repeat bit for bit, so raw16k's miss count decides nothing for that tile: the miss comes again and the count allows at least one as soon as r is above 0.01.
+  Its verdict on misses rests on chatS0 and chat1, which no int8 run has read; raw16k can still fail it by RMS(e), by the mean or by how far the miss lies. Both means are inside the limit's second form.
+- **What it catches:** a spread above twice the arms', more misses than the count, or one far miss. It does not catch a fault that adds one or two near ties with a small RMS(e); no test on 512 rows can.
+- `limits_int8.py` beside the record computes the limits from the arms alone, and with `--judge` holds a run to them. The frozen f16 limits above stay as they are.
+
+**The limits**, from the arms alone and committed before any llmx run was scored against them:
+
+| input | misses | RMS(e) | abs mean(e) | a miss at most below | arms' misses / largest RMS / largest abs mean | misses expected, r |
+|---|---|---|---|---|---|---|
+| raw16k | 5 | 0.108932 | 0.006213 | 1.3108 | 0, 0, 1 / 0.05447 / 0.001795 | 1.403 |
+| chatS0 | 8 | 0.106013 | 0.006042 | 0.8016 | 4, 2, 4 / 0.05301 / 0.002895 | 2.376 |
+
+- On raw16k the count is the 1% point of r, on chatS0 twice the largest arm; on both the mean's limit is its noise, 2.58 standard errors.
+- **chat1 is unfit**, so `--dtype int8` rests on raw16k and chatS0 alone and is not qualified at 16k for this file.
+  Its canonical mean NLL is 3.948 against at most 2.795, and `h32` has 7 misses against `g32` with an RMS of 0.168: there the reference itself changes with the order of its float32 sums. The int8 arms have 46, 53 and 38 misses on it. No llmx run is scored on it.
+- With chat1 unfit, the verdict on the misses of PR 2769's tile rests on **chatS0 alone**, not on chatS0 and chat1 as the rule says, since raw16k's count decides nothing for that tile.
+- `arms-int8.json` keeps the arms' rows, `limits-int8.json` the limits with the reference's top 20 of each row, and for chat1 the figures alone; `reference-consumer` computes the limits from the rows again.
 
 ### Qwen4-35B-A3B 16k depth limits (frozen 2026-12-11 and 2026-12-12)
 

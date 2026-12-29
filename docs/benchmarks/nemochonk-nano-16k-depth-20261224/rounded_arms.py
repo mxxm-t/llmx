@@ -1,5 +1,7 @@
 """Seven arms of the file-exact Nemochonk reference on one card, block by block so every arm reads a block's weights once.
-arms.py SRC GGUF IDS.json ROW N OUT ROUTEDIR [ARMS]: float64 free (x64), float32 free (g32), two halves (h32), reversed sum (r32), float64 on llmx's own picks (xw1, xw4), float64 on g32's picks (xg)."""
+arms.py SRC GGUF IDS.json ROW N OUT ROUTEDIR [ARMS]: float64 free (x64), float32 free (g32), two halves (h32), reversed sum (r32), float64 on llmx's own picks (xw1, xw4), float64 on g32's picks (xg).
+ig32, ih32 and ir32 round the experts' inputs as the default path does, 8g32, 8h32 and 8r32 as --dtype int8 does; both round K and V to binary16.
+With PRELOAD=FILE a slice reads its blocks' weights first, creates FILE and reads the model no more."""
 import json, os, sys, time, threading
 from pathlib import Path
 import numpy as np
@@ -12,6 +14,8 @@ from qwen4exp_file_reference import read_routes
 ONLY = sys.argv[8].split(",") if len(sys.argv) > 8 else ["x64", "g32", "h32", "r32", "xw1", "xw4", "xg"]
 CPU = t.device("cpu"); DEV = t.device(os.environ.get("ARMS_DEV", "cuda")); t.set_grad_enabled(False); t.set_num_threads(4)
 STAGE = os.environ.get("STAGE")
+PRELOAD = os.environ.get("PRELOAD")
+ROOM = 14e9  # Bytes of packed experts a slice keeps on the card beside the arms' own 14 GiB.
 
 
 def need(k):
@@ -33,24 +37,26 @@ print("torch", t.__version__, DEV, "topk", TOPK, "space", cfg["router_bias_space
 
 class Weights:
     """The block's tensors on the card: F32 as decoded, experts as BF16, held to the numpy decoder on the first and last expert of each tensor."""
-    def __init__(self): self.held, self.exp, self.raw = {}, {}, {}
+    def __init__(self): self.held, self.exp, self.raw, self.early, self.ends = {}, {}, {}, {}, {}
     def get(self, name):
         if name not in self.held:
-            x = index[name]
-            self.held[name] = t.from_numpy(gguf.decode_span(x, 0, x.count).astype("float32", copy=False)).to(DEV).reshape(tuple(reversed(x.shape)))
+            x = index[name]; early = self.early.pop(name, None)
+            assert early is not None or not os.path.exists(PRELOAD or ""), "%s is read after the preload" % name
+            self.held[name] = (self.decoded(x) if early is None else early).to(DEV).reshape(tuple(reversed(x.shape)))
         return self.held[name]
+    def decoded(self, x): return t.from_numpy(gguf.decode_span(x, 0, x.count).astype("float32", copy=False))
     def expert(self, name, e):
         if name not in self.exp:
             x = index[name]; assert x.type == spec_decode.MXFP4, x.type
             n, rows, cols = x.shape[2], x.shape[1], x.shape[0]
             data = self.raw.pop(name) if name in self.raw else gguf.raw(x)
-            raw = np.frombuffer(data, dtype=np.uint8).reshape(n, -1, 17)
+            raw = data.reshape(n, -1, 17) if t.is_tensor(data) else np.frombuffer(data, dtype=np.uint8).reshape(n, -1, 17)
             out = t.empty(n, rows, cols, dtype=t.bfloat16, device=DEV)
             for i in range(n):
-                r = t.from_numpy(raw[i].copy()).to(DEV); q = r[:, 1:].long()
+                r = raw[i] if t.is_tensor(raw) else t.from_numpy(raw[i].copy()).to(DEV); q = r[:, 1:].long()
                 out[i] = (VAL[t.cat([q & 15, q >> 4], 1)] * SC[r[:, :1].long()]).reshape(rows, cols)
                 if i in (0, n - 1):
-                    want = t.from_numpy(gguf.decode_span(x, i * rows * cols, rows * cols)).to(DEV).reshape(rows, cols)
+                    want = (self.ends.pop((name, i)) if (name, i) in self.ends else t.from_numpy(gguf.decode_span(x, i * rows * cols, rows * cols))).to(DEV).reshape(rows, cols)
                     assert t.equal(out[i].float(), want), (name, i)
             self.exp[name] = out
         return self.exp[name][e]
@@ -59,6 +65,20 @@ class Weights:
         for part in ("up", "down"):
             name = "blk.%d.ffn_%s_exps.weight" % (b, part)
             if name in index: self.raw[name] = gguf.raw(index[name])
+    def preload(self, first, blocks):
+        """Reads the weights of as many blocks from `first` on as ROOM holds, the head's too after the last block, and returns the block it stops before."""
+        used, b = 0, first
+        while b < blocks:
+            part = [x for x in gguf.tensors if x.name.startswith("blk.%d." % b)]; size = sum(x.count // 32 * 17 for x in part if x.type == spec_decode.MXFP4)
+            if b > first and used + size > ROOM: break
+            for x in part:
+                if x.type != spec_decode.MXFP4: self.early[x.name] = self.decoded(x); continue
+                self.raw[x.name] = t.from_numpy(np.frombuffer(gguf.raw(x), dtype=np.uint8).copy()).to(DEV); one = x.shape[0] * x.shape[1]
+                for i in (0, x.shape[2] - 1): self.ends[x.name, i] = t.from_numpy(gguf.decode_span(x, i * one, one))
+            used += size; b += 1
+        if b == blocks: self.early.update((n, self.decoded(index[n])) for n in fr.ROOT if n in index)
+        open(PRELOAD, "w").close(); print("preloaded blocks %d to %d, %.1f GB of experts, %.0f s" % (first, b - 1, used / 1e9, time.time() - BEGIN), flush=True)
+        return b
     def release(self):
         self.held = {k: v for k, v in self.held.items() if k in fr.ROOT}; self.exp = {}; t.cuda.empty_cache()
 
@@ -81,21 +101,21 @@ def halves(x, w):
     return x[..., :h] @ w[:, :h].T + x[..., h:] @ w[:, h:].T
 
 
-def round_int16(x):
-    """x per 32 values of its last dimension as the cards' block-int16 inputs, by the rule of twin_value (src/backends/gpu/kernels/quant.h): amax / 32767 a step, codes half away from zero; a block whose amax lies outside 2^-100 to 2^100 is scaled there first, without which 32767 / amax is infinite below 9.6e-35 and its zeros become NaN."""
+def round_block(x, top):
+    """x per 32 values of its last dimension as the cards' block-int16 (top 32767) or block-int8 (top 127) inputs, by the rule of twin_value (src/backends/gpu/kernels/quant.h): amax / top a step, codes half away from zero; a block whose amax lies outside 2^-100 to 2^100 is scaled there first, without which top / amax is infinite below 9.6e-35 at 32767 and its zeros become NaN."""
     assert x.shape[-1] % 32 == 0, x.shape
     b = x.to(t.float32).reshape(-1, 32); amax = b.abs().amax(1, keepdim=True)
     far = (amax > 0) & ((amax < 2.0 ** -100) | (amax > 2.0 ** 100)) & amax.isfinite(); near = t.where(far, t.zeros_like(amax), amax)
-    r = b * t.where(near > 0, t.div(t.full_like(near, 32767.0), near), t.zeros_like(near))
-    y = (t.sign(r) * t.floor(r.abs() + 0.5)).clamp(-32767.0, 32767.0) * t.div(near, t.full_like(near, 32767.0))
+    r = b * t.where(near > 0, t.div(t.full_like(near, top), near), t.zeros_like(near))
+    y = (t.sign(r) * t.floor(r.abs() + 0.5)).clamp(-top, top) * t.div(near, t.full_like(near, top))
     y = t.where(amax.isfinite(), y, b)
     at = far[:, 0].nonzero()[:, 0]
     if at.numel():
         v = b[at].cpu().double(); m = v.abs().amax(1, keepdim=True); up = t.exp2(1.0 - t.frexp(m).exponent.double())
-        an, xn = (m * up).float(), (v * up).float(); r = xn * t.div(t.full_like(an, 32767.0), an)
-        y[at] = ((t.sign(r) * t.floor(r.abs() + 0.5)).clamp(-32767.0, 32767.0).double() * ((an / 32767.0).double() / up).float().double()).float().to(y.device)
-        SMALL["blocks"] += at.numel(); old = int(((32767.0 / amax[at]).isinf() & (b[at] == 0).any(1, keepdim=True)).sum()); SMALL["old_nan"] += old
-        if old and "first" not in SMALL: SMALL["first"] = "arm %s product %s amax %.3g" % (SMALL.get("arm"), SMALL.get("name"), float(m[(32767.0 / m.float()).isinf()][0]))
+        an, xn = (m * up).float(), (v * up).float(); r = xn * t.div(t.full_like(an, top), an)
+        y[at] = ((t.sign(r) * t.floor(r.abs() + 0.5)).clamp(-top, top).double() * ((an / top).double() / up).float().double()).float().to(y.device)
+        SMALL["blocks"] += at.numel(); old = int(((top / amax[at]).isinf() & (b[at] == 0).any(1, keepdim=True)).sum()); SMALL["old_nan"] += old
+        if old and "first" not in SMALL: SMALL["first"] = "arm %s product %s amax %.3g" % (SMALL.get("arm"), SMALL.get("name"), float(m[(top / m.float()).isinf()][0]))
     return y.reshape(x.shape).to(x.dtype)
 
 
@@ -122,10 +142,13 @@ def check(arm, b, s):
 COUNT = {"expert": 0, "kv": 0, "plain": 0}
 
 
+LEVELS = {"i": 32767.0, "8": 127.0}
+
+
 class Round:
-    """The default path's rounding around an arm: the experts' product inputs to block-int16, and K and V to binary16 as the cache stores them; every other product, the index keys and all sums stay F32."""
-    def __init__(self, m):
-        self.m, self.w, self.plain, self.attend = m, m.w, m.linear, False
+    """The rounding of the default path or of --dtype int8 around an arm: the experts' product inputs to blocks of 32 at `top` levels, and K and V to binary16 as the cache stores them; every other product, the index keys and all sums stay F32."""
+    def __init__(self, m, top):
+        self.m, self.w, self.plain, self.attend, self.top = m, m.w, m.linear, False, top
         mqa = m.mqa
         def attention(*a, **k):
             self.attend = True
@@ -138,7 +161,7 @@ class Round:
     def expert(self, name, e): y = self.w.expert(name, e).detach(); y.part = "expert"; y.who = "%s expert %d" % (name, e); return y
     def linear(self, x, w):
         COUNT[w.part] += 1; SMALL["name"] = w.who; hold(w.who, "input", x)
-        if w.part == "expert": x = round_int16(x); hold(w.who, "rounded input", x)
+        if w.part == "expert": x = round_block(x, self.top); hold(w.who, "rounded input", x)
         y = self.plain(x, w); hold(w.who, "K or V before binary16" if w.part == "kv" else "result", y)
         if w.part == "kv": y = y.to(t.float16).to(y.dtype); hold(w.who, "binary16", y)
         return y
@@ -212,7 +235,7 @@ class Arm:
         self.name, self.d = name, t.float32 if name.endswith("32") else t.float64
         self.m = ref.Model(t, cfg, View(self.d)); self.f = None; self.tr = NoTrace()
         if name[-3:] in LIN: self.m.linear = LIN[name[-3:]]
-        if name[0] == "i": Round(self.m)
+        if name[0] in LEVELS: Round(self.m, LEVELS[name[0]])
     def on(self): t.set_default_dtype(self.d); t.set_default_device(DEV)
 
 
@@ -225,10 +248,10 @@ for n in ("x64", "g32"):
 if "xg" in arms: arms["xg"].f = ForceArm(scale, arms["g32"].f)
 for w in ("w1", "w4"):
     if "x" + w in arms: arms["x" + w].f = ForceFile(scale, "%s/%s-%s" % (RD, ROW, w))
-for a in arms.values():
-    a.on(); a.s = a.m.embed(ids); a.m.follow = a.m.index_follow = a.f
-off(); BASE.release(); pre, free, first, worst = None, {}, 0, 0.0
 SLICE = float(os.environ.get("SLICE", 0)); KEEP = Path(os.environ["STATE_DIR"]) if SLICE else None; had = sorted(KEEP.glob("state-??.pt")) if SLICE else []
+for a in arms.values():
+    a.on(); a.s = None if had else a.m.embed(ids); a.m.follow = a.m.index_follow = a.f
+off(); BASE.release(); pre, free, first, worst = None, {}, 0, 0.0
 if had:
     z = t.load(had[-1], map_location="cpu", weights_only=False); first, worst, free = z["b"], z["worst"], z["free"]
     assert had[-1].name == "state-%02d.pt" % first and set(z["s"]) == set(arms) and all(bool(x.isfinite().all()) for x in z["s"].values()), "state does not fit its name or arms"
@@ -236,15 +259,17 @@ if had:
         a.s = z["s"].pop(a.name).to(DEV)
         if a.name in z["f"]: a.f.out, a.f.ix = z["f"][a.name]
     del z; print("resumed at block %d after %.0f s" % (first, time.time() - BEGIN), flush=True)
-if first < blocks: BASE.prefetch(first)
+stop = blocks
+if PRELOAD: stop = BASE.preload(first, blocks)
+elif first < blocks: BASE.prefetch(first)
 for b in range(first, blocks):
     t0 = time.time()
-    if SLICE and b > first and t0 - BEGIN + 1.25 * worst + 40 > SLICE:
+    if SLICE and b > first and (b == stop or t0 - BEGIN + 1.25 * worst + 40 > SLICE):
         if pre: pre.join()
         t.save({"b": b, "worst": worst, "free": free, "s": {a.name: a.s.cpu() for a in arms.values()}, "f": {a.name: (a.f.out, a.f.ix) for a in arms.values() if isinstance(a.f, Force)}}, KEEP / "state.part")
         os.replace(KEEP / "state.part", KEEP / ("state-%02d.pt" % b)); print("SLICE ends before block %d, %.0f s" % (b, time.time() - BEGIN), flush=True); sys.exit(75)
     if pre: pre.join()
-    pre = threading.Thread(target=BASE.prefetch, args=(b + 1,)) if b + 1 < blocks else None
+    pre = threading.Thread(target=BASE.prefetch, args=(b + 1,)) if b + 1 < blocks and not PRELOAD else None
     if pre: pre.start()
     line = []
     for a in arms.values():
@@ -255,7 +280,7 @@ for b in range(first, blocks):
     dev = " ".join("%s %.2e" % (a.name, float((a.s.double() - arms["x64"].s).pow(2).mean().sqrt())) for a in arms.values() if a.name != "x64") if "x64" in arms else ""
     for a in arms.values():
         if isinstance(a.f, Force) and b in a.f.ix: a.f.ix[b] = t.stack(a.f.ix[b]).double().cpu().numpy()
-    if any(n[0] == "i" for n in arms): print("  rounded so far:", COUNT, SMALL, flush=True)
+    if any(n[0] in LEVELS for n in arms): print("  rounded so far:", COUNT, SMALL, flush=True)
     BASE.release(); worst = max(worst, time.time() - t0)
     if STAGE: open("%s/done.%d" % (STAGE, b), "w").close()
     print("block %d %s %.1f s: %s | RMS from x64: %s | peak %.1f GB" % (b, cfg["kinds"][b], time.time() - t0, " ".join(line), dev, t.cuda.max_memory_allocated() / 2**30), flush=True)

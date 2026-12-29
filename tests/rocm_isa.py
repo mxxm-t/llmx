@@ -613,39 +613,74 @@ def row_finding(dis, notes, target, kernel=ROW, meta=ROW_META):
     return ", ".join(wrong + ([spill] if spill else [])) or None
 
 
-def shared_finding(dis):
+def inv_finding(dis):
+    """None when every path from the kernel's one scalar cache invalidate to a load of 16 scalars waits for the invalidate and the two q loads are reached, else what is wrong."""
+    rows = [(int(m.group(2), 16), m.group(1).strip()) for m in (INS.search(l) for l in dis.splitlines()) if m]
+    at = {a: i for i, (a, _) in enumerate(rows)}
+    inv = [i for i, (_, t) in enumerate(rows) if t.startswith("s_dcache_inv")]
+    if len(inv) != 1:
+        return "%d scalar cache invalidates, want one" % len(inv)
+    todo, seen, loads = [(inv[0], False)], set(), set()
+    while todo:
+        i, done = todo.pop()
+        if (i, done) in seen:
+            continue
+        seen.add((i, done))
+        if i is None or i >= len(rows):
+            return "a path from the scalar cache invalidate leaves the kernel"
+        addr, text = rows[i]
+        op, _, rest = text.partition(" ")
+        # gfx12 counts scalar memory apart; before it one counter covers scalar and shared memory.
+        if text == "s_wait_kmcnt 0x0" or (op == "s_waitcnt" and "lgkmcnt(0)" in rest):
+            done = True
+        elif i == inv[0]:
+            done = False
+        elif op in ("s_load_dwordx16", "s_load_b512"):
+            if not done:
+                return "a path reaches the scalar load at 0x%x without a wait for the scalar cache invalidate" % addr
+            loads.add(i)
+        if op == "s_endpgm":
+            continue
+        if op == "s_branch" or op.startswith("s_cbranch"):
+            n = int(rest.split()[0])
+            todo.append((at.get(addr + 4 + 4 * (n - 65536 * (n >= 32768))), done))
+        if op != "s_branch":
+            todo.append((i + 1, done))
+    return None if len(loads) >= 2 else "%d q loads after the scalar cache invalidate, want two" % len(loads)
+
+
+def shared_finding(dis, gfx12=False):
     """None when the shared gated row's waits are there: its q stores reach L2 before the scalar cache is dropped and the q loads, and its parts are released before its counter and acquired after it."""
+    barrier, drop = ("s_barrier_signal", "global_inv scope:SCOPE_DEV") if gfx12 else ("s_barrier", "buffer_wbinvl1")
+    new_store, new_count = ("global_store_b64", 4) if gfx12 else ("global_store_dwordx2", 2)
     ins = [m.group(1).strip() for m in (INS.search(l) for l in dis.splitlines()) if m]
     at = lambda pre, lo, hi: [i for i in range(lo, hi) if ins[i].startswith(pre)]
     def released(point, what):
-        bar = at("s_barrier", 0, point)
+        bar = at(barrier, 0, point)
         if not bar:
             return "no barrier before %s" % what
         last = max([i for i in range(bar[-1]) if store(ins[i])], default=-1)
-        if not any(waited(ins[i]) for i in range(last + 1, bar[-1])) or not at("buffer_wbinvl1", last + 1, bar[-1]):
+        if not any(waited_store(ins[i]) for i in range(last + 1, bar[-1])) or not at(drop, last + 1, bar[-1]):
             return "the stores before %s are not released before its barrier" % what
         return None
     inv, add = at("s_dcache_inv", 0, len(ins)), at("global_atomic_add", 0, len(ins))
     if len(inv) != 1 or len(add) != 1:
         return "%d scalar cache invalidates and %d counters, want one of each" % (len(inv), len(add))
-    q = at("s_load_dwordx16", inv[0], len(ins))
-    if len(q) < 2:
-        return "%d q loads after the scalar cache invalidate, want two" % len(q)
-    if not any(ins[i].startswith("s_waitcnt") and "lgkmcnt(0)" in ins[i] for i in range(inv[0], q[0])):
-        return "the scalar cache invalidate is not waited for before the q loads"
-    bad = released(inv[0], "the scalar cache invalidate") or released(add[0], "the counter")
+    if gfx12 and not all(w in ins[add[0]] for w in ("TH_ATOMIC_RETURN", "scope:SCOPE_DEV")):
+        return "the counter does not return its old value from the device's scope"
+    bad = inv_finding(dis) or released(inv[0], "the scalar cache invalidate") or released(add[0], "the counter")
     if bad:
         return bad
-    # The new k and v are the first two stores after the invalidate, by text order; the parts' stores come later, before the counter.
-    new = [i for i in range(inv[0], add[0]) if store(ins[i])][:2]
-    bar = at("s_barrier", new[-1], add[0]) if len(new) == 2 else []
-    if not bar or not all(ins[i].startswith("global_store_dwordx2") for i in new) or not any(waited(ins[i]) for i in range(new[-1] + 1, bar[0])):
+    # The new k and v are the first stores after the invalidate, by text order, two a key, and a lane holds one key at 64 lanes and two at 32; the parts' stores come later, before the counter.
+    new = [i for i in range(inv[0], add[0]) if store(ins[i])][:new_count]
+    bar = at(barrier, new[-1], add[0]) if len(new) == new_count else []
+    if not bar or not all(ins[i].startswith(new_store) for i in new) or not any(waited_store(ins[i]) for i in range(new[-1] + 1, bar[0])):
         return "the stores of the new k and v are not waited for before the next barrier"
-    bar = at("s_barrier", add[0], len(ins))
-    if not bar or not any(waited(ins[i]) for i in range(add[0], bar[0])):
+    bar = at(barrier, add[0], len(ins))
+    if not bar or not any(waited_load(ins[i]) for i in range(add[0], bar[0])):
         return "the counter is not waited for before a barrier"
     load = at("global_load", bar[0], len(ins))
-    if not load or not at("buffer_wbinvl1", bar[0], load[0]):
+    if not load or not at(drop, bar[0], load[0]):
         return "the parts are read without an acquire after the counter"
     return None
 def whole_finding(dis, keys):
@@ -1132,11 +1167,38 @@ def planted():
     seq = ["global_store_dwordx4 v[7:8], v[1:4], off", "s_waitcnt vmcnt(0)", "buffer_wbinvl1_vol", "s_barrier", "s_dcache_inv", "s_waitcnt vmcnt(0) lgkmcnt(0)",
            "s_load_dwordx16 s[52:67], s[36:37], 0x0", "s_load_dwordx16 s[36:51], s[36:37], 0x40", "global_store_dwordx2 v[21:22], v[31:32], off", "global_store_dwordx2 v[23:24], v[33:34], off", "s_waitcnt vmcnt(0)", "s_barrier",
            "global_store_dwordx4 v[5:6], v[11:14], off", "s_waitcnt vmcnt(0)", "buffer_wbinvl1_vol",
-           "s_barrier", "global_atomic_add v1, v1, v2, s[12:13] glc", "s_waitcnt vmcnt(0)", "s_barrier", "buffer_wbinvl1_vol", "global_load_dword v3, v[3:4], off"]
+           "s_barrier", "global_atomic_add v1, v1, v2, s[12:13] glc", "s_waitcnt vmcnt(0)", "s_barrier", "buffer_wbinvl1_vol", "global_load_dword v3, v[3:4], off", "s_endpgm"]
     for drop in [None, 1, 2, 3, 4, 5, 6, 8, 9, 10, 13, 14, 16, 17, 18, 19]:
         text = dis(*[(4 * i, t) for i, t in enumerate(seq) if i != drop])
         if (shared_finding(text) is not None) != (drop is not None):
             bad.append("shared without %s" % ("nothing" if drop is None else seq[drop]))
+    g12 = ["global_store_b128 v[7:8], v[1:4], off", "s_wait_storecnt 0x0", "global_inv scope:SCOPE_DEV", "s_wait_loadcnt 0x0", "s_barrier_signal -1", "s_barrier_wait 0xffff", "global_inv scope:SCOPE_SE", "s_dcache_inv", "s_wait_kmcnt 0x0",
+           "global_store_b64 v[7:8], v[11:12], off", "global_store_b64 v[5:6], v[13:14], off", "global_store_b64 v[3:4], v[15:16], off offset:256", "global_store_b64 v[1:2], v[17:18], off offset:256", "s_wait_storecnt 0x0", "s_barrier_signal -1", "s_barrier_wait 0xffff",
+           "s_load_b512 s[36:51], s[52:53], 0x0", "s_load_b512 s[52:67], s[52:53], 0x40", "global_store_b128 v[13:14], v[1:4], off", "s_wait_storecnt 0x0", "global_inv scope:SCOPE_DEV", "s_wait_loadcnt 0x0", "s_barrier_signal -1", "s_barrier_wait 0xffff",
+           "global_atomic_add_u32 v1, v1, v2, s[6:7] th:TH_ATOMIC_RETURN scope:SCOPE_DEV", "s_wait_loadcnt 0x0", "s_barrier_signal -1", "s_barrier_wait 0xffff", "s_wait_loadcnt 0x0", "global_inv scope:SCOPE_DEV", "global_load_b32 v3, v[3:4], off", "s_endpgm"]
+    # Not among them: the acquires' own waits, the waiting halves of the barriers, and the barrier behind the new k and v, without which their wait still stands before the next one.
+    for drop in [None, 1, 2, 4, 7, 8, 9, 10, 11, 12, 13, 16, 17, 19, 20, 22, 24, 25, 26, 29]:
+        text = dis(*[(4 * i, t) for i, t in enumerate(g12) if i != drop])
+        if (shared_finding(text, True) is not None) != (drop is not None):
+            bad.append("shared gfx12 without %s at %s" % ("nothing" if drop is None else g12[drop], drop))
+    for i, t in [(2, "global_inv scope:SCOPE_SE"), (8, "s_wait_kmcnt 0x1"), (24, g12[24].replace(" th:TH_ATOMIC_RETURN", "")), (24, g12[24].replace(" scope:SCOPE_DEV", "")), (29, "global_inv scope:SCOPE_SE")]:
+        if shared_finding(dis(*[(4 * k, t if k == i else u) for k, u in enumerate(g12)]), True) is None:
+            bad.append("shared gfx12 with %s at %d" % (t, i))
+    # A wait that a branch jumps over, one that every path takes, one on each side of the branch, and q loads that are not there to wait.
+    inv9, inv12, read9, read12 = "s_waitcnt vmcnt(0) lgkmcnt(0)", "s_wait_kmcnt 0x0", ["s_load_dwordx16 s[36:51], s[52:53], 0x0", "s_load_dwordx16 s[52:67], s[52:53], 0x40"], ["s_load_b512 s[36:51], s[52:53], 0x0", "s_load_b512 s[52:67], s[52:53], 0x40"]
+    for name, text, fails in [
+            ("jumped over", ["s_dcache_inv", "s_cbranch_scc1 1", inv12, *read12, "s_endpgm"], True), ("jumped over on gfx906", ["s_dcache_inv", "s_cbranch_scc1 1", inv9, *read9, "s_endpgm"], True),
+            ("on gfx906", ["s_dcache_inv", inv9, *read9, "s_endpgm"], False), ("before the branch", ["s_dcache_inv", inv12, "s_cbranch_scc1 1", "s_nop 0", *read12, "s_endpgm"], False),
+            ("on both sides", ["s_dcache_inv", "s_cbranch_scc1 2", inv12, "s_branch 1", inv12, *read12, "s_endpgm"], False),
+            ("jumped over by a loop", ["s_branch 3", inv12, *read12, "s_dcache_inv", "s_cbranch_scc1 65532", inv12, "s_endpgm"], True), ("at a loop's head", ["s_branch 3", inv12, *read12, "s_dcache_inv", "s_cbranch_scc1 65531", "s_endpgm"], False),
+            ("of vector loads alone", ["s_dcache_inv", "s_wait_loadcnt 0x0", *read12, "s_endpgm"], True), ("absent", ["s_dcache_inv", *read12, "s_endpgm"], True), ("out of the kernel", ["s_dcache_inv", inv12, "s_cbranch_scc1 9", *read12, "s_endpgm"], True),
+            ("before one q load", ["s_dcache_inv", inv12, read12[0], "s_endpgm"], True), ("before q loads of 8 scalars", ["s_dcache_inv", inv12, *["s_load_b256 s[36:43], s[52:53], 0x%x" % o for o in (0, 32, 64, 96)], "s_endpgm"], True),
+            ("behind the q loads", [*read12, "s_dcache_inv", inv12, "s_endpgm"], True)]:
+        if (inv_finding(dis(*[(4 * i, t) for i, t in enumerate(text)])) is not None) != fails:
+            bad.append("invalidate's wait " + name)
+    jumped = g12[:8] + ["s_cbranch_scc1 1"] + g12[8:]
+    if shared_finding(dis(*[(4 * i, t) for i, t in enumerate(jumped)]), True) is None:
+        bad.append("shared gfx12 with the invalidate's wait jumped over")
     head = ["s_load_dwordx4 s[8:11], s[4:5], 0x50", "s_load_dwordx2 s[6:7], s[4:5], 0xd4", "s_waitcnt lgkmcnt(0)", "s_load_dword s12, s[6:7], 0x0", "s_waitcnt lgkmcnt(0)", "global_load_dwordx4 v[4:7], v[2:3], off glc slc",
             "global_store_dword v[8:9], v10, off", "v_and_b32_e32 v138, 63, v31", "v_cmp_eq_u32_e32 vcc, 0, v138", "s_waitcnt vmcnt(0)", "buffer_wbinvl1_vol", "s_and_saveexec_b64 s[8:9], vcc", "global_atomic_add v2, v[0:1], v2, off glc", "s_waitcnt vmcnt(0)",
             "s_or_b64 exec, exec, s[8:9]", "ds_bpermute_b32 v2, v3, v2", "s_waitcnt lgkmcnt(0)", "v_cmp_ne_u32_e64 s[14:15], 0, v2"]
@@ -1719,8 +1781,8 @@ def main():
             if t not in ROW_TARGETS and any(l.split()[-1:] == [rk] for l in sym.splitlines()):
                 print("FAIL %s: %s is built for a target it is not written for" % (t, rk))
                 fails += 1
-        # The cache instructions read here are gfx906's.
-        shared = [(SHARED, lambda d, s, n: shared_finding(d), "waits about the q slots and the counter")] if t == "gfx906" else []
+        # The whole order is read on the two targets whose cards take the kernel by default, the invalidate's wait on every target that builds it.
+        shared = [(SHARED, lambda d, s, n, new=t == "gfx1201": shared_finding(d, new), "waits about the q slots and the counter")] if t in ("gfx906", "gfx1201") else [(SHARED, lambda d, s, n: inv_finding(d), "the scalar cache invalidate waited for on every path")]
         # The staged BF16 rows are built for gfx906 alone (kernels/f32_exact_rows.h, rows12).
         blocks = [("llmx_matmul_rows_staged_bf16", lambda d, s, n: block_rows_finding(d), "a loop for each count of rows, its loads off scalar bases and in flight together")] if t == "gfx906" else []
         early = [(EARLY, lambda d, s, n: early_finding(d), "code prefetch before the first vector load")]

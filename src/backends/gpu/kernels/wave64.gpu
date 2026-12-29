@@ -9,7 +9,7 @@
 #error "wave64.gpu is built for the GPU_WAVE64_TILE targets alone (kernels/port.h)"
 #endif
 // The 128-wide HALVES tile of f32.gpu's wave32 HIP build, 64 rows a block of 128 threads, its 8-lane groups inside a 64-lane wave and its dots' keys in pairs.
-constexpr int kTileThreads = gpu_shape::attention_tile_threads(true, GPU_WAVE), kTileRows = gpu_shape::attention_tile_queries(128, true, GPU_WAVE);
+constexpr int kTileThreads = gpu_shape::attention_tile_threads(128, true, GPU_WAVE), kTileRows = gpu_shape::attention_tile_queries(128, true, GPU_WAVE);
 LLMX_ATTENTION_TILE_OF(llmx_attention_tile_h, 128, __launch_bounds__(kTileThreads), true, false, kTileThreads, kTileRows, true)
 // The same tile for calls of few rows (gpu_shape::kAttentionFew32): 16 rows a block, all four pairs at once and two tiles loaded ahead, so a wave has work while its sums and loads are under way.
 LLMX_ATTENTION_TILE_OF(llmx_attention_tile_h_few, 128, __launch_bounds__(kTileThreads), true, false, kTileThreads, gpu_shape::kAttentionFewRows, true, 1, 4, 2)
@@ -164,3 +164,9 @@ extern "C" __global__ void __launch_bounds__(gpu_shape::kAttentionMmaThreads) ll
     if (attention_mma_pass<false>(Q, O, kc, vc, table, views, nviews, n_head, heads_kv, bt, scale))
         for (int part = 0; part < 2; ++part) attention_mma_pass<true>(Q, O, kc, vc, table, views, nviews, n_head, heads_kv, bt, scale, part);
 }
+
+// The 256-wide HALVES tile, last so the kernels above keep their addresses: 64 rows a block of 256 threads, two rows a lane group with their dots' keys in pairs (docs/src/backends-gpu.md).
+constexpr int kWideThreads = gpu_shape::attention_tile_threads(256, true, GPU_WAVE), kWideRows = gpu_shape::attention_tile_queries(256, true, GPU_WAVE);
+LLMX_ATTENTION_TILE_OF(llmx_attention_tile256_h, 256, __launch_bounds__(kWideThreads), true, false, kWideThreads, kWideRows, true)
+// The same tile with 32 rows a block, a row a lane group, for calls whose blocks of 64 rows would stand half empty (gpu_shape::kAttentionWideShare).
+LLMX_ATTENTION_TILE_OF(llmx_attention_tile256_h_mid, 256, __launch_bounds__(kWideThreads), true, false, kWideThreads, gpu_shape::kAttentionMidRows, false)

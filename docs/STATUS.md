@@ -462,6 +462,15 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** backend-rocm's `tiles` on an R9700 at this head, whose second run differs from the one that passed there (e48fa49a7); Vulkan's matrix tile of `--numerics relaxed` keeps main's code, since the repair tried there gave NaN for every prompt on an R9700 under Windows (issue 2416).
 - **Gotchas:** the keys never leaked, since a masked score is set to -inf by selection; the shared tile and ROCm's matrix tile run main's loop and only a block, or a wave, whose outputs hold an inf or NaN (the matrix tile: a NaN) runs again, with an inf or NaN of a token after some rows held out and added to the rows that see it, since a test in the loop cost 1 to 8% on the matrix tile and 5% on an MI50's shared tile, while the gfx906 assembly skips its token and adds the zeros of finite ones where a sum is exactly -0, the relative tiles and Vulkan's tiles skip every unseen token; a tile of finite values still adds main's 0 * x, which can turn a sum of exactly -0 into +0 and changes no other bit, so an inf after a row can still change the sign of a zero in it; a check with a weight of 0 alone would also excuse a seen token whose weight underflows.
 
+### Prompt attention of 256-wide heads on an R9700 (2026-12-29, branch perf/r9700-attention-tile256 on main 858aaa9fa2, issue 3755, PR 3761)
+
+- **Goal:** ROCm on gfx12 reads the long prompts of models with 256-wide heads (Qwen3.8-27B, Qwen4-35B-A3B) as fast as its 128-wide tile lets Qwen3-8B.
+- **Done:** `llmx_attention_tile256_h` and, for calls of up to 32 rows, `llmx_attention_tile256_h_mid` in the 64-lane module, `attention_tile:9` and `attention_tile:8`; the kernel is 2.5 times `llmx_attention_tile256`'s speed at 2048 rows after 14336 with the same bits (docs/DEVICE-TUNING.md, R9700 prompt attention of 256-wide heads).
+- **Measured:** Qwen3.8-27B Q8_0 with ROCm on two R9700s reads 16323 tokens at 1634 tok/s against 1234 on main dc4e9eb517, with the same reply tokens at the same 19.8 tok/s; the other cells are in docs/DEVICE-TUNING.md, R9700 prompt attention of 256-wide heads.
+- **Checked:** `llmx-backend-rocm-test tiles` on an R9700 passes with 0 bits differing from `llmx_attention_tile256` in its 12 cases of `attention_tile:8` and `attention_tile:9`; `rocm-isa` reads both kernels on gfx1201 with 215 and 192 VGPRs, no scratch and no spill.
+- **Left:** the same tile for Vulkan (issue 3901); the matrix unit at 256 wide under `--numerics relaxed` (issue 3755, branch perf/r9700-attention-tile256-mma).
+- **Gotchas:** gfx10 and gfx11 keep the f32 staging, since their modules have no 64-lane build; `kAttentionWideShare` comes from one R9700.
+
 ### Prompt attention for calls of few rows (2026-12-24, one change with PR 2280, issue 2256, PR 2291)
 
 - **Goal:** a short new turn behind a long chat uses the whole card.

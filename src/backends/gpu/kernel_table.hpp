@@ -431,6 +431,7 @@ constexpr gpu_plan::Row kAttentionRows[] = {
     {gpu_plan::Pick::tile_halves_mid, {kAnyT, kAnyT, kAnyT}, {kAttentionTileHalvesMid + 1}, gpu_plan::kWave32, 0, 0, {}, {128, 128}, {}, {1, gpu_shape::kAttentionMid32}},
     {gpu_plan::Pick::tile_halves_mid, {kAnyT, kAnyT, kAnyT}, {kAttentionTileHalvesMid + 1}, gpu_plan::kWave32, 0, 0, {}, {128, 128}, {1, gpu_shape::kAttentionMidShare}},
     {gpu_plan::Pick::tile_halves, {kAnyT, kAnyT, kAnyT}, {kAttentionTileHalves + 1}, 0, 0, 0, {}, {128, 128}},
+    {gpu_plan::Pick::tile256_halves_mid, {kAnyT, kAnyT, kAnyT}, {kAttentionTile256HalvesMid + 1}, gpu_plan::kWave32, 0, 0, {}, {256, 256}, {1, gpu_shape::kAttentionWideShare}},
     {gpu_plan::Pick::tile256_halves, {kAnyT, kAnyT, kAnyT}, {kAttentionTile256Halves + 1}, 0, 0, 0, {}, {256, 256}},
 };
 // A hyper-connection mix of generated rows at int8 on a 64-lane wave by its down type, its rows the streams, its width the dim, its outputs the low rank and its columns the rows of one launch; the three Q8_0 builds come and go together.

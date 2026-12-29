@@ -48,11 +48,11 @@ __device__ inline bool attention_tile_pass(const float* Q, float* O, const void*
     // For calls of few rows SPLIT spreads a row over that many lane groups, WAYS is the key pairs of the PAIRS dots summed at once and DEEP the tiles loaded ahead (docs/src/backends-gpu.md).
     // HALVES, for an f16 cache, stages the keys and values as halves, widened inside the products, and loads a tile ahead; the widening is exact, so its bits are the f32 staging's.
     constexpr int LG = NT / 8 / SPLIT, RPG = GUARD ? 1 : TQ / LG, TK = 2048 / DIM, OWN = TK / 8 / SPLIT, RUNS = DIM / 32, MINE = RUNS / SPLIT, CH = TK * DIM / 8 / NT;
-    static_assert(TQ % LG == 0 && CH * NT == TK * DIM / 8 && (CH == 1 || (HALVES && DIM == 128)), "a tile is whole lane groups, and only the 128-wide HALVES tile stages several chunks a thread");
+    static_assert(TQ % LG == 0 && CH * NT == TK * DIM / 8 && (CH == 1 || HALVES), "a tile is whole lane groups, and only the HALVES tiles stage several chunks a thread");
     constexpr bool FOLDED = DIM == 256 || FULL;
     constexpr int FOLD = 256 / TK;
-    // The 256-wide HALVES tile alone: its folded totals live in the rows' output and its runs are staged in pairs (docs/src/backends-gpu.md).
-    constexpr bool IN_OUT = DIM == 256 && FOLDED && HALVES;
+    // The 256-wide HALVES tiles alone: their folded totals live in the rows' output (TOTAL_OUT), and the one with a row a lane group stages its runs in pairs (IN_OUT, docs/src/backends-gpu.md).
+    constexpr bool TOTAL_OUT = DIM == 256 && HALVES, IN_OUT = TOTAL_OUT && TQ == LG && !PAIRS;
     constexpr int PS = tile_weight_row(DIM);
     constexpr bool XK = TQ / LG > 1 || PAIRS;   // wherever a lane group holds several rows; measured faster on the 64-row build (docs/DEVICE-TUNING.md, Vision attention tile of 64 rows)
     // PAIRS takes the XK dots' keys in pairs, in the 64-lane build alone, where it was measured faster (docs/DEVICE-TUNING.md, R9700 prompt attention in 64-lane waves).
@@ -98,7 +98,7 @@ __device__ inline bool attention_tile_pass(const float* Q, float* O, const void*
             const int d = 32 * k + 4 * lane;
             qv[s][k] = make_float4(Q[qbase[s] + d] * scale, Q[qbase[s] + d + 1] * scale, Q[qbase[s] + d + 2] * scale, Q[qbase[s] + d + 3] * scale);
             if (k < MINE) acc[s][k] = make_float4(0.0f, 0.0f, 0.0f, 0.0f), tot[s][k] = acc[s][k];
-            if constexpr (IN_OUT)
+            if constexpr (TOTAL_OUT)
                 if (live[s]) O[qbase[s] + d] = 0.0f, O[qbase[s] + d + 1] = 0.0f, O[qbase[s] + d + 2] = 0.0f, O[qbase[s] + d + 3] = 0.0f;
         }
         m[s] = -INFINITY, l[s] = 0.0f, tm[s] = -INFINITY, tl[s] = 0.0f, tll[s] = 0.0f;
@@ -397,7 +397,7 @@ __device__ inline bool attention_tile_pass(const float* Q, float* O, const void*
                         tll[q] = lo - (tl[q] - s);
                         LLMX_UNROLL
                         for (int k = 0; k < MINE; ++k) {
-                            if constexpr (IN_OUT) {
+                            if constexpr (TOTAL_OUT) {
                                 if (live[q]) {
                                     float* at = O + qbase[q] + 32 * k + 4 * lane;
                                     const float4 o = make_float4(at[0], at[1], at[2], at[3]);
@@ -440,7 +440,7 @@ __device__ inline bool attention_tile_pass(const float* Q, float* O, const void*
             LLMX_UNROLL
             for (int k = 0; k < MINE; ++k) {
                 const int d = 32 * (MINE * part_out + k) + 4 * lane_out;
-                const float4 o = IN_OUT ? make_float4(O[out[s] + d], O[out[s] + d + 1], O[out[s] + d + 2], O[out[s] + d + 3]) : FOLDED ? tot[s][k] : acc[s][k];
+                const float4 o = TOTAL_OUT ? make_float4(O[out[s] + d], O[out[s] + d + 1], O[out[s] + d + 2], O[out[s] + d + 3]) : FOLDED ? tot[s][k] : acc[s][k];
                 const float den = FOLDED ? tl[s] : l[s];
                 if constexpr (!GUARD && !FULL && !HALVES) top = again(max(max(max(top, size(o.x)), max(size(o.y), size(o.z))), size(o.w)));
                 put(s, d, o.x / den), put(s, d + 1, o.y / den), put(s, d + 2, o.z / den), put(s, d + 3, o.w / den);
@@ -507,4 +507,4 @@ __device__ inline void attention_tile(const float* Q, float* O, const void* kc, 
         attention_tile<DIM, HALVES, FULL, __VA_ARGS__>(Q, O, kc, vc, table, views, nviews, n_head, heads_kv, bt, k_half, v_half, scale);                     \
     }
 #define LLMX_ATTENTION_TILE(name, DIM, B, HALVES, FULL) \
-    LLMX_ATTENTION_TILE_OF(name, DIM, B, HALVES, FULL, (int)gpu_shape::attention_tile_threads(HALVES, GPU_WAVE), (int)gpu_shape::attention_tile_queries(DIM, HALVES, GPU_WAVE), false)
+    LLMX_ATTENTION_TILE_OF(name, DIM, B, HALVES, FULL, (int)gpu_shape::attention_tile_threads(DIM, HALVES, GPU_WAVE), (int)gpu_shape::attention_tile_queries(DIM, HALVES, GPU_WAVE), false)

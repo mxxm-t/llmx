@@ -4910,6 +4910,58 @@ At 16080 tokens Qwen3-8B reads 2.6% faster than the 64-lane build, 3.1% faster t
 At 1963 tokens the change is 0.5% above the 64-lane build, inside the rounds' spread, and the A3B model, whose 256-wide heads keep `llmx_attention_tile256`, and decode are level.
 The 128 greedy tokens of each cell are equal in all 36 runs, and backend-rocm's tiles and the whole test pass on card 0700 with the change's build.
 
+## R9700 prompt attention of 256-wide heads (2026-12-29, perf/r9700-attention-tile256, issue 3755)
+
+On gfx12 a prompt over an f16 cache with 256-wide heads took `llmx_attention_tile256`, the f32 staging in 32-lane waves; it now takes `llmx_attention_tile256_h` from the 64-lane module, and calls of up to 32 rows its build `llmx_attention_tile256_h_mid`.
+The sums and their order are the same, so the bits are too.
+
+**Kernel** (`llmx-attn256-bench` of the study branch, one R9700, ROCm on Windows, f16 K and V, 24 query heads over 4, two runs, us a call at the median; no arm's output differs from today's kernel):
+
+| rows after history | `llmx_attention_tile256` | 32 rows a block of 256 threads, a row a lane group | 32 rows of 128 threads, key pairs | 64 rows of 256 threads, key pairs |
+|---|---|---|---|---|
+| 512 after 7530 | 16770 / 16419 | 9276 / 8985 | 6831 / 6405 | 6757 / 6545 |
+| 2048 after 14336 | 131982 / 128336 | 73210 / 71024 | 53446 / 51851 | 51884 / 50217 |
+| 64 after 14336 | 5838 / 5747 | 2797 / 2762 | 2761 / 2740 | 2637 / 2609 |
+| 32 after 14336 | 4763 / 4689 | 1968 / 1938 | 2734 / 2696 | 2710 / 2672 |
+
+- The 64-row block is the main build: 2.5 times today's kernel at both long cells, 3% ahead of the 128-thread block at 2048 rows with the ranges apart and level with it at 512.
+- At 32 rows half of its rows are empty and the 32-row block of a row a lane group takes 27% less time, so that is the second build.
+- A full card pays 47.7 us a block of 32 rows and 67.6 a block of 64 at 2048 rows after 14336, a ratio of 1.42, and 1.38 at 32 and at 256 rows; hence `kAttentionWideShare`, 14 blocks to 10.
+- Builds of the last two columns that keep the folded totals in registers rather than in the output spill 47 and 33 VGPRs and were not timed.
+
+**Other forms** (same bench on 57fd5c5896 with three arms, two runs, ms a call at the median, errors of the last row against sums in doubles; the rules were frozen before the runs):
+
+| rows after history | exact tile, product | unrolled | matrix unit | exact over matrix | error exact | error matrix | error 128-wide matrix tile |
+|---|---|---|---|---|---|---|---|
+| 32 after 14336 | 1.95 / 1.96 | 1.94 / 1.95 | 0.74 / 0.74 | 2.64 / 2.64 | 4.03e-07 | 1.72e-06 | 1.20e-06 |
+| 64 after 14336 | 2.62 / 2.64 | 3.24 / 3.27 | 0.79 / 0.80 | 3.33 / 3.31 | 4.54e-07 | 1.42e-06 | 1.17e-06 |
+| 128 after 14336 | 3.85 / 3.87 | 4.19 / 4.23 | 1.07 / 1.08 | 3.60 / 3.59 | 5.23e-07 | 1.47e-06 | 1.40e-06 |
+| 256 after 14336 | 5.88 / 6.01 | 6.13 / 6.17 | 1.77 / 1.79 | 3.32 / 3.36 | 4.96e-07 | 1.55e-06 | 1.05e-06 |
+| 512 after 0 | 0.27 / 0.27 | 0.28 / 0.29 | 0.08 / 0.09 | 3.19 / 3.10 | 4.88e-07 | 8.83e-07 | 5.90e-07 |
+| 2048 after 0 | 3.48 / 3.49 | 3.69 / 3.74 | 0.99 / 1.00 | 3.50 / 3.49 | 4.13e-07 | 9.94e-07 | 6.79e-07 |
+| 512 after 7530 | 6.55 / 6.64 | 6.86 / 6.92 | 1.83 / 1.87 | 3.59 / 3.54 | 4.80e-07 | 9.53e-07 | 8.61e-07 |
+| 2048 after 14336 | 50.13 / 50.61 | 52.39 / 52.89 | 15.83 / 15.96 | 3.17 / 3.17 | 4.93e-07 | 1.71e-06 | 1.12e-06 |
+
+- The exact tile is `llmx_attention_tile256_h_mid` at 32 rows and `llmx_attention_tile256_h` from 64 on.
+- Unrolling the marked loops keeps the bits and is 4 to 5% slower at both long cells, 24% at 64 rows after 14336 and level at 32, so it is not taken; the 128-wide tile unrolled is 1 to 4% slower there.
+- The matrix unit at 256 wide is 3.2 times the exact tile's speed at 2048 rows after 14336 and 3.5 to 3.6 times at 512 after 7530, at 1.1 to 1.5 times the error of `llmx_attention_tile_mma` at the same history, with 240 VGPRs and no scratch; its sums are of another order, so it can only serve `--numerics relaxed`.
+- `llmx_attention_tile_mma` with one set of sums for both parts of the weights is 3% slower at 2048 rows after 14336, so it keeps its two.
+
+**Models** (`generate`, ROCm on Windows, two R9700s, greedy, a reply of 256 tokens, tok/s, median and range of three rounds with the arms turned; before is main dc4e9eb517, after the kernel code of this change on it):
+
+| model and prompt | prompt before | prompt after | reply before | reply after |
+|---|---|---|---|---|
+| Qwen3.8-27B Q8_0, 16323 tokens, two cards | 1234 (1234 to 1240) | 1634 (1633 to 1650) | 19.85 (19.85 to 19.89) | 19.80 (19.79 to 19.90) |
+| Qwen3.8-27B Q8_0, 16323 tokens, one card | 668 (666 to 671) | 889 (883 to 897) | 20.79 (20.78 to 20.82) | 20.81 (20.81 to 20.83) |
+| Qwen3.8-27B Q8_0, 512 tokens, two cards | 1125 (1101 to 1131) | 1136 (1116 to 1141) | 20.24 (20.02 to 20.53) | 20.25 (19.90 to 20.50) |
+| Qwen4-35B-A3B Q8_0, 16323 tokens, two cards | 3030 (439 to 3053) | 3075 (3059 to 3084) | 82.03 (60.69 to 82.07) | 82.30 (82.11 to 83.31) |
+| Qwen3-8B Q8_0, 16323 tokens, two cards (128 wide, the control) | 3311 (3275 to 3355) | 3357 (3330 to 3364) | 47.74 (47.71 to 47.76) | 47.78 (47.75 to 47.81) |
+
+- The reply tokens are the same in both arms in every run.
+- Another program ran on both cards during the first Qwen4-35B-A3B round before the change (439 and 60.69 tok/s), so that round is no comparison; the other two read 3030 and 3053 tok/s and reply at 82.03 and 82.07.
+- A hung program of other work held memory on one of the two cards and one processor core during rounds two and three of the 512-token cell and all of the Qwen3-8B cell, before and after the change alike; the 16323-token cells of the 27B and Qwen4-35B-A3B ran without it.
+- mx-llama.cpp efa8709c5 with Vulkan and a layer split reads the 27B's 16323 tokens on the same two cards at 1719 tok/s with a micro-batch of 512 and 1162 with 2048 (`llama-bench`, two repeats, beside that hung program), so llmx with ROCm is 4.9% behind its better setting, against 28% before.
+
 ## Prompt attention for calls of few rows (2026-12-23, perf/attention-few-rows-2 on main 1de993eb0, issue 2256)
 
 A block of the prompt tile reads the whole history once for all its rows, so a full pass wants many rows a block.

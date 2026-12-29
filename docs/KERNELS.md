@@ -184,6 +184,7 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 | `llmx_attention_tile_h_few` | the same with 16 rows a block, for calls of few rows or of many short parts of prompts | head width 128, blocks of 16 rows a compute unit 1 to 3<br>or head width 128, blocks of 16 rows a compute unit 1 to 6<br>or blocks of 16 rows to 10 of 32 1 to 14, head width 128 | exact | AMD gfx9<br>or gfx1200, gfx1201<br>or AMD gfx9 |
 | `llmx_attention_tile_h_mid` | the same with 32 rows a block, for calls between those of few rows and full passes or of many prompts of up to 32 rows | head width 128, blocks of 16 rows a compute unit 1 to 12<br>or head width 128, blocks of 32 rows to 10 of 64 1 to 16 | exact | gfx1200, gfx1201 |
 | `llmx_attention_tile_h` | stages an f16 cache's keys and values as halves | head width 128 | exact | AMD gfx9 |
+| `llmx_attention_tile256_h_mid` | the same for 256-wide heads with 32 rows a block, for prompts or parts of them of up to 32 rows | head width 256, blocks of 32 rows to 10 of 64 1 to 14 | exact | gfx1200, gfx1201 |
 | `llmx_attention_tile256_h` | stages an f16 cache's keys and values as halves, 256-wide heads | head width 256 | exact | AMD gfx9 |
 
 ### Hyper-connection mix around a block (`hyper_mix`)

@@ -67,7 +67,7 @@ LLMX_ATTENTION_TILE_OF(llmx_attention_tile_h_few, 128, LLMX_TILE_BOUNDS(3), true
 LLMX_ATTENTION_TILE(llmx_attention_tile256_h, 256, LLMX_TILE_BOUNDS(2), true, false)
 #elif !defined(__CUDACC__) && !GPU_WAVE64_TILE
 // Wave32 HIP's 128-wide HALVES tile: 64 rows a block of 128 threads, four rows a lane group, widening in v_fma_mix_f32; gfx12 builds it in wave64.gpu instead (docs/src/backends-gpu.md).
-LLMX_ATTENTION_TILE(llmx_attention_tile_h, 128, __launch_bounds__(gpu_shape::attention_tile_threads(true, GPU_WAVE)), true, false)
+LLMX_ATTENTION_TILE(llmx_attention_tile_h, 128, __launch_bounds__(gpu_shape::attention_tile_threads(128, true, GPU_WAVE)), true, false)
 #endif
 // The relative tiles are held to two waves a SIMD on wave64, which the folded total would otherwise cost them (docs/src/backends-gpu.md).
 #if GPU_WAVE == 64

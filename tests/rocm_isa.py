@@ -577,6 +577,24 @@ def value_rows_finding(dis):
     return "%d loads of its loops off a vector address" % vector if vector else None
 
 
+# IQ1_M's routed streams of one and two blocks a chunk read each weight block whole, so their global loads end at its last byte (docs/src/backends-gpu.md, the routed prompt stream).
+BLOCK_STREAMS, BLOCK_STREAM_BYTES = ["llmx_iq1_m_routed_stream8", "llmx_iq1_m_routed_stream16_8"], 56
+LOAD_BYTES = {**dict.fromkeys(("ubyte", "sbyte", "u8", "i8"), 1), **dict.fromkeys(("ushort", "sshort", "short", "u16", "i16", "b16"), 2), "dword": 4, "dwordx2": 8, "dwordx3": 12, "dwordx4": 16, "b32": 4, "b64": 8, "b96": 12, "b128": 16}
+
+
+def block_end_finding(dis, end):
+    """None when the global loads at fixed offsets end at byte `end` of what they read and none goes past it, else what is wrong."""
+    loads = [(re.sub("_d16(_hi)?$|^d16_(hi_)?", "", m[1]), int(m[2] or 0), m[0].strip()) for m in re.finditer(r"^\s+global_load_(\w+) [^/\n]*?(?:offset:(-?\d+)[^/\n]*)?(?=//|$)", dis, re.M)]
+    if not loads:
+        return "no global load"
+    unknown = next((load for name, _, load in loads if name not in LOAD_BYTES), None)
+    if unknown:
+        return "a load of unknown width: " + " ".join(unknown.split())
+    loads = [(at + LOAD_BYTES[name], load) for name, at, load in loads]
+    far, load = max(loads)
+    return "reads up to byte %d of a block of %d: %s" % (far, end, " ".join(load.split())) if far > end else "no global load ends at the block's byte %d, the farthest at %d" % (end, far) if far < end else None
+
+
 def width_finding(notes, kernel, want):
     """None when the kernel's metadata gives want as its .max_flat_workgroup_size, which its launch bounds set, else what is wrong."""
     keys = metadata(notes, kernel)
@@ -1438,6 +1456,29 @@ def planted():
     for name, (kernel, fails) in seen.items():
         if bool(seen_findings(structs + kernel + " {}")) != fails:
             bad.append(name)
+    head = "\tglobal_load_dwordx4 v[1:4], v[8:9], s[0:1] offset:32 // 000000001000: 0\n"
+    whole = head + "\tglobal_load_dwordx2 v[5:6], v[8:9], s[0:1] offset:48 // 000000001008: 0\n"
+    ends = {"block end": (whole, False), "block past": (head + "\tglobal_load_dwordx4 v[4:7], v[8:9], s[0:1] offset:48 // 000000001008: 0\n", True),
+            "block past gfx11": ("\tglobal_load_b128 v[4:7], v[8:9], off offset:48 // 000000001008: 0\n", True), "block end overlapped": (head + "\tglobal_load_b128 v[4:7], v[8:9], off offset:40\n", False),
+            "block past byte": (whole + "\tglobal_load_ubyte v7, v[8:9], s[0:1] offset:56 // 000000001010: 0\n", True), "block past half": (whole + "\tglobal_load_d16_hi_b16 v7, v[8:9], off offset:55\n", True),
+            "block last byte": (whole + "\tglobal_load_ubyte_d16_hi v7, v[8:9], s[0:1] offset:55 // 000000001010: 0\n", False), "block unknown load": (whole + "\tglobal_load_odd v7, v[8:9], s[0:1] // 000000001010: 0\n", True),
+            "block short": (head, True), "block unread": ("\ts_endpgm // 000000001000: 0\n", True)}
+    for name, (code, fails) in ends.items():
+        if (block_end_finding(code, 56) is not None) != fails:
+            bad.append(name)
+    promises = {"words by using": ("template <int N> using W = unsigned __attribute__((ext_vector_type(N), aligned(4)));", True), "words may alias by using": ("using W = unsigned __attribute__((may_alias));", True),
+                "words whole": ("template <int N> using W = unsigned __attribute__((ext_vector_type(N)));", False), "words typedef": ("typedef unsigned W __attribute__((may_alias));", False),
+                "words cast": ("const QWords<4> v = *(const QWords<4>*)(b + 16);", True), "words cast const": ("auto p = (gpu_words<N> const *)b;", True), "words by at": ("template <typename T> T at(const void* p) { return *(const GPU_PACKED(T)*)p; }\nconst QWords<WQ> v = at<QWords<WQ>>(W4);", False),
+                "words by a bare at": ("template <typename T> T at(const void* p) { return *(const T*)p; }", True),
+                "words packed": ("const QWords<4> v = *(const GPU_PACKED(QWords<4>)*)(b + 16); // *(const QWords<4>*)b", False)}
+    for name, (code, fails) in promises.items():
+        if bool(promise_findings(code)) != fails:
+            bad.append(name)
+    words = lambda n, at: "define linkonce_odr <%d x i32> @_ZNK10gpu_packedIDv%d_jEcvS0_Ev(ptr %%p) #1 {\n  %%v = load <%d x i32>, ptr %%p, align %d\n  ret <%d x i32> %%v\n}\n" % (n, n, n, at, n)
+    aligns = {"words at 4": (words(2, 4) + words(4, 4), False), "words at 16": (words(2, 4) + words(4, 16), True), "words at 8": (words(2, 8) + words(4, 4), True), "one width": (words(4, 4), True)}
+    for name, (ir, fails) in aligns.items():
+        if (align_finding(ir) is not None) != fails:
+            bad.append(name)
     return bad
 
 
@@ -1577,6 +1618,17 @@ def seen_findings(text):
         if slots != named:
             found.append("%s %s" % (name, "takes the seen slots and no struct of device pointers" if slots else "takes a struct of device pointers without the seen slots"))
     return found
+
+
+# The kernel sources of every GPU backend.
+KERNEL_SOURCES = [os.path.join(d, f) for d, _, files in sorted(os.walk(os.path.join(os.path.dirname(INT16_SRC), "..", ".."))) for f in sorted(files) if f.endswith((".h", ".gpu"))]
+
+
+def promise_findings(text):
+    """Vector words read under another alignment than their 4 bytes: an attribute clang drops in a `using`, or a pointer to the words or the T of `at` that is not GPU_PACKED (docs/src/backends-gpu.md, port.h)."""
+    code = common.cpp_code(text)
+    found = ["%s: clang drops `%s` behind the = of a using" % (m[1], m[2]) for m in re.finditer(r"\busing\s+(\w+)\s*=[^;]*?\b(aligned|may_alias)\b", code)]
+    return found + ["`%s` without GPU_PACKED" % " ".join(m[0].split()) for m in re.finditer(r"\b(?:QWords|gpu_words)\s*<[^<>;]*>\s*(?:const\s*)?\*|\bT at\([^{}]*\{[^{}]*\(const T\*\)", code)]
 
 
 # The kernel plan's rows each target defines, their kernels' instruction counts and the int16 module each kernel is read from (docs/TESTS.md, rocm-isa).
@@ -1852,6 +1904,67 @@ def empty_check(gen, tool, tmpdir):
     return fails
 
 
+def block_check(gen, tool, tmpdir):
+    """The faults of the routed streams that read a weight block whole, on every target an int16 module holds, those outside TARGETS too."""
+    fails, held = 0, [n for n in MIX_BUNDLES if os.path.exists(os.path.join(gen, n))]
+    if not held:
+        print("SKIP the routed streams' block reads: no int16 module in %s" % gen)
+    for name in held:
+        mb = os.path.join(gen, name)
+        listed = subprocess.run([tool("clang-offload-bundler"), "--list", "--type=o", "--input=" + mb], capture_output=True, text=True, check=True).stdout.split()
+        for target in [t for t in listed if t.startswith("hip") and "amdgcn" in t]:
+            co = os.path.join(tmpdir, "block.co")
+            subprocess.run([tool("clang-offload-bundler"), "--unbundle", "--type=o", "--input=" + mb, "--targets=" + target, "--output=" + co], check=True)
+            for kernel in BLOCK_STREAMS:
+                why = block_end_finding(subprocess.run([tool("llvm-objdump"), "-d", "--disassemble-symbols=" + kernel, co], capture_output=True, text=True, check=True).stdout, BLOCK_STREAM_BYTES)
+                print("%s %s %s %s %s" % ("FAIL" if why else "PASS", name, target.split("--")[-1], kernel, why or "its global loads end at the weight block's last byte"))
+                fails += why is not None
+    return fails
+
+
+# Every kernel source up to the word loads, then a kernel that reads both widths, through a pointer and by `at`.
+WORDS_LAST = '#include "backends/gpu/kernels/int16_routed.h"\n'
+WORDS_PROBE = """
+extern "C" __global__ void words_probe(const unsigned char* p, unsigned* o) {
+    const QWords<2> a = *(const GPU_PACKED(QWords<2>)*)p, b = at<QWords<2>>(p, 8);
+    const QWords<4> c = *(const GPU_PACKED(QWords<4>)*)(p + 16), d = at<QWords<4>>(p, 32);
+    o[0] = a.x + b.x + c.x + d.x;
+}
+"""
+
+
+def align_finding(ir):
+    """None when the unoptimised IR reads 2 and 4 words from global memory by gpu_packed alone, each in one load at 4 bytes, else what is wrong."""
+    bodies = {m[1]: m[0] for m in re.finditer(r"^define [^\n]*<(\d) x i32> @\w*gpu_packed\w*\(.*?^\}", ir, re.M | re.S)}
+    if sorted(bodies) != ["2", "4"]:
+        return "gpu_packed is built for %s words, not 2 and 4" % (" and ".join(sorted(bodies)) or "no")
+    for n, body in sorted(bodies.items()):
+        at = re.findall(r"= load <%s x i32>, ptr [^,\n]+, align (\d+)" % n, body)
+        if at != ["4"]:
+            return "gpu_packed of %s words reads them at alignment %s, not 4" % (n, " and ".join(at) or "none")
+    return None
+
+
+def words_check(bin_dir, tmp):
+    """1 when gpu_packed promises the compiler more than its 4-byte alignment, by the compiler's IR of a kernel that reads through it."""
+    root = next((r for r in (os.path.join(bin_dir, *[".."] * n) for n in (1, 2, 3)) if os.path.exists(os.path.join(r, "include", "hip", "hip_runtime.h"))), None)
+    if root is None:
+        print("FAIL gpu_packed: no HIP headers beside %s" % bin_dir)
+        return 1
+    text = read_text(INT16_SRC).replace("\r\n", "\n")
+    if WORDS_LAST not in text:
+        print("FAIL gpu_packed: int16.gpu has no line %s" % WORDS_LAST.strip())
+        return 1
+    probe, out = os.path.join(tmp, "words.gpu"), os.path.join(tmp, "words.ll")
+    with open(probe, "w", encoding="utf-8") as f:
+        f.write(text[:text.index(WORDS_LAST)] + WORDS_LAST + WORDS_PROBE)
+    run = subprocess.run([os.path.join(bin_dir, "clang++"), "-x", "hip", "-std=c++17", "-O1", "-Xclang", "-disable-llvm-passes", "-nogpulib", "--rocm-path=" + root, "--cuda-device-only",
+                          "--no-gpu-bundle-output", "--offload-arch=gfx906", "-I" + os.path.join(os.path.dirname(INT16_SRC), "..", "..", ".."), "-S", "-emit-llvm", probe, "-o", out], capture_output=True, text=True)
+    why = "the probe does not compile: %s" % next((l for l in run.stderr.splitlines() if "error" in l), run.stderr[:300]) if run.returncode else align_finding(read_text(out))
+    print("%s gpu_packed: %s" % ("FAIL" if why else "PASS", why or "2 and 4 words read in one load at 4 bytes"))
+    return why is not None
+
+
 def main():
     write = sys.argv[3:] == ["--write"]
     if len(sys.argv) != 3 + write:
@@ -1866,6 +1979,10 @@ def main():
         print("FAIL no fast path kernels read from %s" % TWIN_CHECKS)
         return 1
     wave = wave_findings() + seen_findings("".join(kernel_tables.with_fragments(s, read_text) for s in (F32_SRC, INT16_SRC, ROUTE_SRC)))
+    promised = ["%s: %s" % (os.path.basename(p), why) for p in KERNEL_SOURCES for why in promise_findings(read_text(p))]
+    print("%s vector words read as GPU_PACKED alone, in %d kernel sources" % ("FAIL" if promised else "PASS", len(KERNEL_SOURCES)))
+    for why in promised:
+        print("FAIL " + why)
     for why in wave:
         print("FAIL " + why)
     if wave:
@@ -1884,7 +2001,7 @@ def main():
         return 77
     if write:
         return rows_check(gen, bin_dir, tmp.name, built, True)
-    fails = empty_check(gen, tool, tmp.name)
+    fails = len(promised) + empty_check(gen, tool, tmp.name) + words_check(bin_dir, tmp.name) + block_check(gen, tool, tmp.name)
     if "gfx906" in built and os.name != "nt":
         for file, name, held, counts in ASSEMBLED:
             why = tile_check(gen, tool, tmp.name, file, name, held, counts)

@@ -3604,28 +3604,31 @@ void moe_step_bits(Backend& g) {
         std::vector<size_t> widths = nin == 2048 ? std::vector<size_t>{512, 256, 128} : std::vector<size_t>{320, 640};
         if (flash) widths.insert(widths.end(), {544, 160});
         for (const size_t ff : widths)
-            for (const uint32_t gt : {quant::GGML_TYPE_Q4_K, quant::GGML_TYPE_Q5_K, quant::GGML_TYPE_Q6_K, quant::GGML_TYPE_Q4_0, quant::GGML_TYPE_Q5_1, quant::GGML_TYPE_Q8_0})
-                for (const uint32_t dt : {quant::GGML_TYPE_Q5_1, quant::GGML_TYPE_Q8_0, quant::GGML_TYPE_Q5_K, quant::GGML_TYPE_Q6_K, quant::GGML_TYPE_Q4_0, quant::GGML_TYPE_Q4_K})
+            for (const uint32_t gt : {quant::GGML_TYPE_Q4_K, quant::GGML_TYPE_Q5_K, quant::GGML_TYPE_Q6_K, quant::GGML_TYPE_Q4_0, quant::GGML_TYPE_Q5_1, quant::GGML_TYPE_Q8_0, quant::GGML_TYPE_IQ2_XXS})
+                for (const uint32_t dt : {quant::GGML_TYPE_Q5_1, quant::GGML_TYPE_Q8_0, quant::GGML_TYPE_Q5_K, quant::GGML_TYPE_Q6_K, quant::GGML_TYPE_Q4_0, quant::GGML_TYPE_Q4_K, quant::GGML_TYPE_IQ2_S, quant::GGML_TYPE_IQ3_S})
                     for (const bool typed_shared : {false, true})
                         for (const Dtype dtype : {Dtype::int8, Dtype::f16}) {
+                            // IQ2_XXS experts with an IQ2_S or IQ3_S down stand beside a Q5_K and Q6_K shared expert, Qwen3.6-35B-A3B UD-IQ2_XXS's layer, at the one shape its builds hold.
+                            const bool pair = gt == quant::GGML_TYPE_IQ2_XXS, iq_down = dt == quant::GGML_TYPE_IQ2_S || dt == quant::GGML_TYPE_IQ3_S;
+                            if (pair != iq_down || (pair && (nin != 2048 || ff != 512 || !typed_shared || dtype != Dtype::int8))) continue;
                             if ((ff == 544 || ff == 160) && gt != quant::GGML_TYPE_Q4_K) continue;
                             // Four blocks (ff 128) for the Q8_0 down alone, whose 16-lane build then holds half blocks past the row.
                             if (ff == 128 && dt != quant::GGML_TYPE_Q8_0) continue;
                             // A down's rows hold whole blocks of its type, so a K-type down has no row of 320 or 640 values in any file.
                             if (ff % quant::storage_type(dt)->block_size) continue;
                             // The gates beyond Q4_K and Q5_K with one down each, which bounds the test's time.
-                            if (gt != quant::GGML_TYPE_Q4_K && gt != quant::GGML_TYPE_Q5_K && dt != quant::GGML_TYPE_Q6_K && (gt != quant::GGML_TYPE_Q8_0 || dt != gt)) continue;
+                            if (!pair && gt != quant::GGML_TYPE_Q4_K && gt != quant::GGML_TYPE_Q5_K && dt != quant::GGML_TYPE_Q6_K && (gt != quant::GGML_TYPE_Q8_0 || dt != gt)) continue;
                             // A shared expert of the routed types, Qwen4's K-quant layers, at both classes; Q8_0's at f16 under Q8_0 experts, and once under Q4_K ones, which runs the base's ops.
                             const auto k_type = [](uint32_t t) { return t == quant::GGML_TYPE_Q4_K || t == quant::GGML_TYPE_Q5_K || t == quant::GGML_TYPE_Q6_K; };
-                            if (typed_shared ? !(k_type(gt) && k_type(dt)) : dtype == Dtype::f16 && gt != quant::GGML_TYPE_Q4_K && gt != quant::GGML_TYPE_Q8_0) continue;
+                            if (typed_shared ? !pair && !(k_type(gt) && k_type(dt)) : dtype == Dtype::f16 && gt != quant::GGML_TYPE_Q4_K && gt != quant::GGML_TYPE_Q8_0) continue;
                             if (dt == quant::GGML_TYPE_Q4_K && gt != quant::GGML_TYPE_Q4_K) continue;
                             const std::string at = std::to_string(nin) + " wide, " + std::to_string(k) + " of " + std::to_string(ne) + " experts, " + quant::storage_type(gt)->name +
                                                    " gate and up, " + quant::storage_type(dt)->name + " down, ff " + std::to_string(ff) +
-                                                   (typed_shared ? ", shared of the routed types" : ", Q8_0 shared") + (dtype == Dtype::f16 ? ", f16" : ", int8");
+                                                   (pair ? ", Q5_K and Q6_K shared" : typed_shared ? ", shared of the routed types" : ", Q8_0 shared") + (dtype == Dtype::f16 ? ", f16" : ", int8");
                             const BufferPtr wg = stack(gt, nin, ff, 173), wu = stack(gt, nin, ff, 174), wd = stack(dt, ff, nin, 175);
-                            const uint32_t sgt = typed_shared ? gt : quant::GGML_TYPE_Q8_0, sdt = typed_shared ? dt : quant::GGML_TYPE_Q8_0;
-                            const std::vector<uint8_t> sg = typed_shared ? typed_matrix(gt, nin, ff, 176) : q8_matrix(nin, ff, 176), su = typed_shared ? typed_matrix(gt, nin, ff, 177) : q8_matrix(nin, ff, 177),
-                                                       sd = typed_shared ? typed_matrix(dt, ff, nin, 178) : q8_matrix(ff, nin, 178);
+                            const uint32_t sgt = pair ? quant::GGML_TYPE_Q5_K : typed_shared ? gt : quant::GGML_TYPE_Q8_0, sdt = pair ? quant::GGML_TYPE_Q6_K : typed_shared ? dt : quant::GGML_TYPE_Q8_0;
+                            const std::vector<uint8_t> sg = typed_shared ? typed_matrix(sgt, nin, ff, 176) : q8_matrix(nin, ff, 176), su = typed_shared ? typed_matrix(sgt, nin, ff, 177) : q8_matrix(nin, ff, 177),
+                                                       sd = typed_shared ? typed_matrix(sdt, ff, nin, 178) : q8_matrix(ff, nin, 178);
                             auto sgb = g.adopt(sg.data(), sg.size()), sub = g.adopt(su.data(), su.size()), sdb = g.adopt(sd.data(), sd.size());
                             struct Out {
                                 BufferPtr scores, ids, weights, gate, up, act, sgate, sup, sact, rg, y;
@@ -3687,8 +3690,8 @@ void moe_step_bits(Backend& g) {
                             const bool q4 = dtype == Dtype::int8 && !typed_shared && gt == quant::GGML_TYPE_Q4_K && nin == 2560 && ff == 640 && k == 10;
                             // Q8_0 experts 2048 wide with a Q8_0 shared one at f16 take the walk's builds, whose rows hold the int16 twin as byte planes, the down by whether its row fits half a wave.
                             const bool walk = dtype == Dtype::f16 && !typed_shared && gt == quant::GGML_TYPE_Q8_0 && dt == gt && nin == 2048;
-                            const std::string up = walk ? "llmx_moe_step_up_q8_0_walk4" : q4 ? "llmx_moe_step_up_q4_k_640" : q8n ? step_name("up", gt) + "_n" : step_name("up", gt) + (dtype == Dtype::f16 ? "16" : ""),
-                                              down = walk ? ff <= 256 ? "llmx_moe_step_down_q8_0_walk1_short" : "llmx_moe_step_down_q8_0_walk1" : q51 ? "llmx_moe_step_down_q5_1_640" : rows1 ? step_name("down1", dt) + (dtype == Dtype::f16 ? "16" : "") : step_name("down", dt) + (p16 ? "_p16" : four ? "_640" : dtype != Dtype::f16 ? "" : dt == quant::GGML_TYPE_Q6_K && ff == 512 ? "16_512" : "16");
+                            const std::string up = pair ? step_name("up", gt) + "_q5_k" : walk ? "llmx_moe_step_up_q8_0_walk4" : q4 ? "llmx_moe_step_up_q4_k_640" : q8n ? step_name("up", gt) + "_n" : step_name("up", gt) + (dtype == Dtype::f16 ? "16" : ""),
+                                              down = pair ? step_name("down", dt) + "_q6_k" : walk ? ff <= 256 ? "llmx_moe_step_down_q8_0_walk1_short" : "llmx_moe_step_down_q8_0_walk1" : q51 ? "llmx_moe_step_down_q5_1_640" : rows1 ? step_name("down1", dt) + (dtype == Dtype::f16 ? "16" : "") : step_name("down", dt) + (p16 ? "_p16" : four ? "_640" : dtype != Dtype::f16 ? "" : dt == quant::GGML_TYPE_Q6_K && ff == 512 ? "16_512" : "16");
                             // An odd block count runs the base's ops under a routed Q8_0 down, and so does a step at f16 with a Q8_0 shared expert that the walk's builds do not take.
                             if (fused && (ff / 32 % 2 == 0 || dt != quant::GGML_TYPE_Q8_0) && (dtype == Dtype::int8 || typed_shared || walk)) {
                                 require(step.size() == 3 && step.count(route) && (step.count(up) || (!q8n && !walk && step.count(up + "_w"))) && step.count(down), "moe_step is the three fused launches, " + at);

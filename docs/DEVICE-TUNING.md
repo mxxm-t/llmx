@@ -4602,6 +4602,55 @@ On one MI50 at the real shape a 1-row call over 16965 positions takes 73.4 again
 In the model, DeepSeek-V4.1-Flash-1214 MXFP4 on nine MI50s with the experts on the host, 256 greedy tokens after a 16965-token prompt over 2 rounds, decode is 20.56 tok/s at the median against main's 20.27 (+1.5%) and 20.10 for the same tree with the kernel switched off (+2.3%), close to the 2.2% the kernel timing predicts; ids are equal in all 12 runs.
 An earlier cell with the host's experts sharing all 16 threads with other jobs showed -25%, and on threads no other job used it does not reappear: a decode cell whose experts run on the host is only read on threads held for it.
 
+## The time of a NaN unit in the integer index kernels (2026-12-29, fix/nan-index-query on 2441332e27)
+
+The two integer index kernels give a query or key block that holds an infinity or a NaN a NaN unit (issue 3950), and the unit is one `fma` of the power of two that the exponent spells, without a test.
+MEASURED on one MI50 under ROCm (gfx906, `llmx-backend-rocm-test` with a timing mode that did not land, base the branch's test commit, which has the old kernels), us a call, base -> change, at DeepSeek-V4.1's shape: 32 heads of 128 values, FP4 power keys, 17325 positions, pooled width 89, medians over 4 runs an arm of 9 rounds of 200 calls, the arms in turn and back, the bits equal in every cell.
+
+| call | kernel | every position | 32 candidate blocks |
+|---|---|---|---|
+| 1 row | `llmx_indexer_scores_int_row` | 64.88 -> 55.42 (-14.6%) | 40.61 -> 34.08 (-16.1%) |
+| 4 rows, a view each | `llmx_indexer_scores_int_row` | 230.18 -> 189.78 (-17.6%) | 120.09 -> 93.01 (-22.6%) |
+| 32 rows, a view each | `llmx_indexer_scores_int_row` | 1735.99 -> 1443.30 (-16.9%) | 868.50 -> 649.46 (-25.2%) |
+| 32 rows of 8 views | `llmx_indexer_scores_int` | 2883.55 -> 2794.16 (-3.1%) | 2904.94 -> 2812.56 (-3.2%) |
+| 32 rows of one view | `llmx_indexer_scores_int` | 577.26 -> 389.71 (-32.5%) | 594.79 -> 412.43 (-30.7%) |
+| 64 rows of one view | `llmx_indexer_scores_int` | 883.25 -> 606.62 (-31.3%) | 906.26 -> 646.44 (-28.7%) |
+| 128 rows of one view | `llmx_indexer_scores_int` | 1489.59 -> 1133.58 (-23.9%) | 1530.06 -> 1209.97 (-20.9%) |
+
+The base's own medians, with its dot loop at three places of a 64-byte line, spread by 0.06 to 0.87% a cell.
+
+The row build: READ in its gfx906 listing, the units take no `ldexp`, compare or select any more, and a query block's 32 values are read once, for the maximum and for the codes, and the kernel has 15 global loads where 44 stood; which of these gives the gain was not measured apart.
+
+The tile: a first form took the query's largest magnitude with an integer maximum that masked each value, and was 0.5 to 1.7% over the base in all eight cells.
+MEASURED with each half of that form alone, the masked maximum costs 0.3 to 1.5% and the key unit -0.1 to +0.4%, so the masks were the loss, one a value in a loop that runs once a head.
+`largest_magnitude` (`quant.h`) takes the signed and the unsigned maximum of the words and masks once at the end, and a row outside the view reads the view's first row, so no value has a branch.
+READ in the listings, the loop over heads has 410 instructions where the base has 483, and 2 branches where it has 22; its dot loop is 214 instructions in both.
+The tile keeps 11 VGPRs on the stack where the base keeps 9, none of them in the dot loop.
+Eight views in one tile gain only 3%.
+
+A first form of the row build tested each key block's scale byte for 255 in the loop over positions and was 2.5% slower in its worst cell; it was replaced.
+Rows a view each take the row build whatever their count, and the tile takes 4 rows a view or more where their work fills the card.
+The tile passes over its positions once a view (READ), and 32 rows of 8 views take it 1.9 times as long as the row build takes for 32 rows of 32 views, on the base 1.7 times.
+
+The row build looked up where a key block's codes start in three tables of four entries.
+READ in the listings, instructions of its loop over 8 positions: on the base CUDA kept the tables on the thread's stack (48 bytes, three stores and three loads a step, on every target but sm_75) and gfx906 read them from memory (4 global loads); with the units alone changed, nvcc made them compares and conditional moves on sm_70 to sm_90, up to 21 instructions a step more than the base.
+The place is arithmetic now, and the loop is shorter than the base's on every target compiled:
+
+| target | whole kernel, base -> change | loop, base -> change |
+|---|---|---|
+| sm_70 | 852 -> 868 | 324 -> 264 |
+| sm_75 | 914 -> 806 | 378 -> 262 |
+| sm_80 | 859 -> 799 | 328 -> 261 |
+| sm_86, sm_89 | 849 -> 799 | 347 -> 261 |
+| sm_90 | 927 -> 811 | 353 -> 271 |
+| sm_100 | 812 -> 748 | 308 -> 257 |
+| sm_120 | 822 -> 774 | 309 -> 249 |
+| gfx906 | 748 -> 700 | 271 -> 252 |
+
+A small constant table indexed by a lane is not free in a hot loop: where the entries have a formula, write the formula.
+The row build holds 74 to 80 registers a thread on CUDA where the base holds 64 to 74 (READ), which can let fewer groups run at once; only a time on a card can tell.
+No NVIDIA card has run the change's check or this timing.
+
 ## R9700 prompt attention: the halves tile on 32-lane waves (2026-12-20, perf/r9700-attn-long)
 
 On one R9700 (gfx1201) under ROCm, a 16080-token Qwen3-8B Q8_0 prompt read at 820 tok/s against Vulkan's 1863 on the same card, and the in-model profile of its first 5683 tokens gave `llmx_attention_tile` 2000 ms, 51% of the timed device time, against 1812 ms for the Q8_0 matrix tile.

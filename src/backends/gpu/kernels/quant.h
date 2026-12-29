@@ -353,6 +353,20 @@ __device__ __forceinline__ float glu_value(float g, float u, float limit, int fo
 }
 
 // The activation twin's rule, which every producer of a twin in both modules takes (docs/src/backends-gpu.md).
+// A magnitude as the integer of its bits: finite values and infinities order as floats do, and a NaN stands above them.
+__device__ __forceinline__ int magnitude(float v) { return __float_as_int(v) & 0x7fffffff; }
+__device__ __forceinline__ int magnitude_max(int a, int b) { return a > b ? a : b; }
+// The largest magnitude of `v`'s values, a NaN's above all: the signed maximum of the words finds it among the values without a sign and the unsigned one among those with one, so no value is masked alone.
+template <unsigned N> __device__ __forceinline__ int largest_magnitude(const float (&v)[N]) {
+    int plain = 0;
+    unsigned any = 0u;
+#pragma unroll
+    for (unsigned i = 0; i < N; ++i) {
+        const int s = __float_as_int(v[i]);
+        plain = magnitude_max(plain, s), any = any > unsigned(s) ? any : unsigned(s);
+    }
+    return magnitude_max(plain, int(any & 0x7fffffffu));
+}
 // The largest magnitude of the 32 lanes of a twin block, a value a lane.
 __device__ inline float block_amax(float v) {
     float a = fabsf(v);

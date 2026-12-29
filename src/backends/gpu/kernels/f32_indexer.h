@@ -410,6 +410,19 @@ extern "C" __global__ void __launch_bounds__(kIndexTileThreads) llmx_indexer_sco
 }
 
 #if GPU_DOT4_TAKEN
+// The units the integer index kernels multiply a block's sum by, each its scale less an exact part of it in one step: infinity less infinity is a NaN, so an exponent byte of 255 makes the head count as 0 as in llmx_indexer_scores.
+// A key block's, 2^(scale - 128), half its scale since the codes are twice the values.
+__device__ __forceinline__ float index_key_unit(unsigned scale) {
+    const float f = __int_as_float(int(scale << 23));
+    return fmaf(f, -0.5f, f);
+}
+// A query block's, 2^(e - 3) from the exponent e of its largest magnitude `m` (quant.h, magnitude), with `inv` the factor that takes its values to codes.
+__device__ __forceinline__ float index_query_unit(int m, float& inv) {
+    const int e = m >> 23 > 3 ? m >> 23 : 3;
+    inv = ldexpf(1.0f, 130 - e);
+    const float f = __int_as_float(e << 23);
+    return m ? fmaf(f, -0.875f, f) : 0.0f;
+}
 constexpr unsigned kIndexIntRows = 32u, kIndexIntPositions = 128u, kIndexIntBytes = 128u + 16u;   // the tile of llmx_indexer_scores_int and its rows' padded bytes, a dim of 128
 // llmx_indexer_scores' values for FP4 power keys and a query of FP4 power values (model_format_qdq), a block kIndexIntRows rows by kIndexIntPositions positions, a thread 4 by 4.
 // Block sums are exact integer dots and each score adds its terms in llmx_indexer_scores' order, so it has that kernel's bits wherever those sums are exact (docs/src/backends-gpu.md).
@@ -461,7 +474,7 @@ extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_indexer_scores_in
                     float unit = 0.0f;
                     if (key) {
                         const unsigned char* kb = key + blk * 17u;
-                        unit = kb[0] ? ldexpf(1.0f, int(kb[0]) - 128) : 0.0f;
+                        unit = index_key_unit(kb[0]);
 #pragma unroll
                         for (unsigned i = 0; i < 32u; ++i) {
                             const unsigned c = i < 16u ? kb[1u + i] & 15u : kb[1u + i - 16u] >> 4;
@@ -478,20 +491,21 @@ extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_indexer_scores_in
                 __syncthreads();
                 // A thread 16 dims of one row's query, a pair of threads a block: its unit 2^(e - 3) from the exponent e of the block's largest magnitude.
                 {
+                    // A row outside the view, whose scores are not written, reads the view's first row, so the values are whole loads without a branch.
                     const unsigned rr = tid / 8u, part = tid % 8u * 16u;
                     float v[16];
-                    float mx = 0.0f;
-                    const float* qr = q + ((unsigned long long)(r0 + rr) * heads + h) * D + part;
+                    const float* qr = q + ((unsigned long long)(r0 + (rr >= s0 && rr < s1 ? rr : s0)) * heads + h) * D + part;
 #pragma unroll
-                    for (unsigned i = 0; i < 16u; ++i) v[i] = rr >= s0 && rr < s1 ? qr[i] : 0.0f, mx = fmaxf(mx, fabsf(v[i]));
-                    mx = fmaxf(mx, shuffle_xor(mx, 1, 2));
-                    const int e = int((__float_as_uint(mx) >> 23) & 255u) > 3 ? int((__float_as_uint(mx) >> 23) & 255u) : 3;
-                    const float inv = ldexpf(1.0f, 130 - e);
+                    for (unsigned i = 0; i < 16u; ++i) v[i] = qr[i];
+                    int mx = largest_magnitude(v);
+                    mx = magnitude_max(mx, shuffle_xor(mx, 1, 2));
+                    float inv;
+                    const float unit = index_query_unit(mx, inv);
                     unsigned packed[4] = {0u, 0u, 0u, 0u};
 #pragma unroll
                     for (unsigned i = 0; i < 16u; ++i) packed[i / 4u] |= (unsigned(int(v[i] * inv)) & 255u) << (8u * (i % 4u));
                     *(uint4*)(qc + rr * B + part) = make_uint4(packed[0], packed[1], packed[2], packed[3]);
-                    if (tid % 2u == 0) qu[rr * NB + part / 32u] = mx > 0.0f ? ldexpf(1.0f, e - 130) : 0.0f;
+                    if (tid % 2u == 0) qu[rr * NB + part / 32u] = unit;
                 }
                 __syncthreads();
                 float dot[4][4];
@@ -533,7 +547,7 @@ extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_indexer_scores_in
 #pragma unroll
                 for (unsigned a = 0; a < 4u; ++a) {
                     const unsigned rr = tr + 8u * a;
-                    const float wv = rr < rn ? w[(unsigned long long)(r0 + rr) * heads + h] * w_scale : 0.0f;
+                    const float wv = w[(unsigned long long)(r0 + (rr >= s0 && rr < s1 ? rr : s0)) * heads + h] * w_scale;
 #pragma unroll
                     for (unsigned b = 0; b < 4u; ++b) acc[a][b] = fmaf(fmaxf(dot[a][b], 0.0f), wv, acc[a][b]);
                 }

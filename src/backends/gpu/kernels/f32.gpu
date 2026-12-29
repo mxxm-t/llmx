@@ -767,14 +767,13 @@ extern "C" __global__ void __launch_bounds__(kThreads) llmx_indexer_scores_int_r
     if (tid < H * NB) {
         const unsigned hh = tid >> 2, bb = tid & 3u;
         const float* qb = q + ((unsigned long long)r * H + hh) * D + bb * 32u;
-        float mx = 0.0f;
-        for (unsigned i = 0; i < 32u; ++i) mx = fmaxf(mx, fabsf(qb[i]));
-        const int eb = int((__float_as_uint(mx) >> 23) & 255u), e = eb > 3 ? eb : 3;
-        const float inv = ldexpf(1.0f, 130 - e);
-        qs_sh[hh][bb] = mx > 0.0f ? ldexpf(1.0f, e - 130) : 0.0f;
+        float v[32], inv;
+#pragma unroll
+        for (unsigned i = 0; i < 32u; ++i) v[i] = qb[i];
+        qs_sh[hh][bb] = index_query_unit(largest_magnitude(v), inv);
         for (unsigned j = 0; j < 8u; ++j) {
             unsigned pk = 0u;
-            for (unsigned c = 0; c < 4u; ++c) pk |= (unsigned(int(qb[j * 4u + c] * inv)) & 255u) << (8u * c);
+            for (unsigned c = 0; c < 4u; ++c) pk |= (unsigned(int(v[j * 4u + c] * inv)) & 255u) << (8u * c);
             qc_sh[hh][bb * 8u + j] = pk;
         }
     }
@@ -793,16 +792,16 @@ extern "C" __global__ void __launch_bounds__(kThreads) llmx_indexer_scores_int_r
         const bool in_n = t < t_end, ok = in_n && seen[t - t_start];
         if (ok && h < 16u) {
             const unsigned b_dec = h >> 2, q4 = h & 3u;
-            constexpr unsigned A[4] = {0u, 4u, 8u, 13u}, RS[4] = {1u, 2u, 3u, 0u}, SW[4] = {0u, 4u, 8u, 12u};
             const unsigned* rw = (const unsigned*)(aux + pooled_at(rows, r, t, tokens, bt, block_floats, rows_floats, width) + width - key_words);
-            const unsigned base_w = A[b_dec] + 2u * (q4 & 1u), rs_b = RS[b_dec], sh_q = q4 >= 2u ? 4u : 0u;
+            // A block's codes follow its scale, byte 17 * b_dec of the key.
+            const unsigned codes = 17u * b_dec + 1u, base_w = codes / 4u + 2u * (q4 & 1u), rs_b = codes & 3u, sh_q = q4 >= 2u ? 4u : 0u;
             const unsigned r0 = rw[base_w], r1 = rw[base_w + 1u], r2 = rs_b ? rw[base_w + 2u] : 0u;
-            const unsigned d0 = rs_b ? byte_align(r1, r0, rs_b) : r0, d1 = rs_b ? byte_align(r2, r1, rs_b) : r1;
+            const unsigned d0 = byte_align(r1, r0, rs_b), d1 = byte_align(r2, r1, rs_b);
             kc[team][b_dec * 8u + q4 * 2u] = index_mx_signed((d0 >> sh_q) & 0x0F0F0F0Fu);
             kc[team][b_dec * 8u + q4 * 2u + 1u] = index_mx_signed((d1 >> sh_q) & 0x0F0F0F0Fu);
             if (q4 == 0u) {
-                const unsigned eb = (rw[SW[b_dec]] >> (8u * b_dec)) & 0xFFu;
-                ks[team][b_dec] = eb ? ldexpf(1.0f, int(eb) - 128) : 0.0f;
+                const unsigned eb = (rw[4u * b_dec] >> (8u * b_dec)) & 0xFFu;
+                ks[team][b_dec] = index_key_unit(eb);
             }
         }
         __syncthreads();

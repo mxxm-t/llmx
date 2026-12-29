@@ -219,6 +219,8 @@ The class follows the precision a path executes in, shown by a path witness: eac
 **Unchanged gates.** The real-model gates keep their bounds: file-exact HF NLL and rankings, near-tie rules, raw and chat-template 16k sequences against file-exact HF, and chat-00. CPU and GPU numerical changes both run the depth checks. `tools/long_context_check.py` self/CPU consistency is additional evidence and cannot replace the independent HF comparison. Preserve within-backend byte identity, batch invariance and split identity.
 A path whose numerics change reports its HF error and headroom; a path that does not stays byte-identical.
 Byte identity covers every finite value, every infinity, the sign of zero, and whether a value is NaN.
+
+The choice of blocks of DeepSeek-V4.1's sparse attention does not carry a NaN: a head whose dot is NaN counts as 0 in `indexer_scores` on every backend, and the FP4 rounding of the query and the keys turns a lone NaN into 0, since the format has none.
 A NaN's sign and payload are not held: a compiler may order a product's NaN operands apart, and the HF reference defines neither.
 A test comparing two builds of one path requires equal bits or both NaN, and counts the both-NaN values it accepted.
 

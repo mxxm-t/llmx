@@ -1,5 +1,6 @@
 // gpu-core: the shared GPU host core (gpu/backend_core.hpp) over a fake Api backed by host memory, with no device (docs/TESTS.md).
 #include "backends/gpu/backend_core.hpp"
+#include "kernel_record.hpp"
 #include "model/arch/dflash.hpp"
 #include "model/arch/qwen4exp.hpp"
 #include "model/arch/registry.hpp"
@@ -4626,6 +4627,7 @@ int main(int argc, char** argv) {
                 if (down) routing.own = {ids.get(), 0}, routing.experts = routing.most = 2048;
                 const RowRun run{rows, c.prompt ? rows : 1};
                 std::string error, heights;
+                (void)core_p->take_kernel_paths(), (void)core_p->take_launches();
                 fake.watched.clear();
                 fake.watching = true;
                 try {
@@ -4635,6 +4637,10 @@ int main(int argc, char** argv) {
                     error = e.what();
                 }
                 fake.watching = false;
+                // A routed product no plan row decides is in the record by its kernel, beside those a row launched.
+                const KernelPaths record = core_p->take_kernel_paths();
+                kernel_record::whole(record, core_p->take_launches(), require, c.name);
+                if (!std::strcmp(c.name, "llmx_q8_0_routed_tile8")) require(record.launches.empty() && !record.unplanned.empty(), "the routed Q8_0 tile, which no plan row names, is in the record as a launch no row decided");
                 std::map<std::string, std::vector<const GroupLaunch*>> builds;
                 for (const GroupLaunch& l : fake.watched)
                     if (l.rows > 1) builds[l.name];

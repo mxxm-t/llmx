@@ -132,6 +132,8 @@ private:
 struct KernelPaths {
     std::vector<std::string> live;
     std::map<std::string, size_t> took, launches, fallbacks, pulls, lands;
+    // The launches no row decided, as "reason kernel" (gpu_plan::unplanned_reason).
+    std::map<std::string, size_t> unplanned;
 };
 inline const char* dtype_name(Dtype dtype) {
     switch (dtype) {

@@ -8,6 +8,7 @@
 #include "backends/kv_storage.hpp"
 #include "core/bf16.hpp"
 #include "format/weight_scales.hpp"
+#include "kernel_record.hpp"
 #include "model/kv_cache.hpp"
 #include "quant/types.hpp"
 #include "row_classes.hpp"
@@ -1301,6 +1302,7 @@ inline void check(Backend& g, const Hooks& h, const twin_checks::Require& requir
                     (void)run(g, f.op, c, h);
                     const backend::KernelPaths record = g.take_kernel_paths();
                     const std::map<std::string, size_t> launched = h.launches(g);
+                    kernel_record::whole(record, launched, require, at);
                     require(!record.took.count(id), at + ": a row held by a group test takes no call of one backend");
                     for (const std::string& k : named) require(!launched.count(k), at + ": one backend launches none of the row's kernels, not " + k);
                 }
@@ -1328,6 +1330,7 @@ inline void check(Backend& g, const Hooks& h, const twin_checks::Require& requir
                 const Floats v = run(g, f.op, c, h);
                 record = g.take_kernel_paths();
                 launched = h.launches(g);
+                kernel_record::whole(record, launched, require, at);
                 return v;
             };
             backend::KernelPaths record[2];

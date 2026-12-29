@@ -337,5 +337,8 @@ void record_rows(Paths& p, const uint64_t (&live)[(size_t)Op::kOps], size_t (&to
             if (took[op][i]) p.took[rule_name(op, i)] = took[op][i], took[op][i] = 0;
         }
 }
+// The launches no row decided into a backend's record; it records none yet.
+template <class Paths, size_t N, class RowAt, class Name>
+void record_unplanned(Paths&, const uint64_t (&)[(size_t)Op::kOps], size_t (&)[N], const RowAt&, const Name&) {}
 
 }  // namespace gpu_plan

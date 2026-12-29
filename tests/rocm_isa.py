@@ -151,6 +151,11 @@ def wave64_target(t):
     return t.startswith("gfx12")
 
 
+# The targets with accumulator registers, where the compiler parks a vector register it has no room for in place of counting a spill.
+ACCUMULATORS = ["gfx908", "gfx90a", "gfx942", "gfx950"]
+# The held kernels that park registers there today, each with how many: a finding of its own (docs/TESTS.md, rocm-isa), whose line goes with its repair.
+PARKED = {("gfx908", "llmx_attention_rel_tile"): 2, ("gfx908", "llmx_hc_mix_q8c"): 3}
+
 # On the 64-lane targets route_step's prefetch reads at most 448 lines of 64 bytes, and 512 in the BF16 build, which scores on every thread of its last block.
 ROUTE_STEPS, ROUTE_CAP, ROUTE_SCORED, ROUTE_SCORED_CAP = ["llmx_route_step_f32", "llmx_route_step_bf16"], 448 * 64, "llmx_route_step_bf16", 512 * 64
 # The softmax router's module, built for every target (kernels/route.gpu), and its kernels, whose prefetch ends at a stop function.
@@ -501,13 +506,57 @@ def metadata(notes, kernel):
     return None
 
 
+def accumulators(text):
+    """The accumulator registers an instruction names."""
+    out = set()
+    for one, first, last in re.findall(r"(?<![\w\[])a(?:(\d+)|\[(\d+):(\d+)\])(?!\w)", text):
+        out |= {int(one)} if one else set(range(int(first), int(last) + 1))
+    return out
+
+
+def parked(dis):
+    """The accumulators a kernel moves vector registers through and no matrix operation names: registers the compiler spilled there, which its spill counts leave out."""
+    ops = [l.split("//")[0].strip() for l in dis.splitlines()]
+    named = lambda start: set().union(*(accumulators(o) for o in ops if o.startswith(start)))
+    return named("v_accvgpr_") - named(("v_mfma", "v_smfma"))
+
+
+def with_parked(notes, target, texts, listed=PARKED):
+    """The notes with a `.parked_registers` key on each kernel of `texts` (its disassembly) that parks another number of registers than is listed for the target, 0 where it is not listed."""
+    out = []
+    for block in re.split(r"(?=^  - \.)", notes, flags=re.M):
+        name = re.search(r"^(?: {4}|  - )\.name: +(\S+)$", block, flags=re.M)
+        if name:
+            count, known = len(parked(texts.get(name.group(1), ""))), listed.get((target, name.group(1)), 0)
+            if count != known:
+                block = re.sub(r"^    \.private_segment_fixed_size:", "    .parked_registers: %d%s\n\\g<0>" % (count, "_of_%d_listed" % known if known else ""), block, count=1, flags=re.M)
+        out.append(block)
+    return "".join(out)
+
+
+def accumulator_kernels(notes):
+    """The kernels whose metadata counts accumulator registers, or lacks the count."""
+    return [k for k in re.findall(r"^(?: {4}|  - )\.name: +(\S+)$", notes, flags=re.M) if metadata(notes, k).get(".agpr_count") != "0"]
+
+
+def kernel_notes(tool, co, target):
+    """The code object's metadata, with the registers its kernels park in accumulators on a target that has them."""
+    notes = subprocess.run([tool("llvm-readelf"), "--notes", co], capture_output=True, text=True, check=True).stdout
+    if target not in ACCUMULATORS:
+        return notes
+    names = accumulator_kernels(notes)
+    if not names:
+        return with_parked(notes, target, {})
+    return with_parked(notes, target, symbol_texts(subprocess.run([tool("llvm-objdump"), "-d", "--disassemble-symbols=" + ",".join(names), co], capture_output=True, text=True, check=True).stdout))
+
+
 def spill_finding(notes, kernel, lanes=False):
-    """None when the kernel's metadata reports no scratch and no spilled register (with lanes, no spilled vector register), else what is wrong."""
+    """None when the kernel's metadata reports no scratch and no spilled register (with lanes, no spilled vector register), else what is wrong; a register parked in an accumulator is a spilled one (with_parked)."""
     for keys in [metadata(notes, kernel)]:
         if keys is None:
             continue
         # The scratch size is a required key; the spill counts are optional and code object v4 has no dynamic stack key, so those hold where they are present.
-        want = {".private_segment_fixed_size": "0", ".sgpr_spill_count": "0", ".vgpr_spill_count": "0", ".uses_dynamic_stack": "false"}
+        want = {".private_segment_fixed_size": "0", ".sgpr_spill_count": "0", ".vgpr_spill_count": "0", ".parked_registers": "0", ".uses_dynamic_stack": "false"}
         if lanes:
             del want[".sgpr_spill_count"]
         wrong = ["%s %s" % (k, keys.get(k, "absent")) for k, v in want.items() if keys.get(k, "absent" if k == ".private_segment_fixed_size" else v) != v]
@@ -1189,6 +1238,23 @@ def planted():
         "spill no counts": (note().replace("gpr_spill_count", "gpr_other"), False),
         "spill scratch, no counts": (note(scratch=108).replace("gpr_spill_count", "gpr_other"), True),
     }
+    park = lambda *regs: dis(*((8 * i, t) for i, t in enumerate(["v_accvgpr_write_b32 a%d, v1" % a for a in regs] + ["v_accvgpr_read_b32 v1, a%d" % a for a in regs])))
+    product = dis((0x100, "v_mfma_i32_4x4x4_i8 a[0:3], v1, v2, a[0:3]"))
+    parks = {
+        "parked none": ({"k": dis((0, "v_mov_b32 v1, v2"))}, {}, False),
+        "parked": ({"k": park(0, 1)}, {}, True),
+        "parked by another kernel": ({"k": "", "other": park(0, 1)}, {}, False),
+        "parked nowhere, a matrix operation's": ({"k": park(0, 1, 2, 3) + product}, {}, False),
+        "parked beside a matrix operation": ({"k": park(0, 1, 2, 3, 4) + product}, {}, True),
+        "parked as listed": ({"k": park(0, 1)}, {("gfx908", "k"): 2}, False),
+        "parked as listed for another target": ({"k": park(0, 1)}, {("gfx942", "k"): 2}, True),
+        "parked one past the list": ({"k": park(0, 1, 2)}, {("gfx908", "k"): 2}, True),
+        "parked one short of the list": ({"k": park(0)}, {("gfx908", "k"): 2}, True),
+        "parked none where some are listed": ({"k": ""}, {("gfx908", "k"): 2}, True),
+    }
+    for name, (texts, listed, fails) in parks.items():
+        if (spill_finding(with_parked(note(name="other") + note(), "gfx908", texts, listed), "k") is not None) != fails:
+            bad.append(name)
     tile_note = note(name=TILE) + "".join("    %s: %s\n" % kv for kv in TILE_META.items())
     # The counted instructions after one that names the last registers, every wait a whole one so the counted form is a valid kernel.
     whole = "s_waitcnt vmcnt(0) lgkmcnt(0)"
@@ -1247,6 +1313,9 @@ def planted():
     for name, (text, fails) in spills.items():
         if (spill_finding(text, "k") is not None) != fails:
             bad.append(name)
+    for count, read in (("    .agpr_count: 0\n", []), ("    .agpr_count: 3\n", ["k"]), ("", ["k"])):
+        if accumulator_kernels(note() + count) != read:
+            bad.append("kernels read for accumulators with %s" % (count.strip() or "no count"))
     for count, fails in ((192, False), (193, True), (0, True)):
         if (waves_finding(note() + "    .vgpr_count: %d\n" % count, "k", 4) is not None) != fails:
             bad.append("%d registers for 4 waves" % count)
@@ -1532,7 +1601,7 @@ def mat_check(gen, tool, tmp):
         for kernel, (products, _, lds) in MAT_TILES.items():
             has = any(l.split()[-1:] == [kernel] for l in sym.splitlines())
             body = subprocess.run([tool("llvm-objdump"), "-d", "--disassemble-symbols=" + kernel, co], capture_output=True, text=True, check=True).stdout if has else None
-            notes = subprocess.run([tool("llvm-readelf"), "--notes", co], capture_output=True, text=True, check=True).stdout if has else ""
+            notes = kernel_notes(tool, co, t) if has else ""
             why = mat_finding(body, notes, t, kernel)
             if why or t in MAT_TARGETS:
                 print("%s int16.hipfb %s %s %s" % ("FAIL" if why else "PASS", t, kernel, why or "%d matrix products%s, no scratch or spill" % (products, ", at least %d bytes of shared memory" % lds if lds else "")))
@@ -1542,7 +1611,7 @@ def mat_check(gen, tool, tmp):
         for kernel in SPLIT_ROWS:
             has = any(l.split()[-1:] == [kernel] for l in sym.splitlines())
             body = subprocess.run([tool("llvm-objdump"), "-d", "--disassemble-symbols=" + kernel, co], capture_output=True, text=True, check=True).stdout if has else None
-            notes = subprocess.run([tool("llvm-readelf"), "--notes", co], capture_output=True, text=True, check=True).stdout if has else ""
+            notes = kernel_notes(tool, co, t) if has else ""
             why = split_finding(body, kernel) or spill_finding(notes, kernel)
             print("%s int16.hipfb %s %s %s" % ("FAIL" if why else "PASS", t, kernel, why or "16-bit twin as byte planes on the mixed-sign four-way dot, no scratch or spill"))
             fails += why is not None
@@ -2012,7 +2081,7 @@ def main():
     for t in built:
         co = os.path.join(tmp.name, t + ".co")
         sym = subprocess.run([tool("llvm-readelf"), "-s", co], capture_output=True, text=True, check=True).stdout
-        notes = subprocess.run([tool("llvm-readelf"), "--notes", co], capture_output=True, text=True, check=True).stdout
+        notes = kernel_notes(tool, co, t)
         fails += read_entries(sym, t + " f32.hipfb")
         prefetching = [(k, (lambda d, s, n: prefetch_finding(d, s, n, 0)) if k in STOPPED else prefetch_finding, "code prefetch to the kernel's end" if k in STOPPED else "code prefetch inside the kernel") for k in KERNELS + [ROW, ROW_OCC2] * (t in ROW_TARGETS) if t.startswith("gfx9") or k not in wave64]
         row = [(ROW, lambda d, s, n: row_finding(d, notes, t, ROW, ROW_META), "two barriers, the counter behind its fence, state loads and stores, and registers as written"),
@@ -2105,7 +2174,7 @@ def main():
             co = os.path.join(tmp.name, name + "." + t + ".co")
             subprocess.run([tool("clang-offload-bundler"), "--unbundle", "--type=o", "--input=" + mb, "--targets=hipv4-amdgcn-amd-amdhsa--" + t, "--output=" + co], check=True)
             sym = subprocess.run([tool("llvm-readelf"), "-s", co], capture_output=True, text=True, check=True).stdout
-            notes = subprocess.run([tool("llvm-readelf"), "--notes", co], capture_output=True, text=True, check=True).stdout
+            notes = kernel_notes(tool, co, t)
             funcs = {f[-1] for f in (l.split() for l in sym.splitlines()) if len(f) >= 8 and f[3] == "FUNC"}
             routed = sorted(k for k in funcs if QUAD.match(k))
             dense = [k for k in QUAD_DENSE if k in funcs] if t == QUAD_DENSE_TARGET else [k for k in QUAD_MAT if k in funcs]
@@ -2187,7 +2256,7 @@ def wave64_check(gen, bin_dir, tool, tmp, t, f32_sym):
     if not held:
         return 0
     sym = subprocess.run([tool("llvm-readelf"), "-s", co], capture_output=True, text=True, check=True).stdout
-    notes = subprocess.run([tool("llvm-readelf"), "--notes", co], capture_output=True, text=True, check=True).stdout
+    notes = kernel_notes(tool, co, t)
     fails = read_entries(sym, t + " " + WAVE64_MODULE)
     f32_funcs = {f[-1] for f in (l.split() for l in f32_sym.splitlines()) if len(f) >= 8 and f[3] == "FUNC"}
     for k, waves in WAVE64_KERNELS.items():
@@ -2207,7 +2276,7 @@ def route_check(gen, bin_dir, tool, tmp, t, f32_sym):
         print("FAIL %s %s: holds no code object for it" % (t, ROUTE_MODULE))
         return 1
     sym = subprocess.run([tool("llvm-readelf"), "-s", co], capture_output=True, text=True, check=True).stdout
-    notes = subprocess.run([tool("llvm-readelf"), "--notes", co], capture_output=True, text=True, check=True).stdout
+    notes = kernel_notes(tool, co, t)
     where = t + " " + ROUTE_MODULE
     fails = read_entries(sym, where)
     held, f32 = ({f[-1][:-3] for f in (l.split() for l in s.splitlines()) if f and f[-1].endswith(".kd")} for s in (sym, f32_sym))

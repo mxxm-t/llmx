@@ -233,6 +233,10 @@ ROW_WRITEBACK = {"gfx942": "buffer_wbl2", "gfx950": "buffer_wbl2"}
 ROW_RETURN = {"gfx906": "glc", "gfx908": "glc", "gfx90a": "glc", "gfx942": "sc0", "gfx950": "sc0"}
 # The stores the last wave of a K head makes after the counter: the q or k channels' six carried values and the counter's reset.
 ROW_LAST = 7
+# The kernels that touch every argument line they read before their first vector load at once (behind_args), by the module that holds them on gfx906.
+ARGS_AT_ONCE = {"f32.hipfb": ["llmx_attention_gated256", "llmx_attention_gated_merge256", "llmx_attention_vec256", "llmx_delta_step_row", "llmx_delta_step_row_occ2", "llmx_kv_write"],
+                "int16dot.hipfb": ["llmx_%s_k_rows16_%d" % (q, c) for q in ("q4", "q6") for c in (1, 4)] + ["llmx_moe_step_" + s for s in ("up_q4_k16_c2_w", "up_q4_k16_c2", "down_q4_k16", "down_q6_k16_512")]}
+SMEM = re.compile(r"^s_load_dword(?:x(\d+))? \S+, s\[(\d+):\d+\], (0x[0-9a-f]+|\d+)$")
 LANE = re.compile(r"^v_and_b32\w* v\d+, 63, v\d+$")
 # Instructions that write vcc without naming it.
 VCC_WRITE = re.compile(r"^v_\w*_co_u32_e32|^v_(?:addc|subb|subbrev)_co_u32_e32|^v_cmpx?_\w+_e32|^v_div_scale")
@@ -417,6 +421,27 @@ def early_finding(dis):
     if first is not None and first < at[0]:
         return "the load %s comes before the code prefetch" % ins[first]
     return None
+
+
+def args_finding(dis):
+    """None when every 64-byte line of its arguments the kernel reads before its first vector load is touched before its first wait for them, by text order, else the lines touched behind it."""
+    ins = [m.group(1).strip() for m in (INS.search(l) for l in dis.splitlines()) if m]
+    base, before, behind, waited_for = set(), set(), set(), False
+    for t in ins:
+        m, copy, v = SMEM.match(t), re.match(r"s_mov_b64 s\[(\d+):\d+\], s\[(\d+):\d+\]$", t), VMEM.match(t)
+        if v and v.group(1) == "load":
+            break
+        if m and (not base or m.group(2) in base):
+            base.add(m.group(2))
+            at = int(m.group(3), 0)
+            (behind if waited_for else before).update(range(at // 64, (at + 4 * int(m.group(1) or 1) - 1) // 64 + 1))
+        elif copy and copy.group(2) in base:
+            base.add(copy.group(1))
+        elif t.startswith("s_waitcnt") and ("lgkmcnt(0)" in t or t == "s_waitcnt 0") and before:
+            waited_for = True
+    if not waited_for:
+        return "no wait for an argument before the first vector load"
+    return "argument line %s touched behind the first wait" % ", ".join(map(str, sorted(behind - before))) if behind - before else None
 
 
 def uncached(t):
@@ -1194,6 +1219,16 @@ def planted():
     }
     for name, (text, fails) in early.items():
         if (early_finding(text) is not None) != fails:
+            bad.append(name)
+    args = [("s_load_dwordx2 s[8:9], s[4:5], 0x0",), ("s_load_dword s10, s[4:5], 0x40",), ("s_waitcnt lgkmcnt(0)",)]
+    late = args[:1] + args[2:] + args[1:]
+    copied = args[:1] + [("s_mov_b64 s[20:21], s[4:5]",)] + args[2:] + [("s_load_dword s10, s[20:21], 0x40",)] + args[2:]
+    again = args + [("s_load_dword s11, s[4:5], 0x44",)] + args[2:]
+    data = args + [("s_load_dword s11, s[8:9], 0x80",)] + args[2:]
+    across = args + [("s_load_dwordx4 s[12:15], s[4:5], 0x78",)] + args[2:]
+    late_line, vload = [("s_load_dword s11, s[4:5], 0x80",)], [("global_load_dword v1, v0, s[8:9]",)]
+    for name, rows, fails in [("args", args, False), ("args late", late, True), ("args late through a copy", copied, True), ("args again", again, False), ("args data", data, False), ("args across", across, True), ("args none", args[2:], True), ("args behind a vector load", args + vload + late_line + args[2:], False), ("args before a vector load", args + late_line + args[2:] + vload, True)]:
+        if (args_finding(dis(*[(0x1000 + 8 * n, r[0]) for n, r in enumerate(rows)])) is not None) != fails:
             bad.append(name)
 
     def flush(load="flat_load_dword v1, v[1:2] glc", wait="s_waitcnt vmcnt(0)", before="s_waitcnt vmcnt(0) lgkmcnt(0)", between="s_nop 0"):
@@ -2104,6 +2139,7 @@ def main():
         # The staged BF16 rows are built for gfx906 alone (kernels/f32_exact_rows.h, rows12).
         blocks = [("llmx_matmul_rows_staged_bf16", lambda d, s, n: block_rows_finding(d), "a loop for each count of rows, its loads off scalar bases and in flight together")] if t == "gfx906" else []
         early = [(EARLY, lambda d, s, n: early_finding(d), "code prefetch before the first vector load")]
+        at_once = [(k, lambda d, s, n: args_finding(d), "every argument line it reads before its first vector load touched before its first wait") for k in (ARGS_AT_ONCE["f32.hipfb"] if t == "gfx906" else [])]
         merge = [(k, lambda d, s, n: ahead_finding(d), "%d split values read in flight" % MERGE_AHEAD) for k in (MERGES[:1] if t in WAVE32 else MERGES)]
         merge += [(k, lambda d, s, n: exchange_finding(d), "no exchange between lanes before the first barrier") for k in MERGES[1:] if t in WAVE32]
         merge += [(k, lambda d, s, n: group_finding(d), "one loop over groups of %d splits, no branch inside it and no second loop" % MERGE_AHEAD) for k in GROUPED if t == "gfx906"]
@@ -2116,7 +2152,7 @@ def main():
         # A target of 32-lane waves builds picks of up to 16 keys a lane, far past the lines its prefetch reads.
         route_caps = [(k, ROUTE_SCORED_CAP if k == ROUTE_SCORED else ROUTE_CAP) for k in ROUTE_STEPS if t in HELD_TARGETS]
         route_size = [(k, (lambda d, s, n, cap=cap: None if n <= cap else "%d bytes, past the prefetch's %d" % (n, cap)), "code inside the prefetch's cap") for k, cap in route_caps]
-        for kernel, check, good in prefetching + route_size + early + merge + split_spill + shared_spill + step_spill + row + [(SHARES, lambda d, s, n: flush_finding(d), "%d flushes read back" % FLUSHES)] + shared + blocks:
+        for kernel, check, good in prefetching + route_size + early + at_once + merge + split_spill + shared_spill + step_spill + row + [(SHARES, lambda d, s, n: flush_finding(d), "%d flushes read back" % FLUSHES)] + shared + blocks:
             fails += read_kernel(tool, co, sym, t, kernel, check, good)
         # The int16 modules: the dot module is built for gfx906 alone, and a build that lists gfx906 must hold it.
         for file in TILE_BUNDLES:
@@ -2231,6 +2267,10 @@ def main():
             for wk in HC_WIDE + dot:
                 why = spill_finding(notes, wk)
                 print("%s %s %s %s %s" % ("FAIL" if why else "PASS", name, t, wk, why or "no scratch and no spill"))
+                fails += why is not None
+            for k in ARGS_AT_ONCE.get(name, []) if t == "gfx906" else []:
+                why = args_finding(bodies.get(k, ""))
+                print("%s %s %s %s %s" % ("FAIL" if why else "PASS", name, t, k, why or "every argument line it reads before its first vector load touched before its first wait"))
                 fails += why is not None
             for k, want in ROW_TWINS.items() if t == "gfx906" and name == "int16dot.hipfb" else []:
                 why = twin_finding(bodies.get(k, ""), want)

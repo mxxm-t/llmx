@@ -596,7 +596,7 @@ void failed_in_flight(const gguf::GGUFModel& weights, const Make& one, const bpe
         whole_pool_free(*model, pool, vocab, what);
         return errors;
     };
-    const auto named = [](size_t failing) {
+    const auto named = [&](size_t failing) {
         std::string s;
         for (size_t i = 0; i < stages; ++i)
             if (failing >> i & 1) s += (s.empty() ? "" : " and ") + std::to_string(i);

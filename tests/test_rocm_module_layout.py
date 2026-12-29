@@ -259,6 +259,22 @@ class Layout(unittest.TestCase):
         self.assertIn("0:c is in the second program only", r.stdout)
         self.assertIn("2 kernels differ", r.stdout)
 
+    def test_compare_pairs_the_modules_by_their_kernels(self):
+        plain, reads = (Path(self.path(p)).read_bytes() for p in ("plain", "reads"))
+        route = program(struct.pack("<I", END) * 64, b"r")
+        lone, changed = "module {} is in the {} program only: 2 kernels, a to r", "0:b 0x2100 0x2100 descriptor 0x1040 0x1040 DIFFERENT: 256 and 16 bytes, 63 words, descriptor same"
+        for name, first, second, names, lines in (
+                ("one more in front", plain + reads, route + plain + reads, (), [lone.format(0, "second"), "2 kernels differ"]),
+                ("one more behind", plain, reads + route, (), [changed, lone.format(1, "second"), "3 kernels differ"]),
+                ("one less", route + plain, reads, (), [lone.format(0, "first"), changed.replace("0:", "1/0:", 1), "3 kernels differ"]),
+                ("another order", plain + route, route + plain, (), ["0 kernels differ"]),
+                ("a named kernel of the module", plain, route + plain, ("r",), ["0:r is in the second program only", "1 kernels differ"])):
+            with self.subTest(name):
+                for path, data in (("first", first), ("second", second)):
+                    Path(self.path(path)).write_bytes(data)
+                r = self.run_tool("compare", self.path("first"), self.path("second"), *names)
+                self.assertEqual((r.returncode, r.stdout.splitlines()), (0, lines[:-1] + [f"{lines[-1]}, 0 more only in their distances to constants"]))
+
 
 if __name__ == "__main__":
     unittest.main()

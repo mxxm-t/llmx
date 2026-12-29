@@ -561,7 +561,7 @@ class Compiler:
     def command(self, args, folder):
         loader = next(name for name in os.listdir(self.home + "/lib") if name.startswith("ld-"))
         quoted = {k: shlex.quote(v) for k, v in {"home": self.home, "steady": self.steady, "folder": folder, "loader": self.home + "/lib/" + loader}.items()}
-        return ("prlimit --stack=8388608: setarch %s -R env -i PATH=/usr/bin:/bin NVVMIR_LIBRARY_DIR={home}/libdevice LD_PRELOAD={steady} "
+        return ("prlimit --stack=8388608: setarch %s -R env -i PATH=/usr/bin:/bin TMPDIR={folder} NVVMIR_LIBRARY_DIR={home}/libdevice LD_PRELOAD={steady} "
                 "{loader} --library-path {home}/lib {home}/cicc %s {folder}/in.ii -o out.ptx" % (os.uname().machine, args.replace("{", "{{").replace("}", "}}"))).format(**quoted)
 
     def compile(self, source, args, state):
@@ -574,7 +574,7 @@ class Compiler:
         os.makedirs(folder, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=self.work) as own:
             write(own + "/in.ii", source)
-            # A mount of its own gives every compile of a state the same path.
+            # A mount of its own gives every compile of a state the same path. cicc's temporary file goes there too.
             step = "mount --bind %s %s && cd %s && exec %s" % (*map(shlex.quote, (own, folder, folder)), command)
             run = subprocess.run(["unshare", "-m", "bash", "-c", step], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
             if run.returncode or STEADY not in run.stdout or not os.path.exists(own + "/out.ptx"):

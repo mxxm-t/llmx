@@ -1,4 +1,4 @@
-// Preloaded into cicc by tools/code_compare.py so that one input gives one text: mappings and the break lie at fixed addresses, and every clock answers from a counter.
+// Preloaded into cicc by tools/code_compare.py so that one input gives one text: mappings and the break lie at fixed addresses, every clock answers from a counter, and the process number is the same in every run.
 #define _GNU_SOURCE
 #include <stdint.h>
 #include <string.h>
@@ -94,6 +94,9 @@ clock_t times(struct tms *out) {
     }
     return now;
 }
+
+// cicc writes the process number into the names of a unit's internal symbols on some targets.
+pid_t getpid(void) { return 1000; }
 
 __attribute__((destructor)) static void report(void) {
     say(passed_on ? "steady: a mapping was passed on\n" : !ticks ? "steady: no clock was read\n" : "steady: every mapping placed\n");

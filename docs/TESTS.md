@@ -3080,7 +3080,8 @@ The `shaders` compare holds the generated SPIR-V of two build trees, `generated/
 
 The `cuda` compare compiles the CUDA units of two commits to PTX for every target of the build and judges each kernel.
 It runs on Linux as root, outside a container, with docker for the build image and a C compiler, and needs no GPU.
-cicc does not repeat its own text, since its choices follow its addresses and clocks: the tool runs the image's own cicc without address randomisation, with mappings at fixed addresses and clocks that count (`tools/steady_process.c`).
+cicc does not repeat its own text, since its choices follow its addresses and clocks: the tool runs the image's own cicc without address randomisation, with mappings at fixed addresses, clocks that count and one process number for every run (`tools/steady_process.c`).
+Every compile has a folder of its own, cicc's temporary file included, so compiles beside each other share no file.
 Both commits have the same command line, environment, input name and folder, so only the source differs.
 Each is compiled once in three states, folders whose paths differ in length, and main once more in the first; every text is kept in `--work` and none is compiled a second time.
 

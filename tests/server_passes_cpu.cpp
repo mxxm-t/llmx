@@ -555,6 +555,89 @@ void failed_continued(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok,
     }
 }
 
+// Stages that fail while a prompt's three slices are in flight, one in each stage of a split over three devices: any one stage, or several at once, the first on the scheduler's thread and the others on their own.
+// The failed requests end with the error and give their blocks back, no history of theirs kept, and the others and a request sent after them get their replies as alone.
+void failed_in_flight(const gguf::GGUFModel& weights, const Make& one, const bpe::Tokenizer& tok, uint32_t vocab) {
+    const size_t pool = 16 * kBlock, stages = 3;
+    const Req next{prompt_of(8, 40, vocab), 12};
+    const std::vector<Req> reqs{{prompt_of(7, 300, vocab), 3}, {prompt_of(12, 7, vocab), 60}, {prompt_of(9, 200, vocab), 20}};
+    const std::vector<Reply> ref = alone(one, tok, pool, reqs);
+    const Reply next_ref = alone(one, tok, pool, {next})[0];
+    // The first `n` requests with `at` run at each submission of a stage's work, given the stage and its count; the number that ended with the error.
+    const auto run = [&](const std::string& what, size_t passes, size_t n, const std::function<void(size_t, size_t)>& at) {
+        const std::vector<std::shared_ptr<Hooked>> devices = hooked(stages, true);
+        auto model = on(weights, [&devices] { return std::vector<backend::BackendPtr>(devices.begin(), devices.end()); })(pool, kUbatch);
+        size_t errors = 0;
+        {
+            server::Scheduler sched(*model, tok, kSeqs, 64, passes, false, 0, nullptr, 0, true, {});
+            for (size_t s = 0; s < stages; ++s)
+                devices[s]->hook = [&at, d = devices[s].get(), s, count = size_t(0)]() mutable {
+                    if (d->computed.exchange(false)) at(s, ++count);
+                };
+            std::vector<std::shared_ptr<server::Request>> h;
+            for (size_t i = 0; i < n; ++i) h.push_back(sched.submit(reqs[i].prompt, params_of(reqs[i])));
+            Running runner(sched);
+            for (size_t i = 0; i < n; ++i) {
+                const std::string which = what + ", request " + std::to_string(i);
+                const Reply got = collect(*h[i], true);
+                const bool failed = h[i]->finish() == "error";
+                require(failed ? h[i]->error() == "injected" : h[i]->finish() == "length", which + " ended with " + h[i]->finish() + " " + h[i]->error());
+                same(ref[i], got, which, failed);
+                errors += failed;
+            }
+            const server::Scheduler::Stats ended = sched.stats();
+            same(next_ref, drain(*sched.submit(next.prompt, params_of(next))), what + ", the request after the failure");
+            ledger(ended, *model, what);
+            require(ended.donors + errors <= n, what + ": a history was kept of a request that failed");
+            sched.stop();
+            runner.join();
+        }
+        for (auto& d : devices) d->hook = nullptr;
+        whole_pool_free(*model, pool, vocab, what);
+        return errors;
+    };
+    const auto named = [](size_t failing) {
+        std::string s;
+        for (size_t i = 0; i < stages; ++i)
+            if (failing >> i & 1) s += (s.empty() ? "" : " and ") + std::to_string(i);
+        return s;
+    };
+    for (size_t passes : {stages, stages + 1, 2 * stages}) {
+        for (size_t failing = 1; failing < size_t(1) << stages; ++failing) {
+            const std::string what = "a lone prompt failing at stage " + named(failing) + " of three at P = " + std::to_string(passes);
+            std::atomic<size_t> held{0};
+            // Slice i stands in stage 2 - i until all three stand: slice 2 is formed after its round has given the other two to their stages' threads. Then the failing stages throw and the others end a little later.
+            const size_t errors = run(what, passes, 1, [&](size_t s, size_t count) {
+                if (count != stages - s) return;
+                ++held;
+                for (const WaitEnd end(std::chrono::seconds(60)); held < stages;) {
+                    if (end.passed()) throw std::runtime_error("only " + std::to_string(held) + " slices stood in flight at once");
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+                if (failing >> s & 1) throw std::runtime_error("injected");
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            });
+            require(errors == 1, what + ": it did not end with the error");
+        }
+    }
+    // Beside a reply and another prompt, whichever pass the submission falls in.
+    size_t errors = 0, sent = 0;
+    for (size_t passes : {stages + 1, 2 * stages}) {
+        for (size_t failing : {size_t(2), size_t(6)}) {
+            for (size_t at : {size_t(2), size_t(5), size_t(9)}) {
+                const std::string what = "three requests, stage " + named(failing) + " of three failing at submission " + std::to_string(at) + " at P = " + std::to_string(passes);
+                const size_t failed = run(what, passes, reqs.size(), [&](size_t s, size_t count) {
+                    if (count == at && (failing >> s & 1)) throw std::runtime_error("injected");
+                });
+                require(failed > 0, what + ": no request ended with the error");
+                errors += failed, sent += reqs.size();
+            }
+        }
+    }
+    require(errors < sent, "every request beside a failing one ended with it");
+    ++checks;
+}
+
 // A stop from inside the first stage's twelfth submission: every request ends cancelled, and the ledger and the pool hold nothing.
 void stopped(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, uint32_t vocab) {
     const size_t pool = 16 * kBlock;
@@ -797,6 +880,7 @@ void cases(const gguf::GGUFModel& weights, uint32_t vocab) {
     cancelled(weights, one, tok, vocab);
     failed(weights, one, tok, vocab);
     failed_continued(weights, tok, vocab);
+    failed_in_flight(weights, one, tok, vocab);
     stopped(weights, tok, vocab);
 }
 

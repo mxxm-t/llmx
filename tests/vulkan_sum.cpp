@@ -8,10 +8,40 @@
 #include <cstring>
 #include <iostream>
 #include <memory>
+#include <new>
+
+namespace {
+thread_local int allocation_countdown = -1;   // this thread's allocation of that number is refused, once
+}
+void* operator new(std::size_t size) {
+    if (allocation_countdown > 0 && --allocation_countdown == 0) {
+        allocation_countdown = -1;
+        throw std::bad_alloc();
+    }
+    if (void* p = std::malloc(size ? size : 1)) return p;
+    throw std::bad_alloc();
+}
+#if defined(__GNUC__) && !defined(__clang__)
+// GCC takes the free below for a mismatch with operator new, though the replaced new above allocates with malloc.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wmismatched-new-delete"
+#endif
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete(void* p, std::size_t) noexcept { std::free(p); }
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
 
 namespace backend {
 namespace {
 struct VulkanSumTest {
+    // Whether the collective has sums recorded that no close has taken, whether the next close of the group takes them, and whether it has told of a sum given up.
+    static bool recorded(Collective& c) { return !static_cast<VulkanCollective&>(c).runs_.empty(); }
+    static bool listed(Collective& c) {
+        const auto& open = static_cast<VulkanCollective&>(c).submitter_->open_batches;
+        return std::find(open.begin(), open.end(), &c) != open.end();
+    }
+    static bool told(Collective& c) { return static_cast<VulkanCollective&>(c).gave_up_; }
     static bool device_clock(VulkanBackend& b) { return b.dev_->device_clock; }
     // Whether a collective takes both, which it does only over devices of one kind and driver.
     static bool alike(VulkanBackend& a, VulkanBackend& b) { return a.dev_->caps.device == b.dev_->caps.device && a.dev_->caps.driver == b.dev_->caps.driver; }
@@ -1206,6 +1236,96 @@ size_t check_record_throws(const std::vector<std::unique_ptr<backend::VulkanBack
     return checks;
 }
 
+// Host memory refused at each allocation in turn of a tagged sum's recording, and of its batch's close, until one passes with none refused.
+// Sums recorded stay with a batch the next close takes, or are told as given up; a refused close that took nothing loses no sum, and the sum after any refusal is right.
+size_t check_out_of_memory(const std::vector<std::unique_ptr<backend::VulkanBackend>>& devices) {
+    constexpr size_t limit = 3072, rows = 766;
+    if (devices.size() < 2 || devices[0]->device()->exchange_host) {
+        std::cout << "vulkan-sum: skip a tagged sum without host memory, no two devices with receive queues of their own\n";
+        return 0;
+    }
+    using T = backend::VulkanSumTest;
+    backend::VulkanBackend* d[2] = {devices[0].get(), devices[1].get()};
+    std::string missed;
+    size_t checks = 0;
+    for (const bool closing : {false, true}) {
+        const std::string at = closing ? "a close without host memory " : "a sum without host memory ";
+        const auto expect = [&](bool ok, const char* what) {
+            if (!ok && missed.find(at + what) == std::string::npos) missed += (missed.empty() ? "" : "; ") + at + what;
+            ++checks;
+        };
+        std::unique_ptr<backend::Collective> c;
+        const std::vector<float> ones(rows, 1.0f);
+        const auto fill = [&] {
+            for (size_t m = 0; m < 2; ++m) {
+                const backend::Slice p = c->partial(m);
+                d[m]->write(*p.buffer, p.offset * sizeof(float), ones.data(), rows * sizeof(float));
+            }
+            for (size_t m = 0; m < 2; ++m) d[m]->sync();
+        };
+        const auto summed = [&] {
+            std::vector<float> got(rows);
+            for (size_t m = 0; m < 2; ++m) {
+                const backend::Slice p = c->partial(m);
+                d[m]->read(*p.buffer, p.offset * sizeof(float), got.data(), rows * sizeof(float));
+                if (std::any_of(got.begin(), got.end(), [](float x) { return x != 2.0f; })) return false;
+            }
+            return true;
+        };
+        const auto finish = [&] {
+            (void)d[0]->submit();
+            (void)d[1]->submit();
+            for (size_t m = 0; m < 2; ++m) d[m]->sync();
+        };
+        size_t kept = 0, given_up = 0;
+        bool refused = true;
+        for (int n = 1; refused; ++n) {
+            require(n < 1000, "a tagged sum or its close allocates without end");
+            if (!c) {
+                c = d[0]->join({d[0], d[1]}, rows, 1);
+                require(c != nullptr, "no Vulkan collective over devices that share memory");
+                if (!T::tag(*c, limit)) {
+                    std::cout << "vulkan-sum: skip a tagged sum without host memory, a member lacking a receive queue, a clock or uncached memory\n";
+                    return checks;
+                }
+            }
+            fill();
+            if (closing) c->sum_in_place(rows, 1);
+            refused = false;
+            allocation_countdown = n;
+            try {
+                if (closing) T::close(*d[0]);
+                else c->sum_in_place(rows, 1);
+            } catch (const std::bad_alloc&) {
+                refused = true;
+            }
+            allocation_countdown = -1;
+            expect(!d[0]->defer_chunk && !d[1]->defer_chunk, "left a member's chunk flush off");
+            expect(!T::recorded(*c) || T::listed(*c), "left sums that no close takes");
+            const bool whole = closing && refused && T::listed(*c) && !T::told(*c);
+            if (closing && refused) expect(whole || T::told(*c), "lost its sums and told nobody");
+            if (!closing && refused && !T::recorded(*c)) c->sum_in_place(rows, 1);
+            finish();
+            const bool lost = c->gave_up();
+            if (!refused || whole) expect(!lost && summed(), "was followed by a sum that is not the oracle's");
+            kept += refused && !lost;
+            given_up += refused && lost;
+            if (!lost) continue;
+            // The group's sums go by fences from here on.
+            fill();
+            c->sum_in_place(rows, 1);
+            finish();
+            expect(summed(), "was followed by a fenced sum that is not the oracle's");
+            c.reset();
+        }
+        expect(kept > 0, "never kept its sums");
+        std::cout << "vulkan-sum: of " << kept + given_up << " refusals " << (closing ? "in a close " : "in a sum ") << kept << " lost nothing and " << given_up << " were given up\n";
+        c.reset();
+    }
+    require(missed.empty(), missed.c_str());
+    return checks;
+}
+
 const backend::VulkanBackend* probe_frees = nullptr;   // the member whose receivers' call the gap probe stands before
 
 // The gap a probe holds open on the queue thread, before the probed member's receivers' call, until the recording thread leaves it or 200 ms have passed, a fifth of a give-up.
@@ -1529,6 +1649,8 @@ int main() {
         std::cout << "vulkan-sum: " << threaded << " sums under Mesa's submit thread\n";
         const size_t broken = check_record_throws(devices);
         std::cout << "vulkan-sum: " << broken << " checks of a tagged sum whose recording throws\n";
+        const size_t starved = check_out_of_memory(devices);
+        std::cout << "vulkan-sum: " << starved << " checks of a tagged sum and its close without host memory\n";
         const size_t refusals = check_tag_refusal(devices);
         std::cout << "vulkan-sum: " << refusals << " checks of the note a refused tagged route leaves\n";
         return 0;

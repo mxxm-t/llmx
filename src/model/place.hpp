@@ -572,7 +572,6 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
                                    ModelOptions options, const std::vector<LookupCandidate>& candidates = {}, bool experts_mapped = false,
                                    std::optional<size_t> host_room = core::host_memory_available(), CommitRoom commit_room = system_commit_room(),
                                    std::vector<DeviceBudget>* quiet = nullptr) {
-    const bool kv_given = options.kv_tokens != 0;
     // Every plan of one load, this one's own fits and those with and without slots, hands on the reading its wait for free memory ended at (settle).
     std::vector<DeviceBudget> first_quiet;
     if (!quiet) quiet = &first_quiet;
@@ -733,7 +732,6 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
         if (short_of || !options.kv_tokens) options.kv_tokens = held;
     }
     PlannedModel placed;
-    placed.kv_given = kv_given;
     placed.architecture = plan;
     placed.expert_cache = request.expert_cache;
     placed.expert_leftover = request.expert_leftover;
@@ -1570,8 +1568,8 @@ inline PlacedModel build_fitted(const ModelWeights& weights, PlannedModel planne
     bool recut = request.kv_auto || planned.kv_cut;
     // The request's histories take whole blocks each (place_model), and no cut leaves fewer.
     const size_t asked = request.histories ? history_need(request, planned.architecture.context_length, block) / block : 1;
-    // A budget nobody gave that fits whole by the devices' readings is cut only once an allocation is refused, and only where the request needs less.
-    const bool spare = !recut && !planned.kv_given && kv_tokens(planned.architecture, planned.options) / block > asked;
+    // A budget that fits whole by the devices' readings is cut only once an allocation is refused, and only where the request needs less.
+    const bool spare = !recut && kv_tokens(planned.architecture, planned.options) / block > asked;
     const std::vector<size_t> per_block = recut || spare || planned.expert_leftover ? kv_block_bytes(weights, planned, block) : std::vector<size_t>{};
     // Whether the slots slots_by_default gave can still lose some, and on which devices: a short build cuts them before the KV budget, and one they cannot help is kept as without them.
     const auto slots_above = [&](const std::vector<size_t>& on) {
@@ -1583,7 +1581,7 @@ inline PlacedModel build_fitted(const ModelWeights& weights, PlannedModel planne
     // Only the KV budget's rebuilds are bounded, since each cut of the slots leaves strictly fewer and stops at least_slots.
     for (int rebuilds = 0;;) {
         const bool kv_again = recut && rebuilds < kShortRebuilds, again = kv_again || slots_above({});
-        bool refusal_cuts = false;   // whether a refused allocation starts the cuts of a budget nobody gave: some device holds KV
+        bool refusal_cuts = false;   // whether a refused allocation starts the cuts of a budget the fit left whole: some device holds KV
         for (size_t d = 0; spare && !recut && d < backends.size(); ++d) refusal_cuts = refusal_cuts || (device(backends[d]) && per_block[d]);
         std::vector<std::optional<size_t>> before(backends.size());
         for (size_t d = 0; (again || refusal_cuts) && d < backends.size(); ++d)
@@ -1646,7 +1644,7 @@ inline PlacedModel build_fitted(const ModelWeights& weights, PlannedModel planne
                 return placed;
             }
         } catch (const std::bad_alloc& e) {
-            // Fewer KV tokens or slots give the host nothing back, so no budget is cut for a refusal of its memory, and one nobody gave only for a refusal that names the device's.
+            // Fewer KV tokens or slots give the host nothing back, so no budget is cut for a refusal of its memory, and one the fit left whole only for a refusal that names the device's.
             const auto* refused = dynamic_cast<const backend::AllocationRefused*>(&e);
             if (refused && !refused->on_device()) throw;
             refusal_cuts = refusal_cuts && refused;

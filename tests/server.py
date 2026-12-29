@@ -2390,7 +2390,9 @@ def check_experts(directory):
         srv.close()
     served("device", [], 0, pulled=0)
     device = os.environ.get("LLMX_DEVICE", "cpu")
-    if device == "cpu":
+    if "cpu" in device.split(","):
+        if "," in device:
+            print("server: SKIP the experts object's modes host, cache and homes - --cpu-moe is refused on a split that names the CPU")
         return ["device"]
     served("host", ["--cpu-moe", "--expert-cache", "0"], 2, pulled=0, on_cpu=(2, 2))
     served("host", ["--n-cpu-moe", "1", "--expert-cache", "0"], 1, pulled=0, on_cpu=(1, 1))

@@ -2394,7 +2394,7 @@ void paired_q8_experts(Backend& g) {
         auto wa = g.adopt(a.data(), a.size()), wb = g.adopt(b.data(), b.size());
         auto x = g.adopt(input.data(), input.size() * sizeof(float)), id = g.adopt(ids.data(), ids.size() * sizeof(uint32_t)), wt = g.adopt(weights.data(), weights.size() * sizeof(float));
         const Backend::Routing routing{{id.get(), 0}, {wt.get(), 0}, 2, 4};
-        const auto run = [&](bool generic) {
+        const auto run = [&](bool generic, Dtype dtype) {
             g.generic_kernels(generic);
             auto ya = g.alloc(ids.size() * gate * sizeof(float)), yb = g.alloc(ids.size() * up * sizeof(float));
             Projection pa{{quant::GGML_TYPE_Q8_0, {wa.get(), 0}}, {ya.get(), 0}, gate}, pb{{quant::GGML_TYPE_Q8_0, {wb.get(), 0}}, {yb.get(), 0}, up};
@@ -2404,22 +2404,28 @@ void paired_q8_experts(Backend& g) {
             }
             gpu_take_launches(g);
             (void)g.take_kernel_paths();
-            g.matmul_experts({pa, pb}, {x.get(), 0}, nin, rows, routing, {runs.data(), rows}, Dtype::f16);
+            g.matmul_experts({pa, pb}, {x.get(), 0}, nin, rows, routing, {runs.data(), rows}, dtype);
             const auto ran = gpu_take_launches(g);
             const auto record = g.take_kernel_paths();
             const auto& paths = record.launches;
-            const bool pair = !generic && gfx906 && rows >= 3 && rows <= 4 && nin == 2048 && gate == 256 && up == 256;
+            const bool eligible = !generic && gfx906 && dtype == Dtype::f16 && nin == 2048 && gate == 256 && up == 256;
+            const bool pair = eligible && rows >= 3 && rows <= 4;
             require(ran.count("llmx_q8_0_routed16_pair") == size_t(pair), "Q8_0 paired gate and up dispatch");
+            if (dtype == Dtype::int8) require(ran.count("llmx_q8_0_routed_half8_g2"), "int8 gate and up use the ordinary two-entry group");
             require(pair ? paths == std::map<std::string, size_t>{{"routed_rows:8 llmx_q8_0_routed16_pair", 1}} : paths.empty(), "Q8_0 paired rule");
-            const bool fallback = !generic && gfx906 && !pair && nin == 2048 && gate == 256 && up == 256;
+            const bool fallback = eligible && !pair;
             require(fallback ? record.fallbacks == std::map<std::string, size_t>{{"pair_group", 1}} : record.fallbacks.empty(), "Q8_0 paired group fallback");
             auto values = read(g, *ya, ids.size() * gate);
             const auto other = read(g, *yb, ids.size() * up);
             values.insert(values.end(), other.begin(), other.end());
             return values;
         };
-        const auto reference = run(true);
-        require(same(reference, run(false)), "Q8_0 paired gate and up match the ordinary launches");
+        const auto check = [&](Dtype dtype) {
+            const auto reference = run(true, dtype);
+            require(same(reference, run(false, dtype)), "Q8_0 paired gate and up match the ordinary launches");
+        };
+        check(Dtype::f16);
+        if (rows == 3 && nin == 2048 && gate == 256 && up == 256) check(Dtype::int8);
     }
 }
 
@@ -2447,14 +2453,14 @@ void short_q8_down(Backend& g) {
             const std::vector<float> zero(nout);
             auto w = g.adopt(matrix.data(), matrix.size()), x = g.adopt(input.data(), input.size() * sizeof(float));
             auto z = g.adopt(zero.data(), nout * sizeof(float));
-            const auto run = [&](bool generic) {
+            const auto run = [&](bool generic, Dtype dtype) {
                 g.generic_kernels(generic);
                 auto y = g.alloc(rows * nout * sizeof(float));
                 gpu_take_launches(g);
                 (void)g.take_kernel_paths();
-                g.matmul_experts_add({quant::GGML_TYPE_Q8_0, {w.get(), 0}}, {x.get(), 0}, {y.get(), 0}, nin, nout, rows, routing, {runs.data(), rows}, Dtype::f16, z.get());
+                g.matmul_experts_add({quant::GGML_TYPE_Q8_0, {w.get(), 0}}, {x.get(), 0}, {y.get(), 0}, nin, nout, rows, routing, {runs.data(), rows}, dtype, z.get());
                 const auto ran = gpu_take_launches(g);
-                const bool halves = !generic && gfx906 && nin == 256 && nout == 2048;
+                const bool halves = !generic && gfx906 && dtype == Dtype::f16 && nin == 256 && nout == 2048;
                 const auto record = g.take_kernel_paths();
                 std::map<std::string, size_t> want;
                 if (halves)
@@ -2463,12 +2469,17 @@ void short_q8_down(Backend& g) {
                     want["moe_combine:0 llmx_moe_combine4"] = 1;
                 require(record.fallbacks.empty(), "Q8_0 short product records no fallback");
                 require(record.launches == want, "only the short Q8_0 down launch and the four-wide combine record their plan rows");
-                require(ran.count(short_name) == size_t(halves) && ran.count(base) == size_t(!halves),
+                const std::string ordinary = dtype == Dtype::int8 ? "llmx_q8_0_routed_half8" + group : base;
+                require(ran.count(short_name) == size_t(halves) && ran.count(ordinary) == size_t(!halves),
                         "Q8_0 down dispatch at " + std::to_string(nin) + " by " + std::to_string(nout) + group);
                 return read(g, *y, rows * nout);
             };
-            const auto reference = run(true);
-            require(same(reference, run(false)), "Q8_0 down keeps the generic sum and output bits");
+            const auto check = [&](Dtype dtype) {
+                const auto reference = run(true, dtype);
+                require(same(reference, run(false, dtype)), "Q8_0 down keeps the generic sum and output bits");
+            };
+            check(Dtype::f16);
+            if (rows == 2 && nin == 256 && nout == 2048) check(Dtype::int8);
         }
     }
 }

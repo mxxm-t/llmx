@@ -658,7 +658,7 @@ inline typename GpuBackend<Api>::AttentionTileShape GpuBackend<Api>::attention_t
                      rule.pick == gpu_plan::Pick::tile256_halves_mid ? kAttentionTile256HalvesMid :
                      rule.pick == gpu_plan::Pick::tile_halves_few ? kAttentionTileHalvesFew : rule.pick == gpu_plan::Pick::tile_halves_mid ? kAttentionTileHalvesMid :
                      rule.pick == gpu_plan::Pick::tile_halves ? kAttentionTileHalves : plain;
-    if (rule.pick == gpu_plan::Pick::coop_attention) return {rule, kAttentionTileMma, gpu_shape::kAttentionMmaRows, gpu_shape::kAttentionMmaThreads, tiles_of(gpu_shape::kAttentionMmaRows)};
+    if (rule.pick == gpu_plan::Pick::coop_attention) return {rule, head_dim == 256 ? kAttentionTile256Mma : kAttentionTileMma, gpu_shape::kAttentionMmaRows, gpu_shape::kAttentionMmaThreads, tiles_of(gpu_shape::kAttentionMmaRows)};
     const bool few = k == kAttentionTileHalvesFew, mid = k == kAttentionTileHalvesMid || k == kAttentionTile256HalvesMid, staged = few || mid || k == kAttentionTileHalves || k == kAttentionTile256Halves;
     const unsigned wave = dev_.caps.subgroup_size, rows = few ? gpu_shape::kAttentionFewRows : mid ? gpu_shape::kAttentionMidRows : gpu_shape::attention_tile_queries((unsigned)head_dim, staged, wave);
     return {rule, k, rows, gpu_shape::attention_tile_threads((unsigned)head_dim, staged, wave), tiles_of(rows)};

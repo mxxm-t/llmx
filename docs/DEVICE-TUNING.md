@@ -1224,7 +1224,7 @@ The knobs live in `src/backends/device_profile.hpp`; the table gives the rule th
 | held_push_members | 0 (3 / -) | sums: push pays only when the hop overlaps enough product | push lost at two members; agrees |
 | prefer_integer_dot, lookup_integer_dot | false | none: a compiler property | Mesa gains 15%, the AMD driver loses 2% |
 | prefer_matrix | false (R9700 AMD true) | the matrix unit: cooperative-matrix f16 tiles for Q8_0 and Q4_K prompts | R9700 pp512 +94% (0.6B), +123% (8B) Q8_0; Qwen4-35B-A3B Q4_K_M pp512 +49% |
-| attention_matrix | false (R9700 AMD true) | the matrix unit under `--numerics relaxed`: prompt attention over f16 K and V of 128-wide heads in split-f16 cooperative-matrix products (`shaders/attention_tile_mma.comp`, and `llmx_attention_tile_mma` under ROCm) | R9700 pp2048 attention 8B 137.8 to 58.8 ms, 0.6B 50.0 to 22.9 ms (one profiled run) |
+| attention_matrix | false (R9700 AMD true) | the matrix unit under `--numerics relaxed`: prompt attention over f16 K and V of 128-wide heads in split-f16 cooperative-matrix products (`shaders/attention_tile_mma.comp`, and under ROCm `llmx_attention_tile_mma` and for 256-wide heads `llmx_attention_tile256_mma`) | R9700 pp2048 attention 8B 137.8 to 58.8 ms, 0.6B 50.0 to 22.9 ms (one profiled run) |
 | attention_tile_lanes, attention_tile_per_thread, attention_tile_packed_lds | false, 2, false (R9700 AMD true, 4, true) | exact 128-wide prompt tile in `shaders/attention_tile_lanes.comp` (subgroup probabilities, `vec4` Q and O, KV-head-outer order) in place of `attention_tile.comp`: 4 query rows a lane at 128 threads a workgroup and packed `uvec2` f16 shared staging (8 KiB, taken under exact forms alone, `packed_tile_staging`) for `v_fma_mix_f32` and 192 VGPRs (4 workgroups a CU), with the split tile's exact bits | R9700 exact pp512 d16384 0.6B 1754 to 3824 tok/s (2.18x), 8B 601 to 1291 tok/s (2.15x, tile 729.6 to 276.5 ms); MI50 RADV (2, false) 0.6B 1464 to 1568 tok/s (+7.1%), 8B 369 to 385 tok/s (+4.4%), 3 rotated rounds; all figures of PR 1551 at f1b822c4d, before its explicit fma forms were limited to exact-forms profiles; on one MI50 the lanes module without fma read 1336.7 against `attention_tile.comp`'s 1451.6 tok/s (0.6B pp512 d16384, -7.9%, one round), so the MI50 and Radeon VII keep `attention_tile.comp` |
 
 ### Numbers DeviceCaps lacks
@@ -4944,7 +4944,18 @@ The sums and their order are the same, so the bits are too.
 
 - The exact tile is `llmx_attention_tile256_h_mid` at 32 rows and `llmx_attention_tile256_h` from 64 on.
 - Unrolling the marked loops keeps the bits and is 4 to 5% slower at both long cells, 24% at 64 rows after 14336 and level at 32, so it is not taken; the 128-wide tile unrolled is 1 to 4% slower there.
-- The matrix unit at 256 wide is 3.2 times the exact tile's speed at 2048 rows after 14336 and 3.5 to 3.6 times at 512 after 7530, at 1.1 to 1.5 times the error of `llmx_attention_tile_mma` at the same history, with 240 VGPRs and no scratch; its sums are of another order, so it can only serve `--numerics relaxed`.
+- The matrix unit at 256 wide is 3.2 times the exact tile's speed at 2048 rows after 14336 and 3.5 to 3.6 times at 512 after 7530, at 1.1 to 1.5 times the error of `llmx_attention_tile_mma` at the same history, with 240 VGPRs and no scratch; its sums are of another order, so it is `llmx_attention_tile256_mma` under `--numerics relaxed` alone (docs/PRECISION.md, Split-f16 prompt attention on the ROCm matrix unit).
+- `llmx_attention_tile256_mma` in models (`generate --numerics relaxed`, two R9700s, 256 reply tokens, tok/s, median and range of three rounds with the arms turned, before is the same flag on the exact tile):
+
+| model and prompt | prompt before | prompt after | reply before | reply after |
+|---|---|---|---|---|
+| Qwen3.8-27B Q8_0, 16323 tokens | 1658 (1657 to 1661) | 1935 (1931 to 1946) | 19.57 (19.53 to 19.84) | 19.77 (19.50 to 19.83) |
+| Qwen3.8-27B Q8_0, 519 tokens | 1139 (1130 to 1151) | 1153 (1147 to 1156) | 20.08 (20.07 to 20.35) | 19.84 (19.75 to 20.32) |
+| Qwen4-35B-A3B Q8_0, 16323 tokens | 3103 (3053 to 3116) | 3112 (3110 to 3117) | 83.44 (83.18 to 83.79) | 83.39 (82.12 to 83.67) |
+
+  Only the 27B's long prompt gains, 16.6%: the ranges of the other two prompts overlap, and Qwen4-35B-A3B launches the tile 25 times a card in that prompt where the 27B launches it 304 times.
+  The launch records of the two arms differ in the prompt tile alone, so the reply runs the same kernels in both; the 27B's reply after the short prompt has a median 1.2% lower with overlapping ranges, and its cause is not known.
+  A hung program of another run held one core and memory on one of the two cards during all 18 runs, both arms alike.
 - `llmx_attention_tile_mma` with one set of sums for both parts of the weights is 3% slower at 2048 rows after 14336, so it keeps its two.
 
 **Models** (`generate`, ROCm on Windows, two R9700s, greedy, a reply of 256 tokens, tok/s, median and range of three rounds with the arms turned; before is main dc4e9eb517, after the kernel code of this change on it):

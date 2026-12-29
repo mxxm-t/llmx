@@ -133,6 +133,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - ROCm on an R9700 reads 16k-token Qwen3-8B prompts a further 7.6% faster ([device tuning](docs/DEVICE-TUNING.md)).
 - Flash-Next Q8_0 with MTP checks four drafts about 2% faster at `--dtype int8` on MI50s ([GPU kernels](docs/src/backends-gpu.md)).
 - An R9700 on ROCm reads 16k tokens 1.5x as fast under [`--numerics relaxed`](docs/PRECISION.md#split-f16-prompt-attention-on-the-rocm-matrix-unit).
+- Under `--numerics relaxed` two R9700s on ROCm read 16k tokens of Qwen3.8-27B Q8_0 at 1935 tok/s, from 1658 ([tuning](docs/DEVICE-TUNING.md)).
 - ROCm on an R9700 reads Qwen3-8B Q4_K_M prompts about 1% faster ([device tuning](docs/DEVICE-TUNING.md)).
 - ROCm on an R9700 reads Q4_K_M prompts 18 to 45% faster, and Q3 to Q6, Q4_0 and IQ4 ones 1.9 to 7 times as fast ([device tuning](docs/DEVICE-TUNING.md)).
 - ROCm on an R9700 reads Inkling-small Q8_0 prompts 2.1 to 3.7 times as fast ([device tuning](docs/DEVICE-TUNING.md)).

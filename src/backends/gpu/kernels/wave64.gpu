@@ -26,9 +26,11 @@ constexpr float kLowUp = 4096.0f, kLowDown = 1.0f / kLowUp;   // the low part's 
 template <bool P> struct Past { static constexpr bool value = P; };
 
 // Returns whether an output of the wave's is NaN, which every inf or NaN the plain pass takes wrongly leaves; GUARD weighs infinite scores and holds unseen tokens out, which the kernel asks for only then.
-template <bool GUARD>
+template <bool GUARD, int DIM>
 __device__ __forceinline__ bool attention_mma_pass(const float* Q, float* O, const void* kc, const void* vc, const int* table, const int* views, int nviews, int n_head, int heads_kv, int bt, float scale, [[maybe_unused]] int part = 0) {
-    constexpr int DIM = 128, NC = DIM / 16, NO = GUARD ? NC / 2 : NC, TQ = gpu_shape::kAttentionMmaRows;
+    // With heads 256 wide both parts' value sums join one set, since two sets would not fit the wave's registers.
+    constexpr bool ONE = DIM == 256;
+    constexpr int NC = DIM / 16, NO = GUARD ? NC / 2 : NC, TQ = gpu_shape::kAttentionMmaRows;
     const mat_f4 zero = {0.0f, 0.0f, 0.0f, 0.0f};
     // The second pass computes its block and rows again, as attention_tile's does.
     // It writes one half of a row's outputs a call, `part`, so it takes no more registers than the plain pass; more would leave that one fewer waves a unit.
@@ -61,7 +63,8 @@ __device__ __forceinline__ bool attention_mma_pass(const float* Q, float* O, con
     // Two scores of a row differ by 0 or by 2^-60 to 2^40 in its scale, so past 2^76 every weight but the maximum's is 0 either way and the exponent stays finite.
     const float fine = fminf(down, 0x1p76f), e_hi = 1.44269502162933349609375f * fine, e_lo = 1.925963033500011079013347625732421875e-08f * fine;
     mat_h4 qh[NC], ql[NC];
-    mat_f4 oh[NO], ol[NO];
+    mat_f4 oh[NO];
+    [[maybe_unused]] mat_f4 ol[ONE ? 1 : NO];
     LLMX_UNROLL
     for (int c = 0; c < NC; ++c) {
         for (int v = 0; v < 4; ++v) {
@@ -71,7 +74,10 @@ __device__ __forceinline__ bool attention_mma_pass(const float* Q, float* O, con
         }
     }
     LLMX_UNROLL
-    for (int c = 0; c < NO; ++c) oh[c] = ol[c] = zero;
+    for (int c = 0; c < NO; ++c) {
+        oh[c] = zero;
+        if constexpr (!ONE) ol[c] = zero;
+    }
     float m = -INFINITY, l = 0.0f;
     const int view_end = hist + nq, tile_end = min(hist + r0 + 16, view_end), row_end = min(hist + b + 1, view_end), bshift = __ffs(bt) - 1;
     for (int t0 = 0; t0 < tile_end; t0 += 16) {
@@ -112,7 +118,10 @@ __device__ __forceinline__ bool attention_mma_pass(const float* Q, float* O, con
             const float corr = GUARD && mn == -INFINITY ? 1.0f : expf((m - mn) * down);
             l *= corr;
             LLMX_UNROLL
-            for (int c = 0; c < NO; ++c) oh[c] *= corr, ol[c] *= corr;
+            for (int c = 0; c < NO; ++c) {
+                oh[c] *= corr;
+                if constexpr (!ONE) ol[c] *= corr;
+            }
             m = mn;
         }
         l += sum;
@@ -131,8 +140,12 @@ __device__ __forceinline__ bool attention_mma_pass(const float* Q, float* O, con
                         if (value_open((float)a[v])) open[v] = (_Float16)1.0f, sign[v] = (_Float16)(a[v] > (_Float16)0.0f ? 1.0f : a[v] < (_Float16)0.0f ? -1.0f : 0.0f), a[v] = (_Float16)0.0f;
                 }
                 // Each 16-key sum starts from zero and joins the output by an IEEE add: the unit cuts what lies below the value it adds to, so a chained output would lose more with every step of a long history (docs/PRECISION.md).
-                oh[c] += mat_f16(a, ph, zero);
-                ol[c] += mat_f16(a, pl, zero);
+                if constexpr (ONE) {
+                    oh[c] += mat_f16(a, ph, zero) + mat_f16(a, pl, zero) * kLowDown;
+                } else {
+                    oh[c] += mat_f16(a, ph, zero);
+                    ol[c] += mat_f16(a, pl, zero);
+                }
                 // Under GUARD an inf or NaN is taken as 0, whose product changes no row, and joins the rows that see its token as the plain step's two products do: inf where both parts of every such weight are above 0 and the signs agree, else NaN.
                 if (GUARD && ends) {
                     mat_h4 seen = {}, both = {};
@@ -153,7 +166,8 @@ __device__ __forceinline__ bool attention_mma_pass(const float* Q, float* O, con
     if (b < nq)
         LLMX_UNROLL
         for (int c = 0; c < NO; ++c) {
-            const mat_f4 o = oh[c] + ol[c] * kLowDown;
+            mat_f4 o = oh[c];
+            if constexpr (!ONE) o = oh[c] + ol[c] * kLowDown;
             const float4 y = make_float4(o[0] / l, o[1] / l, o[2] / l, o[3] / l);
             *(float4*)(O + qbase + (GUARD ? part * NO * 16 : 0) + c * 16 + first) = y;
             lost |= y.x != y.x || y.y != y.y || y.z != y.z || y.w != y.w;
@@ -161,8 +175,8 @@ __device__ __forceinline__ bool attention_mma_pass(const float* Q, float* O, con
     return !wave_all(!lost);
 }
 extern "C" __global__ void __launch_bounds__(gpu_shape::kAttentionMmaThreads) llmx_attention_tile_mma(const float* Q, float* O, const void* kc, const void* vc, const int* table, const int* views, int nviews, int n_head, int heads_kv, int bt, int, int, float scale) {
-    if (attention_mma_pass<false>(Q, O, kc, vc, table, views, nviews, n_head, heads_kv, bt, scale))
-        for (int part = 0; part < 2; ++part) attention_mma_pass<true>(Q, O, kc, vc, table, views, nviews, n_head, heads_kv, bt, scale, part);
+    if (attention_mma_pass<false, 128>(Q, O, kc, vc, table, views, nviews, n_head, heads_kv, bt, scale))
+        for (int part = 0; part < 2; ++part) attention_mma_pass<true, 128>(Q, O, kc, vc, table, views, nviews, n_head, heads_kv, bt, scale, part);
 }
 
 // The 256-wide HALVES tile, last so the kernels above keep their addresses: 64 rows a block of 256 threads, two rows a lane group with their dots' keys in pairs (docs/src/backends-gpu.md).
@@ -170,3 +184,9 @@ constexpr int kWideThreads = gpu_shape::attention_tile_threads(256, true, GPU_WA
 LLMX_ATTENTION_TILE_OF(llmx_attention_tile256_h, 256, __launch_bounds__(kWideThreads), true, false, kWideThreads, kWideRows, true)
 // The same tile with 32 rows a block, a row a lane group, for calls whose blocks of 64 rows would stand half empty (gpu_shape::kAttentionWideShare).
 LLMX_ATTENTION_TILE_OF(llmx_attention_tile256_h_mid, 256, __launch_bounds__(kWideThreads), true, false, kWideThreads, gpu_shape::kAttentionMidRows, false)
+
+// The matrix prompt tile for heads 256 wide, 64 rows a block (docs/PRECISION.md, Split-f16 prompt attention on the ROCm matrix unit).
+extern "C" __global__ void __launch_bounds__(gpu_shape::kAttentionMmaThreads) llmx_attention_tile256_mma(const float* Q, float* O, const void* kc, const void* vc, const int* table, const int* views, int nviews, int n_head, int heads_kv, int bt, int, int, float scale) {
+    if (attention_mma_pass<false, 256>(Q, O, kc, vc, table, views, nviews, n_head, heads_kv, bt, scale))
+        for (int part = 0; part < 2; ++part) attention_mma_pass<true, 256>(Q, O, kc, vc, table, views, nviews, n_head, heads_kv, bt, scale, part);
+}

@@ -179,7 +179,7 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 
 | Kernel | What it does | When it is chosen | Result | Cards |
 |---|---|---|---|---|
-| `llmx_attention_tile_mma` | 128-wide prompt attention over f16 K and V on the matrix unit (Vulkan's cooperative-matrix product, gfx12's WMMA), Q and the probabilities in two binary16 parts | head width 128 | relaxed, `--numerics relaxed` alone | gfx1200, gfx1201 |
+| `llmx_attention_tile_mma`<br>`llmx_attention_tile256_mma` | prompt attention over f16 K and V on the matrix unit (Vulkan's cooperative-matrix product for heads 128 wide, gfx12's WMMA for 128 and 256), Q and the probabilities in two binary16 parts | head width 128 to 256 | relaxed, `--numerics relaxed` alone | gfx1200, gfx1201 |
 | `llmx_attention_tile256_gfx906` | handwritten gfx906 assembly for 256-wide heads | head width 256 | exact | gfx906 |
 | `llmx_attention_tile_h_few` | the same with 16 rows a block, for calls of few rows or of many short parts of prompts | head width 128, blocks of 16 rows a compute unit 1 to 3<br>or head width 128, blocks of 16 rows a compute unit 1 to 6<br>or blocks of 16 rows to 10 of 32 1 to 14, head width 128 | exact | AMD gfx9<br>or gfx1200, gfx1201<br>or AMD gfx9 |
 | `llmx_attention_tile_h_mid` | the same with 32 rows a block, for calls between those of few rows and full passes or of many prompts of up to 32 rows | head width 128, blocks of 16 rows a compute unit 1 to 12<br>or head width 128, blocks of 32 rows to 10 of 64 1 to 16 | exact | gfx1200, gfx1201 |

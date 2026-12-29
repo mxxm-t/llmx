@@ -423,7 +423,7 @@ constexpr gpu_plan::Row kMoeStepRows[] = {
 };
 // Prompt attention over an f16 cache, a call's width being its head's: the matrix tile, whose sums are of another order (docs/PRECISION.md, 9b), the gfx906 assembly tile for 256-wide heads, then the tiles that stage halves.
 constexpr gpu_plan::Row kAttentionRows[] = {
-    {gpu_plan::Pick::coop_attention, {kAnyT, kAnyT, kAnyT}, {kAttentionTileMma + 1}, gpu_plan::kMatrixAttention, 0, 0, {}, {128, 128}, {}, {}, {}, {}, gpu_plan::Tier::order, nullptr, 0, gpu_plan::Budget::by_hand},
+    {gpu_plan::Pick::coop_attention, {kAnyT, kAnyT, kAnyT}, {kAttentionTileMma + 1, kAttentionTile256Mma + 1}, gpu_plan::kMatrixAttention, 0, 0, {}, {128, 256}, {}, {}, {}, {}, gpu_plan::Tier::order, nullptr, 0, gpu_plan::Budget::by_hand},
     {gpu_plan::Pick::attention_tile256_gfx906, {kAnyT, kAnyT, kAnyT}, {kAttentionTile256Gfx906 + 1}, gpu_plan::kTileModule, 0, 0, {}, {256, 256}},
     {gpu_plan::Pick::tile_halves_few, {kAnyT, kAnyT, kAnyT}, {kAttentionTileHalvesFew + 1}, gpu_plan::kWave64, 0, 0, {}, {128, 128}, {}, {1, gpu_shape::kAttentionFew64}},
     {gpu_plan::Pick::tile_halves_few, {kAnyT, kAnyT, kAnyT}, {kAttentionTileHalvesFew + 1}, gpu_plan::kWave32, 0, 0, {}, {128, 128}, {}, {1, gpu_shape::kAttentionFew32}},

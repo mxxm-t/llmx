@@ -971,6 +971,51 @@ It runs under `--numerics relaxed` alone (section 9b), as the ROCm plan's row `a
   Teacher-forced against `--kernels generic` over the 512 positions of each 16k sequence, the largest top-1 logit difference is 0.571 on 8B raw, 0.066 on 8B chat, 0.013 on 0.6B raw and 0.018 on 0.6B chat. The only top-1 flip is on 0.6B raw at 16871, where generic's own margin is 0.0012 and relaxed takes HF's token.
   The 8B raw maximum, 0.568, is at position 16778, where HF's top-1 margin is 6.41. The tightest position is 16871, with HF margin 0.112 and relaxed error 0.0005.
 
+- **Heads 256 wide.** `llmx_attention_tile256_mma` is the same split under the same flag and row.
+  Its scores chain over 16 steps in place of 8, and both parts of the weights join one set of F32 value sums, the low part first scaled by 2^-12, since two sets would not fit a wave's registers.
+  `attention_tiles::check_matrix` holds it to bounds derived from each case's inputs, and on one R9700 its largest error is 0.030 of its bound, on one-signed values after 65536 tokens:
+
+| 256 wide, 40 rows, largest error over an output's sum of \|w v\| | default tile | `llmx_attention_tile256_mma` |
+|---|---|---|
+| 65536 keys 22 below the maximum | 6.60e-7 | 2.94e-5 |
+| 65536 keys 28 below the maximum | 7.27e-7 | 5.34e-6 |
+| two keys near 50 from cancelling sums | 3.93e-9 | 3.93e-9 |
+| one-signed values after 65536 tokens | 9.25e-7 | 4.36e-6 |
+| random values after 14336 tokens | 5.81e-8 | 1.76e-7 |
+| a maximum that rises at every step after 300 tokens | 3.18e-5 | 3.47e-5 |
+
+  Its checks against HF, on one or two R9700s with the build of c83a14852a, whose kernel this change keeps; before is the same flag on the build without this kernel.
+  Qwen3.5-0.8B Q4_K_M at 16k, 512 rows an input, `--dtype f16`, against file-exact HF in F32 (`hf_depth_top1`, tie 0.1), exact / ties / misses and the largest logit difference over the common top 8:
+
+| input | default | relaxed before | relaxed |
+|---|---|---|---|
+| raw1 | 512 / 0 / 0, 0.0036 | 512 / 0 / 0, 0.0036 | 512 / 0 / 0, 0.0030 |
+| raw2 | 511 / 1 / 0, 0.0044 | 511 / 1 / 0, 0.0044 | 511 / 1 / 0, 0.0048 |
+| raw3 | 512 / 0 / 0, 0.0034 | 512 / 0 / 0, 0.0034 | 512 / 0 / 0, 0.0034 |
+| raw4 | 511 / 1 / 0, 0.0049 | 511 / 1 / 0, 0.0049 | 511 / 1 / 0, 0.0042 |
+| chat1 | 512 / 0 / 0, 0.0056 | 512 / 0 / 0, 0.0056 | 512 / 0 / 0, 0.0047 |
+| chat2 | 512 / 0 / 0, 0.0062 | 512 / 0 / 0, 0.0062 | 512 / 0 / 0, 0.0062 |
+| chat3 | 512 / 0 / 0, 0.0072 | 512 / 0 / 0, 0.0072 | 512 / 0 / 0, 0.0046 |
+| chat4 | 512 / 0 / 0, 0.0059 | 512 / 0 / 0, 0.0059 | 512 / 0 / 0, 0.0051 |
+
+  Its file-exact golden of 1216 tokens, mean NLL less HF's, bound 0.02:
+
+| scoring | default | relaxed before | relaxed |
+|---|---|---|---|
+| continuous | 0.000018 | 0.000018 | 0.000018 |
+| windows of 512 | 0.000007 | 0.000007 | 0.000010 |
+
+  Qwen4-35B-A3B Q8_0 at 16k on two cards against its released-file limits (Qwen4-35B-A3B 16k depth limits, above):
+
+| metric | default | relaxed | limit |
+|---|---|---|---|
+| misses of 512 | 5 | 2 | 10 |
+| RMS(e) | 0.086829 | 0.086461 | 0.277262 |
+| mean NLL less HF's, raw | 0.000319 | 0.001908 | 0.003327 |
+| mean NLL less HF's, raw15 | 0.000485 | -0.000726 | 0.004084 |
+| mean NLL less HF's, raw35 | -0.000058 | 0.000257 | 0.003511 |
+| mean NLL less HF's, raw90 | -0.000326 | -0.000529 | 0.003683 |
+
 ### BF16 group sums of the CUDA BF16 tile
 
 At `--dtype bf16` the tile (docs/CUDA.md, BF16 prompt tile), and the decode columns with its bits (docs/CUDA.md, BF16 decode columns), take BF16 activations and BF16 weights on mma m16n8k16, whose 16 exact products the instruction sums by its own alignment, and adds each group's sum to the F32 sum in k order.
@@ -1015,7 +1060,7 @@ Passing `--numerics relaxed` enables reordered F32-accumulation paths that keep 
 - **Attention lanes in 512-thread blocks (`llmx_attention_rel_lanes_g3_wide`, `_g4_wide`, HIP and CUDA):** Class 2. Inkling's `attention_rel_sink` where a kv head serves three or four 128-wide heads splits a row into at most 8 parts of 32-key steps in place of the default's 64-key parts doubled up to 16 in 256-thread blocks (docs/INKLING2.md, Row classes); the softmax and its sums stay F32, and only their order changes. No frozen Inkling budget exists for these lanes. Measured by hand on Inkling-2-Mini Q8_0 at tensor width 2, 2304 raw tokens read one per decode step, the last 64 logit rows against file-exact HF (tools/inkling2_file_reference.py, F32): with F32 activations and an F32 cache the default, `--numerics relaxed` and main b8a6a1664 all stay within 2.05e-5 of HF, top-1 64 of 64, and the default and the relaxed order differ by 1.24e-5 (the F32 reorder scale); with int8 activations the default is 2.24 from HF, `--numerics relaxed` and main 2.45 (top-1 62 of 64 each), the int8 noise and not the order being what that figure measures, and the default and relaxed rows 1.72 apart. Relaxed and main give identical rows.
 - **Routed Q4_K prompts on the matrix unit (`matmul_tile_m4_routed`, Vulkan on an R9700, from `moe_tile_from_q4k` rows at f16):** Class 3: weights stay exact and sums F32, but the input is rounded to binary16, so the bits differ from the float tile's and not only the order; the budget is the plain F16 one, 0.003305 logit and 0.000297 NLL (Q4_K superblocks of the Vulkan matrix tile, above). It is a branch of `VulkanBackend::routed_call`, not a row of the kernel plan below, and `VulkanBackend::identity` names the mode, so the disk cache never gives one mode the other's entries.
 - **Split-f16 prompt attention on the matrix unit (`attention_tile_mma`, Vulkan on an R9700, 128-wide heads over f16 K and V whose output no integer-dot tile reads):** Class 4. Q and the probabilities are rounded to two f16 parts each, about 22 of their 24 bits, against the exact cache halves, the sums F32 in the matrix unit's order, and no history is split; it was measured by hand against HF at the F32 class's bounds (Split-f16 prompt attention on the Vulkan matrix unit, above) and has no frozen budget of its own.
-- **Split-f16 prompt attention on the matrix unit under ROCm (`llmx_attention_tile_mma`, gfx12 where the profile sets `attention_matrix`, 128-wide heads over f16 K and V):** Class 4: the same split with each part on a scale of its own, both keeping f16's subnormals, and each 16-key value sum joined by an IEEE add; it was measured by hand against HF at the F32 class's bounds (Split-f16 prompt attention on the ROCm matrix unit, above).
+- **Split-f16 prompt attention on the matrix unit under ROCm (`llmx_attention_tile_mma` and `llmx_attention_tile256_mma`, gfx12 where the profile sets `attention_matrix`, heads 128 and 256 wide over f16 K and V):** Class 4: the same split with each part on a scale of its own, both keeping f16's subnormals, and each 16-key value sum joined by an IEEE add; it was measured by hand against HF at the F32 class's bounds (Split-f16 prompt attention on the ROCm matrix unit, above).
 - **Q6_K prompts on the matrix unit (`matmul_tile_m6`, dense, and `matmul_tile_m6_routed`, from `moe_tile_from` rows, Vulkan on an R9700 at f16):** Class 3: weights stay exact and each sub-block's sum F32, the input is rounded to binary16; the budget is the `q6-k` family's F16 one, 0.0761 logit and 0.0116 NLL, which the class record `f16-mma-q6k` meets with 1.73 and 1.63 times headroom (Q4_K superblocks of the Vulkan matrix tile, above). `VulkanBackend::matrix_tile` takes it only under the mode, and the routed build is the same branch of `routed_call` as Q4_K's.
 
 The first two and the ROCm prompt attention are rows of the kernel plan of another order (`Tier::order`, docs/src/backends-gpu.md, Kernel selection), live under `--numerics relaxed` alone and each naming its budget: the stand-in row the wide tile's frozen budget (`Budget::wide_tile`), the lanes row and `attention_tile:0` the measurement by hand (`Budget::by_hand`).

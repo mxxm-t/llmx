@@ -154,7 +154,7 @@ struct DeviceProfile {
     bool prefer_matrix = false;
     // Whether every module's float results are NoContraction, for a driver that contracts the same source apart in different builds (docs/VULKAN.md).
     bool exact_forms = false;
-    bool attention_matrix = false;   // under --numerics relaxed prompt attention of 128-wide heads over f16 K and V takes the matrix tile (Vulkan shaders/attention_tile_mma.comp, HIP kernels/wave64.gpu)
+    bool attention_matrix = false;   // under --numerics relaxed prompt attention over f16 K and V takes the matrix tile: 128-wide heads (Vulkan shaders/attention_tile_mma.comp, HIP kernels/wave64.gpu), and 256-wide ones on HIP
     // Whether the Vulkan prompt attention tile runs shaders/attention_tile_lanes.comp in place of attention_tile.comp, where measured faster (docs/DEVICE-TUNING.md).
     bool attention_tile_lanes = false;
     // Query rows a lane of the lanes tile holds in a 64-row workgroup of 128-wide heads (2 at 256 threads a workgroup, or 4 at 128 threads where higher per-lane reuse and 4 workgroups a unit win).

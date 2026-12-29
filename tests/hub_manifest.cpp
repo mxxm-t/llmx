@@ -85,6 +85,44 @@ static void directory_checks() {
     refuses([&] { hub::select_directory("{\"sha\":\"main\",\"siblings\":[]}"); }, "invalid resolved commit SHA");
 }
 
+// The files a tag selects where `-` and `_` are one, beside a vision encoder, on the lists of mxxm-t's NemoChonk repositories under their names of 2026-12 and with a dash in place of the underscore.
+static void spelling_checks() {
+    const std::string vision = "mmproj-NemoChonk-Nano-95B-A7B-Preview-BF16.gguf";
+    for (const std::string quant : {"MXFP4_BF16", "MXFP4-BF16"}) {
+        const std::string model = "NemoChonk-Nano-95B-A7B-Preview-" + quant + ".gguf";
+        const std::string nano = metadata(file(vision) + "," + file("NemoChonk-Nano-95B-A7B-Preview-MXFP4-Q8_0.gguf") + "," + file(model));
+        for (const std::string tag : {"MXFP4-BF16", "MXFP4_BF16", "mxfp4-bf16", "BF16"}) {
+            require(names(hub::select(nano, tag)) == model, "the one model under either spelling, beside its vision encoder");
+            require(names(hub::select(nano, tag, model)) == model, "the model named with --file under either spelling");
+        }
+        require(names(hub::select(nano, "BF16", vision)) == vision, "the vision encoder named with --file");
+        const std::string flash = "NemoChonk-Flash-422B-A24B-Preview-" + quant;
+        const std::string shards = metadata(file(flash + "-00002-of-00002.gguf") + "," + file("mmproj-NemoChonk-Flash-422B-A24B-Preview-BF16.gguf") + "," +
+                                            file(flash + "-00001-of-00002.gguf"));
+        for (const std::string tag : {"MXFP4-BF16", "MXFP4_BF16", "BF16"})
+            require(names(hub::select(shards, tag)) == flash + "-00001-of-00002.gguf," + flash + "-00002-of-00002.gguf", "the one sharded model beside its vision encoder");
+    }
+    require(names(hub::select(metadata(file("x-Q4_K_M.gguf") + "," + file("x-Q4_K_S.gguf")), "q4-k-m")) == "x-Q4_K_M.gguf", "a dashed tag of an underscored quant");
+    require(names(hub::select(metadata(file("mmproj-F16.gguf") + "," + file("x-MTP-F16.gguf") + "," + file("x-F16.gguf")), "F16")) == "x-F16.gguf",
+            "the one model beside a vision encoder and a drafter");
+    // No model matches: a vision encoder or a drafter is taken as before, alone or by a tag that names it.
+    require(names(hub::select(metadata(file("mmproj-F16.gguf") + "," + file("x-Q8_0.gguf")), "F16")) == "mmproj-F16.gguf", "a vision encoder alone");
+    require(names(hub::select(metadata(file("mmproj-F16.gguf") + "," + file("x-MTP-F16.gguf")), "F16")) == "mmproj-F16.gguf", "a vision encoder beside a drafter");
+    require(names(hub::select(metadata(file("x-MTP-Q8_0.gguf") + "," + file("x-Q8_0.gguf")), "MTP-Q8_0")) == "x-MTP-Q8_0.gguf", "a tag that names the drafter");
+    require(names(hub::select(metadata(file("mmproj-x-F16.gguf") + "," + file("mmproj-F16.gguf") + "," + file("x-F16.gguf")), "mmproj-F16")) == "mmproj-F16.gguf",
+            "a tag that names the vision encoder");
+    refuses([&] { hub::select(metadata(file("mmproj-a-F16.gguf") + "," + file("mmproj-b-F16.gguf")), "F16"); }, "ambiguous quant");
+    // Two models stay an error that lists every match; a file whose spelling is the tag's own is one model.
+    refuses([&] { hub::select(metadata(file("a-F16.gguf") + "," + file("b-F16.gguf") + "," + file("mmproj-F16.gguf")), "F16"); },
+            "ambiguous quant; select a file with --file:\n  a-F16.gguf\n  b-F16.gguf\n  mmproj-F16.gguf");
+    refuses([&] { hub::select(metadata(file("a-Q4_K_M.gguf") + "," + file("b-Q4_K_M.gguf")), "Q4-K-M"); }, "ambiguous quant");
+    const std::string both = metadata(file("Wanabi-Novelist-24B_Q4_K_M.gguf") + "," + file("imatrix/Wanabi_Novelist_24B_Q4_K_M.gguf"));
+    require(names(hub::select(both, "Novelist_24B_Q4_K_M")) == "imatrix/Wanabi_Novelist_24B_Q4_K_M.gguf", "the spelling of the tag before the other");
+    refuses([&] { hub::select(both, "Q4_K_M"); }, "ambiguous quant");
+    for (const std::string tag : {"", "Q8.0", "Q8/0", "Q8 0", "a-tag-of-more-than-32-characters-"})
+        rejects([&] { hub::validate_quant(tag); });
+}
+
 int main() {
     try {
         struct Vector { std::string text, sha1, sha256; };
@@ -168,6 +206,7 @@ int main() {
             rejects([&] { hub::validate_path(path); });
         for (const std::string repo : {"owner", "/repo", "owner/", "a/b/c", "a/../b", "a/b--c", "a/b?c"})
             rejects([&] { hub::validate_repo(repo); });
+        spelling_checks();
         directory_checks();
         hub::validate_repo("Qwen/Qwen3-0.6B-GGUF");
         require(hub::url_encode("refs/pr/1") == "refs%2Fpr%2F1", "revision URL quoting");

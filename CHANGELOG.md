@@ -104,6 +104,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - The `matrix-paths` line names the types K and V are kept in ([Precision](docs/CLI.md#precision)).
 - On an MI50 with ROCm replies late in a long chat are faster: Qwen3-8B Q8_0 after 16,512 tokens 38.0 to 40.3 tok/s ([figures](docs/DEVICE-TUNING.md)).
 - A start over several GPUs plans its layer split faster: 3.7 s to 0.02 s for 80 layers over eight ([layer split](docs/src/model-layer_split.md)).
+- One MI50, ROCm, int8: Qwen3.6-35B-A3B Q4_K_M reads a 2k prompt at 2817 tok/s, was 2773, a 16k prompt at 1997, was 1974 ([tuning](docs/DEVICE-TUNING.md)).
 - BF16 prompts on an MI50 are read faster: Qwen3-8B 120 to 226 tok/s at 14 tokens, 249 to 278 at 2000 ([tuning](docs/DEVICE-TUNING.md)).
 - On Vulkan, MXFP4 mixtures with rows of zeros read and reply faster, measured on a Qwen3.6-35B-A3B file we wrote from Q4_K_M ([figures](docs/STATUS.md)).
 - On Linux, an expert is read from disk into host memory in one call in place of three ([read queue](docs/src/format-read_queue.md)).

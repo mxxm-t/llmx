@@ -40,7 +40,7 @@ extern "C" __global__ void __launch_bounds__(kThreads, 1) llmx_delta_product_ste
     __shared__ __attribute__((aligned(16))) float4 qk[1 + kSteps][4][8];
     __shared__ float vs[kSteps][kV], betas[kSteps], osh[kMaxQ][kV], decay_s;
     const unsigned v = blockIdx.x / heads, j = blockIdx.x - v * heads, lid = threadIdx.x, part = lid & 7u, g = lid >> 3u, c = 2u * g;
-    const unsigned pf = GPU_CODE_PREFETCH(llmx_delta_product_step_end, blockIdx.x + gridDim.x * threadIdx.x, 448u);
+    const unsigned pf = GPU_CODE_PREFETCH(llmx_delta_product_step_end, blockIdx.x + gridDim.x * threadIdx.x, 448u, volatile);
     const GPU_CONSTANT_SPACE unsigned* tab = (const GPU_CONSTANT_SPACE unsigned*)table;
     const unsigned row0 = tab[1 + 5 * v], nq = tab[2 + 5 * v], len = tab[3 + 5 * v];
     // One address a block and a 32-bit byte offset a lane, so a lane holds no 64-bit address of its own.

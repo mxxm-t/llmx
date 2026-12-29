@@ -27,7 +27,7 @@ extern "C" __global__ void __launch_bounds__(kThreads) llmx_moe_step_up_iq2_xxs_
 GPU_CODE_STOP(llmx_moe_step_up_iq2_xxs_q5_k_stop)
 #define LLMX_STEP_DOWN_PAIR(name, KT, ST)                                                  \
     extern "C" __global__ void __launch_bounds__(kThreads) llmx_moe_step_down_##name(MfDown a LLMX_SEEN) { \
-        LLMX_STEP_CODE(llmx_moe_step_down_##name##_stop, a);                               \
+        LLMX_STEP_CODE(llmx_moe_step_down_##name##_stop, a, volatile);                     \
         down<KT, 4, signed char, false, 16, 8, ST, 2>(a);                                  \
         code_keep(pf);                                                                     \
     }                                                                                      \

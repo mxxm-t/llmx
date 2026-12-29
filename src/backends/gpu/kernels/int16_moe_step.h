@@ -221,7 +221,7 @@ extern "C" __global__ void __launch_bounds__(256) llmx_moe_step_up_q8_0_n(MfGate
     constexpr unsigned W = 4, NB = 64, RB = NB * kQ8;
     constexpr int R = 2;
     // The launch finds its code cold after the route: each thread reads one line of it into L2, as every step build does.
-    LLMX_STEP_CODE(llmx_moe_step_up_q8_0_n_stop, as);
+    LLMX_STEP_CODE(llmx_moe_step_up_q8_0_n_stop, as, volatile);
     __shared__ float sv[64];
     const MfGateUp& a = as.g;
     const unsigned y = blockIdx.x, c0 = blockIdx.y * 32;
@@ -1213,7 +1213,7 @@ GPU_CODE_STOP(llmx_moe_step_down_q6_k16_512_stop)
 LLMX_STEP_DOWN1(q4_k16, rq::Q4_K)
 LLMX_STEP_DOWN1(q5_k16, rq::Q5_K)
 extern "C" __global__ void __launch_bounds__(gpu_shape::kStepWalkWaves * 64) llmx_moe_step_up_q8_0_walk4(MfGateUpS a LLMX_SEEN) {
-    LLMX_STEP_CODE(llmx_moe_step_up_q8_0_walk4_stop, a);
+    LLMX_STEP_CODE(llmx_moe_step_up_q8_0_walk4_stop, a, volatile);
     walk_gate_up<gpu_shape::kStepWalkIn / 512, gpu_shape::kStepWalkWaves>(a, blockIdx.y, blockIdx.x);
     code_keep(pf);
 }

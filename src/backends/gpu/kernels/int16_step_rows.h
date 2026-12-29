@@ -385,4 +385,4 @@ __device__ inline void down(const MfDown& a, int* xs = nullptr) {
 } // namespace
 
 // Each thread loads one 64 B line of the build's code into L2, up to the stop function after it, as the compiler may place code past the last statement.
-#define LLMX_STEP_CODE(stop, args) const unsigned pf = GPU_CODE_PREFETCH_TO(stop, behind_args<(1u << (sizeof(args) + 63) / 64) - 1u>(blockIdx.x) + gridDim.x * (blockIdx.y + gridDim.y * threadIdx.x), 448u)
+#define LLMX_STEP_CODE(stop, args, ...) const unsigned pf = GPU_CODE_PREFETCH_TO(stop, behind_args<(1u << (sizeof(args) + 63) / 64) - 1u>(blockIdx.x) + gridDim.x * (blockIdx.y + gridDim.y * threadIdx.x), 448u, __VA_ARGS__)

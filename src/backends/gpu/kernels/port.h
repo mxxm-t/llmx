@@ -359,14 +359,14 @@ template <int N> using gpu_vector = unsigned __attribute__((ext_vector_type(N)))
 template <int N> __device__ __forceinline__ gpu_vector<N> load_volatile(const gpu_vector<N>* p) { return *(const volatile gpu_vector<N>*)p; }
 // The vector to p in one store.
 template <int N> __device__ __forceinline__ void store_vector(gpu_vector<N>* p, gpu_vector<N> v) { *p = v; }
-// The word of 64-byte line `line` of the kernel's code from here to the assembler symbol `to`, read into L2, or 0 past it or `cap` lines (docs/src/backends-gpu.md, delta_step).
-#define GPU_CODE_PREFETCH_AT(to, line, cap) ({ unsigned long long pc_; int ahead_; asm volatile("s_getpc_b64 %0\n\ts_mov_b32 %1, " to "-." : "=s"(pc_), "=s"(ahead_)); gpu_code_line(pc_, ahead_, line, cap); })
+// The word of 64-byte line `line` of the kernel's code from here to the symbol `to`, read into L2, or 0 past it or `cap` lines; `volatile` behind `cap` makes the asm a write to memory for the compiler (docs/src/backends-gpu.md).
+#define GPU_CODE_PREFETCH_AT(to, line, cap, ...) ({ unsigned long long pc_; int ahead_; asm __VA_ARGS__("s_getpc_b64 %0\n\ts_mov_b32 %1, " to "-." : "=s"(pc_), "=s"(ahead_)); gpu_code_line(pc_, ahead_, line, cap); })
 // The prefetch to the label GPU_CODE_END(end) places at the kernel's last statement.
-#define GPU_CODE_PREFETCH(end, line, cap) GPU_CODE_PREFETCH_AT(".L" #end, line, cap)
+#define GPU_CODE_PREFETCH(end, line, cap, ...) GPU_CODE_PREFETCH_AT(".L" #end, line, cap, __VA_ARGS__)
 #define GPU_CODE_END(end) asm volatile(".L" #end ":")
 // The prefetch to the empty function GPU_CODE_STOP(stop) defines right after the kernel, for a kernel whose last statement is not its last code.
 // Its own alignment of 4 keeps it at the kernel's end under the build's page alignment of functions (LLMX_HIP_FLAGS).
-#define GPU_CODE_PREFETCH_TO(stop, line, cap) GPU_CODE_PREFETCH_AT(#stop, line, cap)
+#define GPU_CODE_PREFETCH_TO(stop, line, cap, ...) GPU_CODE_PREFETCH_AT(#stop, line, cap, __VA_ARGS__)
 #define GPU_CODE_STOP(stop) extern "C" __device__ __attribute__((visibility("hidden"), used, noinline, aligned(4))) void stop() {}
 __device__ __forceinline__ unsigned gpu_code_line(unsigned long long pc, int ahead, unsigned line, unsigned cap) {
     const long long span = (long long)ahead + (long long)(pc & 63ull);
@@ -768,9 +768,9 @@ __device__ __forceinline__ gpu_vector4 load_volatile(const gpu_vector4* p) {
 // A system-scope strong store, so the staging words a peer spins on with system-scope volatile loads are a pair the PTX memory model orders (docs/src/backends-gpu.md).
 __device__ __forceinline__ void store_vector(gpu_vector4* p, gpu_vector4 v) { __stwt((uint4*)p, make_uint4(v.x, v.y, v.z, v.w)); }
 // No code prefetch: PTX has no read of the kernel's own code, so the word is 0 and neither a label nor a stop function is placed.
-#define GPU_CODE_PREFETCH(end, line, cap) 0u
+#define GPU_CODE_PREFETCH(end, line, cap, ...) 0u
 #define GPU_CODE_END(end)
-#define GPU_CODE_PREFETCH_TO(stop, line, cap) 0u
+#define GPU_CODE_PREFETCH_TO(stop, line, cap, ...) 0u
 #define GPU_CODE_STOP(stop)
 __device__ __forceinline__ void code_keep(unsigned) {}
 template <unsigned Lines, typename T> __device__ __forceinline__ T behind_args(T v) { return v; }

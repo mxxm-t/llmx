@@ -428,7 +428,7 @@ template <class Head> __device__ LLMX_FLAT void conv_ring_take(const ConvArgs& a
     __syncthreads();
 }
 extern "C" __global__ void __launch_bounds__(kThreads) llmx_conv_ring_sum(ConvArgs a, LLMX_GRID_CONST ConvSum s LLMX_SEEN) {
-    const unsigned pf = GPU_CODE_PREFETCH_TO(llmx_conv_ring_sum_stop, blockIdx.x + gridDim.x * blockIdx.y + gridDim.x * gridDim.y * threadIdx.x, 1024u);
+    const unsigned pf = GPU_CODE_PREFETCH_TO(llmx_conv_ring_sum_stop, blockIdx.x + gridDim.x * blockIdx.y + gridDim.x * gridDim.y * threadIdx.x, 1024u, volatile);
     conv_ring_body(a, &s);
     code_keep(pf);
 }
@@ -437,7 +437,7 @@ GPU_CODE_STOP(llmx_conv_ring_sum_stop)
 // Every block arrives at `bar` once its stores are done, the mix's blocks wait for the whole resident grid, and the last to pass zeroes `bar` (docs/src/backends-gpu.md).
 extern "C" __global__ void __launch_bounds__(kThreads) llmx_conv_ring_mix4(ConvArgs a, LLMX_GRID_CONST ConvSum s, QueryMixArgs m, unsigned* bar LLMX_SEEN) {
     // Each thread reads one line of the whole kernel's code first, since a decode step finds the mix's code cold.
-    const unsigned pf = GPU_CODE_PREFETCH_TO(llmx_conv_ring_mix4_stop, blockIdx.x + gridDim.x * blockIdx.y + gridDim.x * gridDim.y * threadIdx.x, 1024u);
+    const unsigned pf = GPU_CODE_PREFETCH_TO(llmx_conv_ring_mix4_stop, blockIdx.x + gridDim.x * blockIdx.y + gridDim.x * gridDim.y * threadIdx.x, 1024u, volatile);
     conv_ring_body(a, s.p ? &s : nullptr);
     code_keep(pf);
     const unsigned grid = gridDim.x * gridDim.y, b = blockIdx.x + gridDim.x * blockIdx.y, blocks = m.item[0].nq + (m.count > 1 ? m.item[1].nq : 0);

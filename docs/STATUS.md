@@ -314,6 +314,16 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** run the ROCm test modes `plan` and `set` on an MI50 at the landing revision. The earlier diagnostic used a different executable.
 - **Gotchas:** the fallback starts at 64 rows. A fused product may omit the separate gate and up outputs. This test reads the activation both paths write.
 
+### Decode attention over 2048 tokens launches a split of every head before the next split (2026-12-29, branch perf/splits-across on 26a64f965, issue 3532, PR 3944)
+- **Goal:** where a decoded row's history is over 2048 tokens, the blocks of a dense decode attention that run at once read more KV heads and with them more memory channels, with the bits it had.
+- **Done:** the change (`GPU_SPLITS_ACROSS` in `kernels/port.h`, gfx906 alone; the host chooses the order by the longest row in `attend`) and its failing tests: rocm-isa asks the six dense builds for the block's second index, gpu-core holds the grids on both sides of 2048 tokens. Kernel alone on one MI50, 650 cells twice, none lost: 128 wide heads 0.674 of main from 8000 tokens on, 256 wide 0.714 ([DEVICE-TUNING](DEVICE-TUNING.md)).
+  Qwen3-8B Q8_0 at int8 on one MI50, ROCm, one user, no drafter, equal ids: decode behind 16000 tokens 41.69 -> 49.03 tok/s, behind 2000 tokens 77.93 -> 78.44, behind 500 tokens 88.29 -> 88.35 over sixteen starts an arm, none of them slow; prompts level.
+  Qwen3.6-35B-A3B Q4_K_M, 256 wide heads, four rows of `bench` over fixed ids behind 8000 tokens at an f32 cache: 144.69 -> 187.35 tok/s, and level behind 512 and 1800 tokens at f16.
+  CTest passes with the full ROCm build (132 of 132), and gpu-core and rocm-isa fail on the test commit alone.
+  The ROCm suite passes on an MI50 in three shards with the program of bd1e0feb91, whose sources differ from these by the place of `pci_claim_file` alone; `version`, which wants the program and the tree of one commit, passes with this commit's own program.
+- **Left:** follow-ups: the other targets keep main's order until they are timed.
+- **Gotchas:** the new order at every length lost 6 of 399 cells of 128 wide heads and 6 of 171 of 256 wide ones, all of at most 1024 tokens, most where 4 to 8 query heads share a KV head. By default no file of ours reaches the new order with 256 wide heads; two or more rows at an f32 cache do.
+
 ### What a kernel's place costs, and the synthetic model's wide heads (2026-12-28, branch pageshift11/keepers, issue 2439)
 
 - **Goal:** keep what the block of a reply step's kernels (PR 3172, not landed) found: the kernel its lists missed, the figures, and the tests that do not need the block.

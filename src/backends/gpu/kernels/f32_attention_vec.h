@@ -1,6 +1,11 @@
 #pragma once
 // f32.gpu's attention of generated rows, dense, windowed, sparse and with terms, and the merges of its splits.
 
+#if GPU_SPLITS_ACROSS
+// The host launches the dense builds as grids with the splits in y where the module has this symbol (attention_core.hpp).
+extern "C" __device__ __attribute__((used)) int llmx_splits_across = 1;
+#endif
+
 // Causal attention of rows that attend one at a time in the Vulkan per-row design, heads 128 or 256 wide: a block a (row, head, split), the row the call's rows[] entry (a sparse call's own index), its streams merged in stream order.
 // One split writes O and its twin and several write partials for llmx_attention_vec_merge; SPARSE splits its selected ids by the stride alone.
 template <int DIM, bool SPARSE, bool WINDOW = false>
@@ -11,7 +16,9 @@ __device__ inline void attention_vec(const float* Q, float* O, const void* kc, c
     constexpr int LANES = DIM / 8, STREAMS = kThreads / LANES;
     __shared__ float ms[STREAMS], ls[STREAMS], ws[STREAMS];
     __shared__ float accs[STREAMS * DIM];
-    const int split = blockIdx.x % nsplit, ch = blockIdx.x / nsplit, h = ch % n_head, r = SPARSE ? ch / n_head : rows[ch / n_head];
+    // With GPU_SPLITS_ACROSS a dense launch has the splits in y and the heads in x, a split of every head before the next split, or in z, every split of a head before the next head; a partial's place and bits are the same in both.
+    constexpr bool ACROSS = GPU_SPLITS_ACROSS && !SPARSE;
+    const int split = ACROSS ? blockIdx.y : blockIdx.x % nsplit, ch = ACROSS ? blockIdx.x + blockIdx.z : blockIdx.x / nsplit, h = ch % n_head, r = SPARSE ? ch / n_head : rows[ch / n_head];
     const int len = ends[r];
     const int kvh = h / (n_head / heads_kv), lid = threadIdx.x, stream = lid / LANES, d0 = (lid % LANES) * 8;
     const int* blocks = table + firsts[r];

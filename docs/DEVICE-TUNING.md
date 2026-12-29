@@ -7043,6 +7043,46 @@ On an R9700 (gfx1201, ROCm under Windows), the same bench at main's own two addr
 - In a whole model `s` is level: Qwen3.6-35B-A3B Q4_K_M after a prompt of 17858 tokens replies 0.30% faster on one MI50 and 0.21% on two at tensor width 2, inside the runs' spread (MEASURED, 6 rounds, main's greedy ids).
 - Forms that failed: eight loads waited for together, and loads through an integer address, which are flat and drain at every wait.
 
+## The order of a decode attention's splits on one MI50 (2026-12-29, issue 3532, PR 3944)
+
+A dense decode attention runs a block for each row, head and split, and starts them in the order of the launch's grid.
+In the old order all splits of a head start before the next head's, so the blocks that run at once read one or two KV heads, whose keys and values lie on few memory channels.
+In the new one a split of every head starts before the next split. The partials keep their places, so the bits are the same.
+Kernel alone, no model, one MI50 (gfx906), ROCm, f16 cache, the attention and its merge back to back, 1 to 8 rows of 20 to 32000 tokens, each table run twice, both modules at two addresses, main's bits in every cell (MEASURED).
+A cell is lost when the slower address of the change is over main's slower one by more than 1% and by more than main's own two addresses differ, in both runs.
+
+| text | 128 wide: lost cells | up to 2048 tokens, of main | from 8000 tokens on, of main | 256 wide: lost cells | from 8000 tokens on, of main |
+|---|---:|---:|---:|---:|---:|
+| new order at every length, two divisions more a block | 148 of 399 | 1.00 to 1.06 | 0.671 | 42 of 171 | 0.714 |
+| new order at every length, a grid of heads by splits | 6 of 399 | 0.87 to 1.00 | 0.675 | 6 of 171 | 0.717 |
+| new order over 2048 tokens, the splits in y (in the product) | 0 of 441 | 0.98 to 1.00 | 0.674 | 0 of 189 | 0.714 |
+
+One row, 128 wide heads, by length: 2049 tokens 0.909 of main, 4096 0.937, 8060 0.861, 16300 0.635, 32000 0.545.
+
+- **Where the edge is:** a split is one chunk of 32 tokens up to 64 splits, 2048 tokens, and longer beyond. No cell over 1024 tokens was lost in the second text, and none at 2049, 4097 and 5000 in the third.
+- **Why short histories keep the old order (MEASURED):** the third text's module in the new order is 1.002 of main on average up to 2048 tokens and up to 1.016 at 32 heads over 4 KV heads, and 0.989 in the old order. The 1% comes from a division that the block no longer does.
+  GUESSED: the query heads of one KV head then ask for the same 8 KB at the same time.
+- **Null result:** a split of every KV head first and then the next query head of each, 68 cells: 0.990 against the product's 0.989 up to 2048 tokens, and 0.4% ahead beyond.
+- **256 wide heads:** no file of ours reaches the new order at the default f16 cache; the gated kernels take one row and every history from 2049 tokens on. Two or more rows at an f32 cache do.
+  Qwen3.6-35B-A3B Q4_K_M, one MI50, ROCm, `bench --seqs 4`'s `x4 tg-forced-batched`, median of six starts: behind 512 tokens 264.58 -> 265.73 tok/s and behind 1800 tokens 250.91 -> 250.61, both at f16, and behind 8000 tokens at an f32 cache 144.69 -> 187.35.
+  It runs fixed ids and is a view of the kernels, not what four users get.
+
+What it gives a user (MEASURED): Qwen3-8B Q8_0 at int8 on one MI50, ROCm, f16 cache, no drafter, `generate` of 192 tokens, starts in turned order, one program with only the f32 module swapped, ids equal to main's in every run.
+The 500 token row is the median of sixteen starts, the others of six.
+
+| prompt | decode before, tok/s | decode after, tok/s | change | prompt before, tok/s | prompt after, tok/s |
+|---:|---:|---:|---:|---:|---:|
+| 500 tokens | 88.29 | 88.35 | +0.1% | 1311.0 | 1310.6 |
+| 2000 tokens | 77.93 | 78.44 | +0.7% | 1275.72 | 1276.10 |
+| 16000 tokens | 41.69 | 49.03 | +17.6% | 728.07 | 727.45 |
+
+- **500 tokens:** such a history keeps main's order. The first round of six starts gave 87.41 -> 86.95 tok/s, three starts at main's speed and three that took 0.9 to 1.3% more card time, so it was asked again with sixteen starts an arm and a rule written before the run.
+  No start was slow: the card was busy for 2171 to 2174 ms a reply against main's 2172 to 2175, 0.06% less on average. The three slow starts of the first round did not come back, and their cause is not known.
+- **Card time, not host time:** a reply's tok/s holds the host's stalls too, and one of 100 ms moves a mean of sixteen starts by 0.28%.
+  Where a cell is close, read `busy` of `--verbose`'s line `card time: ... reply` for each start: it says whether the card was slower, and a median over two kinds of starts is a speed that no start had.
+- **Four rows a pass:** `bench --seqs 4`'s `x4 tg-forced-batched` behind 4096 tokens went from 155.27 to 158.45 tok/s. It runs fixed ids and is a view of the kernels, not what four users get.
+- **With the merge of PR 3930:** 87.82, 79.18 and 49.13 tok/s at 500, 2000 and 16000 tokens, no cell lost.
+
 ## One decoded row's softmax router in one launch on one MI50 (2026-12-28, issue 1271, PR 3412)
 
 Where the fused MoE step does not take a step, main routes one decoded row in three launches: the norm, the router's product and the pick (`llmx_moe_route_keys`).

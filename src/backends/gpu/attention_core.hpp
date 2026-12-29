@@ -596,23 +596,26 @@ inline bool GpuBackend<Api>::attend(CSlice Q, size_t layer, const KVView* views,
         void* ts = t.s;
         TwinMap map = t.map;
         int tl = !t.q ? 0 : t.int8 ? 2 : 1, none = 0;
+        // Where a split is longer than one chunk, a split of every head runs before the next split, so that the blocks that run at once read more KV heads and with them more memory channels; shorter histories lose by it (docs/DEVICE-TUNING.md).
+        const bool across = splits_across_ && longest > chunk * max_parts;
         for (size_t r0 = 0; r0 < nr; r0 += turn) {
             const size_t n = std::min(turn, nr - r0);
             const int* rp = np + r0;
+            const unsigned heads = (unsigned)(n * n_head), gx = across ? heads : splits_across_ ? 1 : heads * (unsigned)nsplit, gy = splits_across_ ? (unsigned)nsplit : 1, gz = splits_across_ && !across ? heads : 1;
             if (windowed) {
                 const Args args(q, o, kc, vc, tp, fp, ep, rp, n_head, n_head_kv, bt, kh, vh, scale, nsplit, chunk, max_parts, vp, sp);
-                launch(head_dim == 256 ? kAttentionVec256Window : kAttentionVecWindow, (unsigned)(n * n_head * nsplit), 1, args);
+                launch(head_dim == 256 ? kAttentionVec256Window : kAttentionVecWindow, gx, gy, args, gz);
             } else {
                 const Kernel k = head_dim == 256 ? kAttentionVec256 : kAttentionVec, build = twin_build(k, map);
                 Args args(q, o, kc, vc, tp, fp, ep, rp, n_head, n_head_kv, bt, kh, vh, scale, nsplit, chunk, max_parts, vp, tq, td, ts, nsplit > 1 ? none : tl);
                 if (build != k) args.put(map);
-                launch(build, (unsigned)(n * n_head * nsplit), 1, args);
+                launch(build, gx, gy, args, gz);
             }
             if (nsplit > 1) {
                 const Kernel mk = head_dim == 256 ? kAttentionVecMerge256 : kAttentionVecMerge, mbuild = twin_build(mk, map);
                 Args margs(vp, o, rp, n_head, nsplit, tq, td, ts, tl);
                 if (mbuild != mk) margs.put(map);
-                launch(mbuild, (unsigned)(n * n_head), 1, margs);
+                launch(mbuild, heads, 1, margs);
             }
         }
         keep(t, o, floats);

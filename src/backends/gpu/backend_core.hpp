@@ -195,6 +195,9 @@ public:
         // The softmax router's builds, on every ROCm target and never on CUDA; last, so that the other modules load where they did without it.
         if (Api::route_module) Api::check(Api::module_load(&route_module_, Api::route_module), "module_load");
         grid_guards();
+        void* across = nullptr;
+        size_t across_bytes = 0;
+        splits_across_ = Api::module_global(&across, &across_bytes, module_, "llmx_splits_across") == Api::kSuccess;
         dev_.profile = profile_for(dev_.caps);
         const auto module_of = [this](Home h) {
             return h == Home::f32 ? module_ : h == Home::int16 ? int16_module_ : h == Home::either ? (dot_module_ ? dot_module_ : int16_module_) : h == Home::dot ? dot_module_ :
@@ -3118,6 +3121,7 @@ private:
     unsigned* fault_ = nullptr;   // host word a grid barrier past its deadline sets
     uint64_t* timeouts_ = nullptr;   // after fault_ in its allocation: [0] the armed grid barrier timeout in wall-clock ticks, [1] zero, the sources of arm's copies, [2] and [3] a guard's first value and then grid_timeout's reading
     uint64_t khz_ = 0;   // the device's wall clock
+    bool splits_across_ = false;   // whether the f32 module takes a dense decode attention's launch as a grid with the splits in y (GPU_SPLITS_ACROSS, kernels/port.h)
     std::vector<char*> guards_;   // each module's llmx_grid_guard timeout on the device
     static constexpr int kShareInjected = 2;   // share_'s bit for a test's answer, which the watch leaves alone
     std::atomic<int> share_{0};   // bit 0: the last reading of whether another process shares the device, which the Graves thread updates

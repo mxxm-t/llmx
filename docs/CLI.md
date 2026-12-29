@@ -234,13 +234,16 @@ A repository without `config.json`, `tokenizer.json` or `tokenizer_config.json`,
 | `--cache-dir <path>` | Cache root; default `<home>/.cache/llmx`. |
 | `--parallel N` | Maximum streams per file, from 1 to 16; default 4. Files of 8 MiB and more download as byte-range chunks over these streams. |
 
-Quant matching is case insensitive and uses the filename's quant suffix.
-A single match is taken whatever its name; two models, several drafters and no model, and incomplete shard sets fail with an error.
+Quant matching is case insensitive, uses the filename's quant suffix, and takes `-` and `_` as the same, so `:MXFP4-BF16` and `:MXFP4_BF16` both find `x-MXFP4-BF16.gguf` and `x-MXFP4_BF16.gguf`.
+Where a repository has files under both spellings of the quant, those spelled as asked come first.
+A single match is taken whatever its name; two models, two files of another kind and no model, and incomplete shard sets fail with an error, which for several matches lists them.
 Files smaller than 8 MiB take one plain request.
 
-When the quant matches several files and all but one are drafter files, `pull` takes the one that is not, a shard set counting as one file.
+When the quant matches several files, `pull` leaves vision encoders and drafters out beside a model and takes the one model, a shard set counting as one file.
+Without a model it takes the one vision encoder, whatever drafters match beside it.
 So `mxxm-t/Qwen4-35B-A3B-GGUF:Q8_0` fetches the two model shards and leaves `Qwen4-35B-A3B-MTP-Q8_0.gguf` alone, which `--file` can still name.
-A drafter is told by its repository path before the quant, folders included: a word between `-`, `_`, `.` or `/` that is `mtp`, `draft` or `drafter`, or starts with `dflash`, `dfly`, `dspark` or `dspine`, in any case.
+In the same way `mxxm-t/NemoChonk-Nano-95B-A7B-Preview-GGUF:BF16` fetches the model and leaves `mmproj-NemoChonk-Nano-95B-A7B-Preview-BF16.gguf` alone.
+Both are told by the repository path before the quant, folders included: a vision encoder by the word `mmproj` between `-`, `_`, `.` or `/`, and a drafter by a word that is `mtp`, `draft` or `drafter`, or starts with `dflash`, `dfly`, `dspark` or `dspine`, in any case.
 
 A larger file is cut into chunks of at most 64 MiB, and at least 8 MiB where that gives up to 16 chunks, and its streams take the chunks from one queue.
 The chunks depend on the file size alone, never on `--parallel`.

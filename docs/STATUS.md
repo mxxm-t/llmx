@@ -8,6 +8,7 @@ The records, each change's block as it landed or was measured and each landing s
 | Feature                                  | Status   |
 |------------------------------------------|----------|
 | The module layout tool compares programs of different module counts (issue 4003) | Done, tools only (Comparing programs of different module counts, below) |
+| A pull's quant with a dash, and a model beside its vision encoder (issue 4054) | Done ([record](STATUS-2026-12.md)) |
 | A route head's device buffers in the fit (issue 3858) | Done ([record](STATUS-2026-12.md)) |
 | Vulkan cuts a wide dispatch by push constant in one place (issue 3714) | Done ([record](STATUS-2026-12.md)) |
 | Launches no plan row decided are in the kernel record (issue 3820) | Done; the CUDA plan twin has not run on a card ([record](STATUS-2026-12.md)) |

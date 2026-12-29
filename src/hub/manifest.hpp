@@ -26,6 +26,13 @@ inline std::string lower(std::string text) {
     return text;
 }
 
+// A file name or a quant in lowercase with every '_' as '-', so that both spellings of a quant compare equal.
+inline std::string one_spelling(std::string text) {
+    text = lower(std::move(text));
+    std::replace(text.begin(), text.end(), '_', '-');
+    return text;
+}
+
 inline bool hex_digest(const std::string& s, size_t length) {
     if (s.size() != length) return false;
     for (char c : s) if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
@@ -139,7 +146,7 @@ inline void validate_quant(const std::string& quant) {
     if (quant.empty() || quant.size() > 32) throw std::runtime_error("pull: quant is required");
     for (char c : quant)
         if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-              (c >= '0' && c <= '9') || c == '_')) throw std::runtime_error("pull: invalid quant");
+              (c >= '0' && c <= '9') || c == '_' || c == '-')) throw std::runtime_error("pull: invalid quant");
 }
 
 // The commit the metadata resolved to and its sibling list.
@@ -169,17 +176,22 @@ inline File sibling_file(const jmini::Value& sibling, const std::string& name) {
     return file;
 }
 
-// Whether a lowercase GGUF name before its quant suffix names a drafter: a word between '-', '_', '.' and '/' is mtp, draft or drafter, or starts with dflash, dfly, dspark or dspine.
-inline bool drafter_name(const std::string& prefix) {
+// What a GGUF file holds by its name, in the order in which `select` takes a quant's one match.
+enum class FileKind { model, vision, drafter };
+
+// The kind a lowercase GGUF name before its quant suffix gives, by its words between '-', '_', '.' and '/': a drafter by mtp, draft or drafter, or a word that starts with dflash, dfly, dspark or dspine, and else a vision encoder by mmproj.
+inline FileKind file_kind(const std::string& prefix) {
+    FileKind kind = FileKind::model;
     for (size_t start = 0; start <= prefix.size();) {
         const size_t end = std::min(prefix.find_first_of("-_./", start), prefix.size());
         const std::string word = prefix.substr(start, end - start);
-        if (word == "mtp" || word == "draft" || word == "drafter") return true;
-        for (const char* kind : {"dflash", "dfly", "dspark", "dspine"})
-            if (word.rfind(kind, 0) == 0) return true;
+        if (word == "mtp" || word == "draft" || word == "drafter") return FileKind::drafter;
+        for (const char* drafter : {"dflash", "dfly", "dspark", "dspine"})
+            if (word.rfind(drafter, 0) == 0) return FileKind::drafter;
+        if (word == "mmproj") kind = FileKind::vision;
         start = end + 1;
     }
-    return false;
+    return kind;
 }
 
 inline Manifest select(const std::string& metadata, const std::string& quant,
@@ -190,23 +202,25 @@ inline Manifest select(const std::string& metadata, const std::string& quant,
     Manifest result;
     const auto& siblings = siblings_of(root, result);
     std::map<std::string, std::vector<File>> groups;
-    std::set<std::string> paths, drafters;
-    const std::string suffix = lower(quant) + ".gguf";
+    // Each group's rank: a name that spells the quant as asked before one with '-' for '_' or the reverse, then its kind.
+    std::map<std::string, std::pair<bool, FileKind>> ranks;
+    std::set<std::string> paths;
+    const std::string spelled = lower(quant) + ".gguf", suffix = one_spelling(spelled);
     for (const auto& sibling : siblings.arr) {
         const std::string name = string_member(sibling, "rfilename");
         if (name.size() < 5 || lower(name.substr(name.size() - 5)) != ".gguf") continue;
         const ShardName shard = shard_name(name, false);
         const std::string base = lower(shard.base);
-        if (base.size() < suffix.size() || base.compare(base.size() - suffix.size(), suffix.size(), suffix) != 0)
-            continue;
+        if (base.size() < suffix.size()) continue;
         const size_t prefix = base.size() - suffix.size();
+        if (one_spelling(base.substr(prefix)) != suffix) continue;
         if (prefix && base[prefix - 1] != '-' && base[prefix - 1] != '.' && base[prefix - 1] != '/' && base[prefix - 1] != '_') continue;
         shard_name(name);
         validate_path(name);
         if (!paths.insert(lower(name)).second) throw std::runtime_error("pull: duplicate or case-colliding GGUF paths");
         const std::string key = shard.base + '\0' + std::to_string(shard.count);
         groups[key].push_back(sibling_file(sibling, name));
-        if (drafter_name(base.substr(0, prefix))) drafters.insert(key);
+        ranks[key] = {base.compare(prefix, spelled.size(), spelled) != 0, file_kind(base.substr(0, prefix))};
     }
     if (groups.empty()) throw std::runtime_error("pull: no GGUF file matches quant " + quant);
     auto chosen = groups.begin();
@@ -215,12 +229,15 @@ inline Manifest select(const std::string& metadata, const std::string& quant,
         for (auto it = groups.begin(); it != groups.end(); ++it)
             for (const auto& file : it->second) if (file.name == filename) chosen = it;
         if (chosen == groups.end()) throw std::runtime_error("pull: --file does not match the requested quant");
-    } else if (groups.size() != 1) {
-        // Several candidates of which exactly one is not a drafter: that one is the model.
-        size_t models = 0;
-        for (auto it = groups.begin(); it != groups.end(); ++it)
-            if (!drafters.count(it->first)) { chosen = it; ++models; }
-        if (models != 1) {
+    } else {
+        // The first rank that has a match must have just one: a model, or without one a vision encoder, or without either a drafter.
+        size_t matches = 0;
+        for (auto it = groups.begin(); it != groups.end(); ++it) {
+            const auto rank = ranks[it->first], best = ranks[chosen->first];
+            if (it == groups.begin() || rank < best) { chosen = it; matches = 1; }
+            else if (rank == best) ++matches;
+        }
+        if (matches != 1) {
             std::string message = "pull: ambiguous quant; select a file with --file:";
             for (const auto& group : groups) message += "\n  " + group.second.front().name;
             throw std::runtime_error(message);

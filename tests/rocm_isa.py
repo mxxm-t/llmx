@@ -621,6 +621,18 @@ def spill_finding(notes, kernel, lanes=False):
     return "no metadata"
 
 
+def calls_finding(disasm, notes, twin_disasm, kernel, twin):
+    """None when the kernel makes as many calls as its twin and holds no more scratch, else what is wrong."""
+    held = [metadata(notes, k) for k in (kernel, twin)]
+    if None in held:
+        return "no metadata"
+    calls = [d.count("s_swappc_b64") for d in (disasm, twin_disasm)]
+    scratch = [int(k.get(".private_segment_fixed_size", -1)) for k in held]
+    if min(scratch) < 0 or calls[1] == 0:
+        return "%s cannot be read as the measure" % twin
+    return None if calls[0] == calls[1] and scratch[0] <= scratch[1] else "%d calls and %d bytes of scratch, %s has %d and %d" % (calls[0], scratch[0], twin, calls[1], scratch[1])
+
+
 def registers_finding(notes, kernel, most):
     """None when the kernel takes at most `most` vector registers, else what is wrong."""
     keys = metadata(notes, kernel)
@@ -1342,6 +1354,17 @@ def planted():
     }
     for name, (texts, listed, fails) in parks.items():
         if (spill_finding(with_parked(note(name="other") + note(), "gfx908", texts, listed), "k") is not None) != fails:
+            bad.append(name)
+    step_notes = lambda scratch: note(12, 25, 0, "f") + note(scratch, 25, 0, "b")
+    call_cases = {
+        "calls good": ("s_swappc_b64 " * 12, step_notes(12), "s_swappc_b64 " * 12, False),
+        "calls of the row product": ("s_swappc_b64 " * 14, step_notes(12), "s_swappc_b64 " * 12, True),
+        "calls scratch": ("s_swappc_b64 " * 12, step_notes(108), "s_swappc_b64 " * 12, True),
+        "calls no measure": ("", step_notes(12), "", True),
+        "calls no metadata": ("s_swappc_b64 " * 12, note(name="b"), "s_swappc_b64 " * 12, True),
+    }
+    for name, (code, meta, twin, fails) in call_cases.items():
+        if (calls_finding(code, meta, twin, "b", "f") is not None) != fails:
             bad.append(name)
     tile_note = note(name=TILE) + "".join("    %s: %s\n" % kv for kv in TILE_META.items())
     # The counted instructions after one that names the last registers, every wait a whole one so the counted form is a valid kernel.
@@ -2224,7 +2247,11 @@ def main():
         # A target of 32-lane waves builds picks of up to 16 keys a lane, far past the lines its prefetch reads.
         route_caps = [(k, ROUTE_SCORED_CAP if k == ROUTE_SCORED else ROUTE_CAP) for k in ROUTE_STEPS if t in HELD_TARGETS]
         route_size = [(k, (lambda d, s, n, cap=cap: None if n <= cap else "%d bytes, past the prefetch's %d" % (n, cap)), "code inside the prefetch's cap") for k, cap in route_caps]
-        for kernel, check, good in prefetching + route_size + early + at_once + merge + split_spill + shared_spill + step_spill + row + [(SHARES, lambda d, s, n: flush_finding(d), "%d flushes read back" % FLUSHES)] + shared + blocks:
+        # The picks of more than 4 keys are calls on 32-lane waves (route_wave_far), and the row product is none in either build.
+        f32_step = []
+        route_calls = [("llmx_route_step_f32", lambda d, s, n: f32_step.append(d), "read as the measure of the BF16 build's calls"),
+                       ("llmx_route_step_bf16", lambda d, s, n: calls_finding(d, notes, "".join(f32_step), "llmx_route_step_bf16", "llmx_route_step_f32"), "the F32 build's calls and no more scratch")] if t in WAVE32 else []
+        for kernel, check, good in prefetching + route_size + route_calls + early + at_once + merge + split_spill + shared_spill + step_spill + row + [(SHARES, lambda d, s, n: flush_finding(d), "%d flushes read back" % FLUSHES)] + shared + blocks:
             fails += read_kernel(tool, co, sym, t, kernel, check, good)
         # The int16 modules: the dot module is built for gfx906 alone, and a build that lists gfx906 must hold it.
         for file in TILE_BUNDLES:

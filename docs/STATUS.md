@@ -332,6 +332,17 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** nothing.
 - **Gotchas:** a call under `Fenced(false)` must end before one under `Fenced` begins, since the two fences are taken sum first.
 
+### Q8_0 grouped row precision (2026-12-28, fix/q8-routed-precision-16568, issues 1171 and 1199)
+
+- **Goal:** pass the product's precision to every routed plan query and describe the Q5_1 down stride the fused step can actually receive.
+- **Done:** `routed` passes the precision to every plan query. Only the 16-bit form reaches the paired and short queries today, so no launch changes. The ROCm `set` check covers both shapes at int8.
+  The MI50 `set` runs on 6022ab8372 and 19939e137981 (binaries a8628d0b836f and 13f783614a24) each ran 92 cells twice. All 184 launch records agreed and the output bits matched the generic path.
+  Four int8 dispatches and four generic controls avoided the 16-bit paths. The 16-bit rules fired 18 times.
+  Separately, removing each outer guard on the host exposed two wrong int8 choices before the fix. Both queries refused the 16-bit rule after the fix and still chose it at 16 bits. Six normal dispatches agreed.
+  The focused ROCm build, docs and dead-code checks passed. Only this entry changed after the checks.
+- **Left:** none before the landing checks.
+- **Gotchas:** a step's down weight has no pitch. A window on a routed projection does not test the fused step.
+
 ### What a kernel's place costs, and the synthetic model's wide heads (2026-12-28, branch pageshift11/keepers, issue 2439)
 
 - **Goal:** keep what the block of a reply step's kernels (PR 3172, not landed) found: the kernel its lists missed, the figures, and the tests that do not need the block.

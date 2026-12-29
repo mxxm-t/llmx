@@ -220,7 +220,8 @@ The plan tests the projection type and requires a 64-lane wave, the dot module a
 Each half of a wave reduces one output, starting at distance 16 because the first addition in the generic reader only adds zeros.
 The original file layout and block-int16 products stay the same. The launch records `routed_rows:0`. Grouped calls use the corresponding two-, four- or eight-entry build.
 On the same device, two equal Q8_0 projections from 2048 inputs to 256 outputs each can share the input of a two-entry group across four output rows (`routed_rows:8`).
-Without grouping or with wider groups the ordinary product runs and records `pair_group`.
+Without grouping or with wider groups the 16-bit pair runs the ordinary product and records `pair_group`.
+Both the paired and short rules require 16-bit activations. At int8 the same two-entry groups use `llmx_q8_0_routed_half8_g2` and record neither rule.
 On gfx906 the Q8_0 INT8 row `rows_columns:1` computes five columns at the four-output threshold for 2560 inputs or for 6144 inputs and 2560 outputs.
 It pads the reduction to eight columns so the live sums keep their order.
 On wave64, `rows_columns:5` assigns four output rows to a wave for a block-int16 product of 9 to 16 columns with enough outputs.

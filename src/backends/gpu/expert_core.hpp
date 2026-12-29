@@ -810,7 +810,7 @@ inline void GpuBackend<Api>::moe_step(const MoeStep& m, Slice h, Slice y, size_t
     // Q8_0's rows of at most 8 blocks at most 8 picks with a Q8_0 shared expert take 16 lanes a task, 8 rows a block of 320 threads (kernels/int16_moe_step.h, llmx_moe_step_down_q8_0_p16), with down<Q8_0>'s bits.
     const bool q8p16 = down.pick == gpu_plan::Pick::moe_down_q8p16;
     const bool q8_640 = down.pick == gpu_plan::Pick::moe_down_q8_640;
-    // The fixed build assumes consecutive Q5_1 expert matrices. A view with a longer stride keeps the ordinary two-chain build.
+    // A step's down weight holds consecutive Q5_1 matrices as the fixed build requires. Any other stride keeps the two-chain build.
     const bool q51 = down.pick == gpu_plan::Pick::moe_down_q51_640 && dc.c.cluster == 32 && !dc.first && dc.stride[0] == 2560 * (640 / 32) * 24;
     const bool q6_512 = down.pick == gpu_plan::Pick::moe_down_q6_512 && dc.c.cluster == 32 && dsc.cluster == 32;
     // Q8_0's at f16 take a wave an entry and one for the shared expert (kernels/int16_moe_step.h, walk_down).

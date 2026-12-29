@@ -775,6 +775,7 @@ inline void GpuBackend<Api>::routed(const Projection* proj, size_t nproj, CSlice
     unsigned long long ni = nin;
     if (integer(proj, nproj, dtype)) {
         const bool int8 = dtype == Dtype::int8;
+        const uint32_t precision = int8 ? (uint32_t)gpu_plan::kInt8 : 0u;
         const int form = !int8 ? 0 : nin / 32 % 2 ? 1 : 2;
         const TwinKernels& rk = row_form(*kinds.twin, nin, int8);
         twin_span(int8, xrows, nin);
@@ -787,7 +788,7 @@ inline void GpuBackend<Api>::routed(const Projection* proj, size_t nproj, CSlice
         // The paired build reads two equal projections and at most two entries of one expert.
         const auto pair_rows = [&](bool two) -> Ruled {
             if (rk.routed[form] != kRouted16 || nproj != 2 || c.c.nout[0] != c.c.nout[1]) return {};
-            const Ruled r = ask(gpu_plan::Op::routed_rows, kRoutedRows, {{(int)type, (int)type, kAnyT}, entries, nin, c.c.total, 2});
+            const Ruled r = ask(gpu_plan::Op::routed_rows, kRoutedRows, {{(int)type, (int)type, kAnyT}, entries, nin, c.c.total, 2, precision});
             if (r.pick != gpu_plan::Pick::q8_routed_pair) return {};
             if (two) return r;
             fell_back(Fallback::pair_group, [] { return std::string(); });
@@ -825,7 +826,7 @@ inline void GpuBackend<Api>::routed(const Projection* proj, size_t nproj, CSlice
             // Where stream_narrow is set the 8-bit stream also runs the narrow range; the other builds' workgroups return at once, and the thin build takes four output tiles a workgroup, a thread an output.
             const Ruled rule = packed || int8 || route_only_.empty()
                 ? plan(gpu_plan::Op::routed_tile, kRoutedTileRows, {{(int)type, packed ? (int)type : kAnyT, kAnyT}, entries, nin,
-                       packed ? c.c.total : gx * kTileOut, nproj, int8 ? (uint32_t)gpu_plan::kInt8 : 0u, layout}) : Ruled{};
+                       packed ? c.c.total : gx * kTileOut, nproj, precision, layout}) : Ruled{};
             if (packed && rule.pick != gpu_plan::Pick::expert_rows) throw std::logic_error("missing prompt reader for packed experts");
             const Kernel thin = int8 ? kKernels : kinds.twin->routed_thin;
             using Ranges = typename TwinKernels::Ranges;
@@ -863,10 +864,10 @@ inline void GpuBackend<Api>::routed(const Projection* proj, size_t nproj, CSlice
             unsigned* tab = moe_group_tab(ids, by, (unsigned)entries, (unsigned)routing.group_count(), groups, chunk);
             unsigned long long order0 = 4ull * groups;
             Ruled rule = packed || mxp ? ask(gpu_plan::Op::routed_rows, kRoutedRows,
-                {{(int)type, mxp ? kAnyT : (int)type, kAnyT}, entries, nin, c.c.total, nproj, gpu_plan::kInt8, layout}) : pair_rows(width == 0);
+                {{(int)type, mxp ? kAnyT : (int)type, kAnyT}, entries, nin, c.c.total, nproj, precision, layout}) : pair_rows(width == 0);
             if ((packed || mxp) && rule.pick != (mxp ? gpu_plan::Pick::mxfp4_planar_rows : gpu_plan::Pick::expert_rows)) throw std::logic_error("missing grouped reader for packed experts");
             if (rk.routed[form] == kRouted16 && nproj == 1 && per == 1)
-                rule = ask(gpu_plan::Op::routed_rows, kRoutedRows, {{(int)type, kAnyT, kAnyT}, entries, nin, c.c.total});
+                rule = ask(gpu_plan::Op::routed_rows, kRoutedRows, {{(int)type, kAnyT, kAnyT}, entries, nin, c.c.total, 1, precision});
             const bool pair = rule.pick == gpu_plan::Pick::q8_routed_pair, halves = rule.pick == gpu_plan::Pick::q8_routed_short;
             const Kernel kernel = packed || mxp ? static_cast<Kernel>((mxp ? kMxfp4pQuadG2 : q4 ? kQ4PairG2 : down ? kExp20G2 : kExp80G2) + width) : pair ? kRoutedQ8Pair : halves ? static_cast<Kernel>(kRoutedQ8Short2 + width) : rk.grouped[form][width];
             const size_t wave_rows = mxp ? kThreads / gpu_shape::kQuadLanes * gpu_shape::kQuadRows : 2 * rows_per_block_ * (halves || pair ? 2 : clusters);
@@ -877,7 +878,7 @@ inline void GpuBackend<Api>::routed(const Projection* proj, size_t nproj, CSlice
             });
         } else if (down) {
             const Ruled rule = plan(gpu_plan::Op::routed_rows, kRoutedRows,
-                {{(int)type, kAnyT, kAnyT}, entries, nin, c.c.total, 1, gpu_plan::kInt8, kLayoutExp20});
+                {{(int)type, kAnyT, kAnyT}, entries, nin, c.c.total, 1, precision, kLayoutExp20});
             if (rule.pick != gpu_plan::Pick::expert_rows) throw std::logic_error("missing single down reader");
             launch_rows(rule, kExp20Row, (unsigned)(c.c.total / rows_per_block_), entries, [&, q = q, d = d](size_t first) {
                 c.first = first;
@@ -892,13 +893,13 @@ inline void GpuBackend<Api>::routed(const Projection* proj, size_t nproj, CSlice
             Ruled rule;
             size_t wave_rows = block_rows(kernel, rk.two_rows[form][0], c.c.cluster, ni, size_mul(c.c.total, entries), &rule);
             if (mxp) {
-                rule = ask(gpu_plan::Op::routed_rows, kRoutedRows, {{(int)type, kAnyT, kAnyT}, entries, nin, c.c.total, nproj, gpu_plan::kInt8, kLayoutMxfp4Planar4});
+                rule = ask(gpu_plan::Op::routed_rows, kRoutedRows, {{(int)type, kAnyT, kAnyT}, entries, nin, c.c.total, nproj, precision, kLayoutMxfp4Planar4});
                 if (rule.pick != gpu_plan::Pick::mxfp4_planar_rows) throw std::logic_error("missing planar4 MXFP4 decode reader");
                 kernel = kMxfp4pQuadRouted8;
                 wave_rows = kThreads / gpu_shape::kQuadLanes * gpu_shape::kQuadRows;
             }
             if (kernel == kRouted16 || kernel == kRoutedHalf8) {
-                const uint32_t flags = (int8 ? gpu_plan::kInt8 : 0) | (outputs(size_mul(c.c.total, entries)) & gpu_plan::kManyOutputs) | (blocks < sub ? gpu_plan::kShortRow : 0);
+                const uint32_t flags = precision | (outputs(size_mul(c.c.total, entries)) & gpu_plan::kManyOutputs) | (blocks < sub ? gpu_plan::kShortRow : 0);
                 rule = ask(gpu_plan::Op::routed_rows, kRoutedRows, {{(int)type, kAnyT, kAnyT}, entries, nin, c.c.total, 1, flags});
                 if (rule.pick == gpu_plan::Pick::q8_routed_short && (nproj != 1 || per != 1)) rule = {};
                 if (rule.pick == gpu_plan::Pick::q8_routed_short) kernel = kRoutedQ8Short;
@@ -909,7 +910,7 @@ inline void GpuBackend<Api>::routed(const Projection* proj, size_t nproj, CSlice
                 }
             }
             if (q4) {
-                rule = ask(gpu_plan::Op::routed_rows, kRoutedRows, {{(int)type, (int)type, kAnyT}, entries, nin, c.c.total, nproj, gpu_plan::kInt8, layout});
+                rule = ask(gpu_plan::Op::routed_rows, kRoutedRows, {{(int)type, (int)type, kAnyT}, entries, nin, c.c.total, nproj, precision, layout});
                 if (rule.pick != gpu_plan::Pick::expert_rows) throw std::logic_error("missing paired expert row reader");
                 kernel = kQ4PairRow;
             }

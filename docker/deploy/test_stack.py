@@ -3,6 +3,7 @@
 import base64
 import contextlib
 import hashlib
+import io
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -586,7 +587,7 @@ class PhotoTests(unittest.TestCase):
                           target=lambda url: url)
             # The proxy looks up every host it connects to, which this records.
             with mock.patch.object(proxy, "resolve", lambda host, p: resolved.append(host) or ["127.0.0.1"]), \
-                    mock.patch.object(proxy, "PORTS", (port, 443)), \
+                    mock.patch.object(proxy, "PORTS", (port, 443)), mock.patch.object(proxy, "answered", lambda probe: False), \
                     mock.patch.dict(photo.PAGES, {"Fixture": engine}), mock.patch.object(photo, "PAGE_PROXY", "http://%s:%d" % address):
                 # The page offers its upload once its service worker is active, which a loaded machine reaches only after many seconds.
                 # The test waits on that and on the refused redirect, and its deadline only bounds a hang.
@@ -615,6 +616,67 @@ class PhotoTests(unittest.TestCase):
             self.assertEqual(through(address, b"CONNECT www.google.com:443 HTTP/1.1\r\n\r\n"), proxy.REFUSED)
             self.assertTrue(dropped(address, b"GET http://www.gstatic.com/ HTTP/1.1\r\nHost: www.gstatic.com\r\n\r\n"))
             opened.assert_not_called()
+
+    def test_proxy_lets_an_address_through_that_does_not_answer_a_knock(self):
+        """A knock that gets no answer within its wait and one at a closed port both count as unanswered, and one a machine takes as answered."""
+        silent, other = socket.socketpair()
+        with silent, other:
+            # A full connection is not writable, as one nobody answers yet.
+            silent.setblocking(False)
+            with contextlib.suppress(BlockingIOError):
+                while True:
+                    silent.send(bytes(65536))
+            start = time.monotonic()
+            self.assertFalse(proxy.answered(silent))
+            self.assertLess(time.monotonic() - start, 5)
+        with socket.socket() as closed:
+            closed.bind(("127.0.0.1", 0))
+            with proxy.knock("127.0.0.1", closed.getsockname()[1]) as probe:
+                self.assertFalse(proxy.answered(probe))
+        with socket.socket() as unsent:
+            self.assertFalse(proxy.answered(unsent))
+        with socket.create_server(("127.0.0.1", 0)) as service, proxy.knock("127.0.0.1", service.getsockname()[1]) as probe:
+            self.assertTrue(proxy.answered(probe))
+
+    def test_proxy_tells_each_near_address_once(self):
+        """A refused address is told once, and a network where every address is near once more; one address further off is no such network."""
+        addresses = [f"198.51.100.{i}" for i in range(1, proxy.ALL_NEAR + 3)]
+        for further in (False, True):
+            told = io.StringIO()
+            near = proxy.Neighbours()
+            if further:
+                near.passed()
+            with contextlib.redirect_stderr(told):
+                for address in addresses + addresses:
+                    near.refuse(address)
+            lines = told.getvalue().splitlines()
+            self.assertEqual(sum("answers for every address" in line for line in lines), 0 if further else 1, lines)
+            self.assertEqual(len(lines), len(addresses) if further else proxy.ALL_NEAR + 1, lines)
+            for address in addresses if further else addresses[:proxy.ALL_NEAR]:
+                self.assertEqual(sum(f"refused {address}," in line for line in lines), 1, lines)
+
+    def test_proxy_refuses_the_host_s_own_address(self):
+        """An address that counts as public but is this machine's own, here loopback, is refused for a tunnel and a plain request, and the service there gets no byte."""
+        with socket.create_server(("127.0.0.1", 0)) as service, page_proxy() as address:
+            port = service.getsockname()[1]
+            with mock.patch.object(proxy, "resolve", lambda host, p: ["127.0.0.1"]), mock.patch.object(proxy, "PORTS", (port,)), \
+                    mock.patch.object(proxy, "neighbours", proxy.Neighbours()), contextlib.redirect_stderr(io.StringIO()) as told:
+                got = []
+
+                def answer():
+                    with contextlib.suppress(OSError):
+                        while True:
+                            client = service.accept()[0]
+                            with client, contextlib.suppress(OSError):
+                                client.settimeout(1)
+                                got.append(client.recv(100))
+
+                threading.Thread(target=answer, daemon=True).start()
+                name = f"host.test:{port}".encode()
+                self.assertEqual(through(address, b"CONNECT " + name + b" HTTP/1.1\r\n\r\n"), proxy.REFUSED)
+                self.assertTrue(dropped(address, b"GET http://" + name + b"/ HTTP/1.1\r\nHost: " + name + b"\r\n\r\n"))
+                self.assertFalse(any(got), got)
+                self.assertEqual(told.getvalue().count("refused 127.0.0.1,"), 1, told.getvalue())
 
     def test_discovery_during_photo_search(self):
         with serve(photo.PhotoSearch) as (server, url):
@@ -981,7 +1043,7 @@ class ReaderTests(unittest.TestCase):
             # The site counts as public here, so the proxy connects to the address it checked.
             real = proxy.resolve
             with mock.patch.object(proxy, "resolve", lambda host, p: ["127.0.0.1"] if host == "site.test" else real(host, p)), \
-                    mock.patch.object(proxy, "PORTS", (port, 443)):
+                    mock.patch.object(proxy, "PORTS", (port, 443)), mock.patch.object(proxy, "answered", lambda probe: False):
                 answer = through(address, f"GET http://site.test:{port}/page?x=1 HTTP/1.1\r\nHost: site.test\r\n"
                                           "Proxy-Connection: keep-alive\r\nProxy-Authorization: Basic eA==\r\n\r\n".encode())
                 head, _, body = answer.partition(b"\r\n\r\n")

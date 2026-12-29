@@ -252,14 +252,12 @@ def _check(variant, seed, directory):
     import nemochonk_convert
     config = fx.config_of(variant)
     stored, want = checkpoint(config, seed)
-    root, out, template = (os.path.join(directory, variant + n) for n in ("", ".gguf", ".jinja"))
+    root, out = (os.path.join(directory, variant + n) for n in ("", ".gguf"))
     os.mkdir(root)
     write_checkpoint(root, config, stored)
     with open(os.path.join(root, "README.md"), "w", encoding="utf-8") as f:
         f.write(CARD)
-    with open(template, "w", encoding="utf-8") as f:
-        f.write("{{ messages[0]['content'] }}")
-    convert = ["convert", root, out, "--chat-template", template, "--name", variant, "--base-model", "org/" + variant]
+    convert = ["convert", root, out, "--name", variant, "--base-model", "org/" + variant]
     assert not nemochonk_convert.main(convert), "%s: the converter failed" % variant
     gguf = sd.GGUF(out)
     tensors = {t.name: t for t in gguf.tensors}
@@ -277,6 +275,9 @@ def _check(variant, seed, directory):
         want_value = value[1][1] if value[0] == sd.ARRAY else value[1]
         same = abs(got - want_value) <= 1e-7 * abs(want_value) if isinstance(want_value, float) else got == want_value
         assert same, "%s: %s is %r, the fixture's %r" % (variant, key, got, want_value)
+    # The file's template is the one whose prompts the chat-template test holds to mistral_common's ids.
+    with open(os.path.join(common.ROOT, "tests", "data", "nemochonk_control_text.json"), encoding="utf-8") as f:
+        assert gguf.value("tokenizer.chat_template") == json.load(f)["template"], "%s: the file's chat template is not the checked one" % variant
     p = common.run_process(["logits", out, "ab"], text=True)
     refused = p.returncode == 1 and common.DEVICE_REFUSAL in p.stderr
     assert p.returncode == 0 or refused, "%s: llmx does not read the converted file: %s" % (variant, p.stderr)

@@ -1269,7 +1269,9 @@
   "1262": "on",
   "1263": "Ġa",
   "1265": "Ġt",
+  "1266": "ĊĊ",
   "1268": "at",
+  "1269": "Ġs",
   "1270": "or",
   "1271": "an",
   "1274": "Ġc",
@@ -1292,11 +1294,13 @@
   "1327": "Ġthe",
   "1329": "ad",
   "1339": "ch",
+  "1340": "qu",
   "1342": "Ġh",
   "1345": "ol",
   "1348": "te",
   "1351": "Ġan",
   "1355": "ig",
+  "1369": ".ĊĊ",
   "1370": "Ġre",
   "1371": "st",
   "1376": "Ġto",
@@ -1352,6 +1356,7 @@
   "1748": "ich",
   "1751": "get",
   "1753": "ge",
+  "1755": "ok",
   "1775": "Ġme",
   "1797": "form",
   "1815": "ell",
@@ -1396,6 +1401,7 @@
   "2424": "},",
   "2456": "her",
   "2471": "AR",
+  "2477": "ha",
   "2524": "ext",
   "2572": "fo",
   "2580": "Ġform",
@@ -1432,10 +1438,12 @@
   "3692": "/s",
   "3727": "pa",
   "3745": "{\"",
+  "3778": "ua",
   "3792": "ather",
   "3818": "Par",
   "3924": "ENT",
   "4001": "the",
+  "4030": "hat",
   "4064": "UL",
   "4087": "Ġhow",
   "4117": "ki",
@@ -1451,6 +1459,7 @@
   "4420": "hi",
   "4449": "IL",
   "4450": "OL",
+  "4465": "On",
   "4513": "No",
   "4587": "IM",
   "4595": "_S",
@@ -1468,6 +1477,7 @@
   "5206": "AB",
   "5227": "sl",
   "5338": "!Ċ",
+  "5429": "Lo",
   "5461": "IO",
   "5507": "_T",
   "5536": "sa",
@@ -1479,6 +1489,7 @@
   "5892": "FF",
   "5954": "Not",
   "5975": "Ġ\\\"",
+  "6004": "quare",
   "6136": "rea",
   "6142": "SE",
   "6179": "ING",
@@ -1493,6 +1504,7 @@
   "7014": "not",
   "7088": "thinking",
   "7242": "ef",
+  "7251": ".W",
   "7347": "Ġyo",
   "7358": "Pl",
   "7399": "ello",
@@ -1506,12 +1518,14 @@
   "8153": "unk",
   "8185": "Ġwrit",
   "8294": "ls",
+  "8306": "square",
   "8372": "oni",
   "8427": "/M",
   "8488": "LA",
   "8602": "ris",
   "8662": "fort",
   "8684": "tex",
+  "8732": "Wh",
   "9034": "Do",
   "9124": "ev",
   "9142": "Ġformat",
@@ -1523,8 +1537,10 @@
   "9773": "]{",
   "9846": "Ġwrite",
   "9895": "ðŁ",
+  "9943": "One",
   "9998": "find",
   "10058": "VA",
+  "10148": "uar",
   "10263": "_R",
   "10323": "Ġreason",
   "10339": "TH",
@@ -1551,14 +1567,17 @@
   "13071": "_ID",
   "13259": "ODE",
   "13292": "[M",
+  "13412": ".</",
   "13422": "ty",
   "13508": "Os",
   "13592": "Pa",
   "13644": "oo",
   "14141": "[C",
+  "14155": "Ġsq",
   "14417": "ALL",
   "14419": "ABLE",
   "14554": "how",
+  "14603": "What",
   "14676": "Note",
   "14809": "ĠðŁ",
   "15126": "[P",
@@ -1575,8 +1594,10 @@
   "17138": "Ġtex",
   "17143": "MI",
   "17654": "DI",
+  "18101": "qua",
   "18151": "ea",
   "18219": "BR",
+  "18351": "Ġsquare",
   "18722": "Let",
   "18887": "note",
   "19017": "AI",
@@ -1606,9 +1627,11 @@
   "23408": "Ġthi",
   "23665": "\"}",
   "23722": "NT",
+  "24022": "look",
   "24085": "ND",
   "24609": "Ġthinking",
   "24699": "Two",
+  "25039": "Ġsqu",
   "25098": "YS",
   "25135": "INS",
   "25202": "TT",
@@ -1626,6 +1649,7 @@
   "27463": "AIL",
   "28418": "UF",
   "28438": "wr",
+  "28700": "sq",
   "29356": "_EN",
   "29359": ".[",
   "29607": "GI",
@@ -1643,6 +1667,7 @@
   "34200": "Ġ\"[",
   "36854": "eff",
   "37917": "oning",
+  "38078": "Look",
   "38275": "think",
   "38304": "_RES",
   "38877": "MOD",
@@ -1652,6 +1677,7 @@
   "41075": "cit",
   "41227": "tools",
   "42380": "UFF",
+  "42662": ".<",
   "43928": "/I",
   "44143": "_I",
   "44194": "Ġthin",
@@ -1678,6 +1704,7 @@
   "55484": "UDIO",
   "55989": "_SE",
   "57290": "[I",
+  "57738": "quar",
   "58068": "_END",
   "58118": "_CONT",
   "58314": "IMG",
@@ -1704,6 +1731,7 @@
   "83916": "_CO",
   "86214": "too",
   "88966": "\"s",
+  "90271": "ook",
   "91696": "_CALL",
   "92180": "REA",
   "92242": "STE",
@@ -1730,6 +1758,7 @@
   "113367": "athe",
   "115308": "ILA",
   "115939": "RESULT",
+  "117243": "loo",
   "122470": "DEL",
   "123240": "llo",
   "124037": "ĠðŁĮ",
@@ -1784,6 +1813,7 @@
   "213647": "]n",
   "213975": "INST",
   "215373": "\"t",
+  "216603": "]L",
   "216883": "UDI",
   "218881": "]a",
   "223354": "\"r",
@@ -2800,7 +2830,9 @@
   "o n",
   "Ġ a",
   "Ġ t",
+  "Ċ Ċ",
   "a t",
+  "Ġ s",
   "o r",
   "a n",
   "Ġ c",
@@ -2826,12 +2858,15 @@
   "Ġth e",
   "a d",
   "c h",
+  "q u",
   "Ġ h",
   "o l",
   "t e",
   "Ġ an",
   "Ġa n",
   "i g",
+  ". ĊĊ",
+  ".Ċ Ċ",
   "Ġ re",
   "Ġr e",
   "s t",
@@ -2911,6 +2946,7 @@
   "g et",
   "ge t",
   "g e",
+  "o k",
   "Ġ me",
   "Ġm e",
   "f orm",
@@ -2975,6 +3011,7 @@
   "h er",
   "he r",
   "A R",
+  "h a",
   "e xt",
   "ex t",
   "f o",
@@ -3035,6 +3072,7 @@
   "/ s",
   "p a",
   "{ \"",
+  "u a",
   "a ther",
   "at her",
   "ath er",
@@ -3045,6 +3083,8 @@
   "EN T",
   "t he",
   "th e",
+  "h at",
+  "ha t",
   "U L",
   "Ġ how",
   "Ġh ow",
@@ -3072,6 +3112,7 @@
   "h i",
   "I L",
   "O L",
+  "O n",
   "N o",
   "I M",
   "_ S",
@@ -3101,6 +3142,7 @@
   "A B",
   "s l",
   "! Ċ",
+  "L o",
   "I O",
   "_ T",
   "s a",
@@ -3121,6 +3163,9 @@
   "No t",
   "Ġ \\\"",
   "Ġ\\ \"",
+  "qu are",
+  "qua re",
+  "quar e",
   "r ea",
   "re a",
   "S E",
@@ -3148,6 +3193,7 @@
   "think ing",
   "thin king",
   "e f",
+  ". W",
   "Ġ yo",
   "Ġy o",
   "P l",
@@ -3170,6 +3216,7 @@
   "Ġw rit",
   "Ġwr it",
   "l s",
+  "s quare",
   "o ni",
   "on i",
   "/ M",
@@ -3181,6 +3228,7 @@
   "for t",
   "t ex",
   "te x",
+  "W h",
   "D o",
   "e v",
   "Ġ format",
@@ -3200,10 +3248,14 @@
   "Ġwrit e",
   "Ġwr ite",
   "ð Ł",
+  "O ne",
+  "On e",
   "f ind",
   "fin d",
   "fi nd",
   "V A",
+  "u ar",
+  "ua r",
   "_ R",
   "Ġ reason",
   "Ġre ason",
@@ -3245,11 +3297,15 @@
   "O DE",
   "OD E",
   "[ M",
+  ". </",
+  ".< /",
   "t y",
   "O s",
   "P a",
   "o o",
   "[ C",
+  "Ġ sq",
+  "Ġs q",
   "A LL",
   "AL L",
   "A BLE",
@@ -3257,6 +3313,8 @@
   "ABL E",
   "h ow",
   "ho w",
+  "W hat",
+  "Wh at",
   "N ote",
   "No te",
   "Not e",
@@ -3285,8 +3343,13 @@
   "Ġte x",
   "M I",
   "D I",
+  "q ua",
+  "qu a",
   "e a",
   "B R",
+  "Ġ square",
+  "Ġs quare",
+  "Ġsqu are",
   "L et",
   "Le t",
   "n ote",
@@ -3331,6 +3394,9 @@
   "Ġth i",
   "\" }",
   "N T",
+  "l ook",
+  "lo ok",
+  "loo k",
   "N D",
   "Ġ thinking",
   "Ġth inking",
@@ -3338,6 +3404,8 @@
   "Ġthin king",
   "T wo",
   "Tw o",
+  "Ġs qu",
+  "Ġsq u",
   "Y S",
   "I NS",
   "IN S",
@@ -3370,6 +3438,7 @@
   "AI L",
   "U F",
   "w r",
+  "s q",
   "_ EN",
   "_E N",
   ". [",
@@ -3401,6 +3470,8 @@
   "o ning",
   "on ing",
   "oni ng",
+  "L ook",
+  "Lo ok",
   "th ink",
   "thi nk",
   "thin k",
@@ -3422,6 +3493,7 @@
   "too ls",
   "U FF",
   "UF F",
+  ". <",
   "/ I",
   "_ I",
   "Ġ thin",
@@ -3467,6 +3539,9 @@
   "_ SE",
   "_S E",
   "[ I",
+  "q uar",
+  "qu ar",
+  "qua r",
   "_ END",
   "_E ND",
   "_EN D",
@@ -3519,6 +3594,8 @@
   "t oo",
   "to o",
   "\" s",
+  "o ok",
+  "oo k",
   "_ CALL",
   "_C ALL",
   "_CAL L",
@@ -3568,6 +3645,8 @@
   "IL A",
   "R ESULT",
   "RES ULT",
+  "l oo",
+  "lo o",
   "D EL",
   "DE L",
   "l lo",
@@ -3661,6 +3740,7 @@
   "IN ST",
   "INS T",
   "\" t",
+  "] L",
   "U DI",
   "UD I",
   "] a",
@@ -4119,6 +4199,529 @@
     1093,
     1431,
     4
+   ]
+  },
+  {
+   "name": "a text, then an image",
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "What is it?"
+      },
+      {
+       "type": "image_url",
+       "image_url": {
+        "url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABwAAAAcCAIAAAD9b0jDAAAAJElEQVR42mNQmOBAdcQwauiooaOGjho6auiooaOGjho6MgwFAAmD3x8Cc7GdAAAAAElFTkSuQmCC"
+       }
+      }
+     ]
+    }
+   ],
+   "text": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST][IMG]What is it?[/INST]",
+   "ids": [
+    1,
+    36,
+    3745,
+    69242,
+    1322,
+    7435,
+    1719,
+    1449,
+    1557,
+    1418,
+    34037,
+    23665,
+    37,
+    3,
+    10,
+    14603,
+    1460,
+    1732,
+    1063,
+    4
+   ]
+  },
+  {
+   "name": "an image, then a text",
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "image_url",
+       "image_url": {
+        "url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABwAAAAcCAIAAAD9b0jDAAAAJElEQVR42mNQmOBAdcQwauiooaOGjho6auiooaOGjho6MgwFAAmD3x8Cc7GdAAAAAElFTkSuQmCC"
+       }
+      },
+      {
+       "type": "text",
+       "text": "What is it?"
+      }
+     ]
+    }
+   ],
+   "text": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST][IMG]What is it?[/INST]",
+   "ids": [
+    1,
+    36,
+    3745,
+    69242,
+    1322,
+    7435,
+    1719,
+    1449,
+    1557,
+    1418,
+    34037,
+    23665,
+    37,
+    3,
+    10,
+    14603,
+    1460,
+    1732,
+    1063,
+    4
+   ]
+  },
+  {
+   "name": "two texts, then an image",
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "One."
+      },
+      {
+       "type": "text",
+       "text": "What is it?"
+      },
+      {
+       "type": "image_url",
+       "image_url": {
+        "url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABwAAAAcCAIAAAD9b0jDAAAAJElEQVR42mNQmOBAdcQwauiooaOGjho6auiooaOGjho6MgwFAAmD3x8Cc7GdAAAAAElFTkSuQmCC"
+       }
+      }
+     ]
+    }
+   ],
+   "text": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST][IMG]One.What is it?[/INST]",
+   "ids": [
+    1,
+    36,
+    3745,
+    69242,
+    1322,
+    7435,
+    1719,
+    1449,
+    1557,
+    1418,
+    34037,
+    23665,
+    37,
+    3,
+    10,
+    9943,
+    7251,
+    4030,
+    1460,
+    1732,
+    1063,
+    4
+   ]
+  },
+  {
+   "name": "an image between texts",
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "One."
+      },
+      {
+       "type": "image_url",
+       "image_url": {
+        "url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABwAAAAcCAIAAAD9b0jDAAAAJElEQVR42mNQmOBAdcQwauiooaOGjho6auiooaOGjho6MgwFAAmD3x8Cc7GdAAAAAElFTkSuQmCC"
+       }
+      },
+      {
+       "type": "text",
+       "text": "What is it?"
+      }
+     ]
+    }
+   ],
+   "text": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]One.[IMG]What is it?[/INST]",
+   "ids": [
+    1,
+    36,
+    3745,
+    69242,
+    1322,
+    7435,
+    1719,
+    1449,
+    1557,
+    1418,
+    34037,
+    23665,
+    37,
+    3,
+    9943,
+    1046,
+    10,
+    14603,
+    1460,
+    1732,
+    1063,
+    4
+   ]
+  },
+  {
+   "name": "a text, then two images",
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "One."
+      },
+      {
+       "type": "image_url",
+       "image_url": {
+        "url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABwAAAAcCAIAAAD9b0jDAAAAJElEQVR42mNQmOBAdcQwauiooaOGjho6auiooaOGjho6MgwFAAmD3x8Cc7GdAAAAAElFTkSuQmCC"
+       }
+      },
+      {
+       "type": "image_url",
+       "image_url": {
+        "url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABwAAAAcCAIAAAD9b0jDAAAAJElEQVR42mNQmOBAdcQwauiooaOGjho6auiooaOGjho6MgwFAAmD3x8Cc7GdAAAAAElFTkSuQmCC"
+       }
+      }
+     ]
+    }
+   ],
+   "text": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]One.[IMG][IMG][/INST]",
+   "ids": [
+    1,
+    36,
+    3745,
+    69242,
+    1322,
+    7435,
+    1719,
+    1449,
+    1557,
+    1418,
+    34037,
+    23665,
+    37,
+    3,
+    9943,
+    1046,
+    10,
+    10,
+    4
+   ]
+  },
+  {
+   "name": "a text, an image and an empty text",
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "What is it?"
+      },
+      {
+       "type": "image_url",
+       "image_url": {
+        "url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABwAAAAcCAIAAAD9b0jDAAAAJElEQVR42mNQmOBAdcQwauiooaOGjho6auiooaOGjho6MgwFAAmD3x8Cc7GdAAAAAElFTkSuQmCC"
+       }
+      },
+      {
+       "type": "text",
+       "text": ""
+      }
+     ]
+    }
+   ],
+   "text": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST][IMG]What is it?[/INST]",
+   "ids": [
+    1,
+    36,
+    3745,
+    69242,
+    1322,
+    7435,
+    1719,
+    1449,
+    1557,
+    1418,
+    34037,
+    23665,
+    37,
+    3,
+    10,
+    14603,
+    1460,
+    1732,
+    1063,
+    4
+   ]
+  },
+  {
+   "name": "a text and an image in two user messages",
+   "messages": [
+    {
+     "role": "user",
+     "content": "One."
+    },
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "What is it?"
+      },
+      {
+       "type": "image_url",
+       "image_url": {
+        "url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABwAAAAcCAIAAAD9b0jDAAAAJElEQVR42mNQmOBAdcQwauiooaOGjho6auiooaOGjho6MgwFAAmD3x8Cc7GdAAAAAElFTkSuQmCC"
+       }
+      }
+     ]
+    }
+   ],
+   "text": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST][IMG]One.\n\nWhat is it?[/INST]",
+   "ids": [
+    1,
+    36,
+    3745,
+    69242,
+    1322,
+    7435,
+    1719,
+    1449,
+    1557,
+    1418,
+    34037,
+    23665,
+    37,
+    3,
+    10,
+    9943,
+    1369,
+    14603,
+    1460,
+    1732,
+    1063,
+    4
+   ]
+  },
+  {
+   "name": "a text and an image in an earlier turn",
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "What is it?"
+      },
+      {
+       "type": "image_url",
+       "image_url": {
+        "url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABwAAAAcCAIAAAD9b0jDAAAAJElEQVR42mNQmOBAdcQwauiooaOGjho6auiooaOGjho6MgwFAAmD3x8Cc7GdAAAAAElFTkSuQmCC"
+       }
+      }
+     ]
+    },
+    {
+     "role": "assistant",
+     "content": "A square."
+    },
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "One."
+      }
+     ]
+    }
+   ],
+   "text": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST][IMG]What is it?[/INST]A square.</s>[INST]One.[/INST]",
+   "ids": [
+    1,
+    36,
+    3745,
+    69242,
+    1322,
+    7435,
+    1719,
+    1449,
+    1557,
+    1418,
+    34037,
+    23665,
+    37,
+    3,
+    10,
+    14603,
+    1460,
+    1732,
+    1063,
+    4,
+    1065,
+    18351,
+    1046,
+    2,
+    3,
+    9943,
+    1046,
+    4
+   ]
+  },
+  {
+   "name": "a text, then an image in a tool result",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Look."
+    },
+    {
+     "role": "assistant",
+     "content": "",
+     "tool_calls": [
+      {
+       "id": "Zk29sLq0b",
+       "type": "function",
+       "function": {
+        "name": "look",
+        "arguments": "{}"
+       }
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "tool_call_id": "Zk29sLq0b",
+     "content": [
+      {
+       "type": "text",
+       "text": "One."
+      },
+      {
+       "type": "image_url",
+       "image_url": {
+        "url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABwAAAAcCAIAAAD9b0jDAAAAJElEQVR42mNQmOBAdcQwauiooaOGjho6auiooaOGjho6MgwFAAmD3x8Cc7GdAAAAAElFTkSuQmCC"
+       }
+      }
+     ]
+    }
+   ],
+   "text": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Look.[/INST][TOOL_CALLS]look[ARGS]{}</s>[TOOL_RESULTS]One.[IMG][/TOOL_RESULTS]",
+   "ids": [
+    1,
+    36,
+    3745,
+    69242,
+    1322,
+    7435,
+    1719,
+    1449,
+    1557,
+    1418,
+    34037,
+    23665,
+    37,
+    3,
+    38078,
+    1046,
+    4,
+    9,
+    24022,
+    32,
+    25742,
+    2,
+    7,
+    9943,
+    1046,
+    10,
+    8
+   ]
+  },
+  {
+   "name": "a text in a tool result",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Look."
+    },
+    {
+     "role": "assistant",
+     "content": "",
+     "tool_calls": [
+      {
+       "id": "Zk29sLq0b",
+       "type": "function",
+       "function": {
+        "name": "look",
+        "arguments": "{}"
+       }
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "tool_call_id": "Zk29sLq0b",
+     "content": [
+      {
+       "type": "text",
+       "text": "One."
+      }
+     ]
+    }
+   ],
+   "text": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Look.[/INST][TOOL_CALLS]look[ARGS]{}</s>[TOOL_RESULTS]One.[/TOOL_RESULTS]",
+   "ids": [
+    1,
+    36,
+    3745,
+    69242,
+    1322,
+    7435,
+    1719,
+    1449,
+    1557,
+    1418,
+    34037,
+    23665,
+    37,
+    3,
+    38078,
+    1046,
+    4,
+    9,
+    24022,
+    32,
+    25742,
+    2,
+    7,
+    9943,
+    1046,
+    8
    ]
   }
  ],

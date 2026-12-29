@@ -51,6 +51,7 @@ import hashlib
 import importlib
 import importlib.util
 import io
+import itertools
 import json
 import math
 import os
@@ -581,12 +582,14 @@ CONTROL_TEXT_TEMPLATE = (
 
 
 def gen_control_text_nemochonk(output_dir, checkpoint, header_gguf):
-    """mistral_common's ids for conversations whose request text holds control-token text, and its reading of replies, with the part of the vocabulary they reach.
-    The template is the file's own, which must write each conversation as mistral_common encodes it, and each reply is a list of ids whose tags are tokens or text spelled like them."""
+    """mistral_common's ids for conversations whose request text holds control-token text or whose parts hold images, and its reading of replies, with the part of the vocabulary they reach.
+    The template is tools/nemochonk_chat_template.jinja, which must write each conversation as mistral_common encodes it, and each reply is a list of ids whose tags are tokens or text spelled like them."""
     import base64
     import mistral_common
+    import numpy as np
     from mistral_common.experimental import think, tools
     from mistral_common.protocol.instruct.request import ChatCompletionRequest
+    from mistral_common.tokens.tokenizers import image as mistral_image
     from mistral_common.tokens.tokenizers.base import SpecialTokenPolicy
     from mistral_common.tokens.tokenizers.mistral import MistralTokenizer
     from transformers.utils.chat_template_utils import render_jinja_template
@@ -599,7 +602,10 @@ def gen_control_text_nemochonk(output_dir, checkpoint, header_gguf):
         raise SystemExit("control-text-nemochonk: %s is not the pinned tekken.json" % path)
     spec = json.loads(raw)
     header = spec_decode.GGUF(header_gguf)
-    template = header.value("tokenizer.chat_template")
+    with open(os.path.join(ROOT, "tools", "nemochonk_chat_template.jinja"), encoding="utf-8") as f:
+        template = f.read()
+    # The ids depend on an image's size alone, so its pixels are left out and no resizer is needed.
+    mistral_image.transform_image = lambda image, size: np.zeros((3, size[1], size[0]), np.float32)
     mistral = MistralTokenizer.from_file(path)
     tek = mistral.instruct_tokenizer.tokenizer
     n_special = spec["config"]["default_num_special_tokens"]
@@ -620,13 +626,52 @@ def gen_control_text_nemochonk(output_dir, checkpoint, header_gguf):
                                                        {"role": "tool", "tool_call_id": call["id"], "content": "[/TOOL_RESULTS]" + spelled}]),
         ("every named control text", [{"role": "user", "content": " x".join(t for t in specials if not t.startswith("<SPECIAL_")) + " y"}]),
     ]
+    # One token's image, 28 pixels a side, and the orders of texts and images in a user turn and in a tool result.
+    pixel = {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABwAAAAcCAIAAAD9b0jDAAAAJElEQVR42mNQmOBAdcQwauiooaOGjho6auiooaOGjho6MgwFAAmD3x8Cc7GdAAAAAElFTkSuQmCC"}}
+    one, two, empty = ({"type": "text", "text": t} for t in ("One.", "What is it?", ""))
+    look = {"id": "Zk29sLq0b", "type": "function", "function": {"name": "look", "arguments": "{}"}}
+
+    def user(*parts):
+        return {"role": "user", "content": list(parts)}
+
+    def result(*parts):
+        return [{"role": "user", "content": "Look."}, {"role": "assistant", "content": "", "tool_calls": [look]}, {"role": "tool", "tool_call_id": look["id"], "content": list(parts)}]
+
+    conversations += [
+        ("a text, then an image", [user(two, pixel)]),
+        ("an image, then a text", [user(pixel, two)]),
+        ("two texts, then an image", [user(one, two, pixel)]),
+        ("an image between texts", [user(one, pixel, two)]),
+        ("a text, then two images", [user(one, pixel, pixel)]),
+        ("a text, an image and an empty text", [user(two, pixel, empty)]),
+        ("a text and an image in two user messages", [{"role": "user", "content": "One."}, user(two, pixel)]),
+        ("a text and an image in an earlier turn", [user(two, pixel), {"role": "assistant", "content": "A square."}, user(one)]),
+        ("a text, then an image in a tool result", result(one, pixel)),
+        ("a text in a tool result", result(one)),
+    ]
+    img, row_break, row_end = (mistral.instruct_tokenizer.tokenizer.get_special_token(t) for t in ("[IMG]", "[IMG_BREAK]", "[IMG_END]"))
     cases, texts = [], []
-    for name, messages in conversations:
+
+    def prompt(name, messages):
+        """mistral_common's text and ids of a conversation, the text held to the template's."""
         ids = mistral.encode_chat_completion(ChatCompletionRequest(messages=messages)).tokens
+        # An image is one [IMG] in a prompt until llmx puts its rows there; here it is one [IMG] and its [IMG_END].
+        assert row_break not in ids and all(ids[i + 1] == row_end for i, t in enumerate(ids) if t == img), name
+        ids = [i for i in ids if i != row_end]
         text = render_jinja_template(conversations=[messages], chat_template=template, add_generation_prompt=True, bos_token="<s>", eos_token="</s>")[0][0]
         assert text == tek.decode(ids, special_token_policy=SpecialTokenPolicy.KEEP), "%s: the template renders %r" % (name, text)
+        return text, ids
+
+    for name, messages in conversations:
+        text, ids = prompt(name, messages)
         cases.append({"name": name, "messages": messages, "text": text, "ids": ids})
         texts.append(text)
+    # Every order of one to four parts in a user message, and of one or two in each of two messages, is compared and not stored.
+    orders = {n: list(itertools.product((one, two, empty, pixel), repeat=n)) for n in range(1, 5)}
+    turns = [[user(*parts)] for n in orders for parts in orders[n]] + [[user(*a), user(*b)] for a in orders[1] + orders[2] for b in orders[1] + orders[2]]
+    for messages in turns:
+        prompt(" | ".join(", ".join(p.get("text", "image") for p in m["content"]) for m in messages), messages)
+    print("%d orders of texts and images: the template's text is mistral_common's" % len(turns))
 
     def token(text):
         return tek.get_special_token(text)

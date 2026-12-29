@@ -794,8 +794,9 @@ Every added token has type 3 (1278 of them) or 4 (5) there and every other token
 
 #### The nemochonk control-text reference
 
-`control-text-nemochonk` writes `tests/data/nemochonk_control_text.json` from Mistral 5 Nano's `tekken.json` in `--checkpoint` and the chat template and merges in the header of the GGUF file `--weights-gguf` names, with mistral_common 1.13.1, transformers 5.17.0 and Jinja2 3.1.6.
-It holds mistral_common's ids of conversations whose text spells control tokens, checked to be the template's text, and replies as its own parsers (`experimental/think.py`, `experimental/tools.py`) split them by token.
+`control-text-nemochonk` writes `tests/data/nemochonk_control_text.json` from Mistral 5 Nano's `tekken.json` in `--checkpoint`, the chat template `tools/nemochonk_chat_template.jinja` and the merges in the header of the GGUF file `--weights-gguf` names, with mistral_common 1.13.1, transformers 5.17.0 and Jinja2 3.1.6.
+It holds mistral_common's ids of conversations whose text spells control tokens or whose parts hold images, each image as its one `[IMG]`, checked to be the template's text, and replies as its own parsers (`experimental/think.py`, `experimental/tools.py`) split them by token.
+The generator also holds the template to mistral_common on 740 orders it does not store: one to four of two texts, an empty text and an image in a user message, and one or two of them in each of two messages in a row.
 
 #### The deepseek41 control-text reference
 

@@ -266,6 +266,12 @@ std::vector<chat::Message> client_messages(const chat::ChatFormat& format, const
         if (reasoning) messages.push_back({ field(message, "role").str, text, reasoning->str });
         else if (field(message, "role").str == "assistant") messages.push_back(format.assistant(text));
         else messages.push_back({ field(message, "role").str, text, std::nullopt });
+        if (content && content->isArray())
+            for (const auto& part : content->arr) {
+                const bool image = field(part, "type").str != "text";
+                messages.back().parts.push_back({ image, image ? std::string() : field(part, "text").str });
+                messages.back().content += messages.back().parts.back().text;
+            }
         if (const auto* calls = message.get("tool_calls"))
             for (const auto& c : calls->arr) {
                 const auto& function = field(c, "function");

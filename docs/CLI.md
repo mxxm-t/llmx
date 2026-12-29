@@ -1134,6 +1134,9 @@ A larger chunk never costs KV tokens, checkpoints, marks, a drafter or a lookup 
 With `--expert-cache` the chunk follows the rule above, 2048, 1024 or 512 rows, so the cache keeps the slots it has without the wider pass.
 `serve` keeps 512 unless `--ubatch` is given.
 
+Where the KV budget leaves the chunk the devices prefer (2048 rows on the MI50) no room, the load says so in one line, with the rows a pass takes and the largest `--kv-tokens` at which the preferred chunk fits, by the memory the devices had free at that load.
+A budget named above that keeps every token it asked for, or as many as the devices hold, and reads long prompts slower; `chat` without `--kv-tokens` asks for the model's whole context, so it can meet this with no flag given.
+
 For a CLI prompt, scratch grows to the smaller of `--ubatch` and that prompt.
 The server reserves its pass capacity at startup, including decode rows.
 

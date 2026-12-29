@@ -10,6 +10,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 ### Added
 
+- A load whose KV budget narrows its prompt passes says so and names the `--kv-tokens` that keeps them wide ([CLI](docs/CLI.md)).
 - The `matrix-paths` record names every kernel a GPU launched for the model's work, with the reason where no faster kernel's row chose it ([CLI](docs/CLI.md)).
 - If a GPU has not answered for 2 minutes, the log and dashboard name it and `/v1/health` answers 503 ([server](docs/SERVER.md#a-device-that-does-not-answer)).
 - On ROCm under Linux a tensor group is refused on cards in use, and any start on a running group's cards ([CLI](docs/CLI.md#devices-another-process-uses)).

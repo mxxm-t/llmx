@@ -379,6 +379,13 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   At 16384 tokens a question can still go both ways, which this change makes rarer and does not end; that, and a rule that takes the faster way for each case, is issue 4143.
 - **Gotchas:** the laps leave out what a replies' pass waits at each stage for the held pass's waves, so measured laps are about twice the priced ones.
 
+### A KV budget that narrows the prompt passes is said (2026-12-29, branch fix/say-narrow-pass, issue 3674)
+
+- **Goal:** a named `--kv-tokens`, or the whole context `chat` asks for, that leaves the devices' preferred prompt chunk no room tells the user the rows a pass takes and the budget that keeps the chunk.
+- **Cause (read):** `fitted_kv` narrows the chunk before it cuts the budget and said nothing of it.
+- **Done:** `narrow_pass_says`, one line a load, printed by `build_fitted`; no plan changes. Test `placement` (`preferred_chunk_fitted`, `cached_chunk_fitted`). `chat` without a flag on Qwen4-35B-A3B Q8_0 over two MI50s prints the line once, with `--kv-tokens 757888` as the way back to 2048 rows, and prints none with `--kv-tokens 61440`. The search for that figure adds 6 to 11 ms to a plan of 8 to 21 ms on DeepSeek-V4.1-Flash's shards' headers over four stand-in cards with its experts on the host, within the spread of the runs, so it stays in the fit.
+- **Left:** the build with CTest and the suite, and byte identity against main on the CPU and a device. PR 4078's line for a server's wide pass can take the same function.
+
 ### What a kernel's place costs, and the synthetic model's wide heads (2026-12-28, branch pageshift11/keepers, issue 2439)
 
 - **Goal:** keep what the block of a reply step's kernels (PR 3172, not landed) found: the kernel its lists missed, the figures, and the tests that do not need the block.

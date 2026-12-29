@@ -3154,7 +3154,10 @@ void cached_chunk_fitted() {
             require(infer::kv_tokens(chosen.architecture, chosen.options) == 256, (at + ": the chosen chunk cost KV tokens").c_str());
         }
     require(chunk(place(size_t(1) << 30, false, 0, true)) == 2048, "a server's expert cache with room did not take its wide chunk");
-    require(chunk(place(at512 + (at1024 - at512) / 2, false, 0, true)) == 512, "a server's expert cache without room for a wider chunk did not take the default");
+    const infer::PlannedModel pooled = place(at512 + (at1024 - at512) / 2, false, 0, true);
+    require(chunk(pooled) == 512, "a server's expert cache without room for a wider chunk did not take the default");
+    require(pooled.pass_note.find("takes 512 rows, not the 2048 the devices prefer, which do not fit beside the automatic KV budget; a smaller --kv-tokens may") != std::string::npos,
+            ("an automatic budget that narrows the passes was not told: " + pooled.pass_note).c_str());
     ++checked;
 }
 

@@ -186,13 +186,30 @@ inline std::string commit_says(const CommitFit& commit, size_t before, const cha
     return {};
 }
 
+// The prompt rows the backends prefer a pass to take, and the most KV tokens at which such a pass holds the whole request, which fitted_kv sets where the budget narrows it: 0 where the request needs more.
+struct PreferredPass {
+    size_t rows = 0;
+    std::optional<size_t> tokens;
+};
+
+// What a load is told whose KV budget leaves its prompt passes `rows` rows, fewer than the backends prefer, and which budget leaves them those; empty otherwise.
+inline std::string narrow_pass_says(size_t rows, const PreferredPass& preferred, std::optional<size_t> budget) {
+    if (rows >= preferred.rows) return {};
+    const std::string wide = std::to_string(preferred.rows);
+    return "placement: a prompt pass takes " + std::to_string(rows) + " rows, not the " + wide + " the devices prefer, which do not fit beside " +
+           (budget ? "a KV budget of " + std::to_string(*budget) + " tokens" : "the automatic KV budget") +
+           (!preferred.tokens ? "; a smaller --kv-tokens may leave them room" :
+            *preferred.tokens ? "; --kv-tokens " + std::to_string(*preferred.tokens) + " or fewer leaves them room" : "; no smaller budget holds the request beside them");
+}
+
 // The options with the KV budget fitted, as every placement fits it: the most whole blocks of the largest size, at most the options' budget, at which the fit of model/layer_split.hpp places the model, refused when not one block fits.
 // Drafting never lowers a given budget the devices hold whole: the drafter, the marks (fit_marks) and the checkpoint slots (fit_checkpoints, `given_up`, `read`) go beside it, and a cut budget is cut with them (docs/SPECULATIVE.md, section 3).
 inline ModelOptions fitted_kv(const ModelWeights& weights, const ModelPlan& plan, const std::vector<backend::BackendPtr>& backends,
                               const PlacementRequest& request, ModelOptions options, size_t* given_up = nullptr,
                               std::vector<DeviceBudget>* read = nullptr, std::string* kept_context = nullptr,
                               size_t host_bytes = 0, const ModelWeights* resident = nullptr, std::optional<size_t> host_room = core::host_memory_available(), int* chunk = nullptr,
-                              bool* deferred = nullptr, const std::vector<int>& narrower = {}, std::vector<DeviceBudget>* quiet = nullptr, CommitFit* commit = nullptr) {
+                              bool* deferred = nullptr, const std::vector<int>& narrower = {}, std::vector<DeviceBudget>* quiet = nullptr, CommitFit* commit = nullptr,
+                              PreferredPass* pass = nullptr) {
     size_t block = 1;
     for (const auto& b : backends) {
         if (!b) throw std::runtime_error("inference: missing backend");
@@ -212,7 +229,8 @@ inline ModelOptions fitted_kv(const ModelWeights& weights, const ModelPlan& plan
     size_t rows = fitted_rows(request);
     // A preferred chunk (`chunk`) gives way to each of `narrower` in falling order, then to the default, where the whole request does not fit at it.
     const size_t chunk_rows = rows, default_rows = chunk && *chunk > kDefaultUbatch ? rows - size_t(*chunk) + kDefaultUbatch : rows;
-    const auto rows_at = [&](int narrow) { return chunk_rows - size_t(*chunk) + size_t(narrow); };
+    const size_t other_rows = chunk ? rows - size_t(*chunk) : rows;
+    const auto rows_at = [&](int narrow) { return other_rows + size_t(narrow); };
     const std::vector<int> none;
     const std::vector<int>& steps = default_rows < chunk_rows ? narrower : none;
     const std::optional<size_t> logits = request.logit_rows ? std::optional<size_t>(request.logit_rows) : std::nullopt;
@@ -258,17 +276,18 @@ inline ModelOptions fitted_kv(const ModelWeights& weights, const ModelPlan& plan
         return holds(weights) || (resident && holds(*resident));
     };
     size_t want = kv_tokens(plan, options);
-    // The options' budget where it fits, else the most whole blocks that fit, by bisection, since each more block only adds to what the devices hold; 0 when none does.
-    const auto most = [&] {
-        if (fits(want)) return want;
+    // The most whole blocks of the options' budget that `holds` takes, by bisection, since each more block only adds to what the devices hold; 0 when none does.
+    const auto most_blocks = [&](const auto& holds) {
         size_t lo = 0, hi = want / block;
         while (lo < hi) {
             const size_t mid = lo + (hi - lo + 1) / 2;
-            if (fits(mid * block)) lo = mid;
+            if (holds(mid * block)) lo = mid;
             else hi = mid - 1;
         }
         return lo * block;
     };
+    // The options' budget where it fits, else the most whole blocks that fit.
+    const auto most = [&] { return fits(want) ? want : most_blocks(fits); };
     // The budget without checkpoint slots first, on a reading taken once the devices' free memory has settled, since a card still taking back an ended process's memory would leave room for none.
     const bool keeps_state = std::any_of(plan.layers.begin(), plan.layers.end(), [](const LayerPlan& l) { return keeps_slot(l); });
     const bool choose = request.fit_checkpoints && kept && keeps_state;
@@ -293,7 +312,7 @@ inline ModelOptions fitted_kv(const ModelWeights& weights, const ModelPlan& plan
     };
     // Whether the devices hold the whole request: the options' budget beside every checkpoint and mark asked for and the embedded drafter.
     // Only then is there nothing a later reading could add, so a reading short of it waits for the free memory to settle, as a card giving back an ended process's memory may hold the budget alone and not what goes beside it.
-    const auto whole_at = [&](size_t at, bool floor = false) {
+    const auto whole_at = [&](size_t at, bool floor = false, std::optional<size_t> budget = std::nullopt) {
         // An automatic budget over devices asks for more than they hold, so its reading always waits for their free memory to stay level; `floor` asks for its least pool.
         if (fills && !floor) return false;
         const ModelPlan* was = fitting;
@@ -302,7 +321,7 @@ inline ModelOptions fitted_kv(const ModelWeights& weights, const ModelPlan& plan
         if (!fills) kept = most_kept;
         options.mark_slots = fills && marks ? 1 : most_marks;
         rows = at;
-        const bool ok = fits(fills ? least_pool() : want);
+        const bool ok = fits(budget ? *budget : fills ? least_pool() : want);
         fitting = was;
         kept = was_kept;
         options.mark_slots = was_marks;
@@ -325,6 +344,12 @@ inline ModelOptions fitted_kv(const ModelWeights& weights, const ModelPlan& plan
         const auto fitting_step = std::find_if(steps.begin(), steps.end(), [&](int narrow) { return whole_at(rows_at(narrow), floor); });
         rows = fitting_step != steps.end() ? rows_at(*fitting_step) : default_rows;
         *chunk = fitting_step != steps.end() ? *fitting_step : 0;
+        // The first fit's figure stands, since it is the one without repacks, whose rows the next load at that budget takes.
+        // The search leaves only `why` and the commit's `taken` and `devices` behind, which the fits of `most` set anew.
+        if (pass && !pass->tokens && rows < rows_at(int(pass->rows))) {
+            const size_t tokens = most_blocks([&](size_t budget) { return whole_at(rows_at(int(pass->rows)), false, budget); });
+            pass->tokens = tokens < history_need(request, plan.context_length, block) ? 0 : tokens;
+        }
     }
     // The automatic budget: searched up to what the settled free memory holds at a token's KV bytes, with the drafter and its first mark in the fit (docs/CACHE-PLAN.md, section 7), so it never leaves the drafter no room.
     if (fills) {
@@ -679,6 +704,7 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
     // `narrower` holds its halves down to the smallest chunk they prefer, in falling order, and fitted_kv keeps the first at which the whole request fits (docs/src/model-place.md, the prompt chunk).
     int preferred = 0;
     std::vector<int> narrower;
+    PreferredPass pass;
     if (request.ubatch <= 0 && !request.slots) {
         size_t rows = SIZE_MAX, alone = SIZE_MAX, most = SIZE_MAX;
         const size_t stages = std::max<size_t>(1, backends.size() / std::max<size_t>(1, request.width));
@@ -687,7 +713,7 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
             alone = std::min(alone, b ? b->prompt_rows(1, stages) : 0);
             most = std::min(most, b ? b->prompt_rows_most(request.width, stages) : 0);
         }
-        if (rows > kDefaultUbatch && rows <= size_t(std::numeric_limits<int32_t>::max())) preferred = int(rows);
+        if (rows > kDefaultUbatch && rows <= size_t(std::numeric_limits<int32_t>::max())) preferred = int(rows), pass.rows = rows;
         // Not beside an expert cache, whose slots take what the split leaves a device (cached_slots): a wider pass would take their room.
         if (preferred && !request.expert_cache && most > rows && most <= size_t(std::numeric_limits<int32_t>::max())) {
             for (size_t half = most / 2; half > rows; half /= 2) narrower.push_back(int(half));
@@ -699,6 +725,7 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
     // An expert cache prefers a wide chunk whatever its devices prefer, a server's included, and tries half of it before the default, so a chunk nobody named never refuses a model.
     if (request.ubatch <= 0 && request.expert_cache) {
         if (!preferred) preferred = kCachedUbatch;
+        pass.rows = size_t(preferred);
         if (narrower.empty() && preferred / 2 > kDefaultUbatch) narrower.push_back(preferred / 2);
     }
     const bool prefers = preferred != 0;
@@ -825,7 +852,7 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
     const auto fit_kv = [&](const PlacementRequest& r, const ModelOptions& o) {
         commit = CommitFit{commit_room.now, commit_room.grow};
         return fitted_kv(bounded ? *bounded : weights, plan, backends, r, o, &placed.checkpoint_kv_tokens, &budgets, &placed.kv_kept_context, host_experts,
-                         resident ? &*resident : nullptr, host_room, preferred ? &preferred : nullptr, deferred ? &deferred : nullptr, narrower, quiet, &commit);
+                         resident ? &*resident : nullptr, host_room, preferred ? &preferred : nullptr, deferred ? &deferred : nullptr, narrower, quiet, &commit, request.kv_auto ? nullptr : &pass);
     };
     // An automatic budget would fill the memory a table on the devices takes, so the tables are chosen first beside a budget of the floor, and the budget then fills what they leave (below).
     bool tables_first = false;
@@ -897,6 +924,7 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
     options = *fitted;
     if (prefers) request.ubatch = preferred;
     placed.ubatch = request.ubatch;
+    const bool narrowed = prefers && size_t(pass_ubatch(placed.ubatch)) < pass.rows;
     placed.kv_cut = kv_tokens(plan, options) < asked;
     // A device expert cache's rings take host memory beside every split; its slots take what the split leaves each device (cached_slots).
     const size_t rings = adds_host_for_experts(backends, request) ? expert_rings(weights, plan, request, backends.size()) : 0;
@@ -1479,6 +1507,7 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
     placed.options = options;
     placed.commit_note = std::move(commit.note);
     placed.commit_devices = commit.devices;
+    if (narrowed) placed.pass_note = narrow_pass_says(size_t(pass_ubatch(placed.ubatch)), pass, request.kv_auto ? std::nullopt : std::optional<size_t>(asked));
     for (const DtypePlan::Device& d : dtype.devices) placed.placement.names.push_back(d.name);
     placed.dtype = std::move(dtype);
     return placed;
@@ -1641,6 +1670,7 @@ inline PlacedModel build_fitted(const ModelWeights& weights, PlannedModel planne
             }
             if (whole || (!slots_above(short_by) && !kv_helps())) {
                 if (!request.slots) placed.model->reserve_prompt(fitted_rows(request));
+                if (!planned.pass_note.empty()) core::note("%s", planned.pass_note.c_str());
                 return placed;
             }
         } catch (const std::bad_alloc& e) {

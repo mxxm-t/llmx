@@ -589,6 +589,7 @@ struct PlannedModel {
     bool kv_cut = false;   // the fit cut the options' KV budget to the devices' memory, so a build that runs a device short is built again with fewer tokens (build_fitted)
     size_t expert_cache = 0;   // the request's, or what slots_by_default gave the slots, which the loader and the build read in place of the request's
     bool expert_leftover = false;   // those slots are slots_by_default's, which a build that runs a device short cuts (cut_slots) before it fails or cuts the KV budget
+    std::string pass_note;   // what the load says where the KV budget leaves its prompt passes fewer rows than the backends prefer (narrow_pass_says)
     int ubatch = 0;        // the prompt rows a pass takes, the request's or the backends' preferred chunk where it fits (plan_placement); 0 for kDefaultUbatch
 };
 

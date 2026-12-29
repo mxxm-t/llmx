@@ -2689,7 +2689,7 @@ void draft_round_beside_prompt(const gguf::GGUFModel& weights, uint32_t vocab) {
         ref.push_back(drain(*lone));
     }
     size_t fired = 0, after = 0;
-    for (size_t nth = 1, tries = 0; fired + 1 == nth;) {
+    for (size_t nth = 1; fired + 1 == nth; ++nth) {
         require(nth <= 4000, "a draft round beside a prompt without memory: 4000 allocations met and no end");
         const std::string what = "allocation " + std::to_string(nth) + " of a draft round beside a prompt failing: ";
         const auto device = std::make_shared<DraftRounds>();
@@ -2705,12 +2705,14 @@ void draft_round_beside_prompt(const gguf::GGUFModel& weights, uint32_t vocab) {
             met = allocation_failed;
             ended = true;
         };
-        // The prompt comes while the first request's reply drafts.
+        // A chunk rides a verify once the replies' pass has a price, which its third measured pass gives (server::PriceTable), and a reply whose drafts miss stops drafting after twelve.
+        // So the prompt comes with the third verify, once the record's thread has measured that pass and the two before it behind the first request's prompt, and rides the fourth.
         std::shared_ptr<server::Request> beside;
         std::atomic<bool> sent{false}, over{false};
         size_t retired = 0;
         sched.on_retire = [&](const server::Scheduler::Retired&) {
-            if (++retired != 3) return;
+            if (++retired != 4) return;
+            within_a_minute([&] { return sched.stats().service.stages.at(0).passes >= 4; }, what + "the first four passes were never measured");
             beside = sched.submit(reqs[1].prompt, plain_params_of(reqs[1]));
             sent = true;
         };
@@ -2731,11 +2733,7 @@ void draft_round_beside_prompt(const gguf::GGUFModel& weights, uint32_t vocab) {
         require(next->finish() == "length" || next->finish() == "stop", what + "the request after it ended with " + next->finish() + " " + next->error());
         sched.stop();
         runner.join();
-        // A run in which the prompt's rows met no verify says nothing and is taken again.
-        if (!device->beside) {
-            require(++tries < 20, what + "no draft round ran beside the prompt in " + std::to_string(tries) + " tries");
-            continue;
-        }
+        require(device->beside, what + "no draft round ran beside the prompt");
         require(ended, what + "the round never ended");
         require(ids_of(ref[2]) == ids_of(got), what + "the request after it has other ids than alone");
         const std::vector<std::shared_ptr<server::Request>> hit{drafting, beside};
@@ -2745,8 +2743,6 @@ void draft_round_beside_prompt(const gguf::GGUFModel& weights, uint32_t vocab) {
         }
         fired += met;
         after += met && !sched.stats().draft_failures;
-        ++nth;
-        tries = 0;
         ++checks;
     }
     require(after > 0, "a draft round beside a prompt: none of " + std::to_string(fired) + " allocations failed once the verify was recorded");

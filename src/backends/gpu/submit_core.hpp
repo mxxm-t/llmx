@@ -1138,7 +1138,7 @@ inline void GpuBackend<Api>::launch_copy(const Held& op, typename Api::Stream st
         const size_t apart = up ? to - from : from - to, piece = apart < op.bytes ? apart : op.bytes;
         for (size_t done = 0; piece && done < op.bytes; done += piece) {
             const size_t n = std::min(piece, op.bytes - done), at = up ? op.bytes - done - n : done;
-            ++launched_[kCopy];
+            count_launch(kCopy);
             const Args args(to + at, from + at, (unsigned long long)n);
             launch_check(Api::launch(kernels_[kCopy], copy_blocks(n), 1, 1, kThreads, 0, stream, (void*)args.bytes, args.size), op.name);
         }
@@ -1146,7 +1146,7 @@ inline void GpuBackend<Api>::launch_copy(const Held& op, typename Api::Stream st
     }
     const unsigned groups = op.gx && (Api::early_copies || op.bytes > Api::kKernelCopy) ? copy_groups_[to_host] : 0;
     if (groups && (Api::early_copies || (!beside_open_ && behind_work()))) {
-        ++launched_[kCopyHost];
+        count_launch(kCopyHost);
         // To the host a block takes its share in pieces, from it the blocks take turns a word a lane.
         const size_t turn = size_t(groups) * gpu_shape::kCopyWaveThreads * 16;
         const unsigned steps = to_host ? unsigned(std::min<size_t>((op.bytes + turn - 1) / turn, gpu_shape::kCopyHostSteps)) : 1;

@@ -867,13 +867,28 @@ The correctness tools use the first two to select their precision bound; the sta
 Numerical stdout is unchanged.
 
 A device's kernel plan record holds `live`, the faster kernels the device has for the model, each as `op:rule` (`prompt_tile:4`); `took`, the calls each of them took; `launches`, each one's launches with its kernel's name; and `fallbacks`, the calls one of them would have taken and could not, counted by reason.
-Beside them `pulls` counts the device's expert cache pulls by the path it read them on, `in_frame`, `no_frame`, `late`, `unpinned`, `no_place` and `landed` (docs/src/backends-expert_ring.md), and `lands` its `Backend::land` calls by outcome (docs/src/backends-backend.md, Copies beside the work); both are empty on a device with no expert cache.
-Among them, `run_build` counts the graph runs launched one kernel at a time because another exec was being destroyed.
+
+`unplanned` holds every other launch of a GPU by its kernel's name, behind the reason no faster kernel's row decided it:
+
+- `no_row`: no row launches that kernel.
+- `row_off`: the rows that launch it are not live on the device or in this run.
+- `row_passed`: a live row launches it, but this call was not the row's.
+
+So a kernel named in neither `launches` nor `unplanned` did not run, except four that do none of the model's arithmetic and are not counted:
+
+- `llmx_copy_beside`, by which the copy ring of a ROCm or CUDA device without a copy engine copies.
+- `llmx_group_arm` and `llmx_group_add_check`, by which a tensor group on ROCm or CUDA prepares its buffers and checks how each card adds when it is opened.
+- Vulkan's queue hold (`hold.comp`).
+
+The CPU's other ops have no kernel names and leave `unplanned` empty.
+
+`pulls` counts the device's expert cache pulls by the path it read them on, `in_frame`, `no_frame`, `late`, `unpinned`, `no_place` and `landed` (docs/src/backends-expert_ring.md), and `lands` its `Backend::land` calls by outcome (docs/src/backends-backend.md, Copies beside the work); both are empty on a device with no expert cache.
+Among the fallbacks, `run_build` counts the graph runs launched one kernel at a time because another exec was being destroyed.
 A fallback runs the generic kernel with the same bits, so it costs speed and never changes the output; the counts cover the work since the model loaded, a draft model's on the same device included.
 Every device names its live rows by default and none under `--kernels generic`; the CPU's rows are its fast paths.
-`generate --verbose --dtype int8` of 32 tokens on Qwen3.5-0.8B Q4_K_M on one MI50 gives this line, its 34 live rows cut here to the first two:
+`generate --verbose --dtype int8` of 32 tokens on Qwen3.5-0.8B Q4_K_M on one MI50 gives this line, its 34 live rows cut here to the first two and its other launches left out:
 ```
-matrix-paths: {"dtype":"int8","devices":[["block-int8"]],"kernels":[{"live":["rows_place:0","rows_place:1",...],"took":{"rows_place:0":2728},"launches":{"rows_place:0 llmx_q4_k_place8_1":2728},"fallbacks":{},"pulls":{},"lands":{}}]}
+matrix-paths: {"dtype":"int8","devices":[["block-int8"]],"kernels":[{"live":["rows_place:0","rows_place:1",...],"took":{"rows_place:0":2728},"launches":{"rows_place:0 llmx_q4_k_place8_1":2728},"fallbacks":{},"pulls":{},"lands":{},"unplanned":{...}}]}
 ```
 
 ## Rope scaling

@@ -337,8 +337,23 @@ void record_rows(Paths& p, const uint64_t (&live)[(size_t)Op::kOps], size_t (&to
             if (took[op][i]) p.took[rule_name(op, i)] = took[op][i], took[op][i] = 0;
         }
 }
-// The launches no row decided into a backend's record; it records none yet.
+// Why no row decided a launch of kernel id k: no row launches it ("no_row"), those that do are not live ("row_off"), or a live one does and another call launched it ("row_passed").
+template <class RowAt>
+const char* unplanned_reason(size_t k, const uint64_t (&live)[(size_t)Op::kOps], const RowAt& row_at) {
+    const char* reason = "no_row";
+    for (size_t id = 0; id < (size_t)Op::kOps * kRuleRows; ++id) {
+        const Row* r = row_at(id);
+        if (!r || launches(*r, k) < 0) continue;
+        if (live[id / kRuleRows] >> (id % kRuleRows) & 1) return "row_passed";
+        reason = "row_off";
+    }
+    return reason;
+}
+// The launches no row decided into a backend's record by reason and kernel, the counts read back to 0.
 template <class Paths, size_t N, class RowAt, class Name>
-void record_unplanned(Paths&, const uint64_t (&)[(size_t)Op::kOps], size_t (&)[N], const RowAt&, const Name&) {}
+void record_unplanned(Paths& p, const uint64_t (&live)[(size_t)Op::kOps], size_t (&counts)[N], const RowAt& row_at, const Name& name) {
+    for (size_t k = 0; k < N; ++k)
+        if (counts[k]) p.unplanned[std::string(unplanned_reason(k, live, row_at)) + " " + name(k)] += counts[k], counts[k] = 0;
+}
 
 }  // namespace gpu_plan

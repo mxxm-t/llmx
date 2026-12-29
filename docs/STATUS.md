@@ -310,6 +310,14 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** nothing after the landing's hosted run.
 - **Gotchas:** the routed half copy runs only on a device with matrix cores, so no MI50 reaches it; `vulkan-dispatch-modules` holds the function it calls on every machine.
 
+### Launches no plan row decided are in the kernel record (2026-12-29, branch fix/unplanned-launches, issue 3820)
+
+- **Goal:** the `matrix-paths` record names every kernel a GPU launched, since a routed product without a plan row looked as if it never ran.
+- **Done:** `KernelPaths::unplanned` holds those launches by reason and kernel (`no_row`, `row_off`, `row_passed`) on ROCm, CUDA and Vulkan; `gpu-core` and the plan twins check that no launch is missing, and the plan twin passes on an MI50.
+  `llmx_copy_beside`, a tensor group's `llmx_group_arm` and `llmx_group_add_check`, and Vulkan's queue hold do none of the model's arithmetic and are not counted (docs/CLI.md).
+- **Left:** the CUDA and Vulkan plan twins on a card; PR 3896 holds the build's results.
+- **Gotchas:** a launch costs one more test and addition; the reason is worked out where the record is read, never at the launch. The CPU's other ops have no kernel names.
+
 ### MXFP4 rows of zeros on Vulkan (issue 3036, branch perf/mxfp4-zero-blocks, on PR 3034)
 
 - **Goal:** an f16 or int8 reply of an MXFP4 mixture runs its experts at the kernel's own speed.

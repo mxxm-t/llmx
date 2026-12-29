@@ -1368,6 +1368,7 @@ public:
                     p.launches[gpu_plan::rule_name(id / gpu_plan::kRuleRows, id % gpu_plan::kRuleRows) + " " + build_name(rule_row(id)->need_kernels[at] - 1)] = n;
                     n = 0;
                 }
+        gpu_plan::record_unplanned(p, live_, unplanned_, rule_row, build_name);
         for (size_t f = 0; f < std::size(step_fell_); ++f)
             if (step_fell_[f]) p.fallbacks[kStepFallNames[f]] = step_fell_[f], step_fell_[f] = 0;
         return p;
@@ -2736,6 +2737,7 @@ private:
     size_t row_launches_[(size_t)gpu_plan::Op::kOps * gpu_plan::kRuleRows][gpu_plan::kLaunchSlots] = {};   // each row's launches by the kernel's place among its own (gpu_plan::launches)
     size_t step_fell_[(size_t)StepFall::kKinds] = {};   // the steps moe_step:0 held and each kind sent to the base's ops since take_kernel_paths last read them
     size_t launched_[K_COUNT * kVariants] = {};   // launches of each build, id times kVariants plus the variant, since take_launches last read them
+    size_t unplanned_[K_COUNT * kVariants] = {};   // those no plan row decided, since take_kernel_paths last read them
     gpu_plan::RuleId rule_ = 0;   // the rule the current dispatches launch under (Ruled)
     std::unique_ptr<ExpertRing> expert_ring_;
     static constexpr int kRingWaitMs = 2000;   // the longest a pull's hold waits for the reader, below the kernel driver's job timeout

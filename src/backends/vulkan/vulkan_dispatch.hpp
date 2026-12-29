@@ -199,6 +199,7 @@ inline void VulkanBackend::dispatch(KernelId id, std::initializer_list<Binding> 
     const size_t build = size_t(id) * kVariants + size_t(variant);
     ++launched_[build];
     if (const int at = rule_ ? gpu_plan::launches(*rule_row(rule_ - 1), build) : -1; at >= 0 && at < gpu_plan::kLaunchSlots) ++row_launches_[rule_ - 1][at];
+    else ++unplanned_[build];
     check_push(id, k, push_bytes);
     for (const Binding& b : buffers)
         if (!b.words && !b.info.buffer) throw std::runtime_error("vulkan: dispatch over an empty allocation");

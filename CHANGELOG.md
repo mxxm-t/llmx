@@ -10,6 +10,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 ### Added
 
+- The `matrix-paths` record names every kernel a GPU launched for the model's work, with the reason where no faster kernel's row chose it ([CLI](docs/CLI.md)).
 - If a GPU has not answered for 2 minutes, the log and dashboard name it and `/v1/health` answers 503 ([server](docs/SERVER.md#a-device-that-does-not-answer)).
 - Mistral 5 Nano and Flash read images, with `--mmproj` and their vision encoder file ([Images](docs/IMAGES.md)).
 - `serve` reads Mistral 5's tool calls, and gives its reasoning apart from the reply ([server](docs/SERVER.md#tool-calls)).

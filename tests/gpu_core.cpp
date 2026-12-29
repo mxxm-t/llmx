@@ -2962,6 +2962,20 @@ int main(int argc, char** argv) {
         require(!gpu_plan::sound(edge) && gpu_plan::launches(row, 1) == -1, "a row cannot claim the optional launch counter");
         require(gpu_plan::sound(sixteen) && !gpu_plan::sound(seventeen), "a plan table holds up to 16 rows, each with a rule id of its own");
     }
+    // Why no row decided a launch: kernel 4 is in no row, 5 only in a row that is not live, 6 in that row and in a live one; a kernel a row needs beside its own is not launched by it.
+    {
+        gpu_plan::Row off{}, on{};
+        off.need_kernels[0] = 5 + 1, off.need_kernels[1] = 6 + 1, off.own = 2;
+        on.need_kernels[0] = 6 + 1, on.need_kernels[1] = 7 + 1, on.own = 1;
+        uint64_t live[(size_t)gpu_plan::Op::kOps] = {};
+        live[1] = 1;
+        const auto planted = [&](size_t id) -> const gpu_plan::Row* { return id == 0 ? &off : id == gpu_plan::kRuleRows ? &on : nullptr; };
+        KernelPaths p;
+        size_t counts[8] = {0, 0, 0, 0, 1, 2, 3, 4};
+        gpu_plan::record_unplanned(p, live, counts, planted, [](size_t k) { return "k" + std::to_string(k); });
+        require(p.unplanned == decltype(p.unplanned){{"no_row k4", 1}, {"row_off k5", 2}, {"row_passed k6", 3}, {"no_row k7", 4}}, "a launch no row decided is recorded behind the reason: no row launches it, its rows are off, or a live one was passed by");
+        require(std::all_of(std::begin(counts), std::end(counts), [](size_t n) { return !n; }), "reading the record starts its counts again");
+    }
     // A ring takes the engine the fewest are on, its owner's other ring's last, and one it shared, or took while the runtime called every engine busy, is free again once every ring on it let go.
     {
         CopyEngines held;

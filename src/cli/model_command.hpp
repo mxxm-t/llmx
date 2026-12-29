@@ -369,7 +369,7 @@ inline void matrix_record(infer::LoadedModel& loaded) {
     for (size_t i = 0; i < kernels.size(); ++i) {
         std::cerr << (i ? "," : "") << "{\"live\":[";
         for (size_t j = 0; j < kernels[i].live.size(); ++j) std::cerr << (j ? "," : "") << jmini::quote(kernels[i].live[j]);
-        std::cerr << "],\"took\":" << counts(kernels[i].took) << ",\"launches\":" << counts(kernels[i].launches) << ",\"fallbacks\":" << counts(kernels[i].fallbacks) << ",\"pulls\":" << counts(kernels[i].pulls) << ",\"lands\":" << counts(kernels[i].lands) << "}";
+        std::cerr << "],\"took\":" << counts(kernels[i].took) << ",\"launches\":" << counts(kernels[i].launches) << ",\"fallbacks\":" << counts(kernels[i].fallbacks) << ",\"pulls\":" << counts(kernels[i].pulls) << ",\"lands\":" << counts(kernels[i].lands) << ",\"unplanned\":" << counts(kernels[i].unplanned) << "}";
     }
     std::cerr << "]}\n";
 }

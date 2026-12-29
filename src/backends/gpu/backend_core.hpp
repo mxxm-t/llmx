@@ -1540,6 +1540,7 @@ public:
                 p.launches[gpu_plan::rule_name(id / gpu_plan::kRuleRows, id % gpu_plan::kRuleRows) + " " + kKernelRows[(at < gpu_plan::kLaunchSlots ? r.need_kernels[at] : r.built) - 1].name] = row_launches_[id][at];
                 row_launches_[id][at] = 0;
             }
+        gpu_plan::record_unplanned(p, live_, unplanned_, rule_row, [](size_t k) { return kKernelRows[k].name; });
         for (size_t f = 0; f < std::size(fell_); ++f)
             if (fell_[f]) p.fallbacks[kFallbackNames[f]] = fell_[f], fell_[f] = 0;
         for (size_t k = 0; k < std::size(lands_); ++k)
@@ -2565,9 +2566,15 @@ private:
         raise_failed();
         // Any kernel of the F32, 64-lane, tile and route modules may write a kept twin's input; the int16 modules' and the gfx906 set's are products, and the Q8_0 tile pack writes weights alone.
         if ((kKernelRows[k].home == Home::f32 || kKernelRows[k].home == Home::wave64 || kKernelRows[k].home == Home::tile || kKernelRows[k].home == Home::route) && k != kPackQ8Tile8) forget_twins();
-        issue(kernels_[k], gx, gy, gz, threads, args, kKernelRows[k].name, shared, alone || positional(k), rule_of(k, rule));
-        ++launched_[k];
+        const auto by = rule_of(k, rule);
+        issue(kernels_[k], gx, gy, gz, threads, args, kKernelRows[k].name, shared, alone || positional(k), by);
+        count_launch(k, by.first);
         grids_[k] = {std::max(grids_[k].blocks, gx), std::max(grids_[k].threads, threads)};
+    }
+    // Counts a launch of kernel k by name, and once more where no plan row decided it (rule_of's 0).
+    void count_launch(Kernel k, gpu_plan::RuleId rule = 0) {
+        ++launched_[k];
+        if (!rule) ++unplanned_[k];
     }
     // Kernels whose arguments or grid follow the decode position: a ring slot, the count of pooled groups or the first row an index pool writes, so no two tokens' runs share an exec (docs/src/backends-gpu.md, Runs).
     static constexpr bool positional(Kernel k) {
@@ -2577,8 +2584,9 @@ private:
     // A fused step's launch, which writes only the outputs moe_step forgets after it.
     void launch_step(const Ruled& rule, Kernel k, unsigned gx, unsigned gy, const Args& args, unsigned threads = kThreads, unsigned shared = 0) {
         raise_failed();
-        issue(kernels_[k], gx, gy, 1, threads, args, kKernelRows[k].name, shared, false, rule_of(k, rule));
-        ++launched_[k];
+        const auto by = rule_of(k, rule);
+        issue(kernels_[k], gx, gy, 1, threads, args, kKernelRows[k].name, shared, false, by);
+        count_launch(k, by.first);
     }
     // A launch or copy refused as it is enqueued throws at once; the stream is still the caller's.
     void launch_check(typename Api::Error e, const char* what);
@@ -2596,7 +2604,7 @@ private:
     void group_launch(GpuSumForm form, unsigned blocks, const Args& args, typename Api::Stream beside = nullptr) {
         forget_twins();
         const Kernel k = form == GpuSumForm::chain || form == GpuSumForm::wrap ? kGroupChain : form == GpuSumForm::shares || form == GpuSumForm::draws ? kGroupShares : form == GpuSumForm::copies ? kGroupCopies : kGroupSum;
-        ++launched_[k];
+        count_launch(k);
         if (!beside) return issue(kernels_[k], blocks, 1, 1, kThreads, args, kKernelRows[k].name);
         Args a = args;
         launch_check(Api::launch(kernels_[k], blocks, 1, 1, kThreads, 0, beside, a.bytes, a.size), kKernelRows[k].name);
@@ -2604,7 +2612,7 @@ private:
     // A one-shot's push alone, whose take the collective then hands the member as its pending join (pend_take).
     void group_push(unsigned blocks, const Args& args) {
         issue(kernels_[kGroupPush], blocks, 1, 1, kThreads, args, kKernelRows[kGroupPush].name);
-        ++launched_[kGroupPush];
+        count_launch(kGroupPush);
     }
     // The twin a striped norm into dst writes for the products that read it: the class their dtype gives, plus 4 where a prompt layout's tiled reader takes the half sums (twin_out).
     // 0 where it writes none: a reader takes the activations as they are and would read the stripes, a tiled reader needs half sums a flat map does not hold, or no runs give product_twin's map (collective_core.hpp, sum_norm).
@@ -2635,8 +2643,9 @@ private:
         args.put(t.s);
         args.put(t.map);
         const Kernel k = t.int8 ? kGroupSumNorm8 : kGroupSumNorm16;
-        ++launched_[k];
-        issue(kernels_[k], blocks, 1, 1, kThreads, args, kKernelRows[k].name, 0, false, rule_of(k, rule));
+        const auto by = rule_of(k, rule);
+        count_launch(k, by.first);
+        issue(kernels_[k], blocks, 1, 1, kThreads, args, kKernelRows[k].name, 0, false, by);
         if (!dst.buffer) return;
         keep(t, f32(dst), n);
         sole_twin(CSlice(dst), n);
@@ -2686,12 +2695,13 @@ private:
         op.gx += t.takers;
         const auto drop = [](size_t& count) { count -= count != 0; };
         if (op.rule) drop(ruled_[(op.rule - 1) / gpu_plan::kRuleRows][(op.rule - 1) % gpu_plan::kRuleRows]), drop(row_launches_[op.rule - 1][op.slot]);
+        if (!op.rule) drop(unplanned_[kHeld[push_->held]]);
         drop(launched_[kHeld[push_->held]]);
         const auto [rule, slot] = rule_of(k, took(r));
         op.f = kernels_[k], op.rule = rule, op.slot = slot;
         ++row_launches_[rule - 1][slot];
         op.name = kKernelRows[k].name;
-        ++launched_[k];
+        count_launch(k, rule);
         push_.reset();
         return true;
     }
@@ -2975,6 +2985,7 @@ private:
     uint64_t gated_ = 0;
     std::vector<typename Api::Event> timed_events_;   // their start and end events, two an op
     size_t launched_[kKernels] = {};   // launches of each kernel since gpu_take_launches last read them
+    size_t unplanned_[kKernels] = {};   // those no plan row decided, since take_kernel_paths last read them
     GpuGrid grids_[kKernels] = {};     // the widest grid and block of each kernel that launch() issued since rocm_take_grids last read them
     std::string route_only_;   // gpu_route_only's filter of the routed tile builds, empty for all of them
     bool planar_entries_alone_ = false;   // rocm_planar_entries_alone's: decode rows of planar fours never take the grouped readers

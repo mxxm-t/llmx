@@ -1657,6 +1657,19 @@ def planted():
         if bool(promise_findings(code)) != fails:
             bad.append(name)
     words = lambda n, at: "define linkonce_odr <%d x i32> @_ZNK10gpu_packedIDv%d_jEcvS0_Ev(ptr %%p) #1 {\n  %%v = load <%d x i32>, ptr %%p, align %d\n  ret <%d x i32> %%v\n}\n" % (n, n, n, at, n)
+    into = "define void @f(ptr %p) {\n  %w = getelementptr inbounds nuw %struct.StreamWords, ptr %p, i32 0, i32 0\n  %a = getelementptr inbounds [4 x i32], ptr %w, i64 0, i64 0\n"
+    one, nodes = "  store i32 %x, ptr %a, align 4, !tbaa !1\n", '}\n!1 = !{!2, !2, i64 0}\n!2 = !{!"omnipotent char", !3, i64 0}\n!4 = !{!5, !5, i64 0}\n!5 = !{!"int", !2, i64 0}\n'
+    stores = {"words stored": (one, False), "words stored wide": (one + "  store <4 x i32> %v, ptr %a, align 16, !tbaa !4\n", True), "words stored wide as char": (one + "  store <4 x i32> %v, ptr %a, align 16, !tbaa !1\n", False),
+              "words copied": (one + "  call void @llvm.memcpy.p0.p0.i64(ptr align 4 %a, ptr align 4 %q, i64 16, i1 false)\n", True), "words not stored": ("", True)}
+    for name, (body, fails) in stores.items():
+        if (tag_finding(into + body + nodes, "StreamWords") is not None) != fails:
+            bad.append(name)
+    reads = lambda body, name="4KRawIN2rq5MXFP4EE4load": "define void @_ZN%sEPKhjj(ptr %%b) {\n%s%s" % (name, body, nodes)
+    whole, half = "  %x = load i32, ptr %q, align 4, !tbaa !4\n  %y = load ptr, ptr %z, align 8, !tbaa !1\n", "  %h = load i16, ptr %q, align 2, !tbaa !1\n"
+    views = {"words read whole": (reads(whole), False), "words read by halves": (reads(whole + half), True), "words read untagged": (reads("  %x = load i32, ptr %q, align 4\n"), True), "another type's reads": (reads(whole, "4KRawIN2rq6IQ4_NLEE4load"), True)}
+    for name, (ir, fails) in views.items():
+        if (read_finding(ir, "MXFP4") is not None) != fails:
+            bad.append(name)
     aligns = {"words at 4": (words(2, 4) + words(4, 4), False), "words at 16": (words(2, 4) + words(4, 16), True), "words at 8": (words(2, 8) + words(4, 4), True), "one width": (words(4, 4), True)}
     for name, (ir, fails) in aligns.items():
         if (align_finding(ir) is not None) != fails:
@@ -2131,13 +2144,38 @@ def block_check(gen, tool, tmpdir):
     return fails
 
 
-# Every kernel source up to the word loads, then a kernel that reads both widths, through a pointer and by `at`.
+# Every kernel source up to the routed stream's words, then a kernel that takes both widths as GPU_PACKED and two that load and decode a StreamWords.
+# PlantedWords has the attribute behind the = of an alias, where clang drops it.
 WORDS_LAST = '#include "backends/gpu/kernels/int16_routed.h"\n'
 WORDS_PROBE = """
 extern "C" __global__ void words_probe(const unsigned char* p, unsigned* o) {
     const QWords<2> a = *(const GPU_PACKED(QWords<2>)*)p, b = at<QWords<2>>(p, 8);
     const QWords<4> c = *(const GPU_PACKED(QWords<4>)*)(p + 16), d = at<QWords<4>>(p, 32);
     o[0] = a.x + b.x + c.x + d.x;
+}
+extern "C" __global__ void stream_probe(const unsigned char* p, int* o, float* s) {
+    StreamWords<rq::IQ4_NL, 4> c;
+    c.load(p);
+    int v[8];
+    StreamDecode<rq::IQ4_NL>::get(c, 1, 0, v, *(float (*)[1])s, *(float (*)[1])(s + 1));
+    for (int i = 0; i < 8; ++i) o[i] = v[i];
+}
+extern "C" __global__ void whole_probe(const unsigned char* p, int* o, float* s) {
+    StreamWords<rq::MXFP4, 1> c;
+    c.load(p);
+    int v[8];
+    StreamDecode<rq::MXFP4>::get(c, 0, 0, v, *(float (*)[1])s, *(float (*)[1])(s + 1));
+    for (int i = 0; i < 8; ++i) o[i] = v[i];
+}
+struct PlantedWords {
+    using Word = unsigned __attribute__((may_alias));
+    Word w[4];
+    __device__ void set(unsigned x) { w[x % 4] = x; }
+};
+extern "C" __global__ void planted_probe(unsigned x, unsigned* o) {
+    PlantedWords p;
+    p.set(x);
+    o[0] = p.w[0];
 }
 """
 
@@ -2154,8 +2192,43 @@ def align_finding(ir):
     return None
 
 
+def tag_finding(ir, struct, where=""):
+    """None when, in the functions whose names hold where, the unoptimised IR stores into the struct's array of words, each store of any width has the char tag and nothing is copied into them, else what is wrong."""
+    nodes = dict(re.findall(r"^(!\d+) = !\{(.*)\}$", ir, re.M))
+    tags = []
+    for body in re.findall(r"^define .*?^\}", ir, re.M | re.S):
+        member, words = set(), set()
+        if where not in body.split("\n", 1)[0]:
+            continue
+        for l in body.splitlines():
+            if m := re.match(r'\s*(%%\S+) = getelementptr .*?%%"?struct\.(?:[^"]*::)?%s(?:\.\d+)?"?, ptr ' % struct, l):
+                member.add(m[1])
+            elif (m := re.match(r"\s*(%\S+) = getelementptr .*?\[\d+ x i32\], ptr (%[\w.]+),", l)) and m[2] in member:
+                words.add(m[1])
+            elif (m := re.match(r"\s*(?:tail )?call void @llvm\.mem\w+\.\S*\(ptr (?:[\w() ]+ )?(%[\w.]+),", l)) and m[1] in member | words:
+                return "a copy writes its words"
+            elif (m := re.match(r"\s*store .+?, ptr (%[\w.]+),(?:.*!tbaa (!\d+))?", l)) and m[1] in member | words:
+                kind = re.match(r"(!\d+),", nodes.get(m[2], ""))
+                name = re.match(r'!"([^"]*)"', nodes.get(kind[1], "")) if kind else None
+                tags.append(name[1] if name else "no")
+    wrong = [t for t in tags if t != "omnipotent char"]
+    return "no store into its words" if not tags else "%d of %d stores into its words have the %s tag" % (len(wrong), len(tags), wrong[0]) if wrong else None
+
+
+def read_finding(ir, kind):
+    """None when the unoptimised IR of the type's KRaw::load reads nothing but pointers and 32-bit integers under the int tag, else what is wrong."""
+    nodes = dict(re.findall(r"^(!\d+) = !\{(.*)\}$", ir, re.M))
+    body = re.search(r"^define [^\n]*?4KRawI[^\n(]*?%d%sEE4load.*?^\}" % (len(kind), kind), ir, re.M | re.S)
+    loads = [(m[1], (re.search(r"!tbaa (!\d+)", m[2]) or [None, None])[1]) for m in re.finditer(r"= load (?:volatile )?(<[^>]*>|\S+), ptr (.*)", body[0])] if body else []
+    if not any(t == "i32" for t, _ in loads):
+        return "no 32-bit read in %s's KRaw::load" % kind
+    tag = lambda n: nodes.get(nodes.get(n, "").split(",")[0], "")
+    wrong = [t for t, n in loads if t != "ptr" and not (t == "i32" and tag(n).startswith('!"int"'))]
+    return "%s's KRaw::load reads an %s, not a word under the int tag" % (kind, wrong[0]) if wrong else None
+
+
 def words_check(bin_dir, tmp):
-    """1 when gpu_packed promises the compiler more than its 4-byte alignment, by the compiler's IR of a kernel that reads through it."""
+    """How many of three rules the compiler's IR of the probe breaks: gpu_packed promises 4-byte alignment, a store into IQ4_NL's stream words has the char tag, and MXFP4's plain words are read as words alone."""
     root = next((r for r in (os.path.join(bin_dir, *[".."] * n) for n in (1, 2, 3)) if os.path.exists(os.path.join(r, "include", "hip", "hip_runtime.h"))), None)
     if root is None:
         print("FAIL gpu_packed: no HIP headers beside %s" % bin_dir)
@@ -2170,11 +2243,21 @@ def words_check(bin_dir, tmp):
     opened = len(re.findall(r"^\s*#\s*if", head, re.M)) - len(re.findall(r"^\s*#\s*endif", head, re.M))
     with open(probe, "w", encoding="utf-8") as f:
         f.write(head + "#endif\n" * opened + WORDS_PROBE)
+    # The tags come with -O1 and stand on every access while no pass has run.
     run = subprocess.run([os.path.join(bin_dir, "clang++"), "-x", "hip", "-std=c++17", "-O1", "-Xclang", "-disable-llvm-passes", "-nogpulib", "--rocm-path=" + root, "--cuda-device-only",
                           "--no-gpu-bundle-output", "--offload-arch=gfx906", "-I" + os.path.join(os.path.dirname(INT16_SRC), "..", "..", ".."), "-S", "-emit-llvm", probe, "-o", out], capture_output=True, text=True)
-    why = "the probe does not compile: %s" % next((l for l in run.stderr.splitlines() if "error" in l), run.stderr[:300]) if run.returncode else align_finding(read_text(out))
+    if run.returncode:
+        print("FAIL gpu_packed: the probe does not compile: %s" % next((l for l in run.stderr.splitlines() if "error" in l), run.stderr[:300]))
+        return 1
+    ir = read_text(out)
+    why = align_finding(ir)
     print("%s gpu_packed: %s" % ("FAIL" if why else "PASS", why or "2 and 4 words read in one load at 4 bytes"))
-    return why is not None
+    planted = tag_finding(ir, "PlantedWords")
+    tag = tag_finding(ir, "StreamWords", "6IQ4_NL") if planted == "1 of 1 stores into its words have the int tag" else "the planted words are read as: %s" % (planted or "right")
+    print("%s StreamWords: %s" % ("FAIL" if tag else "PASS", tag or "every store into its words may alias every type"))
+    read = read_finding(ir, "MXFP4")
+    print("%s plain words: %s" % ("FAIL" if read else "PASS", read or "MXFP4's decode reads them as words alone"))
+    return (why is not None) + (tag is not None) + (read is not None)
 
 
 def main():

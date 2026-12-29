@@ -564,6 +564,28 @@ int main(int argc, char** argv) {
             require(put.ok && flushing.time_since_epoch().count() && moved > flushing, "a file's flush that ended was no move of the store when its directory's flush began: " + put.error);
         }
 
+        // A write cancelled during its last chunk ends there, without the flush of a file that is then removed, which a slow disk can take long over.
+        {
+            std::promise<uint64_t> key;
+            server::DiskStore* made = nullptr;
+            bool cancelled = false, flushed = false;
+            server::DiskStore::Options o;
+            o.root = (base / "cancel-last").u8string();
+            o.fault = [&, asked = key.get_future().share()](const char* step) {
+                if (std::string(step) == "write") cancelled = made->cancel(asked.get());
+                if (std::string(step) == "sync") flushed = true;
+                return false;
+            };
+            server::DiskStore store(o, identity(1));
+            made = &store;
+            Call c;
+            const uint64_t k = store.put("last", runs_of(cpu, {kSlab}, 28), kSlab, c.done());
+            key.set_value(k);
+            const Outcome put = c.wait();
+            require(cancelled && !put.ok && put.error == "cancelled" && !in_place(store, k), "a write cancelled during its only chunk was kept: " + put.error);
+            require(!flushed, "a write cancelled during its only chunk still flushed its file to the disk");
+        }
+
         // A live server's directory is never touched: a child holds its lock while a store starts beside it.
         fs::remove_all(root);
         fs::create_directories(root);

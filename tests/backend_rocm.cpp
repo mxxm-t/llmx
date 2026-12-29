@@ -8298,6 +8298,89 @@ void gated_attention_layer_bits(Backend& g, Backend& cpu, Dtype dt, size_t Hq, s
     std::printf("shared rows, heads %zu/%zu: largest error to F32 CPU %.3g, to gated256 %.3g, bound %.3g\n", Hq, Hkv, worst_cpu, worst_one, kBound);
 }
 
+// One decode row of the gated layer behind a history written as it is: q head h is 16 in element 200 + h alone, so a key's score is that element of it, and the gates of 0 halve the output, which holds NaN before.
+// `k` is the history's keys and `v` the values of the history and the new token, whose own key has none of the q heads' elements and scores 0; the row's output and its product with a Q8_0 matrix.
+std::array<std::vector<float>, 2> gated_picked_row(Backend& g, size_t Hq, size_t Hkv, const std::vector<float>& k, const std::vector<float>& v, Dtype dt) {
+    const size_t D = 256, kvw = Hkv * D, hist = k.size() / kvw, nout = 40;
+    const std::vector<uint8_t> m = q8_matrix(Hq * D, nout, 81);
+    const std::vector<float> ones(D, 1.0f), zeros(D, 0.0f), poison(Hq * D, NAN);
+    std::vector<float> r(2 * Hq * D, 0.0f), knew(kvw, 0.0f);
+    for (size_t h = 0; h < Hq; ++h) r[h * 2 * D + 200 + h] = 1.0f;
+    for (size_t h = 0; h < Hkv; ++h) knew[h * D + 100] = 1.0f;
+    auto cb = g.adopt(ones.data(), D * 4), sb = g.adopt(zeros.data(), D * 4), wb = g.adopt(ones.data(), D * 4), rb = g.adopt(r.data(), r.size() * 4), kb = g.adopt(knew.data(), kvw * 4);
+    auto vb = g.adopt(v.data() + hist * kvw, kvw * 4), mb = g.adopt(m.data(), m.size()), qb = g.alloc(Hq * D * 4), ob = g.alloc(Hq * D * 4), yb = g.alloc(nout * 4);
+    auto st = g.kv_alloc(1, Hkv, D, hist + 64, KVType::f16, KVType::f16);
+    infer::BlockPool pool;
+    pool.configure(st->max_blocks());
+    infer::KVSequence seq(&pool, g.kv_layout().block_tokens);
+    if (hist) {
+        seq.prepare(hist);
+        const KVView before = seq.view(st.get());
+        auto hkb = g.adopt(k.data(), hist * kvw * 4), hvb = g.adopt(v.data(), hist * kvw * 4);
+        g.kv_write(0, &before, 1, {hkb.get(), 0}, {hvb.get(), 0});
+        seq.commit();
+    }
+    seq.prepare(1);
+    const KVView view = seq.view(st.get());
+    const uint32_t pos = 0;
+    const RowRun one{1, 1};
+    g.write(*ob, 0, poison.data(), poison.size() * 4);
+    g.gated_attention_layer({{qb.get(), 0}, {rb.get(), 0}, {kb.get(), 0}, {vb.get(), 0}, 64, {wb.get(), 0}, {wb.get(), 0}, 0.0f, {cb.get(), 0}, {sb.get(), 0}, &pos, {}}, 0, &view, 1, {ob.get(), 0},
+                            (int)Hq, (int)Hkv, (int)D, Backend::OutputGate{{rb.get(), D}, 1, 2 * Hq * D, 2 * D, {&one, 1}});
+    g.matmul({quant::GGML_TYPE_Q8_0, {mb.get(), 0}}, {ob.get(), 0}, {yb.get(), 0}, Hq * D, nout, 1, {&one, 1}, dt);
+    std::array<std::vector<float>, 2> got{read(g, *ob, Hq * D), read(g, *yb, nout)};
+    seq.abort();
+    return got;
+}
+
+// A shared gated row, llmx_attention_gated256 with its merge and the sums themselves have the same bits where every sum is exact in any order: a key weighs 1 or 0, as its score is 0 or -200, and the values are whole numbers of 1 to 32.
+// The keys of weight 1 are a power of two and differ by q head, picked by no period, so a key of a wrong weight, a tile taken twice and a part left out each show as a whole number.
+void gated_shared_exact_sums(Backend& g, Dtype dt, size_t Hq, size_t Hkv) {
+    const size_t D = 256;
+    size_t& from = gpu_profile(g).gated_shared_from;
+    uint32_t& units = gpu_caps(g).compute_units;
+    const size_t keep_from = from;
+    const uint32_t keep_units = units;
+    struct Case { size_t hist; uint32_t units; };
+    const Case cases[] = {{40, 0}, {4096, 1}, {4096, 8}, {4096, 64}, {4096, 128}, {319, 64}, {383, 64}, {447, 64}, {511, 64}, {831, 64}, {0, 0}, {1, 0}, {48, 0}, {62, 0}, {63, 0}, {64, 0}, {100, 0}, {127, 0},
+                          {2048, 0}, {2079, 0}, {2110, 0}, {2111, 0}, {2112, 0}, {4095, 0}, {16382, 0}, {16383, 0}, {16384, 0}};
+    for (const Case& cs : cases) {
+        const size_t n = cs.hist + 1;
+        size_t live = 1;
+        while (live * 4 <= n) live *= 2;
+        std::vector<float> k(cs.hist * Hkv * D, 0.0f), v(n * Hkv * D);
+        for (size_t i = 0; i < v.size(); ++i) v[i] = (float)(((uint32_t)i * 2654435761u >> 27) + 1);
+        std::vector<float> want(Hq * D);
+        for (size_t h = 0; h < Hq; ++h) {
+            const size_t kvh = h / (Hq / Hkv);
+            const std::vector<float> rank = row_classes::values(cs.hist, (uint32_t)(200 + h));
+            std::vector<uint32_t> order(cs.hist);
+            for (size_t t = 0; t < cs.hist; ++t) order[t] = (uint32_t)t;
+            std::stable_sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) { return rank[a] < rank[b]; });
+            for (size_t i = live - 1; i < cs.hist; ++i) k[(order[i] * Hkv + kvh) * D + 200 + h] = -200.0f;
+            order.resize(live - 1);
+            order.push_back((uint32_t)cs.hist);
+            for (size_t e = 0; e < D; ++e) {
+                double sum = 0.0;
+                for (const uint32_t t : order) sum += v[(t * Hkv + kvh) * D + e];
+                want[h * D + e] = (float)(0.5 * sum / (double)live);
+            }
+        }
+        const std::string at = "heads " + std::to_string(Hq) + "/" + std::to_string(Hkv) + ", " + std::to_string(n) + " positions" + (cs.units ? ", units " + std::to_string(cs.units) : "");
+        std::array<std::vector<float>, 2> got[2];
+        for (int split = 0; split < 2; ++split) {
+            from = split ? SIZE_MAX : 1, units = cs.units && !split ? cs.units : keep_units;
+            gpu_take_launches(g);
+            got[split] = gated_picked_row(g, Hq, Hkv, k, v, dt);
+            from = keep_from, units = keep_units;
+            const auto ran = gpu_take_launches(g);
+            require(ran.count("llmx_attention_gated_shared256") == (split ? 0u : 1u) && ran.count("llmx_attention_gated256") == (split ? 1u : 0u), at + ": the exact sums run in the kernel their arm names");
+            require(same(got[split][0], want), at + (split ? ": llmx_attention_gated256 gives the exact sums" : ": the shared gated row gives the exact sums"));
+        }
+        require(same(got[0][1], got[1][1]), at + ": the shared gated row's twin has the split's bits on exact sums");
+    }
+}
+
 // A shared gated row and then a row in splits below gated_shared_from on one backend keep one scratch, at a unit count whose shared bytes are below the 64 splits'.
 void gated_shared_regrow() {
     BackendPtr own = make_rocm_backend(used[0]);
@@ -8346,6 +8429,8 @@ void gated_attention_layers(Backend& g, Backend& c) {
     for (const size_t h : {4, 16}) gated_attention_layer_bits(g, c, Dtype::f16, h, 2, GatedCells::types), gated_attention_layer_bits(g, c, Dtype::int8, h, 2, GatedCells::shared);
     gated_attention_layer_bits(g, c, Dtype::f16, 8, 1, GatedCells::types), gated_attention_layer_bits(g, c, Dtype::int8, 8, 1, GatedCells::shared);
     gated_attention_layer_bits(g, c, Dtype::f16, 6, 2, GatedCells::shared), gated_attention_layer_bits(g, c, Dtype::f16, 12, 3, GatedCells::shared);
+    for (const size_t h : {4, 8, 12, 16}) gated_shared_exact_sums(g, Dtype::f16, h, 2);
+    gated_shared_exact_sums(g, Dtype::int8, 8, 2), gated_shared_exact_sums(g, Dtype::int8, 8, 1), gated_shared_exact_sums(g, Dtype::f16, 6, 2), gated_shared_exact_sums(g, Dtype::f16, 12, 3);
     gated_shared_regrow();
 }
 

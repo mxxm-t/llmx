@@ -45,7 +45,7 @@ test-only | src/backends/vulkan/vulkan_backend.cpp | vulkan_abort_tagged | 1 | h
 test-only | src/model/weight_rows.hpp | WeightRows::wait_prefetch | 1 | waits for the background prefetch without cancelling it, which weight-rows reads to know the hot-row store is warm before it rewrites the file; nothing else can see the worker go idle, and it goes only if that check does
 
 # Kernels the backend's code picks outside the kernel plan: a form line of tests/data/kernel_ops.txt each, or a base line naming a kernel only some cards build, until the step of the kernel plan follow-ups the line names gives them a row (review item numbers, or the PR).
-kernel | tests/data/kernel_ops.txt | llmx_attention_gated_shared256 | 1 | kernel plan follow-ups, F7c-2 (item 21): the gated decode row that reads keys once for several heads; it sums in another order than the split, and the forms with the split's bits were slower on the MI50 and the R9700 (issue 3395), so it goes when such a form is not
+kernel | tests/data/kernel_ops.txt | llmx_attention_gated_shared256 | 1 | kernel plan follow-ups, F7c-2 (item 21): the gated decode row that reads keys once for several heads; it sums in another order than the split, and the forms with the split's bits were slower on the MI50 and the R9700 (issue 3395), so it stays as a kernel with gates of its own, HF, 4e-6 to the split and equal bits on exact sums, and the line goes when a form with the split's bits is as fast
 
 # Functions only test executables keep, from the linked build (tests/dead_code.py --linked, in a hosted job of its own).
 linked-test-only | src/backends/vulkan/vulkan_backend.cpp | backend::VulkanBackend::kernel_representations() const | 1 | what vulkan_kernel_representations returns; goes with it

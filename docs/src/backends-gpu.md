@@ -318,6 +318,7 @@ The rows of the plan beside these are fast paths and orders of their own: `atten
 Both relative tiles are builds of one body, `attention_rel_tile_group`, at one and at three heads a block: a row's sums are its own 16 lanes' over absolute 16-key steps and 128-position folds, and a row past a tile's own rows or before its window meets only empty steps and folds, which leave its sums as they are, so a row's bits do not depend on the rows a block holds.
 In the steps at an edge of a lane's rows each row adds the values of the tokens it sees alone, so an inf or NaN of a later token, or of one its window has left, does not reach it (issue 2266); every other step takes the unrolled loop without the test.
 Two choices on this path fail the test: `llmx_attention_gated_shared256`, taken from `gated_shared_from` positions of a row, and the terms builds' threads and parts, which follow the call's head groups (Kernel notes, below).
+`attention_splits` reads a row's own length too, but it picks no other kernel: it is the count of chunks one kernel pair cuts a row into, part of the order the HF gates were taken with.
 
 ## Q4_K repack
 

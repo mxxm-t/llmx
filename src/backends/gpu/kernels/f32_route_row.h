@@ -120,8 +120,8 @@ constexpr unsigned kRouteNormIn = 16 * kThreads;   // the most values route_norm
 // A BF16 router on 64-lane waves is the Scored build, which loads 32 bytes a lane a batch since 144 hold 18 steps at once (docs/DEVICE-TUNING.md, The BF16 router of DeepSeek-V4.1-Flash).
 template <class D> constexpr bool kRouteScored = false;
 template <> constexpr bool kRouteScored<ExactDecoded<rq::BF16>> = kWave == 64;
-// A Soft build off that path loads 32 values a lane in either type, a 2048-wide row on 64 lanes in one batch.
-template <class D, bool Soft = false> constexpr int kRouteBatchBytes = kRouteScored<D> ? 32 : Soft ? 32 * D::weight_bytes : 144;
+// Off that path a Soft build loads 32 values a lane in either type, a 2048-wide row on 64 lanes in one batch, and the others on AMD targets the whole steps in 36 (docs/DEVICE-TUNING.md, The BF16 router on 32-lane waves).
+template <class D, bool Soft = false> constexpr int kRouteBatchBytes = kRouteScored<D> ? 32 : Soft ? 32 * D::weight_bytes : kShortBranches ? 36 * D::weight_bytes : 144;
 // The 64-byte lines of its code a build prefetches at most, past its size (rocm-isa).
 template <class D, bool Soft = false> constexpr unsigned kRouteCodeLines = kRouteScored<D> && !Soft ? 512 : 448;
 // x RMS-normed against w into the block's xn by rms_norm_held's 256-thread chain and tree, w read with x so the launch waits on memory once before the tree.

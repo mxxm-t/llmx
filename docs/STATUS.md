@@ -407,6 +407,13 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   No kernel, no shader and no path of a loaded model changes; `llmx bench` without a model keeps its shape, whose heads are as wide as its embedding.
 - **Left:** nothing in this change. PR 3329 places a step's kernels at load without moving any in the modules, for steps of at most 32 KB on one card; it leaves a tensor group's where they are, so Qwen4 at tensor width 2 keeps depending on main's places (issue 3756).
 
+### The BF16 router step on 32-lane waves (2026-12-29, branch perf/route-bf16-wave32, issue 3448)
+
+- **Goal:** `llmx_route_step_bf16` on AMD's 32-lane waves (gfx1030, gfx1100, gfx1151, gfx1201) holds its row product inline, where 144 bytes a lane a batch made it a call with 108 bytes of scratch.
+- **Done:** it loads 72 bytes a lane a batch, chosen on one R9700; two confirming runs there, under a rule fixed before them, time the kernel 1.3 to 20.3% faster than the 144-byte build in every shape ([tuning](DEVICE-TUNING.md), The BF16 router on 32-lane waves); `rocm-isa` holds it to the F32 build's calls and scratch, and its fused calls on the R9700 give the bits of the calls apart.
+- **Left:** the landing gates.
+- **Gotchas:** CUDA waves have 32 lanes too and keep 144 bytes, since no NVIDIA card was measured (issue 3960).
+
 ### MXFP4 rows of zeros on Vulkan (issue 3036, branch perf/mxfp4-zero-blocks, on PR 3034)
 
 - **Goal:** an f16 or int8 reply of an MXFP4 mixture runs its experts at the kernel's own speed.

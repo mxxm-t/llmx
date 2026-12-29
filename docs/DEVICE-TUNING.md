@@ -3482,9 +3482,44 @@ What failed or was not chosen:
 - Products and pick as two launches: 19.05 us against a predicted 14.5.
 - The softplus moved into the product waves through a buffer: 16.4 us against a predicted 15.5; on the last block's four waves through shared memory at batch 64: 16.1.
 - Without the held-norm arm 27.8 us against a predicted 25, and without the code prefetch 27.4: neither is the cost.
-- The builds of 32-lane waves (gfx1151, CUDA) are unchanged: no card of either was measured.
+- The builds of 32-lane waves (gfx1151, CUDA) are unchanged here: no card of either was measured. An R9700 was later (The BF16 router on 32-lane waves, below).
 
 A first comparison reported differing bits in one cell: the bench filled its outputs on the default stream while the launches ran on another, and the base's output read back as the fill. With a device sync between them every cell is equal.
+
+## The BF16 router on 32-lane waves (2026-12-29, perf/route-bf16-wave32 on 12b46cc09, issue 3448)
+
+`llmx_route_step_bf16` on 32-lane waves loaded 144 bytes a lane a batch, the F32 build's number, which is 72 BF16 values held at once; the compiler kept the row product as a call that saves registers in memory, with 248 VGPRs and 108 bytes of scratch.
+It now loads at most 72 bytes a lane on AMD targets, which are 4 whole steps of 8 values, the F32 build's 32.
+The kernel alone on one R9700 (gfx1201, ROCm, Windows), median us a launch of 9 rounds of 400 launches in rotated order, run 1 and run 2, the body at each batch in a module beside the product's kernel; scores, picks and weights equal bit for bit in every arm:
+
+| Router, matrices in rotation | product, 144 | 144 | 144 again | 96 | 72 | 64 | 32 |
+|---|---|---|---|---|---|---|---|
+| 5120 x 384, 6 softplus bias, 8 | 18.22, 16.89 | 17.89, 16.79 | 18.13, 16.42 | 16.44, 16.06 | 16.23, 15.03 | 16.39, 15.77 | 16.80, 15.98 |
+| 5120 x 384, 6 softplus bias, 40 | 18.50, 27.30 | 18.22, 27.20 | 18.69, 26.92 | 17.83, 26.08 | 17.67, 25.95 | 18.07, 25.73 | 18.09, 25.93 |
+| 5120 x 384, 6 softplus bias, 1 | 12.72, 14.67 | 12.54, 14.45 | 11.83, 14.39 | 11.41, 13.25 | 11.16, 12.98 | 11.26, 13.48 | 11.57, 13.87 |
+| 4096 x 256, 8 sigmoid, 8 | 9.34, 9.68 | 9.34, 9.87 | 9.44, 9.72 | 7.99, 8.51 | 7.75, 8.19 | 7.77, 8.07 | 8.27, 8.72 |
+| 2048 x 64, 8 sigmoid bias, 8 | 3.60, 3.64 | 3.53, 3.61 | 3.50, 3.57 | 3.14, 3.19 | 2.97, 2.99 | 2.93, 2.97 | 2.93, 2.97 |
+| 4098 x 512, 8 softplus bias, 8 | 22.30, 22.55 | 22.22, 22.57 | 22.21, 22.46 | 21.11, 21.58 | 21.07, 21.78 | 20.89, 21.74 | 21.18, 21.39 |
+
+The rule fixed before the runs: an arm wins if it beats the product's kernel by more than the noise at 5120 x 384 with 8 and with 40 matrices in both runs and loses by more than the noise nowhere, the noise being the larger of 1% and the distance of the two 144 arms.
+It did not say whether that distance is taken in each cell or once a run; it was read as each cell's own after the figures were seen, and taken once a run no arm would have passed, so the choice was left to a confirming run under a rule fixed before it was built (below).
+Under that reading 96 and 72 bytes pass, and 64 and 32 miss one cell, 2.3% and 2.2% faster against a noise of 2.5%.
+The 72 and the 64 arm are the same machine code but for the addresses of their calls, since both load 4 steps of 8 values, so what parts them is noise: up to 4.9% with 8 matrices and 2.3% with 40.
+At 5120 x 384, DeepSeek-V4.1-Flash's router, 72 bytes took 4.5 to 12.2% off the product's kernel in these first runs, and 3 to 18% in the other shapes.
+The confirming runs (2026-12-29, the same card, two runs of the same bench with the product's kernel at 72 bytes) had to show that kernel faster than both 144 arms at 5120 x 384 with 8 and with 40 matrices, by more than 1% against the faster one, nowhere more than 1% slower than the slower one, and the 72 and the 64 arm, which are one code, both below the 144 arms at those two; every line holds, with equal bits in every arm:
+
+| Router, matrices in rotation | product, 72 | 144 | 144 again | 72 | 64 | product against the 144 arms |
+|---|---|---|---|---|---|---|
+| 5120 x 384, 6 softplus bias, 8 | 17.02, 16.53 | 17.79, 17.33 | 18.12, 17.90 | 16.18, 15.94 | 16.87, 16.72 | -4.3 to -7.7% |
+| 5120 x 384, 6 softplus bias, 40 | 17.60, 17.66 | 17.84, 18.32 | 18.30, 18.20 | 17.33, 17.13 | 17.57, 17.36 | -1.3 to -3.8% |
+| 5120 x 384, 6 softplus bias, 1 | 11.93, 11.76 | 12.70, 12.73 | 12.56, 12.34 | 11.33, 11.23 | 11.35, 11.23 | -4.7 to -7.6% |
+| 4096 x 256, 8 sigmoid, 8 | 7.99, 7.80 | 9.52, 9.14 | 9.61, 9.14 | 8.17, 7.67 | 7.77, 7.66 | -14.7 to -16.9% |
+| 2048 x 64, 8 sigmoid bias, 8 | 3.41, 2.93 | 4.28, 3.53 | 4.26, 3.51 | 3.42, 2.95 | 3.43, 2.94 | -16.5 to -20.3% |
+| 4098 x 512, 8 softplus bias, 8 | 20.81, 21.38 | 21.37, 22.03 | 21.29, 22.09 | 20.77, 21.42 | 20.77, 21.37 | -2.3 to -3.2% |
+
+The fused router's calls on two R9700s give the bits of the same calls apart, 976 of them fused (`backend-rocm-test deepseek4`).
+This is a kernel timing: the model has not been run on an R9700, so no tok/s is given.
+CUDA waves have 32 lanes too and keep 144 bytes, since no NVIDIA card was measured.
 
 ## MXFP4 quad routed rows on one MI50: no kernel change (2026-12-12, main 55ef9fc28)
 

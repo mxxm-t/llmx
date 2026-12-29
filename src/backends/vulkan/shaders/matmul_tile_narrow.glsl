@@ -40,8 +40,8 @@ void main() {
     float acc[NARROW_COLS];
 #endif
     [[unroll]] for (uint c = 0u; c < NARROW_COLS; ++c) acc[c] = 0.0;
-    // A thread's record over the blocks: its row's wide-scale flag and least and greatest other scale, and its inputs' least and greatest exponent.
-    uint wflag = 0u, wlo = 256u, whi = 0u, xelo = 256u, xehi = 0u;
+    // A thread's record over the blocks: its row's least and greatest scale, and its inputs' least and greatest exponent.
+    uint wlo = 256u, whi = 0u, xelo = 256u, xehi = 0u;
     uint pw[5];
     vec2 px;
     for (uint t = 0u; t < 5u; ++t) pw[t] = w32[min((o >> 2u) + t, last)];
@@ -68,10 +68,8 @@ void main() {
         uint e, codes;
         float v[32];
         narrow_decode(w, shift, e, codes, v);
-        if (rv) {
-            if (wide_row(e)) wflag |= codes;
-            else { wlo = min(wlo, e); whi = max(whi, e); }
-        }
+        // A block of zeros with a wide scale does not count; a row past nout returns before its range is read.
+        if (codes != 0u || !wide_row(e)) { wlo = min(wlo, e); whi = max(whi, e); }
         // Columns four at a time, a group past the run skipped; the run's last group computes up to three columns nobody stores.
         [[unroll]] for (uint g = 0u; g < NARROW_COLS / 4u; ++g) {
             if (4u * g < ncols)
@@ -95,13 +93,15 @@ void main() {
     if (xin && xelo <= xehi) { atomicMin(ncol[2u * xcol], xelo); atomicMax(ncol[2u * xcol + 1u], xehi); }
     barrier();
     if (!rv) return;
+    // The row's own kinds; beside a small scale the bounds of the inputs can only add the kind the row has.
+    uint wflag = wide_kinds(wlo, whi);
     uint xlo, xhi;
     mxfp4_input_bounds(wlo, whi, xlo, xhi);
     [[unroll]] for (uint c = 0u; c < NARROW_COLS; ++c) {
         if (c < ncols) {
-        bool wide_col = mxfp4_wide_input(ncol[2u * c], ncol[2u * c + 1u], xlo, xhi);
+        uint kind = wflag | mxfp4_wide_input(ncol[2u * c], ncol[2u * c + 1u], xlo, xhi);
         uint col = tab[p.order0 + first + c];
-        bool recompute = wflag != 0u || wide_col || isnan(acc[c]) || isinf(acc[c]);
+        bool recompute = sums_wide(kind, acc[c]);
         uint index = col * p.nout + row;
         float s = recompute ? float(mxfp4_wide(expert * p.nout + row, col / p.per, 0u, p.nin)) : acc[c];
         if (p.accum != 0u) s += uintBitsToFloat(ybits[index]);

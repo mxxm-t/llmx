@@ -366,6 +366,64 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
 
+### MXFP4 float tiles keep an F32 sum of small products (issues 3976 and 3867, PR 3885, branch perf/vk-mxfp4-keep-f32-sum)
+
+- **Goal:** a prompt of an MXFP4 mixture on Vulkan does not sum an expert's outputs a second time in double because of one tiny input.
+- **Read:** in the sampled experts of Mistral 5 Nano's layers 3 and 4, 12.4% and 8.1% of the up matrix's rows hold a scale byte below 96, dead neurons, and near none from layer 15 on. The activation squares such a neuron to about 2^-120, and one of them flags every output of its entry in the down product. Measured on the kernel alone (one R9700, invented weights, 512 experts of 4096 -> 768, 2048 rows): 14.65 ms without such inputs, 1259 with them, 14.54 with them under this change.
+- **Done:** an output flagged only because its products can fall below the normal floats keeps its F32 sum from 2^-80 on ([backends-vulkan](src/backends-vulkan.md)). It is a change of bits on the default path in the same precision, held to the unchanged F32 bounds. `check_routed_mxfp4_narrow` expects it.
+- **Read on MI50s (Vulkan, Mesa RADV):** `--routed` is red on the test commit and green on the change; `--isa` passes, and only the six MXFP4 float tiles of the 669 kernels differ from the base's, none with a spill or scratch. Mistral 5 Nano's BF16 file (`ggml-org`, MXFP4) over four cards in a layer split at `--dtype f32` with F32 K and V, against the frozen `f32` limits of `nemochonk-nano-16k-depth-20261224`:
+
+  | 16k input | top-1 misses, limit | RMS error, limit | mean error, limit |
+  |---|---|---|---|
+  | raw | 0, 0 | 0.01885, 0.03587 | 0.00108, 0.00300 |
+  | chat | 0, 0 | 0.01215, 0.02333 | 0.00020, 0.00172 |
+
+  The test commit's raw input reads 0.01886 and 0.00109. `matmul_tile_mxfp4_narrow` launched on all four cards. Both rows were read at the first form of this change, 1774afda5a; the raw one, read again at 2c51642dad, whose code this is, gives the same score to its last digit.
+- **Read, a loss and its repair:** 1774afda5a cost BF16 replies 0.3% in all 5 rounds (38.23 -> 38.13 tok/s; f16 replies 246.4 -> 249.7), and it was work, not code layout: 3 more instructions in the narrow tile's block loop and 61 behind it. Now the row's range holds what a flag a block did, and one range check of the sum's bits the four tests an output had, with the same outputs summed wide; the loop has 1338 instructions where the base has 1510.
+
+  Qwen3.6-35B-A3B cut to 8 layers, MXFP4, one MI50, prompt of 2782 tokens, 200 out, tok/s, medians of 5 rounds, the text equal in every run:
+
+  | dtype | prompt, before -> after | reply, before -> after |
+  |---|---|---|
+  | bf16 | 1876 -> 1938 (+2.6 to +4.9%) | 38.15 -> 38.45 (0.0 to +1.4%) |
+  | f16 | 2589 -> 2585 (-4.2 to +2.3%, one round -26%) | 244.6 -> 245.2 (-1.9 to +3.5%) |
+
+  Kernel time of `matmul_tile_mxfp4_narrow_bf16`, device clock, one MI50, `bench` with 2048 prompt and 128 reply tokens, medians of 6 rotated rounds:
+
+  | build | prompt | reply |
+  |---|---:|---:|
+  | before the change (test commit) | 248.2 ms | 534.5 ms |
+  | 1774afda5a | 249.6 ms | 538.2 ms |
+  | this change | 233.5 ms | 509.1 ms |
+  | layout controls, the test commit with a store no call reaches | 248.0 and 247.2 ms | 533.6 and 535.4 ms |
+- **Read on two R9700s (Vulkan, Windows driver, the test commit 34b04a7569 and the change 2c51642dad, whose float tile shaders and check are this commit's to the byte):** `--routed` is red on the test commit and green on the change. Mistral 5 Nano over both cards in a layer split, against the frozen limits of `nemochonk-nano-16k-depth-20261224` and, for the Q8_0 file, `nemochonk-nano-q8-16k-depth-20261229`; every row launched `matmul_tile_mxfp4_tall` on both cards, and the types of K and V are read from the attention kernels each card launched:
+
+  | file, dtype, K and V | 16k input | top-1 misses, limit | RMS error, limit | mean error, limit |
+  |---|---|---|---|---|
+  | BF16, f32, F32 | raw | 0, 0 | 0.01886, 0.03587 | 0.00111, 0.00300 |
+  | BF16, f32, F32 | chat | 0, 0 | 0.00262, 0.02333 | 0.00000, 0.00172 |
+  | BF16, default, F16 | raw | 1, 2 | 0.01681, 0.03407 | 0.00075, 0.00188 |
+  | Q8_0, default, F16 | raw | 0, 4 | 0.02352, 0.07806 | 0.00131, 0.00396 |
+
+  The test commit's BF16 raw row at the default reads 0 misses, 0.01718 and 0.00064. The one miss of the change is at row 16205, between two tokens 0.13 apart in the reference.
+- **Read, the prompt's kernels on two R9700s:** `bench --profile` with 2048 prompt tokens on Mistral 5 Nano's files at the default dtype, f16, over both cards in a layer split, device time of the pass; the bench's ids are fixed, so this is a view of the kernels and no model speed. The BF16 file at the default slices has one run a build; the Q8_0 file has two, in the order before, after, after, before; with `--ubatch 512` each has one. No build ran beside any of them; what else the PC did was not recorded.
+
+  | file, slices | build | bench prompt | card 0, all kernels | card 0, MXFP4 tiles | card 1, all kernels | card 1, MXFP4 tiles | slices |
+  |---|---|---:|---:|---:|---:|---:|---:|
+  | BF16, default | before the change (test commit) | 504 tok/s | 3741 ms | 3086 ms | 1872 ms | 1213 ms | 3 |
+  | BF16, default | this change | 1206 tok/s | 1451 ms | 732 ms | 1354 ms | 637 ms | 5 |
+  | Q8_0, default | before the change (test commit) | 553, 545 tok/s | 3428, 3477 ms | 3025, 3073 ms | 1537, 1621 ms | 1141, 1213 ms | 3 |
+  | Q8_0, default | this change | 1565, 1546 tok/s | 1125, 1128 ms | 716, 718 ms | 1013, 1030 ms | 612, 624 ms | 5 |
+  | BF16, `--ubatch 512` | before the change (test commit) | 640 tok/s | 2966 ms | 2248 ms | 1830 ms | 1108 ms | 5 |
+  | BF16, `--ubatch 512` | this change | 1181 tok/s | 1493 ms | 756 ms | 1533 ms | 741 ms | 5 |
+  | Q8_0, `--ubatch 512` | before the change (test commit) | 741 tok/s | 2565 ms | 2164 ms | 1459 ms | 1054 ms | 5 |
+  | Q8_0, `--ubatch 512` | this change | 1529 tok/s | 1192 ms | 770 ms | 1062 ms | 646 ms | 6 |
+
+  The gain has two parts, since slices follow the measured cost of each stage: at 3 slices the build before the change also takes the tall tile, at 5 or 6 every routed call takes the narrow one. On the BF16 file the shorter slices alone take the build before the change from 504 to 640 tok/s, and at 5 slices and the narrow tile in both builds the change of the tile takes 640 to 1181. On the Q8_0 file the shorter slices give 549 to 741; the tile's part has no pair at one slice count there under `--ubatch 512`, 5 against 6.
+  The narrow tile takes no scratch in either build (236 VGPRs before the change, 235 under it), nor does the tall one (111 before, 115 under it).
+  The narrow tile was not scored against HF on R9700s: `--routed` holds it there, and the 16k rows on four MI50s launched it.
+- **Gotchas:** the experts of a synthetic bench hold no dead neurons, so such a bench shows no gain.
+
 ### A split product call runs in turns where the card has no room for its parts (2026-12-30, branch fix/split-product-turns on landing N's 88463179f6, issues 3701 and 4341)
 
 - **Goal:** a prompt pass on a full card does not fail on the buffer a split tile call keeps its parts in, and the fit prices that buffer for calls of more than three matrices.

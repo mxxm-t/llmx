@@ -285,6 +285,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - ROCm: a copy to a card that never ends while its tensor group starts is told after about 10 s, not 120 s ([backend](docs/src/backends-gpu.md)).
 - ROCm: a running server outlasts a driver's stop of the card's work of up to 120 s, not 10 s ([backend](docs/src/backends-gpu.md)).
 - ROCm: a start no longer fails when the driver stops the card's work for 10 s; it waits up to 120 s and says so ([backend](docs/src/backends-gpu.md)).
+- On Vulkan a Mistral 5 Nano prompt no longer waits for experts with dead neurons, which were summed twice ([Vulkan](docs/src/backends-vulkan.md)).
 - `serve`: a tensor group's sum that gives up waiting for a card no longer ends requests with an error; they go on, a little later ([serving](docs/SERVER.md)).
 - With `--expert-cache`, replies beside a long prompt mostly share the GPUs in one way across questions ([server](docs/SERVER.md#the-service-rule)).
 - `serve`: a tensor group whose sum gave up gets its fast sums back while it serves, not only at the next start ([serving](docs/SERVER.md)).

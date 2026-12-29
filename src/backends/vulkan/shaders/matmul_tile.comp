@@ -148,16 +148,27 @@ shared uint xrange[XPR][TILE_COLS];
 #endif
 #ifdef LLMX_MXFP4
 // A weight of scale byte e and an input of exponent field f multiply to at least 2^(e + f - 255) and less than 2^(e + f - 250) in magnitude.
-// Where e + f < 129 the product can fall below the smallest normal float before the sum and where e + f > 378 it can overflow, so a row with a scale outside [65, 188] is summed wide, unless that block is all zeros.
+// Where e + f < 129 the product can fall below the smallest normal float before the sum and where e + f > 378 it can overflow, so a row with a scale outside [65, 188] is flagged, unless that block is all zeros.
 bool wide_row(uint e) {
     return e < 65u || e > 188u;
+}
+// A flagged row's record: bit 0 for a scale that can overflow, whose outputs are always summed wide, bit 1 for one whose products can fall below the normal floats.
+uint wide_kind(uint e) { return e > 188u ? 1u : 2u; }
+// The same kinds of a row whose counted scales lie in [least, greatest], 256 and 0 where none counts.
+uint wide_kinds(uint least, uint greatest) { return (greatest > 188u ? 1u : 0u) | (least < 65u ? 2u : 0u); }
+// Whether an output of these kinds is summed wide: always with bit 0, below 2^-80 with bit 1 alone, else where its F32 sum is inf or NaN (docs/src/backends-vulkan.md).
+// One range check of the magnitude's bits, wrapping below `least`, holds all of it without a branch an output.
+bool sums_wide(uint kind, float sum) {
+    uint least = (kind & 1u) != 0u ? 0x7f800000u : kind != 0u ? 47u << 23u : 0u;
+    return (floatBitsToUint(sum) & 0x7fffffffu) - least >= 0x7f800000u - least;
 }
 // The exponent fields a nonzero input may have beside a row whose scales not summed wide lie in [lo, hi]; a row without one, lo above hi, allows any.
 void mxfp4_input_bounds(uint lo, uint hi, out uint xlo, out uint xhi) {
     xlo = lo >= 129u ? 0u : 129u - lo;
     xhi = hi == 0u ? 255u : 378u - hi;
 }
-bool mxfp4_wide_input(uint least, uint greatest, uint xlo, uint xhi) { return least <= greatest && (least < xlo || greatest > xhi); }
+// The kinds, as wide_kind's, of a column whose nonzero inputs' exponent fields lie in [least, greatest]; a column of zeros, 256 and 0, has none.
+uint mxfp4_wide_input(uint least, uint greatest, uint xlo, uint xhi) { return (greatest > xhi ? 1u : 0u) | (least < xlo ? 2u : 0u); }
 // The four bytes from byte offset `shift / 8` of two adjacent words; a shift of 0 takes `lo` whole.
 uint funnel(uint lo, uint hi, uint shift) {
     return (lo >> shift) | ((hi << 1u) << (31u - shift));
@@ -348,7 +359,7 @@ void main() {
             wv[i] = nvfp4_value(scale, (b >> nibble) & 15u);
         }
         if (row < p.nout) {
-            if (wide_row(e)) wflag |= codes & 7u;
+            if (wide_row(e)) wflag |= (codes & 7u) != 0u ? wide_kind(e) : 0u;
             else { wlo = min(wlo, e); whi = max(whi, e); }
         }
         for (uint i = 0u; i < WVALS; ++i)
@@ -687,7 +698,7 @@ void main() {
     wrange[wrow] = wlo << 9u | whi;
     xrange[xseg][xcol] = xelo << 9u | xehi;
     barrier();
-    if (wflag != 0u) atomicOr(wrange[wrow], 1u << 18u);
+    if (wflag != 0u) atomicOr(wrange[wrow], wflag << 18u);
     barrier();
     uint cols[CPT];
     for (uint j = 0u; j < CPT; ++j) {
@@ -699,13 +710,16 @@ void main() {
         }
         cols[j] = lo << 9u | hi;
     }
-    // One word holds the thread's outputs to sum wide, bit i * CPT + j, so the bounds take no registers beside the sums while the outputs are written.
-    uint wide = 0u;
+    // One word a kind holds the thread's flagged outputs, bit i * CPT + j, so the bounds take no registers beside the sums while the outputs are written.
+    uint wide = 0u, small = 0u;
     for (uint i = 0u; i < MROWS; ++i) {
         uint r = wrange[tr * MROWS + i], xlo, xhi;
         mxfp4_input_bounds(r >> 9u & 511u, r & 511u, xlo, xhi);
-        for (uint j = 0u; j < CPT; ++j)
-            if (r >> 18u != 0u || mxfp4_wide_input(cols[j] >> 9u, cols[j] & 511u, xlo, xhi)) wide |= 1u << (i * CPT + j);
+        for (uint j = 0u; j < CPT; ++j) {
+            uint kind = r >> 18u | mxfp4_wide_input(cols[j] >> 9u, cols[j] & 511u, xlo, xhi);
+            wide |= (kind & 1u) << (i * CPT + j);
+            small |= (kind >> 1u) << (i * CPT + j);
+        }
     }
 #endif
 #ifdef TILE_FLOAT_FOLD
@@ -733,7 +747,7 @@ void main() {
 #endif
             if (cv) {
 #ifdef LLMX_MXFP4
-                bool recompute = (wide >> (i * CPT + j) & 1u) != 0u || isnan(acc[i][j]) || isinf(acc[i][j]);
+                bool recompute = sums_wide((wide >> (i * CPT + j) & 1u) | (small >> (i * CPT + j) & 1u) << 1u, acc[i][j]);
                 uint index = yoff + col * p.nout + row;
                 if (p.per == 0u && p.kper < p.nin) {
                     // A partial may exceed f32, or lie below its smallest value, while the sum of the parts is finite and representable.

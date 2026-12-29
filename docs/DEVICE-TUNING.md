@@ -7260,3 +7260,29 @@ The compiled `llmx_matmul_rows_f32` before and after (READ), with no spill and n
 
 - gfx950 alone takes more vector registers for F32, 12 more; no gfx950 was at hand to time it.
 - Every other function of `f32.gpu` keeps its instructions, encodings and metadata on the nine targets, but for the addresses of tables.
+
+## A rejected draft's state rerun in one launch on one MI50 (2026-12-28, null result, PRs 1298, 1422 and 3428, not in the product)
+
+A rejected draft runs the linear-attention state again over the rows it keeps, in two launches a layer: `llmx_causal_conv_silu`, then `llmx_gated_delta_rule_short` or, over more rows, `llmx_gated_delta_rule`.
+A kernel that did both in one launch and wrote the state alone gave the same bits in all 124 cases, and was not fast enough.
+The line set before the run was a ratio of at most 0.78 at 1, 2, 3 and 4 rows on the head shape of Qwen3.6-35B-A3B, 16 key and 32 value heads.
+
+MEASURED, the kernels alone on one MI50, ROCm, 40 layers with states of their own, 1 view, mean of 2 runs, us a layer; the two launches timed a second time in the same run differ by at most 0.3% up to 8 rows and by up to 2.3% at 16 and 32:
+
+| kept rows | two launches | one launch | ratio |
+|---:|---:|---:|---:|
+| 1 | 24.25 | 21.52 | 0.887 |
+| 2 | 25.60 | 23.20 | 0.906 |
+| 3 | 26.98 | 24.55 | 0.910 |
+| 4 | 28.67 | 26.14 | 0.912 |
+| 8 | 38.39 | 36.38 | 0.947 |
+| 16 | 48.50 | 53.47 | 1.103 |
+| 32 | 68.78 | 91.52 | 1.331 |
+
+- Over 1 to 4 rows the two launches fit 22.2 us and 1.46 us a row, the one launch 20.05 us and 1.52 us a row: one launch saves about 2.2 us once and nothing a row.
+- So sharing the keys' norm between the value heads, the one repair left, was not written: with no cost a row at all, 1 row would still stand at 0.83 (CALCULATED).
+- On this shape and on 8 key heads with 16 or 24 value heads, 12 of 42 cells are slower than two launches, by up to 41%: ten at 16 or 32 rows and two at 8 rows with 4 views.
+- The compiled kernel is not at fault through a spill: in the timed program's gfx906 code it has 105 VGPRs, 83 SGPRs, no spill and no private memory.
+- The most it could have brought a drafted reply is 0.4 to 0.5% (CALCULATED); no reply was timed, and a plain reply does not run it.
+
+What the 20 us that both forms pay consist of is not known (issue 4094).

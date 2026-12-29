@@ -1335,7 +1335,8 @@ void timed_groups(const gguf::GGUFModel& weights, uint32_t vocab) {
 
 // What the sums of a group of GivingUp backends still meet: how many give up waiting for a member, each counted once its collective was made anew, and whether a sum fails for another reason.
 struct SumFaults {
-    int gives = 0, joined = 0;
+    std::atomic<int> gives{0};
+    int joined = 0;
     bool fails = false;
     std::atomic<int> asked{0};   // how often a collective was asked for a sum that gave up
 };
@@ -1382,7 +1383,7 @@ void warm_after_give_up(const gguf::GGUFModel& weights, uint32_t vocab) {
     const std::vector<Req> reqs{{prompt_of(3, 40, vocab), 12}};
     const std::vector<Reply> ref = alone(on(weights, [] { return cpus(2); }, 8, 0, 0, 0, false, 2), tok, pool, reqs);
     int plain = 0;
-    for (const int gives : {0, 1, 2, -1}) {
+    for (const int gives : {0, 1, 2, 3, -1}) {
         const std::string what = gives < 0 ? "a warm-up whose launch fails" : "a warm-up whose sums gave up " + std::to_string(gives) + " times";
         SumFaults plan;
         const Make make = on(weights, [&plan] {
@@ -1408,20 +1409,30 @@ void warm_after_give_up(const gguf::GGUFModel& weights, uint32_t vocab) {
         } catch (const std::exception& e) {
             error = e.what();
         }
-        if (error.empty()) got = drain(*sched.submit(reqs[0].prompt, params_of(reqs[0])));
+        const int met = plan.gives;
+        const int made = plan.joined;
+        bool fast = false;
+        if (error.empty()) {
+            got = drain(*sched.submit(reqs[0].prompt, params_of(reqs[0])));
+            // Only a fast sum gives up, so a loss planted now is met where the group's sums are fast.
+            plan.gives = 1;
+            same(ref[0], drain(*sched.submit(reqs[0].prompt, params_of(reqs[0]))), what + ", a request behind a loss after it");
+            fast = !plan.gives;
+        }
         sched.stop();
         runner.join();
         if (gives < 0) {
             require(error.find("warm-up request failed: a planted launch failed") != std::string::npos, what + " ended the start with \"" + error + "\"");
-            require(plan.joined == joined, what + " joined its group anew");
+            require(made == joined, what + " joined its group anew");
             continue;
         }
         require(error.empty(), what + " ended the start: " + error);
-        require(!plan.gives, what + ": " + std::to_string(plan.gives) + " of them were not met");
-        // A group joined anew once gives up the second time as well, and then stays as it is.
-        if (!gives) plain = plan.joined - joined;
-        require(plan.joined - joined == plain + (gives ? 1 : 0), what + " joined its group " + std::to_string(plan.joined - joined) + " times, " + std::to_string(plain) + " without one");
+        require(!met, what + ": " + std::to_string(met) + " of them were not met");
+        // The first loss joins the group anew at once and the second leaves it on the slow path to the warm-up's end, which joins it anew whatever was lost; one in the second warm-up leaves it there.
+        if (!gives) plain = made - joined;
+        require(made - joined == plain + std::min(gives, 2), what + " joined its group " + std::to_string(made - joined) + " times, " + std::to_string(plain) + " without one");
         same(ref[0], got, what + ", a request after it");
+        require(gives < 3 ? fast : !fast, what + (fast ? " left its group's sums fast" : " left its group on the slow path"));
         ++checks;
     }
 }
@@ -2177,6 +2188,53 @@ void given_up_in_serving(const gguf::GGUFModel& weights, uint32_t vocab, size_t 
     }
     require(!all, std::to_string(all) + " requests met a sum that gave up in another reply or in an error, first " + first);
     ++checks;
+}
+
+// A tensor group whose sum gives up while requests are served joins anew, so its later sums are fast again, and a second loss soon after leaves it on the slow path.
+// Every reply is its request's alone, and none ends with an error.
+void joined_anew_in_serving(const gguf::GGUFModel& weights, uint32_t vocab) {
+    const bpe::Tokenizer tok(weights);
+    const size_t pool = 32 * kBlock;
+    const std::vector<Req> reqs{{prompt_of(3, 40, vocab), 12}};
+    const std::vector<Reply> ref = alone(on(weights, [] { return cpus(2); }, 8, 0, 0, 0, false, 2), tok, pool, reqs);
+    SumFaults plan;
+    const Make make = on(weights, [&plan] {
+        std::vector<backend::BackendPtr> v;
+        for (size_t i = 0; i < 2; ++i) {
+            auto c = std::make_shared<GivingUp>();
+            c->set_threads(1);
+            c->plan = &plan;
+            v.push_back(c);
+        }
+        return v;
+    }, 8, 0, 0, 0, false, 2);
+    auto model = make(pool, kUbatch);
+    server::Scheduler sched(*model, tok, kSeqs, 64, 1);
+    Running runner(sched);
+    // One request behind `gives` planted losses: how many of them no sum met, and how often a group was joined for it.
+    const auto ask = [&](int gives, const std::string& what) {
+        const int joined = plan.joined;
+        plan.gives = gives;
+        same(ref[0], drain(*sched.submit(reqs[0].prompt, params_of(reqs[0]))), what);
+        return std::pair<int, int>(plan.gives.exchange(0), plan.joined - joined);
+    };
+    const auto is = [](std::pair<int, int> got, std::pair<int, int> want, const std::string& what) {
+        require(got == want, what + ": " + std::to_string(got.first) + " losses not met and " + std::to_string(got.second) + " joins, not " + std::to_string(want.first) + " and " + std::to_string(want.second));
+        ++checks;
+    };
+    try {
+        ask(0, "the first request");
+        is(ask(0, "no loss"), {0, 0}, "a request without a loss");
+        is(ask(1, "the first loss"), {0, 1}, "a request that met the first loss");
+        is(ask(1, "the second loss"), {0, 0}, "a request that met a second loss soon after");
+        is(ask(1, "the slow path"), {1, 0}, "a request on the slow path");
+    } catch (...) {
+        sched.stop();
+        runner.join();
+        throw;
+    }
+    sched.stop();
+    runner.join();
 }
 
 // A request cancelled in its prompt behind a sum that gave up leaves no history, since no row of it was read.
@@ -4687,6 +4745,8 @@ int main() {
         begins("given_up_in_serving");
         given_up_in_serving(served(kSplit), (uint32_t)kSplit.vocab);
         given_up_in_serving(served_hybrid(kHybridEven), (uint32_t)kHybridEven.vocab, kSeqs + 2);
+        begins("joined_anew_in_serving");
+        joined_anew_in_serving(served(kSplit), (uint32_t)kSplit.vocab);
         begins("given_up_then_cancelled");
         given_up_then_cancelled(served(kSplit), (uint32_t)kSplit.vocab);
         begins("cancelled_while_queued");

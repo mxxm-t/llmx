@@ -30,7 +30,8 @@ extern "C" __global__ void __launch_bounds__(kThreads) llmx_attention_gated256(c
     __shared__ float ms[STREAMS], ls[STREAMS];
     __shared__ float accs[STREAMS * DIM];
     __shared__ float lds[kThreads], hs[kThreads], os[kThreads], qs[DIM], ks[DIM], vs[DIM];
-    const int split = blockIdx.x % width, h = blockIdx.x / width;
+    const unsigned b = behind_args<47u>(blockIdx.x);
+    const int split = b % width, h = b / width;
     const int len = ends[0];
     if (len == 0) return;
     const int nsplit = gated_splits(len, chunk0, max_parts);
@@ -121,7 +122,7 @@ extern "C" __global__ void __launch_bounds__(kThreads) llmx_attention_gated256(c
 extern "C" __global__ void __launch_bounds__(kThreads) llmx_attention_gated_merge256(const float* partials, float* O, const int* ends, int chunk0, int max_parts, const float* raw,
         void* tq, float* td, void* ts, int tlevel, LLMX_GRID_CONST TwinMap tm, int major, int row, int n_head) {
     constexpr int DIM = 256;
-    const int h = blockIdx.x, lid = threadIdx.x;
+    const int h = behind_args<15u>(blockIdx.x), lid = threadIdx.x;
     const int nsplit = gated_splits(ends[0], chunk0, max_parts);
     float L, A;
     if (!merge_sums<DIM>(partials + (unsigned long long)h * nsplit * (DIM + 2), nsplit, L, A)) return;

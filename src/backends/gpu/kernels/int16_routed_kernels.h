@@ -29,7 +29,7 @@ extern "C" __global__ void __launch_bounds__(kStreamLanes) llmx_q8_0_routed_stre
 // The twin types' row builds and tiles but Q8_0's, a type's set named by its type: the builds the host takes by a call's columns (kernel_table.hpp, TwinKernels), two rows a wave.
 #define LLMX_KROWS(name, KT, C, QT, G, L)                                                                                                               \
     extern "C" __global__ void __launch_bounds__(kThreads) name(RowCall c, const QT* q, const float* dx, unsigned long long nin, int ncols, int add LLMX_SEEN) { \
-        k_rows<KT, C, QT, 2, G, Cols, L>(c, q, dx, nin, ncols, add);                                                                                     \
+        k_rows<KT, C, QT, 2, G, Cols, L, 7u>(c, q, dx, nin, ncols, add);                                                                                                  \
     }
 // Q6_K's int8 tiles keep one block an SM, since 128 registers spill the 64-output build on sm_90 and the tall one on sm_86.
 template <typename KT> constexpr int tile8_blocks() { return 2; }

@@ -282,7 +282,7 @@ template <typename KT, int C, typename QT> constexpr TwinPlace twin_place() {
 }
 // A cluster of rc.cluster lanes computes R output rows for up to C generated rows; each lane adds its runs' terms into F32 in block order, and the cluster folds them by one xor tree.
 // The cluster and the lane follow the row's width and type alone (product_core.hpp, row_cluster and row_form), so a row and a column keep their bits in every build.
-template <typename KT, int C, typename QT, int R, int G, typename M = Cols, typename L = typename KRaw<KT>::Lane>
+template <typename KT, int C, typename QT, int R, int G, typename M = Cols, typename L = typename KRaw<KT>::Lane, unsigned Lines = 0u>
 __device__ void k_rows(const RowCall& rc, const QT* q, const float* dx, unsigned long long nin, int ncols, int add, const M& m = M{}) {
     constexpr int NV = L::values / 4, NW = sizeof(QT) == 2 ? 2 * NV : NV;
     // A lane of whole twin blocks steps its pointers in fewer instructions than an offset takes.
@@ -294,7 +294,7 @@ __device__ void k_rows(const RowCall& rc, const QT* q, const float* dx, unsigned
 #endif
     constexpr int ONES = sizeof(QT) == 2 ? 0x00010001 : 0x01010101;
     const int lanes = warpSize, lane = threadIdx.x % lanes;
-    const unsigned cl = rc.cluster, sl = lane & (cl - 1), groups = lanes / cl;
+    const unsigned cl = behind_args<Lines>(rc.cluster), sl = lane & (cl - 1), groups = lanes / cl;
     constexpr int LB = LaneBlock<KT, L>::bytes, LT = LaneBlock<KT, L>::tile;
     const unsigned long long blocks = nin / 32, kblocks = nin / KT::values, units = kblocks * L::lanes, row_bytes = kblocks * LB;
     const unsigned long long waves = (unsigned long long)gridDim.x * (kThreads / lanes), wave = (unsigned long long)blockIdx.x * (kThreads / lanes) + threadIdx.x / lanes;

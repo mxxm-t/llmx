@@ -98,6 +98,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - MXFP4 prompts on an MI50 under Vulkan no longer copy their weights: 1 to 5% faster, 256 MiB less a card ([figures](docs/DEVICE-TUNING.md)).
 - A short prompt reads a little faster on an MI50 under Vulkan: Qwen3-0.6B Q8_0, 512 tokens, 8748 to 8809 tok/s ([figures](docs/DEVICE-TUNING.md)).
 - On ROCm, Qwen3.6-35B-A3B UD-IQ2_XXS replies about 20% faster on one MI50 at int8, 117.2 to 140.4 tok/s ([tuning](docs/DEVICE-TUNING.md)).
+- Qwen3.6-35B-A3B Q4_K_M replies 1 to 2% faster to one user on an MI50 under ROCm ([figures](docs/DEVICE-TUNING.md)).
 - Notes and refusals of a run name a card as `--device` does, `rocm:0`, not by an index that counted the CPU ([model runtime](docs/src/model-runtime.md)).
 - The `matrix-paths` line names the types K and V are kept in ([Precision](docs/CLI.md#precision)).
 - On an MI50 with ROCm replies late in a long chat are faster: Qwen3-8B Q8_0 after 16,512 tokens 38.0 to 40.3 tok/s ([figures](docs/DEVICE-TUNING.md)).

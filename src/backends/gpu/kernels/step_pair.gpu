@@ -18,7 +18,7 @@
 
 // Experts of one lane_row type beside a shared expert of another, four and two chains a lane at the widths of their plan rows.
 extern "C" __global__ void __launch_bounds__(kThreads) llmx_moe_step_up_iq2_xxs_q5_k(MfGateUpS a LLMX_SEEN) {
-    LLMX_STEP_CODE(llmx_moe_step_up_iq2_xxs_q5_k_stop);
+    LLMX_STEP_CODE(llmx_moe_step_up_iq2_xxs_q5_k_stop, a);
     // The prefetch waits for its load where it stands, so its word is let go here.
     code_keep(pf);
     if (blockIdx.x < a.s.rows) gate_up<rq::Q5_K, 2, 1, 2, signed char, 1>(a, blockIdx.y, blockIdx.x);
@@ -27,7 +27,7 @@ extern "C" __global__ void __launch_bounds__(kThreads) llmx_moe_step_up_iq2_xxs_
 GPU_CODE_STOP(llmx_moe_step_up_iq2_xxs_q5_k_stop)
 #define LLMX_STEP_DOWN_PAIR(name, KT, ST)                                                  \
     extern "C" __global__ void __launch_bounds__(kThreads) llmx_moe_step_down_##name(MfDown a LLMX_SEEN) { \
-        LLMX_STEP_CODE(llmx_moe_step_down_##name##_stop);                                  \
+        LLMX_STEP_CODE(llmx_moe_step_down_##name##_stop, a);                               \
         down<KT, 4, signed char, false, 16, 8, ST, 2>(a);                                  \
         code_keep(pf);                                                                     \
     }                                                                                      \

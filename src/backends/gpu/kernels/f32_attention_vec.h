@@ -107,7 +107,7 @@ extern "C" __global__ void llmx_attention_vec_major(const float* Q, float* O, co
 extern "C" __global__ void llmx_attention_vec256(const float* Q, float* O, const void* kc, const void* vc, const int* table, const int* firsts, const int* ends,
                                                  const int* rows, int n_head, int heads_kv, int bt, int k_half, int v_half, float scale, int nsplit, int chunk0, int max_parts,
                                                  float* partials, void* tq, float* td, void* ts, int tlevel) {
-    attention_vec<256, false>(Q, O, kc, vc, table, firsts, ends, rows, n_head, heads_kv, bt, k_half, v_half, scale, nsplit, chunk0, max_parts, partials, tq, td, ts, tlevel,
+    attention_vec<256, false>(Q, O, kc, vc, table, firsts, ends, rows, n_head, heads_kv, bt, k_half, v_half, scale, behind_args<7u>(nsplit), chunk0, max_parts, partials, tq, td, ts, tlevel,
                               nullptr, nullptr, 0, 0u, 1);
 }
 extern "C" __global__ void llmx_attention_vec256_major(const float* Q, float* O, const void* kc, const void* vc, const int* table, const int* firsts,

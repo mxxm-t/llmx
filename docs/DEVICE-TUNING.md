@@ -7740,3 +7740,27 @@ Qwen3-0.6B Q8_0 whole, one MI50, RADV, `bench`, 8 rounds in turned order, main 0
 - **Not timed:** the new form is the default on every other driver, but its figures are one MI50 under RADV; NVIDIA, Intel and an R9700 under RADV take it untimed, and how unequal tiles share compute units can differ there too.
 - No Radeon VII was timed; under that driver it runs main's form, and an R9700 launches `attention_tile_lanes.comp`, which is unchanged.
 - Board 0300 of that PC runs a fresh program's first work at about 1.7 GHz (The slow start of one R9700 under Windows, above), so its programs of 5 rounds read 1.6 times the times of those of 25 and more.
+
+## All argument lines at once, from the source, on one MI50 (2026-12-29, issue 3914, PR 4015)
+
+`behind_args` ([backends-gpu](src/backends-gpu.md), Argument lines) asks for every 64-byte line of a kernel's arguments at its start.
+One MI50 (gfx906), ROCm, no drafter, one user, `generate` with a 2k prompt and 256 tokens, six rounds in turned order, medians, one program with only its f32 and int16dot code objects replaced, equal ids in every arm (MEASURED).
+`main` again is a second arm of the same program and shows the noise; `pad` is main's code with no-ops of the change's bytes at each kernel's start and shows what the place of the code does.
+The tok/s are medians of an arm's rounds, the percentages medians of the rounds' ratios to `main`, so the two can differ in the last digit.
+The four rows over fixed ids are a view of the kernels, not what four users get.
+
+| model | figure | main, tok/s | change, tok/s | change | main again | pad |
+|---|---|---:|---:|---:|---:|---:|
+| Qwen3.6-35B-A3B Q4_K_M, f16 | decode of one user | 136.94 | 139.32 | +1.78% | +0.06% | +0.63% |
+| Qwen3.6-35B-A3B Q4_K_M, f16 | 2k prompt | 1969.79 | 1970.78 | +0.02% | +0.04% | +0.02% |
+| Qwen3.6-35B-A3B Q4_K_M, f16 | `bench`'s four rows over fixed ids | 269.87 | 270.16 | +0.09% | -0.06% | -0.10% |
+| Qwen3.6-35B-A3B UD-IQ2_XXS, f16 | decode of one user | 103.96 | 104.55 | +0.79% | +0.25% | -0.15% |
+| Qwen3.6-35B-A3B UD-IQ2_XXS, f16 | 2k prompt | 1813.95 | 1813.74 | -0.03% | +0.04% | -0.00% |
+| Qwen3.6-35B-A3B UD-IQ2_XXS, f16 | `bench`'s four rows over fixed ids | 180.49 | 181.51 | +0.54% | +0.31% | +0.40% |
+| Qwen3-8B Q8_0, int8 | decode of one user | 78.59 | 78.59 | +0.00% | +0.00% | +0.01% |
+| Qwen3-8B Q8_0, int8 | 2k prompt | 1312.21 | 1312.74 | -0.00% | +0.05% | +0.03% |
+| Qwen3-8B Q8_0, int8 | `bench`'s four rows over fixed ids | 263.62 | 263.62 | -0.01% | -0.09% | -0.04% |
+
+Moving the code alone gave Q4_K_M's decode +0.63%, so not all of its +1.78% is the arguments' doing: round by round the change is 1.08% ahead of `pad`.
+For UD-IQ2_XXS it is 0.83% ahead of `pad`, more than its +0.79% over `main`, since `pad` lost 0.15% there.
+Every other figure is within the band of 0.30 to 0.31% against `pad`, the four rows of UD-IQ2_XXS among them, where `pad` gained 0.40% of the 0.54%.

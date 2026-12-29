@@ -98,14 +98,14 @@ __device__ inline void down_rows1(const MfDown& a) {
 
 #define LLMX_STEP_UP_CN(name, KT, CN, QT)                                                                \
     extern "C" __global__ void __launch_bounds__(256) llmx_moe_step_up_##name(MfGateUpS a LLMX_SEEN) {              \
-        LLMX_STEP_CODE(llmx_moe_step_up_##name##_stop);                                                   \
+        LLMX_STEP_CODE(llmx_moe_step_up_##name##_stop, a);                                                \
         if (blockIdx.x < a.s.rows && !a.s.typed) shared_gate_up<2, 1>(a.s, blockIdx.y, blockIdx.x);       \
         else gate_up<KT, 2, 1, CN, QT>(a, blockIdx.y, blockIdx.x);                                        \
         code_keep(pf);                                                                                    \
     }                                                                                                     \
     GPU_CODE_STOP(llmx_moe_step_up_##name##_stop)                                                         \
     extern "C" __global__ void __launch_bounds__(256) llmx_moe_step_up_##name##_w(MfGateUpS a LLMX_SEEN) {          \
-        LLMX_STEP_CODE(llmx_moe_step_up_##name##_w_stop);                                                 \
+        LLMX_STEP_CODE(llmx_moe_step_up_##name##_w_stop, a);                                              \
         if (blockIdx.x < a.s.rows && !a.s.typed) shared_gate_up<kSteps, 2>(a.s, blockIdx.y, blockIdx.x);  \
         else gate_up<KT, kSteps, 2, CN, QT>(a, blockIdx.y, blockIdx.x);                                   \
         code_keep(pf);                                                                                    \
@@ -113,7 +113,7 @@ __device__ inline void down_rows1(const MfDown& a) {
     GPU_CODE_STOP(llmx_moe_step_up_##name##_w_stop)
 #define LLMX_STEP_DOWN_CN(name, KT, CN, QT)                                                    \
     extern "C" __global__ void __launch_bounds__(256) llmx_moe_step_down_##name(MfDown a LLMX_SEEN) {     \
-        LLMX_STEP_CODE(llmx_moe_step_down_##name##_stop);                                       \
+        LLMX_STEP_CODE(llmx_moe_step_down_##name##_stop, a);                                    \
         down<KT, CN, QT>(a);                                                                    \
         code_keep(pf);                                                                          \
     }                                                                                           \
@@ -145,7 +145,7 @@ extern "C" __global__ void __launch_bounds__(256) llmx_moe_step_up_mxfp4(MfGateU
     __shared__ int4 xs[gpu_shape::kStepMxIn / 16];
     __shared__ float xds[gpu_shape::kStepMxIn / 32];
     __shared__ float sv[64];
-    LLMX_STEP_CODE(llmx_moe_step_up_mxfp4_stop);
+    LLMX_STEP_CODE(llmx_moe_step_up_mxfp4_stop, as);
     const MfGateUp& a = as.s.g;
     const unsigned slice = blockIdx.y, y = blockIdx.x, c0 = slice * 32;
     RowCall rc;
@@ -188,7 +188,7 @@ extern "C" __global__ void __launch_bounds__(256) llmx_moe_step_down_mxfp4(MfDow
     __shared__ float shv[RB];
     __shared__ unsigned sid[KM];
     __shared__ float swt[KM];
-    LLMX_STEP_CODE(llmx_moe_step_down_mxfp4_stop);
+    LLMX_STEP_CODE(llmx_moe_step_down_mxfp4_stop, a);
     const unsigned k = a.k, nb = (unsigned)(a.nin / 32), row_bytes = nb * 17u, xr = blockIdx.x, o0 = blockIdx.y * RB, t = threadIdx.x;
     const unsigned long long first = a.rc.first + (unsigned long long)xr * k;
     const float y0 = t < RB ? a.y0[xr * a.y0s + o0 + t] : 0.0f;
@@ -221,7 +221,7 @@ extern "C" __global__ void __launch_bounds__(256) llmx_moe_step_up_q8_0_n(MfGate
     constexpr unsigned W = 4, NB = 64, RB = NB * kQ8;
     constexpr int R = 2;
     // The launch finds its code cold after the route: each thread reads one line of it into L2, as every step build does.
-    LLMX_STEP_CODE(llmx_moe_step_up_q8_0_n_stop);
+    LLMX_STEP_CODE(llmx_moe_step_up_q8_0_n_stop, as);
     __shared__ float sv[64];
     const MfGateUp& a = as.g;
     const unsigned y = blockIdx.x, c0 = blockIdx.y * 32;
@@ -285,7 +285,7 @@ extern "C" __global__ void __launch_bounds__(576) llmx_moe_step_down1_q6_k(MfDow
 extern "C" __global__ void __launch_bounds__(320) llmx_moe_step_down_q8_0_p16(MfDown a LLMX_SEEN) {
     constexpr unsigned KM = 8, FFM = 256, RB = 8, NT = 256, P = 16, SLOTS = NT / P, TPL = RB * KM / SLOTS;
     static_assert(SLOTS * TPL == RB * KM && P * 16 == FFM, "the tasks are KM picks of RB rows, and the P lanes' half blocks a row of FFM values");
-    LLMX_STEP_CODE(llmx_moe_step_down_q8_0_p16_stop);
+    LLMX_STEP_CODE(llmx_moe_step_down_q8_0_p16_stop, a);
     __shared__ int4 lq[KM * FFM / 16];
     __shared__ float ld[KM * FFM / 32];
     __shared__ float part[RB * KM];
@@ -366,7 +366,7 @@ GPU_CODE_STOP(llmx_moe_step_down_q8_0_p16_stop)
 // Four outputs per block for ten picks and the shared expert.
 // Each wave folds 40 half blocks per row in the original order.
 extern "C" __global__ void __launch_bounds__(256) llmx_moe_step_down_q8_0_640(MfDown a LLMX_SEEN) {
-    LLMX_STEP_CODE(llmx_moe_step_down_q8_0_640_stop);
+    LLMX_STEP_CODE(llmx_moe_step_down_q8_0_640_stop, a);
     constexpr unsigned K = 10, R = 4, NB = 20;
     __shared__ float part[K + 1][R], weights[K];
     const unsigned xr = blockIdx.x, t = threadIdx.x, p = t % 16, rr = t % 64 / 16, start = blockIdx.y * R;
@@ -417,7 +417,7 @@ GPU_CODE_STOP(llmx_moe_step_down_q8_0_640_stop)
 
 // Keep the file reader's half-block order. Weight each routed sum before the barrier.
 extern "C" __global__ void __launch_bounds__(256) llmx_exp20_down(MfDown a LLMX_SEEN) {
-    LLMX_STEP_CODE(llmx_exp20_down_stop);
+    LLMX_STEP_CODE(llmx_exp20_down_stop, a);
     constexpr unsigned K = 10, R = 4, NB = 20;
     __shared__ float part[K + 1][R];
     const unsigned xr = blockIdx.x, t = threadIdx.x, p = t % 16, rr = t % 64 / 16, start = blockIdx.y * R;
@@ -486,7 +486,7 @@ GPU_CODE_STOP(llmx_exp20_down_stop)
 // The same two chains per lane as llmx_moe_step_down_q5_1_c2 with a Q8_0 shared expert.
 // Fixed bounds let the compiler fold the address arithmetic and unroll the ten picks.
 extern "C" __global__ void __launch_bounds__(256) llmx_moe_step_down_q5_1_640(MfDown a LLMX_SEEN) {
-    LLMX_STEP_CODE(llmx_moe_step_down_q5_1_640_stop);
+    LLMX_STEP_CODE(llmx_moe_step_down_q5_1_640_stop, a);
     a.k = 10;
     a.nin = a.snin = 640;
     a.typed = 0;
@@ -582,13 +582,13 @@ template <bool Pair> __device__ __forceinline__ void q4_k_step_up(const MfGateUp
     if constexpr (!Pair) code_keep(pf);
 }
 extern "C" __global__ void __launch_bounds__(256) llmx_moe_step_up_q4_k_640(MfGateUpS as LLMX_SEEN) {
-    LLMX_STEP_CODE(llmx_moe_step_up_q4_k_640_stop);
+    LLMX_STEP_CODE(llmx_moe_step_up_q4_k_640_stop, as);
     q4_k_step_up<false>(as, pf);
 }
 GPU_CODE_STOP(llmx_moe_step_up_q4_k_640_stop)
 
 extern "C" __global__ void __launch_bounds__(256) llmx_q4pair_up(MfGateUpS as LLMX_SEEN) {
-    LLMX_STEP_CODE(llmx_q4pair_up_stop);
+    LLMX_STEP_CODE(llmx_q4pair_up_stop, as);
     q4_k_step_up<true>(as, pf);
     code_keep(pf);
 }
@@ -837,7 +837,7 @@ __device__ __forceinline__ void exp80_gate(MfGateUpS as) {
 }
 
 extern "C" __global__ void __launch_bounds__(256) llmx_exp80_up(MfGateUpS as LLMX_SEEN) {
-    LLMX_STEP_CODE(llmx_exp80_up_stop);
+    LLMX_STEP_CODE(llmx_exp80_up_stop, as);
     if (blockIdx.x + gridDim.x * blockIdx.y < 20 * as.s.rows) exp80_gate<true>(as);
     else exp80_gate<false>(as);
     code_keep(pf);
@@ -993,14 +993,14 @@ __device__ __forceinline__ void moe_step_up_q8_g(const MfUpG& a) {
 }
 
 extern "C" __global__ void __launch_bounds__(256) llmx_moe_step_up_q8_0_g(MfUpG a LLMX_SEEN) {
-    LLMX_STEP_CODE(llmx_moe_step_up_q8_0_g_stop);
+    LLMX_STEP_CODE(llmx_moe_step_up_q8_0_g_stop, a);
     moe_step_up_q8_g<8u, false>(a);
     code_keep(pf);
 }
 GPU_CODE_STOP(llmx_moe_step_up_q8_0_g_stop)
 
 extern "C" __global__ void __launch_bounds__(256) llmx_moe_step_up_q8_0_g2(MfUpG a LLMX_SEEN) {
-    LLMX_STEP_CODE(llmx_moe_step_up_q8_0_g2_stop);
+    LLMX_STEP_CODE(llmx_moe_step_up_q8_0_g2_stop, a);
     moe_step_up_q8_g<32u, true>(a);
     code_keep(pf);
 }
@@ -1024,7 +1024,7 @@ static_assert(offsetof(MfDownG, ff) == 64 && offsetof(MfDownG, nin) == 68 && siz
 
 extern "C" __global__ void __launch_bounds__(256) llmx_moe_step_down_q8_0_g(MfDownG a LLMX_SEEN) {
     constexpr unsigned CHUNK = 8, FFM = 256, R_OUT = 4, SUBS = 16, BLK_OUT = SUBS * R_OUT;
-    LLMX_STEP_CODE(llmx_moe_step_down_q8_0_g_stop);
+    LLMX_STEP_CODE(llmx_moe_step_down_q8_0_g_stop, a);
     const unsigned o0 = blockIdx.x * BLK_OUT, grp = blockIdx.y;
     const unsigned cnt = a.tab[4u * grp + 2u];
     if (cnt > 0u) {
@@ -1194,7 +1194,7 @@ LLMX_STEP(q5_k16, rq::Q5_K, short)
 LLMX_STEP(q6_k16, rq::Q6_K, short)
 // Two Q6_K blocks give 32 lane units to both products. Keep the two chains of the ordinary build and its strides.
 extern "C" __global__ void __launch_bounds__(256) llmx_moe_step_down_q6_k16_512(MfDown a LLMX_SEEN) {
-    LLMX_STEP_CODE(llmx_moe_step_down_q6_k16_512_stop);
+    LLMX_STEP_CODE(llmx_moe_step_down_q6_k16_512_stop, a);
     a.nin = 512;
     a.typed = 1;
     a.rc.c.cluster = a.sc.cluster = 32;
@@ -1205,7 +1205,7 @@ GPU_CODE_STOP(llmx_moe_step_down_q6_k16_512_stop)
 // The down of a one-block row of 8 lane units, a team of 8 lanes a row and kStepDown1Rows output rows a block, with down's bits.
 #define LLMX_STEP_DOWN1(name, KT)                                                                          \
     extern "C" __global__ void __launch_bounds__(256) llmx_moe_step_down1_##name(MfDown a LLMX_SEEN) {    \
-        LLMX_STEP_CODE(llmx_moe_step_down1_##name##_stop);                                                \
+        LLMX_STEP_CODE(llmx_moe_step_down1_##name##_stop, a);                                             \
         down<KT, 1, short, false, 8, gpu_shape::kStepDown1Rows>(a);                                       \
         code_keep(pf);                                                                                    \
     }                                                                                                     \
@@ -1213,14 +1213,14 @@ GPU_CODE_STOP(llmx_moe_step_down_q6_k16_512_stop)
 LLMX_STEP_DOWN1(q4_k16, rq::Q4_K)
 LLMX_STEP_DOWN1(q5_k16, rq::Q5_K)
 extern "C" __global__ void __launch_bounds__(gpu_shape::kStepWalkWaves * 64) llmx_moe_step_up_q8_0_walk4(MfGateUpS a LLMX_SEEN) {
-    LLMX_STEP_CODE(llmx_moe_step_up_q8_0_walk4_stop);
+    LLMX_STEP_CODE(llmx_moe_step_up_q8_0_walk4_stop, a);
     walk_gate_up<gpu_shape::kStepWalkIn / 512, gpu_shape::kStepWalkWaves>(a, blockIdx.y, blockIdx.x);
     code_keep(pf);
 }
 GPU_CODE_STOP(llmx_moe_step_up_q8_0_walk4_stop)
 #define LLMX_STEP_WALK_DOWN(name, Half)                                                                    \
     extern "C" __global__ void __launch_bounds__(704) llmx_moe_step_down_q8_0_##name(MfDown a LLMX_SEEN) { \
-        LLMX_STEP_CODE(llmx_moe_step_down_q8_0_##name##_stop);                                            \
+        LLMX_STEP_CODE(llmx_moe_step_down_q8_0_##name##_stop, a);                                         \
         walk_down<gpu_shape::kStepWalkDownRows, Half>(a);                                                 \
         code_keep(pf);                                                                                    \
     }                                                                                                     \

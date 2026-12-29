@@ -892,7 +892,7 @@ extern "C" __global__ void llmx_chain_pick(unsigned* next, const float* score, c
 // K and V rows into their KV blocks, a thread an element of the n = rows * heads * dim: row r lands in block blocks[r] at token slot slots[r], [kv_head][token][head_dim] in the side's type (1 for f16).
 extern "C" __global__ void __launch_bounds__(kThreads) llmx_kv_write(void* kc, void* vc, const float* k, const float* v, const int* blocks, const int* slots,
                                                                      unsigned heads, unsigned dim, int bt, int k_half, int v_half, unsigned n) {
-    const unsigned i = blockIdx.x * kThreads + threadIdx.x;
+    const unsigned i = behind_args<3u>(blockIdx.x) * kThreads + threadIdx.x;
     if (i >= n) return;
     const unsigned rh = i / dim, r = rh / heads, h = rh % heads;
     const unsigned long long out = (((unsigned long long)blocks[r] * heads + h) * bt + slots[r]) * dim + i % dim;

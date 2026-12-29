@@ -465,7 +465,7 @@ extern "C" __global__ void __launch_bounds__(kThreads, 1) llmx_delta_step_row(De
     typedef float v4f __attribute__((ext_vector_type(4)));
     static_assert(kThreads == 256 && GPU_WAVE == 64, "four waves of 64 lanes a block");
     __shared__ float kn[128], qn[128], cq[128], ck[128], vs[128], osh[128], beta_s, decay_s;
-    const unsigned kd = A.kd, vd = A.vd, C = A.C, k_heads = A.k_heads, v_heads = A.v_heads;
+    const unsigned kd = behind_args<47u>(A.kd), vd = A.vd, C = A.C, k_heads = A.k_heads, v_heads = A.v_heads;
     const unsigned v = blockIdx.x / v_heads, j = blockIdx.x - v * v_heads;
     const unsigned lid = threadIdx.x, part = lid & 7u, c = (lid >> 3u) * P, wave = lid >> 6u, lane = lid & 63u;
 
@@ -619,7 +619,7 @@ extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_delta_step_row_oc
     typedef float v4f __attribute__((ext_vector_type(4)));
     static_assert(kThreads == 256 && GPU_WAVE == 64, "four waves of 64 lanes a block");
     __shared__ float kn[128], qn[128], cq[128], ck[128], vs[128], osh[128], beta_s, decay_s;
-    const unsigned kd = A.kd, vd = A.vd, C = A.C, k_heads = A.k_heads, v_heads = A.v_heads;
+    const unsigned kd = behind_args<47u>(A.kd), vd = A.vd, C = A.C, k_heads = A.k_heads, v_heads = A.v_heads;
     const unsigned v = blockIdx.x / v_heads, j = blockIdx.x - v * v_heads;
     const unsigned lid = threadIdx.x, part = lid & 7u, c = (lid >> 3u) * P, wave = lid >> 6u, lane = lid & 63u;
 

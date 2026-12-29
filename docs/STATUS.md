@@ -383,6 +383,15 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Gotchas:** a HIP log names a graph's kernels only at the graph's first launch, so its `ShaderName` lines give 360 of those 9680 launches; count each graph's nodes times its launches, or read `matrix-paths`.
   4 waves a block is the fastest gate and up, 3.35 ms a pass of the steps alone against 3.47 at 16 and 3.60 at 8.
 
+### Kernels of a mixture-of-experts pass ask for all their argument lines at once (2026-12-29, branch perf/arg-lines-early on 2a073e3f1, issue 3914, PR 4015)
+- **Goal:** a kernel of an eager launch waits once for its arguments in host memory, not once for each 64-byte line it reads on its way.
+- **Done:** `behind_args` in `kernels/port.h` ([backends-gpu](src/backends-gpu.md), Argument lines) in the fused expert steps, the K-quant routed rows, the row builds of `delta_step`, the 256 wide vector and gated attention and `kv_write`; the failing test first, `rocm-isa` over 14 kernels on gfx906, 9 of which fail without the change.
+  Qwen3.6-35B-A3B Q4_K_M at f16 on one MI50, ROCm, one user, no drafter, 2k prompt, equal ids: decode 136.94 -> 139.32 tok/s (+1.78%, where moving main's code alone gives +0.63%); UD-IQ2_XXS 103.96 -> 104.55, Qwen3-8B Q8_0 at int8 78.59 -> 78.59; no figure is under main by the round's frozen rule ([DEVICE-TUNING](DEVICE-TUNING.md)).
+  In the listings of 27 modules on 13 targets, 3564 kernels have other code, and none of them reads past its arguments or has more vector loads, registers, spills or scratch than main's.
+  CTest and the ROCm suite on an MI50 pass at 47b1cf1e0, which holds the same change on 26a64f965; the figures above are from there too; `rocm-isa` fails on the test commit in 9 kernels.
+- **Left:** nothing in this change.
+- **Gotchas:** a line past a kernel's arguments is read as readily as one inside, so `Lines` follows the argument struct's size. An `asm volatile` in place of the plain one turns scalar loads behind it into vector loads.
+
 ### What a kernel's place costs, and the synthetic model's wide heads (2026-12-28, branch pageshift11/keepers, issue 2439)
 
 - **Goal:** keep what the block of a reply step's kernels (PR 3172, not landed) found: the kernel its lists missed, the figures, and the tests that do not need the block.

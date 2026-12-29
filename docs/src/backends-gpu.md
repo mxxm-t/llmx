@@ -377,6 +377,17 @@ The kernels that take it: `llmx_delta_step`, its V-split build `llmx_delta_step_
 The CTest `rocm-isa` holds every bound on every built target, the tiles in `int16.hipfb` and on gfx906 in `int16dot.hipfb`, except `llmx_q4_kt_tile8`, which only wave64 targets build and gfx1151 does not (docs/TESTS.md).
 Measured results, wins and the places it lost (a warm norm, the held Q8_0 products, the pre-expert chain) are in docs/DEVICE-TUNING.md.
 
+## Argument lines
+
+An eager launch keeps its arguments in host memory, and a kernel that asks for a later 64-byte line of them behind its first wait waits for that trip alone.
+port.h's `behind_args<Lines>(v)` asks for all of them at once: it loads one word of each line with a bit in `Lines` and gives back `v`, a uniform value the kernel uses, once the words have come.
+The words are inputs of an `asm` statement that holds `v`, so the compiler puts the loads before the first use of `v`, beside the kernel's own argument loads, and one wait covers them.
+The `asm` is not `volatile`: the compiler takes a volatile one for a write to any memory, and scalar loads behind it become vector loads.
+`Lines` names only lines inside the kernel's argument segment, since a load past it reads memory that is not the launch's; the step kernels of mixture-of-experts models take it from the size of their argument struct.
+The kernels that take it: the fused expert steps through `LLMX_STEP_CODE` (`int16_moe_step.h`), the K-quant routed rows of `int16_routed_kernels.h`, `llmx_delta_step_row` and `llmx_delta_step_row_occ2`, the 256 wide `llmx_attention_vec256`, `llmx_attention_gated256` and `llmx_attention_gated_merge256`, and `llmx_kv_write`.
+CUDA gives `v` back and loads nothing.
+The CTest `rocm-isa` holds 14 of them on gfx906 (docs/TESTS.md).
+
 ## Grid barrier deadline
 
 A grid barrier holds only while every block of its grid is resident at once, which the backend checks against the device's compute units at launch (`hc_resident` and the like).

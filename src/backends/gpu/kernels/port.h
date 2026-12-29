@@ -374,6 +374,18 @@ __device__ __forceinline__ unsigned gpu_code_line(unsigned long long pc, int ahe
 }
 // Holds a prefetched word live in a register until here, so its load is not dropped.
 __device__ __forceinline__ void code_keep(unsigned v) { asm volatile("" ::"v"(v)); }
+// v once a word of each 64-byte line of the launch's arguments with a bit in Lines has come, so a kernel asks for all its argument lines at once; v is a uniform value the kernel uses.
+// The asm is not volatile, as in GPU_CODE_PREFETCH_AT, and stays only while v is used.
+template <unsigned Lines, typename T> __device__ __forceinline__ T behind_args(T v) {
+    if constexpr (Lines != 0) {
+        const GPU_CONSTANT_SPACE unsigned* a = (const GPU_CONSTANT_SPACE unsigned*)__builtin_amdgcn_kernarg_segment_ptr();
+        unsigned w[8];
+#pragma unroll
+        for (unsigned q = 0; q < 8; ++q) w[q] = a[16 * (Lines >> q & 1u ? q : __builtin_ctz(Lines))];
+        asm("" : "+s"(v) : "s"(w[0]), "s"(w[1]), "s"(w[2]), "s"(w[3]), "s"(w[4]), "s"(w[5]), "s"(w[6]), "s"(w[7]));
+    }
+    return v;
+}
 // A direct branch reaches 2^15 instruction words, so a kernel keeps long branches of its code in calls.
 constexpr bool kShortBranches = true;
 // The same pointer, its value hidden from the compiler, so a function called with it is not specialized for its one caller's address.
@@ -754,6 +766,7 @@ __device__ __forceinline__ void store_vector(gpu_vector4* p, gpu_vector4 v) { __
 #define GPU_CODE_PREFETCH_TO(stop, line, cap) 0u
 #define GPU_CODE_STOP(stop)
 __device__ __forceinline__ void code_keep(unsigned) {}
+template <unsigned Lines, typename T> __device__ __forceinline__ T behind_args(T v) { return v; }
 constexpr bool kShortBranches = false;
 template <class T>
 __device__ __forceinline__ T* pointer_hidden(T* p) { return p; }

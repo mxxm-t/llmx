@@ -552,7 +552,7 @@ if(LLMX_HAS_BACKEND_ROCM)
     set_tests_properties(qwen4exp-mtp-rocm PROPERTIES TIMEOUT 900)
 endif()
 
-# Which targets each compiled target was made to wait for, read as the build files are written, so the root file's loop over LLMX_TARGETS counts.
+# Which targets each compiled target was made to wait for, read as the build files are written, for the one that must wait for the build's identity.
 if(Python3_Interpreter_FOUND)
     get_property(compiled DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
     set(waits "")

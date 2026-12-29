@@ -488,7 +488,9 @@ On a second vocabulary of 4000 merges generated the way training makes them, ove
 It also requires the load to refuse a `tokenizer.ggml.tokens` array of a non-string element type and a `tokenizer.ggml.token_type` array shorter than the tokens, each by its message.
 On the first vocabulary under `tokenizer.ggml.pre` `qwen4` a decomposed e and accent (U+0065 U+0301) must encode as its three byte tokens, since the Qwen4 release tokenizer runs no NFC, and under `qwen35` as the two bytes of U+00E9.
 
-`build-info-order` reads which targets each compiled target of the build waits for, as CMake wrote them, and names every one that does not wait for `llmx-build-info`: it could be compiled before `generated/llmx-build-info.hpp` exists, or with the last build's revision.
+`build-info-order` holds the build's identity to one unit: it names every source but `src/core/build_id.cpp` that includes `generated/llmx-build-info.hpp` or uses a macro of it, since each new commit would compile that source again.
+It fails for a source in `src/` itself that includes `config.hpp`: the quotes take the fallback beside it, not the build's `generated/config.hpp`, so a program could name an old release.
+It also reads which targets `llmx-build-id`, the unit's library, waits for, as CMake wrote them, and fails without `llmx-build-info`: the unit could be compiled before the header exists, or with the last build's revision.
 
 `format-output` checks conversion staging, serialization and stream failure,
 refusal of premature publication, a later publication failure after the first

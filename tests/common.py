@@ -226,7 +226,7 @@ def pool_args(model):
 
 
 # The loading progress ends in no newline, so a note during the load stands behind its percent sign.
-_SHARE_NOTE = re.compile(r"(?:^|(?<=[0-9]%))(?:\S+ )?\S+ is (?:shared with another process: grid barriers end at a \d+ s deadline|no longer shared: grid barriers wait without a deadline)\r?\n", re.M)
+_SHARE_NOTE = re.compile(r"(?:^|(?<=[0-9]%))(?:\S+ )?\S+ is (?:shared with (?:another process|\d+ other processes)(?: \([^\n]*\))?: (?:grid barriers end at a \d+ s deadline|they share its speed [^\n]*)|no longer shared: grid barriers wait without a deadline)\r?\n", re.M)
 
 
 def strip_share_notes(err):

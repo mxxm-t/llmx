@@ -1,4 +1,5 @@
 // gpu-core: the shared GPU host core (gpu/backend_core.hpp) over a fake Api backed by host memory, with no device (docs/TESTS.md).
+#include "backends/devices.hpp"
 #include "backends/gpu/backend_core.hpp"
 #include "kernel_record.hpp"
 #include "model/arch/dflash.hpp"
@@ -78,6 +79,8 @@ struct FakeState {
     bool first_wait_closed = false;
     std::atomic<long> waits_behind{0};   // deferred mode: word waits issued while their stream still held earlier work
     std::atomic<int*> dead{nullptr};   // a stream whose events report a device error, a member whose card is gone
+    std::atomic<long> devices{0};   // devices asked for, a backend's first call
+    std::optional<DeviceUse> other_use;   // what a device says of other processes on it, nothing until a test plants an answer
     int units = 4;   // the compute units of a device made now
     unsigned wave = 32;   // the lanes of a wave of a device made now
     std::string device = "fake", driver = "fake 1";   // the name and driver of a device made now
@@ -387,6 +390,7 @@ struct FakeApi {
     };
 
     static Device device(int index) {
+        ++fake.devices;
         FakeDevice d;
         d.index = index;
         d.pci_bus = "0000:0" + std::to_string(index) + ":00.0";
@@ -957,8 +961,7 @@ struct FakeApi {
         *khz = 1000000;
         return kSuccess;
     }
-    // A fake device does not say whether another process shares it.
-    static int shared(const Device&) { return -1; }
+    static std::optional<DeviceUse> other_use(const Device&) { return fake.other_use; }
 };
 
 
@@ -2559,6 +2562,36 @@ int main(int argc, char** argv) {
         }
         return took;
     };
+    // Who else uses a device is the driver's answer, until a test plants its own.
+    {
+        auto core = make_core();
+        require(!core->other_use(), "a device whose driver does not say who uses it says nothing");
+        fake.other_use = DeviceUse{1, "llmx pid 4711", 4096};
+        const auto told = core->other_use();
+        require(told && told->processes == 1 && told->names == "llmx pid 4711" && told->bytes == 4096, "a device passes on its driver's answer");
+        core->device_shared(false);
+        require(core->other_use() && !core->other_use()->processes, "a planted answer takes the place of the driver's");
+        fake.other_use.reset();
+    }
+    // A tensor group beside another process is refused before a backend makes its first call to any device, and opens them all once the other has ended.
+    {
+        int busy = 0;
+        const auto open = [&](int readings) {
+            busy = readings;
+            const std::vector<ClosedDevice> devices = {{"no such file 0", [](bool) { return DeviceUse{}; }}, {"no such file 1", [&](bool) { return busy && busy-- ? DeviceUse{1, "llmx pid 4711", 4096} : DeviceUse{}; }}};
+            return open_devices(devices, {"rocm:0", "rocm:1"}, 2, [](const std::string& spec) -> BackendPtr { return make_core(spec.back() - '0'); }, std::chrono::milliseconds(0));
+        };
+        const long devices = fake.devices, streams = fake.streams, mallocs = fake.mallocs, launches = fake.launches;
+        std::string refused;
+        try {
+            (void)open(-1);
+        } catch (const std::runtime_error& e) {
+            refused = e.what();
+        }
+        require(refused.find("rocm:1 is shared with another process (llmx pid 4711") != std::string::npos, "a tensor group beside another process is refused");
+        require(fake.devices == devices && fake.streams == streams && fake.mallocs == mallocs && fake.launches == launches, "a refused tensor group has made no call to a device");
+        require(open(3).size() == 2 && fake.devices == devices + 2, "a tensor group opens its devices once the other process has ended");
+    }
     // Q4_K matrices repacked under a load's repack budget while the stream still holds the packs, so no replaced rows are free yet.
     {
         const unsigned saved_wave = fake.wave;

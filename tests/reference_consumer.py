@@ -666,6 +666,23 @@ class ReferenceConsumer(unittest.TestCase):
         for line in (r"  version +PASS", r"  perplexity +FAIL", r"  f32 +STOPPED", r"  moe +NOT RUN"):
             self.assertRegex(out, line)
 
+    def test_tensor_group_starts_beside_no_server(self):
+        """Under a tensor width neither the CLI nor a second server starts while a server runs; the tokenizer, which opens no device, does."""
+        done = subprocess.CompletedProcess([], 0, "", "")
+        with patch.dict(os.environ, LLMX_DEVICE="rocm:0,rocm:1", LLMX_TENSOR_WIDTH="2"), patch.object(common, "exe_path", return_value="llmx"), \
+                patch.object(common, "run_program", return_value=done) as ran, patch.object(common, "_SERVERS", set()) as servers:
+            common.run_process(["generate", "model", "a"], text=True)
+            servers.add(object())
+            common.run_process(["tokenize", "model", "a"], text=True)
+            self.assertEqual(ran.call_count, 2)
+            for start in (lambda: common.run_process(["generate", "model", "a"], text=True), lambda: common.start_server(["llmx"] + common.device_args(["serve", "model"]))):
+                with self.assertRaisesRegex(AssertionError, "beside a running server"):
+                    start()
+            self.assertEqual(ran.call_count, 2)
+            with patch.dict(os.environ, LLMX_TENSOR_WIDTH="1"):
+                common.run_process(["generate", "model", "a"], text=True)
+            self.assertEqual(ran.call_count, 3)
+
     def test_server_checks_side_by_side_fail_with_the_first_that_fails(self):
         import server
         together, ran, killed = threading.Barrier(2, timeout=30), [], threading.Event()

@@ -33,12 +33,21 @@
 #include "core/host_memory.hpp"
 #include "core/notes.hpp"
 #include "backends/device_profile.hpp"
+#include "backends/rocm/kfd.hpp"
 #include "tiny_qwen.hpp"
 #include "tiny_qwen35.hpp"
 #if defined(_WIN32)
 #include <windows.h>
 #else
 #include <sys/mman.h>
+#endif
+#if defined(__linux__)
+#include <csignal>
+#include <fcntl.h>
+#include <poll.h>
+#include <sys/file.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #endif
 
 namespace {
@@ -3852,6 +3861,292 @@ void encoder_charged() {
     checked += 2;
 }
 
+// A device that says another process computes on it for its first `busy` readings, every one below 0, and nothing of others where `silent`.
+struct UsedDevice : SizedDevice {
+    mutable int busy = 0, asked = 0;
+    bool silent = false;
+    backend::DeviceUse use{1, "llmx pid 4711", size_t(3) << 30};
+    std::optional<backend::DeviceUse> other_use() const override {
+        if (silent) return std::nullopt;
+        ++asked;
+        return busy && busy-- ? use : backend::DeviceUse{};
+    }
+};
+
+// A directory of files that stand for devices, by which processes claim them.
+struct ClaimFiles {
+    std::filesystem::path root = std::filesystem::temp_directory_path() / ("llmx-claim-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    ClaimFiles() { std::filesystem::create_directories(root); }
+    ~ClaimFiles() {
+        std::error_code e;
+        std::filesystem::remove_all(root, e);
+    }
+    std::string file(const std::string& name) const {
+        std::ofstream(root / name, std::ios::app) << "0x1002\n";
+        return (root / name).string();
+    }
+};
+
+// A start on devices another process computes on: a tensor group is refused before it opens one, once the use lasts, any other list is warned in one line, and a device that cannot tell refuses nothing.
+void shared_devices_told() {
+    const ClaimFiles files;
+    std::vector<std::string> said;
+    auto live = core::hold_live_line([&](const std::string& line) { said.push_back(line); });
+    size_t opened = 0;
+    int asked = 0, run = 0;
+    // Devices whose readings before they are opened are the letters of `seen`, '1' in use and the last one for good, and which say as `devices` do after it.
+    const auto start = [&](std::vector<std::string> seen, std::vector<std::shared_ptr<UsedDevice>> devices, size_t width) {
+        said.clear(), opened = 0, asked = 0, ++run;
+        std::vector<backend::ClosedDevice> closed;
+        std::vector<std::string> names;
+        std::vector<size_t> read(devices.size());
+        for (size_t i = 0; i < devices.size(); ++i) {
+            names.push_back("rocm:" + std::to_string(i));
+            closed.push_back({files.file(std::to_string(run) + "-" + std::to_string(i)), [&, i](bool) {
+                                  ++asked;
+                                  return seen[i][std::min(read[i]++, seen[i].size() - 1)] == '1' ? devices[i]->use : backend::DeviceUse{};
+                              }});
+        }
+        names.push_back("cpu");
+        closed.push_back({});
+        try {
+            (void)backend::open_devices(closed, names, width, [&](const std::string& name) -> backend::BackendPtr {
+                ++opened;
+                if (name == "cpu") return backend::make_cpu_backend();
+                return devices[(size_t)(name.back() - '0')];
+            }, std::chrono::milliseconds(0));
+        } catch (const std::runtime_error& e) {
+            return std::string(e.what());
+        }
+        return std::string();
+    };
+    const auto device = [](int busy = 0, bool silent = false) {
+        auto d = std::make_shared<UsedDevice>();
+        d->busy = busy, d->silent = silent;
+        return d;
+    };
+    const auto has = [](const std::string& text, const char* part) { return text.find(part) != std::string::npos; };
+    const std::string refused = start({"0", "1"}, {device(), device(-1)}, 2);
+    require(has(refused, "--tensor-width 2: rocm:1 is shared with another process (llmx pid 4711, 3.00 GiB)") && has(refused, "use --tensor-width 1"),
+            "a tensor group beside another process was not refused with the device, the process and the ways out");
+    require(!opened, "a tensor group beside another process opened a device before it was refused");
+    const int waited = asked;
+    require(said.size() == 1 && has(said[0], "note: rocm:1 is shared with another process (llmx pid 4711, 3.00 GiB): waiting up to 10 s"), "a tensor group waited for a process to end without one line that says so");
+    // A device free at its first reading and taken while another is waited for.
+    require(has(start({"01", "110"}, {device(), device()}, 2), "3.00 GiB), and a tensor group needs") && !opened, "a device's reading from before the wait for another still counted as free");
+    require(waited == 2 * (1 + backend::kEndedReads), "a tensor group beside another process did not wait its full time");
+    require(start({"1110", "0"}, {device(), device()}, 2).empty() && said.size() == 1 && opened == 3, "a tensor group did not wait for a process that was ending");
+    const int looks = asked;
+    const std::string in_use(25, '1');
+    require(!start({in_use + "0", in_use + "0"}, {device(), device()}, 2).empty() && !opened && asked == 25 + 2 * (1 + backend::kEndedReads - 25), "two devices in use were waited for longer than one");
+    // A device taken after the last look at the list, or while the one before it is opened.
+    require(has(start({"01", "0"}, {device(), device()}, 2), "rocm:0 is shared with another process") && !opened, "a device taken after the last look at the list was opened");
+    require(has(start({"0", "01"}, {device(), device()}, 2), "rocm:1 is shared with another process (llmx pid 4711, 3.00 GiB), which came to it while this start was opening its devices") && opened == 1,
+            "a device taken while the one before it was opened was opened too, or the refusal did not say so");
+    // Three looks that end at the first device, one over both, and one at each right before its opening.
+    require(looks == 7, "a tensor group that waited read its devices more or less often than its looks need");
+    // A process the early look did not show, such as one that started at the same moment where neither sees the other's claim.
+    auto late = device(-1);
+    require(has(start({"0", "0"}, {device(), late}, 2), "rocm:1 is shared with another process (llmx pid 4711, 3.00 GiB), which came to it") && late->asked == 1 && said.empty(), "a tensor group beside a process that came later was not refused at once");
+    auto warned = device(-1);
+    require(start({"1", "0"}, {warned, device()}, 1).empty() && said.size() == 1 && has(said[0], "warning: rocm:0 is shared with another process (llmx pid 4711, 3.00 GiB)") && warned->asked == 1 && !asked,
+            "a layer split beside another process was refused, held up or not warned in one line");
+    auto unnamed = device(-1);
+    unnamed->use = {2, {}, 0};
+    require(start({"0"}, {unnamed}, 1).empty() && said.size() == 1 && has(said[0], "rocm:0 is shared with 2 other processes: "), "processes the system does not name were not counted in the warning");
+    require(start({"0", "0"}, {device(0, true), device(0, true)}, 2).empty() && said.size() == 1 && has(said[0], "whether another process uses rocm:0,rocm:1 cannot be told"),
+            "a tensor group on devices that cannot tell was refused or not told so");
+    require(start({"0"}, {device(0, true)}, 1).empty() && said.empty() && start({"0", "0"}, {device(), device()}, 2).empty() && said.empty(), "a start with nothing to say said something");
+    core::hold_live_line(std::move(live));
+    ++checked;
+}
+
+#if defined(__linux__)
+// Claims between processes: a group's keeps every other off, a single device's keeps groups off alone, a process shares its own, and none outlives its process.
+void devices_claimed() {
+    const ClaimFiles files;
+    const auto ms = std::chrono::milliseconds(1);
+    std::vector<std::string> said;
+    auto live = core::hold_live_line([&](const std::string& line) { said.push_back(line); });
+    const std::string one = files.file("one");
+    // Another open file holds a lock as another process does.
+    const int other = ::open(one.c_str(), O_RDONLY | O_CLOEXEC);
+    require(other >= 0 && !::flock(other, LOCK_SH | LOCK_NB), "a lock was not taken");
+    require(backend::DeviceClaim::take(one, false) && !backend::DeviceClaim::take(one, true), "beside a claim on a single device another was refused or a group's was given");
+    {
+        const auto mine = backend::DeviceClaim::take(one, false);
+        require(mine && !backend::DeviceClaim::take(one, true) && ::flock(other, LOCK_EX | LOCK_NB), "a claim that could not be made exclusive was lost");
+        require(!::flock(other, LOCK_UN) && backend::DeviceClaim::take(one, true) == mine && ::flock(other, LOCK_SH | LOCK_NB), "a process's own claim was not made exclusive");
+    }
+    require(!::flock(other, LOCK_EX | LOCK_NB) && !backend::DeviceClaim::take(one, false), "a claim outlived its holder, or a group's let another in");
+    ::close(other);
+    const auto open = [&](const std::string& name, const std::function<std::optional<backend::DeviceUse>(bool)>& use) {
+        return backend::open_devices({{name, use}}, {"rocm:0"}, 2, [](const std::string&) -> backend::BackendPtr { return std::make_shared<UsedDevice>(); }, ms);
+    };
+    const auto free = [](bool) { return backend::DeviceUse{}; };
+    // A device whose file cannot be locked, as in a container under Docker's AppArmor profile, still has the driver's list.
+    require(open(files.root.string() + "/none", free).size() == 1 && said.empty(), "a group whose device cannot be locked was refused, or was told that nobody can tell though the driver's list shows it free");
+    std::string refused;
+    try { (void)open(files.root.string() + "/none", [](bool) { return backend::DeviceUse{1, {}, 0}; }); } catch (const std::exception& e) { refused = e.what(); }
+    require(refused.find("rocm:0 is shared with another process") != std::string::npos, "a group whose device cannot be locked was let in beside a process on the driver's list");
+    said.clear();
+    // The device's use is asked for as by one that has opened it from its first opening on, also once that backend is gone.
+    std::string asked;
+    const auto listed = [&](bool opened) { return asked += opened ? 'o' : 'n', backend::DeviceUse{}; };
+    (void)open(files.file("again"), listed);
+    (void)open(files.file("again"), listed);
+    require(asked == "nnoo", "a process that opens a device again did not say that it had opened it");
+    // A backend that was not made does not count as opened: a queue it left refuses a later group in a container, and lets no other process through.
+    asked.clear();
+    bool failed = false;
+    try {
+        (void)backend::open_devices({{files.file("broken"), listed}}, {"rocm:0"}, 2, [](const std::string&) -> backend::BackendPtr { throw std::runtime_error("no memory"); }, ms);
+    } catch (const std::runtime_error&) {
+        failed = true;
+    }
+    (void)open(files.file("broken"), listed);
+    require(failed && asked == "nnnn", "a process whose opening of a device failed said that it had opened it");
+    // A single device beside another process's group is refused before it is opened, once the group lasts, and starts where the group ends within the wait or is none.
+    const std::string grouped = files.file("grouped");
+    const int group = ::open(grouped.c_str(), O_RDONLY | O_CLOEXEC);
+    size_t opened = 0;
+    const auto beside = [&](int lock, int ends) {
+        said.clear(), opened = 0;
+        require(group >= 0 && !::flock(group, lock | LOCK_NB), "a lock was not taken");
+        const auto use = [&, ends](bool) mutable {
+            if (ends && !--ends) (void)::flock(group, LOCK_UN);
+            return backend::DeviceUse{1, "llmx pid 4711", size_t(3) << 30};
+        };
+        try {
+            (void)backend::open_devices({{grouped, use}}, {"rocm:0"}, 1, [&](const std::string&) -> backend::BackendPtr { return ++opened, std::make_shared<UsedDevice>(); }, ms);
+        } catch (const std::runtime_error& e) {
+            return std::string(e.what());
+        }
+        return std::string();
+    };
+    require(beside(LOCK_EX, 0) == "rocm:0 is shared with another process (llmx pid 4711, 3.00 GiB), whose tensor group needs the device alone; stop that process or choose another device" && !opened,
+            "a single device beside another process's tensor group was opened, or not refused with the device and the way out");
+    require(said.size() == 1 && said[0].find("note: rocm:0 is shared with another process (llmx pid 4711, 3.00 GiB): waiting up to 10 s") != std::string::npos, "a single device waited for a group to end without one line that says so");
+    require(beside(LOCK_EX, 3).empty() && opened == 1 && said.size() == 1, "a single device did not wait for a group that was ending");
+    require(beside(LOCK_SH, 0).empty() && opened == 1 && said.empty(), "two single devices kept each other off");
+    ::close(group);
+    // Two groups that start at once, each naming the devices in the other's order: one opens both and the other none.
+    struct Child {
+        pid_t pid = -1;
+        int told = -1;
+    };
+    for (int round = 0; round < 20; ++round) {
+        const std::string a = files.file("a" + std::to_string(round)), b = files.file("b" + std::to_string(round));
+        int go[2];
+        require(!::pipe(go), "no pipe");
+        const auto start = [&](std::vector<std::string> claimed) {
+            int told[2];
+            require(!::pipe(told), "no pipe");
+            const pid_t pid = ::fork();
+            if (!pid) {
+                char out[2] = {'r', '0'}, wait;
+                ::close(go[1]);
+                (void)!::read(go[0], &wait, 1);
+                std::vector<backend::BackendPtr> kept;
+                try {
+                    const auto none = [](bool) { return backend::DeviceUse{}; };
+                    kept = backend::open_devices({{claimed[0], none}, {claimed[1], none}}, {"rocm:0", "rocm:1"}, 2, [&](const std::string&) -> backend::BackendPtr {
+                        ++out[1];
+                        return std::make_shared<UsedDevice>();
+                    }, ms);
+                    out[0] = 'o';
+                } catch (const std::exception&) {
+                }
+                (void)!::write(told[1], out, 2);
+                ::pause();
+                ::_exit(0);
+            }
+            ::close(told[1]);
+            return Child{pid, told[0]};
+        };
+        const Child children[2] = {start({a, b}), start({b, a})};
+        ::close(go[0]), ::close(go[1]);
+        std::string answers;
+        for (const Child& c : children) {
+            char out[2] = {'-', '-'};
+            pollfd ready{c.told, POLLIN, 0};
+            if (c.pid > 0 && ::poll(&ready, 1, 30000) == 1) (void)!::read(c.told, out, 2);
+            answers.append(out, 2);
+        }
+        const bool held = !backend::DeviceClaim::take(a, true) && !backend::DeviceClaim::take(b, false);
+        for (const Child& c : children) {
+            if (c.pid > 0) ::kill(c.pid, SIGKILL), ::waitpid(c.pid, nullptr, 0);
+            ::close(c.told);
+        }
+        require(answers == "o2r0" || answers == "r0o2", "of two tensor groups started at once on the same devices not exactly one opened them");
+        require(held, "a running group's devices were given to another process");
+        require(backend::DeviceClaim::take(a, true) && backend::DeviceClaim::take(b, true), "a killed process left its claim behind");
+    }
+    core::hold_live_line(std::move(live));
+    ++checked;
+}
+#endif
+
+// The kernel driver's list of processes on a device, from a planted tree: this process and others, named on the host and counted in a container, queues on another device, and no tree.
+void kfd_lists_processes() {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / ("llmx-kfd-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    const auto put = [&](const std::string& path, const std::string& text) {
+        fs::create_directories((root / path).parent_path());
+        std::ofstream(root / path) << text;
+    };
+    const auto use = [&](long gpu, long long self) { return backend::kfd_use(gpu, true, self, root.string()); };
+    const auto before = [&](long gpu, long long self) { return backend::kfd_use(gpu, false, self, root.string()); };
+    require(!use(45663, 100) && !before(45663, 100), "a system without the kernel driver's list said who uses a device");
+    put("topology/nodes/0/properties", "cpu_cores_count 32\nlocation_id 0\ndomain 0\n");
+    put("topology/nodes/0/gpu_id", "0");
+    put("topology/nodes/1/properties", "simd_count 240\nlocation_id 49920\ndomain 0\nunique_id 18446744073709551615\n");
+    put("topology/nodes/1/gpu_id", "45663");
+    require(backend::kfd_gpu_id(0, 0xc3, 0, 0, root.string()) == 45663 && backend::kfd_gpu_id(0, 0xc6, 0, 0, root.string()) == -1, "a device was not found by its PCI address");
+    // The driver writes the numbers without a line end.
+    put("proc/100/queues/0/gpuid", "45663");
+    put("proc/100/queues/1/gpuid", "777");
+    put("proc/100/vram_45663", "4096");
+    const auto alone = [&](long gpu, long long self) { const auto u = use(gpu, self); return u && !u->processes && u->names.empty() && !u->bytes; };
+    require(alone(45663, 100) && alone(45663, 0) && alone(777, 100), "a process that holds a device alone was told of others");
+    fs::create_directories(root / "proc/999999999/queues");
+    put("proc/999999999/vram_45663", "1073741824");
+    require(alone(45663, 100) && alone(45663, 0), "a process without a queue on the device counts as computing on it");
+    put("proc/999999999/queues/0/gpuid", "45663");
+    put("proc/999999999/queues/1/gpuid", "45663");
+    const auto named = use(45663, 100), counted = use(45663, 0);
+    require(named && named->processes == 1 && named->names == "pid 999999999" && named->bytes == size_t(1) << 30, "another process on the device was not named with its memory");
+    require(counted && counted->processes == 1 && counted->names.empty() && !counted->bytes, "in a container another process on the device was not counted, or was named");
+    require(alone(777, 100) && alone(777, 0), "a process on another device counts as computing on this one");
+    require(!use(888, 100) && !use(888, 0), "a list that shows no process on a device the reader holds was taken for a free device");
+    require(!use(45663, 101), "a list that does not show the reader was taken for a whole one");
+    const auto seen = before(45663, 101), hidden = before(45663, 0), again = before(45663, 100);
+    require(seen && seen->processes == 2 && seen->names.find("pid 999999999") != std::string::npos && hidden && hidden->processes == 2 && hidden->names.empty(),
+            "a process that has not opened the device took one of the others for itself");
+    require(again && again->processes == 1 && before(888, 101) && !before(888, 101)->processes && !before(-1, 101), "the processes seen before a device is opened are not those on it");
+    require(!use(-1, 100), "a device the driver does not list was said to be free");
+    fs::remove_all(root);
+    ++checked;
+}
+
+// A load refused for memory names the process that holds the device's.
+void shared_memory_named() {
+    const auto weights = fixture();
+    auto device = std::make_shared<UsedDevice>();
+    device->room = 1, device->busy = -1;
+    infer::PlacementRequest request;
+    request.names = {"rocm:0"};
+    std::string refused;
+    try {
+        infer::place_model(infer::gguf_weights(weights), {device}, request, infer::ModelOptions{});
+    } catch (const std::runtime_error& e) {
+        refused = e.what();
+    }
+    require(refused.find("does not fit the devices' free memory") != std::string::npos && refused.find("; rocm:0 is shared with another process (llmx pid 4711, 3.00 GiB)") != std::string::npos,
+            "a model refused for memory did not name the process that holds it");
+    ++checked;
+}
+
 void kv_auto_overstated() {
     // A device whose reading overstates its room by `drop` until the bytes it holds reach its real ceiling, then states that ceiling, as a driver whose budget hides other processes' memory does (docs/src/backends-vulkan.md, memory_available).
     // With `fails` an allocation past the ceiling throws; without, it succeeds and the device is left below its kernels' reserve.
@@ -7456,6 +7751,11 @@ int main() {
         infer::settle_wait = std::chrono::milliseconds(0);
         // Before the threads below, whose notes would come between: this case holds the one live line.
         kv_default_refused();
+        shared_devices_told();
+#if defined(__linux__)
+        devices_claimed();
+#endif
+        kfd_lists_processes();
         // It holds the process's one commit hold, which every build on the threads below cuts to its own share.
         kv_commit_host_part();
         kv_commit_in_place();
@@ -7463,7 +7763,7 @@ int main() {
         std::vector<std::future<void>> waiting;
         split_parts_priced();
         mxfp4_widths();
-        for (void (*settling)() : {kv_fitted, preferred_chunk_fitted, group_chunk_fitted, widest_chunk_fitted, cached_chunk_fitted, kv_refused, lookup_storage_keeps_budget, kv_auto_fitted, kv_auto_commit, slots_commit, kv_commit_kept, kv_auto_pool_by_need, kv_auto_overstated, kv_auto_allocation_limit, encoder_charged, fit_cut_first_pass, settles_once, fit_cut_server_passes, experts_beside_split, replies_arena_fitted, lookup_storage_planned, lookup_storage_auto_host, lookup_storage_auto_driver_kept, lookup_keeps_pace, product_copies_fitted, repack_never_shrinks_pass_or_cache, repacked_matrices_priced, layer_split_fits, rounded_buffers_fit, slots_without_a_size, slots_cut_when_short, slots_cut_on_the_short_device, slots_cut_without_kv})
+        for (void (*settling)() : {kv_fitted, preferred_chunk_fitted, group_chunk_fitted, widest_chunk_fitted, cached_chunk_fitted, kv_refused, lookup_storage_keeps_budget, shared_memory_named, kv_auto_fitted, kv_auto_commit, slots_commit, kv_commit_kept, kv_auto_pool_by_need, kv_auto_overstated, kv_auto_allocation_limit, encoder_charged, fit_cut_first_pass, settles_once, fit_cut_server_passes, experts_beside_split, replies_arena_fitted, lookup_storage_planned, lookup_storage_auto_host, lookup_storage_auto_driver_kept, lookup_keeps_pace, product_copies_fitted, repack_never_shrinks_pass_or_cache, repacked_matrices_priced, layer_split_fits, rounded_buffers_fit, slots_without_a_size, slots_cut_when_short, slots_cut_on_the_short_device, slots_cut_without_kv})
             waiting.push_back(std::async(std::launch::async, settling));
         tensor_widths();
         expert_host_default();

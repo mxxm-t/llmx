@@ -1839,6 +1839,11 @@ void service_by_hand() {
     // Beside a prompt read whole the replies have half of the stage it is in, so four of them go in one pass where a pass costs the same whatever its rows, and in two where it costs by the row, a third or fourth taking more of that stage.
     require(server::held_passes(4, 5, flat(4, 40)) == std::pair<size_t, double>(1, 160) && server::held_passes(4, 5, wide_rows) == std::pair<size_t, double>(2, 320) && server::held_passes(4, 2, wide_rows).first == 1 && server::held_passes(1, 5, wide_rows).first == 1,
             "the replies' passes beside a prompt read whole were not those of the shortest lap");
+    // Measured beside a 512-token prompt on three cards with the experts in host memory: one pass of three replies laps in 21.1 ms, three of one in 19.8 to 23.4 as their price at the last stage moves.
+    for (const double last : {3.3, 3.5, 3.6, 3.9}) {
+        const auto priced = [last](size_t w) { return w == 1 ? std::vector<double>{3.0, 3.0, last} : w == 2 ? std::vector<double>{5.0, 5.0, 5.9} : std::vector<double>{6.6, 6.5, 8.0}; };
+        require(server::held_passes(3, 4, priced).first == 1, "a price that moved by a tenth turned the replies' passes beside a prompt read whole");
+    }
     // One reply at a lap of 100 ms, over the share's 62.5 and within the objective's 125: the share's layout stands where it brings a prompt's first token a second sooner, else the objective's.
     // On one slot at 0.6 ms a row the objective reads 32 rows a pass, 256 rows wait 0.6 s longer than under the share and 2048 rows 5 s; four stages at 45 ms more a slice show the same, and a slice of 200 ms holds no objective.
     for (size_t slots : {1, 5}) {

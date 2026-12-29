@@ -656,6 +656,64 @@ using twin_checks::DoubleSums;
 using twin_checks::double_sums;
 void exact_close(const std::vector<float>& got, const DoubleSums& d, const std::string& what) { require(twin_checks::exact_close(got, d), what); }
 
+// Each weight type's routed and plain products from a weight at the end of its allocation, where a kernel's read past the last block faults, have the bits they have with a row's room behind the weight.
+// docs/TESTS.md gives the reason of each width and describes `only` and `kernel`.
+void weight_ends(Backend& g, int only = -1, const std::string& kernel = "") {
+    const size_t n_expert = 8, k = 2, nout = 256, map = size_t(2) << 20;
+    const uint32_t kinds[] = {quant::GGML_TYPE_F32, quant::GGML_TYPE_Q8_0, quant::GGML_TYPE_Q4_K, quant::GGML_TYPE_Q5_K, quant::GGML_TYPE_Q6_K, quant::GGML_TYPE_Q4_0, quant::GGML_TYPE_Q4_1,
+                             quant::GGML_TYPE_Q5_0, quant::GGML_TYPE_Q5_1, quant::GGML_TYPE_BF16, quant::GGML_TYPE_F16, quant::GGML_TYPE_IQ4_NL, quant::GGML_TYPE_MXFP4, quant::GGML_TYPE_NVFP4,
+                             quant::GGML_TYPE_Q2_K, quant::GGML_TYPE_Q3_K, quant::GGML_TYPE_IQ4_XS, quant::GGML_TYPE_IQ2_XXS, quant::GGML_TYPE_IQ2_XS, quant::GGML_TYPE_IQ2_S, quant::GGML_TYPE_IQ3_XXS,
+                             quant::GGML_TYPE_IQ3_S, quant::GGML_TYPE_IQ1_S, quant::GGML_TYPE_IQ1_M, quant::GGML_TYPE_TQ1_0, quant::GGML_TYPE_TQ2_0, quant::GGML_TYPE_Q1_0, quant::GGML_TYPE_Q2_0};
+    size_t products = 0, odd = 0;
+    const std::string reader = moe_checks::Moe::matrix_tile(g, Dtype::f16) ? "llmx_q8_0_routed_tile16_mat" : "llmx_q8_0_routed_thin16";   // of Q8_0's short groups
+    for (uint32_t type : kinds) {
+        if (only >= 0 && type != uint32_t(only)) continue;
+        for (size_t nin : {32, 288, 2048, 2080, 2304}) {
+            if (nin % quant::storage_type(type)->block_size) continue;
+            const std::vector<uint8_t> w = typed_matrix(type, nin, n_expert * nout, uint32_t(type * 37 + nin));
+            const size_t whole = std::max(2 * map, (w.size() + map - 1) / map * map), at = whole - w.size(), last = at + w.size() / n_expert * (n_expert - 1);
+            require(at % 4 == 0 && last % 4 == 0, "a slice's offset counts 4-byte values");
+            const BufferPtr weights[2] = {g.alloc(whole + w.size() / (n_expert * nout)), g.alloc(whole)};
+            for (const BufferPtr& b : weights) g.write(*b, at, w.data(), w.size());
+            for (size_t n : {1, 2, 4, 8, 32, 64, 128}) {   // the routed products take a quarter as many entries an expert
+                const std::vector<float> x = row_classes::values(n * nin, uint32_t(n + 7)), wts(n * k, 0.5f);
+                std::vector<uint32_t> ids(n * k);
+                for (size_t e = 0; e < ids.size(); ++e) ids[e] = uint32_t((e * 5) % n_expert);
+                const auto xb = g.adopt(x.data(), x.size() * 4), ib = g.adopt(ids.data(), ids.size() * 4), tb = g.adopt(wts.data(), wts.size() * 4);
+                const Backend::Routing routing{{ib.get(), 0}, {tb.get(), 0}, k, n_expert};
+                for (size_t extent : {n, size_t(1)}) {   // one prompt's rows, then as many generated ones
+                    if (extent != n && n > 8) continue;
+                    const RowRun runs[1] = {{n, extent}};
+                    for (Dtype dt : {Dtype::int8, Dtype::f16, Dtype::f32})
+                        for (bool routed : {true, false}) {
+                            const std::string what = std::string(quant::storage_type(type)->name) + " " + std::to_string(nin) + ": " + std::to_string(n) + (extent == n ? " prompt" : " generated") + (routed ? " rows routed, " : " rows, ") + dtype_name(dt);
+                            const size_t values = (routed ? k : 1) * n * nout;
+                            const auto product = [&](const BufferPtr& b) {
+                                const auto y = g.alloc(values * 4);
+                                if (routed) g.matmul_experts({Projection{{type, {b.get(), at / 4}}, {y.get(), 0}, nout}}, {xb.get(), 0}, nin, n, routing, {runs, 1}, dt);
+                                else g.matmul({type, {b.get(), last / 4}}, {xb.get(), 0}, {y.get(), 0}, nin, nout, n, {runs, 1}, dt);
+                                return read(g, *y, values);
+                            };
+                            (void)gpu_take_launches(g);
+                            const std::vector<float> room = product(weights[0]);
+                            bool wanted = kernel.empty();
+                            std::string names;
+                            for (const auto& launch : gpu_take_launches(g)) names += " " + launch.first, wanted = wanted || launch.first == kernel;
+                            if (only >= 0) std::cout << "weight end, " << what << ":" << names << std::endl;
+                            if (!wanted) continue;
+                            require(same(product(weights[1]), room), what + " from a weight at its allocation's end");
+                            odd += type == quant::GGML_TYPE_Q8_0 && nin / 32 % 2 && names.find(reader) != std::string::npos;
+                            ++products;
+                        }
+                }
+            }
+        }
+    }
+    require(products > 0, "a weight type was checked at its allocation's end");
+    require(odd > 0 || !kernel.empty() || (only >= 0 && uint32_t(only) != quant::GGML_TYPE_Q8_0), "Q8_0's rows of an odd number of blocks ran " + reader);
+    std::cout << "backend-rocm: weight ends, " << products << " products\n";
+}
+
 // The descriptor table's types at Flash-Next's shapes: embeddings the CPU's rows bit for bit, exact products of the CPU and the device within the F32 bound of a double sum, and a row of a call the row alone.
 void types(Backend& g, Backend& c) {
     const uint32_t kinds[] = {quant::GGML_TYPE_Q4_K, quant::GGML_TYPE_Q5_K, quant::GGML_TYPE_Q6_K, quant::GGML_TYPE_Q4_0, quant::GGML_TYPE_Q4_1, quant::GGML_TYPE_Q5_0,
@@ -13571,6 +13629,12 @@ int main(int argc, char** argv) {
             std::cout << (failures ? "backend-rocm delta: FAIL\n" : "backend-rocm delta: PASS\n");
             return failures ? 1 : 0;
         }
+        // `ends [TYPE [KERNEL]]` runs only weight_ends, on the weight type of that number and the products that launch that kernel when given.
+        if (argc > 1 && std::string(argv[1]) == "ends") {
+            weight_ends(*g, argc > 2 ? std::atoi(argv[2]) : -1, argc > 3 ? argv[3] : "");
+            std::cout << (failures ? "backend-rocm ends: FAIL\n" : "backend-rocm ends: PASS\n");
+            return failures ? 1 : 0;
+        }
         // `types` runs only the weight types' check, the focused test of their kernels.
         if (argc > 1 && std::string(argv[1]) == "repack") {
             small_drops_counted(*g);
@@ -13604,6 +13668,7 @@ int main(int argc, char** argv) {
         }
         if (argc > 1 && std::string(argv[1]) == "types") {
             types(*g, *c);
+            weight_ends(*g);
             q4k_tile8(*g);
             q4k_tile8_wide(*g);
             q4k_repack_in_place(*g);
@@ -13639,6 +13704,7 @@ int main(int argc, char** argv) {
         streams_check();
         ops(*g, *c);
         types(*g, *c);
+        weight_ends(*g);
         exact_rows(*g);
         staged_rows_bits(*g);
         plan_twin_rows(*g);

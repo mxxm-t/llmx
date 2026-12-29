@@ -225,7 +225,7 @@ class DepthGateConsumer(unittest.TestCase):
         record = json.loads((base / "record.json").read_text(encoding="utf-8"))
         for name, entry in record["files"].items():
             paths = entry["paths"]
-            witness = lambda *devices: "matrix-paths: " + json.dumps({"dtype": "f16", "devices": [list(d) for d in devices]}) + "\n"
+            witness = lambda *devices: "matrix-paths: " + json.dumps({"dtype": "f16", "devices": [list(d) for d in devices], "cache": {"k": "f16", "v": "f16"}}) + "\n"
             tile = ("f32", "f16-mma")
             for devices in ((tile,), (tile, tile)):
                 self.assertEqual(self.tool.choose(record, name, witness(*devices)), ("f16-mma", paths["f16-mma"]))
@@ -234,6 +234,24 @@ class DepthGateConsumer(unittest.TestCase):
             for devices in ((tile, ("f32",)), (tile + ("block-int16",),)):
                 with self.assertRaisesRegex(SystemExit, "no limits hold"):
                     self.tool.choose(record, name, witness(*devices))
+
+    def test_limits_hold_runs_of_their_dtype_and_cache_alone(self):
+        """A run at f16 whose products all took float32, or one that keeps either of K and V in another type or names neither, has none of the float32 path's limits."""
+        benchmarks = Path(common.ROOT) / "docs/benchmarks"
+        records = [benchmarks / name / "record.json" for name in self.RECORDS] + sorted((benchmarks / "nemochonk-nano-16k-depth-20261224").glob("record-*.json"))
+        for path in records:
+            record = json.loads(path.read_text(encoding="utf-8"))
+            for name, entry in record["files"].items():
+                for limits in entry["paths"].values():
+                    self.assertIn(limits.get("dtype"), ("f32", "f16"))
+                    self.assertIn(limits.get("cache"), ("f32", "f16"))
+                if "f32" not in entry["paths"]:
+                    continue
+                line = lambda dtype, *cache: "matrix-paths: " + json.dumps({"dtype": dtype, "devices": [["f32"], ["f32"]], **({"cache": dict(zip("kv", cache))} if cache else {})}) + "\n"
+                self.assertEqual(self.tool.choose(record, name, line("f32", "f32", "f32"))[0], "f32")
+                for other in (("f16", "f32", "f32"), ("f32", "f16", "f16"), ("f32", "f16", "f32"), ("f32", "f32", "f16"), ("f32",)):
+                    with self.assertRaisesRegex(SystemExit, "no limits hold"):
+                        self.tool.choose(record, name, line(*other))
 
     def test_committed_image_limits_follow_their_arms(self):
         base = Path(common.ROOT) / "docs/benchmarks/qwen4-35b-a3b-image-f16-budget-20261218"
@@ -295,9 +313,9 @@ class DepthGateConsumer(unittest.TestCase):
         self.write("ids.txt", " ".join(map(str, ids)))
         self.write("arms.json", {"canonical": {"a": canonical, "b": other}})
         entry = {"file": "ids.txt", "sha256": hashlib.sha256(json.dumps(ids).encode()).hexdigest(), "tokens": 8}
-        paths = {"default": {"witness": ["f32", "block-int16"], "limits": {"misses": 1, "rms_e": 0.5, "abs_mean_e": 0.25}}}
+        paths = {"default": {"dtype": "f16", "cache": "f16", "witness": ["f32", "block-int16"], "limits": {"misses": 1, "rms_e": 0.5, "abs_mean_e": 0.25}}}
         rows = self.write("rows.txt", "tokens: 8\n" + "".join("%d 0 0.0 1 0.0 2 0.0\n" % p for p in range(3, 8)))
-        log = self.write("run.err", 'matrix-paths: {"dtype":"f16","devices":[["f32","block-int16"]]}\n')
+        log = self.write("run.err", 'matrix-paths: {"dtype":"f16","devices":[["f32","block-int16"]],"cache":{"k":"f16","v":"f16"}}\n')
 
         def gate(name, each=True):
             record = self.write("record.json", {"rows_per_input": each, "inputs": {"a": entry, "b": entry}, "files": {"tiny": {"arms": "arms.json", "paths": paths}}})
@@ -329,9 +347,9 @@ class DepthGateConsumer(unittest.TestCase):
         self.write("ids.txt", " ".join(map(str, ids)))
         self.write("arms.json", {"canonical": canonical})
         record = self.write("record.json", {"inputs": {"ids": {"file": "ids.txt", "sha256": hashlib.sha256(json.dumps(ids).encode()).hexdigest(), "tokens": 8}},
-                                            "files": {"tiny": {"arms": "arms.json", "paths": {"default": {"witness": ["f32", "block-int16"], "limits": limits}}}}})
+                                            "files": {"tiny": {"arms": "arms.json", "paths": {"default": {"dtype": "f16", "cache": "f16", "witness": ["f32", "block-int16"], "limits": limits}}}}})
         rows = "tokens: 8\n" + "".join("%d %s\n" % (p, " ".join("%d %.6f" % pair for pair in logits.get(p, [(0, 0.0), (1, 0.0), (2, 0.0)]))) for p in positions)
-        log = 'matrix-paths: {"dtype":"f16","devices":%s}\n' % json.dumps([list(d) for d in devices])
+        log = 'matrix-paths: {"dtype":"f16","devices":%s,"cache":{"k":"f16","v":"f16"}}\n' % json.dumps([list(d) for d in devices])
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             status = self.tool.main(["--record", record, "--file", "tiny", "--rows", self.write("rows.txt", rows), "--log", self.write("run.err", log)])
@@ -362,13 +380,13 @@ class DepthGateConsumer(unittest.TestCase):
     def test_mean_run_is_held_to_its_input(self):
         held = {"a": {"canonical_mean_nll": 2.0, "limit": 0.25}, "b": {"canonical_mean_nll": 3.0, "limit": 0.5}}
         record = self.write("record.json", {"inputs": {"a": {"tokens": 8}, "b": {"tokens": 8}}, "files": {"tiny": {"paths": {
-            "default": {"witness": ["f32", "block-int16"], "mean": held}, "f32": {"witness": ["f32"]}}}}})
+            "default": {"dtype": "f16", "cache": "f16", "witness": ["f32", "block-int16"], "mean": held}, "f32": {"dtype": "f32", "cache": "f32", "witness": ["f32"]}}}}})
 
-        def gate(mean, name=None, devices='[["f32","block-int16"]]', scored=7):
+        def gate(mean, name=None, devices='[["f32","block-int16"]]', scored=7, dtype="f16"):
             nll = self.write("nll.txt", "tokens: 8\nused tokens: 8\nscored tokens: %d\nchunks: 1\nmean NLL: %.9f\nperplexity: 1\n" % (scored, mean))
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
-                status = self.tool.main(["--record", record, "--file", "tiny", "--nll", nll, "--log", self.write("run.err", 'matrix-paths: {"dtype":"f16","devices":%s}\n' % devices),
+                status = self.tool.main(["--record", record, "--file", "tiny", "--nll", nll, "--log", self.write("run.err", 'matrix-paths: {"dtype":"%s","devices":%s,"cache":{"k":"%s","v":"%s"}}\n' % (dtype, devices, dtype, dtype)),
                                          *(["--input", name] if name else [])])
             return status, json.loads(out.getvalue())["over"]
 
@@ -379,7 +397,7 @@ class DepthGateConsumer(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "one window of 7 targets"):
             gate(2.0, scored=6)
         with self.assertRaisesRegex(SystemExit, "no limit on the mean"):
-            gate(2.0, devices='[["f32"]]')
+            gate(2.0, devices='[["f32"]]', dtype="f32")
         with self.assertRaisesRegex(SystemExit, "--nll for a, b"):
             gate(2.0, "c")
 

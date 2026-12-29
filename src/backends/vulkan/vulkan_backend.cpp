@@ -1511,7 +1511,7 @@ public:
     }
 
     // The vision encoder's ops (docs/VISION.md, section 3); the elementwise ones stride over their elements from at most a full x dimension of workgroups.
-    uint32_t striding_groups(size_t n) const { return u32(std::min<size_t>((n + 255) / 256, dev_->props.limits.maxComputeWorkGroupCount[0])); }
+    uint32_t striding_groups(size_t n) const { return u32(std::min<size_t>((n + 255) / 256, most_groups())); }
 
     void layer_norm_rows(Slice dst, CSlice src, CSlice w, CSlice b, size_t rows, size_t n, size_t stride, float eps) override {
         if (!op_checks::layer_norm_rows(kRefusals, dst, src, w, b, rows, n, stride, eps)) return;
@@ -2496,6 +2496,8 @@ private:
 
     // A dispatch's workgroups for `n` things; launch cuts what the device's counts do not hold.
     static uint32_t groups(size_t n, size_t per_group) { return u32((n + per_group - 1) / per_group); }
+    // The most workgroups along x one command holds.
+    uint32_t most_groups() const { return dev_->props.limits.maxComputeWorkGroupCount[0]; }
 
     // Bytes, and whole floats, from a slice's offset to the end of its buffer.
     static size_t bytes_from(CSlice s) {

@@ -789,11 +789,10 @@ inline void VulkanBackend::routed_call(const std::vector<const Projection*>& liv
         const size_t n4 = size_mul(entries, nin / 4), halves = size_mul((entries + 15) / 16 * 16, nin * 2);
         if (!xhalf_ || xhalf_->size() < halves) grow(xhalf_, halves);
         const VkDescriptorBufferInfo xh{xhalf_->handle(), 0, VK_WHOLE_SIZE};
-        const size_t most = size_t(dev_->props.limits.maxComputeWorkGroupCount[0]) * 256;
-        for (size_t at = 0; at < n4; at += most) {
-            const uint32_t hp[5] = {u32(nin / 4), u32(entries), u32(per), order0, u32(at)};
-            dispatch(K_X_HALF_AT, {bind(X), tab, xh}, hp, sizeof(hp), groups(std::min(most, n4 - at), 256));
-        }
+        each_part(0, groups(n4, 256), most_groups(), [&](size_t at, uint32_t gx) {
+            const uint32_t hp[5] = {u32(nin / 4), u32(entries), u32(per), order0, u32(at * 256)};
+            dispatch(K_X_HALF_AT, {bind(X), tab, xh}, hp, sizeof(hp), gx);
+        });
         QTile t = qtile(live, tiles, nin, false, false, true);
         t.kernel = weight_kernels(type)->matrix_routed_tile;
         const Projection &a = *t.p[0], &b = *t.p[1], &c = *t.p[2];
@@ -891,7 +890,7 @@ inline void VulkanBackend::copy_mxfp4(CSlice data, size_t rows, size_t nin, size
     const VkDescriptorBufferInfo output{mx_copy_->handle(), at, VK_WHOLE_SIZE};
     const uint32_t pc[] = {u32(blocks)};
     const size_t total = (blocks + 255) / 256;
-    const size_t gx = std::min(total, size_t(dev_->props.limits.maxComputeWorkGroupCount[0]));
+    const size_t gx = std::min(total, size_t(most_groups()));
     dispatch(K_COPY_MXFP4, {bind(data), output}, pc, sizeof(pc), u32(gx), u32(groups(total, gx)));
 }
 

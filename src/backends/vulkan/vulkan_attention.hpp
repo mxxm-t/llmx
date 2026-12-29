@@ -308,7 +308,6 @@ inline void VulkanBackend::wide_attention(CSlice Q, size_t layer, const std::vec
     const float scale = 1.0f / std::sqrt((float)head_dim);
     const size_t part = dev_->profile.attention_tile_part;
     if (part == 0 || part % 16 != 0) throw std::logic_error("vulkan: attention_tile_part is not a whole number of key tiles");
-    const size_t limit = dev_->props.limits.maxComputeWorkGroupCount[0];
     size_t longest = 0;
     for (const Placed& pv : views) longest = std::max(longest, size_add(pv.view->length, pv.view->nq));
     const VulkanKVStorage& s = storage_of(views.front().view->storage);
@@ -340,13 +339,13 @@ inline void VulkanBackend::wide_attention(CSlice Q, size_t layer, const std::vec
         for (const Placed& pv : pieces) tiles += (pv.view->nq + wg_rows - 1) / wg_rows;
         const size_t total = size_mul(tiles * (size_t)n_head, parts);
         tc.nsplit = parts;
-        for (size_t g0 = 0; g0 < total; g0 += limit) {
+        each_part(0, total, most_groups(), [&](size_t g0, uint32_t gx) {
             tc.wg0 = u32(g0);
             dispatch(kernel,
                      {bind(Q), bind(out), bind(CSlice{t.storage->k_buffer(layer).get(), 0}), bind(CSlice{t.storage->v_buffer(layer).get(), 0}),
                       args(t.words.data(), t.words.size() * sizeof(uint32_t)), xq, scratch},
-                     &tc, sizeof(tc), u32(std::min(limit, total - g0)), 1, variant, {0, n, 0, 0, 0, n, scratch_floats});
-        }
+                     &tc, sizeof(tc), gx, 1, variant, {0, n, 0, 0, 0, n, scratch_floats});
+        });
     };
     if (nsplit <= 1) {
         ViewTable t = view_table(layer, views, false);
@@ -414,7 +413,7 @@ inline void VulkanBackend::sparse_attention(CSlice query, size_t layer, const KV
         const gpu_plan::RuleId grouped = took(gpu_plan::Op::sparse_vec, kSparseVecRows, {{side_type(storage.k_type()), side_type(storage.v_type()), kAnyT}, sub.rows, (unsigned long long)head_dim, (unsigned long long)id_stride << shift, hg});
         if (!grouped) hg = 1;
         const size_t pairs = size_mul(sub.rows, size_t(n_head)) / hg;
-        const size_t gx = std::min(pairs, size_t(dev_->props.limits.maxComputeWorkGroupCount[0]));
+        const size_t gx = std::min(pairs, size_t(most_groups()));
         const size_t gy = blocks_for(pairs, gx);
         const KernelId kernel = head_dim == 256 ? sparse_attention_kernel(hg, storage, has_first)
                               : head_dim == 128 ? (has_first ? kv_variant(K_SPARSE_ATTENTION_VEC_FIRST, K_SPARSE_ATTENTION_VEC_K16_FIRST, storage)
@@ -604,7 +603,7 @@ inline void VulkanBackend::indexer_scores(Slice out, CSlice q, size_t layer, con
         return dispatch(any_first ? K_INDEXER_SCORES_TILE_FIRST : K_INDEXER_SCORES_TILE, {bind(out), bind(q), pooled.aux, tab, bind(w), bn ? bind(blocks) : bind(w)}, &pc, sizeof(pc), groups(n, 32), u32((rows + 15) / 16));
     }
     dispatch(any_first ? K_INDEXER_SCORES_FIRST : K_INDEXER_SCORES, {bind(out), bind(q), pooled.aux, tab, bind(w), bn ? bind(blocks) : bind(w)}, &pc, sizeof(pc),
-             std::min(groups(n, std::max<size_t>(1, 256 / heads)), dev_->props.limits.maxComputeWorkGroupCount[0]), u32(rows));
+             std::min(groups(n, std::max<size_t>(1, 256 / heads)), most_groups()), u32(rows));
 }
 
 inline void VulkanBackend::raw_index_scores(Slice out, CSlice q, size_t layer, const KVView* views, size_t n_views, size_t heads, size_t dim, size_t n, size_t block_size) {
@@ -695,7 +694,7 @@ inline void VulkanBackend::pool_view(VkDescriptorBufferInfo aux, PlaneShape plan
                                      const std::vector<uint32_t>& table, uint32_t view, const KVView& v, const IndexArgs& index, const GroupPositions& positions, size_t at) {
     const size_t done = pooled_groups(v.length, v, index.compression), count = pooled_groups(size_add(v.length, v.nq), v, index.compression);
     if (count <= done) return;
-    const size_t limit = dev_->props.limits.maxComputeWorkGroupCount[0], half = index.rope_dim / 2;
+    const size_t half = index.rope_dim / 2;
     const uint32_t streams = positions.pos ? u32(positions.streams.count) : 0u;
     if (positions.pos && (!streams || (streams > 1 && !positions.streams.of))) throw std::runtime_error("vulkan: invalid group position streams");
     const uint32_t none = 0;
@@ -703,28 +702,26 @@ inline void VulkanBackend::pool_view(VkDescriptorBufferInfo aux, PlaneShape plan
     for (size_t i = 0; streams > 1 && i < half; ++i) of[i] = positions.streams.of[i];
     struct { uint32_t view, first, dim, half, compression, bt, block_floats, rows_floats; float eps; uint32_t streams, base, skip; }
         pc{view, 0, u32(index.dim), u32(half), u32(index.compression), plane.bt, plane.block_floats, plane.rows_floats, index.eps, streams, u32(done), u32(v.first)};
-    for (size_t first = done; first < count; first += limit) {
+    each_part(done, count, most_groups(), [&](size_t first, uint32_t gx) {
         pc.first = u32(first);
         dispatch(K_KV_INDEX_POOL,
                  {aux, key_norm, cos, sin, args(table.data(), table.size() * sizeof(uint32_t)),
                   streams ? args(positions.pos + at, (count - done) * streams * sizeof(uint32_t)) : args(&none, sizeof(none)),
                   args(of.data(), of.size() * sizeof(uint32_t))},
-                 &pc, sizeof(pc), u32(std::min(count - first, limit)));
-    }
+                 &pc, sizeof(pc), gx);
+    });
     if (unordered_) barrier(open());
 }
 
 inline void VulkanBackend::score_rows(VkDescriptorBufferInfo query, VkDescriptorBufferInfo pooled, PlaneShape plane, VkDescriptorBufferInfo scores, const std::vector<uint32_t>& table,
                                       uint32_t view, size_t row, size_t rows, size_t groups, uint32_t heads, uint32_t dim, uint32_t compression, float scale, uint32_t skip) {
-    const size_t limit = dev_->props.limits.maxComputeWorkGroupCount[0];
     const size_t tiles = (groups + kScoreTile - 1) / kScoreTile;
     struct { uint32_t view, row, first, groups, heads, dim, compression; float scale; uint32_t rows, bt, block_floats, rows_floats, skip; }
         sc{view, u32(row), 0, u32(groups), heads, dim, compression, scale, u32(rows), plane.bt, plane.block_floats, plane.rows_floats, skip};
-    for (size_t first = 0; first < tiles; first += limit) {
+    each_part(0, tiles, most_groups(), [&](size_t first, uint32_t gx) {
         sc.first = u32(first);
-        dispatch(K_KV_INDEX_SCORES_TILE, {query, pooled, scores, args(table.data(), table.size() * sizeof(uint32_t))}, &sc, sizeof(sc), u32(std::min(tiles - first, limit)),
-                 u32((rows + kScoreRows - 1) / kScoreRows));
-    }
+        dispatch(K_KV_INDEX_SCORES_TILE, {query, pooled, scores, args(table.data(), table.size() * sizeof(uint32_t))}, &sc, sizeof(sc), gx, u32((rows + kScoreRows - 1) / kScoreRows));
+    });
     if (unordered_) barrier(open());
 }
 

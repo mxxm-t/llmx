@@ -42,9 +42,10 @@ struct Counts {
 
 using Floats = std::vector<float>;
 
-// 48 rows of 32 query and 8 key heads through norm_rope_kv, 2304 workgroups, then attention over the rows it wrote: q and the attention's output.
-Floats rope_and_attention(backend::Backend& b) {
-    const size_t rows = 48, heads = 32, kv_heads = 8, dim = 32, half = dim / 2;
+// Rows of query and key heads through norm_rope_kv, 2304 workgroups by default, then attention over the rows it wrote: q and the attention's output.
+// With `alone` the lowered count holds for the attention alone and its dispatches alone are read.
+Floats rope_and_attention(backend::Backend& b, size_t rows = 48, size_t heads = 32, size_t kv_heads = 8, size_t dim = 32, bool alone = false) {
+    const size_t half = dim / 2;
     Floats cs(rows * half), sn(rows * half);
     std::vector<uint32_t> pos(rows);
     for (size_t t = 0; t < rows; ++t) {
@@ -63,7 +64,11 @@ Floats rope_and_attention(backend::Backend& b) {
     for (size_t i = 0; i < map.size(); ++i) map[i] = int32_t(i);
     const backend::KVView view{st.get(), map.data(), map.size(), 0, rows};
     const backend::Backend::RopeArgs rope{{c.get(), 0}, {s.get(), 0}, half, pos.data(), 1e-6f};
+    uint32_t& most = static_cast<backend::VulkanBackend&>(b).device()->props.limits.maxComputeWorkGroupCount[0];
+    const uint32_t lowered = most;
+    if (alone) most = 65535;
     b.norm_rope_kv({q.get(), 0}, heads * dim, heads, {norm.get(), 0}, {k.get(), 0}, {v.get(), 0}, kv_heads * dim, kv_heads, {norm.get(), 0}, rope, rows, 0, &view, 1);
+    if (alone) most = lowered, seen = Seen{seen.real};
     b.attention({q.get(), 0}, 0, &view, 1, {out.get(), 0}, int(heads), int(kv_heads), int(dim));
     Floats got = twin_checks::read(b, *q, rows * heads * dim);
     plan_twins::append(got, twin_checks::read(b, *out, rows * heads * dim));
@@ -107,7 +112,9 @@ int cuts() {
     auto& b = *owner;
     backend::Device& d = *b.device();
     const Case cases[] = {
-        {"norm_rope_kv and attention", 1000, 0, true, rope_and_attention},
+        {"norm_rope_kv and attention", 1000, 0, true, [](backend::Backend& g) { return rope_and_attention(g); }},
+        {"attention by tile", 5, 0, true, [](backend::Backend& g) { return rope_and_attention(g, 256, 8, 2, 128, true); }},
+        {"an index's pooling and scores by tile", 12, 0, true, [](backend::Backend& g) { return plan_twins::select(g, 8, 32, 1024); }},
         {"add", 1000, 0, true, add},
         {"gelu", 1000, 0, false, gelu},
         {"an F32 product", 7, 4, true, [](backend::Backend& g) { return product(g, quant::GGML_TYPE_F32); }},
@@ -183,6 +190,21 @@ std::vector<std::vector<uint32_t>> instructions(const uint32_t* words, size_t co
         out.emplace_back(words + at, words + at + (words[at] >> 16));
     }
     return out;
+}
+
+// each_part, by which a caller cuts a width whose kernel takes its first workgroup as a push constant: from `first` on every workgroup once and in order, at most `most` a part.
+int parts() {
+    int failures = 0;
+    for (const size_t first : {size_t(0), size_t(3)})
+        for (const size_t n : {size_t(0), size_t(1), size_t(6), size_t(7), size_t(8), size_t(14), size_t(15), size_t(20)}) {
+            size_t next = first, calls = 0;
+            bool ok = true;
+            backend::each_part(first, first + n, 7, [&](size_t at, uint32_t gx) { ok &= at == next && gx && gx <= 7, next += gx, ++calls; });
+            if (ok && next == first + n && calls == (n + 6) / 7) continue;
+            std::cerr << "vulkan-dispatch: " << n << " workgroups from " << first << " in parts of 7 end at " << next << " after " << calls << " parts\n";
+            ++failures;
+        }
+    return failures;
 }
 
 // Every kernel's module with a first workgroup of (5, 0), (0, 7) and (5, 7) differs from its own by constants and by one sum after each load of a workgroup or invocation id, of the base along the component loaded.
@@ -283,7 +305,7 @@ int modules(const char* dir) {
 
 int main(int argc, char** argv) {
     try {
-        if (argc > 1 && std::string(argv[1]) == "--modules") return modules(argc > 2 ? argv[2] : nullptr) ? 1 : 0;
+        if (argc > 1 && std::string(argv[1]) == "--modules") return parts() + modules(argc > 2 ? argv[2] : nullptr) ? 1 : 0;
         return cuts() ? 1 : 0;
     } catch (const backend::VulkanUnavailable& e) {
         std::cerr << e.what() << '\n';

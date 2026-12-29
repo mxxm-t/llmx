@@ -73,6 +73,12 @@ const size_t kSelectSlice = 1024, kSelectRows = 16, kSelectRowWords = 5122;
 // The groups and query rows a workgroup of the scoring takes, four lanes a group (shaders/kv_index_scores_tile.comp).
 const size_t kScoreTile = 64, kScoreRows = 4;
 
+// The one cut of a width whose kernel takes its first workgroup as a push constant: part(at, groups) for at most `most` workgroups from `first` on, up to `end`.
+template <class F>
+void each_part(size_t first, size_t end, size_t most, const F& part) {
+    for (size_t at = first; at < end; at += most) part(at, uint32_t(std::min(most, end - at)));
+}
+
 class VulkanBackend;
 
 // KV blocks on the device, kept and grown by BlockKVStorage (backends/kv_storage.hpp).

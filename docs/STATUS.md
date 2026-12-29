@@ -303,6 +303,13 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   No kernel, no shader and no path of a loaded model changes; `llmx bench` without a model keeps its shape, whose heads are as wide as its embedding.
 - **Left:** nothing in this change. PR 3329 places a step's kernels at load without moving any in the modules, for steps of at most 32 KB on one card; it leaves a tensor group's where they are, so Qwen4 at tensor width 2 keeps depending on main's places (issue 3756).
 
+### Vulkan cuts a wide dispatch by push constant in one place (2026-12-29, branch fix/vulkan-one-part-cut, issue 3714)
+
+- **Goal:** the four Vulkan callers that cut a dispatch themselves, by a first workgroup in their push constants, do it through one function.
+- **Done:** `each_part` in `vulkan_buffer.hpp` serves the attention tile, the index's pooling and scores and the routed half copy, and `most_groups` gives the device's count; no shader and no push constant changes, so no kernel is compiled differently.
+- **Left:** nothing after the landing's hosted run.
+- **Gotchas:** the routed half copy runs only on a device with matrix cores, so no MI50 reaches it; `vulkan-dispatch-modules` holds the function it calls on every machine.
+
 ### MXFP4 rows of zeros on Vulkan (issue 3036, branch perf/mxfp4-zero-blocks, on PR 3034)
 
 - **Goal:** an f16 or int8 reply of an MXFP4 mixture runs its experts at the kernel's own speed.

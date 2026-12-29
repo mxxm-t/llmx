@@ -10,7 +10,9 @@ import unittest
 import zipfile
 from base64 import b64encode
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest import mock
 
+import server
 from server import Application, Server
 import test_no_flush  # its commits do not flush
 
@@ -321,7 +323,7 @@ class WorkspaceHTTPTests(unittest.TestCase):
         self.assertEqual(self.request("GET", route.replace(project["id"], empty["id"]), cookie=cookie)[0], 400)
         self.assertEqual(self.request("GET", route.replace(project["id"], "absent"), cookie=cookie)[0], 404)
 
-    def refused(self, line, headers, parts, length=None):
+    def refused(self, line, headers, parts, length=None, then=lambda sock: None):
         """The bytes a connection gives until the server ends it, with the body sent in parts after the request's head."""
         length = sum(map(len, parts)) if length is None else length
         head = [line + " HTTP/1.1", "Host: 127.0.0.1:%d" % self.port, "Content-Type: application/json", "Content-Length: %d" % length, *headers]
@@ -333,6 +335,7 @@ class WorkspaceHTTPTests(unittest.TestCase):
             answer = b""
             while chunk := sock.recv(65536):
                 answer += chunk
+            then(sock)
         return answer
 
     def test_a_refusal_is_read_whole_when_the_body_comes_late(self):
@@ -353,6 +356,22 @@ class WorkspaceHTTPTests(unittest.TestCase):
                 self.assertEqual(head.split(b" ")[1], str(status).encode())
                 size = next(int(field.split(b":")[1]) for field in head.split(b"\r\n") if field.lower().startswith(b"content-length:"))
                 self.assertEqual(len(body), size, "one answer and nothing after it")
+
+    def test_a_refusal_waits_a_bounded_time_for_its_body(self):
+        def let_go(sock):
+            # The client stays and its body trickles on, so only the server's own limit ends the connection.
+            deadline = time.monotonic() + 2
+            while time.monotonic() < deadline:
+                try:
+                    sock.sendall(b"x")
+                except OSError:
+                    return
+                time.sleep(0.05)
+            self.fail("the server still reads the body of a request it refused")
+
+        with mock.patch.object(server, "REFUSED_BODY_SECONDS", 0.2):
+            answer = self.refused("POST /api/workspace/projects", [], [b"x"], length=1000, then=let_go)
+        self.assertEqual(answer.split(b" ")[1], b"403")
 
     def test_projects_routes_auth_round_trip_and_version_conflicts(self):
         route = "/api/workspace/projects"

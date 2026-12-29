@@ -11,6 +11,7 @@ import mimetypes
 from pathlib import Path
 import re
 import secrets
+import socket
 import sys
 import threading
 import time
@@ -36,6 +37,7 @@ MAX_BODY = 16 * 1024 * 1024
 MAX_LOGIN_BODY = 16 * 1024
 MAX_BACKUP = 256 * 1024 * 1024
 MAX_CONNECTIONS = 64
+REFUSED_BODY_SECONDS = 2
 MAX_LOGIN_CLIENTS = 1024
 SESSIONS_PER_ACCOUNT = 64
 MAX_ACCOUNTS = 32
@@ -489,6 +491,37 @@ class Handler(BaseHTTPRequestHandler):
     def setup(self):
         super().setup()
         self.connection.settimeout(20)
+        self._unread = 0
+
+    def parse_request(self):
+        self._unread = 0
+        if not super().parse_request():
+            return False
+        length = self.headers.get("Content-Length", "0")
+        known = length.isdecimal() and len(length) < 20 and not self.headers.get("Transfer-Encoding")
+        self._unread = int(length) if known else math.inf
+        return True
+
+    def _read(self, size):
+        data = self.rfile.read(size)
+        self._unread -= len(data)
+        return data
+
+    def finish(self):
+        # Closing over an unread body resets the connection, and Windows then drops the answer before the client reads it.
+        try:
+            if self._unread > 0:
+                self.connection.shutdown(socket.SHUT_WR)
+                deadline = time.monotonic() + REFUSED_BODY_SECONDS
+                while self._unread > 0 and (left := deadline - time.monotonic()) > 0:
+                    self.connection.settimeout(left)
+                    data = self.rfile.read1(65536)
+                    if not data:
+                        break
+                    self._unread -= len(data)
+        except OSError:
+            pass
+        super().finish()
 
     def _headers(self, status, mime, length=None, extra=None, policy=None):
         self.send_response(status)
@@ -523,7 +556,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _body(self, maximum=MAX_BODY):
         length = self._length("application/json", maximum)
-        raw = self.rfile.read(length)
+        raw = self._read(length)
         if len(raw) != length:
             raise ValueError("Incomplete request body")
         body = json.loads(raw, parse_constant=lambda _: (_ for _ in ()).throw(ValueError("Nonfinite JSON number")))
@@ -575,6 +608,10 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             self.close_connection = True
             self._json({"error": "The chat service could not complete the request."}, 500)
+        finally:
+            # A body nobody read would be taken for the connection's next request.
+            if self._unread > 0:
+                self.close_connection = True
 
     def _route(self):
         parsed = urlsplit(self.path)
@@ -703,7 +740,7 @@ class Handler(BaseHTTPRequestHandler):
                 source = Path(directory) / "chat.sqlite3"
                 with source.open("wb") as file:
                     while remaining:
-                        chunk = self.rfile.read(min(remaining, 65536))
+                        chunk = self._read(min(remaining, 65536))
                         if not chunk:
                             raise ValueError("Incomplete backup upload")
                         file.write(chunk)

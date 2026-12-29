@@ -7,7 +7,15 @@ The records, each change's block as it landed or was measured and each landing s
 
 | Feature                                  | Status   |
 |------------------------------------------|----------|
-| The module layout tool compares programs of different module counts (issue 4003) | Done, tools only (Comparing programs of different module counts, below) |
+| The split merge takes its last splits in one step (issue 3851) | Done on gfx906; the other targets are issue 3936 ([record](STATUS-2026-12.md)) |
+| A cancelled write to the disk cache flushes nothing (issue 3994) | Done ([record](STATUS-2026-12.md)) |
+| The cache types in the matrix-paths line (issue 3873) | Done ([record](STATUS-2026-12.md)) |
+| The packed Q4_K step's shared activation is compared with the generic step's (PR 4043, issue 1532) | Done ([record](STATUS-2026-12.md)) |
+| Decode attention over 2048 tokens launches a split of every head before the next split (issue 3532) | Done on gfx906; the other targets are issue 3968 ([record](STATUS-2026-12.md)) |
+| Shared arrays declared at the width they are read at (PR 4032, issue 4006) | Done ([record](STATUS-2026-12.md)) |
+| Q4_K and Q5_1 expert prompts in byte planes on the MI50 (issue 1496) | Done on gfx906 ([record](STATUS-2026-12.md)) |
+| The exact row block builds a loop for each count of prompt rows (issue 3237) | Done ([record](STATUS-2026-12.md)) |
+| The module layout tool compares programs of different module counts (issue 4003) | Done, tools only ([record](STATUS-2026-12.md)) |
 | A pull's quant with a dash, and a model beside its vision encoder (issue 4054) | Done ([record](STATUS-2026-12.md)) |
 | A route head's device buffers in the fit (issue 3858) | Done ([record](STATUS-2026-12.md)) |
 | Vulkan cuts a wide dispatch by push constant in one place (issue 3714) | Done ([record](STATUS-2026-12.md)) |
@@ -298,62 +306,6 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
 
-### Comparing programs of different module counts (issue 4003, branch fix/module-layout-compare-pairs)
-
-- **Goal:** `tools/rocm_module_layout.py compare` reads the kernels of two programs that hold another number of modules.
-- **Cause (READ):** it ended at the module count, before it read a kernel, so a script that counted its lines found none and took that for no difference.
-- **Done:** modules are paired by the kernel names they share, a module of one program only is named and its kernels count as different, and a pair whose numbers differ carries both.
-  `graft` keeps the module count, so its comparison is as before.
-- **MEASURED (29 Dec 2026):** two gfx906 programs of 4 and 5 modules, which main refuses, give the route module by name and the 3 kernels that differ, the ones a separate script found.
-- **Tests:** `tests/test_rocm_module_layout.py`, in the hosted static job: a module more in front and behind, one fewer, another order, and a named kernel of the added module.
-- **Left:** nothing.
-
-### Check the packed Q4_K step's shared activation (2026-12-29, branch test/q4act17578, issue 1532)
-
-- **Goal:** check the shared activation against the generic step on unchanged gfx906 kernels before the down projection rounds the values to INT8.
-- **Done:** the existing comparison now includes all 640 shared values per row. The plan and mixed layout tests use the same check. A diagnostic build on 7aa90dbbd5 matched the generic step and detected one bit flipped after the final output was captured (issue 1532, comment 32978).
-- **Left:** run the ROCm test modes `plan` and `set` on an MI50 at the landing revision. The earlier diagnostic used a different executable.
-- **Gotchas:** the fallback starts at 64 rows. A fused product may omit the separate gate and up outputs. This test reads the activation both paths write.
-
-### Decode attention over 2048 tokens launches a split of every head before the next split (2026-12-29, branch perf/splits-across on 26a64f965, issue 3532, PR 3944)
-- **Goal:** where a decoded row's history is over 2048 tokens, the blocks of a dense decode attention that run at once read more KV heads and with them more memory channels, with the bits it had.
-- **Done:** the change (`GPU_SPLITS_ACROSS` in `kernels/port.h`, gfx906 alone; the host chooses the order by the longest row in `attend`) and its failing tests: rocm-isa asks the six dense builds for the block's second index, gpu-core holds the grids on both sides of 2048 tokens. Kernel alone on one MI50, 650 cells twice, none lost: 128 wide heads 0.674 of main from 8000 tokens on, 256 wide 0.714 ([DEVICE-TUNING](DEVICE-TUNING.md)).
-  Qwen3-8B Q8_0 at int8 on one MI50, ROCm, one user, no drafter, equal ids: decode behind 16000 tokens 41.69 -> 49.03 tok/s, behind 2000 tokens 77.93 -> 78.44, behind 500 tokens 88.29 -> 88.35 over sixteen starts an arm, none of them slow; prompts level.
-  Qwen3.6-35B-A3B Q4_K_M, 256 wide heads, four rows of `bench` over fixed ids behind 8000 tokens at an f32 cache: 144.69 -> 187.35 tok/s, and level behind 512 and 1800 tokens at f16.
-  CTest passes with the full ROCm build (132 of 132), and gpu-core and rocm-isa fail on the test commit alone.
-  The ROCm suite passes on an MI50 in three shards with the program of bd1e0feb91, whose sources differ from these by the place of `pci_claim_file` alone; `version`, which wants the program and the tree of one commit, passes with this commit's own program.
-- **Left:** follow-ups: the other targets keep main's order until they are timed.
-- **Gotchas:** the new order at every length lost 6 of 399 cells of 128 wide heads and 6 of 171 of 256 wide ones, all of at most 1024 tokens, most where 4 to 8 query heads share a KV head. By default no file of ours reaches the new order with 256 wide heads; two or more rows at an f32 cache do.
-
-### Shared arrays declared at the width they are read at (2026-12-29, branch fix/shared-array-alignment on the joined head 26a64f965, issue 4006)
-
-- **Goal:** every shared array of `f32.gpu` promises the alignment its widest access needs. PTX aligns an array to its element by default, 4 bytes here, and leaves an access off a multiple of its size undefined (PTX ISA, 5.4.5 and 6.4.1), while these arrays are read 8 and 16 bytes wide.
-- **Done:** the arrays are declared `aligned(16)`, the two dynamic ones (`normed_row`, `tile_lds`) too, which began on 16 bytes only by the size of the static part before them. `cuda-sass` reads the PTX and refuses a shared array below the width of its widest access (docs/TESTS.md).
-- **Compiled code (measured):** On CUDA 16 arrays in 12 kernels stood at 4 bytes and none does now, read from the PTX for sm_80; in the machine code of sm_75, sm_80, sm_86, sm_90 and sm_120, `llmx_group_sum_norm8`, `llmx_group_sum_norm16` and `llmx_indexer_scores_int_row` differ, in 14 of 15 cases with the same opcodes. On AMD, of the 393 to 403 functions of f32 on each of 13 targets, `llmx_matmul_normed_f32` alone differs: pairs of 8-byte reads of shared memory became 16-byte reads.
-- **Left:** a time of `llmx_matmul_normed_f32` on an MI50 against the base.
-- **Gotchas:** no fault was seen. ptxas gave the kernels' shared sections alignment 16, but where an array lay inside one was the compiler's choice.
-
-### Q4_K and Q5_1 expert prompts in byte planes on the MI50 (2026-12-29, branch perf/expert-byte-planes, PR 1491)
-
-- **Goal:** prompts of mixtures with Q4_K or Q5_1 experts are read faster at f16, with the same bits.
-- **Done:** the narrow and mid expert tiles write a block-int16 activation as 256 * high + low and take four products an instruction in place of two; the integer sums are joined before scaling. Only four kernels of gfx906's dot module change, and the tile for more than 32 rows of one expert stays as it was.
-- **Measured:** Qwen3.6-35B-A3B Q4_K_M at f16 on one MI50, `bench` on a real text, 486c5daac before and c9e774556 with the change: prompts of 128 tokens 1066.3 -> 1163.6 tok/s (+9.12%), 512 tokens 1690.5 -> 1764.0 (+4.35%), 4096 tokens 2046.1 -> 2065.4 (+0.94%), 15000 tokens 1685.7 -> 1690.7 (+0.30%).
-  Replies move by -0.39 to +0.77%, Qwen3-8B Q8_0, whose kernels do not change, by -0.12% on the prompt and -0.02% on the reply, and the greedy ids are equal in every cell ([device tuning](DEVICE-TUNING.md)).
-- **Checked:** `rocm-isa` fails on the test commit at the four kernels alone, the first at 76 vector registers of 64, and passes with the change.
-  Of gfx906's 930 kernels only these four change size, and no kernel of gfx908, gfx90a, gfx942, gfx950 and gfx1151 differs.
-  `backend-rocm`'s moe section passes on two MI50s.
-- **Left:** the checks of the landing gate at the head that lands.
-
-### The exact row block builds a loop for each count of prompt rows (2026-12-27, branch perf/exact-rows-live, issue 3237)
-
-- **Goal:** `llmx_matmul_rows_f32`, which MoE routers take on ROCm (2048 by 256 at 13 to 255 rows, 2560 by 512 at 5 to 64), does no work for rows a call lacks and forms no load address in vector registers.
-- **Done:** for F32, BF16 and F16, `exact_rows` runs a build of 1 to 7 rows in a last block and loads off scalar row bases by one 32-bit offset a lane; `rows_launch` refuses 2^30 inputs, outputs or rows.
-  The kernel alone takes 5 to 26% less time than before on one MI50 with the same bits, and Qwen3.6-35B-A3B Q4_K_M reads prompts of 14 to 128 tokens at the rate of the same program without it, as does Qwen4-35B-A3B Q8_0 at int8 and tensor width 2 at 128 and 269 tokens (1090.1 -> 1098.0 and 1677.4 -> 1679.6 tok/s), with equal replies ([figures](DEVICE-TUNING.md)).
-  Every other type keeps the machine code it had on the nine ROCm targets, F8_E4M3 with its scale grid among them.
-- **Tests:** `rocm-isa` holds the loops of the three kernels on nine targets and fails on the code before; `exact_rows` in `backend-rocm` and `backend-cuda` runs 13 to 16 rows of 2048 by 256; `gpu-core` holds the refusal at 2^30 of each and not one below; `fp8_grids` runs 1 to 16 rows under a scale grid and names the kernel that ran.
-- **Left:** the landing checks.
-- **Gotchas:** the kernel is 2 to 3% of a short prompt's device time, so a model gains about 0.2% at most (calculated). BF16 and F16 come here only at `--dtype f32` and are not timed.
-
 ### What a kernel's place costs, and the synthetic model's wide heads (2026-12-28, branch pageshift11/keepers, issue 2439)
 
 - **Goal:** keep what the block of a reply step's kernels (PR 3172, not landed) found: the kernel its lists missed, the figures, and the tests that do not need the block.
@@ -421,12 +373,6 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   The rebase onto the wave of 27 Dec left every shader and Vulkan file of this change as it was, so these and the timings carry over.
 - **Checks on the wave of 27 Dec** (d722a6cd48, on af5ce6fc06): CTest and the CPU suite pass, with the device tests and `baseline` skipped there; what came after is docs alone.
 - **Left:** the card suites and the hosted run of the wave this lands in.
-
-### The split merge takes its last splits in one step (2026-12-29, branch perf/merge-sums-tail on wave G 9424601ce, issue 3851, PR 3930)
-- **Goal:** `merge_sums`, the one owner of the split merge, adds four splits without a branch and reads the last one to three in one step, with the bits it had.
-- **Done:** the change and its failing test (rocm-isa asks every merge on gfx906 for one loop over groups of four). Kernel alone on one MI50, dense 32 heads and 64 splits 10.44 -> 6.58 us, 92 of 92 cells won cold. Qwen3-8B Q8_0 at int8 on one MI50 decodes behind 2000 tokens at 78.6 -> 79.4 tok/s, and the other six cells are level ([DEVICE-TUNING](DEVICE-TUNING.md)). CTest 132 of 132 and the ROCm suite on an MI50 pass (59 components; `baseline` skips, its model is not in the container), and CUDA's PTX is as before.
-- **Left:** nothing here. Follow-up, issue 3936: every other target keeps the old text until it is timed there.
-- **Gotchas:** only gfx906 is timed, so it alone takes the text; the listings of gfx90a, gfx942 and gfx950 do not say whether it wins there.
 
 ### The gated sparse merges call merge_sums (2026-12-28, branch perf/gated-merge-one-owner on wave E ab9fd5f2c, issue 3395, PR 3619)
 - **Goal:** `llmx_sparse_attention_vec_merge_gated` and `llmx_sparse_attention_vec_merge256_gated`, Qwen4's decode merges, load four splits' values before they wait, through `merge_sums`, the one owner of the split merge, in place of a merge of their own that waits for every split.
@@ -604,18 +550,6 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   Byte identity against main runs on the CPU and on one MI50 with Qwen3-0.6B Q8_0 and Qwen3.6-35B-A3B Q4_K_M: `llmx-model-logits` over 160 tokens, whose three captures hold every logit, and the ids of 64 greedy tokens, the second model also with `--cpu-moe --expert-cache 6G`, the path the wave changes; DeepSeek's own ids come from the table.
   After them raw texts, a 16k prompt, four chats and the server with four requests. A recording of 70 new texts, long ones and seven kinds of chats among them, is prepared for the limits frozen on 23 December.
 - **Gotchas:** a tensor group refuses the file at the load. The net reads the rows its history's prompts ran while the request kept its row of picks, so a prefix another request ran is not in its counts, nor are the replies between. A chat's next message takes its counts over where no other request has had their row since; else it has an empty set, and the net reads the rows it runs again and the new ones, as the figures above for new rows alone do. A reply read again after a pause ends its history as a prompt but is not asked again: a request keeps its first answer (`RowRun::answered`), while its picks count again as they do without the net.
-
-### A cancelled write to the disk cache flushes nothing (2026-12-29, branch fix/resume-flush-stop, issue 3994)
-
-- **Goal:** a stop under `--disk-cache-keep` that has given up ends without another flush, and `server-resume` counts the flush's own limit instead of the disk's speed.
-- **Done:** `DiskStore::write` looks for a cancel after its last chunk too, where a cancel there went through the file's last flush before the file was removed; `disk-store` holds it.
-  `server-resume`'s flush nothing of which lands takes the time from the chunk's end to the cancel, 19 to 45 s as before, where it timed the whole stop.
-- **Cause (read):** the stop waits for every call to the disk however long it takes (`docs/design/DISK-TIER.md`, When it gives up), so its length has no bound on a disk that stands, and the whole stop took 51.7 s in one run on a loaded build server whose log shows the flush giving up at its 20 s.
-- **Measured (CPU, one build server):** 17 busy threads on the test's one processor add 0.2 s to the stop, so the 31.7 s beyond the limit were very likely calls to the disk and not a thread without a turn.
-  That server's file system took up to 27.2 s for one commit within an hour of that run, and since its start 20 calls had waited longer than 17 s to begin a change.
-  Which call of the failed run stood is not known, as that run did not time them.
-  With the chunk's write held 32 s the old check fails at 52.0 s and the new one passes; with the flush's limit at 50 and at 10 s the new one fails.
-- **Left:** nothing.
 
 ### A request waits for a donor's write no longer than it is worth (issues 2431 and 2432)
 
@@ -1054,14 +988,6 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   docs/DEVICE-TUNING.md (What --profile costs on each Vulkan queue) has the table and the past records it touches, docs/VULKAN.md the rule. No code changes, and the queue plan's limits stay.
 - **Left:** the cost of the stamps in a tensor group or a layer split, and of the profile on ROCm, is not measured.
 - **Gotchas:** two profiled runs compare only where their `queue:` lines agree.
-
-### The cache types in the matrix-paths line (2026-12-29, branch feat/matrix-paths-cache on main dc4e9eb51, issue 3873)
-
-- **Goal:** a kept run says which types K and V had, so `tools/depth_gate.py` can refuse limits made for others.
-- **Done:** `matrix_record` prints `cache` with `k` and `v` from `Model::cache_types`, and `common.matrix_paths` checks the key where a line has it.
-  `cli` holds the default and either side alone at f32, `deepseek4` native, and `reference-consumer` malformed and older lines.
-- **Left:** `tools/depth_gate.py` comparing the key with a path's cache, in the issue's other change; the gates of host code and landing.
-- **Gotchas:** `native` is the name the flag takes; its rows are stored in F32.
 
 ### Kernel plan: follow-ups
 

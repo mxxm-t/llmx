@@ -342,8 +342,14 @@ __device__ __forceinline__ float gpu_tanhf(float x) { return tanhf(x); }
 // Pointer qualifiers: memory no lane writes during the launch, which the compiler may read through scalar loads, and global memory.
 #define GPU_CONSTANT_SPACE __attribute__((address_space(4)))
 #define GPU_GLOBAL_SPACE __attribute__((address_space(1)))
-// N 32-bit words aligned to 4 bytes, loaded and stored as one vector.
-template <int N> using gpu_words = unsigned __attribute__((ext_vector_type(N), aligned(4)));
+// N 32-bit words as one vector, under HIP the same type as gpu_vector and under CUDA one of 4-byte alignment. Memory holds them as GPU_PACKED.
+template <int N> using gpu_words = unsigned __attribute__((ext_vector_type(N)));
+// A T in memory that is aligned to 4 bytes at most, read whole in one load. The alignment stands on a struct, as clang drops one written in a type alias without a warning.
+template <typename T> struct __attribute__((packed, aligned(alignof(T) < 4 ? alignof(T) : 4))) gpu_packed {
+    T v;
+    __device__ __forceinline__ operator T() const { return v; }
+};
+#define GPU_PACKED(T) gpu_packed<T>
 // N 32-bit words aligned to their whole size.
 template <int N> using gpu_vector = unsigned __attribute__((ext_vector_type(N)));
 // The vector at p in one volatile load, so a spin on it sees each peer's store.
@@ -727,6 +733,8 @@ template <> struct gpu_words_of<4> {
     __device__ unsigned operator[](int i) const { return w_[i]; }
 };
 template <int N> using gpu_words = gpu_words_of<N>;
+// The words' own type has the alignment.
+#define GPU_PACKED(T) T
 // Four words aligned to 16 bytes, the one width the kernels take whole, and its volatile load.
 struct alignas(16) gpu_vector4 {
     union { unsigned w_[4]; struct { unsigned x, y, z, w; }; };

@@ -317,6 +317,16 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 **Gotchas**: an empty text after the image does not count as a text, as in the library; the rule covers consecutive user messages as one turn and leaves tool results in their order, both as the library does.
   A later mistral_common may drop it, so the fixture names its version.
 
+### IQ1_M's routed prompt streams stay inside their weight block (2026-12-29, branch fix/stream-block-overread on landing J's head 2a073e3f1, issues 4006 and 4099)
+
+- **Goal:** `llmx_iq1_m_routed_stream8` and `llmx_iq1_m_routed_stream16_8` read no byte past the weights. They loaded 16 bytes at offset 48 of a 56-byte block, and a weight's allocation is not padded, so the last block's load could leave it and end the run with hipErrorIllegalAddress (issue 4099).
+- **Cause (read in the compiler's IR):** `gpu_words` gave its 4-byte alignment behind the `=` of a `using`, where clang drops it without a warning. The loads then promised 8 and 16 bytes, and the compiler widened the block's last 8 bytes to 16.
+- **Done:** `GPU_PACKED(T)` in `kernels/port.h` holds the alignment on a struct, and vector words are read through it alone. Under CUDA it is `T`, so CUDA's kernels keep their source. `rocm-isa` holds both kernels' loads to the block's end, `GPU_PACKED` words to 4 bytes and the sources to no other pointer to words (docs/TESTS.md).
+- **Compiled code (measured):** in the whole int16, f32 and route modules of all 13 targets, gfx906's int16 module with and without dot products, only these two kernels change. Compiled alone on 13 targets, both end at byte 56 with the repair and read to byte 64 without it. The 8-row stream has 21 instructions fewer in the module with dot products that gfx906 cards take, 305 more in gfx906's module without them, 80 more on gfx1200 and gfx1201, 666 fewer on gfx1030, and between 111 fewer and 19 more elsewhere; the 16-row one changes by at most 18.
+- **On a card (measured, one MI50, untimed):** a program whose IQ1_M weight fills its allocation of 84 times 2 MiB died in 16 of 16 runs without the repair and ended 8 of 8 with it; in two more runs without it, every faulting page began right behind one of its two weights. Without the repair it also ends when each buffer has 4096 spare bytes behind it, so the read past the end is the cause.
+- **Left:** records of the two kernels' times on an MI50 and an R9700, which the landing does not wait for, and a card test that lets each weight type's products end at an allocation's end (issue 4099).
+- **Gotchas:** the 8 bytes were never used, so no wrong value follows. Whether the read faults hangs on what lies behind the allocation: it does where the weight ends at a page's end and nothing is mapped there.
+
 ### What a kernel's place costs, and the synthetic model's wide heads (2026-12-28, branch pageshift11/keepers, issue 2439)
 
 - **Goal:** keep what the block of a reply step's kernels (PR 3172, not landed) found: the kernel its lists missed, the figures, and the tests that do not need the block.

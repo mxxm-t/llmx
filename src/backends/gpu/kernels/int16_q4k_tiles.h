@@ -38,7 +38,7 @@ __device__ __forceinline__ void q4k_tile8_rows(const RowCall& rc, const signed c
         for (unsigned long long kb = kq; kb < kblocks; kb += 4, a0 += 4 * RT * RB) {
             const unsigned hd = *(const unsigned*)a0;
             const unsigned sm = *(const unsigned*)(a0 + 4 + 4 * c);
-            const QWords<4> qw = *(const QWords<4>*)(a0 + 20 + 16 * t);
+            const QWords<4> qw = *(const GPU_PACKED(QWords<4>)*)(a0 + 20 + 16 * t);
             const unsigned long long xb = kb * 8 + 2 * c;
             const int4 x0 = *(const int4*)(q + xb * 32 + 16 * h), x1 = *(const int4*)(q + (xb + 1) * 32 + 16 * h);
             const float xd0 = dx[xb], xd1 = dx[xb + 1];
@@ -163,8 +163,8 @@ template <bool ROUTED, int G> __device__ __forceinline__ void q4k_mat(const Tile
     for (unsigned long long k0 = kbeg; k0 < kend; k0 += 2) {
         const unsigned char* blk = wrow + k0 / 8 * 144;
         const unsigned sub = (unsigned)(k0 % 8);
-        const QWords<4> hd = *(const QWords<4>*)blk;
-        const QWords<2> w0 = *(const QWords<2>*)(blk + 16 + 16 * (sub >> 1) * 2 + 8 * half), w1 = *(const QWords<2>*)(blk + 32 + 16 * (sub >> 1) * 2 + 8 * half);
+        const QWords<4> hd = *(const GPU_PACKED(QWords<4>)*)blk;
+        const QWords<2> w0 = *(const GPU_PACKED(QWords<2>)*)(blk + 16 + 16 * (sub >> 1) * 2 + 8 * half), w1 = *(const GPU_PACKED(QWords<2>)*)(blk + 32 + 16 * (sub >> 1) * 2 + 8 * half);
         if (half == 0) {
             const unsigned sc[3] = {hd.y, hd.z, hd.w};
             const float d = __half2float(__ushort_as_half((unsigned short)(hd.x & 0xffff))), dmin = __half2float(__ushort_as_half((unsigned short)(hd.x >> 16)));

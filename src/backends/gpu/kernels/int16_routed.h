@@ -23,11 +23,11 @@ template <typename KT, int NB> struct StreamWords {
         unsigned raw[n + 1];
 #pragma unroll
         for (int i = 0; i + 4 <= n; i += 4) {
-            const QWords<4> v = *(const QWords<4>*)(base + 4 * i);
+            const QWords<4> v = *(const GPU_PACKED(QWords<4>)*)(base + 4 * i);
             raw[i] = v.x, raw[i + 1] = v.y, raw[i + 2] = v.z, raw[i + 3] = v.w;
         }
         if constexpr (n % 4 >= 2) {
-            const QWords<2> v = *(const QWords<2>*)(base + 4 * (n / 4 * 4));
+            const QWords<2> v = *(const GPU_PACKED(QWords<2>)*)(base + 4 * (n / 4 * 4));
             raw[n / 4 * 4] = v.x, raw[n / 4 * 4 + 1] = v.y;
         }
         if constexpr (n % 2) raw[n - 1] = *(const unsigned*)(base + 4 * (n - 1));
@@ -281,7 +281,7 @@ __device__ void routed_stream(const TileCall& c, const TileGroups& tg, const sig
                 static_assert(__is_same(KT, rq::Q4_K) && NB == 1);
 #pragma unroll
                 for (int i = 0; i < 9; ++i) {
-                    const QWords<4> v = *(const QWords<4>*)(wrow + 16 * ((l * 9 + i) * 4 + o % 4));
+                    const QWords<4> v = *(const GPU_PACKED(QWords<4>)*)(wrow + 16 * ((l * 9 + i) * 4 + o % 4));
                     wc.w[4 * i] = v.x, wc.w[4 * i + 1] = v.y, wc.w[4 * i + 2] = v.z, wc.w[4 * i + 3] = v.w;
                 }
             } else if constexpr (Packed == 4) {
@@ -299,7 +299,7 @@ __device__ void routed_stream(const TileCall& c, const TileGroups& tg, const sig
                 const unsigned char* p = Packed == 20 ? base + a.quants() : wrow + 128 * l;
 #pragma unroll
                 for (unsigned t = 0; t < 8; ++t) {
-                    const QWords<4> v = *(const QWords<4>*)(p + 16 * t);
+                    const QWords<4> v = *(const GPU_PACKED(QWords<4>)*)(p + 16 * t);
                     wc.w[4 * t] = v.x, wc.w[4 * t + 1] = v.y, wc.w[4 * t + 2] = v.z, wc.w[4 * t + 3] = v.w;
                 }
                 if constexpr (Packed == 20) {
@@ -397,7 +397,7 @@ __device__ void k_thin(const TileCall& c, const short* q, const float* dx, const
             unsigned d[18];
 #pragma unroll
             for (int i = 0; i < 4; ++i) {
-                const QWords<4> v = *(const QWords<4>*)(w4 + (k / 4) * 17 + 4 * i);
+                const QWords<4> v = *(const GPU_PACKED(QWords<4>)*)(w4 + (k / 4) * 17 + 4 * i);
                 d[4 * i] = v[0], d[4 * i + 1] = v[1], d[4 * i + 2] = v[2], d[4 * i + 3] = v[3];
             }
             d[16] = w4[(k / 4) * 17 + 16], d[17] = 0;

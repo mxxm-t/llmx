@@ -48,7 +48,7 @@ struct HalfLoads {
             if (bd >= blocks) continue;
 #pragma unroll
             for (int j = 0; j < R; ++j) {
-                t4[d][j] = *(const QWords<4>*)(w[j] + wi);
+                t4[d][j] = *(const GPU_PACKED(QWords<4>)*)(w[j] + wi);
                 t5[d][j] = w[j][wi + 3 + (hl == 0 || sh ? 1 : 0)];
             }
         }
@@ -895,7 +895,7 @@ __device__ __forceinline__ void hc_mix_q8(const HcMix& a, const HcRows* jn) {
 struct HcQ8Raw { QWords<4> t4; unsigned tv; };
 __device__ __forceinline__ Q8Half hc_q8_unpack(const unsigned* w, unsigned bd, unsigned hl) {
     const unsigned start = bd * kQ8 + 18u * hl, sh = start & 2u, s0 = sh + 2u * (1u - hl), wi = start >> 2;
-    const QWords<4> t4 = *(const QWords<4>*)(w + wi);
+    const QWords<4> t4 = *(const GPU_PACKED(QWords<4>)*)(w + wi);
     const unsigned tv = w[wi + 3u + (hl == 0u || sh ? 1u : 0u)];
     const bool next = s0 == 4u;
     const unsigned u0 = next ? t4.y : t4.x, u1 = next ? t4.z : t4.y, u2 = next ? t4.w : t4.z, u3 = next ? tv : t4.w, n = s0 & 3u;
@@ -1065,7 +1065,7 @@ __device__ __forceinline__ void hc_mix_q8c(const HcMix& a, const float* __restri
             for (unsigned s = 0; s < (unsigned)NS; ++s) {
                 const bool ok = bd0 + s * 32u < blocks;
                 const unsigned* __restrict__ p_s = ok ? (wp + s * (32u * kQ8 / 4u)) : w;
-                raw[s] = {*(const QWords<4>*)p_s, p_s[ok ? tv_off : 0u]};
+                raw[s] = {*(const GPU_PACKED(QWords<4>)*)p_s, p_s[ok ? tv_off : 0u]};
             }
             schedule_barrier();
 #pragma unroll
@@ -1157,7 +1157,7 @@ __device__ __forceinline__ void hc_mix_q8c(const HcMix& a, const float* __restri
 #pragma unroll
             for (unsigned j = 0; j < (unsigned)kHcUpHeld; ++j) {
                 const unsigned* __restrict__ wp = (const unsigned*)(a.up + (unsigned long long)(ob + j) * urow) + wi0;
-                uraw[j] = {*(const QWords<4>*)wp, wp[tv_off]};
+                uraw[j] = {*(const GPU_PACKED(QWords<4>)*)wp, wp[tv_off]};
             }
             schedule_barrier();
 #pragma unroll

@@ -426,7 +426,7 @@ __device__ void k45_rows1(const RowCall& rc, const signed char* q, const float* 
         // Both sub-blocks' scales and mins of chunk c from the 12 scale bytes: the low form for chunks 0 and 1, the high form for 2 and 3, chosen once a quarter.
         const auto chain = [&](bool hi) {
             for (unsigned kb = kq; kb < kblocks; kb += NQ) {
-                const QWords<4> hd = *(const QWords<4>*)a, qw = *(const QWords<4>*)(a + 16u + 16u * t);
+                const QWords<4> hd = *(const GPU_PACKED(QWords<4>)*)a, qw = *(const GPU_PACKED(QWords<4>)*)(a + 16u + 16u * t);
                 const int4 x0 = *(const int4*)xq, x1 = *(const int4*)(xq + 32);
                 const float xd0 = xd[0], xd1 = xd[1];
                 const unsigned A = hd.y >> sh, B = hd.z >> sh, L = hd.w >> sh;

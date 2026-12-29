@@ -38,11 +38,11 @@ template <bool Q5> struct K45Lane {
     static constexpr int lanes = 8, segments = 2, values = 16;
     unsigned dm, sc[3], q[4], h[4];
     __device__ void load(const unsigned char* b, unsigned t) {
-        const QWords<4> hd = *(const QWords<4>*)b, qw = *(const QWords<4>*)(b + (Q5 ? 48 : 16) + 32 * (t >> 1) + 16 * (t & 1));
+        const QWords<4> hd = *(const GPU_PACKED(QWords<4>)*)b, qw = *(const GPU_PACKED(QWords<4>)*)(b + (Q5 ? 48 : 16) + 32 * (t >> 1) + 16 * (t & 1));
         dm = hd.x, sc[0] = hd.y, sc[1] = hd.z, sc[2] = hd.w;
         q[0] = qw.x, q[1] = qw.y, q[2] = qw.z, q[3] = qw.w;
         if constexpr (Q5) {
-            const QWords<4> hw = *(const QWords<4>*)(b + 16 + 16 * (t & 1));
+            const QWords<4> hw = *(const GPU_PACKED(QWords<4>)*)(b + 16 + 16 * (t & 1));
             h[0] = hw.x, h[1] = hw.y, h[2] = hw.z, h[3] = hw.w;
         }
     }
@@ -62,7 +62,7 @@ struct K4T8Lane {
     // Build the same pair of scale and minimum bytes directly from a file block.
     // The upper four pairs take their high bits from the lower pairs' two spare bits.
     template <unsigned Pitch = 1> __device__ void file_pair(const unsigned char* b, unsigned t) {
-        const QWords<4> header = *(const QWords<4>*)b, data = *(const QWords<4>*)(b + 16 * Pitch * (1 + t));
+        const QWords<4> header = *(const GPU_PACKED(QWords<4>)*)b, data = *(const GPU_PACKED(QWords<4>)*)(b + 16 * Pitch * (1 + t));
         const unsigned shift = 8 * (t & 2);
         const unsigned low = ((header.y >> shift) & 0xffff) | ((header.z >> shift) << 16);
         const unsigned pair = (header.w >> shift) & 0xffff;
@@ -74,7 +74,7 @@ struct K4T8Lane {
     unsigned dm, sm, q[4];
     __device__ void load(const unsigned char* b, unsigned t) {
         dm = *(const unsigned*)b, sm = *(const unsigned*)(b + 4 + 4 * (t >> 1));
-        const QWords<4> qw = *(const QWords<4>*)(b + 20 + 16 * t);
+        const QWords<4> qw = *(const GPU_PACKED(QWords<4>)*)(b + 20 + 16 * t);
         q[0] = qw.x, q[1] = qw.y, q[2] = qw.z, q[3] = qw.w;
     }
     __device__ static unsigned xblock(unsigned t, int s) { return 2 * (t >> 1) + s; }
@@ -238,8 +238,8 @@ template <bool Spread> struct Q51Block {
     static constexpr int lanes = 1, segments = 1, values = 32;
     unsigned dm, h, l[4];
     __device__ void load(const unsigned char* b, unsigned) {
-        const QWords<2> a = *(const QWords<2>*)b;
-        const QWords<4> n = *(const QWords<4>*)(b + 8);
+        const QWords<2> a = *(const GPU_PACKED(QWords<2>)*)b;
+        const QWords<4> n = *(const GPU_PACKED(QWords<4>)*)(b + 8);
         dm = a.x, h = a.y, l[0] = n.x, l[1] = n.y, l[2] = n.z, l[3] = n.w;
     }
     __device__ static unsigned xblock(unsigned, int) { return 0; }

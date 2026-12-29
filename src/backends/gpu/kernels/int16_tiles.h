@@ -417,7 +417,7 @@ __device__ void q8_0_thin(const TileCall& c, const short* q, const float* dx, co
     // Block k's 34 bytes in the nine words from byte 34k + 2rs rounded down: its scale and quants sit at an offset of 0 or 2 in them.
     const auto wload = [&](unsigned long long k, unsigned (&v)[9]) {
         const unsigned w = (unsigned)((k < blocks ? k : 0) * kQ8 + 2 * rs) / 4;
-        const QWords<4> a = *(const QWords<4>*)(wrow + w), b = *(const QWords<4>*)(wrow + w + 4);
+        const QWords<4> a = *(const GPU_PACKED(QWords<4>)*)(wrow + w), b = *(const GPU_PACKED(QWords<4>)*)(wrow + w + 4);
         v[0] = a[0], v[1] = a[1], v[2] = a[2], v[3] = a[3], v[4] = b[0], v[5] = b[1], v[6] = b[2], v[7] = b[3];
         v[8] = wrow[w + 8];
     };

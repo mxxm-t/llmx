@@ -275,7 +275,7 @@ struct TileGroups {
 };
 // Blocks of 32 staged a barrier as the Vulkan tile stages them, four for the 8-bit twin and two for the 16-bit one, a step loading while the previous one computes but in the tall 16-bit build.
 // Each value sits at a 32-bit byte offset from a uniform base, which the host bounds (`backend_core.hpp`, the tile launch).
-template <typename T> __device__ inline T at(const void* base, unsigned off) { return *(const T*)((const unsigned char*)base + off); }
+template <typename T> __device__ inline T at(const void* base, unsigned off) { return *(const GPU_PACKED(T)*)((const unsigned char*)base + off); }
 // WQ quant words as one load: their words are 4-byte aligned, which a global vector load takes.
 template <int WQ> using QWords = gpu_words<WQ>;
 template <typename QT, int RO> struct TileStep { static constexpr int n = sizeof(QT) == 1 && RO == 4 ? 4 : 2; static constexpr bool ahead = RO == 4 || sizeof(QT) == 1; };

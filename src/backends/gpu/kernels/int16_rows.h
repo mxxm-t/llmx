@@ -461,7 +461,7 @@ __device__ inline void held_loads(HeldLoads<NS>& l, const unsigned* w, unsigned 
 #pragma unroll
     for (int d = 0; d < NS; ++d) {
         const unsigned bd = b0 + d * span, bc = bd < blocks ? bd : blocks - 1, start = bc * kQ8 + 18 * hl, sh = start & 2, wi = start >> 2;
-        l.t4[d] = *(const gpu_words<4>*)(w + wi);
+        l.t4[d] = *(const GPU_PACKED(gpu_words<4>)*)(w + wi);
         l.t5[d] = w[wi + 3 + (hl == 0 || sh ? 1 : 0)];
     }
 }

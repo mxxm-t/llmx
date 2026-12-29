@@ -237,6 +237,10 @@ ROW_LAST = 7
 ARGS_AT_ONCE = {"f32.hipfb": ["llmx_attention_gated256", "llmx_attention_gated_merge256", "llmx_attention_vec256", "llmx_delta_step_row", "llmx_delta_step_row_occ2", "llmx_kv_write"],
                 "int16dot.hipfb": ["llmx_%s_k_rows16_%d" % (q, c) for q in ("q4", "q6") for c in (1, 4)] + ["llmx_moe_step_" + s for s in ("up_q4_k16_c2_w", "up_q4_k16_c2", "down_q4_k16", "down_q6_k16_512")]}
 SMEM = re.compile(r"^s_load_dword(?:x(\d+))? \S+, s\[(\d+):\d+\], (0x[0-9a-f]+|\d+)$")
+# A scalar load by its size (32-bit words, bits, or a gfx12 byte or half), its pair of address registers and its constant offset, none where a register gives it.
+ARG_LOAD = re.compile(r"^s_load_(?:dwordx(\d+)|[bui](\d+)|dword) \S+, s\[(\d+):\d+\](?:, (?:(0x[0-9a-f]+|\d+)|null))?$")
+# The scalar registers an instruction writes: its first operand, or a vector addition's carry in its second.
+SGPR_WRITE = re.compile(r"^(?!s_(?:store|cmp|bitcmp|buffer_store))(?:[sv]_\w+ |v_\w+_co_\w+ v\d+, |v_div_scale\w+ v\d+, )s(?:\[(\d+):(\d+)\]|(\d+))(?:,|$)")
 LANE = re.compile(r"^v_and_b32\w* v\d+, 63, v\d+$")
 # Instructions that write vcc without naming it.
 VCC_WRITE = re.compile(r"^v_\w*_co_u32_e32|^v_(?:addc|subb|subbrev)_co_u32_e32|^v_cmpx?_\w+_e32|^v_div_scale")
@@ -442,6 +446,26 @@ def args_finding(dis):
     if not waited_for:
         return "no wait for an argument before the first vector load"
     return "argument line %s touched behind the first wait" % ", ".join(map(str, sorted(behind - before))) if behind - before else None
+
+
+def args_end(dis, kd):
+    """The byte behind the last one the kernel loads from its arguments, by text order, 0 where it loads none: the pair of registers its descriptor puts their address in holds it until an instruction writes the pair, and so does a copy."""
+    # ENABLE_SGPR_PRIVATE_SEGMENT_BUFFER, _DISPATCH_PTR, _QUEUE_PTR and _KERNARG_SEGMENT_PTR of the code properties, at byte 56 (AMDHSA ABI): the registers stand in this order.
+    on = [kd[56] >> i & 1 for i in range(4)]
+    held, end = {4 * on[0] + 2 * on[1] + 2 * on[2]} if on[3] else set(), 0
+    for t in (m.group(1) for m in map(INS.search, dis.splitlines()) if m):
+        if not held:
+            break
+        load, copy, write = ARG_LOAD.match(t), re.match(r"s_mov_b64 s\[(\d+):\d+\], s\[(\d+):\d+\]$", t), SGPR_WRITE.match(t)
+        if load and int(load.group(3)) in held:
+            end = max(end, int(load.group(4) or "0", 0) + (4 * int(load.group(1)) if load.group(1) else int(load.group(2) or 32) // 8))
+        copied = copy and int(copy.group(2)) in held
+        if write:
+            first, last = int(write.group(1) or write.group(3)), int(write.group(2) or write.group(3))
+            held = {h for h in held if h > last or h + 1 < first}
+        if copied:
+            held.add(int(copy.group(1)))
+    return end
 
 
 def uncached(t):
@@ -1083,21 +1107,25 @@ def tile_check(gen, tool, tmp, file="tile256.hipfb", name=TILE, held=TILE_META, 
     return tile_finding(run(tool("llvm-readelf"), "--notes", co), run(tool("llvm-objdump"), "-d", "--disassemble-symbols=" + name, co), kd, name, held, counts)
 
 
+def descriptors(tool, co):
+    """The 64 bytes of each kernel's descriptor in a code object."""
+    run = lambda *a: subprocess.run(list(a), capture_output=True, text=True, check=True).stdout
+    secs = {m.group(1): [int(x, 16) for x in m.groups()[1:]] for m in re.finditer(r"^ *\[ *(\d+)\] +\S+ +\S+ +([0-9a-f]+) ([0-9a-f]+) ([0-9a-f]+)", run(tool("llvm-readelf"), "-S", "-W", co), flags=re.M)}
+    with open(co, "rb") as f:
+        data = f.read()
+    out = {}
+    # A descriptor is the 64 bytes at its symbol's value (AMDHSA ABI), read through its section, since objdump -s ignores address bounds.
+    for l in (l.split() for l in run(tool("llvm-readelf"), "-s", co).splitlines()):
+        if l and l[-1].endswith(".kd") and l[6] in secs:
+            base, off, size = secs[l[6]]
+            at = int(l[1], 16) - base
+            out[l[-1][:-3]] = data[off + at:off + min(at + 64, size)]
+    return out
+
+
 def descriptor(tool, co, name):
     """The 64 bytes of a kernel's descriptor, or what is missing."""
-    run = lambda *a: subprocess.run(list(a), capture_output=True, text=True, check=True).stdout
-    sym = [l.split() for l in run(tool("llvm-readelf"), "-s", co).splitlines() if l.split()[-1:] == [name + ".kd"]]
-    if not sym:
-        return "no kernel descriptor symbol"
-    # The descriptor is the 64 bytes at the symbol's value (AMDHSA ABI), read through its section, since objdump -s ignores address bounds.
-    at, ndx = int(sym[0][1], 16), sym[0][6]
-    sec = [m.groups()[1:] for m in re.finditer(r"^ *\[ *(\d+)\] +\S+ +\S+ +([0-9a-f]+) ([0-9a-f]+) ([0-9a-f]+)", run(tool("llvm-readelf"), "-S", "-W", co), flags=re.M) if m.group(1) == ndx]
-    if not sec:
-        return "no section %s for the kernel descriptor" % ndx
-    base, off, size = (int(x, 16) for x in sec[0])
-    with open(co, "rb") as f:
-        f.seek(off + at - base)
-        return f.read(max(0, min(64, base + size - at)))
+    return descriptors(tool, co).get(name, "no kernel descriptor")
 
 
 def planted():
@@ -1230,6 +1258,23 @@ def planted():
     for name, rows, fails in [("args", args, False), ("args late", late, True), ("args late through a copy", copied, True), ("args again", again, False), ("args data", data, False), ("args across", across, True), ("args none", args[2:], True), ("args behind a vector load", args + vload + late_line + args[2:], False), ("args before a vector load", args + late_line + args[2:] + vload, True)]:
         if (args_finding(dis(*[(0x1000 + 8 * n, r[0]) for n, r in enumerate(rows)])) is not None) != fails:
             bad.append(name)
+    # The registers of the code properties: the segment buffer's four, the dispatch's and the queue's pair, then the arguments'.
+    kd = lambda bits: bytes(56) + bytes([bits]) + bytes(7)
+    over, moved = [("s_load_dword s11, s[4:5], 0x50",)], [("s_mov_b64 s[20:21], s[4:5]",), ("s_mov_b32 s5, 0",)]
+    ends = {"args end": (args, 0x44), "args end past": (args + over, 0x54), "args end data": (args + [("s_load_dword s11, s[8:9], 0x80",)], 0x44), "args end none": (args[2:], 0),
+            "args end written": (args + moved[1:] + over, 0x44), "args end by a lane": (args + [("v_readfirstlane_b32 s4, v1",)] + over, 0x44), "args end by a carry": (args + [("v_add_co_u32 v1, s[4:5], v2, v3",)] + over, 0x44),
+            "args end read by a lane": (args + [("v_mov_b32_e32 v1, s4",)] + over, 0x54), "args end copied": (moved + [("s_load_dwordx4 s[12:15], s[20:21], 0x40",)], 0x50),
+            "args end into itself": ([("s_load_dwordx4 s[4:7], s[4:5], 0x0",)] + over, 0x10), "args end gfx12": ([("s_load_b64 s[8:9], s[4:5], null",), ("s_load_u16 s10, s[4:5], 0x40",)], 0x42)}
+    listed = lambda rows: dis(*[(0x1000 + 8 * n, r[0]) for n, r in enumerate(rows)])
+    bad += [name for name, (rows, want) in ends.items() if args_end(listed(rows), kd(9)) != want]
+    if [args_end(listed(args), kd(bits)) for bits in (1, 8, 15)] != [0, 0, 0] or args_end(listed([("s_load_dword s10, s[8:9], 0x40",)]), kd(15)) != 0x44:
+        bad.append("args end by the descriptor")
+    note = "  - .args:\n    .kernarg_segment_size: %d\n    .name:           k\n"
+    for size, bodies, kds, fails in ((0x44, {"k": listed(args)}, {"k": kd(9)}, 0), (0x44, {"k": listed(args + over)}, {"k": kd(9)}, 1), (0x40, {"k": listed(args)}, {"k": kd(9)}, 1), (0x4c, {"k": listed([("s_load_dwordx4 s[12:15], s[4:5], 0x40",)])}, {"k": kd(9)}, 0),
+                                     (0x44, {}, {"k": kd(9)}, 1), (0x44, {"k": listed(args)}, {}, 1)):
+        count, wrong = args_past(bodies, note % size, kds)
+        if (count, len(wrong)) != (1, fails):
+            bad.append("args past %d of %d kernels with a body" % (size, len(bodies)))
 
     def flush(load="flat_load_dword v1, v[1:2] glc", wait="s_waitcnt vmcnt(0)", before="s_waitcnt vmcnt(0) lgkmcnt(0)", between="s_nop 0"):
         return dis((0, "global_store_dwordx4 v[6:7], v[8:11], off"), (8, before), (12, "s_barrier"), (16, between), (20, "flat_store_dword v[1:2], v3"),
@@ -2001,8 +2046,33 @@ def empty_kernels(sym):
     return len(kernels), sorted(k for k, size in kernels.items() if size <= 4)
 
 
+def args_past(bodies, notes, kds):
+    """The count of the kernels in a module's metadata, and what is wrong with each that loads past the arguments its metadata gives it or lacks its code or its descriptor."""
+    sizes, wrong = {}, []
+    for block in kernel_blocks(notes):
+        keys = dict(re.findall(r"^(?: {4})?(\.\w+): +(\S+)$", block, flags=re.M))
+        if ".kernarg_segment_size" in keys:
+            sizes[keys[".name"]] = int(keys[".kernarg_segment_size"])
+    for k, size in sorted(sizes.items()):
+        if k not in bodies or len(kds.get(k, b"")) != 64:
+            wrong.append("%s has no code or no descriptor" % k)
+            continue
+        end = args_end(bodies[k], kds[k])
+        # The compiler reads the last three words of a 16-byte block as four, so the arguments count to the block's end; a line of 64 bytes behind them starts past it.
+        if end > (size + 15) // 16 * 16:
+            wrong.append("%s reads byte %d of %d argument bytes" % (k, end, size))
+    return len(sizes), wrong
+
+
+def args_check(tool, co, where, bodies, notes):
+    """1 when a kernel of the module loads past its arguments or the module's metadata has none, printing the result either way."""
+    count, wrong = args_past(bodies, notes, descriptors(tool, co))
+    print("%s %s %s" % ("FAIL" if wrong or not count else "PASS", where, "%d kernels past their arguments: %s" % (len(wrong), "; ".join(wrong[:8])) if wrong else "every argument load of %d kernels inside their arguments" % count))
+    return int(bool(wrong) or not count)
+
+
 def empty_check(gen, tool, tmpdir):
-    """No code object of any target holds an empty kernel."""
+    """No code object of any target holds an empty kernel, and none of the modules main does not disassemble whole a kernel that loads past its arguments."""
     fails = 0
     for name in sorted(f for f in os.listdir(gen) if f.endswith(".hipfb")):
         mb = os.path.join(gen, name)
@@ -2013,6 +2083,8 @@ def empty_check(gen, tool, tmpdir):
             count, empty = empty_kernels(subprocess.run([tool("llvm-readelf"), "-s", co], capture_output=True, text=True, check=True).stdout)
             print("%s %s %s %s" % ("FAIL" if empty else "PASS", name, t, "%d empty kernels: %s" % (len(empty), " ".join(empty)) if empty else "no empty kernel among %d" % count))
             fails += len(empty) > 0
+            if name not in MIX_BUNDLES:
+                fails += args_check(tool, co, name + " " + t, symbol_texts(subprocess.run([tool("llvm-objdump"), "-d", co], capture_output=True, text=True, check=True).stdout), subprocess.run([tool("llvm-readelf"), "--notes", co], capture_output=True, text=True, check=True).stdout)
     return fails
 
 
@@ -2225,6 +2297,7 @@ def main():
             # One disassembly of the module, split at each symbol's label.
             parts = re.split(r"^[0-9a-f]+ <(\S+)>:$", subprocess.run([tool("llvm-objdump"), "-d", co], capture_output=True, text=True, check=True).stdout, flags=re.M)
             bodies = dict(zip(parts[1::2], parts[2::2]))
+            fails += args_check(tool, co, name + " " + t, bodies, notes)
             bad = 0
             for kernel in routed + dense:
                 quads[(kernel, t)] = quads.get((kernel, t), 0) + 1

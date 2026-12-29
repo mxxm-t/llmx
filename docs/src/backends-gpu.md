@@ -387,6 +387,7 @@ The `asm` is not `volatile`: the compiler takes a volatile one for a write to an
 The kernels that take it: the fused expert steps through `LLMX_STEP_CODE` (`int16_moe_step.h`), the K-quant routed rows of `int16_routed_kernels.h`, `llmx_delta_step_row` and `llmx_delta_step_row_occ2`, the 256 wide `llmx_attention_vec256`, `llmx_attention_gated256` and `llmx_attention_gated_merge256`, and `llmx_kv_write`.
 CUDA gives `v` back and loads nothing.
 The CTest `rocm-isa` holds 14 of them on gfx906 (docs/TESTS.md).
+It also fails any kernel that loads past its argument segment, so a mask that names a line too many is found.
 
 ## Grid barrier deadline
 

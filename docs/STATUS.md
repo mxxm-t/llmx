@@ -383,6 +383,13 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Gotchas:** a HIP log names a graph's kernels only at the graph's first launch, so its `ShaderName` lines give 360 of those 9680 launches; count each graph's nodes times its launches, or read `matrix-paths`.
   4 waves a block is the fastest gate and up, 3.35 ms a pass of the steps alone against 3.47 at 16 and 3.60 at 8.
 
+### rocm-isa fails a kernel that loads past its arguments (2026-12-29, branch test/isa-arg-bytes on perf/arg-lines-early, issue 4080)
+
+- **Goal:** six kernels name the argument lines they ask for by a number written by hand; one that names a line too many reads memory that is not the launch's, and no test saw it.
+- **Done:** `rocm-isa` compares the highest argument byte each kernel loads with the size its metadata gives, in every code object of each target it reads (`args_past`, [TESTS](TESTS.md)).
+- **Left:** nothing.
+- **Gotchas:** the compiler reads the last three words of a 16-byte block as four, so a kernel of 76 argument bytes reads 80; the check counts to the block's end.
+
 ### Kernels of a mixture-of-experts pass ask for all their argument lines at once (2026-12-29, branch perf/arg-lines-early on 2a073e3f1, issue 3914, PR 4015)
 - **Goal:** a kernel of an eager launch waits once for its arguments in host memory, not once for each 64-byte line it reads on its way.
 - **Done:** `behind_args` in `kernels/port.h` ([backends-gpu](src/backends-gpu.md), Argument lines) in the fused expert steps, the K-quant routed rows, the row builds of `delta_step`, the 256 wide vector and gated attention and `kv_write`; the failing test first, `rocm-isa` over 14 kernels on gfx906, 9 of which fail without the change.

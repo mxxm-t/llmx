@@ -1,6 +1,6 @@
 """Mistral 5's consolidated checkpoint (params.json, tekken.json, consolidated*.safetensors) written as a nemochonk GGUF file and its mmproj.
 
-    python -X utf8 tools/nemochonk_convert.py convert CHECKPOINT OUT.gguf --chat-template FILE [--trunk bf16|q8_0] [--mmproj OUT-mmproj.gguf] [--shard-gb N] [--base-model ORG/NAME]
+    python -X utf8 tools/nemochonk_convert.py convert CHECKPOINT OUT.gguf [--chat-template FILE] [--trunk bf16|q8_0] [--mmproj OUT-mmproj.gguf] [--shard-gb N] [--base-model ORG/NAME]
     python -X utf8 tools/nemochonk_convert.py compare OURS.gguf THEIRS.gguf
 
 The convention is the one the files on the Hub keep (docs/NEMOCHONK.md, 5 and 8): the trunk's matrices as stored, its vectors widened to F32, the stream weights derived from their logits, the Householder rows update-major and the routed experts' MXFP4 blocks in ggml's nibble order with the scale byte unchanged.
@@ -528,7 +528,7 @@ def main(argv=None):
     c = sub.add_parser("convert")
     c.add_argument("checkpoint")
     c.add_argument("output")
-    c.add_argument("--chat-template", required=True)
+    c.add_argument("--chat-template", default=Path(__file__).with_name("nemochonk_chat_template.jinja"))
     c.add_argument("--trunk", choices=sorted(FILE_TYPE), default="bf16")
     c.add_argument("--mmproj")
     c.add_argument("--name")

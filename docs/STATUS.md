@@ -17,6 +17,7 @@ The records, each change's block as it landed or was measured and each landing s
 | The exact row block builds a loop for each count of prompt rows (issue 3237) | Done ([record](STATUS-2026-12.md)) |
 | The module layout tool compares programs of different module counts (issue 4003) | Done, tools only ([record](STATUS-2026-12.md)) |
 | A pull's quant with a dash, and a model beside its vision encoder (issue 4054) | Done ([record](STATUS-2026-12.md)) |
+| A Mistral 5 image after its texts, in the publisher's order (issue 2528) | On its branch |
 | A route head's device buffers in the fit (issue 3858) | Done ([record](STATUS-2026-12.md)) |
 | Vulkan cuts a wide dispatch by push constant in one place (issue 3714) | Done ([record](STATUS-2026-12.md)) |
 | Launches no plan row decided are in the kernel record (issue 3820) | Done; the CUDA plan twin has not run on a card ([record](STATUS-2026-12.md)) |
@@ -305,6 +306,16 @@ passes at `b266650` and `9511a4a` cover those smaller releases.
 See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
+
+### A Mistral 5 image after its texts, in the publisher's order (2026-12-29, branch fix/mistral-image-order, issue 2528)
+
+**Goal**: a file our converter writes gives mistral_common's prompt where a user turn holds one image last, after texts.
+**Done**: `tools/nemochonk_chat_template.jinja` holds the rule and is the converter's default; the runtime is unchanged.
+  `tools/gen_baseline.py control-text-nemochonk` holds it to mistral_common 1.13.1 with Jinja on 740 orders of two texts, an empty text and an image, 0 differ ([ASSETS](ASSETS.md), The nemochonk control-text reference).
+  `chat-template` holds llmx to the text and ids of 15 conversations, ten of them orders of images and texts, and `nemochonk-convert` the file's template to the checked one.
+**Left**: the files already published keep the old template; changing them is the owner's decision.
+**Gotchas**: an empty text after the image does not count as a text, as in the library; the rule covers consecutive user messages as one turn and leaves tool results in their order, both as the library does.
+  A later mistral_common may drop it, so the fixture names its version.
 
 ### What a kernel's place costs, and the synthetic model's wide heads (2026-12-28, branch pageshift11/keepers, issue 2439)
 

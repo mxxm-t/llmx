@@ -12,9 +12,11 @@
                     {%- set state.text = true -%}
                 {%- endif -%}
             {%- elif part.type in ['image', 'image_url'] and message.role in ['user', 'tool'] -%}
-                {{- '[IMG]' -}}
-                {%- set state.sep = '' -%}
-                {%- set state.text = false -%}
+                {%- if message.role == 'tool' or not state.image_first -%}
+                    {{- '[IMG]' -}}
+                    {%- set state.sep = '' -%}
+                    {%- set state.text = false -%}
+                {%- endif -%}
             {%- elif part.type == 'thinking' and message.role == 'assistant' -%}
                 {{- '[THINK]' + part.thinking -}}
                 {%- set state.sep = '' -%}
@@ -30,7 +32,7 @@
 {%- endmacro -%}
 
 {{- bos_token -}}
-{%- set ns = namespace(first_user=true, calls=[], results=[], text=false) -%}
+{%- set ns = namespace(first_user=true, calls=[], results=[], text=false, image_first=false) -%}
 {%- for message in messages -%}
     {%- set first = loop.first or messages[loop.index0 - 1].role != message.role -%}
     {%- set last = loop.last or messages[loop.index].role != message.role -%}
@@ -62,7 +64,27 @@
             {%- endif -%}
             {{- '[MODEL_SETTINGS]' + (settings | tojson) + '[/MODEL_SETTINGS]' -}}
         {%- endif -%}
-        {%- if first %}{{ '[INST]' }}{% endif -%}
+        {%- if first -%}
+            {{- '[INST]' -}}
+            {#- As mistral_common 1.13.1 encodes a user turn: its one image, last after texts alone, goes ahead of them. Tool results keep their order. -#}
+            {%- set turn = namespace(open=true, texts=0, images=0, image_last=false) -%}
+            {%- for next in messages[loop.index0:] -%}
+                {%- if next.role != 'user' %}{% set turn.open = false %}{% endif -%}
+                {%- if turn.open -%}
+                    {%- for part in ([{'type': 'text', 'text': next.content}] if next.content is string else next.content or []) -%}
+                        {%- if part.type in ['image', 'image_url'] -%}
+                            {%- set turn.images = turn.images + 1 -%}
+                            {%- set turn.image_last = true -%}
+                        {%- elif part.text -%}
+                            {%- set turn.texts = turn.texts + 1 -%}
+                            {%- set turn.image_last = false -%}
+                        {%- endif -%}
+                    {%- endfor -%}
+                {%- endif -%}
+            {%- endfor -%}
+            {%- set ns.image_first = turn.texts > 0 and turn.images == 1 and turn.image_last -%}
+            {%- if ns.image_first %}{{ '[IMG]' }}{% endif -%}
+        {%- endif -%}
         {{- content(message, ns) -}}
         {%- if last %}{{ '[/INST]' }}{% endif -%}
     {%- elif message.role == 'assistant' -%}

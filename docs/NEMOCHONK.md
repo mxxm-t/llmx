@@ -132,7 +132,7 @@ New:
 llmx writes its own GGUF files of both models, in the `nemochonk` convention, from the consolidated checkpoint:
 
 ```
-python -X utf8 tools/nemochonk_convert.py convert CHECKPOINT OUT.gguf --chat-template FILE --name NAME --mmproj OUT-mmproj.gguf --base-model ORG/NAME --shard-gb 50
+python -X utf8 tools/nemochonk_convert.py convert CHECKPOINT OUT.gguf --name NAME --mmproj OUT-mmproj.gguf --base-model ORG/NAME --shard-gb 50
 python -X utf8 tools/nemochonk_convert.py compare OURS.gguf THEIRS.gguf
 ```
 
@@ -145,6 +145,8 @@ python -X utf8 tools/nemochonk_convert.py compare OURS.gguf THEIRS.gguf
 - `--trunk q8_0` rounds the trunk to Q8_0, a lossy file of about 55.0 GB for Nano; the default keeps BF16, 59.9 GB for Nano and 255.1 GB for Flash.
 - `--shard-gb N` writes the text file as `OUT-00001-of-0000N.gguf` and so on, whole tensors in order and no file above N GB (10^9 bytes), its header counted; the first shard holds the metadata and is the one llmx opens. Without it the text is one file.
 - The licence, languages and tags of the checkpoint's `README.md` and the repository `--base-model` names go into the `general.*` keys of the text file and the `mmproj`.
+- The chat template is `tools/nemochonk_chat_template.jinja`, or the file `--chat-template` names.
+  The publisher ships none, so ours is held to mistral_common 1.13.1's text and ids ([TESTS](TESTS.md), `chat-template`), its order of an image and texts included (The vision tower, below).
 - The suite's `nemochonk-convert` component runs it on a tiny checkpoint ([TESTS](TESTS.md)).
 - A file is published only after llmx matches the reference on that file.
   Nano's own file (59.90 GB, sha256 `b8c86a67...`) passes the five rows of section 7 on the CPU at F32: every top-1 agrees at 709 positions, and the largest window NLL error is 3.3e-7 against 0.02 (docs/STATUS-2026-12.md, Mistral 5 converter test and docs).
@@ -156,7 +158,9 @@ The `mmproj` file (projector `pixtral`, BF16) holds a ViT of patch 14, 2048 wide
 An image of h by w tokens takes h (w + 1) rows, each token row followed by `[IMG_BREAK]` and the last by `[IMG_END]`, both rows of the text model's `token_embd`, at plain text positions; llmx reads them from the text file (`docs/src/model-arch-pixtral_vision.md`).
 The text model takes them at the ids of `[IMG]`, and nothing in it depends on whether a row is an image's ([VISION](VISION.md), section 14).
 An image stays in its own turn, and several images follow one another with nothing between them, as mistral_common 1.13.1 encodes them (tokenizer version 15, special ids 10, 12 and 13).
-Where a message is exactly one text and then one image, mistral_common puts the image first; the file's chat template, which llmx renders, keeps the order given, so such a request sends its image first to get the publisher's prompt, as the CLI's `--image` does.
+Where a user turn holds one image, last after any number of texts, mistral_common 1.13.1 puts the image first; every other order, and a tool result's, stays as given.
+Its source calls this a compatibility hack that a later version removes, so the rule is in the chat template the converter writes and not in llmx, which renders what the file says.
+Files converted before 2026-12-29, and those of others that keep the order given, need the image sent first in such a request, as the CLI's `--image` does, or `--chat-template-file tools/nemochonk_chat_template.jinja`.
 
 Preprocessing is mistral_common 1.13.1's `ImageEncoder`: the longest side brought within 1540 pixels, each side ceiled to whole 28-pixel cells, an image Pillow does not open in mode RGB composited onto white, cv2's float32 `INTER_CUBIC` resize and the CLIP mean and std in three F32 steps (`docs/src/image-image.md`).
 An RGB PNG with a tRNS key stays in mode RGB, so mistral_common, and llmx with it, leaves its keyed pixels as they are, where a palette or gray tRNS and an alpha channel are matted.

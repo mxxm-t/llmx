@@ -524,7 +524,7 @@ public:
     void reserve_scratch(const PassWidths& w) override;
     // The driver takes device memory beside the backend's buffers, such as a kernel's code when its pipeline is first made in a pass, which no fit can price (docs/src/backends-vulkan.md, Memory).
     size_t memory_kept(size_t) const override { return dev_->profile.driver_memory_kept; }
-    size_t resident_bytes(uint32_t type, size_t nin, size_t rows, size_t bytes, bool product, MatrixReader reader = MatrixReader::product) const override;
+    size_t resident_bytes(uint32_t type, size_t nin, size_t rows, size_t bytes, bool product, bool repack = false, MatrixReader reader = MatrixReader::product) const override;
     size_t allocation_bytes(size_t bytes) const override { return alloc_bytes(bytes); }
     std::optional<size_t> allocation_limit() const override { return dev_->allocation_limit; }
     void prepare_matrix(WeightView weight, size_t nin, size_t rows) override;

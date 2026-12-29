@@ -192,7 +192,7 @@ inline std::vector<DeviceBudget> budgets_for(const std::vector<backend::BackendP
         const backend::Backend* b = backends[d].get();
         const std::optional<size_t> free = b->memory_available();
         budgets.push_back(DeviceBudget{names[d], free, b->reads_in_place(),
-                                       [b](const Matrix& w) { return b->resident_bytes(w.type, w.nin, w.rows, w.bytes, w.repack, w.reader); },
+                                       [b](const Matrix& w) { return b->resident_bytes(w.type, w.nin, w.rows, w.bytes, w.product, w.repack, w.reader); },
                                        b->host_resident(), b->memory_kept(free.value_or(0)),
                                        [b](size_t members, size_t width) { return b->collective_bytes_per_row(members, width); }});
         budgets.back().argmax = backend::argmax_on_device(*b);

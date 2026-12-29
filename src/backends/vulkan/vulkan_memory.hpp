@@ -184,7 +184,7 @@ inline void VulkanBackend::probe_memory() {
 
 // An adopted F32 matrix a product reads, whose rows are a multiple of 256 floats wide, keeps a padded copy beside it once a float tile has read it (padded_f32); routed stacks bind their data as it is.
 // Each buffer counts as the device takes it (alloc_bytes).
-inline size_t VulkanBackend::resident_bytes(uint32_t type, size_t nin, size_t rows, size_t bytes, bool product, MatrixReader) const {
+inline size_t VulkanBackend::resident_bytes(uint32_t type, size_t nin, size_t rows, size_t bytes, bool product, bool, MatrixReader) const {
     return alloc_bytes(bytes) + (product && pads_f32(type, nin) ? alloc_bytes(rows * (nin + kF32Pad) * sizeof(float)) : 0);
 }
 

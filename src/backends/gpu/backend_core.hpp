@@ -359,7 +359,7 @@ public:
         return total;
     }
     // Each buffer as hipMalloc takes it (alloc_bytes), so a weight's fit counts its pages, a matrix a load repacks at its layout's bytes (repack_matrix).
-    size_t resident_bytes(uint32_t type, size_t nin, size_t rows, size_t bytes, bool repack, MatrixReader reader = MatrixReader::product) const override {
+    size_t resident_bytes(uint32_t type, size_t nin, size_t rows, size_t bytes, bool, bool repack = false, MatrixReader reader = MatrixReader::product) const override {
         const uint8_t id = repack ? layout_of(repack_layout(type, nin, rows, reader)) : 0;
         if (id == kCopyBF16) return size_add(alloc_bytes(bytes), alloc_bytes(size_mul(size_mul(nin, rows), 2)));
         if (id == kCopyQ8T) return size_add(alloc_bytes(bytes), alloc_bytes(bytes));

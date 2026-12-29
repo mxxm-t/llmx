@@ -813,7 +813,7 @@ struct GuessCard : SteppedCache {
     bool nets = false;       // says it runs the end net, whose buffers a load makes without a kernel
     static constexpr size_t kMixer = 4096;
     size_t allocation_bytes(size_t bytes) const override { return bytes == kMixer ? mixer : (bytes + 255) / 256 * 256; }
-    size_t resident_bytes(uint32_t, size_t, size_t, size_t bytes, bool, backend::MatrixReader) const override { return in_units ? allocation_bytes(bytes) : bytes; }
+    size_t resident_bytes(uint32_t, size_t, size_t, size_t bytes, bool, bool, backend::MatrixReader) const override { return in_units ? allocation_bytes(bytes) : bytes; }
     size_t memory_kept(size_t) const override { return 0; }   // as a GPU, no share of its room, so a byte charged is a byte of room
     bool asks_net() const override { return nets; }
     bool takes_guess(const backend::ExpertAhead& a, size_t) override { return guesses && a.router.type == quant::GGML_TYPE_BF16; }
@@ -1024,7 +1024,7 @@ void guesses_past_whole_layers() {
 // A device that caches experts and allocates in units of 1000 bytes, so a slot stack's bytes are rarely whole units.
 struct Cache : Room {
     bool caches_experts() override { return true; }
-    size_t resident_bytes(uint32_t, size_t, size_t, size_t bytes, bool, backend::MatrixReader) const override { return (bytes + 999) / 1000 * 1000; }
+    size_t resident_bytes(uint32_t, size_t, size_t, size_t bytes, bool, bool, backend::MatrixReader) const override { return (bytes + 999) / 1000 * 1000; }
 };
 
 // Under --cpu-moe --expert-cache the device holds each routed layer's copies (Stream::copy) beside the split's own need, and its slots take only what that leaves, at the units it allocates them in.

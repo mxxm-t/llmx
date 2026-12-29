@@ -2886,7 +2886,7 @@ int main(int argc, char** argv) {
         const size_t size = quant::row_bytes(gate.type, 640, 2560);
         auto shared_down = b.alloc(size, Memory::device);
         const WeightView shared_view{gate.type, {shared_down.get(), 0}};
-        require(b.resident_bytes(gate.type, 640, 2560, size, true) == b.allocation_bytes(size), "ordinary down matrices have no extra copy");
+        require(b.resident_bytes(gate.type, 640, 2560, size, true, true) == b.allocation_bytes(size), "ordinary down matrices have no extra copy");
         require(!b.repack_matrix(shared_view, 640, 2560) && !as_gpu<FakeApi>(*shared_down).layout, "a dense matrix sharing the down shape stays in file order");
         fake.watched.clear();
         FakeApi::int16_dot_module = nullptr;
@@ -2905,7 +2905,7 @@ int main(int argc, char** argv) {
                 const uint32_t f32 = quant::GGML_TYPE_F32;
                 const size_t bytes = quant::row_bytes(f32, nin, experts);
                 const BufferPtr router = core->alloc(bytes, Memory::device);
-                const bool priced = core->resident_bytes(f32, nin, experts, bytes, true, reader) != core->allocation_bytes(bytes);
+                const bool priced = core->resident_bytes(f32, nin, experts, bytes, true, true, reader) != core->allocation_bytes(bytes);
                 const bool made = core->repack_matrix({f32, {router.get(), 0}}, nin, experts, reader);
                 require(priced == made, "a fit prices a router's copy exactly where a load makes it");
                 return made;

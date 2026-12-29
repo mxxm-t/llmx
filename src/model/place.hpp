@@ -782,7 +782,7 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
         }
         return any;
     };
-    // Collect tensors that at least one role marks for repack, so unmarked loads never probe resident_bytes(..., true).
+    // Collect tensors that at least one role marks for repack, so unmarked loads never probe resident_bytes for a repack.
     std::vector<std::pair<size_t, backend::MatrixReader>> marked_tensors;
     {
         std::vector<bool> seen(weights.tensors.size(), false);
@@ -797,7 +797,7 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
         for (const LayerPlan& l : plan.layers) add_roles(l.roles);
         if (plan.drafter) add_roles(plan.drafter->roles);
     }
-    // Detect whether any device prices any marked matrix above its file allocation when repacks/copies are enabled.
+    // Detect whether any device prices any marked matrix above what it keeps without a repack when repacks/copies are enabled.
     bool has_repack_cost = false;
     if (options.copies && !marked_tensors.empty()) {
         tell(true);
@@ -807,7 +807,7 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
             size_t rows = 1;
             for (size_t d = 1; d < t.shape.size(); ++d) rows *= size_t(t.shape[d]);
             for (const backend::BackendPtr& b : all)
-                if (b && b->resident_bytes(t.type, size_t(t.shape[0]), rows, t.bytes, true, reader) != b->allocation_bytes(t.bytes)) {
+                if (b && b->resident_bytes(t.type, size_t(t.shape[0]), rows, t.bytes, true, true, reader) != b->resident_bytes(t.type, size_t(t.shape[0]), rows, t.bytes, true)) {
                     has_repack_cost = true;
                     break;
                 }
@@ -1441,8 +1441,8 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
                 if (t.shape.size() < 2) continue;
                 size_t rows = 1;
                 for (size_t d = 1; d < t.shape.size(); ++d) rows *= size_t(t.shape[d]);
-                const size_t raw = all[i]->allocation_bytes(t.bytes);
-                const size_t res = all[i]->resident_bytes(t.type, size_t(t.shape[0]), rows, t.bytes, true, reader);
+                const size_t raw = all[i]->resident_bytes(t.type, size_t(t.shape[0]), rows, t.bytes, true);
+                const size_t res = all[i]->resident_bytes(t.type, size_t(t.shape[0]), rows, t.bytes, true, true, reader);
                 if (res <= raw) continue;
                 min_extra[i] = std::min(min_extra[i], res - raw);
                 if (parts[i][ti]) extra[i] = backend::size_add(extra[i], (res - raw) / parts[i][ti]);
@@ -1620,7 +1620,7 @@ inline PlacedModel build_fitted(const ModelWeights& weights, PlannedModel planne
                     // The embedding's device keeps room for the encoder's weights and buffers, which the caller makes once the model is placed.
                     if (d >= embed && d < embed + width) {
                         const backend::Backend& b = *backends[d];
-                        for (const Matrix& m : request.encoder.weights) need = backend::size_add(need, b.resident_bytes(m.type, m.nin, m.rows, m.bytes, m.product));
+                        for (const Matrix& m : request.encoder.weights) need = backend::size_add(need, b.resident_bytes(m.type, m.nin, m.rows, m.bytes, m.product, m.repack, m.reader));
                         for (size_t n : request.encoder.buffers) need = backend::size_add(need, b.allocation_bytes(n));
                     }
                     if (free && *free < need) short_by[d] = need - *free;

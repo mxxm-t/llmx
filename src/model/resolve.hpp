@@ -97,8 +97,8 @@ inline void Model::resolve_tensors(const ModelWeights& weights, const AdoptWeigh
         if (role.kind == RoleKind::matrix) b.prepare_matrix(weight.operand(), weight.nin, weight.nout);
         if (role.kind == RoleKind::matrix && role.repack) {
             const backend::WeightView op = weight.operand();
-            const size_t raw = op.data.buffer ? b.allocation_bytes(op.data.buffer->size()) : 0;
-            const size_t res = op.data.buffer ? b.resident_bytes(op.type, weight.nin, weight.nout, op.data.buffer->size(), true, role.reader) : 0;
+            const size_t raw = op.data.buffer ? b.resident_bytes(op.type, weight.nin, weight.nout, op.data.buffer->size(), true) : 0;
+            const size_t res = op.data.buffer ? b.resident_bytes(op.type, weight.nin, weight.nout, op.data.buffer->size(), true, true, role.reader) : 0;
             repack_asks[device + member].push_back({op, weight.nin, weight.nout, res > raw ? res - raw : 0, role.reader});
         }
         return weight;

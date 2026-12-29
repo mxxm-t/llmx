@@ -17,6 +17,7 @@ The records, each change's block as it landed or was measured and each landing s
 | A tensor group's sums under Mesa's submit thread (issue 3840) | Done: the group sums by fences; checked by hand on MI50s ([record](STATUS-2026-12.md)) |
 | A softmax router of one row in one launch (issue 1271) | Done on ROCm; the issue's other parts stay open ([record](STATUS-2026-12.md)) |
 | The shared gated row reads its parts' heads and its gate in whole loads (issue 3395) | Done; the issue's other items stay open ([record](STATUS-2026-12.md)) |
+| The padded copies of F32 matrices on Vulkan are in the fit again (issue 3987) | Done ([record](STATUS-2026-12.md)) |
 | `placement` removes its files as it reads (issue 2734) | Done, tests only ([record](STATUS-2026-12.md)) |
 | A tagged batch given up behind a pending one (issue 3757) | Done: it waits for the member's batch before it signals from the host; checked by hand on MI50s ([record](STATUS-2026-12.md)) |
 | A tagged sum whose recording throws (issue 2677) | Done: its collective stays listed and the chunk flush goes on again; checked by hand on MI50s ([record](STATUS-2026-12.md)) |

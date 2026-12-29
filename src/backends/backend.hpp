@@ -1464,9 +1464,9 @@ public:
     void hold_claim(std::shared_ptr<const void> claim) { claim_ = std::move(claim); }
 
     // What adopting a matrix of this quant type and shape keeps resident on this backend: its bytes, and any copy the backend makes of it, so a fit counts it.
-    // `repack` is a product matrix its role lets a load repack in place into a kernel's record layout (Role::repack), priced at that layout's bytes, or at its rows and the copy a load keeps beside them.
-    virtual size_t resident_bytes(uint32_t type, size_t nin, size_t rows, size_t bytes, bool repack, MatrixReader reader = MatrixReader::product) const {
-        (void)type; (void)nin; (void)rows; (void)repack; (void)reader;
+    // `product` is a matrix products read, priced with the copy prepare_matrix makes; `repack` is one its role lets a load repack in place (Role::repack), priced at that layout, or at its rows and the copy a load keeps beside them.
+    virtual size_t resident_bytes(uint32_t type, size_t nin, size_t rows, size_t bytes, bool product, bool repack = false, MatrixReader reader = MatrixReader::product) const {
+        (void)type; (void)nin; (void)rows; (void)product; (void)repack; (void)reader;
         return bytes;
     }
     // The bytes alloc takes for a buffer of `bytes` as the device rounds it, so a fit counts what each cache buffer takes; never less for more bytes, since a fit takes the growth of a buffer as a difference.

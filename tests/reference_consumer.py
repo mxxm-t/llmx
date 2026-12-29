@@ -287,6 +287,40 @@ class DepthGateConsumer(unittest.TestCase):
             for limits in held["paths"].values():
                 self.assertEqual(self.tool.limits([(reference, arms["arms"][a]) for a in limits["arms"]]), limits["limits"])
 
+    def test_committed_nano_int8_limits_follow_their_arms(self):
+        base = Path(common.ROOT) / "docs/benchmarks/nemochonk-nano-16k-depth-20261224"
+        arms = json.loads((base / "arms-int8.json").read_text(encoding="utf-8"))["inputs"]
+        held = json.loads((base / "limits-int8.json").read_text(encoding="utf-8"))
+        self.assertEqual({name: entry["fit"] for name, entry in held.items()}, {"raw16k": True, "chatS0": True, "chat1": False})
+        self.assertEqual(set(arms), {"raw16k", "chatS0"})
+        for name, rounded in arms.items():
+            self.assertEqual(set(rounded), {"8g32", "8h32", "8r32"})
+            whole = held[name]["reference"]
+            old = json.loads((base / f"arms-{name}.json").read_text(encoding="utf-8"))["canonical"][name]
+            reference = {"top_ids": [x[:2] for x in whole["top_ids"]], "top_logits": [x[:2] for x in whole["top_logits"]], "nll": whole["nll"]}
+            self.assertEqual(reference, {key: old[key] for key in reference})
+            gaps = [a - b for a, b in reference["top_logits"]]
+            scores, rates, far = [], [], []
+            for arm in rounded.values():
+                moved = [x for x in arm["moved"] if x is not None]
+                self.assertGreaterEqual(len(moved), 500)
+                scores.append(self.tool.spread(reference, arm["top1"], arm["nll"]))
+                rates.append(sum(sum(x >= gap for x in moved) / len(moved) / 2 for gap in gaps if gap > 0.1))
+                far.append(max(moved))
+            # The count is the larger of twice the largest arm and the smallest m with P(Poisson(r) > m) of at most 1%.
+            m, term = 0, math.exp(-max(rates))
+            total = term
+            while 1 - total > 0.01:
+                m += 1
+                term *= max(rates) / m
+                total += term
+            limits = {"misses": max(2 * max(s["misses"] for s in scores), m), "rms_e": 2 * max(s["rms_e"] for s in scores),
+                      "abs_mean_e": max(2 * max(s["abs_mean_e"] for s in scores), 2.58 * max(s["standard_error"] for s in scores))}
+            self.assertEqual(set(limits), set(held[name]["limits"]))
+            for metric, value in limits.items():
+                self.assertAlmostEqual(value, held[name]["limits"][metric], places=9)
+            self.assertAlmostEqual(max(far), held[name]["moved_max"], places=9)
+
     def test_committed_nano_runs_pass_their_limits(self):
         base = Path(common.ROOT) / "docs/benchmarks/nemochonk-nano-16k-depth-20261224"
         for name in ("raw16k", "chatS0"):

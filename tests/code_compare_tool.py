@@ -1,10 +1,12 @@
-"""Checks of tools/code_compare.py on made-up shader folders, sources and compiled texts: no GPU toolkit and no compiler runs."""
+"""Checks of tools/code_compare.py on made-up shader folders, sources and compiled texts, and of tools/steady_process.c on a small program: no GPU toolkit runs."""
 
 import contextlib
 import io
 import itertools
 import os
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -299,6 +301,18 @@ class CodeCompare(unittest.TestCase):
         for text, unit in (("no such place", "f32"), ("", "made")):
             with self.assertRaises(cc.Void):
                 cc.plant(text, unit)
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("cc"), "needs Linux and a C compiler")
+    def test_every_run_has_one_process_number(self):
+        steady, probe = os.path.join(self.folder, "steady.so"), os.path.join(self.folder, "probe")
+        cc.write(probe + ".c", '#include <stdio.h>\n#include <unistd.h>\nint main(void) { return printf("%ld\\n", (long)getpid()) < 0; }\n')
+        subprocess.run(["cc", "-O2", "-shared", "-fPIC", "-o", steady, os.path.join(common.ROOT, "tools", "steady_process.c")], check=True)
+        subprocess.run(["cc", "-o", probe, probe + ".c"], check=True)
+        # Both processes live at the same time, so their own numbers differ.
+        runs = [subprocess.Popen([probe], env={"LD_PRELOAD": steady}, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True) for _ in range(2)]
+        numbers = [run.communicate()[0] for run in runs]
+        self.assertTrue(numbers[0].strip())
+        self.assertEqual(numbers[0], numbers[1])
 
     def test_the_tree_s_build_and_planted_places(self):
         flags, units, targets = cc.tree_build(common.ROOT)

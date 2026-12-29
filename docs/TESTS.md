@@ -2506,6 +2506,7 @@ Under `--cache-type` with a type other than f32 these components report SKIP, si
   Each case of equal source is judged in every order of the three states of both sides and must give one answer, green where head's texts are main's own.
   An inner declaration that hides an outer constant must change the kernel's cut in some 8000 written forms, among them names in parentheses, later declarators and names such as `final`.
   It also holds the planted changes to the tree: each one's place stands once in the kernels' source, and every CUDA unit has one.
+  On Linux with a C compiler, two processes of a small program under `tools/steady_process.c` must read the same process number.
 - **Version** (`tests/version.py`): `--version` matches the CMake project
   version and build identifier format, and the usage banner starts with it.
   The numerics fingerprint it prints must be the one the test computes itself from the tree by `cmake/numerics-sources.txt`, so the build's two routes and the test cannot drift apart unseen.

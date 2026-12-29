@@ -215,7 +215,7 @@ inline std::unique_ptr<infer::LoadedModel> open_model(const std::string& path, c
     const auto specs = exec_specs(exec);
     core::verbose_notes(exec.verbose);
     if (open.watch) open.watch({"devices"});
-    auto backends = open.shared.empty() ? backend::make_backends(specs, open.profiled != nullptr || open.timed) : open.shared;
+    auto backends = open.shared.empty() ? backend::make_backends(specs, open.profiled != nullptr || open.timed, (size_t)exec.tensor_width) : open.shared;
     for (auto& b : backends) b->generic_kernels(exec.generic_kernels);
     for (auto& b : backends) b->relaxed_numerics(exec.relaxed_numerics);
     // Beside the placement a command prints, so a quiet command stays quiet; the roots of listed groups that a backend times and may regroup are a detail.

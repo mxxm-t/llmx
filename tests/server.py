@@ -614,6 +614,8 @@ def check_live_request_times(srv, max_tokens):
 
 
 def check_server(model, prompts, n, long_n, chat, texts, prefix=None, flags=()):
+    # The CLI's texts are taken before the server starts, since a tensor group is refused beside another process on its cards.
+    wanted = {p: cli_greedy_text(model, p, n, flags) for p in prompts + ([prefix + " The second"] if prefix else [])}
     srv = Server(model, *flags)
     def check_idle(before):
         time.sleep(0.02)
@@ -696,10 +698,9 @@ def check_server(model, prompts, n, long_n, chat, texts, prefix=None, flags=()):
         expected, replies = {}, {}
         published = 0
         for prompt in prompts:
-            want = cli_greedy_text(model, prompt, n, flags)
             status, reply = srv.post("/v1/generate", {"prompt": prompt, "max_tokens": n, "temperature": 0})
             assert status == 200, reply
-            assert reply["text"] == want, (prompt, reply["text"], want)
+            assert reply["text"] == wanted[prompt], (prompt, reply["text"], wanted[prompt])
             assert reply["finish"] in ("eos", "length", "stop"), reply
             expected[prompt] = reply["ids"]
             replies[prompt] = reply
@@ -796,7 +797,7 @@ def check_server(model, prompts, n, long_n, chat, texts, prefix=None, flags=()):
             assert uncapped[0] == uncapped[1], uncapped
         status, reply = srv.post("/v1/completions", {"prompt": prompts[0], "max_tokens": n, "temperature": 0})
         assert status == 200 and reply["object"] == "text_completion", reply
-        assert reply["choices"][0]["text"] == cli_greedy_text(model, prompts[0], n, flags), reply
+        assert reply["choices"][0]["text"] == wanted[prompts[0]], reply
         assert reply["choices"][0]["finish_reason"] in ("stop", "length"), reply
         assert reply["usage"]["total_tokens"] == reply["usage"]["prompt_tokens"] + reply["usage"]["completion_tokens"], reply
         # The timings a client shows speed from: prompt tokens prefilled and reused, and generation after the first token.
@@ -852,7 +853,7 @@ def check_server(model, prompts, n, long_n, chat, texts, prefix=None, flags=()):
             assert status == 200 and a["reused_tokens"] == 0, a
             status, b = srv.post("/v1/generate", {"prompt": second, "max_tokens": n, "temperature": 0})
             assert status == 200 and b["reused_tokens"] > 0, b
-            assert b["text"] == cli_greedy_text(model, second, n, flags), (b["text"],)
+            assert b["text"] == wanted[second], (b["text"],)
             health = srv.get("/v1/health")
             assert health["reuse"]["since_start"]["forks"] >= 1 and health["reuse"]["device"]["now"]["entries"] >= 1, health
             # The pool's fill: nothing runs, so the running requests hold none of it, and the kept conversations hold some and no more than there is.

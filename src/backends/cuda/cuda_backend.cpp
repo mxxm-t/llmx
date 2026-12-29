@@ -225,7 +225,7 @@ struct CudaApi {
         return CUDA_SUCCESS;
     }
     // The system does not say whether another process shares the device, so the grid barriers keep their deadline.
-    static int shared(const Device&) { return -1; }
+    static std::optional<DeviceUse> other_use(const Device&) { return std::nullopt; }
 };
 
 } // namespace

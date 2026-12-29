@@ -983,6 +983,30 @@ Every command that takes `--device` takes a list.
 `--tensor-width N` splits a layer's heads and hidden rows across a group of `N` devices, the listed devices forming groups of `N`; 1, the default, is the layer split alone.
 What a group runs, how it sums and what it refuses is in [MULTI-DEVICE](MULTI-DEVICE.md) (Tensor groups on the command line).
 
+### Devices another process uses
+
+On ROCm under Linux every command that opens a model looks whether another process computes on a listed device, which is one that holds a queue there; a desktop, a monitor, a Vulkan program or a ROCm program that runs on another card holds none.
+
+- With `--tensor-width` above 1 the start is refused before it opens a card, naming the device and, outside a container, the process and its memory: the other's work can hold a sum up until it gives up after 30 s, which fails the requests in flight.
+  That holds for a small server on one card of the group too, and for an idle one, which may compute at any moment.
+  A process that was just ended counts until the driver has let it go, so the start says that it waits and looks again for up to 10 s first.
+  Of two groups that start at the same moment on the same cards one runs and the other is refused.
+  Stop the other process, list other devices, or use `--tensor-width 1`; no flag switches the check off.
+- With one device or a layer split the start is refused beside another process's tensor group, before it opens a card and after the same wait, naming the device: stop that process or list another device.
+  Beside a process that is no tensor group it writes one warning line and goes on: the processes share the card's speed and memory, so give each server its own `--kv-tokens`.
+- A refusal for too little free memory names the other process too.
+
+Vulkan, CUDA and ROCm on Windows do not say who uses a device: a tensor group there writes one note and starts, and any other start says nothing.
+A Vulkan program on a card of a ROCm tensor group is not seen either, from neither side.
+
+In containers started the default way, as `docker/compose.yaml` does, processes see each other's use of a card but not that it is a tensor group's, and only once the card is open, so a tensor group beside a running process is refused there as above, but:
+
+- One device or a layer split beside a running tensor group is warned, not refused.
+- Two groups may both open a card if they reach it within the time that one opening takes; then one or both are refused after it: start one of them again.
+- For everything above to hold, start each container with `--network host --security-opt apparmor=unconfined`; for processes in one container the second alone is enough.
+  Without it Docker's default AppArmor profile, which Debian, Ubuntu and Proxmox hosts apply, refuses the lock that marks a group's cards.
+  Both take away some of the container's isolation, so leave them out where only one llmx runs on a card.
+
 ## Expert offload (`--n-cpu-moe N`, `--cpu-moe`)
 
 With expert offload, a mixture-of-experts model (`qwen3moe`, such as Qwen3-30B-A3B) larger than the device's memory keeps its experts in host memory: `--n-cpu-moe N` runs the routed feed-forward block of the first `N` routed layers on the CPU, `--cpu-moe` that of every routed layer.

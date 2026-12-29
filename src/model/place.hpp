@@ -451,16 +451,17 @@ inline ModelOptions fitted_kv(const ModelWeights& weights, const ModelPlan& plan
         }
         if (!fits(1))
             throw std::runtime_error(std::string("placement: the model does not fit the devices' free memory even without its KV") +
-                                     (reports_device_memory(backends) ? ", which stayed level for five seconds (" : " (") + why + ")");
+                                     (reports_device_memory(backends) ? ", which stayed level for five seconds (" : " (") + why + ")" +
+                                     backend::shared_devices(backends, names));
         fits(block);
         throw std::runtime_error("placement: no room for one KV block of " + std::to_string(block) +
-                                 " tokens beside the weights, the activations and the recurrent states (" + why + ")");
+                                 " tokens beside the weights, the activations and the recurrent states (" + why + ")" + backend::shared_devices(backends, names));
     }
     // A budget below what the request's histories take is refused with both counts rather than cut silently.
     const size_t need = history_need(request, plan.context_length, block);
     if (tokens < need)
         throw std::runtime_error("placement: the devices hold " + std::to_string(tokens) + " KV tokens beside the model, fewer than the " + std::to_string(need) +
-                                 " the request needs (" + why + ")");
+                                 " the request needs (" + why + ")" + backend::shared_devices(backends, names));
     if (commit && commit->room && fits(tokens)) {
         ask_commit(*commit);
         commit->cut = commit_short && commit->taken <= core::commit_usable(*commit->room);

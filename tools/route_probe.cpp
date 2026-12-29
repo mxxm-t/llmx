@@ -120,7 +120,7 @@ static int probe(int all_argc, const char* const* all_argv) {
             routes.write(reinterpret_cast<const char*>(picked), (std::streamsize)(rows * k * sizeof(uint32_t)));
             routes.write(reinterpret_cast<const char*>(scores), (std::streamsize)(rows * n_expert * sizeof(float)));
         };
-        const auto loaded = infer::load_model(argv[1], backend::make_backends(request.names), request, options, {}, infer::LoadMode::mapped);
+        const auto loaded = infer::load_model(argv[1], backend::make_backends(request.names, false, request.width), request, options, {}, infer::LoadMode::mapped);
         std::fputs(loaded->plan.c_str(), stderr);
         infer::Model& model = *loaded->model;
         const size_t vocab = model.n_vocab();

@@ -152,12 +152,14 @@ def check_serve(model, cache, whole, extra=()):
     cpu = all(d == "cpu" for d in os.environ.get("LLMX_DEVICE", "cpu").split(","))
     # The fixture's vocabulary is single characters without a space.
     prompts = ["helloworld", "abc", "thequickbrownfox", "0123456789"]
+    # The CLI runs while no server does, since a tensor group is refused beside another process on its cards.
     if whole:
+        want = {text: cli_ids(model, text, 24, cache) for text in prompts}
         srv = server.Server(model, "--max-seqs", "4", *flags)
         try:
             server.alone_and_together(srv, [greedy(text) for text in prompts])
             for text in prompts:
-                assert server.post_ok(srv, "/v1/generate", greedy(text))["ids"] == cli_ids(model, text, 24, cache), text
+                assert server.post_ok(srv, "/v1/generate", greedy(text))["ids"] == want[text], text
         finally:
             srv.close()
         print("deepseek4: %s: served greedy ids alone and four at once equal the CLI's" % cache)
@@ -182,6 +184,7 @@ def check_serve(model, cache, whole, extra=()):
           % (cache, "1, 3, 127, 128 and 129" if whole else "129"))
     first = "".join(chr(97 + (i * 5) % 26) for i in range(300))
     follow = first + "andthen?"
+    want = cli_ids(model, follow, 24, cache)
     fresh = server.Server(model, "--max-seqs", "4", *flags)
     try:
         alone = server.post_ok(fresh, "/v1/generate", greedy(follow, logprobs=True))
@@ -195,7 +198,7 @@ def check_serve(model, cache, whole, extra=()):
         again = server.post_ok(srv, "/v1/generate", greedy(follow, logprobs=True))
         health = srv.get("/v1/health")["reuse"]
         assert again["reused_tokens"] == 256 and health["host"]["since_start"]["promotions"] > 0, (again["reused_tokens"], health)
-        assert again["ids"] == cli_ids(model, follow, 24, cache) and again["logprobs"] == alone["logprobs"], (again["ids"], alone["ids"])
+        assert again["ids"] == want and again["logprobs"] == alone["logprobs"], (again["ids"], alone["ids"])
     finally:
         srv.close()
     print("deepseek4: %s: a follow-up turn forks its first turn's checkpoint brought back from the host, with the CLI's ids and a fresh server's log-probabilities" % cache)

@@ -280,7 +280,7 @@ int main(int argc, char** argv) {
                 if (dtype == backend::dtype_name(d)) alone.dtype = d;
             if (!alone.dtype) throw std::runtime_error("dtype must be auto, f16, bf16, f32 or int8");
         }
-        const auto first = infer::load_model(argv[1], backend::make_backends(alone.names), alone, options);
+        const auto first = infer::load_model(argv[1], backend::make_backends(alone.names, false, width), alone, options);
         infer::Model& one = *first->model;
         std::fputs(first->dtype.describe().c_str(), stderr);
         std::ifstream in(argv[2], std::ios::binary);
@@ -297,7 +297,7 @@ int main(int argc, char** argv) {
         request.rounds = argc > 10 ? (size_t)std::atoi(argv[10]) : 0;
         request.ubatch = ubatch;
         request.dtype = alone.dtype;
-        const auto second = infer::load_model(argv[1], backend::make_backends(request.names), request, options);
+        const auto second = infer::load_model(argv[1], backend::make_backends(request.names, false, request.width), request, options);
         infer::Model& two = *second->model;
         std::fputs(second->dtype.describe().c_str(), stderr);
         std::printf("%s: %zu tokens, %s caches; single %s, split:\n%s", argv[1], ids.size(), backend::kv_type_name(options.kv_k), single.c_str(), second->plan.c_str());

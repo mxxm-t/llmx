@@ -80,7 +80,7 @@ int main(int argc, char** argv) {
     try {
         const gguf::GGUFModel file = gguf::read_gguf(positional[0]);
         const infer::VisionWeights weights = infer::vision_weights(file);
-        std::vector<backend::BackendPtr> backends = backend::make_backends(backend::device_specs(device), profile);
+        std::vector<backend::BackendPtr> backends = backend::make_backends(backend::device_specs(device), profile, 1);
         if (backends.size() != 1) throw std::runtime_error("--device: the encoder runs on one device");
         if (profile && device.rfind("vulkan:", 0) != 0) throw std::runtime_error("--profile times one Vulkan device's kernels");
         if (threads) backends[0]->set_threads(threads);

@@ -401,6 +401,24 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** the pass that reads the short prompt in the slow-device case is outside the count until issue 3243 is repaired; the change that lands second takes out `to_come < all` in the test and the sentence in `docs/TESTS.md` that excepts it.
 - **Gotchas:** a pass late by time alone shows only in `--held-strict`, so each landing that touches the scheduler runs it with free processors or at a high CPU weight.
 
+### A start on cards another process uses (2026-12-26, branch fix/shared-cards, issues 2980, 2312, 2349)
+
+- **Goal:** a user who starts a second llmx on cards in use is protected and told why.
+- **Done:** `Backend::other_use` gives the other processes on a device; `claim_devices` and `check_shared`, called by `make_backends`, refuse a tensor group there before it opens a card, and any start beside another process's group, warn any other start beside a process and say where the system cannot tell; a refusal for memory names the process ([CLI](CLI.md#devices-another-process-uses)).
+  `placement` and `gpu-core` hold it with planted answers and a planted tree of the kernel driver's files, on every hosted runner.
+  `backend-rocm` claims its cards the same way before it opens one, and its CTest entries, which `ctest -j` could run at once on the same cards, share a resource lock.
+  `deepseek4` and `server`, which started the CLI beside their own server at a tensor width, take its answers first, and `common.alone_on_group` fails a check that would start a group beside a server of the suite; `reference-consumer` holds that without a card.
+  Measured with that repair on two MI50s at `--tensor-width 2` under ROCm (2026-12-29, with the programs of 3e7c6cdb6, from before the rebase onto de8b4651e and with PR 2725 in them): `reference-consumer`, `server` and `deepseek4` pass, and of their 193 starts none met another llmx on the cards.
+  Measured with the driver's list read from outside, over two MI50s with ROCm 7.2.1: `generate` and `serve` on `rocm:0` with `rocm:1` visible hold 5 compute and 2 copy queues on the first card and none on the second, and a program that lists both cards, selects them and allocates on them holds none until it makes a stream (the same with HIP of ROCm 10.1), so a program on another card refuses nothing.
+  Measured before it, Qwen3-0.6B Q8_0 at f16 over two MI50s under ROCm: of three pairs of servers at `--tensor-width 2` on the same cards, one pair stopped a sum for 30 s and failed its 4 requests.
+  Measured on two MI50s under Docker's default profile but for the lock, one llmx at a time (2026-12-27, at b3762d033, before the rebases onto 1c5875a33 and af5ce6fc0): a group on two free cards answers. Beside a plain HIP program with a queue on `rocm:0` a group is refused after 10 s, before it opens a card. Beside a claim held by a program without HIP, `generate` at width 2 and at width 1, `bench` and `backend-rocm` are refused the same way.
+- **Left:** the refusal and the warning have not run against a second llmx: on a card, by hand and only with the owner's word for each run (issue 2312), a second llmx must be refused at width 2, and at width 1 beside a group.
+  No hosted runner has a card.
+- **Gotchas:** The claim is a lock on the card's PCI file in sysfs. Measured on Linux 7.0.14: a second process and one in its own mount namespace are refused, a killed holder leaves none, and a process in its own network namespace, as in most containers, does not see it; there two groups that reach a card within one opening are refused only after it, and a start at width 1 beside a running group is only warned.
+  Measured on Linux 6.17.13 with Docker: its default AppArmor profile refuses the lock with `EACCES`, with `--network host` too, while the driver's list and the topology of the container's own cards read as on the host; with `--network host --security-opt apparmor=unconfined` the container meets a lock held on the host.
+  Measured on one MI50, ROCm 7.2.1: the driver lists 1 copy and 5 compute queues after work on 3 streams, and the same once all are destroyed and 2 s later, so a process that has opened a card stays on its list.
+  Vulkan, CUDA and Windows do not say who uses a device (issue 2994); the claim is by PCI address, so a backend that gives its address can take it.
+
 ### Prompt attention keeps an unseen inf or NaN out of a row (2026-12-24, on the landing stack train/20261225 as one change with PR 2291, issue 2266, PR 2280)
 
 - **Goal:** a row of a prompt gives the same result whatever tokens after it, or before its window, the cache holds in its block, on ROCm, CUDA and Vulkan.

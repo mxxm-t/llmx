@@ -247,9 +247,19 @@ def run_program(command, timeout=None, **options):
         raise AssertionError("%s still ran after %g s; its last lines:\n%s" % (" ".join(map(str, command)), timeout, "\n".join(last) or "(none)")) from None
 
 
+# The servers start_server started that still run.
+_SERVERS = set()
+
+
+def alone_on_group(command):
+    """Under LLMX_TENSOR_WIDTH fails a command that takes the width while a server of the component runs, since a tensor group is refused beside another process on its cards (docs/CLI.md, Devices another process uses)."""
+    assert tensor_width() == 1 or "--tensor-width" not in command or not _SERVERS, "a tensor group would start beside a running server: %s" % " ".join(map(str, command))
+    return command
+
+
 def run_process(args, input=None, cache=None, text=False, timeout=None):
     """Run the llmx CLI from the repository root with the configured device flags and `input` on stdin, returning the finished process; its output is bytes unless `text`."""
-    p = run_program([exe_path()] + device_args(args, cache), timeout, input=input, encoding="utf-8" if text else None, cwd=ROOT)
+    p = run_program(alone_on_group([exe_path()] + device_args(args, cache)), timeout, input=input, encoding="utf-8" if text else None, cwd=ROOT)
     p.stderr = strip_share_notes(p.stderr)
     return p
 
@@ -266,7 +276,7 @@ def run_cases(commands, cache=None):
     tool = cases_tool()
     if not tool:
         return [run_process(args, cache=cache, text=True) for args in commands]
-    left, done = [device_args(args, cache) for args in commands], []
+    left, done = [alone_on_group(device_args(args, cache)) for args in commands], []
     while left:
         with tempfile.TemporaryDirectory(prefix="llmx_cases_") as directory:
             def said(name):
@@ -412,6 +422,7 @@ def start_server(command, wait=120, stderr=subprocess.STDOUT, said=None):
     """Start `command`, an `llmx serve` command line, on a loopback port the system gives it and return (process, port, log) once /v1/health answers ok.
     The port is the one the server names, never one chosen here, which another program could take before the server binds it (issue 3795).
     The server logs a line per request, so its output goes to a temporary file: a pipe nobody reads would fill. A check of that very pipe gives it as `stderr`, and as `said` a call that returns the bytes read from it so far."""
+    alone_on_group(command)
     # The log names the model by its file name, which on Linux can hold bytes that are not UTF-8, so reading it back replaces them rather than raising in place of the real error.
     log = tempfile.NamedTemporaryFile(mode="w+", encoding="utf-8", errors="replace")
     # Auth is on unless a command names its keys or asks for none, so a server of the suite serves its checks without a key.
@@ -421,6 +432,8 @@ def start_server(command, wait=120, stderr=subprocess.STDOUT, said=None):
     with open(log.name, "wb", opener=lambda path, flags: os.open(path, flags | getattr(os, "O_TEMPORARY", 0))) as output:
         proc = subprocess.Popen(list(command) + ["--host", "127.0.0.1", "--port", "0"] + auth,
                                 stdout=output, stderr=stderr)
+    _SERVERS.add(proc)
+
     def written():
         if said is not None:
             return said().decode("utf-8", "replace")
@@ -458,6 +471,7 @@ def stop_server(proc, log):
     It is killed: the clean exit SIGTERM gives, which the disk tier's checks in tests/server.py wait for, only adds time here."""
     proc.kill()
     proc.wait()
+    _SERVERS.discard(proc)
     log.close()
 
 

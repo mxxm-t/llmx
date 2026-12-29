@@ -234,6 +234,8 @@ Every flag is in [CLI](CLI.md) (Several devices).
 |---|---|---|
 | `error: placement: the model does not fit the devices' free memory even without its KV, ...` | The weights are larger than the listed devices' free memory. | Add a card, add `cpu` to the list, or take a smaller file ([Models](MODELS.md)). |
 | `error: --tensor-width 2 needs a device list of whole groups: 1 devices listed` | A group needs `N` devices. | List `N` devices for each group. |
+| `error: --tensor-width 2: rocm:1 is shared with another process ...` | Another program computes on a card of the group. | Stop it, list other cards, or use `--tensor-width 1` ([CLI](CLI.md#devices-another-process-uses)). |
+| `error: rocm:1 is shared with another process ..., whose tensor group needs the device alone` | The card belongs to another process's group. | Stop that process or choose another card ([CLI](CLI.md#devices-another-process-uses)). |
 | `error: split: 3 layer shares for 2 devices` | `--layer-shares` takes one number per device, or per group with `--tensor-width`. | Give as many shares as devices or groups. |
 | `error: --cpu-moe: not with a tensor split` | Experts on the CPU do not run beside a tensor group. | Use a layer split, `--device rocm:0,rocm:1 --cpu-moe` ([MoE offload](EXPERT-OFFLOAD.md)). |
 | One request replies no faster on two cards than on one | A layer split runs one card at a time for a single request. | Use a tensor group, or hold the clocks high (Which is faster, above). |

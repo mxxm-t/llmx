@@ -12851,9 +12851,28 @@ int main(int argc, char** argv) {
     // Every HIP device the backend opens, in HIP's order; one this build has no kernels for, which the backend refuses by name (GpuBackend), is skipped and named.
     // `timing K` runs the timing checks on HIP device K and opens no other.
     const int only = argc > 2 && std::string(argv[1]) == "timing" ? std::stoi(argv[2]) : -1;
+    // The checks sum over groups, so every device is claimed as a tensor group's before the first is opened, and another process on one ends the test.
+    std::vector<ClosedDevice> listed;
+    std::vector<std::shared_ptr<DeviceClaim>> claims;
+    try {
+        std::vector<std::string> names;
+        for (int i = std::max(only, 0); only < 0 || i == only; ++i) {
+            ClosedDevice device = rocm_closed_device(i);
+            if (device.file.empty()) break;
+            listed.push_back(std::move(device));
+            names.push_back("rocm:" + std::to_string(i));
+        }
+        claims = claim_devices(listed, names, 2);
+    } catch (const RocmUnavailable&) {
+        // The loop below names what is missing and skips.
+    } catch (const std::runtime_error& e) {
+        std::cout << "backend-rocm: FAIL, " << e.what() << "\n";
+        return 1;
+    }
     for (int i = std::max(only, 0);; ++i) {
         try {
             make_rocm_backend(i);
+            if (const size_t k = size_t(i - std::max(only, 0)); k < listed.size()) DeviceClaim::mark_opened(listed[k].file);
             used.push_back(i);
             if (only >= 0) break;
         } catch (const RocmUnavailable& e) {

@@ -422,7 +422,7 @@ if(LLMX_HAS_BACKEND_CUDA)
 endif()
 if(LLMX_HAS_BACKEND_ROCM)
     # The HIP runtime opened at run time and a device's memory round trip; it needs a ROCm device and exits 77 without one.
-    llmx_test(rocm-runtime tests/rocm_runtime.cpp INCLUDE ${LLMX_HIP_INCLUDE_DIR} LINK ${CMAKE_DL_LIBS} PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
+    llmx_test(rocm-runtime tests/rocm_runtime.cpp INCLUDE ${LLMX_HIP_INCLUDE_DIR} LINK ${CMAKE_DL_LIBS} PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77 RESOURCE_LOCK llmx-rocm)
     target_compile_definitions(llmx-rocm-runtime-test PRIVATE __HIP_PLATFORM_AMD__)
     # A server's first HIP call comes while the process has one thread, read by a runtime library without a device, so it needs no card (docs/ROCM.md, First call).
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -462,6 +462,8 @@ if(LLMX_HAS_BACKEND_ROCM)
     set_tests_properties(backend-rocm-scratch PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
     add_test(NAME backend-rocm-order COMMAND llmx-backend-rocm-test order)
     set_tests_properties(backend-rocm-order PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
+    # Each claims every card as a tensor group's, so two at once would refuse each other.
+    set_tests_properties(backend-rocm backend-rocm-sixteen backend-rocm-queues backend-rocm-queues-no-engine backend-rocm-land-no-engine backend-rocm-ring backend-rocm-scratch backend-rocm-order PROPERTIES RESOURCE_LOCK llmx-rocm)
     # The code objects as built, read without a device: delta_step's code prefetch stays inside the kernel and the draws flush twice on each checked target the build holds.
     get_filename_component(LLMX_HIP_LLVM_BIN ${LLMX_HIP_CLANG} DIRECTORY)
     if(NOT Python3_Interpreter_FOUND)

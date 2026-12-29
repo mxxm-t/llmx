@@ -1373,6 +1373,13 @@ inline bool host_late(std::chrono::steady_clock::time_point since, int bound_ms)
     return std::chrono::steady_clock::now() - since > std::chrono::milliseconds(bound_ms * 3 / 4);
 }
 
+// The other processes that hold work queues on a device, as the system lists them (Backend::other_use).
+struct DeviceUse {
+    int processes = 0;
+    std::string names;   // "llmx pid 4711", comma separated, empty where the system does not name them to this process
+    size_t bytes = 0;    // the device memory the named ones hold
+};
+
 class Backend {
 public:
     virtual ~Backend() = default;
@@ -1450,6 +1457,11 @@ public:
     virtual std::optional<size_t> memory_available() const { return std::nullopt; }
     // The most memory_available() can come to, the device's whole memory; nothing where it states none.
     virtual std::optional<size_t> memory_total() const { return std::nullopt; }
+
+    // The other processes computing on the device at this moment; nothing where the system does not say (docs/src/backends-devices.md, check_shared).
+    virtual std::optional<DeviceUse> other_use() const { return std::nullopt; }
+    // Keeps `claim` (DeviceClaim) for as long as this backend lives, past the end of its own device state.
+    void hold_claim(std::shared_ptr<const void> claim) { claim_ = std::move(claim); }
 
     // What adopting a matrix of this quant type and shape keeps resident on this backend: its bytes, and any copy the backend makes of it, so a fit counts it.
     // `repack` is a product matrix its role lets a load repack in place into a kernel's record layout (Role::repack), priced at that layout's bytes, or at its rows and the copy a load keeps beside them.
@@ -2614,6 +2626,7 @@ protected:
     }
 
 private:
+    std::shared_ptr<const void> claim_;
     // The convolutions, then the post steps and the KV write a device left to the ops they name.
     void conv_items(const ConvRows* items, size_t n, size_t layer, const StateView* views, size_t n_views, const ConvKv* kv = nullptr) {
         if (kv && (kv->k == kv->v || kv->k >= n || kv->v >= n)) throw std::runtime_error("backend: a convolution's KV write names items it does not have");

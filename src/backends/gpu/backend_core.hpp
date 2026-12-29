@@ -230,13 +230,17 @@ public:
         }
         pass_.buffer = std::make_shared<GpuBuffer<Api>>(kArgBytes, false, graves_);
         // Unknown sharing keeps the deadline armed for good; a device that says is read again once a second (docs/src/backends-gpu.md, Grid barrier deadline).
-        const int shared = Api::shared(dev_);
-        share_ = shared != 0;
-        if (share_) arm(true, shared > 0), Api::check(Api::stream_sync(stream_), "stream_sync");
-        if (shared >= 0)
+        // A device shared from the start is said by whoever opened it (check_shared).
+        const std::optional<DeviceUse> use = Api::other_use(dev_);
+        share_ = !use || use->processes;
+        if (share_) arm(true, false), Api::check(Api::stream_sync(stream_), "stream_sync");
+        if (use)
             graves_->watch = [this]() noexcept {
                 int was = share_.load(std::memory_order_relaxed);
-                if (!(was & kShareInjected)) share_.compare_exchange_strong(was, Api::shared(dev_) != 0, std::memory_order_relaxed);
+                if (!(was & kShareInjected)) {
+                    const std::optional<DeviceUse> now = Api::other_use(dev_);
+                    share_.compare_exchange_strong(was, !now || now->processes, std::memory_order_relaxed);
+                }
             };
         graves_->thread = std::thread([g = graves_.get(), index] { g->run(index); });
     }
@@ -1602,6 +1606,10 @@ public:
     }
     // The tests' answer to whether the device is shared, which the watch no longer overwrites.
     void device_shared(bool shared) { share_.store(kShareInjected | (int)shared); }
+    std::optional<DeviceUse> other_use() const override {
+        const int answer = share_.load(std::memory_order_relaxed);
+        return answer & kShareInjected ? DeviceUse{answer & 1, {}, 0} : Api::other_use(dev_);
+    }
     // The timeout the first guard holds once the queued work and any change of sharing have run, 0 where the modules have no guard.
     // Holds the stream until the host stores `value` or more in the 64-bit word at word_off of host-coherent `words`.
     void wait_word(Buffer& words, size_t word_off, uint64_t value) { hold_wait((uint64_t*)((uint8_t*)as_gpu<Api>(words).device_ptr() + word_off), value); }

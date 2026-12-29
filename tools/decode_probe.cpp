@@ -73,7 +73,7 @@ int main(int argc, char** argv) {
             if (!cache->isString()) throw std::runtime_error("cache is not a cache type");
             options.kv_k = options.kv_v = backend::kv_type_of(cache->asString());
         }
-        const auto loaded = infer::load_model(argv[1], backend::make_backends(request.names), request, options, {}, infer::LoadMode{},
+        const auto loaded = infer::load_model(argv[1], backend::make_backends(request.names, false, request.width), request, options, {}, infer::LoadMode{},
                                               drafter_file ? drafter_file->asString() : std::string());
         std::fputs(loaded->plan.c_str(), stderr);
         infer::Model& model = *loaded->model;

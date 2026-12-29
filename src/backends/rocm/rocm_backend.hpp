@@ -1,6 +1,7 @@
 #pragma once
 #include "backends/kernel_plan.hpp"
 #include "backends/backend.hpp"
+#include "backends/device_claim.hpp"
 #include "backends/device_profile.hpp"
 #include "backends/gpu/gpu_backend.hpp"
 
@@ -22,6 +23,9 @@ BackendPtr make_rocm_backend(int device, bool diagnostics = false);
 
 // Opens the HIP runtime, once a process, without a device; RocmUnavailable where there is none.
 void open_rocm_runtime();
+
+// HIP device `device` before it is opened: HIP gives its PCI address and the kernel driver's list its use, without a stream, an allocation or a launch on it.
+ClosedDevice rocm_closed_device(int device);
 
 // The widest grid and block of each kernel a ROCm backend launched since the last reading, by name: the witness of how many blocks a persistent kernel ran on and of a short norm's one wave.
 std::map<std::string, GpuGrid> rocm_take_grids(Backend& backend);

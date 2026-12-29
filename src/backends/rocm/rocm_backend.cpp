@@ -425,8 +425,8 @@ struct HipApi {
     static Error enable_peer_access(int peer) { return hip().hipDeviceEnablePeerAccess(peer, 0); }
     static Error disable_peer_access(int peer) { return hip().hipDeviceDisablePeerAccess(peer); }
     static Error wall_clock_khz(int* khz, int device) { return hip().hipDeviceGetAttribute(khz, hipDeviceAttributeWallClockRate, device); }
-    // Whether another process has queues on the device: 1 shared, 0 alone, -1 unknown (kfd_shared).
-    static int shared(const Device& d) { return kfd_shared(d.gpu_id); }
+    // The other processes with queues on the device (kfd_use).
+    static std::optional<DeviceUse> other_use(const Device& d) { return kfd_use(d.gpu_id); }
 };
 
 } // namespace
@@ -441,6 +441,15 @@ using RocmBackend = GpuBackend<HipApi>;
 
 BackendPtr make_rocm_backend(int device, bool diagnostics) { return std::make_shared<RocmBackend>(device, diagnostics); }
 void open_rocm_runtime() { (void)hip(); }
+ClosedDevice rocm_closed_device(int device) {
+    char bus[32] = {};
+    unsigned domain = 0, b = 0, dev = 0, fn = 0;
+    // An index HIP does not have is refused by the backend it would open.
+    if (hip().hipDeviceGetPCIBusId(bus, sizeof(bus), device) != hipSuccess || std::sscanf(bus, "%x:%x:%x.%x", &domain, &b, &dev, &fn) != 4) return {};
+    char address[32];
+    std::snprintf(address, sizeof address, "%04x:%02x:%02x.%x", domain, b, dev, fn);
+    return {pci_claim_file(address), [gpu_id = kfd_gpu_id(domain, b, dev, fn)](bool opened) { return kfd_use(gpu_id, opened); }};
+}
 
 std::map<std::string, GpuGrid> rocm_take_grids(Backend& backend) { return dynamic_cast<RocmBackend&>(backend).take_grids(); }
 void rocm_planar_entries_alone(Backend& backend, bool alone) { dynamic_cast<RocmBackend&>(backend).planar_entries_alone(alone); }

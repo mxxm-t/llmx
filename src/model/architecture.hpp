@@ -429,12 +429,12 @@ struct RowLayout {
     std::vector<Piece> pieces;
 };
 
-// Lays the rows past a held pass's first ubatch, which stay in the arena, into the fewest last slots of a pool of `pool` slots of `strides` bytes a stack, at most `most` of them, a piece a ubatch.
-// It lays whole ubatches, so only their count decides the slots.
-inline RowLayout lay_rows(const ModelPlan& plan, size_t rows, size_t ubatch, const std::vector<size_t>& strides, size_t pool, size_t most) {
+// Lays the rows past a held pass's first ubatch (or all rows and one shared step-slots buffer when `step > ubatch`) into the fewest last slots of a pool of `pool` slots of `strides` bytes a stack, at most `most` of them.
+inline RowLayout lay_rows(const ModelPlan& plan, size_t rows, size_t ubatch, const std::vector<size_t>& strides, size_t pool, size_t most, size_t step = 0) {
     RowLayout out;
     if (!ubatch || rows <= ubatch || strides.empty()) return out;
-    for (size_t b = 0; b < rows; b += ubatch) out.pieces.push_back({b, ubatch, {}});
+    const size_t piece = step > ubatch ? step : ubatch;
+    for (size_t b = 0; b < rows; b += piece) out.pieces.push_back({b, piece > ubatch ? std::min(piece, rows - b) : ubatch, {}});
     struct Run {
         size_t piece, slot, bytes;
     };
@@ -442,9 +442,17 @@ inline RowLayout lay_rows(const ModelPlan& plan, size_t rows, size_t ubatch, con
     size_t total = 0;
     for (size_t p = 0; p < out.pieces.size(); ++p) {
         out.pieces[p].at.assign(plan.slots.size(), {RowLayout::kArena, 0});
-        for (size_t s = 0; p && s < plan.slots.size(); ++s) {
+        for (size_t s = 0; (p || piece > ubatch) && s < plan.slots.size(); ++s) {
             if (!plan.slots[s] || !row_slot(plan, s)) continue;
             runs.push_back({p, s, (backend::size_mul(backend::size_mul(out.pieces[p].rows, plan.slots[s]), sizeof(float)) + 63) / 64 * 64});
+            total = backend::size_add(total, runs.back().bytes);
+        }
+    }
+    if (piece > ubatch) {
+        const size_t step_n = std::min(rows, piece);
+        for (size_t s : plan.step_slots) {
+            if (!plan.slots[s]) continue;
+            runs.push_back({SIZE_MAX, s, (backend::size_mul(backend::size_mul(step_n, plan.slots[s]), sizeof(float)) + 63) / 64 * 64});
             total = backend::size_add(total, runs.back().bytes);
         }
     }
@@ -457,7 +465,10 @@ inline RowLayout lay_rows(const ModelPlan& plan, size_t rows, size_t ubatch, con
         const bool fits = std::all_of(runs.begin(), runs.end(), [&](const Run& r) {
             for (size_t i = 0; i < strides.size(); ++i) {
                 if (at[i] + r.bytes > pool * strides[i]) continue;
-                out.pieces[r.piece].at[r.slot] = {i, at[i]};
+                if (r.piece == SIZE_MAX)
+                    for (auto& pc : out.pieces) pc.at[r.slot] = {i, at[i]};
+                else
+                    out.pieces[r.piece].at[r.slot] = {i, at[i]};
                 at[i] += r.bytes;
                 return true;
             }
@@ -489,11 +500,11 @@ inline RoomPool room_pool(const std::vector<backend::PoolLayer>& layers, const s
 }
 
 // The most slots any count of held rows up to `held` takes of that pool, or 0 where some count does not fit.
-inline size_t most_room(const ModelPlan& plan, size_t held, size_t ubatch, const std::vector<size_t>& strides, size_t pool, size_t lendable) {
+inline size_t most_room(const ModelPlan& plan, size_t held, size_t ubatch, const std::vector<size_t>& strides, size_t pool, size_t lendable, size_t step = 0) {
     size_t most = 0;
     for (size_t rows = ubatch; rows < held;) {
         rows += ubatch;
-        const size_t n = lay_rows(plan, rows, ubatch, strides, pool, lendable).slots;
+        const size_t n = lay_rows(plan, rows, ubatch, strides, pool, lendable, step).slots;
         if (!n) return 0;
         most = std::max(most, n);
     }
@@ -501,9 +512,9 @@ inline size_t most_room(const ModelPlan& plan, size_t held, size_t ubatch, const
 }
 
 // Whether a device lends `pool`'s last slots to passes of up to `held` prompt rows and the `beside` of replies and drafts with them, the one condition the fit counts slots by (place_experts) and the model lends by (Model::settle_room).
-// `tiered` says a host's tier serves the pool's layers and `alone` that every stage records on its own device alone (stages_alone); the layout cuts at a ubatch, so a step must be one.
+// `tiered` says a host's tier serves the pool's layers and `alone` that every stage records on its own device alone (stages_alone); the layout cuts at `step`, a whole multiple of `ubatch`.
 inline bool lends_rows(const ModelPlan& plan, const RoomPool& pool, size_t held, size_t beside, size_t ubatch, size_t step, bool tiered, bool alone) {
-    return tiered && alone && step == ubatch && held > ubatch && pool.slots && most_room(plan, backend::size_add(held, beside), ubatch, pool.stride, pool.slots, pool.lendable) > 0;
+    return tiered && alone && step >= ubatch && step % ubatch == 0 && held > ubatch && pool.slots && most_room(plan, backend::size_add(held, beside), ubatch, pool.stride, pool.slots, pool.lendable, step) > 0;
 }
 
 // Whether a layer splits a role of `part` over a tensor group; a part that splits none runs whole on every member.

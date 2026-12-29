@@ -232,7 +232,8 @@ inline void GpuBackend<Api>::launch_pull(unsigned* xchg, uint32_t* half, size_t 
     if (landed) hold_landed((uint64_t*)half, seq);
     else hold_wait((uint64_t*)half, seq);
     const unsigned* const near_half = told ? (const unsigned*)as_gpu<Api>(*told).data() + ((unsigned*)half - xchg) : nullptr;
-    launch(kExpertPull, u32(pairs * chunks), 3, Args((const unsigned*)half, xchg + ExpertRing::kFault, st, chunks, (unsigned long long)(ExpertRing::kChunk / 16), (unsigned long long)seq, pulls, near_half));
+    const unsigned stacks = st.stride[2] ? 3u : st.stride[1] ? 2u : 1u;
+    launch(kExpertPull, u32(pairs * chunks), stacks, Args((const unsigned*)half, xchg + ExpertRing::kFault, st, chunks, (unsigned long long)(ExpertRing::kChunk / 16), (unsigned long long)seq, pulls, near_half));
 }
 
 template <class Api>
@@ -458,13 +459,19 @@ inline const unsigned* GpuBackend<Api>::seated(const MoeStep& m, size_t rows) {
 template <class Api>
 inline void GpuBackend<Api>::again_step(const MoeStep& m, Slice h, Slice y, size_t nin, size_t rows, RowRuns runs, Dtype dtype) {
     if (m.zero) repeat_row(y, *m.zero, rows, nin);
-    moe_router(m, h, nin, rows, runs);
+    if (m.router.weight.data.buffer) moe_router(m, h, nin, rows, runs);
     seated(m, rows);
-    const size_t out_bytes = moe_out_bytes(m.k, nin), ff = m.gate.rows;
+    const bool gated = m.gate.weight.data.buffer != nullptr;
+    const size_t out_bytes = moe_out_bytes(m.k, nin), ff = gated ? m.gate.rows : m.up.rows;
     if (!moe_out_ || moe_out_->size() < out_bytes) moe_out_ = alloc(out_bytes, Memory::device);
     const Routing in_slots{CSlice{expert_ids_.get(), 0}, m.weights, m.k, m.slots->slots};
-    matmul_experts({m.gate, m.up}, h, nin, rows, in_slots, runs, dtype);
-    silu_mul(m.act, m.gate.out, m.up.out, m.k * ff, m.glu, scale_runs(runs, m.k, *m.scratch));
+    if (gated) {
+        matmul_experts({m.gate, m.up}, h, nin, rows, in_slots, runs, dtype);
+        silu_mul(m.act, m.gate.out, m.up.out, m.k * ff, m.glu, scale_runs(runs, m.k, *m.scratch));
+    } else {
+        matmul_experts({m.up}, h, nin, rows, in_slots, runs, dtype);
+        clamped_relu_sq(m.act, m.up.out, m.k * ff, m.relu_sq_cap);
+    }
     routed_parts(m.down, m.act, ff, nin, rows, in_slots, runs, dtype);
     combine_parts(y, nin, rows, in_slots);
     moe_shared(m, h, y, nin, rows, runs, dtype);
@@ -981,6 +988,7 @@ inline void GpuBackend<Api>::pull_experts(const GpuExpertPull& p) {
     const size_t half = p.half ? p.half : ExpertRing::kHalf;
     size_t longest = 0, at = p.lead;
     for (int i = 0; i < 3; at += p.stride[i], ++i) {
+        if (!p.stride[i]) continue;
         st.ring[i] = as_gpu<Api>(*p.ring[i]).device_ptr(), st.dst[i] = as_gpu<Api>(*p.dst[i]).data(), st.stride[i] = p.stride[i] / 16, st.off[i] = at / 16;
         longest = std::max(longest, p.stride[i]);
     }

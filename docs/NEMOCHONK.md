@@ -198,6 +198,7 @@ Flash does not fit a host, so it is held to the reference's layers run one at a 
 
 Both models run on tensor groups and on stages of groups (docs/TENSOR-SPLIT.md, section 4.2 gives each role's split).
 Each member runs its share of the GDP heads and their three Householder steps, its share of the attention's query heads over the one KV head, and its share of every feed-forward's hidden rows: the dense FFN's, each routed expert's and the shared expert's.
+With `--cpu-moe` (and optional `--expert-profile`), each member caches its sharded two-stack MXFP4 experts in its own device expert slots and pulls misses from host memory or the file.
 The KV head, the indexer and its pooled keys, the router with its bias, the latent's down and up projections, `ffn_routed_norm`, the embedding and every stream weight stay whole on every member, and the head splits by vocabulary rows.
 The widths that divide every split are those dividing both the GDP heads and the attention heads: 2, 4 and 8 on Nano (24 and 16) and on Flash (40 and 32).
 

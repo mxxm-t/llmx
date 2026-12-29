@@ -8,56 +8,73 @@ namespace infer {
 inline std::vector<Model::HomeStack> Model::home_stacks() {
     warm_tier();
     std::vector<HomeStack> stacks;
-    for (size_t l = 0; l < caches_.size(); ++l) {
-        const ExpertCache& c = caches_[l];
-        const std::vector<uint32_t> homes = homes_of(l);
-        if (c.row.empty() || (!c.whole && homes.empty())) continue;
-        const backend::ExpertShape shape = c.slots.shape();
-        for (size_t i = 0; i < shape.stacks; ++i) {
-            const size_t stride = shape.stride[i];
-            HomeStack h{c.tensor[i], c.slots.stack[i].host, devices_[(size_t)stream_device_[l]]->b.get(), c.keep[i], {}};
-            if (c.whole) h.runs.push_back({0, c.slots.n_expert * stride, 0});
-            for (size_t s = 0; s < homes.size(); ++s) shape.runs(i, 0, stride, [&](size_t from, size_t held, size_t n) { h.runs.push_back({homes[s] * shape.part[i].whole + from, n, c.slots.home(s) * stride + held}); });
-            std::sort(h.runs.begin(), h.runs.end(), [](const shard::Run& a, const shard::Run& b) { return a.from < b.from; });
-            stacks.push_back(std::move(h));
+    for (size_t m = 0; m < width_; ++m)
+        for (size_t l = 0; l < caches_.size(); ++l) {
+            const ExpertCache& c = cache_of(m, l);
+            const std::vector<uint32_t> homes = homes_of(l, m);
+            if (c.row.empty() || (!c.whole && homes.empty())) continue;
+            const backend::ExpertShape shape = c.slots.shape();
+            // Sort expert IDs with their destination slots once before expanding column shards into row runs.
+            std::vector<std::pair<size_t, size_t>> order;
+            order.reserve(homes.size());
+            for (size_t s = 0; s < homes.size(); ++s) order.emplace_back(homes[s], c.slots.home(s));
+            std::sort(order.begin(), order.end());
+            for (size_t i = 0; i < shape.stacks; ++i) {
+                const size_t stride = shape.stride[i];
+                HomeStack h{c.tensor[i], c.slots.stack[i].host, devices_[(size_t)stream_device_[l] + m]->b.get(), c.keep[i], {}};
+                if (c.whole && width_ == 1) h.runs.push_back({0, c.slots.n_expert * stride, 0});
+                else if (stride) {
+                    const size_t count = c.whole ? c.slots.n_expert : order.size();
+                    h.runs.reserve(backend::size_mul(count, stride / shape.part[i].run));
+                    for (size_t j = 0; j < count; ++j) {
+                        const size_t e = c.whole ? j : order[j].first;
+                        const size_t slot = c.whole ? j : order[j].second;
+                        shape.runs(i, 0, stride, [&](size_t from, size_t held, size_t n) {
+                            h.runs.push_back({e * shape.part[i].whole + from, n, slot * stride + held});
+                        });
+                    }
+                }
+                stacks.push_back(std::move(h));
+            }
         }
-    }
     // The experts the tier keeps from the load (make_tier): each stack's bytes into its part of their frames.
     if (!tier_counts().warmed) return stacks;
-    for (size_t l = 0; l < caches_.size(); ++l) {
-        const ExpertCache& c = caches_[l];
-        if (!c.slots.tier) continue;
-        backend::Backend* host = devices_[(size_t)place_.ffn_device[l]]->b.get();
-        const backend::BufferPtr frames = host->wrap_host(tier_->data(), tier_->size());
-        const backend::ExpertShape shape = c.slots.shape();
-        for (size_t i = 0; i < shape.stacks; ++i) {
-            HomeStack k{c.tensor[i], c.slots.stack[i].host, host, frames, {}};
-            for (uint32_t e = 0; e < c.slots.n_expert; ++e)
-                if (const uint8_t* f = tier_->holds(c.slots.tier_layer, e))
-                    shape.runs(i, 0, shape.stride[i], [&](size_t from, size_t held, size_t n) { k.runs.push_back({e * shape.part[i].whole + from, n, size_t(f - tier_->data()) + shape.at[i] + held}); });
-            if (!k.runs.empty()) stacks.push_back(std::move(k));
+    for (size_t m = 0; m < width_; ++m)
+        for (size_t l = 0; l < caches_.size(); ++l) {
+            const ExpertCache& c = cache_of(m, l);
+            if (!c.slots.tier) continue;
+            backend::Backend* host = devices_[(size_t)place_.ffn_device[l]]->b.get();
+            const backend::BufferPtr frames = host->wrap_host(tier_->data(), tier_->size());
+            const backend::ExpertShape shape = c.slots.shape();
+            for (size_t i = 0; i < shape.stacks; ++i) {
+                HomeStack k{c.tensor[i], c.slots.stack[i].host, host, frames, {}};
+                for (uint32_t e = 0; e < c.slots.n_expert; ++e)
+                    if (const uint8_t* f = tier_->holds(c.slots.tier_layer, e))
+                        shape.runs(i, 0, shape.stride[i], [&](size_t from, size_t held, size_t n) { k.runs.push_back({e * shape.part[i].whole + from, n, size_t(f - tier_->data()) + shape.at[i] + held}); });
+                if (!k.runs.empty()) stacks.push_back(std::move(k));
+            }
         }
-    }
     return stacks;
 }
 
 inline void Model::make_tier() {
     size_t frame = 0, frames = 0, others = 0, bytes = 0, layers = 0, phased = 0;
     const auto tiered = [&](const ExpertCache& c) { return !c.row.empty() && !c.whole && c.slots.from_file(); };
-    for (size_t l = 0; l < caches_.size(); ++l)
-        if (tiered(caches_[l])) {
-            const ExpertCache& c = caches_[l];
-            const backend::ExpertShape shape = c.slots.shape();
-            frame = std::max(frame, shape.end), frames += c.slots.n_expert;
-            bytes += c.slots.n_expert * shape.bytes;
-            others += c.slots.n_expert - homes_of(l).size();
-            ++layers;
-            for (size_t i = 0; i < shape.stacks; ++i)
-                if (shape.stride[i] && !c.slots.one_phase(i)) {
-                    ++phased;
-                    break;
-                }
-        }
+    for (size_t m = 0; m < width_; ++m)
+        for (size_t l = 0; l < caches_.size(); ++l)
+            if (tiered(cache_of(m, l))) {
+                const ExpertCache& c = cache_of(m, l);
+                const backend::ExpertShape shape = c.slots.shape();
+                frame = std::max(frame, shape.end), frames += c.slots.n_expert;
+                bytes += c.slots.n_expert * shape.bytes;
+                others += c.slots.n_expert - homes_of(l, m).size();
+                ++layers;
+                for (size_t i = 0; i < shape.stacks; ++i)
+                    if (shape.stride[i] && !c.slots.one_phase(i)) {
+                        ++phased;
+                        break;
+                    }
+            }
     if (!frames) return;
     if (phased) core::note("expert tier: the experts of %zu of %zu layers lie at several page phases in their files, so their direct reads go through a copy", phased, layers);
     frames = std::min(frames, place_.tier_limit / backend::ExpertTier::whole_pages(frame));
@@ -71,35 +88,37 @@ inline void Model::make_tier() {
     over_lookup_tables([&](const WeightRows& t) { return t.give_way(reads_->demanded()), size_t(0); });
     // A server's passes are left of the host's room until they exist (reserve_passes), so the tier never fills it only to give it back; to the lookup rows' stores, which fill a few MiB at a time, it gives frames back as they grow.
     tier_ = std::make_unique<backend::ExpertTier>(frame, frames, tier_reserve_, [this] { return tier_room(); }, *reads_);
-    for (size_t l = 0; l < caches_.size(); ++l) {
-        ExpertCache& c = caches_[l];
-        if (!tiered(c)) continue;
-        c.slots.tier_layer = tier_->add_layer(c.slots.n_expert, c.slots.usable(), c.slots.shape(), homes_of(l), l < place_.expert_seen.size() ? place_.expert_seen[l] : std::vector<double>{}, c.pool, c.slots.dealt, plan_.widths.routed);
-        c.slots.tier = tier_.get();
-        backend::Backend& b = *devices_[(size_t)stream_device_[l]]->b;
-        const size_t words = backend::ExpertSlots::turn_words(c.slots.n_expert);
-        const backend::BufferPtr picks = b.alloc(words * sizeof(uint32_t), backend::Memory::host_coherent);
-        uint32_t* const heard = (uint32_t*)const_cast<void*>(picks->host_ptr());
-        std::fill(heard, heard + words, 0u);
-        c.keep.push_back(picks);
-        c.slots.picks = {picks.get(), 0};
-        tier_->heard_from(c.slots.tier_layer, heard);
-        const format::FileReader* file[backend::ExpertShape::kMost]{};
-        uint64_t file_at[backend::ExpertShape::kMost]{};
-        for (size_t i = 0; i < backend::ExpertShape::kMost; ++i) file[i] = c.slots.stack[i].file, file_at[i] = c.slots.stack[i].file_at;
-        tier_->source(c.slots.tier_layer, file, file_at);
-        // Where a decode step leaves its router's input rows for the tier's forecast.
-        c.ahead = devices_[(size_t)stream_device_[l]]->b->alloc(backend::ExpertTier::kAheadRows * plan_.residual * sizeof(float), backend::Memory::host_coherent);
-        c.slots.ahead = c.ahead.get();
-    }
+    for (size_t m = 0; m < width_; ++m)
+        for (size_t l = 0; l < caches_.size(); ++l) {
+            ExpertCache& c = cache_of(m, l);
+            if (!tiered(c)) continue;
+            c.slots.tier_layer = tier_->add_layer(c.slots.n_expert, c.slots.usable(), c.slots.shape(), homes_of(l, m), l < place_.expert_seen.size() ? place_.expert_seen[l] : std::vector<double>{}, c.pool, c.slots.dealt, plan_.widths.routed);
+            c.slots.tier = tier_.get();
+            backend::Backend& b = *devices_[(size_t)stream_device_[l] + m]->b;
+            const size_t words = backend::ExpertSlots::turn_words(c.slots.n_expert);
+            const backend::BufferPtr picks = b.alloc(words * sizeof(uint32_t), backend::Memory::host_coherent);
+            uint32_t* const heard = (uint32_t*)const_cast<void*>(picks->host_ptr());
+            std::fill(heard, heard + words, 0u);
+            c.keep.push_back(picks);
+            c.slots.picks = {picks.get(), 0};
+            tier_->heard_from(c.slots.tier_layer, heard);
+            const format::FileReader* file[backend::ExpertShape::kMost]{};
+            uint64_t file_at[backend::ExpertShape::kMost]{};
+            for (size_t i = 0; i < backend::ExpertShape::kMost; ++i) file[i] = c.slots.stack[i].file, file_at[i] = c.slots.stack[i].file_at;
+            tier_->source(c.slots.tier_layer, file, file_at);
+            // Where a decode step leaves its router's input rows for the tier's forecast.
+            c.ahead = b.alloc(backend::ExpertTier::kAheadRows * plan_.residual * sizeof(float), backend::Memory::host_coherent);
+            c.slots.ahead = c.ahead.get();
+        }
     tier_others_ = backend::size_mul(others, backend::ExpertTier::whole_pages(frame));
 }
 
 inline void Model::warm_tier() {
     if (!tier_ || tier_warm_) return;
     tier_warm_ = true;
-    for (size_t l = 0; l < caches_.size(); ++l)
-        if (caches_[l].slots.tier) devices_[(size_t)stream_device_[l]]->b->ready_frames(caches_[l].slots);
+    for (size_t m = 0; m < width_; ++m)
+        for (size_t l = 0; l < caches_.size(); ++l)
+            if (cache_of(m, l).slots.tier) devices_[(size_t)stream_device_[l] + m]->b->ready_frames(cache_of(m, l).slots);
     passes_host_pending_ = place_.passes_host;
     tier_->refresh(true);
     tier_->warm_ranked(tier_others_ <= tier_->counts().budget);
@@ -236,15 +255,16 @@ inline void Model::make_end_net(const RouteHeadEnd& f, size_t experts) {
 inline void Model::fill_homes(const std::vector<HomeStack>& from_host) {
     for (const HomeStack& h : from_host)
         for (const shard::Run& r : h.runs) h.backend->write(*h.slots, r.to, h.host + r.from, r.bytes);
-    for (size_t l = 0; l < caches_.size(); ++l) {
-        ExpertCache& c = caches_[l];
-        if (c.row.empty()) continue;
-        c.filled = c.whole;
-        const size_t homes = homes_of(l).size();
-        if (!homes) continue;
-        c.slots.full = homes == c.slots.usable();
-        write_state(l, home_words(l));
-    }
+    for (size_t m = 0; m < width_; ++m)
+        for (size_t l = 0; l < caches_.size(); ++l) {
+            ExpertCache& c = cache_of(m, l);
+            if (c.row.empty()) continue;
+            c.filled = c.whole;
+            const size_t homes = homes_of(l, m).size();
+            if (!homes) continue;
+            c.slots.full = homes == c.slots.usable();
+            write_state(l, home_words(l, m), m);
+        }
     if (tier_) foresee_experts(), again_off_ = plan_again();
     // The file's matrices stay mapped until the devices hold them.
     if (tier_ && options_.route_head) make_route_heads(*options_.route_head), make_end_net(options_.route_head->end, options_.route_head->experts);
@@ -265,24 +285,29 @@ inline std::optional<Model::Experts> Model::experts() const {
     }
     e.prompt.pulled += expert_work_.streamed.load(std::memory_order_relaxed);
     e.read_bytes = expert_work_.streamed_bytes.load(std::memory_order_relaxed);
-    for (const ExpertCache& c : caches_)
-        for (size_t kind = 0; c.counts && kind < c.counts->size(); ++kind) {
-            e.read_bytes += (*c.counts)[kind].bytes.load(std::memory_order_relaxed);
-            e.read_ns += (*c.counts)[kind].read_ns.load(std::memory_order_relaxed);
+    for (size_t m = 0; m < width_; ++m)
+        for (size_t l = 0; l < caches_.size(); ++l) {
+            const ExpertCache& c = cache_of(m, l);
+            for (size_t kind = 0; c.counts && kind < c.counts->size(); ++kind) {
+                e.read_bytes += (*c.counts)[kind].bytes.load(std::memory_order_relaxed);
+                e.read_ns += (*c.counts)[kind].read_ns.load(std::memory_order_relaxed);
+            }
         }
     e.cpu_ns = expert_work_.cpu_ns.load(std::memory_order_relaxed);
-    for (size_t l = 0; l < caches_.size(); ++l) {
-        const auto d = std::find_if(e.devices.begin(), e.devices.end(), [&](const Experts::Device& x) { return (int)x.index == stream_device_[l]; });
-        if (!caches_[l].counts || d == e.devices.end()) continue;
-        for (const size_t kind : {kPromptRows, kDecodeRows}) {
-            const backend::ExpertSlots::RingCounts& r = (*caches_[l].counts)[kind];
-            Experts::Link& k = kind == kDecodeRows ? d->decode : d->prompt;
-            constexpr auto relaxed = std::memory_order_relaxed;
-            k.waves += r.waves.load(relaxed), k.idle_ns += r.wait_ns.load(relaxed), k.fill_ns += r.read_ns.load(relaxed), k.copy_ns += r.copy_ns.load(relaxed);
-            k.disk_ns += r.disk_ns.load(relaxed), k.mixed += r.mixed.load(relaxed), k.held_ns += r.held_ns.load(relaxed);
-            k.pull_ns += r.pull_wait_ns.load(relaxed), k.empty_ns += r.empty_wait_ns.load(relaxed), k.after_ns += r.after_ns.load(relaxed), k.rest_pulled += r.rest_pulled.load(relaxed);
+    for (size_t m = 0; m < width_; ++m)
+        for (size_t l = 0; l < caches_.size(); ++l) {
+            const ExpertCache& c = cache_of(m, l);
+            const auto d = std::find_if(e.devices.begin(), e.devices.end(), [&](const Experts::Device& x) { return stream_device_[l] >= 0 && (int)x.index == stream_device_[l] + (int)m; });
+            if (!c.counts || d == e.devices.end()) continue;
+            for (const size_t kind : {kPromptRows, kDecodeRows}) {
+                const backend::ExpertSlots::RingCounts& r = (*c.counts)[kind];
+                Experts::Link& k = kind == kDecodeRows ? d->decode : d->prompt;
+                constexpr auto relaxed = std::memory_order_relaxed;
+                k.waves += r.waves.load(relaxed), k.idle_ns += r.wait_ns.load(relaxed), k.fill_ns += r.read_ns.load(relaxed), k.copy_ns += r.copy_ns.load(relaxed);
+                k.disk_ns += r.disk_ns.load(relaxed), k.mixed += r.mixed.load(relaxed), k.held_ns += r.held_ns.load(relaxed);
+                k.pull_ns += r.pull_wait_ns.load(relaxed), k.empty_ns += r.empty_wait_ns.load(relaxed), k.after_ns += r.after_ns.load(relaxed), k.rest_pulled += r.rest_pulled.load(relaxed);
+            }
         }
-    }
     if (tier_) {
         const core::LinkClock& disk = reads_->link();
         e.disk_ns = disk.busy_ns(), e.disk_sum_ns = disk.sum_ns(), e.disk_reads = disk.uses(), e.disk_peak = disk.peak();
@@ -291,33 +316,34 @@ inline std::optional<Model::Experts> Model::experts() const {
 }
 
 inline void Model::restore_homes(const Defer& defer) {
-    for (size_t l = 0; l < caches_.size(); ++l) {
-        if (caches_[l].row.empty() || caches_[l].whole) continue;
-        const size_t dev = (size_t)stream_device_[l];
-        defer({stage_of_device(dev), [this, l, dev] {
-            ExpertCache& c = caches_[l];
-            backend::Backend& b = *devices_[dev]->b;
-            const std::vector<uint32_t> words = home_words(l);
-            const size_t own = c.slots.owner_at();
-            std::vector<uint32_t> owner(c.slots.slots);
-            b.read(*c.slots.state.buffer, (c.slots.state.offset + own) * sizeof(uint32_t), owner.data(), owner.size() * sizeof(uint32_t));
-            const backend::ExpertRing::Source source = backend::ExpertRing::layer(c.slots);
-            std::vector<uint8_t> bytes;
-            for (size_t h = 0; h < c.slots.usable(); ++h) {
-                const size_t s = c.slots.home(h);
-                const uint32_t home = words[own + s];
-                if (!home || owner[s] == home) continue;
-                for (size_t i = 0; i < source.shape.stacks; ++i) {
-                    const size_t stride = source.shape.stride[i];
-                    bytes.resize(stride);
-                    backend::ExpertRing::copy_expert(source, i, (home & 0xffffu) - 1, 0, bytes.data(), stride);
-                    b.write(*c.keep[i], s * stride, bytes.data(), stride);
+    for (size_t m = 0; m < width_; ++m)
+        for (size_t l = 0; l < caches_.size(); ++l) {
+            if (cache_of(m, l).row.empty() || cache_of(m, l).whole) continue;
+            const size_t dev = (size_t)stream_device_[l] + m;
+            defer({stage_of_device((size_t)stream_device_[l]), [this, l, m, dev] {
+                ExpertCache& c = cache_of(m, l);
+                backend::Backend& b = *devices_[dev]->b;
+                const std::vector<uint32_t> words = home_words(l, m);
+                const size_t own = c.slots.owner_at();
+                std::vector<uint32_t> owner(c.slots.slots);
+                b.read(*c.slots.state.buffer, (c.slots.state.offset + own) * sizeof(uint32_t), owner.data(), owner.size() * sizeof(uint32_t));
+                const backend::ExpertRing::Source source = backend::ExpertRing::layer(c.slots);
+                std::vector<uint8_t> bytes;
+                for (size_t h = 0; h < c.slots.usable(); ++h) {
+                    const size_t s = c.slots.home(h);
+                    const uint32_t home = words[own + s];
+                    if (!home || owner[s] == home) continue;
+                    for (size_t i = 0; i < source.shape.stacks; ++i) {
+                        const size_t stride = source.shape.stride[i];
+                        bytes.resize(stride);
+                        backend::ExpertRing::copy_expert(source, i, (home & 0xffffu) - 1, 0, bytes.data(), stride);
+                        b.write(*c.keep[i], s * stride, bytes.data(), stride);
+                    }
                 }
-            }
-            write_state(l, words);
-            if (c.slots.tier) c.slots.tier->reseat(c.slots.tier_layer, homes_of(l));
-        }});
-    }
+                write_state(l, words, m);
+                if (c.slots.tier) c.slots.tier->reseat(c.slots.tier_layer, homes_of(l, m));
+            }});
+        }
 }
 
 inline Model::Experts Model::place_experts() {
@@ -349,8 +375,9 @@ inline Model::Experts Model::place_experts() {
                 d.experts += n;
                 if (!host) d.resident += n;
                 if (!cached) continue;
-                d.slots += caches_[l].slots.usable();
-                for (const auto& stack : caches_[l].slots.stack) d.slots_bytes += caches_[l].slots.usable() * stack.stride;
+                const ExpertCache& mc = cache_of(m, l);
+                d.slots += mc.slots.usable();
+                for (const auto& stack : mc.slots.stack) d.slots_bytes += mc.slots.usable() * stack.stride;
             }
         }
     e.devices.erase(std::remove_if(e.devices.begin(), e.devices.end(), [](const Experts::Device& d) { return !d.experts; }), e.devices.end());
@@ -360,21 +387,21 @@ inline Model::Experts Model::place_experts() {
     return e;
 }
 
-inline void Model::lend_layer(backend::Backend& b, size_t l, uint64_t pass, bool open, bool keep) {
-    const ExpertCache& c = caches_[l];
+inline void Model::lend_layer(backend::Backend& b, size_t l, uint64_t pass, bool open, bool keep, size_t m) {
+    const ExpertCache& c = cache_of(m, l);
     if (!tier_ || c.whole || c.row.empty() || !c.slots.tier) return;
     const size_t want = c.slots.n_expert - std::min(c.slots.n_expert, c.slots.usable());
-    move_slots(b, l, pass, open, false, [&] { return tier_->lend_to(pass, c.slots.tier_layer, want, plan_.widths.routed); }, keep);
+    move_slots(b, l, pass, open, false, [&] { return tier_->lend_to(pass, c.slots.tier_layer, want, plan_.widths.routed); }, keep, m);
 }
 
-inline bool Model::lend_room(backend::Backend& b, size_t l, uint64_t pass, bool open, size_t n) {
-    const ExpertCache& c = caches_[l];
-    return move_slots(b, l, pass, open, true, [&] { return tier_->lend_room(pass, c.slots.tier_layer, n, plan_.widths.routed); });
+inline bool Model::lend_room(backend::Backend& b, size_t l, uint64_t pass, bool open, size_t n, size_t m) {
+    const ExpertCache& c = cache_of(m, l);
+    return move_slots(b, l, pass, open, true, [&] { return tier_->lend_room(pass, c.slots.tier_layer, n, plan_.widths.routed); }, false, m);
 }
 
 template <class Lend>
-inline bool Model::move_slots(backend::Backend& b, size_t l, uint64_t pass, bool open, bool room, const Lend& lend, bool keep) {
-    const ExpertCache& c = caches_[l];
+inline bool Model::move_slots(backend::Backend& b, size_t l, uint64_t pass, bool open, bool room, const Lend& lend, bool keep, size_t m) {
+    const ExpertCache& c = cache_of(m, l);
     const auto t0 = std::chrono::steady_clock::now();
     const uint64_t serial = tier_->serial(c.slots.tier_layer);
     std::vector<backend::ExpertTier::Lend> moved = open ? lend() : tier_->give_back(pass, c.slots.tier_layer, room, keep);
@@ -386,16 +413,16 @@ inline bool Model::move_slots(backend::Backend& b, size_t l, uint64_t pass, bool
     std::vector<Touched> touched;
     // From the tier's move on, anything that throws before the device records it takes the move back and puts each touched view back as it was, keeping the tier's lists the device's.
     try {
-        const auto touch = [&](size_t o) { touched.push_back({o, caches_[o].slots.view}); };
+        const auto touch = [&](size_t o) { touched.push_back({o, cache_of(m, o).slots.view}); };
         if (!room) touch(l);
-        for (const backend::ExpertTier::Lend& m : moved) {
-            d.slots.push_back(m.slot);
+        for (const backend::ExpertTier::Lend& mv : moved) {
+            d.slots.push_back(mv.slot);
             for (size_t o = 0; o < caches_.size(); ++o)
-                if (caches_[o].slots.tier == c.slots.tier && caches_[o].pool == c.pool && caches_[o].slots.tier_layer == m.layer && !caches_[o].whole &&
+                if (cache_of(m, o).slots.tier == c.slots.tier && cache_of(m, o).pool == c.pool && cache_of(m, o).slots.tier_layer == mv.layer && !cache_of(m, o).whole &&
                     std::none_of(touched.begin(), touched.end(), [o](const Touched& t) { return t.layer == o; })) touch(o);
         }
         for (const Touched& o : touched) {
-            backend::ExpertSlots& t = caches_[o.layer].slots;
+            backend::ExpertSlots& t = cache_of(m, o.layer).slots;
             std::vector<uint32_t> list = tier_->list(t.tier_layer);
             t.view = list.size();
             d.lists.push_back({t.tag, std::move(list)});
@@ -405,7 +432,7 @@ inline bool Model::move_slots(backend::Backend& b, size_t l, uint64_t pass, bool
     } catch (...) {
         if (open) tier_->undo_lend(pass, c.slots.tier_layer, room);
         else tier_->restore(pass, c.slots.tier_layer, std::move(moved), room);
-        for (const Touched& o : touched) caches_[o.layer].slots.view = o.view;
+        for (const Touched& o : touched) cache_of(m, o.layer).slots.view = o.view;
         throw;
     }
     lend_calls_.fetch_add(1, std::memory_order_relaxed);
@@ -413,8 +440,8 @@ inline bool Model::move_slots(backend::Backend& b, size_t l, uint64_t pass, bool
     return true;
 }
 
-inline std::vector<uint32_t> Model::homes_of(size_t l) const {
-    const ExpertCache& c = caches_[l];
+inline std::vector<uint32_t> Model::homes_of(size_t l, size_t m) const {
+    const ExpertCache& c = cache_of(m, l);
     if (c.row.empty() || c.whole || l >= place_.homes.size()) return {};
     std::vector<uint32_t> homes(place_.homes[l].begin(), place_.homes[l].begin() + (ptrdiff_t)std::min<size_t>(place_.homes[l].size(), c.slots.usable()));
     std::vector<char> named(c.slots.n_expert, 0);
@@ -425,9 +452,9 @@ inline std::vector<uint32_t> Model::homes_of(size_t l) const {
     return homes;
 }
 
-inline std::vector<uint32_t> Model::home_words(size_t l) const {
-    const backend::ExpertSlots& c = caches_[l].slots;
-    const std::vector<uint32_t> homes = homes_of(l);
+inline std::vector<uint32_t> Model::home_words(size_t l, size_t m) const {
+    const backend::ExpertSlots& c = cache_of(m, l).slots;
+    const std::vector<uint32_t> homes = homes_of(l, m);
     std::vector<uint32_t> words = c.fresh();
     for (size_t s = 0; s < homes.size(); ++s) {
         words[1 + homes[s]] = uint32_t(c.home(s)) + 1;
@@ -436,9 +463,9 @@ inline std::vector<uint32_t> Model::home_words(size_t l) const {
     return words;
 }
 
-inline void Model::write_state(size_t l, const std::vector<uint32_t>& words) {
-    const backend::ExpertSlots& c = caches_[l].slots;
-    backend::Backend& b = *devices_[(size_t)stream_device_[l]]->b;
+inline void Model::write_state(size_t l, const std::vector<uint32_t>& words, size_t m) {
+    const backend::ExpertSlots& c = cache_of(m, l).slots;
+    backend::Backend& b = *devices_[(size_t)stream_device_[l] + m]->b;
     const size_t at = c.state.offset;
     b.write(*c.state.buffer, at * sizeof(uint32_t), words.data(), c.picks_at() * sizeof(uint32_t));
     // The owners and the ages lie one after the other, the layer's own among its pool's, so they are read, changed and written as one range.

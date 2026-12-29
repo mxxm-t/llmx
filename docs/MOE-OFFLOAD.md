@@ -238,7 +238,7 @@ A device without an expert cache, such as a Vulkan one whose running shaders see
 A server without `--kv-tokens` leaves those experts their slots, and the held rows' share beside them, before its KV pool takes the rest (CLI.md, `llmx serve`); with it, the pool is the number given and the slots take what it leaves.
 To choose the split yourself, pass the tokens your requests hold at once, as `serve MODEL --cpu-moe --expert-profile FILE --max-seqs 4 --kv-tokens 131072` for four requests of 32768.
 A load whose slots hold less than half of the profile's picks prints a warning, and a smaller `--kv-tokens` leaves the slots more memory; `/v1/health` gives the hit counts under `experts`.
-`--expert-profile` is refused without experts on the CPU, with `--moe-stream-from` and with a tensor width.
+`--expert-profile` is refused without experts on the CPU and with `--moe-stream-from`.
 
 ### Slots by default
 
@@ -249,7 +249,7 @@ Where the experts take none, the placement's `experts:` line ends with `, no dev
 ROCm on Windows says no: on the R9700 a partial cache of 1 to 8 GB decoded Qwen3.6-35B-A3B Q4_K_M at 1.57 to 2.63 tok/s against 27.21 with `--expert-cache 0`, and 12 GB hung its prompt (issues 2129 and 2100, measured 2026-12-22, cause unknown).
 A named `--expert-cache` still takes a partial cache there, for diagnosis; the guard goes once a partial cache's misses are measured faster than the CPU's experts on the R9700, and is keyed on the cause once one is found.
 ROCm on Linux keeps partial default caches: one MI50 under `--kv-tokens 786432` decoded at 63.8 tok/s with 6568 slots against 16.6 without them.
-They may go where every device keeps expert slots in memory of its own (`Backend::caches_experts`, not `memory_is_host`), runs every op of those layers' feed-forward steps and holds their types, each layer has three expert stacks without scale companions, and nothing streams them (`--moe-stream-from`).
+They may go where every device keeps expert slots in memory of its own (`Backend::caches_experts`, not `memory_is_host`), runs every op of those layers' feed-forward steps and holds their types, each layer has two or three expert stacks without scale companions, and nothing streams them (`--moe-stream-from`).
 **What the slots may take.** Each cached layer holds at least a token's picks (`least_slots`), since below that every step copies all it picks; a device without that room leaves the experts on the CPU.
 The KV budget is fitted first, as without slots: a budget given by number, or the one `generate` sizes for its request, stays whole, and a server's automatic pool keeps a request of the model's whole context beside its 8192 tokens a request (Expert homes, The KV pool beside the homes).
 Where the slots would leave less KV than a plan without them, that plan is taken, and where the host does not hold the experts, the slots read them from the file whatever they leave.

@@ -383,6 +383,12 @@ public:
     // Bytes [at, at + len) of expert e's entry in stack i, from the host's memory or the file.
     static void copy_expert(const Source& s, size_t i, size_t e, size_t at, uint8_t* to, size_t len) {
         const size_t first = e * s.shape.part[i].whole;
+        if (s.file[i] && !s.shape.one_run(i)) {
+            std::vector<uint8_t> raw(s.shape.part[i].whole);
+            if (s.file[i]->read(s.file_at[i] + first, raw.data(), raw.size()) != raw.size()) throw std::runtime_error("expert ring: a short read of an expert");
+            s.shape.runs(i, at, len, [&](size_t from, size_t held, size_t n) { std::memcpy(to + (held - at), raw.data() + from, n); });
+            return;
+        }
         s.shape.runs(i, at, len, [&](size_t from, size_t held, size_t n) {
             if (!s.file[i]) std::memcpy(to + (held - at), s.at[i] + first + from, n);
             else if (s.file[i]->read(s.file_at[i] + first + from, to + (held - at), n) != n) throw std::runtime_error("expert ring: a short read of an expert");
@@ -568,17 +574,39 @@ public:
                 const ExpertTier::Use* const u = &uses[p];
                 disk.enter(), ++bringing_;
                 try {
-                    ids.push_back(queue->submit(cls(), *s.file[i], s.file_at[i] + s.shape.first(i, e), frame ? frame : to, stride, [this, p, i, to, frame, stride, u](bool ok) {
-                        if (ok && frame) came[p] |= uint8_t(1u << i);
-                        const bool more = left.fetch_sub(1) > 1 || joins != 0;
-                        if (!ok) failed = true;
-                        else if (frame && landing && more && pinned(*u)) landing->early(p, i, *u);
-                        else if (frame && !u->held && !pinned(*u)) {
-                            const core::LinkClock::Use on(&copy);
-                            std::memcpy(to, frame, stride);
-                        }
-                        --bringing_, disk.leave();
-                    }));
+                    if (s.shape.one_run(i)) {
+                        ids.push_back(queue->submit(cls(), *s.file[i], s.file_at[i] + s.shape.first(i, e), frame ? frame : to, stride, [this, p, i, to, frame, stride, u](bool ok) {
+                            if (ok && frame) came[p] |= uint8_t(1u << i);
+                            const bool more = left.fetch_sub(1) > 1 || joins != 0;
+                            if (!ok) failed = true;
+                            else if (frame && landing && more && pinned(*u)) landing->early(p, i, *u);
+                            else if (frame && !u->held && !pinned(*u)) {
+                                const core::LinkClock::Use on(&copy);
+                                std::memcpy(to, frame, stride);
+                            }
+                            --bringing_, disk.leave();
+                        }));
+                    } else {
+                        auto raw = std::make_shared<std::vector<uint8_t>>(s.shape.part[i].whole);
+                        // Capture buffer pointer and size before moving raw into the callback (C++17 argument evaluation order).
+                        const size_t raw_size = raw->size();
+                        uint8_t* const raw_ptr = raw->data();
+                        ids.push_back(queue->submit(cls(), *s.file[i], s.file_at[i] + e * s.shape.part[i].whole, raw_ptr, raw_size, [this, p, i, to, frame, stride, u, raw = std::move(raw)](bool ok) {
+                            if (ok) {
+                                uint8_t* const dst = frame ? frame : to;
+                                s.shape.runs(i, 0, stride, [&](size_t from, size_t held, size_t n) { std::memcpy(dst + held, raw->data() + from, n); });
+                                if (frame) came[p] |= uint8_t(1u << i);
+                            }
+                            const bool more = left.fetch_sub(1) > 1 || joins != 0;
+                            if (!ok) failed = true;
+                            else if (frame && landing && more && pinned(*u)) landing->early(p, i, *u);
+                            else if (frame && !u->held && !pinned(*u)) {
+                                const core::LinkClock::Use on(&copy);
+                                std::memcpy(to, frame, stride);
+                            }
+                            --bringing_, disk.leave();
+                        }));
+                    }
                 } catch (...) {
                     --bringing_, disk.leave();
                     throw;
@@ -872,7 +900,7 @@ public:
         for (size_t i = 0; i < shape.stacks; ++i) {
             const ExpertSlots::Stack& s = c.stack[i];
             const size_t stride = shape.stride[i];
-            if (stride % ExpertShape::kAlign || !s.host || (s.file && !shape.one_run(i)) || s.dst->size() < c.slots * stride || stride > entry_[i])
+            if (stride % ExpertShape::kAlign || !s.host || s.dst->size() < c.slots * stride || stride > entry_[i])
                 throw std::runtime_error(prefix + "an expert cache stack off its alignment, outside its allocation or wider than the ring");
             stack(i, s, stride);
             chunks = std::max<size_t>(chunks, (stride + kChunk - 1) / kChunk);
@@ -884,13 +912,19 @@ public:
     template <class B, class Wave, class Pull, class Round>
     void finish(B& b, const Plan& p, const MoeStep& m, Slice h, Slice y, size_t nin, size_t rows, RowRuns runs, Dtype dtype, CSlice round_ids, Wave&& wave, Pull&& pull, Round&& round) const {
         const ExpertSlots& c = *m.slots;
-        const size_t k = m.k, ff = m.gate.rows, entries = size_mul(rows, k);
+        const bool gated = m.gate.weight.data.buffer != nullptr;
+        const size_t k = m.k, ff = gated ? m.gate.rows : m.up.rows, entries = size_mul(rows, k);
         const RowRuns entry_runs = scale_runs(runs, k, *m.scratch);
         // A round's products: entries outside it read no expert, so their parts keep the rounds before, which nothing else writes until the combine.
         const auto products = [&] {
             const Backend::Routing routing{round_ids, m.weights, k, c.slots, m.ids, m.router.rows, c.usable()};
-            b.matmul_experts({m.gate, m.up}, h, nin, rows, routing, runs, dtype);
-            b.silu_mul(m.act, m.gate.out, m.up.out, entries * ff, m.glu, entry_runs);
+            if (gated) {
+                b.matmul_experts({m.gate, m.up}, h, nin, rows, routing, runs, dtype);
+                b.silu_mul(m.act, m.gate.out, m.up.out, entries * ff, m.glu, entry_runs);
+            } else {
+                b.matmul_experts({m.up}, h, nin, rows, routing, runs, dtype);
+                b.clamped_relu_sq(m.act, m.up.out, entries * ff, m.relu_sq_cap);
+            }
             b.routed_parts(m.down, m.act, ff, nin, rows, routing, runs, dtype);
         };
         // Another pass may run this layer: the step's flags are kept beside it, its round's ids and parts are not the ones that pass writes, and each expert it picks may take a slot of the round's.

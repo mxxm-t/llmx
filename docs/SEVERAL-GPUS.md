@@ -237,7 +237,7 @@ Every flag is in [CLI](CLI.md) (Several devices).
 | `error: --tensor-width 2: rocm:1 is shared with another process ...` | Another program computes on a card of the group. | Stop it, list other cards, or use `--tensor-width 1` ([CLI](CLI.md#devices-another-process-uses)). |
 | `error: rocm:1 is shared with another process ..., whose tensor group needs the device alone` | The card belongs to another process's group. | Stop that process or choose another card ([CLI](CLI.md#devices-another-process-uses)). |
 | `error: split: 3 layer shares for 2 devices` | `--layer-shares` takes one number per device, or per group with `--tensor-width`. | Give as many shares as devices or groups. |
-| `error: --cpu-moe: not with a tensor split` | Experts on the CPU do not run beside a tensor group. | Use a layer split, `--device rocm:0,rocm:1 --cpu-moe` ([MoE offload](EXPERT-OFFLOAD.md)). |
+| `error: --cpu-moe: on a tensor split, requires --expert-cache` | Experts on a tensor group run through device expert slots, not on the CPU. | Leave default slots enabled, pass `--expert-cache SIZE`, or use a layer split (`--device rocm:0,rocm:1 --cpu-moe`, [MoE offload](EXPERT-OFFLOAD.md)). |
 | One request replies no faster on two cards than on one | A layer split runs one card at a time for a single request. | Use a tensor group, or hold the clocks high (Which is faster, above). |
 
 The messages are from the runs above.

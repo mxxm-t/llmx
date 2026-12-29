@@ -207,6 +207,10 @@ public:
         p.slots[latent] = p.slots[routed_sum] = size_t(L);
         p.slots[act] = std::max({k * size_t(F), size_t(F), size_t(FD)});
         p.slots[head_rows] = size_t(S * E);
+        // Slots live only within a mixer part, an ffn step or the head, so a held prompt keeps only x, shortcut and index_lens across parts.
+        p.mixer_slots = {raw, conv, alpha, beta, gate, out, proj_a, proj_b, proj_c, index_scores, index_picks};
+        p.step_slots = {h_rows, update, router_logits, expert_ids, expert_weights, latent, act, routed_sum};
+        p.head_slots = {head_rows};
         p.position_slots = {{index_scores, 1, size_t(c.top_k)}};
         if (first_moe >= 0) p.carried = {{shortcut, first_moe}};
         p.index_width = size_t(S);
@@ -223,7 +227,7 @@ public:
             w.topk_compression = 1;
             w.routed = k;
             w.expert_in = std::max(size_t(L), size_t(F));
-            w.expert_out = std::max(size_t(L), size_t(F));
+            w.expert_out = size_t(L);
             w.streams = size_t(S);
             w.mix_width = size_t(S * E);
             w.product_in = std::max({size_t(E), q, size_t(H * Dv), size_t(F), size_t(FD), size_t(L)});
@@ -266,7 +270,7 @@ public:
         p.draft_h = draft_hidden;
         p.draft_x = draft_x;
         // A held pass runs the block's rows a part at a time and keeps only the final hidden rows between two parts.
-        p.mixer_slots = {draft_pair, draft_side, draft_x};
+        p.mixer_slots.insert(p.mixer_slots.end(), {draft_pair, draft_side, draft_x});
         p.slots.insert(p.slots.end(), {p.residual, 2 * size_t(E), 2 * size_t(E), size_t(E)});
         p.drafter = std::move(d);
     }
@@ -486,12 +490,33 @@ private:
         route.ids = s.slot(expert_ids);
         route.weights = s.slot(expert_weights);
         s.b.moe_router(route, routed, E, rows, s.runs);
-        blocks::report_routes(s, k, s.slot(expert_ids), s.slot(router_logits), X);
-        const backend::Backend::Routing routing{s.slot(expert_ids), s.slot(expert_weights), k, X};
+        if (!s.again) blocks::report_routes(s, k, s.slot(expert_ids), s.slot(router_logits), X);
         s.b.matmul(w[ffn_latent_down].operand(), routed, s.slot(latent), E, L, rows, s.runs, s.dtype);
-        s.b.matmul_experts({blocks::projection(up, a)}, s.slot(latent), L, rows, routing, s.runs, s.dtype);
-        s.b.clamped_relu_sq(a, a, rows * k * up.nout, kClamp);
-        s.b.matmul_experts_add(down.operand(), a, sum, down.nin, L, rows, routing, s.runs, s.dtype, s.tables[0].get());
+        if (s.experts) {
+            backend::MoeStep m{};
+            m.router.rows = X;
+            m.k = k;
+            m.rule = rule;
+            m.ids = s.slot(expert_ids);
+            m.weights = s.slot(expert_weights);
+            m.up = blocks::projection(up, a);
+            m.down = down.operand();
+            m.act = a;
+            m.zero = s.tables[0].get();
+            m.scratch = s.scratch;
+            m.slots = s.experts;
+            m.held = s.held;
+            m.pass = s.pass;
+            m.again = s.again;
+            m.pause = s.pause;
+            m.relu_sq_cap = kClamp;
+            s.b.moe_step(m, s.slot(latent), sum, L, rows, s.runs, s.dtype);
+        } else {
+            const backend::Backend::Routing routing{s.slot(expert_ids), s.slot(expert_weights), k, X};
+            s.b.matmul_experts({blocks::projection(up, a)}, s.slot(latent), L, rows, routing, s.runs, s.dtype);
+            s.b.clamped_relu_sq(a, a, rows * k * up.nout, kClamp);
+            s.b.matmul_experts_add(down.operand(), a, sum, down.nin, L, rows, routing, s.runs, s.dtype, s.tables[0].get());
+        }
         if (!group) {
             s.b.rms_norm_rows(sum, sum, w[ffn_routed_norm].slice(), rows, L, L, c.rms_eps, s.runs);
             s.b.matmul(w[ffn_latent_up].operand(), sum, u, L, E, rows, s.runs, s.dtype);

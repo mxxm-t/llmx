@@ -803,12 +803,17 @@ public:
             place_.ffn_device.size() != n_layer)
             throw std::runtime_error("inference: placement does not cover every layer");
         // A tensor group is named by its first member, its other members the backends after it (Placement::width).
+        // With cached experts on a tensor split, the host backend sits after the device groups.
         width_ = place_.width;
-        if (!width_ || backends.size() % width_)
+        host_tail_ = width_ > 1 && backends.size() > width_ && (backends.size() % width_ == 1) &&
+                     backends[0] && !backends[0]->is_cpu() && backends.back() && backends.back()->is_cpu();
+        const size_t group_devices = backends.size() - (host_tail_ ? 1 : 0);
+        if (!width_ || !group_devices || group_devices % width_)
             throw std::runtime_error("inference: a tensor width of " + std::to_string(width_) + " needs whole groups of devices, and " + std::to_string(backends.size()) + " were given");
         auto device_index = [&](int d) {
             if (d < 0 || (size_t)d >= backends.size())
                 throw std::runtime_error("inference: placement names a device the model does not have");
+            if (host_tail_ && (size_t)d == group_devices) return (size_t)d;
             if ((size_t)d % width_) throw std::runtime_error("inference: placement names a device that is not the first of its tensor group");
             return (size_t)d;
         };
@@ -818,7 +823,7 @@ public:
             shard::check_plan(plan_, weights.tensors, width_);
             if (place_.stream_from) throw std::logic_error("inference: a tensor group streams no layer");
             // A group's members are one kind of device, whose weight types and ops its first member's checks below stand for, with a collective among them.
-            for (size_t g = 0; g < backends.size(); g += width_) {
+            for (size_t g = 0; g < group_devices; g += width_) {
                 std::vector<backend::Backend*> members;
                 for (size_t m = g; m < g + width_; ++m) {
                     if (backends[m]->is_cpu() != backends[g]->is_cpu()) throw std::runtime_error("inference: a tensor group's devices are of one kind");
@@ -960,7 +965,8 @@ public:
                 ++state_layers_;
             }
             a.used = true;
-            devices_[device_index(place_.ffn_device[(size_t)l])]->used = true;
+            if (!(host_tail_ && layer_cached((size_t)l)))
+                devices_[device_index(place_.ffn_device[(size_t)l])]->used = true;
         }
         // A stage is a run of consecutive layers whose mixers sit on one device, and a device may run several (stage rounds, docs/MULTI-DEVICE.md).
         // A device's storage is reserved and committed once a pass, by its first stage, and its later stages write through that pass's views.
@@ -1087,9 +1093,9 @@ public:
         // A tensor group's other members hold the layers and caches its first member does and run what it runs, each on its shards; the residual leaves the group from its first member.
         if (width_ > 1) {
             bool beside = place_.embed_device == (int)stages_.front().device && place_.output_device == (int)stages_.back().device;
-            for (size_t l = 0; l < n_layer; ++l) beside = beside && place_.ffn_device[l] == place_.mixer_device[l];
-            if (!beside) throw std::runtime_error("inference: a tensor split runs the embedding on the first stage's group, the head on the last's and each feed-forward block beside its mixer");
-            for (size_t d = 0; d < devices_.size(); ++d) {
+            for (size_t l = 0; l < n_layer; ++l) beside = beside && (place_.ffn_device[l] == place_.mixer_device[l] || layer_cached(l));
+            if (!beside) throw std::runtime_error("inference: a tensor split runs the embedding on the first stage's group, the head on the last's and each feed-forward block beside its mixer or cached there");
+            for (size_t d = 0; d < group_devices; ++d) {
                 Device& m = *devices_[d];
                 const Device& first = *devices_[d - d % width_];
                 m.member = d % width_;
@@ -1291,10 +1297,12 @@ public:
         constexpr auto relaxed = std::memory_order_relaxed;
         for (size_t kind = 0; kind < 2; ++kind) expert_work_.on_device[kind].store(0, relaxed), expert_work_.on_cpu[kind].store(0, relaxed);
         for (auto* c : {&expert_work_.streamed, &expert_work_.streamed_bytes, &expert_work_.cpu_ns}) c->store(0, relaxed);
-        for (ExpertCache& c : caches_) {
-            for (size_t kind = 0; c.counts && kind < c.counts->size(); ++kind) (*c.counts)[kind].clear();
-            c.pulls_read = {};
-        }
+        for (size_t m = 0; m < width_; ++m)
+            for (size_t l = 0; l < caches_.size(); ++l) {
+                ExpertCache& c = cache_of(m, l);
+                for (size_t kind = 0; c.counts && kind < c.counts->size(); ++kind) (*c.counts)[kind].clear();
+                c.pulls_read = {};
+            }
         for (auto* c : {&lookups_kept_, &lookups_restarted_, &lookups_late_}) c->store(0, relaxed);
         clock_.forget();
         if (reads_) reads_->link().clear();
@@ -2052,6 +2060,10 @@ public:
 private:
     std::vector<size_t> group_members(int first) const {
         std::vector<size_t> members;
+        if (host_tail_ && (size_t)first == devices_.size() - 1) {
+            members.push_back((size_t)first);
+            return members;
+        }
         for (size_t m = 0; m < width_; ++m) members.push_back((size_t)first + m);
         return members;
     }
@@ -2063,7 +2075,7 @@ private:
                             : (stages_.size() > 1 ? Topology::Mode::layer : Topology::Mode::single);
         t.devices.reserve(devices_.size());
         for (size_t d = 0; d < devices_.size(); ++d)
-            t.devices.push_back(Topology::Device{d, d % width_, devices_[d]->used});
+            t.devices.push_back(Topology::Device{d, (host_tail_ && d == devices_.size() - 1) ? 0 : d % width_, devices_[d]->used});
         t.embedding_members = group_members(place_.embed_device);
         t.head_members = group_members(place_.output_device);
         t.stages.reserve(stages_.size());
@@ -2250,6 +2262,7 @@ private:
     std::vector<std::vector<Weight>> home_;     // per layer, its roles by role id, each on the device of its part
     // A tensor group's other members' rows (Placement::width): per member past the first, the pass's and per layer the layer's, each weight that member's shard, and the packed copies of the shards the model adopted without a hook, which it keeps.
     size_t width_ = 1;
+    bool host_tail_ = false;
     std::vector<std::vector<Weight>> member_pass_, member_drafter_;
     std::vector<std::vector<std::vector<Weight>>> member_home_;
     std::vector<std::vector<uint8_t>> packed_;
@@ -2276,6 +2289,13 @@ private:
         bool filled = false;                                        // a whole layer's slots hold its experts (fill_homes)
     };
     std::vector<ExpertCache> caches_;
+    std::vector<std::vector<ExpertCache>> member_caches_;
+    ExpertCache& cache_of(size_t m, size_t l) { return m ? member_caches_[m - 1][l] : caches_[l]; }
+    const ExpertCache& cache_of(size_t m, size_t l) const { return m ? member_caches_[m - 1][l] : caches_[l]; }
+    const Weight* ffn_row(size_t m, size_t l) const {
+        const ExpertCache& c = cache_of(m, l);
+        return !c.row.empty() ? c.row.data() : home_row(m, l);
+    }
     bool end_net_ = false;                        // whether a layer has an end net
     std::atomic<uint64_t> net_without_{0};        // the prompts that ran without it, on the row requests share
     std::vector<uint32_t> net_turns_;             // RouteHeadEnd::turns
@@ -2293,20 +2313,20 @@ private:
     std::atomic<uint64_t> lost_returns_{0};  // the times a device refused slots a failed pass had lent (take_back)
     // Held pass `pass` opens cached layer `l` before its first step, or leaves it after its last, on `b`, the queue its steps run on (docs/src/backends-expert_tier.md, Open layers).
     // With `keep`, the pass's own close, the last pass there leaves the layer's most needed experts in the slots it keeps and the others in those it returns; a failed pass's return moves none, since its pulls may not have landed.
-    void lend_layer(backend::Backend& b, size_t l, uint64_t pass, bool open, bool keep = false);
+    void lend_layer(backend::Backend& b, size_t l, uint64_t pass, bool open, bool keep = false, size_t m = 0);
     // Held pass `pass` takes the last `n` slots of cached layer `l`'s pool for its rows, or gives them back, on the queue `b`; whether they moved.
     // A slot leaves its layer behind every wave recorded before, so rows written after this lie over no expert a step still reads.
-    bool lend_room(backend::Backend& b, size_t l, uint64_t pass, bool open, size_t n = 0);
+    bool lend_room(backend::Backend& b, size_t l, uint64_t pass, bool open, size_t n = 0, size_t m = 0);
     // Moves slots of cached layer `l`'s pool as the tier chooses them, by `lend` or as pass `pass` gives the layer's or, with `room`, the pool's room back; whether any moved.
     // One expert_lend behind their last consumers on that queue writes them, and every touched layer's view follows on the host.
     template <class Lend>
-    bool move_slots(backend::Backend& b, size_t l, uint64_t pass, bool open, bool room, const Lend& lend, bool keep = false);
+    bool move_slots(backend::Backend& b, size_t l, uint64_t pass, bool open, bool room, const Lend& lend, bool keep = false, size_t m = 0);
     // The experts layer `l`'s partial cache holds from the load, by slot; empty where it names none.
-    std::vector<uint32_t> homes_of(size_t l) const;
+    std::vector<uint32_t> homes_of(size_t l, size_t m = 0) const;
     // Layer `l`'s state words as fill_homes writes them, from its state to its pool's end: each home named in its slot, the clock, ages, counts and flags 0.
-    std::vector<uint32_t> home_words(size_t l) const;
+    std::vector<uint32_t> home_words(size_t l, size_t m = 0) const;
     // Writes of layer `l`'s state `words` (home_words), with nothing in flight, its own and its own slots' owners and ages, which leaves its pool's other layers as they are.
-    void write_state(size_t l, const std::vector<uint32_t>& words);
+    void write_state(size_t l, const std::vector<uint32_t>& words, size_t m = 0);
     Experts experts_;   // the placement's part of experts(), fixed at the load
     // Rows of extent 1 are generated tokens' (BatchEntry::extent) and every other a prompt's; a pass with any of a prompt's is a prompt's.
     static constexpr size_t kPromptRows = 0, kDecodeRows = 1;
@@ -2474,17 +2494,18 @@ private:
     // Device d lends its expert pool's last slots to held passes, as its placement counted by the same condition (lends_rows); a placement whose slots the model cannot lend is refused, since no memory was left for the rows.
     void settle_room(size_t d) {
         Room& r = devices_[d]->room;
-        r.lends = held_rows() && lends_rows(plan_, r, held_rows(), place_.beside_rows, (size_t)ubatch_, step_rows(), r.slots && caches_[r.layer].slots.tier, stages_alone(place_, [&](size_t l) { return layer_cached(l); }));
-        if (!r.lends) throw std::logic_error("inference: the placement keeps the rows of long prompts in expert slots of device " + std::to_string(d) + ", which the model cannot lend at a ubatch of " + std::to_string(ubatch_));
+        const size_t m = devices_[d]->member;
+        r.lends = held_rows() && lends_rows(plan_, r, held_rows(), place_.beside_rows, (size_t)ubatch_, step_rows(), r.slots && cache_of(m, r.layer).slots.tier, stages_alone(place_, [&](size_t l) { return layer_cached(l); }));
+        if (!r.lends) throw std::logic_error("inference: the placement keeps the rows of long prompts in expert slots of " + device_name(d) + ", which the model cannot lend at a ubatch of " + std::to_string(ubatch_));
     }
     // Where `rows` rows of a held pass lie in the last slots of device d's expert pool; no slots where the device lends none or they do not fit.
     RowLayout row_layout(size_t d, size_t rows) const {
         const Room& r = devices_[d]->room;
-        return r.lends ? lay_rows(plan_, rows, (size_t)ubatch_, r.stride, r.slots, r.lendable) : RowLayout{};
+        return r.lends ? lay_rows(plan_, rows, (size_t)ubatch_, r.stride, r.slots, r.lendable, step_rows()) : RowLayout{};
     }
 
     // The prompt rows a pass holds (Placement::held_rows) where some cached layer's slots hold fewer experts than it has, else 0.
-    size_t held_rows() const { return partial_cache_ && width_ == 1 ? place_.held_rows : 0; }
+    size_t held_rows() const { return partial_cache_ ? place_.held_rows : 0; }
     // The rows a held pass's feed-forward step takes: the placement's, or the ubatch where it names none.
     size_t step_rows() const { return std::max(place_.step_rows, (size_t)ubatch_); }
 

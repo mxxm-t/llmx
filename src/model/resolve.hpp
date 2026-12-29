@@ -54,10 +54,11 @@ inline void Model::resolve_tensors(const ModelWeights& weights, const AdoptWeigh
         if (t.row_source) return weight;
         backend::Backend& b = *devices_[device + member]->b;
         // A member of a tensor group takes its shard of a split role, a buffer of its own even where another role reads the whole tensor there, as a tied head beside the embedding does.
-        // A stack's run of rows reads its whole tensor through the projection's window.
+        // A stack's run of rows reads its whole tensor through the projection's window; a host backend on a tensor split keeps unsharded whole tensors for cached expert stacks.
         const bool stack_run = role.tensor_rows && role.kind == RoleKind::experts;
         if (stack_run) weight.first = size_t(role.first_row), weight.pitch = size_t(role.tensor_rows);
-        if ((role.tensor_rows && !stack_run) || (width_ > 1 && role.shard.axis != Axis::none)) {
+        const bool host_whole = host_tail_ && device + member == devices_.size() - 1;
+        if (!host_whole && ((role.tensor_rows && !stack_run) || (width_ > 1 && role.shard.axis != Axis::none))) {
             // A member's copy of tensor `k`'s bytes that `h` holds: adopted by the hook, in place, or packed.
             const auto hold = [&](size_t k, const shard::Held& h) {
                 const TensorView& v = weights.tensors[k];
@@ -151,7 +152,14 @@ inline void Model::resolve_tensors(const ModelWeights& weights, const AdoptWeigh
         for (size_t k = 0; plan_.drafter && m < draft_members() && k < plan_.drafter->roles.size(); ++k)
             member_drafter_[m - 1][plan_.drafter->roles[k].id] = resolve(plan_.drafter->roles[k], drafter_device(plan_.drafter->roles[k]), m);
         for (size_t l = 0; l < n_layer; ++l)
-            for (const Role& role : plan_.layers[l].roles) member_home_[m - 1][l][role.id] = resolve(role, device_of(role.part, l), m);
+            for (const Role& role : plan_.layers[l].roles) {
+                if (stream_device_[l] >= 0 && role.part == Part::ffn) {
+                    if (role.stream == Stream::copy) member_home_[m - 1][l][role.id] = resolve(role, (size_t)stream_device_[l], m);
+                    else member_home_[m - 1][l][role.id] = home_[l][role.id];
+                } else {
+                    member_home_[m - 1][l][role.id] = resolve(role, device_of(role.part, l), m);
+                }
+            }
     }
     // A resident layer's stacks that a role offers alone, on each member of its group; a streamed layer's slots take other experts, so it offers none.
     const auto offer_alone = [&](const Role& role, const Weight& weight, size_t d) {
@@ -201,79 +209,125 @@ inline void Model::resolve_tensors(const ModelWeights& weights, const AdoptWeigh
             if (weight.scale_count) weight.scales = take(*weights.tensors[*role.tensor].scale, device);
         }
     }
-    // The device expert caches (Placement::expert_slots): each streamed layer's window roles as slot stacks on its mixer's device, whose ring copies misses from the host stacks.
+    // The device expert caches (Placement::expert_slots): each streamed layer's window roles as slot stacks on its mixer's device or tensor group, whose ring copies misses from the host stacks.
     // The partial layers of a device with one expert count and stride each share a pool: one slot buffer a stack and one state buffer, the layers' states in layer order, then the pool's owner and age words (ExpertSlots).
     caches_ = std::vector<ExpertCache>(n_layer);
+    member_caches_.clear();
+    member_caches_.resize(width_ - 1);
+    for (auto& v : member_caches_) v = std::vector<ExpertCache>(n_layer);
     partial_cache_ = false;
-    std::vector<std::vector<size_t>> pools;   // the partial layers of each pool, in layer order (backend::pool_layers)
+    struct PoolSpec {
+        size_t dev = 0;
+        std::vector<size_t> layers;
+    };
+    std::vector<PoolSpec> pools;   // the partial layers of each pool, in layer order (backend::pool_layers)
     std::vector<std::vector<backend::PoolLayer>> partial(devices_.size());
     std::vector<std::array<size_t, 3>> stack_role(n_layer);   // by layer, the role of each slot stack
+    const auto expert_part = [&](const Role& role, const TensorView& t, size_t m, size_t& stride, backend::ExpertShape::Part& part, size_t& nin, size_t& nout) {
+        const size_t whole = t.bytes / role.experts;
+        if (width_ == 1 || role.shard.axis == Axis::none) {
+            stride = whole, part = {}, nin = size_t(role.in), nout = size_t(role.out);
+            return;
+        }
+        const shard::Held h = shard::held(role, t, width_, m);
+        if (h.bytes % role.experts) throw std::runtime_error("--expert-cache: sharded stack " + t.name + " does not divide evenly over experts");
+        stride = h.bytes / role.experts;
+        const size_t n = size_t(shard::share(role, width_, m));
+        if (h.axis == Axis::rows) {
+            if (h.parts.size() != role.experts || h.parts[0].own.begin != h.parts[0].cover.begin || h.parts[0].own.count != h.parts[0].cover.count)
+                throw std::runtime_error("--expert-cache: unsupported row shard layout for " + t.name);
+            const size_t from = size_t(h.parts[0].own.begin) * h.row;
+            for (size_t e = 0; e < role.experts; ++e)
+                if (h.parts[e].own.begin != h.parts[e].cover.begin || h.parts[e].own.count != h.parts[e].cover.count ||
+                    size_t(h.parts[e].own.begin) * h.row != e * whole + from || size_t(h.parts[e].own.count) * h.row != stride)
+                    throw std::runtime_error("--expert-cache: uneven row shard across experts for " + t.name);
+            part = {whole, from, stride, stride};
+            nin = size_t(role.in), nout = n;
+        } else {
+            if (h.columns.size() != 1) throw std::runtime_error("--expert-cache: unsupported column shard layout for " + t.name);
+            part = {whole, h.columns[0].from, h.columns[0].bytes, h.row};
+            nin = n, nout = size_t(role.out);
+        }
+    };
     for (size_t l = 0; l < n_layer && l < place_.expert_slots.size(); ++l) {
         if (stream_device_[l] < 0 || !place_.expert_slots[l]) continue;
-        ExpertCache& c = caches_[l];
         const size_t slots = place_.expert_slots[l];
-        c.row = stream_[l];
-        size_t k = 0, n_expert = 0;
-        for (const Role& role : plan_.layers[l].roles) {
-            if (role.stream != Stream::window) continue;
-            const Weight& host = home_[l][role.id];
-            if (k == 3 || role.kind != RoleKind::experts || host.scale_count)
-                throw std::runtime_error("--expert-cache: layer " + std::to_string(l) + " has a stack the cache does not hold");
-            n_expert = role.experts;
-            const size_t stride = host.data->size() / n_expert;
-            if (host.data->size() % n_expert || !host.data->host_ptr())
-                throw std::runtime_error("--expert-cache: layer " + std::to_string(l) + " has a stack the host does not hold whole experts of");
-            c.tensor[k] = *role.tensor;
-            stack_role[l][k] = role.id;
-            c.slots.stack[k] = {nullptr, (const uint8_t*)host.data->host_ptr(), stride, host.data->file(), host.data->file_offset(), {}};
-            ++k;
-        }
-        if (k != 3) throw std::runtime_error("--expert-cache: layer " + std::to_string(l) + " has not three expert stacks");
-        c.slots.n_expert = n_expert;
-        // A layer with a slot for every expert has each in the slot of its number (fill_homes), so its steps run as a layer on the device.
-        c.whole = slots >= n_expert;
-        c.slots.slots = c.slots.view = slots;
-        if (c.whole) {
-            backend::Backend& b = *devices_[(size_t)stream_device_[l]]->b;
-            for (size_t i = 0; i < 3; ++i) {
-                backend::BufferPtr dst = b.alloc(backend::size_mul(slots, c.slots.stack[i].stride));
-                c.slots.stack[i].dst = dst.get();
-                c.keep.push_back(dst);
+        for (size_t m = 0; m < width_; ++m) {
+            ExpertCache& c = cache_of(m, l);
+            const size_t dev = (size_t)stream_device_[l] + m;
+            c.row = m ? member_home_[m - 1][l] : stream_[l];
+            size_t k = 0, n_expert = 0;
+            for (const Role& role : plan_.layers[l].roles) {
+                if (role.stream != Stream::window) continue;
+                const Weight& host = home_[l][role.id];
+                if (k == 3 || role.kind != RoleKind::experts || host.scale_count)
+                    throw std::runtime_error("--expert-cache: layer " + std::to_string(l) + " has a stack the cache does not hold");
+                n_expert = role.experts;
+                if (host.data->size() % n_expert || !host.data->host_ptr())
+                    throw std::runtime_error("--expert-cache: layer " + std::to_string(l) + " has a stack the host does not hold whole experts of");
+                size_t stride = 0, nin = 0, nout = 0;
+                backend::ExpertShape::Part part{};
+                expert_part(role, weights.tensors[*role.tensor], m, stride, part, nin, nout);
+                c.row[role.id].nin = nin;
+                c.row[role.id].nout = nout;
+                c.tensor[k] = *role.tensor;
+                stack_role[l][k] = role.id;
+                c.slots.stack[k] = {nullptr, (const uint8_t*)host.data->host_ptr(), stride, host.data->file(), host.data->file_offset(), part};
+                ++k;
             }
-            continue;
+            if (k != 2 && k != 3) throw std::runtime_error("--expert-cache: layer " + std::to_string(l) + " has not two or three expert stacks");
+            c.slots.n_expert = n_expert;
+            // A layer with a slot for every expert has each in the slot of its number (fill_homes), so its steps run as a layer on the device.
+            c.whole = slots >= n_expert;
+            c.slots.slots = c.slots.view = slots;
+            if (c.whole) {
+                backend::Backend& b = *devices_[dev]->b;
+                for (size_t i = 0; i < k; ++i) {
+                    backend::BufferPtr dst = b.alloc(backend::size_mul(slots, c.slots.stack[i].stride));
+                    c.slots.stack[i].dst = dst.get();
+                    c.keep.push_back(dst);
+                }
+                continue;
+            }
+            partial_cache_ = true;
+            std::vector<size_t> strides;
+            strides.reserve(k);
+            for (size_t i = 0; i < k; ++i) strides.push_back(c.slots.stack[i].stride);
+            partial[dev].push_back({l, slots, n_expert, std::move(strides)});
+            c.counts = std::make_shared<std::array<backend::ExpertSlots::RingCounts, 2>>();
+            c.slots.counts = c.counts->data();
+            const size_t homes = l < place_.homes.size() ? std::min(place_.homes[l].size(), slots) : 0;
+            c.slots.cover = l < place_.home_cover.size() && homes ? place_.home_cover[l] : double(slots) / double(n_expert);
         }
-        partial_cache_ = true;
-        partial[(size_t)stream_device_[l]].push_back({l, slots, n_expert, {c.slots.stack[0].stride, c.slots.stack[1].stride, c.slots.stack[2].stride}});
-        c.counts = std::make_shared<std::array<backend::ExpertSlots::RingCounts, 2>>();
-        c.slots.counts = c.counts->data();
-        const size_t homes = l < place_.homes.size() ? std::min(place_.homes[l].size(), slots) : 0;
-        c.slots.cover = l < place_.home_cover.size() && homes ? place_.home_cover[l] : double(slots) / double(n_expert);
     }
     for (size_t d = 0; d < devices_.size(); ++d) {
         const std::vector<std::vector<size_t>> own = backend::pool_layers(partial[d], devices_[d]->b->slot_stack_limit());
         static_cast<RoomPool&>(devices_[d]->room) = room_pool(partial[d], own, plan_.widths.routed);
         for (const std::vector<size_t>& pool : own) {
-            pools.emplace_back();
-            for (const size_t j : pool) pools.back().push_back(partial[d][j].layer);
+            pools.push_back({d, {}});
+            for (const size_t j : pool) pools.back().layers.push_back(partial[d][j].layer);
         }
     }
-    for (const std::vector<size_t>& pool : pools) {
-        backend::Backend& b = *devices_[(size_t)stream_device_[pool[0]]]->b;
+    for (size_t p_idx = 0; p_idx < pools.size(); ++p_idx) {
+        const size_t dev = pools[p_idx].dev, m = devices_[dev]->member;
+        const std::vector<size_t>& pool = pools[p_idx].layers;
+        backend::Backend& b = *devices_[dev]->b;
         size_t slots = 0;
         std::vector<size_t> counts;
-        for (const size_t l : pool) counts.push_back(caches_[l].slots.view), slots += counts.back();
+        for (const size_t l : pool) counts.push_back(cache_of(m, l).slots.view), slots += counts.back();
         std::vector<std::vector<uint32_t>> dealt = backend::deal_slots(counts, plan_.widths.routed);
-        for (size_t j = 0; j < pool.size(); ++j) caches_[pool[j]].slots.dealt = std::move(dealt[j]), caches_[pool[j]].pool = size_t(&pool - pools.data());
-        const size_t n_expert = caches_[pool[0]].slots.n_expert, layer = backend::ExpertSlots::layer_words(n_expert);
+        for (size_t j = 0; j < pool.size(); ++j) cache_of(m, pool[j]).slots.dealt = std::move(dealt[j]), cache_of(m, pool[j]).pool = p_idx;
+        const size_t n_expert = cache_of(m, pool[0]).slots.n_expert, layer = backend::ExpertSlots::layer_words(n_expert);
+        const size_t n_stacks = cache_of(m, pool[0]).slots.shape().stacks;
         backend::BufferPtr dst[3];
-        for (size_t i = 0; i < 3; ++i) dst[i] = b.alloc(backend::size_mul(slots, caches_[pool[0]].slots.stack[i].stride));
+        for (size_t i = 0; i < n_stacks; ++i) dst[i] = b.alloc(backend::size_mul(slots, cache_of(m, pool[0]).slots.stack[i].stride));
         // Every slot starts empty, each layer's own listed; fill_homes gives the layers their homes once the host holds their bytes.
         backend::ExpertSlots first;
         first.slots = slots, first.n_expert = n_expert, first.pool_at = pool.size() * layer;
         std::vector<uint32_t> words(first.words(), 0);
         backend::BufferPtr state = b.alloc(words.size() * sizeof(uint32_t));
         for (size_t j = 0; j < pool.size(); ++j) {
-            ExpertCache& c = caches_[pool[j]];
+            ExpertCache& c = cache_of(m, pool[j]);
             c.slots.slots = slots;
             c.slots.tag = uint32_t(j);
             c.slots.pool_at = (pool.size() - j) * layer;
@@ -281,7 +335,7 @@ inline void Model::resolve_tensors(const ModelWeights& weights, const AdoptWeigh
             c.slots.state_owner = state;
             const std::vector<uint32_t> fresh = c.slots.fresh();
             std::copy(fresh.begin(), fresh.begin() + (std::ptrdiff_t)layer, words.begin() + (std::ptrdiff_t)(j * layer));
-            for (size_t i = 0; i < 3; ++i) {
+            for (size_t i = 0; i < n_stacks; ++i) {
                 c.slots.stack[i].dst = dst[i].get();
                 c.keep.push_back(dst[i]);
             }
@@ -289,8 +343,11 @@ inline void Model::resolve_tensors(const ModelWeights& weights, const AdoptWeigh
         }
         b.write(*state, 0, words.data(), words.size() * sizeof(uint32_t));
     }
-    for (size_t l = 0; l < n_layer; ++l)
-        for (size_t i = 0; i < 3 && !caches_[l].row.empty(); ++i) caches_[l].row[stack_role[l][i]].data = caches_[l].keep[i];
+    for (size_t m = 0; m < width_; ++m)
+        for (size_t l = 0; l < n_layer; ++l) {
+            ExpertCache& c = cache_of(m, l);
+            for (size_t i = 0; !c.row.empty() && i < c.slots.shape().stacks; ++i) c.row[stack_role[l][i]].data = c.keep[i];
+        }
     if (place_.expert_tier) make_tier();
     for (const auto& [device, n] : repacked)
         if (n.second) core::note("%s: %zu of %zu marked matrices repacked in place", device_name(device).c_str(), n.second, n.first);

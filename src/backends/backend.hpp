@@ -676,6 +676,7 @@ struct MoeStep {
     // It leaves the cache as it was and writes its picks to this host-coherent record (ExpertRecord), which the tier takes as names for the pass itself.
     Buffer* again = nullptr;
     const WavePause* pause = nullptr;    // where given, asked between two waves and two rounds of the step
+    float relu_sq_cap = 0;               // activation cap for ungated MoE layers using clamped ReLU squared
 };
 
 // The gate gated_rms_norm applies to each head: silu(z) or sigmoid(z) times the normed head, or silu_first, the head times silu(z) and then normed with its own dim of a heads x dim weight (docs/NEMOCHONK.md, GDP).

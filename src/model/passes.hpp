@@ -248,7 +248,8 @@ inline void Model::record_stage(ExecContext& ctx, Pass& p, size_t s, size_t laye
     try {
         if (between && between->stop && between->stop()) throw PassStopped();
         if (!p.open)
-            for (size_t d : st.touches) take_back(d);
+            for (size_t d : st.touches)
+                for (size_t m = d; m < d + width_; ++m) take_back(m);
         if (!p.open && !p.scratch) open_room(ctx, p, st.device);
         if (p.stays) take_chunks(ctx, p, s);
         // Where a drafter's stages sit apart or a device runs several, what records on this stage's devices records one at a time (Recording); a pipelined split's stage touches its own device alone.
@@ -579,9 +580,9 @@ inline void Model::begin(ExecContext& ctx, Pass& p, const BatchEntry* entries, s
         throw std::logic_error("inference: a state kept inside a pass that takes none there");
     // Images' device rows whose last reading submission has retired are freed.
     retiring_.erase(std::remove_if(retiring_.begin(), retiring_.end(), [&](const Retiring& r) { return devices_[r.device]->b->done(r.ticket); }), retiring_.end());
-    // A pass of more rows than the ubatch on one device a stage holds its rows: each layer's mixer runs over them in parts of the ubatch and its feed-forward step once over all, so its slots pull each expert once.
+    // A pass of more rows than the ubatch holds its rows: each layer's mixer runs over them in parts of the ubatch and its feed-forward step in steps while borrowing pool slots, so each expert is copied once.
     // Not in a context reserved without held rows, nor with images, marks or a drafter that reads more than a part's rows (drafts_by_parts).
-    bool held = (!ctx.slots || held_rows()) && width_ == 1 && rows > (size_t)ubatch_ && !image_rows && drafts_by_parts(plan_);
+    bool held = (width_ == 1 ? (!ctx.slots || held_rows()) : held_rows() > 0) && rows > (size_t)ubatch_ && !image_rows && drafts_by_parts(plan_);
     for (size_t e = 0; held && e < n_entries; ++e) held = !entries[e].seq->mark_.held();
     if (ctx.slots && holds(rows) && !held) throw std::logic_error("inference: a pass past the ubatch that cannot hold its rows, in a context reserved for held passes");
     if (!ctx.slots) ensure(ctx, rows, want, handoffs(1), 0, held ? (size_t)ubatch_ : 0, held ? step_rows() : 0);
@@ -591,7 +592,7 @@ inline void Model::begin(ExecContext& ctx, Pass& p, const BatchEntry* entries, s
     p.want = want;
     p.rows_met = false;
     p.part_rows = held ? (size_t)ubatch_ : 0;
-    p.step_rows = held && step_rows() < rows ? step_rows() : 0;
+    p.step_rows = held ? std::min(step_rows(), rows) : 0;
     // A pass whose wanting entries all read only their argmax keeps its logits rows on the output device, where that device can hold them.
     // Fed entries read the ids buffer earlier passes wrote, which an argmax pass may not grow under them.
     p.fed.clear();
@@ -1614,7 +1615,61 @@ inline void Model::group_record(ExecContext& ctx, Pass& p, size_t s, size_t laye
         p.layer = st.first;
         p.queued.clear();
         p.spans.clear();
-        if (s == 0) group_embed(ctx, p, g, sum, x);
+        p.parts.clear();
+        p.steps.clear();
+        std::vector<size_t> bases;
+        if (p.part_rows || p.stops) {
+            for (size_t b = 0; b < p.rows; b += p.part_rows ? p.part_rows : p.rows) bases.push_back(b);
+            for (size_t e = 0; p.stops && e < p.entries.size(); ++e)
+                for (const Checkpoint* c : {&p.bound[e], &p.kept[e]})
+                    if (const size_t row = c->held() ? p.runs[e].end - p.entries[e].n + c->pos() - p.start[e] : p.rows; row < p.rows) bases.push_back(row);
+            std::sort(bases.begin(), bases.end());
+            bases.erase(std::unique(bases.begin(), bases.end()), bases.end());
+            cut_parts(ctx, p, g, bases, p.parts);
+        }
+        if (p.part_rows) {
+            const std::vector<ExecContext::Scratch::Piece>& pieces = scratch(ctx, p, g).pieces;
+            bases.clear();
+            for (size_t b = 0; pieces.empty() && p.step_rows && b < p.rows; b += p.step_rows) bases.push_back(b);
+            for (const ExecContext::Scratch::Piece& q : pieces) bases.push_back(q.base);
+            if (p.step_rows) cut_parts(ctx, p, g, bases, p.steps);
+        }
+        if (s == 0) {
+            if (scratch(ctx, p, g).pieces.empty()) {
+                group_embed(ctx, p, g, sum, x);
+            } else if (!embedding_split(plan_)) {
+                for (PassPart& q : p.steps) {
+                    const std::vector<FedRun> fed_base = fed_runs(p, q.base, q.rows);
+                    for (size_t m = 0; m < W; ++m) {
+                        std::vector<FedRun> fed = fed_base;
+                        for (FedRun& f : fed) f.ids.buffer = ctx.member_ids[m].get();
+                        Step step = narrow(p, part(ctx, p, g + m, pass_row(m), 0, 0, p.rows, all), q, m, 0);
+                        step.fed = fed.data();
+                        step.n_fed = fed.size();
+                        arch_->embed(step, p.ids.data() + q.base);
+                    }
+                }
+            } else {
+                const Role& role = embedding_role(plan_);
+                for (PassPart& q : p.steps) {
+                    std::vector<uint32_t> ids(q.rows);
+                    for (size_t m = 0; m < W; ++m) {
+                        const std::vector<shard::Span> own = shard::spans(role, W, m);
+                        const uint64_t first = own[0].begin, cnt = own[0].count;
+                        for (size_t r = 0; r < q.rows; ++r) ids[r] = p.ids[q.base + r] >= first && p.ids[q.base + r] - first < cnt ? uint32_t(p.ids[q.base + r] - first) : uint32_t(cnt);
+                        Step step = narrow(p, part(ctx, p, g + m, pass_row(m), 0, 0, p.rows, all), q, m, 0);
+                        step.x = sum.partial(m);
+                        arch_->embed(step, ids.data());
+                    }
+                    summed([&] { sum.sum_in_place(q.rows, plan_.residual); });
+                    const size_t bytes = backend::size_mul(backend::size_mul(q.rows, plan_.residual), sizeof(float));
+                    for (size_t m = 0; m < W; ++m) {
+                        const backend::Slice partial = sum.partial(m);
+                        devices_[g + m]->b->copy(*q.at[m][0].buffer, q.at[m][0].offset * sizeof(float), *partial.buffer, partial.offset * sizeof(float), bytes);
+                    }
+                }
+            }
+        }
         for (size_t m = 0; m < W; ++m) {
             if (s == 0) {
                 if (p.image_rows) write_media(ctx, p, g + m);
@@ -1625,10 +1680,21 @@ inline void Model::group_record(ExecContext& ctx, Pass& p, size_t s, size_t laye
             }
         }
         for (int l = st.first; l < st.end; ++l) start_lookup(ctx, p, g, l);
-        for (size_t m = 0; m < W && st.first < st.end; ++m) {
-            Step step = mixer_part(ctx, p, g + m, st.first);
-            step.width = W;
-            arch_->pass_values(step);
+        if (st.first < st.end) {
+            if (scratch(ctx, p, g).pieces.empty()) {
+                for (size_t m = 0; m < W; ++m) {
+                    Step step = mixer_part(ctx, p, g + m, st.first);
+                    step.width = W;
+                    arch_->pass_values(step);
+                }
+            } else {
+                for (PassPart& q : p.steps)
+                    for (size_t m = 0; m < W; ++m) {
+                        Step step = narrow(p, mixer_part(ctx, p, g + m, st.first), q, m, st.first);
+                        step.width = W;
+                        arch_->pass_values(step);
+                    }
+            }
         }
         p.open = true;
     }
@@ -1657,11 +1723,12 @@ inline void Model::group_record(ExecContext& ctx, Pass& p, size_t s, size_t laye
                 en.dtype = dtype_of(g);
                 bool one = true;
                 for (size_t m = 0; m < W; ++m) {
-                    en.w.push_back(home_row(m, (size_t)nl)[e->norm].slice());
+                    const Weight* row = part ? ffn_row(m, (size_t)nl) : home_row(m, (size_t)nl);
+                    en.w.push_back(row[e->norm].slice());
                     en.dst.push_back(slot(ctx, p, g + m, plan_.entry_slot));
                     one = one && dtype_of(g + m) == en.dtype;
                 }
-                for (uint16_t r : e->readers) en.readers.push_back(home_row(0, (size_t)nl)[r].operand());
+                for (uint16_t r : e->readers) en.readers.push_back((part ? ffn_row(0, (size_t)nl) : home_row(0, (size_t)nl))[r].operand());
                 if (one && sum.sum_norm(x, p.rows, plan_.residual, en)) {
                     striped = fused = true;
                     return;
@@ -1675,14 +1742,74 @@ inline void Model::group_record(ExecContext& ctx, Pass& p, size_t s, size_t laye
                 striped = false;
                 return;
             }
-            const std::optional<backend::MixShape> next = nl < end ? entry_mix(g, home_row(0, (size_t)nl), plan_.layers[(size_t)nl].kind, part ? Part::ffn : Part::mixer) : std::nullopt;
-            group_sum(ctx, p, g, x, p.rows, all, plan_.layers[(size_t)l], [&](size_t m) { return home_row(m, (size_t)l); }, l, joins, next ? &*next : nullptr);
+            const std::optional<backend::MixShape> next = nl < end ? entry_mix(g, part ? ffn_row(0, (size_t)nl) : home_row(0, (size_t)nl), plan_.layers[(size_t)nl].kind, part ? Part::ffn : Part::mixer) : std::nullopt;
+            group_sum(ctx, p, g, x, p.rows, all, plan_.layers[(size_t)l], [&](size_t m) { return joins == Part::ffn ? ffn_row(m, (size_t)l) : home_row(m, (size_t)l); }, l, joins, next ? &*next : nullptr);
         });
         return fused;
+    };
+    const size_t kind = pass_kind(p);
+    const auto part_sum = [&](int l, PassPart& q, Part joins) {
+        std::vector<backend::Slice> qx(W);
+        for (size_t m = 0; m < W; ++m) qx[m] = q.at[m][0];
+        const backend::RowRuns qruns{q.runs.data(), q.runs.size()};
+        summed([&] {
+            group_sum(ctx, p, g, qx, q.rows, qruns, plan_.layers[(size_t)l], [&](size_t m) { return joins == Part::ffn ? ffn_row(m, (size_t)l) : home_row(m, (size_t)l); }, l, joins, nullptr);
+        });
     };
     for (int l = p.layer; l < end; l++) {
         finish_lookup(ctx, p, g, W, l);
         group_lookup(ctx, p, g, sum, l);
+        if (p.part_rows) {
+            const size_t nparts = std::max<size_t>(p.parts.size(), 1);
+            const size_t steps = p.step_rows ? p.steps.size() : 1;
+            const bool cached0 = stream_device_[(size_t)l] == (int)g && !cache_of(0, (size_t)l).row.empty();
+            const bool partial0 = cached0 && !cache_of(0, (size_t)l).whole;
+            const bool lent_layer = partial0 && (steps > 1 || p.rows > (size_t)ubatch_);
+            if (lent_layer)
+                for (size_t m = 0; m < W; ++m) lend_layer(*devices_[g + m]->b, (size_t)l, p.tier_pass, true, false, m);
+            for (size_t h = 0; h < nparts; ++h) {
+                PassPart& q = p.parts[h];
+                for (size_t m = 0; m < W; ++m) {
+                    Step step = narrow(p, mixer_part(ctx, p, g + m, l), q, m, l);
+                    if (plan_.layers[(size_t)l].cache == Cache::state) bind_saved(step, ctx, p, g + m, l);
+                    step.width = W;
+                    step.partial = sum.partial(m);
+                    if (m == 0) stream_rows(step);
+                    arch_->mixer(step);
+                }
+                if (part_split(plan_.layers[(size_t)l], Part::mixer)) part_sum(l, q, Part::mixer);
+            }
+            if (plan_.layers[(size_t)l].cache == Cache::state)
+                for (size_t m = 0; m < W; ++m) save(ctx, p, g + m, l);
+            for (size_t h = 0; h < steps; ++h) {
+                for (size_t m = 0; m < W; ++m) {
+                    ExpertCache& c = cache_of(m, (size_t)l);
+                    const bool cached = stream_device_[(size_t)l] == (int)g && !c.row.empty();
+                    if (cached && c.whole && !c.filled) throw std::logic_error("inference: a whole expert cache ran before its experts were filled");
+                    Step whole = part(ctx, p, g + m, cached ? c.row.data() : home_row(m, (size_t)l), plan_.layers[(size_t)l].kind, 0, p.rows, all, l);
+                    if (plan_.layers[(size_t)l].ffn_reads_state) state_views(whole, p, g + m, l);
+                    Step step = p.step_rows ? narrow(p, std::move(whole), p.steps[h], m, l) : std::move(whole);
+                    step.width = W;
+                    step.partial = sum.partial(m);
+                    step.zero = ctx.zeros[g + m].get();
+                    step.pass = p.tier_pass;
+                    if (cached && !c.whole) {
+                        c.slots.counts = c.counts->data() + kind;
+                        step.experts = &c.slots;
+                        step.held = h + 1 < steps ? backend::HeldStep::open : backend::HeldStep::last;
+                    }
+                    arch_->ffn(step);
+                }
+                if (part_split(plan_.layers[(size_t)l], Part::ffn)) {
+                    if (p.step_rows) part_sum(l, p.steps[h], Part::ffn);
+                    else layer_sum(l, l + 1, 0, Part::ffn);
+                }
+            }
+            if (lent_layer)
+                for (size_t m = 0; m < W; ++m) lend_layer(*devices_[g + m]->b, (size_t)l, p.tier_pass, false, true, m);
+            normed = false;
+            continue;
+        }
         for (size_t m = 0; m < W; ++m) {
             Step step = mixer_part(ctx, p, g + m, l);
             if (plan_.layers[(size_t)l].cache == Cache::state) bind_saved(step, ctx, p, g + m, l);
@@ -1696,11 +1823,19 @@ inline void Model::group_record(ExecContext& ctx, Pass& p, size_t s, size_t laye
         // A part that splits no role ran whole on every member, so there is nothing to sum.
         normed = part_split(plan_.layers[(size_t)l], Part::mixer) && layer_sum(l, l, 1, Part::mixer);
         for (size_t m = 0; m < W; ++m) {
-            Step step = part(ctx, p, g + m, home_row(m, (size_t)l), plan_.layers[(size_t)l].kind, 0, p.rows, all, l);
+            ExpertCache& c = cache_of(m, (size_t)l);
+            const bool cached = stream_device_[(size_t)l] == (int)g && !c.row.empty();
+            if (cached && c.whole && !c.filled) throw std::logic_error("inference: a whole expert cache ran before its experts were filled");
+            Step step = part(ctx, p, g + m, cached ? c.row.data() : home_row(m, (size_t)l), plan_.layers[(size_t)l].kind, 0, p.rows, all, l);
             step.width = W;
             step.partial = sum.partial(m);
             step.zero = ctx.zeros[g + m].get();
             step.normed = normed;
+            step.pass = p.tier_pass;
+            if (cached && !c.whole) {
+                c.slots.counts = c.counts->data() + kind;
+                step.experts = &c.slots;
+            }
             if (plan_.layers[(size_t)l].ffn_reads_state) state_views(step, p, g + m, l);
             arch_->ffn(step);
         }
@@ -1721,7 +1856,27 @@ inline void Model::group_record(ExecContext& ctx, Pass& p, size_t s, size_t laye
             const size_t n = head_rows(m), base = p.logits_base * n;
             HeadStep head{part(ctx, p, g + m, pass_row(m), 0, 0, p.rows, all), p.pick.data(), p.want,
                           backend::RowRuns{p.head_runs.data(), p.head_runs.size()}, {ctx.member_logits[g + m].get(), base}};
-            arch_->head(head);
+            const std::vector<ExecContext::Scratch::Piece>& pieces = scratch(ctx, p, g + m).pieces;
+            const size_t most = pieces.empty() || !plan_.head_slots.empty() ? p.want : pieces[0].rows;
+            if (pieces.empty()) arch_->head(head);
+            for (size_t h_at = 0; !pieces.empty() && h_at < p.want; h_at += most) {
+                const size_t hn = std::min(most, p.want - h_at);
+                std::vector<uint32_t> pick(p.pick.begin() + (std::ptrdiff_t)h_at, p.pick.begin() + (std::ptrdiff_t)(h_at + hn));
+                std::vector<HeadStep::Picks> picks;
+                size_t w = 0;
+                for (const ExecContext::Scratch::Piece& q : pieces) {
+                    const size_t from = w;
+                    for (; w < hn && pick[w] < q.base + q.rows; ++w) pick[w] -= uint32_t(q.base);
+                    if (from < w) picks.push_back({q.at.data(), from, w - from});
+                }
+                std::vector<backend::RowRun> runs;
+                for (const backend::RowRun& r : p.head_runs)
+                    if (r.end > h_at && (runs.empty() || runs.back().end < hn)) runs.push_back({std::min(r.end - h_at, hn), r.extent, r.reply});
+                head.pick = pick.data(), head.want = hn, head.head_runs = {runs.data(), runs.size()};
+                head.picks = picks.data(), head.n_picks = picks.size();
+                head.logits.offset = base + h_at * n;
+                arch_->head(head);
+            }
             // One candidate over each run of rows that pass over the same id, as the single device's head takes its argmax.
             for (size_t i = 0, j = 0; p.argmax && i < p.want; i = j) {
                 for (j = i + 1; j < p.want && p.skips[j] == p.skips[i];) ++j;
@@ -1739,6 +1894,8 @@ inline void Model::group_record(ExecContext& ctx, Pass& p, size_t s, size_t laye
             for (size_t m = 0; m < W; ++m) devices_[g + m]->b->argmax_pick({ctx.member_ids[m].get(), p.logits_base}, sum.partial(m), p.want, W, V);
         }
     }
+    const bool context = s + 1 == stages_.size() && plan_.drafter && std::any_of(p.entries.begin(), p.entries.end(), [](const BatchEntry& e) { return e.context; });
+    if (!p.scratch && !p.stays && !context) close_room(ctx, p, g);
     stage_submit(ctx, p, s, g);
     if (s + 1 == stages_.size() && plan_.drafter) draft_context(ctx, p, s);
 }
@@ -1748,7 +1905,7 @@ inline void Model::group_record(ExecContext& ctx, Pass& p, size_t s, size_t laye
 inline size_t Model::cut_row(ExecContext& ctx, const Pass& p) const {
     constexpr size_t kGrid = 64;
     static_assert(kCutRows >= 2 * kGrid, "each part of a cut pass holds a whole chunk of the grid");
-    if (width_ < 2 || p.rows < kCutRows || p.image_rows || p.long_runs || !p.group_pos.empty()) return 0;
+    if (width_ < 2 || partial_cache_ || p.part_rows || p.rows < kCutRows || p.image_rows || p.long_runs || !p.group_pos.empty()) return 0;
     for (const BatchEntry& e : p.entries)
         if (e.seq->mark_.held()) return 0;
     const size_t middle = p.rows / 2;
@@ -1910,7 +2067,7 @@ inline void Model::cut_record(ExecContext& ctx, Pass& p, size_t s, size_t cut, i
         sum.finish(h, q.base, q.rows, sent_w[h]);
         if (plan_.layers[(size_t)l].partial(closes[h])) {
             for (size_t m = 0; m < W; ++m) {
-                Step whole = part(ctx, p, g + m, home_row(m, (size_t)l), plan_.layers[(size_t)l].kind, 0, p.rows, all, l);
+                Step whole = part(ctx, p, g + m, closes[h] == Part::ffn ? ffn_row(m, (size_t)l) : home_row(m, (size_t)l), plan_.layers[(size_t)l].kind, 0, p.rows, all, l);
                 if (keeps_slot(plan_.layers[(size_t)l])) state_views(whole, p, g + m, l);
                 Step step = narrow(p, whole, q, m, l);
                 step.width = W;
@@ -1937,7 +2094,9 @@ inline void Model::cut_record(ExecContext& ctx, Pass& p, size_t s, size_t cut, i
                     finish(h);
                     PassPart& q = parts[h];
                     for (size_t m = 0; m < W; ++m) {
-                        Step whole = phase ? part(ctx, p, g + m, home_row(m, (size_t)l), layer.kind, 0, p.rows, all, l) : mixer_part(ctx, p, g + m, l);
+                        ExpertCache& c = cache_of(m, (size_t)l);
+                        const bool cached = phase && stream_device_[(size_t)l] == (int)g && !c.row.empty();
+                        Step whole = phase ? part(ctx, p, g + m, cached ? c.row.data() : home_row(m, (size_t)l), layer.kind, 0, p.rows, all, l) : mixer_part(ctx, p, g + m, l);
                         if (phase && layer.ffn_reads_state) state_views(whole, p, g + m, l);
                         Step step = narrow(p, whole, q, m, l);
                         step.width = W;
@@ -1948,6 +2107,8 @@ inline void Model::cut_record(ExecContext& ctx, Pass& p, size_t s, size_t cut, i
                             continue;
                         }
                         step.zero = ctx.zeros[g + m].get();
+                        step.pass = p.tier_pass;
+                        if (cached && !c.whole) step.experts = &c.slots;
                         arch_->ffn(step);
                     }
                     const Part closing = phase ? Part::ffn : Part::mixer;
@@ -2222,11 +2383,14 @@ inline void Model::take_back(size_t d) noexcept {
     tried([&] {
         const Recording held(*this, d, 1);
         backend::Backend& b = *devices_[d]->b;
+        const size_t m = devices_[d]->member;
         constexpr uint64_t ended = backend::ExpertTier::kEnded;
         for (const uint32_t t : tier_->opened(ended))
-            for (size_t l = 0; l < caches_.size(); ++l)
-                if (caches_[l].slots.tier == tier_.get() && caches_[l].slots.tier_layer == t && !caches_[l].whole && (size_t)stream_device_[l] == d) tried([&] { lend_layer(b, l, ended, false); });
-        if (const auto& room = devices_[d]->room; room.lends && tier_->room_of(caches_[room.layer].slots.tier_layer) == std::optional<uint64_t>(ended)) tried([&] { lend_room(b, room.layer, ended, false); });
+            for (size_t l = 0; l < caches_.size(); ++l) {
+                const ExpertCache& c = cache_of(m, l);
+                if (c.slots.tier == tier_.get() && c.slots.tier_layer == t && !c.whole && (size_t)stream_device_[l] + m == d) tried([&] { lend_layer(b, l, ended, false, false, m); });
+            }
+        if (const auto& room = devices_[d]->room; room.lends && tier_->room_of(cache_of(m, room.layer).slots.tier_layer) == std::optional<uint64_t>(ended)) tried([&] { lend_room(b, room.layer, ended, false, 0, m); });
     });
 }
 
@@ -2344,8 +2508,9 @@ inline void Model::ensure(ExecContext& ctx, size_t rows, size_t want, size_t buf
         // A held pass's rows lie in lent expert slots where the device lends them, and then the arena holds a part's.
         // Its placement counted no arena for them, so more rows than its slots take are refused and not kept there.
         const bool lent = u < n && devices_[d]->room.lends;
-        if (lent && !row_layout(d, n).slots) throw std::logic_error("inference: a pass of " + std::to_string(n) + " rows, more than the expert slots device " + std::to_string(d) + " lends for them hold");
+        if (lent && !row_layout(d, n).slots) throw std::logic_error("inference: a pass of " + std::to_string(n) + " rows, more than the expert slots " + device_name(d) + " lends for them hold");
         size_t r = lent ? u : n;
+        if (lent) f = u;
         if (!devices_[d]->used || (sc.arena && sc.rows >= n && sc.held >= r && sc.parts >= u && sc.steps >= f && sc.heads >= h)) return;
         // Grown, the arena keeps what the old one held: its rows, and its part, step and head rows where they were more.
         n = std::max(n, sc.rows);
@@ -2439,8 +2604,9 @@ inline void Model::ensure(ExecContext& ctx, size_t rows, size_t want, size_t buf
         ctx.width = plan_.vocab;
     }
     if (width_ == 1) return;
-    // A tensor group's collective for the rows the arenas now hold, and each member of the head's group its slice of the logits rows.
-    join_groups(ctx, rows);
+    // A tensor group's collective for the rows a part or step holds, and each member of the head's group its slice of the logits rows.
+    const size_t col_rows = std::max(parts ? std::min(parts, rows) : rows, steps ? std::min(steps, rows) : rows);
+    join_groups(ctx, col_rows);
     ctx.member_logits.resize(devices_.size());
     const size_t o = (size_t)place_.output_device;
     // A member's own rows are device memory: the head writes them at device speed, and the copy into the imported host rows is a device-to-host transfer, not a kernel reading and writing host memory.
@@ -2459,7 +2625,7 @@ inline void Model::join_groups(ExecContext& ctx, size_t rows) {
     ctx.zeros.resize(devices_.size());
     const bool clears = std::any_of(plan_.layers.begin(), plan_.layers.end(), has_experts) || (plan_.drafter && has_experts(*plan_.drafter));
     const bool rings = std::any_of(plan_.layers.begin(), plan_.layers.end(), has_ring_convs) || (plan_.drafter && has_ring_convs(*plan_.drafter));
-    for (size_t g = 0; g < devices_.size(); g += width_) {
+    for (size_t g = 0; g + width_ <= devices_.size(); g += width_) {
         if (!devices_[g]->used || (ctx.collectives[g] && ctx.collective_rows >= rows)) continue;
         std::vector<backend::Backend*> members;
         for (size_t m = g; m < g + width_; ++m) {
@@ -2568,36 +2734,43 @@ inline std::pair<double, double> Model::receive(ExecContext& ctx, size_t set, si
 
 // Held pass `p` opens its stage on device `d`: where the arena there holds fewer rows than it has, its rows lie in the last slots of the device's expert pool from here until close_room (docs/src/model-passes.md).
 inline void Model::open_room(ExecContext& ctx, const Pass& p, size_t d) {
-    ExecContext::Scratch& sc = scratch(ctx, p, d);
-    sc.pieces.clear();
-    if (!p.part_rows || sc.held >= p.rows) return;
-    const RowLayout at = row_layout(d, p.rows);
-    if (!at.slots) throw std::logic_error("inference: a held pass of more rows than its device's arena and lent slots hold");
-    const Recording held(*this, d, 1);
-    backend::Backend& b = *devices_[d]->b;
-    const size_t l = devices_[d]->room.layer;
-    const ExpertCache& c = caches_[l];
-    if (!lend_room(b, l, p.tier_pass, true, at.slots)) {
-        std::string why;
-        if (const auto bar = tier_->room_bar(c.slots.tier_layer, at.slots, plan_.widths.routed))
-            for (size_t o = 0; o < caches_.size(); ++o)
-                if (caches_[o].slots.tier && caches_[o].slots.tier_layer == bar->layer)
-                    why = ": layer " + std::to_string(o) + (bar->open ? " is open for a prompt's steps" : " would keep fewer than a pass's step pulls");
-        throw std::runtime_error("inference: " + device_name(d) + " cannot lend the " + std::to_string(at.slots) + " expert slots a prompt's rows take" + why);
-    }
-    for (const RowLayout::Piece& q : at.pieces) {
-        sc.pieces.push_back({q.base, std::min(q.rows, p.rows - q.base), sc.at});
-        for (size_t s = 0; s < q.at.size(); ++s)
-            if (q.at[s].first != RowLayout::kArena) sc.pieces.back().at[s] = backend::Slice{caches_[l].keep[q.at[s].first].get(), q.at[s].second / sizeof(float)};
+    for (size_t m = 0; m < width_; ++m) scratch(ctx, p, d + m).pieces.clear();
+    if (!p.part_rows || scratch(ctx, p, d).held >= p.rows) return;
+    const Recording held(*this, d, width_);
+    for (size_t m = 0; m < width_; ++m) {
+        const size_t dev = d + m;
+        ExecContext::Scratch& sc = scratch(ctx, p, dev);
+        if (sc.held >= p.rows) continue;
+        const RowLayout at = row_layout(dev, p.rows);
+        if (!at.slots) throw std::logic_error("inference: a held pass of more rows than its device's arena and lent slots hold");
+        backend::Backend& b = *devices_[dev]->b;
+        const size_t l = devices_[dev]->room.layer;
+        const ExpertCache& c = cache_of(m, l);
+        if (!lend_room(b, l, p.tier_pass, true, at.slots, m)) {
+            std::string why;
+            if (const auto bar = tier_->room_bar(c.slots.tier_layer, at.slots, plan_.widths.routed))
+                for (size_t o = 0; o < caches_.size(); ++o)
+                    if (cache_of(m, o).slots.tier && cache_of(m, o).slots.tier_layer == bar->layer)
+                        why = ": layer " + std::to_string(o) + (bar->open ? " is open for a prompt's steps" : " would keep fewer than a pass's step pulls");
+            throw std::runtime_error("inference: " + device_name(dev) + " cannot lend the " + std::to_string(at.slots) + " expert slots a prompt's rows take" + why);
+        }
+        for (const RowLayout::Piece& q : at.pieces) {
+            sc.pieces.push_back({q.base, std::min(q.rows, p.rows - q.base), sc.at});
+            for (size_t s = 0; s < q.at.size(); ++s)
+                if (q.at[s].first != RowLayout::kArena) sc.pieces.back().at[s] = backend::Slice{c.keep[q.at[s].first].get(), q.at[s].second / sizeof(float)};
+        }
     }
 }
 
-// Pass `p` gives the room on device `d` back behind its last use of the rows there, recorded on that device before any later pass's work.
+// Pass `p` gives the room on device `d` (or its tensor group) back behind its last use of the rows there, recorded on that device before any later pass's work.
 inline void Model::close_room(ExecContext& ctx, const Pass& p, size_t d) {
-    ExecContext::Scratch& sc = scratch(ctx, p, d);
-    if (sc.pieces.empty()) return;
-    lend_room(*devices_[d]->b, devices_[d]->room.layer, p.tier_pass, false);
-    sc.pieces.clear();
+    for (size_t m = 0; m < width_; ++m) {
+        const size_t dev = d + m;
+        ExecContext::Scratch& sc = scratch(ctx, p, dev);
+        if (sc.pieces.empty()) continue;
+        lend_room(*devices_[dev]->b, devices_[dev]->room.layer, p.tier_pass, false, 0, m);
+        sc.pieces.clear();
+    }
 }
 
 // A held pass's rows, left in the last stage's scratch set (Pass::stays), cross to stage s's device through the one handoff buffer a buffer of rows at a time, each chunk's send and take ordered on the devices by the buffer's Handoff.

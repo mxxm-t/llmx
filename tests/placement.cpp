@@ -7541,7 +7541,7 @@ void experts_beside_split() {
         require(host_fit(size_t(held + rings) + (size_t(64) << 20)).empty(), "a host with room for its experts and its other state refused the split");
         ++checked;
     }
-    // A tensor group and a CPU listed among several devices are refused by the flag's name, the device reporting no free memory so the fit does not wait for it to settle.
+    // On a tensor group, experts on the CPU require device expert slots; non-caching devices, --expert-cache 0, and a CPU listed among several devices are refused by the flag's name.
     auto silent = std::make_shared<SizedDevice>();
     silent->unknown = true;
     for (const int cpu_moe : {1, -1}) {
@@ -7553,7 +7553,22 @@ void experts_beside_split() {
         std::string why;
         try { infer::plan_placement(infer::gguf_weights(moe), {std::make_shared<HostMemoryDevice>(), std::make_shared<HostMemoryDevice>()}, request, options); }
         catch (const std::runtime_error& e) { why = e.what(); }
-        require(why == flag + ": not with a tensor split", "experts on the CPU accepted beside a tensor group, or refused by another flag's name");
+        require(why.rfind(flag + ": on a tensor split, experts require device slots (", 0) == 0,
+                ("non-caching tensor group was not refused by the flag's name: " + why).c_str());
+        request.expert_auto = false;
+        why.clear();
+        try { infer::plan_placement(infer::gguf_weights(moe), {std::make_shared<CachingDevice>(), std::make_shared<CachingDevice>()}, request, options); }
+        catch (const std::runtime_error& e) { why = e.what(); }
+        require(why == flag + ": on a tensor split, requires --expert-cache",
+                ("tensor group without --expert-cache was not refused by the flag's name: " + why).c_str());
+        request.expert_auto = true;
+        auto ca = std::make_shared<CachingDevice>(), cb = std::make_shared<CachingDevice>();
+        ca->room = cb->room = size_t(256) << 20;
+        const infer::PlannedModel cached = infer::plan_placement(infer::gguf_weights(moe), {ca, cb}, request, options);
+        require(cached.backends.size() == 3 && cached.backends[2]->is_cpu() && !cached.backends[0]->is_cpu(),
+                "tensor-group expert cache did not append the host CPU backend after the group");
+        require(cached.placement.mixer_device[0] == 0 && cached.placement.ffn_device[0] == 2 && cached.placement.expert_slots[0] > 0,
+                "tensor-group expert cache did not route layer 0's experts through device slots backed by the tail host");
         request.width = 1;
         why.clear();
         try { infer::plan_placement(infer::gguf_weights(moe), {std::make_shared<backend::CpuBackend>(), silent}, request, options); }

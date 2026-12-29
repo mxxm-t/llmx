@@ -572,12 +572,16 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
                                    ModelOptions options, const std::vector<LookupCandidate>& candidates = {}, bool experts_mapped = false,
                                    std::optional<size_t> host_room = core::host_memory_available(), CommitRoom commit_room = system_commit_room(),
                                    std::vector<DeviceBudget>* quiet = nullptr) {
+    if (backends.empty()) throw std::runtime_error("placement: no device");
+    if (!request.width || backends.size() % request.width)
+        throw std::runtime_error("placement: a tensor width of " + std::to_string(request.width) + " needs whole groups of devices, and " + std::to_string(backends.size()) + " were given");
     const bool kv_given = options.kv_tokens != 0;
     // Every plan of one load, this one's own fits and those with and without slots, hands on the reading its wait for free memory ended at (settle).
     std::vector<DeviceBudget> first_quiet;
     if (!quiet) quiet = &first_quiet;
     const std::optional<std::string> no_slots = default_slots_refusal(weights, backends, request);
     if (no_slots && !no_slots->empty()) {
+        if (request.width > 1) throw std::runtime_error(std::string(request.cpu_moe < 0 ? "--cpu-moe" : "--n-cpu-moe") + ": on a tensor split, experts require device slots (" + *no_slots + ")");
         request = without_cache(std::move(request));
         return without_slots(plan_placement(weights, std::move(backends), request, options, candidates, experts_mapped, host_room, commit_room, quiet), request, *no_slots);
     }
@@ -603,6 +607,10 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
                 refused = std::make_exception_ptr(std::runtime_error(why));
                 cached.reset();
             }
+        if (request.width > 1) {
+            if (cached) return std::move(*cached);
+            std::rethrow_exception(refused);
+        }
         if (cached && !cached->kv_cut && (!request.kv_auto || pool(*cached) >= cached->architecture.context_length)) return std::move(*cached);
         std::optional<PlannedModel> on_host;
         try {
@@ -614,10 +622,7 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
         if (on_host && (!cached || pool(*on_host) > pool(*cached))) return without_slots(std::move(*on_host), request, why);
         return plan_placement(weights, std::move(backends), slots, options, candidates, experts_mapped, host_room, commit_room, quiet);
     }
-    if (backends.empty()) throw std::runtime_error("placement: no device");
-    if (!request.width || backends.size() % request.width)
-        throw std::runtime_error("placement: a tensor width of " + std::to_string(request.width) + " needs whole groups of devices, and " + std::to_string(backends.size()) + " were given");
-    if (request.width > 1 && request.cpu_moe) throw std::runtime_error(std::string(request.cpu_moe < 0 ? "--cpu-moe" : "--n-cpu-moe") + ": not with a tensor split");
+    if (request.width > 1 && request.cpu_moe && !request.expert_cache) throw std::runtime_error(std::string(request.cpu_moe < 0 ? "--cpu-moe" : "--n-cpu-moe") + ": on a tensor split, requires --expert-cache");
     if (request.stream_from && !request.cpu_moe)
         throw std::runtime_error("--moe-stream-from: only experts on the CPU are streamed; give --n-cpu-moe or --cpu-moe");
     if (request.expert_cache && !request.cpu_moe) throw std::runtime_error("--expert-cache: only experts on the CPU are cached; give --n-cpu-moe or --cpu-moe");
@@ -766,8 +771,13 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
     std::vector<std::string> all_names = names;
     if (adds_host_for_experts(backends, request)) {
         host = backend::make_cpu_backend();
-        all.insert(all.begin(), host);
-        all_names.insert(all_names.begin(), "cpu");
+        if (request.width == 1) {
+            all.insert(all.begin(), host);
+            all_names.insert(all_names.begin(), "cpu");
+        } else {
+            all.push_back(host);
+            all_names.push_back("cpu");
+        }
     }
     DtypePlan dtype = resolve_dtype(weights.declared_dtype, all, all_names, request.dtype);
     options.dtype = dtype.effective;
@@ -934,11 +944,19 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
         ExpertPlaces at = place_experts(weights, plan, request, split, devices, kv_tokens(plan, options), experts_mapped, room ? std::optional<size_t>(*room > split.host ? *room - split.host : 0) : std::nullopt);
         place.expert_slots = std::move(at.slots), place.homes = std::move(at.homes), place.home_picks = at.share, place.home_cover = std::move(at.cover);
         place.held_rows = at.held, place.step_rows = at.step, place.join_rows = at.join, place.held_kept = at.kept, place.beside_rows = beside_rows(request);
-        // The CPU of the experts is device 0 of the placement, before the split's.
-        place.lends.assign(1, 0);
-        place.lends.insert(place.lends.end(), at.lends.begin(), at.lends.end());
-        place.guess_room.assign(1, SIZE_MAX);
-        place.guess_room.insert(place.guess_room.end(), at.guess_room.begin(), at.guess_room.end());
+        // The CPU of the experts is device 0 of the placement at width 1, and after the groups at width > 1.
+        if (request.width == 1) {
+            place.lends.assign(1, 0);
+            place.lends.insert(place.lends.end(), at.lends.begin(), at.lends.end());
+            place.guess_room.assign(1, SIZE_MAX);
+            place.guess_room.insert(place.guess_room.end(), at.guess_room.begin(), at.guess_room.end());
+        } else {
+            place.lends.assign(all.size(), 0);
+            for (size_t s = 0; s < at.lends.size(); ++s)
+                for (size_t m = 0; m < request.width && s * request.width + m < place.lends.size(); ++m)
+                    place.lends[s * request.width + m] = at.lends[s];
+            place.guess_room.assign(all.size(), SIZE_MAX);
+        }
         if (experts_mapped) plans_expert_tier(request, place);
         place.held_host = held_host(plan, request, split, devices, place.held_rows, (size_t)pass_ubatch(request.ubatch));
         if (chunks && place.held_rows) {
@@ -1344,14 +1362,20 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
         selected = split;
         placed.placement = placement_for(*split, request.width);
         placed.placement.event_crossings = one_sequence(request);
-        // Beside the CPU added at index 0 every device moves up one, and the first `cpu_moe` routed layers' feed-forward blocks go to the CPU.
+        // Beside the CPU added at index 0 (width 1) or at the end (width > 1), the first `cpu_moe` routed layers' feed-forward blocks go to the CPU.
         if (experts_host) {
             Placement& place = placed.placement;
-            for (int& d : place.mixer_device) ++d;
-            for (int& d : place.draft_device) ++d;
-            for (size_t l = 0; l < place.ffn_device.size(); ++l) place.ffn_device[l] = ffn_on_host(request, plan.layers, l) ? 0 : place.ffn_device[l] + 1;
-            ++place.embed_device;
-            ++place.output_device;
+            if (request.width == 1) {
+                for (int& d : place.mixer_device) ++d;
+                for (int& d : place.draft_device) ++d;
+                for (size_t l = 0; l < place.ffn_device.size(); ++l) place.ffn_device[l] = ffn_on_host(request, plan.layers, l) ? 0 : place.ffn_device[l] + 1;
+                ++place.embed_device;
+                ++place.output_device;
+            } else {
+                const int host_dev = (int)backends.size();
+                for (size_t l = 0; l < place.ffn_device.size(); ++l)
+                    if (ffn_on_host(request, plan.layers, l)) place.ffn_device[l] = host_dev;
+            }
             place.stream_from = request.stream_from;
             if (request.expert_cache) cache_slots(place, *split, group_budgets(budgets, request.width, sum_width(plan)));
         }
@@ -1389,7 +1413,7 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
     // When whole-model repacks/copies did not fit beside the generic pass rows and KV, grant each device only its leftover headroom after the final generic split.
     if (partial_copies) {
         const size_t width = std::max<size_t>(1, request.width);
-        const size_t dev_off = experts_host ? 1 : 0;
+        const size_t dev_off = (experts_host && width == 1) ? 1 : 0;
         std::vector<size_t> spare(all.size(), 0);
         const auto fill_spare = [&](const LayerSplit& sp, const std::vector<DeviceBudget>& gb) {
             for (size_t st = 0; st < sp.stages.size() && st < gb.size(); ++st) {
@@ -1506,7 +1530,13 @@ inline std::vector<size_t> reserve_scratch(const ModelWeights& weights, const Pl
     Footprint fp = footprint(weights, planned.architecture, planned.options, width);
     reserve_slot(fp, weights, planned.architecture, request);
     std::vector<bool> used(planned.backends.size(), false);
+    const bool host_tail = width > 1 && planned.backends.size() > width && (planned.backends.size() % width == 1) &&
+                           planned.backends[0] && !planned.backends[0]->is_cpu() && planned.backends.back() && planned.backends.back()->is_cpu();
     const auto use = [&](int first) {
+        if (host_tail && size_t(first) == planned.backends.size() - 1) {
+            used[size_t(first)] = true;
+            return;
+        }
         for (size_t m = 0; m < width && size_t(first) + m < used.size(); ++m) used[size_t(first) + m] = true;
     };
     for (int d : pl.mixer_device) use(d);

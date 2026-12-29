@@ -49,7 +49,7 @@ A usage error prints the whole help page first and the `error:` line last, so lo
 | `error: rocm:0 is shared with another process (llmx pid 4711, 28.40 GiB), whose tensor group needs the device alone; ...` | The card belongs to another process's tensor group, which a second program could stop. | Stop that process or choose another card ([CLI](CLI.md#devices-another-process-uses)). |
 | `warning: rocm:0 is shared with another process ...` | Another program computes on the same card; both run, slower, and share its memory. | Nothing, or give each server its own `--kv-tokens`. |
 | `error: split: 3 layer shares for 2 devices` | `--layer-shares` takes one number per device, or per group with `--tensor-width`. | Give as many shares as devices or groups. |
-| `error: --cpu-moe: not with a tensor split` | Experts on the CPU do not run beside a tensor group. | Use a layer split, `--device rocm:0,rocm:1 --cpu-moe` ([MoE offload](EXPERT-OFFLOAD.md)). |
+| `error: --cpu-moe: on a tensor split, requires --expert-cache` | Experts on a tensor group run through device expert slots, not on the CPU. | Leave default slots enabled, pass `--expert-cache SIZE`, or use a layer split (`--device rocm:0,rocm:1 --cpu-moe`, [MoE offload](EXPERT-OFFLOAD.md)). |
 
 ## Precision
 

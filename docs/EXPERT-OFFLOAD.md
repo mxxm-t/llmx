@@ -251,7 +251,7 @@ Every flag is in [CLI](CLI.md) (Expert offload).
 |---|---|---|
 | `error: placement: the model does not fit the devices' free memory even without its KV, ...` | The layers left on the card do not fit it. | Keep more layers' experts on the CPU, up to `--cpu-moe`. |
 | `error: --cpu-moe: the host holds ... expert bytes ..., but has ... bytes free; give the CPU fewer layers or add devices` | The experts kept on the CPU need more memory than the host has free. | Keep fewer layers' experts on the CPU with `--n-cpu-moe`, or add a routing profile, whose slots on the cards leave fewer experts for the host. |
-| `error: --cpu-moe: not with a tensor split` | Experts on the CPU do not run beside a tensor group. | Use a layer split, `--device rocm:0,rocm:1 --cpu-moe`. |
+| `error: --cpu-moe: on a tensor split, requires --expert-cache` | Experts on a tensor group run through device expert slots, not on the CPU. | Leave default slots enabled, pass `--expert-cache SIZE`, or use a layer split (`--device rocm:0,rocm:1 --cpu-moe`). |
 | The reply is slow | The experts without a slot run on the CPU or are copied to the card for each token, since the card's free memory held few. | Use the smallest `--n-cpu-moe`, add a routing profile, or split the model over more cards. |
 
 The messages are from the runs above: the first from `--n-cpu-moe 2` on one MI50, the second from `--cpu-moe` on four MI50s (A larger model over four GPUs, above), the third from two MI50s ([Several GPUs](SEVERAL-GPUS.md)).

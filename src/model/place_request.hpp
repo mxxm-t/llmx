@@ -340,6 +340,7 @@ inline std::vector<DeviceBudget> group_budgets(const std::vector<DeviceBudget>& 
             b.bytes = b.bytes && devices[m].bytes ? std::optional<size_t>(std::min(*b.bytes, *devices[m].bytes)) : std::nullopt;
             b.host_side = backend::size_add(b.host_side, devices[m].host_side);
             b.scratch = std::max(b.scratch, devices[m].scratch);
+            b.slot_stack_limit = std::min(b.slot_stack_limit, devices[m].slot_stack_limit);
             b.events = b.events || devices[m].events;
         }
         // Each member prices its own scratch, and the group fits its most.
@@ -593,9 +594,9 @@ struct PlannedModel {
     int ubatch = 0;        // the prompt rows a pass takes, the request's or the backends' preferred chunk where it fits (plan_placement); 0 for kDefaultUbatch
 };
 
-// Whether the placement of `request` over `backends` adds a CPU backend for experts on the CPU, which it does before a device, or a layer split over devices, none of them the CPU.
+// Whether the placement of `request` over `backends` adds a CPU backend for experts on the CPU, which it does before a device, or a layer or tensor split over devices, none of them the CPU.
 inline bool adds_host_for_experts(const std::vector<backend::BackendPtr>& backends, const PlacementRequest& request) {
-    return request.cpu_moe && request.width == 1 &&
+    return request.cpu_moe &&
            std::none_of(backends.begin(), backends.end(), [](const backend::BackendPtr& b) { return !b || b->is_cpu(); });
 }
 

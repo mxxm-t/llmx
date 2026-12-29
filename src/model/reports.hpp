@@ -62,26 +62,35 @@ inline void Model::expert_cache_report() noexcept {
         for (size_t l = 0; l < caches_.size(); ++l) {
             if (caches_[l].row.empty()) continue;
             if (caches_[l].whole) { ++whole; continue; }
-            const backend::ExpertSlots& c = caches_[l].slots;
-            uint32_t hits = 0;
-            devices_[(size_t)stream_device_[l]]->b->read(*c.state.buffer, (c.state.offset + c.counts_at()) * sizeof(uint32_t), &hits, sizeof(hits));
             Sum s;
-            s.hits = hits;
-            for (const backend::ExpertSlots::RingCounts& r : *caches_[l].counts) {
-                s.kept += r.kept.load(), s.misses += r.pulled.load(), s.waves += r.waves.load(), s.wait += r.wait_ns.load(), s.read += r.read_ns.load(), s.bytes += r.bytes.load();
-                s.steps += r.one_steps.load(), s.pulled += r.one_pulled.load(), s.one_kept += r.one_kept.load(), s.held += r.one_read_ns.load();
-                s.look += r.look_steps.load(), s.back += r.look_back.load();
-                size_t i = 0;
-                for (const auto* n : {&r.ahead, &r.ahead_whole, &r.ahead_part, &r.ahead_wrong, &r.ahead_refused, &r.ahead_used, &r.ahead_unused, &r.ahead_late}) ahead[i++] += n->load();
-                queued += r.land_queued.load(), sent += r.land_ahead.load(), asked += r.asked.load(), judged += r.judged.load();
-                ends[0] += r.first_pulled.load(), ends[1] += r.first_kept.load();
-                for (size_t i = 0; i < r.kEnds; ++i)
-                    if (const uint64_t at = r.at[i].load(); at && at + r.kEnds > r.one_steps.load()) ends[2] += r.last_pulled[i].load(), ends[3] += r.last_kept[i].load();
-                s.in_frame += r.in_frame.load(), s.no_frame += r.no_frame.load(), s.late += r.late.load(), s.unpinned += r.unpinned.load(), s.no_place += r.no_place.load();
-                s.landed += r.landed.load(), s.no_engine += r.land_engine.load(), s.order += r.land_order.load(), s.leavers += r.land_back.load(), s.refused += r.land_refused.load(), s.early += r.land_early.load();
+            size_t layer_slots = 0;
+            for (size_t m = 0; m < width_; ++m) {
+                const ExpertCache& mc = cache_of(m, l);
+                const backend::ExpertSlots& c = mc.slots;
+                uint32_t hits = 0;
+                devices_[(size_t)stream_device_[l] + m]->b->read(*c.state.buffer, (c.state.offset + c.counts_at()) * sizeof(uint32_t), &hits, sizeof(hits));
+                if (m == 0) {
+                    layer_slots = c.usable();
+                    s.hits = hits;
+                }
+                for (const backend::ExpertSlots::RingCounts& r : *mc.counts) {
+                    s.bytes += r.bytes.load();
+                    if (m > 0) continue;
+                    s.kept += r.kept.load(), s.misses += r.pulled.load(), s.waves += r.waves.load(), s.wait += r.wait_ns.load(), s.read += r.read_ns.load();
+                    s.steps += r.one_steps.load(), s.pulled += r.one_pulled.load(), s.one_kept += r.one_kept.load(), s.held += r.one_read_ns.load();
+                    s.look += r.look_steps.load(), s.back += r.look_back.load();
+                    size_t i = 0;
+                    for (const auto* n : {&r.ahead, &r.ahead_whole, &r.ahead_part, &r.ahead_wrong, &r.ahead_refused, &r.ahead_used, &r.ahead_unused, &r.ahead_late}) ahead[i++] += n->load();
+                    queued += r.land_queued.load(), sent += r.land_ahead.load(), asked += r.asked.load(), judged += r.judged.load();
+                    ends[0] += r.first_pulled.load(), ends[1] += r.first_kept.load();
+                    for (size_t i = 0; i < r.kEnds; ++i)
+                        if (const uint64_t at = r.at[i].load(); at && at + r.kEnds > r.one_steps.load()) ends[2] += r.last_pulled[i].load(), ends[3] += r.last_kept[i].load();
+                    s.in_frame += r.in_frame.load(), s.no_frame += r.no_frame.load(), s.late += r.late.load(), s.unpinned += r.unpinned.load(), s.no_place += r.no_place.load();
+                    s.landed += r.landed.load(), s.no_engine += r.land_engine.load(), s.order += r.land_order.load(), s.leavers += r.land_back.load(), s.refused += r.land_refused.load(), s.early += r.land_early.load();
+                }
             }
-            if (s.hits + s.misses) line(" layer " + std::to_string(l), c.usable(), s, s.steps);
-            slots += c.usable();
+            if (s.hits + s.misses) line(" layer " + std::to_string(l), layer_slots, s, s.steps);
+            slots += layer_slots;
             all.hits += s.hits, all.misses += s.misses, all.waves += s.waves, all.wait += s.wait, all.read += s.read, all.bytes += s.bytes;
             all.steps = std::max(all.steps, s.steps), all.pulled += s.pulled, all.one_kept += s.one_kept, all.held += s.held, all.look += s.look, all.back += s.back, all.kept += s.kept;
             all.in_frame += s.in_frame, all.no_frame += s.no_frame, all.late += s.late, all.unpinned += s.unpinned, all.no_place += s.no_place;
@@ -204,13 +213,15 @@ inline backend::Backend::HostTimes Model::host_times() const {
 template <class F>
 inline void Model::each_slot_stack(size_t d, F&& each) const {
     backend::Backend& b = *devices_[d]->b;
+    const size_t m = devices_[d]->member;
     for (size_t l = 0; l < caches_.size(); ++l) {
-        const backend::ExpertSlots& c = caches_[l].slots;
-        if (caches_[l].row.empty() || caches_[l].whole || (size_t)stream_device_[l] != d || !c.from_file()) continue;
+        const ExpertCache& mc = cache_of(m, l);
+        const backend::ExpertSlots& c = mc.slots;
+        if (mc.row.empty() || mc.whole || stream_device_[l] < 0 || (size_t)stream_device_[l] + m != d || !c.from_file()) continue;
         b.sync();
         std::vector<uint32_t> owner(c.slots);
         b.read(*c.state.buffer, (c.state.offset + c.owner_at()) * sizeof(uint32_t), owner.data(), owner.size() * sizeof(uint32_t));
-        const std::vector<uint32_t> home = home_words(l);
+        const std::vector<uint32_t> home = home_words(l, m);
         const backend::ExpertRing::Source source = backend::ExpertRing::layer(c);
         for (size_t s = 0; s < c.slots; ++s) {
             if (!(owner[s] & 0xffffu) || owner[s] >> 16 != c.tag) continue;
@@ -234,15 +245,16 @@ inline std::vector<backend::KernelPaths> Model::take_kernel_paths() {
     for (auto& device : devices_) paths.push_back(device->b->take_kernel_paths());
     // Each device's expert cache pulls since the last reading, by the path the device read them on, from the counts of the layers it streams.
     static const char* const kPaths[6] = {"in_frame", "no_frame", "late", "unpinned", "no_place", "landed"};
-    for (size_t l = 0; l < caches_.size(); ++l) {
-        ExpertCache& c = caches_[l];
-        if (!c.counts) continue;
-        std::array<uint64_t, 6> now{};
-        for (const backend::ExpertSlots::RingCounts& k : *c.counts) now[0] += k.in_frame.load(), now[1] += k.no_frame.load(), now[2] += k.late.load(), now[3] += k.unpinned.load(), now[4] += k.no_place.load(), now[5] += k.landed.load();
-        std::map<std::string, size_t>& pulls = paths[(size_t)stream_device_[l]].pulls;
-        for (size_t i = 0; i < 6; ++i) pulls[kPaths[i]] += size_t(now[i] >= c.pulls_read[i] ? now[i] - c.pulls_read[i] : now[i]);
-        c.pulls_read = now;
-    }
+    for (size_t m = 0; m < width_; ++m)
+        for (size_t l = 0; l < caches_.size(); ++l) {
+            ExpertCache& c = cache_of(m, l);
+            if (!c.counts) continue;
+            std::array<uint64_t, 6> now{};
+            for (const backend::ExpertSlots::RingCounts& k : *c.counts) now[0] += k.in_frame.load(), now[1] += k.no_frame.load(), now[2] += k.late.load(), now[3] += k.unpinned.load(), now[4] += k.no_place.load(), now[5] += k.landed.load();
+            std::map<std::string, size_t>& pulls = paths[(size_t)stream_device_[l] + m].pulls;
+            for (size_t i = 0; i < 6; ++i) pulls[kPaths[i]] += size_t(now[i] >= c.pulls_read[i] ? now[i] - c.pulls_read[i] : now[i]);
+            c.pulls_read = now;
+        }
     return paths;
 }
 

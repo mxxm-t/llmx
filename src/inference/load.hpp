@@ -473,9 +473,33 @@ inline void stream(const std::vector<Piece>& pieces, const std::vector<std::shar
                     if (!u->runs.empty()) {
                         const size_t lo = part.tensor_offset, hi = lo + part.bytes;
                         auto r = std::partition_point(u->runs.begin(), u->runs.end(), [&](const shard::Run& x) { return x.from + x.bytes <= lo; });
-                        for (; r != u->runs.end() && r->from < hi; ++r) {
-                            const size_t from = std::max(lo, r->from);
-                            send(from, r->to + (from - r->from), std::min(hi, r->from + r->bytes) - from);
+                        if (u->backend->reads_in_place()) {
+                            for (; r != u->runs.end() && r->from < hi; ++r) {
+                                const size_t from = std::max(lo, r->from);
+                                send(from, r->to + (from - r->from), std::min(hi, r->from + r->bytes) - from);
+                            }
+                        } else {
+                            static constexpr size_t kPackRun = 4096;
+                            size_t packed_to = 0;
+                            auto flush = [&] {
+                                if (!packed.empty()) u->backend->write(*u->buffer, packed_to, packed.data(), packed.size());
+                                packed.clear();
+                            };
+                            for (; r != u->runs.end() && r->from < hi; ++r) {
+                                const size_t from = std::max(lo, r->from);
+                                const size_t to = r->to + (from - r->from);
+                                const size_t count = std::min(hi, r->from + r->bytes) - from;
+                                if (count >= kPackRun) {
+                                    flush();
+                                    send(from, to, count);
+                                    continue;
+                                }
+                                if (!packed.empty() && to != packed_to + packed.size()) flush();
+                                if (packed.empty()) packed_to = to;
+                                const size_t at = part.piece_offset + (from - part.tensor_offset);
+                                packed.insert(packed.end(), data + at, data + at + count);
+                            }
+                            flush();
                         }
                         continue;
                     }
@@ -1026,8 +1050,8 @@ inline std::unique_ptr<LoadedModel> load_weights(std::unique_ptr<LoadedModel> lo
 inline void take_route_profile(PlacementRequest& placing, const gguf::GGUFModel& file, const ModelWeights& weights, const std::string& model,
                                const std::vector<backend::BackendPtr>& backends) {
     const bool named = !placing.expert_profile.empty();
-    if (!placing.cpu_moe || placing.stream_from || placing.width > 1) {
-        if (named) throw std::runtime_error("--expert-profile: it places the experts --n-cpu-moe or --cpu-moe keeps on the CPU, without --moe-stream-from or a tensor width");
+    if (!placing.cpu_moe || placing.stream_from) {
+        if (named) throw std::runtime_error("--expert-profile: it places the experts --n-cpu-moe or --cpu-moe keeps on the CPU, without --moe-stream-from");
         return;
     }
     const std::string path = named ? placing.expert_profile : model + ".routes";
@@ -1048,7 +1072,7 @@ inline void take_route_profile(PlacementRequest& placing, const gguf::GGUFModel&
         if (!profile.texts) core::note("route profile %s: it does not say how many texts picked each expert, so new requests start from a poorer guess; llmx route-profile makes it anew", path.c_str());
         placing.expert_profile = path;
         if (!placing.expert_cache && !placing.expert_auto) throw std::runtime_error("--expert-profile: --expert-cache 0 leaves its experts no slots");
-        if (!placing.expert_cache) placing.expert_cache = SIZE_MAX;
+        if (!placing.expert_cache) placing.expert_cache = SIZE_MAX, placing.expert_leftover = true;
     } catch (const std::exception& e) {
         if (named) throw;
         core::note("%s; the model is placed without it", e.what());

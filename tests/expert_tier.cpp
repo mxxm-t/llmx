@@ -1742,6 +1742,8 @@ void plan_takes_view(const Fixture&) {
     leaving.leaves = true;
     const Ring::Plan ends = ring.plan(4096 * 6, c, leaving), few = ring.plan(6, c, leaving);
     require(ends.rounds == 4 && ends.waves == 96 / Ring::kHalf && !ends.held, "a prompt's last step did not share its pulls evenly over one round more");
+    const auto wide = Ring::plan(4096 * 6, 384, 133, 64, false, true);
+    require(wide.rounds == 3 && wide.waves == 2 && !wide.held, "64-wide prompt distribution changed");
     require(few.rounds == 1 && few.waves == 1, "a prompt's last step of one round took more");
     c.view = 384, c.slots = 1327;
     require(ring.plan(4096 * 6, c, {}).rounds == 1, "a 4096-row step over a 384-slot view took more than one round");
@@ -7176,7 +7178,36 @@ void disk_wait_goes_on(const Fixture& f) {
 #define CASE(...) (std::cout << "expert tier: " #__VA_ARGS__ << std::endl, __VA_ARGS__)
 
 // The tier's needs, forecasts, streams, held passes, open layers, closes and faults.
+// A queued file fill for one TP4 down projection reads every fourth stripe.
+void queued_tp4_columns(const Fixture& f) {
+    using Shape = backend::ExpertShape;
+    constexpr size_t stripe = 128, pitch = 4 * stripe, e = 3;
+    const size_t strides[3] = {kStride[0], kStride[1], kStride[2] / 4};
+    for (size_t rank = 0; rank < 4; ++rank) {
+        const Shape::Part parts[3] = {{}, {}, {kStride[2], rank * stripe, stripe, pitch}};
+        const Shape shape(strides, parts, 0, {Shape::kAny, Shape::kAny, Shape::kAny});
+        const size_t bytes = Tier::whole_pages(shape.end);
+        Tier tier(shape.end, kExperts, 0, [=] { return std::optional<size_t>(4 * bytes); }, reads());
+        tier.add_layer(kExperts, 8, shape, {}, {});
+        Reader r(f, &tier);
+        auto s = r.source(0, true);
+        s.shape = shape;
+        tier.tick(Tier::kPick);
+        Wave w{{0, e}};
+        uint8_t* const to[3] = {r.ring[0].data(), r.ring[1].data(), r.ring[2].data()};
+        require(copy_wave(s, w.pairs.data(), w.n(), to, 0, r.pool, r.held, r.paths) == 0, "queued TP4 expected a cold read");
+        const auto* frame = tier.holds(0, e);
+        require(frame != nullptr, "queued TP4 frame missing");
+        for (size_t j = 0; j < strides[2]; ++j) {
+            const size_t off = e * kStride[2] + j / stripe * pitch + rank * stripe + j % stripe;
+            const auto expected = f.bytes[f.at(0, 2) + off];
+            require(to[2][j] == expected && frame[shape.at[2] + j] == expected, "queued TP4 down stripe mismatch");
+        }
+    }
+}
+
 void tier_cases(const Fixture& f) {
+    CASE(queued_tp4_columns(f));
     CASE(shares_cover_an_expert());
     CASE(reuse_reads_no_file(f));
     CASE(hot_outranks_cold(f));

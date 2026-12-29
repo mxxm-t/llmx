@@ -3,7 +3,7 @@
 What `claim_devices` ([devices](backends-devices.md)) takes for each listed device before the first backend is made, so that a tensor group beside another process is refused before it has used a card.
 
 - `ClosedDevice`: a listed device before it is opened, as its backend names it: the file by which every process claims it, and a reading of the processes seen computing on it. ROCm gives both (`rocm_closed_device`); Vulkan, CUDA and the CPU give an empty one, which claims and refuses nothing.
-- `pci_claim_file(address)`: that file, `/sys/bus/pci/devices/ADDRESS/vendor`. It exists for every PCI device under Linux whichever driver runs it, needs no rights beyond reading, and nothing has to create or remove it.
+  The file is `/sys/bus/pci/devices/ADDRESS/vendor` (`pci_claim_file`, [rocm](backends-rocm.md)), whichever backend names it: it exists for every PCI device under Linux whichever driver runs it, needs no rights beyond reading, and nothing has to create or remove it.
 - `DeviceClaim::take(file, alone)`: a `flock` on the file, exclusive for a tensor group and shared for any other start, tried without waiting; null while another process's claim stands against it.
   Inside a process a device has one claim, which each of its backends shares and which becomes exclusive when a group asks for it.
   A file that cannot be opened or locked, and any system but Linux, gives a claim that keeps nobody off; the driver's list alone then speaks for the device.

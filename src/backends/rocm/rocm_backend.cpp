@@ -441,6 +441,8 @@ using RocmBackend = GpuBackend<HipApi>;
 
 BackendPtr make_rocm_backend(int device, bool diagnostics) { return std::make_shared<RocmBackend>(device, diagnostics); }
 void open_rocm_runtime() { (void)hip(); }
+// The file by which every process claims the device at a PCI address, "0000:c3:00.0", which every Linux has and nothing has to create or remove.
+static std::string pci_claim_file(const std::string& address) { return "/sys/bus/pci/devices/" + address + "/vendor"; }
 ClosedDevice rocm_closed_device(int device) {
     char bus[32] = {};
     unsigned domain = 0, b = 0, dev = 0, fn = 0;

@@ -23,12 +23,9 @@ namespace backend {
 
 // A listed device before it is opened, as its backend names it; empty where the backend cannot.
 struct ClosedDevice {
-    std::string file;                // the file every process claims the device by, pci_claim_file
+    std::string file;                // the file every process claims the device by
     std::function<std::optional<DeviceUse>(bool opened)> use;   // the other processes seen computing on it, for a process that has `opened` it before or has not; none seen is no proof that it is free
 };
-
-// The file of the device at a PCI address, "0000:c3:00.0", which every Linux has and nothing has to create or remove.
-inline std::string pci_claim_file(const std::string& address) { return "/sys/bus/pci/devices/" + address + "/vendor"; }
 
 // The kernel drops the lock with the process that holds it, however that ends, so no claim outlives its process.
 class DeviceClaim {

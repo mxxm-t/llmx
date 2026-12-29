@@ -4434,7 +4434,7 @@ struct LimitedDevice : SizedDevice {
 };
 
 // A budget nobody gave that fits whole by the device's reading is cut once the device refuses an allocation of the build, with one note a rebuild.
-// One given by number fails with the refusal, as every budget does where host memory was refused.
+// One given by number is cut to the same tokens, as the fit cuts it where the reading shows what the device holds; where host memory was refused every budget fails.
 void kv_default_refused() {
     struct Refusal final : backend::AllocationRefused {
         explicit Refusal(bool on_device) : AllocationRefused(on_device) {}
@@ -4494,12 +4494,12 @@ void kv_default_refused() {
     const size_t slack = cache / 8 * 7, room = held + slack, hidden = slack + cache / 8;
     size_t tokens = 0;
     std::vector<std::string> notes;
-    const auto load_default = [&] {
+    const auto load_default = [&](size_t asked = 0) {
         tokens = 0;
         notes.clear();
         core::LiveLine live = core::hold_live_line([&](const std::string& line) { if (line.rfind("KV cache: ", 0) == 0) notes.push_back(line); });
         try {
-            tokens = build(room, hidden, 0, device).model->kv_tokens_total();
+            tokens = build(room, hidden, asked, device).model->kv_tokens_total();
         } catch (const std::bad_alloc&) {
         }
         core::hold_live_line(std::move(live));
@@ -4511,6 +4511,10 @@ void kv_default_refused() {
             ("a load given up " + std::to_string(builds - 1) + " times for a refused allocation wrote " + std::to_string(notes.size()) +
              " notes with the refusal's text and the tokens before and after" + (notes.empty() ? "" : ", the first: " + notes[0])).c_str());
     require(device->refused && tokens && tokens < whole, ("a default KV budget of " + std::to_string(whole) + " tokens over a device that refused an allocation came to " + std::to_string(tokens)).c_str());
+    const size_t cut = tokens;
+    load_default(whole);
+    require(device->refused && tokens == cut && notes.size() == builds - 1,
+            ("a KV budget of " + std::to_string(whole) + " tokens given by number over a device that refused an allocation came to " + std::to_string(tokens) + ", not the " + std::to_string(cut) + " of a default one").c_str());
     // The build after the refusal has its allocations but leaves the device below what it keeps free, so its rebuild has no refusal to quote.
     unstated = cache / 8 * 3, kept = cache / 8;
     load_default();
@@ -4520,15 +4524,9 @@ void kv_default_refused() {
              " notes, not a second one with the bytes short and the " + std::to_string(tokens) + " tokens left").c_str());
     unstated = 0, kept = 0;
     bool failed = false;
-    try {
-        build(room, hidden, whole, device);
-    } catch (const std::bad_alloc&) {
-        failed = true;
-    }
-    require(failed && device->refused, "a KV budget given by number was cut after a refused allocation");
-    // A default budget, an automatic one and one the fit cuts; a refusal that does not say whose memory it lacked still cuts the last two.
+    // A default budget, one given that fits by the reading, an automatic one and one the fit cuts; a refusal that does not say whose memory it lacked still cuts the last two.
     struct { const char* name; size_t kv_tokens; bool automatic; Lacks lacks; } const hosts[] = {
-        {"a default", 0, false, Lacks::unsaid}, {"a default", 0, false, Lacks::host}, {"an automatic", 0, true, Lacks::host}, {"a fit-cut", whole * 8, false, Lacks::host}};
+        {"a default", 0, false, Lacks::unsaid}, {"a default", 0, false, Lacks::host}, {"a given", whole, false, Lacks::host}, {"an automatic", 0, true, Lacks::host}, {"a fit-cut", whole * 8, false, Lacks::host}};
     for (const auto& c : hosts) {
         failed = false;
         try {
@@ -4539,7 +4537,7 @@ void kv_default_refused() {
         require(failed && device->refused && builds == 1,
                 ("a load with " + std::string(c.name) + " KV budget that was refused host memory was built " + std::to_string(builds) + " times rather than failing at once").c_str());
     }
-    checked += 8;
+    checked += 9;
 }
 
 // An automatic budget over a device whose largest allocation is far below its room: one the device states is fitted to it at the first build, and one it does not state is built again with a strictly smaller budget rather than given up.

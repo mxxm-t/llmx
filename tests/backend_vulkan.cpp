@@ -5978,7 +5978,7 @@ size_t check_routed_past_group_block() {
 }
 
 // MXFP4's routed float tile takes its 16-column build where a call's entries average 16 or fewer an expert, and the 64-column build past that; calls at the cut and one past it pin the choice.
-// Every output must be a sum in doubles where its own row and input can leave the normal floats, and an ascending fma otherwise (docs/TESTS.md).
+// Every output must be an ascending fma, or a sum in doubles where its own row and input can overflow, or can fall below the normal floats while the fma's sum is below 2^-80 (docs/TESTS.md).
 size_t check_routed_mxfp4_narrow_at(backend::Backend& vk, size_t nout, bool tall) {
     const size_t nin = 256, counts[] = {1, 2, 8, 9, 16, 17, 33}, busy = sizeof(counts) / sizeof(counts[0]), filler = 400;
     const size_t experts = busy + 1, blocks = nin / quant::MXFP4_BLOCK, row_bytes = blocks * quant::MXFP4_TYPESIZE, cut = 16 * experts;
@@ -6021,13 +6021,14 @@ size_t check_routed_mxfp4_narrow_at(backend::Backend& vk, size_t nout, bool tall
     x[20 * nin + 100] = 1e-40f;
     x[50 * nin + 3] = std::ldexp(1.0f, -70);
     x[(few + 25) * nin + 9] = std::ldexp(1.5f, 64);
+    for (size_t i = 0; i < nin; ++i) x[30 * nin + i] = std::ldexp(x[30 * nin + i], -125);   // sums on both sides of 2^-80
     std::vector<float> rows(experts * nout * nin);
-    std::vector<uint8_t> row_wide(experts * nout, 0);
+    std::vector<uint8_t> row_wide(experts * nout, 0);   // 1: a scale that can overflow, 2: one that can fall below the normal floats
     std::vector<uint32_t> least(experts * nout, 256), greatest(experts * nout, 0);   // of a row's scale bytes
     quant::dequantize_row_mxfp4(w.data(), rows.data(), experts * nout * blocks);
     for (size_t b = 0; b < experts * nout * blocks; ++b) {
         const uint8_t s = w[b * quant::MXFP4_TYPESIZE];
-        row_wide[b / blocks] |= uint8_t(s < 65 || s > 188);
+        row_wide[b / blocks] |= uint8_t(s > 188 ? 1 : s < 65 ? 2 : 0);
         least[b / blocks] = std::min<uint32_t>(least[b / blocks], s);
         greatest[b / blocks] = std::max<uint32_t>(greatest[b / blocks], s);
     }
@@ -6035,6 +6036,7 @@ size_t check_routed_mxfp4_narrow_at(backend::Backend& vk, size_t nout, bool tall
     const auto model = [&](bool bf16) {
         std::vector<float> xs = x, expect(modeled * nout);
         if (bf16) for (float& v : xs) v = bf16_to_f32(f32_to_bf16(v));
+        size_t kept = 0, below = 0;   // flagged for small products alone and unlike the sum in doubles: the fma's sum from 2^-80 on, and the smaller ones
         size_t telling = 0, narrow_beside = 0;   // wide outputs whose sum in doubles is not the fma's, and the other rows' outputs of an input wide beside some row where the two differ
         for (size_t r = 0; r < modeled; ++r) {
             uint32_t xlo = 256, xhi = 0;
@@ -6046,7 +6048,7 @@ size_t check_routed_mxfp4_narrow_at(backend::Backend& vk, size_t nout, bool tall
             }
             for (size_t o = 0; o < nout; ++o) {
                 const size_t er = ids[r] * nout + o;
-                const bool wide = row_wide[er] || least[er] + xlo < 129 || greatest[er] + xhi > 378;
+                const bool over = (row_wide[er] & 1) || greatest[er] + xhi > 378, small = (row_wide[er] & 2) || least[er] + xlo < 129;
                 const float* wr = rows.data() + er * nin;
                 float acc = 0.0f;
                 double sum = 0.0;
@@ -6054,12 +6056,16 @@ size_t check_routed_mxfp4_narrow_at(backend::Backend& vk, size_t nout, bool tall
                     acc = std::fma(wr[i], xs[r * nin + i], acc);
                     sum += double(wr[i]) * double(xs[r * nin + i]);
                 }
+                const bool wide = over || (small && std::fabs(acc) < std::ldexp(1.0f, -80));
                 expect[r * nout + o] = wide || !std::isfinite(acc) ? float(sum) : acc;
+                kept += small && !wide && float(sum) != acc;
+                below += small && !over && wide && float(sum) != acc;
                 telling += wide && float(sum) != acc;
                 narrow_beside += !wide && (xlo < 64 || xhi > 190) && float(sum) != acc;
             }
         }
         require(telling > 0 && narrow_beside > 0, "no output of the routed MXFP4 check tells the wide sum from the fma, or a row's own bounds from its tile's");
+        require(kept > 0 && below > 0, "no output of the routed MXFP4 check tells a kept sum of small products from the sum in doubles, or one below 2^-80 from the fma");
         return expect;
     };
     const std::vector<float> exact = model(false), rounded = model(true);

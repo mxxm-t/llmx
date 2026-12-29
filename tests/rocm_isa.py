@@ -110,6 +110,12 @@ ROW_WAVES = {"llmx_" + k: most for most, names in [
 # The expert tiles of up to 32 rows on byte dots (kernels/int16_k_tiles.h), which leave each of four waves a SIMD its registers.
 BYTE_PLANES = ["llmx_%s_routed_%s16" % (t, b) for t in ("q4_k", "q5_1") for b in ("narrow", "mid")]
 ROW_WAVES.update((k, 64) for k in BYTE_PLANES)
+# The gfx906 kernels behind a code prefetch by the lane reads their code keeps: a prefetch the compiler takes for a write to memory turns their wave-wide loads into vector loads, each with a lane read behind it.
+LANE_READS = {"llmx_moe_step_down_q8_0_g": 0, "llmx_moe_step_up_q8_0_g": 2, "llmx_moe_step_up_q8_0_g2": 2, "llmx_q4pair_tile": 3, "llmx_q4_k_routed_tile8": 3}
+# The kernels whose code prefetch stays `volatile` by the most scalar registers their code keeps in vector lanes on a target: without the word they keep more there.
+SCALAR_SPILLS = {"llmx_conv_ring_sum": {"gfx90a": 150, "gfx942": 115, "gfx950": 115, "gfx1030": 6, "gfx1100": 2, "gfx1151": 2, "gfx1201": 2}, "llmx_conv_ring_mix4": {"gfx90a": 109}, "llmx_delta_product_step": {"gfx90a": 0}}
+# The gate and up builds whose code prefetch stays `volatile`, so their wait for the entry's expert number holds no argument load; without the word they ask for the last arguments a trip later.
+ENTRY_WAITS = ["llmx_moe_step_up_q8_0_n", "llmx_moe_step_up_q8_0_walk4"]
 # The entry builds for rows already injected, of 2 to 8 rows and of one: on gfx906 they keep 16 and 14 scalar registers in vector lanes, so they are held to no scratch and no vector spill.
 HC_ENTRY_ROWS = ["llmx_hc_entry_rows", "llmx_hc_entry_row"]
 # The 64-lane targets, the only ones its body is built for.
@@ -763,6 +769,36 @@ def registers_finding(notes, kernel, most):
         return "no metadata"
     count = int(keys.get(".vgpr_count", "9999"))
     return "%d vector registers of %d" % (count, most) if count > most else None
+
+
+def scalar_spills_finding(notes, kernel, most):
+    """None when the kernel keeps at most `most` scalar registers in vector lanes, else what is wrong."""
+    keys = metadata(notes, kernel)
+    if keys is None:
+        return "no metadata"
+    count = int(keys.get(".sgpr_spill_count", "0"))
+    return "%d scalar spills of %d" % (count, most) if count > most else None
+
+
+def entry_wait_finding(dis):
+    """None when no wait of the kernel's code is for argument loads and for scalar loads of other memory together, else what is wrong."""
+    ins = [m.group(1).strip() for m in (INS.search(l) for l in dis.splitlines()) if m]
+    held = set()
+    for i in ins:
+        if i.startswith("s_load"):
+            held.add(i.split(", ")[1] == "s[4:5]")
+        elif i.startswith("s_waitcnt") and "lgkmcnt(0)" in i:
+            if len(held) == 2:
+                return "a wait for memory holds an argument load"
+            held = set()
+    return None if ins else "no code"
+
+
+def lane_reads_finding(dis, most):
+    """None when the kernel's code has at most `most` v_readfirstlane, else what is wrong."""
+    ins = [m.group(1).strip() for m in (INS.search(l) for l in dis.splitlines()) if m]
+    count = sum(i.startswith("v_readfirstlane") for i in ins)
+    return "no code" if not ins else "%d lane reads of %d" % (count, most) if count > most else None
 
 
 def code_loops(dis):
@@ -1592,6 +1628,17 @@ def planted():
     held = "  - .name: k\n    .vgpr_count: %d\n"
     for name, notes, fails in [("waves held", held % 84, False), ("waves lost", held % 85, True), ("waves no metadata", "", True)]:
         if (registers_finding(notes, "k", 84) is not None) != fails:
+            bad.append(name)
+    for name, notes, fails in [("scalar spills held", note(sgpr=6), False), ("scalar spills more", note(sgpr=7), True), ("scalar spills no metadata", note(name="other"), True)]:
+        if (scalar_spills_finding(notes, "k", 6) is not None) != fails:
+            bad.append(name)
+    lane = "\tv_readfirstlane_b32 s2, v1 // 000000001100: 7E040501\n"
+    for name, body, fails in [("lane reads held", lane, False), ("lane reads more", lane * 2, True), ("lane reads no code", "", True)]:
+        if (lane_reads_finding(body, 1) is not None) != fails:
+            bad.append(name)
+    number, argument, wait = ("\t%s // 000000001100: 0\n" % i for i in ("s_load_dword s28, s[8:9], 0x0", "s_load_dword s1, s[4:5], 0x60", "s_waitcnt lgkmcnt(0)"))
+    for name, body, fails in [("entry wait alone", number + wait + argument + wait, False), ("entry wait shared", number + argument + wait, True), ("entry wait no code", "", True)]:
+        if (entry_wait_finding(body) is not None) != fails:
             bad.append(name)
     def launched(name, *kinds):
         return "  - .args:\n" + "".join("      - .offset: 0\n        .value_kind: %s\n" % k for k in kinds) + "    .name: %s\n" % name
@@ -2460,6 +2507,7 @@ def f32_check(build, wave64):
     # Every target builds the shared gated row, a 32-lane wave holding two keys a lane.
     shared_spill = [(SHARED, lambda d, s, n: spill_finding(notes, SHARED), "no scratch and no spill")]
     step_spill = [(HC_STEP, lambda d, s, n: spill_finding(notes, HC_STEP), "no scratch and no spill")] if t.startswith("gfx9") else []
+    kept = [(k, lambda d, s, n, k=k, most=most[t]: scalar_spills_finding(notes, k, most), "at most %d scalar registers in vector lanes" % most[t]) for k, most in SCALAR_SPILLS.items() if t in most]
     # A target of 32-lane waves builds picks of up to 16 keys a lane, far past the lines its prefetch reads.
     route_caps = [(k, ROUTE_SCORED_CAP if k == ROUTE_SCORED else ROUTE_CAP) for k in ROUTE_STEPS if t in HELD_TARGETS]
     route_size = [(k, (lambda d, s, n, cap=cap: None if n <= cap else "%d bytes, past the prefetch's %d" % (n, cap)), "code inside the prefetch's cap") for k, cap in route_caps]
@@ -2467,7 +2515,7 @@ def f32_check(build, wave64):
     f32_step = []
     route_calls = [("llmx_route_step_f32", lambda d, s, n: f32_step.append(d), "read as the measure of the BF16 build's calls"),
                    ("llmx_route_step_bf16", lambda d, s, n: calls_finding(d, notes, "".join(f32_step), "llmx_route_step_bf16", "llmx_route_step_f32"), "the F32 build's calls and no more scratch")] if t in WAVE32 else []
-    for kernel, check, good in prefetching + route_size + route_calls + early + at_once + merge + split_spill + shared_spill + step_spill + row + [(SHARES, lambda d, s, n: flush_finding(d), "%d flushes read back" % FLUSHES)] + shared + blocks:
+    for kernel, check, good in prefetching + route_size + route_calls + early + at_once + merge + split_spill + shared_spill + step_spill + kept + row + [(SHARES, lambda d, s, n: flush_finding(d), "%d flushes read back" % FLUSHES)] + shared + blocks:
         fails += read_kernel(obj, t, kernel, check, good)
     # The int16 modules: the dot module is built for gfx906 alone, and a build that lists gfx906 must hold it.
     for file in TILE_BUNDLES:
@@ -2586,6 +2634,14 @@ def int16_check(build, in_f32):
         for k, most in ROW_WAVES.items() if t == "gfx906" and name == "int16dot.hipfb" else []:
             why = registers_finding(notes, k, most)
             print("%s %s %s %s %s" % ("FAIL" if why else "PASS", name, t, k, why or "at most %d vector registers" % most))
+            fails += why is not None
+        for k, most in LANE_READS.items() if t == "gfx906" and name == "int16dot.hipfb" else []:
+            why = lane_reads_finding(obj.text(k), most)
+            print("%s %s %s %s %s" % ("FAIL" if why else "PASS", name, t, k, why or "wave-wide values behind the code prefetch loaded as scalars, at most %d lane reads" % most))
+            fails += why is not None
+        for k in ENTRY_WAITS if t == "gfx906" and name == "int16dot.hipfb" else []:
+            why = entry_wait_finding(obj.text(k))
+            print("%s %s %s %s %s" % ("FAIL" if why else "PASS", name, t, k, why or "no argument load in the wait for the entry's number"))
             fails += why is not None
     if not in_f32:
         return fails

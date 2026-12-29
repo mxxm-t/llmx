@@ -963,18 +963,22 @@ Layout pipeline_layout(size_t decoders, size_t slots, size_t stages, const std::
     }
     return best;
 }
-// The replies' passes and their lap beside a prompt that is read whole in a stage they get kReplyShare of (Scheduler::held_layout): the shortest by the measured prices, the fewest of equals, since each pass holds that stage again.
+// Laps within this factor of the shortest are equal to held_passes: a stage's price moves by as much from pass to pass.
+inline constexpr double kEqualLaps = 1.1;
+// The replies' passes and their lap beside a prompt that is read whole in a stage they get kReplyShare of (Scheduler::held_layout): the shortest by the measured prices, the fewest of equals (kEqualLaps), as each pass holds that stage again.
 template <class Decode>
 std::pair<size_t, double> held_passes(size_t decoders, size_t slots, Decode decode) {
-    std::pair<size_t, double> best{0, 0};
+    std::vector<std::pair<double, double>> laps;   // by passes: the lap at the share, and the replies' own
     double least = std::numeric_limits<double>::infinity();
     for (size_t r = 1; r <= std::min(decoders, std::max<size_t>(slots, 2) - 1); ++r) {
         const std::vector<double> d = decode(packed_share(decoders, r));
-        const double slowest = d.empty() ? 0 : *std::max_element(d.begin(), d.end());
-        const double lap = std::max(replies_lap(d, r), share_gap((double)r * slowest));
-        if (lap < least) least = lap, best = {r, replies_lap(d, r)};
+        const double slowest = d.empty() ? 0 : *std::max_element(d.begin(), d.end()), own = replies_lap(d, r);
+        laps.push_back({std::max(own, share_gap((double)r * slowest)), own});
+        least = std::min(least, laps.back().first);
     }
-    return best;
+    for (size_t r = 0; r < laps.size(); ++r)
+        if (laps[r].first <= least * kEqualLaps) return {r + 1, laps[r].second};
+    return {0, 0};
 }
 // A question's first word may come this much later than the reply share would bring it before the replies give up the objective for it (service_layout): a reply's speed outranks a wait below a second.
 inline constexpr double kFirstWordMs = 1000;

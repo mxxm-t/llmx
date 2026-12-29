@@ -358,6 +358,26 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Tests:** `server-passes` holds one of those points by hand.
 - **Left:** CTest and the suite; `serve` on four MI50s with 4 and 8 replies beside a 2048-token question; the hosted run.
 
+### Three replies beside a prompt read whole mostly keep one way of going (2026-12-29, branch rebase18/held-laps, issue 3997)
+- **Goal:** the replies' passes beside a prompt whose experts lie in host memory are the same from question to question, not chosen by a tenth of a millisecond.
+- **Done:** `held_passes` takes the fewest passes whose lap is within a tenth of the shortest (`kEqualLaps`).
+- **Cause:** on Qwen3.6-35B-A3B Q4_K_M with `--cpu-moe --expert-cache 8gb` on three MI50s, ROCm, one pass of three replies laps in 21.1 ms by the measured prices and three passes of one in 21.0 to 23.4, as one stage's price moves between 3.5 and 3.9 ms.
+  In 18 questions of 512 tokens at 7aa90dbbd and 1b851cc90, 12 were read beside one pass, with the first word after 1.35 to 1.55 s and each reply at 18.8 to 21.1 tok/s, and in the other 6 the replies went apart for all or part of it: 1.71 to 1.83 s and 22.4 to 23.7 tok/s in the four that kept to it.
+- **Both ways run** (MEASURED 2026-12-29, the same model, flags and cards, `serve` with three running replies and one question, medians of 6, 6 and 4 questions on two servers an arm; replies are the three together until the question's first word). The programs are those of the same change on 7aa90dbbd.
+
+  | question | main 7aa90dbbd | one pass of three, this change | three passes of one |
+  |---|---|---|---|
+  | 512 tokens | 1.44 s, 58.8 tok/s | 1.48 s, 60.4 tok/s | 1.78 s, 69.2 tok/s |
+  | 2048 tokens | 2.73 s, 51.5 tok/s | 2.75 s, 52.6 tok/s | 3.03 s, 52.7 tok/s |
+  | 16384 tokens | 14.91 s, 29.6 tok/s | 15.10 s, 29.8 tok/s | 14.92 s, 24.6 tok/s |
+
+  Three passes write 14.5% more at 512 tokens and 17.6% less at 16384, so by the rule frozen before the run the fewest passes stay.
+  Of this change's 16 judged questions 15 kept to one pass of three, at 2.95 to 3.04 tokens a pass: all of 512 and 2048 tokens and three of the four of 16384.
+  The fourth of 16384 tokens wrote 2.0045, just over the frozen line of 2.0, so about half of its passes went apart; at main two of those four wrote 1.22 and 1.72.
+- **Left:** the landing checks.
+  At 16384 tokens a question can still go both ways, which this change makes rarer and does not end; that, and a rule that takes the faster way for each case, is issue 4143.
+- **Gotchas:** the laps leave out what a replies' pass waits at each stage for the held pass's waves, so measured laps are about twice the priced ones.
+
 ### What a kernel's place costs, and the synthetic model's wide heads (2026-12-28, branch pageshift11/keepers, issue 2439)
 
 - **Goal:** keep what the block of a reply step's kernels (PR 3172, not landed) found: the kernel its lists missed, the figures, and the tests that do not need the block.

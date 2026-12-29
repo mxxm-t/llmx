@@ -79,12 +79,14 @@ def run_rows(lines, reference, input_ids):
 
 
 def choose(record, name, stderr):
-    """The path whose witness the run printed; every device must have run exactly that path's products."""
-    devices = common.matrix_paths(stderr)["devices"]
+    """The path whose dtype, types of K and V and witness the run printed; every device must have run exactly that path's products."""
+    ran = common.matrix_paths(stderr)
+    devices = ran["devices"]
     for path, entry in record["files"][name]["paths"].items():
-        if devices and all(d == entry["witness"] for d in devices):
+        if devices and ran["dtype"] == entry["dtype"] and ran.get("cache") == dict.fromkeys("kv", entry["cache"]) and all(d == entry["witness"] for d in devices):
             return path, entry
-    raise SystemExit("no limits hold for the matrix paths %s" % json.dumps(devices))
+    kept = "K and V in %s" % json.dumps(ran["cache"]) if "cache" in ran else "no cache types, as an earlier program prints it"
+    raise SystemExit("no limits hold for the matrix paths %s at %s with %s" % (json.dumps(devices), ran["dtype"], kept))
 
 
 def main(argv=None):

@@ -13,6 +13,8 @@
    "arms": "arms-raw16k.json",
    "paths": {
     "f32": {
+     "dtype": "f32",
+     "cache": "f32",
      "witness": [
       "f32"
      ],
@@ -28,6 +30,8 @@
      }
     },
     "f16": {
+     "dtype": "f16",
+     "cache": "f16",
      "witness": [
       "f32",
       "block-int16"

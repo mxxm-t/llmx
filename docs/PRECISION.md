@@ -264,7 +264,7 @@ Wiki text inside one user message is not that: on Mistral 5 Nano the reference r
 - **Arms.** Three float32 orders of the reference beside the canonical one, on another machine or library: plain, two halves, reversed sums. Two orders on one CPU can agree by luck.
 - **Limits.** Per input and per file: twice the largest arm in misses, RMS(e) and the absolute mean of e. There is no floor: where no arm misses, the limit is 0 misses. The chat input's are frozen before llmx reads its ids.
 - **Raw.** The raw input's limits follow the same rule from reference arms alone, but they are made after the fact: llmx has read that input on Mistral 5 Nano since 2026-12-21. Its record says so, and the scores below say whether that older run passes them.
-- **Runs.** Each path is held for itself. Limits from float32 arms hold float32 paths alone, on the raw input as on the chat input. The default f16 path, the one users run, is held only by limits from arms rounded as the cards round, and a run on it is not scored before they exist.
+- **Runs.** Each path is held for itself. Limits from float32 arms hold float32 paths alone, on the raw input as on the chat input. The default f16 path, the one users run, is held only by limits from arms rounded as the cards round, and a run on it is not scored before they exist. A record names the dtype and the type of K and V of each path beside its products, and `tools/depth_gate.py` compares all three with the run's `matrix-paths` line: a run at f16 whose products all took float32, or whose line names no cache types, is not judged by the float32 limits.
 - **Probe.** A run over a limit is replayed by the reference in float64 on the run's own expert and key picks. The router's score error and the count and p99 gap of the indexer's turned rows are held per layer to twice the larger of two or more reference arms, each replayed on its own picks; repeated keys and planted faults must fail. A cell whose probe is clean stays not passed and goes to the project owner with the probe's table.
 
 ### Mistral 5 Nano 16k depth limits (frozen 2026-12-24 and 2026-12-25)
@@ -341,7 +341,7 @@ On the default path the mean is judged over every target instead (below), so its
 **What was known beforehand.** The rule and the limits' form were fixed before the rounded arms ran, but main's four default-path scores of 2026-12-10 were already known when they were fixed, so the default limits are not blind to them.
 An earlier form rounded the inputs to binary16 rather than as the cards do; its limits (Q8_0 8 / 0.285713 / 0.010122, Q4_K_M 22 / 0.258423 / 0.012248) stay in the record as a companion and gate nothing.
 
-**Scope of the default limits.** They hold a run only where its `matrix-paths` line gives exactly `f32` and `block-int16` on every device, which `tools/depth_gate.py` requires: ROCm, and Vulkan where the device prefers the integer dot.
+**Scope of the default limits.** They hold a run only where its `matrix-paths` line names dtype `f16` with K and V in `f16` and gives exactly `f32` and `block-int16` on every device, which `tools/depth_gate.py` requires: ROCm, and Vulkan where the device prefers the integer dot.
 The CPU rounds ties to even, CUDA from sm_80 reads the BF16 indexer projections' prompts in binary16, and a Vulkan device without the integer dot takes another path, so those need arms of their own.
 The limits are measured from the unrounded canonical arm, unlike the operation-matched gate above, because the rounded orders part from each other at the near-tied cuts as far as from it.
 The chat-template input of these files is "not qualified" (below), so these limits hold raw inputs alone, and the one the Vulkan matrix tiles' path is held on is not made that way (The Vulkan matrix tiles at 16k, below); a greedy reply as the chat input was rejected, since HF's mean NLL on its scored rows is 0.12 and 0.18 against 2.41 and 2.43 on the raw input.
@@ -446,7 +446,7 @@ The rule was committed in `calib.py` before the HF arms ran, and the limits were
 
 The rounded arm's spread differs by a factor of ten between inputs, from RMS 0.06 on `slide` to 0.71 on `hubble`, so one set of limits is loose for the inputs that move least; the record keeps each input's values for a later per-input rule.
 
-**Scope.** The limits hold a run only where its `matrix-paths` line gives exactly `f32` and `block-int16` on every device, which `tools/depth_gate.py` requires: ROCm, and Vulkan where the device prefers the integer dot.
+**Scope.** The limits hold a run only where its `matrix-paths` line names dtype `f16` with K and V in `f16` and gives exactly `f32` and `block-int16` on every device, which `tools/depth_gate.py` requires: ROCm, and Vulkan where the device prefers the integer dot.
 
 **Scores (2026-12-19).** llmx 0.3.0+g5ebb8a876e34 on ROCm over two MI50s at tensor width 2, the default path, matrix paths `f32` and `block-int16` on both devices, each input against its own canonical arm (measured):
 

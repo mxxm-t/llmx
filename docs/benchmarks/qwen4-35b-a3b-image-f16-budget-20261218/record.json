@@ -198,6 +198,7 @@
    "arms": "q8_0.json",
    "paths": {
     "default": {
+     "dtype": "f16",
      "witness": [
       "f32",
       "block-int16"

@@ -35,6 +35,7 @@
    "arms": "q8_0.json",
    "paths": {
     "f16-mma": {
+     "dtype": "f16",
      "witness": [
       "f32",
       "f16-mma"
@@ -72,6 +73,7 @@
    "arms": "q4_k_m.json",
    "paths": {
     "f16-mma": {
+     "dtype": "f16",
      "witness": [
       "f32",
       "f16-mma"

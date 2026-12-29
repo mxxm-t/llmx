@@ -2891,6 +2891,57 @@ void preferred_chunk_fitted() {
     require(tight.ubatch == 0 && infer::kv_tokens(tight.architecture, tight.options) == cut, "a preferred chunk was kept at the cost of KV tokens");
     const infer::PlannedModel over = place({chunked(8 << 20)}, size_t(1) << 20, 0);
     require(over.ubatch == 0 && infer::kv_tokens(over.architecture, over.options) == cut, "a budget the devices cut took the preferred chunk, or another budget");
+    // A load whose budget narrows its passes says so once, with the rows it takes and the most tokens at which the next load takes the preferred chunk; any other load says nothing of it.
+    struct Told {
+        size_t rows, tokens;
+        std::vector<std::string> lines;
+    };
+    const auto told = [&](size_t room, size_t budget, int ubatch, size_t slots = 0, size_t histories = 0) {
+        infer::PlacementRequest request;
+        request.names = {"device"};
+        request.ubatch = ubatch;
+        request.slots = slots;
+        request.histories = histories;
+        request.history_tokens = 1;
+        infer::ModelOptions options;
+        options.kv_tokens = budget;
+        Told t{};
+        core::LiveLine before = core::hold_live_line([&](const std::string& line) {
+            if (line.find("a prompt pass takes") != std::string::npos) t.lines.push_back(line);
+        });
+        try {
+            const auto model = infer::place_model(infer::gguf_weights(weights), {chunked(room)}, request, options).model;
+            t.rows = model->prefill_batch(), t.tokens = model->kv_tokens_total();
+        } catch (...) {
+            core::hold_live_line(std::move(before));
+            throw;
+        }
+        core::hold_live_line(std::move(before));
+        return t;
+    };
+    const size_t block = chunked(roomy)->kv_layout().block_tokens;
+    size_t most = 0;
+    for (const size_t budget : {cut, size_t(1) << 20}) {
+        const Told narrow = told(8 << 20, budget, 0);
+        require(narrow.rows == 512 && narrow.tokens == cut && narrow.lines.size() == 1, "a budget that narrows the prompt passes was not told once");
+        const std::string& line = narrow.lines[0];
+        const std::string flag = "; --kv-tokens ";
+        require(line.find("takes 512 rows, not the 2048") != std::string::npos && line.find("budget of " + std::to_string(budget) + " tokens") != std::string::npos &&
+                    line.find(flag) != std::string::npos, ("the line lacks the rows, the budget or the way back: " + line).c_str());
+        most = std::stoull(line.substr(line.find(flag) + flag.size()));
+        const Told wide = told(8 << 20, most, 0), past = told(8 << 20, most + block, 0);
+        require(wide.rows == 2048 && wide.tokens == most && wide.lines.empty(), "the budget the line names does not give the preferred chunk");
+        require(past.rows == 512 && past.lines.size() == 1, "a block more than the budget the line names gives the preferred chunk too");
+    }
+    require(told(roomy, 0, 0).lines.empty() && told(8 << 20, cut, 512).lines.empty() && told(8 << 20, cut, 2048).lines.empty() && told(8 << 20, cut, 0, 2).lines.empty(),
+            "a load told of a narrower pass where the chunk fits, is named, or is a server's");
+    // A request whose histories, a block each, need just the budget the line names is told it, and one that needs a block more is told that no smaller budget helps.
+    const Told enough = told(8 << 20, cut, 0, 0, most / block), needs = told(8 << 20, cut, 0, 0, most / block + 1);
+    require(enough.rows == 512 && enough.tokens == cut && enough.lines.size() == 1 && enough.lines[0].find("; --kv-tokens " + std::to_string(most) + " or fewer") != std::string::npos,
+            "a request that fits beside the preferred chunk at a smaller budget was not told that budget");
+    require(needs.rows == 512 && needs.tokens == cut && needs.lines.size() == 1 && needs.lines[0].find("no smaller budget holds the request") != std::string::npos &&
+                needs.lines[0].find("--kv-tokens") == std::string::npos,
+            "a request that needs more than the preferred chunk leaves room for was not told that no smaller budget helps");
     // A split fitted to free memory keeps the preferred chunk whether its first reading stands (idle cards) or is waited past, as one that holds the budget only at the default chunk is, so the start without the level wait never fixes the default.
     // The first reading is a room per device whose budget at the default chunk the preferred chunk would cut; shares keep the search free of the level wait.
     size_t early = 0, cut2 = 0;

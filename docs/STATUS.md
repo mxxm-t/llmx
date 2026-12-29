@@ -36,7 +36,7 @@ The records, each change's block as it landed or was measured and each landing s
 | Four small faults (issues 2355, 3078, 3250 and 3663) | Done ([record](STATUS-2026-12.md)) |
 | A copy still being made gives its host memory to a better one (issue 3169) | Done ([record](STATUS-2026-12.md)) |
 | Q4_K prompt group boundaries in the ROCm plan test (issue 1532) | Done, tests only; the issue stays open ([record](STATUS-2026-12.md)) |
-| Execs retired without host memory (issue 3283, place 1 of 4) | Done on ROCm and CUDA; `VulkanCollective::close_open` and `tagged_sum` are open ([record](STATUS-2026-12.md)) |
+| Execs retired without host memory (issue 3283, place 1 of 4) | Done on ROCm and CUDA ([record](STATUS-2026-12.md)) |
 | A Vulkan ticket given up without host memory (issue 3283) | Done: the room for it is made before a ticket is taken ([record](STATUS-2026-12.md)) |
 | One name for a device in every message (issue 3193) | Done: notes, refusals and `/v1/health` name a device as `--device` does ([record](STATUS-2026-12.md)) |
 | `backend-rocm`'s test builds with ROCm's clang (issue 3482) | Done, checked by hand, since no hosted job builds it so ([record](STATUS-2026-12.md)) |
@@ -1018,6 +1018,16 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** nothing is being built. `llmx_attention_gated_shared256` keeps its own order of sums and its line in `tests/data/known_findings.txt`: the forms with the split's bits were slower than it on the MI50 (98 of 112 cells) and on the R9700 (13 of 16 lengths) (issue 3395). The relative prompt tiles no longer spill on gfx90a, gfx942 and gfx950 (issue 1329), read in the compiled code; their speed there is not timed, since the test pool has no such card.
   `llmx_hc_mix_q8c` runs 5 to 15 columns on two teams of blocks (issue 1250): Qwen4-35B-A3B Q8_0 at int8 serves 12 users 1.0 to 1.9% faster over four rounds on two MI50s, and 1, 4 and 8 users level ([device tuning](DEVICE-TUNING.md#two-teams-of-down-and-up-blocks-in-llmx_hc_mix_q8c-on-one-mi50-2026-12-25-issue-1250)).
 - **Gotchas:** a build of the generic body at another block count is the op's own blocking and no row; a row is chosen from what is constant for the loaded model on the device, never from what ran before.
+
+### A tagged sum and its close without host memory (2026-12-29, branch fix/vk-tagged-oom, issue 3283)
+
+- **Goal:** host memory running out while a Vulkan tensor group's tagged sum is recorded, or while its batch is closed, never loses a sum without telling.
+- **Cause (read):** `VulkanCollective::close_open` took the open batches out of the group's list and then allocated, so a refusal left recorded senders that no close gave receivers and no sum was told as given up; `tagged_sum` counted an epoch before it had room to list its batch.
+- **Done:** a close makes all it keeps before the batches leave the list, so a refusal there leaves them whole for the next close; a caller that cannot throw drops them and the sums read as given up (`close_or_drop`); a sum makes its room before its epoch counts.
+  `vulkan-sum` holds it on two devices.
+- **Measured:** on two MI50s (Linux, RADV) the check fails on the code before the change, where a close without host memory leaves sums that no close takes.
+  With the change 2 of 6 refusals in a sum and 18 of 22 in a close lose nothing, and the other 4 and 4 are told as given up.
+- **Left:** nothing.
 
 ### Scoped correctness coverage and remaining HF work
 

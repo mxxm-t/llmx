@@ -233,9 +233,7 @@ public:
     // An open batch of tagged sums is closed first, and an abort its receivers report turns the route off (gave_up).
     // The close does not give out a queue-thread failure, which the next hand-over then throws.
     void wait(size_t back) noexcept override {
-        if (!runs_.empty()) {
-            try { close_open(*submitter_, nullptr, false); } catch (...) {}
-        }
+        close_or_drop();
         const std::vector<Ticket>& sum = back ? before_ : last_;
         for (size_t m = 0; m < sum.size(); ++m) members_[m]->wait(sum[m]);
         for (size_t t = 0; t < members_.size(); ++t) wait_received(t, received_);
@@ -479,12 +477,15 @@ private:
     // Without a gate the receivers sum in place and each member then adds its partial rows to `residual` (sum_rows of one source), which gives sum_into's bits.
     void tagged_sum(size_t n, const std::vector<Slice>* residual) {
         const size_t W = members_.size();
+        // Room to list the batch comes first, so a refusal of it leaves no epoch counted that no sender has.
+        std::vector<VulkanCollective*>& open = submitter_->open_batches;
+        const bool listed = std::find(open.begin(), open.end(), this) != open.end();
+        if (!listed) open.reserve(open.size() + 1);
+        if (runs_.empty() || runs_.back().n != n) runs_.push_back({n, epoch_, 0});
         const uint32_t e = ++epoch_;
-        if (runs_.empty() || runs_.back().n != n) runs_.push_back({n, e - 1, 0});
         ++runs_.back().epochs;
         // Listed before the first sender is recorded, so senders a throw below leaves in the streams go out with their batch's close, whose receivers give up at the bound.
-        std::vector<VulkanCollective*>& open = submitter_->open_batches;
-        if (std::find(open.begin(), open.end(), this) == open.end()) open.push_back(this);
+        if (!listed) open.push_back(this);
         // No chunk is flushed before the sum's last dispatch: a close in between would have receivers wait for senders not yet recorded.
         struct Deferred {
             const std::vector<VulkanBackend*>& members;
@@ -522,19 +523,10 @@ public:
             for (VulkanBackend* m : g->members_)
                 if (std::find(backs.begin(), backs.end(), m) == backs.end()) backs.push_back(m);
         for (VulkanBackend* b : backs) b->reset_ahead();
-        const std::vector<VulkanCollective*> open = std::move(s.open_batches);
-        s.open_batches.clear();
+        // What the close keeps is made before the batches leave the list, so a refusal of host memory for it leaves them open and whole for the next close.
+        const std::vector<VulkanCollective*> open = s.open_batches;
         std::vector<uint64_t> values(open.size());
-        for (size_t c = 0; c < open.size(); ++c) {
-            VulkanCollective& g = *open[c];
-            values[c] = g.received_ + 1;
-            try {
-                for (size_t t = 0; !g.inline_ && t < g.members_.size(); ++t) g.record_receivers(t, values[c] % kReceivers);
-            } catch (...) {
-                for (VulkanCollective* o : open) o->drop_batch();
-                throw;
-            }
-        }
+        for (size_t c = 0; c < open.size(); ++c) values[c] = open[c]->received_ + 1;
         std::vector<Ticket> tickets(backs.size());
         const auto calls = std::make_shared<Calls>(backs, false);
         std::function<void()> give_up = [calls] { give_up_calls(*calls); };
@@ -547,6 +539,14 @@ public:
                                      give_up_calls(*calls);
                                      for (size_t c = 0; c < open.size(); ++c) open[c]->give_up_receivers(values[c]);
                                  }};
+        s.open_batches.clear();
+        try {
+            for (size_t c = 0; c < open.size(); ++c)
+                for (size_t t = 0; !open[c]->inline_ && t < open[c]->members_.size(); ++t) open[c]->record_receivers(t, values[c] % kReceivers);
+        } catch (...) {
+            for (VulkanCollective* o : open) o->drop_batch();
+            throw;
+        }
         for (size_t i = 0; i < backs.size(); ++i) {
             try {
                 calls->work[i] = backs[i]->prepare({});
@@ -592,6 +592,15 @@ private:
         ++gen_;
         lost();
     }
+    void drop_open() noexcept {
+        for (VulkanCollective* o : submitter_->open_batches) o->drop_batch();
+        submitter_->open_batches.clear();
+    }
+    // The close of a caller that cannot throw and then reads the sums or goes: batches a failure left open are dropped, so the sums read as given up.
+    void close_or_drop() noexcept {
+        if (runs_.empty()) return;
+        try { close_open(*submitter_, nullptr, false); } catch (...) { drop_open(); }
+    }
 
     // On the queue thread: each member's receivers of batch `value` on its receive queue, which signal its receive timeline at that value.
     void submit_receivers(uint64_t value) {
@@ -633,7 +642,8 @@ private:
         check(d.fn.vkBeginCommandBuffer(cmd, &bi), "vkBeginCommandBuffer");
         const size_t W = members_.size();
         const VkDescriptorBufferInfo own{static_cast<VulkanBuffer&>(*partial_[t]).handle(), 0, VK_WHOLE_SIZE}, ctl{ctl_[t]->handle(), 0, VK_WHOLE_SIZE};
-        std::vector<VkDescriptorBufferInfo> b(5 + kMaxTensorWidth, ctl);
+        VkDescriptorBufferInfo b[5 + kMaxTensorWidth];
+        std::fill(std::begin(b), std::end(b), ctl);
         b[0] = b[1] = b[2] = own;
         for (size_t k = 0; k < W; ++k)
             if (k != t) b[5 + k] = VkDescriptorBufferInfo{tags_[t][k]->handle(), 0, VK_WHOLE_SIZE};
@@ -648,7 +658,7 @@ private:
                 rb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
                 d.fn.vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &rb, 0, nullptr, 0, nullptr);
             }
-            members_[t]->record_receiver(cmd, b.data(), pc, 15, G);
+            members_[t]->record_receiver(cmd, b, pc, 15, G);
         }
         VkMemoryBarrier mb{};
         mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
@@ -993,8 +1003,7 @@ private:
     // On the recording thread given a failed queue call: each member's given-up tickets settled (`give_up`) and the semaphores made again.
     // The group's open batches are dropped first, so a member's flush in give_up prepares no member whose waits are not yet cleared.
     void recover() noexcept {
-        for (VulkanCollective* o : submitter_->open_batches) o->drop_batch();
-        submitter_->open_batches.clear();
+        drop_open();
         for (VulkanBackend* m : members_) {
             m->give_up();
             m->copies_abandon();
@@ -1006,9 +1015,7 @@ private:
     // The queue thread's calls go first, then the member threads: release drains members they call; the context that holds a collective goes before the model's backends.
     // Safe on what a throwing constructor left, each step undoing only what was made and each member routed given back; a pending queue-thread failure is kept (docs/src/backends-vulkan.md).
     void dismantle() noexcept {
-        if (!runs_.empty()) {
-            try { close_open(*submitter_, nullptr, false); } catch (...) {}
-        }
+        close_or_drop();
         if (submitter_) {
             submitter_->disown(this);
             submitter_->drain();
@@ -1036,9 +1043,7 @@ private:
     // Every member drained first, so no submission still waits on, signals or reads what goes.
     // An open tagged batch closes with the group's others, whose pushes share its members' streams; one whose receivers cannot be recorded is dropped, and its senders abort at the cap.
     void release() noexcept {
-        if (!runs_.empty()) {
-            try { close_open(*submitter_, nullptr, false); } catch (...) {}
-        }
+        close_or_drop();
         for (VulkanBackend* m : members_) m->sync();
         if (submitter_) submitter_->drain();
         for (size_t t = 0; t < rtimeline_.size(); ++t) wait_received(t, received_);

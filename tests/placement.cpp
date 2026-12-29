@@ -7277,7 +7277,7 @@ void held_rows_leave_host_buffers() {
         bool caches_experts() override { return true; }
         bool visible_on_host() const override { return pinned; }
     };
-    const auto place = [&](bool pinned, bool linked = false, size_t rounds = 1) {
+    const auto planned = [&](bool pinned, bool linked, size_t rounds, infer::CommitRoom commit) {
         std::vector<backend::BackendPtr> devices;
         for (int i = 0; i < 2; ++i) {
             auto d = std::make_shared<Card>();
@@ -7294,8 +7294,9 @@ void held_rows_leave_host_buffers() {
         req.cpu_moe = -1;
         req.expert_cache = 4 * 2 * expert_bytes;
         take_profile(req);
-        return infer::plan_placement(infer::gguf_weights(moe), devices, req, options).placement;
+        return infer::plan_placement(infer::gguf_weights(moe), devices, req, options, {}, false, size_t(1) << 40, commit);
     };
+    const auto place = [&](bool pinned, bool linked = false, size_t rounds = 1) { return planned(pinned, linked, rounds, {std::nullopt}).placement; };
     const infer::Placement card = place(false), pinned = place(true);
     require(card.held_rows > 2 && card.held_rows < options.kv_tokens, ("devices that keep host-visible buffers held " + std::to_string(card.held_rows) + " prompt rows, not some short of the context").c_str());
     require(pinned.held_rows > card.held_rows, ("devices whose host-visible buffers are host memory held " + std::to_string(pinned.held_rows) + " prompt rows against " + std::to_string(card.held_rows) +
@@ -7315,6 +7316,27 @@ void held_rows_leave_host_buffers() {
             ("two stage rounds whose handoffs order every crossing hold " + std::to_string(rounds.held_rows) + " rows with " + std::to_string(rounds.held_host) + " bytes of host memory, against " +
              std::to_string(host_rounds.held_rows) + " rows with " + std::to_string(host_rounds.held_host) + " where the handoff buffers hold the held rows")
                 .c_str());
+    // The commit a load asks for holds that host memory once, as bytes of the host (issue 4171): beside the devices' share it is the split's host part, which is the same with the buffers on the cards, and those bytes.
+    for (const size_t n : {size_t(1), size_t(2)}) {
+        const auto host_part = [&](bool on_host, infer::PlannedModel& plan) {
+            size_t asked = 0;
+            plan = planned(on_host, false, n, {size_t(1), [&](size_t bytes) { return asked = bytes; }});
+            return core::commit_usable(asked) - plan.commit_devices;
+        };
+        infer::PlannedModel on_cards, in_host;
+        const size_t split = host_part(false, on_cards), with = host_part(true, in_host), held = in_host.placement.held_host;
+        // One of two cards sends in one round, through two buffers of F32 rows.
+        const size_t past = in_host.placement.held_rows - 2, sent = 2 * past * infer::handoff_width(in_host.architecture) * sizeof(float);
+        const std::string what = std::to_string(n) + " rounds with " + std::to_string(past) + " held rows past the ubatch: ";
+        require(!on_cards.placement.held_host && (n > 1 ? held > sent : held == sent), (what + std::to_string(held) + " bytes of host memory, against " + std::to_string(sent) + " of one card's two buffers").c_str());
+        require(with == split + held, (what + "the commit asked for has " + std::to_string(with) + " bytes for the host, not the split's " + std::to_string(split) + " and the held rows' " + std::to_string(held)).c_str());
+        // The devices' share is the split's too, but for what each card keeps for its held rows; a twentieth of the sum may round one byte past that of its parts.
+        require(on_cards.placement.expert_slots == in_host.placement.expert_slots, (what + "the two placements differ in their expert slots, so their commits do not compare").c_str());
+        const auto beside_rows = [](const infer::PlannedModel& p) { return p.commit_devices - core::device_commit(2 * p.placement.held_kept); };
+        const size_t cards = beside_rows(on_cards), hosted = beside_rows(in_host);
+        require(std::max(cards, hosted) - std::min(cards, hosted) <= 1,
+                (what + "the devices' share has " + std::to_string(hosted) + " bytes beside the rows the cards keep, not the " + std::to_string(cards) + " of the split whose buffers lie on them").c_str());
+    }
     // A server's passes are charged the buffers as they are made: of the rows a crossing takes and one wide one a sender, where those are less than the ubatch's.
     size_t width = 0, fitted = 0;
     const auto served = [&](size_t slots, size_t crossing) {

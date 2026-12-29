@@ -289,6 +289,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - Logits that hold a NaN, or nothing finite, end the request with an error instead of drawing token 0 ([sampler](docs/src/inference-sampler.md)).
 - On Windows a model that fills the cards no longer fails to start now and then: the page file grows first, the cache stays whole ([server](docs/SERVER.md)).
 - On Windows that also covers the expert slots and product copies that fill the cards ([place](docs/src/model-place.md)).
+- On Windows it also covers the host memory a long prompt's rows take ([place](docs/src/model-place.md)).
 - DeepSeek-V4.1 on ROCm and CUDA chooses the same blocks as the CPU when an index value overflows ([precision](docs/PRECISION.md)).
 - `serve` keeps a long prompt for its next turn while reads ahead for other chats wait ([server](docs/SERVER.md)).
 - A GGUF merged from shards, which says `split.count` 0, loads as the whole model it is ([GGUF](docs/src/format-gguf.md)).

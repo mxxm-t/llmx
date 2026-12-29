@@ -1468,9 +1468,9 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
     }
     // The fit asked for its split alone, so the system is asked for the whole load here, before a device is filled, unless it refused that split already.
     // What is not granted stays out of the devices' share, whose hold would take the host's part of the room (keep_device_commit); only the note tells of it.
-    if (commit.room && placed_late) {
+    if (commit.room && (placed_late || placed.placement.held_host)) {
         const size_t late = core::device_commit(placed_late);
-        commit.taken = backend::size_add(commit.taken, late);
+        commit.taken = backend::size_add(commit.taken, backend::size_add(late, placed.placement.held_host));
         if (!commit.refused) ask_commit(commit);
         if (commit.taken <= core::commit_usable(*commit.room)) commit.devices = backend::size_add(commit.devices, late);
         if (const std::string says = commit_says(commit, *commit_room.now, "a larger page file"); !says.empty()) commit.note = commit.cut ? commit.note + "; " + says : says;

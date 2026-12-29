@@ -15,6 +15,7 @@ The records, each change's block as it landed or was measured and each landing s
 | Shared arrays declared at the width they are read at (PR 4032, issue 4006) | Done ([record](STATUS-2026-12.md)) |
 | Q4_K and Q5_1 expert prompts in byte planes on the MI50 (issue 1496) | Done on gfx906 ([record](STATUS-2026-12.md)) |
 | The exact row block builds a loop for each count of prompt rows (issue 3237) | Done ([record](STATUS-2026-12.md)) |
+| The held rows' host memory in the commit a Windows load asks for (issue 4171) | Done; not run on Windows, where two cards on ROCm would show it ([record](STATUS-2026-12.md)) |
 | The module layout tool compares programs of different module counts (issue 4003) | Done, tools only ([record](STATUS-2026-12.md)) |
 | A pull's quant with a dash, and a model beside its vision encoder (issue 4054) | Done ([record](STATUS-2026-12.md)) |
 | A Mistral 5 image after its texts, in the publisher's order (issue 2528) | On its branch |

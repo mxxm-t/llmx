@@ -62,6 +62,7 @@ backends its caller made. It reads the plan
   It asks again only where the devices take more than the room with what is held counted in, as after a build given up, so a refused hold's twentieth stays with other programs.
   A lookup table asks the same way before it goes to its file, and the devices' share is counted again once its storage is chosen, so the hold covers a table on the devices.
   What is placed after the fit is counted once it is known, at the end of `plan_placement`: the expert slots past one a cached layer, the held rows with their joined passes, the copies that guess other devices' layers (`Placement::guess_room`), and the repacks and copies that take a device's leftover memory, at most what the marked matrices it reads add.
+  The host memory the held rows' handoff buffers, index rows and lookup rows take (`Placement::held_host`) is counted there too, as bytes of the host: without the driver's twentieth, and never in `commit_devices`.
   Where there is any, the system is asked once more, for the whole load, unless it refused the split's ask already, and the note is of that load.
   `commit_devices` counts them only where the room then holds the whole load, since the hold of a refused one would take the part the host still needs; a refusal takes away no slot and no copy.
   The room refuses nothing: weights, the floor and a budget the options name stay, and `PlannedModel::commit_note` says when a load takes more than the room or an automatic budget was held to it, which the loader prints.

@@ -198,6 +198,8 @@ MERGE_AHEAD = 4
 GROUPED = MERGES + ["llmx_attention_vec_merge" + w for w in ["", "_major", "256", "256_major"]] + ["llmx_sparse_attention_vec_merge", "llmx_sparse_attention_vec_merge256"]
 # The phased sparse attention builds, every cache type of a build in one kernel, hold no scratch and no spill on each target read.
 PHASED = ["llmx_sparse_attention_vec256" + g + "_phased" for g in ["", "_g2", "_g4", "_g8"]] + ["llmx_topk_rows"]
+# The four-head sparse builds store every head after their last barrier, and hold no scratch and no spill.
+FOUR_HEADS = ["llmx_sparse_attention_vec_g4", "llmx_sparse_attention_vec256_g4"]
 # The gfx906 set's 256-wide tile in assembly (rocm/sets/gfx906), in a bundle of its own for xnack- alone: its metadata and its instructions as written.
 TILE, TILE_TARGET = "llmx_attention_tile256_gfx906", "hipv4-amdgcn-amd-amdhsa--gfx906:xnack-"
 TILE_META = {".vgpr_count": "127", ".sgpr_count": "72", ".group_segment_fixed_size": "17408", ".kernarg_segment_size": "76", ".max_flat_workgroup_size": "256"}
@@ -653,6 +655,17 @@ def waves_finding(notes, kernel, want):
 def kernel_blocks(notes):
     """The metadata's text of each kernel."""
     return re.split(r"^  - (?=\.)", notes, flags=re.M)
+
+
+def late_store_finding(dis):
+    """None when every barrier of the kernel comes before its first store to memory, in code order, else what is wrong."""
+    ins = [m.group(1).strip() for m in (INS.search(l) for l in dis.splitlines()) if m]
+    bars = [i for i, t in enumerate(ins) if t.startswith("s_barrier")]
+    stores = [i for i, t in enumerate(ins) if t.startswith(("global_store", "flat_store"))]
+    if not bars or not stores:
+        return "%d barriers and %d stores" % (len(bars), len(stores))
+    after = sum(b > stores[0] for b in bars)
+    return "%d of %d barrier instructions behind the first store" % (after, len(bars)) if after else None
 
 
 def order_finding(notes, kernel, kd):
@@ -1421,6 +1434,20 @@ def planted():
     }
     for name, (text, fails) in flushes.items():
         if (flush_finding(text) is not None) != fails:
+            bad.append(name)
+
+    store, bar = "global_store_dword v[7:8], v3, off", "s_barrier"
+    lates = {
+        "late good": ([bar, bar, store, store], False),
+        "late gfx12": (["s_barrier_signal -1", "s_barrier_wait 0xffff", "global_store_b32 v[7:8], v3, off"], False),
+        "late between": ([bar, store, bar, store], True),
+        "late before": ([store, bar], True),
+        "late flat": ([bar, "flat_store_dword v[7:8], v3", bar], True),
+        "late no store": ([bar, bar], True),
+        "late no barrier": ([store], True),
+    }
+    for name, (code, fails) in lates.items():
+        if (late_store_finding(dis(*((4 * i, t) for i, t in enumerate(code)))) is not None) != fails:
             bad.append(name)
 
     def note(scratch=0, sgpr=0, vgpr=0, name="k", stack="false"):
@@ -2428,6 +2455,7 @@ def f32_check(build, wave64):
     merge += [(k, lambda d, s, n: group_finding(d), "one loop over groups of %d splits, no branch inside it and no second loop" % MERGE_AHEAD) for k in GROUPED if t == "gfx906"]
     merge.append((SHARED, lambda d, s, n, keys=2 if t in WAVE32 else 1: whole_finding(d, keys), "the parts' heads and the gate in whole loads"))
     merge += [(k, lambda d, s, n, k=k: order_finding(notes, k, obj.descriptor(k)), "the split in the launch's second dimension") for k in ACROSS if t == "gfx906"]
+    merge += [(k, lambda d, s, n: late_store_finding(d), "every barrier before the first store") for k in FOUR_HEADS]
     split_spill = [("llmx_delta_step_split", lambda d, s, n: spill_finding(notes, "llmx_delta_step_split"), "no scratch and no spill")]
     # Every target builds the shared gated row, a 32-lane wave holding two keys a lane.
     shared_spill = [(SHARED, lambda d, s, n: spill_finding(notes, SHARED), "no scratch and no spill")]
@@ -2456,7 +2484,7 @@ def f32_check(build, wave64):
         why = width_finding(notes, kernel, want)
         print("%s %s %s %s" % ("FAIL" if why else "PASS", t, kernel, why or "built for %d threads a block" % want))
         fails += why is not None
-    for kernel in PHASED:
+    for kernel in PHASED + FOUR_HEADS:
         why = spill_finding(notes, kernel)
         print("%s %s %s %s" % ("FAIL" if why else "PASS", t, kernel, why or "no scratch and no spill"))
         fails += why is not None

@@ -1288,7 +1288,7 @@ void sparse_grouped(backend::Backend& g, const std::function<backend::DeviceCaps
     uint32_t seed = 977;
     const auto next = [&seed] { seed = seed * 1664525u + 1013904223u; return seed >> 8; };
     struct Case { size_t dim, stride, split; };
-    for (const Case c : {Case{128, 85, keep}, Case{256, 85, keep}, Case{256, 256, 256}, Case{256, 257, 256}, Case{256, 257, 257}})
+    for (const Case c : {Case{128, 85, keep}, Case{256, 85, keep}, Case{128, 257, 256}, Case{256, 256, 256}, Case{256, 257, 256}, Case{256, 257, 257}})
         for (backend::KVType kt : {backend::KVType::f16, backend::KVType::f32})
             for (size_t rows : {size_t(1), many}) {
                 const size_t dim = c.dim, stride = c.stride;

@@ -7,6 +7,11 @@ The records, each change's block as it landed or was measured and each landing s
 
 | Feature                                  | Status   |
 |------------------------------------------|----------|
+| A route head's device buffers in the fit (issue 3858) | Done ([record](STATUS-2026-12.md)) |
+| Vulkan cuts a wide dispatch by push constant in one place (issue 3714) | Done ([record](STATUS-2026-12.md)) |
+| Launches no plan row decided are in the kernel record (issue 3820) | Done; the CUDA plan twin has not run on a card ([record](STATUS-2026-12.md)) |
+| The shared gated row waits for its scalar cache invalidate on gfx12 (issues 3900 and 1962) | Done ([record](STATUS-2026-12.md)) |
+| A start on cards another process uses (issue 2980) | Done on ROCm under Linux; the refusal has not met a second llmx on a card, which needs the owner's word (issue 2312); Vulkan, CUDA and Windows are issue 2994 ([record](STATUS-2026-12.md)) |
 | A refused take of a tensor group's sum told as what it is (issue 3759) | Done ([record](STATUS-2026-12.md)) |
 | The linked check and a failed resume say more (issues 2261 and 2383) | Done, tests only; the cause of issue 2383 is not known, so it stays open ([record](STATUS-2026-12.md)) |
 | A tensor group's sums under Mesa's submit thread (issue 3840) | Done: the group sums by fences; checked by hand on MI50s ([record](STATUS-2026-12.md)) |
@@ -117,7 +122,7 @@ The records, each change's block as it landed or was measured and each landing s
 | Narrower mixer parts of a held pass where experts are read from their file (PR 2541) | Not landed: on DeepSeek-V4.1-Flash-1214 at int8 over four MI50s, one user, the summed prompt takes 208.4 -> 205.3 s in one order and 196.7 -> 202.6 s in the other, and the reply after 1858 tokens is 0.5% and 1.5% slower; figures and what a new try needs in [DEVICE-TUNING](DEVICE-TUNING.md), The width of a held pass's mixer parts. |
 | A DeepSeek-V4.1 drafter beside experts read from the disk (issue 2252) | Open, nothing landed: in the same expert room replies run at 5.39 tok/s with DSpark and 5.49 without, so its memory is the cost, and sharing the embedding table lost 2.6% of prompt time (PR 2692); on main second runs beside a drafter come first (issue 2398); figures in [DEVICE-TUNING](DEVICE-TUNING.md), A block drafter beside experts read from the disk. |
 | A pass formed beside a held pass on a model with lookup tables (issue 2313) | Done, landed with land-20261223q: the ids a pass starts reading name no arena rows; `arch-deepseek4 --held-room` holds it under ThreadSanitizer |
-| Prompts sent together as the last request leaves (issue 3479, branch fix/gather-as-last-leaves) | In review: the round that leaves the server idle leaves a prompt that came in it to the next one, which waits for those on their way, so one pass reads them; a paused request still resumes in that round. `arch-deepseek4 --held` holds both; the red arms show the race, and the issue closes with the hosted run of the landing. No speed measured |
+| Prompts sent together as the last request leaves (issue 3479) | Done: the round that leaves the server idle leaves a prompt that came in it to the next one, which waits for those on their way, so one pass reads them; a paused request still resumes in that round. `arch-deepseek4 --held` holds both; the red arms show the race, and the issue closes with the hosted run of the landing. No speed measured |
 | Short Q8_0 prompts on CUDA compute every output (issue 1996) | Done: record in [STATUS-2026-12](STATUS-2026-12.md); `gpu-core` holds the workgroup count on hosted runners, and `backend-cuda` is run by hand on a rented card, since no hosted runner has one |
 | A failed pass takes an older one with it | Done: a pass counts as fed by the abandoned one only where it began after it (record in [STATUS-2026-12](STATUS-2026-12.md)) |
 | Two replies under a partial expert cache over two devices (issue 2317, branch fix/reply-forms-beside-pass) | In review: a stage leaves the scheduler's thread where a request waits to form its pass, so the two passes run beside each other. On two emulated cards with 10 ms a feed-forward step, main against the change, one reply generates 12.3 and 12.3 tok/s, two 12.6 and 24.2 in all, four 25.1 and 48.0; `arch-deepseek4`'s `replies_beside` holds it. No figure on a card yet: 1, 2 and 4 replies of Qwen3.6-35B-A3B Q8_0 on two MI50s and of DeepSeek-V4.1 on four are prepared |
@@ -289,13 +294,6 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
 
-### A route head's device buffers in the fit (2026-12-29, branch fix/price-route-heads, issue 3858)
-- **Goal:** the plan of a load with `--route-head` charges what the load allocates for the file's heads and end net.
-- **Done:** the load allocates by the sizes the plan prices (`RouteHeadFile::layer_buffers`, `shared_buffers`, `RouteHeadEnd::layer_buffers`), each buffer in the device's units; before, a head was priced as one matrix without its `sum`, and the scratch a device's heads share was not priced.
-  `arch-deepseek4` (`route_heads_priced`) compares the charge with the buffers made, and fails without the change.
-- **Left:** the review and the landing gates.
-- **Gotchas:** every device that runs layers is charged the shared scratch, one without a head too, since the split is chosen after the footprint.
-
 ### What a kernel's place costs, and the synthetic model's wide heads (2026-12-28, branch pageshift11/keepers, issue 2439)
 
 - **Goal:** keep what the block of a reply step's kernels (PR 3172, not landed) found: the kernel its lists missed, the figures, and the tests that do not need the block.
@@ -303,21 +301,6 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   `synthetic_model` writes `attn_q` and `attn_output` at the width of the heads together, which the loader refused for Qwen3-0.6B's shape; `model-validation` holds it, and `prefill-scope` holds the extent by which a device tells a reply's step, and a verify of drafts, from a prompt.
   No kernel, no shader and no path of a loaded model changes; `llmx bench` without a model keeps its shape, whose heads are as wide as its embedding.
 - **Left:** nothing in this change. PR 3329 places a step's kernels at load without moving any in the modules, for steps of at most 32 KB on one card; it leaves a tensor group's where they are, so Qwen4 at tensor width 2 keeps depending on main's places (issue 3756).
-
-### Vulkan cuts a wide dispatch by push constant in one place (2026-12-29, branch fix/vulkan-one-part-cut, issue 3714)
-
-- **Goal:** the four Vulkan callers that cut a dispatch themselves, by a first workgroup in their push constants, do it through one function.
-- **Done:** `each_part` in `vulkan_buffer.hpp` serves the attention tile, the index's pooling and scores and the routed half copy, and `most_groups` gives the device's count; no shader and no push constant changes, so no kernel is compiled differently.
-- **Left:** nothing after the landing's hosted run.
-- **Gotchas:** the routed half copy runs only on a device with matrix cores, so no MI50 reaches it; `vulkan-dispatch-modules` holds the function it calls on every machine.
-
-### Launches no plan row decided are in the kernel record (2026-12-29, branch fix/unplanned-launches, issue 3820)
-
-- **Goal:** the `matrix-paths` record names every kernel a GPU launched, since a routed product without a plan row looked as if it never ran.
-- **Done:** `KernelPaths::unplanned` holds those launches by reason and kernel (`no_row`, `row_off`, `row_passed`) on ROCm, CUDA and Vulkan; `gpu-core` and the plan twins check that no launch is missing, and the plan twin passes on an MI50.
-  `llmx_copy_beside`, a tensor group's `llmx_group_arm` and `llmx_group_add_check`, and Vulkan's queue hold do none of the model's arithmetic and are not counted (docs/CLI.md).
-- **Left:** the CUDA and Vulkan plan twins on a card; PR 3896 holds the build's results.
-- **Gotchas:** a launch costs one more test and addition; the reason is worked out where the record is read, never at the launch. The CPU's other ops have no kernel names.
 
 ### MXFP4 rows of zeros on Vulkan (issue 3036, branch perf/mxfp4-zero-blocks, on PR 3034)
 
@@ -388,14 +371,6 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** nothing here. A shared kernel edit on the way there asks for the CUDA comparison again. On the R9700 a second form lost too, cold at 2 to 5 and at 8 splits (docs/DEVICE-TUNING.md), so 32-lane waves keep main's form, which `rocm-isa` holds to no exchange before the first barrier; a kernel of its own from 9 splits on was faster alone, by too little, as calculated, to show in a model; no model round was run (issue 3830).
 - **Gotchas:** no form with more splits in flight passed for the dense merge, so `merge_sums` is unchanged. The 128-wide kernel changes too: 2, 5, 9 and 16 splits take 3.79, 3.86, 4.33 and 4.77 us on one MI50 against 4.54, 5.65, 7.16 and 9.31, kernel alone.
 
-### The shared gated row waits for its scalar cache invalidate on gfx12 (2026-12-29, branch test/rocm-isa-shared-gfx12 on PR 3631, issues 3900 and 1962, PR 3890)
-- **Goal:** every block of `llmx_attention_gated_shared256` waits for the scalar cache invalidate before it reads q back as scalars, and `rocm-isa` holds the kernel's memory order on gfx1201, whose cards take it from 257 positions on, as on gfx906.
-- **Done:** `scalar_cache_inv` in `port.h` waits (`s_wait_kmcnt 0x0`) on gfx12, as AMD's RDNA4 ISA guide asks. Before, the only wait there stood in a branch that most blocks jump over. `inv_finding` in `tests/rocm_isa.py` follows every path from the invalidate to the loads, on every target it reads; it is red on the build before. `shared_finding` knows gfx12's spelling of the other points, with a planted fault for each.
-- **Compiled code (READ, all 13 targets against PR 3631's 488cbbf392):** this kernel changes on gfx1200 and gfx1201 alone, where it gains one `s_wait_kmcnt 0x0` and loses one padding `s_nop`; every other kernel and target is the same. The new check is red on gfx1201 and gfx1200 in PR 3631's build and on gfx1201 in main's b5d7b49be, and green here on all 13 targets, the four `rocm-isa` does not read (gfx1101, gfx1102, gfx1150, gfx1200) through a copy of the test that names them. So the guard in `port.h` names gfx1200 and gfx1201 alone.
-- **Measured:** one R9700 on Windows, ROCm, card 0300, the kernel alone, f16 sides, 8 and 16 q heads over 2 kv heads, 257 to 16384 positions: the same bits in all 14 cells, and no cost shows. The wait's mean is -0.22% warm and +0.14% cold, against -0.14% and -0.06% between two loads of one file (`docs/DEVICE-TUNING.md`). On the same card Qwen3.5-0.8B and Qwen3.6-35B-A3B Q4_K_M give PR 3631's greedy ids after prompts of 180, 763 and 2805 tokens, 256 ids each, and `bench --profile` shows that both builds launch this kernel. A model's tok/s was not measured.
-- **Left:** the landing with wave I. The runs were made at f67cb21567 on PR 3631's 488cbbf392; the rebase onto wave G's 9424601ce7 leaves this change's diff in `src/` and `tests/` as it was.
-- **Gotchas:** gfx1200 is not among the targets `rocm-isa` reads. `asm` waits are unseen by the compiler, which may add its own later. No wrong result is known: 2560 launches in a row in each of two shapes, each with another q, gave no stale value on that R9700, but neither did a build without the invalidate, so this shows nothing either way.
-
 ### The held checks of `arch-deepseek4` count the scheduler's decisions (issue 2272)
 
 - **Goal:** the four checks of the replies' share beside a held prompt go red for a fault of the scheduler alone, and not on a machine with too few free processors.
@@ -409,24 +384,6 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   A slice formed 700 ms late passes `--held` and fails `--held-strict` in 1 of 5 prompts over 2 devices and 5 of 5 over 4; with nothing planted 21 and 10 steps are left there. The Mac's 6 steps left did not come up in 88 prompts of the old count, free or loaded, so what delays it there is not known.
 - **Left:** the pass that reads the short prompt in the slow-device case is outside the count until issue 3243 is repaired; the change that lands second takes out `to_come < all` in the test and the sentence in `docs/TESTS.md` that excepts it.
 - **Gotchas:** a pass late by time alone shows only in `--held-strict`, so each landing that touches the scheduler runs it with free processors or at a high CPU weight.
-
-### A start on cards another process uses (2026-12-26, branch fix/shared-cards, issues 2980, 2312, 2349)
-
-- **Goal:** a user who starts a second llmx on cards in use is protected and told why.
-- **Done:** `Backend::other_use` gives the other processes on a device; `claim_devices` and `check_shared`, called by `make_backends`, refuse a tensor group there before it opens a card, and any start beside another process's group, warn any other start beside a process and say where the system cannot tell; a refusal for memory names the process ([CLI](CLI.md#devices-another-process-uses)).
-  `placement` and `gpu-core` hold it with planted answers and a planted tree of the kernel driver's files, on every hosted runner.
-  `backend-rocm` claims its cards the same way before it opens one, and its CTest entries, which `ctest -j` could run at once on the same cards, share a resource lock.
-  `deepseek4` and `server`, which started the CLI beside their own server at a tensor width, take its answers first, and `common.alone_on_group` fails a check that would start a group beside a server of the suite; `reference-consumer` holds that without a card.
-  Measured with that repair on two MI50s at `--tensor-width 2` under ROCm (2026-12-29, with the programs of 3e7c6cdb6, from before the rebase onto de8b4651e and with PR 2725 in them): `reference-consumer`, `server` and `deepseek4` pass, and of their 193 starts none met another llmx on the cards.
-  Measured with the driver's list read from outside, over two MI50s with ROCm 7.2.1: `generate` and `serve` on `rocm:0` with `rocm:1` visible hold 5 compute and 2 copy queues on the first card and none on the second, and a program that lists both cards, selects them and allocates on them holds none until it makes a stream (the same with HIP of ROCm 10.1), so a program on another card refuses nothing.
-  Measured before it, Qwen3-0.6B Q8_0 at f16 over two MI50s under ROCm: of three pairs of servers at `--tensor-width 2` on the same cards, one pair stopped a sum for 30 s and failed its 4 requests.
-  Measured on two MI50s under Docker's default profile but for the lock, one llmx at a time (2026-12-27, at b3762d033, before the rebases onto 1c5875a33 and af5ce6fc0): a group on two free cards answers. Beside a plain HIP program with a queue on `rocm:0` a group is refused after 10 s, before it opens a card. Beside a claim held by a program without HIP, `generate` at width 2 and at width 1, `bench` and `backend-rocm` are refused the same way.
-- **Left:** the refusal and the warning have not run against a second llmx: on a card, by hand and only with the owner's word for each run (issue 2312), a second llmx must be refused at width 2, and at width 1 beside a group.
-  No hosted runner has a card.
-- **Gotchas:** The claim is a lock on the card's PCI file in sysfs. Measured on Linux 7.0.14: a second process and one in its own mount namespace are refused, a killed holder leaves none, and a process in its own network namespace, as in most containers, does not see it; there two groups that reach a card within one opening are refused only after it, and a start at width 1 beside a running group is only warned.
-  Measured on Linux 6.17.13 with Docker: its default AppArmor profile refuses the lock with `EACCES`, with `--network host` too, while the driver's list and the topology of the container's own cards read as on the host; with `--network host --security-opt apparmor=unconfined` the container meets a lock held on the host.
-  Measured on one MI50, ROCm 7.2.1: the driver lists 1 copy and 5 compute queues after work on 3 streams, and the same once all are destroyed and 2 s later, so a process that has opened a card stays on its list.
-  Vulkan, CUDA and Windows do not say who uses a device (issue 2994); the claim is by PCI address, so a backend that gives its address can take it.
 
 ### Prompt attention keeps an unseen inf or NaN out of a row (2026-12-24, on the landing stack train/20261225 as one change with PR 2291, issue 2266, PR 2280)
 

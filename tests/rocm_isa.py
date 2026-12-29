@@ -165,6 +165,8 @@ HC_STEP = "llmx_hc_step"
 # On 32-lane targets the sparse ones keep a maximum each thread takes itself (GPU_MERGE_EACH in kernels/port.h).
 MERGES = ["llmx_attention_gated_merge256", "llmx_sparse_attention_vec_merge_gated", "llmx_sparse_attention_vec_merge256_gated"]
 MERGE_AHEAD = 4
+# Every kernel that merges through merge_sums: on gfx906 the splits past the last four are read in one step (GPU_MERGE_GROUPS in kernels/port.h).
+GROUPED = MERGES + ["llmx_attention_vec_merge" + w for w in ["", "_major", "256", "256_major"]] + ["llmx_sparse_attention_vec_merge", "llmx_sparse_attention_vec_merge256"]
 # The phased sparse attention builds, every cache type of a build in one kernel, hold no scratch and no spill on each target read.
 PHASED = ["llmx_sparse_attention_vec256" + g + "_phased" for g in ["", "_g2", "_g4", "_g8"]]
 # The gfx906 set's 256-wide tile in assembly (rocm/sets/gfx906), in a bundle of its own for xnack- alone: its metadata and its instructions as written.
@@ -692,23 +694,32 @@ def whole_finding(dis, keys):
     return None if two >= keys and four >= want else "%d loads of a part's maximum and sum and %d of four floats behind the counter, want %d and %d" % (two, four, keys, want)
 
 
+LOADS = ("global_load", "buffer_load", "flat_load")
+
+
+def back_edges(rows):
+    """The span (first, last) of rows, each (address, instruction), that every branch back to an earlier one closes."""
+    at = {a: i for i, (a, _) in enumerate(rows)}
+    spans = []
+    for i, (addr, text) in enumerate(rows):
+        op, _, rest = text.partition(" ")
+        if op == "s_branch" or op.startswith("s_cbranch"):
+            n = int(rest.split()[0])
+            to = at.get(addr + 4 + 4 * (n - 65536 * (n >= 32768)))
+            if to is not None and to <= i:
+                spans.append((to, i))
+    return spans
+
+
 def ahead_finding(dis, ahead=MERGE_AHEAD):
     """None when some loop of the kernel has `ahead` global loads in flight at once, the waits for loads followed around its back edge twice, else the most any loop has."""
     rows = [(int(m.group(2), 16), m.group(1).strip()) for m in (INS.search(l) for l in dis.splitlines()) if m]
-    at = {a: i for i, (a, _) in enumerate(rows)}
     most = 0
-    for i, (addr, text) in enumerate(rows):
-        op, _, rest = text.partition(" ")
-        if not (op == "s_branch" or op.startswith("s_cbranch")):
-            continue
-        n = int(rest.split()[0])
-        to = at.get(addr + 4 + 4 * (n - 65536 * (n >= 32768)))
-        if to is None or to > i:
-            continue
+    for to, i in back_edges(rows):
         flight = 0
         for _, t in rows[to:i + 1] * 2:
             o, _, r = t.partition(" ")
-            if o.startswith(("global_load", "buffer_load", "flat_load")):
+            if o.startswith(LOADS):
                 flight += 1
                 most = max(most, flight)
             elif o == "s_waitcnt" and "vmcnt(" in r:
@@ -717,6 +728,21 @@ def ahead_finding(dis, ahead=MERGE_AHEAD):
                 v = int(r.split(",")[-1].strip(), 0)
                 flight = min(flight, v >> 8 if o == "s_wait_loadcnt_dscnt" else v)
     return None if most >= ahead else "at most %d global loads in flight in a loop, want %d" % (most, ahead)
+
+
+def group_finding(dis, group=MERGE_AHEAD):
+    """None when one loop alone reads splits behind the kernel's first barrier, `group` a turn and with no branch but its own, else what is wrong."""
+    rows = [(int(m.group(2), 16), m.group(1).strip()) for m in (INS.search(l) for l in dis.splitlines()) if m]
+    bar = next((i for i, (_, t) in enumerate(rows) if t.startswith("s_barrier")), None)
+    if bar is None:
+        return "no barrier"
+    found = []
+    for to, i in back_edges(rows):
+        body = [t for _, t in rows[to:i + 1]]
+        loads = sum(t.startswith(LOADS) for t in body)
+        if to > bar and loads:
+            found.append((loads, sum(t.startswith(("s_branch", "s_cbranch")) for t in body)))
+    return None if found == [(group, 1)] else "loops behind the barrier with (loads, branches) %s, want one with (%d, 1)" % (found, group)
 
 
 def exchange_finding(dis):
@@ -983,6 +1009,12 @@ def planted():
              "ahead outside the loop": (dis((0x1000, four[0]), (0x1008, four[1]), (0x1010, four[2]), (0x1018, four[3])) + loop(*one), True), "ahead no loop": (dis(*[(0x2000 + 8 * i, t) for i, t in enumerate(four)]), True)}
     for name, (text, fails) in ahead.items():
         if (ahead_finding(text) is not None) != fails:
+            bad.append(name)
+    fence, two, turn = dis((0x1000, "s_barrier")), blocks(one, four), len(loop(*one))
+    for name, text, fails in (("group", fence + loop(*four), False), ("group behind a loop before the barrier", two[:turn] + fence + two[turn:], False),
+                              ("group with a branch in it", fence + loop(*four[:4], "s_cbranch_vccz 1", *four[4:]), True), ("group and a loop of one", fence + blocks(four, one), True),
+                              ("group of one", fence + loop(*one), True), ("group without a barrier", loop(*four), True)):
+        if (group_finding(text) is not None) != fails:
             bad.append(name)
     first, bar, dpp = "v_readfirstlane_b32 s2, v1", "s_barrier_wait 0xffff", "v_mov_b32_dpp v5, v1 quad_perm:[1,0,3,2] row_mask:0xf bank_mask:0xf"
     for name, seq, fails in (("no exchange", [first, bar], False), ("exchange behind the barrier", [first, "s_barrier", dpp], False), ("exchange by dpp", [dpp, bar], True), ("exchange by permlane", ["v_permlanex16_b32 v2, v1, s2, s3", bar], True),
@@ -1788,6 +1820,7 @@ def main():
         early = [(EARLY, lambda d, s, n: early_finding(d), "code prefetch before the first vector load")]
         merge = [(k, lambda d, s, n: ahead_finding(d), "%d split values read in flight" % MERGE_AHEAD) for k in (MERGES[:1] if t in WAVE32 else MERGES)]
         merge += [(k, lambda d, s, n: exchange_finding(d), "no exchange between lanes before the first barrier") for k in MERGES[1:] if t in WAVE32]
+        merge += [(k, lambda d, s, n: group_finding(d), "one loop over groups of %d splits, no branch inside it and no second loop" % MERGE_AHEAD) for k in GROUPED if t == "gfx906"]
         merge.append((SHARED, lambda d, s, n, keys=2 if t in WAVE32 else 1: whole_finding(d, keys), "the parts' heads and the gate in whole loads"))
         split_spill = [("llmx_delta_step_split", lambda d, s, n: spill_finding(notes, "llmx_delta_step_split"), "no scratch and no spill")]
         # Every target builds the shared gated row, a 32-lane wave holding two keys a lane.

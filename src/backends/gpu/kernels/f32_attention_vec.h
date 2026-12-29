@@ -142,9 +142,11 @@ template <int DIM, int G>
 __device__ inline void sparse_vec_grouped(const float* Q, float* O, const void* kc, const void* vc, const int* table, const int* firsts, const int* ends, int n_head,
                                           int heads_kv, int bt, int k_half, int v_half, float scale, int nsplit, int chunk, float* partials, const unsigned* ids,
                                           int stride, unsigned shift, int groups) {
-    constexpr int LANES = DIM / 8, STREAMS = kThreads / LANES;
-    __shared__ float ms[G][STREAMS], ls[G][STREAMS], ws[STREAMS];
-    __shared__ float accs[STREAMS * DIM];
+    // PAIR heads are merged between two barriers, and every head is stored after the last one, since a barrier waits for the stores before it.
+    constexpr int LANES = DIM / 8, STREAMS = kThreads / LANES, PAIR = 2;
+    static_assert(G % PAIR == 0);
+    __shared__ float ms[G][STREAMS], ls[G][STREAMS], ws[PAIR][STREAMS];
+    __shared__ float accs[PAIR][STREAMS * DIM];
     __shared__ unsigned long long offs[kThreads];
     const int split = blockIdx.x % nsplit, rg = blockIdx.x / nsplit, r = rg / (n_head / G), h0 = rg % (n_head / G) * G, kvh = h0 / (n_head / heads_kv);
     const int len = ends[r];
@@ -208,38 +210,51 @@ __device__ inline void sparse_vec_grouped(const float* Q, float* O, const void* 
             ms[g][stream] = m[g];
             ls[g][stream] = l[g];
         }
+    float A[G], L[G], M[G];
+#pragma unroll
+    for (int p = 0; p < G; p += PAIR) {
+#pragma unroll
+        for (int k = 0; k < PAIR; ++k)
+            for (int e = 0; e < 8; ++e) accs[k][stream * DIM + d0 + e] = acc[p + k][e];
+        __syncthreads();
+        if (lid < STREAMS)
+#pragma unroll
+            for (int k = 0; k < PAIR; ++k) {
+                float top = ms[p + k][0];
+                for (int i = 1; i < STREAMS; ++i) top = fmaxf(top, ms[p + k][i]);
+                ws[k][lid] = isinf(ms[p + k][lid]) ? -1.0f : expf(ms[p + k][lid] - top);
+                M[p + k] = top;
+            }
+        __syncthreads();
+        if (lid < DIM)
+#pragma unroll
+            for (int k = 0; k < PAIR; ++k) {
+                float l_sum = 0.0f, a_sum = 0.0f;
+                for (int i = 0; i < STREAMS; ++i) {
+                    const float c = ws[k][i];
+                    if (c < 0.0f) continue;
+                    l_sum = fmaf(ls[p + k][i], c, l_sum);
+                    a_sum = fmaf(accs[k][i * DIM + lid], c, a_sum);
+                }
+                A[p + k] = a_sum;
+                L[p + k] = l_sum;
+            }
+        if (p + PAIR < G) __syncthreads();
+    }
+    if (lid >= DIM) return;
 #pragma unroll
     for (int g = 0; g < G; ++g) {
-        for (int e = 0; e < 8; ++e) accs[stream * DIM + d0 + e] = acc[g][e];
-        __syncthreads();
-        if (lid < STREAMS) {
-            float M = ms[g][0];
-            for (int i = 1; i < STREAMS; ++i) M = fmaxf(M, ms[g][i]);
-            ws[lid] = isinf(ms[g][lid]) ? -1.0f : expf(ms[g][lid] - M);
-            if (lid == 0) ms[g][0] = M;
+        const unsigned long long rh = (unsigned long long)r * n_head + h0 + g;
+        if (nsplit == 1) {
+            O[rh * DIM + lid] = !(L[g] > 0.0f) ? 0.0f : A[g] / L[g];
+            continue;
         }
-        __syncthreads();
-        if (lid < DIM) {
-            const unsigned long long rh = (unsigned long long)r * n_head + h0 + g;
-            float L = 0.0f, A = 0.0f;
-            for (int i = 0; i < STREAMS; ++i) {
-                const float c = ws[i];
-                if (c < 0.0f) continue;
-                L = fmaf(ls[g][i], c, L);
-                A = fmaf(accs[i * DIM + lid], c, A);
-            }
-            if (nsplit == 1) {
-                O[rh * DIM + lid] = !(L > 0.0f) ? 0.0f : A / L;
-            } else {
-                float* out = partials + (rh * nsplit + split) * (DIM + 2);
-                out[2 + lid] = A;
-                if (lid == 0) {
-                    out[0] = ms[g][0];
-                    out[1] = L;
-                }
-            }
+        float* out = partials + (rh * nsplit + split) * (DIM + 2);
+        out[2 + lid] = A[g];
+        if (lid == 0) {
+            out[0] = M[g];
+            out[1] = L[g];
         }
-        __syncthreads();
     }
 }
 #define LLMX_SPARSE_VEC_GROUPED(name, D, G) \

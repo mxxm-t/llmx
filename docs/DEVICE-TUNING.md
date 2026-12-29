@@ -8062,3 +8062,27 @@ The first four rows are one run (probe 4e6949f336, 260 cells that split, 9 round
 - **seq is a probe and no product form.** Its workgroups wait for each other, so it needs a deadline and runs on gfx906 alone. It loses 10 to 11% on 4096 x 4096 int8 at 32 blocks a part. No wait ran out here, on one card, one queue and one process.
 - **The turns' cost is mostly the tile launch's cut:** over half of it in 103 of the 112 cells.
 - **Not timed:** a call that adds to its output, groups of several matrices, two cards, other weight types and targets, and any model's tok/s.
+
+## The four-head sparse builds merge two heads between two barriers (2026-12-29, issue 3379)
+
+`llmx_sparse_attention_vec_g4` and `llmx_sparse_attention_vec256_g4` merged one head at a time, each stored before the next head's barriers, and a barrier waits for the stores before it.
+They now merge two heads between two barriers and store all four after the last one, with the same sums in the same order.
+
+One MI50, ROCm, the kernel alone, f16 K and V, before is landing J (2a073e3f17), us a launch before -> after, median of 9 rounds of 40 launches (MEASURED):
+
+| width | q heads / kv heads | ids a row | 1 row | 2 rows | 4 rows | 16 rows |
+|---:|---:|---:|---:|---:|---:|---:|
+| 128 | 64 / 4 | 2048 | 71.2 -> 69.0 (-3.0%) | 107.0 -> 104.0 (-2.8%) | 183.1 -> 177.8 (-2.9%) | 655.6 -> 639.3 (-2.5%) |
+| 128 | 32 / 8 | 2051 | 48.0 -> 46.9 (-2.3%) | 78.7 -> 76.5 (-2.7%) | 118.9 -> 115.5 (-2.8%) | 385.7 -> 375.1 (-2.7%) |
+| 128 | 32 / 8 | 200 | 29.5 -> 28.2 (-4.5%) | 29.4 -> 28.0 (-4.5%) | 33.9 -> 32.5 (-4.0%) | 68.8 -> 66.6 (-3.3%) |
+| 256 | 32 / 8 | 2051 | 75.8 -> 74.7 (-1.4%) | 129.2 -> 127.2 (-1.6%) | 194.6 -> 191.5 (-1.6%) | 638.3 -> 628.1 (-1.6%) |
+| 256 | 32 / 8 | 200 | 43.7 -> 42.2 (-3.4%) | 51.2 -> 49.8 (-2.6%) | 52.8 -> 51.7 (-2.1%) | 106.0 -> 103.9 (-1.9%) |
+
+No cell is slower, every output has the bits it had, and the base kernel loaded at another address differs by 0.1% on the mean.
+Compiled code on gfx906 (READ): barriers 14 -> 7, instructions 2567 -> 2588 at 128 wide and 1660 -> 1681 at 256 wide, 105 vector registers and no spill or scratch in both; gfx942 and gfx1201 change alike, and no other kernel of the module changes on the three targets.
+Shared memory a block grows from 10816 to 19072 bytes at 128 wide and from 10528 to 18752 at 256 wide.
+MiniMax-M3 is the one model that runs the 128-wide build (64 heads over 4 KV heads, 2048 ids, the first line of the table), and none runs the 256-wide one, whose splits take the phased builds.
+No model run was made: 2.2 us a layer over its 60 layers is at most 0.13 ms a token (calculated), under 1% of any token of 13 ms or more, which a timing of a model this size (about 430B parameters) would not resolve.
+On one RTX 4090 (CUDA, driver 620.73.04, 2026-12-30), the same 20 cells against landing J in 9 rounds, no cell is slower (MEASURED): the 12 cells of 128 wide take 2.7% less on the geometric mean, such as 12.6 -> 12.3 us at 1 row and 111.3 -> 108.1 us at 16 rows of the table's first line, and the 8 of 256 wide 0.2 to 2.0% less.
+The kernel loaded at another address differs there by 0.0% on the mean, so the larger shared memory costs nothing that shows.
+Not timed on gfx1201.

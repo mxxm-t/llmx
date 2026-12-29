@@ -7,6 +7,7 @@ The records, each change's block as it landed or was measured and each landing s
 
 | Feature                                  | Status   |
 |------------------------------------------|----------|
+| The four-head sparse builds merge two heads between two barriers (issue 3379) | Built, and timed on one MI50 and one RTX 4090 (The four-head sparse builds merge two heads between two barriers, below) |
 | A proved history's room takes no only copy (PR 4349, issue 4347) | Done ([record](STATUS-2026-12.md)) |
 | A picture is encoded once (PR 3252, issue 3251) | Done ([record](STATUS-2026-12.md)) |
 | ROCm on Windows loads without the wait for settled memory (PR 2560, issue 2535) | Done ([record](STATUS-2026-12.md)) |
@@ -366,6 +367,15 @@ passes at `b266650` and `9511a4a` cover those smaller releases.
 See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
+
+### The four-head sparse builds merge two heads between two barriers (2026-12-29, branch perf/sparse-g4-late, issue 3379)
+
+- **Goal:** the four-head sparse attention builds wait at fewer barriers, with the bits they had.
+- **Done:** `sparse_vec_grouped` merges two heads between two barriers and stores after the last one. Kernel alone on one MI50, 20 cells, none lost: 128 wide 2.3 to 4.5% faster, 256 wide 1.4 to 3.4%; on one RTX 4090 none lost either, 128 wide 2.7% faster on the mean ([DEVICE-TUNING](DEVICE-TUNING.md)).
+  rocm-isa fails on the test commit alone, and backend-rocm holds the 128-wide build to its one-head bits over two splits.
+- **Left:** nothing but the landing's gates.
+- **Gotchas:** MiniMax-M3 alone runs the 128-wide build and no model runs the 256-wide one, so no tok/s is claimed.
+  Byte identity against main on MiniMax-M3 was not run: no file of its weights is on the test machines, and `backend-rocm`'s comparison with the one-head bits stands in its place.
 
 ### Argument reads across branches on gfx906 (2026-12-31, branch test/isa-arg-paths-n-20196, issue 4415)
 

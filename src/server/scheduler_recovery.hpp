@@ -56,15 +56,7 @@ inline void Scheduler::leave_flight(const Request* r) {
 }
 
 inline void Scheduler::undo(std::vector<size_t> held, const Request* leaving) {
-    std::sort(held.begin(), held.end(), [&](size_t a, size_t b) { return slots_[a].formed < slots_[b].formed; });
-    std::vector<size_t> gone;
-    for (size_t k : held) {
-        if (std::find(gone.begin(), gone.end(), k) != gone.end()) continue;
-        const std::vector<size_t> later = abandon(k);
-        gone.push_back(k);
-        gone.insert(gone.end(), later.begin(), later.end());
-    }
-    for (size_t k : gone) {
+    for (size_t k : abandon(std::move(held))) {
         for (const auto& m : slots_[k].members)
             if (m.get() != leaving) form_again(*m);
         vacate(k);
@@ -130,34 +122,25 @@ inline void Scheduler::take_back() {
     undo(std::move(held), nullptr);
 }
 
-inline void Scheduler::fail_pass(std::vector<std::shared_ptr<Request>>& active, size_t k, const std::string& what, const std::vector<size_t>& taken) {
-    // A lost sum or an expert that never came is no fault of this pass's requests alone.
-    if (const infer::Lost why = model_.rows_lost(ctx_); why != infer::Lost::none) {
-        core::note("server: a pass failed behind lost rows (%s)", what.c_str());
-        std::vector<size_t> gone = taken;
-        gone.push_back(k);
-        return recover(active, why, gone);
-    }
+inline void Scheduler::fail_pass(std::vector<std::shared_ptr<Request>>& active, size_t k, const std::string& what) {
     const std::vector<std::shared_ptr<Request>> members = slots_[k].members;
-    // Rows restored from another build's files may have failed the pass, so it is formed again without them; one whose stages all ran may have given out tokens, so it is not.
-    const bool again = slots_[k].ran < model_.stage_count() && std::any_of(members.begin(), members.end(), [](const std::shared_ptr<Request>& m) { return m->unproved_; });
-    record_.finish_slice_run(slots_[k].slice_run, true, false);
-    vacate(k);
-    std::vector<size_t> later;
+    // Every pass that shares a request with it goes, a continued prompt's slices before it as well as those after it.
+    std::vector<size_t> held;
     for (size_t j = 0; j < slots_.size(); ++j)
         if (slots_[j].live && std::any_of(slots_[j].members.begin(), slots_[j].members.end(), [&](const std::shared_ptr<Request>& m) {
                 return std::find(members.begin(), members.end(), m) != members.end();
             }))
-            later.push_back(j);
-    std::sort(later.begin(), later.end(), [&](size_t a, size_t b) { return slots_[a].formed < slots_[b].formed; });
-    if (!later.empty() && std::find(taken.begin(), taken.end(), later.front()) == taken.end()) {
-        const std::vector<size_t> rest = abandon(later.front());
-        for (size_t j : later)
-            if (j != later.front() && std::find(rest.begin(), rest.end(), j) == rest.end()) throw std::logic_error("server: a continued prompt's later pass not abandoned with the one before it");
+            held.push_back(j);
+    const std::vector<size_t> gone = abandon(std::move(held));
+    // A lost sum or an expert that never came is no fault of this pass's requests alone.
+    if (const infer::Lost why = model_.rows_lost(ctx_); why != infer::Lost::none) {
+        core::note("server: a pass failed behind lost rows (%s)", what.c_str());
+        return recover(active, why, gone);
     }
-    for (size_t j : later) {
+    // Rows restored from another build's files may have failed the pass, so it is formed again without them; one whose stages all ran may have given out tokens, so it is not.
+    const bool again = slots_[k].ran < model_.stage_count() && std::any_of(members.begin(), members.end(), [](const std::shared_ptr<Request>& m) { return m->unproved_; });
+    for (size_t j : gone) {
         record_.finish_slice_run(slots_[j].slice_run, true, false);
-        slots_[j].recording = false;
         vacate(j);
     }
     for (const auto& m : members) {
@@ -231,9 +214,19 @@ inline void Scheduler::recover(std::vector<std::shared_ptr<Request>>& active, in
     }
 }
 
-inline std::vector<size_t> Scheduler::abandon(size_t k) {
+inline std::vector<size_t> Scheduler::abandon(std::vector<size_t> held) {
     quiet();
-    return model_.abort_pass(ctx_, k);
+    std::sort(held.begin(), held.end(), [&](size_t a, size_t b) { return slots_[a].formed < slots_[b].formed; });
+    std::vector<size_t> gone;
+    for (size_t k : held) {
+        if (std::find(gone.begin(), gone.end(), k) != gone.end()) continue;
+        gone.push_back(k);
+        // The model has let go of a pass whose stage failed on this thread, or whose end a throw cut off from its slot's.
+        if (!ctx_.passes[k].in_flight) continue;
+        const std::vector<size_t> later = model_.abort_pass(ctx_, k);
+        gone.insert(gone.end(), later.begin(), later.end());
+    }
+    return gone;
 }
 
 inline void Scheduler::abort_all() {
@@ -241,20 +234,10 @@ inline void Scheduler::abort_all() {
     quiet();
     // Every chain has run, so each ends now, its report then naming an ended chain.
     while (!chains_.empty()) end_chain(*chains_.front(), "");
-    std::vector<size_t> order;
+    std::vector<size_t> held;
     for (size_t k = 0; k < slots_.size(); ++k)
-        if (slots_[k].live) order.push_back(k);
-    std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return slots_[a].formed < slots_[b].formed; });
-    std::vector<size_t> taken;
-    for (size_t k : order) {
-        // A throw between a pass's end in the model and its slot's leaves nothing to abandon.
-        if (ctx_.passes[k].in_flight && std::find(taken.begin(), taken.end(), k) == taken.end()) {
-            const std::vector<size_t> later = abandon(k);
-            taken.insert(taken.end(), later.begin(), later.end());
-        }
-        slots_[k].recording = false;
-        vacate(k);
-    }
+        if (slots_[k].live) held.push_back(k);
+    for (size_t k : abandon(std::move(held))) vacate(k);
 }
 
 } // namespace server

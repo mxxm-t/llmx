@@ -769,8 +769,7 @@ inline Scheduler::Formed Scheduler::form(size_t k, std::vector<std::shared_ptr<R
                     f.fed = false;
                     f.device_fed = false;
                     f.device_fed_k = 0;
-                    const std::vector<size_t> taken = abandon(k);
-                    fail_pass(active, k, e.what(), taken);
+                    fail_pass(active, k, e.what());
                     return Formed::pass;
                 }
                 // Undoing the pass may have left a member fewer rows or images than its entry was formed on, so the round is planned again, without drafts.
@@ -973,8 +972,7 @@ inline void Scheduler::advance(std::vector<std::shared_ptr<Request>>& active, si
         try {
             model_.prepare_pass_stage(ctx_, k, s);
         } catch (const std::exception& e) {
-            const std::vector<size_t> taken = abandon(k);
-            fail_pass(active, k, e.what(), taken);
+            fail_pass(active, k, e.what());
             return;
         }
         slots_[k].recording = true;

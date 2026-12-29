@@ -1114,8 +1114,7 @@ private:
             // A pass over rows read again alone is proved here, whether or not a row of it was drawn, and only it is in flight.
             if (std::any_of(f.members.begin(), f.members.end(), [](const std::shared_ptr<Request>& m) { return m->alone_to_ > 0; })) model_.prove_pass(ctx_, k);
         } catch (const std::exception& e) {
-            const std::vector<size_t> taken = abandon(k);
-            fail_pass(active, k, e.what(), taken);
+            fail_pass(active, k, e.what());
             return;
         }
         for (size_t e = 0; e < f.members.size(); ++e)
@@ -1486,9 +1485,8 @@ private:
         ~Held() { s.release(); }
     };
 
-    // A failed pass, which the model has abandoned, returned its requests' histories to where it found them: they end with the error and give their blocks back, while the other passes in flight go on.
-    // A continued prompt's later passes go with it: those the model abandoned with it (`taken`, abort_pass's), and those it could not, a stage having failed, abandoned here.
-    void fail_pass(std::vector<std::shared_ptr<Request>>& active, size_t k, const std::string& what, const std::vector<size_t>& taken = {});
+    // The pass in slot k failed: it is abandoned with every other pass that holds one of its requests, those end with the error and give their blocks back, and the other passes in flight go on.
+    void fail_pass(std::vector<std::shared_ptr<Request>>& active, size_t k, const std::string& what);
 
     // What becomes of a throw that left a round, the one place that decides it (docs/SERVER.md, the round); called in its catch, it throws on what ends the server.
     // Terminal are a throw out of collect, whose reports it lost, a logic error from outside the forming of a pass, a second failing round in a row and a throw of fail_all.
@@ -1563,9 +1561,9 @@ private:
     // `gone` are the slots whose passes the model has abandoned already.
     void recover(std::vector<std::shared_ptr<Request>>& active, infer::Lost why, const std::vector<size_t>& gone = {});
 
-    // The pass in slot k abandoned in the model, with every recorder idle first: abandoning a pass drains every device, and a device a recorder is recording on takes no call from this thread but a wait on a returned ticket.
-    // So a failed pass waits for the stages being recorded, and leaves their passes as they are.
-    std::vector<size_t> abandon(size_t k);
+    // The passes `held` abandoned in the model with those after each, the oldest first, so each goes with those the model still has in flight behind it; the slots of all of them, for the caller to vacate.
+    // Every recorder is idle first: abandoning a pass drains every device, and a device being recorded on takes no call from this thread but a wait on a returned ticket.
+    std::vector<size_t> abandon(std::vector<size_t> held);
 
     // Advise file-backed lookup tables to read the next prompt slice [from, end) of r into their hot-row store.
     void prefetch_prompt_lookups(const Request& r, size_t from) const;

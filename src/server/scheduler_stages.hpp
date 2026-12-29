@@ -290,8 +290,7 @@ inline void Scheduler::collect(std::vector<std::shared_ptr<Request>>& active) {
                 ++slots_[e.slot].ran;
                 continue;
             }
-            const std::vector<size_t> taken = abandon(e.slot);
-            fail_pass(active, e.slot, e.error, taken);
+            fail_pass(active, e.slot, e.error);
         }
     }
     take_back();

@@ -24,6 +24,7 @@ The records, each change's block as it landed or was measured and each landing s
 | One name for a device in every message (issue 3193) | Done: notes, refusals and `/v1/health` name a device as `--device` does ([record](STATUS-2026-12.md)) |
 | `backend-rocm`'s test builds with ROCm's clang (issue 3482) | Done, checked by hand, since no hosted job builds it so ([record](STATUS-2026-12.md)) |
 | Q8_0 held row dispatch at each span boundary (issue 1532) | Done, tests only; the issue stays open ([record](STATUS-2026-12.md)) |
+| A failed stage while a prompt's slices are in flight before and after it (issue 3882) | Done: the request ends alone and the server goes on ([record](STATUS-2026-12.md)) |
 | Keys and values on different memory channels (issue 3634) | Done: on an MI50 with ROCm a layer's values lie half a channel period past its keys; Vulkan is not measured ([record](STATUS-2026-12.md)) |
 | A shorter split search over many devices (issue 3586) | Done: sets of devices and runs of layers that cannot win are left out ([record](STATUS-2026-12.md)) |
 | Experts on the host start without the wait for settled memory (issue 2535) | Done where memory coming back could not change the plan; repacks that fit only in part (issue 3739) still wait ([record](STATUS-2026-12.md)) |

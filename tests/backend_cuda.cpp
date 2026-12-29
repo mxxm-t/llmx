@@ -429,7 +429,8 @@ void deepseek4(Backend& g) {
         const size_t values = ds4::check_ops(p, {"hc_collapse_norm", "hc_expand", "indexer_scores", "rope_forms", "mix_rows"});
         require(values > 0, "deepseek4 ops: " + std::to_string(values) + " values against the CPU");
         // Every CUDA target builds the 8-bit dot, so the FP4 keys 128 wide reach the integer index tile.
-        require(gpu_take_launches(g).count("llmx_indexer_scores_int") == 1, "deepseek4's index checks take llmx_indexer_scores_int");
+        const auto ran = gpu_take_launches(g);
+        for (const char* k : {"llmx_indexer_scores_int", "llmx_indexer_scores_int_row"}) require(ran.count(k) == 1, std::string("deepseek4's index checks take ") + k);
     });
     guarded("deepseek4 sparse attention with SinkTerms", [&] {
         q35::Pair p(g);

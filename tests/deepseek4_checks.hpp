@@ -797,7 +797,10 @@ size_t check_index_tile(Pair& p, const Exact& exact, size_t key) {
         return backend::KVView{dev ? vs.get() : cs.get(), t.data(), t.size(), length, nq};
     };
     const size_t g = (na + nb) / ratio;
-    const std::vector<float> rows = uniform(g * width, 71);
+    std::vector<float> rows = uniform(g * width, 71);
+    // An infinity in a key block or in a query block before its rounding makes every value of the block NaN, and so its head's dot, which counts as 0 (docs/PRECISION.md).
+    const float inf = std::numeric_limits<float>::infinity();
+    if (key == 128) rows[10 * width + entry + 3] = inf, rows[700 * width + entry + 127] = -inf;
     Pair::In ri = held(p, rows);
     const backend::KVView cw[] = {view(false, true, 0, na), view(false, false, 0, nb)}, vw[] = {view(true, true, 0, na), view(true, false, 0, nb)};
     p.cpu.pool_write(0, cw, 2, ri.cs());
@@ -834,7 +837,10 @@ size_t check_index_tile(Pair& p, const Exact& exact, size_t key) {
         if (i % 3) cand[i] = uint32_t(i * 7 % (n / bs));
     size_t values = 0;
     for (size_t heads : {4, 32}) {
-        const std::vector<float> query = uniform(m * heads * key, 72);
+        std::vector<float> query = uniform(m * heads * key, 72);
+        if (key == 128) query[(0 * heads + 1) * key + 70] = inf, query[(300 * heads + 3) * key + 5] = -inf;
+        // The first row of each view in the tile the two share, which the tile reads for the other view's rows too.
+        if (key == 128) query[((ma / 32 * 32) * heads + 2) * key + 33] = inf, query[(ma * heads + 1) * key + 100] = -inf;
         Pair::In qi = held(p, query), wi = held(p, uniform(m * heads, 73, -0.5f, 0.5f)), bi = held(p, as_floats(cand));
         Pair::Out qr = p.out(query.size());
         if (key == 128) {
@@ -842,6 +848,9 @@ size_t check_index_tile(Pair& p, const Exact& exact, size_t key) {
             p.dev.write(*qr.v, 0, query.data(), query.size() * 4);
             p.cpu.model_format_qdq(qr.cs(), query.size(), backend::ModelFormat::fp4_power);
             p.dev.model_format_qdq(qr.vs(), query.size(), backend::ModelFormat::fp4_power);
+            // One NaN beside finite values, which no rounding leaves, behind it.
+            const float nan = std::numeric_limits<float>::quiet_NaN();
+            for (const size_t at : {(1 * heads + 2) * key + 40, (301 * heads + 0) * key + 127}) p.cpu.write(*qr.c, at * 4, &nan, 4), p.dev.write(*qr.v, at * 4, &nan, 4);
         }
         const backend::CSlice cq = key == 128 ? backend::CSlice(qr.cs()) : qi.cs(), dq = key == 128 ? backend::CSlice(qr.vs()) : qi.vs();
         for (bool fp4 : {false, true})
@@ -857,6 +866,16 @@ size_t check_index_tile(Pair& p, const Exact& exact, size_t key) {
                                "indexer_scores of the tile's size differs beyond 1e-5 at " + std::to_string(heads) + " heads" + (fp4 ? " over FP4 keys" : "") +
                                    (blocks ? " over candidate blocks" : ""),
                                true);
+                if (key != 128 || heads != 32) continue;
+                // Two rows a view, too few for a tile, take the integer row build.
+                const size_t few = 4;
+                std::vector<backend::KVView> c2 = c, d2 = d;
+                for (size_t v = 0; v < 2; ++v) c2[v].nq = d2[v].nq = few / 2;
+                Pair::Out o2 = p.out(few * n);
+                p.cpu.indexer_scores(o2.cs(), cq, 0, c2.data(), c2.size(), wi.cs(), 0.375f, heads, key, f, n, blocks ? bi.cs() : backend::CSlice{}, bk, bs);
+                p.dev.indexer_scores(o2.vs(), dq, 0, d2.data(), d2.size(), wi.vs(), 0.375f, heads, key, f, n, blocks ? bi.vs() : backend::CSlice{}, bk, bs);
+                r = p.results(o2);
+                values += meet(exact, "indexer_scores", r.first, r.second, 1e-5, std::string("indexer_scores of two rows a view over FP4 keys differs beyond 1e-5") + (blocks ? " over candidate blocks" : ""), true);
             }
     }
     return values;

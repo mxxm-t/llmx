@@ -11918,6 +11918,8 @@ void deepseek4(Backend& g) {
     // check_index_tile at key 128 runs the FP4 keys over 2 head counts and 2 candidate modes, one integer launch each.
     const size_t index_cases = 2 * 2;
     if (gpu_caps(g).integer_dot) require(index_int == index_cases, "deepseek4's index checks take llmx_indexer_scores_int once per case");
+    // Its calls of two rows a view run at 32 heads alone, in both candidate modes.
+    if (gpu_caps(g).integer_dot) require(index_ran.count("llmx_indexer_scores_int_row") && index_ran.at("llmx_indexer_scores_int_row") == 2, "deepseek4's index checks take llmx_indexer_scores_int_row twice");
     std::cout << "backend-rocm: deepseek4 index witness: " << (gpu_caps(g).integer_dot ? "llmx_indexer_scores_int launches " + std::to_string(index_int) : std::string("skipped, no 8-bit dot")) << "\n";
     // topk_rows in chunks of 128 and a merge (kernels/f32.gpu, modes 2 and 3), at n 300 with k 1 and 101 and at n 5000 with k 1, the CPU's ids at every cut, tie and length.
     size_t& chunk = gpu_profile(g).topk_chunk;

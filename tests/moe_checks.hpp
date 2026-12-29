@@ -40,10 +40,10 @@ struct Moe {
 
     bool stream16(uint32_t type) const { return type == quant::GGML_TYPE_Q8_0 || (q51_stream16 && type == quant::GGML_TYPE_Q5_1); }
 
-    // Whether a prompt's routed tile of `type` runs on a gfx12 device's matrix unit: at 16 bits every type but Q8_0, where the plan's row for Q4_K is live.
-    static bool matrix_tile(Backend& g, uint32_t type, Dtype dt) {
+    // Whether a prompt's routed tile runs on a gfx12 device's matrix unit: at 16 bits every type, where the plan's row for Q4_K is live.
+    static bool matrix_tile(Backend& g, Dtype dt) {
         const auto live = g.take_kernel_paths().live;
-        return dt == Dtype::f16 && type != quant::GGML_TYPE_Q8_0 && std::find(live.begin(), live.end(), "routed_tile:0") != live.end();
+        return dt == Dtype::f16 && std::find(live.begin(), live.end(), "routed_tile:0") != live.end();
     }
 
     void close(const std::vector<float>& got, const std::vector<float>& want, const std::string& what) const { require(twin_checks::f32_close(got, want), what); }
@@ -451,7 +451,7 @@ struct Moe {
         const std::vector<float> ones(rows, 1.0f);
         auto tb = g.adopt(ones.data(), ones.size() * 4);
         const bool quad = twin_checks::quad_build(T, dt, nin, wave);
-        const std::string tw = dt == Dtype::int8 ? "8" : "16", tile = "llmx_mxfp4_routed_tile" + tw + (matrix_tile(g, T, dt) ? "_mat" : ""), row = quad ? "llmx_mxfp4_quad_routed8" : "llmx_mxfp4_routed" + tw;
+        const std::string tw = dt == Dtype::int8 ? "8" : "16", tile = "llmx_mxfp4_routed_tile" + tw + (matrix_tile(g, dt) ? "_mat" : ""), row = quad ? "llmx_mxfp4_quad_routed8" : "llmx_mxfp4_routed" + tw;
         struct Off {
             double square = 0.0, size = 0.0, most = 0.0, bound = 0.0;
         };
@@ -772,7 +772,7 @@ struct Moe {
                 std::string ran;
                 const std::vector<float> all = call(ids, ran);
                 // On a gfx12 device the matrix tile runs the 16-bit groups of every size in place of the generic builds.
-                const bool mat = matrix_tile(g, type, dt);
+                const bool mat = matrix_tile(g, dt);
                 if (mat) {
                     require(ran.find("_routed_tile16_mat") != std::string::npos && ran.find("_routed_narrow") == std::string::npos &&
                                 ran.find("_routed_mid") == std::string::npos && ran.find("_routed_thin") == std::string::npos && ran.find("_routed_stream") == std::string::npos,

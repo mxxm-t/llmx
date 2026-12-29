@@ -348,33 +348,34 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 
 | Kernel | What it does | When it is chosen | Result | Cards |
 |---|---|---|---|---|
-| `llmx_q4_k_routed_tile16_mat` | the 16-bit Q4_K expert groups of a prompt on the matrix unit of gfx1200 and gfx1201 | Q4_K weights, not at --dtype int8 | exact | gfx1200, gfx1201 |
+| `llmx_q4_k_routed_tile16_mat` | the 16-bit expert groups of a prompt on the matrix unit of gfx1200 and gfx1201, every integer type | Q4_K weights, not at --dtype int8 | exact | gfx1200, gfx1201 |
 | `llmx_exp80_tile`<br>`llmx_exp80_stream` | reads packed expert weights | Q8_0 weights, at --dtype int8, input width 2560, output width 1280, projections 2, paired experts in the exp80 layout | exact | gfx906 |
 | `llmx_exp20_tile`<br>`llmx_exp20_stream` | reads packed expert weights | Q8_0 weights, at --dtype int8, input width 640, output width 2560, projections 1, expert down weights in the exp20 layout | exact | gfx906 |
 | `llmx_q4pair_tile`<br>`llmx_q4pair_mid`<br>`llmx_q4pair_stream` | reads packed expert weights | Q4_K weights, at --dtype int8, input width 2560, output width 1280, projections 2, paired experts in the four-row Q4_K layout | exact | gfx906 |
 | `llmx_q5_1_routed_stream16` | the INT8 Q5_1 expert groups of up to sixteen prompt entries in one stream on gfx906 | Q5_1 weights, at --dtype int8 | exact | gfx906 |
 | `llmx_mxfp4p_routed_tile8`<br>`llmx_mxfp4p_routed_stream32_8`<br>`llmx_mxfp4p_routed_stream16_8`<br>`llmx_mxfp4p_routed_stream8` | 4-row planar MXFP4 routed tile, stream, and quad readers | MXFP4 weights, at --dtype int8, input width 512 to 4096, projections 1 to 2, weights in planar fours | exact | AMD gfx9 |
-| `llmx_q5_k_routed_tile16_mat` | the 16-bit Q4_K expert groups of a prompt on the matrix unit of gfx1200 and gfx1201 | Q5_K weights, not at --dtype int8 | exact | gfx1200, gfx1201 |
-| `llmx_q6_k_routed_tile16_mat` | the 16-bit Q4_K expert groups of a prompt on the matrix unit of gfx1200 and gfx1201 | Q6_K weights, not at --dtype int8 | exact | gfx1200, gfx1201 |
-| `llmx_q4_0_routed_tile16_mat` | the 16-bit Q4_K expert groups of a prompt on the matrix unit of gfx1200 and gfx1201 | Q4_0 weights, not at --dtype int8 | exact | gfx1200, gfx1201 |
-| `llmx_q4_1_routed_tile16_mat` | the 16-bit Q4_K expert groups of a prompt on the matrix unit of gfx1200 and gfx1201 | Q4_1 weights, not at --dtype int8 | exact | gfx1200, gfx1201 |
-| `llmx_q5_0_routed_tile16_mat` | the 16-bit Q4_K expert groups of a prompt on the matrix unit of gfx1200 and gfx1201 | Q5_0 weights, not at --dtype int8 | exact | gfx1200, gfx1201 |
-| `llmx_q5_1_routed_tile16_mat` | the 16-bit Q4_K expert groups of a prompt on the matrix unit of gfx1200 and gfx1201 | Q5_1 weights, not at --dtype int8 | exact | gfx1200, gfx1201 |
-| `llmx_iq4_nl_routed_tile16_mat` | the 16-bit Q4_K expert groups of a prompt on the matrix unit of gfx1200 and gfx1201 | IQ4_NL weights, not at --dtype int8 | exact | gfx1200, gfx1201 |
-| `llmx_q3_k_routed_tile16_mat` | the 16-bit Q4_K expert groups of a prompt on the matrix unit of gfx1200 and gfx1201 | Q3_K weights, not at --dtype int8 | exact | gfx1200, gfx1201 |
-| `llmx_q2_k_routed_tile16_mat` | the 16-bit Q4_K expert groups of a prompt on the matrix unit of gfx1200 and gfx1201 | Q2_K weights, not at --dtype int8 | exact | gfx1200, gfx1201 |
-| `llmx_iq4_xs_routed_tile16_mat` | the 16-bit Q4_K expert groups of a prompt on the matrix unit of gfx1200 and gfx1201 | IQ4_XS weights, not at --dtype int8 | exact | gfx1200, gfx1201 |
-| `llmx_iq2_xxs_routed_tile16_mat` | the 16-bit Q4_K expert groups of a prompt on the matrix unit of gfx1200 and gfx1201 | IQ2_XXS weights, not at --dtype int8 | exact | gfx1200, gfx1201 |
-| `llmx_iq2_xs_routed_tile16_mat` | the 16-bit Q4_K expert groups of a prompt on the matrix unit of gfx1200 and gfx1201 | IQ2_XS weights, not at --dtype int8 | exact | gfx1200, gfx1201 |
-| `llmx_iq3_s_routed_tile16_mat` | the 16-bit Q4_K expert groups of a prompt on the matrix unit of gfx1200 and gfx1201 | IQ3_S weights, not at --dtype int8 | exact | gfx1200, gfx1201 |
-| `llmx_iq2_s_routed_tile16_mat` | the 16-bit Q4_K expert groups of a prompt on the matrix unit of gfx1200 and gfx1201 | IQ2_S weights, not at --dtype int8 | exact | gfx1200, gfx1201 |
-| `llmx_iq3_xxs_routed_tile16_mat` | the 16-bit Q4_K expert groups of a prompt on the matrix unit of gfx1200 and gfx1201 | IQ3_XXS weights, not at --dtype int8 | exact | gfx1200, gfx1201 |
-| `llmx_iq1_s_routed_tile16_mat` | the 16-bit Q4_K expert groups of a prompt on the matrix unit of gfx1200 and gfx1201 | IQ1_S weights, not at --dtype int8 | exact | gfx1200, gfx1201 |
-| `llmx_iq1_m_routed_tile16_mat` | the 16-bit Q4_K expert groups of a prompt on the matrix unit of gfx1200 and gfx1201 | IQ1_M weights, not at --dtype int8 | exact | gfx1200, gfx1201 |
-| `llmx_q1_0_routed_tile16_mat` | the 16-bit Q4_K expert groups of a prompt on the matrix unit of gfx1200 and gfx1201 | Q1_0 weights, not at --dtype int8 | exact | gfx1200, gfx1201 |
-| `llmx_q2_0_routed_tile16_mat` | the 16-bit Q4_K expert groups of a prompt on the matrix unit of gfx1200 and gfx1201 | Q2_0 weights, not at --dtype int8 | exact | gfx1200, gfx1201 |
-| `llmx_nvfp4_routed_tile16_mat` | the 16-bit Q4_K expert groups of a prompt on the matrix unit of gfx1200 and gfx1201 | NVFP4 weights, not at --dtype int8 | exact | gfx1200, gfx1201 |
-| `llmx_mxfp4_routed_tile16_mat` | the 16-bit Q4_K expert groups of a prompt on the matrix unit of gfx1200 and gfx1201 | MXFP4 weights, not at --dtype int8 | exact | gfx1200, gfx1201 |
+| `llmx_q5_k_routed_tile16_mat` | the 16-bit expert groups of a prompt on the matrix unit of gfx1200 and gfx1201, every integer type | Q5_K weights, not at --dtype int8 | exact | gfx1200, gfx1201 |
+| `llmx_q6_k_routed_tile16_mat` | the 16-bit expert groups of a prompt on the matrix unit of gfx1200 and gfx1201, every integer type | Q6_K weights, not at --dtype int8 | exact | gfx1200, gfx1201 |
+| `llmx_q4_0_routed_tile16_mat` | the 16-bit expert groups of a prompt on the matrix unit of gfx1200 and gfx1201, every integer type | Q4_0 weights, not at --dtype int8 | exact | gfx1200, gfx1201 |
+| `llmx_q4_1_routed_tile16_mat` | the 16-bit expert groups of a prompt on the matrix unit of gfx1200 and gfx1201, every integer type | Q4_1 weights, not at --dtype int8 | exact | gfx1200, gfx1201 |
+| `llmx_q5_0_routed_tile16_mat` | the 16-bit expert groups of a prompt on the matrix unit of gfx1200 and gfx1201, every integer type | Q5_0 weights, not at --dtype int8 | exact | gfx1200, gfx1201 |
+| `llmx_q5_1_routed_tile16_mat` | the 16-bit expert groups of a prompt on the matrix unit of gfx1200 and gfx1201, every integer type | Q5_1 weights, not at --dtype int8 | exact | gfx1200, gfx1201 |
+| `llmx_iq4_nl_routed_tile16_mat` | the 16-bit expert groups of a prompt on the matrix unit of gfx1200 and gfx1201, every integer type | IQ4_NL weights, not at --dtype int8 | exact | gfx1200, gfx1201 |
+| `llmx_q3_k_routed_tile16_mat` | the 16-bit expert groups of a prompt on the matrix unit of gfx1200 and gfx1201, every integer type | Q3_K weights, not at --dtype int8 | exact | gfx1200, gfx1201 |
+| `llmx_q2_k_routed_tile16_mat` | the 16-bit expert groups of a prompt on the matrix unit of gfx1200 and gfx1201, every integer type | Q2_K weights, not at --dtype int8 | exact | gfx1200, gfx1201 |
+| `llmx_iq4_xs_routed_tile16_mat` | the 16-bit expert groups of a prompt on the matrix unit of gfx1200 and gfx1201, every integer type | IQ4_XS weights, not at --dtype int8 | exact | gfx1200, gfx1201 |
+| `llmx_iq2_xxs_routed_tile16_mat` | the 16-bit expert groups of a prompt on the matrix unit of gfx1200 and gfx1201, every integer type | IQ2_XXS weights, not at --dtype int8 | exact | gfx1200, gfx1201 |
+| `llmx_iq2_xs_routed_tile16_mat` | the 16-bit expert groups of a prompt on the matrix unit of gfx1200 and gfx1201, every integer type | IQ2_XS weights, not at --dtype int8 | exact | gfx1200, gfx1201 |
+| `llmx_iq3_s_routed_tile16_mat` | the 16-bit expert groups of a prompt on the matrix unit of gfx1200 and gfx1201, every integer type | IQ3_S weights, not at --dtype int8 | exact | gfx1200, gfx1201 |
+| `llmx_iq2_s_routed_tile16_mat` | the 16-bit expert groups of a prompt on the matrix unit of gfx1200 and gfx1201, every integer type | IQ2_S weights, not at --dtype int8 | exact | gfx1200, gfx1201 |
+| `llmx_iq3_xxs_routed_tile16_mat` | the 16-bit expert groups of a prompt on the matrix unit of gfx1200 and gfx1201, every integer type | IQ3_XXS weights, not at --dtype int8 | exact | gfx1200, gfx1201 |
+| `llmx_iq1_s_routed_tile16_mat` | the 16-bit expert groups of a prompt on the matrix unit of gfx1200 and gfx1201, every integer type | IQ1_S weights, not at --dtype int8 | exact | gfx1200, gfx1201 |
+| `llmx_iq1_m_routed_tile16_mat` | the 16-bit expert groups of a prompt on the matrix unit of gfx1200 and gfx1201, every integer type | IQ1_M weights, not at --dtype int8 | exact | gfx1200, gfx1201 |
+| `llmx_q1_0_routed_tile16_mat` | the 16-bit expert groups of a prompt on the matrix unit of gfx1200 and gfx1201, every integer type | Q1_0 weights, not at --dtype int8 | exact | gfx1200, gfx1201 |
+| `llmx_q2_0_routed_tile16_mat` | the 16-bit expert groups of a prompt on the matrix unit of gfx1200 and gfx1201, every integer type | Q2_0 weights, not at --dtype int8 | exact | gfx1200, gfx1201 |
+| `llmx_nvfp4_routed_tile16_mat` | the 16-bit expert groups of a prompt on the matrix unit of gfx1200 and gfx1201, every integer type | NVFP4 weights, not at --dtype int8 | exact | gfx1200, gfx1201 |
+| `llmx_mxfp4_routed_tile16_mat` | the 16-bit expert groups of a prompt on the matrix unit of gfx1200 and gfx1201, every integer type | MXFP4 weights, not at --dtype int8 | exact | gfx1200, gfx1201 |
+| `llmx_q8_0_routed_tile16_mat` | the 16-bit expert groups of a prompt on the matrix unit of gfx1200 and gfx1201, every integer type | Q8_0 weights, not at --dtype int8 | exact | gfx1200, gfx1201 |
 
 ### Q8_0 matrix product of one decode row whose result a ring convolution reads (`conv_rows`)
 

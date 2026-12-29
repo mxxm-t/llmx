@@ -708,6 +708,7 @@ constexpr gpu_plan::Row kRoutedTileRows[] = {
     {gpu_plan::Pick::routed_mat_tile, {(int)quant::GGML_TYPE_Q2_0, kAnyT, kAnyT}, {kRoutedTileQ2016Mat + 1}, gpu_plan::kWave32, gpu_plan::kInt8, 0},
     {gpu_plan::Pick::routed_mat_tile, {(int)quant::GGML_TYPE_NVFP4, kAnyT, kAnyT}, {kRoutedTileNVFP416Mat + 1}, gpu_plan::kWave32, gpu_plan::kInt8, 0},
     {gpu_plan::Pick::routed_mat_tile, {(int)quant::GGML_TYPE_MXFP4, kAnyT, kAnyT}, {kRoutedTileMXFP416Mat + 1}, gpu_plan::kWave32, gpu_plan::kInt8, 0},
+    {gpu_plan::Pick::routed_mat_tile, {kQ8T, kAnyT, kAnyT}, {kRoutedTileQ8016Mat + 1}, gpu_plan::kWave32, gpu_plan::kInt8, 0},
 };
 // One table with its op, which a table must be sound to be (gpu_plan::sound).
 template <const auto& Rows, class F>

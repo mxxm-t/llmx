@@ -188,7 +188,7 @@ pick | q8_four_rows | four output rows a wave, each twin load serving all four
 pick | mxfp4_quad | 16 lanes over two output rows, the input staged in shared memory
 pick | column_builds | each weight read once for every row, the few-row or the many-row build by the rows
 pick | q51_stream | the INT8 Q5_1 expert groups of up to sixteen prompt entries in one stream on gfx906
-pick | routed_mat_tile | the 16-bit Q4_K expert groups of a prompt on the matrix unit of gfx1200 and gfx1201
+pick | routed_mat_tile | the 16-bit expert groups of a prompt on the matrix unit of gfx1200 and gfx1201, every integer type
 pick | q8_conv | the row build runs the ring convolution in its store
 pick | q8_walk_add | the walk adds the entries' weighted sum in its launch
 pick | q8_add_conv | the adding walk also runs the ring convolution in its store

@@ -309,29 +309,36 @@ LLMX_KMAT(nvfp4, rq::NVFP4)
 LLMX_KMAT(mxfp4, rq::MXFP4)
 // Q8_0's 16-bit prompt tile on the matrix unit, llmx_q8_0_tile16's parts and bits: 128 outputs by 64 rows a workgroup, a wave 32 outputs by 32 rows, acc = fma(dw * dx, isum, acc) in block order.
 // A step stages two blocks in shared memory, the weights' codes in the lane order the matrix unit reads with their scales as floats, and the twin as its signed high and unsigned low byte planes.
-__device__ __forceinline__ void q8_mat(const TileCall& c, const short* q, const float* dx) {
+template <bool ROUTED> __device__ __forceinline__ void q8_mat(const TileCall& c, const short* q, const float* dx, const TileGroups& tg) {
     constexpr int OUTS = 2 * kTileOut, ROWS = kTileRows, WS = 80, XS = 144;
     static_assert(kThreads == 256 && kThreads == 2 * OUTS && ROWS == 64, "eight waves of 32 outputs by 32 rows fill the tile, a thread staging one weight block and two twin chunks a step");
     __shared__ __attribute__((aligned(16))) unsigned char wl[OUTS * WS];
     __shared__ __attribute__((aligned(16))) unsigned char xl[ROWS * XS];
     __shared__ __attribute__((aligned(16))) float wsc[2][OUTS];
     __shared__ float xdl[2][ROWS];
-    unsigned bx, by;
-    tile_band(bx, by);
+    unsigned bx = blockIdx.x, by = blockIdx.y;
+    if constexpr (!ROUTED) tile_band(bx, by);   // the routed build keeps its order
     const unsigned pi = tile_proj(c, bx);
-    const unsigned long long nout = c.nout[pi], nrows = c.nrows, blocks = c.nin / 32;
+    const unsigned long long gi = ROUTED ? tg.first + by : 0;
+    const unsigned long long nout = c.nout[pi], nrows = ROUTED ? tg.tab[4 * gi + 2] : c.nrows, blocks = c.nin / 32;
+    if (ROUTED && !nrows) return;   // the host launches as many groups as there could be
     const int t = threadIdx.x, wave = t / 32, col = t % 16, half = t % 32 / 16;
-    const unsigned long long ob = (unsigned long long)(bx - c.start[pi]) * OUTS, b0 = (unsigned long long)by * ROWS;
+    const unsigned long long ob = (unsigned long long)(bx - c.start[pi]) * OUTS, b0 = ROUTED ? 0 : (unsigned long long)by * ROWS;
     const unsigned kbeg = blockIdx.z * c.kper;
     const unsigned kend = kbeg + c.kper < blocks ? kbeg + c.kper : (unsigned)blocks;
     const int om = (wave % 4) * 32, rn = (wave / 4) * 32;
     const short* qt = q + b0 * c.xrow * 32;
     const float* dxt = dx + b0 * c.xrow;
+    // A routed block row is a group of up to 64 entries of one expert, a row its entry's twin row.
+    const unsigned* ent = ROUTED ? tg.tab + tg.order0 + tg.tab[4 * gi + 1] : nullptr;
+    const auto twin_row = [&](unsigned r) { return b0 + r < nrows ? (unsigned)(ent[r] / tg.per) * c.xrow : 0u; };
     // Thread t stages block t / 128 of output t % 128, and chunk t % 4 of row t / 4 % 64 of both blocks' twin; its first 128 the row scales.
     const int so = t % OUTS, sb = t / OUTS, xj = t % 4, xrw = t / 4 % ROWS;
-    const unsigned char* wrow = c.w[pi] + (ob + so < nout ? ob + so : 0) * blocks * kQ8 + sb * kQ8;
-    const unsigned xbase = (b0 + xrw < nrows ? (unsigned)xrw * c.xrow : 0u) * 64u + 16u * xj;
-    const unsigned dbase = (b0 + t % ROWS < nrows ? (unsigned)(t % ROWS) : 0u) * c.xrow * 4u + (unsigned)(t / ROWS % 2) * c.xblock * 4u;
+    const unsigned char* wrow = c.w[pi] + (ROUTED ? tg.tab[4 * gi] * tg.stride[pi] : 0) + (ob + so < nout ? ob + so : 0) * blocks * kQ8 + sb * kQ8;
+    const unsigned xbase = (ROUTED ? twin_row(xrw) : b0 + xrw < nrows ? (unsigned)xrw * c.xrow : 0u) * 64u + 16u * xj;
+    const unsigned dbase = (ROUTED ? twin_row(t % ROWS) : (b0 + t % ROWS < nrows ? (unsigned)(t % ROWS) : 0u) * c.xrow) * 4u + (unsigned)(t / ROWS % 2) * c.xblock * 4u;
+    // Rows past a group's entries are not staged, and nothing stored comes from them.
+    const bool xrow_used = !ROUTED || xrw < nrows, drow_used = !ROUTED || t % ROWS < nrows;
     unsigned wp[9];
     int4 xv[2];
     float dv = 0.0f;
@@ -346,8 +353,8 @@ __device__ __forceinline__ void q8_mat(const TileCall& c, const short* q, const 
         }
 #pragma unroll
         for (int e = 0; e < 2; ++e)
-            if (k + e < kend) xv[e] = at<int4>(qt, xbase + (k + e) * c.xblock * 64u);
-        if (t < 2 * ROWS && k + t / ROWS < kend) dv = at<float>(dxt, dbase + k * c.xblock * 4u);
+            if (xrow_used && k + e < kend) xv[e] = at<int4>(qt, xbase + (k + e) * c.xblock * 64u);
+        if (drow_used && t < 2 * ROWS && k + t / ROWS < kend) dv = at<float>(dxt, dbase + k * c.xblock * 4u);
     };
     auto put = [&](unsigned k) {
         if (k + sb < kend) {
@@ -362,13 +369,13 @@ __device__ __forceinline__ void q8_mat(const TileCall& c, const short* q, const 
         const int pos = ((xj & 1) << 1) | (xj >> 1);
 #pragma unroll
         for (int e = 0; e < 2; ++e) {
-            if (k + e >= kend) continue;
+            if (!xrow_used || k + e >= kend) continue;
             const int4 v = xv[e];
             unsigned char* row = xl + xrw * XS + e * 64 + pos * 8;
             *(uint2*)row = make_uint2(byte_perm((unsigned)v.y, (unsigned)v.x, 0x07050301u), byte_perm((unsigned)v.w, (unsigned)v.z, 0x07050301u));
             *(uint2*)(row + 32) = make_uint2(byte_perm((unsigned)v.y, (unsigned)v.x, 0x06040200u), byte_perm((unsigned)v.w, (unsigned)v.z, 0x06040200u));
         }
-        if (t < 2 * ROWS && k + t / ROWS < kend) xdl[t / ROWS][t % ROWS] = dv;
+        if (drow_used && t < 2 * ROWS && k + t / ROWS < kend) xdl[t / ROWS][t % ROWS] = dv;
     };
     float acc[2][2][8];
 #pragma unroll
@@ -385,7 +392,7 @@ __device__ __forceinline__ void q8_mat(const TileCall& c, const short* q, const 
         if (k + 2 < kend) fetch(k + 2);
 #pragma unroll
         for (int b = 0; b < 2; ++b) {
-            if (k + b >= kend) break;
+            if (k + b >= kend || (ROUTED && rn >= nrows)) break;   // a wave with no entry only stages
             mat_i2 a0[2], a1[2], h0[2], h1[2], l0[2], l1[2];
             float xd[2];
 #pragma unroll
@@ -424,7 +431,8 @@ __device__ __forceinline__ void q8_mat(const TileCall& c, const short* q, const 
             }
         }
     }
-    mat_store<false, 2, 2>(c, pi, nout, nrows, ob + om + 8 * half, nullptr, [&](int j) { return b0 + rn + 16 * j + col; }, [&](int i, int j, int v) { return acc[i][j][v]; });
+    mat_store<ROUTED, 2, 2>(c, pi, nout, nrows, ob + om + 8 * half, ent, [&](int j) { return b0 + rn + 16 * j + col; }, [&](int i, int j, int v) { return acc[i][j][v]; });
 }
-extern "C" __global__ void __launch_bounds__(kThreads) llmx_q8_0_tile16_mat(LLMX_GRID_CONST TileCall c, const short* q, const float* dx LLMX_SEEN) { q8_mat(c, q, dx); }
+extern "C" __global__ void __launch_bounds__(kThreads) llmx_q8_0_tile16_mat(LLMX_GRID_CONST TileCall c, const short* q, const float* dx LLMX_SEEN) { q8_mat<false>(c, q, dx, TileGroups{}); }
+extern "C" __global__ void __launch_bounds__(kThreads) llmx_q8_0_routed_tile16_mat(LLMX_GRID_CONST TileCall c, LLMX_GRID_CONST TileGroups tg, const short* q, const float* dx LLMX_SEEN) { q8_mat<true>(c, q, dx, tg); }
 #endif

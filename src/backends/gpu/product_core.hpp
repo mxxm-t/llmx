@@ -805,13 +805,12 @@ inline void GpuBackend<Api>::routed(const Projection* proj, size_t nproj, CSlice
                 throw std::runtime_error(Api::prefix + "a routed tile's rows are too wide for its 32-bit offsets");
             TileCall t{};
             TileGroups tg{tab, 4ull * groups, per, 0, {}};
-            size_t gx = 0;
+            size_t gx = 0;   // 64-output tiles, the plan's outputs; the starts follow the tile it picks
             for (size_t p = 0; p < nproj; ++p) {
                 t.w[p] = c.c.w[p];
                 t.y[p] = c.c.y[p];
                 t.nout[p] = proj[p].rows;
                 t.f[p] = c.c.f[p];
-                t.start[p] = (unsigned)gx;
                 gx += (proj[p].rows + kTileOut - 1) / kTileOut;
                 tg.stride[p] = c.stride[p];
             }
@@ -834,6 +833,13 @@ inline void GpuBackend<Api>::routed(const Projection* proj, size_t nproj, CSlice
             // Packed weights keep their readers. Only the matrix tile replaces every range.
             const bool combined = rule.pick == gpu_plan::Pick::q51_stream;
             const bool mat = rule.pick == gpu_plan::Pick::routed_mat_tile;
+            // The gfx12 Q8_0 matrix tile takes 128 outputs a workgroup, as its dense build does.
+            const size_t out = mat && (int)type == kQ8T ? kTileOutTall : kTileOut;
+            gx = 0;
+            for (size_t p = 0; p < nproj; ++p) {
+                t.start[p] = (unsigned)gx;
+                gx += (proj[p].rows + out - 1) / out;
+            }
             const std::pair<Kernel, unsigned> builds[5] = {
                 {mxp ? kMxfp4pRoutedTile8 : q4 ? kQ4PairTile : down ? kExp20Tile : packed ? kExp80Tile : kinds.twin->routed_tile[int8], kThreads},
                 {mxp ? kMxfp4pRoutedStream32_8 : q4 ? kQ4PairMid : kinds.twin->routed_mid[int8], mid},

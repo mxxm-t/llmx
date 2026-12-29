@@ -371,6 +371,7 @@ inline const std::vector<FastPath>& fast_paths() {
         {Op::routed_tile, 24, {c((int)quant::GGML_TYPE_Q2_0, A, A, 4096, 2048, 512, 2), c((int)quant::GGML_TYPE_Q2_0, A, A, 256, 256, 64)}, {c((int)quant::GGML_TYPE_Q2_0, A, A, 4096, 2048, 512, 2, I8)}, "llmx_q2_0_routed_tile16_mat", ""},
         {Op::routed_tile, 25, {c((int)quant::GGML_TYPE_NVFP4, A, A, 4096, 2048, 512, 2), c((int)quant::GGML_TYPE_NVFP4, A, A, 256, 256, 64)}, {c((int)quant::GGML_TYPE_NVFP4, A, A, 4096, 2048, 512, 2, I8)}, "llmx_nvfp4_routed_tile16_mat", ""},
         {Op::routed_tile, 26, {c((int)quant::GGML_TYPE_MXFP4, A, A, 4096, 2048, 512, 2), c((int)quant::GGML_TYPE_MXFP4, A, A, 256, 256, 64)}, {c((int)quant::GGML_TYPE_MXFP4, A, A, 4096, 2048, 512, 2, I8)}, "llmx_mxfp4_routed_tile16_mat", ""},
+        {Op::routed_tile, 27, {c(Q8, A, A, 4096, 2048, 512, 2), c(Q8, A, A, 520, 512, 2048), c(Q8, A, A, 256, 2080, 200, 2), c(Q8, A, A, 256, 256, 64)}, {c(Q8, A, A, 4096, 2048, 512, 2, I8), c(Q4K, A, A, 4096, 2048, 512, 2)}, "llmx_q8_0_routed_tile16_mat", ""},
     };
     return rows;
 }

@@ -3132,6 +3132,7 @@ A boundary is a constant of the code; nothing is timed at load, and no row names
 | `staged_bf16` (`llmx_matmul_rows_staged_bf16`) | BF16 rows past the column builds: width at least 256 and at least 12 outputs; or width 2048 and fewer outputs | `llmx_matmul_rows_bf16` | gfx906: SenseNova-Loop-9B BF16, one MI50, f16, a 524-token prompt 116.02 to 138.55 tok/s (control 115.86), greedy ids identical (`docs/STATUS.md`, the 12x8 BF16 block); the box below 12 outputs was not timed alone |
 | `mat_tile` (`llmx_q4_k_tile16_mat`) | gfx1200 and gfx1201 (a wave of 32 lanes), Q4_K at 16-bit activations: every call the 16-bit tile takes, a group and a split call included | `llmx_q4_k_tile16` | gfx1201: `attn_output` 2048 x 4096 5225 to 824 us a call, the `qkv` group 12047 to 1952; Qwen4-35B-A3B Q4_K_M, one R9700, f16, a 2048-token prompt 1006.6 to 1830.9 tok/s and a 16323-token text 927.4 to 1589.1 (gfx12 matrix tile, below) |
 | `routed_mat_tile` (`llmx_q4_k_routed_tile16_mat`) | gfx1200 and gfx1201 (a wave of 32 lanes), Q4_K at 16-bit activations: every routed group of a prompt, of any size | `llmx_q4_k_routed_tile16`, `_mid16`, `_narrow16` | gfx1201: a 2048-row expert step's routed Q4_K kernels 12598 to 3161 us, a 64-row step's 1124 to 646; Qwen4-35B-A3B Q4_K_M, one R9700, f16, a 2048-token prompt 1820.0 to 2856.1 tok/s and a 16323-token text 1586.0 to 2432.4 (gfx12 routed matrix tile, below) |
+| `routed_mat_tile` (`llmx_q8_0_routed_tile16_mat`) | gfx1200 and gfx1201 (a wave of 32 lanes), Q8_0 at 16-bit activations: every routed group of a prompt, of any size | `llmx_q8_0_routed_tile16`, `_thin16` | gfx1201: the generic builds take 1.3 to 8.5 times as long a call (gfx12 routed Q8_0 matrix tile, below) |
 | `mat_tile` (`llmx_q8_0_tile16_mat`) | gfx1200 and gfx1201 (a wave of 32 lanes), Q8_0 at 16-bit activations: every call the 16-bit tile takes, a group and a split call included | `llmx_q8_0_tile16`, `llmx_q8_0_tile16_tall` | gfx1201: the tile's device time in a 2048-row Qwen3-8B Q8_0 pass 2222 to 735 ms; Qwen3-8B Q8_0, one R9700, f16, a 1963-token prompt 806.3 to 1966.7 tok/s and a 16080-token prompt 502.1 to 778.3 (gfx12 Q8_0 matrix tile, below); its workgroups in bands of 8 output tiles, card 0300, 1995.8 to 2145.6 and 795.1 to 821.5 (gfx12 Q8_0 matrix tile order, below); 128 outputs a workgroup staged in shared memory, 2477.3 to 3257.8 and 1334.6 to 1548.8 (gfx12 Q8_0 matrix tile staged, below) |
 
 ## BF16 wide tile, BF16 prompt products on one MI50 (2026-11-27, INKVIS25, inkvis25/bf16-wide-tile on 3291c4ef)
@@ -7470,3 +7471,65 @@ MEASURED, the kernels alone on one MI50, ROCm, 40 layers with states of their ow
 - The most it could have brought a drafted reply is 0.4 to 0.5% (CALCULATED); no reply was timed, and a plain reply does not run it.
 
 What the 20 us that both forms pay consist of is not known (issue 4094).
+
+## gfx12 routed Q8_0 matrix tile: both forms timed on the R9700 (2026-12-29, issue 2352)
+
+Q8_0's experts were the one integer type left on the generic routed builds on gfx12.
+Two forms were built: the dense tile's body over a group's entries, staged in shared memory (128 outputs by 64 rows), and `k_mat` over Q8_0's reader (64 outputs, no staging).
+Milliseconds a call on card 0300 of the R9700 PC (ROCm, Windows, f16), the median of 7 rounds, mean of two processes, at Qwen3.6-35B-A3B's shapes: 256 experts, 8 a token, each output's bits equal to the generic builds'.
+
+| Call | Entries of an expert | Prompt rows | Generic | Staged | Direct | Staged's gain in calls a second |
+|---|---|---:|---:|---:|---:|---:|
+| gate+up 2x512x2048 | 8 each | 256 | 1.411 | 1.049 | 1.086 | 35% |
+| gate+up 2x512x2048 | 16 each | 512 | 2.153 | 1.094 | 1.141 | 97% |
+| gate+up 2x512x2048 | 32 each | 1024 | 4.720 | 1.218 | 1.559 | 288% |
+| gate+up 2x512x2048 | 48 each | 1536 | 11.012 | 1.421 | 2.409 | 675% |
+| gate+up 2x512x2048 | 64 each | 2048 | 12.186 | 1.566 | 3.111 | 678% |
+| gate+up 2x512x2048 | skew | 64 | 1.003 | 0.654 | 0.654 | 53% |
+| gate+up 2x512x2048 | skew | 512 | 3.370 | 1.033 | 1.099 | 226% |
+| gate+up 2x512x2048 | skew | 2048 | 12.877 | 1.511 | 2.519 | 752% |
+| down 2048x512 | 8 each | 256 | 0.883 | 0.619 | 0.666 | 43% |
+| down 2048x512 | 16 each | 512 | 1.223 | 0.665 | 0.748 | 84% |
+| down 2048x512 | 32 each | 1024 | 2.593 | 0.835 | 0.974 | 211% |
+| down 2048x512 | 48 each | 1536 | 5.984 | 1.008 | 1.524 | 494% |
+| down 2048x512 | 64 each | 2048 | 6.652 | 1.221 | 2.048 | 445% |
+| down 2048x512 | skew | 64 | 0.657 | 0.370 | 0.391 | 78% |
+| down 2048x512 | skew | 512 | 1.861 | 0.666 | 0.695 | 179% |
+| down 2048x512 | skew | 2048 | 6.971 | 1.182 | 1.563 | 490% |
+
+The staged form wins or ties every cell, two copies of an arm differ by at most 3%, and the rule frozen before the runs (one form that wins or ties every cell runs alone) keeps it for every group; the direct form is removed.
+The direct form falls behind most where groups are full; the likely cause, not proven by a removal arm, is that it decodes its weights and twin rows again in every wave.
+
+**Model speed.** Inkling-small Q8_0 on card 0300 (one R9700, ROCm on Windows, f16, default clocks), 128-token replies, before -> after, medians of 3 rounds with the order turned each round, greedy ids equal in every cell.
+
+| Prompt tokens | Prompt tok/s | Reply tok/s |
+|---:|---:|---:|
+| 82 | 365 -> 799 | 79.8 -> 78.7 |
+| 562 | 583 -> 2227 | 80.2 -> 77.1 |
+| 2201 | 708 -> 2484 | 77.1 -> 77.1 |
+| 17519 | 694 -> 2252 | 68.6 -> 68.7 |
+
+The replies after 82 and 562 tokens are over the 1% the rule allows, so both cells ran again: 6 rounds in all six orders of before, after and before again (control), each beside a clock sampler (20 ms), with replies of 128 and 512 tokens.
+**Verdict by that rule: both cells fail**, and it stands.
+
+| Prompt tokens | Figure, medians of 6 | Before | After | Control |
+|---:|---|---:|---:|---:|
+| 82 | prompt, tok/s | 364.8 | 783.4 (2.1 times) | 365.0 |
+| 82 | reply of 128 tokens, tok/s | 79.14 | 78.03 (-1.41%) | 79.75 (+0.77%) |
+| 82 | tokens 129 to 512, ms | 4712 | 4730 (+0.37%) | 4728 (+0.32%) |
+| 82 | request to token 128, ms | 1842 | 1746 | 1830 |
+| 82 | clock in the reply's first 0.3 s, MHz | 1694 | 1655 | 1706 |
+| 562 | prompt, tok/s | 582.4 | 2150.4 (3.7 times) | 582.2 |
+| 562 | reply of 128 tokens, tok/s | 79.97 | 76.91 (-3.83%) | 79.94 (-0.04%) |
+| 562 | tokens 129 to 512, ms | 4922 | 4919 (-0.06%) | 4918 (-0.08%) |
+| 562 | request to token 128, ms | 2565 | 1923 | 2566 |
+| 562 | clock in the reply's first 0.3 s, MHz | 3208 | 1750 | 3215 |
+
+The loss is at the reply's start: tokens 129 to 512 are level with the control in both cells.
+The card is still rising to its full clock when a sooner prompt ends, so more of the rise falls into the reply; at 562 tokens the reply starts at 1750 MHz in place of 3208, at 82 tokens only 2 to 3% lower, which makes the clock the weaker evidence there.
+From request to token 128 the change is 97 and 642 ms sooner.
+It lands beside the failed rule because the whole request ends sooner and the later tokens are level.
+Qwen3.6-35B-A3B Q8_0 needs both cards and is not measured.
+
+**Compiled code** (gfx1201 and gfx1200, equal; read): the staged body has 2020 instructions at 123 vector registers and 20992 bytes of shared memory, the direct one 1879 at 90 and 2048 bytes, neither with scratch or spills.
+The staged step of two blocks holds the dense tile's 32 `v_wmma_i32_16x16x16_iu8`, 64 conversions, 64 multiplies, 64 `v_fmac`, 20 16-byte shared loads and 2 barriers, in 518 instructions against 501; the 17 more are scalar tests of whether a wave has entries.

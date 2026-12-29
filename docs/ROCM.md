@@ -60,9 +60,10 @@ Its dense Q4_K prompt products at 16-bit activations run on the matrix unit as
 `llmx_q4_k_tile16_mat`, with the generic tile's bits
 ([device tuning](DEVICE-TUNING.md), gfx12 matrix tile), its dense Q8_0 ones as
 `llmx_q8_0_tile16_mat`, with the generic tile's bits
-([device tuning](DEVICE-TUNING.md), gfx12 Q8_0 matrix tile), and its routed Q4_K
-expert products as `llmx_q4_k_routed_tile16_mat`, with the generic routed
-builds' bits ([device tuning](DEVICE-TUNING.md), gfx12 routed matrix tile).
+([device tuning](DEVICE-TUNING.md), gfx12 Q8_0 matrix tile), and its routed
+expert products of both as `llmx_q4_k_routed_tile16_mat` and
+`llmx_q8_0_routed_tile16_mat`, with the generic routed builds' bits
+([device tuning](DEVICE-TUNING.md), gfx12 routed matrix tile).
 
 GPU SDK/runtime dependencies are the existing backend exception. HIP is the
 foundation. Evaluate RCCL early as an optional ROCm-backend dependency for large

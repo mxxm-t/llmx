@@ -111,6 +111,37 @@ def flushes(text):
         asked += [f"{ops.count(op)} {op} in {fn}" for op in sorted(set(ops))]
     return sorted(asked)
 
+# The shared arrays a kernel reads or writes wider than their .align in the PTX, whose accesses need an address that is a multiple of their whole width, a vector's included.
+# The walk follows registers and generic addresses, so an address put in local memory or a parameter is reported as well.
+def low_arrays(text):
+    align = {n: int(a) for a, n in re.findall(r"\.shared \.align (\d+) \.\w+ ([\w$]+)", text)}
+    # Each block of inline assembly declares registers of its own, all named %tmp.
+    blocks = itertools.count()
+    text = re.sub(r"\{[^{}]*\.reg[^{}]*%tmp\b[^{}]*\}", lambda m: re.sub(r"%tmp\b", "%%tmp_%d" % next(blocks), m.group(0)), text)
+    found = set()
+    for part in re.split(r"(?=\.entry |\.func )", text)[1:]:
+        kernel, uses, wide, kept = re.match(r"\S+ (?:\([^)]*\) )?([\w$]*)", part)[1], {}, [], set()
+        for op, args in re.findall(r"(?:^|(?<=[;{}]))\s*(?:@!?%\w+\s+)?([a-z][\w.]*)\s+([^;]*);", part, re.M):
+            words = op.split(".")
+            if words[0] in ("ld", "st", "atom", "red"):
+                if words[0] == "st" and {"local", "param"} & set(words): kept |= set(re.findall(r"%\w+", args.split("]", 1)[1]))
+                if {"global", "local", "param", "const"} & {w.split("[")[0] for w in words}: continue
+                size = (4 if "v4" in words else 2 if "v2" in words else 1) * int(re.findall(r"\.[busf](\d+)", op)[-1]) // 8
+                if size > 4: wide.append((re.search(r"\[\s*([%\w$]+)", args)[1], size))
+            elif words[0] not in ("call", "bra"):
+                to, *of = re.findall(r"%\w+|[A-Za-z_$][\w$]*", args) or [""]
+                for x in of: uses.setdefault(x, set()).add(to)
+        for name in align.keys() & (uses.keys() | kept | {a for a, _ in wide}):
+            reached, todo = {name}, [name]
+            while todo:
+                new = uses.get(todo.pop(), set()) - reached
+                reached |= new
+                todo += new
+            size = max((s for a, s in wide if a in reached), default=0)
+            if size > align[name]: found.add(f"{kernel}: {name} at .align {align[name]}, accessed {size} bytes wide")
+            if kept & reached: found.add(f"{kernel}: the address of {name} goes to local memory or a parameter, where its accesses are not followed")
+    return sorted(found)
+
 def family(fn):
     return next((f for f in SPILL_ALLOWED if fn.startswith(f)), None)
 
@@ -325,10 +356,19 @@ def main():
     # The check itself: two divisions in a kernel that calls erfcf pass, and a third, or the two in another kernel, do not.
     planted = lambda fn, n: ".visible .entry %s(\n)\n{\n%s}\n" % (fn, "rcp.approx.ftz.f32 %f1, %f2;\n" * n)
     require(not flushes(planted("llmx_gelu", 2)) and flushes(planted("llmx_gelu", 3)) and flushes(planted("llmx_silu", 2)), "a planted third flushed division is seen, and one in a kernel without erfcf")
+    shared = lambda a, body: ".shared .align %d .b8 arr[64];\n.entry llmx_planted(\n)\n{\n\tmov.u32 %%r1, arr;\n\tadd.s32 %%r2, %%r1, %%r3;\n\t%s\n}\n" % (a, body)
+    for what, size, body in (("a vector load", 16, "ld.shared.v4.f32 {%f1, %f2, %f3, %f4}, [%r2+16];"),
+                             ("a load through a generic address", 16, "cvta.shared.u32 %rd1, %r2;\n\tld.v4.f32 {%f1, %f2, %f3, %f4}, [%rd1];"),
+                             ("a 64-bit atomic", 8, "atom.shared.add.u64 %rd1, [%r2], %rd2;"),
+                             ("a one-line block of inline assembly", 8, "{ .reg .u64 %tmp; ld.shared.u64 %tmp, [%r2]; mov.u64 %rd1, %tmp; }")):
+        require(low_arrays(shared(size // 2, body)) and not low_arrays(shared(size, body)), f"a planted shared array under {what} is seen at .align {size // 2}, and one at {size} is not")
+    require(all(low_arrays(shared(16, b)) for b in ("st.local.u32 [%SP+0], %r2;", "st.param.b32 [param0+0], %r2;")), "a planted shared address stored to local memory or to a parameter is seen")
     idle, real, bar = "/*0010*/ @!PT SHFL.IDX PT, RZ, RZ, RZ, RZ ;", "/*0400*/ SHFL.UP PT, R9, R8, 0x1, RZ ;", "/*0ee0*/ BAR.SYNC 0x0 ;"
     require(not early_exchange([idle, bar, real]) and early_exchange([idle, real, bar]) and early_exchange([idle]), "a planted exchange before the barrier is seen, and one that never runs or follows it is not")
     for kernel in ("f32", "int16"):
         text = subprocess.run([cuobjdump, "-ptx", os.path.join(gen, kernel + ".fatbin")], capture_output=True, text=True, check=True).stdout
+        low = low_arrays(text)
+        require(not low, f"{kernel}: every shared array is declared at the width of its widest access, and its address stays in registers" + "".join("\n  " + l for l in low))
         asked = flushes(text)
         require(not asked, f"{kernel}: the PTX asks for flushing only in the math library's ex2.approx.ftz, and in the two rcp.approx.ftz of the one erfcf that {' and '.join(ERFC_KERNELS)} call" + (" (" + ", ".join(asked[:8]) + ")" if asked else ""))
     return 1 if failures else 0

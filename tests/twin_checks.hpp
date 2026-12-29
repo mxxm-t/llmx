@@ -75,7 +75,7 @@ inline std::string rule_id(gpu_plan::Op op, uint8_t rule) { return std::string(g
 // Every row of the backends' plan tables (src/backends/gpu/kernel_table.hpp), in table order; the table and this list change together.
 inline const std::vector<FastPath>& fast_paths() {
     using gpu_plan::Op;
-    constexpr int A = gpu_plan::kAnyType, F32 = (int)quant::GGML_TYPE_F32, BF16 = (int)quant::GGML_TYPE_BF16, Q8 = (int)quant::GGML_TYPE_Q8_0, Q4K = (int)quant::GGML_TYPE_Q4_K, Q51 = (int)quant::GGML_TYPE_Q5_1, Q5K = (int)quant::GGML_TYPE_Q5_K, Q6K = (int)quant::GGML_TYPE_Q6_K;
+    constexpr int A = gpu_plan::kAnyType, F32 = (int)quant::GGML_TYPE_F32, BF16 = (int)quant::GGML_TYPE_BF16, Q8 = (int)quant::GGML_TYPE_Q8_0, Q4K = (int)quant::GGML_TYPE_Q4_K, Q51 = (int)quant::GGML_TYPE_Q5_1, Q5K = (int)quant::GGML_TYPE_Q5_K, IQ2XXS = (int)quant::GGML_TYPE_IQ2_XXS, IQ2S = (int)quant::GGML_TYPE_IQ2_S, IQ3S = (int)quant::GGML_TYPE_IQ3_S, Q6K = (int)quant::GGML_TYPE_Q6_K;
     constexpr uint16_t I8 = gpu_plan::kInt8, TS = gpu_plan::kTypedShared, IJ = gpu_plan::kInject, FP4 = gpu_plan::kFp4Keys, MO = gpu_plan::kManyOutputs, FO = gpu_plan::kFewOutputs, FI = gpu_plan::kFills, LG = gpu_plan::kLong, SR = gpu_plan::kStandInReach;
     constexpr uint32_t WS = gpu_plan::kWholeSum;
     constexpr uint8_t LT8 = gpu_plan::kLayoutLt8, CQ8 = gpu_plan::kCopyQ8T, CB = gpu_plan::kCopyBF16, EX = gpu_plan::kLayoutExp80, DN = gpu_plan::kLayoutExp20, P4 = gpu_plan::kLayoutQ4Pair;
@@ -341,6 +341,12 @@ inline const std::vector<FastPath>& fast_paths() {
         {Op::moe_up, 5, {c(Q8, Q8, Q8, 1, 2048, 512, 8), c(Q8, Q8, Q8, 39, 2048, 256, 8)}, {c(Q8, Q8, Q8, 1, 2048, 512, 8, I8), c(Q8, Q8, Q8, 1, 2560, 512, 8), c(Q4K, Q8, Q8, 1, 2048, 512, 8)}, "llmx_moe_step_up_q8_0_walk4", "no-spill-gfx906-dot"},
         {Op::moe_down, 10, {c(Q8, Q8, A, 1, 256, 2048, 8), c(Q8, Q8, A, 39, 128, 2048, 10)}, {c(Q8, Q8, A, 1, 256, 2048, 8, I8), c(Q8, Q8, A, 1, 256, 2048, 11), c(Q4K, Q8, A, 1, 256, 2048, 8)}, "llmx_moe_step_down_q8_0_walk1_short", "no-spill-gfx906-dot"},
         {Op::moe_down, 11, {c(Q8, Q8, A, 1, 512, 2048, 8), c(Q8, Q8, A, 39, 320, 2048, 10)}, {c(Q8, Q8, A, 1, 512, 2048, 8, I8), c(Q8, Q8, A, 1, 640, 2048, 8), c(Q8, Q8, A, 1, 512, 2048, 11)}, "llmx_moe_step_down_q8_0_walk1", "no-spill-gfx906-dot"},
+        {Op::moe_up, 6, {c(IQ2XXS, Q5K, Q5K, 1, 2048, 512, 8, I8), c(IQ2XXS, Q5K, Q5K, 1, 2048, 512, 10, I8)},
+         {c(IQ2XXS, Q5K, Q5K, 2, 2048, 512, 8, I8), c(IQ2XXS, Q5K, Q5K, 1, 2048, 512, 11, I8), c(IQ2XXS, Q5K, Q5K, 1, 1024, 512, 8, I8), c(IQ2XXS, Q5K, Q5K, 1, 2048, 256, 8, I8), c(IQ2XXS, Q8, Q8, 1, 2048, 512, 8, I8), c(IQ2XXS, Q5K, Q5K, 1, 2048, 512, 8)}, "llmx_moe_step_up_iq2_xxs_q5_k", ""},
+        {Op::moe_down, 12, {c(IQ2S, Q6K, A, 1, 512, 2048, 8, I8), c(IQ2S, Q6K, A, 1, 512, 2048, 10, I8)},
+         {c(IQ2S, Q6K, A, 2, 512, 2048, 8, I8), c(IQ2S, Q6K, A, 1, 512, 2048, 11, I8), c(IQ2S, Q6K, A, 1, 256, 2048, 8, I8), c(IQ2S, Q6K, A, 1, 512, 1024, 8, I8), c(IQ2S, Q8, A, 1, 512, 2048, 8, I8), c(IQ2S, Q6K, A, 1, 512, 2048, 8)}, "llmx_moe_step_down_iq2_s_q6_k", ""},
+        {Op::moe_down, 13, {c(IQ3S, Q6K, A, 1, 512, 2048, 8, I8), c(IQ3S, Q6K, A, 1, 512, 2048, 10, I8)},
+         {c(IQ3S, Q6K, A, 2, 512, 2048, 8, I8), c(IQ3S, Q6K, A, 1, 512, 2048, 11, I8), c(IQ3S, Q6K, A, 1, 256, 2048, 8, I8), c(IQ3S, Q6K, A, 1, 512, 1024, 8, I8), c(IQ3S, Q8, A, 1, 512, 2048, 8, I8), c(IQ3S, Q6K, A, 1, 512, 2048, 8)}, "llmx_moe_step_down_iq3_s_q6_k", ""},
         {Op::routed_tile, 4, {c(Q51, A, A, 256, 512, 128, 2, I8), c(Q51, A, A, 512, 256, 128, 1, I8)},
          {c(Q51, A, A, 256, 512, 128, 2), c(Q4K, A, A, 256, 512, 128, 2, I8)}, "llmx_q5_1_routed_stream16", ""},
         {Op::repack, 6, {c(MX, A, A, 16, 768, 640, 0, I8, gpu_plan::kLayoutMxfp4Planar4), c(MX, A, A, 16, 1024, 768, 0, I8, gpu_plan::kLayoutMxfp4Planar4)},

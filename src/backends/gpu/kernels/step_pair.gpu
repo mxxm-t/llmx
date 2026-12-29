@@ -1,0 +1,39 @@
+// The fused decode moe_step's gate and up and its down for experts and a shared expert of two lane types, the ROCm module `step_pair` for gfx906.
+// A module of its own, so that no kernel of the int16 dot module moves for it (docs/src/backends-gpu.md).
+#if defined(__HIP__) && defined(LLMX_DOT16)
+#include "backends/gpu/kernels/port.h"
+#include "backends/gpu/kernels/quant.h"
+#include "backends/gpu/kernels/shapes.h"
+#include "backends/gpu/kernels/group.h"
+#include "backends/gpu/kernels/rows.h"
+#include "backends/gpu/kernels/int16_calls.h"
+#include "backends/gpu/kernels/int16_rows.h"
+#include "backends/gpu/kernels/int16_values.h"
+#include "backends/gpu/kernels/int16_decode.h"
+#include "backends/gpu/kernels/int16_k_rows.h"
+#include "backends/gpu/kernels/int16_routed.h"
+#include "backends/gpu/kernels/int16_twin_codes.h"
+#include "backends/gpu/kernels/int16_lane_row.h"
+#include "backends/gpu/kernels/int16_step_rows.h"
+
+// Experts of one lane_row type beside a shared expert of another, four and two chains a lane at the widths of their plan rows.
+extern "C" __global__ void __launch_bounds__(kThreads) llmx_moe_step_up_iq2_xxs_q5_k(MfGateUpS a LLMX_SEEN) {
+    LLMX_STEP_CODE(llmx_moe_step_up_iq2_xxs_q5_k_stop);
+    // The prefetch waits for its load where it stands, so its word is let go here.
+    code_keep(pf);
+    if (blockIdx.x < a.s.rows) gate_up<rq::Q5_K, 2, 1, 2, signed char, 1>(a, blockIdx.y, blockIdx.x);
+    else gate_up<rq::IQ2_XXS, 2, 1, 4, signed char, 2>(a, blockIdx.y, blockIdx.x);
+}
+GPU_CODE_STOP(llmx_moe_step_up_iq2_xxs_q5_k_stop)
+#define LLMX_STEP_DOWN_PAIR(name, KT, ST)                                                  \
+    extern "C" __global__ void __launch_bounds__(kThreads) llmx_moe_step_down_##name(MfDown a LLMX_SEEN) { \
+        LLMX_STEP_CODE(llmx_moe_step_down_##name##_stop);                                  \
+        down<KT, 4, signed char, false, 16, 8, ST, 2>(a);                                  \
+        code_keep(pf);                                                                     \
+    }                                                                                      \
+    GPU_CODE_STOP(llmx_moe_step_down_##name##_stop)
+LLMX_STEP_DOWN_PAIR(iq2_s_q6_k, rq::IQ2_S, rq::Q6_K)
+LLMX_STEP_DOWN_PAIR(iq3_s_q6_k, rq::IQ3_S, rq::Q6_K)
+#else
+#error "step_pair.gpu is built for gfx906 on the 16-bit integer dot alone (CMakeLists.txt)"
+#endif

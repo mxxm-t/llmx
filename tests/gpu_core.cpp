@@ -385,6 +385,7 @@ struct FakeApi {
     static inline const unsigned char* int16_dot_module = nullptr;
     static constexpr const unsigned char* wave64_module = nullptr;
     static constexpr const unsigned char* route_module = nullptr;
+    static constexpr const unsigned char* step_pair_module = nullptr;
     // A set with the tile's code object alone, so a test can refuse it, and the set's own while a test names one.
     struct KernelSet : NoKernelSet {
         static constexpr const unsigned char* tile_module = tile_image;

@@ -15,6 +15,7 @@ VULKAN = "src/backends/vulkan/vulkan_backend.cpp"
 DEVICE_DIR = "src/backends/gpu/kernels/"
 WAVE64 = DEVICE_DIR + "wave64.gpu"
 ROUTE = DEVICE_DIR + "route.gpu"
+STEP_PAIR = DEVICE_DIR + "step_pair.gpu"
 OPS = "tests/data/kernel_ops.txt"
 KERNEL = re.compile(r"__global__\s+void\b(?:[^;{}()]|\((?:[^()]|\([^()]*\))*\))*?\b(llmx_\w+)\s*\(")
 # A row of kKernelRows: id, name, home module and flags.
@@ -255,11 +256,13 @@ def read_ops(texts):
 
 
 def with_fragments(path, read):
-    """Kernel source `path` as the compiler reads it, the fragments of its own name it includes (int16.gpu's int16_*.h), and f32.gpu's in wave64.gpu and route.gpu, in place; read(path) gives a file's text."""
+    """Kernel source `path` as the compiler reads it, the fragments it includes in place, a fragment's own too: those of its own name (int16.gpu's int16_*.h), f32.gpu's in wave64.gpu and route.gpu and int16.gpu's in step_pair.gpu; read(path) gives a file's text."""
     name = os.path.basename(path)
     where = path[: len(path) - len(name)]
-    pattern = r'^#include "backends/gpu/kernels/(%s_\w+\.h)"$' % ("f32" if name in (os.path.basename(WAVE64), os.path.basename(ROUTE)) else re.escape(name.split(".")[0]))
-    return re.sub(pattern, lambda m: read(where + m.group(1)), read(path), flags=re.M)
+    owner = {os.path.basename(WAVE64): "f32", os.path.basename(ROUTE): "f32", os.path.basename(STEP_PAIR): "int16"}.get(name, name.split(".")[0])
+    pattern = r'^#include "backends/gpu/kernels/(%s_\w+\.h)"$' % re.escape(owner)
+    inline = lambda text: re.sub(pattern, lambda m: inline(read(where + m.group(1))), text, flags=re.M)
+    return inline(read(path))
 
 
 def built_sources(texts):
@@ -291,6 +294,8 @@ def all_defined(texts):
             out.update((k, (p, cond)) for k, cond in defined_kernels(common.cpp_code(with_fragments(p, texts.__getitem__))).items())
     for k, p in wave64_kernels(texts).items():
         out.setdefault(k, (p, ("wave64",)))
+    for k in defined_kernels(common.cpp_code(with_fragments(STEP_PAIR, texts.__getitem__))):
+        out.setdefault(k, (STEP_PAIR, ("defined LLMX_DOT16",)))
     return out
 
 

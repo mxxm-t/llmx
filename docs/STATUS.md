@@ -352,6 +352,36 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** CTest `sampler`, `server-passes` and the server tests on the CPU, then landing.
 - **Gotchas:** a stage is posted once it is recorded whole, so the times of a long held pass's first groups may be gone before the record can ask for them; pricing those passes is issue 4285. A size whose passes always let others in and always lose a group never gets a price of its own: the quick rule stays at twice the largest priced size, and other sizes are scaled from the nearest priced one.
 
+### The fused MoE step for IQ2 experts (2026-12-30, branch feat/moe-step-iq2, issue 1271)
+
+- **Goal:** IQ2_XXS experts with an IQ2_S or IQ3_S down beside a Q5_K and Q6_K shared expert run as the fused step's launches on gfx906.
+- **Done:** the three builds and their module `step_pair`, which loads last so that no kernel of `int16dot` moves for them; the test, the plan rows' edges and the module's compiled-code check are written.
+  Against the landing base 7738fdf715 every older gfx906 module is unchanged, and `int16` of the 12 other ROCm targets has the base's code and kernel descriptors; on one MI50 the test alone is red and passes with the change.
+  For CUDA the compiler's text for one source varies from compile to compile, in 8 of 771 kernels over four compiles of the base; each of the 771 kernels has a compile in common with the base's, and where two texts differ they compute the same values in the same order.
+  Measured against 2a073e3f17: Qwen3.6-35B-A3B UD-IQ2_XXS at int8 on one MI50, 1024-token replies, 6 rounds, texts equal to the base's; the control loads the module and launches none of it.
+
+  | tok/s, median | base | base again | change | control |
+  |---|---:|---:|---:|---:|
+  | decode after 31 tokens | 117.17 | 116.83 | 140.37 | 116.60 |
+  | decode after 14144 tokens | 110.63 | 110.49 | 130.37 | 110.20 |
+  | prompt of 31 tokens | 336.68 | 336.31 | 336.65 | 337.02 |
+  | prompt of 14144 tokens | 2076.78 | 2076.22 | 2076.47 | 2072.03 |
+
+  Against HF on the file's own weights, at int8 on one MI50, all 46 checks pass at the unchanged bounds, and base and change print the same bytes in all 47 outputs.
+
+  | largest NLL error against HF, base and change alike | error | bound | headroom |
+  |---|---:|---:|---:|
+  | whole text (2 cases) | 0.00058 | 0.02 | 0.01942 |
+  | windows (6 cases) | 0.01192 | 0.02 | 0.00808 |
+
+  At f16, on Q4_K_M and with four users the rates are level with the base's ([DEVICE-TUNING](DEVICE-TUNING.md), The fused MoE step for IQ2 experts): the builds take one row at int8 alone, so four users gain nothing.
+
+  In each per-token scoring the record of paths counts the fused step in every layer of every pass, 40 x 242 = 9680 for the first text, and the base none.
+  A run of its own rebuilds the launches from the HIP log: the gate and up, the route and the downs 9680 times each with the change, no gate and up or down of the step in the base.
+- **Left:** the landing gates; the step for 2 to 8 rows of these types (issue 4286).
+- **Gotchas:** a HIP log names a graph's kernels only at the graph's first launch, so its `ShaderName` lines give 360 of those 9680 launches; count each graph's nodes times its launches, or read `matrix-paths`.
+  4 waves a block is the fastest gate and up, 3.35 ms a pass of the steps alone against 3.47 at 16 and 3.60 at 8.
+
 ### What a kernel's place costs, and the synthetic model's wide heads (2026-12-28, branch pageshift11/keepers, issue 2439)
 
 - **Goal:** keep what the block of a reply step's kernels (PR 3172, not landed) found: the kernel its lists missed, the figures, and the tests that do not need the block.

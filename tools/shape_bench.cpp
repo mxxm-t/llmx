@@ -1,5 +1,5 @@
 // Times each op a model's pass issues at the model's real shapes on synthetic full-size weights, from the GGUF header alone, so kernel work can start on a model no card can run (docs/DEVICE-TUNING.md, Microbenchmark translation).
-// Usage: llmx-shape-bench MODEL.gguf [--device D] [--rows T] [--context L] [--iters N] [--ring-mb M] [--type NAME] [--extent E] [--dtype f16|int8] [--untimed]; a line a cell: calls a pass, device and wall us a call, and their products a pass.
+// Usage: llmx-shape-bench MODEL.gguf [--device D] [--rows T] [--context L] [--iters N] [--ring-mb M] [--type NAME] [--extent E] [--dtype f16|int8] [--untimed] [--chain N]; a line a cell, or with --chain one for the routed steps.
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -38,6 +38,7 @@ struct Options {
     // --extent: the run's extent; 0 takes 1 up to 16 rows, as generated rows and verified drafts run, and context + rows past that, as a prompt slice does.
     size_t extent = 0;
     backend::Dtype dtype = backend::Dtype::f16;   // --dtype: the activations every product takes, as the model's --dtype gives them
+    size_t chain = 0;   // --chain: the passes a block of the routed steps in the file's layer order, waited for once at its end; 0 times the cells
 
 };
 
@@ -107,6 +108,7 @@ int main(int argc, char** argv) {
         else if (a == "--ring-mb") o.ring_mb = std::stoul(next());
         else if (a == "--extent") o.extent = std::stoul(next());
         else if (a == "--untimed") o.timed = false;
+        else if (a == "--chain") o.chain = std::stoul(next());
         else if (a == "--dtype") {
             const std::string name = next();
             if (name == "int8") o.dtype = backend::Dtype::int8;
@@ -120,12 +122,12 @@ int main(int argc, char** argv) {
         }
         else if (o.model.empty() && a[0] != '-') o.model = a;
         else {
-            std::fprintf(stderr, "usage: llmx-shape-bench MODEL.gguf [--device D] [--rows T] [--context L] [--iters N] [--ring-mb M] [--type NAME] [--extent E] [--dtype f16|int8] [--untimed]\n");
+            std::fprintf(stderr, "usage: llmx-shape-bench MODEL.gguf [--device D] [--rows T] [--context L] [--iters N] [--ring-mb M] [--type NAME] [--extent E] [--dtype f16|int8] [--untimed] [--chain N]\n");
             return 2;
         }
     }
     if (o.model.empty() || !o.rows || !o.iters) {
-        std::fprintf(stderr, "usage: llmx-shape-bench MODEL.gguf [--device D] [--rows T] [--context L] [--iters N] [--ring-mb M] [--type NAME] [--extent E] [--dtype f16|int8] [--untimed]\n");
+        std::fprintf(stderr, "usage: llmx-shape-bench MODEL.gguf [--device D] [--rows T] [--context L] [--iters N] [--ring-mb M] [--type NAME] [--extent E] [--dtype f16|int8] [--untimed] [--chain N]\n");
         return 2;
     }
     try {
@@ -270,6 +272,7 @@ int main(int argc, char** argv) {
         }
 
         std::vector<Cell> cells;
+        std::map<Layer, size_t> steps;   // the routed step's cell of each kind of layer
         cells.push_back({"rms_norm E", norms, 0, 1, [&](size_t i) { b.rms_norm_rows(slot(1), input(i), nw, T, E, E, 1e-6f, runs); }});
         std::vector<backend::RowRun> moe_scratch;
         std::vector<std::unique_ptr<backend::MoeShared>> shared_keep;
@@ -358,10 +361,13 @@ int main(int argc, char** argv) {
                     shared = shared_keep.back().get();
                     name += " +shared " + std::to_string(sg.nout);
                 }
+                steps[l] = cells.size();
                 cells.push_back({name, n, read, wr->size(), [&, r, g, u, d, wr, wg, wu, wd, shared](size_t i) {
+                    // A chained step norms its own input, as qwen35 hands the norm over, so a launch that holds it counts with it; the table has the norms in a cell of their own.
+                    const backend::MoeInput in{input(i), nw, 1e-6f};
                     const backend::MoeStep st{proj(r, wr, i, slot(9)), k_used, backend::RouteRule::softmax(true), slot(10), slot(11), proj(g, wg, 0, slot(6)),
-                                              proj(u, wu, 0, slot(7)), weight_of(d, wd, 0), slot(8), shared, nullptr, &moe_scratch, {}};
-                    b.moe_step(st, input(i), {xa.get(), 0}, E, T, runs, o.dtype);
+                                              proj(u, wu, 0, slot(7)), weight_of(d, wd, 0), slot(8), shared, nullptr, &moe_scratch, {}, o.chain ? &in : nullptr};
+                    b.moe_step(st, o.chain ? slot(1) : input(i), {xa.get(), 0}, E, T, runs, o.dtype);
                 }});
             }
         }
@@ -394,6 +400,37 @@ int main(int argc, char** argv) {
             std::printf("not covered:");
             for (const auto& [r, n] : left) std::printf(" %s(%zu)", r.c_str(), n);
             std::printf("\n");
+        }
+        // The routed steps of a pass in layer order, o.chain passes issued before one wait, each call with the next input so its picks change.
+        if (o.chain) {
+            std::vector<const Cell*> pass;
+            for (const Layer& l : per)
+                if (const auto s = steps.find(l); s != steps.end()) pass.push_back(&cells[s->second]);
+            if (pass.empty()) throw std::runtime_error("--chain: the file has no routed step");
+            using clock = std::chrono::steady_clock;
+            size_t i = 0;
+            auto chained = [&](size_t passes) {
+                const auto t0 = clock::now();
+                for (size_t p = 0; p < passes; ++p)
+                    for (const Cell* c : pass) c->run(i++);
+                b.sync();
+                return std::chrono::duration<double, std::milli>(clock::now() - t0).count() / (double)passes;
+            };
+            for (const auto w0 = clock::now(); clock::now() - w0 < std::chrono::milliseconds(500);) chained(o.chain);
+            std::vector<double> ms;
+            for (size_t k = 0; k < std::max<size_t>(1, o.iters); ++k) ms.push_back(chained(o.chain));
+            std::sort(ms.begin(), ms.end());
+            std::printf("chain\t%zu steps a pass\t%zu passes a wait\t%zu blocks\tms_a_pass median %.4f min %.4f max %.4f\n", pass.size(), o.chain, ms.size(), ms[ms.size() / 2], ms.front(), ms.back());
+            if (o.timed) {
+                b.kernel_times();
+                chained(1);
+                const Backend::KernelTimes t = b.kernel_times();
+                std::printf("chain kernels of a pass\tdispatches %zu\tuntimed %zu", (size_t)t.dispatches, (size_t)t.untimed);
+                for (const auto& [kernel, k_ms] : t.kernels) std::printf("\t%s=%.4f", kernel.c_str(), k_ms);
+                std::printf("\n");
+            }
+            if (seq) seq->abort();
+            return 0;
         }
         // A decode cell runs each call after repeats of the pass's largest layer product, three times the cell's own wall, so the device stays busy and its clock up (docs/DEVICE-TUNING.md).
         // The spacer's wall and per-kernel device time, measured in blocks of it alone interleaved with the cell's, are subtracted from the cell's by kernel name.

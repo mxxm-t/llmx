@@ -5,6 +5,47 @@ It holds the measured device limits, the rules that turn those limits into kerne
 The study of one kernel source per op family for the GPU core and Vulkan, with its microbenchmarks and migration order, is [KERNEL-SOURCE-STUDY](KERNEL-SOURCE-STUDY.md).
 The backends' own designs stay in [ROCM](ROCM.md), [VULKAN](VULKAN.md), [CUDA](CUDA.md) and [DEVICE-EXECUTION](DEVICE-EXECUTION.md); their dated records stay in [STATUS](STATUS.md) and the monthly files beside it.
 
+## The fused MoE step for IQ2 experts (2026-12-30, issue 1271)
+
+Qwen3.6-35B-A3B UD-IQ2_XXS holds IQ2_XXS experts with an IQ2_S or IQ3_S down beside a Q5_K and Q6_K shared expert, so no build of one type served its step and the base ran ten launches a layer.
+The fused step's builds of two types take it in four: the norm, the route, the gate and up of both, and the down of both with the combine.
+MEASURED on one MI50 under ROCm at int8.
+The wave counts were compared with the builds still inside `int16dot`, base a0ebd9784f.
+
+| the 40 steps of a decode pass, no attention (`llmx-shape-bench --chain 8`) | ms a pass, median |
+|---|---:|
+| base, 400 launches | 4.92 to 5.16 |
+| 4 waves a gate and up block, 160 launches | 3.34 to 3.35 |
+| 8 waves | 3.60 to 3.61 |
+| 16 waves | 3.47 |
+
+In the module `step_pair`, against 2a073e3f17 with this change's `tools/shape_bench.cpp`, the same 40 steps take 3.354 ms against 4.945, the median of 6 rounds.
+The control loads the module and launches none of it: it costs 0.018 ms, inside the base arms' difference of up to 0.048.
+
+| `llmx generate`, 1024 new tokens, 6 rotated rounds, tok/s, median | base | base again | change | control |
+|---|---:|---:|---:|---:|
+| decode after 31 tokens | 117.17 | 116.83 | 140.37 | 116.60 |
+| decode after 14144 tokens | 110.63 | 110.49 | 130.37 | 110.20 |
+| prompt of 31 tokens | 336.68 | 336.31 | 336.65 | 337.02 |
+| prompt of 14144 tokens | 2076.78 | 2076.22 | 2076.47 | 2072.03 |
+
+- Every text equals the base's.
+- 4 waves a block is kept; 8 and 16 are slower, with no spill at any of the three.
+- Inside `int16dot` the new builds move the kernels behind them, so they have a module of their own, `step_pair`, which loads last.
+- One base run decoded after 31 tokens at 103.84 tok/s; it stays in the median and its cause was not looked at.
+
+What the change must not slow, on one MI50 against 2a073e3f17, 512 new tokens, the median of 4 rotated rounds, every text equal to the base's:
+
+| tok/s, median | base | base again | change |
+|---|---:|---:|---:|
+| UD-IQ2_XXS at f16, decode after 31 tokens | 106.80 | 106.68 | 106.90 |
+| UD-IQ2_XXS at f16, prompt of 31 tokens | 294.17 | 293.62 | 294.16 |
+| Q4_K_M at int8, decode after 31 tokens | 152.50 | 152.26 | 152.02 |
+| Q4_K_M at int8, prompt of 31 tokens | 508.59 | 509.19 | 511.28 |
+| UD-IQ2_XXS at int8, `serve`, 4 requests together | 186.76 | 186.69 | 185.78 |
+
+The builds take one row at int8 alone, so four users run the base's kernels and gain nothing.
+
 ## Keys and values on the memory channels (2026-12-28)
 
 Decode attention reads a token's key and its value side by side.

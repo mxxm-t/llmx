@@ -224,7 +224,17 @@ if(LLMX_HAS_BACKEND_ROCM)
             COMMENT "hip int16dot"
             VERBATIM)
         list(APPEND LLMX_ROCM_OBJECTS ${bundle})
-        list(APPEND LLMX_ROCM_MODULES llmx_rocm_int16dot_module ${bundle})
+        # The fused step's builds of two types on the same dot, a module of their own, so that no kernel of the module above moves for them.
+        set(bundle ${CMAKE_CURRENT_BINARY_DIR}/generated/rocm/step_pair.hipfb)
+        add_custom_command(OUTPUT ${bundle}
+            COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/generated/rocm
+            COMMAND ${LLMX_HIP_CLANG} ${LLMX_HIP_FLAGS} --offload-arch=gfx906 -DLLMX_DOT16
+                    -I${CMAKE_CURRENT_SOURCE_DIR}/src -c ${LLMX_GPU_KERNEL_DIR}/step_pair.gpu -o ${bundle}
+            DEPENDS ${LLMX_GPU_KERNEL_DIR}/step_pair.gpu ${LLMX_GPU_KERNEL_HEADERS}
+            COMMENT "hip step_pair"
+            VERBATIM)
+        list(APPEND LLMX_ROCM_OBJECTS ${bundle})
+        list(APPEND LLMX_ROCM_MODULES llmx_rocm_int16dot_module ${CMAKE_CURRENT_BINARY_DIR}/generated/rocm/int16dot.hipfb)
     endif()
     # The kernels of wave64.gpu in 64-lane waves for the gfx12 targets alone, in place of their f32 module's 32-lane builds; a build without gfx12 has no such module (docs/src/backends-gpu.md).
     set(LLMX_ROCM_WAVE64_ARCHS ${LLMX_ROCM_ARCHS})
@@ -266,6 +276,9 @@ if(LLMX_HAS_BACKEND_ROCM)
         llmx_rocm_assemble(gfx906set q4_k_tile8_gfx906)
     endif()
     list(APPEND LLMX_ROCM_MODULES llmx_rocm_route_module ${CMAKE_CURRENT_BINARY_DIR}/generated/rocm/route.hipfb)
+    if("gfx906" IN_LIST LLMX_ROCM_ARCHS)
+        list(APPEND LLMX_ROCM_MODULES llmx_rocm_step_pair_module ${CMAKE_CURRENT_BINARY_DIR}/generated/rocm/step_pair.hipfb)
+    endif()
     add_custom_target(llmx-rocm-kernels DEPENDS ${LLMX_ROCM_OBJECTS})
     add_library(llmx-rocm STATIC src/backends/rocm/rocm_backend.cpp)
     add_dependencies(llmx-rocm llmx-rocm-kernels)

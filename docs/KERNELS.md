@@ -151,6 +151,7 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 | `llmx_q4pair_up` | reads packed expert weights | Q4_K and Q8_0 weights, at --dtype int8, input rows 1 to 63, input width 2560, feed-forward width 640, experts picked per row 10, paired experts in the four-row Q4_K layout | exact | gfx906 |
 | `llmx_moe_step_up_mxfp4` | gate and up of MXFP4 experts, 16 lanes over two rows, with their GLU, and the Q8_0 shared expert's | MXFP4 and Q8_0 weights, at --dtype int8, input rows 1, input width up to 5120, feed-forward width up to 2304, experts picked per row 1 to 6 | exact | gfx906 |
 | `llmx_moe_step_up_q8_0_walk4` | 16-bit gate and up of Q8_0 experts, a wave a row, the input held as byte planes | Q8_0 weights, not at --dtype int8, input width 2048 | exact | gfx906 |
+| `llmx_moe_step_up_iq2_xxs_q5_k` | gate and up of IQ2_XXS experts beside a Q5_K shared expert | IQ2_XXS and Q5_K weights, at --dtype int8, input rows 1, input width 2048, feed-forward width 512, experts picked per row 1 to 10 | exact | gfx906 |
 
 ### MoE step: the experts' down product and the weighted sum (`moe_down`)
 
@@ -168,6 +169,8 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 | `llmx_moe_step_down_q6_k16_512` | two Q6_K blocks a row with a Q6_K shared expert | Q6_K weights, not at --dtype int8, a shared expert using the routed low-bit kernels, feed-forward width 512, experts picked a row 1 to 10 | exact | gfx906 |
 | `llmx_moe_step_down_q8_0_walk1_short` | 16-bit down of Q8_0 experts, a wave a picked expert | Q8_0 weights, not at --dtype int8, feed-forward width up to 256, experts picked a row 1 to 10 | exact | gfx906 |
 | `llmx_moe_step_down_q8_0_walk1` | 16-bit down of Q8_0 experts, a wave a picked expert | Q8_0 weights, not at --dtype int8, feed-forward width 257 to 512, experts picked a row 1 to 10 | exact | gfx906 |
+| `llmx_moe_step_down_iq2_s_q6_k` | the down of IQ2_S or IQ3_S experts with the combine and a Q6_K shared down | IQ2_S and Q6_K weights, at --dtype int8, input rows 1, feed-forward width 512, output width 2048, experts picked a row 1 to 10 | exact | gfx906 |
+| `llmx_moe_step_down_iq3_s_q6_k` | the down of IQ2_S or IQ3_S experts with the combine and a Q6_K shared down | IQ3_S and Q6_K weights, at --dtype int8, input rows 1, feed-forward width 512, output width 2048, experts picked a row 1 to 10 | exact | gfx906 |
 
 ### MoE step of several rows, grouped by expert (`moe_grouped`)
 

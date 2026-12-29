@@ -192,8 +192,10 @@ public:
         if (Api::module_load(&tile_module_, Api::KernelSet::tile_module) != Api::kSuccess) tile_module_ = nullptr;
         // The gfx906 kernel set, which runs by default where it loads (--kernels generic keeps to the generic kernels), loads on gfx906 without xnack alone.
         if (Api::module_load(&set_module_, Api::KernelSet::set_module) != Api::kSuccess) set_module_ = nullptr;
-        // The softmax router's builds, on every ROCm target and never on CUDA; last, so that the other modules load where they did without it.
+        // The softmax router's builds, on every ROCm target and never on CUDA; after the modules above, so that they load where they did without it.
         if (Api::route_module) Api::check(Api::module_load(&route_module_, Api::route_module), "module_load");
+        // The fused step's builds of two types, on gfx906 alone; last, for the same reason.
+        if (Api::module_load(&step_pair_module_, Api::step_pair_module) != Api::kSuccess) step_pair_module_ = nullptr;
         grid_guards();
         void* across = nullptr;
         size_t across_bytes = 0;
@@ -201,7 +203,7 @@ public:
         dev_.profile = profile_for(dev_.caps);
         const auto module_of = [this](Home h) {
             return h == Home::f32 ? module_ : h == Home::int16 ? int16_module_ : h == Home::either ? (dot_module_ ? dot_module_ : int16_module_) : h == Home::dot ? dot_module_ :
-                   h == Home::wave64 ? (wave64_module_ ? wave64_module_ : module_) : h == Home::tile ? tile_module_ : h == Home::route ? route_module_ : set_module_;
+                   h == Home::wave64 ? (wave64_module_ ? wave64_module_ : module_) : h == Home::tile ? tile_module_ : h == Home::route ? route_module_ : h == Home::step_pair ? step_pair_module_ : set_module_;
         };
         for (const KernelRow& r : kKernelRows) {
             const typename Api::Module m = module_of(r.home);
@@ -322,6 +324,7 @@ public:
         if (tile_module_) (void)Api::module_unload(tile_module_);
         if (set_module_) (void)Api::module_unload(set_module_);
         if (route_module_) (void)Api::module_unload(route_module_);
+        if (step_pair_module_) (void)Api::module_unload(step_pair_module_);
         for (auto e : events_) if (e) (void)Api::event_destroy(e);
         for (auto e : starts_) if (e) (void)Api::event_destroy(e);
         for (auto e : marks_) if (e) (void)Api::event_destroy(e);
@@ -2882,7 +2885,7 @@ private:
     typename Api::Stream stream_ = nullptr;
     typename Api::Stream beside_stream_ = nullptr, copy_stream_ = nullptr;   // sum_stream's, null until a collective asks
     double launch_ms_ = 0;   // the host's time in flush's launches (host_times)
-    typename Api::Module module_ = nullptr, int16_module_ = nullptr, dot_module_ = nullptr, wave64_module_ = nullptr, tile_module_ = nullptr, set_module_ = nullptr, route_module_ = nullptr;
+    typename Api::Module module_ = nullptr, int16_module_ = nullptr, dot_module_ = nullptr, wave64_module_ = nullptr, tile_module_ = nullptr, set_module_ = nullptr, route_module_ = nullptr, step_pair_module_ = nullptr;
     bool generic_ = false;   // --kernels generic: no row of the plan is live, so every op runs its type family on the file's rows
     uint64_t live_[(size_t)gpu_plan::Op::kOps] = {};  // each op's live rows, a bit a row (plan_rows)
     mutable size_t ruled_[(size_t)gpu_plan::Op::kOps][gpu_plan::kRuleRows] = {};  // the calls each row took since take_kernel_paths last read them

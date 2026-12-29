@@ -6,88 +6,9 @@
 namespace {
 constexpr unsigned kHcMaxLow = 512;   // the up rows' blocks a half wave holds in one step, as q8_0_half_pair does
 constexpr int kHcDownSteps = 10, kHcUpPairs = 2;
-// A twin block's 32-lane maximum for twin_value on lane_xor (DPP and swizzles), the order-free maximum block_amax gives, so the bits are the same.
-__device__ inline float twin_amax(float v) {
-    float a = fabsf(v);
-#pragma unroll
-    for (int o = 16; o > 0; o >>= 1) a = fmaxf(a, lane_xor(a, o));
-    return a;
-}
-// twin_amax of N values a lane at once, level by level, so each level's N exchanges share one wait.
-template <int N>
-__device__ __forceinline__ void twin_amax_n(const float (&v)[N], float (&am)[N]) {
-#pragma unroll
-    for (int k = 0; k < N; ++k) am[k] = fabsf(v[k]);
-#pragma unroll
-    for (int o = 16; o > 0; o >>= 1)
-#pragma unroll
-        for (int k = 0; k < N; ++k) am[k] = fmaxf(am[k], lane_xor(am[k], o));
-}
-// twin_value<signed char, 127>'s code and scale by select: twin_code's operations in its order, written out since the call reschedules llmx_hc_mix_q8c and llmx_hc_wide_prep (docs/DEVICE-TUNING.md).
-__device__ __forceinline__ int twin_code8(float v, float amax, float& d) {
-    int e = 0;
-    (void)frexpf(amax, &e);
-    const int s = (amax >= 0x1p-100f && amax <= 0x1p100f) ? 0 : 1 - e;
-    const float an = ldexpf(amax, s), xn = ldexpf(v, s);
-    const float r = xn * (127.0f / an);
-    float t = floorf(fabsf(r) + 0.5f);
-    t = fminf(t, 127.0f);
-    const signed char c = (signed char)(r < 0.0f ? -t : t);
-    d = amax == 0.0f ? 0.0f : ldexpf(an / 127.0f, -s);
-    return amax == 0.0f ? 0 : (int)c;
-}
-// A lane's half blocks of NS steps of R rows in the half-block builds' lanes: one 16-byte and one trailing word load a block, then its products in block order.
-template <int NS, int R>
-struct HalfLoads {
-    QWords<4> t4[NS][R];
-    unsigned t5[NS][R];
-    __device__ void load(const unsigned* const (&w)[R], unsigned b, unsigned blocks, unsigned hl) {
-#pragma unroll
-        for (int d = 0; d < NS; ++d) {
-            const unsigned bd = b + d * 32, start = bd * kQ8 + 18 * hl, sh = start & 2, wi = start >> 2;
-            if (bd >= blocks) continue;
-#pragma unroll
-            for (int j = 0; j < R; ++j) {
-                t4[d][j] = *(const GPU_PACKED(QWords<4>)*)(w[j] + wi);
-                t5[d][j] = w[j][wi + 3 + (hl == 0 || sh ? 1 : 0)];
-            }
-        }
-    }
-    // DT is word_dot's tag: signed char is the module's 8-bit dot, dot8 the four-way instruction wherever the target has it.
-    template <typename DT = signed char>
-    __device__ void dots(const signed char* q, const float* dx, unsigned b, unsigned blocks, unsigned hl, float (&acc)[R]) const {
-        int4 xq[NS];
-        float xd[NS];
-#pragma unroll
-        for (int d = 0; d < NS; ++d) {
-            const unsigned bd = b + d * 32;
-            if (bd >= blocks) continue;
-            xq[d] = *(const int4*)(q + (unsigned long long)bd * 32 + 16 * hl);
-            xd[d] = dx[bd];
-        }
-#pragma unroll
-        for (int d = 0; d < NS; ++d) {
-            const unsigned bd = b + d * 32, start = bd * kQ8 + 18 * hl, sh = start & 2, s0 = sh + 2 * (1 - hl);
-            if (bd >= blocks) continue;
-            const bool next = s0 == 4;
-#pragma unroll
-            for (int j = 0; j < R; ++j) {
-                const unsigned t0 = t4[d][j].x, t1 = t4[d][j].y, t2 = t4[d][j].z, t3 = t4[d][j].w, tv = t5[d][j];
-                const unsigned u0 = next ? t1 : t0, u1 = next ? t2 : t1, u2 = next ? t3 : t2, u3 = next ? tv : t3, n = s0 & 3;
-                int s = word_dot((int)byte_align(u1, u0, n), xq[d].x, 0, DT{});
-                s = word_dot((int)byte_align(u2, u1, n), xq[d].y, s, DT{});
-                s = word_dot((int)byte_align(u3, u2, n), xq[d].z, s, DT{});
-                s = word_dot((int)byte_align(tv, u3, n), xq[d].w, s, DT{});
-                const int own = (int)(t0 >> (8 * sh)) & 0xffff;
-                const int partner = pair_lane(own);
-                const float dw = __half2float(__ushort_as_half((unsigned short)(hl ? partner : own)));
-                acc[j] = fmaf(dw * xd[d], (float)s, acc[j]);
-            }
-        }
-    }
-};
-// The twin's largest code: 127 for the int8 class, 32767 for the f16 class's int16 twin.
-template <typename QT> struct TwinMax { static constexpr int value = sizeof(QT) == 2 ? 32767 : 127; };
+} // namespace
+#include "backends/gpu/kernels/int16_twin_codes.h"
+namespace {
 struct HcMix {
     const float* x;             // the row's streams * dim residual values
     const float* norm_w;
@@ -114,7 +35,7 @@ template <typename KT, typename QT>
 __device__ inline __attribute__((always_inline)) float hc_row(const unsigned char* w, unsigned units, unsigned cl, unsigned p, const int4* lq, const float* ld);
 // The same row and bits on a team of TL lanes with one chain a lane, for a cluster of at most TL: every lane of the cluster reads, where hc_row's 16 lanes hold a wider cluster's chains in turn.
 template <typename KT, typename QT, int TL>
-__device__ inline __attribute__((always_inline)) float hc_team_row(const unsigned char* w, unsigned units, unsigned cl, unsigned p, const int4* lq, const float* ld, const typename KRaw<KT>::Lane* pre = nullptr);
+__device__ inline __attribute__((always_inline)) float hc_team_row(const unsigned char* w, unsigned units, unsigned cl, unsigned p, const int4* lq, const float* ld, const TeamLane<KT>* pre = nullptr);
 // A lane unit's twin words and scales as lane_unit reads them, held apart from its products so a phase issues every load before its first product.
 template <typename KT, typename QT, typename L> struct LaneTwin {
     static constexpr int NW = sizeof(QT) == 2 ? L::values / 2 : L::values / 4;
@@ -483,7 +404,7 @@ __device__ inline void hc_mix(const HcMix& a) {
         if (t == 0) a.injg[c * H + so] = lds[0];
     } else if constexpr (!Q8) {
         // A K type's down rows, a 16-lane team a row, the teams of a wave on rows down_waves apart, so every wave takes a row before any takes a second.
-        const unsigned p = lane % 16, units = R / KT::values * KRaw<KT>::Lane::lanes, rb = R / KT::values * KT::bytes;
+        const unsigned p = lane % 16, units = R / KT::values * TeamLane<KT>::lanes, rb = R / KT::values * KT::bytes;
         // A cluster of 32 takes a half wave a row, a chain a lane, so a lane's trips halve.
         if (a.dcl == 32) {
             for (unsigned o = wave + lane / 32 * down_waves; o < L; o += 2 * down_waves) {
@@ -547,7 +468,7 @@ __device__ inline void hc_mix(const HcMix& a) {
     // E: the up rows, kHcUpPairs row pairs a wave, each half wave a row in q8_0_half_pair's lanes, the next rows loading while these compute.
     // A K type's up rows take a 16-lane team a row, a wave's four teams on adjacent rows.
     if constexpr (!Q8) {
-        const unsigned p = lane % 16, units = L / KT::values * KRaw<KT>::Lane::lanes, rb = L / KT::values * KT::bytes;
+        const unsigned p = lane % 16, units = L / KT::values * TeamLane<KT>::lanes, rb = L / KT::values * KT::bytes;
         // A cluster of 8 on a row of one trip takes eight teams a wave, each lane's next row loading while this one computes.
         if (a.ucl == 8 && units <= 8) {
             typedef typename KRaw<KT>::Lane UL;
@@ -1916,122 +1837,8 @@ extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_hc_entry_rows(HcE
 extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_hc_entry_row(HcEntry a LLMX_SEEN) { hc_entry_rows<1>(a); }
 #endif
 
+#include "backends/gpu/kernels/int16_lane_row.h"
 namespace {
-
-// One lane unit u of a row into one chain: its segments' terms (k_unit), the twin of QT (signed char, or short in the f16 class) read from shared memory.
-// XS takes the segment's twin sum from xs, one a 16-value group staged beside lq, in place of its dots.
-template <typename KT, typename QT, typename L, bool XS = false, bool Paired = false>
-__device__ inline void lane_unit(const L& raw, unsigned u, unsigned t, const int4* lq, const float* ld, float& a, float& a2, const int* xs = nullptr) {
-    constexpr int NV = L::values / 4, NW = sizeof(QT) == 2 ? 2 * NV : NV, CH = LaneChains<L>::n;
-    constexpr int ONES = sizeof(QT) == 2 ? 0x00010001 : 0x01010101;
-    const unsigned kb = u / L::lanes;
-    // The packed Q4_K step gives the lane its two sums and two scales in one read.
-    static_assert(!Paired || (XS && sizeof(QT) == 1 && L::segments == 2 && NW == 4), "paired activation layout");
-    const int4 pair = Paired ? ((const int4*)xs)[u] : int4{};
-#pragma unroll
-    for (int s = 0; s < L::segments; ++s) {
-        int ww[NW], xw[NW];
-        // The twin's words, scale and sum come first: they read shared memory alone, so they run while the unit's weights are still in flight.
-        const unsigned xb = kb * (KT::values / 32) + L::xblock(t, s);
-        const int* qc = Paired ? (const int*)(lq + u * 2 + s)
-                               : (const int*)lq + xb * 8 * sizeof(QT) + L::xoff(t, s) * sizeof(QT) / 4;
-        if constexpr (NW % 4 == 0) {
-#pragma unroll
-            for (int i = 0; i < NW; i += 4) {
-                const int4 x = *(const int4*)(qc + i);
-                xw[i] = x.x, xw[i + 1] = x.y, xw[i + 2] = x.z, xw[i + 3] = x.w;
-            }
-        } else {
-            static_assert(NW == 2, "a lane's twin words come as int4 or int2 loads");
-            const int2 x = *(const int2*)qc;
-            xw[0] = x.x, xw[1] = x.y;
-        }
-        int xsum = 0;
-        if constexpr (Paired) xsum = s ? pair.y : pair.x;
-        else if constexpr (XS) xsum = xs[(xb * 8 * sizeof(QT) + L::xoff(t, s) * sizeof(QT) / 4) / 4];
-        else if constexpr (!KNoMin<KT>::value) {
-#pragma unroll
-            for (int i = 0; i < NW; ++i) xsum = word_dot(ONES, xw[i], xsum, QT(0));
-        }
-        const float xd = Paired ? __int_as_float(s ? pair.w : pair.z) : ld[xb];
-        float ds, dm;
-        unsigned v[NV];
-        raw.decode(t, s, v, ds, dm);
-#pragma unroll
-        for (int i = 0; i < NV; i += 2) {
-            const unsigned pair[2] = {v[i], v[i + 1]};
-            int w2[KWords<QT>::n];
-            widen<QT, KT>(pair, w2);
-#pragma unroll
-            for (int x = 0; x < KWords<QT>::n; ++x) ww[i / 2 * KWords<QT>::n + x] = w2[x];
-        }
-        k_unit<KT, QT, CH>(ww, xw, xsum, ds, dm, xd, a, a2);
-    }
-}
-// One row of any twin type on 16 lanes, p the lane of the 16, with k_rows' bits at a cluster of cl lanes (product_core.hpp row_cluster) and CN chains a lane (step_chains); lanes below min(cl, 16) return the sum.
-// TL is the team's lanes (16 unless a caller gives a row another team with one chain a lane) and pre the lane's first unit where the caller loaded it ahead; the chain order is in docs/src/backends-gpu.md (lane_row).
-template <typename KT, int CN, typename QT = signed char, typename L = typename KRaw<KT>::Lane, int TL = 16>
-__device__ inline float lane_row(const unsigned char* w, unsigned units, unsigned cl, unsigned p, const int4* lq, const float* ld, const L* pre = nullptr) {
-    static_assert(TL == 16 || CN == 1, "a team of another width holds one chain a lane");
-    static_assert(!KFactor<KT>::value, "a row with a factor leaves the twin family (product_core.hpp integer)");
-    static_assert(TL % L::lanes == 0, "a lane keeps its position in the block at every step of the team");
-    constexpr int CH = LaneChains<L>::n;
-    const unsigned stride = CN > 1 ? 16u : cl < unsigned(TL) ? cl : unsigned(TL), t = p % L::lanes;
-    float acc[CN], acc2[CN];
-#pragma unroll
-    for (int f = 0; f < CN; ++f) acc[f] = 0.0f, acc2[f] = 0.0f;
-    {
-        // A trip count the same on every lane, past-the-end units loaded from the row's last unit and kept out of the chains by a select: no branch in the loop depends on the lane, so the wait before a unit's products leaves the next load in flight.
-        // A row of one trip a lane takes its unit alone, without the loop's load of a next unit; the stride is a power of two, so the trip count is a shift (docs/DEVICE-TUNING.md).
-        const unsigned trips = (units + stride - 1) >> __builtin_ctz(stride), last = units - 1;
-        const bool lane_on = p < stride;
-        L b[2];
-        if (pre) b[0] = *pre;
-        else b[0].load(w + (p < units ? p : last) / L::lanes * KT::bytes, t);
-        if (trips == 1) {
-            float a = 0.0f, a2 = 0.0f;
-            lane_unit<KT, QT>(b[0], p < units ? p : last, t, lq, ld, a, a2);
-            if (lane_on && p < units) acc[0] = a, acc2[0] = a2;
-        }
-        for (unsigned k = 0; trips > 1 && k < trips; k += 2) {
-#pragma unroll
-            for (int j = 0; j < 2; ++j) {
-                const unsigned kk = k + j;
-                if (kk >= trips) break;
-                const unsigned u = p + kk * stride, nu = u + stride;
-                b[(j + 1) & 1].load(w + (nu < units ? nu : last) / L::lanes * KT::bytes, t);
-                const bool on = lane_on && u < units;
-                const unsigned uu = u < units ? u : last;
-                // Four chains on two buffers: the pair is the loop's parity, the same on every lane.
-                const int c = CN == 4 ? j + 2 * ((k >> 1) & 1) : j % CN;
-                float a = acc[0], a2 = acc2[0];
-#pragma unroll
-                for (int f = 1; f < CN; ++f)
-                    if (c == f) a = acc[f], a2 = acc2[f];
-                lane_unit<KT, QT>(b[j & 1], uu, t, lq, ld, a, a2);
-#pragma unroll
-                for (int f = 0; f < CN; ++f)
-                    if (on && c == f) acc[f] = a, acc2[f] = a2;
-                schedule_barrier();
-            }
-        }
-    }
-    const auto fold = [&](float (&a)[CN]) {
-        float s = a[0];
-        if constexpr (CN == 4) s = (a[0] + a[2]) + (a[1] + a[3]);
-        else if constexpr (CN == 2) s = a[0] + a[1];
-        // Constant distances, each one exchange of its own kind (rows.h lane_xor), in the tree's order; a distance past the stride keeps s by a select rather than a branch.
-#pragma unroll
-        for (int d = TL / 2; d > 0; d /= 2) {
-            const float x = lane_xor(s, d);
-            s = stride > unsigned(d) ? s + x : s;
-        }
-        return s;
-    };
-    const float s = fold(acc);
-    if constexpr (CH == 2) return s + fold(acc2);
-    return s;
-}
 template <typename KT, typename QT>
 __device__ inline __attribute__((always_inline)) float hc_row(const unsigned char* w, unsigned units, unsigned cl, unsigned p, const int4* lq, const float* ld) {
     if (cl > 32) [[clang::always_inline]] return lane_row<KT, 4, QT>(w, units, cl, p, lq, ld);
@@ -2039,8 +1846,8 @@ __device__ inline __attribute__((always_inline)) float hc_row(const unsigned cha
     [[clang::always_inline]] return lane_row<KT, 1, QT>(w, units, cl, p, lq, ld);
 }
 template <typename KT, typename QT, int TL>
-__device__ inline __attribute__((always_inline)) float hc_team_row(const unsigned char* w, unsigned units, unsigned cl, unsigned p, const int4* lq, const float* ld, const typename KRaw<KT>::Lane* pre) {
-    [[clang::always_inline]] return lane_row<KT, 1, QT, typename KRaw<KT>::Lane, TL>(w, units, cl, p, lq, ld, pre);
+__device__ inline __attribute__((always_inline)) float hc_team_row(const unsigned char* w, unsigned units, unsigned cl, unsigned p, const int4* lq, const float* ld, const TeamLane<KT>* pre) {
+    [[clang::always_inline]] return lane_row<KT, 1, QT, TeamLane<KT>, TL>(w, units, cl, p, lq, ld, pre);
 }
 } // namespace
 // The hyper-connection mix of a K type's down and up rows, in both modules, as llmx_hc_mix is.

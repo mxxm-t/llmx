@@ -834,6 +834,23 @@ template <typename KT> struct QuarterLane {
     __device__ static unsigned xoff(unsigned t, int) { return 8 * (t % 4); }
     __device__ void decode(unsigned t, int, unsigned (&v)[2], float& ds, float& dmin) const { raw.decode(t / 4, t % 4, v, ds, dmin); }
 };
+// Two of a type's lanes, half a block of lanes apart, as the segments of one, each a chain of its own (lane_row).
+template <typename L> struct LanePair {
+    static_assert(L::segments == 1 && L::lanes % 2 == 0, "a pair takes two lanes of one segment");
+    static constexpr int lanes = L::lanes / 2, segments = 2, values = L::values;
+    L at[2];
+    __device__ void load(const unsigned char* b, unsigned t) { at[0].load(b, t), at[1].load(b, t + lanes); }
+    __device__ static unsigned xblock(unsigned t, int s) { return L::xblock(t + s * lanes, 0); }
+    __device__ static unsigned xoff(unsigned t, int s) { return L::xoff(t + s * lanes, 0); }
+    __device__ void decode(unsigned t, int s, unsigned (&v)[values / 4], float& ds, float& dmin) const { at[s].decode(t + s * lanes, 0, v, ds, dmin); }
+};
+// The chains a lane's segments keep apart: 2 for a pair, 1 for every other lane.
+template <typename L> struct LaneParts { static constexpr int n = 1; };
+template <typename L> struct LaneParts<LanePair<L>> { static constexpr int n = 2; };
+// The lane a team of 16 takes a type's rows on (lane_row): the type's own, or a pair where a block has 32, so a lane keeps its position in the block.
+template <typename L, bool Wide = (L::lanes > 16)> struct TeamLaneOf { using Lane = L; };
+template <typename L> struct TeamLaneOf<L, true> { using Lane = LanePair<L>; };
+template <typename KT> using TeamLane = typename TeamLaneOf<typename KRaw<KT>::Lane>::Lane;
 // The accumulators a lane keeps a (row, column): its words split evenly between them, each chained on its own (MXFP4Lane); 1 for every other lane.
 template <typename L, typename = void> struct LaneChains { static constexpr int n = 1; };
 template <typename L> struct LaneChains<L, decltype((void)L::chains)> { static constexpr int n = L::chains; };

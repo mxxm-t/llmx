@@ -21,7 +21,7 @@
 // The kernel modules, linked in by llmx_embed_modules (cmake/embed_modules.cmake).
 extern "C" const unsigned char llmx_rocm_f32_module[], llmx_rocm_int16_module[], llmx_rocm_route_module[];
 #if defined(LLMX_ROCM_DOT_MODULE)
-extern "C" const unsigned char llmx_rocm_int16dot_module[];
+extern "C" const unsigned char llmx_rocm_int16dot_module[], llmx_rocm_step_pair_module[];
 #endif
 #if defined(LLMX_ROCM_SET_MODULE)
 extern "C" const unsigned char llmx_rocm_tile256_module[], llmx_rocm_gfx906set_module[];
@@ -42,8 +42,10 @@ constexpr const unsigned char* kRouteModule = llmx_rocm_route_module;
 // The same kernels on the 16-bit integer dot, compiled for gfx906 alone and only where the build lists it; a device it holds no code object for runs the module above.
 #if defined(LLMX_ROCM_DOT_MODULE)
 constexpr const unsigned char* kInt16DotModule = llmx_rocm_int16dot_module;
+constexpr const unsigned char* kStepPairModule = llmx_rocm_step_pair_module;   // the fused step's builds of two types, compiled as that module is (gpu/kernels/step_pair.gpu)
 #else
 constexpr const unsigned char* kInt16DotModule = nullptr;
+constexpr const unsigned char* kStepPairModule = nullptr;
 #endif
 // The kernels gfx12 runs in 64-lane waves, compiled for gfx12 alone and only where the build lists it; a device it holds no code object for takes them from the f32 module (gpu/kernels/wave64.gpu).
 #if defined(LLMX_ROCM_WAVE64_MODULE)
@@ -224,6 +226,7 @@ struct HipApi {
     static constexpr const unsigned char* int16_dot_module = kInt16DotModule;
     static constexpr const unsigned char* wave64_module = kWave64Module;
     static constexpr const unsigned char* route_module = kRouteModule;
+    static constexpr const unsigned char* step_pair_module = kStepPairModule;
     using KernelSet = Gfx906Set;
 
     static Device device(int index) {

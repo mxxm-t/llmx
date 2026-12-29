@@ -87,6 +87,7 @@ struct CudaApi {
     static constexpr const unsigned char* int16_dot_module = nullptr;
     static constexpr const unsigned char* wave64_module = nullptr;
     static constexpr const unsigned char* route_module = nullptr;
+    static constexpr const unsigned char* step_pair_module = nullptr;
     using KernelSet = NoKernelSet;
 
     static Device device(int index) { return cuda_device(index); }

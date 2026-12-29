@@ -391,6 +391,8 @@ constexpr gpu_plan::Row kStepUpRows[] = {
     {gpu_plan::Pick::expert_rows, {kQ4KT, kQ8T, kQ8T}, {kQ4PairUp + 1}, gpu_plan::kWave64 | gpu_plan::kDotModule, gpu_plan::kInt8, gpu_plan::kInt8, {1, 63}, {2560, 2560}, {640, 640}, {10, 10}, {}, {}, gpu_plan::Tier::bits, nullptr, kLayoutQ4Pair},
     {gpu_plan::Pick::moe_up_mxfp4, {kMXFP4T, kQ8T, kQ8T}, {kMoeStepUpMXFP4 + 1}, gpu_plan::kWave64, gpu_plan::kInt8, gpu_plan::kInt8, {1, 1}, {0, gpu_shape::kStepMxIn}, {0, gpu_shape::kStepMxFf}, {1, gpu_shape::kStepMxPicks}},
     {gpu_plan::Pick::moe_up_q8_walk, {kQ8T, kQ8T, kQ8T}, {kMoeStepUpQ8Walk + 1}, gpu_plan::kWave64 | gpu_plan::kDotModule, gpu_plan::kInt8, 0, {}, {gpu_shape::kStepWalkIn, gpu_shape::kStepWalkIn}},
+    // Experts and a shared expert of two lane_row types, at the widths and the row count they were timed at.
+    {gpu_plan::Pick::moe_up_pair, {(int)quant::GGML_TYPE_IQ2_XXS, (int)quant::GGML_TYPE_Q5_K, (int)quant::GGML_TYPE_Q5_K}, {kMoeStepUpIQ2XXSQ5K + 1}, gpu_plan::kWave64 | gpu_plan::kDotModule, gpu_plan::kInt8, gpu_plan::kInt8, {1, 1}, {2048, 2048}, {512, 512}, {1, kStepPicks}},
 };
 // The step's down by its type, its width being the feed-forward one and its columns the picks.
 constexpr gpu_plan::Row kStepDownRows[] = {
@@ -410,6 +412,8 @@ constexpr gpu_plan::Row kStepDownRows[] = {
      gpu_plan::kInt8 | gpu_plan::kTypedShared, gpu_plan::kTypedShared, {}, {512, 512}, {}, {1, kStepPicks}},
     {gpu_plan::Pick::moe_down_q8_walk, {kQ8T, kQ8T, kAnyT}, {kMoeStepDownQ8WalkShort + 1}, gpu_plan::kWave64 | gpu_plan::kDotModule, gpu_plan::kInt8, 0, {}, {0, gpu_shape::kStepWalkDownIn / 2}, {}, {1, kStepPicks}},
     {gpu_plan::Pick::moe_down_q8_walk, {kQ8T, kQ8T, kAnyT}, {kMoeStepDownQ8Walk + 1}, gpu_plan::kWave64 | gpu_plan::kDotModule, gpu_plan::kInt8, 0, {}, {gpu_shape::kStepWalkDownIn / 2 + 1, gpu_shape::kStepWalkDownIn}, {}, {1, kStepPicks}},
+    {gpu_plan::Pick::moe_down_pair, {(int)quant::GGML_TYPE_IQ2_S, kQ6KT, kAnyT}, {kMoeStepDownIQ2SQ6K + 1}, gpu_plan::kWave64 | gpu_plan::kDotModule, gpu_plan::kInt8, gpu_plan::kInt8, {1, 1}, {512, 512}, {2048, 2048}, {1, kStepPicks}},
+    {gpu_plan::Pick::moe_down_pair, {(int)quant::GGML_TYPE_IQ3_S, kQ6KT, kAnyT}, {kMoeStepDownIQ3SQ6K + 1}, gpu_plan::kWave64 | gpu_plan::kDotModule, gpu_plan::kInt8, gpu_plan::kInt8, {1, 1}, {512, 512}, {2048, 2048}, {1, kStepPicks}},
 };
 // The expert-grouped step of several rows by the experts', the shared expert's and the route's types, its outputs being the feed-forward width.
 constexpr gpu_plan::Row kStepGroupRows[] = {

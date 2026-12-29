@@ -7,6 +7,11 @@ The records, each change's block as it landed or was measured and each landing s
 
 | Feature                                  | Status   |
 |------------------------------------------|----------|
+| A refused take of a tensor group's sum told as what it is (issue 3759) | Done ([record](STATUS-2026-12.md)) |
+| The linked check and a failed resume say more (issues 2261 and 2383) | Done, tests only; the cause of issue 2383 is not known, so it stays open ([record](STATUS-2026-12.md)) |
+| A tensor group's sums under Mesa's submit thread (issue 3840) | Done: the group sums by fences; checked by hand on MI50s ([record](STATUS-2026-12.md)) |
+| A softmax router of one row in one launch (issue 1271) | Done on ROCm; the issue's other parts stay open ([record](STATUS-2026-12.md)) |
+| The shared gated row reads its parts' heads and its gate in whole loads (issue 3395) | Done; the issue's other items stay open ([record](STATUS-2026-12.md)) |
 | `placement` removes its files as it reads (issue 2734) | Done, tests only ([record](STATUS-2026-12.md)) |
 | A tagged batch given up behind a pending one (issue 3757) | Done: it waits for the member's batch before it signals from the host; checked by hand on MI50s ([record](STATUS-2026-12.md)) |
 | A tagged sum whose recording throws (issue 2677) | Done: its collective stays listed and the chunk flush goes on again; checked by hand on MI50s ([record](STATUS-2026-12.md)) |
@@ -279,53 +284,12 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 ## Active feature blocks
 
 ### What a kernel's place costs, and the synthetic model's wide heads (2026-12-28, branch pageshift11/keepers, issue 2439)
-### A refused take of a tensor group's sum told as what it is (2026-12-28, branch fix/refused-take-told, issue 3759)
-- **Goal:** the line a ROCm or CUDA tensor group writes as it turns conservative says what happened: a launch the host could not make, or members whose wait for a peer ran out, by name.
-- **Done:** a refused take stores 2 in its member's status word where a kernel stores 1, and `turn_conservative` words the two apart; `gpu-core` holds both lines and the cancelled sum's on the fake device.
-- **Left:** the landing with its wave.
-- **Gotchas:** the text "gave up waiting on" is gone, so a script that looks for it looks for "gave up waiting"; no status word is read for its value anywhere else.
-### The linked check and a failed resume say more (2026-12-28, branch fix/backlog-small-faults-3, issues 2261 and 2383)
-
-- **Goal:** the linked dead-code check knows what the GPU core of the ROCm and CUDA products calls, and `server-resume`'s follow-up case prints the prompt's slices when it fails.
-- **Done:** a function a test keeps and the GPU core alone calls by name is no finding, so six lines of `tests/data/known_findings.txt` go. The follow-up case names the prompt rows of each pass, which its one failure (509 rows recomputed against 512) did not.
-- **Left:** seven lines with the same reason stay, since other code calls the same names or the call goes through the tier's own thread. The cause of issue 2383 is not known, so that issue stays open.
-
-
 
 - **Goal:** keep what the block of a reply step's kernels (PR 3172, not landed) found: the kernel its lists missed, the figures, and the tests that do not need the block.
 - **Done:** [DEVICE-TUNING](DEVICE-TUNING.md), Telling a small model's loss from its kernels' places, has the missing kernel, the block's gain on Qwen3-0.6B Q8_0 (451.8 to 485.5 reply tok/s on one MI50) and its loss on Qwen4-35B-A3B Q8_0 (141.71 to 139.78 on two at tensor width 2), taken apart in 12 arms.
   `synthetic_model` writes `attn_q` and `attn_output` at the width of the heads together, which the loader refused for Qwen3-0.6B's shape; `model-validation` holds it, and `prefill-scope` holds the extent by which a device tells a reply's step, and a verify of drafts, from a prompt.
   No kernel, no shader and no path of a loaded model changes; `llmx bench` without a model keeps its shape, whose heads are as wide as its embedding.
 - **Left:** nothing in this change. PR 3329 places a step's kernels at load without moving any in the modules, for steps of at most 32 KB on one card; it leaves a tensor group's where they are, so Qwen4 at tensor width 2 keeps depending on main's places (issue 3756).
-
-### A tensor group's sums under Mesa's submit thread (2026-12-29, branch fix/vulkan-submit-thread on fix/tagged-sum-record-throw, issue 3840)
-- **Goal:** a Vulkan tensor group sums right where `MESA_VK_ENABLE_SUBMIT_THREAD` makes Mesa submit every queue from a thread of its own.
-- **Done:** a device opened with the variable set keeps its groups' sums on fences and a note says why; `vulkan-sum` sums on two devices opened that way, and `group_sums::check` says when a sum gave up.
-- **Measured before the repair, two MI50s, Mesa 25.0.7:** Qwen3-0.6B Q8_0 at tensor width 2 ends with an error after its first token in 4 of 4 runs with the variable, and replies as one card does in 2 of 2 without it.
-  In `vulkan-sum` one of the first four tagged sums gives up in 4 of 4 runs, the collective tells it each time, and the 16 or 17 sums by fences after it are right.
-- **Measured with the repair (2afc97399), one MI50 pair, Vulkan, 1930 prompt and 64 greedy tokens of the same model at width 2:** with the variable set to 1 the reply is the plain run's in 3 of 3 runs, no sum gives up and the note is printed; the program without the repair gives up and ends with an error.
-  Replies decode at 206 tok/s without the variable, 202 with it at 0 and 128 to 165 with it at 1, one run each; `vulkan-sum` passes with 20 sums on 4 CPUs and on 1, and fails without the repair.
-- **Traced without the variable, four MI50s, widths 2 and 4, two runs each:** no more llmx threads submit than with it at 0 and no sum gives up, so Mesa starts no submit thread by itself there.
-- **Left:** the landing gates. No hosted runner has two devices with receive queues, so `vulkan-sum` by hand covers it.
-- **Gotchas:** Mesa 25.0.7 also starts the thread for a queue given a wait for a value that no submission signals yet, which the backend never makes; read in its source. Another Mesa version, longer runs and a server were not traced.
-
-### A softmax router of one row in one launch (2026-12-27, branch perf/route-step-softmax, issue 1271)
-
-- **Goal:** one decoded row's softmax router takes one launch on ROCm in place of three, the norm, the product and the pick, wherever the fused MoE step does not hold it: experts of types it has no build for, and mixtures without a shared expert.
-- **Done:** `llmx_route_step_softmax_f32` and `_bf16`, two builds of `route_step` with `mf_route` as their pick, behind the plan rows `route_step:3` and `:4`; `backend-rocm deepseek4` compares them with the base's launches bit for bit.
-  Qwen3.5's routed step hands its own norm over (`MoeStep::input`), so the launch holds the norm too; without it the launch saved one of the three and the reply was slower than main.
-  On every ROCm target the two builds are the only kernels that differ from the base's, with no scratch and no spill.
-  `arch-qwen35` holds that a layer with a route head still gets its rows normed before the step.
-- **Measured (Qwen3.6-35B-A3B UD-IQ2_XXS, ROCm, one MI50, one user, replies of 1024 tokens, 28 rounds, median reply tok/s, base 312c56d3e -> change e20695a148, the same lines on that base):** at f16 105.58 -> 106.69 after a prompt of 31 tokens and 100.43 -> 101.49 after one of 14144; at int8 114.58 -> 116.27 after a prompt of 31 tokens and 108.56 -> 110.31 after one of 14144; prompts level, texts equal.
-  The control, which loads the new module and launches what the base does, is level with the base, -0.09 to +0.01%, so the launch itself is worth 1.1 to 1.6% ([tuning](DEVICE-TUNING.md)).
-  Q4_K_M experts, which do not take the launch, are not slower: at f16 142.10 -> 142.06 after a prompt of 31 tokens and 133.22 -> 133.28 after one of 14144, at int8 150.16 -> 150.16 after a prompt of 31 tokens and 140.29 -> 140.38 after one of 14144.
-  The two builds are a module of their own (`kernels/route.gpu`), so every kernel of the base keeps its code and its offset in the module on nine targets; inside the F32 module they moved all of it, and main's own launches ran 1.1 to 1.3% slower at int8.
-- **Left:** the landing gates.
-- **Gotchas:** Q4_K and Q8_0 experts beside a shared expert take the fused step at int8 and f16, so those files launch neither build.
-  `llmx_route_step_bf16` still has the called row product on 32-lane waves, 248 VGPRs and 108 bytes of scratch as on main; it is timed on such a card before it changes.
-
-- **Left:** the landing gates.
-- **Gotchas:** `replies_first` repairs nothing, so its red arm is a planted fault (`owed ||` taken out) and not the test commit.
 
 ### MXFP4 rows of zeros on Vulkan (issue 3036, branch perf/mxfp4-zero-blocks, on PR 3034)
 
@@ -395,15 +359,6 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Compiled code (READ, 13 ROCm targets):** no kernel changes but these two, and on the 32-lane targets they are main's; none spills.
 - **Left:** nothing here. A shared kernel edit on the way there asks for the CUDA comparison again. On the R9700 a second form lost too, cold at 2 to 5 and at 8 splits (docs/DEVICE-TUNING.md), so 32-lane waves keep main's form, which `rocm-isa` holds to no exchange before the first barrier; a kernel of its own from 9 splits on was faster alone, by too little, as calculated, to show in a model; no model round was run (issue 3830).
 - **Gotchas:** no form with more splits in flight passed for the dense merge, so `merge_sums` is unchanged. The 128-wide kernel changes too: 2, 5, 9 and 16 splits take 3.79, 3.86, 4.33 and 4.77 us on one MI50 against 4.54, 5.65, 7.16 and 9.31, kernel alone.
-
-### The shared gated row reads its parts' heads and its gate in whole loads (2026-12-28, branch perf/gated-shared-merge-ahead-2 on PR 3619, issue 3395, PR 3631)
-- **Goal:** the merge at the end of `llmx_attention_gated_shared256` waits for memory once for its parts' maxima and sums and reads its gate before its loop, in place of two waits and four behind it.
-- **Done:** the change and its failing test (rocm-isa asks for the heads and the gate in whole loads behind the counter; backend-rocm adds rows of 5, 6, 7, 8 and 13 tiles). The loop is main's. Kernel alone on one MI50, 14 cells at main's own two addresses: 4.33% faster warm and 3.18% behind 32 KiB of other code on average, no cell slower, main's bits; on an R9700, 28 cells from 257 positions on, 5.05% and 4.31%, no cell slower ([DEVICE-TUNING](DEVICE-TUNING.md)).
-  Compiled code (READ, 13 ROCm targets, with PR 3619): no kernel changes but this one and that PR's two, and none spills. `backend-rocm`'s attention section passes on an MI50.
-  Whole model (MEASURED, ROCm, f16, one request, 256 tokens replied, 6 rounds, this change alone at 486c5daac7 against main's program at ab9fd5f2c0 run twice): level, with main's greedy ids in all 108 starts.
-  After a prompt of 17858 tokens Qwen3.6-35B-A3B Q4_K_M replies at 131.28 -> 131.67 tok/s on one MI50 and 158.89 -> 159.23 on two at tensor width 2, inside the runs' spread; the control without this kernel, Qwen3-8B Q8_0 on one MI50, at 38.86 -> 38.87.
-- **Left:** nothing but the landing behind PR 3619.
-- **Gotchas:** CUDA does not build this kernel. The form with eight records in flight was faster warm but up to 3.1% slower behind other code. `bench --profile` takes its decode profile behind `--depth`, so a profile that shows this kernel on an MI50 gives a depth of 2048 or more.
 
 ### The held checks of `arch-deepseek4` count the scheduler's decisions (issue 2272)
 

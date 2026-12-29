@@ -235,9 +235,14 @@ __device__ __forceinline__ unsigned again_block(unsigned v) {
     return v;
 }
 // The scalar data cache invalidated (s_dcache_inv), and no memory access the compiler moves across the call.
+// A scalar load may pass an invalidate that is not waited for: gfx12 counts scalar memory apart and waits here, and on earlier targets the waits for shared memory cover it (docs/src/backends-gpu.md).
 __device__ __forceinline__ void scalar_cache_inv() {
     __builtin_amdgcn_s_dcache_inv();
+#if defined(__gfx1200__) || defined(__gfx1201__)
+    asm volatile("s_wait_kmcnt 0x0" ::: "memory");
+#else
     asm volatile("" ::: "memory");
+#endif
 }
 #if defined(__gfx906__)
 // A buffer resource of `bytes` from p, whose loads past the end read 0, and its 16- and 8-byte loads at a byte offset.

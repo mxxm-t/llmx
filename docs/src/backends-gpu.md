@@ -535,6 +535,8 @@ What the kernels' comments leave out, file by file and in file order: their layo
   A key's weight is read from both halves and the scalar chosen (`shared_at`), since choosing the register by the key put the pair in 12 bytes of scratch on gfx12.
   A part takes every `parts`-th tile, and `parts` is the compute units whatever the length, so a decode keeps its grid; parts past the tiles return at once.
   Each wave stores its q head to the slot of that q head, which every part's block fills with the same value and no flag, and reads it back as scalars, so the block releases the stores, waits at a barrier and drops the scalar cache before the loads.
+  The loads wait for that drop (`scalar_cache_inv`): scalar loads return out of order even at one address, and AMD's RDNA4 ISA guide (5.7.1.1) asks for `S_WAIT_KMcnt<=0` behind the invalidate.
+  gfx12 counts scalar memory apart, so the call waits there itself; on earlier targets one counter covers scalar and shared memory, and the waits for shared memory cover the drop on every path. `rocm-isa` follows the paths on each target it reads.
   The block finishing a kv head last, by the counter of `block_counters`, acquires the parts, merges them, applies the gate and writes the twin, and leaves the counter at zero.
   The merge loads each part's maximum and sum together, and the gate before its loop.
   Its loop loads four parts' records, then sums them; past the last part it repeats that part with weight 0.

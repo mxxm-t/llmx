@@ -5060,7 +5060,7 @@ Against the parent 8ffa6da86 the 64-lane targets' build of the kernel changes 8 
 
 The binaries timed and scored here, all `0.3.0+unknown` and built the same way from trees on main 7ca86c23b, carry the numerics hashes 086976b1 (main), 99ce58a9 (the merge, perf/attn-merge-ahead), 5ec40c26 (the shared row), d5e351f6 (the layout control) and a9e78d3b (the scratch fix).
 
-Memory ordering on gfx1201, read from the fixed build (rocm-isa checks it on gfx906 alone): one `s_dcache_inv`, after `s_wait_storecnt 0x0`, `global_inv scope:SCOPE_DEV` and a barrier; `s_wait_kmcnt 0x0` before the two `s_load_b512` q loads; the part stores, then `s_wait_storecnt 0x0`, `global_inv scope:SCOPE_DEV` and a barrier before the one counter atomic at device scope, whose return is waited for before the next barrier; and `s_wait_loadcnt 0x0` and `global_inv scope:SCOPE_DEV` before the first part load.
+Memory ordering on gfx1201, read from the fixed build (rocm-isa read it on gfx906 alone then): one `s_dcache_inv`, after `s_wait_storecnt 0x0`, `global_inv scope:SCOPE_DEV` and a barrier; `s_wait_kmcnt 0x0` before the two `s_load_b512` q loads, by text order alone, since most blocks jumped over it (issue 3900; `scalar_cache_inv` waits itself since); the part stores, then `s_wait_storecnt 0x0`, `global_inv scope:SCOPE_DEV` and a barrier before the one counter atomic at device scope, whose return is waited for before the next barrier; and `s_wait_loadcnt 0x0` and `global_inv scope:SCOPE_DEV` before the first part load.
 No `global_wb` appears in the kernel.
 
 ## Routing a row in one wave32 wave on the R9700 (2026-12-20, null result on 7ca86c23b)
@@ -7009,3 +7009,24 @@ The base is fd8b458c5, and the control is the base with the change's kernel modu
 - A first form, whose launch did not hold the norm, was slower than main (int8, 116.3 -> 115.2 tok/s, on an older base): it saved one launch of two, and its code prefetch and its search for the last block out cost about as much as that launch.
 
 MEASURED, a microbenchmark of the product's code objects, one MI50, 2048 inputs, 256 experts, F32, 8 picks, 15 rounds of 64 calls, us a call: the three launches 15.36, the norm and then the first form 15.87, all in one launch 13.39, and 12.94 with the row's 32 values a lane in one batch, which is the form here.
+
+## The shared gated row's wait for its scalar cache invalidate on one R9700 (2026-12-29, issue 3900)
+
+`scalar_cache_inv` waits (`s_wait_kmcnt 0x0`) on gfx12, as AMD's RDNA4 ISA guide asks (5.7.1.1); before, most blocks of `llmx_attention_gated_shared256` loaded q without it.
+The wait went in for correctness, whatever it cost.
+One R9700 on Windows, ROCm, the kernel alone with f16 sides, 31 rounds; before is PR 3631's build and after is that build with the wait, each the median of three loads (two builds, one of them loaded twice), in us a launch.
+
+| q heads / kv heads | positions | warm before | warm after | cold before | cold after |
+|---|---:|---:|---:|---:|---:|
+| 16 / 2 | 257 | 8.47 | 8.30 | 9.34 | 9.41 |
+| 16 / 2 | 1024 | 9.41 | 9.42 | 10.89 | 10.93 |
+| 16 / 2 | 4096 | 25.88 | 25.79 | 34.33 | 34.44 |
+| 16 / 2 | 16384 | 67.22 | 67.13 | 75.73 | 75.64 |
+| 8 / 2 | 257 | 7.01 | 7.07 | 8.46 | 8.53 |
+| 8 / 2 | 1024 | 9.73 | 9.81 | 11.16 | 11.16 |
+| 8 / 2 | 4096 | 24.12 | 24.08 | 32.79 | 32.76 |
+| 8 / 2 | 16384 | 64.57 | 64.52 | 73.16 | 73.06 |
+
+Over all 14 cells the mean is -0.22% warm (-2.05% to +0.76%) and +0.14% cold (-0.37% to +0.85%); the same file loaded twice differs by -0.14% and -0.06% on the mean, so no cost shows.
+The output bits are equal in every cell.
+A build without the invalidate gave no stale q either, in 2560 launches in a row in each of two shapes, so the run does not show whether the missing wait could give a wrong q on this card.

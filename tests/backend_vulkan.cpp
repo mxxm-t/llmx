@@ -7301,7 +7301,7 @@ void check_unseen_values(backend::Backend& vk) {
     held(builds_of(backend::vulkan_take_launches(vk), "attention_rel_sink_tile", {}) != 0, "the relative prompt attention takes attention_rel_sink_tile");
     std::cout << "unseen values: " << paired << " launches of paired tiles and " << merged << " merges of split calls, " << heads << " heads by " << rows << " rows, parts of " << part << " tokens\n";
     require(failed == 0, "a token that is not finite changes no prompt row that does not see it");
-    std::cout << "backend-vulkan: a token that is not finite changes no prompt row that does not see it, on " << tile << ".comp and attention_rel_sink_tile.comp\n";
+    std::cout << "backend-vulkan: a token that is not finite changes no prompt row that does not see it, on " << tile << ".comp" << (tile != "attention_tile" ? "" : backend::vulkan_device_profile(vk).attention_tile_row_tests ? " with a test a row" : " with a test a run") << " and attention_rel_sink_tile.comp\n";
 }
 
 int main(int argc, char** argv) {

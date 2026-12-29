@@ -214,12 +214,13 @@ int modules(const char* dir) {
     int failures = 0;
     const std::array<uint32_t, 2> bases[] = {{5, 0}, {0, 7}, {5, 7}};
     for (int id = 0; id < backend::K_COUNT; ++id)
-        for (const bool lanes : {false, true}) {
-            if (lanes && !backend::lanes_module(backend::KernelId(id))) continue;
-            const std::string name = std::string(backend::kKernelNames[id]) + (lanes ? "-lanes" : "");
+        for (const char* alt : {"", "-lanes", "-run-tests"}) {
+            const backend::TileModule* const other = !std::strcmp(alt, "-lanes") ? backend::lanes_module(backend::KernelId(id)) : *alt ? backend::run_tests_module(backend::KernelId(id)) : nullptr;
+            if (*alt && !other) continue;
+            const std::string name = std::string(backend::kKernelNames[id]) + alt;
             all.insert(name);
             std::vector<uint32_t> storage;
-            const auto info = backend::kernel_module(backend::KernelId(id), false, ~0u, storage, false, lanes);
+            const auto info = backend::kernel_module(backend::KernelId(id), false, ~0u, storage, false, other);
             const auto own = instructions(info.pCode, info.codeSize / sizeof(uint32_t));
             for (const std::array<uint32_t, 2>& base : bases) try {
                 std::vector<uint32_t> words;

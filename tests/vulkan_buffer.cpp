@@ -79,6 +79,12 @@ struct VulkanLifetimeTest {
             if (b.kernels_[id][v].pipeline && attention_paired_build(id, v) == paired) return true;
         return false;
     }
+    // Whether every build of the kernel made since its last drop runs `alt`, or its own module where null.
+    static bool built_from(VulkanBackend& b, KernelId id, const TileModule* alt) {
+        for (int v = 0; v < kVariants; ++v)
+            if (b.kernels_[id][v].pipeline && b.kernels_[id][v].alt != alt) return false;
+        return true;
+    }
     static bool submits_apart(VulkanBackend& b) { return b.submitter_ != nullptr; }
     static Ticket last(VulkanBackend& b) { return b.tickets_.last(); }
     static Ticket made(VulkanBackend& b) { return b.made_ticket_.load(); }
@@ -3171,7 +3177,24 @@ int device_need_checks() {
     const backend::DeviceProfile without = backend::profile_for(caps);
     const bool gate = with.prefer_integer_dot && with.lookup_integer_dot && !without.prefer_integer_dot && !without.lookup_integer_dot;
     std::cout << "integer-dot kernels only with the integer dot product" << (gate ? " PASS\n" : " FAIL\n");
-    return failures + !widths + !gate;
+    // The driver alone decides which module of attention_tile.comp's 128-wide builds a device runs: AMD's own driver the one with a test a run, any other the kernel's own (docs/DEVICE-TUNING.md, Vulkan's paired prompt tile).
+    bool modules = true;
+    for (const char* device : {"AMD Radeon VII", "AMD Radeon Instinct MI60 / MI50 (RADV VEGA20)", "AMD Radeon RX 7900 XTX", "a device without a row"})
+        for (const char* driver : {"AMD proprietary driver 26.12.1", "radv Mesa", "NVIDIA", "llvmpipe Mesa"}) {
+            caps.device = device, caps.driver = driver;
+            const backend::DeviceProfile p = backend::profile_for(caps);
+            const bool own = std::string(driver).rfind("AMD proprietary", 0) != 0;
+            for (const backend::KernelId id : {backend::K_ATTENTION_TILE, backend::K_ATTENTION_TILE_K16, backend::K_ATTENTION_TILE_V16, backend::K_ATTENTION_TILE_KV16}) {
+                const backend::TileModule* const m = backend::tile_module(id, p);
+                const backend::KernelSource& src = backend::kKernels[id];
+                modules = modules && (own ? !m : m && m == backend::run_tests_module(id) && (m->bytes != src.bytes || std::memcmp(m->words, src.words, m->bytes) != 0));
+            }
+            for (const backend::KernelId id : {backend::K_ATTENTION_TILE_D256, backend::K_ATTENTION_TILE_D256_KV16, backend::K_ATTENTION_TILE_KV16_PACKED, backend::K_ATTENTION_TILE_MMA}) modules = modules && !backend::tile_module(id, p);
+        }
+    caps.device = "AMD Radeon AI PRO R9700", caps.driver = "AMD proprietary driver 26.12.1";
+    modules = modules && backend::tile_module(backend::K_ATTENTION_TILE_KV16, backend::profile_for(caps)) == backend::lanes_module(backend::K_ATTENTION_TILE_KV16);
+    std::cout << "the prompt tile's module by driver" << (modules ? " PASS\n" : " FAIL\n");
+    return failures + !widths + !gate + !modules;
 }
 }
 
@@ -3705,9 +3728,10 @@ int tile_split_cap_checks(int device = 0) {
     const uint32_t units = dev->caps.compute_units;
     const size_t cap = backend::VulkanLifetimeTest::attention_scratch_cap(b);
     const uint32_t had_rows = dev->profile.attention_tile_per_thread;
-    const bool had_packed = dev->profile.attention_tile_packed_lds, had_lanes = dev->profile.attention_tile_lanes;
-    // Without exact forms attention_tile.comp and attention_tile_lanes.comp give the same bits, so both modules run; with them only the profile's.
-    const std::vector<bool> lanes_arms = dev->profile.exact_forms ? std::vector<bool>{had_lanes} : std::vector<bool>{false, true};
+    const bool had_packed = dev->profile.attention_tile_packed_lds, had_lanes = dev->profile.attention_tile_lanes, had_row_tests = dev->profile.attention_tile_row_tests;
+    // Without exact forms attention_tile.comp's modules with a test a row and a test a run and attention_tile_lanes.comp's give the same bits, so all three run; with them only the profile's.
+    struct Arm { bool lanes, row_tests; };
+    const std::vector<Arm> arms = dev->profile.exact_forms ? std::vector<Arm>{{had_lanes, had_row_tests}} : std::vector<Arm>{{false, true}, {false, false}, {true, had_row_tests}};
     const backend::KernelId ids[] = {backend::K_ATTENTION_TILE, backend::K_ATTENTION_TILE_KV16, backend::K_ATTENTION_TILE_KV16_PACKED};
     int failed = 0;
     for (const backend::KVType t : {backend::KVType::f32, backend::KVType::f16}) {
@@ -3744,9 +3768,10 @@ int tile_split_cap_checks(int device = 0) {
         // Rows a lane are a specialization constant, so each setting drops the tile's pipelines and the run builds them again; the build that ran is the one that holds a pipeline.
         std::vector<std::vector<float>> runs, bad_runs;
         bool reached = true;
-        for (const bool lanes : lanes_arms) for (bool packed : {false, true}) {
+        for (const auto [lanes, row_tests] : arms) for (bool packed : {false, true}) {
             if (packed && (t != backend::KVType::f16 || !dev->profile.exact_forms)) continue;   // packed staging keeps the unpacked bits only under exact forms (packed_tile_staging)
             dev->profile.attention_tile_lanes = lanes;
+            dev->profile.attention_tile_row_tests = row_tests;
             dev->profile.attention_tile_packed_lds = packed;
             b.generic_kernels(false);   // the plan's live rows follow the profile's staging: attention_tile:5 packed, attention_tile:4 not
             for (uint32_t per : {uint32_t(1), uint32_t(2), uint32_t(4)}) {
@@ -3759,13 +3784,16 @@ int tile_split_cap_checks(int device = 0) {
                 backend::VulkanLifetimeTest::attention_scratch_cap(b, cap);
                 const backend::KernelId want = packed && per != 1 ? backend::K_ATTENTION_TILE_KV16_PACKED : t == backend::KVType::f16 ? backend::K_ATTENTION_TILE_KV16 : backend::K_ATTENTION_TILE;
                 for (const backend::KernelId id : ids) reached = reached && backend::VulkanLifetimeTest::built(b, id, per != 1) == (id == want);
+                // The packed build has no module but its own.
+                const backend::TileModule* const alt = want == backend::K_ATTENTION_TILE_KV16_PACKED ? nullptr : lanes ? backend::lanes_module(want) : row_tests ? nullptr : backend::run_tests_module(want);
+                reached = reached && backend::VulkanLifetimeTest::built_from(b, want, alt);
             }
         }
         bool same = true;
         for (const auto& r : runs) same = same && std::memcmp(runs[0].data(), r.data(), r.size() * sizeof(float)) == 0;
         std::cout << "tiled attention " << nq << " rows after " << hist << " tokens over " << (t == backend::KVType::f16 ? "f16" : "f32")
                   << " K and V, whole and cut into pieces of one tile, 1/2/4 rows a lane" << (t == backend::KVType::f16 && dev->profile.exact_forms ? ", unpacked and packed LDS" : "")
-                  << (lanes_arms.size() > 1 ? ", both tile modules: " : ": ")
+                  << (arms.size() > 1 ? ", all three tile modules: " : ": ")
                   << (same ? "same bytes" : "differs") << (reached ? ", each build reached " : ", a build not reached ") << (same && reached ? "PASS\n" : "FAIL\n");
         failed += same && reached ? 0 : 1;
         size_t changed = 0, missed = 0;   // builds in which the token changes a row before it, and those in which it misses its own
@@ -3780,6 +3808,7 @@ int tile_split_cap_checks(int device = 0) {
     dev->profile.attention_tile_per_thread = had_rows;
     dev->profile.attention_tile_packed_lds = had_packed;
     dev->profile.attention_tile_lanes = had_lanes;
+    dev->profile.attention_tile_row_tests = had_row_tests;
     b.generic_kernels(false);
     return failed;
 }

@@ -71,7 +71,8 @@ inline Kernel& VulkanBackend::kernel(KernelId id, int variant, std::array<uint32
         std::vector<uint32_t> words;
         // Keep any patched SPIR-V alive until Vulkan consumes the create info.
         const bool lanes = lanes_tile(id, d.profile);
-        auto mi = kernel_module(id, preserve, d.float_controls, words, d.profile.exact_forms, lanes);
+        k.alt = tile_module(id, d.profile);
+        auto mi = kernel_module(id, preserve, d.float_controls, words, d.profile.exact_forms, k.alt);
         if (based) {
             words = based_module(mi.pCode, mi.codeSize / sizeof(uint32_t), base);
             mi.pCode = words.data();

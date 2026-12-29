@@ -155,6 +155,8 @@ struct DeviceProfile {
     // Whether every module's float results are NoContraction, for a driver that contracts the same source apart in different builds (docs/VULKAN.md).
     bool exact_forms = false;
     bool attention_matrix = false;   // under --numerics relaxed prompt attention over f16 K and V takes the matrix tile: 128-wide heads (Vulkan shaders/attention_tile_mma.comp, HIP kernels/wave64.gpu), and 256-wide ones on HIP
+    // Whether attention_tile.comp's paired build tests a tile's last tokens once a row, or once a run of 32 dimensions, which AMD's own driver keeps on every device (docs/DEVICE-TUNING.md, Vulkan's paired prompt tile).
+    bool attention_tile_row_tests = true;
     // Whether the Vulkan prompt attention tile runs shaders/attention_tile_lanes.comp in place of attention_tile.comp, where measured faster (docs/DEVICE-TUNING.md).
     bool attention_tile_lanes = false;
     // Query rows a lane of the lanes tile holds in a 64-row workgroup of 128-wide heads (2 at 256 threads a workgroup, or 4 at 128 threads where higher per-lane reuse and 4 workgroups a unit win).
@@ -271,7 +273,8 @@ inline const TunedDevice* tuned_devices(size_t& count) {
 
 // The profile for a device: the compromise defaults, tuned by the first row whose device and driver both match unless that row wants an integer dot the device lacks.
 inline DeviceProfile profile_for(const DeviceCaps& caps) {
-    const DeviceProfile defaults;
+    DeviceProfile defaults;
+    defaults.attention_tile_row_tests = caps.driver.find("AMD proprietary") == std::string::npos;
     size_t count = 0;
     const TunedDevice* table = tuned_devices(count);
     for (size_t i = 0; i < count; ++i) {

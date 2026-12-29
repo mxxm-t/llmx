@@ -53,6 +53,11 @@ set(LLMX_VK_MODULES
     attention_tile_k16=attention_tile=LLMX_K16
     attention_tile_v16=attention_tile=LLMX_V16
     attention_tile_kv16=attention_tile=LLMX_K16+LLMX_V16
+    # The 128-wide tile with a test a run in both builds, which a profile without attention_tile_row_tests takes (DeviceProfile::attention_tile_row_tests).
+    attention_tile_run_tests=attention_tile=LLMX_RUN_TESTS
+    attention_tile_run_tests_k16=attention_tile=LLMX_RUN_TESTS+LLMX_K16
+    attention_tile_run_tests_v16=attention_tile=LLMX_RUN_TESTS+LLMX_V16
+    attention_tile_run_tests_kv16=attention_tile=LLMX_RUN_TESTS+LLMX_K16+LLMX_V16
     # The tile a profile setting attention_tile_lanes takes in place of attention_tile's builds, and its packed build (DeviceProfile::attention_tile_lanes).
     attention_tile_lanes
     attention_tile_lanes_k16=attention_tile_lanes=LLMX_K16

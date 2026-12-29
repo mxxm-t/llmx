@@ -1,5 +1,11 @@
 // The rows of one workgroup of attention_tile.comp, included once for each ROWS, the query rows a lane holds, as the function TILE_ROWS.
 // The workgroup's rows start at row `base` of view v; with ROWS 2 they are two 32-row tiles, a lane holding rows i and i + 16 of one.
+
+// The tokens at a tile's end are tested once a row, around the row's runs of 32 dimensions, or else once a run; the sums and their order are the same (docs/DEVICE-TUNING.md, Vulkan's paired prompt tile).
+#if ROWS > 1 && !defined(LLMX_RUN_TESTS)
+#define ROW_TESTS
+#endif
+
 void TILE_ROWS(uint v, uint base, uint h, uint nq, uint part) {
     const uint PER = TQ / ROWS;
     uint hist = view_hist(v), row0 = view_row0(v), local0 = view_local0(v);
@@ -15,7 +21,11 @@ void TILE_ROWS(uint v, uint base, uint h, uint nq, uint part) {
         b[j] = base + r[j];
         live[j] = b[j] < nq;
         qbase[j] = (row0 + min(b[j], nq - 1u)) * qstride + h * DIM;
+#ifdef ROW_TESTS
+        my_end[j] = live[j] ? hist + b[j] + 1u : 0u;  // a row the view does not have sees no token
+#else
         my_end[j] = hist + b[j] + 1u;
+#endif
     }
     vec4 qv[ROWS][RUNS], acc[ROWS][RUNS];
     float m[ROWS], l[ROWS];
@@ -28,12 +38,14 @@ void TILE_ROWS(uint v, uint base, uint h, uint nq, uint part) {
         m[j] = -1.0 / 0.0;
         l[j] = 0.0;
     }
-    // The last token any row of the workgroup attends, exclusive, and the same for the lane's 32-row tile, which attends nothing when it holds no live row.
+    // The last token any row of the workgroup attends, exclusive, and the same for the lane's 32-row tile, or with ROW_TESTS its own two rows, which attend nothing when the view has none of them.
     uint tile_end = min(hist + base + ROWS * TQ, hist + nq);
     // The tokens of this part, or the whole history when the call is not split; parts start at absolute positions.
     uint t_lo = p.nsplit > 1u ? part * p.chunk : 0u;
     uint t_hi = p.nsplit > 1u ? min(t_lo + p.chunk, tile_end) : tile_end;
-#if ROWS > 1
+#ifdef ROW_TESTS
+    uint sub_end = min(max(my_end[0], my_end[1]), t_hi);
+#elif ROWS > 1
     uint sub_first = base + sub * TQ;
     uint sub_end = sub_first < nq ? min(min(hist + sub_first + TQ, hist + nq), t_hi) : 0u;
 #else
@@ -56,7 +68,7 @@ void TILE_ROWS(uint v, uint base, uint h, uint nq, uint part) {
             vs[s] = v0; vs[s + 1u] = v1;
         }
         barrier();
-        // A 32-row tile's lanes, whole subgroups, skip the key tiles past its own last token.
+        // A 32-row tile's lanes, whole subgroups, skip the key tiles past its own last token, or with ROW_TESTS the eight lanes of two rows those past theirs.
         if (t0 < sub_end) {
             // Phase one: partial dots eight tokens at a time, then the butterfly, which leaves token 8g + l's score in lane l.
             float sc[ROWS][OWN];
@@ -116,10 +128,18 @@ void TILE_ROWS(uint v, uint base, uint h, uint nq, uint part) {
                 for (uint t = 0u; t < TK; ++t) {
                     float w[ROWS];
                     for (uint j = 0u; j < ROWS; ++j) w[j] = ps[r[j] * TK + t];
+#ifdef ROW_TESTS
+                    vec4 vv[RUNS];
+                    for (uint k = 0u; k < RUNS; ++k) vv[k] = vs[t * (DIM / 4u) + 8u * k + lane];
+                    for (uint j = 0u; j < ROWS; ++j)
+                        if (t0 + t < my_end[j])
+                            for (uint k = 0u; k < RUNS; ++k) acc[j][k] += w[j] * vv[k];
+#else
                     for (uint k = 0u; k < RUNS; ++k) {
                         vec4 vv = vs[t * (DIM / 4u) + 8u * k + lane];
                         for (uint j = 0u; j < ROWS; ++j) if (t0 + t < my_end[j]) acc[j][k] += w[j] * vv;
                     }
+#endif
                 }
             } else
             for (uint t = 0u; t < TK; ++t) {
@@ -154,3 +174,4 @@ void TILE_ROWS(uint v, uint base, uint h, uint nq, uint part) {
             if (p.quant != 0u) xquant_word(live[j] ? a : vec4(0.0), live[j], lane, (row0 + b[j]) * (qstride / 32u) + RUNS * h + k, p.rows * qstride, p.major);
         }
 }
+#undef ROW_TESTS

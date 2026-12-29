@@ -718,25 +718,38 @@ inline bool moe_step_kernel(KernelId id) { return id >= K_MOE_STEP_ROUTE_S1 && i
 const int kAttentionPaired = 3, kAttentionPairedTwin = 4;
 inline bool attention_tile_128(KernelId id) { return id == K_ATTENTION_TILE || id == K_ATTENTION_TILE_K16 || id == K_ATTENTION_TILE_V16 || id == K_ATTENTION_TILE_KV16 || id == K_ATTENTION_TILE_KV16_PACKED; }
 inline bool attention_paired_build(KernelId id, int variant) { return attention_tile_128(id) && (variant == kAttentionPaired || variant == kAttentionPairedTwin); }
-// The prompt tile's modules from shaders/attention_tile_lanes.comp, which a profile setting attention_tile_lanes takes in place of attention_tile.comp's; the packed build has no other.
-struct LanesModule {
+// A module a device's profile takes in place of a prompt tile kernel's own (tile_module).
+struct TileModule {
     KernelId id;
     const uint32_t* words;
     size_t bytes;
 };
-inline const LanesModule* lanes_module(KernelId id) {
-    static const LanesModule kLanes[] = {
+// The modules of shaders/attention_tile_lanes.comp, for a profile setting attention_tile_lanes; the packed build has no other.
+inline const TileModule* lanes_module(KernelId id) {
+    static const TileModule kLanes[] = {
         {K_ATTENTION_TILE, kSpvAttentionTileLanes, sizeof(kSpvAttentionTileLanes)}, {K_ATTENTION_TILE_K16, kSpvAttentionTileLanesK16, sizeof(kSpvAttentionTileLanesK16)},
         {K_ATTENTION_TILE_V16, kSpvAttentionTileLanesV16, sizeof(kSpvAttentionTileLanesV16)}, {K_ATTENTION_TILE_KV16, kSpvAttentionTileLanesKv16, sizeof(kSpvAttentionTileLanesKv16)},
         {K_ATTENTION_TILE_D256, kSpvAttentionTileLanesD256, sizeof(kSpvAttentionTileLanesD256)}, {K_ATTENTION_TILE_D256_K16, kSpvAttentionTileLanesD256K16, sizeof(kSpvAttentionTileLanesD256K16)},
         {K_ATTENTION_TILE_D256_V16, kSpvAttentionTileLanesD256V16, sizeof(kSpvAttentionTileLanesD256V16)}, {K_ATTENTION_TILE_D256_KV16, kSpvAttentionTileLanesD256Kv16, sizeof(kSpvAttentionTileLanesD256Kv16)},
     };
-    for (const LanesModule& m : kLanes)
+    for (const TileModule& m : kLanes)
+        if (m.id == id) return &m;
+    return nullptr;
+}
+// attention_tile.comp's 128-wide modules with a test a run, for a profile without attention_tile_row_tests; 256 wide has one form.
+inline const TileModule* run_tests_module(KernelId id) {
+    static const TileModule kRunTests[] = {
+        {K_ATTENTION_TILE, kSpvAttentionTileRunTests, sizeof(kSpvAttentionTileRunTests)}, {K_ATTENTION_TILE_K16, kSpvAttentionTileRunTestsK16, sizeof(kSpvAttentionTileRunTestsK16)},
+        {K_ATTENTION_TILE_V16, kSpvAttentionTileRunTestsV16, sizeof(kSpvAttentionTileRunTestsV16)}, {K_ATTENTION_TILE_KV16, kSpvAttentionTileRunTestsKv16, sizeof(kSpvAttentionTileRunTestsKv16)},
+    };
+    for (const TileModule& m : kRunTests)
         if (m.id == id) return &m;
     return nullptr;
 }
 // Whether a kernel runs the lanes module, whose specialization constants differ from attention_tile.comp's (vulkan_dispatch.hpp).
 inline bool lanes_tile(KernelId id, const DeviceProfile& p) { return id == K_ATTENTION_TILE_KV16_PACKED || (p.attention_tile_lanes && lanes_module(id)); }
+// The module a kernel runs in place of its own on a device with this profile, or null.
+inline const TileModule* tile_module(KernelId id, const DeviceProfile& p) { return p.attention_tile_lanes ? lanes_module(id) : p.attention_tile_row_tests ? nullptr : run_tests_module(id); }
 inline bool moe_step_route_kernel(KernelId id) { return id >= K_MOE_STEP_ROUTE_S1 && id <= K_MOE_STEP_ROUTE; }
 
 // The row kernels that read the 8-bit twin.
@@ -1085,12 +1098,12 @@ inline std::vector<uint32_t> exact_integer_results(const uint32_t* words, size_t
 
 // glslc may retain only one width for a repeated execution-mode id; the table declares the full requirement.
 // Complete modules use their embedded words, while missing controls, and with `exact` NoContraction on every float result but the exact integers, are added to a temporary module copy.
-VkShaderModuleCreateInfo kernel_module(KernelId id, bool preserve, uint32_t supported, std::vector<uint32_t>& storage, bool exact = false, bool lanes = false) {
+VkShaderModuleCreateInfo kernel_module(KernelId id, bool preserve, uint32_t supported, std::vector<uint32_t>& storage, bool exact = false, const TileModule* alt = nullptr) {
     const KernelSource& src = kKernels[id];
     preserve = preserve && src.preserved_words;
     const uint32_t wanted = preserve ? src.preserved_controls : src.controls;
     if (wanted & ~supported) throw std::runtime_error(std::string("vulkan: device lacks float controls for ") + kKernelNames[id]);
-    const LanesModule* alt = lanes && !preserve ? lanes_module(id) : nullptr;
+    if (preserve) alt = nullptr;
     const uint32_t* words = alt ? alt->words : preserve ? src.preserved_words : src.words;
     const size_t count = (alt ? alt->bytes : preserve ? src.preserved_bytes : src.bytes) / sizeof(uint32_t);
     if (count < 5 || words[0] != 0x07230203u) throw std::logic_error("vulkan: a kernel module without a SPIR-V header");
@@ -1337,6 +1350,7 @@ struct Kernel {
     uint32_t buffers = 0;   // sum of the bindings' array lengths
     uint32_t push = 0;      // the module's push constant bytes (spirv_push_bytes), which every dispatch passes
     PlacedBindings placed;  // the bindings a shifted pipeline takes from below their data; none in the kernel's own
+    const TileModule* alt = nullptr;   // the module it was made from where the profile takes one in place of its own (tile_module)
 };
 
 } // namespace

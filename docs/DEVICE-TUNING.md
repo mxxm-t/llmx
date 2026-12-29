@@ -1225,6 +1225,7 @@ The knobs live in `src/backends/device_profile.hpp`; the table gives the rule th
 | prefer_integer_dot, lookup_integer_dot | false | none: a compiler property | Mesa gains 15%, the AMD driver loses 2% |
 | prefer_matrix | false (R9700 AMD true) | the matrix unit: cooperative-matrix f16 tiles for Q8_0 and Q4_K prompts | R9700 pp512 +94% (0.6B), +123% (8B) Q8_0; Qwen4-35B-A3B Q4_K_M pp512 +49% |
 | attention_matrix | false (R9700 AMD true) | the matrix unit under `--numerics relaxed`: prompt attention over f16 K and V of 128-wide heads in split-f16 cooperative-matrix products (`shaders/attention_tile_mma.comp`, and under ROCm `llmx_attention_tile_mma` and for 256-wide heads `llmx_attention_tile256_mma`) | R9700 pp2048 attention 8B 137.8 to 58.8 ms, 0.6B 50.0 to 22.9 ms (one profiled run) |
+| attention_tile_row_tests | true (AMD's own driver false, on every device) | the paired prompt tile of `shaders/attention_tile.comp` tests a tile's last tokens once a row or once a run of 32 dimensions | MI50 RADV: a row 17.4% faster at 0 + 40 and 4.6% at 0 + 512; under AMD's Windows driver red by its frozen rule (Vulkan's paired prompt tile, below) |
 | attention_tile_lanes, attention_tile_per_thread, attention_tile_packed_lds | false, 2, false (R9700 AMD true, 4, true) | exact 128-wide prompt tile in `shaders/attention_tile_lanes.comp` (subgroup probabilities, `vec4` Q and O, KV-head-outer order) in place of `attention_tile.comp`: 4 query rows a lane at 128 threads a workgroup and packed `uvec2` f16 shared staging (8 KiB, taken under exact forms alone, `packed_tile_staging`) for `v_fma_mix_f32` and 192 VGPRs (4 workgroups a CU), with the split tile's exact bits | R9700 exact pp512 d16384 0.6B 1754 to 3824 tok/s (2.18x), 8B 601 to 1291 tok/s (2.15x, tile 729.6 to 276.5 ms); MI50 RADV (2, false) 0.6B 1464 to 1568 tok/s (+7.1%), 8B 369 to 385 tok/s (+4.4%), 3 rotated rounds; all figures of PR 1551 at f1b822c4d, before its explicit fma forms were limited to exact-forms profiles; on one MI50 the lanes module without fma read 1336.7 against `attention_tile.comp`'s 1451.6 tok/s (0.6B pp512 d16384, -7.9%, one round), so the MI50 and Radeon VII keep `attention_tile.comp` |
 
 ### Numbers DeviceCaps lacks
@@ -7661,3 +7662,40 @@ Vulkan (RADV), f16, a microbenchmark of 24 shapes and column counts, 15 rounds, 
   The thread that stages the block's scale now reads the block again in that branch, which gives the registers and waves back on every target.
 - An R9700 under Windows runs its f32 tile for these weights by default, so it neither gains nor loses.
 - The kept copy's bits differed in some shapes on two cards, a fault of the benchmark alone: it found its copies by the address of a buffer that an earlier shape had freed. Each of the 7 shapes that differed in a whole run on the second card was right when run alone; the two ways that read the file gave the copy's bits in every shape on both cards.
+
+## Vulkan's paired prompt tile: one test a row and token (2026-12-29, issue 3467, PR 3543)
+
+The repair of issue 2266 tests in a tile's last tokens whether a row sees each of them, once for every run of 32 dimensions.
+The paired build of `attention_tile.comp` now asks once a row and token, around the runs, and a lane leaves out the tiles its own two rows do not see.
+Under AMD's own driver every device keeps main's form, a test a run, as a module of its own (`attention_tile_run_tests`, `DeviceProfile::attention_tile_row_tests`): the driver alone decides it, so a row's result and a call's path do not hang on a row count.
+Every sum keeps its operations and their order, so a row's bits are main's, with an inf and a NaN in the cache too.
+One row a lane and 256 wide are main's text, and the `attention_tile_run_tests` modules are main's SPIR-V byte for byte (MEASURED, `glslc` on both trees).
+
+One MI50, RADV, the call alone, 16 heads, 128 wide, f16 keys and values, 9 rounds in one program, change of time against main (MEASURED; 0 words apart in every cell, an inf and a NaN in the cache and the int8 twin's words included; main against itself at most 0.3%):
+
+| History + rows | main, us | now | with the int8 twin written: main, us | now |
+|---|---:|---:|---:|---:|
+| 0 + 40 | 28.1 | -17.4% | 33.6 | -13.3% |
+| 0 + 288 | 132.2 | -7.3% | 139.9 | -7.1% |
+| 0 + 512 | 311.5 | -4.6% | 322.4 | -4.4% |
+| 5 + 512 | 329.8 | -6.0% | 341.6 | -5.9% |
+| 1024 + 128 | 613.3 | -0.6% | 613.6 | -0.7% |
+| 3584 + 512 | 2693.3 | 0.0% | 2695.2 | 0.0% |
+| 7680 + 512 | 5368.0 | 0.0% | 5345.1 | -0.1% |
+
+Qwen3-0.6B Q8_0 whole, one MI50, RADV, `bench`, 8 rounds in turned order, main 06cbd654f0 against the change on it, median tok/s, the change as the median of the paired differences (MEASURED; the greedy text is equal):
+
+| Tokens | main | now | change | main against itself |
+|---|---:|---:|---:|---:|
+| 512, prompt | 8747.6 | 8809.2 | +0.71%, faster in 7 of 8 | -0.05% |
+| 512 + 256, reply | 363.0 | 362.6 | -0.07% | -0.16% |
+| 8192, prompt | 3868.9 | 3874.2 | +0.14% | -0.02% |
+| 8192 + 32, reply | 238.3 | 238.4 | -0.04% | +0.16% |
+
+- **Which part gains** (MEASURED, 5 rounds outside the timing lane): the lane's own end with main's test a run gives 0.2 to 1.7% at 0 + 40 to 0 + 512, the test around the runs the rest. Counting an unseen value as -0 in place of the test is level with main from 288 rows on.
+- **Why AMD's own driver keeps main's form.** The new one was timed on an R9700 under the Windows driver with `attention_tile.comp` in place of its own `attention_tile_lanes.comp`, as a stand-in for the AMD cards without that profile, and the frozen rule for that run is red: by it the form is 16.3% slower at 0 + 384, 3.7% at 0 + 544 and 2.1% at 0 + 480 (MEASURED).
+- **One module a form ranks nothing in those cells.** Nine copies of main's own module, three of them equal but for the header's id bound and four with a branch never taken, take 147 to 217 us at 0 + 384 and 141 to 234 us at 0 + 512 with 12 heads in one program (MEASURED, 25 rounds). Eight copies of the new form against main's are at the medians 37.7% faster at 0 + 40 and 4.3% at 0 + 512, level at 0 + 544, 19.2% faster at 0 + 480, and 13.9% slower at 0 + 384, 10.4% at 0 + 448 and 9.2% at 0 + 576: one program, so a loss there is neither shown nor ruled out, and keeping main's form costs the gain at 0 + 40.
+- The start and end of each workgroup, read from the device clock, show the cause of a cell's two speeds: all workgroups start within 0.6 us, and a call's time is set by which of the unequal tiles share a compute unit (MEASURED). What decides the sharing for a module is not known; the order in which the tiles are handed out is issue 3831.
+- **Not timed:** the new form is the default on every other driver, but its figures are one MI50 under RADV; NVIDIA, Intel and an R9700 under RADV take it untimed, and how unequal tiles share compute units can differ there too.
+- No Radeon VII was timed; under that driver it runs main's form, and an R9700 launches `attention_tile_lanes.comp`, which is unchanged.
+- Board 0300 of that PC runs a fresh program's first work at about 1.7 GHz (The slow start of one R9700 under Windows, above), so its programs of 5 rounds read 1.6 times the times of those of 25 and more.

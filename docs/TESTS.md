@@ -1382,8 +1382,13 @@ A sixth (`multi_pass_parity`) drafts at `--draft-max 127` over marks of 16 rows 
 `draft-round-parity` (`tests/draft_round_parity.cpp`) runs `infer::generate` and a one-request `server::Scheduler` over a tiny hybrid model with an embedded MTP drafter on a recording device backend (`Model::feeds_drafts`), both normally and with an injected out-of-vocabulary draft id, verifying identical greedy token IDs against plain decode and identical device-fed `embed_ids` verify submits with zero host `wait` between chain submit and verify submit (`Model::draft_round`).
 
 `server-held` runs the scheduler and the routes over a stand-in card with slots for half its experts, on the tiny routed qwen35 model with an MTP block (`tests/tiny_qwen35.hpp`).
-Over two stages it sends prompts held over steps of 12 waves beside a reply that drafts and one that never does until a drafter's chain ran between two waves of a step, and requires that step's input rows to keep their bytes, each prompt the bits and each reply the ids it has alone.
+Over two stages it sends prompts held over steps of 12 waves beside a reply that drafts and one that never does, requires a drafter's chain to have run between two waves of a step, and requires that step's input rows to keep their bytes, each prompt the bits and each reply the ids it has alone.
+There the replies stand after 40 routed steps of the last stage until the first prompt is sent, and a held step's waves go on until a chain ran between two of them, 20 s at most.
+Two replies that both draft can wait for their chains at once, and then no pass comes to the paused step and no chain gets in.
 A drafting reply's chains must run between two layers of a held prompt's pass, with every reply's ids those it has alone without drafts, and a lone reply's verify must read its chain's ids on the device though its stage has a thread.
+In that case the replies stand after 80 routed steps until the first prompt is sent, and a held step goes on until a chain waits for its end, 20 s at most, letting in the replies' passes that wait meanwhile, until a chain ran between two layers.
+Without that stand a test thread some milliseconds late can find the replies run ahead: they drafted alone, no draft was kept, and too few chains are left to meet a gap between two layers.
+A red case says when a held step waited for a chain in vain.
 Of two requests sent together, one submitted and the other, over `/v1/generate`, still on its way, an idle server's first pass must read both; an attempt whose own times do not show that order is made again, for 60 s at most.
 A prompt sent while another request's image is being decoded, a first request that has an image itself, and one sent alone must wait for nobody.
 With a routed step that waits on its card past a limit of 20 ms, `/v1/health` must answer 503 with the card's name, and 200 before it and after it.

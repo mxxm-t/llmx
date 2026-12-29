@@ -22,13 +22,23 @@
 namespace {
 
 constexpr size_t kUbatch = 16, kDrafts = 3, kSeqs = 4;
+constexpr size_t kLayers = 4;   // of the model without its MTP block, each one held step of a held pass
 using Clock = server::Request::Clock;
 
 // A card with slots for half its experts whose held steps, those over more rows than a ubatch, take `held_ms`.
 // It notes its routed steps in order and the runs of ids it embeds from its own memory, as a verify behind its chain does.
 struct HeldCard : SteppedCache {
     std::chrono::milliseconds held_ms{0};
-    std::vector<char> held;   // of each routed step, on the thread that records, read once the scheduler has ended
+    size_t held_steps = 0;    // so far, on the thread that records, read once the scheduler has ended
+    bool in_gap = false;      // on that thread: whether a layer of a held pass but its last has ended, the next one's held step has not begun and no chain ran since
+    size_t gap_chains = 0;    // the gaps in which a drafter's block ran
+    // Whether a held step goes on until a drafter's chain waits for its end, or with `waves` until one ran within it, `chain_wait` at most, and lets in the passes that wait meanwhile; over once a chain ran there.
+    std::atomic<bool> until_chain{false};
+    std::chrono::seconds chain_wait{20};
+    size_t stood = 0;         // the held steps that did
+    bool missed = false;      // whether one waited in vain
+    std::atomic<bool> asked{false};              // whether a reply asked for drafts since the last pass or chain of the replies
+    std::atomic<size_t> short_steps{SIZE_MAX};   // the routed steps of a ubatch's rows or fewer that may run yet, the next one waiting for more
     std::thread::id by;       // the thread that records the held steps
     size_t fed_runs = 0;
     size_t waves = 0;                 // of a held step, 1 ms each before its products read the step's rows, the pass that waits let in between two of them
@@ -48,15 +58,40 @@ struct HeldCard : SteppedCache {
         }
         SteppedCache::wait(t);
     }
+    // A held step until a reply asked for drafts and something waits for the step, which is then its chain, as no pass of the replies forms before that chain ran.
+    void stand(const backend::MoeStep& m) {
+        ++stood;
+        const Clock::time_point end = Clock::now() + chain_wait;
+        while (Clock::now() < end) {
+            const bool chain = asked;
+            if (!m.pause || !m.pause->due()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            else if (chain) return;
+            else m.pause->run();
+        }
+        missed = true, until_chain = false;
+    }
+    // A step that waits is no work of the device, so by its times a held pass would let one pass in and no other; without times the share asks for nothing (Model::share_met).
+    double busy_ms(backend::Ticket a, backend::Ticket b) override { return until_chain ? -1.0 : SteppedCache::busy_ms(a, b); }
     void moe_step(const backend::MoeStep& m, backend::Slice h, backend::Slice y, size_t nin, size_t rows, backend::RowRuns runs, backend::Dtype dtype) override {
-        held.push_back(rows > kUbatch);
-        if (rows > kUbatch) by = std::this_thread::get_id(), std::this_thread::sleep_for(held_ms);
-        chains_in += pausing && !m.slots;
+        if (m.slots && rows <= kUbatch && short_steps != SIZE_MAX) {
+            while (!short_steps) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            if (short_steps != SIZE_MAX) --short_steps;
+        }
+        if (rows < kUbatch) asked = false;
+        if (!m.slots && in_gap) ++gap_chains, in_gap = until_chain = false;
+        if (rows > kUbatch) {
+            by = std::this_thread::get_id(), in_gap = false, ++held_steps;
+            std::this_thread::sleep_for(held_ms);
+            if (until_chain && !waves) stand(m);
+        }
+        if (pausing && !m.slots) ++chains_in, until_chain = false;
         if (stuck) {
             backend::LongWaits::Wait waiting(long_waits, "submission", 1);
             for (; stuck; std::this_thread::sleep_for(std::chrono::milliseconds(1))) waiting.look();
         }
-        for (size_t i = 0; m.pause && m.held != backend::HeldStep::none && i < waves; ++i) {
+        const Clock::time_point end = Clock::now() + chain_wait;
+        for (size_t i = 0; waves && m.pause && m.held != backend::HeldStep::none && (i < waves || until_chain); ++i) {
+            if (until_chain && Clock::now() > end) missed = true, until_chain = false;
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
             if (!m.pause->due()) continue;
             pausing = true, ++let_in;
@@ -67,6 +102,7 @@ struct HeldCard : SteppedCache {
             pausing = false;
         }
         SteppedCache::moe_step(m, h, y, nin, rows, runs, dtype);
+        if (rows > kUbatch) in_gap = !waves && held_steps % kLayers;
     }
     void embed_ids(backend::Slice dst, backend::WeightView weight, size_t nin, size_t nrows, backend::CSlice ids, size_t count) override {
         fed_runs += count > 1;
@@ -78,16 +114,21 @@ struct HeldCard : SteppedCache {
 struct Told final : infer::spec::Proposer {
     infer::spec::Embedded chains;
     HeldCard& card;
+    size_t least = 0;   // the positions a reply has left at least where it drafts
     std::vector<uint32_t> prompt, reply;
-    std::vector<std::pair<size_t, std::thread::id>> at;   // the card's routed steps before each chain, and the thread that ran it
+    std::vector<std::thread::id> at;   // the thread that ran each chain the round waited for
     Told(infer::Model& m, HeldCard& c, std::vector<uint32_t> p, std::vector<uint32_t> r) : chains(m), card(c), prompt(std::move(p)), reply(std::move(r)) {}
     bool may_draft(const std::vector<uint32_t>& p, const std::vector<uint32_t>&) const override { return p == prompt; }
     bool on_head() const override { return true; }
-    size_t fit(size_t k, size_t left) const override { return chains.fit(k, left); }
+    size_t fit(size_t k, size_t left) const override {
+        const size_t n = left < least ? 0 : chains.fit(k, left);
+        if (n) card.asked = true;
+        return n;
+    }
     void draft(infer::Sequence*, const std::vector<uint32_t>&, size_t, std::vector<uint32_t>& out, const infer::spec::ImageRows&) override { out.clear(); }
     std::unique_ptr<infer::Model::Chain> begin_all(Ask* asks, size_t n) override { return chains.begin_all(asks, n); }
     void draft_all(Ask* asks, size_t n) override {
-        at.push_back({card.held.size(), std::this_thread::get_id()});
+        at.push_back(std::this_thread::get_id());
         chains.draft_all(asks, n);
         for (size_t i = 0; i < n; ++i)
             for (size_t k = 0, g = asks[i].history.size() - prompt.size(); k < asks[i].out.size() && g + k < reply.size(); ++k) asks[i].out[k] = reply[g + k];
@@ -177,6 +218,8 @@ void chains_beside_held(Fixture& f) {
     const std::string what = "a drafting reply beside held prompts";
     infer::PlacedModel placed = f.placed(true);
     f.card->held_ms = std::chrono::milliseconds(40);
+    // Events order it, not the machine's load: the replies stand until the first prompt is sent, and a held step until a chain waits for its end.
+    f.card->until_chain = true, f.card->short_steps = 0;
     Told proposer(*placed.model, *f.card, asks[0].prompt, ids_of(want[0]));
     {
         server::Scheduler sched(*placed.model, f.tok, kSeqs, 64, 2, false, 0, &proposer, kDrafts, false);
@@ -184,22 +227,25 @@ void chains_beside_held(Fixture& f) {
         std::vector<std::shared_ptr<server::Request>> sent;
         std::vector<Reply> got(2);
         for (size_t i = 0; i < 2; ++i) sent.push_back(sched.submit(asks[i].prompt, plain_params_of(asks[i])));
+        f.card->short_steps = 80;
         server::Request::Token t;
         for (size_t i = 0; i < 2; ++i)
             while (got[i].size() < 6 && sent[i]->next(t, Clock::now() + std::chrono::seconds(60)) == server::Request::Next::id) got[i].push_back(t);
-        for (size_t i = 2; i < asks.size(); ++i) same_ids(want[i], collect(*sched.submit(asks[i].prompt, plain_params_of(asks[i]))), what + ", prompt " + std::to_string(i - 2));
+        for (size_t i = 2; i < asks.size(); ++i) {
+            const auto prompt = sched.submit(asks[i].prompt, plain_params_of(asks[i]));
+            f.card->short_steps = SIZE_MAX;
+            same_ids(want[i], collect(*prompt), what + ", prompt " + std::to_string(i - 2));
+        }
         for (size_t i = 0; i < 2; ++i) {
             for (const auto& more : collect(*sent[i])) got[i].push_back(more);
             same_ids(want[i], got[i], what + ", reply " + std::to_string(i));
         }
     }
-    const auto& held = f.card->held;
-    // Each prompt is one held pass of as many held steps, one a layer, so a chain with part of a pass's before it ran between two of its layers.
-    const size_t steps = size_t(std::count(held.begin(), held.end(), char(1))), layers = steps / (asks.size() - 2);
-    const size_t between = size_t(std::count_if(proposer.at.begin(), proposer.at.end(), [&](const auto& c) { return layers && std::count(held.begin(), held.begin() + std::ptrdiff_t(c.first), char(1)) % std::ptrdiff_t(layers); }));
-    std::cout << "server-held: " << what << ": " << proposer.at.size() << " chains, " << between << " between the layers of held passes, " << steps << " held steps\n";
-    require(layers > 1 && steps % (asks.size() - 2) == 0 && between, what + ": no chain ran between two layers of a held pass");
-    require(std::all_of(proposer.at.begin(), proposer.at.end(), [&](const auto& c) { return c.second == f.card->by; }), what + ": a chain ran on another thread than the one that records on its card");
+    const HeldCard& card = *f.card;
+    std::cout << "server-held: " << what << ": " << proposer.at.size() << " chains, " << card.gap_chains << " gaps between two layers of held passes with a chain, " << card.held_steps << " held steps, " << card.stood << " until a chain waited\n" << std::flush;
+    require(card.held_steps == kLayers * (asks.size() - 2), what + ": a prompt was not one held step a layer");
+    require(card.gap_chains > 0, what + ": no chain ran between two layers of a held pass" + (card.missed ? "; a held step waited in vain for a chain" : ""));
+    require(std::all_of(proposer.at.begin(), proposer.at.end(), [&](std::thread::id by) { return by == card.by; }), what + ": a chain ran on another thread than the one that records on its card");
     ++checks;
 }
 
@@ -207,7 +253,7 @@ void chains_beside_held(Fixture& f) {
 // It works in the model's own context and the held pass in the scheduler's, so the paused step's rows keep their bytes, every prompt has the bits it has alone and every reply its ids.
 void chains_in_step(Fixture& f) {
     const uint32_t V = uint32_t(tiny35::VOCAB);
-    std::vector<Req> asks{{prompt_of(5, 6, V), 700}, {prompt_of(9, 5, V), 700}};
+    std::vector<Req> asks{{prompt_of(5, 6, V), 500}, {prompt_of(9, 5, V), 240}};
     for (uint32_t i = 0; i < 4; ++i) asks.push_back({prompt_of(3 + i, 7 * kUbatch, V), 6});
     std::vector<Reply> want;
     for (size_t i = 0; i < asks.size(); ++i) {
@@ -219,29 +265,34 @@ void chains_in_step(Fixture& f) {
     const std::string what = "chains beside held steps of 12 waves over two stages";
     infer::PlacedModel placed = f.placed(true, 2);
     f.card->waves = 12;
+    // Events order it here too: a held step's waves go on until a chain ran between two of them.
+    f.card->until_chain = true, f.card->short_steps = 0;
     Told proposer(*placed.model, *f.card, asks[0].prompt, ids_of(want[0]));
-    size_t prompts = 0;
+    const size_t block = placed.model->kv_block_tokens();
+    // The second reply never drafts, so its next pass comes to the paused step while the other's chain waits, and the chain runs before it.
+    proposer.least = backend::blocks_for(asks[1].prompt.size() + size_t(asks[1].cap), block) * block + 1;
     {
         server::Scheduler sched(*placed.model, f.tok, kSeqs, 64, 0, false, 0, &proposer, kDrafts, false);
         Runs runs{sched};
         std::vector<std::shared_ptr<server::Request>> sent;
         std::vector<Reply> got(2);
         for (size_t i = 0; i < 2; ++i) sent.push_back(sched.submit(asks[i].prompt, plain_params_of(asks[i])));
+        f.card->short_steps = 40;
         server::Request::Token t;
         for (size_t i = 0; i < 2; ++i)
             while (got[i].size() < 6 && sent[i]->next(t, Clock::now() + std::chrono::seconds(60)) == server::Request::Next::id) got[i].push_back(t);
-        // A prompt after another until a chain got in.
-        for (; prompts < 40 && !f.card->chains_in; ++prompts) {
-            const size_t i = 2 + prompts % 4;
-            same(want[i], collect(*sched.submit(asks[i].prompt, params_of(asks[i]))), what + ", prompt " + std::to_string(prompts));
+        for (size_t i = 2; i < asks.size(); ++i) {
+            const auto prompt = sched.submit(asks[i].prompt, params_of(asks[i]));
+            f.card->short_steps = SIZE_MAX;
+            same(want[i], collect(*prompt), what + ", prompt " + std::to_string(i - 2));
         }
         for (size_t i = 0; i < 2; ++i) {
             for (const auto& more : collect(*sent[i])) got[i].push_back(more);
             same_ids(want[i], got[i], what + ", reply " + std::to_string(i));
         }
     }
-    std::cout << "server-held: " << what << ": " << prompts << " prompts, " << f.card->let_in << " pauses let something in, " << f.card->chains_in << " steps of chains in them, " << f.card->changed << " changed the paused step's rows\n" << std::flush;
-    require(f.card->chains_in > 0, what + ": no chain ran between two waves");
+    std::cout << "server-held: " << what << ": " << f.card->let_in << " pauses let something in, " << f.card->chains_in << " steps of chains in them, " << f.card->changed << " changed the paused step's rows\n" << std::flush;
+    require(f.card->chains_in > 0, what + ": no chain ran between two waves" + (f.card->missed ? "; a held step waited in vain for a chain" : ""));
     require(!f.card->changed, what + ": a pause changed the rows of the step it stands in");
     ++checks;
 }

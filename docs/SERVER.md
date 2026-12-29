@@ -887,9 +887,14 @@ Once its passes retire, the scheduler thread forgets what they counted (`Schedul
 A device's expert cache takes back what the load gave it (`Model::restore_homes`): a slot the warm-up gave another expert takes its home's bytes again, and the slots' state the load's, so the first request finds the slots a fresh load gives.
 The `serving` line, or `Ready for requests` on a terminal, follows the forget, so a client that waits for that line is served at once.
 A warm-up that fails ends the start with its error.
-One in which a tensor group's sum gave up, as beside another program on the same devices, runs once more, said on stderr, with the group joined anew (`Model::settle_rows`), so its sums stay fast; where one gives up again, the group keeps the slow path.
+One in which a tensor group's sum gave up, as beside another program on the same devices, runs once more, said on stderr, with the group joined anew (`Model::settle_rows`), so its sums stay fast; where one gives up again in that second run, the group takes the slow path.
 A sum that gives up while requests are served ends no request: each goes back to its rows known to be whole and reads the rest again, so its reply is the one it gives alone, only later, and no kept history holds rows behind the sum.
-The tokens a client already has came from whole rows, so none is taken back; the group's later sums go the slow path.
+The tokens a client already has came from whole rows, so none is taken back.
+The group then joins anew, said on stderr, so its later sums are fast; a second loss within an hour of the last leaves it on the slow path, where a sum waits and does not give up, until an hour has passed (`Scheduler::joins_anew`).
+The hour is 120 times the 30 seconds a sum waits before it gives up (`kSumTimeoutMs`), so losses hold a group under 1% of the time, and a change of that timeout is to change the hour with it.
+No idle moment is needed for that join: no new pass forms until those in flight have retired, the group joins, and the requests go on with every row they have (`Scheduler::rejoins`).
+A running reply waits for those passes and the join: no pass is held for a tensor group (`Model::held_rows`), so each of them reads a ubatch at most and never a whole long prompt.
+A group that cannot join, as where a device has no memory for it, keeps the slow path, said on stderr, and is tried again an hour later; it ends neither the start nor a request.
 An expert that could not be read, or came too late, ends with an error only the requests with rows not yet known to be whole; the others go on, and no kept history holds such rows.
 A request cancelled or paused inside its prompt has had no row read, and its last slice may still be queued: its history is kept at once but stays unchecked until that slice is done, and no pass waits for it.
 A request may continue an unchecked history, since a sum lost in it sends that request back to its whole rows too; none of it goes to disk, and a lost sum drops it from the devices and from host memory.

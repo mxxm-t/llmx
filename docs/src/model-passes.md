@@ -141,7 +141,7 @@ reads saved inputs and performs no table lookup.
   The devices still hold a pass as it ends, so its own proof comes one or two passes later, and the rows a fault costs are those since.
   A history that stops there keeps its last chunks unproved until a row of a later pass is read.
   A pass found whole proves its sequences' rows up to its end, which `whole` tells and a pass over earlier rows takes back; `written` gives a history's last ticket on every device, behind which the server's cache asks the same of a history it keeps.
-  `settle_rows`, called with nothing in flight and every unproved row given up, empties each faulted ring, names each one's cause on stderr, counts from there and, with `anew`, joins a group whose sum gave up again; a ring that could not be emptied leaves the rows lost.
+  `settle_rows`, called with nothing in flight and every unproved row given up, empties each faulted ring, names each one's cause on stderr, counts from there and, with `anew`, joins a group whose sum gave up again, which keeps its slow path where that fails (`sums_slow`); a ring that could not be emptied leaves the rows lost.
   A pass keeps each device's submission of its stage (`Pass::tickets`), which its histories take as their last, since the context's last submission may be another pass's.
   `pass_logits(ctx, slot, i)` waits on the pass's own head
   and returns its wanting row `i`, written from row `logits_base` on; after an argmax pass, whose rows stay on the device, the output device first copies the row into its place in the host-visible rows (`logits_buf`), which the pass does not write.

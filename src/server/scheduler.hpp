@@ -421,6 +421,7 @@ private:
         };
         // One round; false once the server stops.
         const auto round = [&] {
+            bool joining = false;    // no pass forms until a group on the slow path joins anew (rejoins)
             bool gathered = false;   // the round began idle with a prompt waiting, so gather has held it for those on their way
             {
                 const Growth growth{cache_};
@@ -554,7 +555,8 @@ private:
                     // Before a pass is formed, so a short prompt does not join a job's.
                     stop_passes(active, false);
                     if (const auto [pass, ask, choice] = std::exchange(chosen_, {}); !ask.behind.empty()) on_enter(pass, ask, choice);
-                    if (!stopping()) {
+                    joining = !stopping() && rejoins(active);
+                    if (!stopping() && !joining) {
                         form_round(active, host);
                         form_fed(active);
                         cache_.keep_landed();
@@ -575,9 +577,9 @@ private:
             in_flight_.store(flights_live());
             apart_to_come_.store(apart_to_come(active));
             if (timed_) end_round(round_start);
-            // A round that could do nothing while a stage records waits for what could give it something: a recorder done, a request or a reply to follow arriving, the disk tier, or the disk tier's next bound.
+            // A round that could do nothing while a stage records, or a drafter's chain holds up a join, waits for what could give it something: a recorder done, a request or a reply to follow arriving, the disk tier, or the disk tier's next bound.
             // A cancellation does not wake it: a request whose client left ends at the next round, within a stage's time, as when a stage held this thread.
-            if (!acted_ && recording()) {
+            if (!acted_ && (recording() || (joining && !chains_.empty()))) {
                 std::unique_lock<std::mutex> lk(m_);
                 const auto woken = [&] { return ended() || freed_ || stopping_ || cache_.woken() || arrivals_ != seen_; };
                 const auto bound = soonest(cache_.next_disk_bound(lines()), cache_.encoder().bound());
@@ -737,6 +739,8 @@ public:
     std::function<void(const std::vector<Flight>&)> on_flights;
     // Called on the scheduler thread each round that chose for prompts behind a held pass (enters), once that pass has been asked to end if it is to; set before run.
     std::function<void(uint64_t pass, const EnterAsk&, const Enter&)> on_enter;
+    // How long after a lost sum the next one leaves its group on the slow path: a loss holds the group up to 30 s, under 1% of it; tests set it.
+    std::atomic<int64_t> rejoin_after_ms{3600 * 1000};
     size_t turn_steps = 0;   // for tests: the growth steps of a turn at the pool's edge, in place of the measured ones; set before run
     std::function<double(size_t stage, const PassWork& work)> stage_ms;   // for tests: ServiceRecord::priced; set before run
 
@@ -825,8 +829,8 @@ private:
     // Under the lock, with nothing active or in flight once the warm-up ended: the expert caches take back the load's slots, and the record, the model and the scheduler forget what they counted (docs/SERVER.md, Warm-up).
     void forget_warm_up() {
         try {
-            const bool failed = std::exchange(sums_failed_, false);
-            warm_gave_up_ = model_.settle_rows(ctx_, !warm_gave_up_) == infer::Lost::sum || failed;
+            settle_sums(!warm_gave_up_ || joins_anew());
+            warm_gave_up_ = std::exchange(sums_failed_, false);
             model_.restore_homes([this](infer::Model::StageItem it) { run_on(it.stage, it.run); });
         } catch (const std::exception& e) {
             warm_error_ = e.what();
@@ -1571,6 +1575,11 @@ private:
     // Rows in flight or not yet proved whole are lost (Model::rows_lost): the one place that decides what becomes of their requests (docs/src/server.md).
     // `gone` are the slots whose passes the model has abandoned already.
     void recover(std::vector<std::shared_ptr<Request>>& active, infer::Lost why, const std::vector<size_t>& gone = {});
+    // Model::settle_rows, with the time kept of a lost sum or of a join that failed; whether a group on the slow path may join anew, as neither was within rejoin_after_ms.
+    void settle_sums(bool anew);
+    bool joins_anew() const;
+    // Joins a group left on the slow path anew once it may, which needs nothing in flight; true while no pass forms, so that those in flight retire and no row is lost for it.
+    bool rejoins(std::vector<std::shared_ptr<Request>>& active);
 
     // The passes `held` abandoned in the model with those after each, the oldest first, so each goes with those the model still has in flight behind it; the slots of all of them, for the caller to vacate.
     // Every recorder is idle first: abandoning a pass drains every device, and a device being recorded on takes no call from this thread but a wait on a returned ticket.
@@ -1981,9 +1990,10 @@ private:
     std::atomic<uint64_t> continued_{0};                                         // Stats::continued
     uint64_t lines_ = 0;        // the numbers of Request::line_, under the lock
     bool warm_ended_ = false;   // under the lock, the warm-up's requests ended and what they counted not yet forgotten (forget_warm_up)
-    bool sums_failed_ = false;   // a tensor group's sum gave up since the last warm-up ended (recover)
+    bool sums_failed_ = false;   // a tensor group's sum gave up since the last warm-up ended (settle_sums)
+    std::optional<Clock::time_point> sums_lost_at_;   // when a sum last gave up or a join anew last failed, until every group's sums are fast again
     bool warm_gave_up_ = false;   // under the lock, a tensor group's sum gave up in the last warm-up (forget_warm_up)
-    std::string warm_error_;    // under the lock, why forget_warm_up could not restore the expert slots or join a group anew, which ends the start
+    std::string warm_error_;    // under the lock, why forget_warm_up could not restore the expert slots, which ends the start
     // What a change of turn at the pool's edge takes (Growth::change over the last two timed, changed_ms_ the last), each from the yield (turned_) to the first pass retired that carries the request the turn went to.
     // That request is held by its first admission's number (turn_to_), given once and to no later request: met, it is set to 0; never met, its client gone before its pass, it is left and overwritten by the next yield.
     double swap_ms_ = 0, changed_ms_ = 0;

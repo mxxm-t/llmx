@@ -2452,14 +2452,14 @@ inline void Model::ensure(ExecContext& ctx, size_t rows, size_t want, size_t buf
     }
 }
 
-// The collective of each tensor group that has none for `rows` rows, its members drained of the context's work first.
-inline void Model::join_groups(ExecContext& ctx, size_t rows) {
+// The collective of each tensor group that has none for `rows` rows, or with `anew` whose sum gave up, its members drained of the context's work first.
+inline void Model::join_groups(ExecContext& ctx, size_t rows, bool anew) {
     ctx.collectives.resize(devices_.size());
     ctx.zeros.resize(devices_.size());
     const bool clears = std::any_of(plan_.layers.begin(), plan_.layers.end(), has_experts) || (plan_.drafter && has_experts(*plan_.drafter));
     const bool rings = std::any_of(plan_.layers.begin(), plan_.layers.end(), has_ring_convs) || (plan_.drafter && has_ring_convs(*plan_.drafter));
     for (size_t g = 0; g < devices_.size(); g += width_) {
-        if (!devices_[g]->used || (ctx.collectives[g] && ctx.collective_rows >= rows)) continue;
+        if (!devices_[g]->used || (ctx.collectives[g] && ctx.collective_rows >= rows && !(anew && ctx.collectives[g]->gave_up()))) continue;
         std::vector<backend::Backend*> members;
         for (size_t m = g; m < g + width_; ++m) {
             members.push_back(devices_[m]->b.get());
@@ -2467,9 +2467,10 @@ inline void Model::join_groups(ExecContext& ctx, size_t rows) {
         }
         // An argmax pass and a drafter's chain sum 3 floats a member a row in the same partials (Model::draft_record), more than a tiny model's row holds.
         const size_t sw = sum_width(plan_), cands = 3 * width_;
+        std::unique_ptr<backend::Collective> sum = devices_[g]->b->join(members, cands > sw ? (rows * cands + sw - 1) / sw : rows, sw, rings);
+        if (!sum) throw std::runtime_error("inference: the backends of a tensor group have no cross-device sum");
         if (ctx.collectives[g]) ctx.gave_up_before += ctx.collectives[g]->gave_up();
-        ctx.collectives[g] = devices_[g]->b->join(members, cands > sw ? (rows * cands + sw - 1) / sw : rows, sw, rings);
-        if (!ctx.collectives[g]) throw std::runtime_error("inference: the backends of a tensor group have no cross-device sum");
+        ctx.collectives[g] = std::move(sum);
         // An allocation is zero-filled, and nothing writes this row.
         for (size_t m = g; clears && m < g + width_; ++m)
             if (!ctx.zeros[m]) ctx.zeros[m] = devices_[m]->b->alloc(backend::size_mul(sum_width(plan_), sizeof(float)));
@@ -2491,14 +2492,13 @@ inline Lost Model::settle_rows(ExecContext& ctx, bool anew) {
         }
     }
     for (ExecContext* c : {&ctx, &ctx_, &ahead_ctx_, &again_ctx_}) {
-        bool gave = false;
-        for (auto& sum : c->collectives) {
-            if (!anew || !sum || !sum->gave_up()) continue;
-            ++c->gave_up_before;
-            sum.reset();
-            gave = true;
+        // A group that cannot be joined anew keeps its collective, whose sums take the slow path.
+        if (anew && std::any_of(c->collectives.begin(), c->collectives.end(), [](const auto& sum) { return sum && sum->gave_up(); })) try {
+            join_groups(*c, c->collective_rows, true);
+            core::note("inference: a tensor group whose sum gave up is joined anew");
+        } catch (const std::exception& e) {
+            core::note("inference: a tensor group whose sum gave up keeps the slow path: %s", e.what());
         }
-        if (gave) join_groups(*c, c->collective_rows);
         // Each count is read once, so a sum that gives up as the caches are emptied is in the answer or left for the next.
         uint64_t given = c->gave_up_before;
         for (const auto& sum : c->collectives) given += sum && sum->gave_up();
@@ -2506,6 +2506,18 @@ inline Lost Model::settle_rows(ExecContext& ctx, bool anew) {
         c->gave_up_settled = given;
     }
     return summed ? Lost::sum : faulted ? Lost::expert : Lost::none;
+}
+
+inline bool Model::sums_slow(const ExecContext& ctx) const noexcept {
+    for (const ExecContext* c : {&ctx, &ctx_, &ahead_ctx_, &again_ctx_})
+        if (std::any_of(c->collectives.begin(), c->collectives.end(), [](const auto& sum) { return sum && sum->gave_up(); })) return true;
+    return false;
+}
+
+inline Lost Model::drained_lost(const ExecContext& ctx) const {
+    for (const ExecContext* c : {&ctx, &ctx_, &ahead_ctx_, &again_ctx_})
+        for (size_t d = 0; d < c->tickets.size(); ++d) devices_[d]->b->wait(c->tickets[d]);
+    return rows_lost(ctx);
 }
 
 // The residual and each carried slot move between devices through host memory, `rows` rows from `base`, a region of handoff_rows rows a slot, a slot written only past layer `before` staying (docs/src/model-passes.md).

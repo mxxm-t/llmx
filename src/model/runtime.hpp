@@ -1513,7 +1513,11 @@ public:
     // With nothing in flight and every row not yet proved whole given up, each faulted expert cache is emptied and later reads count from here.
     // It returns what was lost, and rows_lost stays set where a cache could not be emptied; with `anew` a group whose sum gave up joins its members again, so its sums are fast once more.
     Lost settle_rows(ExecContext& ctx, bool anew);
-    void join_groups(ExecContext& ctx, size_t rows);
+    void join_groups(ExecContext& ctx, size_t rows, bool anew = false);
+    // Whether a group's sum gave up and the group was not joined anew since, so its sums take the slow path.
+    bool sums_slow(const ExecContext& ctx) const noexcept;
+    // rows_lost once every device has run what the context and the model's own ones submitted: with nothing in flight, no row is lost after it.
+    Lost drained_lost(const ExecContext& ctx) const;
     // Each tensor group's count of sums by route (Collective::report), for --verbose.
     std::vector<std::string> sum_reports() const;
 

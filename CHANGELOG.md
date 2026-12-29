@@ -285,6 +285,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - ROCm: a start no longer fails when the driver stops the card's work for 10 s; it waits up to 120 s and says so ([backend](docs/src/backends-gpu.md)).
 - `serve`: a tensor group's sum that gives up waiting for a card no longer ends requests with an error; they go on, a little later ([serving](docs/SERVER.md)).
 - With `--expert-cache`, replies beside a long prompt mostly share the GPUs in one way across questions ([server](docs/SERVER.md#the-service-rule)).
+- `serve`: a tensor group whose sum gave up gets its fast sums back while it serves, not only at the next start ([serving](docs/SERVER.md)).
 - `serve`: on hybrid models, editing a message after an expert read had failed under it could give a wrong reply; the state behind it is now dropped.
 - A GGUF that writes all four axes of every tensor loads, as the current Q8_0 file of Mistral 5 Nano on the Hub does ([GGUF](docs/src/format-gguf.md)).
 - Qwen 3.5 and 3.6 GGUF files from newer converters, which merge two pairs of tensors, load ([Qwen 3.5](docs/QWEN35.md#tensors)).

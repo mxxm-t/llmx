@@ -170,7 +170,33 @@ inline void Scheduler::fail_all(std::vector<std::shared_ptr<Request>>& active, c
     for (size_t i = 0; i < active.size();) finish(active, i, "error", what);
     // A kept history whose rows are not known to be whole goes too, so nothing holds a lost row and later reads count from here.
     cache_.drop_unchecked(active, all);
-    sums_failed_ = model_.settle_rows(ctx_, false) == infer::Lost::sum || sums_failed_;
+    settle_sums(false);
+}
+
+inline bool Scheduler::joins_anew() const { return !sums_lost_at_ || Clock::now() - *sums_lost_at_ >= std::chrono::milliseconds(rejoin_after_ms.load()); }
+
+inline void Scheduler::settle_sums(bool anew) {
+    // A join allocates and frees on the group's devices.
+    std::optional<Held> still;
+    if (anew) still.emplace(*this);
+    const bool lost = model_.settle_rows(ctx_, anew) == infer::Lost::sum;
+    sums_failed_ = sums_failed_ || lost;
+    if (lost || (anew && model_.sums_slow(ctx_))) sums_lost_at_ = Clock::now();
+}
+
+inline bool Scheduler::rejoins(std::vector<std::shared_ptr<Request>>& active) {
+    if (!sums_lost_at_ || !joins_anew()) return false;
+    if (!model_.sums_slow(ctx_)) {
+        sums_lost_at_.reset();
+        return false;
+    }
+    if (flying() || !chains_.empty()) return true;
+    // A copy to or from host memory is no pass in flight, so the recorders may still work on the group's devices.
+    const Held still(*this);
+    // A prompt's pass that retired unread may still run, and another group's sum give up in it.
+    if (const infer::Lost why = model_.drained_lost(ctx_); why != infer::Lost::none) recover(active, why);
+    else settle_sums(true);
+    return false;
 }
 
 inline void Scheduler::recover(std::vector<std::shared_ptr<Request>>& active, infer::Lost why, const std::vector<size_t>& gone) {
@@ -199,8 +225,8 @@ inline void Scheduler::recover(std::vector<std::shared_ptr<Request>>& active, in
         ++i;
     }
     cache_.drop_unchecked(active);
-    // A sum that gave up as the passes were drained is settled with them, since only rows proved whole before stay; the group's later sums go the slow path, so it gives up once at most.
-    sums_failed_ = model_.settle_rows(ctx_, false) == infer::Lost::sum || sums_failed_;
+    // A sum that gave up as the passes were drained is settled with them, since only rows proved whole before stay.
+    settle_sums(joins_anew());
     // A cache that could not be emptied serves no step, which ends every request.
     if (model_.rows_lost(ctx_) != infer::Lost::none) return fail_all(active, what);
     for (size_t i = 0; i < active.size();) {

@@ -1336,9 +1336,21 @@ void timed_groups(const gguf::GGUFModel& weights, uint32_t vocab) {
 // What the sums of a group of GivingUp backends still meet: how many give up waiting for a member, each counted once its collective was made anew, and whether a sum fails for another reason.
 struct SumFaults {
     std::atomic<int> gives{0};
-    int joined = 0;
+    std::atomic<int> joined{0}, refuses{0};   // refuses: how many joins find no memory
     bool fails = false;
     std::atomic<int> asked{0};   // how often a collective was asked for a sum that gave up
+    // With `slow`, a copy to host memory and a join take 100 ms each, and beside counts those that met one another.
+    std::atomic<bool> slow{false}, copying{false}, joining{false};
+    std::atomic<int> copies{0}, beside{0};
+    std::atomic<std::thread::id> joiner{};   // the last join's thread
+    std::atomic<int> apart{0};               // the copies made on another thread than that
+    void last(std::atomic<bool>& own, const std::atomic<bool>& other) {
+        own = true;
+        beside += other;
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        beside += other;
+        own = false;
+    }
 };
 
 // The CPU's collective whose sums give up as a device's do: the call returns with rows that end in NaN, and only gave_up tells.
@@ -1370,8 +1382,24 @@ struct GivingUpSums final : backend::Collective {
 struct GivingUp : backend::CpuBackend {
     SumFaults* plan = nullptr;
     std::unique_ptr<backend::Collective> join(const std::vector<backend::Backend*>& members, size_t rows, size_t width, bool conv_reads = false) override {
+        if (plan->refuses) {
+            --plan->refuses;
+            throw std::runtime_error("a planted join without memory");
+        }
         ++plan->joined;
+        plan->joiner = std::this_thread::get_id();
+        if (plan->slow) plan->last(plan->joining, plan->copying);
         return std::make_unique<GivingUpSums>(CpuBackend::join(members, rows, width, conv_reads), *plan);
+    }
+    // The copy itself is watched, not the slab's allocation, which an idle server has already made (Cache::grow_host).
+    // A slab is told by its size, which no other buffer of these small models has.
+    void copy(backend::Buffer& dst, size_t dst_off, const backend::Buffer& src, size_t src_off, size_t bytes) override {
+        if (plan->slow && dst.size() == infer::Model::host_slab_bytes()) {
+            ++plan->copies;
+            plan->apart += std::this_thread::get_id() != plan->joiner.load();
+            plan->last(plan->copying, plan->joining);
+        }
+        CpuBackend::copy(dst, dst_off, src, src_off, bytes);
     }
 };
 
@@ -2211,9 +2239,12 @@ void joined_anew_in_serving(const gguf::GGUFModel& weights, uint32_t vocab) {
     auto model = make(pool, kUbatch);
     server::Scheduler sched(*model, tok, kSeqs, 64, 1);
     Running runner(sched);
-    // One request behind `gives` planted losses: how many of them no sum met, and how often a group was joined for it.
-    const auto ask = [&](int gives, const std::string& what) {
+    // One request behind `gives` planted losses, the next `refuses` joins failing: how many losses no sum met, and how often a group was joined for it.
+    // The joins are counted from before the wait changes, since the round that ended the last request may join as well.
+    const auto ask = [&](int gives, const std::string& what, int refuses = 0, bool waited = false) {
         const int joined = plan.joined;
+        plan.refuses = refuses;
+        if (waited) sched.rejoin_after_ms = 0;
         plan.gives = gives;
         same(ref[0], drain(*sched.submit(reqs[0].prompt, params_of(reqs[0]))), what);
         return std::pair<int, int>(plan.gives.exchange(0), plan.joined - joined);
@@ -2228,6 +2259,13 @@ void joined_anew_in_serving(const gguf::GGUFModel& weights, uint32_t vocab) {
         is(ask(1, "the first loss"), {0, 1}, "a request that met the first loss");
         is(ask(1, "the second loss"), {0, 0}, "a request that met a second loss soon after");
         is(ask(1, "the slow path"), {1, 0}, "a request on the slow path");
+        // Once the loss is long enough ago the group joins anew before the next request's pass, and that request's own loss joins it again.
+        is(ask(0, "after the wait", 0, true), {0, 1}, "a request long after the losses");
+        is(ask(1, "a later loss"), {0, 1}, "a request that met a loss after that");
+        // A join that fails keeps the group on the slow path, whose sums hold, and is tried again.
+        is(ask(1, "a loss whose joins fail", std::numeric_limits<int>::max()), {0, 0}, "a request that met a loss while every join failed");
+        is(ask(0, "a join that fails once", 1), {0, 1}, "a request whose first join failed");
+        require(!plan.refuses, "no join was tried after the wait");
     } catch (...) {
         sched.stop();
         runner.join();
@@ -2235,6 +2273,127 @@ void joined_anew_in_serving(const gguf::GGUFModel& weights, uint32_t vocab) {
     }
     sched.stop();
     runner.join();
+}
+
+// A group left on the slow path joins anew under a server that is never idle: the passes in flight retire, the group joins and the requests go on, each with its reply alone.
+void joined_anew_under_load(const gguf::GGUFModel& weights, uint32_t vocab) {
+    const bpe::Tokenizer tok(weights);
+    const size_t pool = 32 * kBlock;
+    const std::vector<Req> reqs{{prompt_of(3, 40, vocab), 60}, {prompt_of(5, 25, vocab), 60}};
+    const std::vector<Reply> ref = alone(on(weights, [] { return cpus(2); }, 8, 0, 0, 0, false, 2), tok, pool, reqs);
+    SumFaults plan;
+    const Make make = on(weights, [&plan] {
+        std::vector<backend::BackendPtr> v;
+        for (size_t i = 0; i < 2; ++i) {
+            auto c = std::make_shared<GivingUp>();
+            c->set_threads(1);
+            c->plan = &plan;
+            v.push_back(c);
+        }
+        return v;
+    }, 8, 0, 0, 0, false, 2);
+    auto model = make(pool, kUbatch);
+    server::Scheduler sched(*model, tok, kSeqs, 64, 1);
+    const int made = plan.joined;
+    int rounds = 0, slow = -1, flown = 0;   // the scheduler's thread's: rounds since both losses were met, the joins by then, and those behind the last pass in flight
+    sched.on_flights = [&](const std::vector<server::Flight>& in_flight) {
+        if (std::none_of(in_flight.begin(), in_flight.end(), [](const server::Flight& f) { return f.live; })) return;
+        flown = plan.joined - made;
+        // The second loss is settled in the round that sees it, so the join after these rounds has no loss behind it.
+        if (flown && !plan.gives && ++rounds == 8) {
+            slow = flown;
+            sched.rejoin_after_ms = 0;
+        }
+    };
+    plan.gives = 2;
+    Running runner(sched);
+    std::vector<Reply> got;
+    try {
+        std::vector<std::shared_ptr<server::Request>> sent;
+        for (const Req& r : reqs) sent.push_back(sched.submit(r.prompt, params_of(r)));
+        for (const auto& r : sent) got.push_back(drain(*r));
+    } catch (...) {
+        sched.stop();
+        runner.join();
+        throw;
+    }
+    sched.stop();
+    runner.join();
+    for (size_t i = 0; i < reqs.size(); ++i) same(ref[i], got[i], "a group joined anew under load, request " + std::to_string(i));
+    require(slow == 1 && flown == 2, "a server that is never idle had joined its group " + std::to_string(slow) + " times after two losses and " + std::to_string(flown) + " times behind its last pass, not 1 and 2");
+    ++checks;
+}
+
+// A group on the slow path joins anew only once the recorders are idle, though no pass is in flight: a kept history that leaves for host memory in the same round is copied first.
+// Two groups run two passes in flight and the first is watched, since with one pass the scheduler's own thread makes the copy (stage_threaded).
+void joined_anew_behind_copy(const gguf::GGUFModel& weights, uint32_t vocab) {
+    const bpe::Tokenizer tok(weights);
+    const size_t pool = 8 * kBlock;
+    // The second prompt has no room beside the first one's history.
+    const std::vector<Req> reqs{{prompt_of(3, 2 * kBlock + 10, vocab), 3}, {prompt_of(5, 7 * kBlock - 16, vocab), 3}};
+    const std::vector<Reply> ref = alone(on(weights, [] { return cpus(4); }, 8, 0, 0, 0, false, 2), tok, pool, reqs);
+    SumFaults plan, other;
+    const Make make = on(weights, [&plan, &other] {
+        std::vector<backend::BackendPtr> v;
+        for (size_t i = 0; i < 4; ++i) {
+            auto c = std::make_shared<GivingUp>();
+            c->set_threads(1);
+            c->plan = i < 2 ? &plan : &other;
+            v.push_back(c);
+        }
+        return v;
+    }, 8, 0, 0, 0, false, 2);
+    auto model = make(pool, kUbatch);
+    server::Scheduler sched(*model, tok, kSeqs, 64, 2, false, (size_t)1 << 30);
+    const int made = plan.joined;
+    plan.gives = 2;
+    Running runner(sched);
+    std::vector<Reply> got;
+    int before = 0;
+    try {
+        got.push_back(drain(*sched.submit(reqs[0].prompt, params_of(reqs[0]))));
+        // The round that ended the request is over by then, so the join is left to the next request's.
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        before = plan.joined - made;
+        plan.slow = true;
+        sched.rejoin_after_ms = 0;
+        got.push_back(drain(*sched.submit(reqs[1].prompt, params_of(reqs[1]))));
+    } catch (...) {
+        sched.stop();
+        runner.join();
+        throw;
+    }
+    sched.stop();
+    runner.join();
+    for (size_t i = 0; i < reqs.size(); ++i) same(ref[i], got[i], "a group joined anew behind a copy, request " + std::to_string(i));
+    const int after = plan.joined - made;
+    require(before == 1 && after == 2 && plan.copies, "a group behind a copy to host memory had joined " + std::to_string(before) + " times before it and " + std::to_string(after) + " after, not 1 and 2, with " + std::to_string(plan.copies) + " copies to it");
+    require(plan.apart > 0, "no recorder made a copy to host memory, so none could meet the join: all " + std::to_string(plan.copies) + " ran on the join's own thread");
+    require(!plan.beside, "a group joined anew while a recorder copied to host memory");
+    ++checks;
+}
+
+// A sum lost in the model's own context, which the host learns of only by waiting for that context's work, is found through another context before a join, so none is left to the join's own wait.
+void drained_in_every_context(const gguf::GGUFModel& weights, uint32_t vocab) {
+    const std::vector<uint32_t> ids = prompt_of(3, 5, vocab);
+    for (const bool lost : {true, false}) {
+        LateSum plan;
+        plan.behind = 1 << 20;
+        plan.member = 1;
+        plan.lost = lost;
+        auto model = late_groups(weights, plan, 1)(32 * kBlock, kUbatch);
+        plan.met = 0;
+        plan.at = 0;
+        infer::ExecContext other;
+        infer::Sequence s = model->make_sequence();
+        // A pass that wants no logits is read by nobody, so nothing waited for it.
+        const infer::BatchEntry entry{&s, ids.data(), ids.size(), false};
+        try { model->step(&entry, 1); } catch (const std::out_of_range&) {}
+        require(plan.met > 0 && plan.gave == lost, "the pass without logits met " + std::to_string(plan.met) + " sums");
+        require(model->rows_lost(other) == infer::Lost::none, "the host knew of the lost sum before any wait");
+        require((model->drained_lost(other) == infer::Lost::sum) == lost, lost ? "a sum lost in the model's own context is not found before a join" : "a whole pass counts as lost");
+        ++checks;
+    }
 }
 
 // A request cancelled in its prompt behind a sum that gave up leaves no history, since no row of it was read.
@@ -4747,6 +4906,9 @@ int main() {
         given_up_in_serving(served_hybrid(kHybridEven), (uint32_t)kHybridEven.vocab, kSeqs + 2);
         begins("joined_anew_in_serving");
         joined_anew_in_serving(served(kSplit), (uint32_t)kSplit.vocab);
+        joined_anew_under_load(served(kSplit), (uint32_t)kSplit.vocab);
+        joined_anew_behind_copy(served(kSplit), (uint32_t)kSplit.vocab);
+        drained_in_every_context(served(kSplit), (uint32_t)kSplit.vocab);
         begins("given_up_then_cancelled");
         given_up_then_cancelled(served(kSplit), (uint32_t)kSplit.vocab);
         begins("cancelled_while_queued");

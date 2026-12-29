@@ -828,6 +828,9 @@ A call inside a row's box that an earlier row needing a module or a wave width t
 On Linux backend-rocm's `graph_waits`, alone under that name and in the full run, launches 300 steps of 16 products as graphs, naps until each ends, and fails where the process keeps half a processor or more busy meanwhile, as a runtime thread that polls does (docs/ROCM.md, Queue watches).
 It does so with one step and with 16 in flight, and both again after three streams and a copy on HIP's null stream that begin while launches are in flight.
 backend-rocm's `plan_twin_rows`, alone as `plan` and in the full run, drives the bit twin from the same list (`tests/plan_twins.hpp`): every row the plan gives the family's bits (`Tier::bits`) runs its inside calls through the backend's own op, by default and under the generic switch, and the two outputs are equal bit for bit.
+For packed Q4_K gate and up weights at INT8 (`moe_up:3`), the step also compares the shared Q8_0 expert's activation bit for bit before the down projection rounds it to INT8.
+The activation starts after the routed entries. The plan checks all 640 values per row at 1 and 63 rows.
+The mixed expert layouts test (`backend-rocm set`) checks the same values with a packed Q8_0 down projection at 52 and 63 rows and on the fallback at 64.
 The Q4_K INT8 gate and up prompt (`routed_tile:3`) covers both ends of each Q4Pair reader's range.
 It gives the stream reader groups of 1 and 16 entries, the mid reader 17 and 32, and the tile reader 33 and 64.
 The 128 prompt rows each pick ten experts with distinct weights. The test compares both projections with the generic result.

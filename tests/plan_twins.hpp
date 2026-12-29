@@ -155,6 +155,8 @@ inline Floats step(Backend& g, uint32_t up, uint32_t down, uint32_t shared, size
     Floats all = read(g, *y, rows * nin);
     append(all, read(g, *scores, rows * ne)), append(all, read(g, *ids, entries)), append(all, read(g, *weights, entries));
     if (gated) append(all, read(g, *rg, rows));
+    // The Q4_K pair also computes the shared Q8_0 expert. Compare its act before the down product rounds it to INT8.
+    if (pair && up == quant::GGML_TYPE_Q4_K) append(all, read(g, *act, rows * ff, routed));
     return all;
 }
 // A hyper-connection mix of `cols` generated rows of down and up matrices of `type`, with inject gates where `gated`, after an inject the backend may still hold where `inject`: the streams and every output but the gates.

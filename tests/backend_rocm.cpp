@@ -2545,7 +2545,7 @@ void skew_q8_down(Backend& g) {
     }
 }
 
-// At 52 rows the base operations take over. Each must still read its own packed weights.
+// The fused step still runs at 52 and 63 rows. At 64 the base operations read the same packed weights.
 void mixed_expert_layouts(Backend& g) {
     if (rocm_device(used[0]).arch.rfind("gfx906", 0) != 0) return;
     constexpr uint32_t q4 = quant::GGML_TYPE_Q4_K, q8 = quant::GGML_TYPE_Q8_0;

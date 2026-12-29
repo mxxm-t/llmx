@@ -307,6 +307,13 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Tests:** `tests/test_rocm_module_layout.py`, in the hosted static job: a module more in front and behind, one fewer, another order, and a named kernel of the added module.
 - **Left:** nothing.
 
+### Check the packed Q4_K step's shared activation (2026-12-29, branch test/q4act17578, issue 1532)
+
+- **Goal:** check the shared activation against the generic step on unchanged gfx906 kernels before the down projection rounds the values to INT8.
+- **Done:** the existing comparison now includes all 640 shared values per row. The plan and mixed layout tests use the same check. A diagnostic build on 7aa90dbbd5 matched the generic step and detected one bit flipped after the final output was captured (issue 1532, comment 32978).
+- **Left:** run the ROCm test modes `plan` and `set` on an MI50 at the landing revision. The earlier diagnostic used a different executable.
+- **Gotchas:** the fallback starts at 64 rows. A fused product may omit the separate gate and up outputs. This test reads the activation both paths write.
+
 ### What a kernel's place costs, and the synthetic model's wide heads (2026-12-28, branch pageshift11/keepers, issue 2439)
 
 - **Goal:** keep what the block of a reply step's kernels (PR 3172, not landed) found: the kernel its lists missed, the figures, and the tests that do not need the block.

@@ -296,7 +296,8 @@ The records, each change's block as it landed or was measured and each landing s
 | Mistral 5 converter: hosted check, shards, licence keys | Done: component `nemochonk-convert` (record in [STATUS-2026-12](STATUS-2026-12.md)); the 16k rows are open (issue 2041) |
 | `flags` reads a server's log once it holds a line for every reply (issue 3310) | Done, test only: the log is written by a thread of its own since issue 3064, so a comparison could miss the last request's line |
 | The experts in device slots against the model's file (issue 2286) | Done: `llmx-model-logits` with a SLOTS table; `load-progress` plants a changed byte (record in [STATUS-2026-12](STATUS-2026-12.md)) |
-| `--cpu-moe` slots in free card memory (issues 2071, 2072) | Ready to stack on fix/cpu-moe-auto-slots, PR 2078 (block below) |
+| `--cpu-moe` slots in free card memory (PR 2078, issue 2071) | Done, landed with land-20261222n (record in [STATUS-2026-12](STATUS-2026-12.md)) |
+| Even layer split with all experts on the CPU (PR 2219, issue 2072) | Done: 10/10/10/10 layers on four MI50s in place of 13/26/1/0, the same texts; its speed is not measured (record in [STATUS-2026-12](STATUS-2026-12.md)) |
 
 `Done` denotes implemented and validated functionality in this release tree.
 The earlier runtime base `08351b0` was published on both main remotes. Its initial five-check
@@ -747,15 +748,6 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** a bound for `int8` on this file, and whether `int8` errs more on a prompt with a picture than on one without; the drafter's acceptance after an image.
 - **Gotchas:** the MTP block reads `[IMG]`'s embedding at every image row, and the file's template keeps a text before its image where mistral_common puts the image first ([NEMOCHONK](NEMOCHONK.md), The vision tower).
   A plan with `text_position_images` never feeds picked ids on the device (`passes.hpp`, `history.hpp`), so a later `embeds_fed` for Nano would be off for every file; the condition should then ask whether the sequence holds images.
-
-### Even layer split with all experts on the CPU (2026-12-25, branch fix/split-host-experts-even, issue 2072)
-
-- **Goal:** `--cpu-moe` without expert slots gives every card its share of the layers, as it does with slots.
-- **Done:** `split_layers` ranks a split by the most on-card expert layers of any device and then by the most layers of any device, before drafters and bytes, in two searches where the host runs experts, and a dense layer no longer counts as an on-card expert layer (`Footprint::off_card`).
-  Before, a drafter beside the head or a few dense layers in front let one card take most of the layers.
-  `placement` (`host_ffn_balances_on_card`) holds both cases and fails on main.
-- **Left:** one timing round on four MI50s with `--cpu-moe --expert-cache 0` against the base. No gain is expected on equal cards, whose stages run in turn; it shows that nothing got slower.
-- **Gotchas:** cards with expert slots, the default where they fit, were even before and do not change.
 
 ### Mistral 5 (nemochonk) on Vulkan (2026-12-19, branch feat/mistral5-vulkan on main 7ca86c23b)
 

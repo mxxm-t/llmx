@@ -511,7 +511,7 @@ extern "C" __global__ void __launch_bounds__(kThreads) llmx_matmul_normed_f32(un
             }
     __shared__ float lds[kThreads];
     // The row in the launch's dynamic shared memory, which the held forms do not take, so their blocks share a CU.
-    extern __shared__ float normed_row[];
+    extern __shared__ __attribute__((aligned(16))) float normed_row[];
     float* x = normed_row;
     for (unsigned g = 0; g < n.groups; ++g) {
         const float* src = g < n.split ? n.src0 + (unsigned long long)g * n.dim : n.src1 + (unsigned long long)(g - n.split) * n.dim;

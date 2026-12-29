@@ -245,8 +245,8 @@ template <typename QT, int L>
 __device__ void group_sum_norm(const GroupPeers* p, const float* own, float* x, float* y, const float* w, unsigned long long n, unsigned long long rows, unsigned long long cap,
                                int members, int rank, int flags, unsigned long long timeout, unsigned long long tick, float eps, QT* q, float* d, void* ts, const TwinMap& m) {
     __shared__ int failed;
-    __shared__ float xs[16 * kThreads];   // a row's stripe, n / members values
-    __shared__ float lds[kThreads];
+    __shared__ __attribute__((aligned(16))) float xs[16 * kThreads];   // a row's stripe, n / members values
+    __shared__ __attribute__((aligned(16))) float lds[kThreads];
     constexpr int C = 32 * sizeof(QT) / 16, SW = sizeof(QT) == 1 ? 1 : 2;   // a twin block's codes in 16-byte units and its half sums in words
     const bool gather = flags & 2;
     const int t = threadIdx.x, b = blockIdx.x, S = kThreads / members, su = S / 4, K = (int)(n / kThreads), bc = S / 32, cu = bc * C, du = (bc + 3) / 4;

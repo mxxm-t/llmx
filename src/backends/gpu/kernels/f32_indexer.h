@@ -320,7 +320,7 @@ extern "C" __global__ void __launch_bounds__(kIndexTileThreads) llmx_indexer_sco
                                                                                unsigned tokens, unsigned bt, unsigned long long block_floats, unsigned rows_floats, unsigned width,
                                                                                unsigned block_k, unsigned block_size, unsigned key_format, unsigned key_words) {
     constexpr unsigned TR = kIndexTileRows, TP = kIndexTilePositions, NT = kIndexTileThreads, RS = 2u, PS = 2u, RT = TR / RS, PT = TP / PS;
-    extern __shared__ float tile_lds[];
+    extern __shared__ __attribute__((aligned(16))) float tile_lds[];
     __shared__ int seen[TR * TP];
     static_assert(RT * PT == NT, "a thread a block of RS rows by PS positions");
     const unsigned stride = dim + 4u, tid = threadIdx.x, tp = tid % PT, tr = tid / PT;

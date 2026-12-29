@@ -190,7 +190,7 @@ __device__ __forceinline__ void norm_row64(float* y, const float* x, const float
 // The held norm's 64-thread build: a block a row, its twin by twin_four at L levels.
 template <typename QT, int L>
 __device__ __forceinline__ void rms_norm_row64(float* dst, const float* src, const float* w, int n, unsigned long long stride, float eps, QT* q, float* d, void* ts, const TwinMap* m) {
-    __shared__ float lds[256];
+    __shared__ __attribute__((aligned(16))) float lds[256];
     const unsigned long long r = blockIdx.x;
     norm_row64(dst + r * stride, src + r * stride, w, n, eps, lds, [&](float4 o, int i) {
         twin_four<QT, L>(o, (unsigned long long)i, !m ? (r * (unsigned long long)n + i) / 32 : twin_block(*m, (unsigned)r, (unsigned)i / 32), q, d, ts);
@@ -746,9 +746,9 @@ extern "C" __global__ void __launch_bounds__(kThreads) llmx_indexer_scores_int_r
     (void)heads;
     (void)dim;
     (void)key_format;
-    __shared__ unsigned qc_sh[H][32];
+    __shared__ __attribute__((aligned(16))) unsigned qc_sh[H][32];
     __shared__ float qs_sh[H][NB], ws_sh[H];
-    __shared__ unsigned kc[8][32];
+    __shared__ __attribute__((aligned(16))) unsigned kc[8][32];
     __shared__ float ks[8][NB], dots[8][H];
     __shared__ unsigned char seen[TP];
     const unsigned tid = threadIdx.x, r = blockIdx.y, t_start = blockIdx.x * TP;

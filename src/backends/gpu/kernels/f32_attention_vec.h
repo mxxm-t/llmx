@@ -462,7 +462,7 @@ __device__ __forceinline__ void sparse_vec_phased(const float* Q, float* O, cons
                                                                 const unsigned* ids, int stride, unsigned shift, int groups) { \
         __shared__ float ms[G][8], ls[G][8], cs[G][8]; \
         __shared__ unsigned rows[kThreads]; \
-        __shared__ float pool[(3 * G > 8 ? 3 * G : 8) * kThreads]; \
+        __shared__ __attribute__((aligned(16))) float pool[(3 * G > 8 ? 3 * G : 8) * kThreads]; \
         if (ends[blockIdx.x / nsplit / (n_head / G)] == 0) return; \
         if (k_half && v_half) \
             sparse_vec_phased<true, true, G>(Q, O, kc, vc, table, firsts, ends, n_head, heads_kv, bt, scale, nsplit, chunk, partials, ids, stride, shift, groups, pool, rows, ms, ls, cs); \

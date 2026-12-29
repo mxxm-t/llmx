@@ -324,6 +324,14 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** follow-ups: the other targets keep main's order until they are timed.
 - **Gotchas:** the new order at every length lost 6 of 399 cells of 128 wide heads and 6 of 171 of 256 wide ones, all of at most 1024 tokens, most where 4 to 8 query heads share a KV head. By default no file of ours reaches the new order with 256 wide heads; two or more rows at an f32 cache do.
 
+### Shared arrays declared at the width they are read at (2026-12-29, branch fix/shared-array-alignment on the joined head 26a64f965, issue 4006)
+
+- **Goal:** every shared array of `f32.gpu` promises the alignment its widest access needs. PTX aligns an array to its element by default, 4 bytes here, and leaves an access off a multiple of its size undefined (PTX ISA, 5.4.5 and 6.4.1), while these arrays are read 8 and 16 bytes wide.
+- **Done:** the arrays are declared `aligned(16)`, the two dynamic ones (`normed_row`, `tile_lds`) too, which began on 16 bytes only by the size of the static part before them. `cuda-sass` reads the PTX and refuses a shared array below the width of its widest access (docs/TESTS.md).
+- **Compiled code (measured):** On CUDA 16 arrays in 12 kernels stood at 4 bytes and none does now, read from the PTX for sm_80; in the machine code of sm_75, sm_80, sm_86, sm_90 and sm_120, `llmx_group_sum_norm8`, `llmx_group_sum_norm16` and `llmx_indexer_scores_int_row` differ, in 14 of 15 cases with the same opcodes. On AMD, of the 393 to 403 functions of f32 on each of 13 targets, `llmx_matmul_normed_f32` alone differs: pairs of 8-byte reads of shared memory became 16-byte reads.
+- **Left:** a time of `llmx_matmul_normed_f32` on an MI50 against the base.
+- **Gotchas:** no fault was seen. ptxas gave the kernels' shared sections alignment 16, but where an array lay inside one was the compiler's choice.
+
 ### What a kernel's place costs, and the synthetic model's wide heads (2026-12-28, branch pageshift11/keepers, issue 2439)
 
 - **Goal:** keep what the block of a reply step's kernels (PR 3172, not landed) found: the kernel its lists missed, the figures, and the tests that do not need the block.

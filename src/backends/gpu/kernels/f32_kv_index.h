@@ -77,7 +77,7 @@ extern "C" __global__ void __launch_bounds__(kThreads) llmx_kv_index_scores_tile
                                                                                     unsigned heads, unsigned dim, unsigned compression, unsigned bt, unsigned long long block_floats,
                                                                                     unsigned rows_floats, float scale, unsigned skip, unsigned nrows) {
     constexpr unsigned C = 4u, TG = 32u, TR = 32u;
-    __shared__ float ks[TG * 32u * C], qs[TR * 32u * C];
+    __shared__ __attribute__((aligned(16))) float ks[TG * 32u * C], qs[TR * 32u * C];
     const unsigned tid = threadIdx.x, gl = tid & 31u, slot = tid >> 5, g0 = blockIdx.x * TG, r0 = blockIdx.y * TR, rn = nrows - r0 < TR ? nrows - r0 : TR;
     const unsigned last = hist + r0 + rn, live = last > skip ? (last - skip) / compression : 0u;
     if (g0 >= live) return;

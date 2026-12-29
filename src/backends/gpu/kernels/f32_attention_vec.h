@@ -471,6 +471,18 @@ LLMX_SPARSE_PHASED(llmx_sparse_attention_vec256_g8_phased, 8)
 LLMX_SPARSE_PHASED(llmx_sparse_attention_vec256_g2_phased, 2)
 LLMX_SPARSE_PHASED(llmx_sparse_attention_vec256_phased, 1)
 
+#if GPU_MERGE_GROUPS
+// Adds N splits in order, a weight of zero adding nothing; the empty statement keeps every read of the group ahead of its first use and emits no code.
+template <int N>
+__device__ __forceinline__ void merge_group(const float (&v)[N], const float (&c)[N], const float (&l)[N], float& L, float& A) {
+    __asm__ volatile("" ::: "memory");
+#pragma unroll
+    for (int j = 0; j < N; ++j) {
+        const float ln = fmaf(l[j], c[j], L), an = fmaf(v[j], c[j], A);
+        L = c[j] != 0.0f ? ln : L, A = c[j] != 0.0f ? an : A;
+    }
+}
+#endif
 // The sums of nsplit splits of DIM values at base, records of DIM + 2 floats, in the Vulkan split merge's order (attention_merge.comp): the largest maximum, then the sums in split order, a split without tokens weighing nothing.
 // L, and A of value lid for a thread below DIM; false for the others, which take no further part.
 template <int DIM>
@@ -496,6 +508,27 @@ __device__ inline bool merge_sums(const float* base, int nsplit, float& L, float
     L = 0.0f, A = 0.0f;
     const float* col = base + 2 + lid;
     int i = 0;
+#if GPU_MERGE_GROUPS
+#pragma unroll 1
+    for (; i + 3 < nsplit; i += 4) {
+        float v[4], c[4], l[4];
+#pragma unroll
+        for (int j = 0; j < 4; ++j) v[j] = col[(i + j) * (DIM + 2)];
+#pragma unroll
+        for (int j = 0; j < 4; ++j) c[j] = sw[i + j], l[j] = sl[i + j];
+        merge_group(v, c, l, L, A);
+    }
+    // The last one to three splits in one step: a place past the end reads the last split again and weighs nothing.
+    if (i < nsplit) {
+        float v[3], c[3], l[3];
+#pragma unroll
+        for (int j = 0; j < 3; ++j) {
+            const int at = min(i + j, nsplit - 1);
+            v[j] = col[at * (DIM + 2)], c[j] = i + j < nsplit ? sw[at] : 0.0f, l[j] = sl[at];
+        }
+        merge_group(v, c, l, L, A);
+    }
+#else
     for (; i + 3 < nsplit; i += 4) {
         const float v0 = col[(i + 0) * (DIM + 2)], v1 = col[(i + 1) * (DIM + 2)];
         const float v2 = col[(i + 2) * (DIM + 2)], v3 = col[(i + 3) * (DIM + 2)];
@@ -511,6 +544,7 @@ __device__ inline bool merge_sums(const float* base, int nsplit, float& L, float
         L = fmaf(sl[i], c, L);
         A = fmaf(col[i * (DIM + 2)], c, A);
     }
+#endif
     return true;
 }
 // The splits of one (row, head) merged by merge_sums; SPARSE gives zeros for a row whose splits saw no selected id.

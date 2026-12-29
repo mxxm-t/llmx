@@ -64,6 +64,12 @@
 #else
 #define GPU_MERGE_EACH 0
 #endif
+// 1 where merge_sums adds a group of splits without a branch and its last one to three in one step: gfx906, where it was measured; every other target keeps a branch a split until it is timed (docs/DEVICE-TUNING.md).
+#if defined(__gfx906__)
+#define GPU_MERGE_GROUPS 1
+#else
+#define GPU_MERGE_GROUPS 0
+#endif
 // llmx_delta_step_row's state loads and stores: nontemporal on gfx906, where they were measured, plain on every other target until it is measured there (docs/DEVICE-TUNING.md).
 #if defined(__gfx906__)
 #define GPU_STATE_LOAD(p) __builtin_nontemporal_load(p)
@@ -432,6 +438,7 @@ template <typename T, typename W> LLMX_PORT_BITS T port_word_as(W w) {
 #define GPU_DELTA_STATE_LATE 0
 #define GPU_REL_LANES_AHEAD 0
 #define GPU_MERGE_EACH 1
+#define GPU_MERGE_GROUPS 0
 // The delta step kernels state loads and stores, plain under CUDA until nontemporal ones are measured there.
 #define GPU_STATE_LOAD(p) (*(p))
 #define GPU_STATE_STORE(v, p) (*(p) = (v))

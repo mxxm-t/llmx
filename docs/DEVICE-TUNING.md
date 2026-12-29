@@ -6838,6 +6838,45 @@ Kernels alone, no model, one MI50, ROCm, main 78d43cdf3's kernels plus the arms,
 - For the dense merge no form passes: cold, r4 loses 20 of 40 cells and r8 33 of 40, though r8 wins 31 of 40 warm. g8 and g16 lost cold as well, their loads waited for all together. `merge_sums` stays at four.
 - Why a form that wins warm loses cold is not shown; more code to fetch is the guess. A handwritten loop, and a form for 48 splits and more at 4 rows, where r8 wins, were not tried.
 
+### The last splits in one step, on one MI50 (2026-12-29, issue 3851, PR 3930)
+
+`merge_sums` added a group of four splits behind four branches and took the last one to three splits in a loop of their own, each waited for alone.
+Now a group has no branch, a split without tokens keeps the sums by a select, and the last splits are read in one step in which a place past the end reads the last split again and weighs nothing.
+Kernel alone, no model, one MI50 (gfx906), ROCm, 31 rounds, median us a launch, cold, the slower of two addresses for both arms, main's bits in all 92 cells (MEASURED).
+
+| merge | heads/rows/splits | wave G de8b4651e | one step |
+|---|---|---:|---:|
+| dense, 128 wide | 16/1/2 | 3.69 | 3.48 |
+| dense, 128 wide | 32/1/8 | 4.06 | 3.62 |
+| dense, 128 wide | 32/1/16 | 5.02 | 4.06 |
+| dense, 128 wide | 32/1/64 | 10.44 | 6.58 |
+| dense, 128 wide | 32/4/64 | 14.02 | 11.12 |
+| gated sparse, 256 wide | 8/1/9 | 4.73 | 4.11 |
+| gated sparse, 256 wide | 8/1/64 | 11.38 | 6.80 |
+
+In the model, Qwen3-8B Q8_0 at int8 on one MI50, ROCm, f16 cache, no drafter, tok/s, median of six fresh starts, wave G against the same program with this text (MEASURED).
+The greedy ids are equal in every `generate` run; the four-request cell compares no ids.
+Its figure is the `x4 tg-forced-batched` line of `bench`: whole decode passes over fixed ids, a kernel view and not the speed four users get.
+
+| cell | wave G | wave G again | one step | change |
+|---|---:|---:|---:|---:|
+| decode, 500 token prompt | 88.08 | 88.13 | 88.50 | +0.4% |
+| decode, 2000 | 78.71 | 78.52 | 79.40 | +1.0% |
+| decode, 16000 | 42.17 | 42.16 | 42.21 | +0.1% |
+| `bench`, 4 rows of fixed ids behind 4096 | 158.11 | 158.18 | 158.12 | 0.0% |
+| prompt, 500 | 1304.56 | 1307.67 | 1303.41 | -0.2% |
+| prompt, 2000 | 1313.13 | 1313.64 | 1313.19 | 0.0% |
+| prompt, 16000 | 749.02 | 749.53 | 749.44 | 0.0% |
+
+The change is against the mean of the two wave G columns and the band is 0.5%, so decode behind 2000 tokens gains and the other cells are level.
+
+- The rule, frozen before the run, asked for no lost cell, a win in every dense cell from 16 splits on, and 10% at 32/1/64: 92 of 92 cells won cold, 91 won and one level warm.
+- Why (READ, gfx906, `llmx_attention_vec_merge`): the loop over groups had 6 branches and 9 waits and has 1 and 5, and the loop over the last splits is gone.
+- Two forms lost before: `p4`, the first splits' values loaded beside the maxima, at 2 and 3 splits, and `t8`, groups of eight with the tail in one step, 9 cells at 2 splits.
+- Every target but gfx906 keeps the old text (`GPU_MERGE_GROUPS` in `kernels/port.h`), as nothing is timed there.
+  The listings do not settle it (READ): on gfx942 and gfx950 the main loop of `llmx_attention_vec_merge` stands there twice, and for eight splits the old text has 78 instructions, 8 loads ahead of the first use, 9 waits and 9 branches where the new one has 80, 4, 12 and 2.
+  On gfx1201 the new text has 128 waits for 117 in the dense merge.
+
 ### The same merges on an RTX 3090 (2026-12-28, PR 3619)
 
 `merge_sums` in the gated sparse merges, main's code object against the change's on the same memory, kernel alone, no model, launches of 2 splits, main's bits (MEASURED; a level row lies inside main's distance to a second copy of itself).

@@ -159,6 +159,8 @@ PULL, QUAD_LOADS = "llmx_expert_pull", ("global_load_dwordx4 ", "global_load_b12
 EXPERT_STEPS = ["llmx_expert_wave", "llmx_expert_keep", "llmx_expert_round", "llmx_expert_lend", "llmx_expert_seen", "llmx_expert_hidden", "llmx_expert_answer", "llmx_expert_expect"]
 # The shared gated attention row, whose scalar q reads and counter rest on its waits.
 SHARED = "llmx_attention_gated_shared256"
+# The dense decode attention's builds, which on gfx906 take their split from the launch's second dimension, so that the host chooses the order of splits by the grid (GPU_SPLITS_ACROSS in kernels/port.h).
+ACROSS = ["llmx_attention_vec" + w + b for w in ("", "256") for b in ("", "_major", "_window")]
 # The one-row mHC step, built for 64-lane waves.
 HC_STEP = "llmx_hc_step"
 # The gated decode merges read their splits' values with this many loads in flight (docs/src/backends-gpu.md, merge_sums): the first on every target, the sparse ones on 64-lane targets alone.
@@ -464,9 +466,27 @@ def waves_finding(notes, kernel, want):
     return None if waves >= want else "%d registers leave %d waves a SIMD, for %d" % (count, waves, want)
 
 
+def kernel_blocks(notes):
+    """The metadata's text of each kernel."""
+    return re.split(r"^  - (?=\.)", notes, flags=re.M)
+
+
+def order_finding(notes, kernel, kd):
+    """None when the kernel takes the block's second index, which is its split where the host chooses the order of splits, and not the launch's count of blocks, else what is wrong."""
+    if isinstance(kd, str) or len(kd) != 64:
+        return kd if isinstance(kd, str) else "a kernel descriptor of %d bytes, want 64" % len(kd)
+    # ENABLE_SGPR_WORKGROUP_ID_Y of compute_pgm_rsrc2, at byte 52 (AMDHSA ABI).
+    if not int.from_bytes(kd[52:56], "little") >> 8 & 1:
+        return "the block's second index is not read"
+    for block in kernel_blocks(notes):
+        if re.search(r"^(?: {4})?\.name: +%s$" % kernel, block, re.M):
+            return "the launch's count of blocks is read" if re.search(r"\.value_kind: +hidden_block_count_x$", block, re.M) else None
+    return "no metadata"
+
+
 def metadata(notes, kernel):
     """The kernel's own metadata keys, or None without the kernel."""
-    for block in re.split(r"^  - (?=\.)", notes, flags=re.M):
+    for block in kernel_blocks(notes):
         # A kernel's own keys sit four columns in, its arguments' deeper; the split takes the first key's columns.
         keys = dict(re.findall(r"^(?: {4})?(\.\w+): +(\S+)$", block, flags=re.M))
         if keys.get(".name") == kernel:
@@ -918,6 +938,15 @@ def tile_check(gen, tool, tmp, file="tile256.hipfb", name=TILE, held=TILE_META, 
     flags = run(tool("llvm-readelf"), "-h", co)
     if "EF_AMDGPU_FEATURE_XNACK_OFF_V4" not in flags and "xnack-" not in flags:
         return "its ELF flags do not say xnack-"
+    kd = descriptor(tool, co, name)
+    if isinstance(kd, str):
+        return kd
+    return tile_finding(run(tool("llvm-readelf"), "--notes", co), run(tool("llvm-objdump"), "-d", "--disassemble-symbols=" + name, co), kd, name, held, counts)
+
+
+def descriptor(tool, co, name):
+    """The 64 bytes of a kernel's descriptor, or what is missing."""
+    run = lambda *a: subprocess.run(list(a), capture_output=True, text=True, check=True).stdout
     sym = [l.split() for l in run(tool("llvm-readelf"), "-s", co).splitlines() if l.split()[-1:] == [name + ".kd"]]
     if not sym:
         return "no kernel descriptor symbol"
@@ -929,8 +958,7 @@ def tile_check(gen, tool, tmp, file="tile256.hipfb", name=TILE, held=TILE_META, 
     base, off, size = (int(x, 16) for x in sec[0])
     with open(co, "rb") as f:
         f.seek(off + at - base)
-        kd = f.read(max(0, min(64, base + size - at)))
-    return tile_finding(run(tool("llvm-readelf"), "--notes", co), run(tool("llvm-objdump"), "-d", "--disassemble-symbols=" + name, co), kd, name, held, counts)
+        return f.read(max(0, min(64, base + size - at)))
 
 
 def planted():
@@ -1181,6 +1209,13 @@ def planted():
     held = "  - .name: k\n    .vgpr_count: %d\n"
     for name, notes, fails in [("waves held", held % 84, False), ("waves lost", held % 85, True), ("waves no metadata", "", True)]:
         if (registers_finding(notes, "k", 84) is not None) != fails:
+            bad.append(name)
+    def launched(name, *kinds):
+        return "  - .args:\n" + "".join("      - .offset: 0\n        .value_kind: %s\n" % k for k in kinds) + "    .name: %s\n" % name
+    count, plain = launched("k", "global_buffer", "hidden_block_count_x"), launched("k", "global_buffer")
+    second, first = (bytes(52) + rsrc2.to_bytes(4, "little") + bytes(8) for rsrc2 in (0x180, 0x80))
+    for name, notes, kd, fails in (("order by the second index", launched("k2", "hidden_block_count_x") + plain, second, False), ("order without it", plain, first, True), ("order by the count of blocks", count, second, True), ("order without metadata", launched("k2", "global_buffer"), second, True), ("order without a descriptor", plain, "no kernel descriptor symbol", True), ("order with half a descriptor", plain, second[:32], True)):
+        if (order_finding(notes, "k", kd) is not None) != fails:
             bad.append(name)
     for name, (body, fails) in twins.items():
         if (twin_finding(body, 2) is not None) != fails:
@@ -1822,6 +1857,7 @@ def main():
         merge += [(k, lambda d, s, n: exchange_finding(d), "no exchange between lanes before the first barrier") for k in MERGES[1:] if t in WAVE32]
         merge += [(k, lambda d, s, n: group_finding(d), "one loop over groups of %d splits, no branch inside it and no second loop" % MERGE_AHEAD) for k in GROUPED if t == "gfx906"]
         merge.append((SHARED, lambda d, s, n, keys=2 if t in WAVE32 else 1: whole_finding(d, keys), "the parts' heads and the gate in whole loads"))
+        merge += [(k, lambda d, s, n, k=k: order_finding(notes, k, descriptor(tool, co, k)), "the split in the launch's second dimension") for k in ACROSS if t == "gfx906"]
         split_spill = [("llmx_delta_step_split", lambda d, s, n: spill_finding(notes, "llmx_delta_step_split"), "no scratch and no spill")]
         # Every target builds the shared gated row, a 32-lane wave holding two keys a lane.
         shared_spill = [(SHARED, lambda d, s, n: spill_finding(notes, SHARED), "no scratch and no spill")]

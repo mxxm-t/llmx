@@ -13,6 +13,7 @@
 #include "twin_checks.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <climits>
 #include <chrono>
@@ -27,6 +28,7 @@
 #include <memory>
 #include <mutex>
 #include <new>
+#include <numeric>
 #include <set>
 #include <string>
 #include <tuple>
@@ -57,6 +59,7 @@ struct GroupLaunch {
     int* stream = nullptr;
     std::vector<uint8_t> args;
     unsigned threads = 0, rows = 0;   // its block's threads and its blocks down, a prompt tile's blocks of rows
+    unsigned deep = 1;                // its blocks in the third dimension
 };
 
 // What the fake has handed out and not yet taken back, each kind counted, and calls a test makes fail.
@@ -98,6 +101,7 @@ struct FakeState {
     int sums_met = 0, sums_lost = 0;   // the group-sum launches that still meet their peers, and those after them whose kernel gives up, setting its member's status word
     // While set, each module made now holds this grid guard: the fault word's address and the timeout.
     bool guarded = false;
+    bool across = false;   // while set, each module made now says that it takes a dense decode attention's splits in y
     alignas(8) uint64_t guard[2] = {};
     bool q51_stream = false;   // the loaded module offers one Q5_1 stream through sixteen entries
     std::vector<GroupLaunch> groups;   // the group sums launched while recording
@@ -801,8 +805,9 @@ struct FakeApi {
         const auto it = own.find(f);
         return it == own.end() || it->c_str() != f;
     }
-    // The fake modules hold no device global but the grid guard, and that one only while a check asks for it.
+    // The fake modules hold no device global but the grid guard and the order of splits, and those only while a check asks for them.
     static Error module_global(void** at, size_t* bytes, Module, const char* name) {
+        if (fake.across && !std::strcmp(name, "llmx_splits_across")) return kSuccess;
         if (!fake.guarded || std::strcmp(name, "llmx_grid_guard")) return kNoBinary;
         *at = fake.guard;
         *bytes = sizeof fake.guard;
@@ -816,7 +821,7 @@ struct FakeApi {
         *blocks = 4;
         return kSuccess;
     }
-    static Error launch(Function f, unsigned gx, unsigned gy, unsigned, unsigned threads, unsigned, Stream s, void* args, size_t size) {
+    static Error launch(Function f, unsigned gx, unsigned gy, unsigned gz, unsigned threads, unsigned, Stream s, void* args, size_t size) {
         if (gy > 65535) return kRefused;   // as CUDA refuses a grid higher than that, and HIP one over 65536
         const char* const refused = fake.refuse_kernel;
         if (fake.refuse_launch || (refused && std::string(f) == refused) || elsewhere(f)) return kRefused;
@@ -888,7 +893,7 @@ struct FakeApi {
             host_store(&p->status[rank], 1u);
             --fake.sums_lost;
         }
-        if (fake.watching) fake.watched.push_back({name, gx, s, std::vector<uint8_t>((uint8_t*)args, (uint8_t*)args + size), threads, gy});
+        if (fake.watching) fake.watched.push_back({name, gx, s, std::vector<uint8_t>((uint8_t*)args, (uint8_t*)args + size), threads, gy, gz});
         if (fake.launched) fake.launched(name);
         if (fake.sum_width && (name == "llmx_group_sum" || name == "llmx_group_shares" || name == "llmx_group_chain" || name == "llmx_group_take")) ++fake.sum_parts;
         return kSuccess;
@@ -6230,6 +6235,42 @@ int main(int argc, char** argv) {
             b.wait(b.submit());
             require(fake.mallocs == made, std::string("tiled and short views") + (windowed ? " under a window" : "") + (replies ? " with replies" : "") + " allocate nothing past the priced scratch");
         }
+    // A dense decode attention's grid (docs/src/backends-gpu.md): a module without the symbol takes every split in x, one with it takes the splits in y and the heads in z up to 2048 tokens, where a split is one chunk, and in x beyond.
+    for (const bool across : {false, true}) {
+        const size_t heads = 4, blocks = 5000 / kBlockTokens + 1;
+        std::vector<int32_t> ids(blocks);
+        std::iota(ids.begin(), ids.end(), 0);
+        for (const size_t dim : {size_t(128), size_t(256)}) {
+            // A backend a width: the partials' room a narrower width left holds one row of the wider, whose rows then take a launch each.
+            fake.across = across;
+            auto core_p = make_core();
+            fake.across = false;
+            Backend& b = *core_p;
+            std::unique_ptr<KVStorage> kv = b.kv_alloc(1, 2, dim, blocks * kBlockTokens, KVType::f16, KVType::f16, {}, {}, {});
+            BufferPtr q = b.alloc(2 * heads * dim * sizeof(float), Memory::device), o = b.alloc(2 * heads * dim * sizeof(float), Memory::device);
+            // One row at the last position backs every block the views below read.
+            BufferPtr row = b.alloc(2 * dim * sizeof(float), Memory::device);
+            const KVView last{kv.get(), ids.data(), blocks, 4999, 1};
+            b.kv_write(0, &last, 1, {row.get(), 0}, {row.get(), 0}, {});
+            b.wait(b.submit());
+            for (const size_t len : {size_t(20), size_t(2048), size_t(2049), size_t(5000)}) {
+                const unsigned splits = (unsigned)std::min<size_t>(64, (len + 31) / 32), rows = 2, all = rows * (unsigned)heads;
+                const size_t used = (len + kBlockTokens - 1) / kBlockTokens;
+                const KVView at[2] = {{kv.get(), ids.data(), used, len - 1, 1}, {kv.get(), ids.data(), 1, 9, 1}};
+                fake.watched.clear();
+                fake.watching = true;
+                b.attention({q.get(), 0}, 0, at, 2, {o.get(), 0}, (int)heads, 2, (int)dim);
+                b.wait(b.submit());
+                fake.watching = false;
+                const std::array<unsigned, 3> want = !across ? std::array<unsigned, 3>{all * splits, 1, 1} : len > 2048 ? std::array<unsigned, 3>{all, splits, 1} : std::array<unsigned, 3>{1, splits, all};
+                size_t found = 0, right = 0;
+                for (const GroupLaunch& l : fake.watched)
+                    if (l.name == (dim == 256 ? "llmx_attention_vec256" : "llmx_attention_vec")) ++found, right += std::array<unsigned, 3>{l.blocks, l.rows, l.deep} == want;
+                require(found == 1 && right == 1, std::string("a module ") + (across ? "with" : "without") + " the splits in y launches " + std::to_string(len) + " tokens of " + std::to_string(dim) + "-wide heads as one grid of " +
+                                                      std::to_string(want[0]) + " by " + std::to_string(want[1]) + " by " + std::to_string(want[2]));
+            }
+        }
+    }
     none_outside();
     return failures ? 1 : 0;
 }

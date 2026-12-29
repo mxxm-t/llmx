@@ -1,5 +1,6 @@
-"""The way out of a browser's pages: an HTTP proxy that connects to public internet addresses alone, and with --no-google to none by a Google name."""
+"""The way out of a browser's pages: an HTTP proxy that connects to public internet addresses alone, never to one its host holds itself, and with --no-google to none by a Google name."""
 
+import contextlib
 import selectors
 import socket
 import socketserver
@@ -17,6 +18,11 @@ IDLE = 30
 LIFETIME = 120
 LIMIT = 64 * 1024 * 1024
 HEAD = 16384
+# The hops a machine beside the proxy answers within: 1 reaches the Docker host itself, and a port another container of it publishes is one forward further.
+# So 2 is the least that covers this host on any network, and more could meet a provider's own machines.
+NEAR = 2
+# Where so many addresses answered so near and none was further, the network itself answers for every address.
+ALL_NEAR = 5
 REFUSED = b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
 DROPPED = ("proxy-connection", "proxy-authorization", "connection", "keep-alive")
 # Google's names, each refused with the names under it, from https://www.google.com/supported_domains for google.<country>.
@@ -55,15 +61,69 @@ def resolve(host, port):
     return addresses if addresses and all(public_address(a) for a in addresses) else []
 
 
+def knock(address, port):
+    """A connection begun to an address over NEAR hops, which only a machine beside the proxy answers."""
+    v6 = ":" in address
+    probe = socket.socket(socket.AF_INET6 if v6 else socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        probe.setsockopt(*((socket.IPPROTO_IPV6, socket.IPV6_UNICAST_HOPS) if v6 else (socket.IPPROTO_IP, socket.IP_TTL)), NEAR)
+        probe.setblocking(False)
+        probe.connect_ex((address, port))
+    except BaseException:
+        probe.close()
+        raise
+    return probe
+
+
+def answered(probe):
+    """Whether the machine behind a knock took the connection; a router that sends no word of the spent hops costs the wait.
+    A knock whose first packet is lost counts as unanswered, since the next goes out after about a second; none is lost on the way to the host itself."""
+    with selectors.DefaultSelector() as selector:
+        selector.register(probe, selectors.EVENT_WRITE)
+        if not selector.select(0.05):
+            return False
+    # A connection that failed is writable too, but has no machine at its other end.
+    with contextlib.suppress(OSError):
+        return bool(probe.getpeername())
+    return False
+
+
+class Neighbours:
+    """The addresses refused for answering a knock, each told once on stderr, since a reader that cannot open a page does not say why."""
+
+    def __init__(self):
+        self.lock, self.near, self.further = threading.Lock(), set(), False
+
+    def refuse(self, address):
+        with self.lock:
+            if address in self.near or not self.further and len(self.near) >= ALL_NEAR:
+                return
+            self.near.add(address)
+            print(f"page proxy: refused {address}, which answered within {NEAR} hops, so it is this host, a machine beside it or its router", file=sys.stderr, flush=True)
+            if not self.further and len(self.near) == ALL_NEAR:
+                print(f"page proxy: the first {ALL_NEAR} addresses all answered within {NEAR} hops, so this network answers for every address and pages cannot be read here", file=sys.stderr, flush=True)
+
+    def passed(self):
+        self.further = True
+
+
+neighbours = Neighbours()
+
+
 def connect(host, port):
     # The connection goes to the checked address itself, so a second lookup cannot lead elsewhere.
     if port not in PORTS:
         return None
     for address in resolve(host, port):
-        try:
-            return socket.create_connection((address, port), timeout=10)
-        except OSError:
-            continue
+        # The host's own public address looks like any other, so a knock sent first tells how near it is.
+        with contextlib.suppress(OSError), knock(address, port) as probe:
+            upstream = socket.create_connection((address, port), timeout=10)
+            if not answered(probe):
+                neighbours.passed()
+                return upstream
+            upstream.close()
+            neighbours.refuse(address)
+            return None
     return None
 
 

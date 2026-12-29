@@ -53,7 +53,7 @@ The stack is [compose.yaml](compose.yaml), run as the Compose project `llmx-chat
 | `llmx-vulkan` or `llmx-rocm` | `llmx serve` on the GPU from the `vulkan` or `rocm7` image | nothing |
 | `search` | the search tools `search_web`, `search_images` and `search_videos` that Chat offers the model, and the page reader `read_page` ([deploy/search.py](deploy/search.py)), from the `chat` image, which holds it | SearXNG, the reader's browser |
 | `reader` | a headless Chromium with a fresh profile in memory, in which `read_page` opens pages | `reader-proxy` |
-| `reader-proxy` | the reader's only way out, which connects to public internet addresses alone ([deploy/proxy.py](deploy/proxy.py)), from the `chat` image | the internet |
+| `reader-proxy` | the reader's only way out, which connects to public internet addresses alone, never to one this host holds itself (Reading pages, below) ([deploy/proxy.py](deploy/proxy.py)), from the `chat` image | the internet |
 | `searxng`, `valkey` | SearXNG and its cache, left out with a third argument | the internet |
 
 A tool is used only after it is turned on in the conversation's settings.
@@ -74,6 +74,10 @@ The reader refuses what is not on the public internet:
   It reads an IPv4 address in the short, octal, hex and decimal forms a browser takes, such as `127.1` and `0x7f.1`, and an IPv6 one must be global unicast outside the special-purpose blocks; a name is judged by `reader-proxy` at the addresses it resolves to.
 - Every connection of the browser, for the page, each redirect and every resource the page loads, goes through `reader-proxy`, which resolves the name once, refuses it when any of its addresses is not public, and connects to the address it checked, so a name that later resolves elsewhere cannot lead inside.
   It accepts ports 80 and 443 alone and serves only the reader's address, not the Docker host's.
+- An address this host holds itself counts as public too, so `reader-proxy` refuses every address that answers a connection of 2 hops and writes one line about each to its log (`docker compose logs reader-proxy`).
+  That covers this host, its containers and its router, and also any other public server on the same link, whose pages cannot be read then.
+  It does not cover a port the router forwards back to this host: a page can reach that service by the router's public address, so protect it as from the internet.
+  Where the network itself answers every connection, such as rootless Docker with a user-space network, Docker Desktop, or a firewall or router that takes connections itself, every site is refused and the log says so.
 - A page that ends at an address the first rule refuses, the browser's own error page included, is not read.
 
 The reader and the proxy run as unprivileged users with no capabilities and read-only file systems, have no published port and share no network with Chat or the model server.

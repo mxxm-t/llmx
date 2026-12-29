@@ -7,6 +7,11 @@ The records, each change's block as it landed or was measured and each landing s
 
 | Feature                                  | Status   |
 |------------------------------------------|----------|
+| Execs retired without host memory (issue 3283, place 1 of 4) | Done on ROCm and CUDA; `VulkanCollective::close_open` and `tagged_sum` are open ([record](STATUS-2026-12.md)) |
+| A Vulkan ticket given up without host memory (issue 3283) | Done: the room for it is made before a ticket is taken ([record](STATUS-2026-12.md)) |
+| One name for a device in every message (issue 3193) | Done: notes, refusals and `/v1/health` name a device as `--device` does ([record](STATUS-2026-12.md)) |
+| `backend-rocm`'s test builds with ROCm's clang (issue 3482) | Done, checked by hand, since no hosted job builds it so ([record](STATUS-2026-12.md)) |
+| Q8_0 held row dispatch at each span boundary (issue 1532) | Done, tests only; the issue stays open ([record](STATUS-2026-12.md)) |
 | Keys and values on different memory channels (issue 3634) | Done: on an MI50 with ROCm a layer's values lie half a channel period past its keys; Vulkan is not measured ([record](STATUS-2026-12.md)) |
 | A shorter split search over many devices (issue 3586) | Done: sets of devices and runs of layers that cannot win are left out ([record](STATUS-2026-12.md)) |
 | Experts on the host start without the wait for settled memory (issue 2535) | Done where memory coming back could not change the plan; repacks that fit only in part (issue 3739) still wait ([record](STATUS-2026-12.md)) |
@@ -261,37 +266,6 @@ passes at `b266650` and `9511a4a` cover those smaller releases.
 See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
-
-### Execs retired without host memory (2026-12-28, branch fix/retire-without-memory, issue 3283)
-- **Goal:** a ticket that finds no host memory for the graph execs it retires leaves each to be destroyed exactly once.
-- **Done:** `GpuBackend::record` makes the room in the graves and moves the execs before it takes the ticket; `gpu-core` leaves such a submission without that room, and refuses its event in another.
-- **Left:** the landing gates. The issue's other three places (`VulkanCollective::close_open` and `tagged_sum`, `VulkanBackend::made`) are open.
-- **Gotchas:** found by reading, not seen on a card.
-
-### Q8_0 held row dispatch (2026-12-28, test/q8-held-edges-16433, issue 1532)
-
-- **Goal:** check the INT8 kernel recorded at both ends of each held half-block range and on the odd block counts between them.
-- **Done:** gpu-core on 30a9e6d89297 recorded all 36 expected kernel names on the fake device. The docs and dead-code checks passed. The test now pins the eight wave64 spans and four wave32 spans it covers.
-- **Left:** rerun gpu-core on the Wave E stack with the new compile-time count check.
-- **Gotchas:** an odd block count takes whole blocks. Checking the selection table alone would miss this choice at the caller.
-
-### One name for a device in every message (2026-12-28, branch fix/device-names, issue 3193)
-- **Goal:** the notes of a run name a device as `--device` does, where they gave its index among the model's backends, in which the CPU that holds the experts is 0 and the first card 1.
-- **Done:** `Placement::names` holds the names and `device_name` gives one to the placement's refusals, that of a tensor type a backend lacks, the `card time`, `expert links`, `expert guesses` and repack notes and `/v1/health` ([runtime](src/model-runtime.md)); `qwen4exp-mtp` and `placement` hold it.
-- **Left:** the landing gates.
-- **Gotchas:** a script that reads `expert links: device 1` or `card time: device 1` reads the name, such as `rocm:0`, now. The history identity of a split keeps its indices, since saved caches carry it.
-
-### `backend-rocm`'s test builds with ROCm's clang as the host compiler (2026-12-28, branch fix/clang-unneeded, issue 3482)
-- **Goal:** `tests/backend_rocm.cpp` compiles under `/opt/rocm/llvm/bin/clang++`, where `-Werror=unused-function` also refuses a header's function that only templates name and the file never calls.
-- **Done:** the GPU core's plain functions `registrations`, `transport_name`, `picked_transports`, `staged_transports` and `device_list` are `inline`, as the others of its headers are. `picked_transports` was not reported, since `staged_transports` names it.
-- **Left:** the landing gates.
-- **Gotchas:** no hosted job builds the Linux ROCm tests with clang, since they build with GCC, so a hand check covers it: the object of `tests/backend_rocm.cpp`, red on the base and green here.
-
-### A Vulkan ticket given up without host memory (2026-12-28, branch fix/lost-ticket-room, issue 3283 place 3)
-- **Goal:** a tensor group's queue thread that gives a ticket up while the host has no memory goes on, where the process ended in `std::terminate`.
-- **Done:** `VulkanBackend::prepare` makes the room for the record of lost tickets before it takes a ticket, where a failure leaves the commands open and is thrown to the caller; `vulkan-lifetime` holds it (`lost_ticket_checks`).
-- **Left:** one run of `llmx-vulkan-lifetime-test --lost-tickets` on an MI50, red on the test commit and green here, then the landing gates. No hosted runner has a Vulkan device the backend takes, so the card suites cover it.
-- **Gotchas:** places 1 and 2 of the issue need two devices on the tagged route and are open.
 
 ### MXFP4 rows of zeros on Vulkan (issue 3036, branch perf/mxfp4-zero-blocks, on PR 3034)
 

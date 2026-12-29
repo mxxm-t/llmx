@@ -243,6 +243,11 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - Two ROCm cards on Windows cross on the cards: short prompts read up to 15% faster, 4k and 16k prompts 2% slower ([ROCm](docs/ROCM.md#windows)).
 - Exact Vulkan tiled prompt attention reads prompts 2.1x faster on the R9700 at 16k depth ([tuning](docs/DEVICE-TUNING.md)).
 - On ROCm, Qwen4-35B-A3B Q8_0 at `--dtype int8` replies 1 to 2% faster to 12 users on two MI50s ([tuning](docs/DEVICE-TUNING.md)).
+- `serve` and `generate` share the model's one `SlicePeriods` record for pipelined prompt slicing ([slicing](docs/src/model-slicing.md)).
+- An expert that fails to load no longer leaves a wrong reply or ends requests it did not touch ([server](docs/SERVER.md)).
+- In `serve` a prompt whose pass fails on a GPU no longer ends the other requests with it ([server](docs/SERVER.md)).
+- Long prompts beside replies are read in larger pieces after one slow first piece ([server](docs/SERVER.md#the-service-rule)).
+- With `--expert-cache` on a GPU, replies after a long held prompt could change, as some experts' outputs were lost ([MoE offload](docs/MOE-OFFLOAD.md)).
 
 ### Fixed
 - Vulkan: a tensor group whose submission fails while the host is out of memory reports it, not ending the process ([Vulkan](docs/VULKAN.md)).
@@ -411,13 +416,6 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - The expert cache no longer hangs on Windows ROCm when the experts a step needs are already in host memory ([ROCm](docs/ROCM.md#windows)).
 - Drafting with MTP at a wide `--draft-max` keeps its best draft length on a busy host ([drafting](docs/src/inference-spec.md)).
 - Mistral 5's activation function gives the same bits on the CPU and on ROCm and CUDA GPUs ([core-tanh](docs/src/core-tanh.md)).
-### Changed
-
-- `serve` and `generate` share the model's one `SlicePeriods` record for pipelined prompt slicing ([slicing](docs/src/model-slicing.md)).
-- An expert that fails to load no longer leaves a wrong reply or ends requests it did not touch ([server](docs/SERVER.md)).
-- In `serve` a prompt whose pass fails on a GPU no longer ends the other requests with it ([server](docs/SERVER.md)).
-- Long prompts beside replies are read in larger pieces after one slow first piece ([server](docs/SERVER.md#the-service-rule)).
-- With `--expert-cache` on a GPU, replies after a long held prompt could change, as some experts' outputs were lost ([MoE offload](docs/MOE-OFFLOAD.md)).
 
 ## [0.3.0] - 2026-12-10
 

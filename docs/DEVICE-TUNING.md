@@ -70,6 +70,48 @@ The prompt is 512 tokens read at the start or after 16000 tokens, or the 4000 of
 - Every round of the change lies above every round of main in the replies of Qwen3-0.6B and Qwen3-8B at 16k and in the four sequences; every other prompt and reply is level, none slower.
 - The gain follows the length of the history: Qwen3-8B on one card gains 17% on the fixed ids from 16000 tokens and 6% on the reply after 16512, where main itself is quicker; why main is slower at 16000 is not measured.
 
+### Where a launch's arguments lie, on one MI50 (2026-12-29, issues 3800, 3914 and 3933)
+
+An eager launch keeps its arguments in host memory, and a kernel that asks for a late argument line on its way waits for that trip alone.
+Kernel alone, no model, one MI50 (gfx906), ROCm, `llmx_moe_combine4`, five loads, median us a launch, equal bits (MEASURED).
+`ahead` is the same kernel with all its argument lines asked for in its first instructions.
+
+| outputs x rows, launches | eager | eager, `ahead` | HIP graph | arguments in device memory | the same, `ahead` |
+|---|---:|---:|---:|---:|---:|
+| 2048 x 1, back to back | 4.88 | 3.80 | 3.36 | 3.34 | 3.04 |
+| 2048 x 1, behind another launch | 4.84 | 3.76 | 3.28 | 3.33 | 3.02 |
+| 2048 x 32, back to back | 5.64 | 5.43 | 4.67 | 4.68 | 4.68 |
+| 8192 x 1, back to back | 4.86 | 3.81 | 3.34 | 3.33 | 3.05 |
+
+- **One wave a block for `llmx_moe_combine4` (issue 3800) is a no-go.** 64 and 256 threads a block are level at one row; the form that looked faster only asked for its second argument line earlier.
+- **Arguments in device memory for eager launches (issue 3933) are a no-go.** A replayed pass has the gain already, and few launches are eager.
+  Launches counted by name in HIP's log; the gain is calculated as 1.5 us for each eager launch, the upper end, over pass times measured before (Keys and values on the memory channels, above) or, for the mixture model, the shortest pass of `bench` with four sequences behind 512 tokens. It is a ceiling, no measured null: a later change that makes more launches eager opens it again.
+
+  | Qwen3-8B Q8_0 at int8, Qwen3.6-35B-A3B Q4_K_M at f16, one MI50 | eager launches a pass | pass | most it can gain |
+  |---|---:|---:|---:|
+  | Qwen3-8B, `generate`, one user, 2k prompt | 24.8 | 13.3 ms | 0.28% |
+  | Qwen3-8B, `serve`, four users | 69.8 | 27.2 ms | 0.38% |
+  | Qwen3.6-35B-A3B, `serve`, four users | 65.0 | 12.2 ms | 0.80% |
+- **A bench arm that adds inline assembly is not main's code in another place (2026-12-29).** The first model round put main beside `ahead`, all argument lines loaded at a kernel's start, and `nop`, no-ops of the same bytes there; both were written as `asm volatile` statements in the compiler's intermediate code.
+  The compiler takes such a statement for a write to any memory, so a scalar load of a value all lanes share, behind it, becomes a vector load: in 91 of the 392 f32 kernels and 406 of the 1049 int16dot kernels, READ from the listings.
+  So that round compared other code, not another place, and its losses (Qwen3.6-35B-A3B UD-IQ2_XXS 102.98 to 99.99 tok/s with `ahead`, Qwen3-8B Q8_0 77.54 to 75.32) say nothing about asking for the lines early.
+  A statement marked as touching no memory (`memory(none)` in the intermediate code, an `asm` without `volatile` in the source) leaves the scalar loads as they are.
+- **All argument lines at a kernel's start, nothing else changed, make one user's decode of Qwen3.6-35B-A3B Q4_K_M 1.2% faster, 137.77 to 139.28 tok/s (2026-12-29).** On UD-IQ2_XXS and on Qwen3-8B Q8_0 the gain is not separated from what other arms do without it. Second round, fair arms: one program, its gfx906 f32 and int16dot code objects replaced; one MI50, ROCm, no drafter, `generate` with a 2k prompt and 256 tokens, equal ids in every arm, 6 rounds in turned order, medians.
+  `clear` loads every argument line of a kernel in its first instructions; `pad`, `p4` and `p8` are main's own assembly with no-ops at the start, of `clear`'s bytes, 16 and 32 bytes, and show what the place of the code alone does; `nop` is the first round's no-op arm with its changed code.
+
+  | decode of one user | main tok/s | `clear` tok/s | `clear` | `pad` | `p4` | `p8` | `nop` |
+  |---|---:|---:|---:|---:|---:|---:|---:|
+  | Qwen3.6-35B-A3B Q4_K_M, f16 | 137.77 | 139.28 | +1.22% | -0.97% | -0.50% | -0.56% | -0.74% |
+  | Qwen3.6-35B-A3B UD-IQ2_XXS, f16 | 102.81 | 103.93 | +1.16% | +0.41% | -0.04% | +0.29% | -5.48% |
+  | Qwen3-8B Q8_0, int8 | 77.75 | 78.38 | +0.42% | -0.58% | +1.10% | +0.53% | -3.14% |
+
+  On Q4_K_M `clear` lies past every pad. The 8B's +0.42% lies inside what the pads do, so it may be the place alone.
+  On UD-IQ2_XXS a further arm, the program of an earlier wave with other host code and the same kernels as main, is as fast as `clear`: 103.95 tok/s, +1.06% over main, and `clear` over it +0.07%, so the +1.16% there is not shown to come from the argument lines.
+  Prompts are level in all three (0.1 to 0.2%), and so are `bench`'s four forced sequences, a kernel view and no user's speed (+0.35 to +0.36%).
+  On Q4_K_M the gain is 79 us a token over about 253 launches of changed kernels, 0.31 us each (CALCULATED), which agrees with the one kernel timed alone, `llmx_moe_combine4` with its arguments in device memory, 3.34 to 3.04 us.
+- **No-ops alone do not explain the first round's losses, and the round leaves open what does.** `nop` loses 3.14, 5.48 and 7.18% (four forced sequences of UD-IQ2_XXS) where no pad loses more than 0.6%, but `p4` is 1.10 and 1.04% over main in two of the three, past the 1% the rule allowed for "the place does nothing".
+  On UD-IQ2_XXS the loss is the int16dot module's: that module alone from `nop` loses 5.25 and 7.43%, the f32 module alone 0.24% and nothing.
+
 ## BF16 prompts of any length (2026-12-26)
 
 `llmx_matmul_rows_staged_bf16` takes a prompt's rows 8 at a time, and until this change a last block of fewer rows took a second loop.

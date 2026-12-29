@@ -24,8 +24,8 @@ workspace workflow checks the companion on Windows and Linux. The native
 workflow builds only the CLI and runs the docs and dead-code checks.
 Use a regular commit message so both workflows run. A rename across this
 boundary, a mixed change, an empty diff or an unavailable base selects all
-fifteen native jobs. Gate branches, pull requests and manual runs also select
-all fifteen jobs.
+seventeen native jobs. Gate branches, pull requests and manual runs also select
+all seventeen jobs.
 
 During development, select checks by the behavior and inputs touched, and avoid rerunning unrelated gates merely because a commit or rebase changed Git metadata. Carry prior evidence only when the relevant source, tests, fixtures, configuration and build inputs are unchanged; record its tested revision, binary identity and the exact delta. See [AGENTS.md, Merge gates](../AGENTS.md#merge-gates) for landing policy.
 
@@ -41,20 +41,20 @@ Branches are merged locally, so no pull request reaches the workflow, and the ga
 A pull request's newer push cancels its older run; every other run has a concurrency group of its own, so each push to `main` keeps its run as the record of that merge and each push to a `gate/<name>` branch keeps its run as the check before it.
 Builds and CTest use `--parallel 4`, the hosted runners' core count.
 A CTest's time limit (`cmake/tests.cmake`) is at least three times its longest hosted run beside three other tests (Time limits of single tests, below).
-The full native run contains fifteen checks:
+The full native run contains seventeen checks:
 
 | Check | Timeout (min) | Coverage |
 |---|---:|---|
-| CPU (ubuntu-24.04, ctests) and CPU (ubuntu-24.04, suite) | 75 each | GCC, CMake Release; `ctests` builds every program and runs CTest, and first byte-compiles every file in `tests/` and `tools/` and runs every Python tool's `--help`, so a tool broken by a change to the CLI or the tests fails here rather than when it is next run by hand; `suite` builds the target `llmx-suite` and runs the synthetic tests and benchmark smoke |
+| CPU (ubuntu-24.04, ctests) and CPU (ubuntu-24.04, suite) | 75 each | GCC, CMake Release; `ctests` builds the target `llmx-outside-suite`, every CTest program and every program the target `llmx-suite` leaves out (`cmake/tests.cmake`), and runs CTest, and first byte-compiles every file in `tests/` and `tools/` and runs every Python tool's `--help`, so a tool broken by a change to the CLI or the tests fails here rather than when it is next run by hand; `suite` builds `llmx-suite` and runs the synthetic tests and benchmark smoke, so the two jobs together compile every program |
 | CPU (windows-2022, ctests), CPU (windows-2022, suite) and CPU (windows-2022, plain) | 120 each | MSVC, CMake Release, the first two as on Ubuntu; `plain` builds with `build.bat`, runs the synthetic tests and benchmark smoke on that binary without the components that never run llmx, and holds its version to that of a CMake build of `llmx` |
-| CPU (macos-15-intel, ctests) and CPU (macos-15-intel, suite) | 180 each | Apple Clang, CMake Release, as on Ubuntu, the suite without the components that never run llmx |
+| CPU (macos-15-intel, ctests), CPU (macos-15-intel, suite) and CPU (macos-15-intel, deepseek4) | 180 each | Apple Clang, CMake Release, as on Ubuntu, the suite without the components that never run llmx; `deepseek4` builds `llmx` and that component's test program and runs the component, about half of the suite's time there, and `suite` runs the others |
 | CPU (Linux UBSan, ctests) and CPU (Linux UBSan, suite) | 90 each | GCC 14 undefined-behavior checks, including mixed-tensor float alignment, in two jobs beside each other: one builds the CTest programs (target `llmx-ctests`, `cmake/tests.cmake`) and runs CTest, the other builds the binary and the programs the Python suite runs beside it (target `llmx-suite`) and runs the suite with `--require-tools`; GCC 14 is the compiler of `docker/Dockerfile`'s image, beside the runner's default GCC 13 in the ubuntu job |
 | CPU (Linux TSan) | 75 | GCC 14 with ThreadSanitizer, address randomization off as its memory layout needs on the runner's kernel: the `http` test, whose listener is closed from another thread while its accept loop runs, `notes`, whose lines one thread queues and another writes, `backend-errors`, whose CPU workers come late to jobs their caller has finished, `server-passes-cpu`, the scheduler's passes in flight over CPU stages, `server-spec --flash-only`, whose disk case fails when two threads record on one device, and `arch-deepseek4 --held-room`, a pass formed while a held pass's rows are laid on another thread; the six binaries run without CTest, whose timeouts are set for uninstrumented builds, and a report fails the job |
 | Vulkan backend (build, Linux) | 90 | The backend and every shader compiled with `-DLLMX_HAS_BACKEND_VULKAN=ON`, the headers and `glslc` from the LunarG repository, pinned there since the distribution's compiler is older than the shader extensions the kernels use and has not been retried; CTest with `vulkan-float-controls`, which checks float-control metadata without a device, plus `backend-vulkan`, `mxfp4-vulkan`, `q2-k-vulkan`, `q3-k-vulkan`, `vulkan-lifetime` and `vulkan-quantization`, which skip without a device; `vulkan-float-controls-device` also skips without a device and submits each intercepted module's exact words to real `vkCreateShaderModule`, then destroys the created module while retaining fake pipeline/teardown checks; this checks module creation, not pipeline acceptance or numerical execution; `vulkan-buffer`, whose fake device supplies every Vulkan call, needs no loader and runs; then the Python suite with `--require-tools` on the CPU path (`--device cpu`) of the Vulkan-enabled binary, the build Linux GPU users make |
 | Dead code in the linked binaries (Linux) | 60 | `tests/dead_code.py --linked`: every target built at -O0 with the Vulkan backend, the headers and `glslc` from the LunarG repository as in the Vulkan job, and the functions the executables keep held to `tests/data/known_findings.txt` |
 | ROCm backend (build only, Linux) | 150 | The backend and its kernels compiled with `-DLLMX_HAS_BACKEND_ROCM=ON`, the headers and the compiler from AMD's apt repository pinned at ROCm 7.2.1 (`hip-dev`, `rocm-device-libs`), the release the backend is checked with on an MI50; the CTest `hip-first-call` runs over a runtime library without a device and `rocm-watches` over a model of the runtime's list, and no other test runs, since no hosted runner has a ROCm device, and `rocm-runtime` and `backend-rocm` are the hand check (docs/STATUS.md); then the `docs` and `dead-code` components over that build |
 | ROCm backend (build only, Windows) | 120 | The ROCm backend compiled on Windows; no test runs, since no hosted runner has a ROCm device |
-| HF reference (CPU) | 120 | Linux build plus the seven pinned gate models, the five Qwen3-0.6B files and the two Qwen3.5-0.8B files: tokenizer, logits, continuous/chunked PPL, and the real-model server checks on the Qwen3-0.6B Q8_0 (limits, uncapped requests pausing, a prompt paused while prefilling, prefix reuse over a conversation, clients leaving, a chat turn, the tokenize routes against `llmx tokenize` and `llmx detokenize` on the tokenizer golden's texts and `messages` against the chat template goldens); the suite's HF chat and thread replies run here as in every CPU job. Then the `baseline` component again with f32 caches, `llmx-split-check` on the Q8_0 over two CPU backends, and many users through the server on the Q8_0. No CTest: the Ubuntu job runs it on the same build |
+| HF reference (CPU, gate) and HF reference (CPU, suite) | 120 each | Linux build of `llmx-suite` plus the seven pinned gate models, the five Qwen3-0.6B files and the two Qwen3.5-0.8B files: tokenizer, logits, continuous/chunked PPL, and the real-model server checks on the Qwen3-0.6B Q8_0 (limits, uncapped requests pausing, a prompt paused while prefilling, prefix reuse over a conversation, clients leaving, a chat turn, the tokenize routes against `llmx tokenize` and `llmx detokenize` on the tokenizer golden's texts and `messages` against the chat template goldens); the suite's HF chat and thread replies run here as in every CPU job. `gate` runs the `baseline` component (`--only baseline`), then the same again with f32 caches, `llmx-split-check` on the Q8_0 over two CPU backends, and many users through the server on the Q8_0; `suite` runs every other component (`--skip baseline`), so none is left out by both. No CTest: the Ubuntu job runs it on the same sources |
 
 The `dead-code` and `docs` components read the tree and `reference-generator` tests the Python reference tools; none of them runs llmx, so the macOS job and the Windows job's `build.bat` pass leave the three out (`run_tests.py --skip`).
 Every other job that runs the Python suite starts it with the dead-code and stale-docs checks, and every build makes an unused function of one translation unit, or an unused local, a compile error (AGENTS.md, Dead code and stale docs).
@@ -75,7 +75,7 @@ The `q3-k` Python component compares synthetic dense/tied and MoE fixtures again
 The `iq4-xs` component checks CPU and Vulkan IQ4_XS support through the shared IQ4 decoder and matrix owners. Local format/native, policy, split, released-file and depth qualification is complete; exact-head hosted CI passed and the format is published read-only. The narrowly approved F32 exception applies only to the exact split-MoE fixture identity with all F32 matrix-path witnesses; it does not change other F32 limits. IQ4_XS has no writer. Combined Q2/Q3 validation remains separately tracked in STATUS.
 The linked dead-code job builds every target at -O0 with every inline function emitted and links each executable with `--gc-sections`, so the functions only tests keep show; it runs beside the Vulkan job and reports whatever that job gives.
 A finding fails its job unless `tests/data/known_findings.txt` lists it, with how often it occurs and a reason, and a listed finding that no longer occurs, or occurs another number of times, fails it too.
-Every CTest a CPU build registers runs in every job's "Backend tests" step but the HF job's, which builds what the Ubuntu job builds, so the KV cache, placement, HTTP layer, server UTF-8 repair, prefill-scope, log-probabilities, server-resume (as its three tests), server-passes, job-threads and server-passes-cpu checks are covered on all three platforms and under UBSan.
+Every CTest a CPU build registers runs in every job's "Backend tests" step but the HF jobs', which build the suite's programs alone, so the KV cache, placement, HTTP layer, server UTF-8 repair, prefill-scope, log-probabilities, server-resume (as its three tests), server-passes, job-threads and server-passes-cpu checks are covered on all three platforms and under UBSan.
 `http`, `notes`, `backend-errors`, `server-passes-cpu`, `server-spec` (its `--flash-only` cases) and `arch-deepseek4` (its `--held-room` cases) also run under ThreadSanitizer in the TSan job, which builds only those six.
 The Vulkan-only CTests run in the Vulkan job alone, where `backend-vulkan`, `mxfp4-vulkan`, `vulkan-lifetime` and `vulkan-quantization` skip without a device.
 That job then runs the Python suite on the CPU through the Vulkan-enabled binary, where the `cli` component finds no device and checks that a Vulkan device is refused rather than run on the CPU.
@@ -92,10 +92,10 @@ Its `decode-probe` component runs `llmx-decode-probe` on the tiny F32 model and 
 The `device-reference` component runs `llmx-model-logits` to capture full logits for the shared numerical criterion (Device versus CPU numerical checks, below).
 CMake builds all three tools in every configuration with tests (the default), and those jobs pass `--require-tools`, so a tool missing beside the executable fails the job rather than skipping.
 The Windows job's second run, on the `build.bat` binary, which has no tools beside it, leaves the flag off.
-The HF job also runs `llmx-split-check <Q8_0> <excerpt> cpu cpu,cpu 8 64` on the real Qwen3-0.6B Q8_0 over the 247-token perplexity excerpt: every position through the prompt path, the prefill in four 64-token chunks pipelined over two CPU stages, 8 greedy steps, the prompt and steps recomputed by class, whole and from a fork at a block, a decoding sequence beside a fresh prompt, and passes in flight at two, three and four slots, bit for bit against one backend.
+The HF `gate` job also runs `llmx-split-check <Q8_0> <excerpt> cpu cpu,cpu 8 64` on the real Qwen3-0.6B Q8_0 over the 247-token perplexity excerpt: every position through the prompt path, the prefill in four 64-token chunks pipelined over two CPU stages, 8 greedy steps, the prompt and steps recomputed by class, whole and from a fork at a block, a decoding sequence beside a fresh prompt, and passes in flight at two, three and four slots, bit for bit against one backend.
 Splits over GPUs are run by hand on the Radeon VII and the MI50s.
 
-The HF job ends with `tools/server_mix_check.py` on the Qwen3-0.6B Q8_0 on the CPU, `--requests 8 --cli 2`, prompts cut from `tests/data/wiki.test.raw`: eight requests of 120 to 12000 characters each give their ids alone, then all at once, then skewed, the long prompts landing while others decode and every fourth client leaving mid-stream, and the first two give the same text through `generate --temp 0`.
+The HF `gate` job ends with `tools/server_mix_check.py` on the Qwen3-0.6B Q8_0 on the CPU, `--requests 8 --cli 2`, prompts cut from `tests/data/wiki.test.raw`: eight requests of 120 to 12000 characters each give their ids alone, then all at once, then skewed, the long prompts landing while others decode and every fourth client leaving mid-stream, and the first two give the same text through `generate --temp 0`.
 It is the only hosted check of long prompts landing on a real model's server while others decode, with clients leaving mid-stream among them.
 
 The CPU backend currently uses x86 intrinsics, and CMake enables AVX2/FMA/F16C.
@@ -114,10 +114,10 @@ logits/NLL in the Python suite. These require no internet access or real curl
 installation; the native transport test supplies a fake child executable.
 Live downloads still require curl 8.4+ and separate network integration checks.
 
-The HF job runs `tools/fetch_test_models.py`, a standard-library downloader that takes the entries of `tests/data/fixtures.json` marked `gate`, by their revisions and SHA-256 digests.
+Each HF job runs `tools/fetch_test_models.py`, a standard-library downloader that takes the entries of `tests/data/fixtures.json` marked `gate`, by their revisions and SHA-256 digests.
 Downloads are verified before entering the HF snapshot cache.
-The HF job caches those snapshots between runs, with a key `tools/fetch_test_models.py --key` derives from the pins of the models it downloads alone, so a change to a check or a bound in `tests/baseline.py`, or a model pinned ahead of the gate, keeps the cache.
-The cache is restored before the fetch and, when the key missed, saved right after it, once every file is verified, so a run that fails later still keeps its downloads.
+The HF jobs cache those snapshots between runs, with a key `tools/fetch_test_models.py --key` derives from the pins of the models it downloads alone, so a change to a check or a bound in `tests/baseline.py`, or a model pinned ahead of the gate, keeps the cache.
+Both HF jobs restore the cache before the fetch and, when the key missed, `gate` saves it right after its fetch, once every file is verified, so a run that fails later still keeps its downloads.
 Restored files are still SHA-256 checked on every run.
 Cold or invalid cache entries are downloaded from the pinned revision.
 
@@ -129,7 +129,7 @@ rather than retrying early. Permanent HTTP failures, local file errors and
 SHA-256 mismatches fail immediately. Failed attempts remove temporary files;
 only a complete verified download replaces the destination.
 
-The three `ctests` CPU jobs, both UBSan jobs and the HF job also run `python -X utf8 tests/fetch_models.py`: seventeen offline tests cover throttling, reset headers, retry exhaustion, interrupted reads, cache reuse/replacement, checksum rejection and permanent failures, and which pins a run downloads and hashes into the cache key.
+The three `ctests` CPU jobs, both UBSan jobs and both HF jobs also run `python -X utf8 tests/fetch_models.py`: seventeen offline tests cover throttling, reset headers, retry exhaustion, interrupted reads, cache reuse/replacement, checksum rejection and permanent failures, and which pins a run downloads and hashes into the cache key.
 These tests use tiny independent bytes and simulated network responses; they do not download models or replace the real HF reference checks.
 At `b266650` all fifteen passed on Linux, including a real HTTP response parser test for premature EOF, and the downloader before it reproduced the single-request 429 failure.
 
@@ -264,7 +264,7 @@ passed all four jobs, including fixture downloads and required HF checks.
 The independent build-identification release at `9511a4a` also passed its
 [four-job hosted run](https://github.com/mxxm-t/llmx/actions/runs/35511296680).
 These public releases are merged into the published runtime without removing
-its native, HF or UBSan checks. The three `ctests` CPU jobs, both UBSan jobs and the HF job run the
+its native, HF or UBSan checks. The three `ctests` CPU jobs, both UBSan jobs and both HF jobs run the
 offline downloader checks.
 
 ## Landing gates
@@ -314,8 +314,8 @@ On the mirror a push starts no job, a pull request or a manual run starts them, 
 On GitHub the server URL is `https://github.com`, so every job keeps its previous condition and both matrices keep all their entries.
 `release.yml` is unchanged: its tags are pushed to GitHub only.
 
-The HF job's limit is 120 minutes: run 46466684373 was ended at 90 in its last step with every step before it passing.
-The macOS job's limit is 180 minutes: run 49036314913 was ended at 120 in the suite's last components with every check before them passing.
+Each HF job's limit is 120 minutes: run 46466684373 was ended at 90 in its last step with every step before it passing, when the two were one job.
+Each macOS job's limit is 180 minutes: run 49036314913 was ended at 120 in the suite's last components with every check before them passing.
 
 ## Known gaps
 
@@ -527,3 +527,20 @@ The CPU jobs of Ubuntu, Windows and macOS became two or three each on 2026-12-27
 The longest component was `deepseek4`: 516 s on Ubuntu, 841 s on Windows and 1717 s on the Mac, 1269 s of that in its six held parts, the longest 291 s of the 600 s a run of the program has.
 Each part of `--gguf` and `--held` prints the seconds of each of its cases, by which the parts are cut.
 Every check still runs on each system; the `suite` and `plain` jobs compile again only the programs they run.
+
+## The HF and macOS jobs cut into parts (2026-12-30)
+
+Until then one HF job built every program, 113 of them, though its steps run the 14 of `llmx-suite` alone, and then ran the suite and the f32 gate one after another.
+On the Mac the `ctests` job compiled the `suite` job's programs a second time, and `deepseek4` took 1626 of the suite's 3317 seconds.
+Eight runs of 28 and 29 December (52373336154, 52388865202, 52422407721, 52450700225, 52554169285, 52562622836, 52581431430 and 52604036441) give the minutes before; the minutes after are calculated from the same runs' steps, compile times and component times, and no hosted run of the parts is measured yet.
+
+| Job | Before, run 52604036441 (min) | Before, eight runs (min) | After, run 52604036441 (min) | After, eight runs (min) |
+|---|---|---|---|---|
+| HF reference | 111 | 74 to 118 | `gate` 47, `suite` 49 | 31 to 51 |
+| macOS `suite` | 73 | 63 to 79 | `suite` 46, `deepseek4` 36 | 34 to 49 |
+| macOS `ctests` | 65 | 54 to 65 | 58 | 48 to 58 |
+
+The longest jobs are then the Vulkan one (49 to 74 minutes in those runs) and the Linux ROCm build (59 to 90).
+
+A compiler cache kept between runs was looked at and not added: over eleven pushes to `main` from 27 to 29 December, in nine of them only 18 to 31 of the 118 or 119 test sources had neither themselves nor an included header changed, and 63 or 64 of them include `config.hpp`, through which the build gives them its revision.
+A lower optimization level was not taken either, since these jobs check the shipped build's numbers.

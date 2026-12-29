@@ -889,6 +889,28 @@ int padded_refresh_checks() {
     return held ? 0 : 1;
 }
 
+// What a fit's budget prices an F32 matrix at (budgets_for): a product matrix's rows and the padded copy a load makes beside them, whether or not its role lets a load repack it, and a gathered table's rows alone.
+int padded_price_checks() {
+    const backend::BackendPtr base = backend::make_vulkan_backend(0);
+    auto& b = dynamic_cast<backend::VulkanBackend&>(*base);
+    const size_t nin = 1024, rows = 4096, bytes = nin * rows * sizeof(float);
+    auto weight = b.alloc_weight(bytes);
+    b.prepare_matrix(backend::WeightView{quant::GGML_TYPE_F32, {weight.get(), 0}}, nin, rows);
+    const auto& padded = backend::as_vulkan(*weight).padded;
+    const size_t own = b.allocation_bytes(bytes), made = own + (padded.size() == 1 ? b.allocation_bytes(padded.begin()->second.copy->size()) : 0);
+    b.sync();
+    const infer::DeviceBudget budget = infer::budgets_for({base}, {"vulkan"}).front();
+    infer::Matrix m{quant::GGML_TYPE_F32, nin, rows, bytes, true};
+    const size_t product = budget.resident(m);
+    m.repack = true;
+    const size_t marked = budget.resident(m);
+    m.product = m.repack = false;
+    const size_t table = budget.resident(m);
+    const bool ok = made > own && product == made && marked == made && table == own;
+    std::cout << "padded_price made=" << made << " product=" << product << " marked=" << marked << " rows=" << own << " table=" << table << (ok ? " PASS\n" : " FAIL\n");
+    return ok ? 0 : 1;
+}
+
 // A loader's weight: alloc_weight storage is device-local and adopted, so written in pieces that end inside a row it holds the bytes and still gets the float tile's padded copy, which storage from alloc does not.
 int loader_weight_checks() {
     auto base = backend::make_vulkan_backend(0);
@@ -4079,7 +4101,7 @@ int main(int argc, char** argv) {
         if ((argc == 2 || argc == 3) && std::string(argv[1]) == "--shared-parts") return shared_parts_checks(argc == 3 ? std::atoi(argv[2]) : 0) ? 1 : 0;
         if ((argc == 2 || argc == 3) && std::string(argv[1]) == "--lost-tickets") return lost_ticket_checks(argc == 3 ? std::atoi(argv[2]) : 0) ? 1 : 0;
         if (argc == 2 && std::string(argv[1]) == "--queue") {
-            const int failures = unit_checks(0) + queue_checks() + queue_plan_device_checks() + dictionary_checks() + kernel_checks() + query_checks(false) + query_checks(true) + padded_refresh_checks() +
+            const int failures = unit_checks(0) + queue_checks() + queue_plan_device_checks() + dictionary_checks() + kernel_checks() + query_checks(false) + query_checks(true) + padded_refresh_checks() + padded_price_checks() +
                                  loader_weight_checks() + scratch_copy_checks() + hold_checks() + hold_probe_checks(0) + hold_timing_checks(0) + lost_ticket_checks(0) + collective_checks() + lent_checks() + wait_beside_recording() + args_slot_checks() + unordered_checks() + tile_split_cap_checks() + tile_split_deep_checks() + shared_parts_checks(0);
             return failures ? 1 : 0;
         }

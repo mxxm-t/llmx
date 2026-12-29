@@ -2052,6 +2052,49 @@ struct RepackPricingDevice : SizedDevice {
     }
 };
 
+// A device that keeps a copy of `copy_bytes` beside each matrix products read, whether or not a load repacks it, as Vulkan keeps an F32 matrix's padded rows.
+struct ProductCopyDevice : SizedDevice {
+    size_t copy_bytes = 0;
+    size_t resident_bytes(uint32_t, size_t, size_t, size_t bytes, bool product, backend::MatrixReader) const override { return bytes + (product ? copy_bytes : 0); }
+};
+
+// The copies a device keeps beside its product matrices cost the KV budget their bytes with and without marked roles and with repacks allowed or refused, and the gathered tables add none.
+void product_copies_priced() {
+    const auto file = tiny_qwen(2, 2 * 128, false);
+    const std::vector<float> table(16 * 4);
+    const size_t copy = size_t(64) << 10, room = size_t(8) << 20, products = 2 * 7 + 1;   // seven matrices a layer and the head
+    const auto tokens = [&](size_t bytes, size_t copy_bytes, bool marked, bool copies) {
+        infer::ModelWeights weights = infer::gguf_weights(file);
+        auto arch = std::make_shared<LookupArchitecture>(weights.arch);
+        arch->repack = marked;
+        weights.arch = arch;
+        weights.tensors.push_back({"placement.lookup", {16, 4}, quant::GGML_TYPE_F32, reinterpret_cast<const uint8_t*>(table.data()), table.size() * sizeof(float)});
+        auto device = std::make_shared<ProductCopyDevice>();
+        device->room = bytes;
+        device->kept = 0;
+        device->copying = true;
+        device->copy_bytes = copy_bytes;
+        device->set_threads(1);
+        infer::PlacementRequest request;
+        request.names = {"device"};
+        request.ubatch = 2;
+        infer::ModelOptions options;
+        options.kv_tokens = size_t(1) << 20;
+        options.copies = copies;
+        return infer::plan_placement(weights, {device}, request, options).options.kv_tokens;
+    };
+    const size_t without = tokens(room, 0, false, true), smaller = tokens(room - products * copy, 0, false, true);
+    require(smaller > 0 && smaller < without, "a device smaller by the copies' bytes did not cut the KV budget");
+    std::string wrong;
+    for (const bool marked : {false, true})
+        for (const bool copies : {true, false}) {
+            const size_t with = tokens(room, copy, marked, copies);
+            if (with != smaller) wrong += std::string(wrong.empty() ? "" : ", ") + (marked ? "marked" : "unmarked") + (copies ? " with repacks " : " without repacks ") + std::to_string(with);
+        }
+    require(wrong.empty(), ("the copies beside product matrices were not priced: " + wrong + " tokens, " + std::to_string(smaller) + " on a device smaller by their bytes and " + std::to_string(without) + " without them").c_str());
+    checked += 5;
+}
+
 // A load with its lookup table on the device fits with its marked matrices priced at the layout's bytes and the unmarked ones (ssm_beta, ple_key) at the file's; no mark prices none repacked.
 void repacked_matrices_priced() {
     const auto file = fixture();
@@ -7763,7 +7806,7 @@ int main() {
         std::vector<std::future<void>> waiting;
         split_parts_priced();
         mxfp4_widths();
-        for (void (*settling)() : {kv_fitted, preferred_chunk_fitted, group_chunk_fitted, widest_chunk_fitted, cached_chunk_fitted, kv_refused, lookup_storage_keeps_budget, shared_memory_named, kv_auto_fitted, kv_auto_commit, slots_commit, kv_commit_kept, kv_auto_pool_by_need, kv_auto_overstated, kv_auto_allocation_limit, encoder_charged, fit_cut_first_pass, settles_once, fit_cut_server_passes, experts_beside_split, replies_arena_fitted, lookup_storage_planned, lookup_storage_auto_host, lookup_storage_auto_driver_kept, lookup_keeps_pace, product_copies_fitted, repack_never_shrinks_pass_or_cache, repacked_matrices_priced, layer_split_fits, rounded_buffers_fit, slots_without_a_size, slots_cut_when_short, slots_cut_on_the_short_device, slots_cut_without_kv})
+        for (void (*settling)() : {kv_fitted, preferred_chunk_fitted, group_chunk_fitted, widest_chunk_fitted, cached_chunk_fitted, kv_refused, lookup_storage_keeps_budget, shared_memory_named, kv_auto_fitted, kv_auto_commit, slots_commit, kv_commit_kept, kv_auto_pool_by_need, kv_auto_overstated, kv_auto_allocation_limit, encoder_charged, fit_cut_first_pass, settles_once, fit_cut_server_passes, experts_beside_split, replies_arena_fitted, lookup_storage_planned, lookup_storage_auto_host, lookup_storage_auto_driver_kept, lookup_keeps_pace, product_copies_fitted, repack_never_shrinks_pass_or_cache, repacked_matrices_priced, product_copies_priced, layer_split_fits, rounded_buffers_fit, slots_without_a_size, slots_cut_when_short, slots_cut_on_the_short_device, slots_cut_without_kv})
             waiting.push_back(std::async(std::launch::async, settling));
         tensor_widths();
         expert_host_default();

@@ -3702,7 +3702,7 @@ struct OrderCalls {
     }
 };
 
-// The split tiled attention cut over whole tiles under the smallest scratch cap gives the bytes of the uncut call, output and twin, with one, two and four rows a lane, over f32 and f16 K and V, the latter staged unpacked and packed.
+// The split tiled attention cut into pieces of one 32-row tile and of two gives the bytes of the uncut call, output and twin, with one, two and four rows a lane, over f32 and f16 K and V, the latter staged unpacked and packed.
 // In each of those builds a token with infinite keys and values that are not finite leaves the rows before it their bytes and reaches its own.
 int tile_split_cap_checks(int device = 0) {
     auto base = backend::make_vulkan_backend(device);
@@ -3733,11 +3733,18 @@ int tile_split_cap_checks(int device = 0) {
     const auto dev = backend::VulkanLifetimeTest::device(b);
     const uint32_t units = dev->caps.compute_units;
     const size_t cap = backend::VulkanLifetimeTest::attention_scratch_cap(b);
+    // A scratch cap and the pieces it cuts the call into.
+    // A piece of one tile takes one row a lane even in attention_tile.comp's paired build, so a piece of two is what runs its paired rows after a cut.
+    struct Cut { size_t bytes, pieces; };
+    const size_t parts = (hist + nq + part - 1) / part, two_tiles = backend::kAttentionTileRows * size_t(n_head) * parts * (size_t(head_dim) + 2) * sizeof(float);
+    const Cut cuts[] = {{cap, 1}, {1, 4}, {two_tiles, 2}};
     const uint32_t had_rows = dev->profile.attention_tile_per_thread;
     const bool had_packed = dev->profile.attention_tile_packed_lds, had_lanes = dev->profile.attention_tile_lanes, had_row_tests = dev->profile.attention_tile_row_tests;
-    // Without exact forms attention_tile.comp's modules with a test a row and a test a run and attention_tile_lanes.comp's give the same bits, so all three run; with them only the profile's.
+    // Without exact forms attention_tile.comp's modules with a test a row and a test a run and attention_tile_lanes.comp's give the same bits.
+    // With them the two sources round differently, so each is held to its own first run.
     struct Arm { bool lanes, row_tests; };
-    const std::vector<Arm> arms = dev->profile.exact_forms ? std::vector<Arm>{{had_lanes, had_row_tests}} : std::vector<Arm>{{false, true}, {false, false}, {true, had_row_tests}};
+    const bool exact = dev->profile.exact_forms;
+    const std::vector<Arm> arms = exact ? std::vector<Arm>{{false, had_row_tests}, {true, had_row_tests}} : std::vector<Arm>{{false, true}, {false, false}, {true, had_row_tests}};
     const backend::KernelId ids[] = {backend::K_ATTENTION_TILE, backend::K_ATTENTION_TILE_KV16, backend::K_ATTENTION_TILE_KV16_PACKED};
     int failed = 0;
     for (const backend::KVType t : {backend::KVType::f32, backend::KVType::f16}) {
@@ -3773,9 +3780,12 @@ int tile_split_cap_checks(int device = 0) {
         };
         // Rows a lane are a specialization constant, so each setting drops the tile's pipelines and the run builds them again; the build that ran is the one that holds a pipeline.
         std::vector<std::vector<float>> runs, bad_runs;
+        std::vector<size_t> own;   // the run each run is held to
+        size_t first = 0;
         bool reached = true;
         for (const auto [lanes, row_tests] : arms) for (bool packed : {false, true}) {
-            if (packed && (t != backend::KVType::f16 || !dev->profile.exact_forms)) continue;   // packed staging keeps the unpacked bits only under exact forms (packed_tile_staging)
+            if (packed && (t != backend::KVType::f16 || !exact || !lanes)) continue;   // packed staging keeps the unpacked bits only under exact forms (packed_tile_staging), and its build is attention_tile_lanes.comp's
+            if (exact && !packed) first = runs.size();
             dev->profile.attention_tile_lanes = lanes;
             dev->profile.attention_tile_row_tests = row_tests;
             dev->profile.attention_tile_packed_lds = packed;
@@ -3783,10 +3793,16 @@ int tile_split_cap_checks(int device = 0) {
             for (uint32_t per : {uint32_t(1), uint32_t(2), uint32_t(4)}) {
                 const uint32_t u = per == 1 ? (uint32_t(1) << 30) : uint32_t(1);
                 dev->profile.attention_tile_per_thread = per == 4 ? 4 : 2;
+                own.insert(own.end(), std::size(cuts), first);
                 for (const backend::KernelId id : ids) backend::VulkanLifetimeTest::drop_kernel(b, id);
-                runs.push_back(once(v, u)), bad_runs.push_back(once(bad_v, u));
-                backend::VulkanLifetimeTest::attention_scratch_cap(b, 1);
-                runs.push_back(once(v, u)), bad_runs.push_back(once(bad_v, u));
+                for (const Cut& c : cuts) {
+                    backend::VulkanLifetimeTest::attention_scratch_cap(b, c.bytes);
+                    (void)backend::vulkan_take_launches(b);
+                    runs.push_back(once(v, u)), bad_runs.push_back(once(bad_v, u));
+                    size_t merges = 0;   // one a piece
+                    for (const auto& [name, count] : backend::vulkan_take_launches(b)) merges += name.rfind("attention_merge", 0) == 0 ? count : 0;
+                    reached = reached && merges == 2 * c.pieces;
+                }
                 backend::VulkanLifetimeTest::attention_scratch_cap(b, cap);
                 const backend::KernelId want = packed && per != 1 ? backend::K_ATTENTION_TILE_KV16_PACKED : t == backend::KVType::f16 ? backend::K_ATTENTION_TILE_KV16 : backend::K_ATTENTION_TILE;
                 for (const backend::KernelId id : ids) reached = reached && backend::VulkanLifetimeTest::built(b, id, per != 1) == (id == want);
@@ -3796,15 +3812,21 @@ int tile_split_cap_checks(int device = 0) {
             }
         }
         bool same = true;
-        for (const auto& r : runs) same = same && std::memcmp(runs[0].data(), r.data(), r.size() * sizeof(float)) == 0;
+        for (size_t i = 0; i < runs.size(); ++i) {
+            if (std::memcmp(runs[own[i]].data(), runs[i].data(), runs[i].size() * sizeof(float)) == 0) continue;
+            same = false;
+            std::cout << "  run " << i << " differs from run " << own[i] << (exact ? own[i] ? " of attention_tile_lanes.comp" : " of attention_tile.comp" : "") << "\n";
+        }
         std::cout << "tiled attention " << nq << " rows after " << hist << " tokens over " << (t == backend::KVType::f16 ? "f16" : "f32")
-                  << " K and V, whole and cut into pieces of one tile, 1/2/4 rows a lane" << (t == backend::KVType::f16 && dev->profile.exact_forms ? ", unpacked and packed LDS" : "")
-                  << (arms.size() > 1 ? ", all three tile modules: " : ": ")
-                  << (same ? "same bytes" : "differs") << (reached ? ", each build reached " : ", a build not reached ") << (same && reached ? "PASS\n" : "FAIL\n");
+                  << " K and V, whole and cut into pieces of one and of two tiles, 1/2/4 rows a lane" << (t == backend::KVType::f16 && exact ? ", unpacked and packed LDS" : "")
+                  << (exact ? ", attention_tile.comp and attention_tile_lanes.comp each by itself: " : ", both modules of attention_tile.comp and attention_tile_lanes.comp alike: ")
+                  << (same ? "same bytes" : "differs") << (reached ? ", each build and cut reached " : ", a build or a cut not reached ") << (same && reached ? "PASS\n" : "FAIL\n");
         failed += same && reached ? 0 : 1;
         size_t changed = 0, missed = 0;   // builds in which the token changes a row before it, and those in which it misses its own
-        for (const auto& r : bad_runs) {
-            changed += std::memcmp(r.data(), runs[0].data(), unseen * qw * sizeof(float)) != 0 || std::memcmp(r.data() + nq * qw, runs[0].data() + nq * qw, unseen * 32 * sizeof(float)) != 0;
+        for (size_t i = 0; i < bad_runs.size(); ++i) {
+            const auto& r = bad_runs[i];
+            const auto& clean = runs[own[i]];
+            changed += std::memcmp(r.data(), clean.data(), unseen * qw * sizeof(float)) != 0 || std::memcmp(r.data() + nq * qw, clean.data() + nq * qw, unseen * 32 * sizeof(float)) != 0;
             missed += std::all_of(r.begin() + unseen * qw, r.begin() + (unseen + 1) * qw, [](float x) { return std::isfinite(x); });
         }
         std::cout << "tiled attention over " << (t == backend::KVType::f16 ? "f16" : "f32") << " K and V with a token at row " << unseen << " that is not finite, of " << bad_runs.size() << " runs " << changed

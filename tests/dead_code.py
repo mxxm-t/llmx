@@ -1,4 +1,4 @@
-"""Dead code: what no product path reaches, found from the source in every job and from the linked binaries in a job of its own, and the includes held to the layer order.
+"""Dead code: what no product path reaches, found from the source in every job and from the linked binaries in a job of its own, the includes held to the layer order, and the names Windows' headers define kept out of the C++ sources.
 
 The product is `llmx` and the tools in tools/; code only tests reach is a finding too, since it is kept for nothing the product does.
 Each finding is keyed by its check, file and name, and held to tests/data/known_findings.txt, which a new finding, a count that differs and a listed one that no longer occurs all fail (AGENTS.md, Dead code and stale docs).
@@ -35,7 +35,7 @@ import kernel_tables
 code_of = functools.lru_cache(maxsize=None)(common.cpp_code)
 
 # The checks the source reads, run by the suite in every job.
-SOURCE_CHECKS = ("unused", "test-only", "override", "shader", "kernel", "flag", "python", "file", "program", "macro", "include")
+SOURCE_CHECKS = ("unused", "test-only", "override", "shader", "kernel", "flag", "python", "file", "program", "macro", "include", "windows")
 # The checks of the linked binaries, run on their own build (`--linked`).
 LINKED_CHECKS = ("linked-unreached", "linked-test-only")
 
@@ -1264,6 +1264,75 @@ def include_findings(texts):
 
 
 # ----------------------------------------------------------------------------------------------------------------------
+# The names Windows' headers define as macros, which break a declaration there and nowhere else.
+
+# What windows.h defines however it is included, of the names a program could give something of its own; rpcndr.h's `interface` is among them, since nothing here needs it.
+WINDOWS_NAMES = re.compile(r"\b(?:near|far|pascal|cdecl|interface|NEAR|FAR|IN|OUT|OPTIONAL|ERROR|NO_ERROR|DELETE|STRICT|IGNORE|ABSOLUTE|RELATIVE|OPAQUE|TRANSPARENT|DIFFERENCE|Yield)\b")
+# A directive that only asks about a name or drops it, or holds text or a path, is no use of the name.
+NO_USE = re.compile(r"^[ \t]*#[ \t]*(?:undef|if|ifdef|ifndef|elif|include|error|warning|pragma)\b(?:[^\n]*\\\n)*[^\n]*", re.M)
+# The headers of Windows that bring windows.h, and those that bring rpcndr.h whatever is defined before them.
+WINDOWS_HEADERS = {"windows.h", "winsock2.h", "ws2tcpip.h"}
+RPC_HEADERS = {"rpc.h", "rpcndr.h", "ole2.h", "objbase.h", "combaseapi.h", "d3d12.h", "dxgi.h"}
+# What changes which of the conditional macros stand, and each use of one: min and max only as a call, since the macros take arguments.
+WINDOWS_EVENTS = re.compile(r"^[ \t]*#[ \t]*(?:include[ \t]*<(?P<system>[^>\n]+)>|define[ \t]+(?P<define>NOMINMAX|WIN32_LEAN_AND_MEAN)\b|undef[ \t]+(?P<undef>min|max|small|hyper)\b)"
+                            r"|\b(?P<use>small|hyper|(?:min|max)(?=\s*\())\b", re.M)
+OWN_INCLUDE = re.compile(r'^[ \t]*#[ \t]*include[ \t]+"(?P<own>[^"\n]+)"', re.M)
+
+
+@functools.lru_cache(maxsize=None)
+def windows_events(text):
+    """The events of one file in their order, as (line, kind, name)."""
+    found = []
+    for pattern, code in ((WINDOWS_EVENTS, code_of(text)), (OWN_INCLUDE, common.cpp_code(text, keep_strings=True))):
+        line = at = 0
+        for m in pattern.finditer(code):
+            line, at = line + code.count("\n", at, m.start(m.lastgroup)), m.start(m.lastgroup)
+            found.append((line + 1, m.lastgroup, m.group(m.lastgroup)))
+    return sorted(found, key=lambda e: e[0])
+
+
+def windows_findings(texts):
+    """`windows`: a name in the C++ of `src/`, `tests/` or `tools/` that Windows' headers define as a macro.
+    WINDOWS_NAMES are refused everywhere, `min(` and `max(` where a source read windows.h without NOMINMAX, and `small` and `hyper` where it read rpcndr.h.
+    rpcndr.h comes with windows.h unless WIN32_LEAN_AND_MEAN is defined, and with each of RPC_HEADERS; an `#undef` ends a name's macro."""
+    found = {}
+    for p in cpp_files(texts):
+        code = NO_USE.sub(lambda m: "\n" * m.group(0).count("\n"), code_of(texts[p]))
+        for m in WINDOWS_NAMES.finditer(code):
+            found.setdefault(("windows", p, m.group(0)), set()).add("%s:%d, a macro of windows.h" % (p, code.count("\n", 0, m.start()) + 1))
+
+    for source in (p for p in cpp_files(texts) if p.endswith(".cpp")):
+        seen, defined, macros = set(), set(), set()
+
+        def read(path):
+            if path in seen:
+                return
+            seen.add(path)
+            for line, kind, name in windows_events(texts[path]):
+                if kind == "own":
+                    target = include_target(texts, path, name)
+                    if target:
+                        read(target)
+                elif kind == "system":
+                    name = name.lower()
+                    first = name in WINDOWS_HEADERS | RPC_HEADERS and "windows.h" not in seen
+                    if first:
+                        seen.add("windows.h")
+                        macros.update(() if "NOMINMAX" in defined else ("min", "max"))
+                    if (name in RPC_HEADERS or first and "WIN32_LEAN_AND_MEAN" not in defined) and "rpcndr.h" not in seen:
+                        seen.add("rpcndr.h")
+                        macros.update(("small", "hyper"))
+                elif kind == "define":
+                    defined.add(name)
+                elif kind == "undef":
+                    macros.discard(name)
+                elif name in macros:
+                    found.setdefault(("windows", path, name), set()).add("%s:%d, a macro of the Windows headers read before it" % (path, line))
+        read(source)
+    return {k: sorted(v) for k, v in found.items()}
+
+
+# ----------------------------------------------------------------------------------------------------------------------
 # Programs: the hosted suite job builds what the suite runs.
 
 def suite_modules(texts):
@@ -1315,7 +1384,7 @@ def program_findings(texts):
 
 def source_findings(texts):
     found = {}
-    for check in (name_findings, override_findings, shader_findings, kernel_findings, flag_findings, python_findings, file_findings, program_findings, include_findings):
+    for check in (name_findings, override_findings, shader_findings, kernel_findings, flag_findings, python_findings, file_findings, program_findings, include_findings, windows_findings):
         found.update(check(texts))
     return found
 
@@ -1727,7 +1796,7 @@ def linked_self_test():
 
 
 def self_test(texts, found, listed):
-    """The planted faults: a dead function, one after a function with a braced default argument, a function only tests call, an unused value of an enum a template parameter shares a name with, a call's parentheses read as a cast to an enum, a macro never used, an override nothing calls, one declared over several lines and one with a braced default argument, an unreached shader, a kernel only a wave of 64 builds on a base line and one only the gfx12 cards build on a shape line, a form line, a flag whose value only the help prints, a flag parsed and dropped, an unreached Python function, an option only another module's namespace reads, an unbuilt test source a record names, an include of a layer above, one of hub outside the CLI, a directory the layer order does not name, a test object under a path holding src/, a constexpr function called inside an initializer list, and a stale list entry.
+    """The planted faults: a dead function, one after a function with a braced default argument, a function only tests call, an unused value of an enum a template parameter shares a name with, a call's parentheses read as a cast to an enum, a macro never used, an override nothing calls, one declared over several lines and one with a braced default argument, an unreached shader, a kernel only a wave of 64 builds on a base line and one only the gfx12 cards build on a shape line, a form line, a flag whose value only the help prints, a flag parsed and dropped, an unreached Python function, an option only another module's namespace reads, an unbuilt test source a record names, an include of a layer above, one of hub outside the CLI, a directory the layer order does not name, a test object under a path holding src/, a constexpr function called inside an initializer list, a name Windows' headers define, and a stale list entry.
     The faults one check reports share a copy of the tree, so each check runs once."""
     # The planted flags go before the --ignore-eos branch, found by its comparison whatever the parser names its spelling.
     anchor = re.search(r'else if \(\w+ == "--ignore-eos"\)', texts[MAIN])
@@ -1951,6 +2020,26 @@ def self_test(texts, found, listed):
     enums = integer_enums(synth, {"T", "Op", "Kind", "Row", "Gone", "Level", "Other"})
     if enums != {"Kind", "Row", "Gone", "Level"}:
         print("  self-test: the enums cast to from an integer were read as %s, not Gone, Kind, Level and Row" % ", ".join(sorted(enums)))
+        ok = False
+    # A name windows.h defines is refused wherever it stands in code, and min(, max(, small and hyper only in what a source reads after a header of Windows that defines them there.
+    count += 1
+    lean = "#define NOMINMAX\n#define WIN32_LEAN_AND_MEAN\n"
+    synth = {"src/a/near.hpp": "auto near = [](int n) { return n; };\nint far = near(1);\n",
+             "tests/own.cpp": "enum class Kind { ERROR, Other };\n#define PLANTED(x) x.OUT\n",
+             "src/a/bare.hpp": "#include <winsock2.h>\n", "src/a/least.hpp": "int least = std::min(1, 2);\nint small = 3;\n",
+             "tools/bare.cpp": '#include "a/bare.hpp"\n#include "a/least.hpp"\n',
+             "tools/late.cpp": lean + "#include <windows.h>\n#include <d3d12.h>\nint hyper = 1;\n",
+             "tests/text.cpp": '// near\nconst char* s = "far";\n#undef near\n#ifdef ERROR\n#endif\nint nearest = 0, not_far = 1;\n',
+             "src/a/lean.hpp": "#ifndef NOMINMAX\n#define NOMINMAX\n#endif\n#define WIN32_LEAN_AND_MEAN\n#include <windows.h>\n",
+             "tests/lean.cpp": '#include "a/lean.hpp"\n#include <windows.h>\nint small = std::max(1, 2);\n',
+             "src/a/early.hpp": "int small = std::min(1, 2);\n",
+             "tests/before.cpp": '#include "a/early.hpp"\n#include <windows.h>\n#include "a/early.hpp"\nint n = std::min<int>(1, 2) + (std::max)(1, 2);\n',
+             "tests/undone.cpp": "#include <windows.h>\n#undef small\n#undef max\n#include <windows.h>\n#include <dxgi.h>\nint small = std::max(1, 2);\n"}
+    refused = set(windows_findings(synth))
+    want = {("windows",) + k for k in (("src/a/near.hpp", "near"), ("src/a/near.hpp", "far"), ("tests/own.cpp", "ERROR"), ("tests/own.cpp", "OUT"),
+                                       ("src/a/least.hpp", "min"), ("src/a/least.hpp", "small"), ("tools/late.cpp", "hyper"))}
+    if refused != want:
+        print("  self-test: of the names Windows' headers define, %s was refused where none stands and %s was missed" % (sorted(refused - want), sorted(want - refused)))
         ok = False
     stale = dict(listed)
     stale[("unused", "src/core/utf8.hpp", "planted_gone")] = (1, "a planted entry")

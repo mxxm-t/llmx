@@ -3162,6 +3162,7 @@ It is built on Linux only, since MSVC and Apple's toolchain have no `objcopy`, a
 Without it, as on Windows, on macOS and with a `build.bat` binary, each command is a process, with the same checks; on Linux `--require-tools` fails the `cli` component when it is missing.
 A command given to it must not read stdin, and a new switch that a CLI flag sets for the whole process is put back in the tool after each command, as `--verbose` is.
 `common.check_hf_fixture` runs its fixture's commands this way; the `cli` component holds `run_cases` to the status and output each command gives alone, and with a stand-in that crashes, to running every command after a crash.
+The two stderr texts are compared with their digits blanked and without the times and the choice in a Vulkan device's `queue:` line, since each start measures and chooses for itself; the line has to be there for the same device on both sides.
 
 ## Matrix-path witnesses
 

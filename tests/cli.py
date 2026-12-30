@@ -827,8 +827,10 @@ if words[0] == "late":
 
 
 def untimed(stderr):
-    """What two starts of one command say alike: the text with its digits blanked."""
-    return re.sub(r"[0-9.]+", "#", stderr)
+    """What two starts of one command say alike: the text with its digits blanked and without the times and the choice of a Vulkan `queue:` line, which each start measures, and the devices those lines name."""
+    cell = r"family \d+ (?:full|matched) one [\d.]+ mixed (?:[\d.]+|untimed); "
+    text = re.sub(r"(?m)^(queue: \S+) (?:%s)+chose family \d+ (?:full|matched), probe [\d.]+ ms$" % cell, r"\1 measured", stderr)
+    return re.sub(r"[0-9.]+", "#", text), re.findall(r"(?m)^queue: (\S+)", stderr)
 
 
 def check_untimed():

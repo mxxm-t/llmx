@@ -74,7 +74,7 @@ struct Footprint {
     std::vector<size_t> table_buffers;         // each position table, a buffer of its own on such a device; one buffer of tables where empty
     std::vector<size_t> shared_buffers;        // buffers the layers of one device share, which every device but the host is charged once (RouteHeadFile::shared_buffers)
     size_t activations_per_row = 0;            // one row of a pass's activations on each device
-    size_t activation_slots = 0;               // the slots of a pass's arena, each aligned to 64 bytes (arena_offsets)
+    size_t activation_slots = 0;               // the slots of a pass's arena, each on the device's slice alignment (arena_offsets)
     size_t logits_per_row = 0;                 // one row of logits where the head runs
     size_t head_slice_per_row = 0;             // on a tensor group, a member's slice of a logits row, which each member of the head's group keeps beside its layers
     size_t argmax_per_row = 0, argmax_rows = 0;   // off a tensor group, a logits row and its id kept on the head's device for argmax passes, and how many (Model::argmax_buffers)
@@ -127,6 +127,7 @@ struct DeviceBudget {
     bool argmax = false;                                              // the device keeps argmax passes' logits rows (not the CPU, and it implements argmax_rows)
     std::function<size_t(const backend::PassWidths&)> priced = nullptr;   // the scratch passes of those widths take there (Backend::scratch_bytes)
     std::function<size_t(size_t)> allocated = nullptr;                    // what a buffer of so many bytes takes there (Backend::allocation_bytes)
+    size_t slice_alignment = 64;                                          // the bytes an arena's slots start on there (Backend::slice_alignment)
     std::optional<size_t> allocation_limit{};                             // the most one buffer may take there (Backend::allocation_limit)
     size_t value_room = 0;                                                // what each layer's values take beside their own bytes in the one buffer they share there, 0 without one (Backend::value_room)
     std::vector<char> serves{};   // per device of the list, whether this one's crossings to it are ordered on the devices (Backend::handoff), with no host round trip
@@ -144,12 +145,12 @@ inline constexpr int kRunLayers = 4;
 inline int pace_cap(int balanced) { return std::max(balanced + 1, (balanced * 105 + 99) / 100); }
 
 // The activation arenas a device makes (Model::ensure): a pass's `rows`, the model's own context's rows, a second run's and a server's replies' rows, each a buffer as `allocated` gives what it takes there.
-inline size_t arena_bytes(const Footprint& fp, size_t rows, size_t reply_rows, const std::function<size_t(size_t)>& allocated) {
+inline size_t arena_bytes(const Footprint& fp, size_t rows, size_t reply_rows, size_t align, const std::function<size_t(size_t)>& allocated) {
     size_t n = 0;
     for (size_t r : {rows, fp.context_rows, fp.again_rows, reply_rows}) {
         if (!r) continue;
-        // Each of an arena's slots starts on 64 bytes (arena_offsets).
-        const size_t b = backend::size_add(backend::size_mul(r, fp.activations_per_row), backend::size_mul(fp.activation_slots, 64));
+        // Each of an arena's slots starts on `align` bytes (arena_offsets).
+        const size_t b = backend::size_add(backend::size_mul(r, fp.activations_per_row), backend::size_mul(fp.activation_slots, align));
         n = backend::size_add(n, allocated ? allocated(b) : b);
     }
     return n;
@@ -198,6 +199,7 @@ inline std::vector<DeviceBudget> budgets_for(const std::vector<backend::BackendP
         budgets.back().argmax = backend::argmax_on_device(*b);
         budgets.back().priced = [b](const backend::PassWidths& w) { return b->scratch_bytes(w); };
         budgets.back().allocated = [b](size_t bytes) { return b->allocation_bytes(bytes); };
+        budgets.back().slice_alignment = b->slice_alignment();
         budgets.back().allocation_limit = b->allocation_limit();
         budgets.back().value_room = b->value_room();
         budgets.back().visible_on_host = b->visible_on_host();
@@ -481,7 +483,7 @@ inline LayerSplit split_layers(const Footprint& fp, const std::vector<DeviceBudg
             for (size_t b : fp.encoder.buffers) copies = backend::size_add(copies, taken(d, b));
             for (const backend::PassWidths& w : fp.encoder.widths) priced = backend::size_add(priced, devices[d].priced ? devices[d].priced(w) : 0);
         }
-        return backend::size_add(arena_bytes(fp, rows, reply_rows, devices[d].allocated), arenas(d, devices[d].collective_per_row)) + copies + devices[d].scratch + priced +
+        return backend::size_add(arena_bytes(fp, rows, reply_rows, devices[d].slice_alignment, devices[d].allocated), arenas(d, devices[d].collective_per_row)) + copies + devices[d].scratch + priced +
                (d == h.carrier ? h.need : 0);
     };
     // On the head's device: a group member's slice of the logits rows, and the argmax passes' logits rows and their ids, each a buffer of its own (Model::ensure, Model::argmax_buffers).

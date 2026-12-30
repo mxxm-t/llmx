@@ -274,7 +274,7 @@ inline constexpr size_t kJoinRows = 512;
 inline size_t join_bytes(const ModelPlan& plan, const LayerSplit::Stage& stage, const DeviceBudget& device, size_t rows, size_t replies) {
     const size_t floats = arena_floats(plan, {1, 1, 1, 1});
     const auto arena = [&](size_t n) {
-        const size_t b = backend::size_add(backend::size_mul(backend::size_mul(n, floats), sizeof(float)), backend::size_mul(plan.slots.size(), 64));
+        const size_t b = backend::size_add(backend::size_mul(backend::size_mul(n, floats), sizeof(float)), backend::size_mul(plan.slots.size(), device.slice_alignment));
         return device.allocated ? device.allocated(b) : b;
     };
     const size_t wide = arena(std::max(rows, replies)), fitted = arena(replies);

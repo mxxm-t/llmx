@@ -733,7 +733,7 @@ void footprint() {
     const size_t own[] = {ds::engram_rows, ds::engram_keys, ds::engram_value_row, ds::engram_streams, ds::engram_gated};
     const infer::ArenaRows held{64, 8, 32, 8};
     std::vector<size_t> at;
-    const size_t end = infer::arena_offsets(p, held, at);
+    const size_t end = infer::arena_offsets(p, held, 64, at);
     const auto bytes_of = [&](size_t s, size_t rows) { return (rows * p.slots[s] * sizeof(float) + 63) / 64 * 64; };
     size_t next = at.at(ds::q_lora);
     for (size_t s : own) {
@@ -741,6 +741,18 @@ void footprint() {
         next += bytes_of(s, held.parts);
     }
     require(next <= end, "Engram's slots end inside the arena");
+    // On a device whose kernels read a buffer from every 256th byte alone, each slot starts on one, inside the bytes the fit prices for the arena.
+    for (const size_t align : {size_t(64), size_t(256)}) {
+        const infer::ArenaRows whole{64, 64, 64, 64};
+        std::vector<size_t> on;
+        const size_t takes = infer::arena_offsets(p, whole, align, on);
+        for (size_t s = 0; s < on.size(); ++s) require(on[s] % align == 0, "slot " + std::to_string(s) + " starts at byte " + std::to_string(on[s]) + ", off " + std::to_string(align));
+        infer::Footprint one;
+        one.activations_per_row = infer::arena_floats(p, {1, 1, 1, 1}) * sizeof(float);
+        one.activation_slots = p.slots.size();
+        const size_t priced = infer::arena_bytes(one, whole.rows, 0, align, {});
+        require(takes <= priced, "an arena of " + std::to_string(takes) + " bytes on slots of " + std::to_string(align) + ", past the " + std::to_string(priced) + " priced");
+    }
     for (size_t s = 0; s < p.slots.size(); ++s)
         if (infer::row_slot(p, s)) require(at[s] + bytes_of(s, held.rows) <= at[ds::q_lora], "slot " + std::to_string(s) + " of the pass's rows ends before the slots that share memory");
 }
@@ -2390,9 +2402,9 @@ void second_run(const std::string& fork) {
         options.state_slots = 3;
         if (marks) options.mark_slots = 1, options.mark_rows = 2, options.checkpoint_slots = 1;
         infer::Footprint fp = infer::fit_footprint(w, infer::device_held_plan(trunk, request), options, request);
-        const size_t before = infer::arena_bytes(fp, ubatch, 0, {});
+        const size_t before = infer::arena_bytes(fp, ubatch, 0, 64, {});
         infer::reserve_slot(fp, w, trunk, request);
-        priced = infer::arena_bytes(fp, ubatch, 0, {}) - before;
+        priced = infer::arena_bytes(fp, ubatch, 0, 64, {}) - before;
         for (const infer::LookupMemory& l : fp.lookups) priced += fp.again_rows * l.rows_per_token * l.row_bytes;
         auto model = infer::load_model(path, devices, request, options, {}, infer::LoadMode::mapped);
         for (const auto& c : cards) c->loaded = c->bytes;
@@ -6564,7 +6576,7 @@ void drafter_arena(const infer::ModelPlan& trunk, const infer::ModelPlan& drafte
     const size_t most = infer::arena_floats(trunk, rows) + n * added, takes = infer::arena_floats(drafted, rows);
     require(takes <= most, "a drafter's arena of " + std::to_string(n) + " rows takes " + std::to_string(takes) + " floats, past the trunk's and its own slots' " + std::to_string(most));
     std::vector<size_t> at;
-    infer::arena_offsets(drafted, rows, at);
+    infer::arena_offsets(drafted, rows, 64, at);
     const auto end = [&](size_t s) { return at[s] + n * drafted.slots[s] * sizeof(float); };
     for (size_t s : {size_t(infer::deepseek4::gates), size_t(infer::deepseek4::ups), size_t(infer::deepseek4::acts)})
         require(end(s) <= at[infer::deepseek4::window_ids] || end(infer::deepseek4::window_ids) <= at[s], "a drafter's window ids lie over slot " + std::to_string(s) + " of the experts' rows");

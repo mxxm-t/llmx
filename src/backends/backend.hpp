@@ -1474,6 +1474,8 @@ public:
     }
     // The bytes alloc takes for a buffer of `bytes` as the device rounds it, so a fit counts what each cache buffer takes; never less for more bytes, since a fit takes the growth of a buffer as a difference.
     virtual size_t allocation_bytes(size_t bytes) const { return bytes; }
+    // The bytes the parts of a shared buffer, such as a pass's slots, start on: a cache line, or more where the device's kernels take a buffer from coarser offsets.
+    virtual size_t slice_alignment() const { return 64; }
     // Bytes each cache layer's values take beside their own in the one buffer that then holds every layer's, placed apart from the keys; 0 where each layer's values are a buffer of their own.
     virtual size_t value_room() const { return 0; }
     // The most bytes one buffer alloc makes may take as allocation_bytes gives them, past which it fails however much memory is free; none where the device states no such limit.

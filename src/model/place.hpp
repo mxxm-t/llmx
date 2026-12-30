@@ -1554,7 +1554,7 @@ inline std::vector<size_t> reserve_scratch(const ModelWeights& weights, const Pl
         b->reserve_scratch(w);
         if (d >= size_t(pl.embed_device) && d < size_t(pl.embed_device) + width)
             for (const backend::PassWidths& w : request.encoder.widths) b->reserve_scratch(w);
-        arenas[d] = arena_bytes(fp, rows, std::max(reply_rows(request), pl.join_rows), [&b](size_t n) { return b->allocation_bytes(n); });
+        arenas[d] = arena_bytes(fp, rows, std::max(reply_rows(request), pl.join_rows), b->slice_alignment(), [&b](size_t n) { return b->allocation_bytes(n); });
     }
     return arenas;
 }

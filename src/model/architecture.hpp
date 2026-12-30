@@ -393,8 +393,8 @@ inline size_t arena_floats(const ModelPlan& plan, const ArenaRows& r) {
     return backend::size_add(kind[0], *std::max_element(kind + 1, kind + kArenaKinds));
 }
 
-// The byte each slot of an arena of `r` starts at, on 64 bytes, in `offsets`, and the arena's bytes: the slots with memory of their own first, then each sharing kind from one start.
-inline size_t arena_offsets(const ModelPlan& plan, const ArenaRows& r, std::vector<size_t>& offsets) {
+// The byte each slot of an arena of `r` starts at, on `align` bytes (Backend::slice_alignment), in `offsets`, and the arena's bytes: the slots with memory of their own first, then each sharing kind from one start.
+inline size_t arena_offsets(const ModelPlan& plan, const ArenaRows& r, size_t align, std::vector<size_t>& offsets) {
     offsets.assign(plan.slots.size(), 0);
     size_t start = 0, end = 0;
     for (int kind = 0; kind < kArenaKinds; ++kind) {
@@ -403,7 +403,7 @@ inline size_t arena_offsets(const ModelPlan& plan, const ArenaRows& r, std::vect
             const auto [rows, k] = arena_slot(plan, s, r);
             if (k != kind) continue;
             offsets[s] = at;
-            at = backend::size_add(at, backend::size_add(backend::size_mul(backend::size_mul(rows, plan.slots[s]), sizeof(float)), 63)) / 64 * 64;
+            at = backend::size_add(at, backend::size_add(backend::size_mul(backend::size_mul(rows, plan.slots[s]), sizeof(float)), align - 1)) / align * align;
         }
         end = std::max(end, at);
         if (!kind) start = at;

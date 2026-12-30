@@ -2354,7 +2354,7 @@ inline void Model::ensure(ExecContext& ctx, size_t rows, size_t want, size_t buf
         h = std::min(n, std::max(h, sc.heads));
         std::vector<size_t> offsets;
         // One allocation holds the slots, since device allocators handle a few large blocks far better than many small ones.
-        const size_t bytes = arena_offsets(plan_, {r, u, f, h}, offsets);
+        const size_t bytes = arena_offsets(plan_, {r, u, f, h}, devices_[d]->b->slice_alignment(), offsets);
         // The old arena and staging go back to the device before the new ones are made, once no pass runs on them, so a growth never needs room for both; one that fails leaves the set empty.
         if (sc.arena) {
             devices_[d]->b->wait(ctx.tickets[d]);

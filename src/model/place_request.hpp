@@ -341,6 +341,7 @@ inline std::vector<DeviceBudget> group_budgets(const std::vector<DeviceBudget>& 
             b.host_side = backend::size_add(b.host_side, devices[m].host_side);
             b.scratch = std::max(b.scratch, devices[m].scratch);
             b.events = b.events || devices[m].events;
+            b.slice_alignment = std::max(b.slice_alignment, devices[m].slice_alignment);
         }
         // Each member prices its own scratch, and the group fits its most.
         std::vector<std::function<size_t(const backend::PassWidths&)>> members;

@@ -72,7 +72,8 @@ struct GroupLaunch {
 struct FakeState {
     std::atomic<long> memory{0}, mallocs{0}, host{0}, streams{0}, events{0}, modules{0}, launches{0}, runs{0};
     std::atomic<long> event_queries{0}, event_syncs{0}, not_ready_left{0};
-    std::atomic<bool> refuse_malloc{false}, full{false}, refuse_elapsed{false}, refuse_launch{false}, no_binary{false}, no_tile{false};
+    std::atomic<size_t> refuse_from{SIZE_MAX}, refused{0};   // a device allocation of so many bytes finds no memory, and how many did
+    std::atomic<bool> refuse_malloc{false}, refuse_elapsed{false}, refuse_launch{false}, no_binary{false}, no_tile{false};
     std::atomic<const char*> refuse_kernel{nullptr};   // the launches of this kernel are refused
     // Pinned blocks of one ring's slot size placed end to end in one arena, as a driver may place them, and a copy refused if it spans two, as CUDA refuses it.
     bool pinned_end_to_end = false;
@@ -474,7 +475,7 @@ struct FakeApi {
     static constexpr size_t kPaged = size_t(1) << 20;   // a large block, whose pages clear() gives back
     static Error malloc(void** p, size_t bytes) {
         if (fake.refuse_malloc) return kRefused;
-        if (fake.full) return kOutOfMemory;
+        if (bytes >= fake.refuse_from) return ++fake.refused, kOutOfMemory;
         // The large, shape-only stack in the pack selection check never runs a payload.
         if (address_only) bytes = 4;
         if (fake.slow_malloc.exchange(false)) std::this_thread::sleep_for(std::chrono::milliseconds(200));
@@ -4197,14 +4198,14 @@ int main(int argc, char** argv) {
         // One refused for want of memory also gives its size and the device's reading, and says where that reading leaves out what other programs hold.
         for (const bool counts : {true, false}) {
             FakeApi::counts_others = counts;
-            fake.full = true;
+            fake.refuse_from = 0;
             std::string said;
             try {
                 BufferPtr big = b.alloc(size_t(64) << 20, Memory::device);
             } catch (const std::bad_alloc& e) {
                 said = e.what();
             }
-            fake.full = false;
+            fake.refuse_from = SIZE_MAX;
             std::printf("  full: %s\n", said.c_str());
             require(said.find("fake: ") == 0 && said.find("67108864 bytes") != std::string::npos && said.find("1073741824 of 2147483648 bytes free") != std::string::npos,
                     "an allocation a full device refuses names its size and the device's free memory");
@@ -6303,6 +6304,102 @@ int main(int argc, char** argv) {
         for (const auto& [p, k] : core.take_kernel_paths().launches) got += "[" + p + "] ";
         require(got.find("[prompt_tile:8 llmx_q8_0_tile16_mat]") != std::string::npos, "a Q8_0 16-bit prompt tile launches the kernel of the row that took it: " + got);
     }
+    // Prompts of 32 rows join into one split tile call; where the device refuses the larger buffer for its parts the call runs in turns through the one it has, with the whole call's kernel (issue 3701).
+    // The K-quants' square build, which CUDA's modules alone have, takes 128 rows a workgroup, so its turns are multiples of 128.
+    for (const uint32_t type : {quant::GGML_TYPE_Q8_0, quant::GGML_TYPE_F32, quant::GGML_TYPE_Q4_K}) {
+        const bool wide = type == quant::GGML_TYPE_F32, square = type == quant::GGML_TYPE_Q4_K;
+        fake.wave = square ? 32 : 64, fake.units = 64;
+        const std::string name = wide ? "F32 on the wide tile: " : square ? "Q4_K on the 128-row build: " : "Q8_0 at int8: ";
+        const size_t nin = 4096, nout = square ? 8192 : 2048, rows = 800, least = square ? 128 : 64;
+        std::vector<RowRun> prompts;
+        for (size_t end = 32; end <= rows; end += 32) prompts.push_back({end, 32});
+        struct Bench {
+            std::unique_ptr<GpuBackend<FakeApi>> core;
+            BufferPtr w, x, y;
+            Backend& b() { return *core; }
+        };
+        const auto bench = [&] {
+            if (square) FakeApi::lacks = [](const std::string& n) { return n.find("_tile16_mat") != std::string::npos; };
+            Bench s{make_core(), nullptr, nullptr, nullptr};
+            FakeApi::lacks = nullptr;
+            Backend& b = *s.core;
+            s.w = b.alloc(quant::row_bytes(type, nin, nout), Memory::device), s.x = b.alloc(rows * nin * 4, Memory::device), s.y = b.alloc(rows * nout * 4, Memory::device);
+            return s;
+        };
+        size_t reduces = 0;
+        const auto run = [&](Bench& s, size_t n) {
+            Backend& b = *s.core;
+            (void)s.core->take_launches();
+            backend::WeightView w{type, {s.w.get(), 0}};
+            w.wide = wide;
+            b.matmul(w, {s.x.get(), 0}, {s.y.get(), 0}, nin, nout, n, {prompts.data(), n / 32}, wide ? Dtype::f16 : Dtype::int8);
+            b.wait(b.submit());
+            // Every launch, since no plan row decides a split tile and the record by rows leaves it out.
+            const auto ran = s.core->take_launches();
+            std::string tiles;
+            reduces = 0;
+            for (const auto& [p, k] : ran) {
+                if (p.find("llmx_tile_reduce") != std::string::npos) reduces += k;
+                else if (p.find("tile") != std::string::npos) tiles += p + " ";
+            }
+            return tiles;
+        };
+        Bench kept = bench();
+        BufferPtr other = kept.b().alloc(size_t(4) << 20, Memory::device);
+        run(kept, 128);
+        require(reduces == 1, name + "a split call whose parts fit is one launch and one reduce: " + std::to_string(reduces));
+        fake.refuse_from = size_t(32) << 20, fake.refused = 0;
+        std::string turned, again, failed;
+        size_t turns = 0, first = 0, asked = 0;
+        try {
+            turned = run(kept, rows), turns = reduces, first = fake.refused;
+            // The first call may drop smaller scratch as it grows its own, whose free is worth one more asking; the call after that frees nothing.
+            (void)kept.b().memory_available();
+            (void)run(kept, rows);
+            (void)kept.b().memory_available();
+            asked = fake.refused;
+            again = run(kept, rows);
+        } catch (const std::exception& e) {
+            failed = e.what();
+        }
+        require(failed.empty() && turns == 7, name + "a split call the device has no larger buffer for runs in turns of the 128 rows it has: " + std::to_string(turns) + " turns, " + failed);
+        require(first && fake.refused == asked, name + "a refused size is not asked for in every call: " + std::to_string(asked) + " refusals, then " + std::to_string(fake.refused.load()));
+        // Memory freed on the device is worth one more try, and a call that fits is whole again.
+        fake.refuse_from = SIZE_MAX;
+        other.reset();
+        kept.b().wait(kept.b().submit());
+        (void)kept.b().memory_available();
+        const std::string whole = run(kept, rows);
+        require(reduces == 1, name + "a call takes its larger buffer once memory was freed: " + std::to_string(reduces) + " turns");
+        require((whole.find("_square") != std::string::npos) == square, name + "the build of the type's module takes the call: " + whole);
+        require(!whole.empty() && turned == whole && again == whole, name + "every turn launches the whole call's kernel: " + turned + "against " + whole);
+        // A buffer smaller than one turn grows to one where the device grants that and refuses the whole.
+        Bench none = bench();
+        fake.refuse_from = size_t(32) << 20;
+        std::string one;
+        failed.clear();
+        try {
+            one = run(none, rows);
+        } catch (const std::exception& e) {
+            failed = e.what();
+        }
+        require(failed.empty() && reduces == (rows + least - 1) / least && one == whole, name + "a split call with room for one turn alone runs " + std::to_string(least) + " rows at a time: " + std::to_string(reduces) + " turns of " + one + failed);
+        // Without room for one turn the refusal stays the call's error, and the backend goes on.
+        fake.refuse_from = SIZE_MAX;
+        Bench bare = bench();
+        fake.refuse_from = size_t(1) << 20;
+        bool told = false;
+        try {
+            (void)run(bare, 64);
+        } catch (const AllocationRefused&) {
+            told = true;
+        }
+        fake.refuse_from = SIZE_MAX;
+        require(told, name + "a call of which not one turn fits is refused as the allocation is");
+        (void)run(bare, 64);
+        require(reduces == 1, name + "a call runs after one that was refused");
+        fake.wave = 32, fake.units = 4;
+    }
     {
         // Gate mix items with their down steps at one row are a row of the kernel plan on a 64-lane wave: a launch records it, and --kernels generic runs the downs, products and mix apart.
         fake.wave = 64, fake.units = 64;
@@ -6667,6 +6764,37 @@ int main(int argc, char** argv) {
         for (const size_t W : {3, 4}) (void)ran(false, false, W, true);
         fake.wave = 32, fake.units = 4;
     }
+    // A call of more than three matrices of one input splits each as its own call would and keeps the parts of all that split alike at once, within the scratch the widths priced (issue 4341).
+    fake.units = 60;
+    for (const auto& [nin, outs, rows] : std::vector<std::tuple<size_t, std::vector<size_t>, size_t>>{{2048, {2048, 2048, 512, 512}, 64}, {4096, {1024, 1024, 1024, 1024}, 2048}}) {
+        size_t sum = 0;
+        for (const size_t n : outs) sum += n;
+        backend::PassWidths widths;
+        widths.rows = rows, widths.product_in = nin, widths.product_out = sum;
+        auto core = make_core();
+        Backend& b = *core;
+        b.reserve_scratch(widths);
+        BufferPtr x = b.alloc(rows * nin * sizeof(float), Memory::device);
+        std::vector<BufferPtr> held;
+        std::vector<Projection> group;
+        for (const size_t n : outs) {
+            held.push_back(b.alloc(quant::row_bytes(quant::GGML_TYPE_Q8_0, nin, n), Memory::device));
+            held.push_back(b.alloc(rows * n * sizeof(float), Memory::device));
+            Projection p;
+            p.weight = WeightView{quant::GGML_TYPE_Q8_0, {held[held.size() - 2].get(), 0}};
+            p.out = Slice{held.back().get(), 0};
+            p.rows = n;
+            group.push_back(p);
+        }
+        b.sync();
+        const RowRun run{rows, rows};
+        const long made = fake.mallocs;
+        b.matmul_group({group[0], group[1], group[2], group[3]}, CSlice{x.get(), 0}, nin, rows, {&run, 1}, Dtype::int8);
+        b.sync();
+        require(fake.mallocs == made, "a call of four matrices of " + std::to_string(nin) + " inputs over " + std::to_string(rows) + " prompt rows makes no buffer past the priced scratch: " +
+                                          std::to_string(fake.mallocs - made) + " made");
+    }
+    fake.units = 4;
     // A Qwen4Exp MTP block's projection runs a row for every residual stream at the extent of the pass's own rows (Qwen4Exp::draft_input); a device of 60 compute units splits it.
     fake.units = 60;
     for (const auto& [split, rows] : std::vector<std::pair<bool, size_t>>{{false, 256}, {false, 2048}, {true, 256}, {true, 2048}}) {

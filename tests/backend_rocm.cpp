@@ -5145,6 +5145,7 @@ void landed_reads(Backend& g) {
 
 std::vector<BackendPtr> rocm_devices(size_t most, bool timing = false);
 std::vector<Backend*> raw(const std::vector<BackendPtr>& d, size_t W);
+bool groups_refused(const char* what);
 // The streams a backend opens (docs/ROCM.md, Streams): a landing's word and copies of slots back come while the main stream waits behind a host word, the landing first, and a tensor group's sum beside landings on both members runs to its end.
 void streams_check() {
 #if defined(_WIN32)
@@ -7248,6 +7249,171 @@ void attention_rows_held(const std::function<BackendPtr()>& make, const std::fun
     require(std::memcmp(a.data(), b.data(), a.size() * 4) == 0, "short views in turns give each row's bits alone");
     std::cout << "backend-rocm: " << rows << " rows of " << views_n << " short views at " << splits << " splits: " << turns << " turns, " << (after > before ? after - before : 0) << " bytes grown\n";
     for (auto& s : seqs) s->abort();
+}
+
+// Refuses device allocations of `turns_refuse_from` bytes or more, on HIP device `turns_refuse_on` alone where that is not negative, and counts them.
+std::atomic<size_t> turns_refuse_from{SIZE_MAX}, turns_refused{0};
+std::atomic<int> turns_refuse_on{-1};
+decltype(HipFn::hipMalloc) turns_malloc = nullptr;
+hipError_t malloc_refused_from(void** p, size_t bytes) {
+    int device = -1;
+    (void)hip().hipGetDevice(&device);
+    if (bytes >= turns_refuse_from && (turns_refuse_on < 0 || turns_refuse_on == device)) return ++turns_refused, hipErrorOutOfMemory;
+    return turns_malloc(p, bytes);
+}
+struct TurnsRefusal {
+    TurnsRefusal() { turns_malloc = std::exchange(hip().hipMalloc, malloc_refused_from); }
+    ~TurnsRefusal() {
+        turns_refuse_from = SIZE_MAX, turns_refuse_on = -1;
+        hip().hipMalloc = turns_malloc;
+    }
+};
+
+// A product of joined 32-row prompts behind one reply row, whose split tile call keeps its parts in a device buffer.
+struct TurnsCase {
+    uint32_t type;
+    backend::Dtype dtype;
+    size_t nout;
+    const char* name;
+};
+// Every tile of HIP's modules takes 64 rows a workgroup, Q4_K's too: the 128-row build is CUDA's alone (GPU_IMMA8), and gpu-core holds its turns.
+const TurnsCase kTurnsCases[] = {{quant::GGML_TYPE_Q8_0, backend::Dtype::int8, 2048, "Q8_0 at int8"},
+                                 {quant::GGML_TYPE_Q8_0, backend::Dtype::f16, 2048, "Q8_0 at f16"},
+                                 {quant::GGML_TYPE_F32, backend::Dtype::f16, 2048, "F32 on the wide tile"},
+                                 {quant::GGML_TYPE_Q4_K, backend::Dtype::int8, 8192, "Q4_K at int8"}};
+constexpr size_t kTurnsIn = 4096, kTurnsPrompts = 800, kTurnsRows = kTurnsPrompts + 1, kTurnsRefuse = size_t(32) << 20;
+std::vector<float> turns_weights(const TurnsCase& c, uint32_t seed) {
+    std::vector<float> v = row_classes::values(quant::row_bytes(c.type, kTurnsIn, c.nout) / 4, seed);
+    uint8_t* b = (uint8_t*)v.data();
+    // Any byte is a code; a block's half scales are kept small and finite.
+    if (c.type == quant::GGML_TYPE_Q8_0)
+        for (size_t i = 0; i < kTurnsIn / 32 * c.nout; ++i) b[i * 34] = uint8_t(i * 37), b[i * 34 + 1] = uint8_t(0x10 + i % 8);
+    if (c.type == quant::GGML_TYPE_Q4_K)
+        for (size_t i = 0; i < kTurnsIn / 256 * c.nout; ++i)
+            for (size_t s = 0; s < 2; ++s) b[i * 144 + 2 * s] = uint8_t(i * 37 + s), b[i * 144 + 2 * s + 1] = uint8_t(0x10 + i % 8);
+    return v;
+}
+void turns_product(Backend& g, const TurnsCase& c, const BufferPtr& w, const BufferPtr& x, Slice y, size_t prompts) {
+    std::vector<backend::RowRun> runs = {{1, 1}};
+    for (size_t end = 32; end <= prompts; end += 32) runs.push_back({end + 1, 32});
+    backend::WeightView v{c.type, {w.get(), 0}};
+    v.wide = c.type == quant::GGML_TYPE_F32;
+    g.matmul(v, {x.get(), 0}, y, kTurnsIn, c.nout, prompts + 1, {runs.data(), runs.size()}, c.dtype);
+}
+size_t turns_taken(std::map<std::string, size_t>& ran) {
+    const size_t n = ran.count("llmx_tile_reduce") ? ran.at("llmx_tile_reduce") : 0;
+    ran.erase("llmx_tile_reduce");
+    return n;
+}
+std::string turns_kernels(const std::map<std::string, size_t>& ran) {
+    std::string s;
+    for (const auto& [k, n] : ran)
+        if (k.find("tile") != std::string::npos) s += k + " ";
+    return s;
+}
+
+// A split tile call whose larger parts buffer the device refuses runs in turns through the one it has, in turns of several sizes, with the bits and the kernel of the whole call (issue 3701).
+void split_turns_same(int index) {
+    const TurnsRefusal hook;
+    for (const TurnsCase& c : kTurnsCases) {
+        const std::vector<float> values = turns_weights(c, 511), xs = row_classes::values(kTurnsRows * kTurnsIn, 512, 4.0f);
+        std::vector<float> want;
+        std::string kernels;
+        // The rows the kept buffer holds: SIZE_MAX refuses nothing, 0 keeps no buffer before the refusal.
+        for (const size_t kept : {size_t(SIZE_MAX), size_t(0), size_t(64), size_t(128), size_t(320)}) {
+            const std::string at = std::string("split turns, ") + c.name + (kept == SIZE_MAX ? ", whole: " : ", " + std::to_string(kept) + " rows kept: ");
+            BackendPtr own = make_rocm_backend(index);
+            Backend& g = *own;
+            BufferPtr w = g.adopt(values.data(), values.size() * 4), x = g.adopt(xs.data(), xs.size() * 4), y = g.alloc(kTurnsRows * c.nout * 4);
+            if (kept && kept != SIZE_MAX) turns_product(g, c, w, x, {y.get(), 0}, kept);
+            g.sync();
+            (void)gpu_take_launches(g);
+            turns_refused = 0;
+            if (kept != SIZE_MAX) turns_refuse_from = kTurnsRefuse;
+            const std::string failed = [&]() -> std::string {
+                try {
+                    turns_product(g, c, w, x, {y.get(), 0}, kTurnsPrompts);
+                    g.sync();
+                } catch (const std::exception& e) {
+                    return e.what();
+                }
+                return "";
+            }();
+            turns_refuse_from = SIZE_MAX;
+            require(failed.empty(), at + "the call failed: " + failed);
+            if (!failed.empty()) continue;
+            std::map<std::string, size_t> ran = gpu_take_launches(g);
+            const size_t turns = turns_taken(ran), least = 64, turn = kept == SIZE_MAX ? kTurnsPrompts : std::max(kept / least * least, least);
+            const std::string took = turns_kernels(ran);
+            const std::vector<float> got = read(g, *y, kTurnsRows * c.nout);
+            require(turns == (kTurnsPrompts + turn - 1) / turn, at + std::to_string(turns) + " turns, " + std::to_string((kTurnsPrompts + turn - 1) / turn) + " expected, by " + took);
+            require((turns_refused > 0) == (kept != SIZE_MAX), at + std::to_string(turns_refused.load()) + " allocations refused");
+            if (kept == SIZE_MAX) {
+                want = got, kernels = took;
+                continue;
+            }
+            require(took == kernels, at + "the turns launch " + took + "and the whole call " + kernels);
+            require(want.size() == got.size() && std::memcmp(want.data(), got.data(), got.size() * 4) == 0, at + "the turns do not give the whole call's bits");
+            std::cout << "backend-rocm: " << at << kTurnsPrompts << " rows in " << turns << " turns with the whole call's bits\n";
+        }
+    }
+}
+
+// Two members of a tensor group form a product into their partials and sum it: with the larger buffer refused on member 1 alone, whose call then runs in turns while member 0's is whole, both hold the sums of the round without a refusal.
+void split_turns_group() {
+    if (groups_refused("split_turns_group")) return;
+    std::vector<BackendPtr> all = rocm_devices(2);
+    if (all.size() < 2) {
+        std::cout << "backend-rocm: split turns of a group skipped, one device\n";
+        return;
+    }
+    const TurnsCase& c = kTurnsCases[0];
+    const std::vector<float> xs = row_classes::values(kTurnsRows * kTurnsIn, 513, 4.0f);
+    const TurnsRefusal hook;
+    std::vector<std::vector<float>> want;
+    for (const bool refuse : {false, true}) {
+        // Fresh members, so that neither keeps a buffer from the round before.
+        all.clear();
+        all = rocm_devices(2);
+        std::vector<Backend*> d = raw(all, 2);
+        std::unique_ptr<Collective> sum = d[0]->join(d, kTurnsRows, c.nout, true);
+        require(sum != nullptr, "split turns of a group: the two devices joined no collective");
+        if (!sum) return;
+        std::vector<BufferPtr> w, x;
+        for (size_t m = 0; m < 2; ++m) {
+            const std::vector<float> values = turns_weights(c, uint32_t(520 + m));
+            w.push_back(d[m]->adopt(values.data(), values.size() * 4)), x.push_back(d[m]->adopt(xs.data(), xs.size() * 4));
+            d[m]->sync();
+            (void)gpu_take_launches(*d[m]);
+        }
+        turns_refuse_on = 1;
+        if (refuse) turns_refuse_from = kTurnsRefuse;
+        bool threw = false;
+        try {
+            for (size_t m = 0; m < 2; ++m) turns_product(*d[m], c, w[m], x[m], sum->partial(m), kTurnsPrompts);
+            sum->sum_in_place(kTurnsRows, c.nout);
+            for (Backend* b : d) b->wait(b->submit());
+        } catch (const std::exception& e) {
+            threw = true;
+            require(false, std::string("split turns of a group: ") + (refuse ? "with member 1 refused: " : "whole: ") + e.what());
+        }
+        turns_refuse_from = SIZE_MAX;
+        if (threw) return;
+        size_t turns[2];
+        std::vector<std::vector<float>> got;
+        for (size_t m = 0; m < 2; ++m) {
+            std::map<std::string, size_t> ran = gpu_take_launches(*d[m]);
+            turns[m] = turns_taken(ran);
+            got.push_back(read(*d[m], *sum->partial(m).buffer, kTurnsRows * c.nout, sum->partial(m).offset));
+        }
+        require(turns[0] == 1 && (refuse ? turns[1] > 1 : turns[1] == 1), "split turns of a group: " + std::to_string(turns[0]) + " and " + std::to_string(turns[1]) + " turns");
+        require(std::memcmp(got[0].data(), got[1].data(), got[0].size() * 4) == 0, "split turns of a group: the members hold different sums");
+        if (!refuse) want = got;
+        else {
+            require(std::memcmp(want[0].data(), got[0].data(), got[0].size() * 4) == 0, "split turns of a group: one member in turns changes the sums");
+            std::cout << "backend-rocm: a group with member 1 in " << turns[1] << " turns and member 0 whole gives the sums of the round without a refusal\n";
+        }
+    }
 }
 
 // The scratch a fit prices holds every pass of its widths (Backend::reserve_scratch, docs/src/backends-gpu.md, Scratch), on a synthetic Qwen3 and on a GGUF `file` when given.
@@ -13548,6 +13714,13 @@ int main(int argc, char** argv) {
             std::cout << (failures ? "backend-rocm scratch: FAIL\n" : "backend-rocm scratch: PASS\n");
             return failures ? 1 : 0;
         }
+        // `split_turns` runs only the checks of split products in turns, on one device and on a pair where two are visible.
+        if (argc > 1 && std::string(argv[1]) == "split_turns") {
+            split_turns_same(used[0]);
+            split_turns_group();
+            std::cout << (failures ? "backend-rocm split_turns: FAIL\n" : "backend-rocm split_turns: PASS\n");
+            return failures ? 1 : 0;
+        }
         // `tiles` runs only the prompt attention tile's checks.
         if (argc > 1 && std::string(argv[1]) == "tiles") {
             sparse_dense_route(*g);
@@ -13827,6 +14000,8 @@ int main(int argc, char** argv) {
         held_push();
         walk_sends_rows();
         wide_whole_sum_retry();
+        split_turns_same(used[0]);
+        split_turns_group();
         hc_entry();
         hc_join_q8();
         sentinel_sums();

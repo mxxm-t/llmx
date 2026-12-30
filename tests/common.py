@@ -563,6 +563,19 @@ def f32_cache_skip(component):
     return True
 
 
+def arch_file_check(name, program, path, require):
+    """An architecture's test program on its fixture file, on the CPU: the calls its layers send against the plan's lists, and what else the program holds on a file."""
+    if os.environ.get("LLMX_DEVICE") or tensor_width() > 1:
+        return
+    tool = os.path.join(os.path.dirname(exe_path()), program + (".exe" if os.name == "nt" else ""))
+    if not os.path.exists(tool):
+        assert not require, "%s: %s is not beside the executable, and --require-tools asks for it" % (name, program)
+        print("%s: SKIP the architecture's file checks - %s is not beside the executable" % (name, program))
+        return
+    p = subprocess.run([tool, path], capture_output=True, encoding="utf-8", errors="replace", timeout=600)
+    assert p.returncode == 0, "%s: %s failed: %s" % (name, program, p.stderr[-800:])
+
+
 def tensor_width():
     """The tensor width LLMX_TENSOR_WIDTH asks for, 1 without it."""
     return int(os.environ.get("LLMX_TENSOR_WIDTH", "1"))

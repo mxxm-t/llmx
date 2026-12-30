@@ -105,6 +105,7 @@ def run(require=False):
             with open(path, "rb") as f:
                 assert hashlib.sha256(f.read()).hexdigest() == golden["file_sha256"], "minimax: the %s file is not the reference's" % name
             gate(name, path, directory, golden, document["margin_floor"])
+            common.arch_file_check("minimax " + name, "llmx-arch-minimax-m3-test", path, require)
             if name == "small":
                 import server
                 server.check_served_ids("minimax", path, SERVED)

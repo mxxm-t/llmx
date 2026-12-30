@@ -13,6 +13,7 @@
 #include "model/arch/minimax_m3.hpp"
 #include "model/arch/registry.hpp"
 #include "model/runtime.hpp"
+#include "product_groups.hpp"
 
 namespace {
 
@@ -224,6 +225,7 @@ void plan() {
     require(p.slots.size() == 17 && p.slots[8] == std::max(F, (K + 1) * FE) && p.slots[12] == HKV * DI && p.slots[13] == DI && p.slots[14] == HKV * 1024 &&
             p.slots[15] == HKV && p.slots[16] == HKV * 3 && p.index_width == HKV, "arena slots");
     require(p.widths.shared_ff == FE && p.widths.routed == K && p.table_steps[0] == R / 2, "pass widths and rope tables");
+    require(product_groups::priced(p, 1, E, {HQ * D, HKV * D, HKV * D, HKV * DI, DI}), "the call of q, k, v and the index rows is priced");
 }
 
 // The products' widths count the shared expert's, and the dense block's only where a dense layer exists.
@@ -270,7 +272,17 @@ void named() {
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc > 1) {
+        try {
+            product_groups::check_sent(argv[1]);
+        } catch (const std::exception& e) {
+            std::cerr << "FAIL: " << e.what() << "\n";
+            return 1;
+        }
+        std::cout << "arch-minimax-m3: the plan names the calls of more than three matrices its layers send\n";
+        return 0;
+    }
     try {
         reads();
         removed_keys();

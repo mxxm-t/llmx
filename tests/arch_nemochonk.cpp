@@ -15,6 +15,7 @@
 #include "model/arch/nemochonk/model.hpp"
 #include "model/arch/registry.hpp"
 #include "model/shard.hpp"
+#include "product_groups.hpp"
 
 namespace {
 int failures = 0;
@@ -248,6 +249,9 @@ void plans_fixtures() {
         const infer::ModelPlan p = arch.plan(index);
     require(p.literal_text && p.literal_text->empty(), "a request's control-token text reads as plain text, none kept");
         require(p.layers.size() == 6 && p.vocab == 272 && p.residual == 3 * 48 && p.state.steps == 3, name + ": the plan's layers, vocabulary, residual or steps are not the file's");
+        // The GDP's six products and sparse MQA's five each run as one call; a group splits the GDP's heads and the query's.
+        require(product_groups::priced(p, 1, 48, {16, 48, 24, 8, 2, 6}) && product_groups::priced(p, 1, 48, {32, 16, 16, 8, 8}), name + ": the fit does not price the mixers' products");
+        require(product_groups::priced(p, 2, 48, {8, 24, 12, 4, 1, 3}) && product_groups::priced(p, 2, 48, {16, 16, 16, 8, 8}), name + ": a member of two does not price its share of the mixers' products");
         // A pass picks top_k of at least as many scores a row, so the scores' slot keeps that many where the pool covers fewer positions.
         for (const size_t positions : {1, 4, 5, 6, 64}) {
             infer::ModelPlan covered = p;
@@ -427,6 +431,7 @@ void kept_inside(const char* path) {
 int main(int argc, char** argv) {
     if (argc > 1) {
         try {
+            product_groups::check_sent(argv[1]);
             kept_inside(argv[1]);
         } catch (const std::exception& e) {
             std::cerr << "FAIL: " << e.what() << "\n";

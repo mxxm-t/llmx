@@ -206,6 +206,7 @@ struct Graves {
     std::mutex m;
     std::condition_variable wake;
     std::vector<Drop> held;                                         // the ticket that covers the drop, the memory and its tracked device bytes
+    size_t frees = 0;   // the rounds of the thread that freed device memory of any kind (free_rounds)
     size_t freeing = 0, freeing_bytes = 0;                          // graves the thread has taken and not yet freed, and their tracked bytes
     size_t due = 0;                                                 // what the driver's free figure comes to once it has counted the latest frees (counted)
     typename Api::Clock::time_point due_by{};                       // when it has, kCountedWithin after the last free
@@ -262,6 +263,7 @@ struct Graves {
             if (w) w(upto);   // polls the ticket's event and looks at the copies under their mutex, so outside the fences (Fenced)
             if (b) sync_stream<Api>(b);
             size_t freed = 0, pages = 0, before = 0;
+            bool gone = false;
             if (memory_mapped<Api>)
                 for (const Drop& r : ready) pages += r.pages;
             size_t made = 0;
@@ -273,6 +275,7 @@ struct Graves {
                     continue;
                 }
                 freed += r.bytes;
+                gone = gone || r.kind == Grave::device;
             }
             lock.lock();
             // An exec whose destroy met a build goes at the next ticket, so this thread never waits for a build.
@@ -281,6 +284,7 @@ struct Graves {
                 held.push_back(r);
             }
             live_device = live_device > freed ? live_device - freed : 0;
+            frees += gone;
             if (pages) {
                 const auto now = Api::Clock::now();
                 due = std::max(now < due_by ? due : 0, before - std::min(before, allocated - made)) + pages, due_by = now + kCountedWithin;
@@ -305,6 +309,11 @@ struct Graves {
     void recorded() {
         std::lock_guard<std::mutex> lock(m);
         if (!held.empty()) wake.notify_all();
+    }
+    // A count that moves whenever dropped device memory has been freed, so a refused size is worth asking for again.
+    size_t free_rounds() {
+        std::lock_guard<std::mutex> lock(m);
+        return frees;
     }
     // Waits until every grave whose ticket is recorded is freed, and says whether there was any.
     bool settle() {

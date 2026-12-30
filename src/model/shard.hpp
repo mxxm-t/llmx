@@ -302,6 +302,26 @@ inline std::vector<uint64_t> shape(const Role& role, const TensorView& t, size_t
     return out;
 }
 
+// The outputs a member of `width` computes of `role`'s matrix.
+inline size_t outputs(const Role& role, size_t width, size_t member) {
+    return size_t(width > 1 && role.shard.axis == Axis::rows ? share(role, width, member) : role.out);
+}
+
+// Adds the calls of more than three matrices that a plan's layers and drafter name to `widths`, at a member's outputs (backend::PassWidths::product_groups); a named matrix the layer has no role for is refused.
+inline void take_groups(backend::PassWidths& widths, const ModelPlan& plan, size_t width, size_t member) {
+    const auto take = [&](const LayerPlan& layer) {
+        for (const std::vector<uint16_t>& ids : layer.product_groups) {
+            backend::PassWidths::Group g;
+            for (const Role& role : layer.roles)
+                if (std::find(ids.begin(), ids.end(), role.id) != ids.end()) g.in = size_t(role.in), g.out.push_back(outputs(role, width, member));
+            if (g.out.size() != ids.size()) throw std::runtime_error("placement: a layer names a product call with a matrix it has no role for");
+            widths.take(std::move(g));
+        }
+    };
+    for (const LayerPlan& layer : plan.layers) take(layer);
+    if (plan.drafter) take(*plan.drafter);
+}
+
 // The KV heads a member of `width` keeps: its share, or one where KV heads are replicated over members.
 inline size_t kv_heads(const ModelPlan& plan, size_t width) { return kv_share(plan.kv_heads, width); }
 

@@ -231,6 +231,7 @@ def run(require=False):
         gate(path, directory, golden, document["margin_floor"])
         grouped(path, directory, golden, require)
         cut(path, directory, golden, require)
+        common.arch_file_check("inkling2", "llmx-arch-inkling2-test", path, require)
         # The fixture's window of 5 leaves its rings 5 rows of headroom, so drafts past 4 are verified in several passes.
         common.check_drafts("inkling2", path)
         import server

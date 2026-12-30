@@ -181,6 +181,8 @@ struct LayerPlan {
         uint16_t gate = 0, up = 0, down = 0;
         size_t experts = 0, picks = 0;
     } expert_stacks;
+    // The calls of more than three matrices of one input the layer makes, each its matrices' role ids, which the fit prices at a member's outputs (shard::take_groups).
+    std::vector<std::vector<uint16_t>> product_groups;
 };
 
 // The most rows one verify pass feeds (spec::kVerifyRows), which a ring's headroom holds so a rewind by length can undo a verify (LayerPlan::headroom).

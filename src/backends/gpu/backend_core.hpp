@@ -1804,6 +1804,27 @@ private:
     // A grouped call's table: its groups, its entries, and the places llmx_moe_places writes for each expert.
     static size_t moe_tab_bytes(size_t groups, size_t entries) { return size_mul(size_add(size_add(size_mul(4, groups), entries), 2 * (gpu_shape::kGroupExperts + 1)), sizeof(unsigned)); }
     static size_t tile_partials_bytes(size_t parts, size_t rows, size_t outputs) { return size_mul(size_mul(size_mul(parts, rows), outputs), sizeof(float)); }
+    // The rows a split tile call launches at once: all of them where partials_ holds their parts or grows to, else, on a device that refuses the larger buffer, the whole workgroup rows (`least`) the kept one holds.
+    // A refused size is asked for again only once memory was freed since; a call of which not one turn fits fails as the allocation does (docs/src/backends-gpu.md, split_turn).
+    size_t split_turn(size_t parts, size_t rows, size_t outputs, size_t least) {
+        const size_t row = tile_partials_bytes(parts, 1, outputs), need = size_mul(row, rows), held = partials_ ? partials_->size() : 0;
+        if (held >= need) return rows;
+        const size_t frees = graves_->free_rounds();
+        if (need < partials_refused_ || frees != partials_refused_at_) {
+            try {
+                partials_ = alloc(need, Memory::device);
+                if (need >= partials_refused_) partials_refused_ = SIZE_MAX;
+                return rows;
+            } catch (const DeviceOutOfMemory&) {
+                partials_refused_ = need, partials_refused_at_ = frees;
+            }
+        }
+        least = std::min(least, rows);
+        const size_t turn = std::max(held / row / least * least, least);
+        if (held < size_mul(row, least)) partials_ = alloc(size_mul(row, least), Memory::device);
+        fell_back(Fallback::split_turns, [&] { return ordinal() + ": a split product of " + std::to_string(rows) + " rows runs " + std::to_string(turn) + " rows at a time: no memory for " + std::to_string(need) + " bytes of its parts"; });
+        return turn;
+    }
     static size_t score_rows(size_t rows, size_t groups) { return std::min(rows, std::max(kSelectRows, kScoreBytes / std::max<size_t>(1, size_mul(groups, sizeof(float))))); }
     // The indexer's scores of the rows one scoring launch takes, bounded by the call's longest view.
     static size_t select_score_bytes(size_t rows, size_t longest, size_t compression) {
@@ -1884,8 +1905,10 @@ private:
         z[7] = size_mul(size_mul(w.logit_rows, w.vocab), sizeof(float));
         // The drafter's product runs draft_products rows for each pass row and splits at the pass's own rows.
         const size_t draft_rows = size_mul(R, w.draft_products);
-        z[8] = tile_partials_bytes(1, 1, std::max(split_partials_most(dev_.profile, dev_.caps, R, w.product_in, w.product_out, kTileOut),
-                                                  size_mul(w.draft_products, split_partials_most(dev_.profile, dev_.caps, R, w.draft_in, w.draft_out, kTileOut))));
+        size_t partials = std::max(split_partials_most(dev_.profile, dev_.caps, R, w.product_in, w.product_out, kTileOut),
+                                   size_mul(w.draft_products, split_partials_most(dev_.profile, dev_.caps, R, w.draft_in, w.draft_out, kTileOut)));
+        for (const PassWidths::Group& g : w.product_groups) partials = std::max(partials, split_partials_group(dev_.profile, dev_.caps, R, g.in, g.out, kTileOut));
+        z[8] = tile_partials_bytes(1, 1, partials);
         if (w.index_compression) {
             const size_t scored = w.context / w.index_compression;
             z[9] = select_score_bytes(R, w.context, w.index_compression);
@@ -2458,8 +2481,8 @@ private:
     Ruled took(gpu_plan::Op op, gpu_plan::Choice ch) const { return took(named(op, ch)); }
     // The kinds of fallback no plan row chose, where a set, fused op or graph run that would take a call cannot; each kind's first says its line once, naming the set or op, the tensor type and the reason, and take_kernel_paths counts every one.
     // look_miss, an expert lookup that gives its step back, says no line: its row expects one in four steps at most, and the cache's look_back counts it too.
-    enum class Fallback : uint8_t { set_row_major, set_wide, hc_resident, repack_memory, copy_memory, look_miss, conv_resident, pair_group, row_offset, guess_shape, guess_resident, expert_group, run_build, fused_step, kKinds };
-    static constexpr const char* kFallbackNames[] = {"set_row_major", "set_wide", "hc_resident", "repack_memory", "copy_memory", "look_miss", "conv_resident", "pair_group", "row_offset", "guess_shape", "guess_resident", "expert_group", "run_build", "fused_step"};
+    enum class Fallback : uint8_t { set_row_major, set_wide, hc_resident, repack_memory, copy_memory, look_miss, conv_resident, pair_group, row_offset, guess_shape, guess_resident, expert_group, run_build, fused_step, split_turns, kKinds };
+    static constexpr const char* kFallbackNames[] = {"set_row_major", "set_wide", "hc_resident", "repack_memory", "copy_memory", "look_miss", "conv_resident", "pair_group", "row_offset", "guess_shape", "guess_resident", "expert_group", "run_build", "fused_step", "split_turns"};
     static_assert(std::size(kFallbackNames) == (size_t)Fallback::kKinds);
     // `line` gives the kind's line, which is built only the first time; a kind whose line is empty says none.
     template <class Line>
@@ -2951,7 +2974,8 @@ private:
     int want_twin_ = 0;   // the class of the last twin a product read, 1 block-int16 and 2 block-int8, which producers write; 0 before any
     bool want_sums_ = true;   // whether the last product with prompt tiles read the half sums (TwinKernels::tile_sums), which producers then write
     BufferPtr staged_;   // a product bound for host memory, formed here first
-    BufferPtr partials_;   // the parts of a split tile call, grown as calls need
+    BufferPtr partials_;   // the parts of a split tile call, grown as calls need (split_turn)
+    size_t partials_refused_ = SIZE_MAX, partials_refused_at_ = 0;   // the size of partials_ the device last refused, and Graves::free_rounds before it was asked
     BufferPtr scores_;   // the indexer's scores of 16 rows at most, grown as calls need
     BufferPtr dot_rows_;   // matmul_at_ids's gathered head rows, priced (scratch_sizes)
     BufferPtr argmax_parts_;   // argmax_rows' slice maxima and ids, grown as calls need

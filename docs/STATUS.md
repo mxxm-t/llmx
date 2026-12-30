@@ -359,6 +359,27 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
 
+### A split product call runs in turns where the card has no room for its parts (2026-12-30, branch fix/split-product-turns on landing N's 88463179f6, issues 3701 and 4341)
+
+- **Goal:** a prompt pass on a full card does not fail on the buffer a split tile call keeps its parts in, and the fit prices that buffer for calls of more than three matrices.
+- **Cause (read):** `product_twin` joins short prompts into one call, whose parts can need more than the fit priced, and a call of more than three matrices splits each matrix by itself, into more parts than the price of all outputs together.
+  Calculated at 60 compute units: 2048 inputs into 2048, 2048, 512 and 512 outputs at 64 rows need 10.5 MB against 9.1 priced, and 4096 into four of 1024 at 2048 rows 134 against 62.
+  Issue 3701 has the failed requests: 15 to 46 a server with a drafter and named shares that fill the last card.
+- **Done:** a refused larger buffer makes the call run in turns through the one it has (`split_turn`), on ROCm and CUDA. Layer plans name their calls of more than three matrices (`LayerPlan::product_groups`), and `split_partials_group` prices them at a member's outputs.
+  The tests are `gpu-core`, `backend-rocm split_turns` and the architecture tests of Inkling2, MiniMax M3 and NemoChonk, which also compare the calls sent with the calls named (`docs/TESTS.md`).
+  On two MI50s (30 Dec 2026, programs of 6f599cd0fc and 9c95d5857d, whose source and tests are the two commits' here) `split_turns` passes: 16 calls in turns, Q8_0 at int8 and f16, F32 and Q4_K at int8 in 13, 13, 7 and 3 turns, give the whole call's bits, and a tensor group with one member in turns gives its sums. On the test commit all 16 calls and the group fail with hipErrorOutOfMemory.
+  `gpu-core` holds the 128-row build of CUDA's modules at 7 turns by count and kernel, on the CPU stand-in.
+  On MI50s over ROCm at f16 (31 Dec 2026, programs of 278d329c13 and f5bc2cf5b1, the same change before its rebase; the rule was frozen before the first run):
+  - Full cards: Qwen4-35B-A3B Q8_0 served over two MI50s as a layer split with its MTP drafter at `--max-seqs 32`, 16 and then 32 users, two servers for each of two layer shares. The base lost 73 requests at shares 20,20 and 78 at 21,19 to hipErrorOutOfMemory, the change none, and each of its four servers took turns.
+  - All replies together there ran from 10.0% below to 3.8% above the base in the seven pairs of cells with failures, which is no like-for-like speed: the users of a failed request go on to other questions, and at 16 users the base read 4675 prompt rows in the counted 35 s against 7694.
+    In the one pair without a failure (21,19, 16 users), with the same prompt rows read and 32 requests finished in both, it was 378.9 tok/s before and 384.1 after, one run each. At 32 users the change finished 32 requests in the 35 s and the base 18 to 28.
+  - Ordinary path: Qwen3-0.6B Q8_0 and Qwen3.6-35B-A3B Q4_K_M on one MI50 at prompts of 100, 512 and 16000 tokens are level in 12 of 12 phases over four rounds (0.9987 to 1.0024 of the base, limit 0.99) with equal replies. At 16000 tokens the 35B goes from 1661.1 to 1663.4 tok/s in the prompt and from 136.4 to 136.5 in decode.
+  - The suite on one MI50: 59 components pass and `baseline` is skipped, as its files were not there. Its first part passed in its third whole run. In the first the container's `/tmp` refused to start programs, which failed `cli` and `code-compare`; in the second one `flags` case met the line on queues the driver stopped, which the repair of issue 4373, laid over the tree for the third, leaves out.
+- **Left:** the landing's CTest with `backend-rocm` on a device, its CPU suite with the real models, and the hosted run. The bits of turns on a CUDA card are issue 4384, for the next rental, and Vulkan's turns are issue 4369.
+- **Gotchas:** the price is one prompt's: eight prompts of 64 tokens joined in a pass need 83.9 MB in the first shape against 14.7 priced (calculated), and turns take that over.
+  Not known yet: how often a full card asks again for a refused size under `serve` (the log names the first turn alone), what that wait costs a reply, and the time of a call in turns, for which the base has no answer.
+  No test holds that the plan row of a matrix tile counts once for a call in turns, and the drafter's list of NemoChonk is not compared with its calls.
+
 ### A new server's health may name a stop of the card's queues (2026-12-31, branch fix/fresh-health-held-queues, issue 4431)
 
 - **Goal:** the suite's server component on a ROCm card does not go red by chance on `held_queues.since_start`, which counts the driver's stops from the moment the process opens the card.

@@ -198,6 +198,9 @@ public:
             blocks::routed_ops(layer, tensors, ffn_gate_exps, ffn_up_exps);
             // A tensor group splits the attention by heads, each member's q heads reading its KV heads, and the experts' hidden rows (docs/INKLING2.md).
             shard_heads(layer, H, HK, D, R, K, glob);
+            // Where one input plane feeds k and v too they join the first call (mixer).
+            const bool one_plane = !(layer.kind & (global | second_pass | third_pass));
+            layer.product_groups = {one_plane ? std::vector<uint16_t>{attn_q, attn_sink_proj, attn_k, attn_gate, attn_rel, attn_v} : std::vector<uint16_t>{attn_q, attn_sink_proj, attn_rel, attn_gate}};
             blocks::shard_experts(layer.roles, tensors, ffn_gate_exps, ffn_up_exps, ffn_down_exps, F, X);
             p.layers.push_back(std::move(layer));
         }
@@ -208,12 +211,13 @@ public:
         // An image's rows replace its pad rows after the embedding norm, in bundle row 0 with the other five zero, as HF scatters them into the normed embeddings.
         p.embed_width = size_t(E);
         p.text_position_images = c.image_id;
-        size_t H = 0, KD = 0, KK = 0;
+        size_t H = 0, KD = 0, KK = 0, KC = 0;   // KC: the outputs of a call of k or v with its conv projection
         for (int l = 0; l < c.n_layer; ++l) {
             const size_t D = size_t(c.sliding[size_t(l)] ? c.head_dim_swa : c.head_dim);
             H = std::max(H, size_t(c.heads[size_t(l)]));
             KD = std::max(KD, size_t(c.kv_heads[size_t(l)]) * D);
             KK = std::max(KK, size_t(c.kv_heads[size_t(l)]) * size_t(K));
+            if (!c.sliding[size_t(l)]) KC = std::max(KC, size_t(c.kv_heads[size_t(l)]) * (D + size_t(K)));
         }
         const size_t HD = H * size_t(std::max(c.head_dim, c.head_dim_swa)), k = size_t(c.n_expert_used);
         p.slots = {p.residual, 3 * E, 3 * E, 4 * E, 2 * E, 3 * r, 6 * E, HD, KD, KD, HD, H, H * R, KK, KK, HD, E, E, k * F, k * F, k * F, X, k, k, 1, p.residual};
@@ -227,7 +231,7 @@ public:
         w.expert_in = size_t(F);
         w.expert_out = std::max(size_t(E), size_t(2 * F));   // the down's rows, or the gate-up stack's whole rows its windows are read from
         w.product_in = std::max(size_t(2 * E), w.heads * w.head_dim);
-        w.product_out = std::max({w.heads * w.head_dim, size_t(2 * F), size_t(E)});
+        w.product_out = std::max({w.heads * w.head_dim, KC, size_t(2 * F), size_t(E)});
         return p;
     }
 

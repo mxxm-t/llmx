@@ -1190,6 +1190,12 @@ struct AllocationUnits {
 // A device's operations and memory; a backend takes one caller at a time, so its calls never come from two threads at once.
 // What the scratch of one device's passes follows: a pass's rows and the widest shapes its layers and head run there (docs/src/backends-backend.md, PassWidths).
 struct PassWidths {
+    // A call of more than three matrices of one input: its width and each matrix's outputs.
+    struct Group {
+        size_t in = 0;
+        std::vector<size_t> out;
+        bool operator==(const Group& o) const { return in == o.in && out == o.out; }
+    };
     size_t rows = 0;                    // a pass's rows: a prompt's batch, decode and draft rows together
     size_t reply_rows = 0;              // a server pass's decode and draft rows, which the per-row attention takes beside a prompt's, 0 outside a server
     size_t apart_rows = 0;              // the rows of a pass let in between two waves of a cached step (WavePause) where that takes more than reply_rows
@@ -1206,7 +1212,7 @@ struct PassWidths {
     size_t expert_in = 0, expert_out = 0;   // a routed slot's widest input row (its act) and output row
     size_t shared_ff = 0;               // the fused routed step's shared act row, 0 without one
     size_t product_in = 0;              // the widest row a product reads
-    size_t product_out = 0;             // the most outputs one product call writes, its projections together
+    size_t product_out = 0;             // the most outputs one product call of up to three matrices writes together, and no less than any one matrix's
     size_t draft_products = 0, draft_in = 0, draft_out = 0;   // on the head's device, an embedded drafter's widest product: its rows a pass row, their input and its outputs, 0 without one
     size_t float_out = 0;               // the most outputs one product of F32, F16 or BF16 weights writes, 0 without one (float_product_out)
     bool mxfp4 = false;                 // some product's weights are MXFP4, whose split parts take 8 bytes a value (mxfp4_product)
@@ -1214,6 +1220,14 @@ struct PassWidths {
     size_t streams = 0, mix_width = 0;  // a hyper-connection mix's streams and row, 0 without one
     size_t logit_rows = 0, vocab = 0;   // on the head's device, the logits rows a pass keeps in host memory and their width (a member's share)
     size_t dot_ids = 0, dot_width = 0, dot_groups = 0;  // on the head's device, the candidates a drafted sequence's matmul_at_ids scores, their head row's width and the sequences a chain drafts, 0 without such a drafter
+    std::vector<Group> product_groups;  // the calls of more than three matrices, each of which splits as its own call would, at a member's outputs
+    // Adds a call to `product_groups` once, and its input and widest matrix to the products'.
+    void take(Group g) {
+        if (g.out.empty() || std::find(product_groups.begin(), product_groups.end(), g) != product_groups.end()) return;
+        product_in = std::max(product_in, g.in);
+        product_out = std::max(product_out, *std::max_element(g.out.begin(), g.out.end()));
+        product_groups.push_back(std::move(g));
+    }
     size_t topk_picks = 0, topk_items = 0, topk_compression = 0;   // a topk_rows row's picks and its most scores, or the context's positions over topk_compression where that is set
 };
 

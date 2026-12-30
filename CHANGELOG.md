@@ -272,6 +272,8 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - On ROCm, Qwen3.6-35B-A3B UD-IQ2_XXS replies 1.0 to 1.6% faster on one MI50 at f16 and int8 ([tuning](docs/DEVICE-TUNING.md)).
 
 ### Fixed
+- On ROCm and CUDA a prompt no longer fails for lack of memory for a product's scratch on a full card ([GPU backend](docs/src/backends-gpu.md)).
+- The memory fit counts all the scratch of the wide attention calls of Inkling2, MiniMax M3 and NemoChonk for one prompt ([shard](docs/src/model-shard.md)).
 - A tensor group's automatic KV budget no longer loses up to 32 MiB a card at some starts to memory counted twice ([GPU backend](docs/src/backends-gpu.md)).
 - `serve`: a long prompt pass that let replies in could be timed, and so planned for, as shorter than it was ([server](docs/SERVER.md#the-price-table)).
 - A `.routes` file beside a model no longer takes expert slots the default would not ([MoE offload](docs/MOE-OFFLOAD.md#expert-homes-on-the-command-line)).

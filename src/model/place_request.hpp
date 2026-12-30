@@ -61,6 +61,7 @@ inline Footprint footprint(const ModelWeights& weights, const ModelPlan& plan, c
                     fp.cache_buffers[l][b] = std::max(fp.cache_buffers[l][b], o.cache_buffers[l][b]);
             for (size_t l = 0; l < fp.cache_values.size(); ++l) fp.cache_values[l] = std::max(fp.cache_values[l], o.cache_values[l]);
             fp.drafter_cache = std::max(fp.drafter_cache, o.drafter_cache);
+            for (const backend::PassWidths::Group& g : o.widths.product_groups) fp.widths.take(g);
             fp.head_slice_per_row = std::max(fp.head_slice_per_row, o.head_slice_per_row);
         }
         return fp;
@@ -297,6 +298,7 @@ inline Footprint footprint(const ModelWeights& weights, const ModelPlan& plan, c
     fp.handoff_per_row = backend::size_mul(handoff_width(plan), sizeof(float));
     fp.widths = plan.widths;
     fp.widths.heads = (fp.widths.heads + width - 1) / width;
+    shard::take_groups(fp.widths, plan, width, member);
     fp.widths.context = kv_tokens(plan, options);
     fp.widths.vocab = width > 1 ? fp.output.rows : plan.vocab;
     // A chain drafts the sequences that hold marks, one without a server, as the drafter's other room above counts them.

@@ -463,18 +463,19 @@ inline void GpuBackend<Api>::half_product(const TypeKernels& kinds, Kernel tile,
             TileCall c{};
             const size_t nblk = nin / 32, gx = (nout + kTileOut - 1) / kTileOut;
             const size_t kper = split_blocks(dev_.profile, dev_.caps, gx * tiles, nblk, dev_.profile.float_tile_split_per_cu);
-            c.w[0] = w, c.y[0] = yr, c.nout[0] = nout, c.nproj = 1, c.nin = nin, c.nrows = rows, c.add = add, c.kper = (unsigned)kper, c.parts = (unsigned)((nblk + kper - 1) / kper);
-            if (c.parts > 1) {
-                const size_t need = tile_partials_bytes(c.parts, rows, nout);
-                if (!partials_ || partials_->size() < need) partials_ = alloc(need, Memory::device);
-                c.partials = (float*)as_gpu<Api>(*partials_).data();
-            }
-            const Args args(c, x + begin * nin);
-            launch_writing(stood, {{yr, size_mul(nout, rows)}}, kinds.wide, (unsigned)gx, (unsigned)((rows + kTileRows - 1) / kTileRows), args, c.parts);
-            if (c.parts > 1) {
-                const size_t g = (nout * rows + kThreads - 1) / kThreads;
-                const Args rargs(c, (unsigned)g);
-                launch_writing({{yr, size_mul(nout, rows)}}, kTileReduce, (unsigned)std::min(g, std::max<size_t>(1, resident(reduce_per_cu_, kTileReduce))), 1, rargs);
+            c.w[0] = w, c.nout[0] = nout, c.nproj = 1, c.nin = nin, c.add = add, c.kper = (unsigned)kper, c.parts = (unsigned)((nblk + kper - 1) / kper);
+            const size_t turn = c.parts > 1 ? split_turn(c.parts, rows, nout, kTileRows) : rows;
+            if (c.parts > 1) c.partials = (float*)as_gpu<Api>(*partials_).data();
+            for (size_t a = 0; a < rows; a += turn) {
+                const size_t taken = std::min(turn, rows - a);
+                c.y[0] = yr + a * nout, c.nrows = taken;
+                const Args args(c, x + (begin + a) * nin);
+                launch_writing(stood, {{c.y[0], size_mul(nout, taken)}}, kinds.wide, (unsigned)gx, (unsigned)((taken + kTileRows - 1) / kTileRows), args, c.parts);
+                if (c.parts > 1) {
+                    const size_t g = (nout * taken + kThreads - 1) / kThreads;
+                    const Args rargs(c, (unsigned)g);
+                    launch_writing({{c.y[0], size_mul(nout, taken)}}, kTileReduce, (unsigned)std::min(g, std::max<size_t>(1, resident(reduce_per_cu_, kTileReduce))), 1, rargs);
+                }
             }
             wide = true;
         } else {
@@ -1357,22 +1358,29 @@ inline void GpuBackend<Api>::tile(const TwinKernels& tk, const Proj* proj, size_
     // A call whose every matrix is repacked takes the set's lt8 tile, with the file-row tile's loop and bits.
     if (live_[(size_t)gpu_plan::Op::prompt_tile] && (!held || held == nproj) && int8 && !square && c.parts == 1 && tk.tile[1] == kTileQ4K8 && Api::KernelSet::q4k_tile8(*this, proj, nproj, q, d, xs, xrow, xblock, at, rows, nblk, add, held != 0)) return;
     if (live_[(size_t)gpu_plan::Op::prompt_tile] && int8 && !square && c.parts == 1 && tk.tile[1] == kTile8 && Api::KernelSet::q8_tile8(*this, proj, nproj, q, d, xrow, xblock, at, rows, nblk, add)) return;
-    if (c.parts > 1) {
-        const size_t need = tile_partials_bytes(c.parts, rows, outputs);
-        if (!partials_ || partials_->size() < need) partials_ = alloc(need, Memory::device);
-        c.partials = (float*)as_gpu<Api>(*partials_).data();
-    }
-    const Args args(c, q, d);
-    if (mat) launch(took(mat_rule), planes ? (tall ? kTile16MmaTall : kTile16Mma) : (Kernel)(kPromptTileRows[mat_rule.rule].need_kernels[0] - 1), (unsigned)gx, (unsigned)((rows + trows - 1) / trows), args, c.parts);
-    else launch(held ? Ruled{{}, proj[0].tile8_rule} : Ruled{}, held ? kTileQ4KT8 : square ? tk.square : tall ? tk.tall[int8] : tk.tile[int8], (unsigned)gx, (unsigned)((rows + trows - 1) / trows), args, c.parts);
-    if (c.parts > 1) {
-        size_t g = 0;
-        for (size_t pi = 0; pi < nproj; ++pi) {
-            c.start[pi] = (unsigned)g;
-            g += (proj[pi].nout * rows + kThreads - 1) / kThreads;
+    // The kernel and the split are the whole call's in every turn, so a row keeps its bits; each turn's reduce frees the parts for the next.
+    const size_t turn = c.parts > 1 ? split_turn(c.parts, rows, outputs, trows) : rows;
+    if (c.parts > 1) c.partials = (float*)as_gpu<Api>(*partials_).data();
+    const TileCall whole = c;
+    // The row that took the call counts once, however many turns launch it.
+    const Ruled ruled = mat ? took(mat_rule) : held ? Ruled{{}, proj[0].tile8_rule} : Ruled{};
+    for (size_t a = 0; a < rows; a += turn) {
+        const size_t taken = std::min(turn, rows - a), blocks = a * xrow;
+        c = whole, c.nrows = taken;
+        for (size_t pi = 0; pi < nproj; ++pi) c.y[pi] = proj[pi].y + (at + a) * proj[pi].nout;
+        if (a) c.xs = (const uint8_t*)xs + blocks * 4 * (int8 ? 1 : 2);
+        const Args args(c, q + blocks * 32 * (int8 ? 1 : 2), d + blocks);
+        if (mat) launch(ruled, planes ? (tall ? kTile16MmaTall : kTile16Mma) : (Kernel)(kPromptTileRows[mat_rule.rule].need_kernels[0] - 1), (unsigned)gx, (unsigned)((taken + trows - 1) / trows), args, c.parts);
+        else launch(ruled, held ? kTileQ4KT8 : square ? tk.square : tall ? tk.tall[int8] : tk.tile[int8], (unsigned)gx, (unsigned)((taken + trows - 1) / trows), args, c.parts);
+        if (c.parts > 1) {
+            size_t g = 0;
+            for (size_t pi = 0; pi < nproj; ++pi) {
+                c.start[pi] = (unsigned)g;
+                g += (proj[pi].nout * taken + kThreads - 1) / kThreads;
+            }
+            const Args rargs(c, (unsigned)g);
+            launch(kTileReduce, (unsigned)std::min(g, std::max<size_t>(1, resident(reduce_per_cu_, kTileReduce))), 1, rargs);
         }
-        const Args rargs(c, (unsigned)g);
-        launch(kTileReduce, (unsigned)std::min(g, std::max<size_t>(1, resident(reduce_per_cu_, kTileReduce))), 1, rargs);
     }
 }
 

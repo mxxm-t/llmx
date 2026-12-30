@@ -174,6 +174,7 @@ public:
                            {index_q_norm, Part::mixer, RoleKind::norm, pre + "indexer.q_norm.weight", "", I},
                            {index_k_norm, Part::mixer, RoleKind::norm, pre + "indexer.k_norm.weight", "", I},
                            {ffn_norm, Part::ffn, RoleKind::norm, pre + "ffn_norm.weight", "", E, 1, 0, copy}};
+            layer.product_groups = {{attn_q, attn_k, attn_v, index_q, index_k}};
             layer.ops.push_back({Part::mixer, backend::Op::norm_rope_partial});
             layer.ops.push_back({Part::mixer, backend::Op::indexer_scores});
             layer.ops.push_back({Part::mixer, backend::Op::raw_index_scores});

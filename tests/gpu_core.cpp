@@ -6767,10 +6767,9 @@ int main(int argc, char** argv) {
     // A call of more than three matrices of one input splits each as its own call would and keeps the parts of all that split alike at once, within the scratch the widths priced (issue 4341).
     fake.units = 60;
     for (const auto& [nin, outs, rows] : std::vector<std::tuple<size_t, std::vector<size_t>, size_t>>{{2048, {2048, 2048, 512, 512}, 64}, {4096, {1024, 1024, 1024, 1024}, 2048}}) {
-        size_t sum = 0;
-        for (const size_t n : outs) sum += n;
         backend::PassWidths widths;
-        widths.rows = rows, widths.product_in = nin, widths.product_out = sum;
+        widths.rows = rows;
+        widths.take({nin, outs});
         auto core = make_core();
         Backend& b = *core;
         b.reserve_scratch(widths);

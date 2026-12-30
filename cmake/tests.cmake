@@ -574,7 +574,7 @@ if(TARGET llmx-cli-cases)
     add_dependencies(llmx-suite llmx-cli-cases)
 endif()
 add_dependencies(llmx-suite llmx llmx-cpu-f32-check llmx-split-check llmx-encode-image llmx-decode-probe llmx-route-probe llmx-drafter-pack llmx-model-logits
-    llmx-arch-deepseek4-test llmx-arch-nemochonk-test llmx-arch-qwen4exp-test llmx-qwen4exp-model-test llmx-server-spec-test)
+    llmx-arch-deepseek4-test llmx-arch-inkling2-test llmx-arch-minimax-m3-test llmx-arch-nemochonk-test llmx-arch-qwen4exp-test llmx-qwen4exp-model-test llmx-server-spec-test)
 # With llmx-suite, every program of the build: each CTest program, and each program llmx-suite leaves out.
 get_target_property(LLMX_SUITE llmx-suite MANUALLY_ADDED_DEPENDENCIES)
 set(LLMX_OUTSIDE_SUITE ${LLMX_TARGETS})

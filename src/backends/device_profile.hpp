@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <vector>
 
 #include "quant/types.hpp"
 
@@ -356,6 +357,26 @@ inline size_t split_partials_most(const DeviceProfile& p, const DeviceCaps& caps
         for (size_t g = 1; g * t < target && (g - 1) * unit < nout; ++g) {
             const size_t parts = split_parts(p, caps, g * t, nin / 32, per_cu);
             if (parts > 1) most = std::max(most, parts * r * std::min(nout, g * unit));
+        }
+        if (r == rows) break;
+    }
+    return most;
+}
+
+// The most values one split tile call keeps of parts for a call of more than three matrices of `outs` outputs, each split as its own call would be.
+// Matrices of one split share a launch and its buffer, so their outputs count together; the price is one prompt's, and short prompts joined in a call take turns (split_turn).
+inline size_t split_partials_group(const DeviceProfile& p, const DeviceCaps& caps, size_t rows, size_t nin, const std::vector<size_t>& outs, size_t unit) {
+    const size_t nblk = nin / 32;
+    size_t most = 0;
+    for (size_t t = 1; t <= 8; ++t) {
+        const size_t r = t == 8 ? rows : std::min(rows, 64 * t);
+        const auto split = [&](size_t nout) { return split_blocks(p, caps, (nout + unit - 1) / unit * t, nblk); };
+        for (const size_t nout : outs) {
+            const size_t kper = split(nout);
+            if (kper >= nblk) continue;
+            size_t sum = 0;
+            for (const size_t n : outs) sum += split(n) == kper ? n : 0;
+            most = std::max(most, (nblk + kper - 1) / kper * r * sum);
         }
         if (r == rows) break;
     }

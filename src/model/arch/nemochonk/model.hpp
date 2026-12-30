@@ -131,6 +131,7 @@ public:
                 // A group splits the GDP heads; the keys, values and betas are step-major, a tile a Householder step.
                 const ShardSection q{H, D, 1, "GDP heads"}, k{H, D, R, "GDP heads of each step"}, v{H, Dv, R, "GDP heads of each step"}, one{H, 1, 1, "GDP heads"},
                     steps{H, 1, R, "GDP heads of each step"}, gated{H, Dv, 1, "GDP heads"};
+                layer.product_groups = {{gdp_q, gdp_k, gdp_v, attn_gate, ssm_alpha, ssm_beta}};
                 blocks::shard(layer.roles, gdp_q, Axis::rows, {q});
                 blocks::shard(layer.roles, gdp_k, Axis::rows, {k});
                 blocks::shard(layer.roles, gdp_v, Axis::rows, {v});
@@ -227,7 +228,7 @@ public:
             w.streams = size_t(S);
             w.mix_width = size_t(S * E);
             w.product_in = std::max({size_t(E), q, size_t(H * Dv), size_t(F), size_t(FD), size_t(L)});
-            w.product_out = std::max({size_t(R * H * D), q, size_t(E), size_t(F), size_t(FD), size_t(X), size_t(IH * ID)});
+            w.product_out = std::max({size_t(R * H * D), q, size_t(2 * c.head_dim + c.indexer_dim), size_t(E), size_t(F), size_t(FD), size_t(X), size_t(IH * ID)});
         }
         // Table 0 is a row of zeros a routed sum starts from (Backend::matmul_experts_add).
         p.tables = {size_t(L)};
@@ -441,6 +442,7 @@ private:
         add_role(layer, pre, index_k_norm, part, RoleKind::norm, "indexer.k_norm.weight", ID);
         add_role(layer, pre, index_k_bias, part, RoleKind::norm, "indexer.k_norm.bias", ID);
         add_role(layer, pre, index_proj, part, RoleKind::matrix, "indexer.proj.weight", E, IH);
+        layer.product_groups = {{attn_q, attn_k, attn_v, index_k, index_proj}};
         layer.kv_pool = 1;
         layer.kv_pool_width = size_t(ID);
         for (backend::Op op : {backend::Op::layer_norm, backend::Op::pool_write, backend::Op::indexer_scores, backend::Op::topk_rows, backend::Op::sparse_attention})

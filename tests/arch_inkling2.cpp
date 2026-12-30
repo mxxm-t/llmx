@@ -9,6 +9,7 @@
 
 #include "model/arch/inkling2/model.hpp"
 #include "model/arch/registry.hpp"
+#include "product_groups.hpp"
 
 namespace {
 int failures = 0;
@@ -211,6 +212,9 @@ void plans_fixture() {
         for (const infer::Role& role : p.layers[e].roles)
             require(infer::role_fits(role, views[index.at(role.name)].shape, quant::GGML_TYPE_F32), "layer " + std::to_string(e) + " role does not fit " + role.name);
     using namespace infer::inkling2;
+    // A layer of one input plane multiplies q, sink, k, gate, rel and v in one call, 24 + 6 + 8 + 24 + 18 + 8 outputs, and the others all but k and v.
+    require(product_groups::priced(p, 1, 20, {24, 6, 8, 24, 18, 8}) && product_groups::priced(p, 1, 20, {24, 6, 24, 18}), "the fit does not price the attention's products");
+    require(product_groups::priced(p, 2, 20, {12, 3, 4, 12, 9, 4}) && product_groups::priced(p, 2, 20, {12, 3, 12, 9}), "a member of two does not price its share of the attention's products");
     // Execution layer 9 is the loop's second pass over layer 3, 23 the last full-attention layer.
     require(p.layers[3].kind == (block_boundary | opens_pass | reads_block_query | in_loop) && p.layers[9].kind == (block_boundary | opens_pass | reads_block_query | in_loop | second_pass) &&
                 p.layers[17].kind == (global | reads_block_query | in_loop | third_pass) && p.layers[0].kind == block_boundary && p.layers[23].kind == (global | reads_block_query),
@@ -253,7 +257,17 @@ void refuses_tensors() {
 }
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc > 1) {
+        try {
+            product_groups::check_sent(argv[1]);
+        } catch (const std::exception& e) {
+            std::cerr << "FAIL: " << e.what() << "\n";
+            return 1;
+        }
+        std::cout << "arch-inkling2: the plan names the calls of more than three matrices its layers send\n";
+        return 0;
+    }
     try {
         reads_fixture();
         every_key_required();

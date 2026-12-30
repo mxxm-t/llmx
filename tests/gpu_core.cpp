@@ -2545,16 +2545,17 @@ void quiet_copy_checks(Require require) {
             core->sync();
         }
         ~Both() { words.reset(), slot.reset(), stage.reset(), frame.reset(), core.reset(); }
-        bool land(const uint8_t* from, size_t pieces, uint64_t value) {
+        bool land(const uint8_t* from, size_t pieces, uint64_t value, size_t at = 8) {
             const std::vector<Backend::Piece> p(pieces, Backend::Piece{from, stage.get(), 0, 16, frame});
-            return core->land(p.data(), p.size(), 0, *words, 8, value);
+            return core->land(p.data(), p.size(), 0, *words, at, value);
         }
-        bool copy_back(uint64_t value) {
+        // Behind no ticket, as land() asks: the last one may be a submission another thread just made, which has not ended.
+        bool copy_back(uint64_t value, size_t word_at = 16) {
             const uint32_t at = 0;
             uint8_t* const to = back.data();
             const ExpertShape shape = c.shape();
             const ExpertShape* const as = &shape;
-            return core->queue_expert_slots(c, &at, &to, &as, 1, core->last_ticket()) && core->ticket_expert_slots(*words, 16, value);
+            return core->queue_expert_slots(c, &at, &to, &as, 1, 0) && core->ticket_expert_slots(*words, word_at, value);
         }
         uint64_t word(size_t at) const { return reinterpret_cast<const std::atomic<uint64_t>*>((const uint8_t*)words->host_ptr() + at)->load(std::memory_order_acquire); }
         // Why the device is taken for failed, or nothing.
@@ -2755,6 +2756,151 @@ void quiet_copy_checks(Require require) {
         core.reset();
         fake.engines = true;
     }
+    // A thread that joins a backend to a group, whose stream has both rings of the backend move where a kernel copies.
+    struct Join {
+        std::unique_ptr<GpuBackend<FakeApi>> peer = make_core(1);
+        int* const peers = fake.copy_stream;   // the stream of the peer's own ring, whose opening copies on it
+        std::atomic<bool> done{false};
+        std::string why;
+        std::thread mover;
+        explicit Join(Both& r) : mover([this, &r] {
+            marked_thread = true;
+            try {
+                const GpuCollective<FakeApi> group({static_cast<GpuBackend<FakeApi>*>(r.core.get()), peer.get()}, 16, 520, {GroupTransport::peer_writes});
+            } catch (const std::exception& e) {
+                why = e.what();
+            }
+            done = true;
+        }) {}
+        ~Join() { mover.join(); }
+        bool ends(seconds within) const {
+            for (const auto end = Clock::now() + within; !done && Clock::now() < end;) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            return done;
+        }
+    };
+    // So many looks of the mover that it waits for the parked call, past its looks at a ring with none.
+    const auto waits = [](long reads) { return pump_until([reads] { return fake.marked_reads > reads + 50; }); };
+    fake.engines = false;
+    // A call made as a move waits never ends: it is told by the copies back, which show that the device runs, and not by the wall clock, shortened here from 120 s to 20 s.
+    {
+        std::string why;
+        bool taken = false, ended = false;
+        Clock::duration took{};
+        const auto limit = std::exchange(backend::CopyRing<FakeApi>::silent_limit, seconds(20));
+        {
+            Both r(memory.data(), memory.size());
+            taken = r.land(memory.data(), 1, 1), r.wait();
+            int* const there = fake.copy_stream;
+            std::atomic<bool> lives{false};
+            fake.parked = there;
+            taken = r.land(memory.data(), 1, 2) && taken;
+            const long reads = fake.marked_reads;
+            {
+                Join join(r);
+                taken = waits(reads) && taken;
+                enqueue(there, [&lives] { return lives.load(); });
+                taken = r.land(memory.data(), 1, 1, 24) && taken;
+                const auto start = Clock::now();
+                fake.parked = nullptr;
+                ended = join.ends(seconds(60)), took = Clock::now() - start;
+                if (ended) why = join.why;
+                lives = true, pump();
+            }
+        }
+        backend::CopyRing<FakeApi>::silent_limit = limit;
+        require(taken && ended && has(why, dead), "a call made as its ring moves, whose copy never ends, is not told by the copies the other way: " + why);
+        require(took > seconds(10) && took < seconds(16), "a dead copy under a ring that moves is told too early or too late");
+    }
+    // Copies asked for without a pause for 3 s while a ring that moves waits for a call: none is held up, the move turns each away and counts it, and it ends once the call does.
+    for (const bool back : {false, true}) {
+        const std::string what = back ? "copies back" : "landings";
+        std::atomic<bool> lives{false};
+        Both r(memory.data(), memory.size());
+        const auto go = [&](uint64_t value, size_t at) { return back ? r.copy_back(value, at) : r.land(memory.data(), 1, value, at); };
+        bool taken = go(1, 24);
+        r.wait();
+        int* const ring = fake.copy_stream;
+        fake.parked = ring;
+        taken = go(2, 24) && taken;
+        (void)r.core->take_kernel_paths();
+        const long reads = fake.marked_reads;
+        std::string why;
+        Clock::duration longest{};
+        uint64_t value = 1;
+        size_t asked = 0, away = 0;
+        bool turns = false, ended = false;
+        const auto counted = [&] {
+            const auto lands = r.core->take_kernel_paths().lands;
+            const auto n = lands.find("moving");
+            return n == lands.end() ? size_t(0) : size_t(n->second);
+        };
+        const auto ask = [&] {
+            const auto from = Clock::now();
+            (void)go(value++, 40);
+            longest = std::max<Clock::duration>(longest, Clock::now() - from);
+        };
+        {
+            Join join(r);
+            taken = waits(reads) && taken;
+            enqueue(ring, [&lives] { return lives.load(); });
+            taken = go(1, 32) && taken;
+            fake.parked = nullptr;
+            // The move turns calls away once it has seen the one that lives, for which it needs the lock that calls without a pause hardly leave it.
+            for (const auto end = Clock::now() + seconds(10); !turns && Clock::now() < end; std::this_thread::sleep_for(std::chrono::milliseconds(1))) ask(), turns = counted() != 0;
+            for (const auto end = Clock::now() + seconds(3); Clock::now() < end; ++asked) ask();
+            away = counted();
+            lives = true;
+            for (const auto end = Clock::now() + seconds(20); !join.done && Clock::now() < end;) ask();
+            ended = join.done;
+        }
+        taken = pump_until([&] { return go(value, 48); }) && pump_until([&] { return r.word(48) == value; }) && taken;
+        why = r.why();
+        require(taken && ended && why.empty(), what + " asked for without a pause keep their ring from moving, or it copies no more: " + why);
+        require(longest < std::chrono::milliseconds(1500), what + " are held up while their ring moves");
+        require(turns && asked && away == asked, what + " a moving ring turned away are not counted: " + std::to_string(away) + " of " + std::to_string(asked));
+    }
+    // The copies back stand still as the ring to the device moves: it moves at once, though its short copies, of 50 ms here, are what shows that the device runs.
+    {
+        Both r(memory.data(), memory.size());
+        bool taken = r.land(memory.data(), 1, 1);
+        r.wait();
+        int* const there = fake.copy_stream;
+        taken = r.copy_back(1) && taken;
+        r.wait();
+        int* const back = fake.copy_stream;
+        std::atomic<bool> lives{false}, stop{false};
+        enqueue(back, [&lives] { return lives.load(); });
+        taken = r.copy_back(2) && taken;
+        fake.parked = there;
+        // Whoever reads results looks at both directions, where the expert ring's reader looks at the copies back only once a landing stands still.
+        std::string why;
+        for (const auto end = Clock::now() + seconds(5); why.empty() && fake.copy_stream != there && Clock::now() < end; std::this_thread::sleep_for(std::chrono::milliseconds(1))) why = r.why();
+        const bool shown = fake.copy_stream == there && !queue_empty(there);
+        const long reads = fake.marked_reads;
+        bool moved = false;
+        {
+            Join join(r);
+            taken = waits(reads) && taken;
+            std::thread slow([&] {
+                while (!stop) {
+                    fake.parked = there, std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                    fake.parked = nullptr, std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+            });
+            const auto now_on = [&] {
+                int* const s = fake.copy_stream;
+                return s != there && s != back && s != join.peers;
+            };
+            for (const auto end = Clock::now() + seconds(5); !(moved = now_on()) && Clock::now() < end;) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            stop = true, slow.join(), lives = true, pump();
+            if (join.ends(seconds(20))) why += join.why;
+        }
+        why += r.why();
+        require(taken && shown, "no short copy to the device is under way as its ring moves beside copies back that stand still: " + why);
+        require(moved, "the ring to the device moves only after the copies back that stand still: " + why);
+        require(why.empty() && r.word(16) == 2, "copies back that went on after a move failed the device: " + why);
+    }
+    fake.engines = true;
     fake.deferred = false;
 }
 

@@ -5043,20 +5043,30 @@ void landed_reads(Backend& g) {
         const std::shared_ptr<void> pin = g.pin_frame(frame, bytes);
         require(pin != nullptr, "landed reads: a frame is not registered");
         if (!pin) return;
-        const std::vector<float> zero(n, 0.0f);
-        const BufferPtr slot = g.alloc(bytes), before = g.alloc(bytes), after = g.alloc(bytes), words = g.alloc(64, Memory::host_coherent);
-        g.write(*slot, 0, zero.data(), bytes), g.write(*before, 0, zero.data(), bytes), g.write(*after, 0, zero.data(), bytes);
+        const std::vector<float> zero(n, 0.0f), one(n, 1.0f);
+        const BufferPtr slot = g.alloc(bytes), before = g.alloc(bytes, Memory::host_coherent), after = g.alloc(bytes), words = g.alloc(64, Memory::host_coherent);
+        g.write(*slot, 0, one.data(), bytes), g.write(*after, 0, zero.data(), bytes);
+        std::memset(const_cast<void*>(before->host_ptr()), 0, bytes);
         settle_drops(g);
-        // Each round adds its number, so a round that reads the old bytes leaves the sum short.
+        const auto* const first = reinterpret_cast<const std::atomic<float>*>(before->host_ptr());
+        // Round r reads r and lands r + 1, so a round that reads the old bytes leaves the sum short and every round moves the first reader's sum.
         float sum = 0, old = 0;
-        size_t refused = 0;
-        for (size_t r = 1; r <= rounds; ++r) {
-            std::fill(frame, frame + n, (float)r), sum += (float)r, old += (float)(r - 1);
+        size_t refused = 0, unread = 0;
+        std::string held;
+        for (size_t r = 1; r <= rounds && !unread; ++r) {
+            std::fill(frame, frame + n, (float)(r + 1)), sum += (float)(r + 1), old += (float)r;
             g.add({before.get(), 0}, {slot.get(), 0}, n);
             rocm_wait_landed(g, *words, 8, r);
             g.add({after.get(), 0}, {slot.get(), 0}, n);
             const Ticket t = g.submit();
-            // The first reader's time to end, with the stream then at the word.
+            // The landing waits until the first reader's every value is there, since the driver may stop a card's queues for longer than any fixed pause.
+            size_t there = 0;
+            for (const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5); there < n && std::chrono::steady_clock::now() < until;) {
+                while (there < n && first[there].load(std::memory_order_relaxed) == old) ++there;
+            }
+            unread = n - there;
+            if (unread) held = "value " + std::to_string(there) + " of round " + std::to_string(r) + " is " + std::to_string(first[there].load(std::memory_order_relaxed)) + " in place of " + std::to_string(old);
+            // The stream's time to reach the word.
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
             const Backend::Piece p{frame, slot.get(), 0, bytes, pin};
             if (!g.land(&p, 1, 0, *words, 8, r)) {
@@ -5067,10 +5077,8 @@ void landed_reads(Backend& g) {
         }
         const std::vector<float> got = read(g, *after, n);
         const size_t wrong = size_t(std::count_if(got.begin(), got.end(), [&](float x) { return x != sum; }));
-        const std::vector<float> first = read(g, *before, n);
-        const size_t missed = size_t(std::count_if(first.begin(), first.end(), [&](float x) { return x > old; }));
-        std::cout << "  landed reads: " << bytes << " bytes, " << wrong << " of " << n << " values old behind the wait, " << missed << " read by the first reader after a landing\n";
-        require(!missed, "landed reads: a first reader ran after its round's landing, so the round shows nothing");
+        std::cout << "  landed reads: " << bytes << " bytes, " << wrong << " of " << n << " values old behind the wait, " << unread << " the first reader had not read before a landing\n";
+        require(!unread, "landed reads: a first reader had not read its round's old bytes within 5 s, so the round shows nothing: " + held);
         require(!refused, "landed reads: " + std::to_string(refused) + " landings refused");
         require(!wrong, "landed reads: " + std::to_string(wrong) + " of " + std::to_string(n) + " values read bytes from before a landing");
     }

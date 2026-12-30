@@ -7,6 +7,7 @@ The records, each change's block as it landed or was measured and each landing s
 
 | Feature                                  | Status   |
 |------------------------------------------|----------|
+| backend-rocm's landed reads hold on a card whose queues the driver stops (issue 4328) | Done, a test only ([record](STATUS-2026-12.md)) |
 | A prompt is read beside two replies on two stages (PR 3016, issue 3014) | Done ([record](STATUS-2026-12.md)) |
 | A Q4_K block's term is rounded one way on Vulkan (PR 2559, issue 2557) | Done ([record](STATUS-2026-12.md)) |
 | Vulkan buffers at offsets every device allows (PR 2522, issue 2180) | Done ([record](STATUS-2026-12.md)) |

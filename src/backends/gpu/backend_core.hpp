@@ -3038,7 +3038,7 @@ private:
         // The word is at the value or past it, as its owner may put a later one there; the copies behind a word are their signals' to speak for.
         bool there() const { return !word || (host_load(word) & ~kLandFailed) >= value; }
     };
-    enum class Land : uint8_t { landed, failed, unsupported, call, piece, after, word, value, closed, room, copy, engine_shared, by_kernel, behind, held_up, kKinds };
+    enum class Land : uint8_t { landed, failed, unsupported, call, piece, after, word, value, closed, room, copy, engine_shared, by_kernel, behind, held_up, moving, kKinds };
     // One direction's copies beside the streams: the ring they go on and the calls whose copies had not all ended at the last look, land()'s in land_ and those of expert slots back to host memory in back_.
     struct Copies {
         CopyRing<Api> ring;
@@ -3053,6 +3053,7 @@ private:
         std::atomic<bool> asks{false};                 // whether none ended for so long that the other direction is to show whether the device runs
         std::vector<std::shared_ptr<const void>> stranded;   // room for all a call under way or a queued copy touches is made before its first copy
         bool closed = false;
+        bool moving = false;     // the ring waits for its last calls to move to another stream (move_ring), so it takes none
         bool lost = false;       // a call was given up whose copies had not all ended well
 
         void go_on() { moved = shown = std::chrono::steady_clock::now(), ran = {}; }
@@ -3078,19 +3079,28 @@ private:
         (void)c.ring.open(dev_, to_host, kernels_[kCopyBeside], waiting_streams(), ring_beside(c));
         note_held_up(c);
     }
-    // After a stream was added to waiting_streams.
+    // After a stream was added to waiting_streams. Nothing waits with the lock held: a call made during the first round has its direction refuse more until the ring has moved, so the second finds none.
     void move_ring(Copies& c) {
         if (!c.ring.by_kernel()) return;
+        struct Moving {
+            Copies& c;
+            ~Moving() {
+                const std::lock_guard<std::mutex> lock(c.m);
+                c.moving = false;
+            }
+        } const moving{c};
         wait_copies(c);
-        // The copies of a call given up may never end, so the failure is told and not waited for.
-        raise_failed();
         std::vector<Landing> gone;
-        const std::lock_guard<std::mutex> lock(c.m);
-        // A call another thread made since the wait ends and leaves the list too, as the ring may close.
-        const bool ended = c.ring.ended(CopyRing<Api>::silent_limit);
-        if (c.ring.failed()) throw std::runtime_error(Api::prefix + "a copy beside the streams failed");
-        if (!ended) throw std::runtime_error(Api::prefix + "the copies beside the streams did not end within " + std::to_string(CopyRing<Api>::silent_limit.count()) + " s");
-        if (sweep_copies(c, gone) || !c.calls.empty()) throw std::runtime_error(Api::prefix + "a call of copies beside the streams stays listed after they ended");
+        std::unique_lock<std::mutex> lock(c.m, std::defer_lock);
+        for (;; wait_copies(c, true)) {
+            // The copies of a call given up may never end, so the failure is told and not waited for.
+            raise_failed();
+            lock.lock();
+            // A call given up since has left the list too, and its copies may still run on the stream that would go.
+            if (!sweep_copies(c, gone) && c.calls.empty() && !c.ring.failed() && !device_failed()) break;
+            c.moving = true;
+            lock.unlock(), gone.clear();
+        }
         const typename Api::Error e = c.ring.move(waiting_streams(), ring_beside(c));
         if (!c.ring) c.ring.leave_all(false);
         note_held_up(c);
@@ -3111,6 +3121,7 @@ private:
         std::vector<Landing> gone;
         const std::lock_guard<std::mutex> lock(back_.m);
         if (!back_.ring || back_.closed || device_failed() || sweep_copies(back_, gone)) return false;
+        if (back_.moving) return lands_[(size_t)Land::moving].fetch_add(1, std::memory_order_relaxed), false;
         Api::check(Api::set_device(dev_.index), "set_device");
         back_.calls.reserve(back_.calls.size() + 1), room_to_strand(back_, 1);
         // back_ needs no bound of its calls: refused copies back only lose the experts they would have kept.
@@ -3135,8 +3146,8 @@ private:
     static constexpr std::chrono::seconds kLandLimit{10};   // of the device's own running time: a bound on one copy, an array of one expert, past what any link takes (docs/src/backends-gpu.md)
     // Fails the backend where sweep_copies says so of either direction, and has a direction that copies nothing show whether the device runs where the other stands still; called with no lock.
     void watch_copies() noexcept;
-    // Until every call made before has ended, or the backend failed (watch_copies).
-    void wait_copies(Copies& c) noexcept;
+    // Until every call made before has ended, or with `all` none is listed, a witness included, or the backend failed (watch_copies).
+    void wait_copies(Copies& c, bool all = false) noexcept;
     // The device's results may be read: the calls whose words came have ended, no failure is latched and no expert pull faulted, or it throws.
     void raise_results();
     void raise_copies();
@@ -3148,9 +3159,9 @@ private:
     Land parts_of(const Piece* pieces, size_t n, Ticket after, const GpuBuffer<Api>* words, std::vector<Behind::Part>& parts, std::vector<std::shared_ptr<const void>>& on);
     // With c.m held: the room in `stranded` for all that `more` things and the calls and copies there touch.
     static void room_to_strand(Copies& c, size_t more);
-    // With c.m held and none of its calls under way: issues the ring's witness(), or nothing where there is no room or it is refused.
+    // With c.m held and none of its calls under way: issues the ring's witness(), or nothing where there is no room, the ring is to move or it is refused.
     void send_witness(Copies& c) noexcept;
-    // With land_.m held: issues the pieces of queued copies that have room.
+    // With land_.m held: issues the pieces of queued copies that have room, none while the ring is to move.
     void send_behind() noexcept;
     // Under land_.m: `change`, a look at the calls, then what has room; says whether a queued copy is left and gives `at` how `b` stands then.
     template <class Change>
@@ -3159,8 +3170,8 @@ private:
     bool noted_held_up_ = false;
     Copies land_, back_;   // land_'s ring open where the Api names a copy engine, back_'s at load by ready_frames before any step, so a step asks for it with no lock
     // What land() did with each call since take_kernel_paths last read it: landed, failed after its first copy, or refused by its reason.
-    // Beside their outcome, engine_shared counts those of either direction on an engine another ring held as this one took it, by_kernel those that a kernel copies for want of an engine, and behind the pieces of queued copies.
-    static constexpr const char* kLandNames[] = {"landed", "failed", "unsupported", "call", "piece", "after", "word", "value", "closed", "room", "copy", "engine_shared", "by_kernel", "behind", "held_up"};
+    // Beside their outcome, engine_shared counts those of either direction on an engine another ring held as it was taken, by_kernel those a kernel copies for want of one, behind queued copies' pieces, moving either direction's refusals.
+    static constexpr const char* kLandNames[] = {"landed", "failed", "unsupported", "call", "piece", "after", "word", "value", "closed", "room", "copy", "engine_shared", "by_kernel", "behind", "held_up", "moving"};
     static_assert(std::size(kLandNames) == (size_t)Land::kKinds);
     std::atomic<size_t> lands_[(size_t)Land::kKinds]{};
     std::mutex failed_mu_;

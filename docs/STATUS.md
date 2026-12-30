@@ -699,6 +699,17 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** the landing.
 - **Gotchas:** `evicted_ms` grows only once the queues go on, so it cannot tell a stop that still lasts.
 
+### A copy ring that moves without holding the lock (2026-12-30, branch fix/ring-move-lets-go, issue 4371)
+
+- **Goal:** a copy that never ends is told after about 10 s while a kernel's copy ring moves to another stream too, and no landing stands at the lock meanwhile. It lands directly behind fix/copies-outlast-stop (issue 4252).
+- **Done:** `move_ring` waits with the lock free, and a direction whose ring found a call made meanwhile takes no more until it has moved, counted as `moving` (`docs/src/backends-gpu.md`, Copy rings). `gpu-core-copies` holds the dead copy, landings and copies back asked for without a pause, and a move beside copies back that stand still.
+- **Checked, CPU only:** `gpu-core-copies` passes three times of three, and `gpu-core` and `gpu-core-host-ring` pass.
+  On the code before the change `gpu-core-copies` fails in six checks: the dead copy is not told by the copies the other way and comes too late, and landings and copies back are held up and not counted as turned away.
+  Its check of a move beside copies back that stand still passes there too, and fails alone where the witness still goes to the ring that is to move.
+- **Checked on an MI50:** the suite and `backend-rocm`, as for issue 4017 above.
+- **Left:** the landing.
+- **Gotchas:** where a load moves the ring to the device before the ring back is open, a dead copy is still told by the wall clock, after 120 s.
+
 ### A running backend that outlasts a driver's stop (2026-12-30, branch fix/copies-outlast-stop, issue 4252)
 
 - **Goal:** a stop of the process's queues does not fail a backend that runs, and a dead copy engine is still told. It lands directly behind fix/start-outlasts-stop (issue 4017).

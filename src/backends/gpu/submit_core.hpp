@@ -467,7 +467,7 @@ inline void GpuBackend<Api>::watch_copies() noexcept {
 }
 
 template <class Api>
-inline void GpuBackend<Api>::wait_copies(Copies& c) noexcept {
+inline void GpuBackend<Api>::wait_copies(Copies& c, bool all) noexcept {
     // Calls another thread makes meanwhile are not waited for.
     uint64_t last = 0;
     {
@@ -477,7 +477,7 @@ inline void GpuBackend<Api>::wait_copies(Copies& c) noexcept {
     core::poll([&] {
         watch_copies();
         const std::lock_guard<std::mutex> lock(c.m);
-        return std::none_of(c.calls.begin(), c.calls.end(), [last](const Landing& l) { return !l.witness && l.call <= last; });
+        return std::none_of(c.calls.begin(), c.calls.end(), [last, all](const Landing& l) { return all || (!l.witness && l.call <= last); });
     });
 }
 
@@ -543,7 +543,7 @@ inline void GpuBackend<Api>::room_to_strand(Copies& c, size_t more) {
 template <class Api>
 inline void GpuBackend<Api>::send_witness(Copies& c) noexcept {
     if constexpr (Api::lands) try {
-        if (!c.ring || c.closed || !c.calls.empty() || c.ring.full() || device_failed()) return;
+        if (!c.ring || c.closed || c.moving || !c.calls.empty() || c.ring.full() || device_failed()) return;
         c.calls.reserve(1), room_to_strand(c, 1);
         Landing l;
         l.witness = true;
@@ -571,6 +571,7 @@ inline bool GpuBackend<Api>::land_on(const Piece* pieces, size_t n, Ticket after
     std::unique_lock<std::mutex> lock(land_.m);
     // A failure seen here is latched by the next look without the lock (watch_copies).
     if (land_.closed || device_failed() || sweep_copies(land_, gone)) return no(Land::closed);
+    if (land_.moving) return no(Land::moving);
     // A word another call has yet to give would take that call's failure for this one's.
     if (std::any_of(land_.calls.begin(), land_.calls.end(), [&](const Landing& o) { return o.word == l.word; })) return no(Land::word);
     // A value not above the word's would read as there, to an equal look or a wait for at least it, before any copy ended.
@@ -604,7 +605,7 @@ template <class Api>
 inline void GpuBackend<Api>::send_behind() noexcept {
     bool set = false;
     if constexpr (Api::lands) try {
-        while (!land_.closed) {
+        while (!land_.closed && !land_.moving) {
             const bool waited = std::any_of(land_.calls.begin(), land_.calls.end(), [](const Landing& o) { return !o.behind && !o.witness; });
             Landing l;
             l.behind = land_.ring.next(waited);

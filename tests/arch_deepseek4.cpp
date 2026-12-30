@@ -1868,7 +1868,8 @@ void slices(const std::string& path) {
 }
 
 // The reference's prefill-then-decode runs at 128 and 129 on the writer's file: the prefix read as one prompt pass, then every later id as a decode step, all 200 rows held to the golden's logits within 2e-5.
-void prefill_then_decode(const std::string& path) {
+// Above a `width` of 1 on a tensor group of that many CPUs.
+void prefill_then_decode(const std::string& path, size_t width = 1) {
     // Counts the host writes of one row's window ids.
     struct Writes : backend::CpuBackend {
         size_t row = 0, ids = 0;
@@ -1885,32 +1886,40 @@ void prefill_then_decode(const std::string& path) {
     const std::vector<uint32_t> sequence(wide.begin(), wide.end());
     const auto& want = field(golden.root, "logits").asArray();
     require(want.size() == sequence.size(), "the golden's logits hold a row a position");
+    const std::string on = width > 1 ? " on a group of " + std::to_string(width) + " CPUs" : "";
     for (size_t length : {size_t(128), size_t(129)}) {
-        auto cpu = std::make_shared<Writes>();
-        const auto counted = cpu;
-        counted->row = size_t(config_of(file).window) * sizeof(uint32_t);
-        cpu->set_threads(1);
+        std::vector<std::shared_ptr<Writes>> counted;
+        std::vector<backend::BackendPtr> members;
+        for (size_t m = 0; m < width; ++m) {
+            counted.push_back(std::make_shared<Writes>());
+            counted.back()->row = size_t(config_of(file).window) * sizeof(uint32_t);
+            counted.back()->set_threads(1);
+            members.push_back(counted.back());
+        }
         infer::ModelOptions options;
         options.dtype = backend::Dtype::f32;
-        infer::Model model(w, std::move(cpu), options);
+        infer::Placement placement;
+        placement.mixer_device = placement.ffn_device = std::vector<int>(size_t(golden["n_layers"]), 0);
+        placement.width = width;
+        infer::Model model(w, std::move(members), placement, options);
         model.set_ubatch(int(length));
         std::vector<float> got;
         model.score(std::vector<uint32_t>(sequence.begin(), sequence.begin() + std::ptrdiff_t(length)), [&](size_t, const float* row) { got.insert(got.end(), row, row + V); });
-        counted->ids = 0;
+        for (const auto& c : counted) c->ids = 0;
         for (size_t p = length; p < sequence.size(); ++p) {
             const float* row = model.step(&sequence[p], 1);
             got.insert(got.end(), row, row + V);
         }
         require(got.size() == sequence.size() * V, "a row a position");
-        require(!counted->ids, "a reply step's window ids go with the attention call, not as " + std::to_string(counted->ids) + " writes into the arena");
+        for (const auto& c : counted) require(!c->ids, "a reply step's window ids go with the attention call, not as " + std::to_string(c->ids) + " writes into the arena");
         double most = 0;
         for (size_t p = 0; p < sequence.size(); ++p) {
             const auto& row = want[p].asArray();
             require(row.size() == V, "the golden's row " + std::to_string(p));
             for (size_t i = 0; i < V; ++i) most = std::max(most, std::fabs(double(got[p * V + i]) - row[i].num));
         }
-        std::cout << "arch-deepseek4: a " << length << "-token prefill then " << sequence.size() - length << " decode steps: logits within " << most << " of the reference (bound 2e-5)\n";
-        require(most <= 2e-5, "the prefill of " + std::to_string(length) + " then decode within 2e-5 of the reference's logits");
+        std::cout << "arch-deepseek4: a " << length << "-token prefill then " << sequence.size() - length << " decode steps" << on << ": logits within " << most << " of the reference (bound 2e-5)\n";
+        require(most <= 2e-5, "the prefill of " + std::to_string(length) + " then decode" + on + " within 2e-5 of the reference's logits");
     }
 }
 
@@ -6965,6 +6974,11 @@ int main(int argc, char** argv) {
         } else if (argc == 4 && std::string(argv[2]) == "--groups") {
             groups(argv[3], 2);
             groups(argv[3], 4);
+            // The file's own reference, whose golden is argv[1], at every width its four output groups allow.
+            for (size_t width : {size_t(1), size_t(2), size_t(4)}) {
+                forward_records(argv[3], width);
+                prefill_then_decode(argv[3], width);
+            }
         } else if (argc == 4 && std::string(argv[2]) == "--held-room") {
             held_room(argv[3]);
         } else if (argc == 4 && std::string(argv[2]) == "--held-strict") {

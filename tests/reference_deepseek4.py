@@ -21,6 +21,7 @@ SPEC = importlib.util.spec_from_file_location("llmx_deepseek4_reference", ROOT /
 reference = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(reference)
 GOLDEN = Path(__file__).resolve().parent / "data" / reference.OUTPUT_NAME
+GROUPS = GOLDEN.with_name(reference.GROUPS_NAME)
 # Set by run(): numpy's absence fails the numpy read-back instead of skipping it.
 REQUIRE = {"numpy": False}
 
@@ -157,7 +158,7 @@ class Tool(unittest.TestCase):
 
     def test_margin_floor_refusal(self):
         reference.check_margins({"router": [1.0, reference.MARGIN_FLOOR]})
-        with self.assertRaisesRegex(RuntimeError, "router selection margin"):
+        with self.assertRaisesRegex(reference.Refused, "router selection margin"):
             reference.check_margins({"router": [1.0, reference.MARGIN_FLOOR / 2]})
 
     def test_gen_baseline_delegates(self):
@@ -179,9 +180,11 @@ class Tool(unittest.TestCase):
 
 
 class Golden(unittest.TestCase):
+    path, args, seed = GOLDEN, fixture.TINY_ARGS, reference.SEED
+
     @classmethod
     def setUpClass(cls):
-        cls.doc = golden()
+        cls.doc = json.loads(cls.path.read_text(encoding="utf-8"))
 
     def test_golden_is_the_generators(self):
         doc = self.doc
@@ -191,8 +194,8 @@ class Golden(unittest.TestCase):
         self.assertEqual(doc["requirements"], reference.read_requirements())
         self.assertEqual(doc["requirements_sha256"], reference.text_sha256(reference.REQUIREMENTS))
         self.assertEqual(doc["port_sha256"], reference.text_sha256(ROOT / "tools" / "deepseek4_kernel.py"))
-        self.assertEqual((doc["seed"], doc["sequence_seed"]), (reference.SEED, reference.SEQUENCE_SEED))
-        self.assertEqual(doc["args"], fixture.TINY_ARGS)
+        self.assertEqual((doc["seed"], doc["sequence_seed"]), (self.seed, reference.SEQUENCE_SEED))
+        self.assertEqual(doc["args"], self.args)
         self.assertEqual(doc["sequence"], reference.sequence())
         self.assertEqual((doc["margin_floor"], doc["equal_bound"]), (reference.MARGIN_FLOOR, reference.EQUAL_BOUND))
         self.assertEqual([(r["kind"], r["length"]) for r in doc["runs"]],
@@ -200,10 +203,10 @@ class Golden(unittest.TestCase):
         self.assertTrue(all(r["max_abs_diff"] <= reference.EQUAL_BOUND for r in doc["runs"]))
         self.assertTrue(all(r["outputs_max_abs_diff"] <= reference.EQUAL_BOUND for r in doc["runs"]))
         self.assertEqual(len(doc["logits"]), reference.SEQUENCE_LENGTH)
-        self.assertTrue(all(len(row) == fixture.TINY_ARGS["vocab_size"] and all(math.isfinite(v) for v in row) for row in doc["logits"]))
+        self.assertTrue(all(len(row) == self.args["vocab_size"] and all(math.isfinite(v) for v in row) for row in doc["logits"]))
 
     def test_selections_clear_the_floor_and_hold_together(self):
-        doc, args = self.doc, fixture.TINY_ARGS
+        doc, args = self.doc, self.args
         for kind, margin in doc["margins"].items():
             self.assertGreaterEqual(margin["minimum"], reference.MARGIN_FLOOR, kind)
             self.assertGreater(margin["count"], 0, kind)
@@ -230,7 +233,7 @@ class Golden(unittest.TestCase):
                 self.assertTrue(all(len(row) == args["dim"] and all(math.isfinite(v) for v in row) for row in positions.values()), (block, part))
 
     def test_engram_pins(self):
-        engram, args = self.doc["engram"], fixture.TINY_ARGS
+        engram, args = self.doc["engram"], self.args
         self.assertEqual(engram["token_map_sha256"], reference.TOKEN_MAP_SHA256)
         self.assertEqual(len(engram["token_map"]), args["vocab_size"])
         self.assertEqual(engram["token_map_prefix_sha256"],
@@ -316,6 +319,55 @@ class Golden(unittest.TestCase):
         else:
             self.assertFalse(any(key.startswith("deepseek41.ple.") for key in model.metadata))
         self.assertEqual(seen, set(decoded), layout)
+
+
+class GroupsGolden(Golden, unittest.TestCase):
+    """The four-group reference (--groups), held to the same pins and rebuilt the same way."""
+    path, args, seed = GROUPS, fixture.GROUP_ARGS, reference.GROUPS_SEED
+
+    def test_moved_weights_move_it_little(self):
+        moved = self.doc["moved"]
+        self.assertEqual(moved["runs"], reference.MOVED_RUNS)
+        self.assertLessEqual(moved["max_abs_diff"], reference.MOVED_LOGITS)
+        self.assertLessEqual(moved["outputs_max_abs_diff"], reference.MOVED_OUTPUTS)
+
+    def test_nothing_coded_lies_near_an_edge(self):
+        self.assertEqual(self.doc["layer_seeds"], list(reference.GROUPS_LAYER_SEEDS))
+        self.assertEqual(self.doc["edges"]["distance"], reference.EDGE_DISTANCE)
+        self.assertGreater(self.doc["edges"]["coded"], 0)
+        self.assertEqual(self.doc["edges"]["nearer"], 0)
+
+    def test_each_layer_is_drawn_from_its_own_seed(self):
+        args, trunk, seeds = fixture.GROUP_ARGS, 100, [7, 3, 5, 2, 8, 1, 6, 4]
+        engram = self.doc["engram"]
+        rows = [sum(row) for row in engram["primes"]]
+        zero_rows = {int(layer): some for layer, some in engram["zero_rows"].items()}
+        self.assertEqual(len(seeds), args["n_layers"])
+        drawn = fixture.make_state(args, rows, trunk, zero_rows, layer_seeds=seeds)
+        alone = {seed: fixture.make_state(args, rows, seed, zero_rows) for seed in [trunk] + seeds}
+        self.assertEqual(list(drawn), list(alone[trunk]))
+        for name, value in drawn.items():
+            seed = seeds[int(name.split(".")[1])] if name.startswith("layers.") else trunk
+            self.assertEqual(value, alone[seed][name], name)
+        tables = [name for name in drawn if name.endswith(("engram.embed.weight", "engram.embed.scale"))]
+        self.assertEqual(len(tables), 2 * len(args["engram_layer_ids"]))
+        for name in tables:
+            self.assertNotEqual(drawn[name], alone[trunk][name], name)
+
+    def test_the_search_takes_the_first_seed_of_each_layer(self):
+        asked = []
+
+        def judge(trunk, below, seed):
+            asked.append((trunk, len(below), seed))
+            return None if seed % 3 == len(below) else "edge"
+        trunk, seeds, down = fixture.search_layer_seeds(judge, lambda trunk, seeds: trunk == 11, 2, 10, 20, 3)
+        self.assertEqual((trunk, seeds), (11, [15, 13]))
+        self.assertEqual(asked, [(10, 0, 10), (10, 0, 11), (10, 0, 12), (10, 1, 10), (11, 0, 13), (11, 0, 14), (11, 0, 15), (11, 1, 11), (11, 1, 12), (11, 1, 13)])
+        self.assertEqual(down, {(0, "edge"): 4, (1, "edge"): 2})
+        with self.assertRaisesRegex(RuntimeError, "no start"):
+            fixture.search_layer_seeds(judge, lambda trunk, seeds: False, 2, 10, 30, 2)
+        with self.assertRaisesRegex(RuntimeError, "for layer 1"):
+            fixture.search_layer_seeds(lambda trunk, below, seed: "edge" if below else None, None, 2, 10, 12, 1)
 
 
 class VisionGolden(unittest.TestCase):

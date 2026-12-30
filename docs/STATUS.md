@@ -369,6 +369,15 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
 
+### A DeepSeek-V4.1 reference with four output groups (2026-12-29, branch orphan9/ds-four-groups, issue 4010)
+
+- **Goal:** tensor groups of width 4 are held to DeepSeek's own code on the tiny model, whose first golden has two output groups and so stops at width 2.
+- **Done:** `tools/deepseek4_reference.py --groups` and its golden `tests/data/deepseek41_groups_reference.json`; `arch-deepseek4 --groups` holds the file to it at widths 1, 2 and 4 on the CPU, and the `deepseek4` component runs its gate on it under `--tensor-width 4` where it skipped. The weights are drawn from nine seeds, one for the parameters outside the layers and one a layer, which `--groups --search` takes in turn so that no selection is a near tie and no value coded to FP8 or FP4 lies near a code's edge (docs/ASSETS.md, The deepseek41 tiny reference).
+- **Tests:** `reference-generator` holds the golden to the generator's pins as it does the first; no bound changes and nothing under `src/` does.
+- **Cards:** at F32 with landing M's ROCm program (30 and 31 December 2026), the component's gate on the four-group file gives logits within 1.3e-6 of the reference (bound 2e-5) and each target's NLL within 8.94e-7 on one MI50 and 9.14e-7 on four at `--tensor-width 4` (bound 1e-5). On one MI50 no value coded to FP8 or FP4 takes another code than in DeepSeek's code, and before coding they are at most 2.5e-6 apart (2.6e-6 on the CPU), at prompts of 1, 128 and 200 tokens.
+- **Left:** experts in host memory on a group, which `place_model` refuses until PR 2608 lands and that PR then holds to this golden.
+- **Gotchas:** the CLI refuses one CPU listed twice, so on the CPU width 4 runs in the C++ test alone.
+
 ### A new commit compiles one unit (2026-12-29, branch fix/revision-one-unit, issue 4155)
 
 - **Goal:** the commit's revision was text in 18 of the 113 units of a CPU build, among them the largest, so each new commit compiled them again although their code was the same.

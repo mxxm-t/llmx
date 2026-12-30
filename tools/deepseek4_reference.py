@@ -14,6 +14,7 @@ import math
 import os
 from pathlib import Path
 import platform
+import random
 import shutil
 import struct
 import sys
@@ -54,6 +55,15 @@ TOKEN_MAP_SHA256 = "c60a86322ec17b4142bfef3c57a8d81fb428550cdf487f88a4320cb59fe4
 # The weights' seed, the first from 411017 whose least margin over 60 seeds was largest (3.8e-5), and the prompt's.
 SEED = 411027
 SEQUENCE_SEED = 411017
+# The four-group weights' seeds (--groups), the trunk's and one a layer, as --groups --search finds them in at most GROUPS_STARTS starts (docs/ASSETS.md).
+GROUPS_STARTS = 3
+GROUPS_SEED = 413162
+GROUPS_LAYER_SEEDS = (413166, 413162, 413258, 413194, 414293, 413399, 413236, 414325)
+# With --groups, no coded value and no block scale lies nearer than this to where its code changes: more than llmx's largest rounding there on a CPU, 2.9e-6.
+EDGE_DISTANCE = 3e-6
+# With --groups, runs with every weight moved by at most one rounding step may move a logit and a sublayer output by a quarter of llmx's bounds, so no FP8 or FP4 key sits on the edge between two codes where it matters.
+MOVED_RUNS = 16
+MOVED_LOGITS, MOVED_OUTPUTS = 5e-6, 2.5e-6
 SEQUENCE_LENGTH = 200
 WHOLE_LENGTHS = (1, 2, 3, 64, 127, 128, 129, 200)
 DECODE_FROM = (1, 128, 129)
@@ -68,6 +78,8 @@ SUBLAYERS = ("attn", "ffn")
 MARGIN_FLOOR = 2e-5
 EQUAL_BOUND = 1e-5
 OUTPUT_NAME = "deepseek41_reference.json"
+# The same reference with fixture.GROUP_ARGS, whose four output groups let a tensor group of width 4 split the attention (docs/DEEPSEEK4.md, section 7).
+GROUPS_NAME = "deepseek41_groups_reference.json"
 DSPARK_NAME = "deepseek41_dspark.json"
 DFLASH_NAME = "dflash-tiny.gguf"
 # The DSpark cases: the prompt read at 1 and at 130 tokens, past the window, then token by token with a block of drafts after each; the drafts' logits are kept at these positions.
@@ -174,15 +186,25 @@ def publish_staged(stage, output_dir, names=None):
         os.replace(source, Path(output_dir) / source.name)
 
 
+class Refused(RuntimeError):
+    """The weights miss a rule of the golden, which another seed may keep; a fault of the code is no Refused."""
+
+
 def check_margins(margins, floor=MARGIN_FLOOR):
     """Refuse a selection whose margin at its cut is below the floor."""
     for kind, values in sorted(margins.items()):
         if values and min(values) < floor:
-            raise RuntimeError("deepseek4 %s selection margin %.3g is below the floor %.3g; choose another seed" % (kind, min(values), floor))
+            raise Refused("deepseek4 %s selection margin %.3g is below the floor %.3g; choose another seed" % (kind, min(values), floor))
 
 
 def _f32_value(value):
     return struct.unpack("<f", struct.pack("<f", value))[0]
+
+
+def _moved(state, rng):
+    """The state with every F32 value times 1 or 1 +- 2^-23 at random, the Engram tables' coded rows and scales as they are."""
+    return {name: (shape, values if name.endswith(("engram.embed.weight", "engram.embed.scale"))
+                   else [_f32_value(_f32_value(v) * (1 + rng.choice((-1, 0, 1)) * 2 ** -23)) for v in values]) for name, (shape, values) in state.items()}
 
 
 def _short(value):
@@ -206,6 +228,26 @@ class _Adapter:
         return self.backend_tokenizer.get_vocab_size(with_added_tokens=True)
 
 
+class _TurnedDown(Exception):
+    """Ends a run that judges one layer alone: "margin", "edge", or "" where the layer's end is reached."""
+
+
+def _near_edges(port, torch, x, block_size, fp4, e4m3_scale, distance=EDGE_DISTANCE):
+    """How many values of `x` and scales of its blocks take another code within `distance`, the values under their block's own scale."""
+    def scale(amax):
+        if fp4 and e4m3_scale:
+            return (torch.maximum(amax, torch.tensor(6 * 2.0 ** -9)) / 6).to(torch.float8_e4m3fn).float()
+        least, limit = (6 * 2.0 ** -126, 6.0) if fp4 else (1e-4, 448.0)
+        return port.round_scale(torch.maximum(amax, torch.tensor(least)), torch.tensor(1.0 / limit))
+
+    def code(values):
+        return port.to_e2m1(torch.clamp(values / s, -6, 6)) if fp4 else torch.clamp(values / s, -448, 448).to(torch.float8_e4m3fn).float()
+    blocks = x.detach().float().reshape(-1, block_size)
+    amax = blocks.abs().amax(-1, keepdim=True)
+    s = scale(amax)
+    return int((code(blocks - distance) != code(blocks + distance)).sum()) + int((scale(amax + distance) != scale((amax - distance).clamp(min=0))).sum())
+
+
 class _Trace:
     """Observes DeepSeek's forward: replaces top-k with llmx's total order (score, then lower index) and records every selection, the Sinkhorn split, each sublayer's output (hc_post's input), the n-gram hash and Engram's gate."""
 
@@ -226,6 +268,8 @@ class _Trace:
         self.formats = {}
         self.stages = {}
         self.window_codes = {}
+        self.coded = self.near_edges = 0
+        self.judged = None
         trace = self
 
         class Mode(TorchFunctionMode):
@@ -271,7 +315,10 @@ class _Trace:
         if values.size(-1) > k and k > 0 and self.owner is not None:
             cut, next_ = values[..., k - 1].reshape(-1), values[..., k].reshape(-1)
             finite = torch.isfinite(cut) & torch.isfinite(next_)
-            self.margins[self.owner[0]].extend((cut - next_)[finite].tolist())
+            margins = (cut - next_)[finite].tolist()
+            self.margins[self.owner[0]].extend(margins)
+            if self.owner[1] == self.judged and margins and min(margins) < MARGIN_FLOOR:
+                raise _TurnedDown("margin")
         return torch.return_types.topk((values[..., :k], indices[..., :k]))
 
     def attach(self, model):
@@ -348,7 +395,12 @@ class _Trace:
         self.model_module.select_candidate_blocks = select
 
     def coding(self, frame, x, block_size, fp4, e4m3_scale=False):
-        """Each coding's least value and scale margins by site, and the drafter's window rows' codes by stage and position, before the port codes `x`."""
+        """Each coding's least value and scale margins by site, and the drafter's window rows' codes by stage and position, before the port codes `x`.
+        With `judged` set the run ends at that layer's first value too near an edge, or at the first coding of a later layer."""
+        near = _near_edges(self.port, self.torch, x, block_size, fp4, e4m3_scale)
+        self.coded, self.near_edges = self.coded + x.numel(), self.near_edges + near
+        if self.judged is not None and (self.block > self.judged or (self.block == self.judged and near)):
+            raise _TurnedDown("edge" if self.block == self.judged else "")
         site = FORMAT_SITES[(frame.f_code.co_qualname, frame.f_lineno)]
         torch = self.torch
         rows = x.detach().float().reshape(-1, x.size(-1))
@@ -535,9 +587,10 @@ def _rows(records, key):
     return [row for call in records.get(key, []) for row in call]
 
 
-def _case(model_module, model_args, tokenizer, state, torch, port, ids, prefill):
+def _case(model_module, model_args, tokenizer, state, torch, port, ids, prefill, judged=None):
     model = _build(model_module, model_args, tokenizer, state, torch)
     trace = _Trace(torch, model_module, port)
+    trace.judged = judged
     _CURRENT["trace"] = trace
     trace.attach(model)
     try:
@@ -564,8 +617,100 @@ def _outputs(trace, args):
     return {str(layer): {part: _rows(trace.records, ("output", layer, part)) for part in SUBLAYERS} for layer in range(args["n_layers"])}
 
 
-def generate(output_dir, checkpoint):
-    """Check the environment and the source, run the tiny model on every path, and publish the golden and both tiny files whole."""
+def _sources(stage, checkpoint, torch):
+    """DeepSeek's files copied into `stage` and checked, and its model, its Engram and the kernel port loaded from that copy."""
+    source = stage / "source"
+    for relative in SOURCE:
+        (source / relative).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(Path(checkpoint) / relative, source / relative)
+    check_sources(source)
+    return (source, *_load_deepseek(source, torch))
+
+
+def _loaded(stage, checkpoint, args, torch):
+    """DeepSeek's code from a checked copy in `stage`, its arguments and tokenizer for `args`, the prompt and its n-gram ids, and the Engram constants with the rows of the zero key."""
+    source, model_module, engram_module, port = _sources(stage, checkpoint, torch)
+    model_args = _model_args(model_module, args)
+    tokenizer = _Adapter(source / "tokenizer.json")
+    layout, hash_state, engram = _engram_constants(engram_module, model_args, tokenizer, torch)
+    model_args.engram_num_embeddings = tuple(engram["num_embeddings"])
+    ids = sequence()
+    hashes = hash_state(torch.tensor([ids]), 0)[0].tolist()
+    layer, position = ZERO_KEY
+    engram["zero_rows"] = {str(layer): sorted(hashes[position][list(layout.layer_ids).index(layer)])}
+    return model_module, model_args, tokenizer, port, layout, engram, ids, hashes
+
+
+def _path_runs(run, ids, args, whole, trace):
+    """The prompt's first WHOLE_LENGTHS ids and the prompt decoded from the cache at DECODE_FROM, each held to the whole prompt's run and a decoded one's margins to the floor; run(ids, prefill) gives the logits and the trace."""
+    runs, selections, outputs = [], _selections(trace, args, len(ids)), _outputs(trace, args)
+    for kind, length, prefill in [("whole", n, n) for n in WHOLE_LENGTHS] + [("prefill_then_decode", len(ids), n) for n in DECODE_FROM]:
+        logits, other = run(ids[:length], prefill)
+        runs.append(_compare(kind, prefill, logits, whole, _selections(other, args, length), selections, _outputs(other, args), outputs))
+        if prefill < length:
+            check_margins(other.margins)
+    return runs
+
+
+def _moved_runs(run, state, seed, length, args, whole, trace):
+    """MOVED_RUNS runs of the prompt with moved weights against the plain one, refused where a selection changes or a value moves by more than its bound."""
+    rng, runs, selections, outputs = random.Random(seed), [], _selections(trace, args, length), _outputs(trace, args)
+    for index in range(MOVED_RUNS):
+        logits, other = run(_moved(state, rng))
+        runs.append(_compare("moved", index, logits, whole, _selections(other, args, length), selections, _outputs(other, args), outputs))
+        if runs[-1]["max_abs_diff"] > MOVED_LOGITS or runs[-1]["outputs_max_abs_diff"] > MOVED_OUTPUTS:
+            raise Refused("weights moved by a rounding step move the logits by %.3g and a sublayer output by %.3g; choose another seed" % (runs[-1]["max_abs_diff"], runs[-1]["outputs_max_abs_diff"]))
+    return runs
+
+
+def _check_edges(trace):
+    if trace.near_edges:
+        raise RuntimeError("%d coded values or block scales lie nearer than %g to an edge" % (trace.near_edges, EDGE_DISTANCE))
+
+
+def search_groups(checkpoint, first, last):
+    """The four-group weights' seeds from first..last (fixture.search_layer_seeds), each layer judged by DeepSeek's code over the layers below it: every selection margin at least MARGIN_FLOOR and nothing coded nearer than EDGE_DISTANCE to an edge."""
+    torch = pinned_environment()
+    torch.set_num_threads(1)
+    torch.use_deterministic_algorithms(True)
+    args = fixture.GROUP_ARGS
+    with tempfile.TemporaryDirectory(prefix="deepseek4_search_") as temporary:
+        model_module, model_args, tokenizer, port, _, engram, ids, _ = _loaded(Path(temporary), checkpoint, args, torch)
+        zero_rows = {int(layer): rows for layer, rows in engram["zero_rows"].items()}
+
+        def drawn(trunk, seeds):
+            return fixture.make_state(args, engram["num_embeddings"], trunk, zero_rows, layer_seeds=seeds + [trunk] * (args["n_layers"] - len(seeds)))
+
+        def run(state, judged=None, ids=ids, prefill=len(ids)):
+            return _case(model_module, model_args, tokenizer, state, torch, port, ids, prefill, judged)
+
+        def judge(trunk, below, seed):
+            try:
+                run(drawn(trunk, below + [seed]), len(below))
+            except _TurnedDown as reason:
+                return str(reason) or None
+            return None
+
+        def holds(trunk, seeds):
+            state = drawn(trunk, seeds)
+            whole, trace = run(state)
+            check_margins(trace.margins)
+            _check_edges(trace)
+            try:
+                _path_runs(lambda some, prefill: run(state, ids=some, prefill=prefill), ids, args, whole, trace)
+                _moved_runs(run, state, trunk, len(ids), args, whole, trace)
+            except Refused as why:
+                print("trunk %d, layers %s: %s" % (trunk, seeds, why), flush=True)
+                return False
+            return True
+        trunk, seeds, down = fixture.search_layer_seeds(judge, holds, args["n_layers"], first, last, GROUPS_STARTS)
+    print("trunk %d, layers %s; turned down by layer and reason: %s" % (trunk, seeds, ", ".join("%d %s %d" % (*key, count) for key, count in sorted(down.items()))))
+    return trunk, seeds
+
+
+def generate(output_dir, checkpoint, groups=False):
+    """Check the environment and the source, run the tiny model on every path, and publish the golden and both tiny files whole; with `groups` the golden of fixture.GROUP_ARGS alone."""
+    args, name, seed = (fixture.GROUP_ARGS, GROUPS_NAME, GROUPS_SEED) if groups else (fixture.TINY_ARGS, OUTPUT_NAME, SEED)
     torch = pinned_environment()
     torch.set_num_threads(1)
     torch.use_deterministic_algorithms(True)
@@ -573,25 +718,11 @@ def generate(output_dir, checkpoint):
     out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="deepseek4_reference_", dir=out) as temporary:
         stage = Path(temporary)
+        model_module, model_args, tokenizer, port, layout, engram, ids, hashes = _loaded(stage, checkpoint, args, torch)
         source = stage / "source"
-        for relative in SOURCE:
-            (source / relative).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(Path(checkpoint) / relative, source / relative)
-        check_sources(source)
-        model_module, engram_module, port = _load_deepseek(source, torch)
-        model_args = _model_args(model_module)
-        tokenizer = _Adapter(source / "tokenizer.json")
-        layout, hash_state, engram = _engram_constants(engram_module, model_args, tokenizer, torch)
-        model_args.engram_num_embeddings = tuple(engram["num_embeddings"])
-
-        ids = sequence()
-        hashes = hash_state(torch.tensor([ids]), 0)[0].tolist()
         layer, position = ZERO_KEY
-        index = list(layout.layer_ids).index(layer)
-        engram["zero_rows"] = {str(layer): sorted(hashes[position][index])}
-        args = fixture.TINY_ARGS
         zero_rows = {layer: engram["zero_rows"][str(layer)]}
-        state = fixture.make_state(args, engram["num_embeddings"], SEED, zero_rows)
+        state = fixture.make_state(args, engram["num_embeddings"], seed, zero_rows, layer_seeds=GROUPS_LAYER_SEEDS if groups else None)
         shapes = fixture.parameter_shapes(args, engram["num_embeddings"])
 
         whole, trace = _case(model_module, model_args, tokenizer, state, torch, port, ids, len(ids))
@@ -609,14 +740,11 @@ def generate(output_dir, checkpoint):
         if any(len(rows) != len(ids) for parts in outputs.values() for rows in parts.values()):
             raise RuntimeError("a sublayer's output was not recorded at every position")
 
-        runs = []
-        for length in WHOLE_LENGTHS:
-            logits, other = _case(model_module, model_args, tokenizer, state, torch, port, ids[:length], length)
-            runs.append(_compare("whole", length, logits, whole, _selections(other, args, length), selections, _outputs(other, args), outputs))
-        for prefill in DECODE_FROM:
-            logits, other = _case(model_module, model_args, tokenizer, state, torch, port, ids, prefill)
-            runs.append(_compare("prefill_then_decode", prefill, logits, whole, _selections(other, args, len(ids)), selections, _outputs(other, args), outputs))
-            check_margins(other.margins)
+        runs = _path_runs(lambda some, prefill: _case(model_module, model_args, tokenizer, state, torch, port, some, prefill), ids, args, whole, trace)
+
+        if groups:
+            _check_edges(trace)
+            moved = _moved_runs(lambda s: _case(model_module, model_args, tokenizer, s, torch, port, ids, len(ids)), state, seed, len(ids), args, whole, trace)
 
         gates = {}
         for engram_layer in layout.layer_ids:
@@ -660,7 +788,7 @@ def generate(output_dir, checkpoint):
             "port_sha256": text_sha256(TOOLS / "deepseek4_kernel.py"),
             "kernel_imports": sorted(kernel_imports((source / "inference" / "model.py").read_text(encoding="utf-8"))),
             "dtype": "float32", "device": "cpu", "threads": 1,
-            "seed": SEED, "sequence_seed": SEQUENCE_SEED, "args": args, "state_sha256": fixture.state_sha256(state),
+            "seed": seed, "sequence_seed": SEQUENCE_SEED, "args": args, "state_sha256": fixture.state_sha256(state),
             "files": files,
             "engram": dict(engram, no_convolution=no_conv,
                            mapped_differs={"position": ids.index(mapped), "raw": mapped, "mapped": engram["token_map"][mapped]},
@@ -682,23 +810,22 @@ def generate(output_dir, checkpoint):
             "activation_qdq_skipped": trace.skipped_activation_qdq, "bf16_casts_kept_f32": trace.bf16_casts,
             "swiglu_clamped": trace.clamped,
         }
-        (stage / OUTPUT_NAME).write_text(json.dumps(doc, separators=(",", ":")) + "\n", encoding="utf-8")
-        publish_staged(stage, out)
+        if groups:
+            doc["layer_seeds"] = list(GROUPS_LAYER_SEEDS)
+            doc["edges"] = {"distance": EDGE_DISTANCE, "coded": trace.coded, "nearer": trace.near_edges}
+            doc["moved"] = {"runs": len(moved), "max_abs_diff": max(r["max_abs_diff"] for r in moved), "outputs_max_abs_diff": max(r["outputs_max_abs_diff"] for r in moved)}
+        (stage / name).write_text(json.dumps(doc, separators=(",", ":")) + "\n", encoding="utf-8")
+        publish_staged(stage, out, (name,) if groups else None)
     print("wrote %s: margins %s, largest cached difference %.3g in logits, %.3g in sublayer outputs" % (
-        out / OUTPUT_NAME, {k: v["minimum"] for k, v in doc["margins"].items()}, max(r["max_abs_diff"] for r in runs),
+        out / name, {k: v["minimum"] for k, v in doc["margins"].items()}, max(r["max_abs_diff"] for r in runs),
         max(r["outputs_max_abs_diff"] for r in runs)))
-    return out / OUTPUT_NAME
+    return out / name
 
 
 def _dspark_source(stage, checkpoint, torch, golden):
     """DeepSeek's code from the checked copy in `stage`, the trunk golden, its state and Engram constants, and the DSpark model's arguments."""
     document = json.loads(Path(golden).read_text(encoding="utf-8"))
-    source = stage / "source"
-    for relative in SOURCE:
-        (source / relative).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(Path(checkpoint) / relative, source / relative)
-    check_sources(source)
-    model_module, _, port = _load_deepseek(source, torch)
+    source, model_module, _, port = _sources(stage, checkpoint, torch)
     _, trunk_state, engram = fixture.fixture_from_document(document)
     model_args = _model_args(model_module, fixture.DSPARK_ARGS)
     model_args.engram_num_embeddings = tuple(engram["num_embeddings"])
@@ -963,12 +1090,7 @@ def generate_vision(output_dir, checkpoint, golden):
     out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="deepseek4_vision_", dir=out) as temporary:
         stage = Path(temporary)
-        source = stage / "source"
-        for relative in SOURCE:
-            (source / relative).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(Path(checkpoint) / relative, source / relative)
-        check_sources(source)
-        model_module, _, port = _load_deepseek(source, torch)
+        source, model_module, _, port = _sources(stage, checkpoint, torch)
         import image_processor as ip
 
         cases, refused = fit_cases(ip, torch, images_dir)
@@ -1096,7 +1218,7 @@ def _compare(kind, length, logits, whole, selections, reference, outputs, refere
     """A path's rows held to the whole prompt's: logits and every sublayer output within EQUAL_BOUND and every selection the same."""
     largest = max(abs(a - b) for row, ref in zip(logits, whole) for a, b in zip(row, ref))
     if largest > EQUAL_BOUND:
-        raise RuntimeError("%s %d differs from the whole prompt by %.3g" % (kind, length, largest))
+        raise Refused("%s %d differs from the whole prompt by %.3g" % (kind, length, largest))
     output_largest = 0.0
     for layer, parts in reference_outputs.items():
         for part, ref_rows in parts.items():
@@ -1105,12 +1227,12 @@ def _compare(kind, length, logits, whole, selections, reference, outputs, refere
                 raise RuntimeError("%s %d recorded %d %s outputs of layer %s" % (kind, length, len(rows), part, layer))
             output_largest = max([output_largest] + [abs(a - b) for row, ref in zip(rows, ref_rows) for a, b in zip(row, ref)])
     if output_largest > EQUAL_BOUND:
-        raise RuntimeError("%s %d's sublayer outputs differ from the whole prompt by %.3g" % (kind, length, output_largest))
+        raise Refused("%s %d's sublayer outputs differ from the whole prompt by %.3g" % (kind, length, output_largest))
     rows = len(logits)
     for part in reference:
         for layer, ref_rows in reference[part].items():
             if selections[part].get(layer, [[]] * rows) != ref_rows[:rows]:
-                raise RuntimeError("%s %d selects otherwise than the whole prompt at %s %s" % (kind, length, part, layer))
+                raise Refused("%s %d selects otherwise than the whole prompt at %s %s" % (kind, length, part, layer))
     return {"kind": kind, "length": length, "rows": rows, "max_abs_diff": largest, "outputs_max_abs_diff": output_largest}
 
 
@@ -1218,9 +1340,10 @@ def main(argv=None):
     parser.add_argument("--checkpoint", help="the directory holding DeepSeek's files at the pinned revision")
     parser.add_argument("--self-test", action="store_true", help="check the port's codecs against the pure decoders and its Sinkhorn against float64")
     parser.add_argument("--codecs", metavar="FILE", help="write the port's codec outputs on seeded blocks, which deepseek4-ops reads")
+    parser.add_argument("--groups", action="store_true", help="write the tiny reference with four output groups in place of two, the golden alone")
     parser.add_argument("--dspark", metavar="GOLDEN", help="write the tiny DSpark reference and sidecar on the trunk of this deepseek41 golden")
     parser.add_argument("--vision", metavar="GOLDEN", help="write the padded fit's cases, the tiny tower's rows and the tiny -vl prompt's reference on the trunk of this deepseek41 golden")
-    parser.add_argument("--search", nargs=2, type=int, metavar=("FIRST", "LAST"), help="with --dspark and --checkpoint, print the drafter seed of FIRST..LAST whose codings clear the floors best")
+    parser.add_argument("--search", nargs=2, type=int, metavar=("FIRST", "LAST"), help="with --dspark and --checkpoint, print the drafter seed of FIRST..LAST whose codings clear the floors best; with --groups and --checkpoint, the first of them for each layer that clear the floors")
     args = parser.parse_args(argv)
     if args.codecs:
         codecs(args.codecs)
@@ -1231,6 +1354,9 @@ def main(argv=None):
     if args.dspark and args.search and args.checkpoint:
         search_dspark(args.checkpoint, args.dspark, *args.search)
         return 0
+    if args.groups and args.search and args.checkpoint:
+        search_groups(args.checkpoint, *args.search)
+        return 0
     if not args.output_dir or not args.checkpoint:
         parser.error("needs --output-dir and --checkpoint")
     if args.dspark:
@@ -1238,6 +1364,9 @@ def main(argv=None):
         return 0
     if args.vision:
         generate_vision(args.output_dir, args.checkpoint, args.vision)
+        return 0
+    if args.groups:
+        generate(args.output_dir, args.checkpoint, groups=True)
         return 0
     generate(args.output_dir, args.checkpoint)
     return 0

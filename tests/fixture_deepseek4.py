@@ -44,6 +44,9 @@ TINY_ARGS = {
     "engram_n_heads": 2, "engram_head_dim": 32, "engram_pad_id": 2, "engram_compressed_vocab_size": 99092,
 }
 
+# The same model with four output groups, which tensor groups of width 2 and 4 both divide (docs/DEEPSEEK4.md, section 7).
+GROUP_ARGS = dict(TINY_ARGS, o_groups=4)
+
 # The tiny DSpark drafter (docs/DEEPSEEK4.md, section 4.7): three window-only stages with wider experts of their own, taps on a ratio-2 Engram layer and either side of it, a block of 5 and a Markov head of rank 16.
 DSPARK_ARGS = dict(TINY_ARGS, n_mtp_layers=3, compress_ratios=TINY_ARGS["compress_ratios"] + [0, 0, 0], dspark_block_size=5,
                    dspark_noise_token_id=127, dspark_target_layer_ids=[3, 4, 6], dspark_markov_rank=16, dspark_n_routed_experts=6,
@@ -170,14 +173,18 @@ def _engram_table(seed, name, rows, width, zero_rows):
     return values, scales
 
 
-def make_state(args, engram_rows, seed, zero_rows, drafter_seed=None):
+def make_state(args, engram_rows, seed, zero_rows, drafter_seed=None, layer_seeds=None):
     """The tiny state: name to (shape, values); an Engram table's weight holds E2M1 values and its scale the block scales, as model.py's FP8 table and E8M0 scale do.
-    With `drafter_seed` the drafter's own parameters (mtp.*) are drawn from it, so a search over it leaves the trunk as it is."""
+    With `drafter_seed` the drafter's own parameters (mtp.*) are drawn from it, so a search over it leaves the trunk as it is; `layer_seeds` gives each layer's (layers.N.*) in the same way."""
     state = {}
     trunk_seed = seed
     for name, shape in parameter_shapes(args, engram_rows).items():
         count = math.prod(shape)
-        seed = drafter_seed if drafter_seed is not None and name.startswith("mtp.") else trunk_seed
+        seed = trunk_seed
+        if drafter_seed is not None and name.startswith("mtp."):
+            seed = drafter_seed
+        elif layer_seeds is not None and name.startswith("layers."):
+            seed = layer_seeds[int(name.split(".")[1])]
         if name.endswith("engram.embed.weight"):
             layer = int(name.split(".")[1])
             values, scales = _engram_table(seed, name, shape[0], shape[1], zero_rows.get(layer, ()))
@@ -556,11 +563,11 @@ def map_dfly2(args, engram, dargs, weights):
 
 
 def fixture_from_document(document, **overrides):
-    """The args, state and Engram constants a committed golden names, rebuilt from its seed; `overrides` replace args, as the group-legal shape's four output groups do."""
+    """The args, state and Engram constants a committed golden names, rebuilt from its seed and, where it has them, its layers' seeds; `overrides` replace args, as engram_types' wider tables do."""
     args = dict(document["args"], **overrides)
     engram = document["engram"]
     zero_rows = {int(layer): rows for layer, rows in engram["zero_rows"].items()}
-    state = make_state(args, [sum(row) for row in engram["primes"]], document["seed"], zero_rows)
+    state = make_state(args, [sum(row) for row in engram["primes"]], document["seed"], zero_rows, layer_seeds=document.get("layer_seeds"))
     return args, state, engram
 
 
@@ -774,3 +781,24 @@ def search_drafter_seed(measure, seeds):
     """The drafter seed with the largest least margin over its window and block rows, the lower seed on a tie, and each seed's margins; measure(seed) gives {"window": ..., "block": ...}."""
     results = {seed: measure(seed) for seed in seeds}
     return max(seeds, key=lambda seed: (min(results[seed]["window"], results[seed]["block"]), -seed)), results
+
+
+def search_layer_seeds(judge, holds, layers, first, last, starts):
+    """The trunk's seed, a seed for each layer and the count turned down by layer and reason.
+    From layer 0 up a layer takes the first seed of first..last that judge(trunk, seeds below, seed) gives None for, not a reason; where holds(trunk, seeds) refuses the whole, the next start goes on with the next numbers and the next trunk seed."""
+    following, down = [first] * layers, {}
+    for trunk in range(first, first + starts):
+        seeds = []
+        for layer in range(layers):
+            for seed in range(following[layer], last + 1):
+                reason = judge(trunk, seeds, seed)
+                if reason is None:
+                    break
+                down[(layer, reason)] = down.get((layer, reason), 0) + 1
+            else:
+                raise RuntimeError("no seed of %d..%d for layer %d" % (first, last, layer))
+            following[layer] = seed + 1
+            seeds.append(seed)
+        if holds(trunk, seeds):
+            return trunk, seeds, down
+    raise RuntimeError("no start of %d holds" % starts)

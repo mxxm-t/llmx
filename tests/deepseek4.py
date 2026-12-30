@@ -25,6 +25,7 @@ import fixture_deepseek4
 import spec_decode
 
 GOLDEN = os.path.join(common.ROOT, "tests", "data", "deepseek41_reference.json")
+GROUPS = os.path.join(common.ROOT, "tests", "data", "deepseek41_groups_reference.json")
 DSPARK = os.path.join(common.ROOT, "tests", "data", "deepseek41_dspark.json")
 DFLY2 = os.path.join(common.ROOT, "tests", "data", "deepseek41_dfly2.json")
 VISION = os.path.join(common.ROOT, "tests", "data", "deepseek41_vision_reference.json")
@@ -504,9 +505,36 @@ def tool_parts(tool, mode, fork, at_once, timeout=600):
     return "".join(r[0] for r in runs)
 
 
+def device_refuses(model):
+    """Whether a device whose backend lacks one of the model's ops refuses the file at load by the op's name, so nothing can be compared."""
+    if all(d == "cpu" for d in os.environ.get("LLMX_DEVICE", "cpu").split(",")):
+        return False
+    p = common.run_process(["logits", model, "a"] + F32, text=True)
+    if p.returncode != 1 or DEVICE not in p.stderr:
+        return False
+    print("deepseek4: SKIP - the device refuses the model at load (%s), so nothing was compared" % p.stderr.strip().splitlines()[-1])
+    return True
+
+
+def grouped_file(directory):
+    """The four-group reference and its model, whose output groups split at widths 2 and 4 (docs/DEEPSEEK4.md, section 7)."""
+    with open(GROUPS, encoding="utf-8") as f:
+        document = json.load(f)
+    return document, str(fixture_deepseek4.write_deepseek41(os.path.join(directory, "groups.gguf"), *fixture_deepseek4.fixture_from_document(document), "fork"))
+
+
 def run(require=False):
-    # The golden's two output groups split at width 2 alone; the group-legal file below holds widths 2 and 4.
-    if os.environ.get("LLMX_TENSOR_WIDTH", "1") not in ("1", "2") and common.tensor_width_skip("deepseek4"):
+    # The golden's two output groups split at width 2 alone, so a width of 4 holds the four-group model to its own reference and runs nothing else.
+    width = os.environ.get("LLMX_TENSOR_WIDTH", "1")
+    if width == "4":
+        with tempfile.TemporaryDirectory(prefix="llmx_deepseek4_") as directory:
+            document, grouped = grouped_file(directory)
+            if device_refuses(grouped):
+                return common.SKIPPED
+            gate(grouped, directory, document)
+        print("deepseek4: at a tensor width of 4 the four-group model's reference alone was compared")
+        return True
+    if width not in ("1", "2") and common.tensor_width_skip("deepseek4"):
         return common.SKIPPED
     with open(GOLDEN, encoding="utf-8") as f:
         document = json.load(f)
@@ -516,12 +544,8 @@ def run(require=False):
         paths = {layout: fixture_deepseek4.write_deepseek41(os.path.join(directory, layout + ".gguf"), args, state, engram, layout)
                  for layout in fixture_deepseek4.LAYOUTS}
         fork = str(paths["fork"])
-        # A device whose backend lacks one of the model's ops refuses the file at load by the op's name, and nothing is compared.
-        if any(d != "cpu" for d in os.environ.get("LLMX_DEVICE", "cpu").split(",")):
-            p = common.run_process(["logits", fork, "a"] + F32, text=True)
-            if p.returncode == 1 and DEVICE in p.stderr:
-                print("deepseek4: SKIP - the device refuses the model at load (%s), so nothing was compared" % p.stderr.strip().splitlines()[-1])
-                return common.SKIPPED
+        if device_refuses(fork):
+            return common.SKIPPED
         gate(fork, directory, document)
         engram_types(directory, document)
         refused(str(paths["upstream"]), UPSTREAM)
@@ -570,10 +594,7 @@ def run(require=False):
             q = run_tool([tool, DFLY2, "--dfly2", fork, dfly2_side])
             assert q.returncode == 0, "deepseek4: DFly2's draft logits are not the reference's: %s%s" % (q.stdout, q.stderr)
             print("\n".join("deepseek4: " + line.split(": ", 1)[1] for line in q.stdout.splitlines() if line.startswith("arch-deepseek4: DFly2")))
-        # Four output groups make every split role divide at widths 2 and 4 (docs/DEEPSEEK4.md, section 7).
-        gargs, gstate, gengram = fixture_deepseek4.fixture_from_document(document, o_groups=4)
-        grouped = str(fixture_deepseek4.write_deepseek41(os.path.join(directory, "groups.gguf"), gargs, gstate, gengram, "fork"))
-        g = run_tool([tool, GOLDEN, "--groups", grouped])
+        g = run_tool([tool, GROUPS, "--groups", grouped_file(directory)[1]])
         assert g.returncode == 0, "deepseek4: tensor groups: %s%s" % (g.stdout, g.stderr)
         for line in (file + held + g.stdout).splitlines():
             if line.startswith(("arch-deepseek4: layer ", "arch-deepseek4: a 512-row", "arch-deepseek4: a 256-row", "arch-deepseek4: a 200-row", "arch-deepseek4: the writer's file over", "arch-deepseek4: a 12", "arch-deepseek4: one CPU", "arch-deepseek4: a fork", "arch-deepseek4: two CPUs", "arch-deepseek4: an abort", "arch-deepseek4: a group", "arch-deepseek4: every member")):

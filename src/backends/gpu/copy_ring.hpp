@@ -81,9 +81,9 @@ public:
     static constexpr size_t kNone = ~size_t(0);
     static constexpr std::chrono::seconds kDeadAfter{10};   // of the device's own running time: the first copy moves 8 bytes and opening an engine's queue takes 2 to 60 ms, so no live engine needs it
     static constexpr std::chrono::seconds kSilentNote{10};
-    // How long a device may run nothing in one piece at a start: a choice, past the 2 to 11 s stops on record (docs/src/backends-gpu.md, Copy rings); tests shorten it.
+    // How long copies may go without an end where nothing shows that the device runs: a choice, past the 2 to 11 s stops on record (docs/src/backends-gpu.md, Copy rings); tests shorten it.
     static inline std::chrono::seconds silent_limit{120};
-    static constexpr size_t kCalls = 512;   // the most calls under way, each with a value slot, a page of host memory in all
+    static constexpr size_t kCalls = 512;   // the most calls under way, each with a value slot; one value more is witness()'s target
     // A call under way: the value slot its word is copied from, and which signal counts its copies down.
     struct Call {
         size_t slot = kNone, signal = kNone, copies = 0, issued = 0;
@@ -191,10 +191,12 @@ public:
         *value(c.slot) = v;
         return copy(c, word, value(c.slot), sizeof(uint64_t));
     }
+    // The one copy of a call that only shows, by its end, that the device runs: a value slot to a value no call owns, as another call may put its word's value in any slot meanwhile.
+    Error witness(Call& c) { return copy(c, value(kCalls), value(c.slot), sizeof(uint64_t)); }
     // The call's copies that were not taken never will be, so it ends with those that were, at the count they leave.
     void skip(Call& c) {
         signals_[c.signal].rest = (int64_t)(c.copies - c.issued);
-        c.issued = c.copies;
+        c.copies = c.issued;
     }
     // The copies nobody waits for yet (Backend::copy_behind), which go a piece a call, few under way, so that a call somebody waits for finds little before it on the link.
     static constexpr size_t kPiece = size_t(1) << 20;
@@ -320,7 +322,7 @@ private:
         constexpr milliseconds kLook(10), kRound(100);   // between two words, and the most one of them counts for, as a stop may have kept it
         const auto ended = [&](milliseconds limit) { return within(limit, {signals_[c.signal]}); };
         if (ended(milliseconds(1000))) return;
-        uint64_t* const word = value(0);   // neither of the copy's two slots, which are the last (first)
+        uint64_t* const word = value(0);   // neither the copy's slot, which is the last, nor its target
         void* at = nullptr;
         Api::check(Api::host_device_pointer(&at, word), "host_device_pointer");
         *word = 0;
@@ -349,14 +351,14 @@ private:
         }
         throw std::runtime_error(Api::prefix + "the first copy beside the streams did not end while the device ran other work for " + std::to_string(kDeadAfter.count()) + " s, so what copies there is dead");
     }
-    // Makes the value slots, then a copy between two of them, waited for.
+    // Makes the value slots, then the ring's first copy, waited for.
     bool first(typename Api::Stream runs) {
-        if (Api::host_malloc((void**)&values_, kCalls * sizeof(uint64_t), true) != Api::kSuccess) return values_ = nullptr, false;
+        if (Api::host_malloc((void**)&values_, (kCalls + 1) * sizeof(uint64_t), true) != Api::kSuccess) return values_ = nullptr, false;
         free_.resize(kCalls);
         for (size_t i = 0; i < kCalls; ++i) free_[i] = i;
         Call c;
         if (!take(c, 1)) return false;
-        const Error e = copy(c, value(c.slot ^ 1), value(c.slot), sizeof(uint64_t));
+        const Error e = witness(c);
         if (e != Api::kSuccess) return skip(c), false;
         await_first(c, runs);
         if (failed()) return false;

@@ -280,6 +280,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - Mistral 5 files converted from now on put one image after texts first, as the publisher does ([NEMOCHONK](docs/NEMOCHONK.md#the-vision-tower)).
 - On ROCm, prompts of IQ1_M mixtures at `--dtype int8` no longer end with `hipErrorIllegalAddress` ([GPU](docs/src/backends-gpu.md)).
 - On ROCm, Q8_0 mixtures over four cards at `--tensor-width 4` and f16 no longer end with `hipErrorIllegalAddress` ([GPU](docs/src/backends-gpu.md)).
+- ROCm: a running server outlasts a driver's stop of the card's work of up to 120 s, not 10 s ([backend](docs/src/backends-gpu.md)).
 - ROCm: a start no longer fails when the driver stops the card's work for 10 s; it waits up to 120 s and says so ([backend](docs/src/backends-gpu.md)).
 - `serve`: a tensor group's sum that gives up waiting for a card no longer ends requests with an error; they go on, a little later ([serving](docs/SERVER.md)).
 - With `--expert-cache`, replies beside a long prompt mostly share the GPUs in one way across questions ([server](docs/SERVER.md#the-service-rule)).

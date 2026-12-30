@@ -2047,7 +2047,7 @@ public:
     // `after` is the last submission on a destination, which must be done; false issued nothing, and a later failure gives the word with kLandFailed.
     virtual bool land(const Piece* /*pieces*/, size_t /*n*/, Ticket /*after*/, Buffer& /*words*/, size_t /*word_off*/, uint64_t /*value*/) { return false; }
     // A host wait until every land() call made before has ended and the backend looks at none of their words again, which their owner may then set back.
-    // A copy that failed, or none ending for 10 s, is the backend's failure, and the words that have not come get kLandFailed.
+    // A copy that failed, or none ending while the device runs for 10 s or for 120 s by the wall clock, is the backend's failure, and the words that have not come get kLandFailed.
     virtual void wait_landings() noexcept {}
     // A copy to the device nobody waits for yet, which goes in pieces behind every land() (docs/src/backends-backend.md, Copies nobody waits for yet); its caller keeps the handle, and any thread may make the calls below.
     struct Behind;

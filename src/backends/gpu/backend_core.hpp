@@ -3034,6 +3034,7 @@ private:
         std::vector<std::shared_ptr<const void>> kept{};   // what a queued copy that ended touched, on its way out of the lock
         BehindPtr behind{};      // the queued copy it is a piece of, of `bytes` bytes and no word, else null
         size_t bytes = 0;
+        bool witness = false;    // the ring's witness(), which nobody waits for
         // The word is at the value or past it, as its owner may put a later one there; the copies behind a word are their signals' to speak for.
         bool there() const { return !word || (host_load(word) & ~kLandFailed) >= value; }
     };
@@ -3045,9 +3046,22 @@ private:
         std::vector<Landing> calls;
         uint64_t made = 0;       // the calls that issued a copy
         std::chrono::steady_clock::time_point moved;   // when a copy was last seen to end, or a call was made with none under way
+        std::chrono::steady_clock::time_point shown;   // when the device was last seen to run since, or `moved`
+        std::chrono::steady_clock::duration ran{};     // for how long it was seen to since `moved`
+        uint64_t seen = 0;                             // the other direction's `ends` at the last look
+        std::atomic<uint64_t> ends{0};                 // the looks here that saw a copy end
+        std::atomic<bool> asks{false};                 // whether none ended for so long that the other direction is to show whether the device runs
         std::vector<std::shared_ptr<const void>> stranded;   // room for all a call under way or a queued copy touches is made before its first copy
         bool closed = false;
         bool lost = false;       // a call was given up whose copies had not all ended well
+
+        void go_on() { moved = shown = std::chrono::steady_clock::now(), ran = {}; }
+        // A copy of the other direction ended since the last look, so the device ran; the time since counts for at most 100 ms, as a stop may lie in it.
+        void show(uint64_t others) {
+            if (others == seen) return;
+            const auto now = std::chrono::steady_clock::now();
+            ran += std::min<std::chrono::steady_clock::duration>(now - shown, std::chrono::milliseconds(100)), shown = now, seen = others;
+        }
     };
     // This backend's streams whose work can wait for a copy beside them, or for work that does.
     std::vector<typename Api::Stream> waiting_streams() const {
@@ -3068,12 +3082,14 @@ private:
     void move_ring(Copies& c) {
         if (!c.ring.by_kernel()) return;
         wait_copies(c);
+        // The copies of a call given up may never end, so the failure is told and not waited for.
+        raise_failed();
         std::vector<Landing> gone;
         const std::lock_guard<std::mutex> lock(c.m);
         // A call another thread made since the wait ends and leaves the list too, as the ring may close.
-        const bool ended = c.ring.ended(std::chrono::seconds(10));
+        const bool ended = c.ring.ended(CopyRing<Api>::silent_limit);
         if (c.ring.failed()) throw std::runtime_error(Api::prefix + "a copy beside the streams failed");
-        if (!ended) throw std::runtime_error(Api::prefix + "the copies beside the streams did not end within 10 s");
+        if (!ended) throw std::runtime_error(Api::prefix + "the copies beside the streams did not end within " + std::to_string(CopyRing<Api>::silent_limit.count()) + " s");
         if (sweep_copies(c, gone) || !c.calls.empty()) throw std::runtime_error(Api::prefix + "a call of copies beside the streams stays listed after they ended");
         const typename Api::Error e = c.ring.move(waiting_streams(), ring_beside(c));
         if (!c.ring) c.ring.leave_all(false);
@@ -3096,7 +3112,7 @@ private:
         const std::lock_guard<std::mutex> lock(back_.m);
         if (!back_.ring || back_.closed || device_failed() || sweep_copies(back_, gone)) return false;
         Api::check(Api::set_device(dev_.index), "set_device");
-        back_.calls.reserve(back_.calls.size() + 1), back_.stranded.reserve(back_.stranded.size() + back_.calls.size() + 1);
+        back_.calls.reserve(back_.calls.size() + 1), room_to_strand(back_, 1);
         // back_ needs no bound of its calls: refused copies back only lose the experts they would have kept.
         if (!back_.ring.take(l.copies, copies)) return false;
         const typename Api::Error e = issue(l.copies);
@@ -3109,14 +3125,15 @@ private:
     }
     // With c.m held and room made: a call whose copies were issued, `whole` where it ends by itself.
     static void took(Copies& c, Landing&& l, bool whole) {
-        if (c.calls.empty()) c.moved = std::chrono::steady_clock::now();
-        l.call = ++c.made, l.whole = whole;
+        if (c.calls.empty()) c.go_on();
+        l.call = ++c.made, l.whole = whole, l.left = l.copies.copies;
         c.calls.push_back(std::move(l));
     }
-    // With c.m held: moves the calls that ended, and what the queued copies that ended touched, to `gone`, which goes only after the lock as its buffers take the graves', and says whether one failed or no copy ended for kLandLimit.
-    bool sweep_copies(Copies& c, std::vector<Landing>& gone);
-    static constexpr std::chrono::seconds kLandLimit{10};   // a bound on one copy, an array of one expert, past what any link takes (docs/src/backends-gpu.md)
-    // Fails the backend where sweep_copies says so of either direction; called with no lock.
+    // With c.m held: moves the calls that ended, and what the queued copies that ended touched, to `gone`, which goes only after the lock as its buffers take the graves'.
+    // Says why the backend is to fail, for latch(), or null: a copy failed, or none ended for kLandLimit of the device's running time or CopyRing::silent_limit by the wall clock.
+    const char* sweep_copies(Copies& c, std::vector<Landing>& gone);
+    static constexpr std::chrono::seconds kLandLimit{10};   // of the device's own running time: a bound on one copy, an array of one expert, past what any link takes (docs/src/backends-gpu.md)
+    // Fails the backend where sweep_copies says so of either direction, and has a direction that copies nothing show whether the device runs where the other stands still; called with no lock.
     void watch_copies() noexcept;
     // Until every call made before has ended, or the backend failed (watch_copies).
     void wait_copies(Copies& c) noexcept;
@@ -3129,13 +3146,16 @@ private:
     bool land_on(const Piece* pieces, size_t n, Ticket after, Buffer& words, size_t word_off, uint64_t value);
     // Why the pieces cannot be copied beside the work, or Land::landed with where each lies as the device sees it and what its copy touches, two of `on` a piece.
     Land parts_of(const Piece* pieces, size_t n, Ticket after, const GpuBuffer<Api>* words, std::vector<Behind::Part>& parts, std::vector<std::shared_ptr<const void>>& on);
-    // With land_.m held: the room in `stranded` for all that `more` things and the calls and copies there touch.
-    void room_to_strand(size_t more);
+    // With c.m held: the room in `stranded` for all that `more` things and the calls and copies there touch.
+    static void room_to_strand(Copies& c, size_t more);
+    // With c.m held and none of its calls under way: issues the ring's witness(), or nothing where there is no room or it is refused.
+    void send_witness(Copies& c) noexcept;
     // With land_.m held: issues the pieces of queued copies that have room.
     void send_behind() noexcept;
     // Under land_.m: `change`, a look at the calls, then what has room; says whether a queued copy is left and gives `at` how `b` stands then.
     template <class Change>
     bool turn_behind(const Change& change, const Behind* b = nullptr, BehindAt* at = nullptr);
+    std::atomic<uint64_t> noted_stop_{~uint64_t(0)};   // both directions' `ends` as a stop of the device's queues was last told, so each is told once
     bool noted_held_up_ = false;
     Copies land_, back_;   // land_'s ring open where the Api names a copy engine, back_'s at load by ready_frames before any step, so a step asks for it with no lock
     // What land() did with each call since take_kernel_paths last read it: landed, failed after its first copy, or refused by its reason.

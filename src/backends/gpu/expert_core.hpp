@@ -354,7 +354,7 @@ inline bool GpuBackend<Api>::ticket_expert_slots(const Buffer& words, size_t at,
 template <class Api>
 inline void GpuBackend<Api>::wait_expert_slots() {
     wait_copies(back_);
-    if (copies_failed()) throw std::runtime_error(Api::prefix + "a copy of a slot back to host memory failed or did not end within 10 s");
+    if (copies_failed()) raise_failed();
 }
 
 template <class Api>

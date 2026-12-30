@@ -396,8 +396,8 @@ inline void GpuBackend<Api>::fail_copies(Copies& c, bool running) noexcept {
 }
 
 template <class Api>
-inline bool GpuBackend<Api>::sweep_copies(Copies& c, std::vector<Landing>& gone) {
-    if constexpr (!Api::lands) return false;
+inline const char* GpuBackend<Api>::sweep_copies(Copies& c, std::vector<Landing>& gone) {
+    if constexpr (!Api::lands) return nullptr;
     else {
         bool moved = false;
         for (Landing& o : c.calls) {
@@ -421,29 +421,49 @@ inline bool GpuBackend<Api>::sweep_copies(Copies& c, std::vector<Landing>& gone)
             if (!failed && o.there()) o.word = nullptr;
             return !room || stays(o);
         });
-        if (moved || came != c.calls.end()) c.moved = std::chrono::steady_clock::now();
+        if (moved || came != c.calls.end()) c.go_on(), c.ends.fetch_add(1);
         gone.assign(std::make_move_iterator(came), std::make_move_iterator(c.calls.end())), c.calls.erase(came, c.calls.end());
         for (const Landing& o : gone) {
             c.ring.give(o.copies);
             if (o.behind) c.ring.piece_ended(*o.behind, o.bytes, true);
         }
         if (room) c.ring.leave([&gone](auto& on) { gone.emplace_back().kept = std::move(on); });
-        return failed || (!c.calls.empty() && std::chrono::steady_clock::now() - c.moved > kLandLimit);
+        const auto still = c.calls.empty() ? std::chrono::steady_clock::duration() : std::chrono::steady_clock::now() - c.moved;
+        c.asks = still > std::chrono::seconds(1);
+        if (failed) return "a copy beside the device's work";
+        if (c.calls.empty()) return nullptr;
+        if (c.ran > kLandLimit) return "a copy beside the device's work, which did not end while the device ran other copies for 10 s,";
+        if (still > CopyRing<Api>::silent_limit) return "a copy beside the device's work, which did not end within the longest wait for a stopped device,";
+        return nullptr;
     }
 }
 
 template <class Api>
 inline void GpuBackend<Api>::watch_copies() noexcept {
-    bool failed = false;
+    const char* why = nullptr;
+    bool silent = false;
+    const uint64_t ended = land_.ends + back_.ends;
     for (Copies* c : {&land_, &back_}) {
+        const Copies& other = c == &land_ ? back_ : land_;
         std::vector<Landing> gone;
         const std::lock_guard<std::mutex> lock(c->m);
-        const bool stop = sweep_copies(*c, gone);
-        if (!stop && c == &land_) send_behind();
-        failed = stop || failed;
+        c->show(other.ends);
+        if (const char* const stop = sweep_copies(*c, gone)) {
+            why = stop;
+            continue;
+        }
+        if (c == &land_) send_behind();
+        if (other.asks) send_witness(*c);
+        silent = silent || (!c->calls.empty() && std::chrono::steady_clock::now() - c->shown > CopyRing<Api>::kSilentNote);
     }
     // Latched before a word says so, and outside the calls' locks, as remember() takes them.
-    if (failed) remember(Api::kNotReady, "a copy beside the device's work");
+    if (why) return remember(Api::kNotReady, why);
+    if (!silent || noted_stop_.exchange(ended) == ended) return;
+    try {
+        core::note("%sno copy beside the device's work has ended for %lld s: the driver keeps the device's queues stopped, or what copies there hangs; it is waited for up to %lld s", Api::prefix.c_str(), (long long)CopyRing<Api>::kSilentNote.count(), (long long)CopyRing<Api>::silent_limit.count());
+    } catch (const std::bad_alloc&) {
+        // The line is lost, not the wait.
+    }
 }
 
 template <class Api>
@@ -457,7 +477,7 @@ inline void GpuBackend<Api>::wait_copies(Copies& c) noexcept {
     core::poll([&] {
         watch_copies();
         const std::lock_guard<std::mutex> lock(c.m);
-        return std::none_of(c.calls.begin(), c.calls.end(), [last](const Landing& l) { return l.call <= last; });
+        return std::none_of(c.calls.begin(), c.calls.end(), [last](const Landing& l) { return !l.witness && l.call <= last; });
     });
 }
 
@@ -479,7 +499,7 @@ inline void GpuBackend<Api>::raise_copies() {
     core::poll([&] {
         watch_copies();
         std::lock_guard<std::mutex> lock(land_.m);
-        return std::none_of(land_.calls.begin(), land_.calls.end(), [](const Landing& l) { return !l.behind && l.there(); });
+        return std::none_of(land_.calls.begin(), land_.calls.end(), [](const Landing& l) { return !l.behind && !l.witness && l.there(); });
     });
     raise_failed();
 }
@@ -514,10 +534,25 @@ inline typename GpuBackend<Api>::Land GpuBackend<Api>::parts_of(const Piece* pie
 }
 
 template <class Api>
-inline void GpuBackend<Api>::room_to_strand(size_t more) {
-    size_t touched = more + land_.ring.touched();
-    for (const Landing& o : land_.calls) touched += o.on.size() + 1;
-    land_.stranded.reserve(land_.stranded.size() + touched);
+inline void GpuBackend<Api>::room_to_strand(Copies& c, size_t more) {
+    size_t touched = more + c.ring.touched();
+    for (const Landing& o : c.calls) touched += o.on.size() + 1;
+    c.stranded.reserve(c.stranded.size() + touched);
+}
+
+template <class Api>
+inline void GpuBackend<Api>::send_witness(Copies& c) noexcept {
+    if constexpr (Api::lands) try {
+        if (!c.ring || c.closed || !c.calls.empty() || c.ring.full() || device_failed()) return;
+        c.calls.reserve(1), room_to_strand(c, 1);
+        Landing l;
+        l.witness = true;
+        if (Api::set_device(dev_.index) != Api::kSuccess || !c.ring.take(l.copies, 1)) return;
+        if (c.ring.witness(l.copies) != Api::kSuccess) return c.ring.skip(l.copies), c.ring.give(l.copies);
+        took(c, std::move(l), true);
+    } catch (const std::bad_alloc&) {
+        // Nothing was issued, so a later look does.
+    }
 }
 
 template <class Api>
@@ -541,7 +576,7 @@ inline bool GpuBackend<Api>::land_on(const Piece* pieces, size_t n, Ticket after
     // A value not above the word's would read as there, to an equal look or a wait for at least it, before any copy ended.
     if (host_load(l.word) >= value) return no(Land::value);
     // Nothing allocates once a copy runs, neither here nor where a failure strands what the calls under way touch.
-    land_.calls.reserve(land_.calls.size() + 1), room_to_strand(l.on.size() + 1);
+    land_.calls.reserve(land_.calls.size() + 1), room_to_strand(land_, l.on.size() + 1);
     if (!land_.ring.take(l.copies, n + 1)) return no(Land::room);
     typename Api::Error e = Api::kSuccess;
     size_t out = 0;
@@ -570,12 +605,12 @@ inline void GpuBackend<Api>::send_behind() noexcept {
     bool set = false;
     if constexpr (Api::lands) try {
         while (!land_.closed) {
-            const bool waited = std::any_of(land_.calls.begin(), land_.calls.end(), [](const Landing& o) { return !o.behind; });
+            const bool waited = std::any_of(land_.calls.begin(), land_.calls.end(), [](const Landing& o) { return !o.behind && !o.witness; });
             Landing l;
             l.behind = land_.ring.next(waited);
             // With no slot free it stays queued, for the look after a call has ended.
             if (!l.behind || land_.ring.full()) break;
-            land_.calls.reserve(land_.calls.size() + 1), room_to_strand(1);
+            land_.calls.reserve(land_.calls.size() + 1), room_to_strand(land_, 1);
             set = set || Api::set_device(dev_.index) == Api::kSuccess;
             if (!set || !land_.ring.take(l.copies, 1)) {
                 l.behind->cut = true;
@@ -598,8 +633,11 @@ inline void GpuBackend<Api>::send_behind() noexcept {
 template <class Api>
 template <class Change>
 inline bool GpuBackend<Api>::turn_behind(const Change& change, const Behind* b, BehindAt* at) {
-    bool failed = false, left = false;
+    const char* failed = nullptr;
+    bool left = false;
     if constexpr (Api::lands) {
+        // Only a look at both directions finds a dead engine before the longest wait, and the ring's reader has no other.
+        if (land_.asks) watch_copies();
         std::vector<Landing> gone;
         const std::lock_guard<std::mutex> lock(land_.m);
         change();
@@ -609,7 +647,7 @@ inline bool GpuBackend<Api>::turn_behind(const Change& change, const Behind* b, 
         if (b) *at = b->look();
     }
     if (!failed) return left;
-    remember(Api::kNotReady, "a copy beside the device's work");
+    remember(Api::kNotReady, failed);
     if (b) {
         const std::lock_guard<std::mutex> lock(land_.m);
         *at = b->look();
@@ -631,7 +669,7 @@ inline Backend::BehindPtr GpuBackend<Api>::copy_behind(const Piece* pieces, size
         bool taken = false;
         (void)turn_behind([&] {
             if (land_.closed || device_failed()) return;
-            room_to_strand(b->on.size());
+            room_to_strand(land_, b->on.size());
             land_.ring.queue(b), taken = true;
         });
         return taken ? b : no(Land::closed);

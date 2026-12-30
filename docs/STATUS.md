@@ -696,8 +696,16 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Goal:** a start does not end because the driver kept the process's queues stopped for 10 s, and a dead copy engine is still told.
 - **Done:** a copy ring's first copy is given up only after 10 s in which the device ran its main stream (`CopyRing::await_first`, `docs/src/backends-gpu.md`, Copy rings), or after 120 s in one piece in which it ran nothing; `gpu-core-copies` holds a stop of 13 s, a dead engine and a device that runs nothing.
 - **Checked:** the held start on an MI50, where the old limit of 10 s ended 2 of 4 held starts and this change none of 15; the suite and `backend-rocm` on one MI50 at the head of the stack up to issue 2440, where `flags` and `server` were red by the driver's queue stops alone (repairs in PRs 4390 and 4432) and both passed whole with those repairs.
-- **Left:** the landing. `kLandLimit` still fails a running backend whose copies a stop holds for 10 s.
+- **Left:** the landing.
 - **Gotchas:** `evicted_ms` grows only once the queues go on, so it cannot tell a stop that still lasts.
+
+### A running backend that outlasts a driver's stop (2026-12-30, branch fix/copies-outlast-stop, issue 4252)
+
+- **Goal:** a stop of the process's queues does not fail a backend that runs, and a dead copy engine is still told. It lands directly behind fix/start-outlasts-stop (issue 4017).
+- **Done:** a direction whose copies stand still for 1 s has the other direction's ring show by 8-byte copies whether the device runs; 10 s of that fail the backend, and 120 s by the wall clock where nothing shows it (`docs/src/backends-gpu.md`, Copy rings). `gpu-core-copies` holds stops of 13 s, dead engines, a long call and the move of a ring.
+- **Checked:** the suite and `backend-rocm` on an MI50, as for issue 4017 above.
+- **Left:** the landing.
+- **Gotchas:** without the ring back to host memory, which opens only for expert frames there, a dead engine is told after 120 s instead of 10.
 
 ### Experts ranked by what the running requests pick (2026-12-22, issue 2223, PR 2287)
 

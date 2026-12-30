@@ -34,6 +34,7 @@ This page lists what each platform needs, the commands, where the binary lands a
 
 Install Visual Studio 2022 or later, or the Build Tools for Visual Studio, with the **Desktop development with C++** workload.
 Install git, and Python 3 to run the tests.
+Use Windows 10 version 1803 or later: llmx's short waits take the high-resolution timer that version brought, and without it they last up to a clock tick, commonly 15.6 ms.
 
 Both MSVC build routes pass `/bigobj`, since the runtime's one translation unit can hold more sections than the default object format allows; it changes the object file's format, not the code.
 Both also embed `cmake/windows.manifest` in their executables to opt into Windows long paths.

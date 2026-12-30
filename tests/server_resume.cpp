@@ -1423,14 +1423,22 @@ void state_finds_its_slot(const Make& make, const bpe::Tokenizer& tok, uint32_t 
         server::Scheduler sched(*model, tok, 4, 64, 0, false, (size_t)1 << 30);
         std::mutex m;
         bool counting = false;                       // under m: the paused job reads none, so every prompt row is the prompt's
-        std::shared_ptr<server::Request> leaving;    // under m, the prompt to cancel at its next slice
+        std::shared_ptr<server::Request> leaving;    // under m, the prompt to cancel
+        std::condition_variable named;               // `leaving` is there
         // Every pass with prompt rows costs far more than the reply's gap, so a prompt beside it reads the smallest slice.
         sched.stage_ms = [&](size_t, const server::PassWork& w) {
             std::lock_guard<std::mutex> lk(m);
             if (counting) rows += w.chunk_rows();
-            if (leaving && !w.chunks.empty()) leaving->cancel();
             return (w.decode_rows ? 20.0 : 0.0) + (w.chunks.empty() ? 0.0 : 100.0 + double(w.chunk_rows()));
         };
+        // The prompt to cancel is cancelled as its first pass retires, on the scheduler thread, which waits for the handle: no thread that runs late lets it read on to its state.
+        if (cancel)
+            sched.on_retire = [&](const server::Scheduler::Retired& t) {
+                if (std::none_of(t.requests.begin(), t.requests.end(), [&](const server::Request* r) { return r->prompt_tokens() == other.size(); })) return;
+                std::unique_lock<std::mutex> lk(m);
+                named.wait(lk, [&] { return leaving != nullptr; });
+                leaving->cancel();
+            };
         std::thread runner([&] { sched.run(); });
         try {
             const auto long_reply = sched.submit(running, params_of(Req{running, 2000}), running.size(), 0);
@@ -1451,6 +1459,7 @@ void state_finds_its_slot(const Make& make, const bpe::Tokenizer& tok, uint32_t 
             if (cancel) {
                 std::lock_guard<std::mutex> lk(m);
                 leaving = read;
+                named.notify_one();
             }
             const Reply said = collect(*read);
             require(read->finish() == (cancel ? "cancel" : "length"), what + ": it ended with " + read->finish());

@@ -837,4 +837,154 @@ void VulkanKVStorage::retire(const BufferPtr& old) {
 }
 
 } // namespace
+// VulkanBackend's relative attention with its sink, and the norm that rotates part of each head.
+
+inline void VulkanBackend::attention_rel_sink(Slice out, Slice q, CSlice k_new, CSlice v_new, Slice rel, CSlice table, CSlice sink, size_t heads, size_t kv_heads, size_t D, size_t R,
+                        size_t extent, size_t window, float scale, size_t layer, const StateView* rings, const KVView* pool, size_t n_views, size_t ring_offset,
+                        size_t ring_rows, RowRuns runs, const OutputGate& gate, const RelClip& clip) {
+    clip_rel(q, rel, heads, D, R, clip);
+    if (!heads || !kv_heads || heads % kv_heads || !D || !R || !extent || !std::isfinite(scale) || bool(rings) == bool(pool) ||
+        (rings && (!ring_rows || (window && ring_rows + 1 < window) || !window)))
+        throw std::runtime_error("backend: invalid relative attention dimensions");
+    if (D > 256 || R > 32) throw std::runtime_error("vulkan: relative attention past 256 dims a head or 32 relative rows");
+    const size_t KD = size_mul(kv_heads, D), HD = size_mul(heads, D), row_w = 2 * KD;
+    size_t rows = 0;
+    StateTable st;
+    PooledPlane pooled;
+    VkDescriptorBufferInfo keys{};
+    if (rings) {
+        rows = check_state_views(rings, n_views, layer);
+        if (!rows) return;
+        st = state_table(rings, n_views, layer);
+        if (st.storage->slot_floats(layer) < size_add(ring_offset, size_mul(ring_rows, row_w)))
+            throw std::runtime_error("backend: relative attention ring outside the state slot");
+        keys = bind(CSlice{&st.storage->layer(layer), 0});
+    } else {
+        for (size_t i = 0; i < n_views; ++i) rows = size_add(rows, pool[i].nq);
+        if (!rows) return;
+        pooled = pooled_plane(layer, pool, n_views, row_w, true, "relative attention");
+        if (pooled.tokens != 1 || pooled.width != row_w)
+            throw std::runtime_error("backend: relative attention over a pool that is not one [k|v] row a position");
+        if (pooled.table.rows != rows) throw std::runtime_error("vulkan: relative attention views do not cover its rows");
+        keys = pooled.aux;
+    }
+    const std::vector<uint32_t>& views = rings ? st.words : pooled.table.words;
+    const Binding tab = args(views.data(), views.size() * sizeof(uint32_t));
+    if (floats_from(out) < size_mul(rows, HD) || floats_from(q) < size_mul(rows, HD) || floats_from(k_new) < size_mul(rows, KD) ||
+        floats_from(v_new) < size_mul(rows, KD) || floats_from(rel) < size_mul(rows, size_mul(heads, R)) || floats_from(table) < size_mul(R, extent) ||
+        floats_from(sink) < size_mul(rows, heads))
+        throw std::runtime_error("vulkan: relative attention operand outside its allocation");
+    const CSlice outc(out);
+    for (const auto& [in, n] : std::initializer_list<std::pair<CSlice, size_t>>{{q, HD}, {k_new, KD}, {v_new, KD}, {rel, heads * R}, {sink, heads}})
+        if (overlaps(outc, size_mul(rows, HD), in, size_mul(rows, n))) throw std::runtime_error("backend: relative attention output overlaps an input");
+    // A view whose prompt's extent reaches the profile's attention_tile_rows takes the tile (shaders/attention_rel_sink_tile.glsl), with 128-wide heads and at most 16 relative values.
+    // The prompt's extent, not the call's views, picks the build, so a row has the same bits however its prompt is batched or sliced (docs/VULKAN.md, batch invariance).
+    std::vector<char> tile(n_views);
+    bool narrow = false;
+    for (size_t i = 0, first = 0; i < n_views; ++i) {
+        const size_t nq = rings ? rings[i].nq : pool[i].nq, own = rings ? nq : (pool[i].extent ? pool[i].extent : nq);
+        tile[i] = nq && D == 128 && R <= 16 && run_extent(runs, rows, first, own) >= dev_->profile.attention_tile_rows;
+        narrow = narrow || (nq && !tile[i]);
+        first += nq;
+    }
+    const bool tiled = !narrow;
+    // The longest narrow row bounds the parts; a shorter row's extra parts are empty and the merge skips them exactly.
+    size_t longest = 0;
+    for (size_t i = 0; i < n_views; ++i)
+        if (!tile[i]) longest = std::max(longest, rings ? std::min(window, rings[i].length + rings[i].nq) : pool[i].length + pool[i].nq);
+    const size_t nsplit = tiled ? 1 : std::max<size_t>(1, (longest + kRelSinkSplitKeys - 1) / kRelSinkSplitKeys);
+    (void)u32(size_mul(rows, HD));
+    const size_t row_floats = tiled ? 0 : size_mul(heads, size_mul(nsplit, D + 2));
+    const size_t slice = tiled ? rows : std::max<size_t>(1, std::min(rows, kRelSinkSliceBytes / (row_floats * sizeof(float))));
+    const size_t scratch_floats = size_mul(slice, row_floats);
+    if (scratch_floats && (!scratch_ || scratch_->size() < scratch_floats * sizeof(float))) grow(scratch_, scratch_floats * sizeof(float));
+    const VkDescriptorBufferInfo scratch = scratch_floats ? VkDescriptorBufferInfo{scratch_->handle(), 0, VK_WHOLE_SIZE} : bind(out);
+    const OpSteps steps(*this);
+    const uint32_t slot = rings ? u32(st.storage->slot_floats(layer)) : 0u;
+    struct { uint32_t heads, kv_heads, dim, R, extent, window; float scale; uint32_t ring, slot, ring_offset, ring_rows, bt, block_floats, rows_floats, width, nsplit, split_keys, rows, row0; }
+        pc{u32(heads), u32(kv_heads), u32(D), u32(R), u32(extent), u32(window), scale, rings ? 1u : 0u, slot, u32(ring_offset), u32(ring_rows),
+           pooled.plane.bt, pooled.plane.block_floats, pooled.plane.rows_floats, pooled.width, u32(nsplit), u32(kRelSinkSplitKeys), u32(rows), 0u};
+    // The tile takes a view a dispatch, row0 naming the view; the row build takes each stretch of adjacent narrow views in slices.
+    for (size_t i = 0, first = 0, stretch = 0; i <= n_views; ++i) {
+        const size_t nq = i < n_views ? (rings ? rings[i].nq : pool[i].nq) : 0;
+        if (i < n_views && !tile[i]) {
+            first += nq;
+            continue;
+        }
+        for (size_t r0 = stretch; r0 < first; r0 += slice) {
+            const size_t n = std::min(slice, first - r0);
+            pc.row0 = u32(r0);
+            dispatch(K_ATTENTION_REL_SINK, {bind(out), bind(q), bind(k_new), bind(v_new), bind(rel), bind(table), bind(sink), keys, tab, scratch}, &pc, sizeof(pc),
+                     u32(kv_heads), u32(n * nsplit), 0, {size_mul(rows, HD)});
+            // The merge finds the slice's rows through a table of one view of them in order.
+            const uint32_t one[7] = {1u, 0u, 0u, u32(n), 0u, 0u, 0u};
+            const uint32_t mc[7] = {u32(n), u32(heads), u32(D), u32(nsplit), 0u, u32(n), 0u};
+            const Slice part{out.buffer, out.offset + size_mul(r0, HD)};
+            dispatch(K_ATTENTION_MERGE, {bind(part), scratch, args(one, sizeof(one)), bind(part)}, mc, sizeof(mc), u32(size_mul(n, heads)), 1, 0, {size_mul(n, HD), 0, 0, 0});
+        }
+        if (i == n_views) break;
+        if (nq) {
+            pc.row0 = u32(i), pc.rows = u32(nq);
+            dispatch(K_ATTENTION_REL_SINK_TILE, {bind(out), bind(q), bind(k_new), bind(v_new), bind(rel), bind(table), bind(sink), keys, tab, scratch}, &pc, sizeof(pc),
+                     u32(heads), u32((nq + 63) / 64), 0, {size_mul(rows, HD)});
+        }
+        first += nq;
+        stretch = first;
+    }
+    if (rings) {
+        size_t kept = 0;
+        bool forks = false;
+        for (size_t i = 0; i < n_views; ++i) kept = std::max(kept, std::min(rings[i].nq, ring_rows)), forks = forks || rings[i].src != rings[i].dst;
+        uint32_t sp[5] = {u32(KD), slot, u32(ring_offset), u32(ring_rows), 1u};
+        if (forks) dispatch(K_RING_STORE, {keys, bind(k_new), bind(v_new), tab}, sp, sizeof(sp), groups(size_mul(ring_rows, row_w), 256), u32(n_views));
+        sp[4] = 0u;
+        dispatch(K_RING_STORE, {keys, bind(k_new), bind(v_new), tab}, sp, sizeof(sp), groups(size_mul(kept, row_w), 256), u32(n_views));
+    }
+    output_gate(out, heads, D, gate);
+}
+
+inline void VulkanBackend::norm_rope_partial(Slice dst, CSlice src, size_t rows, size_t src_stride, size_t src_head_stride,
+                       size_t heads, size_t head_dim, size_t rope_dim, CSlice w, float eps,
+                       CSlice cos, CSlice sin, const uint32_t* pos, const RopeForm& form, RopeStreams streams) {
+    if (!heads || !head_dim || !rope_dim || rope_dim % 2 || rope_dim > head_dim || form.offset > head_dim - rope_dim)
+        throw std::runtime_error("vulkan: invalid partial rope dimensions");
+    const size_t half = rope_dim / 2;
+    // The plain path is one stream with a norm; several streams, no norm or another form take the streams build (shaders/norm_rope_partial.comp).
+    const bool gathered = streams.count != 1 || !w.buffer || !form.plain();
+    if (!streams.count || (streams.count > 1 && !streams.of)) throw std::runtime_error("vulkan: invalid rope streams");
+    if (rows && !pos) throw std::runtime_error("vulkan: rope without positions");
+    std::vector<uint32_t> of;
+    if (gathered) {
+        of.resize(half, 0);
+        for (size_t j = 0; streams.count > 1 && j < half; ++j) {
+            if (streams.of[j] >= streams.count) throw std::runtime_error("vulkan: a rope frequency names a stream past its row's streams");
+            of[j] = streams.of[j];
+        }
+    }
+    if (!rows) return;
+    const size_t width = size_mul(heads, head_dim);
+    const size_t last = size_add(size_add(size_mul(rows - 1, src_stride), size_mul(heads - 1, src_head_stride)), head_dim);
+    if (floats_from(dst) < size_mul(rows, width) || floats_from(src) < last || (w.buffer && floats_from(w) < head_dim))
+        throw std::runtime_error("vulkan: partial rope operand outside its allocation");
+    if (dst.buffer == src.buffer && dst.offset == src.offset && (src_stride != width || src_head_stride != head_dim))
+        throw std::runtime_error("vulkan: partial rope in place over heads that are not contiguous");
+    const size_t table = std::min(floats_from(cos), floats_from(sin)) / half, npos = size_mul(rows, streams.count);
+    for (size_t r = 0; r < npos; ++r)
+        if (pos[r] >= table) throw std::runtime_error("vulkan: position outside the RoPE table");
+    if (gathered) {
+        struct { uint32_t src_stride, src_head_stride, heads, head_dim, half; float eps; uint32_t count, norm, adjacent, offset, inverse; }
+            pc{u32(src_stride), u32(src_head_stride), u32(heads), u32(head_dim), u32(half), eps, u32(streams.count), w.buffer ? 1u : 0u,
+               form.adjacent ? 1u : 0u, u32(form.offset), form.inverse ? 1u : 0u};
+        dispatch(form.plain() ? K_NORM_ROPE_PARTIAL_STREAMS : K_NORM_ROPE_PARTIAL_FORM,
+                 {bind(dst), bind(src), w.buffer ? bind(w) : bind(src), bind(cos), bind(sin), args(pos, npos * sizeof(uint32_t)), args(of.data(), half * sizeof(uint32_t))},
+                 &pc, form.plain() ? 8 * sizeof(uint32_t) : sizeof(pc), u32(size_mul(rows, heads)));
+        return;
+    }
+    struct { uint32_t src_stride, src_head_stride, heads, head_dim, half; float eps; }
+        pc{u32(src_stride), u32(src_head_stride), u32(heads), u32(head_dim), u32(half), eps};
+    dispatch(K_NORM_ROPE_PARTIAL,
+             {bind(dst), bind(src), bind(w), bind(cos), bind(sin), args(pos, rows * sizeof(uint32_t))},
+             &pc, sizeof(pc), u32(rows * heads));
+}
+
 } // namespace backend

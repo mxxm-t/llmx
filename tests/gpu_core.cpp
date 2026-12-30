@@ -102,6 +102,8 @@ struct FakeState {
     std::atomic<size_t> device_total{0}, device_bytes{0};   // a device's memory, 1 GiB free whatever is allocated while 0, and the bytes allocated on it
     std::atomic<int*> parked{nullptr};   // deferred mode: a stream whose operations stay in its queue
     std::atomic<int64_t> stopped{-1};     // the ms the driver says it kept the queues stopped, -1 where it does not say
+    std::atomic<bool> halted{false}, dead_engine{false};   // deferred mode: no queue runs, as while a driver stops them all, and a copy engine takes copies and ends none
+    std::atomic<bool> stop_at_copy{false};   // the next copy an engine takes finds every queue stopped
     std::atomic<int*> stalled{nullptr};   // a stream whose events a query reads as not yet reached
     double now = 0;   // the time in milliseconds an event is recorded at, which a test moves
     std::function<void()> elapsed;   // while set, called once before the next pair of events is read
@@ -116,6 +118,7 @@ struct FakeState {
     std::vector<GroupLaunch> groups;   // the group sums launched while recording
     std::vector<GroupLaunch> watched;  // every launch while watching
     std::function<void(const std::string&)> launched;   // while set, told each kernel launched alone, on the launching thread
+    std::mutex issued_m;   // held to add to `issued`, as two threads may launch at once; it is read only where no other thread launches
     std::vector<std::string> issued;   // each kernel as the stream would run it, eager or in a run: its name and argument bytes
     bool held = false;       // deferred events are not reached until some thread synchronises on one
     size_t held_at = 0;      // issued's size at that synchronise
@@ -178,6 +181,7 @@ struct FakeState {
     std::atomic<long> signals{0}, engine_copies{0}, engines_held{0};
     std::atomic<bool> late_signals{false};   // while set, a deferred engine keeps back the last count of each signal, as a device's word may be seen before the count of the copy that brought it
     std::atomic<long> signal_reads{0};   // the looks at a signal's count
+    std::atomic<long> frees_at{0};       // the look, by that count, that lets the parked stream go on
     std::atomic<long> ended_reads{0};    // those at a signal already destroyed
     std::atomic<bool> slow_release{false};   // giving a copy engine back takes 20 ms, long enough for another thread to come to a lock held meanwhile
     std::atomic<bool> fail_copy{false};   // the next engine copy fails after it was taken, which leaves its signal below 0 for good, as HSA reports it
@@ -253,6 +257,7 @@ void* word_host(void* word) {
 // Runs each deferred stream's front operations while they can run; returns whether any ran.
 bool pump() {
     std::lock_guard<std::mutex> lock(fake.queue_m);
+    if (fake.halted) return false;
     bool any = false;
     for (bool ran = true; ran;) {
         ran = false;
@@ -629,9 +634,10 @@ struct FakeApi {
         const Error r = copy_async(dst, src, bytes, 0, q);
         if (r != kSuccess) return r;
         ++fake.engine_copies;
+        if (fake.stop_at_copy.exchange(false)) fake.halted = true;
         starved = false;   // copy_async's own Fed starved this thread; the fake's queue still takes memory
         auto* const g = reinterpret_cast<std::atomic<int64_t>*>(signal);
-        if (fake.deferred) enqueue(q, [g] { return !fake.refuse_sync && !(fake.late_signals && g->load() == 1) && (g->fetch_sub(1), true); });
+        if (fake.deferred) enqueue(q, [g] { return !fake.refuse_sync && !fake.dead_engine && !(fake.late_signals && g->load() == 1) && (g->fetch_sub(1), true); });
         else g->fetch_sub(1);
         return kSuccess;
     }
@@ -658,7 +664,7 @@ struct FakeApi {
         const Fed fed(true);
         if (fake.refuse_sync) ++fake.refused_syncs;
         else if (fake.deferred) pump();
-        ++fake.signal_reads;
+        if (++fake.signal_reads == fake.frees_at) fake.parked = nullptr;
         const int64_t v = reinterpret_cast<std::atomic<int64_t>*>(s)->load(std::memory_order_acquire);
         return v == kEnded ? ++fake.ended_reads, 0 : v;
     }
@@ -909,7 +915,10 @@ struct FakeApi {
             if (fake.deferred) enqueue(s, run);
             else run();
         }
-        fake.issued.push_back(issued(f, args, size));
+        {
+            const std::lock_guard<std::mutex> lock(fake.issued_m);
+            fake.issued.push_back(issued(f, args, size));
+        }
         const std::string name = f;
         if (fake.recording && (name == "llmx_group_sum" || name == "llmx_group_shares" || name == "llmx_group_chain"))
             fake.groups.push_back({name, gx, s, std::vector<uint8_t>((uint8_t*)args, (uint8_t*)args + size)});
@@ -956,7 +965,10 @@ struct FakeApi {
             std::lock_guard<std::mutex> lock(fake.execs_m);
             if (!fake.execs.count(exec)) return kRefused;
         }
-        for (const std::string& k : *(std::vector<std::string>*)exec) fake.issued.push_back(k);
+        {
+            const std::lock_guard<std::mutex> lock(fake.issued_m);
+            for (const std::string& k : *(std::vector<std::string>*)exec) fake.issued.push_back(k);
+        }
         if (fake.starve_at && !--fake.starve_at) {
             failing = fake.starve_nth;
             fake.refuse_event = !fake.starve_nth;
@@ -1715,8 +1727,7 @@ void land_checks(Require require) {
     std::vector<uint8_t> memory(kBytes + 2 * kPage);
     for (size_t i = 0; i < memory.size(); ++i) memory[i] = uint8_t(i * 7 + i / 251);
     uint8_t* const frame = memory.data() + kPage;
-    const long streams = fake.streams;
-    long signals = fake.signals;
+    long streams = fake.streams, signals = fake.signals;
     fake.deferred = true;
     // One device, its frame registered as wrap_host leaves it, a staging buffer of the frame's size and two words.
     struct Rig {
@@ -1802,8 +1813,9 @@ void land_checks(Require require) {
                 std::lock_guard<std::mutex> lock(fake.functions_m);
                 return fake.functions[current_device].insert("llmx_copy_beside").first->c_str();
             }();
+            FakeApi::Stream work = nullptr;
             CopyRing<FakeApi> ring;
-            require(ring.open(device, false, kernel, {}) && !FakeApi::host_malloc(&from, 64, true) && !FakeApi::malloc(&to, 64), "a ring without an engine does not open");
+            require(!FakeApi::stream_create(&work) && ring.open(device, false, kernel, {work}) && !FakeApi::host_malloc(&from, 64, true) && !FakeApi::malloc(&to, 64), "a ring without an engine does not open");
             fake.deferred = true;
             typename CopyRing<FakeApi>::Call call;
             bool taken = ring.take(call, 3) && !ring.copy(call, to, from, 32);
@@ -1833,7 +1845,7 @@ void land_checks(Require require) {
             fake.held_up = false;
             require(!ring && ring.held_up() && fake.streams == open - 1, "a ring with no stream clear of the waiting ones stays open");
             ring.close(true);
-            (void)FakeApi::host_free(from), (void)FakeApi::free(to);
+            (void)FakeApi::host_free(from), (void)FakeApi::free(to), (void)FakeApi::stream_destroy(work);
             fake.engines = true, fake.deferred = deferred;
         }
         require(fake.signals == signals_before && fake.engines_held == held, "a ring closed after a refused launch kept a signal or an engine");
@@ -2206,6 +2218,47 @@ void land_checks(Require require) {
         fake.parked = nullptr;
         require(pump_until([&] { return queue_empty(stream); }), "the copies under way do not end");
     }
+    // A driver stops every queue of the process as a backend's first copy is under way, past the limits: the start waits it out and says once what it waits for.
+    {
+        const std::string stop = "its driver keeps its queues stopped";
+        Noted noted;
+        bool landed = false;
+        std::string why;
+        fake.stop_at_copy = true;
+        std::thread driver([] {
+            while (!fake.halted) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            std::this_thread::sleep_for(std::chrono::seconds(13)), fake.halted = false;
+        });
+        try {
+            Rig r(frame, kBytes);
+            landed = !fake.halted && r.land({r.piece(frame, 0, 16)}, 1) && pump_until([&] { return r.word() == 1; });
+        } catch (const std::exception& e) {
+            why = e.what();
+        }
+        driver.join();
+        require(landed, "a stop of the device's queues that ended by itself ended the start, or its copies: " + why);
+        require(std::count_if(noted.lines.begin(), noted.lines.end(), [&](const std::string& l) { return l.find(stop) != std::string::npos; }) == 1, "a long stop at the start is not told once:" + noted.all());
+    }
+    // An engine that ends no copy while the device's stream runs is told as a dead one, whose slots and signal stay as its copy may still run.
+    {
+        const long signals_before = fake.signals, streams_before = fake.streams, held = fake.engines_held;
+        Noted noted;
+        std::string why;
+        fake.dead_engine = true;
+        const auto start = std::chrono::steady_clock::now();
+        try {
+            Rig r(frame, kBytes);
+        } catch (const std::exception& e) {
+            why = e.what();
+        }
+        const auto took = std::chrono::steady_clock::now() - start;
+        fake.dead_engine = false;
+        pump();
+        require(why.find("did not end while the device ran other work for 10 s") != std::string::npos, "a dead copy engine is not told at the start: " + why);
+        require(took > std::chrono::seconds(10) && took < std::chrono::seconds(60), "a dead copy engine is told too early or too late");
+        require(noted.lines.empty(), "a dead copy engine is taken for a stop:" + noted.all());
+        signals += fake.signals - signals_before, streams += fake.streams - streams_before, fake.engines_held = held;
+    }
     // A backend that goes with copies under way ends them first.
     {
         Rig r(frame, kBytes);
@@ -2312,6 +2365,8 @@ void ring_fence_checks(Require require) {
         std::lock_guard<std::mutex> lock(fake.functions_m);
         return fake.functions[current_device].insert("llmx_copy_beside").first->c_str();
     }();
+    FakeApi::Stream work = nullptr;
+    require(!FakeApi::stream_create(&work), "a stream of the device's own");
     const long host = fake.host, memory = fake.memory, streams = fake.streams, signals = fake.signals;
     const auto keeps_out = [&](const std::string& what, const std::function<void()>& act) {
         fake.past_gate = 0;
@@ -2336,12 +2391,12 @@ void ring_fence_checks(Require require) {
     {
         Ring ring;
         fake.refuse_copy_kernel = true;
-        keeps_out("a ring whose copy kernel is refused", [&] { require(!ring.open(device, false, kernel, {}), "a refused kernel opened a ring"); });
+        keeps_out("a ring whose copy kernel is refused", [&] { require(!ring.open(device, false, kernel, {work}), "a refused kernel opened a ring"); });
         fake.refuse_copy_kernel = false;
     }
     {
         Ring ring;
-        require(ring.open(device, false, kernel, {}), "a ring without an engine opens");
+        require(ring.open(device, false, kernel, {work}), "a ring without an engine opens");
         keeps_out("a ring that moves to another stream", [&] { ring.move({}); });
         require((bool)ring, "a ring that moved is open");
         fake.held_up = true;
@@ -2351,6 +2406,7 @@ void ring_fence_checks(Require require) {
     }
     fake.engines = true;
     require(fake.host == host && fake.memory == memory && fake.streams == streams && fake.signals == signals, "a ring that closed kept memory, a stream or a signal");
+    (void)FakeApi::stream_destroy(work);
 }
 
 // A ring that closes leaves no call listed, so a look after it reads no signal that went (issue 3167).
@@ -2376,14 +2432,9 @@ void closed_ring_checks(Require require) {
         const long ended = fake.ended_reads;
         bool looked = false, left = true;
         fake.destroying = [&] { left = b->copies_go_on(), looked = true; };
-        const long reads = fake.signal_reads;
-        std::thread device([&] {
-            // The look before the wait reads a few signals, and the wait for the ring reads on until the copies end.
-            while (!never && fake.signal_reads < reads + 1000) std::this_thread::yield();
-            if (!never) fake.parked = nullptr;
-        });
+        // The look before the wait reads a few signals, so the tenth is one of the wait's own, however slow the host is.
+        if (!never) fake.frees_at = fake.signal_reads + 10;
         core.reset();
-        device.join();
         const std::string when = never ? "a copy that never ended: " : "a copy that ended while the ring was waited for: ";
         require(looked && !left && fake.ended_reads == ended, when + "a look after the ring closed read " + std::to_string(fake.ended_reads - ended) + " destroyed signals, or found a copy listed");
         require(guess->look().state == (never ? Backend::BehindAt::State::failed : Backend::BehindAt::State::landed), when + "its state was not told");

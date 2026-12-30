@@ -194,7 +194,7 @@ public:
         if (Api::module_load(&set_module_, Api::KernelSet::set_module) != Api::kSuccess) set_module_ = nullptr;
         // The softmax router's builds, on every ROCm target and never on CUDA; after the modules above, so that they load where they did without it.
         if (Api::route_module) Api::check(Api::module_load(&route_module_, Api::route_module), "module_load");
-        // The fused step's builds of two types, on gfx906 alone; last, for the same reason.
+        // The fused step's builds of two types, on gfx906 alone; after the modules above, for the same reason.
         if (Api::module_load(&step_pair_module_, Api::step_pair_module) != Api::kSuccess) step_pair_module_ = nullptr;
         // The row builds of a fixed cluster, which load where the dot module does; behind the others for the same reason.
         if (dot_module_ && Api::columns_module) Api::check(Api::module_load(&columns_module_, Api::columns_module), "module_load");

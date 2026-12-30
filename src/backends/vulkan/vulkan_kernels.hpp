@@ -302,6 +302,11 @@ namespace {
     X(K_MATMUL_ROW_FLOAT_X_Q3, "matmul_row_float_x_q3", kSpvMatmulRowFloatXQ3, sizeof(kSpvMatmulRowFloatXQ3), 12, kMatmulRowCounts, kSpvMatmulRowFloatXQ3Preserve, sizeof(kSpvMatmulRowFloatXQ3Preserve), 0, kPreserve32) \
     X(K_MATMUL_ROW_Q2_DOT, "matmul_row_q2_dot", kSpvMatmulRowQ2Dot, sizeof(kSpvMatmulRowQ2Dot), 12, kMatmulRowCounts, kSpvMatmulRowQ2DotPreserve, sizeof(kSpvMatmulRowQ2DotPreserve), 0, kPreserve32, true) \
     X(K_MATMUL_ROW_Q3_DOT, "matmul_row_q3_dot", kSpvMatmulRowQ3Dot, sizeof(kSpvMatmulRowQ3Dot), 12, kMatmulRowCounts, kSpvMatmulRowQ3DotPreserve, sizeof(kSpvMatmulRowQ3DotPreserve), 0, kPreserve32, true) \
+    X(K_MATMUL_TILE_COLS_Q8, "matmul_tile_cols_q8", kSpvMatmulTileColsQ8, sizeof(kSpvMatmulTileColsQ8), 6, nullptr, kSpvMatmulTileColsQ8Preserve, sizeof(kSpvMatmulTileColsQ8Preserve), 0, kPreserve32) \
+    X(K_MATMUL_TILE_COLS_K4, "matmul_tile_cols_k4", kSpvMatmulTileColsK4, sizeof(kSpvMatmulTileColsK4), 6, nullptr, kSpvMatmulTileColsK4Preserve, sizeof(kSpvMatmulTileColsK4Preserve), 0, kPreserve32) \
+    X(K_MATMUL_TILE_COLS_K5, "matmul_tile_cols_k5", kSpvMatmulTileColsK5, sizeof(kSpvMatmulTileColsK5), 6, nullptr, kSpvMatmulTileColsK5Preserve, sizeof(kSpvMatmulTileColsK5Preserve), 0, kPreserve32) \
+    X(K_MATMUL_TILE_COLS_K6, "matmul_tile_cols_k6", kSpvMatmulTileColsK6, sizeof(kSpvMatmulTileColsK6), 6, nullptr, kSpvMatmulTileColsK6Preserve, sizeof(kSpvMatmulTileColsK6Preserve), 0, kPreserve32) \
+    X(K_MATMUL_TILE_COLS_WBF16, "matmul_tile_cols_wbf16", kSpvMatmulTileColsWbf16, sizeof(kSpvMatmulTileColsWbf16), 6, nullptr, kSpvMatmulTileColsWbf16Preserve, sizeof(kSpvMatmulTileColsWbf16Preserve), 0, kPreserve32) \
     X(K_MATMUL_TILE_BF16, "matmul_tile_bf16", kSpvMatmulTileBf16, sizeof(kSpvMatmulTileBf16), 6, nullptr, kSpvMatmulTileBf16Preserve, sizeof(kSpvMatmulTileBf16Preserve), 0, kPreserve32) \
     X(K_MATMUL_TILE_BF16_TALL, "matmul_tile_bf16_tall", kSpvMatmulTileBf16, sizeof(kSpvMatmulTileBf16), 6, nullptr, kSpvMatmulTileBf16Preserve, sizeof(kSpvMatmulTileBf16Preserve), 0, kPreserve32) \
     X(K_MATMUL_ROW_NVFP4, "matmul_row_nvfp4", kSpvMatmulRowNvfp4, sizeof(kSpvMatmulRowNvfp4), 12, kMatmulRowCounts, kSpvMatmulRowNvfp4Preserve, sizeof(kSpvMatmulRowNvfp4Preserve), 0, kPreserve32)     X(K_MATMUL_ROW_FP8, "matmul_row_fp8", kSpvMatmulRowFp8, sizeof(kSpvMatmulRowFp8), 12, kMatmulRowCounts, kSpvMatmulRowFp8Preserve, sizeof(kSpvMatmulRowFp8Preserve), 0, kPreserve32)     X(K_MATMUL_ROW_FP8_F16, "matmul_row_fp8_f16", kSpvMatmulRowFp8F16, sizeof(kSpvMatmulRowFp8F16), 12, kMatmulRowCounts, nullptr, 0, kF16InputControls, 0) \
@@ -659,6 +664,10 @@ inline bool matrix_kernel(KernelId id) { return id == K_MATMUL_TILE_M || id == K
 // Whether a device can build a kernel: the cooperative-matrix kernels need the matrix product, every other kernel builds on any device the backend opens.
 inline bool kernel_builds(KernelId id, const DeviceCaps& caps) { return !matrix_kernel(id) || caps.matrix_f16; }
 
+// The float tile of few columns (shaders/matmul_tile_cols.comp) and its columns by pipeline variant.
+inline bool is_cols_tile(KernelId id) { return id >= K_MATMUL_TILE_COLS_Q8 && id <= K_MATMUL_TILE_COLS_WBF16; }
+const uint32_t kTileCols[] = {1, 2, 4, 8};
+
 // Whether a kernel id is a tile kernel: they take their row count as specialization constant 0 and write only their outputs.
 inline bool is_tile_kernel(KernelId id) {
     if (low_bits_tile_type(id) != UINT32_MAX) return true;
@@ -877,6 +886,7 @@ inline bool grouped_build(KernelId id, int variant) {
 
 // The columns a row kernel's build holds, by pipeline variant.
 inline uint32_t build_cols(KernelId id, int variant) {
+    if (is_cols_tile(id)) return kTileCols[variant];
     if (is_vec_kernel(id)) return kVecBuilds[variant].capacity();
     if (moe_step_kernel(id) && variant == 2) return 0;   // the fused step has no third build (vulkan_moe.hpp)
     if (id == K_MATMUL_ROW_Q2_0_DOT && variant == kQ2TreeRows) return kRowColsOne;

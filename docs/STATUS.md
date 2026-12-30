@@ -540,6 +540,23 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Checked on a card:** `vulkan-lifetime --queue` on an R9700 under AMD's Windows driver ends with 0 and reads "driver id 1, AMD proprietary driver" (built on landing N's 88463179f6, with this change's `src` and `tests`).
 - **Left:** landing. Intel cards, an R9700 under RADV and Mesa's NVK stay untimed (issue 4436).
 
+### Few-column tiles at bf16 on Vulkan (2026-12-30, branch perf/vulkan-bf16-few-columns, issue 3189, PR 4333)
+
+- **Goal:** a reply at `--dtype bf16` on Vulkan costs its own columns, not the 64 of the prompt tile.
+- **Cause (read):** at bf16 every product takes the float tile, which computes 64 columns whatever the call asks, so a reply token pays for 63 columns nobody reads.
+- **Done:** `shaders/matmul_tile_cols.comp` in builds of 1, 2, 4 and 8 columns for Q8_0, Q4_K, Q5_K, Q6_K and BF16 weights, the rows `rows_columns:0` to `rows_columns:4` of the Vulkan plan, whose twin is the float tile under `--kernels generic` ([backend page](src/backends-vulkan.md)); the plan twin holds each build's bits over outputs overwritten first.
+- **Measured on the product**, c54436b8d on main 97d6dad42, one R9700, Windows Vulkan driver: 770 products, 641 on the few-column tile, each with the 64-column tile's bits and none slower ([DEVICE-TUNING](DEVICE-TUNING.md), Few-column tiles at bf16 on Vulkan). No model was timed there.
+- **Measured on the product**, main 97d6dad42 -> c54436b8d, one MI50, Vulkan under RADV, Qwen3-8B Q8_0 at bf16, no split: replies 6.56 -> 35.08 tok/s after 512 tokens and 6.36 -> 29.16 after 16384, two requests at once 12.62 -> 63.51 in all, prompts level (394.1 -> 396.6 and 306.6 -> 306.7), texts main's; the same 770 products, 641 on the few-column tile, bits equal, none slower.
+  The base it lands on differs in 171 of 515 SPIR-V modules, attention among them, but in none of the 49 files of the few-column tile, the reduce step and the bf16 products; the landing's timing run below measures the model there.
+- **Kept in the record:** that run ended "cols bad=3". The weight dispatch check still named the 64-column tile (repaired in the test commit), and the two arms that have to fail did so at an earlier check than the rule named; they ran again by a rule of the exact text, "red bad=0". The landing checks on the MI50 ended "check bad=2", since one part of their rule read the list of kernels a device could take as launches; its stand-in is "texts bad=0". The Windows run ended "WIN rc=1" by the same dispatch check, with its two float-control checks green; the repaired test alone then ended "WIN2 rc=0". The run of the whole repaired test on an MI50 ended "f32c-check bad=2", since its script looked for the dispatch count on the wrong line; the test itself ended with 0 and printed the count.
+- **Landing checks green** on landing N 88463179f, head 5273b5b54, whose `src/` is this head's: the Vulkan suite on one MI50 (one component skipped, `baseline`, for want of its model), values at every storage offset alignment, 7 texts and every launch count.
+- **Timed on its base** (measured 2026-12-31, landing N 88463179f -> 5273b5b54, one MI50, Vulkan under RADV, Qwen3-8B Q8_0, no split, four runs a side in turn, tok/s after 512 and 16384 tokens): at bf16 replies 6.57 -> 35.09 and 6.36 -> 29.16, prompts 394.5 -> 397.8 and 306.5 -> 306.5; at f16 replies 77.20 -> 77.26 and 54.14 -> 54.12, prompts 845.0 -> 846.2 and 517.7 -> 517.5.
+- **`backend-vulkan` whole and green** with this head's `src/` and `tests/`: on one MI50 (RADV) and on the R9700 PC (Windows Vulkan driver).
+- **Bench programs:** the R9700's was built on that PC from 154f17d16 (c54436b8d and the bench, not for main), sha256 424292088e26fb28; the MI50 run's comes from build job rowblock10-bench at c54436b8d, sha256 7e1e78c59333de1a, and its other programs from job rowblock7-build.
+  Both give K-quant weights 768 inputs where the others have 640, so an odd K part is checked with Q8_0 and BF16 weights only.
+- **Left:** the landing gates. After it the same for `--dtype f32` (PR 4377), and a form that reads weights by four neighbouring lanes.
+- **Gotchas:** devices with 32-lane subgroups keep the float tile. The other quantized types keep it too.
+
 ### What a kernel's place costs, and the synthetic model's wide heads (2026-12-28, branch pageshift11/keepers, issue 2439)
 
 - **Goal:** keep what the block of a reply step's kernels (PR 3172, not landed) found: the kernel its lists missed, the figures, and the tests that do not need the block.

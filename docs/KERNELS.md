@@ -328,7 +328,7 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 | `llmx_q8_0_half8_1r2` | two output rows a wave | Q8_0 weights, at --dtype int8, at least the profile's q8_decode_two_rows_from outputs (4096 on an MI50) | exact | all |
 | `llmx_q8_0_half8_1s1` | one output row a wave, a block at a time | Q8_0 weights, at --dtype int8, not at least the profile's q8_decode_two_rows_from outputs (4096 on an MI50), input width up to 1023<br>or Q8_0 weights, at --dtype int8, not at least the profile's q8_decode_two_rows_from outputs (4096 on an MI50), input width up to 2047 | exact | all<br>or AMD gfx9 |
 
-### Q8_0, Q4_K or Q6_K matrix product of 2 to 16 decode rows, builds by the rows and outputs (`rows_columns`)
+### Matrix product of up to 16 decode rows, builds by the rows and outputs (`rows_columns`)
 
 | Kernel | What it does | When it is chosen | Result | Cards |
 |---|---|---|---|---|

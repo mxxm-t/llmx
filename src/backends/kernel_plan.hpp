@@ -278,6 +278,8 @@ constexpr bool quads(const Call& c) { return c.nout % 4 == 0; }
 constexpr bool expert_groups(const Call& c) { return c.nout % 64 == 0; }
 // Keys in whole groups of four values.
 constexpr bool key_quads(const Call& c) { return c.nin % 4 == 0; }
+// A split product whose width and K parts, the call's rows as steps of 32 inputs, are whole stages of 64; a part of an odd count of steps would begin inside a stage.
+constexpr bool whole_stages(const Call& c) { return c.nin % 64 == 0 && c.rows % 2 == 0; }
 // A step whose input and feed-forward widths are whole blocks of 32 values.
 constexpr bool step_blocks32(const Call& c) { return c.nin % 32 == 0 && c.nout % 32 == 0; }
 // A 16-bit Q8_0 row of a width the walk builds hold, whose passes are 2, 3 or 5 (gpu_shape::walk_passes).

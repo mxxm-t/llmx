@@ -442,6 +442,16 @@ set(LLMX_VK_MODULES
     matmul_row_wbf16=matmul_row=LLMX_WEIGHT_BF16
     matmul_tile_wbf16=matmul_tile=LLMX_WEIGHT_BF16
     matmul_tile_wbf16_preserve=matmul_tile=LLMX_WEIGHT_BF16+LLMX_PRESERVE_F32
+    matmul_tile_cols_q8=matmul_tile_cols=COLS_Q8
+    matmul_tile_cols_q8_preserve=matmul_tile_cols=COLS_Q8+LLMX_PRESERVE_F32
+    matmul_tile_cols_k4=matmul_tile_cols=COLS_K4
+    matmul_tile_cols_k4_preserve=matmul_tile_cols=COLS_K4+LLMX_PRESERVE_F32
+    matmul_tile_cols_k5=matmul_tile_cols=COLS_K5
+    matmul_tile_cols_k5_preserve=matmul_tile_cols=COLS_K5+LLMX_PRESERVE_F32
+    matmul_tile_cols_k6=matmul_tile_cols=COLS_K6
+    matmul_tile_cols_k6_preserve=matmul_tile_cols=COLS_K6+LLMX_PRESERVE_F32
+    matmul_tile_cols_wbf16=matmul_tile_cols=COLS_BF16
+    matmul_tile_cols_wbf16_preserve=matmul_tile_cols=COLS_BF16+LLMX_PRESERVE_F32
     matmul_tile_wide
     matmul_tile_wide_preserve=matmul_tile_wide=LLMX_PRESERVE_F32
     matmul_tile_wide_wf16=matmul_tile_wide=LLMX_WEIGHT_F16

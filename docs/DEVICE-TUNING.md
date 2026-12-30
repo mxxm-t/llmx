@@ -8128,3 +8128,83 @@ SenseNova-Loop-9B BF16, f16 activations, ROCm, one MI50, `generate`, one user, r
 - **It had little to win there.** Over about 5 reply tokens the product took 5.29 ms in place of 5.92, 10.6% less, and it is 2.6% of the device's time. That is about 0.13 ms of a 42 ms token, 0.3% (CALCULATED), as much as the rule asked for at least.
 - **The gain of a launch follows its shape.** At 8192 inputs and 8 outputs it is about 1.3 us (CALCULATED from the profile), against 11.4 us at 20480 and 24.
 - **Not timed:** a DeepSeek-V4.1 reply, wave32 cards, where the fused step does not run, and CUDA.
+
+## Few-column tiles at bf16 on Vulkan (2026-12-30, perf/vulkan-bf16-few-columns, issue 3189)
+
+A reply token at `--dtype bf16` is one column, and the float tile computes 64 for it.
+`matmul_tile_cols.comp` computes the columns asked, with the same bits.
+
+**A model on an MI50** (measured 2026-12-31, Qwen3-8B Q8_0 at `--dtype bf16`, Vulkan under RADV 25.0.7, one MI50, no split, main 97d6dad42 -> c54436b8d, two rounds in turn, each a mean of 3, tok/s):
+
+| Prompt | Reply, 32 tokens | Prompt read |
+|---|---:|---:|
+| 512 tokens | 6.56 -> 35.08 | 394.1 -> 396.6 |
+| 16384 tokens | 6.36 -> 29.16 | 306.6 -> 306.7 |
+
+Two requests at once reply at 12.62 -> 63.51 tok/s in all, with main's texts; 96 greedy tokens after a short prompt and after one of about 16k tokens are main's too.
+The reply runs the one-column build, 31380 launches a bench run, and main none.
+Those figures stand on main 97d6dad42, not on the base the change lands on: of the SPIR-V modules of both, the 49 files of the few-column tile, the reduce step and the bf16 products are the same byte for byte, and 171 of all 515 differ, attention among them.
+
+**The same model on the base it lands on** (measured 2026-12-31, landing N 88463179f -> 5273b5b54, whose `src/` is the landing head's; same card type, driver and model, four runs a side in turn, each a mean of 3, tok/s, medians):
+
+| Prompt | dtype | Reply, 32 tokens | Prompt read |
+|---|---|---:|---:|
+| 512 tokens | bf16 | 6.57 -> 35.09 | 394.5 -> 397.8 |
+| 16384 tokens | bf16 | 6.36 -> 29.16 | 306.5 -> 306.5 |
+| 512 tokens | f16 | 77.20 -> 77.26 | 845.0 -> 846.2 |
+| 16384 tokens | f16 | 54.14 -> 54.12 | 517.7 -> 517.5 |
+
+At f16, which the change does not touch, every difference is within the spread of the base's own runs.
+
+**Kernel times of the product on an MI50** (measured in the same run, both tiles in one bench program at c54436b8d, 5 rounds of 30 calls, us a call, 64-column tile -> few-column tile, 12288 inputs and 4096 outputs, each few-column time the mean of its two arms):
+
+| Weights | 1 column | 2 | 4 | 8 | 16, two tiles of 8 |
+|---|---:|---:|---:|---:|---:|
+| Q8_0 | 896 -> 174 | 898 -> 175 | 904 -> 206 | 918 -> 269 | 952 -> 450 |
+| Q4_K | 975 -> 124 | 977 -> 133 | 983 -> 159 | 990 -> 249 | 1034 -> 415 |
+| Q5_K | 1002 -> 181 | 1005 -> 186 | 1011 -> 217 | 1032 -> 275 | 1068 -> 466 |
+| Q6_K | 1095 -> 234 | 1108 -> 250 | 1124 -> 250 | 1137 -> 299 | 1168 -> 507 |
+| BF16 | 1160 -> 619 | 1177 -> 641 | 1205 -> 670 | 1211 -> 698 | keeps the 64-column tile |
+
+The run holds the 770 cells described under the R9700 below: 641 take the few-column tile, every bit is the 64-column tile's and none is slower by the rule set before it.
+The 64-column tile takes 1.06 times (BF16 weights, 256 inputs, 1024 outputs, 6 columns) to 9.99 times as long, 2.10 at the median.
+The three reds of that run were its tests' own: one expected the 64-column tile's name for a call the new rows take, and two arms without the change, or without its width condition, failed as they should but at an earlier check than the rule named.
+
+**Kernel times of the probe on an MI50** (measured, one MI50, RADV 25.0.7, medians of 5 rounds of 30 calls in rotated order, us a call, 64-column tile -> few-column tile, 12288 inputs and 4096 outputs).
+Both tiles ran in one bench program built from probe b80247b360, whose 64-column tile is that of main 97d6dad42.
+At one column the product's bench times that tile 8 to 22% lower than this run and the few-column BF16 build 28% higher; why was not measured, so the two tables are not to be mixed:
+
+| Weights | 1 column | 2 | 4 | 8 | 16, one build of 16 |
+|---|---:|---:|---:|---:|---:|
+| Q8_0 | 1149 -> 178 | 1133 -> 192 | 1137 -> 235 | 1144 -> 370 | 1167 -> 646 |
+| Q4_K | 1238 -> 188 | 1286 -> 206 | 1251 -> 224 | 1260 -> 362 | 1298 -> 690 |
+| Q5_K | 1276 -> 194 | 1276 -> 206 | 1284 -> 272 | 1298 -> 386 | 1330 -> 698 |
+| Q6_K | 1368 -> 202 | 1389 -> 228 | 1391 -> 269 | 1395 -> 411 | 1429 -> 820 |
+| BF16 | 1256 -> 484 | 1261 -> 482 | 1273 -> 493 | 1273 -> 602 | 1300 -> 1190 |
+
+All 154 cells of 5 shapes and 1 to 16 columns gave the tile's bits over outputs overwritten before each arm.
+That run failed the bound set before it: one column had to be at least 3 times as fast in every cell, and BF16 weights in four shapes and the other types at 512 outputs of 2048 inputs were 1.2 to 2.8 times as fast; at 16 columns BF16 weights at that shape were slower, 72 -> 78 us.
+**The 16-column build is left out** (calculated from the same run): two launches of the 8-column build beat it in 16 of 20 cells of the quantized types, 524 against 646 us for Q8_0 at 12288 inputs, and beat the float tile in all 20.
+BF16 weights stop at 8 columns, since two of 8 lose to the float tile at 4096 inputs and 12288 outputs, 1607 against 1185 us.
+
+**Kernel times on an R9700** (measured, one Radeon AI PRO R9700, the Windows Vulkan driver at 64 lanes a subgroup, the product's kernels at c54436b8d, same units, inputs and outputs).
+Both tiles ran in one bench program, each few-column time the mean of its two arms:
+
+| Weights | 1 column | 2 | 4 | 8 | 16, two tiles of 8 |
+|---|---:|---:|---:|---:|---:|
+| Q8_0 | 526 -> 114 | 530 -> 123 | 533 -> 126 | 530 -> 138 | 530 -> 171 |
+| Q4_K | 599 -> 76 | 565 -> 78 | 560 -> 84 | 565 -> 123 | 568 -> 188 |
+| Q5_K | 620 -> 53 | 581 -> 104 | 578 -> 110 | 584 -> 133 | 593 -> 196 |
+| Q6_K | 608 -> 233 | 610 -> 288 | 608 -> 266 | 603 -> 244 | 611 -> 229 |
+| BF16 | 556 -> 190 | 548 -> 194 | 548 -> 196 | 545 -> 209 | keeps the 64-column tile |
+
+The run holds 770 cells, 14 shapes of each of the 5 types at 1 to 17 columns: 641 take the few-column tile, the count calculated before it, every bit is the 64-column tile's and no taken cell is slower by the rule set before it.
+The 64-column tile takes 1.09 times (256 inputs and outputs) to 11.6 times as long, 2.59 at the median.
+These are products alone; no model was timed on that card.
+A K part of an odd count of 32-input steps, which the rows leave to the 64-column tile, is checked at 640 inputs with Q8_0 and BF16 weights only: a K-quant row is whole blocks of 256 values, so its parts are always even, and the bench gives those types 768 inputs there.
+
+**What limits it** (measured on the MI50 by arms that leave work out, one column of Q8_0, one run of 7 rounds of 40 calls): of 183 us at 12288 inputs, the reads alone take 173 and the operations alone 90, so the reads set the time.
+The same bytes read by neighbouring lanes take 112 us there, and 73 to 77% of the lanes' own reads at three other shapes: a form whose four neighbouring lanes share a row is the next step.
+
+**A copy the driver folds** (read in the compiled code, RADV 25.0.7): `in_ = next` over an array, followed by new loads into `next`, compiled to code that reads the new values, though the SPIR-V is right; every build of two or more columns then multiplied a stage's weights by the next stage's X.
+Keep a value computed from the array, here the rounded X, not a copy of it, and check the compiled code: the one-column build was right and would have passed alone.

@@ -196,14 +196,22 @@ inline void VulkanBackend::matmul_group_impl(const Projection* projections, size
                 const size_t bytes = size_mul(std::min(nbatch, columns), column_bytes);
                 if (!parts_ || parts_->size() < bytes) grow(parts_, bytes);
                 const VkDescriptorBufferInfo pb{parts_->handle(), 0, VK_WHOLE_SIZE};
+                // A call of few columns a rows_columns row takes (kFewColumnRows) runs the narrowest of the row's builds that holds them, or tiles of the widest, in the same K parts.
+                const gpu_plan::RuleId few = took(gpu_plan::Op::rows_columns, kFewColumnRows, {{(int)pr->weight.type, kAnyT, kAnyT}, kper, nin, pr->rows, nbatch, dtype == Dtype::bf16 ? gpu_plan::kBF16 : 0u});
+                int build = 0;
+                while (few && build + 1 < int(std::size(kTileCols)) && kTileCols[build] < nbatch) ++build;
+                const size_t width = few ? kTileCols[build] : 64;
                 for (size_t first = 0; first < nbatch; first += columns) {
-                    const size_t taken = std::min(nbatch - first, columns), tiles = (taken + 63) / 64;
+                    const size_t taken = std::min(nbatch - first, columns), tiles = (taken + width - 1) / width;
                     const CSlice x{X.buffer, X.offset + first * nin};
                     const Slice y{pr->out.buffer, pr->out.offset + first * pr->rows};
                     pc[2] = u32(taken);
                     pc[8] = u32(tiles);
-                    dispatch(kernel, {pb, bind(pr->weight.data), words, bind(x), bind(pr->weight.data), bind(x)},
-                             pc, sizeof(pc), groups(pr->rows, height), u32(tiles * parts), small);
+                    {
+                        const Ruled ruled(*this, few);
+                        dispatch(few ? planned_kernel(rule_row(few - 1)->need_kernels[build]) : kernel, {pb, bind(pr->weight.data), words, bind(x), bind(pr->weight.data), bind(x)},
+                                 pc, sizeof(pc), groups(pr->rows, few ? 64 : height), u32(tiles * parts), few ? build : small);
+                    }
                     const size_t n = taken * pr->rows;
                     const uint32_t start = u32(groups(n, 256));
                     const uint32_t rc[12] = {u32(n), 0, 0, u32(parts), accumulate ? 1u : 0u, start, start + 1, u32(nin), u32(pr->rows), u32(kper * 32), u32(wstride), pr->weight.type};

@@ -119,6 +119,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - `--tensor-width` starts faster and with less host memory: one short request on four MI50s took 29 s in all, not 188 ([Several GPUs](docs/SEVERAL-GPUS.md)).
 - Vulkan says which capability a card lacks when a tensor group sums by fences ([Vulkan](docs/src/backends-vulkan.md)).
 - ROCm `--expert-cache`: 4 replies 71.6 -> 73.7 tok/s; beside a new prompt 44.0 -> 47.6, that prompt 52.2 -> 47.9 ([ring](docs/src/backends-expert_ring.md)).
+- On Vulkan, replies at `--dtype bf16` are faster on 64-lane GPUs: Qwen3-8B Q8_0 on one MI50 6.56 -> 35.08 tok/s ([device tuning](docs/DEVICE-TUNING.md)).
 - On Vulkan, `--dtype bf16` runs the experts of an MXFP4 mixture's replies and short calls on a narrower kernel ([Vulkan](docs/src/backends-vulkan.md)).
 - MI50s read short prompts of models with Q4_K and Q5_1 experts up to 9% faster ([device tuning](docs/DEVICE-TUNING.md)).
 - Top-k selection on GPUs takes about half the time, which DeepSeek-V4.1 and drafters use ([GPU backends](docs/src/backends-gpu.md)).

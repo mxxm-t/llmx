@@ -132,10 +132,11 @@ public:
         });
     }
 
-    // A compiled kernel's name, a row kernel's builds other than the wide one marked by their columns or as grouped.
+    // A compiled kernel's name, a row kernel's builds other than the wide one marked by their columns or as grouped, and every build of the few-column tile by its columns.
     static std::string kernel_variant_name(int id, int variant) {
         const bool tile = is_tile_kernel(static_cast<KernelId>(id));
         if (attention_paired_build((KernelId)id, variant)) return std::string(kKernelNames[id]) + (variant == kAttentionPairedTwin ? "_paired_x8" : "_paired");
+        if (is_cols_tile((KernelId)id)) return std::string(kKernelNames[id]) + "_" + std::to_string(build_cols((KernelId)id, variant)) + "col";
         if (variant == 2) return std::string(kKernelNames[id]) + (tile ? "_narrow" : "_grouped");
         if (is_vec_kernel((KernelId)id) && variant == kVecOneRow) return std::string(kKernelNames[id]) + "_1col_1row";
         if (is_vec_kernel((KernelId)id) && variant == kVecTwoSteps) return std::string(kKernelNames[id]) + "_1col_2step";
@@ -479,6 +480,15 @@ public:
         {gpu_plan::Pick::wide_float, {kF16T, kAnyT, kAnyT}, {planned(K_MATMUL_TILE_WIDE_WF16, 0)}, 0, kWideMask, gpu_plan::kFills, kWideSides, {}, kWideSides, {}, {}, {}},
         {gpu_plan::Pick::wide_float, {kBF16T, kAnyT, kAnyT}, {planned(K_MATMUL_TILE_WIDE_WBF16, 0)}, 0, kWideMask, gpu_plan::kFills, kWideSides, {}, kWideSides, {}, {}, {}},
     };
+    // A split product at --dtype bf16 of few columns takes the tile that computes only those, in builds of 1, 2, 4 and 8, more than 8 as tiles of 8 (shaders/matmul_tile_cols.comp).
+    // The call's rows are the 32-input steps of a K part; BF16 weights stop at 8 columns, since two tiles of 8 lose to the float tile on some shapes (docs/DEVICE-TUNING.md).
+    static constexpr gpu_plan::Row kFewColumnRows[] = {
+        {gpu_plan::Pick::column_builds, {(int)quant::GGML_TYPE_Q8_0, kAnyT, kAnyT}, {planned(K_MATMUL_TILE_COLS_Q8, 0), planned(K_MATMUL_TILE_COLS_Q8, 1), planned(K_MATMUL_TILE_COLS_Q8, 2), planned(K_MATMUL_TILE_COLS_Q8, 3)}, gpu_plan::kWave64, gpu_plan::kBF16, gpu_plan::kBF16, {}, {}, {}, {1, 16}, {}, {}, gpu_plan::Tier::bits, gpu_plan::whole_stages},
+        {gpu_plan::Pick::column_builds, {(int)quant::GGML_TYPE_Q4_K, kAnyT, kAnyT}, {planned(K_MATMUL_TILE_COLS_K4, 0), planned(K_MATMUL_TILE_COLS_K4, 1), planned(K_MATMUL_TILE_COLS_K4, 2), planned(K_MATMUL_TILE_COLS_K4, 3)}, gpu_plan::kWave64, gpu_plan::kBF16, gpu_plan::kBF16, {}, {}, {}, {1, 16}, {}, {}, gpu_plan::Tier::bits, gpu_plan::whole_stages},
+        {gpu_plan::Pick::column_builds, {(int)quant::GGML_TYPE_Q5_K, kAnyT, kAnyT}, {planned(K_MATMUL_TILE_COLS_K5, 0), planned(K_MATMUL_TILE_COLS_K5, 1), planned(K_MATMUL_TILE_COLS_K5, 2), planned(K_MATMUL_TILE_COLS_K5, 3)}, gpu_plan::kWave64, gpu_plan::kBF16, gpu_plan::kBF16, {}, {}, {}, {1, 16}, {}, {}, gpu_plan::Tier::bits, gpu_plan::whole_stages},
+        {gpu_plan::Pick::column_builds, {(int)quant::GGML_TYPE_Q6_K, kAnyT, kAnyT}, {planned(K_MATMUL_TILE_COLS_K6, 0), planned(K_MATMUL_TILE_COLS_K6, 1), planned(K_MATMUL_TILE_COLS_K6, 2), planned(K_MATMUL_TILE_COLS_K6, 3)}, gpu_plan::kWave64, gpu_plan::kBF16, gpu_plan::kBF16, {}, {}, {}, {1, 16}, {}, {}, gpu_plan::Tier::bits, gpu_plan::whole_stages},
+        {gpu_plan::Pick::column_builds, {(int)quant::GGML_TYPE_BF16, kAnyT, kAnyT}, {planned(K_MATMUL_TILE_COLS_WBF16, 0), planned(K_MATMUL_TILE_COLS_WBF16, 1), planned(K_MATMUL_TILE_COLS_WBF16, 2), planned(K_MATMUL_TILE_COLS_WBF16, 3)}, gpu_plan::kWave64, gpu_plan::kBF16, gpu_plan::kBF16, {}, {}, {}, {1, 8}, {}, {}, gpu_plan::Tier::bits, gpu_plan::whole_stages},
+    };
     // Index scores of keys of at most 128 values in whole groups of four, whose rows of a view in runs of 16 fill the device twice (tile_fills_twice), take the tile shader.
     static constexpr gpu_plan::Row kIndexRows[] = {
         {gpu_plan::Pick::index_tile, {kAnyT, kAnyT, kAnyT}, {planned(K_INDEXER_SCORES_TILE, 0), planned(K_INDEXER_SCORES_TILE_FIRST, 0)}, 0, gpu_plan::kFills, gpu_plan::kFills, {}, {4, 128}, {}, {}, {}, {}, gpu_plan::Tier::bits, gpu_plan::key_quads},
@@ -540,12 +550,12 @@ public:
     };
     // The type a call names for a cache side.
     static constexpr int side_type(KVType t) { return t == KVType::f16 ? kF16T : kF32T; }
-    static_assert(gpu_plan::sound(kSelectKvRows) && gpu_plan::sound(kDeltaRows) && gpu_plan::sound(kPlaceRows) && gpu_plan::sound(kStagedRows) && gpu_plan::sound(kIndexRows) && gpu_plan::sound(kStepRows) &&
+    static_assert(gpu_plan::sound(kSelectKvRows) && gpu_plan::sound(kDeltaRows) && gpu_plan::sound(kPlaceRows) && gpu_plan::sound(kStagedRows) && gpu_plan::sound(kFewColumnRows) && gpu_plan::sound(kIndexRows) && gpu_plan::sound(kStepRows) &&
                   gpu_plan::sound(kAttentionRows) && gpu_plan::sound(kGroupRows) && gpu_plan::sound(kSparseVecRows) && gpu_plan::sound(kMatrixRows) && gpu_plan::sound(kRoutedMatrixRows));
     // Every table with its op, the one list plan_rows, row_at and the record walk.
     template <class F>
     static void tables(F&& f) {
-        f(gpu_plan::Op::rows_place, kPlaceRows), f(gpu_plan::Op::select_kv, kSelectKvRows), f(gpu_plan::Op::delta_rule, kDeltaRows), f(gpu_plan::Op::rows_staged, kStagedRows),
+        f(gpu_plan::Op::rows_place, kPlaceRows), f(gpu_plan::Op::select_kv, kSelectKvRows), f(gpu_plan::Op::delta_rule, kDeltaRows), f(gpu_plan::Op::rows_staged, kStagedRows), f(gpu_plan::Op::rows_columns, kFewColumnRows),
             f(gpu_plan::Op::index_scores, kIndexRows), f(gpu_plan::Op::moe_step, kStepRows), f(gpu_plan::Op::attention_tile, kAttentionRows), f(gpu_plan::Op::attention_group, kGroupRows), f(gpu_plan::Op::sparse_vec, kSparseVecRows),
             f(gpu_plan::Op::prompt_tile, kMatrixRows), f(gpu_plan::Op::routed_tile, kRoutedMatrixRows);
     }

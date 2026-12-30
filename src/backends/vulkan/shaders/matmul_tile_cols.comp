@@ -1,0 +1,184 @@
+#version 450
+// The float tile's outputs (matmul_tile.comp) for calls of few columns: a lane holds one output row and each of COLS columns, where that tile computes 64 columns whatever the call asks.
+// Each output is the ascending fma chain over the same exact values as in that build, so the bits are that build's.
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+#include "q.glsl"
+#include "float_controls.glsl"
+#include "f16.glsl"
+layout(local_size_x = 64) in;
+layout(constant_id = 0) const uint COLS = 1;
+// matmul_tile.comp's block; the reduce adds the K parts, so accum is always 0.
+layout(push_constant) uniform P { uint nin; uint nout; uint nbatch; uint type; uint accum; uint per; uint order0; uint kper; uint ctiles; uint wstride; uint shift; } p;
+layout(set = 0, binding = 0) buffer Y { float y[]; };
+layout(set = 0, binding = 3) readonly buffer X { float x[]; };
+layout(set = 0, binding = 4) readonly buffer W32 { uint w32[]; };
+
+// A stage of 64 inputs. raw holds the words of the current stage and ahead those of the next, which are read while the current one computes.
+#define STAGE_K 64u
+#if defined(COLS_Q8)
+#define RAW 17u      // two whole blocks
+#elif defined(COLS_K4)
+#define RAW 12u      // the block's first four words, then the stage's codes
+#elif defined(COLS_K5)
+#define RAW 20u      // the block's first four words, its fifth bits, then the stage's low codes
+#elif defined(COLS_K6)
+#define RAW 26u      // the half block's low codes and high bits, the stage's four scales, then the block's scale
+#elif defined(COLS_BF16)
+#define RAW 32u
+#else
+#error "matmul_tile_cols.comp needs a weight format"
+#endif
+uint raw[RAW], ahead[RAW];
+#ifdef COLS_K6
+uint tail[3], ahead_shift;
+#endif
+#define QBYTE(i) ((raw[(i) >> 2u] >> (8u * ((i) & 3u))) & 255u)
+#include "qdecode.glsl"
+
+#if defined(COLS_K4) || defined(COLS_K5)
+// scale_min_k4 over the three words themselves: a byte index that is not constant would make the compiler select among all of raw.
+void scale_min_words(uint low_sc, uint low_mn, uint high, uint j, out uint sc, out uint mn) {
+    uint s = 8u * (j & 3u);
+    if (j < 4u) {
+        sc = (low_sc >> s) & 63u;
+        mn = (low_mn >> s) & 63u;
+    } else {
+        uint both = high >> s;
+        sc = (both & 15u) | (((low_sc >> s) >> 2u) & 48u);
+        mn = ((both >> 4u) & 15u) | (((low_mn >> s) >> 2u) & 48u);
+    }
+}
+#endif
+
+float matrix_input(float value) {
+    uint bits = floatBitsToUint(value);
+    bits = (bits & 0x7fffffffu) > 0x7f800000u ? bits | 0x00400000u
+                                            : bits + 0x7fffu + ((bits >> 16u) & 1u);
+    return uintBitsToFloat(bits & 0xffff0000u);
+}
+
+// Reads the words of the stage at input k of a row.
+void fetch(uint row, uint k) {
+#if defined(COLS_Q8)
+    uint at = (row * (p.nin / 64u) + k / 64u) * 17u;
+    [[unroll]] for (uint i = 0u; i < 17u; ++i) ahead[i] = w32[at + i];
+#elif defined(COLS_K4)
+    uint o = (row * (p.nin / 256u) + k / 256u) * 36u, at = o + 4u + k % 256u / 64u * 8u;
+    [[unroll]] for (uint i = 0u; i < 4u; ++i) ahead[i] = w32[o + i];
+    [[unroll]] for (uint i = 0u; i < 8u; ++i) ahead[4u + i] = w32[at + i];
+#elif defined(COLS_K5)
+    uint o = (row * (p.nin / 256u) + k / 256u) * 44u, at = o + 12u + k % 256u / 64u * 8u;
+    [[unroll]] for (uint i = 0u; i < 12u; ++i) ahead[i] = w32[o + i];
+    [[unroll]] for (uint i = 0u; i < 8u; ++i) ahead[12u + i] = w32[at + i];
+#elif defined(COLS_K6)
+    // A 210-byte block starts on a word or between two.
+    uint o = (row * (p.nin / 256u) + k / 256u) * 210u, n = k % 256u / 128u;
+    uint low = (o + n * 64u) >> 2u, high = (o + 128u + n * 32u) >> 2u, sc = (o + 192u + k % 256u / 16u) >> 2u;
+    [[unroll]] for (uint i = 0u; i < 17u; ++i) ahead[i] = w32[low + i];
+    [[unroll]] for (uint i = 0u; i < 9u; ++i) ahead[17u + i] = w32[high + i];
+    tail[0] = w32[sc];
+    tail[1] = w32[sc + 1u];
+    tail[2] = w32[(o + 208u) >> 2u];
+    ahead_shift = (o & 2u) * 8u;
+#else
+    uint at = (row * p.nin + k) / 2u;
+    [[unroll]] for (uint i = 0u; i < 32u; ++i) ahead[i] = w32[at + i];
+#endif
+}
+
+void main() {
+    uint part = gl_WorkGroupID.y / p.ctiles, col0 = (gl_WorkGroupID.y - part * p.ctiles) * COLS;
+    uint kbeg = part * p.kper, kend = min(p.nin, kbeg + p.kper), yoff = part * p.nbatch * p.nout;
+    uint row = gl_WorkGroupID.x * 64u + gl_LocalInvocationIndex;
+    bool live = row < p.nout;
+    uint wrow = live ? row : 0u;
+    // A lane reads and rounds input `lane` of each half stage, and its subgroup takes them from it.
+    uint lane = gl_SubgroupInvocationID & 31u;
+#ifdef LLMX_PRESERVE_F32
+    precise float acc[COLS];
+#else
+    float acc[COLS];
+#endif
+    [[unroll]] for (uint c = 0u; c < COLS; ++c) acc[c] = 0.0;
+    vec2 next[COLS];
+#define FETCH_X(K) [[unroll]] for (uint c = 0u; c < COLS; ++c) { \
+        uint at = min(col0 + c, p.nbatch - 1u) * p.nin + (K) + lane; \
+        next[c] = vec2(x[at], x[at + 32u]); \
+    }
+    fetch(wrow, kbeg);
+    FETCH_X(kbeg)
+    for (uint k0 = kbeg; k0 < kend; k0 += STAGE_K) {
+        // Rounded before the refetch, never copied raw: RADV folds a whole-array copy of `next` of two or more columns into `next` itself, and the stage would take the next one's X.
+        vec2 in_[COLS];
+        [[unroll]] for (uint c = 0u; c < COLS; ++c) in_[c] = vec2(matrix_input(next[c].x), matrix_input(next[c].y));
+        uint cur[RAW];
+        [[unroll]] for (uint i = 0u; i < RAW; ++i) cur[i] = ahead[i];
+#ifdef COLS_K6
+        uint t0 = tail[0], t1 = tail[1], t2 = tail[2], shift = ahead_shift;
+#endif
+        if (k0 + STAGE_K < kend) {
+            fetch(wrow, k0 + STAGE_K);
+            FETCH_X(k0 + STAGE_K)
+        }
+        [[unroll]] for (uint i = 0u; i < RAW; ++i) raw[i] = cur[i];
+#if defined(COLS_Q8)
+        float d[2] = float[2](half_at(QBYTE(0u), QBYTE(1u)), half_at(QBYTE(34u), QBYTE(35u)));
+#define WEIGHT(h, i) (d[h] * float(int(raw[((h) * 34u + 2u + (i)) >> 2u] << (24u - 8u * (((h) * 34u + 2u + (i)) & 3u))) >> 24))
+#elif defined(COLS_K4) || defined(COLS_K5)
+        float ds[2], dm[2];
+        uint group = k0 % 256u / 32u;
+        [[unroll]] for (uint h = 0u; h < 2u; ++h) {
+            uint sc, mn;
+            scale_min_words(raw[1], raw[2], raw[3], group + h, sc, mn);
+            ds[h] = half_at(QBYTE(0u), QBYTE(1u)) * float(sc);
+            dm[h] = half_at(QBYTE(2u), QBYTE(3u)) * float(mn);
+        }
+// ds * code is exact, so the fma rounds once, where ds * code - dm does.
+#ifdef COLS_K4
+#define WEIGHT(h, i) fma(ds[h], float(((raw[4u + ((i) >> 2u)] >> (4u * (h))) & 0x0f0f0f0fu) >> (8u * ((i) & 3u)) & 255u), -dm[h])
+#else
+        // The stage's two fifth bits at bits 0 and 1 of each byte.
+        uint five[8];
+        [[unroll]] for (uint i = 0u; i < 8u; ++i) five[i] = raw[4u + i] >> (k0 % 256u / 32u);
+#define WEIGHT(h, i) fma(ds[h], float((((raw[12u + ((i) >> 2u)] >> (4u * (h))) & 0x0f0f0f0fu) | ((five[(i) >> 2u] >> (h) & 0x01010101u) << 4u)) >> (8u * ((i) & 3u)) & 255u), -dm[h])
+#endif
+#elif defined(COLS_K6)
+#define FUNNEL(lo, hi) (((lo) >> shift) | (((hi) << 1u) << (31u - shift)))
+        uint which = k0 % 128u / 32u, scales = FUNNEL(t0, t1);
+        float d = half_at((t2 >> shift) & 255u, (t2 >> shift >> 8u) & 255u);
+        float ds[4];
+        [[unroll]] for (uint g = 0u; g < 4u; ++g) ds[g] = d * float(int(scales << (24u - 8u * g)) >> 24);
+        uint codes[16];
+        [[unroll]] for (uint i = 0u; i < 16u; ++i) {
+            uint low = FUNNEL(raw[i], raw[i + 1u]), high = FUNNEL(raw[17u + (i & 7u)], raw[18u + (i & 7u)]);
+            codes[i] = ((low >> (2u * (which & 2u))) & 0x0f0f0f0fu) | ((high >> (2u * (which + (i >> 3u))) & 0x03030303u) << 4u);
+            // Each byte becomes code - 32 as an int8: code + 0x60 never carries.
+            codes[i] = (codes[i] + 0x60606060u) ^ 0x80808080u;
+        }
+#define WEIGHT(h, i) (ds[2u * (h) + ((i) >> 4u)] * float(int(codes[8u * (h) + ((i) >> 2u)] << (24u - 8u * ((i) & 3u))) >> 24))
+#else
+#define WEIGHT(h, i) uintBitsToFloat(((i) & 1u) == 0u ? raw[(32u * (h) + (i)) >> 1u] << 16u : raw[(32u * (h) + (i)) >> 1u] & 0xffff0000u)
+#endif
+        [[unroll]] for (uint h = 0u; h < 2u; ++h) {
+            [[unroll]] for (uint i = 0u; i < 32u; ++i) {
+                float w = WEIGHT(h, i);
+                [[unroll]] for (uint c = 0u; c < COLS; ++c) {
+#ifdef LLMX_PRESERVE_F32
+                    acc[c] = fma(w, subgroupShuffle(in_[c][h], i), acc[c]);
+#else
+                    acc[c] += w * subgroupShuffle(in_[c][h], i);
+#endif
+                }
+            }
+        }
+    }
+    [[unroll]] for (uint c = 0u; c < COLS; ++c) {
+        uint col = col0 + c;
+        if (!live || col >= p.nbatch) continue;
+        y[yoff + col * p.nout + row] = acc[c];
+    }
+}

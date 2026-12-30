@@ -62,7 +62,7 @@ op | sparse_values | Sparse attention with a sink, a few rows' values | rows=inp
 op | sparse_vec | Sparse decode attention, one row a block of heads | rows=input rows, nin=head width, nout=selected tokens a split, cols=heads a block
 op | rows_half | Q8_0 matrix product of one decode row at --dtype int8, builds by the row's spans of blocks | nin=input width, nout=output width
 op | rows_steps | Q8_0 matrix product of one decode row at --dtype int8, builds by their steps | nin=input width, nout=output width
-op | rows_columns | Q8_0, Q4_K or Q6_K matrix product of 2 to 16 decode rows, builds by the rows and outputs | nin=input width, nout=output width, cols=input rows
+op | rows_columns | Matrix product of up to 16 decode rows, builds by the rows and outputs | nin=input width, nout=output width, cols=input rows
 op | exact_columns | Matrix product of exact (unquantized) weights, several rows that skip the prompt tile | rows=input rows, nin=input width
 op | routed_tile | Expert product of prompt rows | rows=picked experts of all rows, nin=input width, nout=output width, cols=projections
 op | conv_rows | Q8_0 matrix product of one decode row whose result a ring convolution reads | cols=input rows
@@ -226,6 +226,7 @@ rule | down_blocks | outputs in whole blocks of 64 |
 rule | step_blocks | a width in whole blocks of 256 and a feed-forward width in whole blocks of 32 |
 rule | v_blocks | V heads of whole blocks of 32 columns |
 rule | quads | outputs in whole groups of 4 |
+rule | whole_stages | a width of whole blocks of 64 whose K parts are whole blocks of 64 too |
 rule | expert_groups | experts in whole groups of 64 |
 rule | key_quads | keys in whole groups of 4 values |
 rule | step_blocks32 | input and feed-forward widths of whole 32-value blocks |

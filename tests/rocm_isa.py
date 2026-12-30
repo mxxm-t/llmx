@@ -14,7 +14,7 @@ import tempfile
 import common
 import kernel_tables
 
-TARGETS = ["gfx906", "gfx908", "gfx90a", "gfx942", "gfx950", "gfx1030", "gfx1100", "gfx1151", "gfx1201"]
+TARGETS = ["gfx906", "gfx908", "gfx90a", "gfx942", "gfx950", "gfx1030", "gfx1100", "gfx1101", "gfx1102", "gfx1150", "gfx1151", "gfx1200", "gfx1201"]
 # The kernels that prefetch their own code into L2, beside the fast paths' (fast_path_kernels("prefetch"), below).
 KERNELS = ["llmx_delta_step", "llmx_delta_step_split", "llmx_attention_rel_lanes_g3", "llmx_attention_rel_lanes_g4", "llmx_route_step_f32", "llmx_route_step_bf16", "llmx_conv_ring_mix4", "llmx_conv_ring_sum", "llmx_query_mix4"]
 # The int16 modules' kernels that prefetch their code, in the plain module on every target and in the dot module on gfx906.
@@ -24,7 +24,7 @@ TILE_BUNDLES = ["int16.hipfb", "int16dot.hipfb"]
 KERNEL_ALIGN = 4096
 # The targets read at a time, each in a process of its own; CTest keeps as many processors for the test (cmake/tests.cmake).
 WORKERS = 4
-WAVE32 = ["gfx1030", "gfx1100", "gfx1151", "gfx1201"]
+WAVE32 = ["gfx1030", "gfx1100", "gfx1101", "gfx1102", "gfx1150", "gfx1151", "gfx1200", "gfx1201"]
 # The lt8 tile reads the Q4_K repack, which only wave64 targets build.
 WAVE64_TILES = ["llmx_q4_kt_tile8"]
 INT16_SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "backends", "gpu", "kernels", "int16.gpu")

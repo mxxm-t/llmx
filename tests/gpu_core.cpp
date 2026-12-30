@@ -2259,6 +2259,26 @@ void land_checks(Require require) {
         require(noted.lines.empty(), "a dead copy engine is taken for a stop:" + noted.all());
         signals += fake.signals - signals_before, streams += fake.streams - streams_before, fake.engines_held = held;
     }
+    // A device that runs nothing at all ends the start at its limit, shortened here from 120 s, with a text of its own that is told before the throw.
+    {
+        const long signals_before = fake.signals, streams_before = fake.streams, held = fake.engines_held;
+        const std::string silent = "the device ran nothing for 3 s at the start";
+        const auto limit = std::exchange(backend::CopyRing<FakeApi>::silent_limit, std::chrono::seconds(3));
+        Noted noted;
+        std::string why;
+        fake.stop_at_copy = true;
+        try {
+            Rig r(frame, kBytes);
+        } catch (const std::exception& e) {
+            why = e.what();
+        }
+        backend::CopyRing<FakeApi>::silent_limit = limit;
+        fake.halted = false;
+        pump();
+        require(why.find(silent) != std::string::npos, "a device that runs nothing is not told at the start's limit: " + why);
+        require(noted.lines.size() == 1 && noted.lines[0].find(silent) != std::string::npos, "a device that runs nothing is not told once before the start ends:" + noted.all());
+        signals += fake.signals - signals_before, streams += fake.streams - streams_before, fake.engines_held = held;
+    }
     // A backend that goes with copies under way ends them first.
     {
         Rig r(frame, kBytes);
@@ -2384,7 +2404,7 @@ void ring_fence_checks(Require require) {
     {
         Ring ring;
         fake.engines = true, fake.refuse_engine = true;
-        keeps_out("a ring whose engine refuses its first copy", [&] { require(!ring.open(device, false), "a refused engine opened a ring"); });
+        keeps_out("a ring whose engine refuses its first copy", [&] { require(!ring.open(device, false, work), "a refused engine opened a ring"); });
         fake.refuse_engine = false;
     }
     fake.engines = false;

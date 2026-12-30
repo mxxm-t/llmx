@@ -425,7 +425,7 @@ endif()
 llmx_test(gpu-port tests/gpu_port.cpp PROPERTIES TIMEOUT 60)
 # The shared GPU host core over a fake Api: buffers, tickets, a refused call and every resource released, with no device.
 llmx_test(gpu-core tests/gpu_core.cpp PROPERTIES TIMEOUT 60)
-# Its checks wait out the limits on copies that never end, about 25 s whatever the machine, so they run beside the rest.
+# Its checks wait out the limits on copies that never end, about 52 s whatever the machine, so they run beside the rest.
 add_test(NAME gpu-core-copies COMMAND llmx-gpu-core-test copies)
 set_tests_properties(gpu-core-copies PROPERTIES TIMEOUT 120)
 add_test(NAME gpu-core-host-ring COMMAND llmx-gpu-core-test host-ring)

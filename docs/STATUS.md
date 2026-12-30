@@ -691,6 +691,14 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   Reply speed lost on Vulkan tensor groups with the stack that holds step 1, cause open (issue 2502): one user on four cards 202.3 -> 197.2 tok/s and 8 users on two cards 670.3 -> 654.4 tok/s, in the record of land-20261225 ([STATUS-2026-12](STATUS-2026-12.md)).
 - **Gotchas:** room taken from a history whose slice is still queued waits for that slice, as on main (`Model::reset`).
 
+### A start that outlasts a driver's stop (2026-12-29, branch fix/start-outlasts-stop, issue 4017)
+
+- **Goal:** a start does not end because the driver kept the process's queues stopped for 10 s, and a dead copy engine is still told.
+- **Done:** a copy ring's first copy is given up only after 10 s in which the device ran its main stream (`CopyRing::await_first`, `docs/src/backends-gpu.md`, Copy rings), or after 120 s in one piece in which it ran nothing; `gpu-core-copies` holds a stop of 13 s, a dead engine and a device that runs nothing.
+- **Checked:** the held start on an MI50, where the old limit of 10 s ended 2 of 4 held starts and this change none of 15; the suite and `backend-rocm` on one MI50 at the head of the stack up to issue 2440, where `flags` and `server` were red by the driver's queue stops alone (repairs in PRs 4390 and 4432) and both passed whole with those repairs.
+- **Left:** the landing. `kLandLimit` still fails a running backend whose copies a stop holds for 10 s.
+- **Gotchas:** `evicted_ms` grows only once the queues go on, so it cannot tell a stop that still lasts.
+
 ### Experts ranked by what the running requests pick (2026-12-22, issue 2223, PR 2287)
 
 - **Goal:** the experts on the cards and in host memory are those the next steps need, so a mixture larger than both reads fewer from the disk, prompt and reply alike.

@@ -1,6 +1,7 @@
 #pragma once
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -18,6 +19,7 @@
 #include "backends/gpu/fences.hpp"
 #include "backends/gpu/gpu_backend.hpp"
 #include "backends/gpu/kernels/shapes.h"
+#include "core/notes.hpp"
 
 namespace backend {
 
@@ -77,6 +79,10 @@ class CopyRing {
 public:
     using Error = typename Api::Error;
     static constexpr size_t kNone = ~size_t(0);
+    static constexpr std::chrono::seconds kDeadAfter{10};   // of the device's own running time: the first copy moves 8 bytes and opening an engine's queue takes 2 to 60 ms, so no live engine needs it
+    static constexpr std::chrono::seconds kSilentNote{10};
+    // How long a device may run nothing in one piece at a start: a choice, past the 2 to 11 s stops on record (docs/src/backends-gpu.md, Copy rings); tests shorten it.
+    static inline std::chrono::seconds silent_limit{120};
     static constexpr size_t kCalls = 512;   // the most calls under way, each with a value slot, a page of host memory in all
     // A call under way: the value slot its word is copied from, and which signal counts its copies down.
     struct Call {
@@ -88,18 +94,18 @@ public:
     CopyRing& operator=(const CopyRing&) = delete;
 
     // Takes a copy engine and runs the direction's first copy on it, which opens the engine's queue, 2 to 60 ms on an MI50, before any call needs it.
-    // False where the device has none or it refuses that copy, which gives it back; throws where the copy does not end, whose slot and signal then stay, since it may still run.
-    bool open(const typename Api::Device& device, bool to_host, const CopyRing* beside = nullptr) {
+    // False where the device has none or it refuses that copy, which gives it back; it throws where the copy never ends (await_first), whose slot and signal then stay.
+    bool open(const typename Api::Device& device, bool to_host, typename Api::Stream runs, const CopyRing* beside = nullptr) {
         // An engine that refuses the direction is never idle for it, so the second try asks among the idle ones alone.
         for (const bool idle_only : {false, true}) {
             engine_ = Api::copy_engine(device, to_host, beside ? beside->engine_.id : 0, idle_only);
-            if (engine_.id && first()) return true;
+            if (engine_.id && first(runs)) return true;
             if (engine_.id) close(true);
             engine_ = {};
         }
         return false;
     }
-    // Without a copy engine: `copy` (llmx_copy_beside) makes the copies on a stream of the greatest priority that runs while the streams of `waits` stand and, where one does, beside the copies of `beside` (Api::stream_create_high).
+    // Without a copy engine: `copy` (llmx_copy_beside) makes the copies on a stream of the greatest priority that runs while those of `waits`, the device's own first, stand and, beside the copies of `beside` (Api::stream_create_high).
     // False where the runtime tells of no end (no signals), has no such priority or stream (held_up), or refuses the stream or the first copy.
     bool open(const typename Api::Device& device, bool to_host, typename Api::Function copy, const std::vector<typename Api::Stream>& waits, const CopyRing* beside = nullptr) {
         engine_ = Api::copy_engine(device, to_host, 0, false);
@@ -108,7 +114,7 @@ public:
         if (!engine_.device || !copy) return engine_ = {}, false;
         copy_ = copy, waves_ = copy_waves(engine_.link, to_host), turn_ = 0;
         const bool ready = make_stream(waits, beside) == Api::kSuccess && Api::malloc((void**)&turns_, sizeof(unsigned)) == Api::kSuccess &&
-                           Api::zero_async(turns_, sizeof(unsigned), stream_) == Api::kSuccess && first();
+                           Api::zero_async(turns_, sizeof(unsigned), stream_) == Api::kSuccess && first(waits.at(0));
         if (!ready) {
             if (stream_) {
                 const Fenced fenced(false);
@@ -307,8 +313,44 @@ private:
             }
         return true;
     }
+    // Waits for the first copy, call `c`, and throws where the device ran words on its stream `runs` for kDeadAfter meanwhile, which tells a dead engine, or ran none for silent_limit in one piece.
+    // While the driver keeps the process's queues stopped no word comes, so a shorter stop is waited out (docs/src/backends-gpu.md, Copy rings).
+    void await_first(const Call& c, typename Api::Stream runs) {
+        using std::chrono::milliseconds;
+        constexpr milliseconds kLook(10), kRound(100);   // between two words, and the most one of them counts for, as a stop may have kept it
+        const auto ended = [&](milliseconds limit) { return within(limit, {signals_[c.signal]}); };
+        if (ended(milliseconds(1000))) return;
+        uint64_t* const word = value(0);   // neither of the copy's two slots, which are the last (first)
+        void* at = nullptr;
+        Api::check(Api::host_device_pointer(&at, word), "host_device_pointer");
+        *word = 0;
+        bool noted = false;
+        milliseconds ran(0);
+        for (uint64_t mark = 1; ran < kDeadAfter; ++mark) {
+            const auto since = [t0 = std::chrono::steady_clock::now()] { return std::chrono::duration_cast<milliseconds>(std::chrono::steady_clock::now() - t0); };
+            Api::check(Api::write_word(runs, at, mark), "write_word");
+            Api::before_host_poll(runs);
+            while (reinterpret_cast<const std::atomic<uint64_t>*>(word)->load(std::memory_order_acquire) != mark) {
+                // The word on its way has its slot until it came.
+                if (ended(milliseconds(0))) return (void)Api::stream_sync(runs);
+                if (since() > silent_limit) {
+                    free_.erase(std::find(free_.begin(), free_.end(), size_t(0)));
+                    const std::string why = Api::prefix + "the device ran nothing for " + std::to_string(silent_limit.count()) + " s at the start: its driver keeps its queues stopped, or it hangs";
+                    // Told here as well, since the end of a backend already made waits for the device before anyone prints what was thrown.
+                    core::note("%s", why.c_str());
+                    throw std::runtime_error(why);
+                }
+                if (since() > kSilentNote && !std::exchange(noted, true))
+                    core::note("%sthe device has run nothing for %lld s: its driver keeps its queues stopped, or it hangs; the start waits %lld s for it", Api::prefix.c_str(), (long long)kSilentNote.count(), (long long)silent_limit.count());
+                std::this_thread::sleep_for(milliseconds(1));
+            }
+            if (ended(kLook)) return;
+            ran += std::min(since(), kRound);
+        }
+        throw std::runtime_error(Api::prefix + "the first copy beside the streams did not end while the device ran other work for " + std::to_string(kDeadAfter.count()) + " s, so what copies there is dead");
+    }
     // Makes the value slots, then a copy between two of them, waited for.
-    bool first() {
+    bool first(typename Api::Stream runs) {
         if (Api::host_malloc((void**)&values_, kCalls * sizeof(uint64_t), true) != Api::kSuccess) return values_ = nullptr, false;
         free_.resize(kCalls);
         for (size_t i = 0; i < kCalls; ++i) free_[i] = i;
@@ -316,7 +358,7 @@ private:
         if (!take(c, 1)) return false;
         const Error e = copy(c, value(c.slot ^ 1), value(c.slot), sizeof(uint64_t));
         if (e != Api::kSuccess) return skip(c), false;
-        if (!within(std::chrono::seconds(10), {signals_[c.signal]})) throw std::runtime_error(Api::prefix + "the first copy beside the streams did not end within 10 s");
+        await_first(c, runs);
         if (failed()) return false;
         return give(c), true;
     }

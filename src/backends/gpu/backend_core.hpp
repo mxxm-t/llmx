@@ -168,7 +168,7 @@ public:
         Api::check(Api::set_device(index), "set_device");
         // The streams in the order docs/ROCM.md, Streams gives, so that each takes the hardware queue that order counts on.
         open_stream(stream_);
-        if constexpr (Api::lands) (void)land_.ring.open(dev_, false);
+        if constexpr (Api::lands) (void)land_.ring.open(dev_, false, stream_);
         graves_->stream = stream_;
         graves_->flush = [this]() noexcept { flush_quiet(); };
         graves_->await = [this](Ticket t) noexcept { wait(t); };

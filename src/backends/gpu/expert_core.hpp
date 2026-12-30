@@ -333,7 +333,7 @@ inline void GpuBackend<Api>::ready_frames(const ExpertSlots& c) {
         {
             const std::lock_guard<std::mutex> lock(back_.m);
             if (back_.ring || back_.ring.held_up()) return;
-            engine = back_.ring.open(dev_, true, &land_.ring);
+            engine = back_.ring.open(dev_, true, stream_, &land_.ring);
         }
         if (engine && !land_.ring.by_kernel()) return;
         // A step here waits on the stream beside too, so where a kernel copies it is made now and the rings run clear of it.

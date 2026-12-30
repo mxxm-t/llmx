@@ -4447,6 +4447,8 @@ int main(int argc, char** argv) {
         BufferPtr x = b.alloc(4096 * sizeof(float), Memory::device), y = b.alloc(4096 * sizeof(float), Memory::device);
         b.wait(b.submit());
         // As above: a gather, then 30 adds of n floats, the first chunk's 7 one at a time and the other 23 a run.
+        // Read before a run is built; an exec takes one of the device's 2 MiB pages.
+        const size_t kept = core.memory_kept(0), page = size_t(2) << 20;
         auto pass = [&](size_t n) {
             const uint32_t ids[2] = {0, 1};
             b.gather_rows(Slice{x.get(), 0}, CSlice{y.get(), 0}, 4, ids, 2);
@@ -4454,8 +4456,11 @@ int main(int argc, char** argv) {
             b.wait(b.submit());
         };
         if (fill) {
-            for (size_t n = 1; n <= 64; ++n)
+            for (size_t n = 1; n <= 64; ++n) {
                 for (int twice = 0; twice < 2; ++twice) pass(n * 32);
+                require(core.memory_kept(0) + n * page == kept, "the backend keeps memory free for the execs still to come alone, as the device's free memory lacks the " + std::to_string(n) +
+                                                                    " built: " + std::to_string(core.memory_kept(0)) + " bytes of " + std::to_string(kept));
+            }
             (void)core.take_runs();
             for (int k = 0; k < 4; ++k) pass(101 * 32);
             const auto decode = core.take_runs();
@@ -4476,6 +4481,7 @@ int main(int argc, char** argv) {
         const auto steady = core.take_runs();
         require(steady.first == 64 && steady.second == 0, "a cycle of more runs than kRuns keeps the execs it has and builds nothing more: " + std::to_string(steady.first) +
                                                               " runs, " + std::to_string(steady.second) + " built");
+        require(core.memory_kept(0) + 64 * page == kept, "a full run cache keeps no memory free for execs: " + std::to_string(core.memory_kept(0)) + " bytes of " + std::to_string(kept));
         for (int k = 0; k < 128; ++k) pass(32);
         (void)core.take_runs();
         for (int twice = 0; twice < 2; ++twice) pass(101 * 32);

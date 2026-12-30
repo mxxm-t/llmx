@@ -54,7 +54,7 @@ inline Growth passes(const infer::ModelWeights& w, const backend::BackendPtr& b,
     std::vector<uint32_t> ids(prompt);
     for (size_t i = 0; i < ids.size(); ++i) ids[i] = uint32_t((i * 131) % vocab);
     b->sync();
-    const size_t start = used();
+    const size_t start = used(), kept = b->memory_kept(0);   // both before a pass, whose graph execs a backend keeps free no longer once they are built
     std::atomic<bool> stop{false};
     std::atomic<size_t> most{start};
     const auto read = [&] {
@@ -108,7 +108,7 @@ inline Growth passes(const infer::ModelWeights& w, const backend::BackendPtr& b,
     poll.join();
     Growth g;
     g.grew = most.load() - start;
-    g.kept = b->memory_kept(0);
+    g.kept = kept;
     std::cout << "scratch " << (low ? "one-row" : "fitted") << " grew " << g.grew << " kept " << g.kept << "\n";
     return g;
 }

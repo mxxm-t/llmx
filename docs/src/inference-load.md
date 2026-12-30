@@ -86,7 +86,7 @@ Where the model declares a parts join (`Model::parts_join`, deepseek41 on a `-vl
 Where it declares the texts an assistant keeps as control (`Model::literal_text`), the loader sets `ChatFormat::literal` to them with the tokenizer's specials, so a request's control-token text is read as plain text (inference-chat.md, `LiteralText`).
 
 `take_route_profile` reads the routing profile of a load that keeps experts on the CPU beside its devices ([route_profile](inference-route_profile.md)): the file `PlacementRequest::expert_profile` names, refused where it is not the model's or a device keeps no expert cache (`caches_experts()`), or the model's own `.routes` beside it, then passed over with a line on stderr.
-A profile taken fills `expert_picks` and, where no `--expert-cache` caps the slots, sets the cap to every expert, so the load runs as under the expert cache with its slots filled from the start; under `--expert-cache 0` (`expert_auto` false) the model's own profile is passed over and a named one refused.
+A profile taken fills `expert_picks` and `expert_seen`; a named one also sets the cap to every expert where no `--expert-cache` caps the slots, so the load runs as under the expert cache, while the model's own leaves the slots and the KV budget as they are without it (`expert_auto`). Under `--expert-cache 0` (`expert_auto` false) the model's own profile is passed over and a named one refused.
 Where slots may go by default (`slots_by_default`), the loader plans the placement before mapping the experts, since a plan with slots reads them from the file.
 A load whose options count routes (`ModelOptions::routes`) also keeps the model's `RouteShape` in `LoadedModel::routes`, which `route-profile` makes its profile for.
 

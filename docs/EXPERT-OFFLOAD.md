@@ -130,6 +130,7 @@ So the slots held 99.8% of the picks the profile counted, and the experts left o
 Where system memory has room for all of them, the load reads them in with the slots'; otherwise it keeps those that tokens pick most as it reads them, and the `expert tier:` line at exit says how many it holds and how many copies it served (`--expert-host SIZE` caps that memory).
 At exit, a run with slots prints a line for each layer's slots, its hit rate and the time spent copying, and one line for all of them.
 Without `--expert-profile`, a load takes the model's own profile if it sits beside the model file as `<model file>.routes`.
+That file picks the experts for the slots a load takes by default; only `--expert-profile` asks for slots where the default leaves the experts on the CPU.
 Which profile you take changes only which experts start in slots, never the output: every expert runs on the card, with the bits it gives when the whole model is there.
 Without slots the experts run on the CPU instead, whose sums can differ from the card's in the last bits.
 

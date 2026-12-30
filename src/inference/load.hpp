@@ -1021,7 +1021,7 @@ inline std::unique_ptr<LoadedModel> load_weights(std::unique_ptr<LoadedModel> lo
 
 } // namespace detail
 
-// The routing profile of a load that keeps experts on the CPU beside its devices: its picks go to the placement, and the slots take the devices' room where no --expert-cache caps them (docs/MOE-OFFLOAD.md, Expert homes).
+// The routing profile of a load that keeps experts on the CPU beside its devices: its picks go to the placement, and a named one asks for slots too (docs/MOE-OFFLOAD.md, Expert homes).
 // The file --expert-profile names is refused where it is not the model's or a device keeps no expert cache; the model's own `.routes` beside it then is passed over with a line.
 inline void take_route_profile(PlacementRequest& placing, const gguf::GGUFModel& file, const ModelWeights& weights, const std::string& model,
                                const std::vector<backend::BackendPtr>& backends) {
@@ -1048,7 +1048,7 @@ inline void take_route_profile(PlacementRequest& placing, const gguf::GGUFModel&
         if (!profile.texts) core::note("route profile %s: it does not say how many texts picked each expert, so new requests start from a poorer guess; llmx route-profile makes it anew", path.c_str());
         placing.expert_profile = path;
         if (!placing.expert_cache && !placing.expert_auto) throw std::runtime_error("--expert-profile: --expert-cache 0 leaves its experts no slots");
-        if (!placing.expert_cache) placing.expert_cache = SIZE_MAX;
+        if (named && !placing.expert_cache) placing.expert_cache = SIZE_MAX;
     } catch (const std::exception& e) {
         if (named) throw;
         core::note("%s; the model is placed without it", e.what());

@@ -409,6 +409,13 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **With the module** (one MI50, `serve`, 16 bits, base 7738fdf715): Qwen3.6-35B-A3B Q4_K_M replies at 4 users 256.9 to 275.2 tok/s (+7.1%), at 8 users 274.2 to 307.2 (+12.0%) and behind 16k-token prompts at 4 users 223.2 to 237.0 (+6.2%). In a second run with the driver's queue stops read in every cell, Qwen3.5-0.8B Q4_K_M replies at 1 user 361.8 to 361.7, at 2 users 554.1 to 554.3, where the build in `int16dot.hipfb` gives 542.6 (-2.1%), at 4 users 797.0 to 886.1 (+11.2%) and at 8 users 815.3 to 1013.4 (+24.3%); Qwen3-8B Q8_0, the control, is level.
 - **Left:** in the landing that takes it, the replies of Qwen3.6-35B-A3B IQ2_XXS at int8 on one MI50 against the landing's base, since every kernel's place moves there; beside landing K alone the change had no loss (119.03 to 119.09 tok/s, 18 rounds, undecided by the rule fixed before).
 
+### A found .routes file leaves the slots as they are (2026-12-30, branch fix/routes-file-slots, issue 2241)
+
+- **Goal:** the model's own `.routes` file gives its picks alone; `--expert-profile` keeps asking for the slots.
+- **Cause (read):** `take_route_profile` set `expert_cache` to every expert for a found file as for a named one, so the load skipped the default's rules: a token's picks a layer at the least, the model's context before the slots, whole caches only where the device asks for them (issue 2129), and the cut of slots where a build runs short.
+- **Done:** only a named file sets it, and `expert_homes` fills each layer to `least_slots` before the profile's ranks, since default slots now meet a profile. Tests `load-progress` (`found_profile_checks`) and `placement` (`slots_by_default_keep_a_tokens_picks`), failing first.
+- **Left:** CTest and the suite, and byte identity against main.
+
 ### What a kernel's place costs, and the synthetic model's wide heads (2026-12-28, branch pageshift11/keepers, issue 2439)
 
 - **Goal:** keep what the block of a reply step's kernels (PR 3172, not landed) found: the kernel its lists missed, the figures, and the tests that do not need the block.
@@ -712,7 +719,7 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   - The queue's depth, piece size and room beside a reply learned from the disk in place of constants measured on one pool (issue 2207).
   - A tensor group's members hold their own share of an expert and land it (`ExpertSlots::Stack::part` and `frame_at` have no other caller until then, PR 1648).
   - Copies of the likely next expert ahead of a step free their place sooner (issue 2223).
-  - A log line for a device that can give nothing up (issue 2230); a `.routes` file found beside a model must not ask for every slot (issue 2241).
+  - A log line for a device that can give nothing up (issue 2230).
   - A server's pass that fills the lent slots to the last one with a held prompt and its replies has run on the small file alone (`held_beside`, on the CPU): 136 held rows and one reply took 233792 bytes where the plan counted 43072 until `lends_rows` asked for both, which lends for up to 132 rows there.
   - ROCm `frames_in_place` and `lands` are measured on gfx906 alone and on for every AMD card; nothing has run the pulls on an NVIDIA card.
 - **Gotchas:** a run on fewer experts in memory reads the disk in every step, so two arms compare only in one state of the disk, with equal ids, and with the peak of the whole process beside the speed.

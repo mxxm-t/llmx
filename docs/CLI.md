@@ -1050,7 +1050,7 @@ Without the flag the slots take all that room by themselves, where every device 
 
 ### Expert homes (`--expert-profile PATH`)
 
-`--expert-profile PATH` names the routing profile (`llmx route-profile`) whose most picked experts of the offloaded layers fill their devices' slots from the load; by default it is the model's own `.routes` file beside it, if any.
+`--expert-profile PATH` names the routing profile (`llmx route-profile`) whose most picked experts of the offloaded layers fill their devices' slots from the load; by default it is the model's own `.routes` file beside it, if any, which asks for no slots of its own.
 How homes are chosen, fitted and reported is in [MOE-OFFLOAD](MOE-OFFLOAD.md) (Expert homes on the command line).
 
 ### Route head (`--route-head PATH`)

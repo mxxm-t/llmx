@@ -478,6 +478,7 @@ inline std::vector<std::vector<uint32_t>> expert_homes(const ModelPlan& plan, co
         size_t layer;
         uint32_t expert;
     };
+    const size_t least = least_slots(plan, request, std::numeric_limits<size_t>::max());
     uint64_t held = 0, all = 0;
     for (const LayerSplit::Stage& st : split.stages) {
         std::vector<Layer> layers;
@@ -491,7 +492,7 @@ inline std::vector<std::vector<uint32_t>> expert_homes(const ModelPlan& plan, co
                 std::vector<uint32_t> counts(n);
                 for (uint32_t e = 0; e < n; ++e) counts[e] = picked(l, e);
                 std::sort(counts.begin(), counts.end());
-                const size_t gives = n / kPartialLoss;
+                const size_t gives = std::min(n / kPartialLoss, n - std::min(n, least));
                 layers.push_back({l, n, gives, std::accumulate(counts.begin(), counts.begin() + (std::ptrdiff_t)gives, uint64_t(0))});
                 left += slots[l], experts += n;
             }
@@ -516,13 +517,13 @@ inline std::vector<std::vector<uint32_t>> expert_homes(const ModelPlan& plan, co
             }
             if (i >= partial && !picks.empty()) cover[l] = 1.0;
         }
-        // The partial layers' experts the most requests pick, and of equal ones the most picked, take the slots left, one a layer at the least; a tie goes to the lower expert and then the earlier layer, so equal counts spread evenly.
+        // The partial layers' experts the most requests pick, and of equal ones the most picked, take the slots left, each layer's least_slots first; a tie goes to the lower expert and then the earlier layer, so equal counts spread evenly.
         std::sort(ranked.begin(), ranked.end(), [](const Pick& a, const Pick& b) {
             return a.seen != b.seen ? a.seen > b.seen : a.count != b.count ? a.count > b.count : a.expert != b.expert ? a.expert < b.expert : a.layer < b.layer;
         });
         std::vector<char> taken(ranked.size(), 0);
         for (size_t i = 0; i < ranked.size() && left; ++i)
-            if (!slots[ranked[i].layer]) taken[i] = 1, ++slots[ranked[i].layer], --left;
+            if (slots[ranked[i].layer] < least) taken[i] = 1, ++slots[ranked[i].layer], --left;
         for (size_t i = 0; i < ranked.size() && left; ++i)
             if (!taken[i]) taken[i] = 1, ++slots[ranked[i].layer], --left;
         for (size_t i = 0; i < ranked.size(); ++i) {

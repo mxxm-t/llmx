@@ -848,6 +848,8 @@ public:
         int cls = 0;
         std::filesystem::file_time_type used{};
         bool operator<(const Rank& o) const { return cls != o.cls ? cls < o.cls : used < o.used; }
+        // Above class 0 and nothing else: the least time, as a file clock's epoch may lie after today (libstdc++ counts from 2174).
+        static Rank above_nothing_lost() { return {1, (std::filesystem::file_time_type::min)()}; }
     };
     void asked_boundary(Request& r);
     void boundary_out(Request& r, bool keep);

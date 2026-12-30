@@ -539,8 +539,8 @@ inline void Cache::prove(const Lines& lines, Request& r) {
         }
         if (r.boundary_kept_) asked_boundary(r);
         // The path the proof read is a history read from disk from here, a host entry where the tier has the room.
-        // Only what loses nothing makes its room (rank's class 0).
-        host_room_for(proved.held, Rank{1, {}});
+        // Only what loses nothing makes its room.
+        host_room_for(proved.held, Rank::above_nothing_lost());
         if (proved.owner && host_held_ + proved.held <= host_cap_) {
             host_.emplace_back();
             HostDonor& d = host_.back();

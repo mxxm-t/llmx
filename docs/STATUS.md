@@ -346,6 +346,14 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
 
+### A proved history's room takes no only copy (2026-12-30, branch fix/proved-room-rank, issue 4347)
+
+- **Goal**: `Cache::prove` makes room in the host tier for a history proved from disk only of entries whose going loses nothing, on every platform.
+- **Done**: the rank it asked with held the file clock's epoch, which libstdc++ puts in 2174, so on Linux every only copy of a one-turn chat ranked below it. `Rank::above_nothing_lost` holds the least time instead. `server-resume` drives the case.
+- **Measured** (one CPU, no card): on main's code `server-resume` fails with "the proof's room took 1 unwritten copies out of host memory, against 0", with the repair all 522389 checks pass.
+- **Left**: landing.
+- **Gotchas**: on Windows the epoch is 1601, so the test passes there without the repair.
+
 ### What a kernel's place costs, and the synthetic model's wide heads (2026-12-28, branch pageshift11/keepers, issue 2439)
 
 - **Goal:** keep what the block of a reply step's kernels (PR 3172, not landed) found: the kernel its lists missed, the figures, and the tests that do not need the block.

@@ -2348,20 +2348,38 @@ void staged_rows_bits(Backend& g) {
     }
     std::cout << "backend-rocm: staged rows, " << cases << " cases, " << launches << " staged launches" << (built ? "" : " (no staged build)") << "\n";
 }
+// The integer types whose gfx12 matrix tiles share Q4_K's body.
+const std::pair<uint32_t, std::string> kMatTypes[] = {{quant::GGML_TYPE_Q5_K, "q5_k"}, {quant::GGML_TYPE_Q6_K, "q6_k"}, {quant::GGML_TYPE_Q4_0, "q4_0"}, {quant::GGML_TYPE_Q4_1, "q4_1"}, {quant::GGML_TYPE_Q5_0, "q5_0"}, {quant::GGML_TYPE_Q5_1, "q5_1"}, {quant::GGML_TYPE_IQ4_NL, "iq4_nl"}, {quant::GGML_TYPE_Q3_K, "q3_k"}, {quant::GGML_TYPE_Q2_K, "q2_k"}, {quant::GGML_TYPE_IQ4_XS, "iq4_xs"}, {quant::GGML_TYPE_IQ2_XXS, "iq2_xxs"}, {quant::GGML_TYPE_IQ2_XS, "iq2_xs"}, {quant::GGML_TYPE_IQ3_S, "iq3_s"}, {quant::GGML_TYPE_IQ2_S, "iq2_s"}, {quant::GGML_TYPE_IQ3_XXS, "iq3_xxs"}, {quant::GGML_TYPE_IQ1_S, "iq1_s"}, {quant::GGML_TYPE_IQ1_M, "iq1_m"}, {quant::GGML_TYPE_Q1_0, "q1_0"}, {quant::GGML_TYPE_Q2_0, "q2_0"}, {quant::GGML_TYPE_NVFP4, "nvfp4"}, {quant::GGML_TYPE_MXFP4, "mxfp4"}};
+// The prompt tile row that `kernel` serves, by the list plan_edges holds to the plan's table, so a row that moves is still the one asked.
+std::string prompt_row(const std::string& kernel) {
+    for (const twin_checks::FastPath& f : twin_checks::fast_paths())
+        if (f.op == gpu_plan::Op::prompt_tile && kernel == f.kernels) return twin_checks::rule_id(f.op, f.rule);
+    require(false, kernel + ": a row of the prompt tile's plan names the kernel");
+    return {};
+}
+// The types whose 16-bit prompt calls take the matrix tile by default on this device, by the live rows of the plan; mat_tile holds its bits to the generic tile's.
+std::set<uint32_t> matrix_prompts(Backend& g) {
+    const std::vector<std::string> live = g.take_kernel_paths().live;
+    std::set<uint32_t> types;
+    const auto add = [&](uint32_t type, const std::string& name) {
+        if (std::find(live.begin(), live.end(), prompt_row("llmx_" + name + "_tile16_mat")) != live.end()) types.insert(type);
+    };
+    add(quant::GGML_TYPE_Q4_K, "q4_k");
+    for (const auto& [type, name] : kMatTypes) add(type, name);
+    return types;
+}
 // At prompt_rows_below 2, so a prompt of 2 rows takes the tile it takes on devices without the crossover; prompt_crossover holds the rows below it.
 void twin_types(Backend& g, Backend& c) {
     DeviceProfile& profile = gpu_profile(g);
     const size_t keep = profile.prompt_rows_below;
     profile.prompt_rows_below = 2;
-    // Where prompt_tile:6 is live the default runs Q4_K's 16-bit prompt tile on the matrix unit, whose bits mat_tile holds to the generic tile's.
-    const std::vector<std::string> live = g.take_kernel_paths().live;
-    const bool mat = std::find(live.begin(), live.end(), "prompt_tile:6") != live.end();
+    const std::set<uint32_t> mat = matrix_prompts(g);
     twin_checks::twin_types(g, c, {quant::GGML_TYPE_Q4_K, quant::GGML_TYPE_Q5_K, quant::GGML_TYPE_Q6_K, quant::GGML_TYPE_Q4_0, quant::GGML_TYPE_Q4_1, quant::GGML_TYPE_Q5_0, quant::GGML_TYPE_Q5_1, quant::GGML_TYPE_IQ4_NL,
                                    quant::GGML_TYPE_MXFP4, quant::GGML_TYPE_Q3_K, quant::GGML_TYPE_Q2_K, quant::GGML_TYPE_IQ4_XS, quant::GGML_TYPE_IQ2_XXS, quant::GGML_TYPE_IQ2_XS, quant::GGML_TYPE_IQ3_S,
                                    quant::GGML_TYPE_IQ2_S, quant::GGML_TYPE_IQ3_XXS, quant::GGML_TYPE_IQ1_S, quant::GGML_TYPE_IQ1_M,
                                    quant::GGML_TYPE_Q1_0, quant::GGML_TYPE_Q2_0},
                             {Dtype::f16, Dtype::int8}, rocm_device(used[0]).caps.subgroup_size, gpu_take_launches,
-                            [mat](uint32_t type, Dtype dt, size_t, size_t, size_t) { return std::string(mat && type == quant::GGML_TYPE_Q4_K && dt == Dtype::f16 ? "_mat" : ""); }, require);
+                            [&mat](uint32_t type, Dtype dt, size_t, size_t, size_t) { return std::string(dt == Dtype::f16 && mat.count(type) ? "_mat" : ""); }, require);
     profile.prompt_rows_below = keep;
 }
 
@@ -2370,7 +2388,7 @@ void nvfp4_scales(Backend& g, Backend& c) {
     DeviceProfile& profile = gpu_profile(g);
     const size_t keep = profile.prompt_rows_below;
     profile.prompt_rows_below = 2;
-    twin_checks::nvfp4_scales(g, c, gpu_take_launches, require);
+    twin_checks::nvfp4_scales(g, c, gpu_take_launches, matrix_prompts(g).count(quant::GGML_TYPE_NVFP4) ? "llmx_nvfp4_tile16_mat" : "llmx_nvfp4_tile16", require);
     profile.prompt_rows_below = keep;
 }
 
@@ -2723,15 +2741,6 @@ void mat_tile(Backend& g, const MatKind& kind) {
     }
     if (mat_live) require(took > 0 && split > 0, std::string("the matrix tile's row, ") + kind.row + ", took whole and split calls: " + std::to_string(took) + " calls, " + std::to_string(split) + " split");
     std::cout << "mat_tile " << kind.mat << ": " << took << " matrix-tile calls, " << split << " split\n";
-}
-// The integer types whose gfx12 matrix tiles share Q4_K's body.
-const std::pair<uint32_t, std::string> kMatTypes[] = {{quant::GGML_TYPE_Q5_K, "q5_k"}, {quant::GGML_TYPE_Q6_K, "q6_k"}, {quant::GGML_TYPE_Q4_0, "q4_0"}, {quant::GGML_TYPE_Q4_1, "q4_1"}, {quant::GGML_TYPE_Q5_0, "q5_0"}, {quant::GGML_TYPE_Q5_1, "q5_1"}, {quant::GGML_TYPE_IQ4_NL, "iq4_nl"}, {quant::GGML_TYPE_Q3_K, "q3_k"}, {quant::GGML_TYPE_Q2_K, "q2_k"}, {quant::GGML_TYPE_IQ4_XS, "iq4_xs"}, {quant::GGML_TYPE_IQ2_XXS, "iq2_xxs"}, {quant::GGML_TYPE_IQ2_XS, "iq2_xs"}, {quant::GGML_TYPE_IQ3_S, "iq3_s"}, {quant::GGML_TYPE_IQ2_S, "iq2_s"}, {quant::GGML_TYPE_IQ3_XXS, "iq3_xxs"}, {quant::GGML_TYPE_IQ1_S, "iq1_s"}, {quant::GGML_TYPE_IQ1_M, "iq1_m"}, {quant::GGML_TYPE_Q1_0, "q1_0"}, {quant::GGML_TYPE_Q2_0, "q2_0"}, {quant::GGML_TYPE_NVFP4, "nvfp4"}, {quant::GGML_TYPE_MXFP4, "mxfp4"}};
-// The prompt tile row that `kernel` serves, by the list plan_edges holds to the plan's table, so a row that moves is still the one asked.
-std::string prompt_row(const std::string& kernel) {
-    for (const twin_checks::FastPath& f : twin_checks::fast_paths())
-        if (f.op == gpu_plan::Op::prompt_tile && kernel == f.kernels) return twin_checks::rule_id(f.op, f.rule);
-    require(false, kernel + ": a row of the prompt tile's plan names the kernel");
-    return {};
 }
 void mat_tile(Backend& g) {
     g.generic_kernels(false);

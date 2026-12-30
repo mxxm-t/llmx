@@ -353,8 +353,8 @@ inline const std::vector<FastPath>& fast_paths() {
          "llmx_mxfp4p_routed_tile8 llmx_mxfp4p_routed_stream32_8 llmx_mxfp4p_routed_stream16_8 llmx_mxfp4p_routed_stream8", "no-vector-spill"},
         {Op::routed_tile, 6, {c((int)quant::GGML_TYPE_Q5_K, A, A, 4096, 2048, 512, 2), c((int)quant::GGML_TYPE_Q5_K, A, A, 256, 256, 64)}, {c((int)quant::GGML_TYPE_Q5_K, A, A, 4096, 2048, 512, 2, I8)}, "llmx_q5_k_routed_tile16_mat", ""},
         {Op::routed_tile, 7, {c((int)quant::GGML_TYPE_Q6_K, A, A, 4096, 2048, 512, 2), c((int)quant::GGML_TYPE_Q6_K, A, A, 256, 256, 64)}, {c((int)quant::GGML_TYPE_Q6_K, A, A, 4096, 2048, 512, 2, I8)}, "llmx_q6_k_routed_tile16_mat", ""},
-        {Op::routed_tile, 8, {c((int)quant::GGML_TYPE_Q4_0, A, A, 4096, 2048, 512, 2), c((int)quant::GGML_TYPE_Q4_0, A, A, 256, 256, 64)}, {c((int)quant::GGML_TYPE_Q4_0, A, A, 4096, 2048, 512, 2, I8)}, "llmx_q4_0_routed_tile16_mat", ""},
-        {Op::routed_tile, 9, {c((int)quant::GGML_TYPE_Q4_1, A, A, 4096, 2048, 512, 2), c((int)quant::GGML_TYPE_Q4_1, A, A, 256, 256, 64)}, {c((int)quant::GGML_TYPE_Q4_1, A, A, 4096, 2048, 512, 2, I8)}, "llmx_q4_1_routed_tile16_mat", ""},
+        {Op::routed_tile, 8, {c((int)quant::GGML_TYPE_Q4_0, A, A, 4096, 2048, 512, 2), c((int)quant::GGML_TYPE_Q4_0, A, A, 1024, 256, 64)}, {c((int)quant::GGML_TYPE_Q4_0, A, A, 4096, 2048, 512, 2, I8)}, "llmx_q4_0_routed_tile16_mat", ""},
+        {Op::routed_tile, 9, {c((int)quant::GGML_TYPE_Q4_1, A, A, 4096, 2048, 512, 2), c((int)quant::GGML_TYPE_Q4_1, A, A, 1024, 256, 64)}, {c((int)quant::GGML_TYPE_Q4_1, A, A, 4096, 2048, 512, 2, I8)}, "llmx_q4_1_routed_tile16_mat", ""},
         {Op::routed_tile, 10, {c((int)quant::GGML_TYPE_Q5_0, A, A, 4096, 2048, 512, 2), c((int)quant::GGML_TYPE_Q5_0, A, A, 256, 256, 64)}, {c((int)quant::GGML_TYPE_Q5_0, A, A, 4096, 2048, 512, 2, I8)}, "llmx_q5_0_routed_tile16_mat", ""},
         {Op::routed_tile, 11, {c((int)quant::GGML_TYPE_Q5_1, A, A, 4096, 2048, 512, 2), c((int)quant::GGML_TYPE_Q5_1, A, A, 256, 256, 64)}, {c((int)quant::GGML_TYPE_Q5_1, A, A, 4096, 2048, 512, 2, I8)}, "llmx_q5_1_routed_tile16_mat", ""},
         {Op::routed_tile, 12, {c((int)quant::GGML_TYPE_IQ4_NL, A, A, 4096, 2048, 512, 2), c((int)quant::GGML_TYPE_IQ4_NL, A, A, 256, 256, 64)}, {c((int)quant::GGML_TYPE_IQ4_NL, A, A, 4096, 2048, 512, 2, I8)}, "llmx_iq4_nl_routed_tile16_mat", ""},
@@ -2497,7 +2497,7 @@ inline void gated_drop(Backend& timed, Backend& other, const std::function<void(
 
 // NVFP4 under its tensor's F32 scales at MiniMax-M3.1-Flash's expert width: the F32 class on the exact family (kernels/f32_fp8_rows.h, ExactNVFP4), the f16 and int8 classes on the twins, one factor a projection.
 // Embeddings are the CPU's rows bit for bit, F32 products the F32 product of those rows bit for bit, twin products within twin_close's bound, and a routed entry its expert's one-row product in its class.
-inline void nvfp4_scales(Backend& g, Backend& c, const Launches& launches, const Require& require) {
+inline void nvfp4_scales(Backend& g, Backend& c, const Launches& launches, const char* prompt_tile16, const Require& require) {
     const uint32_t T = quant::GGML_TYPE_NVFP4;
     const size_t nin = 3072, nout = 96, ne = 4, K = 2, cols = 5;
     // Every scale byte occurs, 0, 127 and those with the top bit among them, since the seeded bytes fill each block's four scales.
@@ -2604,7 +2604,7 @@ inline void nvfp4_scales(Backend& g, Backend& c, const Launches& launches, const
         refused = true;
     }
     require(refused, "weight scales on a Q8_0 matrix are refused, as the CPU refuses them");
-    for (const char* k : {"llmx_gather_nvfp4", "llmx_matmul_nvfp4", "llmx_matmul_rows_nvfp4", "llmx_routed_nvfp4", "llmx_nvfp4_rows16_1", "llmx_nvfp4_rows8_1", "llmx_nvfp4_tile16", "llmx_nvfp4_tile8"})
+    for (const char* k : {"llmx_gather_nvfp4", "llmx_matmul_nvfp4", "llmx_matmul_rows_nvfp4", "llmx_routed_nvfp4", "llmx_nvfp4_rows16_1", "llmx_nvfp4_rows8_1", prompt_tile16, "llmx_nvfp4_tile8"})
         require(ran.count(k) > 0, std::string("the NVFP4 checks ran ") + k);
     bool routed_twin = false;
     for (const auto& [name, n] : ran) routed_twin = routed_twin || (n && name.rfind("llmx_nvfp4_routed", 0) == 0);

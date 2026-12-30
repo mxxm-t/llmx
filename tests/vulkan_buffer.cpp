@@ -3444,8 +3444,7 @@ int float_control_checks(const char* output_dir = nullptr) {
                     ++failures;
                 }
             }
-            // Q2_K's term (k23_term) has the same shape and is still free (issue 2558).
-            if (kernel.find("_q2") == std::string::npos) {
+            {
                 size_t loose = 0;
                 terms += block_terms(info.pCode, info.codeSize / sizeof(uint32_t), loose);
                 if (loose) {

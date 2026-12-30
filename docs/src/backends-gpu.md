@@ -390,7 +390,9 @@ port.h's `behind_args<Lines>(v)` asks for all of them at once: it loads one word
 The words are inputs of an `asm` statement that holds `v`, so the compiler puts the loads before the first use of `v`, beside the kernel's own argument loads, and one wait covers them.
 The `asm` is not `volatile`: the compiler takes a volatile one for a write to any memory, and scalar loads behind it become vector loads.
 `Lines` names only lines inside the kernel's argument segment, since a load past it reads memory that is not the launch's; the step kernels of mixture-of-experts models take it from the size of their argument struct.
-The kernels that take it: the fused expert steps through `LLMX_STEP_CODE` (`int16_moe_step.h`), the K-quant routed rows of `int16_routed_kernels.h`, `llmx_delta_step_row` and `llmx_delta_step_row_occ2`, the 256 wide `llmx_attention_vec256`, `llmx_attention_gated256` and `llmx_attention_gated_merge256`, and `llmx_kv_write`.
+The kernels that take it: the fused expert steps through `LLMX_STEP_CODE` (`int16_moe_step.h`), the row builds of every routed type but Q8_0 (`int16_routed_kernels.h`), `llmx_delta_step_row` and `llmx_delta_step_row_occ2`, the 256 wide `llmx_attention_vec256`, `llmx_attention_gated256` and `llmx_attention_gated_merge256`, and `llmx_kv_write`.
+The fused steps are gfx906's; the row builds and the f32 kernels take it on every ROCm target.
+Its gain was timed on gfx906 ([DEVICE-TUNING](../DEVICE-TUNING.md), All argument lines at once); for the other targets the machine code is the evidence.
 CUDA gives `v` back and loads nothing.
 The CTest `rocm-isa` holds 14 of them on gfx906 (docs/TESTS.md).
 It also fails any kernel that loads past its argument segment, so a mask that names a line too many is found.

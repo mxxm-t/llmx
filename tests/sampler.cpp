@@ -2154,6 +2154,54 @@ void stage_cut_in() {
     require(chunk_ms >= 30.0 && chunk_ms < 60.0, "a chunk's stage with a reply retired inside it measured " + std::to_string(chunk_ms) + " ms, not its groups' 30");
 }
 
+// A device that keeps no time for the work up to its fourth ticket, as a ring of tickets does once later work took its slots.
+struct ForgetfulDevice : TimedDevice {
+    double busy_ms(backend::Ticket a, backend::Ticket b) override { return a < 4 ? -1.0 : TimedDevice::busy_ms(a, b); }
+};
+
+// A stage in groups with one group's time gone has no device time: it is reported to its end, from its recording's start where a pass was let into it, and that one is priced by nothing (ServiceRecord::measure).
+// The price of the others leaves out the waits inside their time, and none that ended while the pass before still ran.
+void stage_group_lost() {
+    using Clock = std::chrono::steady_clock;
+    enum class Case { Alone, Behind, LetIn };
+    std::string wrong;
+    for (const Case c : {Case::Alone, Case::Behind, Case::LetIn}) {
+        ForgetfulDevice d;
+        server::ServiceRecord record(1);
+        server::PassWork reply, chunk;
+        reply.decode(1, 0);
+        chunk.chunk(0, 64, 0);
+        const auto measured = [&](uint64_t n) {
+            for (int i = 0; i < 2000 && record.snapshot().stages[0].passes < n; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            return record.snapshot().stages[0].passes;
+        };
+        // The chunk's recording began 60 ms ago and took 40, of which 35 waited on lookup rows.
+        const Clock::time_point now = Clock::now(), begun = now - std::chrono::milliseconds(60), recorded = now - std::chrono::milliseconds(20);
+        if (c != Case::Alone) {
+            // The reply's 10 ms end as the chunk's recording does where it ran before the chunk, and now where it was let in.
+            const Clock::time_point end = c == Case::Behind ? recorded : now;
+            record.post({2, 0, reply, 0.0, end - std::chrono::milliseconds(10), end, 0.0, 0.0, &d, 4, 5});
+            require(measured(1) == 1, "the reply's stage was not measured");
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        // Groups of 10 ms, whose time is gone, and of 20 ms.
+        record.post({1, 0, chunk, 50.0, begun, recorded, 35.0, 0.0, &d, 3, 7, {{3, 4}, {5, 7}}, nullptr, 0, c != Case::LetIn});
+        const uint64_t passes = c == Case::Alone ? 1 : 2;
+        require(measured(passes) == passes, "the chunk's stage was not measured");
+        const auto stage = record.snapshot().stages[0];
+        const double ms = stage.recent.back().measured_ms, least = c == Case::Behind ? 25.0 : 65.0;
+        const bool unpriced = stage.prices.chunks.empty();
+        const double price = unpriced ? -1.0 : stage.prices.chunks.begin()->second.last_ms;
+        const double waited = c == Case::Alone ? 35.0 : 0.0;
+        const bool price_ok = c == Case::LetIn ? unpriced : !unpriced && std::abs(ms - waited - price) < 0.01;
+        const uint64_t predicted = c == Case::LetIn ? 0 : 1;
+        if (ms >= least && price_ok && stage.predicted == predicted) continue;
+        wrong += std::string(wrong.empty() ? "" : "; ") + "a chunk's stage with a group's time gone, " + (c == Case::Alone ? "alone" : c == Case::Behind ? "behind a reply" : "a reply let in") + ", was reported at " +
+                 std::to_string(ms) + " ms, not at " + std::to_string(least) + " and more, priced at " + std::to_string(price) + " and compared with " + std::to_string(stage.predicted) + " predictions";
+    }
+    require(wrong.empty(), wrong);
+}
+
 // A stage's recording that waited on lookup rows is priced without the wait, which a read from a file stretched, while the time reported keeps it (ServiceRecord::measure).
 void price_without_waits() {
     using Clock = std::chrono::steady_clock;
@@ -2240,6 +2288,7 @@ int main() {
         device_stage_end();
         stage_to_end();
         stage_cut_in();
+        stage_group_lost();
         std::cout << "sampler: " << checks << " checks pass\n";
         return 0;
     } catch (const std::exception& error) {

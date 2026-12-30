@@ -21,6 +21,9 @@ using backend::CpuBackend;
 using backend::CSlice;
 using backend::Slice;
 
+// The tests keep CPU backends on the stack, several in one function, and a Windows main thread has 1 MiB.
+static_assert(sizeof(CpuBackend) <= 16384, "a CpuBackend keeps its large tables off the stack");
+
 int checks = 0;
 const int kThreads[] = {1, 2, 3, 5, 8, 16};
 

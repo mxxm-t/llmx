@@ -7,6 +7,14 @@ The records, each change's block as it landed or was measured and each landing s
 
 | Feature                                  | Status   |
 |------------------------------------------|----------|
+| IQ1_M's routed prompt streams stay inside their weight block (PR 4028, issue 4099) | Done ([record](STATUS-2026-12.md)) |
+| A tagged sum and its close without host memory (PR 4058, issue 3283) | Done ([record](STATUS-2026-12.md)) |
+| A layout's score counts its chunk passes once (PR 3025, issue 2476) | Done ([record](STATUS-2026-12.md)) |
+| Three replies beside a prompt read whole mostly keep one way of going (PR 3998) | Done ([record](STATUS-2026-12.md)) |
+| A prompt's last rows go in the next chunk's turn (PR 2932, issue 2919) | Done ([record](STATUS-2026-12.md)) |
+| Prompts of every integer weight type on the gfx12 matrix unit (PR 2668, issue 2273) | Done ([record](STATUS-2026-12.md)) |
+| Q8_0's expert prompts on the gfx12 matrix unit (PR 4207, issue 2352) | Done ([record](STATUS-2026-12.md)) |
+| A KV budget that narrows the prompt passes is said (PR 4254, issue 3674) | Done ([record](STATUS-2026-12.md)) |
 | The split merge takes its last splits in one step (issue 3851) | Done on gfx906; the other targets are issue 3936 ([record](STATUS-2026-12.md)) |
 | A cancelled write to the disk cache flushes nothing (issue 3994) | Done ([record](STATUS-2026-12.md)) |
 | The cache types in the matrix-paths line (issue 3873) | Done ([record](STATUS-2026-12.md)) |
@@ -18,7 +26,7 @@ The records, each change's block as it landed or was measured and each landing s
 | The held rows' host memory in the commit a Windows load asks for (issue 4171) | Done; not run on Windows, where two cards on ROCm would show it ([record](STATUS-2026-12.md)) |
 | The module layout tool compares programs of different module counts (issue 4003) | Done, tools only ([record](STATUS-2026-12.md)) |
 | A pull's quant with a dash, and a model beside its vision encoder (issue 4054) | Done ([record](STATUS-2026-12.md)) |
-| A Mistral 5 image after its texts, in the publisher's order (issue 2528) | On its branch |
+| A Mistral 5 image after its texts, in the publisher's order (issue 2528) | Done ([record](STATUS-2026-12.md)) |
 | A route head's device buffers in the fit (issue 3858) | Done ([record](STATUS-2026-12.md)) |
 | Vulkan cuts a wide dispatch by push constant in one place (issue 3714) | Done ([record](STATUS-2026-12.md)) |
 | Launches no plan row decided are in the kernel record (issue 3820) | Done; the CUDA plan twin has not run on a card ([record](STATUS-2026-12.md)) |
@@ -89,7 +97,7 @@ The records, each change's block as it landed or was measured and each landing s
 | The expert tier's directed cases as three CTests (issue 3356) | Done, tests only: `expert-tier`, cut at its 60 s on a hosted Windows runner with a slow disk, runs as `expert-tier`, `expert-tier-waves` and `expert-tier-ring` side by side ([tests](TESTS.md)), each with 180 s, and names each case as it starts; every case and check is kept. `late_copies_back_hold_the_file`, the longest, made a reader with its threads and 1 MB of ring for every wave and now uses them again; the swing cases' 5.7 s are waits between the budget's readings. No case writes a file of more than 9 MB, so none got smaller. |
 | Random sequences against the expert tier's record (issue 2498) | Done: CTest `expert-tier-random` ([tests](TESTS.md)) runs 62 fixed seeds in about 5 s; 16 planted faults of the kinds the tier has had are each found, one of them by no directed check. It found one fault, now repaired: a pass's room that the device refused named an expert again in the slot a close had moved it out of, so a later pull there counted it off its card. 3000 more seeds of 400 steps ran clean on Windows. |
 | A row of logits with a NaN or nothing finite (issue 3332) | Done: the sampler refuses it by name, and `generate` and the request end with an error ([record](STATUS-2026-12.md)) |
-| A NaN in the integer index kernels (issue 3950) | In review: a query or key block that holds one counts its head as 0, as on the CPU (A NaN that the integer index kernels dropped, below) |
+| A NaN in the integer index kernels (issue 3950) | Done ([record](STATUS-2026-12.md)) |
 | A prompt's own state beside paused cache jobs (issue 3247) | Done: `Cache::state_room` has one job give its checkpoint slot back for each slot the pass that keeps the state does not find; `server-resume` holds it. Measured on 29 Dec with Qwen3.8-27B Q8_0 at int8 with MTP on one R9700 through ROCm on Windows, `serve` with 14336 KV tokens and 4 checkpoint slots, 4 requests at once, 9 of the 13 prompts sent before, medians of 3 rounds, main e3d9fb647e against the change on it: replies 29.0 to 40.6 tok/s, prompt tokens read 12309 to 4885 of 19029, the 8142-token prompt's first token 66.57 to 0.64 s, and no reply differs. Another program hung on that card in all six runs, so the ratio of 1.40 counts and the tok/s are not to be set beside other days'. The cost: the longest wait of a short prompt went from 10.2 to 13.2 s. On one MI50 through Vulkan (main e9bec27eb0) nothing was gained, since main kept the state there; nor is anything where every prompt is new. |
 | Inputs past binary16's range at int8 (issue 2768) | Done: the half tiles form such a row's sums again from its F32 inputs, behind a loop that is no longer than without it on any ROCm or CUDA target ([DEVICE-TUNING](DEVICE-TUNING.md)), and `half_range` passes on an MI50. Measured there on ordinary int8 prompts, F16 weights are level with main and F8_E4M3 weights 0.3 to 0.6% slower, at three places of the kernels; the one launch behind a repair is 8 to 10% slower, as any launch after a long wait of the host is on main. Left: `half_range` and a timing on an NVIDIA card, where neither has run. It is held by `half_range` in backend-rocm and backend-cuda, by hand on an MI50 and an NVIDIA card, since no hosted runner has either. Vulkan's F8_E4M3 tile at int8 still rounds its inputs to binary16. |
 | A prompt chunk that fails takes no other request with it (issue 2955) | Done: a pass that fails as it is formed has the round planned again (`form_round`), and `server-passes-cpu`'s `failed_chunk` holds it on one device and on a split, on hosted runners. |
@@ -314,77 +322,6 @@ passes at `b266650` and `9511a4a` cover those smaller releases.
 See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
-
-### A Mistral 5 image after its texts, in the publisher's order (2026-12-29, branch fix/mistral-image-order, issue 2528)
-
-**Goal**: a file our converter writes gives mistral_common's prompt where a user turn holds one image last, after texts.
-**Done**: `tools/nemochonk_chat_template.jinja` holds the rule and is the converter's default; the runtime is unchanged.
-  `tools/gen_baseline.py control-text-nemochonk` holds it to mistral_common 1.13.1 with Jinja on 740 orders of two texts, an empty text and an image, 0 differ ([ASSETS](ASSETS.md), The nemochonk control-text reference).
-  `chat-template` holds llmx to the text and ids of 15 conversations, ten of them orders of images and texts, and `nemochonk-convert` the file's template to the checked one.
-**Left**: the files already published keep the old template; changing them is the owner's decision.
-**Gotchas**: an empty text after the image does not count as a text, as in the library; the rule covers consecutive user messages as one turn and leaves tool results in their order, both as the library does.
-  A later mistral_common may drop it, so the fixture names its version.
-
-### IQ1_M's routed prompt streams stay inside their weight block (2026-12-29, branch fix/stream-block-overread on landing J's head 2a073e3f1, issues 4006 and 4099)
-
-- **Goal:** `llmx_iq1_m_routed_stream8` and `llmx_iq1_m_routed_stream16_8` read no byte past the weights. They loaded 16 bytes at offset 48 of a 56-byte block, and a weight's allocation is not padded, so the last block's load could leave it and end the run with hipErrorIllegalAddress (issue 4099).
-- **Cause (read in the compiler's IR):** `gpu_words` gave its 4-byte alignment behind the `=` of a `using`, where clang drops it without a warning. The loads then promised 8 and 16 bytes, and the compiler widened the block's last 8 bytes to 16.
-- **Done:** `GPU_PACKED(T)` in `kernels/port.h` holds the alignment on a struct, and vector words are read through it alone. Under CUDA it is `T`, so CUDA's kernels keep their source. `rocm-isa` holds both kernels' loads to the block's end, `GPU_PACKED` words to 4 bytes and the sources to no other pointer to words (docs/TESTS.md).
-- **Compiled code (measured):** in the whole int16, f32 and route modules of all 13 targets, gfx906's int16 module with and without dot products, only these two kernels change. Compiled alone on 13 targets, both end at byte 56 with the repair and read to byte 64 without it. The 8-row stream has 21 instructions fewer in the module with dot products that gfx906 cards take, 305 more in gfx906's module without them, 80 more on gfx1200 and gfx1201, 666 fewer on gfx1030, and between 111 fewer and 19 more elsewhere; the 16-row one changes by at most 18.
-- **On a card (measured, one MI50, untimed):** a program whose IQ1_M weight fills its allocation of 84 times 2 MiB died in 16 of 16 runs without the repair and ended 8 of 8 with it; in two more runs without it, every faulting page began right behind one of its two weights. Without the repair it also ends when each buffer has 4096 spare bytes behind it, so the read past the end is the cause.
-- **Left:** records of the two kernels' times on an MI50 and an R9700, which the landing does not wait for, and a card test that lets each weight type's products end at an allocation's end (issue 4099).
-- **Gotchas:** the 8 bytes were never used, so no wrong value follows. Whether the read faults hangs on what lies behind the allocation: it does where the weight ends at a page's end and nothing is mapped there.
-
-### A NaN that the integer index kernels dropped (issue 3950, branch fix/nan-index-query)
-
-- **Goal:** a query or key block holding a NaN gives the same index scores on `llmx_indexer_scores_int` and `llmx_indexer_scores_int_row` as on the CPU and the F32 index kernels.
-- **Cause (READ):** both took a query block's largest magnitude with a float maximum, which passes over a NaN, and read a key's scale byte 255 as 2^127, so the head's dot stayed finite and could count.
-  The model reaches it by an infinity: `model_format_qdq` and `model_format_pack` scale its block by an infinity, and every value of the block then reads as NaN.
-- **Done:** `index_query_unit` and `index_key_unit` of `f32_indexer.h` give such a block a NaN unit in both kernels; the head's dot is then NaN and counts as 0, as `fmax(dot, 0)` makes it on the CPU.
-  A unit is one `fma` of the power of two that the exponent spells, whose infinity less infinity is the NaN, so neither kernel tests a block for it, and the row build reads a query block's values once.
-  The row build takes a key block's place by arithmetic, where three small tables went to the stack or to memory in its loop over positions.
-  The query's largest magnitude is taken with one mask a block, and a tile row outside its view reads the view's first row, so neither the maximum nor the view's bounds cost a step a value.
-- **Tests:** `ds4::check_index_tile` in `backend-rocm` and `backend-cuda`, by hand on a card, since no hosted runner has one.
-- **MEASURED on one MI50 (29 Dec 2026, `backend-rocm` `deepseek4`, programs of this branch):** on the old source the check fails at the tile kernel's scores, with the tile kernel alone repaired it fails at the call of two rows a view, and with the change it passes.
-- **Time (MEASURED on one MI50, the old kernels against the change):** the row build takes 14.6 to 25.2% less time and the tile 3.1 to 32.5% less, in fourteen cells of 1 to 128 rows by 17325 positions ([DEVICE-TUNING](DEVICE-TUNING.md), The time of a NaN unit in the integer index kernels).
-- **Compiled code (MEASURED on every ROCm target, 524df7613 against 26a64f965):** the instructions of the two integer index kernels alone change, on gfx906, the only target that builds them: 1866 -> 1792 and 748 -> 700.
-  46 more kernels of that module read tables whose addresses moved with the shorter code, and nothing else in them differs.
-- **Left:** no NVIDIA card has run the check, which `backend-cuda` holds.
-- **Gotchas:** a NaN alone in a block does not reach the scores: `model_format_qdq` rounds it to code 0 on every backend, as FP4 has no NaN (docs/PRECISION.md).
-
-### A layout's score counts its chunk passes once (issue 2476, branch orphan2/3025, PR 3025)
-
-- **Goal:** `pipeline_layout` weighs what the prompts get against what a reply gets as docs/SERVER.md says, the score's lap already being over the chunk passes.
-- **Done:** the score is rows a lap a step; over 4320 price points it changes 5, all on four stages, each from one replies' pass and four chunks to two and three (calculated before H and I).
-- **Tests:** `server-passes` holds one of those points by hand.
-- **Left:** CTest and the suite; `serve` on four MI50s with 4 and 8 replies beside a 2048-token question; the hosted run.
-
-### Three replies beside a prompt read whole mostly keep one way of going (2026-12-29, branch rebase18/held-laps, issue 3997)
-- **Goal:** the replies' passes beside a prompt whose experts lie in host memory are the same from question to question, not chosen by a tenth of a millisecond.
-- **Done:** `held_passes` takes the fewest passes whose lap is within a tenth of the shortest (`kEqualLaps`).
-- **Cause:** on Qwen3.6-35B-A3B Q4_K_M with `--cpu-moe --expert-cache 8gb` on three MI50s, ROCm, one pass of three replies laps in 21.1 ms by the measured prices and three passes of one in 21.0 to 23.4, as one stage's price moves between 3.5 and 3.9 ms.
-  In 18 questions of 512 tokens at 7aa90dbbd and 1b851cc90, 12 were read beside one pass, with the first word after 1.35 to 1.55 s and each reply at 18.8 to 21.1 tok/s, and in the other 6 the replies went apart for all or part of it: 1.71 to 1.83 s and 22.4 to 23.7 tok/s in the four that kept to it.
-- **Both ways run** (MEASURED 2026-12-29, the same model, flags and cards, `serve` with three running replies and one question, medians of 6, 6 and 4 questions on two servers an arm; replies are the three together until the question's first word). The programs are those of the same change on 7aa90dbbd.
-
-  | question | main 7aa90dbbd | one pass of three, this change | three passes of one |
-  |---|---|---|---|
-  | 512 tokens | 1.44 s, 58.8 tok/s | 1.48 s, 60.4 tok/s | 1.78 s, 69.2 tok/s |
-  | 2048 tokens | 2.73 s, 51.5 tok/s | 2.75 s, 52.6 tok/s | 3.03 s, 52.7 tok/s |
-  | 16384 tokens | 14.91 s, 29.6 tok/s | 15.10 s, 29.8 tok/s | 14.92 s, 24.6 tok/s |
-
-  Three passes write 14.5% more at 512 tokens and 17.6% less at 16384, so by the rule frozen before the run the fewest passes stay.
-  Of this change's 16 judged questions 15 kept to one pass of three, at 2.95 to 3.04 tokens a pass: all of 512 and 2048 tokens and three of the four of 16384.
-  The fourth of 16384 tokens wrote 2.0045, just over the frozen line of 2.0, so about half of its passes went apart; at main two of those four wrote 1.22 and 1.72.
-- **Left:** the landing checks.
-  At 16384 tokens a question can still go both ways, which this change makes rarer and does not end; that, and a rule that takes the faster way for each case, is issue 4143.
-- **Gotchas:** the laps leave out what a replies' pass waits at each stage for the held pass's waves, so measured laps are about twice the priced ones.
-
-### A KV budget that narrows the prompt passes is said (2026-12-29, branch fix/say-narrow-pass, issue 3674)
-
-- **Goal:** a named `--kv-tokens`, or the whole context `chat` asks for, that leaves the devices' preferred prompt chunk no room tells the user the rows a pass takes and the budget that keeps the chunk.
-- **Cause (read):** `fitted_kv` narrows the chunk before it cuts the budget and said nothing of it.
-- **Done:** `narrow_pass_says`, one line a load, printed by `build_fitted`; no plan changes. Test `placement` (`preferred_chunk_fitted`, `cached_chunk_fitted`). `chat` without a flag on Qwen4-35B-A3B Q8_0 over two MI50s prints the line once, with `--kv-tokens 757888` as the way back to 2048 rows, and prints none with `--kv-tokens 61440`. The search for that figure adds 6 to 11 ms to a plan of 8 to 21 ms on DeepSeek-V4.1-Flash's shards' headers over four stand-in cards with its experts on the host, within the spread of the runs, so it stays in the fit.
-- **Left:** the build with CTest and the suite, and byte identity against main on the CPU and a device. PR 4078's line for a server's wide pass can take the same function.
 
 ### What a kernel's place costs, and the synthetic model's wide heads (2026-12-28, branch pageshift11/keepers, issue 2439)
 
@@ -1060,23 +997,6 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** the cost of the stamps in a tensor group or a layer split, and of the profile on ROCm, is not measured.
 - **Gotchas:** two profiled runs compare only where their `queue:` lines agree.
 
-### gfx12 routed Q8_0 matrix tile (2026-12-29, issue 2352, behind PR 2668)
-
-- **Goal:** Q8_0's experts, the one integer type left on the generic routed builds on gfx12, read prompts on the matrix unit with the generic builds' bits.
-- **Done:** `llmx_q8_0_routed_tile16_mat` (`routed_tile:27`), the dense Q8_0 matrix tile's body `q8_mat` over a group's entries, takes every routed Q8_0 group at 16-bit activations; the dense tile keeps its code words. `backend-rocm mat` holds its bits and that it ran, `rocm-isa` and `gpu-core` its code and its plan row.
-- **Speed:** the generic builds take 1.3 to 8.5 times as long a call in 16 cells on an R9700, and Inkling-small Q8_0 reads its prompts 2.1 to 3.7 times as fast on one card (docs/DEVICE-TUNING.md, gfx12 routed Q8_0 matrix tile). Replies of 128 tokens after 82 and 562 prompt tokens are 1.4% and 3.8% slower, which **fails** the frozen 1% rule; it lands beside that verdict because request to token 128 is 97 and 642 ms sooner and tokens 129 to 512 are level.
-- **Left:** Qwen3.6-35B-A3B Q8_0 on two R9700s, and the landing stack's gates.
-- **Gotchas:** no hosted runner has a gfx12 card, so `mat` is run by hand.
-
-### gfx12 matrix tiles for every integer weight type (2026-12-23, PR 2668)
-
-- **Goal:** an R9700 reads the prompts of every integer weight type on its matrix unit, dense and routed, with the bits of the generic tiles; Q8_0's routed products are issue 2352, above.
-- **Done:** `k_mat` in `kernels/int16_q4k_tiles.h`, one body over the types' readers, behind the plan rows `mat_tile` and `routed_mat_tile`; a plan table holds up to 64 rows (`kRuleRows`), as many as its live mask; `backend-rocm mat` compares every type with the generic tile, bit for bit, and `rocm-isa` and `gpu-core` hold the kernels and the rows.
-- **Checks** at 6788d8dd90 on 2a073e3f17: the ROCm build with `gpu-core` and `rocm-isa` passes on gfx906, gfx942 and gfx1201, and one exact count of 1336 differs from the record, `llmx_matmul_normed_f32`, a stale line of the base (PR 4264): 2a073e3f17 alone was not built, and the new line is the same in two builds on it that share no change; `backend-rocm mat` and `moe` pass on an R9700 (card 0300, Windows). On older bases: over 13 ROCm targets the code differed from main's on gfx1200 and gfx1201 alone, in 42 new kernels and the dense and routed Q4_K matrix tiles, with no spill or scratch, and the CUDA build passed with `gpu-core` and `cuda-sass`.
-- **Speed:** Q4_K_M prompts read 18 to 45% faster on one or two R9700s, Q6_K, Q5_K_M, Q4_0, Q3_K_M and IQ4_XS ones 1.9 to 7 times as fast; replies are level but for a slower start on card 0300. Measured over 20 rounds on Qwen3.6-35B-A3B Q4_K_M after 2005 tokens, with PR 2359 on top of this change: a 128-token reply takes 1.42% longer, a 512-token one 0.48%, its last 384 tokens are level, and the card's clock over the 128 tokens is 3029 MHz against 3206; the 8B is given below (docs/DEVICE-TUNING.md, gfx12 matrix tiles). On the landing base: prompts read 12 to 47% faster on Qwen3-8B and Qwen3.6-35B-A3B Q4_K_M; the reply is level in two of four cells, 1.8% slower on the 35B after 2005 tokens and 3.2% on the 8B after 506, over the frozen limit of 3.0%, where the request ends 7 ms later at the median of 3 runs; the other three end 75 to 381 ms sooner. Over 20 rounds of that 8B cell a 128-token reply takes 0.71% longer and a 512-token one 0.31%, the last 384 tokens are level, and the requests end 117 and 76 ms sooner; with the card's clock in the same state the 128-token reply is still 9 to 17 ms longer: the reply starts slower, and the card's clock is the likely reason, not shown.
-- **Left:** the landing stack's gates, which build all ROCm targets and CUDA.
-- **Gotchas:** no hosted runner has a gfx12 card, so `mat` is run by hand; in a table an earlier row that takes a later one's calls shadows it, so a type's gfx12 row stands before the byte-plane row of the same type.
-
 ### Kernel plan: follow-ups
 
 - **Goal:** every backend chooses each faster kernel by a row of the kernel plan, with the generic path as its twin (`docs/src/backends-kernel_plan.md`).
@@ -1084,29 +1004,6 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** nothing is being built. `llmx_attention_gated_shared256` keeps its own order of sums and its line in `tests/data/known_findings.txt`: the forms with the split's bits were slower than it on the MI50 (98 of 112 cells) and on the R9700 (13 of 16 lengths) (issue 3395). The relative prompt tiles no longer spill on gfx90a, gfx942 and gfx950 (issue 1329), read in the compiled code; their speed there is not timed, since the test pool has no such card.
   `llmx_hc_mix_q8c` runs 5 to 15 columns on two teams of blocks (issue 1250): Qwen4-35B-A3B Q8_0 at int8 serves 12 users 1.0 to 1.9% faster over four rounds on two MI50s, and 1, 4 and 8 users level ([device tuning](DEVICE-TUNING.md#two-teams-of-down-and-up-blocks-in-llmx_hc_mix_q8c-on-one-mi50-2026-12-25-issue-1250)).
 - **Gotchas:** a build of the generic body at another block count is the op's own blocking and no row; a row is chosen from what is constant for the loaded model on the device, never from what ran before.
-
-### A tagged sum and its close without host memory (2026-12-29, branch fix/vk-tagged-oom, issue 3283)
-
-- **Goal:** host memory running out while a Vulkan tensor group's tagged sum is recorded, or while its batch is closed, never loses a sum without telling.
-- **Cause (read):** `VulkanCollective::close_open` took the open batches out of the group's list and then allocated, so a refusal left recorded senders that no close gave receivers and no sum was told as given up; `tagged_sum` counted an epoch before it had room to list its batch.
-- **Done:** a close makes all it keeps before the batches leave the list, so a refusal there leaves them whole for the next close; a caller that cannot throw drops them and the sums read as given up (`close_or_drop`); a sum makes its room before its epoch counts.
-  `vulkan-sum` holds it on two devices.
-- **Measured:** on two MI50s (Linux, RADV) the check fails on the code before the change, where a close without host memory leaves sums that no close takes.
-  With the change 2 of 6 refusals in a sum and 18 of 22 in a close lose nothing, and the other 4 and 4 are told as given up.
-- **Left:** nothing.
-
-### A prompt's last rows go in the next chunk's turn (issue 2919, branch readrate38/tail, after issues 2255 and 2699)
-
-- **Goal:** a prompt whose rest one chunk's turn finishes is not held back from it while its rows in flight land.
-- **Done:** the hold is one rule in `src/server/policy.hpp` (`QuickPrice::lands`), which lets a prompt go where no more rows are left than the layout's slice.
-  Such a prompt also follows a replies' pass that carries its rows (`Scheduler::continues`, `Model::begin_pass`), where the turn went to the long prompt before; nothing waits for that pass to land.
-  A pass that fails behind such a replies' pass abandons it too, and its replies are formed again (`Scheduler::fail_pass`).
-- **Tests:** `server-passes` holds the rule; `server-passes-cpu` holds a 48-token newcomer beside a long prompt, the bits of a pass behind a ride and a failed one, 72 of 72 runs green on a CPU host and red without the change.
-  `placement` holds the model's side over two to four stages: what a slice behind a shared pass is refused, and what abandoning either takes along.
-- **Left:** CTest and the suite; ThreadSanitizer on `server-passes-cpu`; the suite on a device; the hosted run.
-  The random schedules of `server-passes` form no replies' pass that carries a prompt's rows (0 in 313652 rounds), so none follows or fails one; that and a replay of a newcomer whose row class is its own are issue 2920.
-  No test fails the middle one of two slices behind such a pass, where `Scheduler::fail_pass` takes both others along.
-- **Gotchas:** no speed was measured; the gain is at most the time a pass takes to land, on the first word of a short prompt beside another one and slow replies.
 
 ### Scoped correctness coverage and remaining HF work
 

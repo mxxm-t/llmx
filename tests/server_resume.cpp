@@ -1498,6 +1498,56 @@ void state_finds_its_slot(const Make& make, const bpe::Tokenizer& tok, uint32_t 
     }
 }
 
+// A job the stats count as started stands among the jobs now in the same reading, until they count it as done.
+// Three threads read them without a rest while one conversation after another is read again, so a reading falls between any two holds of the scheduler's lock.
+void started_jobs_stand(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab) {
+    constexpr size_t kTurns = 200;
+    const std::string what = "a job counted as started";
+    auto model = make(4096, 0);
+    server::Scheduler sched(*model, tok, 4, 64);
+    std::atomic<bool> over{false};
+    std::atomic<size_t> missed{0}, seen{0};
+    const auto count = [](const server::Scheduler::Stats& s, server::Move m) { return s.moves[(size_t)m]; };
+    std::vector<std::thread> threads;
+    threads.emplace_back([&] { sched.run(); });
+    for (size_t t = 0; t < 3; ++t)
+        threads.emplace_back([&] {
+            while (!over) {
+                const auto s = sched.stats();
+                if (count(s, server::Move::job_started) == count(s, server::Move::job_done)) continue;
+                ++seen;
+                if (!s.jobs) ++missed;
+            }
+        });
+    const auto end = [&] {
+        over = true;
+        sched.stop();
+        for (std::thread& t : threads) t.join();
+    };
+    const std::vector<uint32_t> tail = prompt_of(5, 200, vocab);
+    size_t turn = 0;
+    try {
+        while (turn < kTurns && !missed) {
+            // The first two ids tell the conversations apart, so each is read from its start.
+            std::vector<uint32_t> asked = prompt_of(uint32_t(turn % vocab), 140, vocab);
+            asked[1] = uint32_t(turn / vocab);
+            const auto h = sched.submit(asked, params_of(Req{asked, 2}), asked.size(), 0);
+            std::vector<uint32_t> next = asked;
+            for (uint32_t id : ids_of(drain(*h))) next.push_back(id);
+            next.insert(next.end(), tail.begin(), tail.end());
+            sched.follow(h, next, true);
+            ++turn;
+            within_a_minute([&] { return count(sched.stats(), server::Move::job_done) == turn; }, what + ": job " + std::to_string(turn) + " done");
+        }
+    } catch (...) {
+        end();
+        throw;
+    }
+    end();
+    require(!missed, what + ": a reading at job " + std::to_string(turn) + " had it started, not done and no job now");
+    require(seen > 0, what + ": no reading fell while a job ran, so the case was not exercised");
+}
+
 // Message boundaries whose copies fail: three turns on a hybrid model with three checkpoint slots and a host tier, each reply read again, an unrelated request, and an edit of turn 2 while the last job's donor is on the devices.
 // Copies to host memory failing keep no boundary and no host copy, copies from it failing keep the boundaries and the edit reads its prompt from the start, and either way every reply is its reply alone and the ledger adds up.
 void boundary_faults(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, uint32_t vocab, bool reads) {
@@ -7575,6 +7625,7 @@ int main(int argc, char** argv) {
             state_finds_its_slot(on(mixed, [] { return cpus(1); }, 4, 2), bpe::Tokenizer(mixed), (uint32_t)kHybrid.vocab, true, 0);
             state_finds_its_slot(on(mixed, [] { return cpus(1); }, 4, 1), bpe::Tokenizer(mixed), (uint32_t)kHybrid.vocab, false, 0);
             for (const size_t states : {size_t(1), size_t(2)}) state_finds_its_slot(on(mixed, [] { return cpus(1); }, 4, 2), bpe::Tokenizer(mixed), (uint32_t)kHybrid.vocab, true, states);
+            started_jobs_stand(on(weights, [] { return cpus(1); }), tok, vocab);
             for (size_t devices = 1; devices <= 2; ++devices) disk_demotion(on(weights, [devices] { return cpus(devices); }), tok, vocab, devices);
             disk_superseded(one, tok, vocab);
             for (const size_t copies : {size_t(4), size_t(1)}) disk_never_blocks(one, tok, vocab, copies);

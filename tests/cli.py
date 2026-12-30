@@ -826,6 +826,25 @@ if words[0] == "late":
     print("cli: a command that crashes the shared process hides none after it, and a crash as that process ends is seen  [ok]")
 
 
+def untimed(stderr):
+    """What two starts of one command say alike: the text with its digits blanked."""
+    return re.sub(r"[0-9.]+", "#", stderr)
+
+
+def check_untimed():
+    """`untimed` takes two starts' `queue:` lines as equal whatever each measured and chose, and still tells a missing line, another device and another text apart."""
+    cells = "family 1 full one 1.000 mixed 1.000; family 1 matched one 0.955 mixed 1.029; family 0 full one 1.213 mixed %s; family 0 matched one 0.891 mixed 0.827; "
+    line = "queue: vulkan:0 " + cells
+    first, rest = "backend: vulkan\n", "\npp: 2 tok, 4 ms, 512.10 tok/s\n"
+    full = first + line % "untimed" + "chose family 1 full, probe 46.4 ms" + rest
+    matched = first + line % "1.204" + "chose family 0 matched, probe 35.5 ms" + rest
+    assert untimed(full) == untimed(matched), "two starts that chose differently differ: %r, %r" % (untimed(full), untimed(matched))
+    failed = first + "queue: vulkan:0 probe failed (vkQueueSubmit), today's pair kept; chose family 1 full, probe 46.4 ms" + rest
+    for other in (first + rest[1:], full.replace("vulkan:0", "vulkan:1"), full.replace("backend: vulkan", "backend: cpu"), full.replace("chose family 1 full, ", ""), failed):
+        assert untimed(full) != untimed(other), "a different text passes as the same: %r" % other
+    print("cli: two starts' queue lines compare without what each measured  [ok]")
+
+
 def check_run_cases(model, require):
     """common.run_cases gives each command the status and output a process of its own gives it, after a refused command and after --verbose too."""
     if not common.cases_tool():
@@ -838,8 +857,7 @@ def check_run_cases(model, require):
     assert [p.returncode for p in alone] == [0, 0, 1, 2, 0, alone[5].returncode, 0], [p.returncode for p in alone]
     for args, a, b in zip(commands, alone, common.run_cases(commands)):
         assert (a.returncode, a.stdout) == (b.returncode, b.stdout), "%s in one process gave %s, alone %s" % (args, b, a)
-        # Lines with a time or a rate differ from run to run, so stderr is compared with its digits blanked.
-        assert re.sub(r"[0-9.]+", "#", a.stderr) == re.sub(r"[0-9.]+", "#", b.stderr), "%s in one process said %s, alone %s" % (args, b.stderr, a.stderr)
+        assert untimed(a.stderr) == untimed(b.stderr), "%s in one process said %s, alone %s" % (args, b.stderr, a.stderr)
     print("cli: %d commands in one process give the status and output each gives alone  [ok]" % len(commands))
 
 
@@ -870,6 +888,7 @@ def run(require=False):
     check_verbose_frame()
     with tempfile.TemporaryDirectory(prefix="llmx_cli_") as directory:
         model = f32.write_model(os.path.join(directory, "tiny-f32.gguf"), f32.tensors(False))
+        check_untimed()
         check_run_cases_crash()
         check_run_cases(model, require)
         check_device(model)

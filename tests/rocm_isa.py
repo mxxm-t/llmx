@@ -1,7 +1,10 @@
 """rocm-isa: the ROCm kernels as built, without a device.
 What it holds and why is in docs/TESTS.md.
 """
+import concurrent.futures
+import contextlib
 import functools
+import io
 import os
 import re
 import subprocess
@@ -19,6 +22,8 @@ TILE_KERNELS = ["llmx_q4_k_tile8", "llmx_q4_kt_tile8", "llmx_q4_k_routed_tile8"]
 TILE_BUNDLES = ["int16.hipfb", "int16dot.hipfb"]
 # Every compiled kernel starts on a page of its own (LLMX_HIP_FLAGS), so a kernel added or removed elsewhere does not move it within its page.
 KERNEL_ALIGN = 4096
+# The targets read at a time, each in a process of its own; CTest keeps as many processors for the test (cmake/tests.cmake).
+WORKERS = 4
 WAVE32 = ["gfx1030", "gfx1100", "gfx1151", "gfx1201"]
 # The lt8 tile reads the Q4_K repack, which only wave64 targets build.
 WAVE64_TILES = ["llmx_q4_kt_tile8"]
@@ -329,14 +334,93 @@ LIT = re.compile(r"s_mov_b32 s\d+, (-?0x[0-9a-fA-F]+|-?\d+)$")
 VMEM = re.compile(r"^(?:flat|global)_(load|store)_\w+\s+(.*)$")
 
 
+def bundled(bin_dir, bundle):
+    """The device targets a bundle holds, each with the triple the bundler names it by."""
+    out = subprocess.run([os.path.join(bin_dir, "clang-offload-bundler"), "--type=o", "--input=" + bundle, "--list"], capture_output=True, text=True, check=True).stdout
+    return {t.split("--")[-1]: t for t in out.split() if "amdgcn" in t}
+
+
 def unbundle(bin_dir, bundle, target, out):
     """Writes the bundle's code object for the target to out; False when it holds none."""
-    run = lambda *a: subprocess.run([os.path.join(bin_dir, "clang-offload-bundler"), "--type=o", "--input=" + bundle, *a], capture_output=True, text=True, check=True).stdout
-    triple = "hipv4-amdgcn-amd-amdhsa--" + target
-    if triple not in run("--list").split():
-        return False
-    run("--unbundle", "--targets=" + triple, "--output=" + out)
-    return True
+    triple = bundled(bin_dir, bundle).get(target)
+    if triple:
+        subprocess.run([os.path.join(bin_dir, "clang-offload-bundler"), "--type=o", "--input=" + bundle, "--unbundle", "--targets=" + triple, "--output=" + out], capture_output=True, check=True)
+    return triple is not None
+
+
+class CodeObject:
+    """A code object for a target. Each tool reads it once, at the first check that asks, and one disassembly of the whole object serves every kernel."""
+
+    def __init__(self, bin_dir, path, target):
+        self.bin_dir, self.path, self.target = bin_dir, path, target
+
+    def read(self, tool, *args):
+        return subprocess.run([os.path.join(self.bin_dir, tool), *args, self.path], capture_output=True, text=True, check=True).stdout
+
+    @functools.cached_property
+    def sym(self):
+        return self.read("llvm-readelf", "-s")
+
+    @functools.cached_property
+    def functions(self):
+        """Each function's address and size; .dynsym and .symtab both list a kernel."""
+        return {f[-1]: (int(f[1], 16), int(f[2], 0)) for f in (l.split() for l in self.sym.splitlines()) if len(f) >= 8 and f[3] == "FUNC"}
+
+    @functools.cached_property
+    def kernels(self):
+        """The names that have a descriptor."""
+        return {f[-1][:-3] for f in (l.split() for l in self.sym.splitlines()) if f and f[-1].endswith(".kd")}
+
+    @functools.cached_property
+    def texts(self):
+        return symbol_texts(self.read("llvm-objdump", "-d"))
+
+    def text(self, name):
+        """One symbol's disassembly, up to the next symbol; empty without it."""
+        return self.texts.get(name, "")
+
+    @functools.cached_property
+    def notes(self):
+        """The metadata, with the registers its kernels park in accumulators on a target that has them."""
+        notes = self.read("llvm-readelf", "--notes")
+        return with_parked(notes, self.target, {k: self.text(k) for k in accumulator_kernels(notes)}) if self.target in ACCUMULATORS else notes
+
+    @functools.cached_property
+    def descriptors(self):
+        """The 64 bytes of each kernel's descriptor."""
+        secs = {m.group(1): [int(x, 16) for x in m.groups()[1:]] for m in re.finditer(r"^ *\[ *(\d+)\] +\S+ +\S+ +([0-9a-f]+) ([0-9a-f]+) ([0-9a-f]+)", self.read("llvm-readelf", "-S", "-W"), flags=re.M)}
+        with open(self.path, "rb") as f:
+            data = f.read()
+        out = {}
+        # A descriptor is the 64 bytes at its symbol's value (AMDHSA ABI), read through its section, since objdump -s ignores address bounds.
+        for l in (l.split() for l in self.sym.splitlines()):
+            if l and l[-1].endswith(".kd") and l[6] in secs:
+                base, off, size = secs[l[6]]
+                at = int(l[1], 16) - base
+                out[l[-1][:-3]] = data[off + at:off + min(at + 64, size)]
+        return out
+
+    def descriptor(self, name):
+        """The 64 bytes of a kernel's descriptor, or what is missing."""
+        return self.descriptors.get(name, "no kernel descriptor")
+
+
+class TargetBuild:
+    """One target's code objects in a build, each unbundled at its first use. `listed` gives the targets each bundle holds (bundled)."""
+
+    def __init__(self, gen, bin_dir, tmp, listed, target):
+        self.gen, self.bin_dir, self.tmp, self.listed, self.target, self.held = gen, bin_dir, tmp, listed, target, {}
+
+    def get(self, file, feature=""):
+        """The bundle's code object for the target, or None."""
+        name = self.target + feature
+        if (file, name) not in self.held:
+            out = os.path.join(self.tmp, "%s.%s.co" % (file, name.replace(":", "")))
+            triple = self.listed.get(file, {}).get(name)
+            if triple:
+                subprocess.run([os.path.join(self.bin_dir, "clang-offload-bundler"), "--type=o", "--input=" + os.path.join(self.gen, file), "--unbundle", "--targets=" + triple, "--output=" + out], capture_output=True, check=True)
+            self.held[(file, name)] = CodeObject(self.bin_dir, out, self.target) if triple else None
+        return self.held[(file, name)]
 
 
 def entry_finding(sym):
@@ -386,15 +470,12 @@ def prefetch_finding(dis, start, size, slack=END_SLACK):
     return None
 
 
-@functools.lru_cache(maxsize=2)
 def symbol_texts(dis):
-    """Every symbol's lines of a whole object's disassembly, read once for all its kernels."""
-    out, at = {}, None
-    for l in dis.splitlines():
-        if l.endswith(">:"):
-            at = out.setdefault(l.split("<", 1)[-1][:-2], [])
-        if at is not None:
-            at.append(l)
+    """Every symbol's lines of a disassembly, from its label up to the next."""
+    at = [(dis.rfind("\n", 0, m.start()) + 1, m.start()) for m in re.finditer(">:$", dis, re.M)]
+    out = {}
+    for (start, end), (after, _) in zip(at, at[1:] + [(len(dis) + 1, 0)]):
+        out.setdefault(dis[start:end].split("<", 1)[-1], []).append(dis[start:after - 1])
     return {k: "\n".join(v) for k, v in out.items()}
 
 
@@ -555,14 +636,20 @@ def order_finding(notes, kernel, kd):
     return "no metadata"
 
 
-def metadata(notes, kernel):
-    """The kernel's own metadata keys, or None without the kernel."""
+@functools.lru_cache(maxsize=4)
+def kernel_keys(notes):
+    """The metadata keys of each kernel by its name, the first of a name twice there."""
+    out = {}
     for block in kernel_blocks(notes):
         # A kernel's own keys sit four columns in, its arguments' deeper; the split takes the first key's columns.
         keys = dict(re.findall(r"^(?: {4})?(\.\w+): +(\S+)$", block, flags=re.M))
-        if keys.get(".name") == kernel:
-            return keys
-    return None
+        out.setdefault(keys.get(".name"), keys)
+    return out
+
+
+def metadata(notes, kernel):
+    """The kernel's own metadata keys, or None without the kernel."""
+    return kernel_keys(notes).get(kernel)
 
 
 def accumulators(text):
@@ -596,17 +683,6 @@ def with_parked(notes, target, texts, listed=PARKED):
 def accumulator_kernels(notes):
     """The kernels whose metadata counts accumulator registers, or lacks the count."""
     return [k for k in re.findall(r"^(?: {4}|  - )\.name: +(\S+)$", notes, flags=re.M) if metadata(notes, k).get(".agpr_count") != "0"]
-
-
-def kernel_notes(tool, co, target):
-    """The code object's metadata, with the registers its kernels park in accumulators on a target that has them."""
-    notes = subprocess.run([tool("llvm-readelf"), "--notes", co], capture_output=True, text=True, check=True).stdout
-    if target not in ACCUMULATORS:
-        return notes
-    names = accumulator_kernels(notes)
-    if not names:
-        return with_parked(notes, target, {})
-    return with_parked(notes, target, symbol_texts(subprocess.run([tool("llvm-objdump"), "-d", "--disassemble-symbols=" + ",".join(names), co], capture_output=True, text=True, check=True).stdout))
 
 
 def spill_finding(notes, kernel, lanes=False):
@@ -1102,44 +1178,21 @@ def tile_finding(notes, dis, kd, name=TILE, held=TILE_META, counts=TILE_CODE):
     return ", ".join(wrong) or register_finding(dis, meta, kd) or wait_finding(dis) or spill_finding(notes, name)
 
 
-def tile_check(gen, tool, tmp, file="tile256.hipfb", name=TILE, held=TILE_META, counts=TILE_CODE):
+def tile_check(build, file="tile256.hipfb", name=TILE, held=TILE_META, counts=TILE_CODE):
     """An assembly kernel's bundle as built: None, or what is wrong."""
-    bundle, co = os.path.join(gen, file), os.path.join(tmp, name + ".co")
-    if not os.path.exists(bundle):
-        return "no " + bundle
-    listed = subprocess.run([tool("clang-offload-bundler"), "--list", "--type=o", "--input=" + bundle], capture_output=True, text=True, check=True).stdout.split()
-    if [t for t in listed if "amdgcn" in t] != [TILE_TARGET]:
+    if file not in build.listed:
+        return "no " + os.path.join(build.gen, file)
+    listed = list(build.listed[file].values())
+    if listed != [TILE_TARGET]:
         return "holds %s, want %s alone" % (listed, TILE_TARGET)
-    subprocess.run([tool("clang-offload-bundler"), "--unbundle", "--type=o", "--input=" + bundle, "--targets=" + TILE_TARGET, "--output=" + co], check=True)
-    run = lambda *a: subprocess.run(list(a), capture_output=True, text=True, check=True).stdout
-    flags = run(tool("llvm-readelf"), "-h", co)
+    obj = build.get(file, ":xnack-")
+    flags = obj.read("llvm-readelf", "-h")
     if "EF_AMDGPU_FEATURE_XNACK_OFF_V4" not in flags and "xnack-" not in flags:
         return "its ELF flags do not say xnack-"
-    kd = descriptor(tool, co, name)
+    kd = obj.descriptor(name)
     if isinstance(kd, str):
         return kd
-    return tile_finding(run(tool("llvm-readelf"), "--notes", co), run(tool("llvm-objdump"), "-d", "--disassemble-symbols=" + name, co), kd, name, held, counts)
-
-
-def descriptors(tool, co):
-    """The 64 bytes of each kernel's descriptor in a code object."""
-    run = lambda *a: subprocess.run(list(a), capture_output=True, text=True, check=True).stdout
-    secs = {m.group(1): [int(x, 16) for x in m.groups()[1:]] for m in re.finditer(r"^ *\[ *(\d+)\] +\S+ +\S+ +([0-9a-f]+) ([0-9a-f]+) ([0-9a-f]+)", run(tool("llvm-readelf"), "-S", "-W", co), flags=re.M)}
-    with open(co, "rb") as f:
-        data = f.read()
-    out = {}
-    # A descriptor is the 64 bytes at its symbol's value (AMDHSA ABI), read through its section, since objdump -s ignores address bounds.
-    for l in (l.split() for l in run(tool("llvm-readelf"), "-s", co).splitlines()):
-        if l and l[-1].endswith(".kd") and l[6] in secs:
-            base, off, size = secs[l[6]]
-            at = int(l[1], 16) - base
-            out[l[-1][:-3]] = data[off + at:off + min(at + 64, size)]
-    return out
-
-
-def descriptor(tool, co, name):
-    """The 64 bytes of a kernel's descriptor, or what is missing."""
-    return descriptors(tool, co).get(name, "no kernel descriptor")
+    return tile_finding(obj.notes, obj.text(name), kd, name, held, counts)
 
 
 def planted():
@@ -1725,35 +1778,28 @@ def split_finding(body, kernel):
     return "%d 24-bit multiplies of the emulated 16-bit dot left" % left if left else None
 
 
-def mat_check(gen, tool, tmp):
-    """The matrix tiles and the split decode rows in each code object of the plain int16 bundle; the number of faults."""
-    mb = os.path.join(gen, "int16.hipfb")
-    if not os.path.exists(mb):
-        print("SKIP int16.hipfb: not built")
+def mat_check(build):
+    """The matrix tiles and the split decode rows in the target's code object of the plain int16 bundle; the number of faults."""
+    fails, t, obj = 0, build.target, build.get("int16.hipfb")
+    if obj is None:
         return 0
-    listed = subprocess.run([tool("clang-offload-bundler"), "--list", "--type=o", "--input=" + mb], capture_output=True, text=True, check=True).stdout
-    fails = 0
-    for t in [l.rsplit("--", 1)[-1] for l in listed.split() if l.startswith("hipv4-amdgcn-amd-amdhsa--")]:
-        co = os.path.join(tmp.name, "mat." + t + ".co")
-        subprocess.run([tool("clang-offload-bundler"), "--unbundle", "--type=o", "--input=" + mb, "--targets=hipv4-amdgcn-amd-amdhsa--" + t, "--output=" + co], check=True)
-        sym = subprocess.run([tool("llvm-readelf"), "-s", co], capture_output=True, text=True, check=True).stdout
-        for kernel, (products, _, lds) in MAT_TILES.items():
-            has = any(l.split()[-1:] == [kernel] for l in sym.splitlines())
-            body = subprocess.run([tool("llvm-objdump"), "-d", "--disassemble-symbols=" + kernel, co], capture_output=True, text=True, check=True).stdout if has else None
-            notes = kernel_notes(tool, co, t) if has else ""
-            why = mat_finding(body, notes, t, kernel)
-            if why or t in MAT_TARGETS:
-                print("%s int16.hipfb %s %s %s" % ("FAIL" if why else "PASS", t, kernel, why or "%d matrix products%s, no scratch or spill" % (products, ", at least %d bytes of shared memory" % lds if lds else "")))
-            fails += why is not None
-        if not t.startswith(SPLIT_FAMILIES):
-            continue
-        for kernel in SPLIT_ROWS:
-            has = any(l.split()[-1:] == [kernel] for l in sym.splitlines())
-            body = subprocess.run([tool("llvm-objdump"), "-d", "--disassemble-symbols=" + kernel, co], capture_output=True, text=True, check=True).stdout if has else None
-            notes = kernel_notes(tool, co, t) if has else ""
-            why = split_finding(body, kernel) or spill_finding(notes, kernel)
-            print("%s int16.hipfb %s %s %s" % ("FAIL" if why else "PASS", t, kernel, why or "16-bit twin as byte planes on the mixed-sign four-way dot, no scratch or spill"))
-            fails += why is not None
+    for kernel, (products, _, lds) in MAT_TILES.items():
+        has = any(l.split()[-1:] == [kernel] for l in obj.sym.splitlines())
+        body = obj.text(kernel) if has else None
+        notes = obj.notes if has else ""
+        why = mat_finding(body, notes, t, kernel)
+        if why or t in MAT_TARGETS:
+            print("%s int16.hipfb %s %s %s" % ("FAIL" if why else "PASS", t, kernel, why or "%d matrix products%s, no scratch or spill" % (products, ", at least %d bytes of shared memory" % lds if lds else "")))
+        fails += why is not None
+    if not t.startswith(SPLIT_FAMILIES):
+        return fails
+    for kernel in SPLIT_ROWS:
+        has = any(l.split()[-1:] == [kernel] for l in obj.sym.splitlines())
+        body = obj.text(kernel) if has else None
+        notes = obj.notes if has else ""
+        why = split_finding(body, kernel) or spill_finding(notes, kernel)
+        print("%s int16.hipfb %s %s %s" % ("FAIL" if why else "PASS", t, kernel, why or "16-bit twin as byte planes on the mixed-sign four-way dot, no scratch or spill"))
+        fails += why is not None
     return fails
 
 
@@ -2069,47 +2115,47 @@ def rows_planted():
     return [name for name, (got, want) in cases.items() if bool(got) != want]
 
 
-def code_object(bin_dir, gen, bundle, t, tmp):
-    """The bundle's code object for the target, the assembled ones' xnack- build included, or None."""
-    path = os.path.join(gen, bundle)
-    for triple in [t, t + ":xnack-"]:
-        out = os.path.join(tmp, "rows-%s-%s.co" % (bundle, triple.replace(":", "")))
-        if os.path.exists(path) and unbundle(bin_dir, path, triple, out):
-            return out
-    return None
+def rows_tables():
+    """The host's kernel tables and the rule its loader finds a kernel's module by, None for a home this test does not know."""
+    tables = kernel_tables.Tables({p: open(os.path.join(common.ROOT, p), encoding="utf-8").read() for p in (kernel_tables.CORE, kernel_tables.IDS, kernel_tables.PLAN)})
+    return tables, loader_rule(tables)
 
 
-def rows_check(gen, bin_dir, tmp, built, write):
-    """Holds the build to tests/data/rocm_rows.tsv, or writes it; the number of faults."""
-    tool = lambda n: os.path.join(bin_dir, n)
-    texts = {p: open(os.path.join(common.ROOT, p), encoding="utf-8").read() for p in (kernel_tables.CORE, kernel_tables.IDS, kernel_tables.PLAN)}
-    tables = kernel_tables.Tables(texts)
-    rule = loader_rule(tables)
-    if rule is None:
-        print("FAIL %s: a row of kKernelRows names a home this test does not know" % kernel_tables.IDS)
-        return 1
-    present = {b for b in MODULES if os.path.exists(os.path.join(gen, b))}
-    cos, funcs, ends = {}, {}, {}
-    for t in built:
-        for b in present:
-            co = code_object(bin_dir, gen, b, t, tmp)
-            if co:
-                cos[(b, t)] = co
-                sym = subprocess.run([tool("llvm-readelf"), "-s", co], capture_output=True, text=True, check=True).stdout
-                held = [f for f in (l.split() for l in sym.splitlines()) if len(f) >= 8 and f[3] == "FUNC"]
-                funcs[(b, t)] = {f[-1] for f in held}
-                ends[(b, t)] = {f[-1]: int(f[1], 16) + int(f[2], 0) for f in held}
+def rows_read(build):
+    """What rows_check holds of one target: its functions by module, its record and what its build leaves unseen, and its compiler."""
+    tables, rule = rows_tables()
+    t, present = build.target, {b for b in MODULES if b in build.listed}
+    objs = {b: build.get(b) or build.get(b, ":xnack-") for b in present}
+    funcs = {(b, t): set(o.functions) for b, o in objs.items() if o}
 
     # A symbol's disassembly runs to the next symbol, so the alignment padding after a kernel is left out by its symbol size.
     def count(b, t, names):
-        out = subprocess.run([tool("llvm-objdump"), "-d", "--disassemble-symbols=" + ",".join(names), cos[(b, t)]], capture_output=True, text=True, check=True).stdout
-        parts = re.split(r"^[0-9a-f]+ <(\S+)>:$", out, flags=re.M)
-        inside = lambda n, m: m and int(m.group(2), 16) < ends[(b, t)][n]
-        return {n: sum(1 for l in body.splitlines() if inside(n, INS.match(l))) for n, body in zip(parts[1::2], parts[2::2])}
-    got, unseen = rows_record(tables, rule, funcs, present, built, count)
-    comment = subprocess.run([tool("llvm-readelf"), "-p", ".comment", cos[("f32.hipfb", built[0])]], capture_output=True, text=True, check=True).stdout
-    compiler = re.search(r"clang version [^\n]*", comment)
-    compiler = compiler.group().strip() if compiler else "unknown"
+        end = {n: sum(objs[b].functions[n]) for n in names}
+        return {n: sum(1 for m in map(INS.match, objs[b].text(n).splitlines()) if m and int(m.group(2), 16) < end[n]) for n in names}
+    rec, unseen = rows_record(tables, rule, funcs, present, [t], count)
+    comment = re.search(r"clang version [^\n]*", build.get("f32.hipfb").read("llvm-readelf", "-p", ".comment"))
+    return funcs, rec, unseen, comment.group().strip() if comment else "unknown"
+
+
+def joined_records(records):
+    """One record of the targets' own."""
+    out = {"row": {}, "dot": {}, "plain": {}, "size": {}}
+    for rec in records:
+        for kind, names in rec.items():
+            for name, held in names.items():
+                out[kind].setdefault(name, type(held)()).update(held)
+    return out
+
+
+def rows_check(listed, built, read, write):
+    """Holds the build to tests/data/rocm_rows.tsv, or writes it, from what rows_read gives for each target; the number of faults."""
+    tables, _ = rows_tables()
+    present = {b for b in MODULES if b in listed}
+    funcs, unseen = {}, {}
+    for f, _, u, _ in read:
+        funcs.update(f)
+        unseen.update(u)
+    got, compiler = joined_records([r[1] for r in read]), read[0][3]
     if write:
         if built != TARGETS or present != set(MODULES):
             print("FAIL --write needs a build of every target and module: %s, %s" % (" ".join(built), " ".join(sorted(present))))
@@ -2164,45 +2210,35 @@ def args_past(bodies, notes, kds):
     return len(sizes), wrong
 
 
-def args_check(tool, co, where, bodies, notes):
+def args_check(obj, where):
     """1 when a kernel of the module loads past its arguments or the module's metadata has none, printing the result either way."""
-    count, wrong = args_past(bodies, notes, descriptors(tool, co))
+    count, wrong = args_past(obj.texts, obj.notes, obj.descriptors)
     print("%s %s %s" % ("FAIL" if wrong or not count else "PASS", where, "%d kernels past their arguments: %s" % (len(wrong), "; ".join(wrong[:8])) if wrong else "every argument load of %d kernels inside their arguments" % count))
     return int(bool(wrong) or not count)
 
 
-def empty_check(gen, tool, tmpdir):
-    """No code object of any target holds an empty kernel, and none of the modules main does not disassemble whole a kernel that loads past its arguments."""
-    fails = 0
-    for name in sorted(f for f in os.listdir(gen) if f.endswith(".hipfb")):
-        mb = os.path.join(gen, name)
-        listed = subprocess.run([tool("clang-offload-bundler"), "--list", "--type=o", "--input=" + mb], capture_output=True, text=True, check=True).stdout.split()
-        for t in [t for t in TARGETS if "hipv4-amdgcn-amd-amdhsa--" + t in listed]:
-            co = os.path.join(tmpdir, "empty." + name + "." + t + ".co")
-            subprocess.run([tool("clang-offload-bundler"), "--unbundle", "--type=o", "--input=" + mb, "--targets=hipv4-amdgcn-amd-amdhsa--" + t, "--output=" + co], check=True)
-            count, empty = empty_kernels(subprocess.run([tool("llvm-readelf"), "-s", co], capture_output=True, text=True, check=True).stdout)
-            print("%s %s %s %s" % ("FAIL" if empty else "PASS", name, t, "%d empty kernels: %s" % (len(empty), " ".join(empty)) if empty else "no empty kernel among %d" % count))
-            fails += len(empty) > 0
-            if name not in MIX_BUNDLES:
-                fails += args_check(tool, co, name + " " + t, symbol_texts(subprocess.run([tool("llvm-objdump"), "-d", co], capture_output=True, text=True, check=True).stdout), subprocess.run([tool("llvm-readelf"), "--notes", co], capture_output=True, text=True, check=True).stdout)
+def empty_check(build):
+    """No code object of the target holds an empty kernel, and none a kernel that loads past its arguments."""
+    fails, t = 0, build.target
+    for name in sorted(build.listed):
+        obj = build.get(name)
+        if obj is None:
+            continue
+        count, empty = empty_kernels(obj.sym)
+        print("%s %s %s %s" % ("FAIL" if empty else "PASS", name, t, "%d empty kernels: %s" % (len(empty), " ".join(empty)) if empty else "no empty kernel among %d" % count))
+        fails += (len(empty) > 0) + args_check(obj, name + " " + t)
     return fails
 
 
-def block_check(gen, tool, tmpdir):
-    """The faults of the routed streams that read a weight block whole, on every target an int16 module holds, those outside TARGETS too."""
-    fails, held = 0, [n for n in MIX_BUNDLES if os.path.exists(os.path.join(gen, n))]
-    if not held:
-        print("SKIP the routed streams' block reads: no int16 module in %s" % gen)
-    for name in held:
-        mb = os.path.join(gen, name)
-        listed = subprocess.run([tool("clang-offload-bundler"), "--list", "--type=o", "--input=" + mb], capture_output=True, text=True, check=True).stdout.split()
-        for target in [t for t in listed if t.startswith("hip") and "amdgcn" in t]:
-            co = os.path.join(tmpdir, "block.co")
-            subprocess.run([tool("clang-offload-bundler"), "--unbundle", "--type=o", "--input=" + mb, "--targets=" + target, "--output=" + co], check=True)
-            for kernel in BLOCK_STREAMS:
-                why = block_end_finding(subprocess.run([tool("llvm-objdump"), "-d", "--disassemble-symbols=" + kernel, co], capture_output=True, text=True, check=True).stdout, BLOCK_STREAM_BYTES)
-                print("%s %s %s %s %s" % ("FAIL" if why else "PASS", name, target.split("--")[-1], kernel, why or "its global loads end at the weight block's last byte"))
-                fails += why is not None
+def block_check(build):
+    """The faults of the routed streams that read a weight block whole, in the target's int16 modules."""
+    fails = 0
+    for name in MIX_BUNDLES:
+        obj = build.get(name)
+        for kernel in BLOCK_STREAMS if obj else []:
+            why = block_end_finding(obj.text(kernel), BLOCK_STREAM_BYTES)
+            print("%s %s %s %s %s" % ("FAIL" if why else "PASS", name, build.target, kernel, why or "its global loads end at the weight block's last byte"))
+            fails += why is not None
     return fails
 
 
@@ -2322,6 +2358,192 @@ def words_check(bin_dir, tmp):
     return (why is not None) + (tag is not None) + (read is not None)
 
 
+def f32_check(build, wave64):
+    """The faults of the target's f32 module and of the modules that keep kernels out of it, `wave64` the kernels built in 64-lane waves alone."""
+    fails, t, obj = 0, build.target, build.get("f32.hipfb")
+    sym, notes = obj.sym, obj.notes
+    fails += read_entries(sym, t + " f32.hipfb")
+    prefetching = [(k, (lambda d, s, n: prefetch_finding(d, s, n, 0)) if k in STOPPED else prefetch_finding, "code prefetch to the kernel's end" if k in STOPPED else "code prefetch inside the kernel") for k in KERNELS + [ROW, ROW_OCC2] * (t in ROW_TARGETS) if t.startswith("gfx9") or k not in wave64]
+    row = [(ROW, lambda d, s, n: row_finding(d, notes, t, ROW, ROW_META), "two barriers, the counter behind its fence, state loads and stores, and registers as written"),
+           (ROW_OCC2, lambda d, s, n: row_finding(d, notes, t, ROW_OCC2, ROW_OCC2_META), "two barriers, the counter behind its fence, state loads and stores, and 2-block/CU registers as written")] if t in ROW_TARGETS else []
+    # A target of 32-lane waves builds no one-row step.
+    for rk in (ROW, ROW_OCC2):
+        if t not in ROW_TARGETS and any(l.split()[-1:] == [rk] for l in sym.splitlines()):
+            print("FAIL %s: %s is built for a target it is not written for" % (t, rk))
+            fails += 1
+    # The whole order is read on the two targets whose cards take the kernel by default, the invalidate's wait on every target that builds it.
+    shared = [(SHARED, lambda d, s, n, new=t == "gfx1201": shared_finding(d, new), "waits about the q slots and the counter")] if t in ("gfx906", "gfx1201") else [(SHARED, lambda d, s, n: inv_finding(d), "the scalar cache invalidate waited for on every path")]
+    # The staged BF16 rows are built for gfx906 alone (kernels/f32_exact_rows.h, rows12).
+    blocks = [("llmx_matmul_rows_staged_bf16", lambda d, s, n: block_rows_finding(d), "a loop for each count of rows, its loads off scalar bases and in flight together")] if t == "gfx906" else []
+    early = [(EARLY, lambda d, s, n: early_finding(d), "code prefetch before the first vector load")]
+    at_once = [(k, lambda d, s, n: args_finding(d), "every argument line it reads before its first vector load touched before its first wait") for k in (ARGS_AT_ONCE["f32.hipfb"] if t == "gfx906" else [])]
+    merge = [(k, lambda d, s, n: ahead_finding(d), "%d split values read in flight" % MERGE_AHEAD) for k in (MERGES[:1] if t in WAVE32 else MERGES)]
+    merge += [(k, lambda d, s, n: exchange_finding(d), "no exchange between lanes before the first barrier") for k in MERGES[1:] if t in WAVE32]
+    merge += [(k, lambda d, s, n: group_finding(d), "one loop over groups of %d splits, no branch inside it and no second loop" % MERGE_AHEAD) for k in GROUPED if t == "gfx906"]
+    merge.append((SHARED, lambda d, s, n, keys=2 if t in WAVE32 else 1: whole_finding(d, keys), "the parts' heads and the gate in whole loads"))
+    merge += [(k, lambda d, s, n, k=k: order_finding(notes, k, obj.descriptor(k)), "the split in the launch's second dimension") for k in ACROSS if t == "gfx906"]
+    split_spill = [("llmx_delta_step_split", lambda d, s, n: spill_finding(notes, "llmx_delta_step_split"), "no scratch and no spill")]
+    # Every target builds the shared gated row, a 32-lane wave holding two keys a lane.
+    shared_spill = [(SHARED, lambda d, s, n: spill_finding(notes, SHARED), "no scratch and no spill")]
+    step_spill = [(HC_STEP, lambda d, s, n: spill_finding(notes, HC_STEP), "no scratch and no spill")] if t.startswith("gfx9") else []
+    # A target of 32-lane waves builds picks of up to 16 keys a lane, far past the lines its prefetch reads.
+    route_caps = [(k, ROUTE_SCORED_CAP if k == ROUTE_SCORED else ROUTE_CAP) for k in ROUTE_STEPS if t in HELD_TARGETS]
+    route_size = [(k, (lambda d, s, n, cap=cap: None if n <= cap else "%d bytes, past the prefetch's %d" % (n, cap)), "code inside the prefetch's cap") for k, cap in route_caps]
+    # The picks of more than 4 keys are calls on 32-lane waves (route_wave_far), and the row product is none in either build.
+    f32_step = []
+    route_calls = [("llmx_route_step_f32", lambda d, s, n: f32_step.append(d), "read as the measure of the BF16 build's calls"),
+                   ("llmx_route_step_bf16", lambda d, s, n: calls_finding(d, notes, "".join(f32_step), "llmx_route_step_bf16", "llmx_route_step_f32"), "the F32 build's calls and no more scratch")] if t in WAVE32 else []
+    for kernel, check, good in prefetching + route_size + route_calls + early + at_once + merge + split_spill + shared_spill + step_spill + row + [(SHARES, lambda d, s, n: flush_finding(d), "%d flushes read back" % FLUSHES)] + shared + blocks:
+        fails += read_kernel(obj, t, kernel, check, good)
+    # The int16 modules: the dot module is built for gfx906 alone, and a build that lists gfx906 must hold it.
+    for file in TILE_BUNDLES:
+        module = build.get(file)
+        if module is None:
+            if file == "int16.hipfb" or t == "gfx906":
+                print("FAIL %s: %s holds no code object for it" % (t, file))
+                fails += 1
+            continue
+        fails += read_entries(module.sym, t + " " + file)
+        for kernel in tile_kernels(t):
+            fails += read_kernel(module, t + " " + file, kernel, lambda d, s, n: prefetch_finding(d, s, n, 0), "code prefetch to the kernel's end")
+    for kernel, want in WIDTHS.items():
+        why = width_finding(notes, kernel, want)
+        print("%s %s %s %s" % ("FAIL" if why else "PASS", t, kernel, why or "built for %d threads a block" % want))
+        fails += why is not None
+    for kernel in PHASED:
+        why = spill_finding(notes, kernel)
+        print("%s %s %s %s" % ("FAIL" if why else "PASS", t, kernel, why or "no scratch and no spill"))
+        fails += why is not None
+    held_kernels = (HELD + REL_TILES + (["llmx_matmul_rows_staged_bf16"] if t == "gfx906" else [])) if t in HELD_TARGETS else ([k for k in WAVE32_HELD if not (wave64_target(t) and k in WAVE64_KERNELS)] if t in WAVE32 else [])
+    for kernel in held_kernels:
+        why = spill_finding(notes, kernel)
+        print("%s %s %s %s" % ("FAIL" if why else "PASS", t, kernel, why or "no scratch and no spill"))
+        fails += why is not None
+    fails += wave64_check(build)
+    fails += own_module_check(build, ROUTE_MODULE, ROUTE_KERNELS, "f32.hipfb")
+    if t == "gfx906":
+        fails += columns_check(build)
+    for kernel in HELD_LANES if t in HELD_TARGETS else []:
+        why = spill_finding(notes, kernel, True)
+        print("%s %s %s %s" % ("FAIL" if why else "PASS", t, kernel, why or "no scratch and no vector spill"))
+        fails += why is not None
+    for kernel in REL_QUADS:
+        if any(l.split()[-1:] == [kernel] for l in sym.splitlines()):
+            why = rel_quad_finding(obj.text(kernel))
+            print("%s %s %s %s" % ("FAIL" if why else "PASS", t, kernel, why or "its output read and written in 16-byte words"))
+            fails += why is not None
+    for kernel in VALUE_ROWS:
+        why = spill_finding(notes, kernel) or value_rows_finding(obj.text(kernel))
+        print("%s %s %s %s" % ("FAIL" if why else "PASS", t, kernel, why or "a loop for each count of live rows, every load off a scalar base, no flat access, scratch or spill"))
+        fails += why is not None
+    why = grid_rows_finding(obj.text(GRID_ROWS))
+    print("%s %s %s %s" % ("FAIL" if why else "PASS", t, GRID_ROWS, why or "a scale loaded for each weight row beside its codes"))
+    fails += why is not None
+    why = spill_finding(notes, PULL) or pull_finding(obj.text(PULL))
+    print("%s %s %s %s" % ("FAIL" if why else "PASS", t, PULL, why or "copies in 16-byte global words with no scratch or spill"))
+    fails += why is not None
+    for kernel in EXPERT_STEPS:
+        why = spill_finding(notes, kernel)
+        print("%s %s %s %s" % ("FAIL" if why else "PASS", t, kernel, why or "no scratch or spill"))
+        fails += why is not None
+    return fails
+
+
+def int16_check(build, in_f32):
+    """The faults of the target's int16 modules; `in_f32` says that the build holds the target's f32 module too, so that the kernels every target has are asked for."""
+    fails, t, quads, steps_held = 0, build.target, set(), set()
+    for name in MIX_BUNDLES:
+        obj = build.get(name)
+        if obj is None:
+            continue
+        sym, notes, funcs = obj.sym, obj.notes, obj.functions
+        routed = sorted(k for k in funcs if QUAD.match(k))
+        dense = [k for k in QUAD_DENSE if k in funcs] if t == QUAD_DENSE_TARGET else [k for k in QUAD_MAT if k in funcs]
+        bad = 0
+        for kernel in routed + dense:
+            quads.add(kernel)
+            why = quad_finding(obj.text(kernel), QUAD_ROWS[QUAD.match(kernel).group(1)] if QUAD.match(kernel) else QUAD_MAT.get(kernel, 4))
+            if why:
+                print("FAIL %s %s %s %s" % (name, t, kernel, why))
+            bad += why is not None
+        print("%s %s %s %d routed and %d dense tiles, %d without a 16-byte output store a row of the thread beside the scalar ones" % ("FAIL" if bad or not routed else "PASS", name, t, len(routed), len(dense), bad))
+        fails += bad + (not routed)
+        steps = sorted({(f[-1], f[1], f[2]) for f in (l.split() for l in sym.splitlines()) if len(f) >= 8 and f[3] == "FUNC" and (STEP.match(f[-1]) or f[-1] in STEP_GATE)})
+        if steps:
+            steps_held |= {k for k, _, _ in steps}
+            bad = [(k, why) for k, why in ((k, step_finding(obj.text(k), k, int(a, 16), int(n, 0))) for k, a, n in steps) if why]
+            why = "%d wrong, first %s: %s" % (len(bad), bad[0][0], bad[0][1]) if bad else "code prefetch to the kernel's end"
+            print("%s %s %s %d MoE step up and down builds: %s" % ("FAIL" if bad else "PASS", name, t, len(steps), why))
+            fails += len(bad) > 0
+        if t not in MIX_TARGETS:
+            continue
+        if t == "gfx906" and name == "int16dot.hipfb":
+            fails += own_module_check(build, STEP_PAIR_MODULE, STEP_PAIR_KERNELS, name)
+        for mix in MIXES:
+            found = sorted({(f[1], f[2]) for f in (l.split() for l in sym.splitlines()) if len(f) >= 8 and f[3] == "FUNC" and f[-1] == mix})
+            if len(found) != 1:
+                print("FAIL %s %s: %d %s symbols" % (name, t, len(found), mix))
+                fails += 1
+                continue
+            dis = obj.text(mix)
+            lanes = mix in LANE_SPILLS
+            why = prefetch_finding(dis, int(found[0][0], 16), int(found[0][1], 0), 0) or (early_finding(dis) if mix == EARLY_MIX else None) or spill_finding(notes, mix, lanes)
+            held = "no scratch and no vector spill" if lanes else "no scratch and no spill"
+            print("%s %s %s %s %s" % ("FAIL" if why else "PASS", name, t, mix, why or "code prefetch to the kernel's end, " + held))
+            fails += why is not None
+        for ek in HC_ENTRY_ROWS + PLANAR_LANES:
+            lanes = ek in HC_ENTRY_ROWS or "_stream" in ek
+            why = spill_finding(notes, ek, lanes)
+            print("%s %s %s %s %s" % ("FAIL" if why else "PASS", name, t, ek, why or ("no scratch and no vector spill" if lanes else "no scratch and no spill")))
+            fails += why is not None
+        dot = GFX906_DOT + BYTE_PLANES if t == "gfx906" and name == "int16dot.hipfb" else []
+        for wk in HC_WIDE + dot:
+            why = spill_finding(notes, wk)
+            print("%s %s %s %s %s" % ("FAIL" if why else "PASS", name, t, wk, why or "no scratch and no spill"))
+            fails += why is not None
+        for k in ARGS_AT_ONCE.get(name, []) if t == "gfx906" else []:
+            why = args_finding(obj.text(k))
+            print("%s %s %s %s %s" % ("FAIL" if why else "PASS", name, t, k, why or "every argument line it reads before its first vector load touched before its first wait"))
+            fails += why is not None
+        for k, want in ROW_TWINS.items() if t == "gfx906" and name == "int16dot.hipfb" else []:
+            why = twin_finding(obj.text(k), want)
+            print("%s %s %s %s %s" % ("FAIL" if why else "PASS", name, t, k, why or "every twin load from a scalar base and no lane read in the block loop"))
+            fails += why is not None
+        for k, most in ROW_WAVES.items() if t == "gfx906" and name == "int16dot.hipfb" else []:
+            why = registers_finding(notes, k, most)
+            print("%s %s %s %s %s" % ("FAIL" if why else "PASS", name, t, k, why or "at most %d vector registers" % most))
+            fails += why is not None
+    if not in_f32:
+        return fails
+    # Each held routed tile is built for every target the int16 modules hold, and each dense one for its target.
+    for kernel in QUAD_HELD + (QUAD_DENSE if t == QUAD_DENSE_TARGET else []):
+        if kernel not in quads and any(n in build.listed for n in MIX_BUNDLES):
+            print("FAIL %s %s: in no int16 module" % (t, kernel))
+            fails += 1
+    missing = [k for k in STEP_GATE if k not in steps_held] if t == STEP_TARGET else []
+    if missing:
+        print("FAIL %s: no step module holds %s" % (t, ", ".join(missing)))
+        fails += 1
+    return fails
+
+
+def target_check(gen, bin_dir, tmp, listed, wave64, write, t):
+    """One target's checks: their faults, what they print and what rows_check needs of the target, None where the f32 module lacks it. With `write` the last alone."""
+    build, fails, said, in_f32 = TargetBuild(gen, bin_dir, tmp, listed, t), 0, io.StringIO(), t in TARGETS and t in listed["f32.hipfb"]
+    with contextlib.redirect_stdout(said):
+        if not write:
+            fails += block_check(build) + mat_check(build)
+            if t in TARGETS:
+                fails += empty_check(build) + int16_check(build, in_f32)
+            for file, name, held, counts in ASSEMBLED if in_f32 and t == "gfx906" and os.name != "nt" else []:
+                why = tile_check(build, file, name, held, counts)
+                print("%s gfx906:xnack- %s %s" % ("FAIL" if why else "PASS", name, why or "registers, descriptor, LDS, waits and instruction counts as written"))
+                fails += why is not None
+            if in_f32:
+                fails += f32_check(build, wave64)
+        return fails, said.getvalue(), rows_read(build) if in_f32 else None
+
+
 def main():
     write = sys.argv[3:] == ["--write"]
     if len(sys.argv) != 3 + write:
@@ -2347,223 +2569,52 @@ def main():
         print("FAIL " + why)
     if wave:
         return 1
-    bundle = os.path.join(gen, "f32.hipfb")
-    tool = lambda n: os.path.join(bin_dir, n)
+    if rows_tables()[1] is None:
+        print("FAIL %s: a row of kKernelRows names a home this test does not know" % kernel_tables.IDS)
+        return 1
+    listed = {f: bundled(bin_dir, os.path.join(gen, f)) for f in sorted(os.listdir(gen)) if f.endswith(".hipfb")}
+    if "f32.hipfb" not in listed:
+        print("FAIL no f32.hipfb in %s" % gen)
+        return 1
     # A build for other targets is supported (docs/BUILD.md), so only the targets the bundle holds are read.
-    tmp = tempfile.TemporaryDirectory()
-    built = []
+    built = [t for t in TARGETS if t in listed["f32.hipfb"]]
     for t in TARGETS:
-        if unbundle(bin_dir, bundle, t, os.path.join(tmp.name, t + ".co")):
-            built.append(t)
-        else:
-            print("SKIP %s: not built in %s" % (t, bundle))
+        if t not in built:
+            print("SKIP %s: not built in %s" % (t, os.path.join(gen, "f32.hipfb")))
     if not built:
         return 77
-    if write:
-        return rows_check(gen, bin_dir, tmp.name, built, True)
-    fails = len(promised) + empty_check(gen, tool, tmp.name) + words_check(bin_dir, tmp.name) + block_check(gen, tool, tmp.name)
-    if "gfx906" in built and os.name != "nt":
-        for file, name, held, counts in ASSEMBLED:
-            why = tile_check(gen, tool, tmp.name, file, name, held, counts)
-            print("%s gfx906:xnack- %s %s" % ("FAIL" if why else "PASS", name, why or "registers, descriptor, LDS, waits and instruction counts as written"))
-            fails += why is not None
+    for name in MIX_BUNDLES:
+        if name not in listed:
+            print("SKIP %s: not built" % name)
+    # The int16 modules' block reads and matrix tiles are held on the targets outside TARGETS too.
+    targets = [t for t in TARGETS if any(t in held for held in listed.values())]
+    targets += sorted({t for n in MIX_BUNDLES for t in listed.get(n, {})} - set(TARGETS))
     # A wave32 target builds no kernel the source holds inside `#if GPU_WAVE == 64`.
     wave64 = wave64_alone(KERNELS, F32_SRC)
-    for t in built:
-        co = os.path.join(tmp.name, t + ".co")
-        sym = subprocess.run([tool("llvm-readelf"), "-s", co], capture_output=True, text=True, check=True).stdout
-        notes = kernel_notes(tool, co, t)
-        fails += read_entries(sym, t + " f32.hipfb")
-        prefetching = [(k, (lambda d, s, n: prefetch_finding(d, s, n, 0)) if k in STOPPED else prefetch_finding, "code prefetch to the kernel's end" if k in STOPPED else "code prefetch inside the kernel") for k in KERNELS + [ROW, ROW_OCC2] * (t in ROW_TARGETS) if t.startswith("gfx9") or k not in wave64]
-        row = [(ROW, lambda d, s, n: row_finding(d, notes, t, ROW, ROW_META), "two barriers, the counter behind its fence, state loads and stores, and registers as written"),
-               (ROW_OCC2, lambda d, s, n: row_finding(d, notes, t, ROW_OCC2, ROW_OCC2_META), "two barriers, the counter behind its fence, state loads and stores, and 2-block/CU registers as written")] if t in ROW_TARGETS else []
-        # A target of 32-lane waves builds no one-row step.
-        for rk in (ROW, ROW_OCC2):
-            if t not in ROW_TARGETS and any(l.split()[-1:] == [rk] for l in sym.splitlines()):
-                print("FAIL %s: %s is built for a target it is not written for" % (t, rk))
-                fails += 1
-        # The whole order is read on the two targets whose cards take the kernel by default, the invalidate's wait on every target that builds it.
-        shared = [(SHARED, lambda d, s, n, new=t == "gfx1201": shared_finding(d, new), "waits about the q slots and the counter")] if t in ("gfx906", "gfx1201") else [(SHARED, lambda d, s, n: inv_finding(d), "the scalar cache invalidate waited for on every path")]
-        # The staged BF16 rows are built for gfx906 alone (kernels/f32_exact_rows.h, rows12).
-        blocks = [("llmx_matmul_rows_staged_bf16", lambda d, s, n: block_rows_finding(d), "a loop for each count of rows, its loads off scalar bases and in flight together")] if t == "gfx906" else []
-        early = [(EARLY, lambda d, s, n: early_finding(d), "code prefetch before the first vector load")]
-        at_once = [(k, lambda d, s, n: args_finding(d), "every argument line it reads before its first vector load touched before its first wait") for k in (ARGS_AT_ONCE["f32.hipfb"] if t == "gfx906" else [])]
-        merge = [(k, lambda d, s, n: ahead_finding(d), "%d split values read in flight" % MERGE_AHEAD) for k in (MERGES[:1] if t in WAVE32 else MERGES)]
-        merge += [(k, lambda d, s, n: exchange_finding(d), "no exchange between lanes before the first barrier") for k in MERGES[1:] if t in WAVE32]
-        merge += [(k, lambda d, s, n: group_finding(d), "one loop over groups of %d splits, no branch inside it and no second loop" % MERGE_AHEAD) for k in GROUPED if t == "gfx906"]
-        merge.append((SHARED, lambda d, s, n, keys=2 if t in WAVE32 else 1: whole_finding(d, keys), "the parts' heads and the gate in whole loads"))
-        merge += [(k, lambda d, s, n, k=k: order_finding(notes, k, descriptor(tool, co, k)), "the split in the launch's second dimension") for k in ACROSS if t == "gfx906"]
-        split_spill = [("llmx_delta_step_split", lambda d, s, n: spill_finding(notes, "llmx_delta_step_split"), "no scratch and no spill")]
-        # Every target builds the shared gated row, a 32-lane wave holding two keys a lane.
-        shared_spill = [(SHARED, lambda d, s, n: spill_finding(notes, SHARED), "no scratch and no spill")]
-        step_spill = [(HC_STEP, lambda d, s, n: spill_finding(notes, HC_STEP), "no scratch and no spill")] if t.startswith("gfx9") else []
-        # A target of 32-lane waves builds picks of up to 16 keys a lane, far past the lines its prefetch reads.
-        route_caps = [(k, ROUTE_SCORED_CAP if k == ROUTE_SCORED else ROUTE_CAP) for k in ROUTE_STEPS if t in HELD_TARGETS]
-        route_size = [(k, (lambda d, s, n, cap=cap: None if n <= cap else "%d bytes, past the prefetch's %d" % (n, cap)), "code inside the prefetch's cap") for k, cap in route_caps]
-        # The picks of more than 4 keys are calls on 32-lane waves (route_wave_far), and the row product is none in either build.
-        f32_step = []
-        route_calls = [("llmx_route_step_f32", lambda d, s, n: f32_step.append(d), "read as the measure of the BF16 build's calls"),
-                       ("llmx_route_step_bf16", lambda d, s, n: calls_finding(d, notes, "".join(f32_step), "llmx_route_step_bf16", "llmx_route_step_f32"), "the F32 build's calls and no more scratch")] if t in WAVE32 else []
-        for kernel, check, good in prefetching + route_size + route_calls + early + at_once + merge + split_spill + shared_spill + step_spill + row + [(SHARES, lambda d, s, n: flush_finding(d), "%d flushes read back" % FLUSHES)] + shared + blocks:
-            fails += read_kernel(tool, co, sym, t, kernel, check, good)
-        # The int16 modules: the dot module is built for gfx906 alone, and a build that lists gfx906 must hold it.
-        for file in TILE_BUNDLES:
-            path = os.path.join(gen, file)
-            mco = os.path.join(tmp.name, t + "-" + file + ".co")
-            held = os.path.exists(path) and unbundle(bin_dir, path, t, mco)
-            if not held:
-                if file == "int16.hipfb" or t == "gfx906":
-                    print("FAIL %s: %s holds no code object for it" % (t, file))
-                    fails += 1
-                continue
-            msym = subprocess.run([tool("llvm-readelf"), "-s", mco], capture_output=True, text=True, check=True).stdout
-            fails += read_entries(msym, t + " " + file)
-            for kernel in tile_kernels(t):
-                fails += read_kernel(tool, mco, msym, t + " " + file, kernel, lambda d, s, n: prefetch_finding(d, s, n, 0), "code prefetch to the kernel's end")
-        for kernel, want in WIDTHS.items():
-            why = width_finding(notes, kernel, want)
-            print("%s %s %s %s" % ("FAIL" if why else "PASS", t, kernel, why or "built for %d threads a block" % want))
-            fails += why is not None
-        for kernel in PHASED:
-            why = spill_finding(notes, kernel)
-            print("%s %s %s %s" % ("FAIL" if why else "PASS", t, kernel, why or "no scratch and no spill"))
-            fails += why is not None
-        held_kernels = (HELD + REL_TILES + (["llmx_matmul_rows_staged_bf16"] if t == "gfx906" else [])) if t in HELD_TARGETS else ([k for k in WAVE32_HELD if not (wave64_target(t) and k in WAVE64_KERNELS)] if t in WAVE32 else [])
-        for kernel in held_kernels:
-            why = spill_finding(notes, kernel)
-            print("%s %s %s %s" % ("FAIL" if why else "PASS", t, kernel, why or "no scratch and no spill"))
-            fails += why is not None
-        fails += wave64_check(gen, bin_dir, tool, tmp.name, t, sym)
-        fails += own_module_check(gen, bin_dir, tool, tmp.name, t, ROUTE_MODULE, ROUTE_KERNELS, "f32.hipfb", sym)
-        if t == "gfx906":
-            fails += columns_check(gen, bin_dir, tool, tmp.name)
-        for kernel in HELD_LANES if t in HELD_TARGETS else []:
-            why = spill_finding(notes, kernel, True)
-            print("%s %s %s %s" % ("FAIL" if why else "PASS", t, kernel, why or "no scratch and no vector spill"))
-            fails += why is not None
-        for kernel in REL_QUADS:
-            if any(l.split()[-1:] == [kernel] for l in sym.splitlines()):
-                why = rel_quad_finding(subprocess.run([tool("llvm-objdump"), "-d", "--disassemble-symbols=" + kernel, co], capture_output=True, text=True, check=True).stdout)
-                print("%s %s %s %s" % ("FAIL" if why else "PASS", t, kernel, why or "its output read and written in 16-byte words"))
-                fails += why is not None
-        for kernel in VALUE_ROWS:
-            why = spill_finding(notes, kernel) or value_rows_finding(subprocess.run([tool("llvm-objdump"), "-d", "--disassemble-symbols=" + kernel, co], capture_output=True, text=True, check=True).stdout)
-            print("%s %s %s %s" % ("FAIL" if why else "PASS", t, kernel, why or "a loop for each count of live rows, every load off a scalar base, no flat access, scratch or spill"))
-            fails += why is not None
-        why = grid_rows_finding(subprocess.run([tool("llvm-objdump"), "-d", "--disassemble-symbols=" + GRID_ROWS, co], capture_output=True, text=True, check=True).stdout)
-        print("%s %s %s %s" % ("FAIL" if why else "PASS", t, GRID_ROWS, why or "a scale loaded for each weight row beside its codes"))
-        fails += why is not None
-        why = spill_finding(notes, PULL) or pull_finding(subprocess.run([tool("llvm-objdump"), "-d", "--disassemble-symbols=" + PULL, co], capture_output=True, text=True, check=True).stdout)
-        print("%s %s %s %s" % ("FAIL" if why else "PASS", t, PULL, why or "copies in 16-byte global words with no scratch or spill"))
-        fails += why is not None
-        for kernel in EXPERT_STEPS:
-            why = spill_finding(notes, kernel)
-            print("%s %s %s %s" % ("FAIL" if why else "PASS", t, kernel, why or "no scratch or spill"))
-            fails += why is not None
-    quads = {}
-    steps_held = {}
-    for name in MIX_BUNDLES:
-        mb = os.path.join(gen, name)
-        if not os.path.exists(mb):
-            print("SKIP %s: not built" % name)
-            continue
-        listed = subprocess.run([tool("clang-offload-bundler"), "--list", "--type=o", "--input=" + mb], capture_output=True, text=True, check=True).stdout
-        for t in [t for t in TARGETS if "hipv4-amdgcn-amd-amdhsa--" + t in listed.split()]:
-            co = os.path.join(tmp.name, name + "." + t + ".co")
-            subprocess.run([tool("clang-offload-bundler"), "--unbundle", "--type=o", "--input=" + mb, "--targets=hipv4-amdgcn-amd-amdhsa--" + t, "--output=" + co], check=True)
-            sym = subprocess.run([tool("llvm-readelf"), "-s", co], capture_output=True, text=True, check=True).stdout
-            notes = kernel_notes(tool, co, t)
-            funcs = {f[-1] for f in (l.split() for l in sym.splitlines()) if len(f) >= 8 and f[3] == "FUNC"}
-            routed = sorted(k for k in funcs if QUAD.match(k))
-            dense = [k for k in QUAD_DENSE if k in funcs] if t == QUAD_DENSE_TARGET else [k for k in QUAD_MAT if k in funcs]
-            # One disassembly of the module, split at each symbol's label.
-            parts = re.split(r"^[0-9a-f]+ <(\S+)>:$", subprocess.run([tool("llvm-objdump"), "-d", co], capture_output=True, text=True, check=True).stdout, flags=re.M)
-            bodies = dict(zip(parts[1::2], parts[2::2]))
-            fails += args_check(tool, co, name + " " + t, bodies, notes)
-            bad = 0
-            for kernel in routed + dense:
-                quads[(kernel, t)] = quads.get((kernel, t), 0) + 1
-                why = quad_finding(bodies.get(kernel, ""), QUAD_ROWS[QUAD.match(kernel).group(1)] if QUAD.match(kernel) else QUAD_MAT.get(kernel, 4))
-                if why:
-                    print("FAIL %s %s %s %s" % (name, t, kernel, why))
-                bad += why is not None
-            print("%s %s %s %d routed and %d dense tiles, %d without a 16-byte output store a row of the thread beside the scalar ones" % ("FAIL" if bad or not routed else "PASS", name, t, len(routed), len(dense), bad))
-            fails += bad + (not routed)
-            steps = sorted({(f[-1], f[1], f[2]) for f in (l.split() for l in sym.splitlines()) if len(f) >= 8 and f[3] == "FUNC" and (STEP.match(f[-1]) or f[-1] in STEP_GATE)})
-            if steps:
-                steps_held[t] = steps_held.get(t, set()) | {k for k, _, _ in steps}
-                dis = subprocess.run([tool("llvm-objdump"), "-d", co], capture_output=True, text=True, check=True).stdout
-                bad = [(k, why) for k, why in ((k, step_finding(dis, k, int(a, 16), int(n, 0))) for k, a, n in steps) if why]
-                why = "%d wrong, first %s: %s" % (len(bad), bad[0][0], bad[0][1]) if bad else "code prefetch to the kernel's end"
-                print("%s %s %s %d MoE step up and down builds: %s" % ("FAIL" if bad else "PASS", name, t, len(steps), why))
-                fails += len(bad) > 0
-            if t not in MIX_TARGETS:
-                continue
-            if t == "gfx906" and name == "int16dot.hipfb":
-                fails += own_module_check(gen, bin_dir, tool, tmp.name, t, STEP_PAIR_MODULE, STEP_PAIR_KERNELS, name, sym)
-            for mix in MIXES:
-                found = sorted({(f[1], f[2]) for f in (l.split() for l in sym.splitlines()) if len(f) >= 8 and f[3] == "FUNC" and f[-1] == mix})
-                if len(found) != 1:
-                    print("FAIL %s %s: %d %s symbols" % (name, t, len(found), mix))
-                    fails += 1
-                    continue
-                dis = subprocess.run([tool("llvm-objdump"), "-d", "--disassemble-symbols=" + mix, co], capture_output=True, text=True, check=True).stdout
-                lanes = mix in LANE_SPILLS
-                why = prefetch_finding(dis, int(found[0][0], 16), int(found[0][1], 0), 0) or (early_finding(dis) if mix == EARLY_MIX else None) or spill_finding(notes, mix, lanes)
-                held = "no scratch and no vector spill" if lanes else "no scratch and no spill"
-                print("%s %s %s %s %s" % ("FAIL" if why else "PASS", name, t, mix, why or "code prefetch to the kernel's end, " + held))
-                fails += why is not None
-            for ek in HC_ENTRY_ROWS + PLANAR_LANES:
-                lanes = ek in HC_ENTRY_ROWS or "_stream" in ek
-                why = spill_finding(notes, ek, lanes)
-                print("%s %s %s %s %s" % ("FAIL" if why else "PASS", name, t, ek, why or ("no scratch and no vector spill" if lanes else "no scratch and no spill")))
-                fails += why is not None
-            dot = GFX906_DOT + BYTE_PLANES if t == "gfx906" and name == "int16dot.hipfb" else []
-            for wk in HC_WIDE + dot:
-                why = spill_finding(notes, wk)
-                print("%s %s %s %s %s" % ("FAIL" if why else "PASS", name, t, wk, why or "no scratch and no spill"))
-                fails += why is not None
-            for k in ARGS_AT_ONCE.get(name, []) if t == "gfx906" else []:
-                why = args_finding(bodies.get(k, ""))
-                print("%s %s %s %s %s" % ("FAIL" if why else "PASS", name, t, k, why or "every argument line it reads before its first vector load touched before its first wait"))
-                fails += why is not None
-            for k, want in ROW_TWINS.items() if t == "gfx906" and name == "int16dot.hipfb" else []:
-                why = twin_finding(bodies.get(k, ""), want)
-                print("%s %s %s %s %s" % ("FAIL" if why else "PASS", name, t, k, why or "every twin load from a scalar base and no lane read in the block loop"))
-                fails += why is not None
-            for k, most in ROW_WAVES.items() if t == "gfx906" and name == "int16dot.hipfb" else []:
-                why = registers_finding(notes, k, most)
-                print("%s %s %s %s %s" % ("FAIL" if why else "PASS", name, t, k, why or "at most %d vector registers" % most))
-                fails += why is not None
-    # Each held routed tile is built for every target the int16 modules hold, and each dense one for its target.
-    for kernel in QUAD_HELD + QUAD_DENSE:
-        for t in [t for t in built if kernel in QUAD_HELD or t == QUAD_DENSE_TARGET]:
-            if not quads.get((kernel, t)) and any(os.path.exists(os.path.join(gen, n)) for n in MIX_BUNDLES):
-                print("FAIL %s %s: in no int16 module" % (t, kernel))
-                fails += 1
-    fails += mat_check(gen, tool, tmp)
-    missing = [k for k in STEP_GATE if k not in steps_held.get(STEP_TARGET, set())] if STEP_TARGET in built else []
-    if missing:
-        print("FAIL %s: no step module holds %s" % (STEP_TARGET, ", ".join(missing)))
-        fails += 1
-    fails += rows_check(gen, bin_dir, tmp.name, built, False)
+    fails, read = len(promised), []
+    with tempfile.TemporaryDirectory() as tmp, concurrent.futures.ProcessPoolExecutor(min(WORKERS, os.cpu_count() or 1)) as pool:
+        work = pool.map(functools.partial(target_check, gen, bin_dir, tmp, listed, wave64, write), built if write else targets)
+        if not write:
+            fails += words_check(bin_dir, tmp)
+        for faults, said, rows in work:
+            print(said, end="", flush=True)
+            fails += faults
+            read += [rows] if rows else []
+    fails += rows_check(listed, built, read, write)
     return 1 if fails else 0
 
 
-def wave64_check(gen, bin_dir, tool, tmp, t, f32_sym):
+def wave64_check(build):
     """The faults of target t's 64-lane module: on a gfx12 target its kernels in 64-lane waves with no scratch or spill and on pages of their own, and none in the f32 module; elsewhere no code object."""
-    path = os.path.join(gen, WAVE64_MODULE)
-    co = os.path.join(tmp, t + "-" + WAVE64_MODULE + ".co")
-    held = os.path.exists(path) and unbundle(bin_dir, path, t, co)
+    t, obj = build.target, build.get(WAVE64_MODULE)
+    held = obj is not None
     if held != wave64_target(t):
         print("FAIL %s %s: %s" % (t, WAVE64_MODULE, "holds a code object for a target of 32-lane builds" if held else "holds no code object for it"))
         return 1
     if not held:
         return 0
-    sym = subprocess.run([tool("llvm-readelf"), "-s", co], capture_output=True, text=True, check=True).stdout
-    notes = kernel_notes(tool, co, t)
-    fails = read_entries(sym, t + " " + WAVE64_MODULE)
-    f32_funcs = {f[-1] for f in (l.split() for l in f32_sym.splitlines()) if len(f) >= 8 and f[3] == "FUNC"}
+    notes = obj.notes
+    fails, f32_funcs = read_entries(obj.sym, t + " " + WAVE64_MODULE), build.get("f32.hipfb").functions
     for k, waves in WAVE64_KERNELS.items():
         keys = metadata(notes, k)
         lanes = "no metadata" if keys is None else None if keys.get(".wavefront_size") == "64" else "built for %s-lane waves" % keys.get(".wavefront_size", "absent")
@@ -2573,43 +2624,35 @@ def wave64_check(gen, bin_dir, tool, tmp, t, f32_sym):
     return fails
 
 
-def own_module_check(gen, bin_dir, tool, tmp, t, module, kernels, other, other_sym):
+def own_module_check(build, module, kernels, other):
     """The faults of a module that keeps kernels out of module `other`, on target t: its kernels alone, on pages of their own, each prefetching its code to its end with no scratch or spill and, in 64-lane waves, no longer than the prefetch reads, and none in the other."""
-    path = os.path.join(gen, module)
-    co = os.path.join(tmp, t + "-" + module + ".co")
-    if not os.path.exists(path) or not unbundle(bin_dir, path, t, co):
+    t, obj = build.target, build.get(module)
+    if obj is None:
         print("FAIL %s %s: holds no code object for it" % (t, module))
         return 1
-    sym = subprocess.run([tool("llvm-readelf"), "-s", co], capture_output=True, text=True, check=True).stdout
-    notes = kernel_notes(tool, co, t)
-    where = t + " " + module
-    fails = read_entries(sym, where)
-    held, others = ({f[-1][:-3] for f in (l.split() for l in s.splitlines()) if f and f[-1].endswith(".kd")} for s in (sym, other_sym))
+    notes, where = obj.notes, t + " " + module
+    fails = read_entries(obj.sym, where)
+    held, others = obj.kernels, build.get(other).kernels
     if held != set(kernels) or held & others:
         print("FAIL %s: holds %s, and %s %s of them" % (where, " ".join(sorted(held)), other, " ".join(sorted(held & others)) or "none"))
         fails += 1
     cap = OWN_CAP if t in HELD_TARGETS else None
     for k in kernels:
-        fails += read_kernel(tool, co, sym, where, k, lambda d, s, n: prefetch_finding(d, s, n, 0), "code prefetch to the kernel's end")
-        fails += read_kernel(tool, co, sym, where, k, lambda d, s, n: spill_finding(notes, k), "no scratch and no spill")
+        fails += read_kernel(obj, where, k, lambda d, s, n: prefetch_finding(d, s, n, 0), "code prefetch to the kernel's end")
+        fails += read_kernel(obj, where, k, lambda d, s, n: spill_finding(notes, k), "no scratch and no spill")
         if cap:
-            fails += read_kernel(tool, co, sym, where, k, lambda d, s, n: None if n <= cap else "%d bytes, past the prefetch's %d" % (n, cap), "code inside the prefetch's cap")
+            fails += read_kernel(obj, where, k, lambda d, s, n: None if n <= cap else "%d bytes, past the prefetch's %d" % (n, cap), "code inside the prefetch's cap")
     return fails
 
 
-def columns_check(gen, bin_dir, tool, tmp):
+def columns_check(build):
     """The faults of gfx906's module of row builds of a fixed cluster: its kernels alone, on pages of their own and in no other int16 module, with no scratch or spill."""
-    names, notes = {}, None
-    for name in [COLUMNS_MODULE] + TILE_BUNDLES:
-        path, co = os.path.join(gen, name), os.path.join(tmp, "columns-" + name + ".co")
-        if not os.path.exists(path) or not unbundle(bin_dir, path, "gfx906", co):
-            print("FAIL gfx906 %s: holds no code object for it" % name)
-            return 1
-        sym = subprocess.run([tool("llvm-readelf"), "-s", co], capture_output=True, text=True, check=True).stdout
-        names[name] = {f[-1][:-3] for f in (l.split() for l in sym.splitlines()) if f and f[-1].endswith(".kd")}
-        if name == COLUMNS_MODULE:
-            fails, notes = read_entries(sym, "gfx906 " + name), kernel_notes(tool, co, "gfx906")
-    held, others = names[COLUMNS_MODULE], set().union(*(names[n] for n in TILE_BUNDLES))
+    objs = {n: build.get(n) for n in [COLUMNS_MODULE] + TILE_BUNDLES}
+    for name in [n for n, o in objs.items() if o is None]:
+        print("FAIL gfx906 %s: holds no code object for it" % name)
+        return 1
+    fails, notes = read_entries(objs[COLUMNS_MODULE].sym, "gfx906 " + COLUMNS_MODULE), objs[COLUMNS_MODULE].notes
+    held, others = objs[COLUMNS_MODULE].kernels, set().union(*(objs[n].kernels for n in TILE_BUNDLES))
     if not COLUMNS_KERNELS or held != set(COLUMNS_KERNELS) or held & others:
         print("FAIL gfx906 %s: holds %s, and the int16 modules %s of them" % (COLUMNS_MODULE, " ".join(sorted(held)), " ".join(sorted(held & others)) or "none"))
         fails += 1
@@ -2620,17 +2663,16 @@ def columns_check(gen, bin_dir, tool, tmp):
     return fails
 
 
-def read_kernel(tool, co, sym, where, kernel, check, good):
+def read_kernel(obj, where, kernel, check, good):
     """1 when the code object lacks exactly one symbol of the kernel or check finds a fault in its disassembly, printing the result either way."""
-    found = [l.split() for l in sym.splitlines() if l.split()[-1:] == [kernel]]
+    found = [l.split() for l in obj.sym.splitlines() if l.split()[-1:] == [kernel]]
     # The symbol is listed in both .dynsym and .symtab.
     found = sorted({(f[1], f[2]) for f in found if len(f) >= 8 and f[3] == "FUNC"})
     if len(found) != 1:
         print("FAIL %s: %d %s symbols" % (where, len(found), kernel))
         return 1
     start, size = int(found[0][0], 16), int(found[0][1], 0)
-    dis = subprocess.run([tool("llvm-objdump"), "-d", "--disassemble-symbols=" + kernel, co], capture_output=True, text=True, check=True).stdout
-    why = check(dis, start, size)
+    why = check(obj.text(kernel), start, size)
     print("%s %s %s %s" % ("FAIL" if why else "PASS", where, kernel, why or good))
     return why is not None
 

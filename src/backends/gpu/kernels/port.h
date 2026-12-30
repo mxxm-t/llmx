@@ -348,6 +348,11 @@ template <typename T> struct __attribute__((packed, aligned(alignof(T) < 4 ? ali
     __device__ __forceinline__ operator T() const { return v; }
 };
 #define GPU_PACKED(T) gpu_packed<T>
+// A word in private memory that is read back at other types with no barrier between; a typedef, since clang drops the attribute in a using.
+typedef unsigned gpu_alias_word __attribute__((may_alias));
+#define GPU_ALIAS_WORD gpu_alias_word
+// A private word's declared type: T under HIP, unsigned under CUDA.
+#define GPU_PRIVATE_WORD(T) T
 // N 32-bit words aligned to their whole size.
 template <int N> using gpu_vector = unsigned __attribute__((ext_vector_type(N)));
 // The vector at p in one volatile load, so a spin on it sees each peer's store.
@@ -746,6 +751,9 @@ template <> struct gpu_words_of<4> {
 template <int N> using gpu_words = gpu_words_of<N>;
 // The words' own type has the alignment.
 #define GPU_PACKED(T) T
+// Under CUDA the words are read back as before, and no kernel is known to be wrong there (docs/src/backends-gpu.md).
+#define GPU_ALIAS_WORD unsigned
+#define GPU_PRIVATE_WORD(T) unsigned
 // Four words aligned to 16 bytes, the one width the kernels take whole, and its volatile load.
 struct alignas(16) gpu_vector4 {
     union { unsigned w_[4]; struct { unsigned x, y, z, w; }; };

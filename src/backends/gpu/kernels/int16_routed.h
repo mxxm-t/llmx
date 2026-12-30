@@ -9,6 +9,13 @@ constexpr int kStreamLanes = 64;   // a block's outputs
 constexpr unsigned kStreamBlocks = 16;   // the 32-value twin blocks a chunk stages
 constexpr int kLeanWords = 48;   // a lane load's words past which the entry loop takes its lean form (routed_stream)
 
+// The word a type's stream holds: unsigned where its decode reads the words as unsigned alone, else one that may alias every type (docs/src/backends-gpu.md).
+template <typename KT> struct StreamWord { typedef GPU_ALIAS_WORD type; };
+template <> struct StreamWord<rq::Q8_0> { typedef unsigned type; };
+template <> struct StreamWord<rq::Q4_0> { typedef unsigned type; };
+template <> struct StreamWord<rq::Q5_0> { typedef unsigned type; };
+template <> struct StreamWord<rq::MXFP4> { typedef unsigned type; };
+
 // NB whole blocks of a type as words from their first byte, read as 16-byte loads from the 4-byte word holding it and shifted into place where blocks are not 4-byte multiples.
 // Every word read holds a byte of the blocks, so no load leaves the weights.
 template <typename KT, int NB> struct StreamWords {
@@ -16,7 +23,7 @@ template <typename KT, int NB> struct StreamWords {
     static constexpr int blocks = NB;
     static constexpr bool aligned = KT::bytes % 4 == 0;
     static constexpr int n = (bytes + 3) / 4;
-    unsigned w[n];
+    GPU_PRIVATE_WORD(typename StreamWord<KT>::type) w[n];
     __device__ void load(const unsigned char* p) {
         const unsigned s = aligned ? 0u : (unsigned)(unsigned long long)p & 3u;
         const unsigned char* base = p - s;

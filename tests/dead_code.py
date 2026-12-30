@@ -190,7 +190,14 @@ class Declarations:
                 self.add(f, head[1], "type", owner)
             return
         if texts[0] == "typedef":
-            ids = [x for x in head if x[1].kind == "id"]
+            # An attribute's own words, before the name or behind it, are not the name.
+            ids, k = [], 0
+            while k < len(head):
+                if texts[k] == "__attribute__" and texts[k + 1:k + 2] == ["("]:
+                    k = match_forward(texts, k + 1, "(", ")")
+                elif head[k][1].kind == "id":
+                    ids.append(head[k])
+                k += 1
             if ids:
                 self.add(f, ids[-1], "type", owner)
             return
@@ -1806,7 +1813,7 @@ def self_test(texts, found, listed):
     names = plant(texts, "src/core/utf8.hpp", None, "\nnamespace utf8 {\ninline int planted_dead_function() { return 1; }\n"
                   "inline int planted_probe() { return 2; }\nstruct PlantedArgs { int n = 0; };\n"
                   "inline int planted_defaulted(PlantedArgs a = {}) { return a.n; }\ninline int planted_after_default() { return 4; }\n}\n"
-                  "#define PLANTED_MACRO 1\n")
+                  "#define PLANTED_MACRO 1\ntypedef unsigned planted_alias __attribute__((may_alias));\ntypedef unsigned __attribute__((may_alias)) planted_alias_after;\n")
     names = plant(plant(names, "tests/json.cpp", "int main(", "static int planted_use = utf8::planted_probe();\n"),
                   "src/core/json.hpp", "Null, Bool,", "PlantedKind, ")
     flags = plant(plant(texts, MAIN, flag_line, 'else if (a == "--planted-flag") exec.planted_knob = true;\n                '
@@ -1835,7 +1842,9 @@ def self_test(texts, found, listed):
             ("a dead function after one with a braced default argument", ("unused", "src/core/utf8.hpp", "planted_after_default")),
             ("a function only a test calls", ("test-only", "src/core/utf8.hpp", "planted_probe")),
             ("an unused value of an enum a template parameter shares a name with", ("unused", "src/core/json.hpp", "T::PlantedKind")),
-            ("a macro never used", ("macro", "src/core/utf8.hpp", "PLANTED_MACRO"))]),
+            ("a macro never used", ("macro", "src/core/utf8.hpp", "PLANTED_MACRO")),
+            ("a typedef before its attribute", ("unused", "src/core/utf8.hpp", "planted_alias")),
+            ("a typedef after its attribute", ("unused", "src/core/utf8.hpp", "planted_alias_after"))]),
         (override_findings, plant(texts, "src/core/utf8.hpp", None, "\nnamespace utf8 {\nstruct PlantedArg { int n = 0; };\n"
                                   "struct PlantedBase {\n    virtual int planted_virtual() = 0;\n    virtual int planted_lines(int a,\n                              int b) = 0;\n"
                                   "    virtual int planted_default(PlantedArg p = {}) = 0;\n};\n"

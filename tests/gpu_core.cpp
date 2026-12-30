@@ -102,7 +102,9 @@ struct FakeState {
     std::atomic<size_t> device_total{0}, device_bytes{0};   // a device's memory, 1 GiB free whatever is allocated while 0, and the bytes allocated on it
     std::atomic<int*> parked{nullptr};   // deferred mode: a stream whose operations stay in its queue
     std::atomic<int64_t> stopped{-1};     // the ms the driver says it kept the queues stopped, -1 where it does not say
-    std::atomic<bool> halted{false}, dead_engine{false};   // deferred mode: no queue runs, as while a driver stops them all, and a copy engine takes copies and ends none
+    std::atomic<bool> halted{false};              // deferred mode: no queue runs, as while a driver stops them all
+    std::atomic<uint32_t> dead_engines{0}, slow_engines{0};   // deferred mode, by engine id: a copy engine takes copies and ends none, or ends each kSlowCopy after the one before
+    static constexpr std::chrono::milliseconds kSlowCopy{3500};
     std::atomic<bool> stop_at_copy{false};   // the next copy an engine takes finds every queue stopped
     std::atomic<int*> stalled{nullptr};   // a stream whose events a query reads as not yet reached
     double now = 0;   // the time in milliseconds an event is recorded at, which a test moves
@@ -182,6 +184,7 @@ struct FakeState {
     std::atomic<bool> late_signals{false};   // while set, a deferred engine keeps back the last count of each signal, as a device's word may be seen before the count of the copy that brought it
     std::atomic<long> signal_reads{0};   // the looks at a signal's count
     std::atomic<long> frees_at{0};       // the look, by that count, that lets the parked stream go on
+    std::atomic<long> marked_reads{0};   // those of the threads that set marked_thread
     std::atomic<long> ended_reads{0};    // those at a signal already destroyed
     std::atomic<bool> slow_release{false};   // giving a copy engine back takes 20 ms, long enough for another thread to come to a lock held meanwhile
     std::atomic<bool> fail_copy{false};   // the next engine copy fails after it was taken, which leaves its signal below 0 for good, as HSA reports it
@@ -203,6 +206,7 @@ struct FakeState {
 FakeState fake;
 thread_local int current_device = 0;   // the calling thread's, as set_device left it
 thread_local long failing = 0;         // the thread's allocation this many from now fails, 0 for none
+thread_local bool marked_thread = false;   // the thread's looks at a signal's count are told apart (marked_reads)
 thread_local bool starved = false;     // no memory for this thread (operator new), which a starving fake sets from a copy's issue to its word's
 
 void add_range(const void* p, size_t bytes) {
@@ -637,7 +641,15 @@ struct FakeApi {
         if (fake.stop_at_copy.exchange(false)) fake.halted = true;
         starved = false;   // copy_async's own Fed starved this thread; the fake's queue still takes memory
         auto* const g = reinterpret_cast<std::atomic<int64_t>*>(signal);
-        if (fake.deferred) enqueue(q, [g] { return !fake.refuse_sync && !fake.dead_engine && !(fake.late_signals && g->load() == 1) && (g->fetch_sub(1), true); });
+        if (fake.deferred) enqueue(q, [g, id = e.id, at_front = std::chrono::steady_clock::time_point()]() mutable {
+            if (fake.refuse_sync || (fake.dead_engines & id) || (fake.late_signals && g->load() == 1)) return false;
+            if (fake.slow_engines & id) {
+                const auto now = std::chrono::steady_clock::now();
+                if (at_front == std::chrono::steady_clock::time_point()) at_front = now;
+                if (now - at_front < fake.kSlowCopy) return false;
+            }
+            return g->fetch_sub(1), true;
+        });
         else g->fetch_sub(1);
         return kSuccess;
     }
@@ -665,6 +677,7 @@ struct FakeApi {
         if (fake.refuse_sync) ++fake.refused_syncs;
         else if (fake.deferred) pump();
         if (++fake.signal_reads == fake.frees_at) fake.parked = nullptr;
+        if (marked_thread) ++fake.marked_reads;
         const int64_t v = reinterpret_cast<std::atomic<int64_t>*>(s)->load(std::memory_order_acquire);
         return v == kEnded ? ++fake.ended_reads, 0 : v;
     }
@@ -2067,6 +2080,8 @@ void land_checks(Require require) {
     {
         Rig r(frame, kBytes);
         require(r.land({r.piece(frame, 0, 16)}, 1) && r.word() == 1, "a piece lands");
+        // With no ring back to host memory nothing shows that the device runs, so the limit is the one by the wall clock, shortened here from 120 s.
+        const auto limit = std::exchange(backend::CopyRing<FakeApi>::silent_limit, std::chrono::seconds(10));
         // The first call's copies end after 3 s, all but the count of its last, which holds back the second's: the limit starts over where a copy ended, not only where a call did.
         const auto start = std::chrono::steady_clock::now();
         enqueue(fake.copy_stream, [start] { return std::chrono::steady_clock::now() - start > std::chrono::seconds(3); });
@@ -2077,6 +2092,7 @@ void land_checks(Require require) {
         require(r.word() == 2 && r.word(16) == (2 | kFailed) && r.throws(), "a copy that never ends did not fail the device");
         require(took > std::chrono::seconds(12), "copies that still ended were taken for ones that never end");
         fake.late_signals = false;
+        backend::CopyRing<FakeApi>::silent_limit = limit;
     }
     // Piece three or the word's first copy fails: the pieces before it end first, then the word says so, and the word can serve no other call by mistake.
     for (const bool by_word : {false, true}) {
@@ -2244,7 +2260,7 @@ void land_checks(Require require) {
         const long signals_before = fake.signals, streams_before = fake.streams, held = fake.engines_held;
         Noted noted;
         std::string why;
-        fake.dead_engine = true;
+        fake.dead_engines = ~0u;
         const auto start = std::chrono::steady_clock::now();
         try {
             Rig r(frame, kBytes);
@@ -2252,7 +2268,7 @@ void land_checks(Require require) {
             why = e.what();
         }
         const auto took = std::chrono::steady_clock::now() - start;
-        fake.dead_engine = false;
+        fake.dead_engines = 0;
         pump();
         require(why.find("did not end while the device ran other work for 10 s") != std::string::npos, "a dead copy engine is not told at the start: " + why);
         require(took > std::chrono::seconds(10) && took < std::chrono::seconds(60), "a dead copy engine is told too early or too late");
@@ -2495,6 +2511,249 @@ void closed_ring_checks(Require require) {
         require(word(8) == 2 && word(16) == 1, "a call made before the ring closed did not land");
         fake.held_up = false, fake.engines = true;
         core.reset();
+    }
+    fake.deferred = false;
+}
+
+// Copies of a running backend while the driver stops every queue of the process, or while a copy engine is dead: the first is waited out, the second told by the copies the other direction's engine still ends.
+template <typename Require>
+void quiet_copy_checks(Require require) {
+    using std::chrono::seconds;
+    using Clock = std::chrono::steady_clock;
+    constexpr size_t kPage = 4096, kStride = 256;
+    constexpr uint32_t kBack = 1, kThere = 2;   // the ids FakeApi::copy_engine gives
+    constexpr uint64_t kFailed = Backend::kLandFailed;
+    const std::string dead = "while the device ran other copies", silent = "within the longest wait for a stopped device", stop = "keeps the device's queues stopped";
+    std::vector<uint8_t> memory(4 * kPage);
+    for (size_t i = 0; i < memory.size(); ++i) memory[i] = uint8_t(i * 7 + i / 251);
+    // A backend with a ring a direction, one word of the landings, one of the copies back.
+    struct Both {
+        BackendPtr core = make_core();
+        format::ReadQueue reads;
+        ExpertTier tier{4096, 1, 0, [] { return std::optional<size_t>(size_t(1) << 30); }, reads};
+        std::vector<uint8_t> back = std::vector<uint8_t>(4 * kStride, 0xee);
+        std::shared_ptr<void> held;
+        BufferPtr frame, stage, slot, words;
+        ExpertSlots c;
+        Both(uint8_t* m, size_t n) {
+            FakeApi::check(FakeApi::host_register(back.data(), back.size()), "host_register");
+            held = std::shared_ptr<void>(back.data(), [](void* p) { (void)FakeApi::host_unregister(p); });
+            frame = core->wrap_host(m, n), stage = core->alloc(n, Memory::device), slot = core->alloc(kStride, Memory::device), words = core->alloc(64, Memory::host_coherent);
+            c.slots = 1, c.tier = &tier, c.stack[0].dst = slot.get(), c.stack[0].stride = kStride;
+            c.tier_layer = tier.add_layer(1, 1, c.shape(), {}, {});
+            core->ready_frames(c);
+            core->sync();
+        }
+        ~Both() { words.reset(), slot.reset(), stage.reset(), frame.reset(), core.reset(); }
+        bool land(const uint8_t* from, size_t pieces, uint64_t value) {
+            const std::vector<Backend::Piece> p(pieces, Backend::Piece{from, stage.get(), 0, 16, frame});
+            return core->land(p.data(), p.size(), 0, *words, 8, value);
+        }
+        bool copy_back(uint64_t value) {
+            const uint32_t at = 0;
+            uint8_t* const to = back.data();
+            const ExpertShape shape = c.shape();
+            const ExpertShape* const as = &shape;
+            return core->queue_expert_slots(c, &at, &to, &as, 1, core->last_ticket()) && core->ticket_expert_slots(*words, 16, value);
+        }
+        uint64_t word(size_t at) const { return reinterpret_cast<const std::atomic<uint64_t>*>((const uint8_t*)words->host_ptr() + at)->load(std::memory_order_acquire); }
+        // Why the device is taken for failed, or nothing.
+        std::string why() {
+            try {
+                core->raise(core->submit());
+            } catch (const std::runtime_error& e) {
+                return e.what();
+            }
+            return {};
+        }
+        void wait() {
+            core->wait_landings();
+            try {
+                core->wait_expert_slots();
+            } catch (const std::runtime_error&) {}
+        }
+        // Looks at the copies as the expert ring's reader does, for `how_long`.
+        void look(Clock::duration how_long) {
+            for (const auto end = Clock::now() + how_long; Clock::now() < end; std::this_thread::sleep_for(std::chrono::milliseconds(1))) core->copies_go_on();
+        }
+    };
+    const auto has = [](const std::string& s, const std::string& part) { return s.find(part) != std::string::npos; };
+    fake.deferred = true;
+    // Every queue stops for 13 s under a landing or a copy back: nothing fails, its word comes, and one line says what is waited for.
+    // Under the landing another thread asks for copies back all the while, as the expert ring's reader does: a call that is made shows no device that runs.
+    for (const uint32_t under : {kThere, kBack}) {
+        const std::string where = under == kThere ? "a stop of 13 s under a landing" : "a stop of 13 s under a copy back";
+        Both r(memory.data(), memory.size());
+        Noted noted;
+        fake.halted = true;
+        const bool taken = under == kThere ? r.land(memory.data(), 1, 1) : r.copy_back(1);
+        bool asked = true;
+        std::thread driver([&] {
+            const auto end = Clock::now() + seconds(13);
+            try {
+                // Two calls each, so all of them fit CopyRing::kCalls.
+                for (uint64_t v = 1; under == kThere && asked && Clock::now() < end; ++v) asked = r.copy_back(v), std::this_thread::sleep_for(std::chrono::milliseconds(80));
+            } catch (const std::exception&) {
+                asked = false;
+            }
+            std::this_thread::sleep_until(end), fake.halted = false;
+        });
+        r.wait();
+        const std::string why = r.why();
+        driver.join();
+        require(taken && why.empty(), where + " failed the device: " + why);
+        require(asked, where + " refused a copy back");
+        require(r.word(under == kThere ? 8 : 16) == 1, where + " kept its word");
+        require(std::count_if(noted.lines.begin(), noted.lines.end(), [&](const std::string& l) { return has(l, stop); }) == 1, where + " is not told once:" + noted.all());
+        require(r.land(memory.data(), 1, 1000) && r.copy_back(1000) && pump_until([&] { return r.word(8) == 1000 && r.word(16) == 1000; }) && r.why().empty(), where + " left a direction that copies no more");
+    }
+    // One engine ends nothing while the other still copies: told after 10 s of that, as a dead one and not as a stop.
+    for (const uint32_t id : {kThere, kBack}) {
+        const long signals = fake.signals, host = fake.host;
+        const std::string where = "a dead engine " + std::to_string(id);
+        {
+            Both r(memory.data(), memory.size());
+            Noted noted;
+            fake.dead_engines = id;
+            const auto start = Clock::now();
+            const bool taken = id == kThere ? r.land(memory.data(), 1, 1) : r.copy_back(1);
+            // The reader's looks alone find a dead engine under a landing, with no host in a wait that looks too.
+            if (id == kThere)
+                while (!(r.word(8) & kFailed) && Clock::now() - start < seconds(60)) r.look(std::chrono::milliseconds(20));
+            r.wait();
+            const auto took = Clock::now() - start;
+            const std::string why = r.why();
+            require(taken && has(why, dead), where + " is not told as one: " + why);
+            require(took > seconds(10) && took < seconds(60), where + " is told too early or too late");
+            require(!noted.has(stop), where + " is taken for a stop:" + noted.all());
+            // The engine lives again before the backend goes, so every copy ends and nothing has to stay.
+            fake.dead_engines = 0;
+            pump();
+        }
+        require(fake.signals == signals && fake.host == host, where + " that lived again kept a signal or a slot past its backend");
+    }
+    // Neither engine ends a copy, so nothing shows whether the device runs: told at the limit by the wall clock, shortened here from 120 s, with a text that claims neither.
+    {
+        const long signals = fake.signals, host = fake.host;
+        const auto limit = std::exchange(backend::CopyRing<FakeApi>::silent_limit, seconds(3));
+        {
+            Both r(memory.data(), memory.size());
+            fake.dead_engines = kThere | kBack;
+            const auto start = Clock::now();
+            const bool taken = r.land(memory.data(), 1, 1);
+            r.wait();
+            const auto took = Clock::now() - start;
+            const std::string why = r.why();
+            require(taken && has(why, silent) && !has(why, dead), "two dead engines are not told at the limit by the wall clock: " + why);
+            require(took > seconds(3) && took < seconds(9), "two dead engines are told too early or too late");
+            fake.dead_engines = 0;
+            pump();
+        }
+        backend::CopyRing<FakeApi>::silent_limit = limit;
+        require(fake.signals == signals && fake.host == host, "two dead engines that lived again kept a signal or a slot past their backend");
+    }
+    // A landing of five copies of 3.5 s each goes on for longer than the limit while the other engine runs: each copy that ends starts the limit over.
+    {
+        Both r(memory.data(), memory.size());
+        fake.slow_engines = kThere;
+        const auto start = Clock::now();
+        const bool taken = r.land(memory.data(), 4, 1);
+        r.wait();
+        const auto took = Clock::now() - start;
+        fake.slow_engines = 0;
+        const std::string why = r.why();
+        require(taken && why.empty() && r.word(8) == 1, "a long landing that moved was given up: " + why);
+        require(took > seconds(16), "the long landing was none");
+    }
+    // A copy that shows whether the device runs is under way as a landing puts its word's value beside it, which comes unchanged, and the results wait for none of it.
+    {
+        Both r(memory.data(), memory.size());
+        fake.dead_engines = kBack;
+        int* const there = [&] {
+            std::lock_guard<std::mutex> lock(fake.ranges_m);
+            return fake.engine_queues.at(4 + kThere).get();   // the first device's (FakeApi::engine_copy)
+        }();
+        fake.parked = there;
+        const bool taken = r.copy_back(1);
+        const long copies = fake.engine_copies;
+        const auto end = Clock::now() + seconds(8);
+        std::string early;
+        while (early.empty() && fake.engine_copies == copies && Clock::now() < end) early = r.why(), std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        early += r.why();
+        const bool shown = fake.engine_copies == copies + 1 && !queue_empty(there);
+        const bool landed = r.land(memory.data(), 1, 0x1234567);
+        fake.parked = nullptr;
+        const bool came = pump_until([&] { return r.word(8) != 0; });
+        require(taken && shown && early.empty(), "no copy went the other way to show whether the device runs: " + early);
+        require(landed && came && r.word(8) == 0x1234567, "a landing beside a copy that shows whether the device runs got another value");
+        fake.dead_engines = 0;
+        r.wait();
+        require(r.why().empty() && r.word(16) == 1, "a copy back that went on after 1 s failed the device");
+    }
+    // A backend that goes with such a copy under way ends it first and leaves no signal or slot.
+    {
+        const long signals = fake.signals, host = fake.host;
+        std::thread driver;
+        bool taken = false, shown = false;
+        {
+            Both r(memory.data(), memory.size());
+            fake.halted = true;
+            taken = r.land(memory.data(), 1, 1);
+            const long copies = fake.engine_copies;
+            for (const auto end = Clock::now() + seconds(8); fake.engine_copies == copies && Clock::now() < end;) r.look(std::chrono::milliseconds(1));
+            shown = fake.engine_copies == copies + 1;
+            driver = std::thread([] { std::this_thread::sleep_for(std::chrono::milliseconds(300)), fake.halted = false; });
+        }
+        driver.join();
+        require(taken && shown, "no copy went back to show whether the device runs");
+        require(fake.signals == signals && fake.host == host, "a copy that shows whether the device runs kept a signal or a slot past its backend");
+    }
+    // A ring that copies by the kernel moves to another stream while a stop of 13 s holds a call another thread made meanwhile: the move waits the stop out.
+    {
+        fake.engines = false;
+        BackendPtr core = make_core();
+        BufferPtr frame = core->wrap_host(memory.data(), memory.size()), stage = core->alloc(4096, Memory::device), words = core->alloc(64, Memory::host_coherent);
+        core->sync();
+        const Backend::Piece one{memory.data(), stage.get(), 0, 16, frame};
+        const auto word = [&](size_t i) { return reinterpret_cast<const std::atomic<uint64_t>*>((const uint8_t*)words->host_ptr() + i)->load(); };
+        format::ReadQueue reads_queue;
+        ExpertTier tier(4096, 1, 0, [] { return std::optional<size_t>(size_t(1) << 30); }, reads_queue);
+        ExpertSlots c;
+        c.tier = &tier, c.tier_layer = tier.add_layer(1, 1, c.shape(), {}, {});
+        bool taken = core->land(&one, 1, 0, *words, 8, 1) && pump_until([&] { return word(8) == 1; });
+        core->wait_landings();
+        int* const ring = fake.copy_stream;
+        std::atomic<bool> open{false};
+        fake.parked = ring;
+        taken = taken && core->land(&one, 1, 0, *words, 8, 2);
+        // The mover's own looks are counted, as the expert ring's reader looks at the copies before the move has begun.
+        const long reads = fake.marked_reads;
+        std::string why;
+        std::thread mover([&] {
+            marked_thread = true;
+            try {
+                core->ready_frames(c);
+            } catch (const std::exception& e) {
+                why = e.what();
+            }
+        });
+        taken = pump_until([&] { return fake.marked_reads > reads; }) && taken;
+        enqueue(ring, [&] { return open.load(); });
+        taken = core->land(&one, 1, 0, *words, 16, 1) && taken;
+        fake.parked = nullptr;
+        taken = pump_until([&] { return word(8) == 2; }) && taken;   // the calls the move knew of have ended, so it waits for the ring's last copy
+        fake.halted = true;
+        taken = !queue_empty(ring) && taken, open = true;   // the look takes the queues' lock, so no queue runs past it
+        std::this_thread::sleep_for(seconds(13)), fake.halted = false;
+        mover.join();
+        try {
+            core->raise(core->submit());
+        } catch (const std::exception& e) {
+            why += e.what();
+        }
+        require(taken && why.empty() && pump_until([&] { return word(8) == 2 && word(16) == 1; }), "a stop of 13 s ended the move of a ring to another stream: " + why);
+        core.reset();
+        fake.engines = true;
     }
     fake.deferred = false;
 }
@@ -2878,6 +3137,7 @@ int main(int argc, char** argv) {
         land_checks(require);
         behind_checks(require);
         copy_back_checks(require);
+        quiet_copy_checks(require);
         none_outside();
         ring_fence_checks(require);
         closed_ring_checks(require);

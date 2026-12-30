@@ -1,5 +1,6 @@
 // The server beside a held prompt (docs/SERVER.md, docs/SPECULATIVE.md): drafter chains between the held pass's layers, and which requests an idle server's first pass waits for, through the routes that send them.
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -17,6 +18,7 @@
 #include <utility>
 #include <vector>
 
+#include "core/nap.hpp"
 #include "server_harness.hpp"
 #include "server/api.hpp"
 #include "stepped_cache.hpp"
@@ -49,6 +51,8 @@ struct HeldCard : SteppedCache {
     std::atomic<size_t> chains_in{0}; // the routed steps of a drafter's block meanwhile
     std::function<bool()> lasts;      // whether a held step goes on past its waves, asked before each further one
     bool pausing = false;
+    std::atomic<double> charged{0};                         // the milliseconds the card was held for
+    std::array<std::atomic<double>, 1 << 12> charged_to{};  // and until each ticket
     std::atomic<bool> stuck{false};   // a routed step waits, as on a device that does not answer, until it is cleared
     enum class Caught { none, next, held, timed };
     std::atomic<Caught> caught{Caught::none};   // the next ticket wait of the thread `round` is held, and timed as a device's own wait is once the test says so
@@ -62,20 +66,32 @@ struct HeldCard : SteppedCache {
         }
         SteppedCache::wait(t);
     }
-    // A held step until a reply asked for drafts and something waits for the step, which is then its chain, as no pass of the replies forms before that chain ran.
+    // A held step until a reply asked for drafts, whose chain then waits for the step's end: the round waits for that chain, so no pass comes that the step could be asked for.
+    // The chain is posted some microseconds after the ask; one that comes later than the 20 ms meets the next held step, which stands too.
     void stand(const backend::MoeStep& m) {
         ++stood;
-        const Clock::time_point end = Clock::now() + chain_wait;
-        while (Clock::now() < end) {
-            const bool chain = asked;
-            if (!m.pause || !m.pause->due()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
-            else if (chain) return;
-            else m.pause->run();
+        for (const Clock::time_point end = Clock::now() + chain_wait; Clock::now() < end;) {
+            if (asked) return core::nap(std::chrono::milliseconds(20));
+            if (m.pause && m.pause->due()) m.pause->run();
+            else core::nap(std::chrono::milliseconds(1));
         }
         missed = true, until_chain = false;
     }
+    // The card is held for `d`, which its times count as work; by the fine timer, as a tick of Windows would make 1 ms 16.
+    void hold(std::chrono::milliseconds d) {
+        core::nap(d);
+        charged = charged + double(d.count());
+    }
+    backend::Ticket submit() override {
+        const backend::Ticket t = SteppedCache::submit();
+        charged_to[t % charged_to.size()] = charged.load();
+        return t;
+    }
     // A step that waits is no work of the device, so by its times a held pass would let one pass in and no other; without times the share asks for nothing (Model::share_met).
-    double busy_ms(backend::Ticket a, backend::Ticket b) override { return until_chain ? -1.0 : SteppedCache::busy_ms(a, b); }
+    double busy_ms(backend::Ticket a, backend::Ticket b) override {
+        const double ops = until_chain ? -1.0 : SteppedCache::busy_ms(a, b);
+        return ops < 0 ? ops : ops + charged_to[b % charged_to.size()] - charged_to[a % charged_to.size()];
+    }
     void moe_step(const backend::MoeStep& m, backend::Slice h, backend::Slice y, size_t nin, size_t rows, backend::RowRuns runs, backend::Dtype dtype) override {
         if (m.slots && rows <= kUbatch && short_steps != SIZE_MAX) {
             while (!short_steps) std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -85,9 +101,9 @@ struct HeldCard : SteppedCache {
         if (!m.slots && in_gap) ++gap_chains, in_gap = until_chain = false;
         if (rows > kUbatch) {
             by = std::this_thread::get_id(), in_gap = false, ++held_steps;
-            std::this_thread::sleep_for(held_ms);
+            hold(held_ms);
             if (until_chain && !waves) stand(m);
-        } else if (reply_ms.count()) std::this_thread::sleep_for(reply_ms);
+        } else if (reply_ms.count()) hold(reply_ms);
         if (pausing && !m.slots) ++chains_in, until_chain = false;
         if (stuck) {
             backend::LongWaits::Wait waiting(long_waits, "submission", 1);
@@ -96,7 +112,7 @@ struct HeldCard : SteppedCache {
         const Clock::time_point end = Clock::now() + chain_wait;
         for (size_t i = 0; m.pause && m.held != backend::HeldStep::none && (i < waves || (waves && until_chain) || (lasts && lasts())); ++i) {
             if (until_chain && Clock::now() > end) missed = true, until_chain = false;
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            hold(std::chrono::milliseconds(1));
             if (!m.pause->due()) continue;
             pausing = true, ++let_in;
             const float* rows_in = (const float*)h.buffer->host_ptr() + h.offset;
@@ -318,7 +334,7 @@ void replies_beside_held(Fixture& f) {
         std::atomic<size_t> met{0};                              // the replies' passes that have been beside the held pass recorded now
         f.card->reply_ms = std::chrono::milliseconds(c.slow);
         f.card->waves = 40;
-        f.card->lasts = [&, until = Clock::now() + std::chrono::seconds(120)] { return counts && met < kBeside && Clock::now() < until; };
+        f.card->lasts = [&, until = Clock::now() + std::chrono::seconds(60)] { return counts && met < kBeside && Clock::now() < until; };
         size_t over = 0, seen = 0, waited_too = 0;
         {
             server::Scheduler sched(*placed.model, f.tok, kSeqs, 64, c.passes, false, 0, nullptr, 0, true);

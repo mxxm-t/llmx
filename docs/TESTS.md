@@ -1389,7 +1389,8 @@ Over two stages it sends prompts held over steps of 12 waves beside a reply that
 There the replies stand after 40 routed steps of the last stage until the first prompt is sent, and a held step's waves go on until a chain ran between two of them, 20 s at most.
 Two replies that both draft can wait for their chains at once, and then no pass comes to the paused step and no chain gets in.
 A drafting reply's chains must run between two layers of a held prompt's pass, with every reply's ids those it has alone without drafts, and a lone reply's verify must read its chain's ids on the device though its stage has a thread.
-In that case the replies stand after 80 routed steps until the first prompt is sent, and a held step goes on until a chain waits for its end, 20 s at most, letting in the replies' passes that wait meanwhile, until a chain ran between two layers.
+In that case the replies stand after 80 routed steps until the first prompt is sent, and until a chain ran between two layers a held step goes on until a reply asked for drafts, 20 s at most, letting in the replies' passes that wait meanwhile.
+The round then waits for that chain, so the step asks for no further pass and ends 20 ms later; a chain posted later than that meets the next held step.
 Without that stand a test thread some milliseconds late can find the replies run ahead: they drafted alone, no draft was kept, and too few chains are left to meet a gap between two layers.
 A red case says when a held step waited for a chain in vain.
 Of two requests sent together, one submitted and the other, over `/v1/generate`, still on its way, an idle server's first pass must read both; an attempt whose own times do not show that order is made again, for 60 s at most.
@@ -1398,7 +1399,8 @@ With a routed step that waits on its card past a limit of 20 ms, `/v1/health` mu
 With a round that is dropping a donor and waits on its card for it while it holds the scheduler's lock, a poll from before the limit must get that 503 once the limit has passed, and a poll whose client has left must end before the limit.
 Two replies write beside prompts held at the second of two stages, priced so that the round plans a pass for each, with their steps as fast there as at the first stage or 10 ms slower, over 4 passes in flight and over the default 3.
 More than half of their passes beside the held one must have another in flight, and the held pass must begin at that stage behind 4 of theirs at most.
-It is recorded there until 8 of their passes have been beside it, so both bounds hold on a slow host too.
+It is recorded there until 8 of their passes have been beside it, so both bounds hold on a slow host too, for 60 s a case at most.
+The stand-in card counts the time a step holds it as work, so by its times the held pass has its share again soon after each pass it let in, and it sleeps by the fine timer, since a tick of Windows makes 1 ms as long as 16.
 The first bound holds too while a second prompt waits for that stage behind the held one.
 One, three and six replies then write beside a prompt over three and four stages whose second is slower than the others together, over 3, 4 and 5 passes in flight, the prompt held or read in chunks, with the prices told from the start or only once it has waited.
 Each of the prompt's passes must begin at that stage behind 4 times the passes in flight at most.

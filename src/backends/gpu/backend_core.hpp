@@ -2766,7 +2766,7 @@ private:
     // hold_wait for a word behind landed bytes that the work after it reads (ExpertRing::reads_landed).
     void hold_landed(uint64_t* word, uint64_t value) {
         if (!fences_landed()) return hold_wait(word, value);
-        if (!landed_) Api::check(Api::event_create(&landed_, false), "event_create");
+        if (!landed_) Api::check(Api::set_device(dev_.index), "set_device"), Api::check(Api::event_create(&landed_, false), "event_create");
         hold_wait(word, value), hold_record(landed_), ++landed_fences_;
     }
     void hold_write(uint64_t* word, uint64_t value) { hold({Held::write_word, nullptr, 0, 0, 0, 0, "write_word", 0, 0, word, nullptr, value, Api::kAnyCopy}); }

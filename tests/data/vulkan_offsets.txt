@@ -4,9 +4,7 @@ argmax_rows placed at 16 bytes
 argmax_rows placed at 256 bytes
 argmax_rows placed at 64 bytes
 attention_kv16
-attention_kv16 placed at 256 bytes
 attention_merge
-attention_merge placed at 256 bytes
 causal_conv_silu
 delta_rule
 delta_rule placed at 256 bytes
@@ -21,7 +19,6 @@ embed_ids placed at 256 bytes
 embed_ids placed at 64 bytes
 gated_rms_norm
 gather_rows
-gather_rows placed at 256 bytes
 gelu
 kv_write_kv16
 matmul_row
@@ -31,17 +28,13 @@ matmul_row_f32 placed at 64 bytes
 matmul_row_q8w
 matmul_tile
 moe_combine
-moe_combine placed at 256 bytes
 moe_group
 moe_places
 moe_route_s1
-moe_route_s1 placed at 256 bytes
 norm_rope_kv_kv16
-norm_rope_kv_kv16 placed at 256 bytes
 norm_rope_partial
 quantize_x
 rms_norm_rows
-rms_norm_rows placed at 256 bytes
 sigmoid_mul
 sigmoid_mul placed at 16 bytes
 sigmoid_mul placed at 256 bytes

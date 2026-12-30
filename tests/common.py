@@ -226,14 +226,19 @@ def pool_args(model):
 
 
 # The loading progress ends in no newline, so a note during the load stands behind its percent sign.
-_SHARE_NOTE = re.compile(r"(?:^|(?<=[0-9]%))(?:\S+ )?\S+ is (?:shared with (?:another process|\d+ other processes)(?: \([^\n]*\))?: (?:grid barriers end at a \d+ s deadline|they share its speed [^\n]*)|no longer shared: grid barriers wait without a deadline)\r?\n", re.M)
+_DEVICE_NOTE = re.compile(r"(?:^|(?<=[0-9]%))(?:"
+                          r"(?:\S+ )?\S+ is (?:shared with (?:another process|\d+ other processes)(?: \([^\n]*\))?: (?:grid barriers end at a \d+ s deadline|they share its speed [^\n]*)|no longer shared: grid barriers wait without a deadline)"
+                          r"|[a-z]+:\d+: the driver has kept this process's queues stopped for \d+ ms in all so far, the last time "
+                          r"(?:because host memory its devices use was moved or taken away|because the driver moved buffers of its own, as it does where memory runs short|for a cause it does not give)"
+                          r"; replies stand still meanwhile \(docs/SERVER\.md, Queues the driver stops\)"
+                          r")\r?\n", re.M)
 
 
-def strip_share_notes(err):
-    """A device another process also uses (a sharded suite's parts on one card) says so on stderr at moments no check controls; the checks read stderr without it (docs/TESTS.md, --shard)."""
+def strip_device_notes(err):
+    """A device says on stderr that another process also uses it (a sharded suite's parts on one card), or that the driver stopped its queues, at moments no check controls; the checks read stderr without those lines (docs/TESTS.md, --shard)."""
     if isinstance(err, bytes):
-        return re.sub(_SHARE_NOTE.pattern.encode(), b"", err, flags=re.M)
-    return _SHARE_NOTE.sub("", err)
+        return re.sub(_DEVICE_NOTE.pattern.encode(), b"", err, flags=re.M)
+    return _DEVICE_NOTE.sub("", err)
 
 
 def run_program(command, timeout=None, **options):
@@ -260,7 +265,7 @@ def alone_on_group(command):
 def run_process(args, input=None, cache=None, text=False, timeout=None):
     """Run the llmx CLI from the repository root with the configured device flags and `input` on stdin, returning the finished process; its output is bytes unless `text`."""
     p = run_program(alone_on_group([exe_path()] + device_args(args, cache)), timeout, input=input, encoding="utf-8" if text else None, cwd=ROOT)
-    p.stderr = strip_share_notes(p.stderr)
+    p.stderr = strip_device_notes(p.stderr)
     return p
 
 
@@ -291,7 +296,7 @@ def run_cases(commands, cache=None):
                 rc = said("%d.rc" % k)
                 assert rc or p.returncode, "llmx-cli-cases ended without running " + " ".join(args)
                 done.append(subprocess.CompletedProcess(args, int(rc) if rc else p.returncode, said("%d.out" % k),
-                                                        strip_share_notes(said("%d.err" % k)) + ("" if rc else p.stderr.decode(errors="replace"))))
+                                                        strip_device_notes(said("%d.err" % k)) + ("" if rc else p.stderr.decode(errors="replace"))))
                 if not rc:
                     break
             # Every command has its status, so what ended the process otherwise is a crash as it ends, which a process a command would show too.

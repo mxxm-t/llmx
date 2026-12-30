@@ -335,7 +335,7 @@ def run_cli(command, model, args, files):
         argv += ["--model", model]
     argv += args + ([] if "--device" in args else ["--device", device()])
     p = subprocess.run(argv, input="abc\n" if command == "chat" else "", capture_output=True, encoding="utf-8", errors="replace", timeout=300)
-    return p.returncode, p.stdout + common.strip_share_notes(p.stderr), " ".join(argv)
+    return p.returncode, p.stdout + common.strip_device_notes(p.stderr), " ".join(argv)
 
 
 def get(url, body=None):
@@ -401,13 +401,13 @@ def run_serve(model, args, files, name):
         else:
             p.wait(60)
         rc = p.returncode
-        text = common.strip_share_notes(written(p, path, [first, chat, status].count(200) if up else 0))
+        text = common.strip_device_notes(written(p, path, [first, chat, status].count(200) if up else 0))
     finally:
         if p.poll() is None:
             p.kill()
             p.wait()
         os.remove(path)
-    return (rc if not up else 0), common.strip_share_notes(text) + "\n" + "\n".join(lines), " ".join(argv)
+    return (rc if not up else 0), common.strip_device_notes(text) + "\n" + "\n".join(lines), " ".join(argv)
 
 
 def run_case(command, model, args, files, name):
@@ -446,7 +446,7 @@ def judge(outcome, run, runs, base):
         return None if outcome[1] in out else "IGNORED (no line saying %r)" % outcome[1]
     if kind == "equal":
         a, b = compared(run, runs[outcome[1]])
-        return None if a == b else "WRONG (differs from %s: %s)" % (outcome[1], ([l for l in a if l not in b] + [l for l in b if l not in a])[:8])
+        return None if a == b else "WRONG (differs from %s: %s)" % (outcome[1], ([l for l in a if l not in b] + [l for l in b if l not in a])[:8] or "the same lines in another order or number")
     a, b = compared(run, runs[base])
     changed = [l for l in a if l not in b] + [l for l in b if l not in a]
     if not changed:
@@ -510,9 +510,9 @@ def planted():
     def waited(what):
         return run(5, reply="abc\ncard time: prompt: the host waited 0.3 ms for %s" % what)
     def shared(before, said):
-        return run(5, reply="abc\n" + common.strip_share_notes(before + "rocm: rocm:0 is " + said + "\n"))
+        return run(5, reply="abc\n" + common.strip_device_notes(before + "rocm: rocm:0 is " + said + "\n"))
     def stopped(before, said):
-        return run(5, reply="abc\n" + common.strip_share_notes(before + said + "\n"))
+        return run(5, reply="abc\n" + common.strip_device_notes(before + said + "\n"))
     def sliced(how):
         return run(5, reply="abc\nserver: prompt slices on a split are the cut without prices" + how)
     same, asked = equal("base"), works(r"server\.threads=1$")

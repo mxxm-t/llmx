@@ -367,6 +367,12 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   No kernel, no shader and no path of a loaded model changes; `llmx bench` without a model keeps its shape, whose heads are as wide as its embedding.
 - **Left:** nothing in this change. PR 3329 places a step's kernels at load without moving any in the modules, for steps of at most 32 KB on one card; it leaves a tensor group's where they are, so Qwen4 at tensor width 2 keeps depending on main's places (issue 3756).
 
+### The flags component leaves out the line on queues the driver stopped (2026-12-31, branch fix/flags-held-queues-note, issue 4373)
+
+- **Goal:** the suite on a card does not go red by chance on the line PR 3779 added, which comes when the system moves memory.
+- **Done:** `common.strip_device_notes` leaves it out beside the notes on a card's neighbours, for `common.run_process`, `common.run_cases` and the flags component's own runs. Planted runs in the words of the source hold it, and hold that any other line about the queues stays. Two runs with the same lines in another order are reported as that.
+- **Left:** the flags component on an MI50, which the landing's suite runs.
+
 ### MXFP4 rows of zeros on Vulkan (issue 3036, branch perf/mxfp4-zero-blocks, on PR 3034)
 
 - **Goal:** an f16 or int8 reply of an MXFP4 mixture runs its experts at the kernel's own speed.

@@ -1065,6 +1065,81 @@ class ReaderTests(unittest.TestCase):
                 self.assertEqual(through(address, b"CONNECT site.test:22 HTTP/1.1\r\n\r\n"), proxy.REFUSED)
                 self.assertTrue(dropped(address, f"GET https://site.test:{port}/ HTTP/1.1\r\n\r\n".encode()))
 
+    def test_proxy_passes_one_plain_request_a_connection(self):
+        """A site that keeps its connection open although it is asked to close gets the one request whose address was checked, with its body, and no later byte."""
+        got = []
+
+        def site(service):
+            while True:
+                try:
+                    peer = service.accept()[0]
+                except OSError:
+                    return
+                with peer, contextlib.suppress(OSError):
+                    peer.settimeout(10)
+                    seen = b""
+                    got.append(seen)
+                    while data := peer.recv(65536):
+                        seen += data
+                        got[-1] = seen
+                        # A form is answered once its body is there, also when its head came alone.
+                        if seen.endswith(b"END" if seen.startswith(b"POST") else b"\r\n\r\n"):
+                            peer.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+
+        with socket.create_server(("127.0.0.1", 0)) as service, page_proxy() as address:
+            port = service.getsockname()[1]
+            worker = threading.Thread(target=site, args=(service,), daemon=True)
+            worker.start()
+
+            def request(host, fields="", method="GET"):
+                return f"{method} http://{host}:{port}/{host} HTTP/1.1\r\nHost: {host}\r\n{fields}\r\n".encode()
+
+            def answer(client):
+                read = b""
+                while not read.endswith(b"\r\n\r\nok"):
+                    chunk = client.recv(65536)
+                    self.assertTrue(chunk, read)
+                    read += chunk
+
+            def ended(client):
+                try:
+                    return client.recv(65536) == b""
+                except (ConnectionAbortedError, ConnectionResetError):
+                    return True
+
+            with mock.patch.object(proxy, "resolve", lambda host, p: ["127.0.0.1"]), mock.patch.object(proxy, "PORTS", (port,)), \
+                    mock.patch.object(proxy, "answered", lambda probe: False):
+                # The second request names another host, whose address nothing has checked.
+                with socket.create_connection(address, timeout=5) as client:
+                    client.sendall(request("first.test"))
+                    answer(client)
+                    client.sendall(request("second.test"))
+                    self.assertTrue(ended(client))
+                # A body goes through whole, also in parts, and nothing behind it.
+                with socket.create_connection(address, timeout=5) as client:
+                    client.sendall(request("form.test", "Content-Length: 8\r\n", "POST") + b"a=1")
+                    time.sleep(0.1)
+                    client.sendall(b"&bEND")
+                    answer(client)
+                    client.sendall(request("second.test"))
+                    self.assertTrue(ended(client))
+                # The proxy's knock before each connection comes to the site as one without a byte.
+                first, form = [seen for seen in got if seen]
+                self.assertTrue(form.endswith(b"\r\n\r\na=1&bEND"), form)
+                opened = len(got)
+                # A second request sent with the first, a body whose length is not told as one number, and a head whose lines a site may split otherwise, are refused before a connection is opened.
+                for sent in (request("first.test") + request("second.test"),
+                             request("form.test", "Content-Length: 3\r\n", "POST") + b"END" + request("second.test"),
+                             request("form.test", "Transfer-Encoding: chunked\r\n", "POST") + b"0\r\n\r\n",
+                             request("form.test", "Content-Length: 3\r\nContent-Length: 4\r\n", "POST") + b"END",
+                             request("form.test", "Content-Length: +3\r\n", "POST") + b"END",
+                             request("form.test", "X: 1\nContent-Length: 3\r\n", "POST") + b"END",
+                             request("form.test", "X: 1\r\n Content-Length: 3\r\n", "POST") + b"END",
+                             request("first.test", "X: 1\nTransfer-Encoding: chunked\r\n")):
+                    self.assertTrue(dropped(address, sent), sent)
+                self.assertEqual(len(got), opened, got)
+                self.assertNotIn(b"second.test", first + form)
+
     def test_proxy_serves_its_browser_alone(self):
         with page_proxy("reader.invalid") as address:
             self.assertTrue(dropped(address, b"CONNECT example.com:443 HTTP/1.1\r\n\r\n"))

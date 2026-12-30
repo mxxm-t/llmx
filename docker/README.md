@@ -74,6 +74,7 @@ The reader refuses what is not on the public internet:
   It reads an IPv4 address in the short, octal, hex and decimal forms a browser takes, such as `127.1` and `0x7f.1`, and an IPv6 one must be global unicast outside the special-purpose blocks; a name is judged by `reader-proxy` at the addresses it resolves to.
 - Every connection of the browser, for the page, each redirect and every resource the page loads, goes through `reader-proxy`, which resolves the name once, refuses it when any of its addresses is not public, and connects to the address it checked, so a name that later resolves elsewhere cannot lead inside.
   It accepts ports 80 and 443 alone and serves only the reader's address, not the Docker host's.
+  A plain HTTP connection carries one request, the one whose address was checked: the proxy closes it when anything follows, also where the site keeps it open.
 - An address this host holds itself counts as public too, so `reader-proxy` refuses every address that answers a connection of 2 hops and writes one line about each to its log (`docker compose logs reader-proxy`).
   That covers this host, its containers and its router, and also any other public server on the same link, whose pages cannot be read then.
   It does not cover a port the router forwards back to this host: a page can reach that service by the router's public address, so protect it as from the internet.

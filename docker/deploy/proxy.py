@@ -127,7 +127,21 @@ def connect(host, port):
     return None
 
 
-def relay(client, upstream):
+def body_length(lines):
+    """The length of the body behind a request's head, or None where the head does not tell it as one number or a site may split its lines otherwise; a browser sends no such head."""
+    if any(line[:1] in (" ", "\t") or "\r" in line or "\n" in line for line in lines):
+        return None
+    told = [(name.strip().lower(), value.strip()) for name, _, value in (line.partition(":") for line in lines[1:])]
+    lengths = [value for name, value in told if name == "content-length"]
+    if any(name == "transfer-encoding" for name, _ in told) or len(lengths) > 1:
+        return None
+    if not lengths:
+        return 0
+    return int(lengths[0]) if lengths[0].isascii() and lengths[0].isdigit() else None
+
+
+def relay(client, upstream, left=None):
+    """Passes bytes both ways until one side ends; left bounds the client's bytes, and one more ends the connection."""
     ends = time.monotonic() + LIFETIME
     moved = 0
     with selectors.DefaultSelector() as selector:
@@ -141,6 +155,10 @@ def relay(client, upstream):
                 data = key.fileobj.recv(65536)
                 if not data:
                     return
+                if left is not None and key.fileobj is client:
+                    left -= len(data)
+                    if left < 0:
+                        return
                 key.data.sendall(data)
                 moved += len(data)
 
@@ -168,6 +186,7 @@ class Proxy(socketserver.BaseRequestHandler):
         head, _, rest = buffer.partition(b"\r\n\r\n")
         line, *fields = head.decode("latin-1").split("\r\n")
         method, target, version = line.split(" ")
+        left = None
         if method == "CONNECT":
             host, _, port = target.rpartition(":")
             upstream = self.server.open(host.strip("[]"), int(port)) if port.isdigit() else None
@@ -179,6 +198,11 @@ class Proxy(socketserver.BaseRequestHandler):
             url = urlsplit(target)
             if url.scheme != "http" or not url.hostname or url.username is not None:
                 return
+            # Only this request's address is checked, so nothing behind its body goes on: a browser sends its next request on a connection of its own.
+            length = body_length([line] + fields)
+            if length is None or len(rest) > length:
+                return
+            left = length - len(rest)
             # A refused plain request gets no answer, so the browser reports a failed load rather than showing a page.
             upstream = self.server.open(url.hostname, url.port or 80)
             if upstream is None:
@@ -190,7 +214,7 @@ class Proxy(socketserver.BaseRequestHandler):
         with upstream:
             if rest:
                 upstream.sendall(rest)
-            relay(client, upstream)
+            relay(client, upstream, left)
 
 
 class Server(socketserver.ThreadingTCPServer):

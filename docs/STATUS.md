@@ -333,6 +333,19 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
 
+### A tensor group's graph execs are not counted twice in the fit (2026-12-30, branch fix/built-execs-not-kept, issue 4271)
+
+- **Goal:** starts of one command on a tensor group fit the same KV budget.
+- **Cause (measured):** in 40 starts of `serve` on two MI50s at int8 and tensor width 2, the free memory each card reported before the weights lay 2 to 32 MiB under 32516 MiB, exactly 2 MiB for each graph exec that the timing of the group's sums had built, 1 to 16 a start.
+  `memory_kept` kept 128 MiB free for all 64 execs besides, so the built ones counted twice.
+  With Qwen4-35B-A3B Q8_0, 11 of 24 starts got 256 to 1664 KV tokens fewer than the 696320 of the others for it, at most 0.24%.
+- **Done:** `memory_kept` counts the execs not built yet; `gpu-core` holds it exec by exec, and the scratch check reads what is kept before its passes, as it does the memory they grow from.
+- **Measured:** 24 starts of `serve` with Qwen4-35B-A3B Q8_0 at int8 and an automatic KV budget on two MI50s at tensor width 2: main 97d6dad42e fits 696320 KV tokens in 7 starts and 696064 in 1, this change 696320 in all 16, with 4 to 24 execs built on the two cards before the fit.
+  No start of these picked host writes for its sums.
+  The scratch check passes on ROCm and Vulkan on an MI50.
+- **Left:** nothing but the landing's gates.
+- **Gotchas:** 5 of the 40 starts timed host writes as the faster sums, whose staging memory is in the price because the load takes it, so such a start still fits another budget.
+
 ### What a kernel's place costs, and the synthetic model's wide heads (2026-12-28, branch pageshift11/keepers, issue 2439)
 
 - **Goal:** keep what the block of a reply step's kernels (PR 3172, not landed) found: the kernel its lists missed, the figures, and the tests that do not need the block.

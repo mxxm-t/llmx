@@ -453,8 +453,9 @@ public:
             if (z[i] && (!b || b->size() < z[i])) b = alloc(z[i], Memory::device);
         }
     }
-    // The runtime's private scratch for the kernels that spill, which it takes at their first launch, a group's signal block beside the staging collective_bytes_per_row counts, and the runs' graph execs (runs).
-    size_t memory_kept(size_t) const override { return size_add(size_add(driver_scratch_, alloc_bytes(kGroupSignalBytes)), Api::kRunGraphs ? kRuns * kRunBytes : 0); }
+    // The runtime's private scratch for the kernels that spill, a group's signal block, and the graph execs its runs have yet to build (runs).
+    // The device's free memory lacks the built ones already.
+    size_t memory_kept(size_t) const override { return size_add(size_add(driver_scratch_, alloc_bytes(kGroupSignalBytes)), Api::kRunGraphs ? (kRuns - runs_.size()) * kRunBytes : 0); }
     // Host-visible buffers are pinned host memory (GpuBuffer).
     bool visible_on_host() const override { return true; }
     std::unique_ptr<Collective> join(const std::vector<Backend*>& members, size_t rows, size_t width, bool conv_reads = false) override;

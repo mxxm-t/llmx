@@ -7,6 +7,15 @@ The records, each change's block as it landed or was measured and each landing s
 
 | Feature                                  | Status   |
 |------------------------------------------|----------|
+| A tensor group's graph execs are not counted twice in the fit (PR 4307, issue 4271) | Done ([record](STATUS-2026-12.md)) |
+| A stage with a group's time gone is not timed short (PR 4316, issue 4314) | Done ([record](STATUS-2026-12.md)) |
+| The fused MoE step for IQ2 experts (PR 4260, issue 1271) | Done for one row; 2 to 8 rows are issue 4286 ([record](STATUS-2026-12.md)) |
+| Kernels of a mixture-of-experts pass ask for all their argument lines at once (PR 4015, issue 3914) | Done ([record](STATUS-2026-12.md)) |
+| `rocm-isa` fails a kernel that loads past its arguments (PR 4213, issue 4080) | Done, a test only ([record](STATUS-2026-12.md)) |
+| The BF16 router step on 32-lane waves (PR 3892, issue 3448) | Done ([record](STATUS-2026-12.md)) |
+| Q4_K and Q6_K rows of 3 to 8 columns on MI50 (PR 2957) | Done ([record](STATUS-2026-12.md)) |
+| A found `.routes` file leaves the slots as they are (PR 4330, issue 2241) | Done ([record](STATUS-2026-12.md)) |
+| `backend-rocm` compares the 256-wide prompt tile of 32 rows on an R9700 (issue 4361) | Done ([record](STATUS-2026-12.md)) |
 | backend-rocm's landed reads hold on a card whose queues the driver stops (issue 4328) | Done, a test only ([record](STATUS-2026-12.md)) |
 | A prompt is read beside two replies on two stages (PR 3016, issue 3014) | Done ([record](STATUS-2026-12.md)) |
 | A Q4_K block's term is rounded one way on Vulkan (PR 2559, issue 2557) | Done ([record](STATUS-2026-12.md)) |
@@ -308,7 +317,7 @@ The records, each change's block as it landed or was measured and each landing s
 | The CPU backend in files by concern (issue 1359) | Done, moves only: `backends/cpu/storage.hpp` holds the buffers and KV storage, and `worker_pool.hpp`, `products.hpp`, `row_dots.hpp`, `row_ops.hpp`, `streams.hpp`, `attention.hpp`, `index.hpp`, `delta.hpp` and `experts.hpp` hold bodies `CpuBackend` declares ([page](src/backends-cpu.md)). |
 | The server's request in a file of its own (issue 1359) | Done: `src/server/request.hpp`, the last split of the issue ([page](src/server.md)) |
 | A command's first lookup rows read beside the weights (PR 2538) | Done: `load_model`'s `history` names the prompt; `weight-rows` and `llmx-qwen4exp-model-test` hold it |
-| Queues the driver stops, in the log and the health (issue 3710) | In review: `HeldQueues` and `KfdHolds`; the repair that ends the stops is a change of its own |
+| Queues the driver stops, in the log and the health (issue 3710) | Done: `HeldQueues` and `KfdHolds` count and tell them ([record](STATUS-2026-12.md)); the repair that ends the stops is a change of its own |
 | A waiting prompt without a price (issue 2933) | Done: its rows count at the dearest price of those waiting; `server-passes` holds it |
 | `backend-rocm`'s expert tier case fits a small temporary folder (issue 2857) | Done, tests only: it wrote three files of 1.6 GB in all without a look at the write, and in a folder of 1 GiB its step ended as "experts unread"; the files now end behind the experts whose bytes are set, 150 MB, and a failed write is named |
 | `gpu-core`'s prompt tile grids run on operands nobody zeroes (issue 2775) | Done, tests only: in 8 runs in turn with main's on 4 CPUs of a busy build machine the test took 5.1 to 12.9 s against main's 12.6 to 76.6, where CTest's limit is 60; all 63902 lines are equal and a planted wrong grid fails in both |
@@ -336,88 +345,6 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
 
-### A tensor group's graph execs are not counted twice in the fit (2026-12-30, branch fix/built-execs-not-kept, issue 4271)
-
-- **Goal:** starts of one command on a tensor group fit the same KV budget.
-- **Cause (measured):** in 40 starts of `serve` on two MI50s at int8 and tensor width 2, the free memory each card reported before the weights lay 2 to 32 MiB under 32516 MiB, exactly 2 MiB for each graph exec that the timing of the group's sums had built, 1 to 16 a start.
-  `memory_kept` kept 128 MiB free for all 64 execs besides, so the built ones counted twice.
-  With Qwen4-35B-A3B Q8_0, 11 of 24 starts got 256 to 1664 KV tokens fewer than the 696320 of the others for it, at most 0.24%.
-- **Done:** `memory_kept` counts the execs not built yet; `gpu-core` holds it exec by exec, and the scratch check reads what is kept before its passes, as it does the memory they grow from.
-- **Measured:** 24 starts of `serve` with Qwen4-35B-A3B Q8_0 at int8 and an automatic KV budget on two MI50s at tensor width 2: main 97d6dad42e fits 696320 KV tokens in 7 starts and 696064 in 1, this change 696320 in all 16, with 4 to 24 execs built on the two cards before the fit.
-  No start of these picked host writes for its sums.
-  The scratch check passes on ROCm and Vulkan on an MI50.
-- **Left:** nothing but the landing's gates.
-- **Gotchas:** 5 of the 40 starts timed host writes as the faster sums, whose staging memory is in the price because the load takes it, so such a start still fits another budget.
-
-### A stage with a group's time gone is not timed short (2026-12-30, branch fix/lost-group-time on main 97d6dad42, issue 4314)
-- **Goal:** a pass recorded in groups is never reported or priced at less than it took because the backend no longer keeps the time of one of them (1024 tickets on ROCm and CUDA, 256 on Vulkan and the CPU).
-- **Done:** `ServiceRecord::measure` takes the device time as unknown where a group's is, in place of adding its -1; such a stage that let a pass in is reported from its recording's start, priced by nothing and left out of the predictions' error. A stage without a device time that ran alone is priced without its waits for lookup rows and in sums, of which only those that must lie inside its time come off. Test `stage_group_lost` of `sampler`.
-- **Left:** CTest `sampler`, `server-passes` and the server tests on the CPU, then landing.
-- **Gotchas:** a stage is posted once it is recorded whole, so the times of a long held pass's first groups may be gone before the record can ask for them; pricing those passes is issue 4285. A size whose passes always let others in and always lose a group never gets a price of its own: the quick rule stays at twice the largest priced size, and other sizes are scaled from the nearest priced one.
-
-### The fused MoE step for IQ2 experts (2026-12-30, branch feat/moe-step-iq2, issue 1271)
-
-- **Goal:** IQ2_XXS experts with an IQ2_S or IQ3_S down beside a Q5_K and Q6_K shared expert run as the fused step's launches on gfx906.
-- **Done:** the three builds and their module `step_pair`, which loads last so that no kernel of `int16dot` moves for them; the test, the plan rows' edges and the module's compiled-code check are written.
-  Against the landing base 7738fdf715 every older gfx906 module is unchanged, and `int16` of the 12 other ROCm targets has the base's code and kernel descriptors; on one MI50 the test alone is red and passes with the change.
-  For CUDA the compiler's text for one source varies from compile to compile, in 8 of 771 kernels over four compiles of the base; each of the 771 kernels has a compile in common with the base's, and where two texts differ they compute the same values in the same order.
-  Measured against 2a073e3f17: Qwen3.6-35B-A3B UD-IQ2_XXS at int8 on one MI50, 1024-token replies, 6 rounds, texts equal to the base's; the control loads the module and launches none of it.
-
-  | tok/s, median | base | base again | change | control |
-  |---|---:|---:|---:|---:|
-  | decode after 31 tokens | 117.17 | 116.83 | 140.37 | 116.60 |
-  | decode after 14144 tokens | 110.63 | 110.49 | 130.37 | 110.20 |
-  | prompt of 31 tokens | 336.68 | 336.31 | 336.65 | 337.02 |
-  | prompt of 14144 tokens | 2076.78 | 2076.22 | 2076.47 | 2072.03 |
-
-  Against HF on the file's own weights, at int8 on one MI50, all 46 checks pass at the unchanged bounds, and base and change print the same bytes in all 47 outputs.
-
-  | largest NLL error against HF, base and change alike | error | bound | headroom |
-  |---|---:|---:|---:|
-  | whole text (2 cases) | 0.00058 | 0.02 | 0.01942 |
-  | windows (6 cases) | 0.01192 | 0.02 | 0.00808 |
-
-  At f16, on Q4_K_M and with four users the rates are level with the base's ([DEVICE-TUNING](DEVICE-TUNING.md), The fused MoE step for IQ2 experts): the builds take one row at int8 alone, so four users gain nothing.
-
-  In each per-token scoring the record of paths counts the fused step in every layer of every pass, 40 x 242 = 9680 for the first text, and the base none.
-  A run of its own rebuilds the launches from the HIP log: the gate and up, the route and the downs 9680 times each with the change, no gate and up or down of the step in the base.
-- **Left:** the landing gates; the step for 2 to 8 rows of these types (issue 4286).
-- **Gotchas:** a HIP log names a graph's kernels only at the graph's first launch, so its `ShaderName` lines give 360 of those 9680 launches; count each graph's nodes times its launches, or read `matrix-paths`.
-  4 waves a block is the fastest gate and up, 3.35 ms a pass of the steps alone against 3.47 at 16 and 3.60 at 8.
-
-### rocm-isa fails a kernel that loads past its arguments (2026-12-29, branch test/isa-arg-bytes on perf/arg-lines-early, issue 4080)
-
-- **Goal:** six kernels name the argument lines they ask for by a number written by hand; one that names a line too many reads memory that is not the launch's, and no test saw it.
-- **Done:** `rocm-isa` compares the highest argument byte each kernel loads with the size its metadata gives, in every code object of each target it reads (`args_past`, [TESTS](TESTS.md)).
-- **Left:** nothing.
-- **Gotchas:** the compiler reads the last three words of a 16-byte block as four, so a kernel of 76 argument bytes reads 80; the check counts to the block's end.
-
-### Kernels of a mixture-of-experts pass ask for all their argument lines at once (2026-12-29, branch perf/arg-lines-early on 2a073e3f1, issue 3914, PR 4015)
-- **Goal:** a kernel of an eager launch waits once for its arguments in host memory, not once for each 64-byte line it reads on its way.
-- **Done:** `behind_args` in `kernels/port.h` ([backends-gpu](src/backends-gpu.md), Argument lines) on gfx906 alone in the fused expert steps, the row builds of every routed type but Q8_0, the row builds of `delta_step`, the 256 wide vector and gated attention and `kv_write`; the failing test first, `rocm-isa` over 14 kernels on gfx906, 9 of which fail without the change.
-  Qwen3.6-35B-A3B Q4_K_M at f16 on one MI50, ROCm, one user, no drafter, 2k prompt, equal ids: decode 136.94 -> 139.32 tok/s (+1.78%, where moving main's code alone gives +0.63%); UD-IQ2_XXS 103.96 -> 104.55, Qwen3-8B Q8_0 at int8 78.59 -> 78.59; no figure is under main by the round's frozen rule ([DEVICE-TUNING](DEVICE-TUNING.md)).
-  In the listings of 27 modules on 13 targets, 3564 kernels have other code, and none of them reads past its arguments or has more vector loads, registers, spills or scratch than main's.
-  That was with the request on every target; it now stands on gfx906 alone, where it was timed, and in the kernels' own bodies: inside `k_rows`, a called function without an argument pointer, AMD clang 23 failed on it.
-  CTest and the ROCm suite on an MI50 pass at 47b1cf1e0, which holds the same change on 26a64f965; the figures above are from there too; `rocm-isa` fails on the test commit in 9 kernels.
-- **Left:** nothing in this change.
-- **Gotchas:** a line past a kernel's arguments is read as readily as one inside, so `Lines` follows the argument struct's size. An `asm volatile` in place of the plain one turns scalar loads behind it into vector loads.
-
-### Q4_K and Q6_K rows of 3 to 8 columns on MI50 (PR 2957, branch perf/krows-g4-92ca04)
-
-- **Goal:** more tokens a second for several replies at once on models with dense Q4_K and Q6_K matrices.
-- **Done:** four builds of `k_rows` with a fixed cluster, chosen by `rows_columns:6` and `rows_columns:7`, with the two-row build's bits; Q6_K takes its bias off the weights once in place of once a column. The rows kernels it replaces are byte for byte the ones timed.
-- **Measured** (one MI50, `serve`, 16 bits, with the builds still in `int16dot.hipfb`): Qwen3.6-35B-A3B Q4_K_M replies at 4 users 256.4 to 276.1 tok/s and at 8 users 272.9 to 315.0; Qwen3.5-0.8B Q4_K_M 794 to 868 and 813 to 997, but at 2 users 553.3 to 535.4 (-3.2%), where none of them runs.
-- **Module of their own:** in `int16dot.hipfb` the four move its kernels by two pages, and that costs the 2-user reply: the base's program with only the change's `int16dot.hipfb` in it replies at 542.2 tok/s against the base's 552.8 (-1.9%) and the change's 542.8 (-1.8%), in device time of the f32 module's norm, whose own code and place are the base's. So they stand in `columns.hipfb` (docs/DEVICE-TUNING.md, The fixed readers' module).
-- **With the module** (one MI50, `serve`, 16 bits, base 7738fdf715): Qwen3.6-35B-A3B Q4_K_M replies at 4 users 256.9 to 275.2 tok/s (+7.1%), at 8 users 274.2 to 307.2 (+12.0%) and behind 16k-token prompts at 4 users 223.2 to 237.0 (+6.2%). In a second run with the driver's queue stops read in every cell, Qwen3.5-0.8B Q4_K_M replies at 1 user 361.8 to 361.7, at 2 users 554.1 to 554.3, where the build in `int16dot.hipfb` gives 542.6 (-2.1%), at 4 users 797.0 to 886.1 (+11.2%) and at 8 users 815.3 to 1013.4 (+24.3%); Qwen3-8B Q8_0, the control, is level.
-- **Left:** in the landing that takes it, the replies of Qwen3.6-35B-A3B IQ2_XXS at int8 on one MI50 against the landing's base, since every kernel's place moves there; beside landing K alone the change had no loss (119.03 to 119.09 tok/s, 18 rounds, undecided by the rule fixed before).
-
-### A found .routes file leaves the slots as they are (2026-12-30, branch fix/routes-file-slots, issue 2241)
-
-- **Goal:** the model's own `.routes` file gives its picks alone; `--expert-profile` keeps asking for the slots.
-- **Cause (read):** `take_route_profile` set `expert_cache` to every expert for a found file as for a named one, so the load skipped the default's rules: a token's picks a layer at the least, the model's context before the slots, whole caches only where the device asks for them (issue 2129), and the cut of slots where a build runs short.
-- **Done:** only a named file sets it, and `expert_homes` fills each layer to `least_slots` before the profile's ranks, since default slots now meet a profile. Tests `load-progress` (`found_profile_checks`) and `placement` (`slots_by_default_keep_a_tokens_picks`), failing first.
-- **Left:** CTest and the suite, and byte identity against main.
-
 ### What a kernel's place costs, and the synthetic model's wide heads (2026-12-28, branch pageshift11/keepers, issue 2439)
 
 - **Goal:** keep what the block of a reply step's kernels (PR 3172, not landed) found: the kernel its lists missed, the figures, and the tests that do not need the block.
@@ -425,13 +352,6 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   `synthetic_model` writes `attn_q` and `attn_output` at the width of the heads together, which the loader refused for Qwen3-0.6B's shape; `model-validation` holds it, and `prefill-scope` holds the extent by which a device tells a reply's step, and a verify of drafts, from a prompt.
   No kernel, no shader and no path of a loaded model changes; `llmx bench` without a model keeps its shape, whose heads are as wide as its embedding.
 - **Left:** nothing in this change. PR 3329 places a step's kernels at load without moving any in the modules, for steps of at most 32 KB on one card; it leaves a tensor group's where they are, so Qwen4 at tensor width 2 keeps depending on main's places (issue 3756).
-
-### The BF16 router step on 32-lane waves (2026-12-29, branch perf/route-bf16-wave32, issue 3448)
-
-- **Goal:** `llmx_route_step_bf16` on AMD's 32-lane waves (gfx1030, gfx1100, gfx1151, gfx1201) holds its row product inline, where 144 bytes a lane a batch made it a call with 108 bytes of scratch.
-- **Done:** it loads 72 bytes a lane a batch, chosen on one R9700; two confirming runs there, under a rule fixed before them, time the kernel 1.3 to 20.3% faster than the 144-byte build in every shape ([tuning](DEVICE-TUNING.md), The BF16 router on 32-lane waves); `rocm-isa` holds it to the F32 build's calls and scratch, and its fused calls on the R9700 give the bits of the calls apart.
-- **Left:** the landing gates.
-- **Gotchas:** CUDA waves have 32 lanes too and keep 144 bytes, since no NVIDIA card was measured (issue 3960).
 
 ### MXFP4 rows of zeros on Vulkan (issue 3036, branch perf/mxfp4-zero-blocks, on PR 3034)
 
@@ -515,13 +435,6 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   A slice formed 700 ms late passes `--held` and fails `--held-strict` in 1 of 5 prompts over 2 devices and 5 of 5 over 4; with nothing planted 21 and 10 steps are left there. The Mac's 6 steps left did not come up in 88 prompts of the old count, free or loaded, so what delays it there is not known.
 - **Left:** the pass that reads the short prompt in the slow-device case is outside the count until issue 3243 is repaired; the change that lands second takes out `to_come < all` in the test and the sentence in `docs/TESTS.md` that excepts it.
 - **Gotchas:** a pass late by time alone shows only in `--held-strict`, so each landing that touches the scheduler runs it with free processors or at a high CPU weight.
-
-### Queues the driver stops are counted and told (2026-12-28, branch feat/held-queues, issue 3710)
-
-- **Goal:** a pause in which AMD's kernel driver holds all queues of the process shows in `/v1/health` and once in the log, where nothing said why replies stood still.
-- **Done:** `HeldQueues` holds the count and the line, `KfdHolds` reads the driver's count and cause, in a container too, and the GPU backends' watch takes a reading a second. `gpu-core`, `server-held` and, on a card, `backend-rocm` hold it.
-- **Left:** the landing gates.
-- **Gotchas:** it counts and tells, and ends no stop; the repair is issue 3710's. The driver adds a stop to its count once it has ended.
 
 ### Prompt attention keeps an unseen inf or NaN out of a row (2026-12-24, on the landing stack train/20261225 as one change with PR 2291, issue 2266, PR 2280)
 

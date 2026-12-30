@@ -359,8 +359,14 @@ private:
         double busy = r.backend && r.first < r.ticket ? r.backend->busy_ms(r.first, r.ticket) : -1.0;
         if (r.backend && r.spans.size() > 1) {
             busy = 0;
-            for (const auto& [a, b] : r.spans) busy += a < b ? r.backend->busy_ms(a, b) : 0.0;
+            for (const auto& [a, b] : r.spans) {
+                const double group = a < b ? r.backend->busy_ms(a, b) : 0.0;
+                busy = busy < 0 || group < 0 ? -1.0 : busy + group;
+            }
         }
+        // Without its device time a stage that let a pass in is reported from its recording's start, that pass in it, and priced by nothing.
+        const bool shared = !priced && busy < 0 && !r.alone;
+        if (shared) from = r.begun;
         if (busy >= 0 && !to_end) end = std::min(end, std::max(r.recorded, from + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double, std::milli>(busy))));
         last_done_[r.stage] = end;
         if (r.stage + 1 < stages_.size()) upstream_[r.pass] = {r.stage, end};
@@ -372,7 +378,10 @@ private:
         const double held = std::max(0.0, std::chrono::duration<double, std::milli>(end - from).count());
         const double ms = priced ? priced(r.stage, r.work) : busy >= 0 && !to_end ? std::max(busy, host) : held;
         // The price leaves out the host's waits for lookup rows and in sums, which a read from a file or a slow peer stretches by far more than the width does; the time reported keeps them.
-        const double price_ms = priced || busy < 0 ? ms : std::max(busy, (to_end ? held : host) - r.lookup_ms - r.sum_ms);
+        // Without a device time to hold the price up, only the waits that cannot have ended before the start come off.
+        const double before = busy < 0 ? std::chrono::duration<double, std::milli>(from - r.begun).count() : 0.0;
+        const double waits = std::max(0.0, r.lookup_ms + r.sum_ms - before);
+        const double price_ms = priced ? ms : shared ? -1.0 : std::max(busy, (to_end || busy < 0 ? held : host) - waits);
         StageRecord& st = stages_[r.stage];
         ++st.passes;
         st.measured_ms += ms;
@@ -381,7 +390,8 @@ private:
         st.lookup_ms += r.lookup_ms;
         st.sum_ms += r.sum_ms;
         st.after_ms += std::max(0.0, std::chrono::duration<double, std::milli>(end - std::max(r.recorded, from)).count());
-        if (r.predicted_ms > 0) {
+        // A prediction is for the stage's own pass, so a time that holds another is no measure of it.
+        if (r.predicted_ms > 0 && !shared) {
             ++st.predicted;
             st.predicted_ms += r.predicted_ms;
             st.error_ms += std::abs(ms - r.predicted_ms);

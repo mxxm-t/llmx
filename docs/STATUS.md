@@ -346,6 +346,12 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** nothing but the landing's gates.
 - **Gotchas:** 5 of the 40 starts timed host writes as the faster sums, whose staging memory is in the price because the load takes it, so such a start still fits another budget.
 
+### A stage with a group's time gone is not timed short (2026-12-30, branch fix/lost-group-time on main 97d6dad42, issue 4314)
+- **Goal:** a pass recorded in groups is never reported or priced at less than it took because the backend no longer keeps the time of one of them (1024 tickets on ROCm and CUDA, 256 on Vulkan and the CPU).
+- **Done:** `ServiceRecord::measure` takes the device time as unknown where a group's is, in place of adding its -1; such a stage that let a pass in is reported from its recording's start, priced by nothing and left out of the predictions' error. A stage without a device time that ran alone is priced without its waits for lookup rows and in sums, of which only those that must lie inside its time come off. Test `stage_group_lost` of `sampler`.
+- **Left:** CTest `sampler`, `server-passes` and the server tests on the CPU, then landing.
+- **Gotchas:** a stage is posted once it is recorded whole, so the times of a long held pass's first groups may be gone before the record can ask for them; pricing those passes is issue 4285. A size whose passes always let others in and always lose a group never gets a price of its own: the quick rule stays at twice the largest priced size, and other sizes are scaled from the nearest priced one.
+
 ### What a kernel's place costs, and the synthetic model's wide heads (2026-12-28, branch pageshift11/keepers, issue 2439)
 
 - **Goal:** keep what the block of a reply step's kernels (PR 3172, not landed) found: the kernel its lists missed, the figures, and the tests that do not need the block.

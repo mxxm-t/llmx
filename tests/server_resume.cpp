@@ -6255,6 +6255,67 @@ struct FailsShared : backend::CpuBackend {
         CpuBackend::attention(q, layer, views, n_views, out, n_head, n_head_kv, head_dim, terms);
     }
 };
+// A history proved from another build's files makes its room in host memory of what loses nothing alone, so a one-turn chat's only copy stays where the tier has no room for both (issue 4347).
+// The tier is under two slabs, each copy of this model taking one, and one unwritten copy is too little for a write ahead.
+void proof_leaves_the_only_copy(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab) {
+    const std::string what = "a history proved from disk beside a chat's only copy";
+    const size_t slab = (size_t)64 << 20;
+    DiskRoot disk("proof-room");
+    server::DiskOptions options = disk.options(uint64_t(1) << 30);
+    options.keep = true;
+    options.idle = std::chrono::seconds(1);
+    options.build = server::build_facts();
+    options.build->numerics = std::string(64, 'a');
+    Req next{prompt_of(31, 600, vocab), 20};
+    const auto run = [&](size_t host, const std::function<void(server::Scheduler&)>& body) {
+        auto model = make(2048, 16);
+        server::Scheduler sched(*model, tok, 1, 64, 0, false, host, nullptr, 0, false, options);
+        // The proved request's reply is held back, so the counters are read before its own donor takes a place.
+        sched.on_retire = [](const server::Scheduler::Retired&) { std::this_thread::sleep_for(std::chrono::milliseconds(5)); };
+        std::thread runner([&] { sched.run(); });
+        try {
+            body(sched);
+        } catch (...) {
+            sched.stop();
+            runner.join();
+            throw;
+        }
+        sched.stop();
+        runner.join();
+    };
+    run(4 * slab, [&](server::Scheduler& sched) {
+        const Reply reply = drain(*sched.submit(next.prompt, params_of(next)));
+        within_disk_wait([&] { return !disk.files(".kv").empty() && !sched.stats().disk_in_flight; }, what + ": the first build's files written");
+        for (uint32_t id : ids_of(reply)) next.prompt.push_back(id);
+    });
+    const std::vector<uint32_t> added = prompt_of(32, 200, vocab);
+    next.prompt.insert(next.prompt.end(), added.begin(), added.end());
+    next.cap = 200;
+    const size_t files = disk.files(".kv").size();
+    options.build->numerics = std::string(64, 'b');
+    options.adopt_proved = true;
+    options.idle = std::chrono::minutes(10);
+    run(slab * 15 / 8, [&](server::Scheduler& sched) {
+        within_disk_wait([&] { return sched.stats().disk_unproved == files; }, what + ": the other build's files adopted unproved");
+        for (uint32_t k = 0; k < 2; ++k) {
+            const Req chat{prompt_of(40 + k, 300, vocab), 4};
+            drain(*sched.submit(chat.prompt, params_of(chat)));
+        }
+        const server::Scheduler::Stats before = sched.stats();
+        require(before.host_bytes == slab && !before.lost_before_written && !before.disk_in_flight, what + ": set-up: the tier held " + std::to_string(before.host_bytes >> 20) + " MiB with " +
+                                                                                                       std::to_string(before.lost_before_written) + " lost before the proof, against 64 and 0");
+        const auto h = sched.submit(next.prompt, params_of(next));
+        within_disk_wait([&] { return sched.stats().disk_proved > 0; }, what + ": set-up: the files proved");
+        const size_t said = sched.stats().published_tokens;
+        within_a_minute([&] { return sched.stats().published_tokens > said + 4; }, what + ": set-up: the reply under way after the proof");
+        const server::Scheduler::Stats after = sched.stats();
+        require(after.active == 1, what + ": set-up: the proved request ended before the counters were read");
+        require(after.lost_before_written == 0, what + ": the proof's room took " + std::to_string(after.lost_before_written) + " unwritten copies out of host memory, against 0");
+        h->cancel();
+        collect(*h);
+    });
+}
+
 // Another build's entries, adopted and proved (docs/design/DISK-TIER.md, Adopting another build's entries): `turns` turns kept under one build's fingerprint, the next served by a scheduler of another that is asked to adopt them.
 // The request proves its path and reuses it below the fork; a planted byte fails the proof and that build's files go, and a pass (`fault`) or a restore's copy (`copy`) that `fail` has fail ends the proof alone.
 void disk_adopt_proved(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab, size_t turns, Plant plant, const std::string& what, size_t first = 600, size_t more = 200, size_t path_end = 0, const Make* proving = nullptr,
@@ -7566,6 +7627,7 @@ int main(int argc, char** argv) {
             stalled_alone(on(mixed, [] { return cpus(1); }, 3, 3), bpe::Tokenizer(mixed), (uint32_t)kHybrid.vocab, 2048, false, "a lone request stalled by its own reply's job, a model keeping a state");
             stalled_alone(one, tok, vocab, 3840, true, "two requests stalled by their replies' jobs");
             job_holds_its_ids(on(mixed, [] { return cpus(1); }, 3, 3), bpe::Tokenizer(mixed), (uint32_t)kHybrid.vocab, "a job given ids a donor holds whole, a model keeping a state");
+            proof_leaves_the_only_copy(one, tok, vocab);
             for (const Plant plant : {Plant::none, Plant::first, Plant::last, Plant::cancel})
                 disk_adopt_proved(one, tok, vocab, 1, plant, std::string("another build's entries adopted and proved") + (plant == Plant::first ? ", a byte planted in the first block" : plant == Plant::last ? ", a byte planted in the last block" : plant == Plant::cancel ? ", the client leaving between the comparisons" : ""));
             for (const Plant plant : {Plant::none, Plant::last, Plant::state})

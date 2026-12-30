@@ -562,14 +562,16 @@ inline Floats slots_step(Backend& g, size_t rows, size_t loaded, double cover) {
 inline backend::KVType cache_side(int type) { return type == int(quant::GGML_TYPE_F32) ? backend::KVType::f32 : backend::KVType::f16; }
 // Eight query heads over two kv heads of `dim` values, 300 prompt rows after 200 tokens of an f16 cache, or of an untyped 128-wide call the rows whose blocks of 16 are c.cols a compute unit.
 // A call that names its cache sides, Vulkan's rows, runs at --dtype int8 exactly where it wants kInt8, and one that wants kFills with 32 query heads over 8 kv heads, whose paired workgroups fill every device.
-inline Floats attention(Backend& g, const Call& c, size_t compute_units, const backend::DeviceProfile& profile) {
+inline Floats attention(Backend& g, const Call& c, size_t compute_units, size_t wave, const backend::DeviceProfile& profile) {
     // The rows stop at 32768, whose tables fit one slot of the argument ring, as those of 51200 on 128 compute units do not.
     const size_t hist = 200, dim = c.nin, rows = c.types[0] == gpu_plan::kAnyType && dim == 128 ? std::min<size_t>(32768, 16 * std::max<size_t>(1, c.cols * compute_units / 8)) : 300;
     const bool typed = c.types[0] != gpu_plan::kAnyType, fills = c.flags & gpu_plan::kFills;
     const int heads = fills ? 32 : 8, kv = heads / 4;
     // Parts of 16 or 32 rows for a call whose rows or outputs give fewer than two small blocks to one of twice the rows (kAttentionRows), each of a prompt long enough for the tile.
-    if (!typed && dim == 128 && (c.rows < 20 || c.nout < 20)) {
-        const size_t each = c.rows < 20 ? 16 : 32, n = std::max<size_t>(1, rows / each), after = 40;
+    // 256-wide heads have such a row on 32-lane waves alone, by their blocks of 32 rows (kAttentionWideShare); on 64 lanes the call keeps its one long prompt.
+    const bool wide = dim == 256 && wave == 32 && c.nout <= gpu_shape::kAttentionWideShare;
+    if (!typed && (wide || (dim == 128 && (c.rows < 20 || c.nout < 20)))) {
+        const size_t each = !wide && c.rows < 20 ? 16 : 32, n = std::max<size_t>(1, rows / each), after = 40;
         return attention_tiles::run_views(g, row_classes::values(n * each * heads * dim, 561, 4.0f), row_classes::values(n * (after + each) * kv * dim, 562), row_classes::values(n * (after + each) * kv * dim, 563),
                                           std::vector<attention_tiles::Prompt>(n, {after, each, profile.attention_tile_rows}), heads, kv, int(dim));
     }
@@ -1131,7 +1133,7 @@ inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
             append(all, step(g, t, t, uint32_t(c.types[1]), rows, nin, nout, 8, gpu_plan::kRouteBF16Experts, true));
             return all;
         }
-        case Op::attention_tile: return attention(g, c, compute_units, h.profile);
+        case Op::attention_tile: return attention(g, c, compute_units, h.caps.subgroup_size, h.profile);
         case Op::attention_group: return attention_group(g, c, h.profile);
         case Op::hyper_mix: return nout % 32 ? Floats{} : hyper(g, t, rows, nin, nout, c.cols, c.flags & gpu_plan::kInject, false);
         case Op::hyper_join: return hyper(g, t, rows, nin, nout, c.cols, c.flags & gpu_plan::kInject, true);

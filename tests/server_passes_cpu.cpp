@@ -1745,8 +1745,6 @@ void ring_fault_again(const gguf::GGUFModel& weights, uint32_t vocab, size_t che
     require(bad.empty(), bad);
     ++checks;
 }
-void ring_fault_again_plain(const gguf::GGUFModel& weights, uint32_t vocab) { ring_fault_again(weights, vocab, 0, "plain"); }
-
 // A device that counts the prompt rows it embeds, chunks of more than one, and whose fault comes with the chunk that brings them to `at`.
 struct FaultAtRow : Spoiling<backend::CpuBackend> {
     std::atomic<size_t> at{0}, rows{0}, after{0};   // `after` counts those behind the fault
@@ -2148,9 +2146,19 @@ void given_up_in_forward(const gguf::GGUFModel& weights, uint32_t vocab) {
     ++checks;
 }
 
+// Tensor groups with passes in flight whose `member` is late, the host seeing its word `behind` submissions later or, at kUnseen, only by a wait.
+struct LateLayout {
+    size_t groups, passes, member;
+    int behind;
+};
+constexpr int kUnseen = 1 << 20;
+std::string name(const LateLayout& l) {
+    return std::to_string(l.groups) + " groups at P = " + std::to_string(l.passes) + ", member " + std::to_string(l.member) + " late, " + std::to_string(l.behind) + " behind";
+}
+
 // Whichever sum of a tensor group gives up on either member while requests are served, each reply is its reply alone, sampled ones too, and so is that of each request asked again, which may take a kept history.
 // A hybrid model, `checkpoints` above 0, goes back to a state it kept.
-void given_up_in_serving(const gguf::GGUFModel& weights, uint32_t vocab, size_t checkpoints = 0) {
+void given_up_in_serving(const gguf::GGUFModel& weights, uint32_t vocab, size_t checkpoints, const LateLayout& layout_run) {
     const bpe::Tokenizer tok(weights);
     const size_t pool = 32 * kBlock;
     const std::vector<Req> reqs{{prompt_of(3, 200, vocab), 6}, {prompt_of(4, 5, vocab), 12, {}, 0.8f, 11}, {prompt_of(5, 40, vocab), 6}};
@@ -2171,49 +2179,40 @@ void given_up_in_serving(const gguf::GGUFModel& weights, uint32_t vocab, size_t 
         }
         return false;
     };
-    struct Run {
-        size_t groups, passes, member;
-        int behind;
+    const auto& [groups, passes, member, behind] = layout_run;
+    const std::string layout = name(layout_run) + (checkpoints ? ", a hybrid model" : "");
+    size_t errors = 0, bad = 0, kept = 0, blamed = 0;
+    const auto serve = [&](int at) {
+        LateSum plan;
+        plan.behind = behind;
+        plan.member = member;
+        auto model = late_groups(weights, plan, groups, checkpoints)(pool, kUbatch);
+        plan.met = 0;
+        plan.at = at;
+        server::Scheduler sched(*model, tok, kSeqs, 64, passes);
+        std::vector<std::shared_ptr<server::Request>> handles;
+        for (const Req& r : reqs) handles.push_back(sched.submit(r.prompt, params_of(r)));
+        Running runner(sched);
+        const std::string what = "sum " + std::to_string(at) + " of " + layout;
+        for (size_t i = 0; i < reqs.size(); ++i) bad += wrong(*handles[i], i, what, errors);
+        const int met = plan.met;
+        // The requests asked again are not to meet the sum where these made fewer passes than the counted ones.
+        plan.at = -1;
+        const bool gave = plan.gave;
+        for (size_t i = 0; i < reqs.size(); ++i) kept += wrong(*sched.submit(reqs[i].prompt, params_of(reqs[i])), i, what + ", asked again", blamed);
+        sched.stop();
+        runner.join();
+        return at < 0 ? met : int(gave);
     };
-    constexpr int kUnseen = 1 << 20;   // the host sees the word only by a wait
-    size_t all = 0;
-    std::vector<Run> runs{{1, 1, 1, kUnseen}, {2, 3, 1, kUnseen}};
-    if (!checkpoints) runs = {{1, 1, 0, 1}, {1, 1, 1, 3}, {1, 1, 1, kUnseen}, {2, 1, 1, 1}, {2, 2, 0, kUnseen}, {2, 2, 1, 2}, {2, 3, 0, 1}, {2, 3, 1, kUnseen}};
-    for (const auto& [groups, passes, member, behind] : runs) {
-        const std::string layout = std::to_string(groups) + " groups at P = " + std::to_string(passes) + ", member " + std::to_string(member) + " late, " + std::to_string(behind) + " behind" + (checkpoints ? ", a hybrid model" : "");
-        size_t errors = 0, bad = 0, kept = 0, blamed = 0;
-        const auto serve = [&](int at) {
-            LateSum plan;
-            plan.behind = behind;
-            plan.member = member;
-            auto model = late_groups(weights, plan, groups, checkpoints)(pool, kUbatch);
-            plan.met = 0;
-            plan.at = at;
-            server::Scheduler sched(*model, tok, kSeqs, 64, passes);
-            std::vector<std::shared_ptr<server::Request>> handles;
-            for (const Req& r : reqs) handles.push_back(sched.submit(r.prompt, params_of(r)));
-            Running runner(sched);
-            const std::string what = "sum " + std::to_string(at) + " of " + layout;
-            for (size_t i = 0; i < reqs.size(); ++i) bad += wrong(*handles[i], i, what, errors);
-            const int met = plan.met;
-            // The requests asked again are not to meet the sum where these made fewer passes than the counted ones.
-            plan.at = -1;
-            const bool gave = plan.gave;
-            for (size_t i = 0; i < reqs.size(); ++i) kept += wrong(*sched.submit(reqs[i].prompt, params_of(reqs[i])), i, what + ", asked again", blamed);
-            sched.stop();
-            runner.join();
-            return at < 0 ? met : int(gave);
-        };
-        // How the passes form differs from run to run and with the machine's load, so a run that made fewer sums than the one planted is made again, and the planting ends at a sum 20 runs do not reach.
-        // Every run makes the passes of the longest prompt's chunks and of its reply's steps, so each of their sums is met; a hybrid model's layers differ in their sums, so there only the passes are counted.
-        const int counted = std::min({serve(-1), serve(-1), serve(-1)}), sure = int((checkpoints ? 1 : 2 * kSplit.layers) * ((reqs[0].prompt.size() + kUbatch - 1) / kUbatch + reqs[0].cap - 1));
-        int sums = 0;
-        for (int tries = 0; sums < counted && tries < 20;) serve(sums) ? (++sums, tries = 0) : ++tries;
-        require(sums >= sure, "sum " + std::to_string(sums) + " of " + layout + " was never met, and every run makes " + std::to_string(sure));
-        std::printf("%s: %d sums of %d counted planted and met, %d of them made by every run, %zu errors, %zu wrong, %zu asked again wrong, %zu asked again end with an error\n", layout.c_str(), sums, counted, sure, errors, bad, kept, blamed);
-        require(sums > 0, layout + ": no request met a sum that gave up");
-        all += errors + bad + kept + blamed;
-    }
+    // How the passes form differs from run to run and with the machine's load, so a run that made fewer sums than the one planted is made again, and the planting ends at a sum 20 runs do not reach.
+    // Every run makes the passes of the longest prompt's chunks and of its reply's steps, so each of their sums is met; a hybrid model's layers differ in their sums, so there only the passes are counted.
+    const int counted = std::min({serve(-1), serve(-1), serve(-1)}), sure = int((checkpoints ? 1 : 2 * kSplit.layers) * ((reqs[0].prompt.size() + kUbatch - 1) / kUbatch + reqs[0].cap - 1));
+    int sums = 0;
+    for (int tries = 0; sums < counted && tries < 20;) serve(sums) ? (++sums, tries = 0) : ++tries;
+    require(sums >= sure, "sum " + std::to_string(sums) + " of " + layout + " was never met, and every run makes " + std::to_string(sure));
+    std::printf("%s: %d sums of %d counted planted and met, %d of them made by every run, %zu errors, %zu wrong, %zu asked again wrong, %zu asked again end with an error\n", layout.c_str(), sums, counted, sure, errors, bad, kept, blamed);
+    require(sums > 0, layout + ": no request met a sum that gave up");
+    const size_t all = errors + bad + kept + blamed;
     require(!all, std::to_string(all) + " requests met a sum that gave up in another reply or in an error, first " + first);
     ++checks;
 }
@@ -2700,8 +2699,6 @@ void timed_cpu(const gguf::GGUFModel& weights, uint32_t vocab) {
         ++checks;
     }
 }
-
-} // namespace
 
 // A CPU backend playing a device, so passes of plain argmax draws keep their rows on it; with `forced` at 0 or above every id its argmax gives is replaced by that one, so the draws read their rows.
 // `unusable` counts the rows whose own id is the end token `end` or the invalid id, which a draw under ignore_eos cannot take.
@@ -3962,9 +3959,14 @@ void stalled_beside_two_passes(const gguf::GGUFModel& weights, uint32_t vocab) {
     ++checks;
 }
 
+// The long prompt's rows, its passes retired before the newcomer arrives, and the newcomer's rows.
+struct Newcomer {
+    size_t rows, passes, newcomer;
+};
+
 // A newcomer under overload (docs/SERVER.md, The service rule): two slow replies leave the objective unmet, beside a long prompt just begun or read for some passes, and alone.
 // An 85-token prompt sent then is quick and rides the replies' pass, held by counts of passes rather than their times: a slower runner adds no pass between its rides, since the objective only falls further short there.
-void short_newcomer(const gguf::GGUFModel& weights, uint32_t vocab) {
+void short_newcomer(const gguf::GGUFModel& weights, uint32_t vocab, const Newcomer& c) {
     const bpe::Tokenizer tok(weights);
     const size_t pool = 32 * kBlock, ubatch = 512;
     Submitters seen;
@@ -3984,127 +3986,120 @@ void short_newcomer(const gguf::GGUFModel& weights, uint32_t vocab) {
         return v;
     });
     const Req a{prompt_of(47, 4, vocab), 120}, b{prompt_of(48, 4, vocab), 120};
-    // Beside the long prompt and alone, where a slot no prompt is due for goes to the replies and must still take the quick prompt.
-    // Beside one read for some passes the replies are owed time in every round and a slice of a step is measured; 48 tokens leave one such slice after the learning step of 32, which the next chunk's turn finishes.
-    struct Case {
-        size_t rows, passes, newcomer;   // the long prompt's, its passes retired before the newcomer arrives, and the newcomer's rows
+    const Req late{prompt_of(50, c.newcomer, vocab), 2};
+    const bool beside = c.rows > 0;
+    const std::string where = std::string(!beside ? " alone" : c.passes ? " beside a long prompt under way" : " beside a long prompt") + (c.newcomer < 85 ? ", of 48 rows," : "");
+    const Req slow{prompt_of(49, std::max<size_t>(c.rows, 1), vocab), 2};
+    auto model = (beside ? split : wide)(pool, ubatch);
+    server::Scheduler sched(*model, tok, kSeqs, 64, 0);
+    // Each stage's time is given, its device's 70 ms and a little a row, so the rule prices the newcomer alike on any runner.
+    // Measured, a stage the test's process was descheduled in priced it past the step gap's cap, and it waited for the wait bound.
+    sched.stage_ms = [](size_t, const server::PassWork& w) {
+        size_t rows = w.decode_rows;
+        for (const auto& c : w.chunks) rows += c.rows;
+        return 70.0 + 0.05 * (double)rows;
     };
-    for (const Case c : {Case{1500, 0, 85}, Case{1200, 4, 85}, Case{1200, 4, 48}, Case{0, 0, 85}}) {
-        const Req late{prompt_of(50, c.newcomer, vocab), 2};
-        const bool beside = c.rows > 0;
-        const std::string where = std::string(!beside ? " alone" : c.passes ? " beside a long prompt under way" : " beside a long prompt") + (c.newcomer < 85 ? ", of 48 rows," : "");
-        const Req slow{prompt_of(49, std::max<size_t>(c.rows, 1), vocab), 2};
-        auto model = (beside ? split : wide)(pool, ubatch);
-        server::Scheduler sched(*model, tok, kSeqs, 64, 0);
-        // Each stage's time is given, its device's 70 ms and a little a row, so the rule prices the newcomer alike on any runner.
-        // Measured, a stage the test's process was descheduled in priced it past the step gap's cap, and it waited for the wait bound.
-        sched.stage_ms = [](size_t, const server::PassWork& w) {
-            size_t rows = w.decode_rows;
-            for (const auto& c : w.chunks) rows += c.rows;
-            return 70.0 + 0.05 * (double)rows;
-        };
-        // The scheduler thread counts retired passes, and once the newcomer is sent, the replies' passes without its rows before its first rows and between its rides, and its rides; the newcomer is the only prompt of its length.
-        std::atomic<size_t> retired{0}, long_passes{0};
-        std::atomic<bool> sent{false};
-        size_t misses = 0, before = 0, between = 0, rides = 0, tail = 0;   // tail: the rows of its last pass
-        std::vector<std::pair<size_t, bool>> turns;   // the long prompt's chunk passes and, true, the newcomer's passes, by formation
-        bool rode = false, read = false, long_read = false;
-        // Between two steps of a reply until the long prompt is read, the most other passes that retired and the long prompt's slice furthest past its bound, counted, since a slower runner stretches times.
-        // Only the newcomer's rides can be priced within the chunk budget, and which follows the machine, so the layout gives a step or at most twice the largest of them.
-        struct Since {
-            size_t passes = 0, rows = 0, bound = 0;
-        };
-        std::map<const server::Request*, Since> stepped;
-        size_t most_passes = 0, most_rows = 0, at_bound = 0, newcomer_cell = 0;
-        const auto past = [](size_t rows, size_t bound) { return (long long)rows - (long long)bound; };
-        sched.on_retire = [&](const server::Scheduler::Retired& t) {
-            ++retired;
-            // The long prompt's rows, but not from where its rest fits one pass, since it may be quick itself there and ride whole (docs/SERVER.md, The service rule).
-            size_t long_rows = 0, newcomer_rows = 0;
-            for (size_t e = 0; e < t.requests.size(); ++e) {
-                if (t.requests[e]->prompt_tokens() == slow.prompt.size() && t.from[e] + ubatch < slow.prompt.size()) long_rows = std::max(long_rows, t.rows[e]);
-                if (t.requests[e]->prompt_tokens() == late.prompt.size() && t.from[e] < late.prompt.size()) newcomer_rows = std::max(newcomer_rows, t.rows[e]);
-            }
-            for (size_t e = 0; e < t.requests.size(); ++e) long_read = long_read || (t.requests[e]->prompt_tokens() == slow.prompt.size() && t.from[e] + t.rows[e] >= slow.prompt.size());
-            long_passes += long_rows > 0;
-            const size_t bound = std::max(server::kPieceStep, 2 * newcomer_cell);
-            newcomer_cell = std::max(newcomer_cell, server::PriceTable::step_of(newcomer_rows));
-            for (auto& entry : stepped) {
-                ++entry.second.passes;
-                if (long_rows && (!entry.second.rows || past(long_rows, bound) > past(entry.second.rows, entry.second.bound))) entry.second.rows = long_rows, entry.second.bound = bound;
-            }
-            for (size_t e = 0; e < t.requests.size(); ++e)
-                if (t.requests[e]->prompt_tokens() == 4 && t.from[e] >= 4) {
-                    const auto it = stepped.find(t.requests[e]);
-                    if (it != stepped.end()) {
-                        if (!long_read) most_passes = std::max(most_passes, it->second.passes - 1);
-                        if (it->second.rows && (!most_rows || past(it->second.rows, it->second.bound) > past(most_rows, at_bound))) most_rows = it->second.rows, at_bound = it->second.bound;
-                    }
-                    stepped[t.requests[e]] = {};
-                }
-            const auto prompt_in = [&](size_t length) {
-                for (size_t e = 0; e < t.requests.size(); ++e)
-                    if (t.requests[e]->prompt_tokens() == length && t.from[e] < length) return true;
-                return false;
-            };
-            if (prompt_in(late.prompt.size())) turns.push_back({t.formed, true});
-            else if (prompt_in(slow.prompt.size())) turns.push_back({t.formed, false});
-            if (!sent.load() || read) return;
-            bool replies = false, carried = false;
-            for (size_t e = 0; e < t.requests.size(); ++e) {
-                replies = replies || (t.requests[e]->prompt_tokens() == 4 && t.from[e] >= 4);
-                if (t.requests[e]->prompt_tokens() != late.prompt.size()) continue;
-                carried = true;
-                tail = t.rows[e];
-                read = t.from[e] + t.rows[e] == late.prompt.size();
-            }
-            if (carried) {
-                (rode ? between : before) = std::max(rode ? between : before, misses);
-                misses = 0;
-                rode = true;
-                ++rides;
-            } else if (replies) {
-                ++misses;
-            }
-        };
-        std::vector<std::shared_ptr<server::Request>> handles{sched.submit(a.prompt, params_of(a)), sched.submit(b.prompt, params_of(b))};
-        if (beside) handles.push_back(sched.submit(slow.prompt, params_of(slow)));
-        Running runner(sched);
-        try {
-            // Once the objective has gone unmet beside the long prompt, or alone once the replies have taken a dozen passes and their pass is priced, the newcomer arrives.
-            for (const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(60); beside ? sched.stats().service.objective.unmet == 0 || long_passes.load() < c.passes : retired.load() < 12;) {
-                require(std::chrono::steady_clock::now() < until, "the reply objective never went unmet on two devices of 70 ms a pass");
-                std::this_thread::sleep_for(std::chrono::milliseconds(5));
-            }
-            sent = true;
-            handles.push_back(sched.submit(late.prompt, params_of(late)));
-            for (auto& h : handles) drain(*h);
-        } catch (...) {
-            sched.stop();
-            runner.join();
-            throw;
+    // The scheduler thread counts retired passes, and once the newcomer is sent, the replies' passes without its rows before its first rows and between its rides, and its rides; the newcomer is the only prompt of its length.
+    std::atomic<size_t> retired{0}, long_passes{0};
+    std::atomic<bool> sent{false};
+    size_t misses = 0, before = 0, between = 0, rides = 0, tail = 0;   // tail: the rows of its last pass
+    std::vector<std::pair<size_t, bool>> turns;   // the long prompt's chunk passes and, true, the newcomer's passes, by formation
+    bool rode = false, read = false, long_read = false;
+    // Between two steps of a reply until the long prompt is read, the most other passes that retired and the long prompt's slice furthest past its bound, counted, since a slower runner stretches times.
+    // Only the newcomer's rides can be priced within the chunk budget, and which follows the machine, so the layout gives a step or at most twice the largest of them.
+    struct Since {
+        size_t passes = 0, rows = 0, bound = 0;
+    };
+    std::map<const server::Request*, Since> stepped;
+    size_t most_passes = 0, most_rows = 0, at_bound = 0, newcomer_cell = 0;
+    const auto past = [](size_t rows, size_t bound) { return (long long)rows - (long long)bound; };
+    sched.on_retire = [&](const server::Scheduler::Retired& t) {
+        ++retired;
+        // The long prompt's rows, but not from where its rest fits one pass, since it may be quick itself there and ride whole (docs/SERVER.md, The service rule).
+        size_t long_rows = 0, newcomer_rows = 0;
+        for (size_t e = 0; e < t.requests.size(); ++e) {
+            if (t.requests[e]->prompt_tokens() == slow.prompt.size() && t.from[e] + ubatch < slow.prompt.size()) long_rows = std::max(long_rows, t.rows[e]);
+            if (t.requests[e]->prompt_tokens() == late.prompt.size() && t.from[e] < late.prompt.size()) newcomer_rows = std::max(newcomer_rows, t.rows[e]);
         }
+        for (size_t e = 0; e < t.requests.size(); ++e) long_read = long_read || (t.requests[e]->prompt_tokens() == slow.prompt.size() && t.from[e] + t.rows[e] >= slow.prompt.size());
+        long_passes += long_rows > 0;
+        const size_t bound = std::max(server::kPieceStep, 2 * newcomer_cell);
+        newcomer_cell = std::max(newcomer_cell, server::PriceTable::step_of(newcomer_rows));
+        for (auto& entry : stepped) {
+            ++entry.second.passes;
+            if (long_rows && (!entry.second.rows || past(long_rows, bound) > past(entry.second.rows, entry.second.bound))) entry.second.rows = long_rows, entry.second.bound = bound;
+        }
+        for (size_t e = 0; e < t.requests.size(); ++e)
+            if (t.requests[e]->prompt_tokens() == 4 && t.from[e] >= 4) {
+                const auto it = stepped.find(t.requests[e]);
+                if (it != stepped.end()) {
+                    if (!long_read) most_passes = std::max(most_passes, it->second.passes - 1);
+                    if (it->second.rows && (!most_rows || past(it->second.rows, it->second.bound) > past(most_rows, at_bound))) most_rows = it->second.rows, at_bound = it->second.bound;
+                }
+                stepped[t.requests[e]] = {};
+            }
+        const auto prompt_in = [&](size_t length) {
+            for (size_t e = 0; e < t.requests.size(); ++e)
+                if (t.requests[e]->prompt_tokens() == length && t.from[e] < length) return true;
+            return false;
+        };
+        if (prompt_in(late.prompt.size())) turns.push_back({t.formed, true});
+        else if (prompt_in(slow.prompt.size())) turns.push_back({t.formed, false});
+        if (!sent.load() || read) return;
+        bool replies = false, carried = false;
+        for (size_t e = 0; e < t.requests.size(); ++e) {
+            replies = replies || (t.requests[e]->prompt_tokens() == 4 && t.from[e] >= 4);
+            if (t.requests[e]->prompt_tokens() != late.prompt.size()) continue;
+            carried = true;
+            tail = t.rows[e];
+            read = t.from[e] + t.rows[e] == late.prompt.size();
+        }
+        if (carried) {
+            (rode ? between : before) = std::max(rode ? between : before, misses);
+            misses = 0;
+            rode = true;
+            ++rides;
+        } else if (replies) {
+            ++misses;
+        }
+    };
+    std::vector<std::shared_ptr<server::Request>> handles{sched.submit(a.prompt, params_of(a)), sched.submit(b.prompt, params_of(b))};
+    if (beside) handles.push_back(sched.submit(slow.prompt, params_of(slow)));
+    Running runner(sched);
+    try {
+        // Once the objective has gone unmet beside the long prompt, or alone once the replies have taken a dozen passes and their pass is priced, the newcomer arrives.
+        for (const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(60); beside ? sched.stats().service.objective.unmet == 0 || long_passes.load() < c.passes : retired.load() < 12;) {
+            require(std::chrono::steady_clock::now() < until, "the reply objective never went unmet on two devices of 70 ms a pass");
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        sent = true;
+        handles.push_back(sched.submit(late.prompt, params_of(late)));
+        for (auto& h : handles) drain(*h);
+    } catch (...) {
         sched.stop();
         runner.join();
-        // Before its first rows, the passes in flight when it arrived (S + 1 = 3 slots), one formed before its admission and one replies' pass whose turn it was not; between its rides, the passes in flight beside its ride's and that one.
-        // Two learning steps, 16 rows and twice that, price the rest, which rides whole: three rides at most, where chunks' turns of the smallest slice took six.
-        const size_t slots = 3, most_rides = 3;
-        require(read, "a short newcomer under an unmet objective" + where + " never read its prompt");
-        require(before <= slots + 2, "a short newcomer under an unmet objective" + where + " waited " + std::to_string(before) + " replies' passes for its first rows, against the passes in flight and two more");
-        require(between <= slots, "a short newcomer under an unmet objective" + where + " missed " + std::to_string(between) + " replies' passes in a row between its rides, against the passes in flight");
-        require(rides <= most_rides, "a short newcomer under an unmet objective" + where + " took " + std::to_string(rides) + " passes to read its rows, against " + std::to_string(most_rides) + ", the learning steps and the rest");
-        // The long prompt's chunks formed between the newcomer's last two passes.
-        std::sort(turns.begin(), turns.end());
-        while (!turns.empty() && !turns.back().second) turns.pop_back();
-        size_t ahead = 0;
-        require(c.newcomer == 85 || (rides > 1 && tail == 16), "a short newcomer" + where + " read its last " + std::to_string(tail) + " rows in pass " + std::to_string(rides) + ", where a ride should leave 16");
-        while (ahead + 1 < turns.size() && !turns[turns.size() - 2 - ahead].second) ++ahead;
-        require(c.newcomer == 85 || ahead == 0, "a short newcomer under an unmet objective" + where + " let " + std::to_string(ahead) + " chunks of the long prompt go ahead of its last 16 rows, which a chunk's turn finishes");
-        std::cout << "server-passes-cpu: a quick newcomer" << where << ": at most " << most_passes << " other passes and " << most_rows << " rows of the long prompt a pass between two steps of a reply, against " << at_bound << std::endl;
-        // Between two steps of a reply, the passes in flight beside its own, none holding more of the long prompt than the chunk search gives it beside an unmet objective, never the ubatch or the cut it reads alone.
-        require(most_passes <= slots - 1, "a reply saw " + std::to_string(most_passes) + " other passes retire between two steps beside a quick newcomer" + where + ", against the passes in flight beside its own");
-        require(most_rows <= at_bound, "a pass between two steps of a reply held " + std::to_string(most_rows) + " rows of the long prompt beside a quick newcomer" + where + ", against " + std::to_string(at_bound) + ", a step or twice the newcomer's largest slice in steps");
+        throw;
     }
+    sched.stop();
+    runner.join();
+    // Before its first rows, the passes in flight when it arrived (S + 1 = 3 slots), one formed before its admission and one replies' pass whose turn it was not; between its rides, the passes in flight beside its ride's and that one.
+    // Two learning steps, 16 rows and twice that, price the rest, which rides whole: three rides at most, where chunks' turns of the smallest slice took six.
+    const size_t slots = 3, most_rides = 3;
+    require(read, "a short newcomer under an unmet objective" + where + " never read its prompt");
+    require(before <= slots + 2, "a short newcomer under an unmet objective" + where + " waited " + std::to_string(before) + " replies' passes for its first rows, against the passes in flight and two more");
+    require(between <= slots, "a short newcomer under an unmet objective" + where + " missed " + std::to_string(between) + " replies' passes in a row between its rides, against the passes in flight");
+    require(rides <= most_rides, "a short newcomer under an unmet objective" + where + " took " + std::to_string(rides) + " passes to read its rows, against " + std::to_string(most_rides) + ", the learning steps and the rest");
+    // The long prompt's chunks formed between the newcomer's last two passes.
+    std::sort(turns.begin(), turns.end());
+    while (!turns.empty() && !turns.back().second) turns.pop_back();
+    size_t ahead = 0;
+    require(c.newcomer == 85 || (rides > 1 && tail == 16), "a short newcomer" + where + " read its last " + std::to_string(tail) + " rows in pass " + std::to_string(rides) + ", where a ride should leave 16");
+    while (ahead + 1 < turns.size() && !turns[turns.size() - 2 - ahead].second) ++ahead;
+    require(c.newcomer == 85 || ahead == 0, "a short newcomer under an unmet objective" + where + " let " + std::to_string(ahead) + " chunks of the long prompt go ahead of its last 16 rows, which a chunk's turn finishes");
+    std::cout << "server-passes-cpu: a quick newcomer" << where << ": at most " << most_passes << " other passes and " << most_rows << " rows of the long prompt a pass between two steps of a reply, against " << at_bound << std::endl;
+    // Between two steps of a reply, the passes in flight beside its own, none holding more of the long prompt than the chunk search gives it beside an unmet objective, never the ubatch or the cut it reads alone.
+    require(most_passes <= slots - 1, "a reply saw " + std::to_string(most_passes) + " other passes retire between two steps beside a quick newcomer" + where + ", against the passes in flight beside its own");
+    require(most_rows <= at_bound, "a pass between two steps of a reply held " + std::to_string(most_rows) + " rows of the long prompt beside a quick newcomer" + where + ", against " + std::to_string(at_bound) + ", a step or twice the newcomer's largest slice in steps");
 }
 
 // The cold rule (docs/SERVER.md, The service rule): a reply and a long prompt arriving together on a fresh server, ubatch 256, on one CPU and on layer splits of two and three slow devices at P = S + 1.
@@ -5050,10 +5045,138 @@ void failed_chunk(const gguf::GGUFModel& weights, uint32_t vocab, size_t stages,
     ++checks;
 }
 
-// Each case names itself on stderr, among the requests' lines, with what the cases before it printed.
-void begins(const std::string& name) {
-    std::cout << std::flush;
-    std::cerr << "server-passes-cpu: case " << name << std::endl;
+// What a caller asks the fit for is what the scheduler reserves: a row a request and, where requests draft, a pass's draft rows, at most 64 and at most --draft-max a request, in each logits ring.
+void planned_rows() {
+    using S = server::Scheduler;
+    require(S::logits_a_pass(16, 0) == 16 && S::draft_rows(16, 0) == 0 && S::draft_rows(1, 3) == 3 && S::draft_rows(16, 3) == 48 && S::logits_a_pass(16, 3) == 64 &&
+                S::draft_rows(16, 31) == 64 && S::draft_rows(2, 31) == 62 && S::draft_rows(3, 31) == 64 && S::draft_rows(1, 63) == 63,
+            "the logits rows of a pass with and without drafts");
+}
+
+// One device plans a second pass where experts on the CPU have its slots, which they have without --expert-cache too.
+void planned_slots() {
+    const auto slots = [](size_t passes, size_t devices, int cpu_moe, std::optional<uint64_t> expert_cache) { return server::load_shape(4, passes, devices, 0, cpu_moe, expert_cache).slots; };
+    require(slots(0, 1, -1, std::nullopt) == 2 && slots(0, 1, 3, std::nullopt) == 2 && slots(0, 1, -1, uint64_t(8) << 30) == 2, "one device with a cache of experts, by default or by size, does not plan its second pass");
+    require(slots(0, 1, 0, std::nullopt) == 1 && slots(0, 1, -1, 0) == 1 && slots(1, 1, -1, std::nullopt) == 1 && slots(0, 4, 0, std::nullopt) == 5, "a load without a cache of experts, or with --passes, plans other passes than before");
+}
+
+// A case, by a name of its own, and the CTest part that runs it, 1 to kParts (docs/TESTS.md).
+struct Entry {
+    std::string name;
+    int part;
+    std::function<void()> run;
+};
+constexpr int kParts = 4;
+
+// Every case, in the order a run without --part takes them.
+// Part 2 holds the cases a measured time or passes that have to meet in flight can change, so that no two of them run at once; docs/TESTS.md names them and the waits the other parts bound.
+std::vector<Entry> entries() {
+    const auto over = [](auto weights, uint32_t vocab) {
+        return [=](auto test, auto... more) { return [=] { test(weights(), vocab, more...); }; };
+    };
+    const auto dense = over([] { return served(kSplit); }, (uint32_t)kSplit.vocab);
+    const auto routed = over([] { return served_routed(kSplit); }, (uint32_t)kSplit.vocab);
+    const auto hybrid = over([] { return served_hybrid(kHybrid); }, (uint32_t)kHybrid.vocab);
+    const auto hybrid_mtp = over([] { return served_hybrid(kHybrid, true); }, (uint32_t)kHybrid.vocab);
+    const auto even = over([] { return served_hybrid(kHybridEven); }, (uint32_t)kHybridEven.vocab);
+    const auto even_mtp = over([] { return served_hybrid(kHybridEven, true); }, (uint32_t)kHybridEven.vocab);
+    // Sixteen layers on the processor: a chunk the replies cut into between them would fit the gap, this one does not.
+    constexpr Shape kDeep{32, 64, 128, 4, 2, 16, 64};
+    const auto deep = over([=] { return served(kDeep); }, (uint32_t)kDeep.vocab);
+    using Ms = std::pair<double, double>;
+    std::vector<Entry> all{{"planned_rows", 1, planned_rows}, {"planned_slots", 1, planned_slots}, {"given_up_in_forward", 1, dense(given_up_in_forward)}};
+    for (const LateLayout& l : std::vector<LateLayout>{{1, 1, 0, 1}, {1, 1, 1, 3}, {1, 1, 1, kUnseen}, {2, 1, 1, 1}, {2, 2, 0, kUnseen}, {2, 2, 1, 2}, {2, 3, 0, 1}, {2, 3, 1, kUnseen}})
+        all.push_back({"given_up_in_serving, " + name(l), 1, dense(given_up_in_serving, size_t(0), l)});
+    for (const LateLayout& l : std::vector<LateLayout>{{1, 1, 1, kUnseen}, {2, 3, 1, kUnseen}})
+        all.push_back({"given_up_in_serving, hybrid, " + name(l), 1, even(given_up_in_serving, kSeqs + 2, l)});
+    const std::vector<Entry> rest{
+        {"given_up_then_cancelled", 1, dense(given_up_then_cancelled)},
+        {"cancelled_while_queued", 1, dense(cancelled_while_queued)},
+        {"joined_anew_in_serving", 1, dense(joined_anew_in_serving)},
+        {"joined_anew_under_load", 2, dense(joined_anew_under_load)},
+        {"joined_anew_behind_copy", 2, dense(joined_anew_behind_copy)},
+        {"drained_in_every_context", 1, dense(drained_in_every_context)},
+        {"boundary_behind_lost_sum", 1, even(boundary_behind_lost_sum)},
+        {"held_boundary_behind_lost_rows", 1, even(held_boundary_behind_lost_rows)},
+        {"given_up_before_growth", 1, dense(given_up_before_growth)},
+        {"reply_room", 3, dense(reply_room)},
+        {"device_ids", 3, dense(device_ids)},
+        {"refused_rows", 3, dense(refused_rows)},
+        {"masked_end", 3, dense(masked_end)},
+        {"fed_chain", 3, dense(fed_chain)},
+        {"ahead_chain", 3, dense(ahead_chain)},
+        {"fed_beside_held", 3, routed(fed_beside_held)},
+        {"grouped", 4, dense(grouped)},
+        {"routed_groups", 4, routed(routed_groups)},
+        {"grouped, hybrid", 4, even(grouped)},
+        {"drafted_groups", 4, even(drafted_groups)},
+        {"chained_groups", 4, even_mtp(chained_groups)},
+        {"timed_groups", 4, dense(timed_groups)},
+        {"warm_after_give_up", 4, dense(warm_after_give_up)},
+        {"rows_asked_once", 4, dense(rows_asked_once)},
+        {"ring_fault_owned", 1, dense(ring_fault_owned)},
+        {"ring_fault_in_serving", 1, dense(ring_fault_in_serving)},
+        {"ring_fault_again", 1, dense(ring_fault_again, size_t(0), "plain")},
+        {"sum_lost_behind_ring_fault", 1, dense(sum_lost_behind_ring_fault)},
+        {"ring_fault_follow_up", 1, dense(ring_fault_follow_up)},
+        {"ring_fault_late", 1, dense(ring_fault_late)},
+        {"ring_fault_job", 1, dense(ring_fault_job)},
+        {"ring_fault_paused", 4, dense(ring_fault_paused)},
+        {"ring_fault_lone", 1, dense(ring_fault_lone)},
+        {"ring_fault_left", 1, dense(ring_fault_left)},
+        {"ring_fault_again, hybrid", 1, even(ring_fault_again, size_t(4), "hybrid")},
+        {"round_without_memory, admission", 3, dense(round_without_memory, Short::admission)},
+        {"round_without_memory, fed", 3, dense(round_without_memory, Short::fed)},
+        {"round_without_memory, draft", 3, hybrid_mtp(round_without_memory, Short::draft)},
+        {"draft_round_beside_prompt", 3, hybrid_mtp(draft_round_beside_prompt)},
+        {"loop_failures", 3, dense(loop_failures)},
+        {"timed_cpu", 2, dense(timed_cpu)},
+        {"recorded_stages", 4, dense(recorded_stages)},
+        {"made_and_destroyed", 4, [] { made_and_destroyed(served(kSplit)); }},
+        {"equal_replies", 2, dense(equal_replies)},
+        {"behind_ride", 2, dense(behind_ride)},
+        {"stalled_beside_two_passes", 2, dense(stalled_beside_two_passes)},
+        {"short_newcomer, beside a long prompt", 2, dense(short_newcomer, Newcomer{1500, 0, 85})},
+        {"short_newcomer, beside a long prompt under way", 2, dense(short_newcomer, Newcomer{1200, 4, 85})},
+        // The replies are owed time in every round there and a slice of a step is measured: 48 tokens leave one such slice after the learning step of 32, which the next chunk's turn finishes.
+        {"short_newcomer, of 48 rows", 2, dense(short_newcomer, Newcomer{1200, 4, 48})},
+        // A slot no prompt is due for goes to the replies and must still take the quick prompt.
+        {"short_newcomer, alone", 2, dense(short_newcomer, Newcomer{0, 0, 85})},
+        {"failed_behind_ride", 2, dense(failed_behind_ride, size_t(0), false, size_t(1), std::vector<int>{})},
+        {"failed_behind_ride, hybrid, drafts", 2, hybrid(failed_behind_ride, size_t(3), false, size_t(1), std::vector<int>{})},
+        {"prompt_queue_bounded", 3, dense(prompt_queue_bounded)},
+        {"prompt_rows_named", 3, dense(prompt_rows_named)},
+        {"passes_choice", 2, dense(passes_choice)},
+        {"shared_drafts", 2, hybrid(shared_drafts)},
+        {"cold_start", 2, dense(cold_start)},
+        {"processor_stage", 4, dense(processor_stage, Ms{32, 211}, Ms{316, 1966})},
+        {"processor_stage, deep", 4, deep(processor_stage, Ms{20, 40}, Ms{20, 300})},
+        {"last_chunk, beside one reply", 2, [=] { last_chunk(served(kDeep), kDeep, 1); }},
+        {"last_chunk, beside four replies", 2, [=] { last_chunk(served(kDeep), kDeep, 4); }},
+        {"prompt_beside_replies", 2, dense(prompt_beside_replies)},
+        {"failed_chunk, one stage", 4, dense(failed_chunk, size_t(1), size_t(0))},
+        {"failed_chunk, two stages", 4, dense(failed_chunk, size_t(2), size_t(0))},
+        {"failed_chunk, beside replies", 4, dense(failed_chunk, size_t(2), size_t(2))},
+        {"reply_share, 12.6 ms", 3, dense(reply_share, 12.6)},
+        {"reply_share, 150 ms", 3, dense(reply_share, 150.0)},
+        {"reply_share, 600 ms", 3, dense(reply_share, 600.0)},
+        {"reply_share_short", 3, dense(reply_share_short)},
+        {"chunk_own_class", 3, dense(chunk_own_class)},
+        {"share_held", 3, dense(share_held)},
+        {"slow_replies_split, 1 column", 4, dense(slow_replies_split, size_t(1))},
+        {"slow_replies_split, 16 columns", 4, dense(slow_replies_split, size_t(16))},
+        {"continued", 2, dense(continued)},
+        {"boundary_continued", 2, hybrid(boundary_continued)},
+        {"fitted_reservation", 4, [] { fitted_reservation(served(kSplit)); }},
+        {"cases", 3, dense(cases)},
+        {"stage_rounds", 4, dense(stage_rounds)},
+        {"stage_rounds, hybrid", 4, even(stage_rounds)},
+        // A hybrid model, whose linear-attention layers keep a recurrent state, over the same cases: without checkpoint slots it keeps no donor, and a stage may hold only states.
+        {"cases, hybrid", 3, hybrid(cases)},
+        {"boundary_fork_held", 2, hybrid(boundary_fork_held)},
+    };
+    all.insert(all.end(), rest.begin(), rest.end());
+    return all;
 }
 
 // failed_behind_ride on an Inkling-2 file with its DSpark sidecar, whose verify's mark is one in place: the undone replies are read again from the start, and drafts still held would have the first slice settled as a verify and read twice.
@@ -5066,172 +5189,48 @@ void failed_behind_ride_dspark(const std::string& target, const std::string& sid
     failed_behind_ride(file, 256, 3, true, 6, {21, 3});
 }
 
+} // namespace
+
+// Runs every case of entries(), or with `--part K/N` those of part K, or with `--dspark TARGET SIDECAR` failed_behind_ride_dspark alone; the first two hold first that each case has a name of its own and one of the N parts.
 int main(int argc, char** argv) {
+    using Clock = std::chrono::steady_clock;
     try {
         if (argc == 4 && std::string(argv[1]) == "--dspark") {
             failed_behind_ride_dspark(argv[2], argv[3]);
-            std::cout << "server-passes-cpu: " << checks << " checks passed" << std::endl;
+            std::cout << "server-passes-cpu: " << checks << " checks pass\n";
             return 0;
         }
-        if (argc > 1) throw std::runtime_error("usage: llmx-server-passes-cpu-test [--dspark TARGET SIDECAR]");
-        // What a caller asks the fit for is what the scheduler reserves: a row a request and, where requests draft, a pass's draft rows, at most 64 and at most --draft-max a request, in each logits ring.
-        using S = server::Scheduler;
-        require(S::logits_a_pass(16, 0) == 16 && S::draft_rows(16, 0) == 0 && S::draft_rows(1, 3) == 3 && S::draft_rows(16, 3) == 48 && S::logits_a_pass(16, 3) == 64 &&
-                    S::draft_rows(16, 31) == 64 && S::draft_rows(2, 31) == 62 && S::draft_rows(3, 31) == 64 && S::draft_rows(1, 63) == 63,
-                "the logits rows of a pass with and without drafts");
-        begins("given_up_in_forward");
-        given_up_in_forward(served(kSplit), (uint32_t)kSplit.vocab);
-        begins("given_up_in_serving");
-        given_up_in_serving(served(kSplit), (uint32_t)kSplit.vocab);
-        given_up_in_serving(served_hybrid(kHybridEven), (uint32_t)kHybridEven.vocab, kSeqs + 2);
-        begins("joined_anew_in_serving");
-        joined_anew_in_serving(served(kSplit), (uint32_t)kSplit.vocab);
-        joined_anew_under_load(served(kSplit), (uint32_t)kSplit.vocab);
-        joined_anew_behind_copy(served(kSplit), (uint32_t)kSplit.vocab);
-        drained_in_every_context(served(kSplit), (uint32_t)kSplit.vocab);
-        begins("given_up_then_cancelled");
-        given_up_then_cancelled(served(kSplit), (uint32_t)kSplit.vocab);
-        begins("cancelled_while_queued");
-        cancelled_while_queued(served(kSplit), (uint32_t)kSplit.vocab);
-        begins("boundary_behind_lost_sum");
-        boundary_behind_lost_sum(served_hybrid(kHybridEven), (uint32_t)kHybridEven.vocab);
-        begins("held_boundary_behind_lost_rows");
-        held_boundary_behind_lost_rows(served_hybrid(kHybridEven), (uint32_t)kHybridEven.vocab);
-        begins("given_up_before_growth");
-        given_up_before_growth(served(kSplit), (uint32_t)kSplit.vocab);
-        // One device plans a second pass where experts on the CPU have its slots, which they have without --expert-cache too.
-        const auto slots = [](size_t passes, size_t devices, int cpu_moe, std::optional<uint64_t> expert_cache) { return server::load_shape(4, passes, devices, 0, cpu_moe, expert_cache).slots; };
-        require(slots(0, 1, -1, std::nullopt) == 2 && slots(0, 1, 3, std::nullopt) == 2 && slots(0, 1, -1, uint64_t(8) << 30) == 2, "one device with a cache of experts, by default or by size, does not plan its second pass");
-        require(slots(0, 1, 0, std::nullopt) == 1 && slots(0, 1, -1, 0) == 1 && slots(1, 1, -1, std::nullopt) == 1 && slots(0, 4, 0, std::nullopt) == 5, "a load without a cache of experts, or with --passes, plans other passes than before");
-        begins("reply_room");
-        reply_room(served(kSplit), (uint32_t)kSplit.vocab);
-        begins("device_ids");
-        device_ids(served(kSplit), (uint32_t)kSplit.vocab);
-        begins("refused_rows");
-        refused_rows(served(kSplit), (uint32_t)kSplit.vocab);
-        begins("masked_end");
-        masked_end(served(kSplit), (uint32_t)kSplit.vocab);
-        begins("fed_chain");
-        fed_chain(served(kSplit), (uint32_t)kSplit.vocab);
-        begins("ahead_chain");
-        ahead_chain(served(kSplit), (uint32_t)kSplit.vocab);
-        begins("fed_beside_held");
-        fed_beside_held(served_routed(kSplit), (uint32_t)kSplit.vocab);
-        begins("grouped");
-        grouped(served(kSplit), (uint32_t)kSplit.vocab);
-        begins("routed_groups");
-        routed_groups(served_routed(kSplit), (uint32_t)kSplit.vocab);
-        begins("grouped");
-        grouped(served_hybrid(kHybridEven), (uint32_t)kHybridEven.vocab);
-        begins("drafted_groups");
-        drafted_groups(served_hybrid(kHybridEven), (uint32_t)kHybridEven.vocab);
-        begins("chained_groups");
-        chained_groups(served_hybrid(kHybridEven, true), (uint32_t)kHybridEven.vocab);
-        begins("timed_groups");
-        timed_groups(served(kSplit), (uint32_t)kSplit.vocab);
-        begins("warm_after_give_up");
-        warm_after_give_up(served(kSplit), (uint32_t)kSplit.vocab);
-        begins("rows_asked_once");
-        rows_asked_once(served(kSplit), (uint32_t)kSplit.vocab);
-        // Both run and say what they found before either ends the test.
+        int part = 0;
+        if (argc > 1) {
+            for (int k = 1; k <= kParts; ++k)
+                if (argc == 3 && std::string(argv[1]) == "--part" && argv[2] == std::to_string(k) + "/" + std::to_string(kParts)) part = k;
+            require(part, "takes --part K/" + std::to_string(kParts) + ", K from 1, --dspark TARGET SIDECAR for that one case, or nothing for every other");
+        }
+        const std::vector<Entry> all = entries();
+        std::set<std::string> names;
+        for (const Entry& e : all) {
+            require(e.part >= 1 && e.part <= kParts, "case " + e.name + " is in part " + std::to_string(e.part) + ", which no CTest runs");
+            require(names.insert(e.name).second, "two cases are named " + e.name);
+        }
+        // Each case names itself on stderr, among the requests' lines, and every case runs before a fault ends the test.
         std::string faults;
-        for (const auto& [name, test] : {std::pair{"ring_fault_owned", &ring_fault_owned}, std::pair{"ring_fault_in_serving", &ring_fault_in_serving}, std::pair{"ring_fault_again", &ring_fault_again_plain}, std::pair{"sum_lost_behind_ring_fault", &sum_lost_behind_ring_fault}, std::pair{"ring_fault_follow_up", &ring_fault_follow_up}, std::pair{"ring_fault_late", &ring_fault_late}, std::pair{"ring_fault_job", &ring_fault_job}, std::pair{"ring_fault_paused", &ring_fault_paused}, std::pair{"ring_fault_lone", &ring_fault_lone}, std::pair{"ring_fault_left", &ring_fault_left}}) {
-            begins(name);
+        size_t ran = 0;
+        for (const Entry& e : all) {
+            if (part && e.part != part) continue;
+            std::cout << std::flush;
+            std::cerr << "server-passes-cpu: case " << e.name << std::endl;
+            const auto start = Clock::now();
             try {
-                test(served(kSplit), (uint32_t)kSplit.vocab);
-            } catch (const std::exception& e) {
-                faults += std::string(faults.empty() ? "" : "\n") + name + ": " + e.what();
+                e.run();
+            } catch (const std::exception& x) {
+                faults += "\n" + e.name + ": " + x.what();
             }
+            std::cout << std::flush;
+            std::cerr << "server-passes-cpu: " << std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count() << " ms in " << e.name << std::endl;
+            ++ran;
         }
-        begins("ring_fault_again, hybrid");
-        try {
-            ring_fault_again(served_hybrid(kHybridEven), (uint32_t)kHybridEven.vocab, 4, "hybrid");
-        } catch (const std::exception& e) {
-            faults += std::string(faults.empty() ? "" : "\n") + "ring_fault_again, hybrid: " + e.what();
-        }
-        require(faults.empty(), faults);
-        begins("round_without_memory");
-        round_without_memory(served(kSplit), (uint32_t)kSplit.vocab, Short::admission);
-        round_without_memory(served(kSplit), (uint32_t)kSplit.vocab, Short::fed);
-        round_without_memory(served_hybrid(kHybrid, true), (uint32_t)kHybrid.vocab, Short::draft);
-        draft_round_beside_prompt(served_hybrid(kHybrid, true), (uint32_t)kHybrid.vocab);
-        begins("loop_failures");
-        loop_failures(served(kSplit), (uint32_t)kSplit.vocab);
-        begins("timed_cpu");
-        timed_cpu(served(kSplit), (uint32_t)kSplit.vocab);
-        begins("recorded_stages");
-        recorded_stages(served(kSplit), (uint32_t)kSplit.vocab);
-        begins("made_and_destroyed");
-        made_and_destroyed(served(kSplit));
-        begins("equal_replies");
-        equal_replies(served(kSplit), (uint32_t)kSplit.vocab);
-        begins("behind_ride");
-        behind_ride(served(kSplit), (uint32_t)kSplit.vocab);
-        begins("stalled_beside_two_passes");
-        stalled_beside_two_passes(served(kSplit), (uint32_t)kSplit.vocab);
-        begins("short_newcomer");
-        short_newcomer(served(kSplit), (uint32_t)kSplit.vocab);
-        begins("failed_behind_ride");
-        failed_behind_ride(served(kSplit), (uint32_t)kSplit.vocab);
-        failed_behind_ride(served_hybrid(kHybrid), (uint32_t)kHybrid.vocab, 3);
-        begins("prompt_queue_bounded");
-        prompt_queue_bounded(served(kSplit), (uint32_t)kSplit.vocab);
-        begins("prompt_rows_named");
-        prompt_rows_named(served(kSplit), (uint32_t)kSplit.vocab);
-        begins("passes_choice");
-        passes_choice(served(kSplit), (uint32_t)kSplit.vocab);
-        begins("shared_drafts");
-        shared_drafts(served_hybrid(kHybrid), (uint32_t)kHybrid.vocab);
-        begins("cold_start");
-        cold_start(served(kSplit), (uint32_t)kSplit.vocab);
-        begins("processor_stage");
-        processor_stage(served(kSplit), (uint32_t)kSplit.vocab, {32, 211}, {316, 1966});
-        // Sixteen layers on the processor: a chunk the replies cut into between them would fit the gap, this one does not.
-        const Shape deep{32, 64, 128, 4, 2, 16, 64};
-        begins("processor_stage");
-        processor_stage(served(deep), (uint32_t)deep.vocab, {20, 40}, {20, 300});
-        begins("last_chunk");
-        for (const size_t replies : {1, 4}) last_chunk(served(deep), deep, replies);
-        begins("prompt_beside_replies");
-        prompt_beside_replies(served(kSplit), (uint32_t)kSplit.vocab);
-        begins("failed_chunk");
-        failed_chunk(served(kSplit), (uint32_t)kSplit.vocab, 1, 0);
-        begins("failed_chunk");
-        failed_chunk(served(kSplit), (uint32_t)kSplit.vocab, 2, 0);
-        begins("failed_chunk");
-        failed_chunk(served(kSplit), (uint32_t)kSplit.vocab, 2, 2);
-        begins("reply_share");
-        reply_share(served(kSplit), (uint32_t)kSplit.vocab, 12.6);
-        begins("reply_share");
-        reply_share(served(kSplit), (uint32_t)kSplit.vocab, 150);
-        begins("reply_share");
-        reply_share(served(kSplit), (uint32_t)kSplit.vocab, 600);
-        begins("reply_share_short");
-        reply_share_short(served(kSplit), (uint32_t)kSplit.vocab);
-        begins("chunk_own_class");
-        chunk_own_class(served(kSplit), (uint32_t)kSplit.vocab);
-        begins("share_held");
-        share_held(served(kSplit), (uint32_t)kSplit.vocab);
-        begins("slow_replies_split");
-        for (size_t columns : {1, 16}) slow_replies_split(served(kSplit), (uint32_t)kSplit.vocab, columns);
-        begins("continued");
-        continued(served(kSplit), (uint32_t)kSplit.vocab);
-        begins("boundary_continued");
-        boundary_continued(served_hybrid(kHybrid), (uint32_t)kHybrid.vocab);
-        begins("fitted_reservation");
-        fitted_reservation(served(kSplit));
-        begins("cases");
-        cases(served(kSplit), (uint32_t)kSplit.vocab);
-        begins("stage_rounds");
-        stage_rounds(served(kSplit), (uint32_t)kSplit.vocab);
-        begins("stage_rounds");
-        stage_rounds(served_hybrid(kHybridEven), (uint32_t)kHybridEven.vocab);
-        // A hybrid model, whose linear-attention layers keep a recurrent state, over the same cases: without checkpoint slots it keeps no donor, and a stage may hold only states.
-        begins("cases");
-        cases(served_hybrid(kHybrid), (uint32_t)kHybrid.vocab);
-        begins("boundary_fork_held");
-        boundary_fork_held(served_hybrid(kHybrid), (uint32_t)kHybrid.vocab);
-        std::cout << "server-passes-cpu: " << checks << " checks pass\n";
+        require(faults.empty(), "failed" + faults);
+        std::cout << "server-passes-cpu: " << ran << " of " << all.size() << " cases, " << checks << " checks pass\n";
         return 0;
     } catch (const std::exception& e) {
         std::cerr << "server-passes-cpu: " << e.what() << '\n';

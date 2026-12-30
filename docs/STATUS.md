@@ -1132,6 +1132,13 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** the cost of the stamps in a tensor group or a layer split, and of the profile on ROCm, is not measured.
 - **Gotchas:** two profiled runs compare only where their `queue:` lines agree.
 
+### server-passes-cpu in four CTest parts (2026-12-30, branch tests/server-passes-parts on main b1311bbef, issue 4355)
+
+**Goal**: the longest CTest entry of a landing, 423 s in one place, runs as four parts beside each other with no check dropped.
+**Done**: the cases are one list with a part each, `short_newcomer`'s four situations and `given_up_in_serving`'s ten layouts are cases of their own, and CTest runs `--part 1/4` to `4/4`; docs/TESTS.md says what holds the parts together.
+**Left**: the CTest times of the next landing's run, before and after.
+**Gotchas**: a branch that adds a case to the former `main` adds one entry to `entries` in its place.
+
 ### Kernel plan: follow-ups
 
 - **Goal:** every backend chooses each faster kernel by a row of the kernel plan, with the generic path as its twin (`docs/src/backends-kernel_plan.md`).

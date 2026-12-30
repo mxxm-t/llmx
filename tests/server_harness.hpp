@@ -253,6 +253,7 @@ struct Req {
     float temp = 0.0f;
     uint64_t seed = 0;
     std::vector<infer::MediaRun> images = {};
+    bool ignore_eos = false;
 };
 
 // A request's images as the scheduler takes them, each image's rows given again from the request's own copy.
@@ -273,6 +274,7 @@ inline server::SampleParams params_of(const Req& r) {
     p.logprobs = true;
     p.top_logprobs = 5;
     p.until_limit = r.cap == 0;
+    p.ignore_eos = r.ignore_eos;
     if (r.cap) p.max_tokens = r.cap;
     if (!r.stop.empty()) p.stop = {r.stop};
     return p;

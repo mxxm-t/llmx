@@ -6389,17 +6389,21 @@ void disk_adopt_proved(const Make& make, const bpe::Tokenizer& tok, uint32_t voc
     size_t reused = 0, later_reused = 0, reread = 0;
     Reply got, later_got, beside_got;
     Req later;
-    const Req beside{prompt_of(33, 40, vocab), 200};
+    Req beside{prompt_of(33, 40, vocab), 4000};
+    beside.ignore_eos = true;
     server::Scheduler::Stats adopted, after;
     {
-        auto model = (proving ? *proving : make)(2048, 16);
+        auto model = (proving ? *proving : make)(plant == Plant::fault ? 8192 : 2048, 16);
         server::Scheduler sched(*model, tok, plant == Plant::fault ? 2 : 1, 64, 0, false, host, nullptr, 0, false, options);
         // A client that leaves between the two comparisons: as the pass that computed its first block retires.
         std::atomic<server::Request*> leaving{nullptr};
-        // The reply beside a failing pass is held back, or it ends while the proof still reads its files and no pass holds both.
+        // A retirement waits until a request sent is watched for, so the pass at its first block is not missed.
+        std::mutex sending;
+        // The reply beside a failing pass writes on until the proof has ended, held back to stay within its length, so a pass holds both.
         std::atomic<bool> paced{plant == Plant::fault};
         sched.on_retire = [&](const server::Scheduler::Retired& t) {
             if (paced.load()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            std::lock_guard<std::mutex> lock(sending);
             for (size_t e = 0; e < t.requests.size(); ++e)
                 if (t.requests[e] == leaving.load() && t.from[e] + t.rows[e] == bt) {
                     // Once: the history read again may end a pass at the first block too.
@@ -6408,13 +6412,18 @@ void disk_adopt_proved(const Make& make, const bpe::Tokenizer& tok, uint32_t voc
                     else r->cancel();
                 }
         };
+        const auto watched = [&](const Req& r, bool watch) {
+            std::lock_guard<std::mutex> lock(sending);
+            const auto h = sched.submit(r.prompt, params_of(r));
+            if (watch) leaving.store(h.get());
+            return h;
+        };
         std::thread runner([&] { sched.run(); });
         try {
             within_disk_wait([&] { return sched.stats().disk_unproved == files.size(); }, what + ": the other build's files adopted unproved");
             adopted = sched.stats();
             if (plant == Plant::cancel) {
-                const auto gone = sched.submit(next.prompt, params_of(next));
-                leaving.store(gone.get());
+                const auto gone = watched(next, true);
                 collect(*gone);
                 leaving.store(nullptr);
                 require(gone->finish() == "cancel", what + ": the client that left ended with " + gone->finish());
@@ -6429,13 +6438,20 @@ void disk_adopt_proved(const Make& make, const bpe::Tokenizer& tok, uint32_t voc
                 within_a_minute([&] { return sched.stats().published_tokens > 0; }, what + ": a reply under way beside the proof");
             }
             if (plant == Plant::copy) fail();
-            const auto h = sched.submit(next.prompt, params_of(next));
-            if (replying) leaving.store(h.get());
+            const auto h = watched(next, replying != nullptr);
             got = drain(*h);
             leaving.store(nullptr);
-            paced.store(false);
             reused = h->reused();
-            if (replying) beside_got = drain(*replying);
+            if (replying) {
+                // What it has written so far, read before it is cancelled, since a cancelled reply's tokens carry no log-probabilities.
+                server::Request::Token token;
+                while (replying->next(token, server::Request::Clock::now()) == server::Request::Next::id) beside_got.push_back(token);
+                replying->cancel();
+                collect(*replying);
+                require(replying->finish() == "cancel", what + ": the reply beside ended with " + replying->finish() + " before the proof did");
+                beside.cap = (int)beside_got.size();
+                paced.store(false);
+            }
             within_disk_wait([&] { return !sched.stats().disk_in_flight; }, what + ": the claims ended");
             after = sched.stats();
             // The turn after a proved one finds what that one left, as after any turn, and so does the job that reads its reply again.
@@ -6461,7 +6477,7 @@ void disk_adopt_proved(const Make& make, const bpe::Tokenizer& tok, uint32_t voc
         sched.stop();
         runner.join();
     }
-    auto fresh = (proving ? *proving : make)(2048, 16);
+    auto fresh = (proving ? *proving : make)(plant == Plant::fault ? 8192 : 2048, 16);
     same(serve(*fresh, tok, 1, {{next}})[0], got, what + ", the next turn");
     if (plant == Plant::fault) same(serve(*fresh, tok, 1, {{beside}})[0], beside_got, what + ", the reply beside it");
     if (!later.prompt.empty()) {

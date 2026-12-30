@@ -34,7 +34,7 @@ void refused(const std::function<void()>& f, const std::string& text, const std:
     throw std::runtime_error(what + ": not refused");
 }
 
-constexpr uint64_t D = 32, F = 64, H = 2, P = 16, O = 48, SIDE = 4, L = 2;
+constexpr uint64_t D = 32, F = 64, H = 2, P = 16, O = 48, SIDE = 4, LAYERS = 2;
 
 void add_tensor(gguf::GGUFModel& m, const std::string& name, std::vector<uint64_t> shape) {
     size_t count = 1;
@@ -119,19 +119,19 @@ gguf::GGUFModel tiny(const std::function<void(gguf::GGUFModel&)>& edit = {}) {
     set(m, "clip.use_gelu", boolean(true));
     set(m, "clip.vision.embedding_length", u32(D));
     set(m, "clip.vision.feed_forward_length", u32(F));
-    set(m, "clip.vision.block_count", u32(L));
+    set(m, "clip.vision.block_count", u32(LAYERS));
     set(m, "clip.vision.attention.head_count", u32(H));
     set(m, "clip.vision.patch_size", u32(P));
     set(m, "clip.vision.spatial_merge_size", u32(2));
     set(m, "clip.vision.projection_dim", u32(O));
     set(m, "clip.vision.image_mean", floats({0.5f, 0.5f, 0.5f}));
     set(m, "clip.vision.image_std", floats({0.5f, 0.5f, 0.5f}));
-    set(m, "clip.vision.is_deepstack_layers", bools(std::vector<bool>(L, false)));
+    set(m, "clip.vision.is_deepstack_layers", bools(std::vector<bool>(LAYERS, false)));
     add_tensor(m, "v.patch_embd.weight", {P, P, 3, D});
     add_tensor(m, "v.patch_embd.weight.1", {P, P, 3, D});
     add_tensor(m, "v.patch_embd.bias", {D});
     add_tensor(m, "v.position_embd.weight", {D, SIDE * SIDE});
-    for (uint64_t l = 0; l < L; ++l) {
+    for (uint64_t l = 0; l < LAYERS; ++l) {
         const std::string n = "v.blk." + std::to_string(l) + ".";
         add_tensor(m, n + "ln1.weight", {D});
         add_tensor(m, n + "ln1.bias", {D});
@@ -233,7 +233,7 @@ void plan_and_encode() {
     auto o = open(tiny(), cpu);
     const infer::VisionArchitecture& a = o->encoder->architecture();
     const infer::EncoderPlan& p = o->encoder->plan();
-    require(p.roles.size() == 4 + 12 * L + 6 && p.role_ids == p.roles.size(), "the plan's roles");
+    require(p.roles.size() == 4 + 12 * LAYERS + 6 && p.role_ids == p.roles.size(), "the plan's roles");
     require(p.heads == H && p.head_dim == D / H && p.out_width == O, "the plan's attention and rows");
     require(p.slots[p.input_slot] == 3 * P * P, "a patch's input row");
     require(a.tokens(14, 20) == 70 && a.positions() == infer::VisionPositions::grid, "tokens and positions");
@@ -285,7 +285,7 @@ void plan_and_encode() {
     // Its pieces: the patch embedding, each block's projections, its attention in one run of rows at this size and the rest, then the merger.
     // Run one at a time with another image's encode begun and abandoned before them, and with the backend's other work between them, they give the same bits; out of order and read early they are refused.
     const size_t count = a.pieces(24);
-    require(count == 2 + L * 3, "an image's pieces: " + std::to_string(count));
+    require(count == 2 + LAYERS * 3, "an image's pieces: " + std::to_string(count));
     image::Prepared other = img;
     other.grid_h = 2;
     other.grid_w = 2;

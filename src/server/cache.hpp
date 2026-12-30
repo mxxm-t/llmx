@@ -1264,6 +1264,8 @@ public:
             }
             jobs_.erase(jobs_.begin() + (std::ptrdiff_t)i);
         }
+        // Under the lock that counted their starts, so no reading of the stats has a job started and none now.
+        set_job_figures(active);
     }
     // A finished request's donor `id` keeps only the token prefix its next turn's whole ids share with it, in whole blocks: no turn forks the rows past it, a reply's reasoning among them (design review, 2026-10-20 08:29).
     // A state model's donor ends at its checkpoint, which no retract moves, so it stays on the devices whole and is copied and written only where that checkpoint lies within the prefix.
@@ -1291,10 +1293,14 @@ public:
     }
     // The jobs running and waiting, and the ids they have yet to read, for the server's figures.
     void count_jobs(const std::vector<std::shared_ptr<Request>>& active) {
+        std::lock_guard<std::mutex> lk(m_);
+        set_job_figures(active);
+    }
+    // The same with m_ held.
+    void set_job_figures(const std::vector<std::shared_ptr<Request>>& active) {
         size_t n = 0, left = 0;
         for (const auto& r : active)
             if (r->job_) ++n, left += r->prompt_.size() - std::min(r->prompt_.size(), r->seq_.length());
-        std::lock_guard<std::mutex> lk(m_);
         for (const auto& j : jobs_) ++n, left += j->prompt_.size();
         jobs_now_.store(n);
         job_rows_left_.store(left);

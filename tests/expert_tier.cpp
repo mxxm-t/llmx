@@ -7,6 +7,7 @@
 #include <condition_variable>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <deque>
@@ -14,7 +15,6 @@
 #include <future>
 #include <fstream>
 #include <future>
-#include <iomanip>
 #include <iostream>
 #include <cstdlib>
 #include <map>
@@ -282,21 +282,21 @@ void hot_outranks_cold(const Fixture& f) {
     require(card.holds(0, 6) && !card.holds(0, 7) && card.holds(0, 8), "the hot expert a card has held through its slots' pulls lost its frame to a lower need");
 }
 
-// The kernel's flags of the mapping that starts at `p` from /proc/self/smaps, with a space at each end; empty where there is no such mapping or no such file.
+// The kernel's flags of the mapping that holds `p` from /proc/self/smaps, with a space at each end; empty where there is no such mapping or no such file.
 std::string mapping_flags(const void* p) {
     std::ifstream in("/proc/self/smaps");
-    std::string line, start;
-    { std::ostringstream s; s << std::hex << std::setw(8) << std::setfill('0') << uintptr_t(p) << '-'; start = s.str(); }
+    std::string line;
     bool inside = false;
     while (std::getline(in, line)) {
-        if (line.find(':') == std::string::npos || line.find(':') > line.find(' ')) inside = !line.compare(0, start.size(), start);
+        unsigned long long first = 0, last = 0;
+        if (line.find(':') == std::string::npos || line.find(':') > line.find(' ')) inside = std::sscanf(line.c_str(), "%llx-%llx", &first, &last) == 2 && uintptr_t(p) >= first && uintptr_t(p) < last;
         else if (inside && !line.compare(0, 8, "VmFlags:")) return line.substr(8) + " ";
     }
     return {};
 }
 
-// Each commit of a frame asks for large pages for the frame's own mapping, a commit after a shrink gave the memory back too, and what they hold is whole blocks inside the frame.
-void frames_ask_large_pages() {
+// No commit of a frame asks the kernel for large pages, a commit after a shrink gave the memory back neither, and a frame still starts a 2 MiB block.
+void frames_ask_no_large_pages() {
     if (!std::ifstream("/sys/kernel/mm/transparent_hugepage/enabled")) return;
     constexpr size_t kLarge = size_t(2) << 20, bytes = 2 * kLarge + kLarge / 2;
     const size_t stride[3] = {bytes, 4096, 4096};
@@ -306,7 +306,9 @@ void frames_ask_large_pages() {
     for (int round = 0; round < 2; ++round) {
         uint8_t* const at = tier.warm(0, 3);
         require(at && uintptr_t(at) % kLarge == 0, "a warm frame does not start a 2 MiB block");
-        require(mapping_flags(at).find(" hg ") != std::string::npos, "a committed frame did not ask for large pages");
+        const std::string flags = mapping_flags(at);
+        require(!flags.empty(), "the kernel does not tell a committed frame's flags");
+        require(flags.find(" hg ") == std::string::npos, "a committed frame asked for large pages");
         std::memset(at, 1, bytes);
         const std::optional<size_t> large = tier.large_page_bytes();
         require(large && *large % kLarge == 0 && *large <= 2 * kLarge, "a frame's large pages reach past its whole blocks");
@@ -7206,7 +7208,7 @@ void tier_cases(const Fixture& f) {
     CASE(swing_moves_no_expert(f));
     CASE(failed_fill_takes_nothing());
     CASE(cold_take_beside_pins());
-    CASE(frames_ask_large_pages());
+    CASE(frames_ask_no_large_pages());
     CASE(warm_serves_first_pull(f));
     CASE(warm_ranked_takes_profile_top());
     CASE(forecast_reads_ahead(f));

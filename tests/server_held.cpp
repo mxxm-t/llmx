@@ -155,9 +155,9 @@ struct Told final : infer::spec::Proposer {
     }
 };
 
-// The tiny routed model with its MTP block, its tokens one letter each.
-gguf::GGUFModel lettered() {
-    gguf::GGUFModel m = with_tokens(tiny35::routed(tiny35::tiny_mtp()), int(tiny35::VOCAB));
+// The tiny routed model with its MTP block and a context of `context` tokens, its tokens one letter each.
+gguf::GGUFModel lettered(uint64_t context) {
+    gguf::GGUFModel m = with_tokens(tiny35::routed(tiny35::tiny_mtp([&](gguf::GGUFModel& t) { tiny35::set(t, "context_length", context); })), int(tiny35::VOCAB));
     for (auto& kv : m.kv)
         if (kv.first == "tokenizer.ggml.tokens")
             for (size_t i = 0; i < kv.second.arr.size(); ++i) kv.second.arr[i].s = std::string(1, char('A' + i));
@@ -165,11 +165,13 @@ gguf::GGUFModel lettered() {
 }
 
 struct Fixture {
-    gguf::GGUFModel file = lettered();
+    const size_t context;   // the tokens a request may hold
+    gguf::GGUFModel file = lettered(context);
     infer::ModelWeights w = infer::gguf_weights(file);
     bpe::Tokenizer tok{file};
     std::shared_ptr<HeldCard> card;   // of the last stage
     std::vector<std::shared_ptr<HeldCard>> cards;
+    explicit Fixture(size_t n = 512) : context(n) {}
 
     infer::PlacedModel placed(bool drafter, size_t stages = 1, size_t seqs = kSeqs, bool holds = true, size_t checkpoints = 0) {
         size_t expert_bytes = 0;
@@ -195,7 +197,7 @@ struct Fixture {
         infer::ModelOptions options;
         options.dtype = backend::Dtype::f32;
         options.kv_k = options.kv_v = backend::KVType::f32;
-        options.kv_tokens = 512 * seqs;
+        options.kv_tokens = context * seqs;
         options.state_slots = seqs;
         options.checkpoint_slots = checkpoints;
         options.argmax_rows = 2 * seqs;
@@ -212,6 +214,37 @@ struct Runs {
     server::Scheduler& sched;
     std::thread thread{[this] { sched.run(); }};
     ~Runs() { sched.stop(), thread.join(); }
+};
+
+// The replies' routed steps at the card, `steps` at most while the test's thread does not wait: a late thread finds them standing, and one that waits gives them again.
+// Without limit once the scope ends, whether or not a check threw, so it goes behind Runs.
+struct StepLimit {
+    HeldCard& card;
+    const size_t steps;
+    StepLimit(HeldCard& c, size_t n) : card(c), steps(n) { card.short_steps = steps; }
+    ~StepLimit() { card.short_steps = SIZE_MAX; }
+    // Whether `done` came true within 60 s.
+    bool wait(const std::function<bool()>& done) {
+        for (const auto until = Clock::now() + std::chrono::seconds(60); !done();) {
+            if (Clock::now() > until) return false;
+            card.short_steps = steps;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return true;
+    }
+    void first_ids(server::Request& r, size_t n) {
+        server::Request::Token t;
+        const bool came = wait([&] {
+            for (; n; --n)
+                if (r.next(t, Clock::now()) != server::Request::Next::id) return false;
+            return true;
+        });
+        require(came, "a reply beside held prompts gave " + std::to_string(n) + " of its first ids too few");
+    }
+    void to_end(server::Request& r) {
+        require(wait([&] { return !r.finish().empty(); }), "a prompt did not end");
+        collect(r);
+    }
 };
 
 // A reply that drafts with the MTP block beside prompts held over several layers, one after another, and a reply that never drafts: chains run between two layers of a held pass, and every reply has the ids it has alone without drafts.
@@ -322,9 +355,10 @@ void chains_in_step(Fixture& f) {
 
 // Two replies beside prompts held at the second of two stages, priced so that the round plans a pass for each there (held_passes; docs/TESTS.md, server-held).
 // The bounds count passes in the scheduler's order, and a held pass lasts until kBeside of theirs have been beside it, so no host is too slow for them.
-void replies_beside_held(Fixture& f) {
+void replies_beside_held() {
+    Fixture f(1024);   // a round that puts both replies in every pass takes about 650 ids of each, and it is the bounds below that must find it, not a reply's end
     const uint32_t V = uint32_t(tiny35::VOCAB);
-    constexpr size_t kBeside = 8, kPacked = 2, prompts = 4;   // kPacked: the replies' passes the round plans
+    constexpr size_t kBeside = 8, kPacked = 2, prompts = 4, kRunOn = 80;   // kPacked: the replies' passes the round plans; kRunOn: the replies' routed steps while the test's thread is late, so none ends early
     struct Case { int slow; size_t passes; bool two; };   // two: a second prompt waits for that stage while the first is recorded there
     for (const Case c : {Case{0, 4, false}, Case{10, 4, false}, Case{10, 3, false}, Case{10, 5, true}}) {
         infer::PlacedModel placed = f.placed(false, 2);
@@ -336,6 +370,7 @@ void replies_beside_held(Fixture& f) {
         f.card->waves = 40;
         f.card->lasts = [&, until = Clock::now() + std::chrono::seconds(60)] { return counts && met < kBeside && Clock::now() < until; };
         size_t over = 0, seen = 0, waited_too = 0;
+        bool ended = false;
         {
             server::Scheduler sched(*placed.model, f.tok, kSeqs, 64, c.passes, false, 0, nullptr, 0, true);
             sched.stage_ms = [](size_t, const server::PassWork& w) {
@@ -360,11 +395,12 @@ void replies_beside_held(Fixture& f) {
             };
             Runs runs{sched};
             std::vector<std::shared_ptr<server::Request>> replies;
-            const auto prompt = [&](uint32_t i) { collect(*sched.submit(prompt_of(3 + i, 7 * kUbatch, V), plain_params_of({{}, 1}))); };
-            server::Request::Token t;
+            StepLimit limit{*f.card, kRunOn};
+            const auto send = [&](uint32_t i) { return sched.submit(prompt_of(3 + i, 7 * kUbatch, V), plain_params_of({{}, 1})); };
+            const auto prompt = [&](uint32_t i) { limit.to_end(*send(i)); };
             for (uint32_t i = 0; i < kPacked; ++i) {
-                replies.push_back(sched.submit(prompt_of(15 + i, 6, V), plain_params_of({{}, 700})));
-                for (size_t n = 0; n < 12; n += replies[i]->next(t, Clock::now() + std::chrono::seconds(60)) == server::Request::Next::id) {}
+                replies.push_back(sched.submit(prompt_of(15 + i, 6, V), plain_params_of({{}, 900})));
+                limit.first_ids(*replies[i], 12);
                 prompt(i);
             }
             counts = true;
@@ -372,19 +408,21 @@ void replies_beside_held(Fixture& f) {
                 first = false;
                 std::shared_ptr<server::Request> ahead;
                 if (c.two) {
-                    ahead = sched.submit(prompt_of(3 + uint32_t(kPacked) + i++, 7 * kUbatch, V), plain_params_of({{}, 1}));
-                    for (const auto until = Clock::now() + std::chrono::seconds(60); !first && Clock::now() < until;) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    ahead = send(uint32_t(kPacked) + i++);
+                    require(limit.wait([&] { return first.load(); }), "the first of two prompts was not held at the second stage");
                 }
                 prompt(uint32_t(kPacked) + i);
-                if (ahead) collect(*ahead);
+                if (ahead) limit.to_end(*ahead);
             }
             counts = false;
+            ended = std::any_of(replies.begin(), replies.end(), [](const auto& r) { return !r->finish().empty(); });
             for (const auto& r : replies) r->cancel();
         }
         for (const auto& [pass, waited] : before) over = std::max(over, waited.size());
         for (const auto& [pass, met_by] : beside) seen += met_by.size();
         const std::string what = "two replies of " + std::to_string(c.slow) + " ms a step beside prompts held at the second of two stages, " + std::to_string(c.passes) + " passes in flight" + (c.two ? ", two prompts at once" : "");
         std::cout << "server-held: " << what << ": " << seen << " passes of theirs beside " << prompts << " prompts, " << paired.size() << " with another in flight, at most " << over << " before a held pass began there\n" << std::flush;
+        require(!ended, what + ": a reply ended before the prompts did");
         require(!c.two || waited_too, what + ": no second prompt waited for that stage");
         require(seen >= kBeside * prompts, what + ": only " + std::to_string(seen) + " passes of theirs ran");
         require(2 * paired.size() > seen, what + ": " + std::to_string(paired.size()) + " of " + std::to_string(seen) + " passes had another in flight");
@@ -784,7 +822,7 @@ int main() {
         Fixture f;
         chains_beside_held(f);
         chains_in_step(f);
-        replies_beside_held(f);
+        replies_beside_held();
         replies_beside_slow_stage(f);
         sent_together(f);
         image_first(f);

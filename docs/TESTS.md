@@ -1433,6 +1433,8 @@ More than half of their passes beside the held one must have another in flight, 
 It is recorded there until 8 of their passes have been beside it, so both bounds hold on a slow host too, for 60 s a case at most.
 The stand-in card counts the time a step holds it as work, so by its times the held pass has its share again soon after each pass it let in, and it sleeps by the fine timer, since a tick of Windows makes 1 ms as long as 16.
 The first bound holds too while a second prompt waits for that stage behind the held one.
+While the test's thread is late the replies get 80 routed steps at that stage and then stand until it waits for them or for a prompt again, since on a loaded host the first came to the end of its 506 tokens meanwhile, and the other had no pass beside it; a reply that ends before the prompts do fails the check by that name.
+Each may write 900 ids in a context of 1024, since a round that puts both in every pass takes twice as many ids of each, and the bound on passes in flight must find it before a reply ends.
 One, three and six replies then write beside a prompt over three and four stages whose second is slower than the others together, over 3, 4 and 5 passes in flight, the prompt held or read in chunks, with the prices told from the start or only once it has waited.
 Each of the prompt's passes must begin at that stage behind 4 times the passes in flight at most.
 

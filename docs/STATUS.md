@@ -351,6 +351,12 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
 
+### rocm-isa fails an argument request outside a kernel's own body (2026-12-30, branch test/rocm-isa-args-body on landing M's 61b1718bf, issue 4362)
+
+- **Goal:** the fault of PR 4015, where `k_rows`, an ordinary function, asked for the launch's arguments and only the compiler's inlining made that right, is found on Linux without a second compiler.
+- **Done:** `args_findings` in `tests/rocm_isa.py` reads the kernel sources: a `behind_args`, or a macro that asks through it, stands in the own body of a `__global__` function. It names `int16_k_rows.h` on eee4e7f16 and 54af9cd76 and nothing on 61b1718bf, and 14 planted cases hold it.
+- **Left:** CTest `rocm-isa` over built modules, which the hosted ROCm job runs, and the review.
+
 ### Busy times of slots taken while they are read (2026-12-30, branch fix/busy-ms-kept-slots on main 97d6dad42e, issue 4317)
 
 - **Goal:** `busy_ms` on ROCm and CUDA never gives a time read from event slots that later submissions have taken.

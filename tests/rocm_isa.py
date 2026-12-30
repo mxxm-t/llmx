@@ -1656,6 +1656,19 @@ def planted():
     for name, (code, fails) in promises.items():
         if bool(promise_findings(code)) != fails:
             bad.append(name)
+    ask = "const int b = behind_args<7u>(v);"
+    macro = "#define ASK(x) const int b = \\\n    behind_args<7u>(x)\n"
+    asks = {"args in a kernel": ("__global__ void __launch_bounds__(256) k(In c, int v) { if (v) { %s } }" % ask, False), "args in a function": ("template <int N> __device__ inline void f(int v) { %s }" % ask, True),
+            "args after a kernel": ("__global__ void k(int v) { f(v); }\n__device__ void f(int v) { %s }" % ask, True), "args behind a declaration": ("__global__ void k(int v);\n__device__ void f(int v) { %s }" % ask, True),
+            "args in a lambda": ("__global__ void k(int v) { const auto f = [&](int v) { %s }; f(v); }" % ask, True), "args past a lambda": ("__global__ void k(int v) { const auto f = [&] { g(); }; %s }" % ask, False),
+            "args under a subscript": ("__global__ void k(int* p, int v) { if (p[v]) { %s } }" % ask, False), "args in a comment": ("__device__ void f(int v) { g(v); } // behind_args<7u>(v)", False),
+            "args defined": ("template <unsigned L, typename T> T behind_args(T v) { return v; }", False), "args by a macro in a kernel": (macro + "__global__ void k(int v) { ASK(v); }", False),
+            "args by a macro in a function": (macro + "__device__ void f(int v) { ASK(v); }", True), "args by a macro of a macro": (macro + "#define ASK2(x) ASK(x)\n__device__ void f(int v) { ASK2(v); }", True),
+            "args in a macro's kernel": ("#define MAKE(name) \\\n    __global__ void name(int v) { \\\n        %s \\\n    }\nMAKE(k)\n" % ask, False),
+            "args beside a macro's kernel": ("#define MAKE(name) \\\n    __device__ void f_##name(int v) { %s } \\\n    __global__ void name(int v) { f_##name(v); }\nMAKE(k)\n" % ask, True)}
+    for name, (code, fails) in asks.items():
+        if bool(args_findings({"k.h": code})) != fails:
+            bad.append(name)
     words = lambda n, at: "define linkonce_odr <%d x i32> @_ZNK10gpu_packedIDv%d_jEcvS0_Ev(ptr %%p) #1 {\n  %%v = load <%d x i32>, ptr %%p, align %d\n  ret <%d x i32> %%v\n}\n" % (n, n, n, at, n)
     into = "define void @f(ptr %p) {\n  %w = getelementptr inbounds nuw %struct.StreamWords, ptr %p, i32 0, i32 0\n  %a = getelementptr inbounds [4 x i32], ptr %w, i64 0, i64 0\n"
     one, nodes = "  store i32 %x, ptr %a, align 4, !tbaa !1\n", '}\n!1 = !{!2, !2, i64 0}\n!2 = !{!"omnipotent char", !3, i64 0}\n!4 = !{!5, !5, i64 0}\n!5 = !{!"int", !2, i64 0}\n'
@@ -1824,6 +1837,55 @@ def promise_findings(text):
     code = common.cpp_code(text)
     found = ["%s: clang drops `%s` behind the = of a using" % (m[1], m[2]) for m in re.finditer(r"\busing\s+(\w+)\s*=[^;]*?\b(aligned|may_alias)\b", code)]
     return found + ["`%s` without GPU_PACKED" % " ".join(m[0].split()) for m in re.finditer(r"\b(?:QWords|gpu_words)\s*<[^<>;]*>\s*(?:const\s*)?\*|\bT at\([^{}]*\{[^{}]*\(const T\*\)", code)]
+
+
+def closing(code, at):
+    """The index past the bracket that closes the one at `at`, or the end of `code`."""
+    depth = 0
+    for i in range(at, len(code)):
+        depth += {"{": 1, "(": 1, "}": -1, ")": -1}.get(code[i], 0)
+        if not depth:
+            return i + 1
+    return len(code)
+
+
+# The head of a lambda before its opening brace: a lambda is a function of its own.
+LAMBDA = re.compile(r"\]\s*(?:\((?:[^()]|\([^()]*\))*\)\s*)?(?:mutable\s*|__\w+__\s*|->\s*[\w:]+\s*)*$")
+
+
+def outside_kernel(code, names):
+    """The text of each request for the launch's arguments, a use of one of `names`, that stands in no __global__ function's own body."""
+    bodies = []
+    for m in re.finditer(r"\b__global__\s+void\b", code):
+        at = m.end()
+        while at < len(code) and code[at] not in "{;":
+            at = closing(code, at) if code[at] == "(" else at + 1
+        if code[at:at + 1] == "{":
+            bodies.append((at, closing(code, at)))
+    found = []
+    for m in re.finditer(r"\b(?:%s)\s*[<(]" % "|".join(sorted(names)), code):
+        # The definition takes its Lines from the caller, so its name has no `<` behind it.
+        if m[0].startswith("behind_args") and not m[0].endswith("<"):
+            continue
+        body = next((b for b in bodies if b[0] < m.start() < b[1]), None)
+        if body and not any(code[i] == "{" and closing(code, i) > m.start() and LAMBDA.search(code[max(0, i - 400):i]) for i in range(body[0] + 1, m.start())):
+            continue
+        found.append(" ".join(code[m.start():m.start() + 60].split()))
+    return found
+
+
+def args_findings(texts):
+    """{file: requests for the launch's arguments outside a kernel's own body} over kernel sources {file: text}; only a kernel has the pointer behind_args reads (docs/src/backends-gpu.md, port.h).
+    A macro that asks outside a kernel it makes is a request itself, so its uses are held in its place."""
+    plain, macros = {}, []
+    for path, text in texts.items():
+        lines = common.cpp_code(re.sub(r"\\\r?\n", " ", text)).split("\n")
+        macros += [(path, m[1], m[2]) for m in (re.match(r"\s*#\s*define\s+(\w+)(.*)", x) for x in lines) if m]
+        plain[path] = "\n".join("" if x.lstrip().startswith("#") else x for x in lines)
+    names = {"behind_args"}
+    while more := {name for _, name, body in macros if name not in names and outside_kernel(body, names)}:
+        names |= more
+    return {path: found for path, code in plain.items() if (found := outside_kernel(code, names))}
 
 
 # The kernel plan's rows each target defines, their kernels' instruction counts and the int16 module each kernel is read from (docs/TESTS.md, rocm-isa).
@@ -2278,6 +2340,9 @@ def main():
     print("%s vector words read as GPU_PACKED alone, in %d kernel sources" % ("FAIL" if promised else "PASS", len(KERNEL_SOURCES)))
     for why in promised:
         print("FAIL " + why)
+    asked = args_findings({p: read_text(p) for p in KERNEL_SOURCES})
+    print("%s the launch's arguments asked for in a kernel's own body alone, in %d kernel sources" % ("FAIL" if asked else "PASS", len(KERNEL_SOURCES)))
+    wave += ["%s: `%s` outside a kernel's own body" % (os.path.basename(p), use) for p, uses in asked.items() for use in uses]
     for why in wave:
         print("FAIL " + why)
     if wave:

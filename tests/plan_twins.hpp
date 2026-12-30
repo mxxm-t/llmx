@@ -119,10 +119,11 @@ inline BufferPtr expert_stack(Backend& g, uint32_t type, size_t nin, size_t nout
 
 // A decode MoE step of `rows` rows, `k` picks of `ne` experts under an F32 router and row gate, marked as a load marks them where `mark`: every output the step keeps.
 // The router favours 24 experts of the first row by steps of 0.17; MXFP4 experts wider than 2560 have no row gate and a clamp of each act's own, as DeepSeek-V4.1's layers.
-inline Floats step(Backend& g, uint32_t up, uint32_t down, uint32_t shared, size_t rows, size_t nin, size_t ff, size_t k, size_t ne, bool mark, Dtype dt = Dtype::int8, bool pair = false, bool stripe = false) {
+inline Floats step(Backend& g, uint32_t up, uint32_t down, uint32_t shared, size_t rows, size_t nin, size_t ff, size_t k, size_t ne, bool mark, Dtype dt = Dtype::int8, bool pair = false, bool stripe = false, int shared_down_type = gpu_plan::kAnyType) {
     const size_t few = 24, entries = rows * k;
     const bool gated = up != quant::GGML_TYPE_MXFP4 || nin <= 2560;
-    const uint32_t f32 = quant::GGML_TYPE_F32, shared_down = shared == quant::GGML_TYPE_Q8_0 ? shared : down;
+    // Without a type of its own the shared down is Q8_0 beside a Q8_0 shared gate and up, and of the routed down's type beside any other.
+    const uint32_t f32 = quant::GGML_TYPE_F32, shared_down = shared_down_type != gpu_plan::kAnyType ? uint32_t(shared_down_type) : shared == quant::GGML_TYPE_Q8_0 ? shared : down;
     const auto exact = [](double d) { return bf16_to_f32(f32_to_bf16(float(d))); };
     const Floats h = row_classes::values(rows * nin, 511);
     double hh = 0;
@@ -1120,11 +1121,14 @@ inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
         case Op::moe_up:
             if (t == quant::GGML_TYPE_Q4_K) return step(g, t, quant::GGML_TYPE_Q5_1, uint32_t(c.types[1]), rows, nin, nout, c.cols, 64, false);
             if (t == quant::GGML_TYPE_MXFP4) return step(g, t, t, uint32_t(c.types[1]), rows, nin, nout, c.cols, 32, false);
+            // A step takes the pair rows only together: IQ2_XXS gate and up, an IQ2_S or IQ3_S down, and a shared expert of Q5_K gate and up and a Q6_K down.
+            if (t == quant::GGML_TYPE_IQ2_XXS && c.types[1] == int(quant::GGML_TYPE_Q5_K)) return step(g, t, quant::GGML_TYPE_IQ2_S, quant::GGML_TYPE_Q5_K, rows, nin, nout, c.cols, 64, false, Dtype::int8, false, false, quant::GGML_TYPE_Q6_K);
             // Enough experts that the step stays below the grouped products, as for the down.
             return step(g, t, t, uint32_t(c.types[1]), rows, nin, nout, 8, rows * 8 < 64 ? 64 : 512, false, c.flags & gpu_plan::kInt8 ? Dtype::int8 : Dtype::f16);
         case Op::moe_down:
             if (t == quant::GGML_TYPE_Q5_1) return step(g, quant::GGML_TYPE_Q4_K, t, uint32_t(c.types[1]), rows, nout, nin, c.cols, 64, false);
             if (t == quant::GGML_TYPE_MXFP4) return step(g, t, t, uint32_t(c.types[1]), rows, nout, nin, c.cols, 32, false);
+            if ((t == quant::GGML_TYPE_IQ2_S || t == quant::GGML_TYPE_IQ3_S) && c.types[1] == int(quant::GGML_TYPE_Q6_K)) return step(g, quant::GGML_TYPE_IQ2_XXS, t, quant::GGML_TYPE_Q5_K, rows, nout, nin, c.cols, 64, false, Dtype::int8, false, false, c.types[1]);
             // Keep the entries below the expert count or the grouped products bypass the fused down.
             return step(g, t, t, t, rows, nout, nin, c.cols, rows * c.cols < 64 ? 64 : 512, false, c.flags & gpu_plan::kInt8 ? Dtype::int8 : Dtype::f16);
         case Op::moe_grouped: {

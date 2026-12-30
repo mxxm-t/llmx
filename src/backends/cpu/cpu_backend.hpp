@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cmath>
 #include <thread>
+#include <memory>
 #include <mutex>
 #include <condition_variable>
 #include <functional>
@@ -134,8 +135,8 @@ public:
             for (uint8_t i = 0; i < std::size(rows); ++i) {
                 const std::string id = gpu_plan::rule_name((size_t)op, i);
                 if (!generic_) p.live.push_back(id);
-                if (size_t& n = took_[(size_t)op][i]) p.took[id] = n, n = 0;
-                if (size_t& n = row_launches_[(size_t)op][i]) p.launches[id + " " + kernel_name(row_at(op, i)->need_kernels[0])] = n, n = 0;
+                if (size_t& n = rows_->took[(size_t)op][i]) p.took[id] = n, n = 0;
+                if (size_t& n = rows_->launches[(size_t)op][i]) p.launches[id + " " + kernel_name(row_at(op, i)->need_kernels[0])] = n, n = 0;
             }
         });
         return p;
@@ -289,16 +290,21 @@ public:
     template <size_t N>
     gpu_plan::Choice take(gpu_plan::Op op, const gpu_plan::Row (&rows)[N], const gpu_plan::Call& c) {
         const gpu_plan::Choice ch = gpu_plan::plan(rows, generic_ ? 0 : ~0ull, c);
-        if (ch.rule != 0xff) ++took_[(size_t)op][ch.rule];
+        if (ch.rule != 0xff) ++rows_->took[(size_t)op][ch.rule];
         return ch;
     }
     // Counts a run of the kernel of the row that took a call, where it ran.
     void ran(gpu_plan::Op op, const gpu_plan::Choice& ch) {
         const uint16_t k = row_at(op, ch.rule)->need_kernels[0];
-        ++row_launches_[(size_t)op][ch.rule], ++launched_[k - 1];
+        ++rows_->launches[(size_t)op][ch.rule], ++launched_[k - 1];
     }
     bool generic_ = false;   // --kernels generic: no row is live
-    size_t took_[(size_t)gpu_plan::Op::kOps][gpu_plan::kRuleRows] = {}, row_launches_[(size_t)gpu_plan::Op::kOps][gpu_plan::kRuleRows] = {}, launched_[kCpuKernels] = {};
+    // Each row's calls and launches since take_kernel_paths last read them, on the heap, so a backend on a stack stays small.
+    struct RowCounts {
+        size_t took[(size_t)gpu_plan::Op::kOps][gpu_plan::kRuleRows] = {}, launches[(size_t)gpu_plan::Op::kOps][gpu_plan::kRuleRows] = {};
+    };
+    const std::unique_ptr<RowCounts> rows_ = std::make_unique<RowCounts>();
+    size_t launched_[kCpuKernels] = {};
 
     // Rows fused per activation load: the width dot_f32_x4 handles.
     static constexpr int DOT_ROWS = 4;

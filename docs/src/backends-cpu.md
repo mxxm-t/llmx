@@ -259,6 +259,7 @@ Weight operands carry optional F32 scalar/per-expert scales in `WeightView`. The
 ## Kernel plan
 
 The CPU's fast paths are kernel plan rows (`backends/kernel_plan.hpp`, `docs/src/backends-kernel_plan.md`), each beside the generic op whose bits it gives, so `--kernels generic` (`generic_kernels`) turns them all off and `take_kernel_paths` names them in the `matrix-paths` record (`docs/CLI.md`, Precision).
+Each row's calls and launches are counted in one block on the heap (`RowCounts`), so a `CpuBackend` stays small on a stack; the counts are read and cleared by `take_kernel_paths` as before.
 Every row needs only the build's baseline, so all are live unless the generic switch is on; a call's row is counted as taken where the plan picks it (`take`) and its routine as run where it runs (`ran`), the record naming each as `op:rule routine`.
 
 - `prompt_tile:0` and `prompt_tile:1` (`kPromptRows`, `prompt_pairs_q4_k` and `prompt_pairs_q5_k`): a Q4_K or Q5_K call of the prompt dots of 8 or more columns takes `PromptPairs`, its twin `dot_block`.

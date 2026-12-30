@@ -8086,3 +8086,23 @@ No model run was made: 2.2 us a layer over its 60 layers is at most 0.13 ms a to
 On one RTX 4090 (CUDA, driver 620.73.04, 2026-12-30), the same 20 cells against landing J in 9 rounds, no cell is slower (MEASURED): the 12 cells of 128 wide take 2.7% less on the geometric mean, such as 12.6 -> 12.3 us at 1 row and 111.3 -> 108.1 us at 16 rows of the table's first line, and the 8 of 256 wide 0.2 to 2.0% less.
 The kernel loaded at another address differs there by 0.0% on the mean, so the larger shared memory costs nothing that shows.
 Not timed on gfx1201.
+
+## One wide F32 row of few outputs, a block an output, on one MI50 (2026-12-31, null result, PR 3962, not in the product)
+
+`llmx_matmul_f32` gives an output one wave. PR 3962 gave one row of 4096 inputs or more and at most 64 outputs a block an output, its 256 chains folded in the block, with the same bits.
+Alone, a launch of 20480 inputs and 24 outputs took 8.75 us in place of 20.19 (measured 2026-12-18 on main 481290681). DeepSeek-V4.1 has that shape, but the fused hyper-connection step already runs most of those products with no launch of their own (read in the code, PR 1670).
+SenseNova-Loop-9B launches the product on its own, about 100 times a reply token, at 8192 inputs and 8 outputs, so its reply decided, by a rule written before the run.
+
+SenseNova-Loop-9B BF16, f16 activations, ROCm, one MI50, `generate`, one user, replies of 256 tokens, 8 rounds, the base run twice a round, equal texts (MEASURED):
+
+| Prompt | Base, two runs | With the block kernel | Median change | Above both bases | Verdict |
+|---|---|---|---|---|---|
+| 1901 tokens, reply | 24.01, 24.01 tok/s | 24.00 tok/s | -0.10% | 4 of 8 rounds | level |
+| 17858 tokens, reply | 23.50, 23.49 tok/s | 23.53 tok/s | +0.16% | 6 of 8 | level |
+| 1901 tokens, prompt | 161.93, 161.92 tok/s | 161.93 tok/s | -0.02% | 2 of 8 | level |
+| 17858 tokens, prompt | 155.36, 155.65 tok/s | 155.59 tok/s | +0.07% | 2 of 8 | level |
+
+- **The kernel ran.** In a profile of the same two programs on the same card the block kernel is in the changed one's replies alone and `llmx_matmul_f32` in the base's alone, over equally many launches (MEASURED).
+- **It had little to win there.** Over about 5 reply tokens the product took 5.29 ms in place of 5.92, 10.6% less, and it is 2.6% of the device's time. That is about 0.13 ms of a 42 ms token, 0.3% (CALCULATED), as much as the rule asked for at least.
+- **The gain of a launch follows its shape.** At 8192 inputs and 8 outputs it is about 1.3 us (CALCULATED from the profile), against 11.4 us at 20480 and 24.
+- **Not timed:** a DeepSeek-V4.1 reply, wave32 cards, where the fused step does not run, and CUDA.

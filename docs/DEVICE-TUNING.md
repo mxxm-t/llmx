@@ -8015,6 +8015,5 @@ Moving the code alone gave Q4_K_M's decode +0.63%, so not all of its +1.78% is t
 For UD-IQ2_XXS it is 0.83% ahead of `pad`, more than its +0.79% over `main`, since `pad` lost 0.15% there.
 Every other figure is within the band of 0.30 to 0.31% against `pad`, the four rows of UD-IQ2_XXS among them, where `pad` gained 0.40% of the 0.54%.
 
-The change reaches further than the timed cells: the row builds of every routed type but Q8_0 and the f32 kernels have other code on all 13 ROCm targets, the fused steps on gfx906 alone.
-In the listings of the 27 modules 3564 kernels differ, and none of them reads past its arguments or has more vector loads, registers, spills or scratch than main's.
-These times are gfx906's and say nothing about another target.
+The change reaches further than the timed cells: on gfx906 the row builds of every routed type but Q8_0 have other code too.
+These times are gfx906's and say nothing about another target, and only gfx906 asks ([backends-gpu](src/backends-gpu.md), Argument lines).

@@ -258,8 +258,8 @@ size	llmx_conv_ring_mix4	gfx906=9207 gfx908=9207 gfx90a=9390 gfx942=8782 gfx950=
 size	llmx_conv_ring_parts	gfx906=3053 gfx908=3053 gfx90a=3046 gfx942=2821 gfx950=2821 gfx1030=2934 gfx1100=3384 gfx1151=3389 gfx1201=3691
 size	llmx_conv_ring_sum	gfx906=5973 gfx908=5973 gfx90a=6141 gfx942=5724 gfx950=5724 gfx1030=5553 gfx1100=5993 gfx1151=5976 gfx1201=6608
 size	llmx_delta_product_step	gfx906=1857 gfx908=1857 gfx90a=1885 gfx942=1896 gfx950=1890
-size	llmx_delta_step_row	gfx906=3366 gfx908=3374 gfx90a=3414 gfx942=3193 gfx950=3192
-size	llmx_delta_step_row_occ2	gfx906=3001 gfx908=3004 gfx90a=2924 gfx942=2755 gfx950=2754
+size	llmx_delta_step_row	gfx906=3366 gfx908=3370 gfx90a=3409 gfx942=3188 gfx950=3187
+size	llmx_delta_step_row_occ2	gfx906=3001 gfx908=2997 gfx90a=2917 gfx942=2748 gfx950=2747
 size	llmx_delta_step_split	gfx906=4231 gfx908=4237 gfx90a=4511 gfx942=4258 gfx950=4257 gfx1030=2907 gfx1100=3187 gfx1151=3167 gfx1201=3525
 size	llmx_exp20_down	gfx906=845
 size	llmx_exp20_g2	gfx906=353
@@ -411,11 +411,11 @@ size	llmx_q4_k_tile16_mat	gfx1201=1628
 size	llmx_q4_k_tile8_gfx906	gfx906=2690
 size	llmx_q4_k_tile8_pack	gfx906=279 gfx908=279 gfx90a=295 gfx942=310 gfx950=310
 size	llmx_q4_k_tile8_rows	gfx906=273 gfx908=361 gfx90a=359 gfx942=344 gfx950=344
-size	llmx_q4_kt_rows8_1	gfx906=596 gfx908=760 gfx90a=760 gfx942=743 gfx950=743
-size	llmx_q4_kt_rows8_16	gfx906=6423 gfx908=8639 gfx90a=8802 gfx942=8665 gfx950=8665
-size	llmx_q4_kt_rows8_2	gfx906=909 gfx908=1201 gfx90a=1188 gfx942=1150 gfx950=1150
-size	llmx_q4_kt_rows8_4	gfx906=1728 gfx908=2285 gfx90a=2296 gfx942=2214 gfx950=2214
-size	llmx_q4_kt_rows8_8	gfx906=3237 gfx908=4347 gfx90a=4331 gfx942=4250 gfx950=4250
+size	llmx_q4_kt_rows8_1	gfx906=596 gfx908=757 gfx90a=757 gfx942=739 gfx950=739
+size	llmx_q4_kt_rows8_16	gfx906=6423 gfx908=8636 gfx90a=8799 gfx942=8661 gfx950=8661
+size	llmx_q4_kt_rows8_2	gfx906=909 gfx908=1198 gfx90a=1185 gfx942=1146 gfx950=1146
+size	llmx_q4_kt_rows8_4	gfx906=1728 gfx908=2282 gfx90a=2293 gfx942=2210 gfx950=2210
+size	llmx_q4_kt_rows8_8	gfx906=3237 gfx908=4344 gfx90a=4328 gfx942=4246 gfx950=4246
 size	llmx_q4_kt_tile8	gfx906=1927 gfx908=3303 gfx90a=3781 gfx942=3655 gfx950=3655
 size	llmx_q4_kt_tile8_gfx906	gfx906=2664
 size	llmx_q4pair_g2	gfx906=1034

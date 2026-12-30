@@ -391,9 +391,9 @@ The words are inputs of an `asm` statement that holds `v`, so the compiler puts 
 The `asm` is not `volatile`: the compiler takes a volatile one for a write to any memory, and scalar loads behind it become vector loads.
 `Lines` names only lines inside the kernel's argument segment, since a load past it reads memory that is not the launch's; the step kernels of mixture-of-experts models take it from the size of their argument struct.
 The kernels that take it: the fused expert steps through `LLMX_STEP_CODE` (`int16_moe_step.h`), the row builds of every routed type but Q8_0 (`int16_routed_kernels.h`), `llmx_delta_step_row` and `llmx_delta_step_row_occ2`, the 256 wide `llmx_attention_vec256`, `llmx_attention_gated256` and `llmx_attention_gated_merge256`, and `llmx_kv_write`.
-The fused steps are gfx906's; the row builds and the f32 kernels take it on every ROCm target.
-Its gain was timed on gfx906 ([DEVICE-TUNING](../DEVICE-TUNING.md), All argument lines at once); for the other targets the machine code is the evidence.
-CUDA gives `v` back and loads nothing.
+It asks on gfx906 alone, where its gain was timed ([DEVICE-TUNING](../DEVICE-TUNING.md), All argument lines at once); every other target and CUDA give `v` back and load nothing.
+It belongs in a kernel's own body: a called function has no pointer to the launch's arguments, and the compiler puts address 0 in its place.
+Inside `k_rows` it built only while the compiler put that function into its kernel, which AMD clang 22 did everywhere; AMD clang 23 keeps the 16-column int16 build of MXFP4 as a function and ends with "Unsupported instruction", so the row kernels ask before they call it (`LLMX_KROWS_AT`, `int16_k_rows.h`).
 The CTest `rocm-isa` holds 14 of them on gfx906 (docs/TESTS.md).
 It also fails any kernel that loads past its argument segment, so a mask that names a line too many is found.
 

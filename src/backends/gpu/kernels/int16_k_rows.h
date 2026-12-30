@@ -282,7 +282,7 @@ template <typename KT, int C, typename QT> constexpr TwinPlace twin_place() {
 }
 // A cluster of rc.cluster lanes computes R output rows for up to C generated rows; each lane adds its runs' terms into F32 in block order, and the cluster folds them by one xor tree.
 // The cluster and the lane follow the row's width and type alone (product_core.hpp, row_cluster and row_form), so a row and a column keep their bits in every build.
-template <typename KT, int C, typename QT, int R, int G, typename M = Cols, typename L = typename KRaw<KT>::Lane, unsigned Lines = 0u, unsigned Cluster = 0>
+template <typename KT, int C, typename QT, int R, int G, typename M = Cols, typename L = typename KRaw<KT>::Lane, unsigned Cluster = 0>
 __device__ void k_rows(const RowCall& rc, const QT* q, const float* dx, unsigned long long nin, int ncols, int add, const M& m = M{}) {
     // A fixed cluster takes the short twin at a width bounded by rows_columns.
     // Only offsets within a row and its inputs narrow to 32 bits.
@@ -299,7 +299,7 @@ __device__ void k_rows(const RowCall& rc, const QT* q, const float* dx, unsigned
 #endif
     constexpr int ONES = sizeof(QT) == 2 ? 0x00010001 : 0x01010101;
     const int lanes = warpSize, lane = threadIdx.x % lanes;
-    const unsigned cl = Cluster ? Cluster : behind_args<Lines>(rc.cluster), sl = lane & (cl - 1), groups = lanes / cl;
+    const unsigned cl = Cluster ? Cluster : rc.cluster, sl = lane & (cl - 1), groups = lanes / cl;
     constexpr int LB = LaneBlock<KT, L>::bytes, LT = LaneBlock<KT, L>::tile;
     const Index blocks = Index(nin / 32), kblocks = Index(nin / KT::values), units = kblocks * L::lanes, row_bytes = kblocks * LB;
     const unsigned long long waves = (unsigned long long)gridDim.x * (kThreads / lanes), wave = (unsigned long long)blockIdx.x * (kThreads / lanes) + threadIdx.x / lanes;
@@ -495,5 +495,6 @@ __device__ void k45_rows1(const RowCall& rc, const signed char* q, const float* 
 // One row build of k_rows, two rows a wave: its columns, activation twin, column group and lane, and a cluster fixed at CL lanes, or the call's at 0.
 #define LLMX_KROWS_AT(name, KT, C, QT, G, L, CL)                                                                                                        \
     extern "C" __global__ void __launch_bounds__(kThreads) name(RowCall c, const QT* q, const float* dx, unsigned long long nin, int ncols, int add LLMX_SEEN) { \
-        k_rows<KT, C, QT, 2, G, Cols, L, 7u, CL>(c, q, dx, nin, ncols, add);                                                                             \
+        if constexpr (CL == 0) c.cluster = behind_args<7u>(c.cluster);                                                                                   \
+        k_rows<KT, C, QT, 2, G, Cols, L, CL>(c, q, dx, nin, ncols, add);                                                                                 \
     }

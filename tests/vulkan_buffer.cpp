@@ -3387,17 +3387,23 @@ int float_control_checks(const char* output_dir = nullptr) {
         }
         if (!half || !single || wide) ++failures;
     }
-    size_t checked = 0, refusals = 0, contracted = 0, integral = 0, terms = 0;
+    size_t checked = 0, alternates = 0, refusals = 0, contracted = 0, integral = 0, terms = 0;
     for (int id = 0; id < backend::K_COUNT; ++id) {
         const auto& source = backend::kKernels[id];
+        // A prompt tile's modules of lanes_module and run_tests_module are held to the same beside its own, once each, since `preserve` never changes their words.
+        for (const char* alt : {"", "-lanes", "-run-tests"})
         for (const bool preserve : {false, true}) {
+            const backend::TileModule* const other = !std::strcmp(alt, "-lanes") ? backend::lanes_module(backend::KernelId(id)) : *alt ? backend::run_tests_module(backend::KernelId(id)) : nullptr;
+            if (*alt && (!other || preserve)) continue;
+            const std::string kernel = std::string(backend::kKernelNames[id]) + alt;
+            alternates += other != nullptr;
             const uint32_t wanted = preserve && source.preserved_words ? source.preserved_controls : source.controls;
             std::vector<uint32_t> storage;
-            const auto info = backend::kernel_module(static_cast<backend::KernelId>(id), preserve, supported, storage);
-            if (!check_float_modes(backend::kKernelNames[id], info.pCode, info.codeSize / sizeof(uint32_t), wanted)) ++failures;
+            const auto info = backend::kernel_module(static_cast<backend::KernelId>(id), preserve, supported, storage, false, other);
+            if (!check_float_modes(kernel.c_str(), info.pCode, info.codeSize / sizeof(uint32_t), wanted)) ++failures;
             if (!(wanted & (backend::kSpecial64 | backend::kDenorm16)) && !storage.empty()) ++failures;
             if (output_dir && !storage.empty()) {
-                const auto file = std::filesystem::path(output_dir) / (std::string(backend::kKernelNames[id]) + (preserve ? "-preserved.spv" : ".spv"));
+                const auto file = std::filesystem::path(output_dir) / (kernel + (preserve ? "-preserved.spv" : ".spv"));
                 std::filesystem::create_directories(file.parent_path());
                 std::ofstream out(file, std::ios::binary);
                 out.write(reinterpret_cast<const char*>(info.pCode), std::streamsize(info.codeSize));
@@ -3408,7 +3414,6 @@ int float_control_checks(const char* output_dir = nullptr) {
             // The matrix cores' kernels run only on a device that binds at any float, so they have no shifted module.
             const size_t words = info.codeSize / sizeof(uint32_t);
             const uint32_t push = backend::spirv_push_bytes(info.pCode, words);
-            const std::string kernel = backend::kKernelNames[id];
             bool refused = false;
             backend::PlacedModule moved;
             try {
@@ -3451,11 +3456,11 @@ int float_control_checks(const char* output_dir = nullptr) {
             ++checked;
             if (!preserve || !source.preserved_words) {
                 std::vector<uint32_t> exact_storage;
-                const auto ex = backend::kernel_module(static_cast<backend::KernelId>(id), preserve, supported, exact_storage, true);
-                if (!check_float_modes(backend::kKernelNames[id], ex.pCode, ex.codeSize / sizeof(uint32_t), wanted)) ++failures;
+                const auto ex = backend::kernel_module(static_cast<backend::KernelId>(id), preserve, supported, exact_storage, true, other);
+                if (!check_float_modes(kernel.c_str(), ex.pCode, ex.codeSize / sizeof(uint32_t), wanted)) ++failures;
                 const size_t loose = no_contraction_misses(ex.pCode, ex.codeSize / sizeof(uint32_t), contracted, integral);
                 if (loose) {
-                    std::cout << backend::kKernelNames[id] << (preserve ? " preserved" : "") << ": " << loose << " float results without NoContraction under exact forms\n";
+                    std::cout << kernel << (preserve ? " preserved" : "") << ": " << loose << " float results without NoContraction under exact forms\n";
                     ++failures;
                 }
             }
@@ -3463,13 +3468,15 @@ int float_control_checks(const char* output_dir = nullptr) {
                                           backend::kDenorm16, backend::kSpecial16, backend::kRte16, backend::kRte32}) {
                 if (!(wanted & missing)) continue;
                 bool refused = false;
-                try { (void)backend::kernel_module(static_cast<backend::KernelId>(id), preserve, supported & ~missing, storage); }
+                try { (void)backend::kernel_module(static_cast<backend::KernelId>(id), preserve, supported & ~missing, storage, false, other); }
                 catch (const std::runtime_error& e) { refused = std::string(e.what()) == std::string("vulkan: device lacks float controls for ") + backend::kKernelNames[id]; }
                 if (!refused) ++failures;
                 ++refusals;
             }
         }
     }
+    // Every module of the two tables is one of them, 8 of lanes_module and 4 of run_tests_module.
+    if (alternates != 12) ++failures;
     // A bound that proves nothing would leave every exact sum decorated and the row kernels slow, so none found fails.
     if (!integral || !terms) ++failures;
     for (unsigned mask = 0; mask <= supported; ++mask) {
@@ -3483,7 +3490,7 @@ int float_control_checks(const char* output_dir = nullptr) {
         p.shaderRoundingModeRTEFloat32 = mask & 64 ? VK_TRUE : VK_FALSE;
         if (backend::float_control_support(p) != mask) ++failures;
     }
-    std::cout << "float controls: " << checked << " prepared modules, " << refusals
+    std::cout << "float controls: " << checked << " prepared modules, " << alternates << " of them a prompt tile's alternates, " << refusals
               << " missing-property refusals, " << contracted << " float results NoContraction and " << integral << " exact integers undecorated under exact forms, " << terms << " block terms, " << failures << " failures\n";
     return failures;
 }

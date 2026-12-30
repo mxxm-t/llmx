@@ -6659,6 +6659,58 @@ void slots_cut_on_the_short_device() {
     ++checked;
 }
 
+// Slots taken by default hold a token's picks on every layer also where a routing profile ranks the experts (expert_homes), however uneven its layers are, and after each cut of a short device (cut_slots).
+// A named size keeps a slot a layer at the least, and its spread must go below a token's picks here, or the profile would show nothing.
+void slots_by_default_keep_a_tokens_picks() {
+    constexpr size_t L = 4, E = 8, K = 4;
+    gguf::GGUFModel file = tiny_qwen_moe((int)L, 256, true);
+    set_experts(file, E);
+    for (auto& [key, value] : file.kv)
+        if (key == "qwen3moe.expert_used_count") value.u = K;
+    const infer::ModelWeights weights = infer::gguf_weights(file);
+    struct CachingDevice : SizedDevice {
+        bool caches_experts() override { return true; }
+        size_t memory_kept(size_t) const override { return 0; }
+    };
+    infer::PlacementRequest request;
+    request.names = {"a"};
+    request.ubatch = 2;
+    request.cpu_moe = -1;
+    // Any expert of an earlier layer is likelier than all of a later one, so the ranks alone would fill the layers in order.
+    for (size_t l = 0; l < L; ++l) {
+        request.expert_picks.emplace_back(E, uint32_t(100 * (L - l)));
+        request.expert_seen.emplace_back(E, 0.9 - 0.1 * double(l));
+    }
+    const auto least = [](const std::vector<size_t>& slots) { return slots.empty() ? size_t(0) : *std::min_element(slots.begin(), slots.end()); };
+    size_t partial = 0, cuts = 0, below = 0;
+    for (size_t room = size_t(1) << 14; room < size_t(1) << 22; room += room / 32) {
+        auto device = std::make_shared<CachingDevice>();
+        device->room = room, device->copying = true;
+        device->set_threads(1);
+        infer::PlannedModel planned;
+        try {
+            planned = infer::plan_placement(weights, {device}, request, {}, {}, true, size_t(1) << 40);
+        } catch (const std::runtime_error&) {
+            continue;   // too little memory for the model itself
+        }
+        const std::vector<size_t>& slots = planned.placement.expert_slots;
+        const size_t total = std::accumulate(slots.begin(), slots.end(), size_t(0));
+        if (!total || total == L * E) continue;
+        ++partial;
+        infer::PlacementRequest asked = request;
+        asked.expert_cache = planned.expert_cache, asked.expert_leftover = planned.expert_leftover;
+        do {
+            require(least(slots) >= K, ("a layer holds " + std::to_string(least(slots)) + " slots taken by default beside a profile, fewer than a token's " + std::to_string(K) + " picks").c_str());
+            ++cuts;
+        } while (infer::cut_slots(weights, planned, asked, {0, 1}));
+        infer::PlacementRequest named = request;
+        named.expert_cache = SIZE_MAX;
+        below += least(infer::plan_placement(weights, {device}, named, {}, {}, true, size_t(1) << 40).placement.expert_slots) < K;
+    }
+    require(partial && cuts > partial && below, ("the default's slots beside a profile were partial " + std::to_string(partial) + " times, cut " + std::to_string(cuts - partial) + " times, and a named size's below a token's picks " + std::to_string(below) + " times").c_str());
+    ++checked;
+}
+
 // A device whose layers keep recurrent state and no KV gives slots up as any other: a built model whose prompt arena leaves it a byte below its reserve is built again with fewer.
 // At a token's picks a layer the build is kept as it is, since a smaller KV budget would free nothing there.
 void slots_cut_without_kv() {
@@ -7892,7 +7944,7 @@ int main() {
         std::vector<std::future<void>> waiting;
         split_parts_priced();
         mxfp4_widths();
-        for (void (*settling)() : {kv_fitted, preferred_chunk_fitted, group_chunk_fitted, widest_chunk_fitted, cached_chunk_fitted, kv_refused, lookup_storage_keeps_budget, shared_memory_named, kv_auto_fitted, kv_auto_commit, slots_commit, kv_commit_kept, kv_auto_pool_by_need, kv_auto_overstated, kv_auto_allocation_limit, encoder_charged, fit_cut_first_pass, settles_once, fit_cut_server_passes, experts_beside_split, replies_arena_fitted, lookup_storage_planned, lookup_storage_auto_host, lookup_storage_auto_driver_kept, lookup_keeps_pace, product_copies_fitted, repack_never_shrinks_pass_or_cache, repacked_matrices_priced, product_copies_priced, layer_split_fits, rounded_buffers_fit, slots_without_a_size, slots_cut_when_short, slots_cut_on_the_short_device, slots_cut_without_kv})
+        for (void (*settling)() : {kv_fitted, preferred_chunk_fitted, group_chunk_fitted, widest_chunk_fitted, cached_chunk_fitted, kv_refused, lookup_storage_keeps_budget, shared_memory_named, kv_auto_fitted, kv_auto_commit, slots_commit, kv_commit_kept, kv_auto_pool_by_need, kv_auto_overstated, kv_auto_allocation_limit, encoder_charged, fit_cut_first_pass, settles_once, fit_cut_server_passes, experts_beside_split, replies_arena_fitted, lookup_storage_planned, lookup_storage_auto_host, lookup_storage_auto_driver_kept, lookup_keeps_pace, product_copies_fitted, repack_never_shrinks_pass_or_cache, repacked_matrices_priced, product_copies_priced, layer_split_fits, rounded_buffers_fit, slots_without_a_size, slots_cut_when_short, slots_cut_on_the_short_device, slots_by_default_keep_a_tokens_picks, slots_cut_without_kv})
             waiting.push_back(std::async(std::launch::async, settling));
         tensor_widths();
         expert_host_default();

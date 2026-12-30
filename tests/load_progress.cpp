@@ -12,6 +12,7 @@
 #include <sstream>
 #include <thread>
 #include <tuple>
+#include <utility>
 #include "format/gguf.hpp"
 #include "inference/load.hpp"
 #include "loading_backend.hpp"
@@ -1021,6 +1022,69 @@ void source_checks(const std::string& path) {
 // A small qwen3moe model with tokenizer metadata (tiny_qwen_moe).
 gguf::GGUFModel tiny_moe() { return with_tokens(tiny_qwen_moe(2, 2 * 128, false)); }
 
+// The model's own `.routes` file gives a load its picks and nothing more: over a range of free device memory the slots and the automatic KV budget are those of the same load without the file (take_route_profile).
+// --expert-profile asks for the slots, so some of that memory must plan otherwise under it, or the comparison would see nothing.
+void found_profile_checks(const std::string& path) {
+    struct RoomyBackend : CopyingBackend {
+        size_t room = 0;
+        bool whole = false;   // takes whole expert caches only
+        bool caches_experts() override { return true; }
+        bool partial_expert_caches() const override { return !whole; }
+        bool memory_is_host() const override { return false; }
+        std::optional<size_t> memory_available() const override { return room; }
+        size_t memory_kept(size_t) const override { return 0; }
+    };
+    constexpr size_t L = 8;
+    // A plan with experts in host memory asks where their bytes lie, so the model is a file.
+    gguf::write_gguf(with_tokens(tiny_qwen_moe((int)L, 2 * 128, false)), path);
+    gguf::GGUFModel file = gguf::read_gguf(path);
+    gguf::map_payload(file);
+    const infer::ModelWeights weights = infer::gguf_weights(file);
+    const infer::RouteShape shape = infer::route_shape(file, infer::plan_model(weights));
+    infer::RouteProfile profile;
+    profile.routers = shape.routers, profile.experts = shape.experts, profile.picks = 1, profile.tokens = 4, profile.texts = 1;
+    profile.counts.assign(L, {3, 1}), profile.seen.assign(L, {1, 1});
+    const std::string beside = path + ".routes";
+    infer::write_route_profile(beside, profile, {});
+    auto device = std::make_shared<RoomyBackend>();
+    device->set_threads(1);
+    infer::PlacementRequest plain;
+    plain.names = {"d"};
+    plain.ubatch = 2;
+    plain.cpu_moe = -1;
+    plain.kv_auto = true;
+    infer::PlacementRequest found = plain, named = plain, sized = plain;
+    named.expert_profile = beside, sized.expert_cache = 12345;
+    for (infer::PlacementRequest* r : {&found, &named, &sized}) infer::take_route_profile(*r, file, weights, path, {device});
+    std::filesystem::remove(std::filesystem::u8path(beside));
+    require(found.expert_picks.size() == L && found.expert_picks == named.expert_picks && found.expert_seen == named.expert_seen, "the model's own .routes file did not give its picks");
+    require(sized.expert_picks == found.expert_picks && sized.expert_cache == 12345, "the model's own .routes file changed the size --expert-cache names");
+    require(named.expert_cache == SIZE_MAX, "--expert-profile asks for no slots");
+    // The slots, the KV tokens and a refused plan as none of either.
+    const auto plan = [&](const infer::PlacementRequest& request) {
+        try {
+            const infer::PlannedModel p = infer::plan_placement(weights, {device}, request, {}, {}, true, size_t(1) << 40);
+            return std::make_pair(std::accumulate(p.placement.expert_slots.begin(), p.placement.expert_slots.end(), size_t(0)), p.options.kv_tokens);
+        } catch (const std::runtime_error&) {
+            return std::make_pair(size_t(0), size_t(0));
+        }
+    };
+    const auto wait = std::exchange(infer::settle_wait, std::chrono::milliseconds(0));
+    for (const bool whole : {false, true}) {
+        size_t otherwise = 0, slotted = 0;
+        device->whole = whole;
+        for (device->room = size_t(1) << 16; device->room < size_t(1) << 24; device->room += device->room / 16) {
+            const auto by_default = plan(plain), with_file = plan(found);
+            otherwise += plan(named) != by_default;
+            slotted += by_default.first > 0;
+            const auto text = [](const std::pair<size_t, size_t>& p) { return std::to_string(p.first) + " slots and " + std::to_string(p.second) + " KV tokens"; };
+            require(with_file == by_default, ("a .routes file found beside the model gives a device of " + std::to_string(device->room) + " free bytes " + text(with_file) + ", and without the file it has " + text(by_default)).c_str());
+        }
+        require(otherwise && slotted, ("of the free memories tried " + std::to_string(slotted) + " gave slots by default and " + std::to_string(otherwise) + " planned a named profile otherwise, so the check of a found .routes file sees nothing").c_str());
+    }
+    infer::settle_wait = wait;
+}
+
 // Experts on the CPU beside a device: the placement adds a CPU backend that reads the experts in place, so each load mode maps the file for it though the device copies, and the logits are those of the same model built in memory.
 // Without a device expert cache no mode reads the expert stacks from the file at the picked experts' offsets, so the load reports none; a prompt and a generated token give the model's logits.
 void experts_checks(const std::string& path) {
@@ -1836,6 +1900,7 @@ int main(int argc, char** argv) {
         stream_checks(path);
         ring_checks();
         experts_checks(path);
+        found_profile_checks(path);
         made_experts_checks(path);
         source_checks(path);
         split_checks(path);

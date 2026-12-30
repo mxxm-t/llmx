@@ -42,7 +42,6 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - A reply that joins a long held prompt waits for one feed-forward step, not for all of a layer's steps ([server](docs/SERVER.md)).
 - On ROCm on Linux host memory keeps no second copy of an expert a card holds once another expert needs the room ([MoE offload](docs/MOE-OFFLOAD.md)).
 - On ROCm on Linux a missing expert in host memory is copied to the card while the card computes ([MoE offload](docs/MOE-OFFLOAD.md)).
-- On Linux the experts kept in host memory ask for large pages, so several GPUs can read them sooner after the load ([MoE offload](docs/MOE-OFFLOAD.md)).
 - On ROCm on Linux an expert that leaves its card is copied back to host memory, which saves a later disk read ([MoE offload](docs/MOE-OFFLOAD.md)).
 - A prompt leaves its most used experts on the card, so with `--expert-cache` its reply starts with fewer reads ([MoE offload](docs/MOE-OFFLOAD.md)).
 - With a routing profile or an end net, experts stay on the cards and in host memory by what the running requests pick ([MoE offload](docs/MOE-OFFLOAD.md)).

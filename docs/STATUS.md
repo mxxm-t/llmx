@@ -368,6 +368,26 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
 
+### The expert tier asks for no large pages (2026-12-30, branch fix/tier-whole-blocks on landing N's 88463179f6, issues 3393 and 3903)
+
+- **Goal:** the host's expert tier never makes the kernel move memory to build large pages, since that stops the queues of every program with a card on the machine.
+- **Done:** a commit of a frame asks for nothing (`expert_tier.hpp`, `fresh`); a frame still starts a 2 MiB block of its own, which has its own reason ([expert tier](src/backends-expert_tier.md), Giving frames back); a tensor group's host memory still asks, since small pages cut its stores about fivefold. CTest `expert-tier` reads the flags of a frame's mapping.
+- **Measured against its parent (ROCm):** DeepSeek-V4.1-Flash-1214 MXFP4 at int8, experts on the host, layer split over four MI50s, 744 prompt and 128 reply tokens, 351dc18481 and its parent 75a360993a from one build job, 31 Dec, one round of 4 starts each in the order MBBMBMMB, no start removed, reply tokens equal in all. The rule was frozen before the round: slower means that all 4 starts lie on the worse side and the medians differ by more than 3%.
+
+  | Median (lowest to highest) | parent | this change | change | by the rule |
+  |---|---|---|---|---|
+  | load, s | 70.28 (70.24 to 70.94) | 70.31 (69.91 to 74.35) | +0.0% | same |
+  | prompt, s | 95.89 (85.82 to 102.40) | 57.58 (55.27 to 60.67) | -39.9% | faster |
+  | first token from the start, s | 166.48 (156.12 to 172.65) | 130.11 (125.18 to 130.58) | -21.8% | faster |
+  | reply, tok/s | 9.35 (9.23 to 9.67) | 9.53 (8.97 to 9.58) | +1.9% | same |
+  | queues stood, s | 44.71 (36.13 to 50.80) | 2.75 (0.00 to 7.91) | -93.8% | faster |
+
+- **How far the round reaches:** the gain is about the time the queues no longer stand, and that time changes from run to run: in the earlier run below the parent's way had a median of 4.36 s and read the prompt as fast as without large pages. Other programs ran on the machine's other cards. The kernel's fragmentation score was under 90 as each start began, and passed 90 during all 4 starts of the parent and 2 of this change. A test of the ROCm backend on another card ran beside the last start, one of this change; without that start the prompt and first token are still 37.6% and 21.6% shorter. The change was rebased since, with no source file of the programs changed.
+- **Measured earlier, against large pages off:** the same model and setup, medians of 4 starts: main's way (landing J), then large pages off for the whole process, which is not yet this change: load 68.05 and 70.06 s, prompt 56.80 and 57.05 s, first token 124.74 and 127.16 s, reply 9.83 and 9.75 tok/s, queues stood 4.36 (2.12 to 99.70) and 0 s.
+- **Not chosen, and not refuted:** asking only while whole blocks lie free, this change's earlier form. In the same run it read the prompt in 55.79 s and its queues stood 0 s, but it was not faster than main by the rule frozen before it. The run that should say whether it gains over never asking ended without a verdict, for too few whole blocks lay free. A new measurement needs a rule of its own; the scripts are kept with the pull request.
+- **Left:** the landing's gates, its device checks among them.
+- **Gotchas:** the driver registers a frame page by page, so on small pages a frame of 18.8 MB takes 11.72 ms for four cards against 2.05. Measured under the setting `madvise` of `/sys/kernel/mm/transparent_hugepage/enabled` alone; under `always` the system may still give large pages by itself.
+
 ### The four-head sparse builds merge two heads between two barriers (2026-12-29, branch perf/sparse-g4-late, issue 3379)
 
 - **Goal:** the four-head sparse attention builds wait at fewer barriers, with the bits they had.

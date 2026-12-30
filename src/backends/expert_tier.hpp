@@ -2212,8 +2212,6 @@ private:
         try {
             if (slot_.size() <= f) slot_.resize(f + 1), written_.resize(f + 1);
             pages_->commit(lead_ + f * pitch_, frame_);
-            // Registering a frame costs by its pages and the devices; a decommit leaves a fresh mapping, so each commit asks.
-            core::ask_large_pages(at(f), frame_);
         } catch (const std::exception&) {
             return kNone;
         }

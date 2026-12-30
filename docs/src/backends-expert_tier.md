@@ -304,9 +304,9 @@ Each frame starts a 2 MiB block of its own: `pitch()` is the frame's bytes round
 `at` and `index` alone turn a frame's number into its address and back, for the tier, the ring's pull entries and its landings.
 Where the kernel splits a mapping inside a 2 MiB block that lies wholly in it, it tells the devices that the block changes, and the driver stops every queue of the process until it has mapped the block again; frames packed one after another are one mapping, so giving one back did that to its neighbours.
 Measured on one MI50 (renderD131, three rounds) giving back 32 locked frames of 2.6 MB one by one with a mapping over each: packed frames stopped the queues for 12 to 27 ms, also without huge pages; with a page between frames, with frames 4 MiB apart and with adjacent frames of 4 MiB, 0 ms.
-Each commit asks for large pages behind the frame (`core::ask_large_pages`), since the driver registers a frame page by page for every device; the frame's last, partial block stays on small pages.
+No commit asks for large pages: where no whole block lies free the kernel moves other pages to make one, and where those are registered with a card's driver the driver stops every queue of their process meanwhile.
 Measured on MI50s with `hipHostRegister`, 280 frames of 18.8 MB: 11.72 ms a frame for four cards on 4 KiB pages and 2.05 on 2 MiB pages, 0.98 and 0.20 for one; reading a registered frame runs at the same rate on both.
-Where the system gives none the frames work the same on small pages, and `large_page_bytes()` tells how much of them lies in large ones, the last figure of the `expert tier:` line.
+The driver registers a frame page by page for every device, so that is the price of not asking; `large_page_bytes()` tells how much of the frames the system put in large pages by itself, the last figure of the `expert tier:` line.
 A frame takes two mappings (`kFrameMappings`), of the 65,530 Linux gives a process by default (`core::mappings_allowed`); past them every `mmap` of the process fails, so the load gives the frames at most half of them and says so where that is fewer than the experts.
 
 ## One copy

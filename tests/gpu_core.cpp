@@ -103,6 +103,8 @@ struct FakeState {
     std::atomic<int*> parked{nullptr};   // deferred mode: a stream whose operations stay in its queue
     std::atomic<int64_t> stopped{-1};     // the ms the driver says it kept the queues stopped, -1 where it does not say
     std::atomic<int*> stalled{nullptr};   // a stream whose events a query reads as not yet reached
+    double now = 0;   // the time in milliseconds an event is recorded at, which a test moves
+    std::function<void()> elapsed;   // while set, called once before the next pair of events is read
     std::vector<std::pair<int*, int*>> stream_waits;   // (waiting stream, the waited event's stream), the recording thread's
     bool recording = false, watching = false;
     int sums_met = 0, sums_lost = 0;   // the group-sum launches that still meet their peers, and those after them whose kernel gives up, setting its member's status word
@@ -314,6 +316,7 @@ struct FakeEvent {
     std::atomic<bool> recorded{false};
     std::atomic<int*> stream{nullptr};
     std::atomic<uint64_t> recordings{0}, reached{0};   // deferred mode: records made and the last one its stream ran
+    double at = 0;   // the fake's time when it was recorded
     bool done() const { return reached.load() >= recordings.load(); }
 };
 
@@ -762,6 +765,7 @@ struct FakeApi {
         }
         e->recorded = true;
         e->stream = s;
+        e->at = fake.now;
         if (fake.deferred) {
             const uint64_t r = ++e->recordings;
             enqueue(s, [=] {
@@ -791,8 +795,9 @@ struct FakeApi {
         if (fake.deferred && !pump_until([&] { return e->done(); })) return kRefused;
         return kSuccess;
     }
-    static Error event_elapsed(float* ms, Event, Event) {
-        *ms = 0.0f;
+    static Error event_elapsed(float* ms, Event from, Event to) {
+        if (fake.elapsed) std::exchange(fake.elapsed, nullptr)();
+        *ms = float(to->at - from->at);
         return fake.refuse_elapsed ? kRefused : kSuccess;
     }
     static Error module_load(Module* m, const void* image) {
@@ -2493,6 +2498,56 @@ void lock_order_checks(Require require) {
     fake.engines = true;
 }
 
+// Backend::busy_ms while the event slots go round: a time read from slots a later submission took is no answer, and device_ms still counts every ticket.
+template <typename Require>
+void kept_times_checks(Require& require) {
+    // A submission of `ms` whose predecessor still runs as it starts, so it is timed from that one's end event.
+    const auto behind = [](GpuBackend<FakeApi>& b, double ms) {
+        const Ticket t = b.last_ticket() + 1;
+        if (t > kEvents) b.wait(t - kEvents + 1);   // so neither record nor fold asks an event, and start() alone sees the one below
+        fake.not_ready_left = 1;
+        fake.now += ms;
+        (void)b.submit();
+        fake.not_ready_left = 0;
+    };
+    {
+        auto core = make_core();
+        GpuBackend<FakeApi>& b = *core;
+        (void)b.submit();
+        behind(b, 2);
+        behind(b, 4);
+        require(b.busy_ms(1, 3) == 6, "two submissions behind running ones are timed from the end of the one before: " + std::to_string(b.busy_ms(1, 3)));
+        while (b.last_ticket() < kEvents - 1) (void)b.submit();
+        require(b.busy_ms(1, 3) == 6, "the oldest kept range still answers: " + std::to_string(b.busy_ms(1, 3)));
+        fake.elapsed = [&] {
+            for (int i = 0; i < 4; ++i) behind(b, 500);
+        };
+        const double torn = b.busy_ms(1, 3);
+        fake.elapsed = nullptr;
+        require(b.last_ticket() == kEvents + 3, "four submissions went out while the times were read");
+        require(torn < 0, "times whose slots were taken while they were read are no answer: " + std::to_string(torn));
+    }
+    {
+        auto core = make_core();
+        GpuBackend<FakeApi>& b = *core;
+        (void)b.submit();
+        behind(b, 2);
+        while (b.last_ticket() < kEvents) (void)b.submit();
+        require(b.busy_ms(1, 2) < 0, "a range whose first start is in the slot the next submission writes is no answer: " + std::to_string(b.busy_ms(1, 2)));
+        require(b.busy_ms(2, 3) >= 0, "the range after it is kept");
+    }
+    {
+        auto core = make_core();
+        GpuBackend<FakeApi>& b = *core;
+        (void)b.submit();
+        (void)b.device_ms();
+        (void)b.submit();
+        for (size_t i = 0; i < kEvents + 476; ++i) behind(b, 1);
+        const double all = b.device_ms();
+        require(all == double(kEvents + 476), "device_ms counts every ticket since its last reading, the oldest kept one too: " + std::to_string(all));
+    }
+}
+
 // The fault a ring throws names what caused it: a refused read with its file and the system's error, a pull whose wait ended first, or picks that outnumbered the slots.
 template <typename Require>
 void expert_fault_checks(Require& require) {
@@ -2785,6 +2840,7 @@ int main(int argc, char** argv) {
     }
     expert_ring_checks(require);
     expert_fault_checks(require);
+    kept_times_checks(require);
     // Which of three matrices alike a load repacks under a budget, a digit each.
     const auto repacked = [](GpuBackend<FakeApi>& core, size_t budget, uint32_t type, size_t nin, size_t rows) {
         core.set_repack_budget(budget);

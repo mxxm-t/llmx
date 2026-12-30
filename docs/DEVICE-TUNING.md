@@ -8038,3 +8038,27 @@ Every other figure is within the band of 0.30 to 0.31% against `pad`, the four r
 
 The change reaches further than the timed cells: on gfx906 the row builds of every routed type but Q8_0 have other code too.
 These times are gfx906's and say nothing about another target, and only gfx906 asks ([backends-gpu](src/backends-gpu.md), Argument lines).
+
+## The sums of a split prompt tile without a reduce launch on one MI50 (2026-12-30, null result, PR 3713, issue 3701, not in the product)
+
+A split tile call writes its parts to a buffer and a reduce launch adds them. That buffer grows with the rows of many short prompts joined into one call, and beside a drafter on a full card its growth after the start fails requests (issue 3701).
+PR 3713 ran such calls in turns through a buffer of 64 MiB, and the forms below were tried because the turns cost time.
+Every run: one MI50, ROCm, kernels alone, no model, Q8_0 weights at int8 and f16, against the whole call with one reduce, a rule written before each run, wrong bits 0 (MEASURED).
+The first four rows are one run (probe 4e6949f336, 260 cells that split, 9 rounds, 4 passes): 112 cells whose parts pass 64 MiB and 148 whose parts fit.
+
+| Form | Over 64 MiB: cells that lose, median change | Fits: cells that lose, median change |
+|---|---|---|
+| turns of 64 MiB, a reduce each | 74 of 112 over 1% in the median, +0.3 to +3.7% | none, the same launches |
+| last: the workgroup that writes a tile's last part adds them all | 51, -2.0 to +9.6% | 35, -3.4 to +7.9% |
+| lastp: last with a tile's parts packed together | 47, -10.9 to +9.0% | 16, -15.7 to +5.4% |
+| seq: a part waits for the one before it and adds to the output, no parts in memory | 5, -10.6 to +11.1% | 19, -14.0 to +10.6% |
+| last with a tile's parts launched one after another (run before, probe 514312f5b7) | 92, up to +100.9% | 83 |
+| fold: one workgroup sums every part of its tile in part order (run before) | 7 of the 61 cells its host rule folds are over 1% in the median, up to +9.7% | not judged |
+
+- **No form is without a loss in either range, so by the frozen rule none is taken.** The best of turns, last and lastp for each cell still leaves 42 of the 112 cells over 1% (CALCULATED from the run).
+- **The layout is a cause at 4096 outputs.** There lastp is faster than last in all 30 cells, and in all 20 where the layout is the only difference, both in one turn. A tile's rows lie 16 KiB apart in last. That they meet in few L2 channels is a guess.
+- **It is not the cause at 128 outputs** (8192 x 128 over 4 streams): lastp is ahead of last in one turn in 1 of 40 cells and loses up to 9.0%.
+- **Where lastp gains:** 2560, 3072 and 5120 outputs in all 80 cells, 1.2 to 9.6%, and 4096 outputs at f16 in all 15, 0.9 to 2.4%. A rule by shape was not judged; it needs cells it was not chosen from.
+- **seq is a probe and no product form.** Its workgroups wait for each other, so it needs a deadline and runs on gfx906 alone. It loses 10 to 11% on 4096 x 4096 int8 at 32 blocks a part. No wait ran out here, on one card, one queue and one process.
+- **The turns' cost is mostly the tile launch's cut:** over half of it in 103 of the 112 cells.
+- **Not timed:** a call that adds to its output, groups of several matrices, two cards, other weight types and targets, and any model's tok/s.

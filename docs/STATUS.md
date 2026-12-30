@@ -399,6 +399,15 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** nothing in this change.
 - **Gotchas:** a line past a kernel's arguments is read as readily as one inside, so `Lines` follows the argument struct's size. An `asm volatile` in place of the plain one turns scalar loads behind it into vector loads.
 
+### Q4_K and Q6_K rows of 3 to 8 columns on MI50 (PR 2957, branch perf/krows-g4-92ca04)
+
+- **Goal:** more tokens a second for several replies at once on models with dense Q4_K and Q6_K matrices.
+- **Done:** four builds of `k_rows` with a fixed cluster, chosen by `rows_columns:6` and `rows_columns:7`, with the two-row build's bits; Q6_K takes its bias off the weights once in place of once a column. The rows kernels it replaces are byte for byte the ones timed.
+- **Measured** (one MI50, `serve`, 16 bits, with the builds still in `int16dot.hipfb`): Qwen3.6-35B-A3B Q4_K_M replies at 4 users 256.4 to 276.1 tok/s and at 8 users 272.9 to 315.0; Qwen3.5-0.8B Q4_K_M 794 to 868 and 813 to 997, but at 2 users 553.3 to 535.4 (-3.2%), where none of them runs.
+- **Module of their own:** in `int16dot.hipfb` the four move its kernels by two pages, and that costs the 2-user reply: the base's program with only the change's `int16dot.hipfb` in it replies at 542.2 tok/s against the base's 552.8 (-1.9%) and the change's 542.8 (-1.8%), in device time of the f32 module's norm, whose own code and place are the base's. So they stand in `columns.hipfb` (docs/DEVICE-TUNING.md, The fixed readers' module).
+- **With the module** (one MI50, `serve`, 16 bits, base 7738fdf715): Qwen3.6-35B-A3B Q4_K_M replies at 4 users 256.9 to 275.2 tok/s (+7.1%), at 8 users 274.2 to 307.2 (+12.0%) and behind 16k-token prompts at 4 users 223.2 to 237.0 (+6.2%). In a second run with the driver's queue stops read in every cell, Qwen3.5-0.8B Q4_K_M replies at 1 user 361.8 to 361.7, at 2 users 554.1 to 554.3, where the build in `int16dot.hipfb` gives 542.6 (-2.1%), at 4 users 797.0 to 886.1 (+11.2%) and at 8 users 815.3 to 1013.4 (+24.3%); Qwen3-8B Q8_0, the control, is level.
+- **Left:** in the landing that takes it, the replies of Qwen3.6-35B-A3B IQ2_XXS at int8 on one MI50 against the landing's base, since every kernel's place moves there; beside landing K alone the change had no loss (119.03 to 119.09 tok/s, 18 rounds, undecided by the rule fixed before).
+
 ### What a kernel's place costs, and the synthetic model's wide heads (2026-12-28, branch pageshift11/keepers, issue 2439)
 
 - **Goal:** keep what the block of a reply step's kernels (PR 3172, not landed) found: the kernel its lists missed, the figures, and the tests that do not need the block.

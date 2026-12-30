@@ -235,6 +235,185 @@ Reply tok/s in the same runs, 4 tokens after the prompt (`bench`'s `tg-forced4`)
 The reply is level: it runs other kernels, whose compiled code the change leaves as it was, and the one cell that reads lower, two cards at 128 tokens, does so by 0.5%, where its two rounds before lie 1.8% apart.
 Both programs write the same greedy text of 64 tokens on one card and on two.
 
+## Dense K-quant rows at four and eight inputs on MI50 (2026-12-24, development)
+
+Qwen3.6-35B-A3B Q4_K_M, F16 class, block-int16 activations. The
+Q6_K output projection is 248320 by 2048. Static instruction counts from
+the gfx906 dot module of 4ebd2e063 used for the counter run, excluding
+padding. No vector or scratch spills. Scalar spills use vector lanes.
+
+| Weight | Inputs | Bytes | VGPRs | Scalar spills | Instructions | dot2 | s_waitcnt |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Q4_K | 4 | 10692 | 115 | 14 | 2038 | 192 | 105 |
+| Q4_K | 8 | 19608 | 159 | 41 | 3768 | 384 | 220 |
+| Q6_K | 4 | 8892 | 77 | 12 | 1761 | 96 | 89 |
+| Q6_K | 8 | 16396 | 105 | 37 | 3296 | 192 | 199 |
+
+For three to eight columns the fixed reader uses 32 lanes per Q4_K
+row and 64 per Q6_K row. It keeps short offsets within a row and
+the original F32 reduction order. Q6_K subtracts 32 from each widened
+weight before the integer dots, saving the third dot that summed
+input codes. Q4_K still needs that sum for the minimum term.
+
+The plan covers input widths from 768 through 5120 in steps of 256.
+At 512 the generic lane count differs and so does the sum order.
+Keep the generic path there and below 2048 Q4_K or 512 Q6_K outputs.
+The plan excludes INT8 activations.
+
+### What the kernel measurements ruled out
+
+- Keep the grid. At 512 Q6_K outputs and eight columns, cutting the
+  grid to one eighth raised time from 23.20 to 65.92 us. The same
+  candidate at the original grid took 19.04 us.
+- Keep small Q4_K projections generic. At eight columns the fixed
+  reader lost 1.5% at 512 outputs and 3.1% at 32.
+- Compute Q4_K sums inline. Reading stored half sums alone cost
+  15.2% at four columns and 30.2% at eight. The repacked eight-row
+  layout also lost at three and four columns but won at five through
+  eight. At 2048 outputs and eight columns it took 49.60 us against
+  56.16 us for the fixed reader. The fixed reader uses the file layout
+  directly and needs no copy.
+
+The integrated kernels on 8dcf5f539 used real weights and synthetic
+block-int16 activations. Median time per launch in us, with paired
+changes against the generic reader in the same build.
+
+| Weight | Outputs x inputs per vector | Vectors | Generic | Fixed cluster | Paired time |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Q4_K | 8192 x 2048 | 4 | 49.44 | 44.48 | -10.36% |
+| Q4_K | 8192 x 2048 | 8 | 117.68 | 94.08 | -18.74% |
+| Q6_K | 248320 x 2048 | 4 | 1750.48 | 1348.00 | -23.61% |
+| Q6_K | 248320 x 2048 | 8 | 3544.47 | 2027.52 | -42.79% |
+
+The output bytes matched the generic reader and the archived reader
+from 4ebd2e063 for three through eight vectors, including tails and
+addition. We kept all 3936 timing samples in focus12349. CPU and disk
+activity and low clock samples overlapped the run. The two generic
+controls differed by up to 6.28% in paired time on Q4_K at seven vectors.
+
+All 18 widths matched the generic reader, including tails and
+addition. Three of the 216 medians at the initial output thresholds
+fell inside the repeat variation of the generic Q4_K reader. At
+2048 Q4_K outputs the balanced comparison across 108 shapes saved
+a median 7.21% (range 0.19% to 18.21%). All 82944 timings count.
+CPU and disk activity overlapped every group and clocks below 1 GHz
+overlapped 576 of 20736 groups. The smallest gains are unresolved.
+
+In an earlier placement control (5816ee8bd to dbe8b6bc7) the 1030
+existing dot kernels matched after resolving relocated addresses.
+Four 16384-token prompts had no common generation window. The
+server results below cover short prompts only. Issue 2443 and
+PR 2957 retain the earlier comparisons.
+
+### Complete fixed readers in the server (2026-12-26)
+
+One MI50, ROCm, Qwen3.6-35B-A3B-Q4_K_M, default F16 with block-int16
+products. The base is the group trial 92ca042bd5f3. The candidate is
+b6cc209b8e45. Both ran twice on the same card in opposite orders.
+Aggregate generation counts tokens per second after every stream has
+sent six chunks and before the first finishes. The last column includes
+prompt processing and the time until the last reply finishes.
+
+| Replies | Base tok/s | Fixed tok/s | Change | First pair | Reverse pair | Whole request throughput change |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 121.944 | 123.288 | +1.10% | +0.87% | +1.34% | +0.77% |
+| 2 | 170.927 | 170.040 | -0.52% | -0.55% | -0.49% | -0.25% |
+| 4 | 228.527 | 238.054 | +4.17% | +4.33% | +4.01% | +2.63% |
+| 8 | 246.527 | 274.096 | +11.18% | +11.41% | +10.96% | +8.68% |
+
+All 16 requests per run including warmup matched in reply hashes,
+stops and counts. Each run processed 9451 prompt tokens with no reuse
+and generated 8472. Three single-stream generation windows included
+clocks below 1 GHz. CPU and disk activity overlapped the larger batches.
+All windows are included. The small changes at one and two replies
+need a layout control.
+
+A separate trace on four and eight replies found both widths of the
+fixed Q4_K and Q6_K readers, no scratch and the original readers on
+the smaller grids. No timings come from the trace. PR 2957, comment
+20249 records the builds, counts and run receipts.
+
+### The fixed readers' module (2026-12-30)
+
+One MI50, ROCm, `serve`, 16-bit activations, two servers an arm in the order base, change, change, base, each cell twice a server.
+The base is 8dc3690d3e, the change 79492bc469 with the four readers at the end of `int16dot.hipfb`; every reply's text is equal.
+
+| Reply tok/s, all users | 1 user | 2 | 4 | 8 |
+|---|---|---|---|---|
+| Qwen3.6-35B-A3B Q4_K_M | 143.86 to 145.10 (+0.9%) | 200.03 to 199.08 (-0.5%) | 256.40 to 276.12 (+7.7%) | 272.85 to 315.00 (+15.5%) |
+| the same behind 16k-token prompts | | | 223.40 to 238.80 (+6.9%) | |
+| Qwen3.5-0.8B Q4_K_M | 360.15 to 363.06 (+0.8%) | 553.30 to 535.41 (-3.2%) | 794.45 to 867.51 (+9.2%) | 813.29 to 996.50 (+22.5%) |
+| Qwen3-8B Q8_0, which launches none of them | 72.15 to 71.59 (-0.8%) | 133.78 to 132.86 (-0.7%) | 204.87 to 203.65 (-0.6%) | 255.46 to 254.64 (-0.3%) |
+
+Two users launch none of the four, and no kernel both programs hold differs in its code (`tools/rocm_module_layout.py compare`).
+The four grew the tables in front of the module's code, which moved every kernel of `int16dot.hipfb` by two pages (READ).
+A second run on one card, three servers of the base and three of the change in turn, gives the 0.8B model 554.86 to 544.80 tok/s at 2 users (-1.8%), with every value of the change below every value of the base, and 360.25 to 366.74 (+1.8%) at 1 user.
+The loss is device time: `bench --profile` at 2 sequences, median of three runs, reads 81.54 to 83.11 ms (+1.9%).
+It is not in the kernels of `int16dot.hipfb`, which take 54.12 and 54.03 ms, but in small kernels of the f32 module, whose code and places in their module are the base's: `llmx_rms_norm_16_twin16` goes from 7.89 to 9.64 ms (+22%), in each of the three runs.
+
+A third run on one card tells the module beside them from the change's host code: the base's program with only its `int16dot.hipfb` taken from the change, four servers an arm in turn, each cell twice a server, every text equal.
+All other modules of the three programs are the same kernel for kernel, and the grafted program's modules are the change's (`tools/rocm_module_layout.py compare`).
+
+| Qwen3.5-0.8B Q4_K_M | Base | Base with the change's `int16dot.hipfb` | Change |
+|---|---|---|---|
+| reply at 1 user, tok/s | 360.52 | 365.01 (+1.2%) | 365.25 (+1.3%) |
+| 2 users | 552.75 (550.32 to 555.15) | 542.23 (-1.9%, 539.97 to 544.23) | 542.75 (-1.8%, 536.64 to 545.58) |
+| 4 users | 794.32 | 796.04 (+0.2%) | 890.62 (+12.1%) |
+| 8 users | 813.11 | 808.98 (-0.5%) | 1012.87 (+24.6%) |
+| device time at 2 sequences, ms, median of 3 | 83.49 | 85.14 | 84.48 |
+| of it `llmx_rms_norm_16_twin16`, ms | 8.16 | 9.91 | 9.89 |
+
+So the grown `int16dot.hipfb` is the cause and the host code is not: the graft loses what the change loses, though 2 users launch none of the four and the f32 module is the base's.
+The norm takes 1.75 ms more in the graft and is slower in every profile; the whole takes 1.65 ms more, with totals that overlap between the arms, and the other kernels move both ways, each by less.
+Which part of the growth does it, the two pages, the longer tables or the module's size, is not told apart.
+The driver stopped the queues of six of the twelve servers for 3 to 337 ms each; without those six the graft reads -2.0% and the change -1.7%.
+The prompts of that model at 2 users read -6.1% with a spread of 39% in the change's servers, which decides nothing.
+The four now stand in a module of their own, `columns.hipfb`, which loads last, so that they move no other kernel.
+
+A first run of three programs, on 30 December on one MI50 at 16 bits, two servers an arm in turn and each cell twice a server, with every text equal: the base 7738fdf715, the four in `int16dot.hipfb` (e4754738b6), and the four in their own module (c656020c51).
+
+| Reply tok/s, all users | Base | In `int16dot.hipfb` | Module of their own |
+|---|---|---|---|
+| Qwen3.6-35B-A3B Q4_K_M, 1 user | 143.88 | 143.70 (-0.1%) | 143.87 (0.0%) |
+| 2 users | 194.12 | 199.21 (+2.6%) | 200.00 (+3.0%) |
+| 4 users | 256.89 | 274.68 (+6.9%) | 275.24 (+7.1%) |
+| 8 users | 274.20 | 308.93 (+12.7%) | 307.21 (+12.0%) |
+| 4 users behind 16k-token prompts | 223.22 | 237.11 (+6.2%) | 237.02 (+6.2%) |
+| Qwen3.5-0.8B Q4_K_M, 1 user | 360.95 | 365.50 (+1.3%) | 347.75 (-3.7%) |
+| 2 users | 555.22 | 541.49 (-2.5%) | 513.15 (-7.6%) |
+| 4 users | 775.91 | 892.80 (+15.1%) | 872.89 (+12.5%) |
+| 8 users | 813.77 | 1004.02 (+23.4%) | 1015.49 (+24.8%) |
+| Qwen3-8B Q8_0, which launches none of them, 8 users | 246.83 | 246.72 (0.0%) | 247.01 (+0.1%) |
+
+Its word on the repair is open, for the losses of the new module at 1 and 2 users are one slow cell each, both in one server: 305.0 beside 361 to 363 tok/s, and 384.0 beside 554.8 to 557.9.
+The driver stopped that server's queues for 246 and 716 ms in those two cells and for 254 ms in its first cell of 4 users, 811.0, the module's lowest there; the base's 734.3 at 4 users has 256 ms (MEASURED by the driver's log, the cells' borders reckoned).
+The control's prompts at 8 users read 3.9% slower by the order in which the requests arrived: the base's two fast cells began with a 668- and a 629-token prompt, the other ten with one of 474 to 503.
+The 35B's prompts at 2 users read 1559.95 to 1426.19 tok/s with the module (-8.6%; 1552.64 with the four in `int16dot.hipfb`), by one cell of its four: 1071 beside 1534 to 1563, the base's being 1550 to 1574.
+In that cell the 766-token prompt waited 353 ms for the 528-token one and had its first token after 1206 ms, where in every other cell the two were read together, the second waiting 2 to 3 ms, and both had their first token within 843 ms (MEASURED, the server's request lines).
+Why the two missed each other there is not known; the driver stopped no queue of the server in that cell, and no other job ran on the card.
+The 35B's +3.0% at 2 users is no gain of the change: it comes from the first cell of each of the base's servers, 189.4 and 187.6 tok/s beside 200.0 and 199.5 in the second.
+
+A second run the same day, with the rule fixed before it, sends a cell's prompts 10 ms apart in one order and reads in every cell how long the driver stopped the server's queues.
+It takes the same three programs on one MI50 (renderD136) at 16 bits, four servers an arm for the 0.8B model and two for the control, each cell four times a server, with every text equal.
+A cell with stops above 0.5% of its length is left out of the table: one of the module's 64 cells of the 0.8B model, four of the old build's and none of the base's, and one of the base's 32 cells of the control.
+
+| Reply tok/s, all users, mean | Base | In `int16dot.hipfb` | Module of their own |
+|---|---|---|---|
+| Qwen3.5-0.8B Q4_K_M, 1 user | 361.83 | 366.16 (+1.2%) | 361.72 (0.0%) |
+| 2 users | 554.14 (550.3 to 557.2) | 542.57 (-2.1%, 535.1 to 545.3) | 554.26 (0.0%, 549.6 to 556.2) |
+| 4 users | 797.02 | 893.84 (+12.1%) | 886.06 (+11.2%) |
+| 8 users | 815.31 | 1013.58 (+24.3%) | 1013.37 (+24.3%) |
+| Qwen3-8B Q8_0, which launches none of them, 1 user | 72.68 | 72.80 (+0.2%) | 72.69 (0.0%) |
+| 2 users | 134.88 | 134.12 (-0.6%) | 134.92 (0.0%) |
+| 4 users | 207.78 | 208.65 (+0.4%) | 208.02 (+0.1%) |
+| 8 users | 258.14 | 257.60 (-0.2%) | 257.86 (-0.1%) |
+
+So the module of their own repairs the 2-user reply: every value of the old build lies below every value of the base and of the module, over all cells too.
+It also gives up the 1.2% the old build gains at 1 user, where none of the four runs; the graft above had it too (+1.2%), so gain and loss both came with the grown `int16dot.hipfb`.
+The 0.8B model's prompts at 1 user take about 80 ms and read 7095 to 7539 tok/s in every server's first cell and 4176 to 6658 in the later ones, in all three programs, so their medians (-5.2% with the module) decide nothing.
+The control's prompts are level: its four medians, module to base, are 1.015, 0.995, 0.995 and 0.999.
+The 35B was not run again; its figures are the first run's.
+
 ## One launch for routed Q4_K and shared Q8_0 (2026-12-18)
 
 On one MI50 the packed Q4_K gate and up reader processes ten expert

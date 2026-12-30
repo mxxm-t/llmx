@@ -9,13 +9,23 @@
 #include "backends/gpu/kernels/int16_calls.h"
 #include "backends/gpu/kernels/int16_rows.h"
 #include "backends/gpu/kernels/int16_values.h"
+#if !defined(LLMX_COLUMNS)
 #include "backends/gpu/kernels/int16_tiles.h"
 
 #include "backends/gpu/kernels/int16_float_tiles.h"
+#endif
 
 #include "backends/gpu/kernels/int16_decode.h"
 #include "backends/gpu/kernels/int16_k_rows.h"
 
+#if defined(LLMX_COLUMNS)
+// The module `columns`, gfx906's Q4_K and Q6_K rows of 3 to 8 columns with a cluster fixed at 32 or 64 lanes (kernel_table.hpp, kColumnBuildRows).
+// It holds these kernels alone, so that no kernel of the int16 modules moves for them (docs/DEVICE-TUNING.md, The fixed readers' module).
+LLMX_KROWS_AT(llmx_q4_k_columns16_4, rq::Q4_K, 4, short, 1, KRaw<rq::Q4_K>::Lane, 32)
+LLMX_KROWS_AT(llmx_q4_k_columns16_8, rq::Q4_K, 8, short, 1, KRaw<rq::Q4_K>::Lane, 32)
+LLMX_KROWS_AT(llmx_q6_k_columns16_4, rq::Q6_K, 4, short, 1, KRaw<rq::Q6_K>::Lane, 64)
+LLMX_KROWS_AT(llmx_q6_k_columns16_8, rq::Q6_K, 8, short, 1, KRaw<rq::Q6_K>::Lane, 64)
+#else
 #include "backends/gpu/kernels/int16_k_tiles.h"
 
 #include "backends/gpu/kernels/int16_routed.h"
@@ -115,4 +125,5 @@ LLMX_ROUTED(llmx_mxfp4p_quad_routed8, signed char, mxfp4p_quad_rows<1>)
 // An expert's decode rows in groups of up to four; past them a group more costs one more read of the weights and no more shared memory.
 LLMX_GROUPED(llmx_mxfp4p_quad_g2, signed char, 2, mxfp4p_quad_rows<2, EntryCols<2>>)
 LLMX_GROUPED(llmx_mxfp4p_quad_g4, signed char, 4, mxfp4p_quad_rows<4, EntryCols<4>>)
+#endif
 #endif

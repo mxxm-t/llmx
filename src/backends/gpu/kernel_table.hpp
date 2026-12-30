@@ -682,6 +682,9 @@ constexpr gpu_plan::Row kColumnBuildRows[] = {
     {gpu_plan::Pick::q8_four_rows, {kQ8T, kAnyT, kAnyT}, {kRows8x2r4 + 1, kRows8x4r4 + 1, kRows8x8r4 + 1}, 0, gpu_plan::kInt8 | gpu_plan::kFourRowOutputs, gpu_plan::kInt8 | gpu_plan::kFourRowOutputs, {}, {}, {}, {2, 8}, {}, {}, gpu_plan::Tier::bits, gpu_plan::q8_odd_blocks},
     {gpu_plan::Pick::q8_four_rows, {kQ8T, kAnyT, kAnyT}, {kRows16x2r4 + 1, kRows16x4r4 + 1, kRows16x8r4 + 1}, 0, gpu_plan::kInt8 | gpu_plan::kFourRowOutputs, gpu_plan::kFourRowOutputs, {}, {}, {}, {2, 8}},
     {gpu_plan::Pick::q8_four_rows, {kQ8T, kAnyT, kAnyT}, {kRows16x16r4 + 1}, gpu_plan::kWave64, gpu_plan::kInt8 | gpu_plan::kFourRowOutputs, gpu_plan::kFourRowOutputs, {}, {}, {}, {9, 16}},
+    // Q4_K and Q6_K calls of 3 to 8 columns: the builds of a fixed cluster, whose 32-bit offsets the width bounds.
+    {gpu_plan::Pick::k_fixed_columns, {kQ4KT, kAnyT, kAnyT}, {kColumnsQ4K16x4 + 1, kColumnsQ4K16x8 + 1}, gpu_plan::kWave64 | gpu_plan::kDotModule, gpu_plan::kInt8, 0, {}, {768, 5120}, {2048, ~0ull}, {3, 8}},
+    {gpu_plan::Pick::k_fixed_columns, {kQ6KT, kAnyT, kAnyT}, {kColumnsQ6K16x4 + 1, kColumnsQ6K16x8 + 1}, gpu_plan::kWave64 | gpu_plan::kDotModule, gpu_plan::kInt8, 0, {}, {768, 5120}, {512, ~0ull}, {3, 8}},
 };
 // The gfx12 matrix tile for a prompt's routed groups at 16-bit activations, any number of projections (docs/DEVICE-TUNING.md, gfx12 matrix tile).
 constexpr gpu_plan::Row kRoutedTileRows[] = {

@@ -1125,8 +1125,19 @@ inline std::pair<typename GpuBackend<Api>::RowBuild, size_t> GpuBackend<Api>::ro
                 rb = {rk.four[form][build], 4, r};
         }
     }
+    const unsigned cluster = row_cluster(rk, nin);
+    // Q4_K and Q6_K calls of 3 to 8 columns at 16 bits take the builds of a fixed cluster where the rows_columns rows give one, with the two-row build's bits.
+    if (!form && (build == 2 || build == 3) && rb.kernel == kKernels) {
+        const bool q4 = rk.two[0][0] == kRowsQ4K16x1 && cluster == 32;
+        const bool q6 = rk.two[0][0] == kRowsQ6K16x1 && cluster == 64;
+        if (q4 || q6) {
+            const Ruled r = ask(gpu_plan::Op::rows_columns, kColumnBuildRows, {{q4 ? kQ4KT : kQ6KT, kAnyT, kAnyT}, 1, nin, total, rows});
+            if (r.pick == gpu_plan::Pick::k_fixed_columns)
+                rb = {q4 ? (build == 2 ? kColumnsQ4K16x4 : kColumnsQ4K16x8) : (build == 2 ? kColumnsQ6K16x4 : kColumnsQ6K16x8), 2, r};
+        }
+    }
     if (rb.kernel == kKernels) rb = {rk.two[form][build], rk.two_rows[form][build]};
-    const size_t per = block_rows(rb.kernel, rb.rows, row_cluster(rk, nin), nin, total, &rb.rule);
+    const size_t per = block_rows(rb.kernel, rb.rows, cluster, nin, total, &rb.rule);
     return {rb, per};
 }
 

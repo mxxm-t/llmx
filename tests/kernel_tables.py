@@ -61,6 +61,10 @@ def expand(text, macros, depth=0):
     return "".join(out) + text[at:]
 
 
+# The arms of int16.gpu that every module but `columns` builds, on every target, so that they limit no kernel to fewer cards.
+OTHER_MODULES = ("!defined(LLMX_COLUMNS)", "not (defined(LLMX_COLUMNS))")
+
+
 def defined_kernels(code):
     """The kernels one device source defines, each with the conditions its definition stands under; a kernel every arm of a condition with an #else defines stands outside it."""
     macros, found, stack, chunk, arms = {}, {}, [], [], []
@@ -105,7 +109,7 @@ def defined_kernels(code):
             if not whole:
                 break
             places = [p[:-1] if p and (p[:-1], p[-1][1]) in whole else p for p in places]
-        kernels[name] = tuple(c for c, _, _ in min(places, key=len))
+        kernels[name] = tuple(c for c in min(([c for c, _, _ in p if c not in OTHER_MODULES] for p in places), key=len))
     return kernels
 
 
@@ -306,6 +310,7 @@ CARDS = {
     "defined(__gfx906__)": "gfx906",
     "defined LLMX_DOT16": "gfx906",
     "defined(__gfx906__) && defined(LLMX_DOT16)": "gfx906",
+    "defined(LLMX_COLUMNS)": "gfx906",
     "GPU_WAVE == 64": "AMD gfx9",
     "defined(__gfx1200__) || defined(__gfx1201__)": "gfx1200, gfx1201",
     "GPU_DOT4": "AMD gfx9, NVIDIA",

@@ -215,15 +215,23 @@ if(LLMX_HAS_BACKEND_ROCM)
     # The int16 kernels again, their products on the 16-bit integer dot, for gfx906 alone, the one target that has run them; a build without gfx906 has no such module, and a device it holds no code object for runs the plain module (docs/src/backends-gpu.md).
     set(LLMX_ROCM_MODULES llmx_rocm_f32_module ${CMAKE_CURRENT_BINARY_DIR}/generated/rocm/f32.hipfb llmx_rocm_int16_module ${CMAKE_CURRENT_BINARY_DIR}/generated/rocm/int16.hipfb)
     if("gfx906" IN_LIST LLMX_ROCM_ARCHS)
-        set(bundle ${CMAKE_CURRENT_BINARY_DIR}/generated/rocm/int16dot.hipfb)
-        add_custom_command(OUTPUT ${bundle}
-            COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/generated/rocm
-            COMMAND ${LLMX_HIP_CLANG} ${LLMX_HIP_FLAGS} --offload-arch=gfx906 -DLLMX_DOT16
-                    -I${CMAKE_CURRENT_SOURCE_DIR}/src -c ${LLMX_GPU_KERNEL_DIR}/int16.gpu -o ${bundle}
-            DEPENDS ${LLMX_GPU_KERNEL_DIR}/int16.gpu ${LLMX_GPU_KERNEL_HEADERS}
-            COMMENT "hip int16dot"
-            VERBATIM)
-        list(APPEND LLMX_ROCM_OBJECTS ${bundle})
+        # columns holds int16dot's row builds of a fixed cluster alone, so that they move no kernel of it.
+        foreach(kernel IN ITEMS int16dot columns)
+            set(columns)
+            if(kernel STREQUAL columns)
+                set(columns -DLLMX_COLUMNS)
+            endif()
+            set(bundle ${CMAKE_CURRENT_BINARY_DIR}/generated/rocm/${kernel}.hipfb)
+            add_custom_command(OUTPUT ${bundle}
+                COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/generated/rocm
+                COMMAND ${LLMX_HIP_CLANG} ${LLMX_HIP_FLAGS} --offload-arch=gfx906 -DLLMX_DOT16 ${columns}
+                        -I${CMAKE_CURRENT_SOURCE_DIR}/src -c ${LLMX_GPU_KERNEL_DIR}/int16.gpu -o ${bundle}
+                DEPENDS ${LLMX_GPU_KERNEL_DIR}/int16.gpu ${LLMX_GPU_KERNEL_HEADERS}
+                COMMENT "hip ${kernel}"
+                VERBATIM)
+            list(APPEND LLMX_ROCM_OBJECTS ${bundle})
+            list(APPEND LLMX_ROCM_MODULES llmx_rocm_${kernel}_module ${bundle})
+        endforeach()
         # The fused step's builds of two types on the same dot, a module of their own, so that no kernel of the module above moves for them.
         set(bundle ${CMAKE_CURRENT_BINARY_DIR}/generated/rocm/step_pair.hipfb)
         add_custom_command(OUTPUT ${bundle}
@@ -234,7 +242,6 @@ if(LLMX_HAS_BACKEND_ROCM)
             COMMENT "hip step_pair"
             VERBATIM)
         list(APPEND LLMX_ROCM_OBJECTS ${bundle})
-        list(APPEND LLMX_ROCM_MODULES llmx_rocm_int16dot_module ${CMAKE_CURRENT_BINARY_DIR}/generated/rocm/int16dot.hipfb)
     endif()
     # The kernels of wave64.gpu in 64-lane waves for the gfx12 targets alone, in place of their f32 module's 32-lane builds; a build without gfx12 has no such module (docs/src/backends-gpu.md).
     set(LLMX_ROCM_WAVE64_ARCHS ${LLMX_ROCM_ARCHS})

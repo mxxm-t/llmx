@@ -173,6 +173,7 @@ enum class Pick : uint8_t {
     hc_expand_three,
     hc_collapse_rows,
     delta_product_one,
+    k_fixed_columns,
 };
 // A row's numerics against the family's: the same bits or another order of sums (docs/PRECISION.md).
 enum class Tier : uint8_t { bits, order };

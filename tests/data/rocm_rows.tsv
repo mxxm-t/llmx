@@ -158,6 +158,8 @@ row	rows_columns:2	gfx906 gfx908 gfx90a gfx942 gfx950 gfx1030 gfx1100 gfx1151 gf
 row	rows_columns:3	gfx906 gfx908 gfx90a gfx942 gfx950 gfx1030 gfx1100 gfx1151 gfx1201
 row	rows_columns:4	gfx906 gfx908 gfx90a gfx942 gfx950 gfx1030 gfx1100 gfx1151 gfx1201
 row	rows_columns:5	gfx906 gfx908 gfx90a gfx942 gfx950
+row	rows_columns:6	gfx906
+row	rows_columns:7	gfx906
 row	exact_columns:0	gfx906 gfx908 gfx90a gfx942 gfx950 gfx1030 gfx1100 gfx1151 gfx1201
 row	exact_columns:1	gfx906 gfx908 gfx90a gfx942 gfx950 gfx1030 gfx1100 gfx1151 gfx1201
 row	exact_columns:2	gfx906 gfx908 gfx90a gfx942 gfx950 gfx1030 gfx1100 gfx1151 gfx1201
@@ -401,6 +403,8 @@ size	llmx_q4_0_routed_tile16_mat	gfx1201=1986
 size	llmx_q4_0_tile16_mat	gfx1201=1533
 size	llmx_q4_1_routed_tile16_mat	gfx1201=2049
 size	llmx_q4_1_tile16_mat	gfx1201=1574
+size	llmx_q4_k_columns16_4	gfx906=917
+size	llmx_q4_k_columns16_8	gfx906=1385
 size	llmx_q4_k_place8_1	gfx906=422 gfx908=606 gfx90a=600 gfx942=583 gfx950=583 gfx1030=592 gfx1100=620 gfx1151=620 gfx1201=661
 size	llmx_q4_k_routed_tile16_mat	gfx1201=2175
 size	llmx_q4_k_tile16_mat	gfx1201=1628
@@ -430,6 +434,8 @@ size	llmx_q5_1_routed_tile16_mat	gfx1201=2215
 size	llmx_q5_1_tile16_mat	gfx1201=1661
 size	llmx_q5_k_routed_tile16_mat	gfx1201=2244
 size	llmx_q5_k_tile16_mat	gfx1201=1674
+size	llmx_q6_k_columns16_4	gfx906=605
+size	llmx_q6_k_columns16_8	gfx906=822
 size	llmx_q6_k_routed_tile16_mat	gfx1201=2357
 size	llmx_q6_k_tile16_mat	gfx1201=1769
 size	llmx_q8_0_half8_11	gfx906=1006 gfx908=1480 gfx90a=1529 gfx942=1394 gfx950=1394 gfx1030=1251 gfx1100=1292 gfx1151=1290 gfx1201=1245

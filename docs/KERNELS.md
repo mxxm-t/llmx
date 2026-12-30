@@ -328,7 +328,7 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 | `llmx_q8_0_half8_1r2` | two output rows a wave | Q8_0 weights, at --dtype int8, at least the profile's q8_decode_two_rows_from outputs (4096 on an MI50) | exact | all |
 | `llmx_q8_0_half8_1s1` | one output row a wave, a block at a time | Q8_0 weights, at --dtype int8, not at least the profile's q8_decode_two_rows_from outputs (4096 on an MI50), input width up to 1023<br>or Q8_0 weights, at --dtype int8, not at least the profile's q8_decode_two_rows_from outputs (4096 on an MI50), input width up to 2047 | exact | all<br>or AMD gfx9 |
 
-### Q8_0 matrix product of 2 to 16 decode rows, builds by the rows and outputs (`rows_columns`)
+### Q8_0, Q4_K or Q6_K matrix product of 2 to 16 decode rows, builds by the rows and outputs (`rows_columns`)
 
 | Kernel | What it does | When it is chosen | Result | Cards |
 |---|---|---|---|---|
@@ -338,6 +338,8 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 | `llmx_q8_0_rows8_2_r4`<br>`llmx_q8_0_rows8_4_r4`<br>`llmx_q8_0_rows8_8_r4` | four output rows a wave, each twin load serving all four | Q8_0 weights, at --dtype int8, outputs that at four a wave give each compute unit the profile's row_four_waves_per_cu waves (row_four_waves_narrow at 2 to 4 half-block rows), input rows 2 to 8, an odd count of blocks, which the 8-bit builds take at --dtype int8 | exact | all |
 | `llmx_q8_0_rows16_2_r4`<br>`llmx_q8_0_rows16_4_r4`<br>`llmx_q8_0_rows16_8_r4` | four output rows a wave, each twin load serving all four | Q8_0 weights, not at --dtype int8, outputs that at four a wave give each compute unit the profile's row_four_waves_per_cu waves (row_four_waves_narrow at 2 to 4 half-block rows), input rows 2 to 8 | exact | all |
 | `llmx_q8_0_rows16_16_r4` | four output rows a wave, each twin load serving all four | Q8_0 weights, not at --dtype int8, outputs that at four a wave give each compute unit the profile's row_four_waves_per_cu waves (row_four_waves_narrow at 2 to 4 half-block rows), input rows 9 to 16 | exact | AMD gfx9 |
+| `llmx_q4_k_columns16_4`<br>`llmx_q4_k_columns16_8` | one activation column at a time with a fixed cluster of lanes per output row | Q4_K weights, not at --dtype int8, input width 768 to 5120, output width from 2048, input rows 3 to 8 | exact | gfx906 |
+| `llmx_q6_k_columns16_4`<br>`llmx_q6_k_columns16_8` | one activation column at a time with a fixed cluster of lanes per output row | Q6_K weights, not at --dtype int8, input width 768 to 5120, output width from 512, input rows 3 to 8 | exact | gfx906 |
 
 ### Matrix product of exact (unquantized) weights, several rows that skip the prompt tile (`exact_columns`)
 

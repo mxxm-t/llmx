@@ -62,7 +62,7 @@ op | sparse_values | Sparse attention with a sink, a few rows' values | rows=inp
 op | sparse_vec | Sparse decode attention, one row a block of heads | rows=input rows, nin=head width, nout=selected tokens a split, cols=heads a block
 op | rows_half | Q8_0 matrix product of one decode row at --dtype int8, builds by the row's spans of blocks | nin=input width, nout=output width
 op | rows_steps | Q8_0 matrix product of one decode row at --dtype int8, builds by their steps | nin=input width, nout=output width
-op | rows_columns | Q8_0 matrix product of 2 to 16 decode rows, builds by the rows and outputs | nin=input width, nout=output width, cols=input rows
+op | rows_columns | Q8_0, Q4_K or Q6_K matrix product of 2 to 16 decode rows, builds by the rows and outputs | nin=input width, nout=output width, cols=input rows
 op | exact_columns | Matrix product of exact (unquantized) weights, several rows that skip the prompt tile | rows=input rows, nin=input width
 op | routed_tile | Expert product of prompt rows | rows=picked experts of all rows, nin=input width, nout=output width, cols=projections
 op | conv_rows | Q8_0 matrix product of one decode row whose result a ring convolution reads | cols=input rows
@@ -185,6 +185,7 @@ pick | q8_two_step1 | two output rows a wave, a block at a time
 pick | q8_two_step4 | two output rows a wave, four blocks ahead
 pick | q8_two_rows | two output rows a wave
 pick | q8_step1 | one output row a wave, a block at a time
+pick | k_fixed_columns | one activation column at a time with a fixed cluster of lanes per output row
 pick | q8_half_wide | the narrowest build of 11 to 15 rows that holds the call
 pick | q8_five_columns | four output rows a wave, computing only the live columns with adjacent lanes writing adjacent output rows
 pick | q8_four_rows | four output rows a wave, each twin load serving all four

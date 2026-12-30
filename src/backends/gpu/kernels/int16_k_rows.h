@@ -282,11 +282,16 @@ template <typename KT, int C, typename QT> constexpr TwinPlace twin_place() {
 }
 // A cluster of rc.cluster lanes computes R output rows for up to C generated rows; each lane adds its runs' terms into F32 in block order, and the cluster folds them by one xor tree.
 // The cluster and the lane follow the row's width and type alone (product_core.hpp, row_cluster and row_form), so a row and a column keep their bits in every build.
-template <typename KT, int C, typename QT, int R, int G, typename M = Cols, typename L = typename KRaw<KT>::Lane, unsigned Lines = 0u>
+template <typename KT, int C, typename QT, int R, int G, typename M = Cols, typename L = typename KRaw<KT>::Lane, unsigned Lines = 0u, unsigned Cluster = 0>
 __device__ void k_rows(const RowCall& rc, const QT* q, const float* dx, unsigned long long nin, int ncols, int add, const M& m = M{}) {
+    // A fixed cluster takes the short twin at a width bounded by rows_columns.
+    // Only offsets within a row and its inputs narrow to 32 bits.
+    using Index = std::conditional_t<Cluster != 0, unsigned, unsigned long long>;
+    constexpr bool centered = Cluster && __is_same(KT, rq::Q6_K);
+    static_assert(!Cluster || (sizeof(QT) == 2 && __is_same(M, Cols) && C <= 8 && G == 1));
     constexpr int NV = L::values / 4, NW = sizeof(QT) == 2 ? 2 * NV : NV;
-    // A lane of whole twin blocks steps its pointers in fewer instructions than an offset takes.
-    constexpr TwinPlace TP = GPU_ROW_TWIN32 && L::values < 32 ? twin_place<KT, C, QT>() : TwinPlace::wide;
+    // A lane of whole twin blocks steps its pointers in fewer instructions than an offset takes; a fixed cluster's Index is 32 bits already and keeps plain offsets.
+    constexpr TwinPlace TP = !Cluster && GPU_ROW_TWIN32 && L::values < 32 ? twin_place<KT, C, QT>() : TwinPlace::wide;
 #if GPU_SUDOT4
     constexpr bool SP = KSplit<QT, C>::value;
 #else
@@ -294,9 +299,9 @@ __device__ void k_rows(const RowCall& rc, const QT* q, const float* dx, unsigned
 #endif
     constexpr int ONES = sizeof(QT) == 2 ? 0x00010001 : 0x01010101;
     const int lanes = warpSize, lane = threadIdx.x % lanes;
-    const unsigned cl = behind_args<Lines>(rc.cluster), sl = lane & (cl - 1), groups = lanes / cl;
+    const unsigned cl = Cluster ? Cluster : behind_args<Lines>(rc.cluster), sl = lane & (cl - 1), groups = lanes / cl;
     constexpr int LB = LaneBlock<KT, L>::bytes, LT = LaneBlock<KT, L>::tile;
-    const unsigned long long blocks = nin / 32, kblocks = nin / KT::values, units = kblocks * L::lanes, row_bytes = kblocks * LB;
+    const Index blocks = Index(nin / 32), kblocks = Index(nin / KT::values), units = kblocks * L::lanes, row_bytes = kblocks * LB;
     const unsigned long long waves = (unsigned long long)gridDim.x * (kThreads / lanes), wave = (unsigned long long)blockIdx.x * (kThreads / lanes) + threadIdx.x / lanes;
     for (unsigned long long base = R * groups * wave; base < rc.total; base += R * groups * waves) {
         const unsigned long long o = base + R * (lane / cl);
@@ -313,8 +318,8 @@ __device__ void k_rows(const RowCall& rc, const QT* q, const float* dx, unsigned
         for (int j = 0; j < R; ++j)
 #pragma unroll
             for (int c = 0; c < C; ++c) acc[j][c] = 0.0f, acc2[j][c] = 0.0f;
-        for (unsigned long long u = sl; u < units; u += cl) {
-            const unsigned long long kb = u / L::lanes;
+        for (Index u = sl; u < units; u += cl) {
+            const Index kb = u / L::lanes;
             const unsigned t = (unsigned)(u % L::lanes);
             L raw[R];
 #pragma unroll
@@ -340,19 +345,36 @@ __device__ void k_rows(const RowCall& rc, const QT* q, const float* dx, unsigned
                             int w2[KWords<QT>::n];
                             widen<QT, KT>(pair, w2);
 #pragma unroll
-                            for (int x = 0; x < KWords<QT>::n; ++x) ww[j][i / 2 * KWords<QT>::n + x] = w2[x];
+                            for (int x = 0; x < KWords<QT>::n; ++x) {
+#if defined(__gfx906__) && defined(LLMX_DOT16)
+                                // Subtract the bias once per weight, saving one sum per input column.
+                                if constexpr (centered) {
+                                    typedef short Pair __attribute__((ext_vector_type(2)));
+                                    Pair p = __builtin_bit_cast(Pair, w2[x]);
+                                    p -= (short)KRaw<KT>::offset;
+                                    w2[x] = __builtin_bit_cast(int, p);
+                                }
+#else
+                                static_assert(!centered);
+#endif
+                                ww[j][i / 2 * KWords<QT>::n + x] = w2[x];
+                            }
                         }
                     }
                 }
-                const unsigned long long xb = kb * (KT::values / 32) + L::xblock(t, s);
+                const Index xb = kb * (KT::values / 32) + L::xblock(t, s);
                 const unsigned xo = L::xoff(t, s);
 #pragma unroll
                 for (int g = 0; g < C; g += G) {
+#if defined(__gfx906__) && defined(LLMX_DOT16)
+                    // Keep the compiler from hoisting the next column's loads across the dot products.
+                    if constexpr (centered) __builtin_amdgcn_sched_barrier(0);
+#endif
                     int xw[G][NW];
                     float xd[G];
 #pragma unroll
                     for (int c = 0; c < G; ++c) {
-                        const unsigned long long col = m.x(g + c < ncols ? g + c : 0) * blocks;
+                        const Index col = Index(m.x(g + c < ncols ? g + c : 0)) * blocks;
                         const unsigned at = (unsigned)col + (unsigned)xb;
                         const int* qc;
                         if constexpr (TP == TwinPlace::call) qc = (const int*)((const char*)q + (at * 32 + xo) * (unsigned)sizeof(QT));
@@ -382,7 +404,7 @@ __device__ void k_rows(const RowCall& rc, const QT* q, const float* dx, unsigned
                         } else
 #endif
                         {
-                            if constexpr (!KNoMin<KT>::value) {
+                            if constexpr (!KNoMin<KT>::value && !centered) {
 #pragma unroll
                                 for (int i = 0; i < NW; ++i) xsum = word_dot(ONES, xw[c][i], xsum, QT(0));
                             }
@@ -469,3 +491,9 @@ __device__ void k45_rows1(const RowCall& rc, const signed char* q, const float* 
 }
 
 } // namespace
+
+// One row build of k_rows, two rows a wave: its columns, activation twin, column group and lane, and a cluster fixed at CL lanes, or the call's at 0.
+#define LLMX_KROWS_AT(name, KT, C, QT, G, L, CL)                                                                                                        \
+    extern "C" __global__ void __launch_bounds__(kThreads) name(RowCall c, const QT* q, const float* dx, unsigned long long nin, int ncols, int add LLMX_SEEN) { \
+        k_rows<KT, C, QT, 2, G, Cols, L, 7u, CL>(c, q, dx, nin, ncols, add);                                                                             \
+    }

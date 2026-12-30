@@ -484,6 +484,18 @@ def narrowed(model, files):
     return problems
 
 
+def held_lines():
+    """The line a backend writes once the driver has stopped a card's queues (docs/src/backends-held_queues.md), with each cause it can name, in the words of the source."""
+    def source(*path):
+        with open(os.path.join(common.ROOT, "src", "backends", *path), encoding="utf-8") as f:
+            return f.read()
+    text = source("held_queues.hpp")
+    line, = re.findall(r'"(%s: the driver has kept [^"\n]*)"', text)
+    causes = re.findall(r'r\.why : "([^"\n]*)"', text) + re.findall(r'"(because [^"\n]*)"', source("rocm", "kfd_holds.hpp"))
+    assert len(causes) == 3, "flags: the causes of a stop read from the source are %s" % causes
+    return [line.replace("%llu", "%d") % ("rocm:0", 154, cause) for cause in causes]
+
+
 def planted():
     """`compared` leaves out the automatic counts alone: judge on planted differences, and on counts that moved with the CPUs."""
     def run(cpus, workers=None, samplers=None, reply="abc", seen=None, line=""):
@@ -499,9 +511,12 @@ def planted():
         return run(5, reply="abc\ncard time: prompt: the host waited 0.3 ms for %s" % what)
     def shared(before, said):
         return run(5, reply="abc\n" + common.strip_share_notes(before + "rocm: rocm:0 is " + said + "\n"))
+    def stopped(before, said):
+        return run(5, reply="abc\n" + common.strip_share_notes(before + said + "\n"))
     def sliced(how):
         return run(5, reply="abc\nserver: prompt slices on a split are the cut without prices" + how)
     same, asked = equal("base"), works(r"server\.threads=1$")
+    held = held_lines()
     cases = [
         ("counts that follow 5 and 4 CPUs", same, run(5), run(4), None),
         ("counts that follow 5 and 2 CPUs", same, run(5), run(2), None),
@@ -526,6 +541,13 @@ def planted():
         ("a neighbour's end noted behind unfinished progress", same, run(5), shared("Loading tensor data: 45%", "no longer shared: grid barriers wait without a deadline"), None),
         ("a neighbour noted behind unfinished progress", same, run(5), shared("Loading tensor data: 45%", "shared with another process: grid barriers end at a 60 s deadline"), None),
         ("another note behind unfinished progress", same, run(5), shared("Loading tensor data: 45%", "no longer there"), "WRONG"),
+        *[("the driver's stop noted in one run alone, cause %d" % k, same, run(5), stopped("", line), None) for k, line in enumerate(held)],
+        ("the driver's stop noted behind unfinished progress", same, run(5), stopped("Loading tensor data: 45%", held[0]), None),
+        ("the driver's stop noted at another place", same, stopped(held[0] + "\n", "abd"), stopped("abd\n", held[0]), None),
+        ("another line about the queues", same, run(5), stopped("", "rocm:0: the driver has kept this process's queues stopped"), "WRONG"),
+        ("more words behind the driver's stop", same, run(5), stopped("", held[0] + ", and a pass failed"), "WRONG"),
+        ("another cause of the driver's stop", same, run(5), stopped("", re.sub("the last time [^;]*", "the last time because a card was reset", held[0])), "WRONG"),
+        ("a line behind the driver's stop", same, run(5), stopped(held[0] + "\n", "rocm:0: a pass failed"), "WRONG"),
         ("a split's slices priced in one run alone", same, sliced(""), sliced("\nserver: prompt slices on a split are priced by every stage's line"), None),
         ("another word on a split's slices in one run alone", same, sliced(""), sliced("\nserver: prompt slices on a split are capped"), "WRONG"),
     ]
@@ -534,6 +556,10 @@ def planted():
         failure = judge(outcome, other, {"base": base}, "base")
         if (failure or "None").split(" ")[0] != (expected or "None"):
             problems.append("planted %s: %s, expected %s" % (what, failure, expected))
+    for what, other in (("order", "abd\nabc"), ("number", "abc\nabd\nabd")):
+        failure = judge(same, run(5, reply="x\n" + other), {"base": run(5, reply="x\nabc\nabd")}, "base")
+        if "order or number" not in (failure or ""):
+            problems.append("planted lines in another %s: %s, expected words on their order or number" % (what, failure))
     return problems
 
 

@@ -4290,15 +4290,17 @@ size_t check_weight_dispatch() {
     const auto owner = open_device(g_device, true);
     backend::Backend& vk = *owner;
     const backend::DeviceProfile p = backend::vulkan_device_profile(vk);
-    struct Expected { uint32_t type; const char* row; const char* integer_tile; };
-    const Expected cases[] = {{0, "matmul_row_f32", ""}, {1, "matmul_row_wf16", ""}, {30, "matmul_row_wbf16", ""},
-        {8, "matmul_row_q8w", "matmul_tile_q8"},
+    const bool wave64 = backend::vulkan_device_caps(vk).subgroup_size == 64;
+    // `few` ends the names of the builds a type has for a dense call of few input rows.
+    struct Expected { uint32_t type; const char* row; const char* integer_tile; const char* few = ""; };
+    const Expected cases[] = {{0, "matmul_row_f32", ""}, {1, "matmul_row_wf16", ""}, {30, "matmul_row_wbf16", "", "wbf16"},
+        {8, "matmul_row_q8w", "matmul_tile_q8", "q8"},
         {2, "matmul_row_q4", "matmul_tile_q"}, {3, "matmul_row_q4", "matmul_tile_q"},
         {6, "matmul_row_q50", "matmul_tile_q50"}, {7, "matmul_row_q5", "matmul_tile_q5"},
         {quant::GGML_TYPE_TQ1_0, "matmul_row_tq1_0", "matmul_tile_tq1_0_dot"},
         {quant::GGML_TYPE_TQ2_0, "matmul_row_tq2_0", "matmul_tile_tq2_0_dot"},
-        {12, "matmul_row_k4", "matmul_tile_q"}, {13, "matmul_row_k5", "matmul_tile_q"},
-        {14, "matmul_row_k", "matmul_tile_q6"}, {39, "matmul_row_mxfp4", "matmul_tile_mxfp4_dot"}};
+        {12, "matmul_row_k4", "matmul_tile_q", "k4"}, {13, "matmul_row_k5", "matmul_tile_q", "k5"},
+        {14, "matmul_row_k", "matmul_tile_q6", "k6"}, {39, "matmul_row_mxfp4", "matmul_tile_mxfp4_dot"}};
     size_t checks = 0;
     for (const Expected& e : cases) {
         if (e.type == 39 && !vk.supports_type(e.type)) continue;
@@ -4315,6 +4317,7 @@ size_t check_weight_dispatch() {
             for (bool routed : {false, true}) {
                 const bool floating = e.type == 0 || e.type == 1 || e.type == 30;
                 const bool fast = floating || e.type == 8;
+                const bool few = !routed && wave64 && nin % 64 == 0 && *e.few;
                 const size_t dense_from = fast ? (nin < p.tile_narrow_nin ? p.tile_from_8bit_narrow : p.tile_from_8bit)
                                               : (nin < p.tile_narrow_nin ? p.tile_from_other_narrow : p.tile_from_other);
                 const size_t from_any = !routed ? dense_from : e.type == 2 || e.type == 3 || e.type == 6 || e.type == 7 || tq ? p.moe_tile_from_q4
@@ -4347,7 +4350,8 @@ size_t check_weight_dispatch() {
                             if (routed && !integer && e.type == 39) expected = "matmul_tile_mxfp4_narrow";
                             // Where the profile prefers the matrix product, a dense Q8_0 or Q4_K f16 tile and, under --numerics relaxed, a routed Q4_K one and the Q6_K ones take the cooperative-matrix build (VulkanBackend::matrix_tile).
                             if (matrix) expected = e.type == 8 ? "matmul_tile_m" : std::string(e.type == 14 ? "matmul_tile_m6" : "matmul_tile_m4") + (routed ? "_routed" : "");
-                            if (dtype == backend::Dtype::bf16) expected += "_bf16";
+                            // This call has one input row, so at bf16 it takes the few-column tile where the type has one and the width holds whole 64-input stages.
+                            if (dtype == backend::Dtype::bf16) expected = few ? std::string("matmul_tile_cols_") + e.few : expected + "_bf16";
                             if (i8) expected += "i8";
                         } else if (dtype == backend::Dtype::f32 && !floating) {
                             expected = e.type == 39 ? "matmul_row_mxfp4_float_x" :
@@ -7020,7 +7024,19 @@ const std::vector<twin_checks::FastPath>& vulkan_fast_paths() {
         const int k = kSides[i][0], v = kSides[i][1];
         return twin_checks::FastPath{Op::sparse_vec, uint8_t(i), {sv(k, v, 256, 2), sv(k, v, 256, 3), sv(k, v, 256, 4)}, {sv(k, v, 256, 1), sv(k, v, 256, 5), sv(k, v, 128, 4), sv(k == F32 ? F16 : F32, v, 256, 4)}, "", ""};
     };
+    // A few-column product's rows are the 32-input steps of a K part, a quarter of the width's at --dtype bf16 where its tiles fill the device; its columns reach each of the row's builds, whole and partly filled, and two tiles of the widest.
+    const auto few = [](int type, unsigned long long cols, uint32_t flags = gpu_plan::kBF16, unsigned long long nin = 2048, unsigned long long steps = 16) {
+        return gpu_plan::Call{{type, gpu_plan::kAnyType, gpu_plan::kAnyType}, steps, nin, 1024, cols, flags};
+    };
+    const auto columns = [&](int i, int type, unsigned long long most) {
+        std::vector<gpu_plan::Call> in;
+        for (unsigned long long n : {1, 2, 3, 4, 5, 8, 9, 16})
+            if (n <= most) in.push_back(few(type, n));
+        return twin_checks::FastPath{Op::rows_columns, uint8_t(i), in, {few(type, most + 1), few(type, 1, 0), few(type, 1, BF, 640, 5), few(type, 1, BF, 2080)}, "", ""};
+    };
     static const std::vector<twin_checks::FastPath> rows = {
+        // At --dtype bf16 a call of at most 16 columns, 8 of BF16 weights, takes the few-column tile, a row a weight type; a width whose K parts hold an odd count of 32-input steps does not.
+        columns(0, Q8, 16), columns(1, Q4K, 16), columns(2, int(quant::GGML_TYPE_Q5_K), 16), columns(3, Q6K, 16), columns(4, B16, 8),
         {Op::select_kv, 0, {c(16, 8192, LG), c(1, 8192, LG)}, {c(16, 1024), c(17, 8192, LG)}, "", ""},
         {Op::delta_rule, 0, {d(1, 128, 1), d(2, 128, 8)}, {d(1, 128, 9)}, "", ""},
         {Op::rows_place, 0, {q8(64, 1), q8(256, 1), q8(512, 1)}, {q8(96, 1), q8(544, 1), q8(256, 2), q8(256, 1, I8)}, "", ""},
@@ -7176,6 +7192,50 @@ size_t check_matrix_attention(backend::Backend& vk) {
     return out[0].size();
 }
 
+// Products at --dtype bf16 whose K parts hold an odd count of 32-input steps (5 at 640 inputs, 9 at 1152) or an even one (6 at 768).
+// By default they give the bits of --kernels generic, and only the even width takes the few-column tile.
+void check_part_widths(backend::Backend& vk, bool live) {
+    for (const uint32_t type : {uint32_t(quant::GGML_TYPE_Q8_0), uint32_t(quant::GGML_TYPE_Q6_K), uint32_t(quant::GGML_TYPE_BF16)})
+        for (const size_t nin : {640, 768, 1152}) {
+            if (type == uint32_t(quant::GGML_TYPE_Q6_K) && nin % 256) continue;
+            for (const size_t cols : {1, 3}) {
+                const size_t nout = 1000;   // the last workgroup is partly filled
+                std::vector<float> y[2];
+                size_t took[2] = {};
+                for (const int generic : {0, 1}) {
+                    vk.generic_kernels(generic != 0);
+                    (void)vk.take_kernel_paths();
+                    y[generic] = plan_twins::product(vk, type, nin, nout, cols, 1, backend::Dtype::bf16, false);
+                    for (const auto& [id, n] : vk.take_kernel_paths().took)
+                        if (id.rfind("rows_columns:", 0) == 0) took[generic] += n;
+                }
+                vk.generic_kernels(false);
+                const std::string at = "a bf16 product " + std::to_string(nin) + " wide with " + std::to_string(nout) + " outputs of " + std::to_string(cols) + " columns";
+                require(y[0].size() == nout * cols && std::memcmp(y[0].data(), y[1].data(), y[0].size() * 4) == 0, (at + " gives the generic tile's bits").c_str());
+                require(took[0] == size_t(live && nin == 768) && took[1] == 0, (at + " takes the few-column tile exactly where its K parts are whole stages").c_str());
+            }
+        }
+    std::cout << "backend-vulkan: bf16 products run the " << (vk.emulates_dtype(backend::Dtype::bf16) ? "float-preserving" : "plain") << " builds of their tiles\n";
+}
+
+// A few-column product runs the narrowest build that holds its columns, or tiles of the 8-column one: every build gives the same bits, so only the launched kernel's name tells them apart.
+void check_column_builds(backend::Backend& vk, bool live) {
+    struct Weights { uint32_t type; std::string kernel; size_t most; };
+    const Weights weights[] = {{uint32_t(quant::GGML_TYPE_Q8_0), "matmul_tile_cols_q8", 16}, {uint32_t(quant::GGML_TYPE_Q4_K), "matmul_tile_cols_k4", 16}, {uint32_t(quant::GGML_TYPE_Q5_K), "matmul_tile_cols_k5", 16},
+                               {uint32_t(quant::GGML_TYPE_Q6_K), "matmul_tile_cols_k6", 16}, {uint32_t(quant::GGML_TYPE_BF16), "matmul_tile_cols_wbf16", 8}};
+    const std::pair<size_t, std::string> builds[] = {{1, "_1col"}, {2, "_2col"}, {3, "_4col"}, {4, "_4col"}, {5, "_8col"}, {8, "_8col"}, {9, "_8col"}};
+    for (const Weights& w : weights)
+        for (const auto& [cols, build] : builds) {
+            (void)backend::vulkan_take_launches(vk);
+            (void)plan_twins::product(vk, w.type, 768, 1024, cols, 1, backend::Dtype::bf16, false);
+            std::string ran;
+            for (const auto& [name, n] : backend::vulkan_take_launches(vk))
+                if (name.rfind("matmul_tile_cols_", 0) == 0) ran += (ran.empty() ? "" : " ") + name;
+            const std::string want = live && cols <= w.most ? w.kernel + build : "";
+            require(ran == want, ("a bf16 product of " + std::to_string(cols) + " columns launches '" + want + "' of the few-column tile, not '" + ran + "'").c_str());
+        }
+}
+
 // The kernel plan on Vulkan: the record names the live rows, each row's box ends where its list says, and every row gives its generic twin's bits while launching its own kernels.
 void check_plan(backend::Backend& vk) {
     const twin_checks::Require req = [](bool ok, const std::string& what) { require(ok, what.c_str()); };
@@ -7220,8 +7280,12 @@ void check_plan(backend::Backend& vk) {
         for (const auto& [op, i] : coop_rows)
             require(loose.count(twin_checks::rule_id(op, i)) == size_t(prof.prefer_matrix), "each cooperative-matrix row is live under --numerics relaxed exactly where the profile prefers the matrix tile");
     }
+    for (int i = 0; i < 5; ++i)
+        require(live.count("rows_columns:" + std::to_string(i)) == size_t(caps.subgroup_size == 64), "the record names each few-column row live exactly where the device has 64-lane subgroups");
     for (const char* r : {"rows_place:0", "rows_place:1"})
         require(live.count(r) == size_t(paired), (std::string("the record names ") + r + " live exactly where the device has 64-lane subgroups and the Q8_0 decode tree and half-block forms").c_str());
+    check_part_widths(vk, caps.subgroup_size == 64);
+    check_column_builds(vk, caps.subgroup_size == 64);
     check_paired_decode(vk, paired && prof.prefer_integer_dot);
     check_wide_q8_row(vk);
     std::cout << "backend-vulkan: " << twin_checks::plan_edges(vulkan_row_of, backend::vulkan_row_at, req, vulkan_fast_paths()) << " calls at the plan's edges\n";

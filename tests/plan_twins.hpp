@@ -81,8 +81,9 @@ inline BufferPtr held(Backend& g, const Floats& v) {
 }
 
 // One product of a weight of `type`, its rows one run of `extent`, after the repack a load asks for where `mark`.
+// Its outputs hold a value no product gives before the call, so an output a kernel leaves unwritten differs from its twin's.
 inline Floats product(Backend& g, uint32_t type, size_t nin, size_t nout, size_t rows, size_t extent, Dtype dt, bool mark) {
-    const BufferPtr w = held(g, matrix(type, nin, nout, 501)), x = held(g, row_classes::values(nin * rows, 502)), y = g.alloc(nout * rows * 4);
+    const BufferPtr w = held(g, matrix(type, nin, nout, 501)), x = held(g, row_classes::values(nin * rows, 502)), y = held(g, Floats(nout * rows, -1.2345e30f));
     const WeightView weight{type, {w.get(), 0}};
     if (mark) (void)g.repack_matrix(weight, nin, nout), g.sync();
     const RowRun run[1] = {{rows, extent}};
@@ -1192,7 +1193,7 @@ inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
         case Op::rows_half:
         case Op::rows_push:
         case Op::rows_steps: return nin % 64 ? Floats{} : product(g, t, nin, nout, 1, 1, Dtype::int8, false);
-        case Op::rows_columns: return product(g, t, nin, nout, c.cols, 1, c.flags & gpu_plan::kInt8 ? Dtype::int8 : Dtype::f16, false);
+        case Op::rows_columns: return product(g, t, nin, nout, c.cols, 1, c.flags & gpu_plan::kInt8 ? Dtype::int8 : c.flags & gpu_plan::kBF16 ? Dtype::bf16 : Dtype::f16, false);
         case Op::routed_tile: return nin % 256 ? Floats{} : experts_prompt(g, t, nin, nout, rows, c.cols, 24, c.flags & gpu_plan::kInt8 ? Dtype::int8 : Dtype::f16);
         // A call that fills the device (kFills) runs four rows a compute unit for a norm, 512 rows for a clip and a row a compute unit for a query mix.
         case Op::norm_rows: return norms(g, c.flags & gpu_plan::kFills ? 4 * compute_units : rows, nin);

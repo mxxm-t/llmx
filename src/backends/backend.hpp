@@ -2082,10 +2082,15 @@ public:
     // The base runs those ops in that order; a device may fuse them where it gives the same bits.
     virtual void moe_step(const MoeStep& m, Slice h, Slice y, size_t nin, size_t rows, RowRuns runs = {}, Dtype dtype = Dtype::f16) {
         if (m.slots) throw std::runtime_error("backend: no device expert cache on this backend");
-        const size_t n_expert = m.router.rows, ff = m.gate.rows;
-        moe_router(m, h, nin, rows, runs);
+        const bool gated = m.gate.weight.data.buffer != nullptr;
+        const size_t n_expert = m.router.rows, ff = gated ? m.gate.rows : m.up.rows;
+        if (m.router.weight.data.buffer) moe_router(m, h, nin, rows, runs);
         const Routing routing{m.ids, m.weights, m.k, n_expert};
-        moe_act(m, h, nin, rows, routing, runs, dtype);
+        if (gated) moe_act(m, h, nin, rows, routing, runs, dtype);
+        else {
+            matmul_experts({m.up}, h, nin, rows, routing, runs, dtype);
+            clamped_relu_sq(m.act, m.up.out, size_mul(size_mul(rows, m.k), ff), m.relu_sq_cap);
+        }
         matmul_experts_add(m.down, m.act, y, ff, nin, rows, routing, runs, dtype, m.zero);
         moe_shared(m, h, y, nin, rows, runs, dtype);
     }

@@ -373,7 +373,7 @@ inline unsigned* GpuBackend<Api>::picks_table(const ExpertSlots& c) {
 template <class Api>
 inline void GpuBackend<Api>::cached_step(const MoeStep& m, Slice h, Slice y, size_t nin, size_t rows, RowRuns runs, Dtype dtype, bool told) {
     if (m.zero) repeat_row(y, *m.zero, rows, nin);
-    moe_router(m, h, nin, rows, runs);
+    if (m.router.weight.data.buffer) moe_router(m, h, nin, rows, runs);
     ring_step(m, nin, rows, runs, [&](ExpertRing& ring, const ExpertRing::Plan& planned, auto&& wave, auto&& pull, auto&& round) {
         const size_t out_bytes = moe_out_bytes(size_mul(rows, m.k), nin);
         if (!moe_out_ || moe_out_->size() < out_bytes) moe_out_ = alloc(out_bytes, Memory::device);
@@ -633,7 +633,7 @@ inline typename GpuBackend<Api>::Ruled GpuBackend<Api>::lookup_step(const MoeSte
 
 template <class Api>
 inline typename GpuBackend<Api>::Ruled GpuBackend<Api>::fused_row(const MoeStep& m, CSlice h, size_t nin, size_t rows, RowRuns runs, Dtype dtype, const char*& refused) const {
-    if (!m.shared) return {};
+    if (!m.shared || !m.gate.weight.data.buffer || !m.router.weight.data.buffer) return {};
     const uint32_t flags = dtype == Dtype::int8 ? gpu_plan::kInt8 : 0;
     const Ruled r = ask(gpu_plan::Op::moe_step, kMoeStepRows, {{(int)m.gate.weight.type, (int)m.down.type, (int)m.shared->gate.weight.type}, rows, nin, m.gate.rows, m.k, flags});
     if (!r.id) return r;

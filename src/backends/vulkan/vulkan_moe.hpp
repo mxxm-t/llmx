@@ -47,6 +47,8 @@ inline KernelId moe_route_kernel(size_t n_expert) {
 inline VulkanBackend::StepFall VulkanBackend::moe_build(const MoeStep& m, size_t nin, size_t rows, RowRuns runs, Dtype dtype, MoePlan& plan) const {
     const DeviceProfile& prof = dev_->profile;
     plan = MoePlan{};
+    if (!m.gate.weight.data.buffer) return StepFall::glu;
+    if (!m.router.weight.data.buffer) return StepFall::route;
     // The fused step is the plan row moe_step:0, whose box holds the step's rows, picks and blocks, so under --kernels generic every step takes the base's ops.
     if (gpu_plan::plan(kStepRows, live_[(size_t)gpu_plan::Op::moe_step], step_call(m, nin, rows)).pick != gpu_plan::Pick::step_four) return StepFall::generic;
     const MoeShared* s = m.shared;
@@ -222,7 +224,7 @@ inline void VulkanBackend::cached_step(const MoeStep& m, Slice h, Slice y, size_
         const Ruled ruled(*this, took(gpu_plan::Op::moe_step, kStepRows, step_call(m, nin, rows)));
         moe_input(m, h, nin, rows, runs);
         moe_route_step(m, h, nin, rows, m.rule.softmax_only("vulkan"));
-    } else {
+    } else if (m.router.weight.data.buffer) {
         moe_router(m, h, nin, rows, runs);
     }
     if (!expert_ids_ || expert_ids_->size() < entries * sizeof(uint32_t)) grow(expert_ids_, entries * sizeof(uint32_t));

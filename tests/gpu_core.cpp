@@ -6230,6 +6230,80 @@ int main(int argc, char** argv) {
             b.wait(b.submit());
             require(fake.mallocs == made, std::string("tiled and short views") + (windowed ? " under a window" : "") + (replies ? " with replies" : "") + " allocate nothing past the priced scratch");
         }
+    // A pre-routed ungated two-stack MoE step (no router or gate weights) runs both cached_step and the uncached fallback without calling moe_router or fusing, and uses clamped_relu_sq instead of silu_mul.
+    for (const bool with_shared : {false, true}) {
+        auto core_p = make_core();
+        Backend& b = *core_p;
+        const size_t nin = 32, ff = 32, ne = 4, slots = 2, k = 1, rows = 1;
+        const size_t stride = quant::row_bytes(quant::GGML_TYPE_F32, nin, ff);
+        std::vector<uint8_t> host_e(ne * stride, 0);
+        ExpertSlots es{};
+        es.n_expert = ne;
+        es.slots = slots;
+        BufferPtr state_b = b.alloc(es.words() * sizeof(uint32_t), Memory::device);
+        BufferPtr dst_u = b.alloc(slots * stride, Memory::device);
+        BufferPtr dst_d = b.alloc(slots * stride, Memory::device);
+        BufferPtr all_u = b.alloc(ne * stride, Memory::device);
+        BufferPtr all_d = b.alloc(ne * stride, Memory::device);
+        BufferPtr h_b = b.alloc(rows * nin * sizeof(float), Memory::device);
+        BufferPtr y_b = b.alloc(rows * nin * sizeof(float), Memory::device);
+        BufferPtr u_out = b.alloc(rows * k * ff * sizeof(float), Memory::device);
+        BufferPtr act_b = b.alloc(rows * k * ff * sizeof(float), Memory::device);
+        BufferPtr ids_b = b.alloc(rows * k * sizeof(uint32_t), Memory::device);
+        BufferPtr wts_b = b.alloc(rows * k * sizeof(float), Memory::device);
+        es.state_owner = state_b;
+        es.state = {state_b.get(), 0};
+        es.stack[0].dst = dst_u.get(); es.stack[0].host = host_e.data(); es.stack[0].stride = stride;
+        es.stack[1].dst = dst_d.get(); es.stack[1].host = host_e.data(); es.stack[1].stride = stride;
+        std::vector<RowRun> scratch;
+        MoeShared sh{};
+        BufferPtr sh_g, sh_u, sh_d, sh_go, sh_uo, sh_act;
+        if (with_shared) {
+            sh_g = b.alloc(stride, Memory::device);
+            sh_u = b.alloc(stride, Memory::device);
+            sh_d = b.alloc(stride, Memory::device);
+            sh_go = b.alloc(rows * ff * sizeof(float), Memory::device);
+            sh_uo = b.alloc(rows * ff * sizeof(float), Memory::device);
+            sh_act = b.alloc(rows * ff * sizeof(float), Memory::device);
+            sh.gate = {WeightView{quant::GGML_TYPE_F32, {sh_g.get(), 0}}, {sh_go.get(), 0}, ff};
+            sh.up = {WeightView{quant::GGML_TYPE_F32, {sh_u.get(), 0}}, {sh_uo.get(), 0}, ff};
+            sh.down = WeightView{quant::GGML_TYPE_F32, {sh_d.get(), 0}};
+            sh.act = {sh_act.get(), 0};
+        }
+        MoeStep step{};
+        step.router.rows = ne;
+        step.up.weight = WeightView{quant::GGML_TYPE_F32, {dst_u.get(), 0}};
+        step.up.out = {u_out.get(), 0};
+        step.up.rows = ff;
+        step.down = WeightView{quant::GGML_TYPE_F32, {dst_d.get(), 0}};
+        step.act = {act_b.get(), 0};
+        step.ids = {ids_b.get(), 0};
+        step.weights = {wts_b.get(), 0};
+        step.k = k;
+        step.relu_sq_cap = 16.0f;
+        step.slots = &es;
+        step.scratch = &scratch;
+        if (with_shared) step.shared = &sh;
+        const auto count_issued = [&](const char* prefix) {
+            std::lock_guard<std::mutex> lock(fake.ranges_m);
+            return std::count_if(fake.issued.begin(), fake.issued.end(), [&](const std::string& s) { return s.rfind(prefix, 0) == 0; });
+        };
+        const size_t relu_before = count_issued("llmx_clamped_relu_sq");
+        const size_t route_before = count_issued("llmx_moe_route");
+        b.moe_step(step, {h_b.get(), 0}, {y_b.get(), 0}, nin, rows, {}, Dtype::f32);
+        b.sync();
+        require(count_issued("llmx_clamped_relu_sq") > relu_before && count_issued("llmx_moe_route") == route_before,
+                "pre-routed ungated cached_step launches clamped_relu_sq without calling moe_router");
+        step.slots = nullptr;
+        step.up.weight = WeightView{quant::GGML_TYPE_F32, {all_u.get(), 0}};
+        step.down = WeightView{quant::GGML_TYPE_F32, {all_d.get(), 0}};
+        const size_t relu_mid = count_issued("llmx_clamped_relu_sq");
+        const size_t route_mid = count_issued("llmx_moe_route");
+        b.moe_step(step, {h_b.get(), 0}, {y_b.get(), 0}, nin, rows, {}, Dtype::f32);
+        b.sync();
+        require(count_issued("llmx_clamped_relu_sq") > relu_mid && count_issued("llmx_moe_route") == route_mid,
+                "pre-routed ungated uncached moe_step launches clamped_relu_sq without calling moe_router");
+    }
     none_outside();
     return failures ? 1 : 0;
 }

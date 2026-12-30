@@ -278,6 +278,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - On Linux a history proved from disk no longer pushes a one-turn chat's only copy out of host memory ([SERVER](docs/SERVER.md)).
 - Mistral 5 files converted from now on put one image after texts first, as the publisher does ([NEMOCHONK](docs/NEMOCHONK.md#the-vision-tower)).
 - On ROCm, prompts of IQ1_M mixtures at `--dtype int8` no longer end with `hipErrorIllegalAddress` ([GPU](docs/src/backends-gpu.md)).
+- On ROCm, Q8_0 mixtures over four cards at `--tensor-width 4` and f16 no longer end with `hipErrorIllegalAddress` ([GPU](docs/src/backends-gpu.md)).
 - `serve`: a tensor group's sum that gives up waiting for a card no longer ends requests with an error; they go on, a little later ([serving](docs/SERVER.md)).
 - With `--expert-cache`, replies beside a long prompt mostly share the GPUs in one way across questions ([server](docs/SERVER.md#the-service-rule)).
 - `serve`: on hybrid models, editing a message after an expert read had failed under it could give a wrong reply; the state behind it is now dropped.

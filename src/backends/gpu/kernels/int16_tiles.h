@@ -387,9 +387,9 @@ __device__ void q8_0_thin(const TileCall& c, const short* q, const float* dx, co
     const unsigned long long o = (unsigned long long)(tile - c.start[pi]) * kTileOut + lane;
     const bool ok = o < nout;
     const unsigned* ent = tg.tab + tg.order0 + tg.tab[4 * gi + 1];
-    // A row (or its window) may start 2 bytes past a word: where word loads need alignment it is read from that word and rs shifts its blocks.
+    // A row (or its window) may start 2 bytes past a word: it is read from that word and rs shifts its blocks, so every word read holds a byte of the row.
     const unsigned char* wb = c.w[pi] + tg.tab[4 * gi] * tg.stride[pi] + (ok ? o : 0) * blocks * kQ8;
-    const unsigned rs = GPU_WORD_ALIGN ? (unsigned)((unsigned long long)wb >> 1) & 1u : 0u;
+    const unsigned rs = (unsigned)((unsigned long long)wb >> 1) & 1u;
     const unsigned* wrow = (const unsigned*)(wb - 2 * rs);
 #if !(defined(__gfx906__) && defined(LLMX_DOT16))
     const int nq = (int)((nrows + 3) / 4);

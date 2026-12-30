@@ -364,6 +364,24 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left**: landing.
 - **Gotchas**: on Windows the epoch is 1601, so the test passes there without the repair.
 
+### Q8_0's thin routed kernel stays inside its weight (2026-12-30, branch fix/q8-thin-overread, issue 4135)
+
+- **Goal:** Q8_0's routed prompt product at f16 reads nothing that can lie outside the weight's memory. `llmx_q8_0_routed_thin16` loads a block as nine words, which after the last block of an odd count ended two bytes past the row, and a weight that ends where its allocation ends then ended the run with hipErrorIllegalAddress.
+- **Whom it concerns (measured, headers of the model files on the test machine, expert down stacks at widths 1, 2, 4 and 8):** no Q8_0 stack has odd rows in its file, but a tensor group splits them by columns, and at width 4 Inkling-2-Mini's rows of 1152 values are 9 blocks a card and Qwen3.8-Flash-Next's of 640 are 5.
+- **Done:** under HIP the kernel takes the aligned words CUDA's build had: a row that starts two bytes past a word is read from that word, so every word holds a byte of the row. `GPU_WORD_ALIGN`, which told the two apart, is gone.
+- **Speed (measured, one MI50 under ROCm, f16, 8 rounds, 24 cells of 2 to 16 entries):** slower than the base in no cell, 1.7 to 10.4% faster in 9 of the 12 cells of odd counts, the same bits in all 24 ([tuning](DEVICE-TUNING.md)).
+- **Rejected (measured, same card):** three other loads for every count, slower in 7 to 12 of 16 cells, and a second build for odd counts.
+- **Not chosen:** room behind the weights that need it, which costs no kernel but leaves one that reads past its memory, so a later way of placing a weight could bring the fault back unseen; and the row builds for odd counts, which sum in another order.
+- **Other readers of Q8_0 (measured, one MI50, every buffer at the end of its allocation):** none of 35 kernels in 330 products read past it, nor did any of the 5676 products of `weight_ends` in the whole backend test.
+- **Tests:** `weight_ends` in `backend-rocm` puts every weight type's products at the end of an allocation (docs/TESTS.md).
+- **gfx12 (measured, one R9700 under Windows, ROCm, f16):** `weight_ends` passes its 330 products there; the matrix tile, which takes every group of a Q8_0 prompt, ran in 15 of them.
+- **Main on real models (measured, four MI50s, width 4, every buffer at the end of its allocation):** Inkling-2-Mini Q8_0 and Qwen3.8-Flash-Next UD-Q4_K_XL die with hipErrorIllegalAddress, on each card at the first byte behind a down stack's share; without that placing both end.
+  The error names whichever call the runtime reports it at, so the name does not tell the kernel.
+- **The repaired program on the same two models (measured, four MI50s, width 4, f16):** no illegal address in any step, `llmx_q8_0_routed_thin16` runs in both, and 32 greedy tokens after a real prompt have the same ids with every buffer at the end of its allocation, with buffers placed as usual, and on the base with buffers placed as usual.
+- **Compiled code (measured, `int16` on 13 GPU targets and gfx906's dot module, against main 7738fdf715):** `llmx_q8_0_routed_thin16` alone changes, by 10 instructions fewer to 17 more, with no spill or scratch. CUDA's source of the kernel is what it was, and the compare of `int16` is green on its 8 targets.
+- **On a model (measured, two MI50s by layers, ROCm, f16, 6 rounds):** Qwen3.6-35B-A3B Q8_0 is level with the base, 2610.6 tok/s against 2610.6 and 2612.6 (the base twice) on a 512-token prompt and 126.5 against 126.6 and 126.3 on the reply after it, all six cells within 0.07% of the base's median; its rows hold even block counts alone, so it can show a loss and not the gain.
+- **Left:** nothing but the landing's gates.
+
 ### What a kernel's place costs, and the synthetic model's wide heads (2026-12-28, branch pageshift11/keepers, issue 2439)
 
 - **Goal:** keep what the block of a reply step's kernels (PR 3172, not landed) found: the kernel its lists missed, the figures, and the tests that do not need the block.

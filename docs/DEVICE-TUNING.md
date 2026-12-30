@@ -2634,6 +2634,27 @@ A separate unprofiled comparison ran the local Q8 shards on six MI50s. Both arms
 
 Background compilers were active throughout, and mean host I/O wait over each invocation ranged from 9.72% to 25.38%. Every planned sample is included. This comparison timed llmx only. The earlier mx rates above belong to the separate profiled comparison.
 
+## Keeping Q8_0's thin routed kernel inside its weight on MI50 (2026-12-30)
+
+`llmx_q8_0_routed_thin16` loads a 34-byte block as nine words, which after the last block of an odd count ended two bytes past the row (issue 4135).
+Every form below gives the base's bits.
+Each was timed alone on one MI50 under ROCm at f16, 8 rounds against two runs of the base, at groups of 2 to 16 entries.
+The four rejected forms were timed in other sessions than the last one, each beside its own runs of the base, so compare a row with the base and not with another row.
+A cell counts as slower or faster past the larger of 1% and the distance between the base's two runs.
+
+| form | slower than the base | faster |
+|---|---|---|
+| the ninth word read from the block's byte 30 | 12 of 16 cells, by 1.1 to 6.4% | none recorded |
+| the ninth word read as a half word in an even block | 12 of 16 cells, by 1.1 to 7.8% | none recorded |
+| the scale and the 32 quants from byte 2 loaded apart | 7 of 16 cells, all even counts, by 2.0 to 21.7% | the 4 cells of 65 blocks a row, by 2.0 to 3.9% |
+| a second build with those loads for odd counts, the base's kernel for even ones | 3 of 24 cells, all even counts | 8 of the 12 cells of odd counts, by 1.1 to 3.9%, and one of an even count |
+| every word aligned: a row that starts two bytes past a word is read from that word | none of 24 | 9 of the 12 cells of odd counts, by 1.7 to 10.4% |
+
+The last form is in: one kernel, one line apart from the base's, and what CUDA had already.
+Its nine words still take in the two bytes behind an odd row, but in a word that holds the row's last bytes, which no page border divides.
+A row of an odd count at an odd index starts two bytes past a word, so the base read all its words misaligned there; that those reads cost the time is likely and was not measured.
+The second build ran the base's own code in its 3 slower cells, so they are differences between runs of one kernel that 8 rounds did not even out; timing the base alone 128 times did not show their cause.
+
 ## Routed decode at Ergo expert shapes on MI50 (2026-12-15, main c07ef6d9f)
 
 No kernel changed and no weights were downloaded. `llmx-shape-bench` (`llmx 0.3.0+gc07ef6d9f76d`, prebuilt ROCm and Vulkan) timed the routed-expert decode kernels on sparse qwen3moe headers with synthetic random weights at full size, on one MI50 (gfx906), ROCm 7.2.1, int8 activations, kernel timestamps. 16 rotating inputs give random top-8 picks over 256 experts.

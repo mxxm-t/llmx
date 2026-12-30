@@ -44,8 +44,6 @@
 #endif
 // 1 where the int8 class runs in one module on the four-way dot and the 8-bit integer tensor cores: never under HIP, whose dot module (LLMX_DOT16) and delta step rows (rows.h, dot8) take dot4_i8.
 #define GPU_IMMA8 0
-// 1 where a 32-bit word load needs a 4-byte aligned address: CUDA; HIP's global loads take 2-aligned words.
-#define GPU_WORD_ALIGN 0
 // 1 where the module has BF16 weights' TF32 and BF16 tensor-core prompt tiles (int16_float_tiles.h, bf16_tile): never under HIP, where BF16 prompts take the F32 wide tile (f32_tile).
 #define GPU_FLOAT_MMA 0
 // 1 where llmx_delta_step issues its state stores after the gated norm, the order measured on gfx906: HIP; CUDA issues them before it, as holding the state across the norm spills at 255 registers on sm_70, sm_75, sm_80 and sm_90.
@@ -559,7 +557,6 @@ __device__ __forceinline__ float dot2_f16(unsigned a, unsigned b, float s) {
 // Every CUDA target has the four-way dot (GPU_DOT4, above), and from sm_80 the 8-bit integer tensor cores, so the int8 class takes both in its one module.
 // Before sm_80 the tensor-core products below are four-way dots over exchanged fragments: the same wrapping int32 sums, slower.
 #define GPU_IMMA8 1
-#define GPU_WORD_ALIGN 1
 // From sm_80 the targets have TF32 and BF16 tensor cores: BF16 weights and binary16 activations both reach TF32 exactly, and BF16 weights are BF16 inputs as stored; older targets' modules lack the tiles.
 #define GPU_FLOAT_MMA (__CUDA_ARCH__ >= 800)
 #if GPU_FLOAT_MMA

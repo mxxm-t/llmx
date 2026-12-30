@@ -7,6 +7,14 @@ The records, each change's block as it landed or was measured and each landing s
 
 | Feature                                  | Status   |
 |------------------------------------------|----------|
+| A prompt is read beside two replies on two stages (PR 3016, issue 3014) | Done ([record](STATUS-2026-12.md)) |
+| A Q4_K block's term is rounded one way on Vulkan (PR 2559, issue 2557) | Done ([record](STATUS-2026-12.md)) |
+| Vulkan buffers at offsets every device allows (PR 2522, issue 2180) | Done ([record](STATUS-2026-12.md)) |
+| Copy rings close behind the fences and with no call listed (PR 3567, issues 3158 and 3167) | Done ([record](STATUS-2026-12.md)) |
+| Q8_0 grouped row precision (PR 3805, issues 1171 and 1199) | Done ([record](STATUS-2026-12.md)) |
+| Prompt attention of 256-wide heads on an R9700 (PR 3761, issue 3755) | Done ([record](STATUS-2026-12.md)) |
+| The matrix unit for 256-wide prompt heads on an R9700, under `--numerics relaxed` (PR 3877, issue 3755) | Done ([record](STATUS-2026-12.md)) |
+| Vulkan's paired prompt tile tests a token once a row (PR 3543, issue 3467) | Done ([record](STATUS-2026-12.md)) |
 | IQ1_M's routed prompt streams stay inside their weight block (PR 4028, issue 4099) | Done ([record](STATUS-2026-12.md)) |
 | A tagged sum and its close without host memory (PR 4058, issue 3283) | Done ([record](STATUS-2026-12.md)) |
 | A layout's score counts its chunk passes once (PR 3025, issue 2476) | Done ([record](STATUS-2026-12.md)) |
@@ -81,7 +89,7 @@ The records, each change's block as it landed or was measured and each landing s
 | One owner for the mixers Qwen 3.5 and Qwen4 share (issue 3401) | Done, no change of behaviour: `arch/qwen_mixers.hpp` ([page](src/model-arch-qwen_mixers.md)) holds the keys, tensors, tensor-group split and Hugging Face names both modules repeated; `arch-qwen35`, `arch-qwen4exp` and `tensor-split` reach them |
 | One owner for curl's status and body reads, the direct I/O unit and the end of a copy to host memory | Done: `read_curl` ([hub](src/hub.md)), `direct_granule` ([reader](src/format-file_reader.md)) and `Model::hand_out` ([histories](src/model-history.md)) replace two copies each; a range of blocks copied through a `Defer` now carries its images as the page says, which nothing read yet; `hub-transport`, `format-output` and `image-prompt` hold them |
 | One owner for the operand and overlap checks of both sparse attentions (issue 3414) | Done, no change of results: `op_checks.hpp` ([page](src/backends-op_checks.md)) checks the sizes, views, allocations and overlaps the CPU, the GPU core and Vulkan each repeated, and each backend keeps the limits of its own kernels. The answers that differed are one: bad sizes are refused without views too, a view of no rows is refused on Vulkan, and an offset whose bytes wrap is refused on ROCm and CUDA, and in the sink form on Vulkan too. `backend-errors` and `gpu-core` hold them, and `backend-rocm` and `backend-vulkan` on a card: each refuses 125 bad calls and passes on one MI50, as does `sparse-attention`, and the test commit fails on the CPU, the GPU core and Vulkan. The compiled kernels of ROCm, CUDA and Vulkan are byte equal to the base's |
-| Vulkan's integer tile reads MXFP4 weights from the file's bytes (issue 3357) | In review: no weight copy in a pass and 256 MiB less scratch a card on integer-tile devices; Qwen3-0.6B MXFP4 at f16 on one MI50 reads a prompt of 2716 tokens at 5456.0 tok/s, before 5329.2, with equal texts; the red and green checks on a card are open (block below) |
+| Vulkan's integer tile reads MXFP4 weights from the file's bytes (issue 3357) | Done ([record](STATUS-2026-12.md)): no weight copy in a pass and 256 MiB less scratch a card on integer-tile devices; Qwen3-0.6B MXFP4 at f16 on one MI50 reads a prompt of 2716 tokens at 5456.0 tok/s, before 5329.2, with equal texts |
 | One owner for checks and steps the backends repeated (issue 3401) | Done, no change of results: the tail convolution's and sparse attention's checks stand in `op_checks.hpp`, the gate mix's and the convolution list's steps in `Backend`, the plan record's rows in `kernel_plan.hpp` and the submit of one timeline value in `vulkan_queue.hpp`. One refusal went: Vulkan no longer refuses a sparse attention of no rows whose tail or gate form has no buffer, as no other backend did |
 | One owner for what the vision towers read and check alike | Done; the one change is that the Pixtral tower refuses an `image_std` of zero as the others do: `arch/vision_tower.hpp` ([page](src/model-arch-vision_tower.md)) holds what four modules repeated; `arch-qwen3vl-vision` and the suite's `vision` hold the refusals and the rows |
 | CTest `gpu-core` at its 60 s limit on busy machines (issue 3559) | Done, tests only: no hang in 305 runs; the fake device cleared 64 MiB of pinned blocks for every device a check makes, and now gives such pages back untouched ([tests](TESTS.md)), with every size and check as before: on a loaded host processor time fell from 17.8 to 3.4 s, peak memory from 1413 to 266 MiB and the runs over 60 s from 16 to 0 of 45 (medians, old and new beside each other) |
@@ -141,7 +149,7 @@ The records, each change's block as it landed or was measured and each landing s
 | A sum of members that time their work keeps other threads' frees out (issue 2916) | Done: `gpu-core` holds it, and `backend-rocm` `timed_sums` on two, three and four devices; at tensor widths 2 and 4 no speed without `--profile` is a loss (record in [STATUS-2026-12](STATUS-2026-12.md)) |
 | A tensor group's sum that gives up while requests are served (issue 2440) | Steps 1 and 2 done: no history holds rows of the sum, and the active requests read the rows not known to be whole again, none ending with an error; step 4 is open (block below) |
 | CLI/server load path (issue 1347) | Done: steps 1 to 3 landed with land-20261217b (blocks in [STATUS-2026-12](STATUS-2026-12.md)) |
-| Top-k rows as a three-pass radix select (PR 1676) | Built. Kernel time on one MI50 on main 273be7ac9: 118.07 to 47.15 us for a 17k chunked selection, and no slower cell among 18. Qwen3.8-27B Q8_0 at int8 on two MI50s, tensor width 2, replies at 77.13 -> 78.32 tok/s with DSpine and 76.35 -> 77.02 with DFlash2, with equal ids (measured 2026-12-18). The `deepseek4` and `types` device checks also pass on one RTX 4090 at 7cd4d388cc (2026-12-29). With PRs 2957, 3962 and 1725, on models that launch none of the changed kernels (int8, one user, equal texts, measured 2026-12-29 and 30): Qwen4-35B-A3B Q8_0 on two MI50s at tensor width 2 replies at 153.73 -> 154.51 tok/s, level, the difference likely where the code lies; Qwen3.6-35B-A3B IQ2_XXS on one MI50 at 117.99 -> 117.75 tok/s in one run and 119.03 -> 118.63 in a second, both undecided, as the base against itself spread over the 0.7% limit, and likely about 0.4% slower in the second. |
+| Top-k rows as a three-pass radix select (PR 1676) | Done ([record](STATUS-2026-12.md)). Kernel time on one MI50 on main 273be7ac9: 118.07 to 47.15 us for a 17k chunked selection, and no slower cell among 18. Qwen3.8-27B Q8_0 at int8 on two MI50s, tensor width 2, replies at 77.13 -> 78.32 tok/s with DSpine and 76.35 -> 77.02 with DFlash2, with equal ids (measured 2026-12-18). The `deepseek4` and `types` device checks also pass on one RTX 4090 at 7cd4d388cc (2026-12-29). With PRs 2957, 3962 and 1725, on models that launch none of the changed kernels (int8, one user, equal texts, measured 2026-12-29 and 30): Qwen4-35B-A3B Q8_0 on two MI50s at tensor width 2 replies at 153.73 -> 154.51 tok/s, level, the difference likely where the code lies; Qwen3.6-35B-A3B IQ2_XXS on one MI50 at 117.99 -> 117.75 tok/s in one run and 119.03 -> 118.63 in a second, both undecided, as the base against itself spread over the 0.7% limit, and likely about 0.4% slower in the second. |
 | CLI names no concrete backend (issue 1354) | Done: landed with land-20261217b (block in [STATUS-2026-12](STATUS-2026-12.md)) |
 | The experts' tier leaves a server's host budget once (issue 2197) | Done: the tier's room adds back what evicted prefixes and lookup rows have taken of `--host-cache-bytes`; `kv-cache` and `weight-rows` check it. No speed measured |
 | A chat pushed off a device keeps its last use (issue 2820) | Done: `Cache::write_back` gives a host copy and its file the later of their own and the donor's last use, so `--disk-cache-max-age` runs on; `server-resume-cache` holds the copy (`disk_age_copy`) and the file, with the copy made as the donor leaves and with the copy there already (`disk_age_files`), on CPU backends |
@@ -325,26 +333,6 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
 
-### Copy rings close behind the fences and with no call listed (2026-12-28, branch fix/copy-ring-close, issues 3158 and 3167)
-
-- **Goal:** no free, synchronise or stream's end of a copy ring or of the trial for its stream runs between the members' launches of a group's sum, and no look reads a signal of a closed ring. Both faults were found by reading and seen in no run.
-- **Done:** `CopyRing::close`, `open`, `move` and `stream_create_high` make those calls under `Fenced`. `~GpuBackend` and `move_ring` take the calls off the list, under the lock that closes the ring. Main ends the expert ring before the copy rings close (513614c95c), which covers the reader's half of issue 3167 at a backend's end; this change adds the end a held guess is told and `move_ring`. The graves thread waits for its ticket outside the fences, so the order of the locks is a ring's mutex, the sum fence, the gate fence everywhere. Nothing of it is on a pass's path: rings open, move and close at a backend's start and end, at the first tiered layer and as a group is made.
-- **Tests:** `gpu-core-copies` on the CPU, and `backend-rocm-stream-trial` on two MI50s for `stream_create_high`, which only the ROCm Api has; no hosted runner has a card.
-- **Runs:** on the test commit `gpu-core` fails 9 checks, and with the graves thread's wait put back under the fence it ends with "the flush hangs, the move hangs"; both pass on the change. On three MI50s without copy engines `backend-rocm-stream-trial` fails on the test commit, one call of the trial running before every member's part of a sum was out, and passes on the change, as `land` and `queues` do; `timed_sums` and `held_sums` pass with the engines (2026-12-29).
-- **Left:** nothing.
-- **Gotchas:** a call under `Fenced(false)` must end before one under `Fenced` begins, since the two fences are taken sum first.
-
-### Q8_0 grouped row precision (2026-12-28, fix/q8-routed-precision-16568, issues 1171 and 1199)
-
-- **Goal:** pass the product's precision to every routed plan query and describe the Q5_1 down stride the fused step can actually receive.
-- **Done:** `routed` passes the precision to every plan query. Only the 16-bit form reaches the paired and short queries today, so no launch changes. The ROCm `set` check covers both shapes at int8.
-  The MI50 `set` runs on 6022ab8372 and 19939e137981 (binaries a8628d0b836f and 13f783614a24) each ran 92 cells twice. All 184 launch records agreed and the output bits matched the generic path.
-  Four int8 dispatches and four generic controls avoided the 16-bit paths. The 16-bit rules fired 18 times.
-  Separately, removing each outer guard on the host exposed two wrong int8 choices before the fix. Both queries refused the 16-bit rule after the fix and still chose it at 16 bits. Six normal dispatches agreed.
-  The focused ROCm build, docs and dead-code checks passed. Only this entry changed after the checks.
-- **Left:** none before the landing checks.
-- **Gotchas:** a step's down weight has no pitch. A window on a routed projection does not test the fused step.
-
 ### What a kernel's place costs, and the synthetic model's wide heads (2026-12-28, branch pageshift11/keepers, issue 2439)
 
 - **Goal:** keep what the block of a reply step's kernels (PR 3172, not landed) found: the kernel its lists missed, the figures, and the tests that do not need the block.
@@ -352,13 +340,6 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   `synthetic_model` writes `attn_q` and `attn_output` at the width of the heads together, which the loader refused for Qwen3-0.6B's shape; `model-validation` holds it, and `prefill-scope` holds the extent by which a device tells a reply's step, and a verify of drafts, from a prompt.
   No kernel, no shader and no path of a loaded model changes; `llmx bench` without a model keeps its shape, whose heads are as wide as its embedding.
 - **Left:** nothing in this change. PR 3329 places a step's kernels at load without moving any in the modules, for steps of at most 32 KB on one card; it leaves a tensor group's where they are, so Qwen4 at tensor width 2 keeps depending on main's places (issue 3756).
-
-### Vulkan's paired prompt tile tests a token once a row (2026-12-29, branch logwait31/tile on 7738fdf715, PR 3543, issue 3467)
-- **Goal:** the Qwen3-0.6B prompt on Vulkan gets back what the repair of issue 2266 cost it, with main's bits.
-- **Done:** the paired build of `attention_tile.comp` asks once a row and token whether a row sees it, and a lane leaves out the tiles its rows do not see. AMD's own driver keeps main's modules on every device (`attention_tile_row_tests`, `tile_module`); `vulkan-buffer` checks the choice by driver, and the tile check of `vulkan-lifetime` runs the three modules and which one each build was made from. `--unseen-values` reaches the paired tile and a split history, holds the signs of zero sums and names the tile's source; it fails on a tile without the test and on an earlier form with a second look.
-- **Measured:** on one MI50 the paired call alone is 4.6% faster at 512 tokens, 17.4% at 40 and level behind long histories, 0 words apart; on an R9700 as a stand-in for AMD's own driver the new form is red by its frozen rule, which is why that driver keeps main's (docs/DEVICE-TUNING.md, Vulkan's paired prompt tile). Qwen3-0.6B Q8_0 on one MI50, main 06cbd654f0 against the change on it, 8 rounds, medians: a prompt of 512 tokens reads at 8747.6 -> 8809.2 tok/s (+0.71%, faster in 7 of 8 rounds; main against itself -0.05%), one of 8192 at 3868.9 -> 3874.2, replies 363.0 -> 362.6 and 238.3 -> 238.4, greedy text equal. The Vulkan suite passed on one MI50 on main 06cbd654f0. On 7aa90dbbd5, whose shaders, shader list and paired tile calls are those of 7738fdf715, the change passed CTest and, on one MI50, `llmx-backend-vulkan-test` whole, `--unseen-values`, the tile check and the HF check of Qwen3-0.6B Q8_0. On 7738fdf715 the change passed `vulkan-dispatch`, `llmx-backend-vulkan-test` whole, `--unseen-values` (430 paired launches, 104 merges) and the tile check on one MI50. Under AMD's Windows driver `--unseen-values` and the tile check passed on an R9700 from a throwaway tree without that card's profile lines for `attention_tile_lanes.comp`; the tile check there held each of the two shader sources to its own first run, all 30 runs the same bytes. The two sources differ from each other by at most 3.27826e-07, since the lanes source's `fma()` rounds once where `attention_tile.comp` rounds twice under exact forms. That R9700 runs with exact forms and stands in for a Radeon VII, which runs this file without them and was not run.
-- **Left:** a timing on NVIDIA and Intel (issue 3861), and a committed tile check that runs both shader sources on a device with exact forms (issue 4283).
-- **Gotchas:** an R9700 cannot rank forms of a call of 96 to 192 workgroups with one module a form; the tiles' order there is issue 3831.
 
 ### MXFP4 rows of zeros on Vulkan (issue 3036, branch perf/mxfp4-zero-blocks, on PR 3034)
 
@@ -429,26 +410,6 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** nothing here. A shared kernel edit on the way there asks for the CUDA comparison again. On the R9700 a second form lost too, cold at 2 to 5 and at 8 splits (docs/DEVICE-TUNING.md), so 32-lane waves keep main's form, which `rocm-isa` holds to no exchange before the first barrier; a kernel of its own from 9 splits on was faster alone, by too little, as calculated, to show in a model; no model round was run (issue 3830).
 - **Gotchas:** no form with more splits in flight passed for the dense merge, so `merge_sums` is unchanged. The 128-wide kernel changes too: 2, 5, 9 and 16 splits take 3.79, 3.86, 4.33 and 4.77 us on one MI50 against 4.54, 5.65, 7.16 and 9.31, kernel alone.
 
-### Vulkan buffers at offsets every device allows (issue 2180, branch vkalign1/stack on vkalign6/k45-term)
-
-- **Goal:** no kernel binding lies off `minStorageBufferOffsetAlignment`; such a binding is undefined use of the API, reached before this on devices whose alignment is above 4 bytes.
-- **Done:** one owner, `VulkanBackend::launch` with `bind_kernel`: a launch with a buffer off the alignment takes the kernel's own module with its indices shifted (`place_module`), arrays of buffers included, and every other launch, so every one on AMD, runs main's module. An exact range keeps its end, so a kernel that reads a length reads the data's. No shader, caller or model changed, and the copy of a matrix input off the alignment is gone. The argument arena places each call on the alignment, at most 48 bytes more a call at 64 bytes and 240 at 256. A coarse device makes both pipelines at a kernel's first launch, and leaves the matrix cores' kernels out. A dispatch cut at the device's workgroup counts over such a buffer shifts the module of each piece.
-- **Checked without a card:** 483 modules shift and pass `spirv-val`, the largest with 128 of 128 push constant bytes, and the 6 of the matrix cores are refused. On SwiftShader, whose alignment is 256 bytes, five launches over buffers off it give the bits of the kernels' own modules, and fail with the ranges, the arrays or the lengths left as they were. On Mesa's lavapipe, whose alignment is 16 bytes, six do, whole and cut into pieces of one workgroup, F32, F16 and BF16 rows among them; the test took 34 s of CPU time there in one run, and 105 s, 130 s by the clock, on a loaded host, so its limit is 300 s. A buffer off the alignment bound to a kernel's own module is refused, which `vulkan-placed-bindings` holds.
-- **Measured on one MI50 (Linux, Vulkan, b0ebf77287 on main 23ded9fa34):** `llmx-backend-vulkan-test` passes at the device's own alignment and at `--storage-alignment` 16, 64 and 256, and fails by name with the floats in between cut to zero. The log-probabilities of three models are main's byte for byte. Prompts of 512 tokens and replies of 128, medians of 4 rounds in tok/s: Qwen3.6-35B-A3B Q4_K_M 1304.9 -> 1305.9 and 129.7 -> 129.5, Qwen3-0.6B Q8_0 8719.7 -> 8730.5 and 371.9 -> 371.5.
-- **On the landing's base (2026-12-30):** `backend-vulkan` passes on an MI50 at the device's own alignment, 16 and 256, and `vulkan-quantization` passes there. On the test commit `vulkan-offsets` finds 81 bindings off the alignment.
-- **Left:** on a Radeon VII the test passes at 16 bytes; 64, 256 and the device's own alignment have not run there. The speed of a shifted module on a coarse device is not measured; the pool has no such device.
-- **Gotchas:** the hosted test's device takes the kernels of a 32-lane device, so a kernel only another profile launches is checked by the module check alone. The fused routed step's down kernels have no push constant byte left on a coarse device: another constant there needs one of the shifts' words.
-
-### A Q4_K block's term is rounded one way on Vulkan (2026-12-28, branch vkalign6/k45-term on wave A, issue 2557)
-
-- **Goal:** a routed Q4_K or Q5_K row's bits do not follow which kernels the process compiled before.
-- **Done:** `k45_term` (matmul_row.glsl) is `precise`, in the order and with the roundings RADV gave the free sums on vega20: unfused in the ordinary modules, fused with `fma()` in the twins that preserve denormals, which an MI50 runs. On main a Radeon VII gave 28 rows of one routed Q4_K product other bits in two builds of `matmul_row_k4`, up to 2.5e-7 of the value. `vulkan-float-controls` requires the term's `NoContraction` in every module of that shape but Q2_K's (issue 2558) and fails without the repair. RADV gives each of the 13 modules that preserve denormals main's float expressions in all six of its builds, on vega20 and on gfx1201. In the 14 ordinary ones the term is main's on vega20 as far as its code was read, since `v_mad_f32` rounds the product as a multiply and an add do, and on gfx1201 it no longer fuses. The one-column build decodes the header after the dots and leaves the mins out of the lanes that do not own them, and the wider builds zero them there, since RADV otherwise unrolled a loop of `matmul_row_k4_dot`'s grouped build on vega20 (48 to 64 registers). RADV gives all 324 builds (27 modules, six builds each with the two- and four-row ones, vega20 and gfx1201) main's registers and waves and no spill. Their instructions grow by at most 1 on vega20, by at most 9 in gfx1201's twins that preserve denormals and by at most 32 of 714 in its ordinary modules. On a Radeon VII the routed one-column and grouped builds give one set of bits in fresh compiles, another than main's. The `precise` term alone took `matmul_row_k4`'s one-column build from 64 to 68 registers and a Qwen3-8B Q4_K_M reply from 55.9 to 53.6 tok/s (10 rounds); decoding the block header after the dots and subtracting the mins only in the lane that owns them gives the same bits at 64 registers, and the kernel takes 878 to 880 ms of a 96-token reply against main's 877 to 878 (2 rounds). `backend-vulkan` fails on a Radeon VII when that build takes more than 64 registers; it fails with the `precise` term alone.
-- **Left:** the registers of every build under AMD's Windows driver in this form, whose one-column build is the measured one by its source alone.
-- **Red without the repair:** over main's shaders `vulkan-float-controls` names 28 modules. On an MI50 `backend-vulkan` names Q4_0 rows as not NaN in every row build over main's shaders and Q4_K rows with the stored NaN taken out, and passes here with the columns whose block sums leave f32 (2026-12-30).
-- **Measured on one MI50 (Linux, Vulkan, main 23ded9fa34 against 7776e68f2a, the same shaders):** the log-probabilities by token of Qwen3.5-0.8B Q4_K_M, Qwen3.6-35B-A3B Q4_K_M and Qwen3-0.6B Q8_0 are main's byte for byte, at the default dtype and at f32. Prompts of 512 tokens and replies of 128, medians of 4 rounds in tok/s: Qwen3.6-35B-A3B Q4_K_M 1304.9 -> 1306.0 and 129.7 -> 129.6, Qwen3-0.6B Q8_0 8719.7 -> 8727.4 and 371.9 -> 371.7. `serve` with Qwen3.6-35B-A3B Q4_K_M, medians of 3 rounds: one user 109.9 -> 110.6, eight 213.8 -> 213.9 in all, whose shared experts take the grouped wide build.
-- **Measured on one R9700 (Windows, Vulkan, main f4275474b against d2fdddfdd6, the same shaders), which stands for the Radeon VII, whose speed in this form is not measured:** Qwen3.5-0.8B Q4_K_M passes the HF check's 59 comparisons in both arms, its mean NLL errors at or below main's. Prompts of 512 tokens and replies of 128, medians of 3 in tok/s: Qwen3.6-35B-A3B Q4_K_M 1751.3 -> 1753.4 and 178.5 -> 178.6, Qwen3-8B Q4_K_M 2514.3 -> 2513.5 and 106.3 -> 106.1, Qwen3-8B Q5_K 923.6 -> 928.8 and 92.9 -> 93.1.
-- **Gotchas:** the bits of Q4_K and Q5_K rows change on the Radeon VII and the R9700 under Windows and under RADV on RDNA2 and later at `--dtype f32`, whose rows run the ordinary modules. An unfused term in the twins that preserve denormals changed an MI50's replies (mean NLL of Qwen3.5-0.8B Q4_K_M by token 3.214984727 to 3.214984205, Qwen3.6-35B-A3B Q4_K_M 2.108236902 to 2.107205203), which counting registers and the ordinary modules' expressions had not shown, so compare a twin's own expressions. The lost-columns check passed on main's shaders at first: beside inputs of 1.3e37 a row's own products leave f32 too, and an infinity less an infinite sum is NaN without the repair, so every second row now has codes of zero there. An extra register in `matmul_row_k4`'s one-column build costs gfx906 its fourth wave (docs/VULKAN.md, Kernel notes). A check that compares two builds of the kernel in one process passes or fails with the order of the compiles, so only the module check holds the repair. A block's scaled sum past the largest float (32 inputs of one sign of about 1e37 or more) is stored as NaN by the twin writers, so a Q4_0, Q4_1 or Q5_1 row that main gives as an infinity there is NaN now; no finite result changes. Left infinite, the one-column and the wider builds of Q4_K would differ, infinity against NaN.
-
 ### The held checks of `arch-deepseek4` count the scheduler's decisions (issue 2272)
 
 - **Goal:** the four checks of the replies' share beside a held prompt go red for a fault of the scheduler alone, and not on a machine with too few free processors.
@@ -471,24 +432,6 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** backend-rocm's `tiles` on an R9700 at this head, whose second run differs from the one that passed there (e48fa49a7); Vulkan's matrix tile of `--numerics relaxed` keeps main's code, since the repair tried there gave NaN for every prompt on an R9700 under Windows (issue 2416).
 - **Gotchas:** the keys never leaked, since a masked score is set to -inf by selection; the shared tile and ROCm's matrix tile run main's loop and only a block, or a wave, whose outputs hold an inf or NaN (the matrix tile: a NaN) runs again, with an inf or NaN of a token after some rows held out and added to the rows that see it, since a test in the loop cost 1 to 8% on the matrix tile and 5% on an MI50's shared tile, while the gfx906 assembly skips its token and adds the zeros of finite ones where a sum is exactly -0, the relative tiles and Vulkan's tiles skip every unseen token; a tile of finite values still adds main's 0 * x, which can turn a sum of exactly -0 into +0 and changes no other bit, so an inf after a row can still change the sign of a zero in it; a check with a weight of 0 alone would also excuse a seen token whose weight underflows.
 
-### The matrix unit for 256-wide prompt heads on an R9700 (2026-12-29, branch perf/r9700-attention-tile256-mma on PR 3761, issue 3755)
-
-- **Goal:** `--numerics relaxed` with ROCm on gfx12 reads prompts of models with 256-wide heads on the matrix unit, as it reads those with 128-wide heads.
-- **Done:** `llmx_attention_tile256_mma` in the 64-lane module, which `attention_tile:0` takes for heads 256 wide under the flag alone; the kernel is 3.2 times `llmx_attention_tile256_h`'s speed at 2048 rows after 14336 (docs/DEVICE-TUNING.md, R9700 prompt attention of 256-wide heads).
-- **Checked:** 25 cases of `attention_tiles::check_matrix` at 256 wide on an R9700 stay at or below 0.030 of their bounds, and the other kernels of the 64-lane module keep their code; against HF at 16k, Qwen3.5-0.8B Q4_K_M misses no top-1 token of 4096 in 8 inputs, its golden's mean NLL is within 0.000018 and 0.000010 of HF's (bound 0.02), and Qwen4-35B-A3B Q8_0 misses 2 of 512 (limit 10) with every mean NLL inside its limit (docs/PRECISION.md, Split-f16 prompt attention on the ROCm matrix unit).
-- **Speed:** Qwen3.8-27B Q8_0 on two R9700s under ROCm with `--numerics relaxed` reads 16323 tokens at 1658 tok/s before and 1935 after; its 519-token prompt, Qwen4-35B-A3B Q8_0's 16323-token prompt and the replies stay inside the rounds' spread.
-- **Left:** the same width for Vulkan's cooperative-matrix tile (issue 3901).
-- **Gotchas:** the kernel takes 240 of the 256 VGPRs a wave can name, so a second set of value sums would spill.
-
-### Prompt attention of 256-wide heads on an R9700 (2026-12-29, branch perf/r9700-attention-tile256 on main 858aaa9fa2, issue 3755, PR 3761)
-
-- **Goal:** ROCm on gfx12 reads the long prompts of models with 256-wide heads (Qwen3.8-27B, Qwen4-35B-A3B) as fast as its 128-wide tile lets Qwen3-8B.
-- **Done:** `llmx_attention_tile256_h` and, for calls of up to 32 rows, `llmx_attention_tile256_h_mid` in the 64-lane module, `attention_tile:9` and `attention_tile:8`; the kernel is 2.5 times `llmx_attention_tile256`'s speed at 2048 rows after 14336 with the same bits (docs/DEVICE-TUNING.md, R9700 prompt attention of 256-wide heads).
-- **Measured:** Qwen3.8-27B Q8_0 with ROCm on two R9700s reads 16323 tokens at 1634 tok/s against 1234 on main dc4e9eb517, with the same reply tokens at the same 19.8 tok/s; the other cells are in docs/DEVICE-TUNING.md, R9700 prompt attention of 256-wide heads.
-- **Checked:** `llmx-backend-rocm-test tiles` on an R9700 passes with 0 bits differing from `llmx_attention_tile256` in its 12 cases of `attention_tile:8` and `attention_tile:9`; `rocm-isa` reads both kernels on gfx1201 with 215 and 192 VGPRs, no scratch and no spill.
-- **Left:** the same tile for Vulkan (issue 3901).
-- **Gotchas:** gfx10 and gfx11 keep the f32 staging, since their modules have no 64-lane build; `kAttentionWideShare` comes from one R9700.
-
 ### Prompt attention for calls of few rows (2026-12-24, one change with PR 2280, issue 2256, PR 2291)
 
 - **Goal:** a short new turn behind a long chat uses the whole card.
@@ -496,40 +439,6 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Measured:** on one MI50 at f16 Qwen3-8B Q8_0 reads 16 new tokens after 16000 at 68.0 -> 83.5 tok/s and 40 after 2000 at 321.1 -> 338.7, and 256 tokens with no history at 879.0 -> 877.8; its reply after 16080 is 33.56 -> 33.60 and that of Qwen3.6-35B-A3B Q4_K_M after 2005 is 114.2 -> 113.4, with equal ids.
 - **Left:** a control run that tells code placement from spread in the mixture model's reply; on an R9700 `tiles` at this head and the short turns under `--numerics relaxed`.
 - **Gotchas:** the limits count units as the runtime reports them, 32 on an R9700; a change of the block shape is timed at the 2048 rows of a full pass too; of gfx9 only the MI50 is measured, so gfx90a and gfx942 take its limit with equal bits and a time nobody read.
-
-### Vulkan's integer tile reads MXFP4 weights from the file's bytes (2026-12-27, branch copypass2/mxfp4-tile-reads-file, issue 3357, PR 3454)
-
-- **Goal:** a dense MXFP4 prompt on an integer-tile device copies no weights in its passes.
-- **Done:** `matmul_tile_mxfp4_dot` turns each code word of the file straight into 16-bit pairs; `copy_mxfp4` and its 256 MiB of scratch are gone, since nothing else read them.
-- **Kept:** which matrices take the integer tile. The copy's 256 MiB stay as the bound `kMxTileBytes`, which holds no memory; lifting it changes the arithmetic of the matrices past it and needs its own HF check (issue 3452).
-- **Measured** (08f8685ef5 against its base 2a073e3f17, one MI50, RADV, Qwen3-0.6B MXFP4 at f16, 12 rounds in turned order, medians in tok/s, the change as the median of the rounds' ratios; equal texts in every cell):
-
-  | Prompt | Prompt, before | Prompt, after | Reply, before | Reply, after |
-  |---|---:|---:|---:|---:|
-  | 141 tokens | 3079.7 | 3237.0 (+5.4%) | 357.6 | 357.2 (-0.2%) |
-  | 2716 tokens | 5329.2 | 5456.0 (+2.4%) | 272.1 | 272.9 (+0.3%) |
-  | 2716 tokens, empty shader cache | 3468.3 | 3551.5 (+2.2%) | 235.3 | 235.6 (level) |
-  | 15474 tokens | 2522.1 | 2549.2 (+1.1%) | 156.6 | 156.9 (+0.2%) |
-
-  The prompt was faster in all 12 rounds of every cell, and the base run a second time in each round stayed within 0.4% of itself.
-  `--profile` shows `matmul_tile_mxfp4_dot` in the new program and `copy_mxfp4` with `matmul_tile_q8mx` in the old one, at 128 and at 2782 tokens.
-- **Measured on the prototype** (6e83f7957d of PR 3047 with the ways of reading as arms, one MI50, RADV, Qwen3-0.6B MXFP4 at f16, 12 rounds, prompt tok/s medians; equal texts in every cell, equal bits in 36 products of `mxfp4-vulkan` and 24 shapes of a microbenchmark):
-
-  | Prompt | Copy in each pass | File, by bytes | File, by pairs (kept) |
-  |---|---:|---:|---:|
-  | 2716 tokens | 5316.4 | 5434.4 | 5448.7 (+2.5%) |
-  | 2716 tokens, empty shader cache | 3464.6 | 3535.4 | 3538.5 (+2.1%) |
-  | 15474 tokens | 2518.5 | 2544.0 | 2545.5 (+1.1%) |
-
-  Replies are level or up to 0.4% faster. [DEVICE-TUNING](DEVICE-TUNING.md) has the kernel times.
-- **Blocks of zeros** (PR 3047's rule): the thread that stages a block's scale reads the block's codes again only where that scale lies outside the safe range, and gives the block scale 0 where they are all zero, as the copy did, so every row keeps its bits.
-  A first form tested the staged codes in the dot loop, which kept every word of a thread's rows in registers: 20, 44 and 100 more on an MI50 at 32, 64 and 128 rows, and one wave fewer at each.
-- **Tests:** on a device with the integer tile the base fails `mxfp4-vulkan`, whose codes at every place of a block miss the new tile, and `vulkan-lifetime`, which finds 256 MiB more scratch.
-  No hosted runner has such a device, so a card run is the proof; `vulkan-buffer`, on the fake API, never reaches either check.
-- **Card run** (2026-12-30, 08f8685ef5, whose source and test changes are the ones here, one MI50, RADV): `mxfp4-vulkan` (1317 cases), `vulkan-lifetime`, `backend-vulkan` and `vulkan-dispatch` pass; the base fails the first two, and a build with a planted fault fails `mxfp4-vulkan` at its blocks of zeros.
-- **Left:** the Vulkan suite and the hosted run, both the landing's.
-- **Gotchas:** the prototype was measured before the rule for blocks of zeros stood in the tile; its table is kept for the two ways of reading it compares.
-  Routed experts never took the copy or this tile, so a model whose MXFP4 weights are all experts sees no change.
 
 ### An expert cache's fault names its cause (2026-12-26, branch fix/ring-fault-cause on main f4275474b, issue 2880)
 
@@ -1105,50 +1014,6 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** nothing is being built. `llmx_attention_gated_shared256` keeps its own order of sums and its line in `tests/data/known_findings.txt`: the forms with the split's bits were slower than it on the MI50 (98 of 112 cells) and on the R9700 (13 of 16 lengths) (issue 3395). The relative prompt tiles no longer spill on gfx90a, gfx942 and gfx950 (issue 1329), read in the compiled code; their speed there is not timed, since the test pool has no such card.
   `llmx_hc_mix_q8c` runs 5 to 15 columns on two teams of blocks (issue 1250): Qwen4-35B-A3B Q8_0 at int8 serves 12 users 1.0 to 1.9% faster over four rounds on two MI50s, and 1, 4 and 8 users level ([device tuning](DEVICE-TUNING.md#two-teams-of-down-and-up-blocks-in-llmx_hc_mix_q8c-on-one-mi50-2026-12-25-issue-1250)).
 - **Gotchas:** a build of the generic body at another block count is the op's own blocking and no row; a row is chosen from what is constant for the loaded model on the device, never from what ran before.
-
-### A prompt is read beside two replies on two stages (issue 3014, branch readrate45/chunk-turn, on issue 2919's)
-
-- **Goal:** a prompt's chunk always has a turn at every stage of a split, however the replies are packed.
-- **Done:** `pipeline_layout` asks `leaves_turns` of every packing, where it asked under the reply share's gap alone.
-  Two replies' passes that fit the objective's gap one behind the other kept the second of two stages, and a prompt whose slice had no price yet waited there until a reply ended.
-  A slot no prompt can use goes to the replies past the packing only while that leaves a chunk in flight its turns, by the same `leaves_turns` with the prices of the replies' pass, and before the first prices with the stages counted as equal.
-  The last chunk in flight keeps them too once no prompt is left to read.
-  Over three and four stages whose second takes ten times the others, beside six replies, a prompt's last chunk began there behind up to 578 of their passes with the stages counted as equal and begins behind 5 at most by the prices; with two held prompts at once 16 of the replies' 32 passes had another in flight and 31 have now (measured in `server-held`, stand-in cards, told prices).
-  While a reply cannot grow no prompt goes on, so the slot went to a second replies' pass; the two kept the chunk from the second stage, and the stalled reply waited for the chunk's blocks until another reply ended.
-  Beside a prompt read whole the rule holds only while its pass waits for a stage, and there it holds for the planned replies' passes too: over two stages with replies 10 ms a step slower at the second, the held pass began behind 945 of theirs without it and begins behind 2 with it (measured in `server-held`, stand-in cards).
-- **Tests:** `server-passes` holds the layout by hand and replays a 3000-token prompt beside two replies; `server-passes-cpu` holds the stalled reply in the scheduler itself, and `server-held` two replies beside held prompts.
-  Its stand-in card counted none of a held step's time as work, so after a pass let in the held one never had its share and the next went in only 254 waves of 1 ms later, once the card kept no times of it: a prompt waited 1.5 s on Linux, 16 to 20 s on the hosted Windows runner and 3 to 7 s on the macOS one, and the test ran past its 120 s on both.
-  The card counts that time now (docs/TESTS.md).
-- **Measured (serve, 27 Dec 2026, ee8b6e98a5 between two runs of its base d4a9d4228d, default dtype, layer split):** a pass wants a question's first word at most 3% later than the mean of the base's two runs and the replies' tok/s at 97% of theirs at least.
-  Qwen3.8-27B Q8_0 on two MI50s meets it in every case: beside two replies a 512-token question is read at 250 -> 261 tok/s while each reply writes 2.56 -> 3.06, beside four at 322 -> 318 and 3.46 -> 4.03; 2048 tokens read level beside two, four and eight.
-  With `--kernels generic` the replies write 3 to 9% faster beside two and four, but 2048 tokens miss it: beside four they read at 341 -> 326 tok/s, inside the spread of the base's own runs (324 and 358), and beside eight at 308 -> 293 with the replies at 3.68 -> 3.50, outside it.
-  Qwen3.6-35B-A3B Q4_K_M on three MI50s with its experts in host memory misses it in five of six cases beside replies, and one pass stood 5.6 s at the first stage; no record of the driver's queue stops covers that run.
-  Beside three replies its 512-token question reads at 218 -> 341 tok/s and each reply writes 18.3 -> 13.8, half of its speed alone, which is the reply share's default.
-- **Measured again (27 Dec 2026, the same programs, three runs of each case that missed):** with experts in host memory at `--passes 5` a reply stood still for 0.3 s or more in 4 of 7 runs of the change and in 1 of 10 of the base; in the matched run fixed for it, 4 runs each, it did in one of each.
-  Both stalls of the matched run are the driver's and not the change's: it kept the server's queues on all three cards stopped for 546 of the 593 ms in which the replies stood still, and for 571 of the 616 ms in the base's run.
-  Those stops came while the host moved 11503 and 39282 memory pages; one more question had 85 ms of stops and 5026 pages, and the other 13 had no stop and no page moved (measured with a watch on the driver's queue events, issue 3393).
-  Qwen3.8-27B Q8_0 with `--kernels generic`, 2048 tokens beside eight replies, reads at 308 -> 293 tok/s with each reply at 3.70 -> 3.50 in 3 of 3 runs, though both lay the round out alike: one replies' pass of eight rows, 14 chunks and 21 to 22 replies' passes.
-  The change reads five chunks of 144 rows at about 360 ms a stage where the base reads 112 and 128 rows at about 270.
-  No chunk of 144 rows had been measured there, so the cost line prices it, and the chunk's budget decides whether it is tried.
-  The base sends one more replies' pass of four rows beside the first chunk, 35.3 ms at the second stage in place of 37.5, which lowers the replies' share's gap from 150.1 to 147.7 ms and the chunk's budget by about 19 ms.
-  Beside prices planted from that run `service_layout` takes 4384 ms of stage time for the question at one gap and 4634 at the other (calculated, +5.7%); that part of the rule reads the same in the base.
-  Counting a size's reads in flight against `kSliceTries` saves 1 ms of that, and one read of a size at a time costs the question that reads none 2% more, so neither is in.
-- **Asked three times on one server (27 Dec 2026, the same programs, Qwen3.8-27B Q8_0 on two MI50s, layer split, `--kernels generic`, 2048 tokens beside eight replies, mean of three servers each, base -> change):**
-
-  | question after the start | first word, s | each reply, tok/s |
-  |---|---|---|
-  | first | 7.00 -> 7.13 | 3.67 -> 3.62 |
-  | second | 7.19 -> 6.86 | 3.80 -> 4.01 |
-  | third | 6.98 -> 6.87 | 3.92 -> 4.00 |
-
-  The first question after a start is 1 to 2% slower with the change: it reads four or five chunks of 144 rows, whose price no pass had measured yet, and later questions read 128 rows at a time.
-  That cost comes once for each size at a row class and depth band, so a server can pay it again for a much longer prompt.
-  The base pays for the same size later: its second or third question read four or five chunks of 144 rows in each of its three servers.
-  The three questions together wait 21.2 s for their first words with the base and 20.9 s with the change (calculated from the means).
-- **Sizes without a measured price:** taking one only where its gain over the rows left pays for its three reads shortens the first question on one simulated machine, 4530 -> 4484 ms, and lengthens every question on the other, 4386 -> 4403 ms for the first.
-  Asking it to pay for one read gives 4530 -> 4513 and 4386 -> 4389 ms, so neither rule is in (simulated, 2048 rows, two stages, `service_layout`'s own prices).
-- **Beside PR 3381:** both carry `leaves_turns`, `prompt_waits`, `Plan::stages_ms` and the two waits of `form_round` word for word, so the one that lands second drops them; the planned passes' condition in `form_round`, `turns || !holds_beside()`, is this block's alone.
-- **Left:** the whole CTest and the suites, on the CPU and on a device; the hosted run.
 
 ### Scoped correctness coverage and remaining HF work
 

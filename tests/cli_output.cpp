@@ -452,7 +452,36 @@ bool load_notes() {
     return true;
 }
 
+// The load's progress in a log or a pipe, where the next percent goes on behind the last: a note between two of them stands on a row of its own, and so does what follows a load that failed.
+bool plain_load_notes() {
+    OutputBuffer out;
+    auto* saved = std::cerr.rdbuf(&out);
+    {
+        const infer::LoadReport report = progress_bar();
+        core::note("rocm: noted before the weights");
+        report({"weights", 45, 100});
+        core::note("rocm: rocm:0 is no longer shared");
+        core::note("rocm: rocm:1 is no longer shared");
+        report({"weights", 100, 100});
+        core::note("rocm: noted after the weights");
+    }
+    {
+        const infer::LoadReport failed = progress_bar();
+        failed({"weights", 45, 100});
+    }
+    std::cerr << "error: the load failed\n";
+    std::cerr.rdbuf(saved);
+    const std::string want = "rocm: noted before the weights\n\rLoading tensor data: 45%\nrocm: rocm:0 is no longer shared\nrocm: rocm:1 is no longer shared\n"
+                             "\rLoading tensor data: 100%\nPreparing model...\nrocm: noted after the weights\n"
+                             "\rLoading tensor data: 45%\nerror: the load failed\n";
+    return out.str() == want;
+}
+
 int main() {
+    if (!plain_load_notes()) {
+        std::cerr << "a load note in a log ran on from the unfinished progress line, or the progress lines around it changed\n";
+        return 1;
+    }
     if (!progress_lines()) {
         std::cerr << "terminal progress row lost width, completion or cleanup\n";
         return 1;

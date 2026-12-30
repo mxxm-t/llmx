@@ -2784,6 +2784,42 @@ Vulkan (RADV), same MI50, int8, rows 1 and 8, whole MoE step per launch (gate, u
 
 On Vulkan every type reads its experts with a generic `matmul_row_<type>_dot_1col` kernel, one launch per expert pick, and the routed kernels are 94-98% of the step; the rest of the step is 35 us at rows 1 and 66-70 us at rows 8. Since the step carries three matrices where Ergo's shape has two, the ratio column overstates Vulkan's deficit by an unmeasured amount (a 2/3 scaling is a guess, so read it as about +-10%). Q8_0 and Q4_K run fused `moe_step_*` kernels whose time the script does not split out; their whole step at F=2048 is 304 us (Q8_0, rows 1), 2143 us (rows 8), 360 us (Q4_K, rows 1) and 2625 us (rows 8), including the rest of the step, so it is not comparable with the table. Q8_0's F=1024 step (324 us) is slower than its F=2048 step (304 us), which is unexplained. One cell is a measurement fault and is not used: MXFP4 rows 1 at F=4096 reads 252938 us against 466 us at F=2048.
 
+## A sparse down projection for Ergo's Q8_0 feed-forward (2026-12-30, not built, PR 1400)
+
+Ergo's feed-forward is down(relu(up x)^2), so the down product needs only the columns whose input is above zero.
+PR 1400 stored the down matrices by column and read the fired columns alone; its gains came from a synthetic file whose routed experts were Q8_0 or MXFP4.
+In the published file `naghs/Ergo-IQ2_XXS-GGUF` the routed experts are IQ2_XXS, which that path does not serve.
+What is left for it is the Q8_0 `ffn_down_shexp` of 63 layers, 8192 x 8192 and 71.3 MB each, and layer 0's `ffn_down`, 285 MB.
+
+The most it can give on that file, CALCULATED from the one whole pass that was timed (MEASURED 2026-12-15 on c019561ea: nine MI50s with layers 0 to 54 and a CPU stage with layers 55 to 63, ROCm, f16, 115 prompt tokens at 8.47 tok/s and 64 reply tokens at 0.93 tok/s, 1071 ms a token):
+
+| phase | down products on the cards | whole pass | share if they cost nothing |
+| --- | ---: | ---: | ---: |
+| reply, one token | 5.9 ms at 696 GB/s | 1071 ms | 0.55% |
+| prompt, 115 tokens | 77 ms | 13577 ms | 0.57% |
+
+- 696 GB/s is the slower of the two one-row Q8_0 rates measured at Ergo's expert shapes (Routed decode at Ergo expert shapes on MI50, above). The share reaches 1% only below 386 GB/s.
+- The prompt line takes the down product's part of the multiply-adds from PR 1400's own prompt rate, 4699.6 tok/s for 3 layers on two cards.
+- The line set before the calculation was 1% of a pass, so the kernel was neither ported nor timed, and PR 1400 is closed.
+
+How many inputs fire, MEASURED with HF's model on that file's weights, 192 tokens of two texts, mean over the layers of each band ([layers.tsv](benchmarks/ergo-firing-20261230/layers.tsv) has every layer):
+
+| layers | shared expert | lowest to highest layer | routed experts |
+| --- | ---: | ---: | ---: |
+| 1-16 | 8.3% | 4.3-18.9% | 10.3% |
+| 17-32 | 33.1% | 21.0-40.3% | 19.1% |
+| 33-48 | 16.7% | 5.0-27.1% | 22.3% |
+| 49-63 | 6.0% | 4.2-8.7% | 26.4% |
+| 1-63 | 16.2% | 4.2-40.3% | 19.4% |
+
+- Layer 0's dense feed-forward fires at 5.8%.
+- The run ended at the output layer, whose size its reader refuses, so the logits were not compared with the saved HF ones: the count has not passed that check.
+- PR 1400's kernel breaks even with the row kernel at about 17% for replies and 12% for prompts on Q8_0, and at 15% and 12% on MXFP4 (CALCULATED, a straight line through its two measured rates). By that it loses on 24 of the 63 shared experts, and on the routed experts of 47 layers for Q8_0 replies.
+
+What would reopen it:
+- A whole pass without the slow CPU stage. With every layer on cards a token is about 100 ms, the down products 6.9% of it, and the saving 2 to 4% (CALCULATED, with a guessed 36 to 72 ns a column and a guessed cost for the rest of the layer). The saving passes 1% once a measured token takes less than about 230 to 360 ms, which streaming the experts to the cards (issue 1294) could bring.
+- A file with Q8_0 or MXFP4 routed experts, and then only with a kernel that still wins at 20 to 30% firing, since PR 1400's does not.
+
 ## Speed coverage matrix
 
 Speed work on one cell, such as 27B Q8_0 decode on four MI50s under ROCm, says nothing about the other quants, shapes, backends and GPUs, and a slow cell there stays unseen until someone looks.

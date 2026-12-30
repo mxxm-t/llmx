@@ -368,6 +368,14 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
 
+### A free beside the trial for a copy stream (2026-12-30, branch fix/trial-free-fence on landing N's candidate 88463179f6, issue 3566)
+
+- **Goal:** without copy engines on ROCm, a load does not hang where another thread frees memory on the card while a backend tries streams for its copies.
+- **Done:** measured on one MI50 with ROCm 7.2.1: a free that begins after the first stream waits can hold the lock of a stream that shares its hardware queue, and the next wait on that stream then stood 1.4 s, until the word was stored. The trial holds the gate fence while its streams wait (`Gated`), which keeps such calls out, and `QueueWatches::open`, which a second backend runs as it opens, ends its streams under `Fenced`.
+- **Tests:** `rocm-watches` holds a second backend's open to the fence without a card; `backend-rocm-stream-trial` holds a free on another thread to it, by hand on two MI50s with HSA_ENABLE_SDMA=0, since no hosted runner has a card. A second open beside a real trial is held by `rocm-watches` alone.
+- **Measured:** `rocm-watches` fails on the test commit and passes with the change. `backend-rocm-stream-trial` on two MI50s with ROCm 7.2.1, 5 runs of each in turn: the test commit fails in all 5 because the free reached HIP while the trial's streams waited, and the change passes in all 5. No model's load was seen to hang; the 1.4 s above are from a probe of HIP alone.
+- **Left:** the landing, whose gates run the whole CTest with ROCm on.
+
 ### The expert tier asks for no large pages (2026-12-30, branch fix/tier-whole-blocks on landing N's 88463179f6, issues 3393 and 3903)
 
 - **Goal:** the host's expert tier never makes the kernel move memory to build large pages, since that stops the queues of every program with a card on the machine.

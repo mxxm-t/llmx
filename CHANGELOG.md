@@ -278,6 +278,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - A `.routes` file beside a model no longer takes expert slots the default would not ([MoE offload](docs/MOE-OFFLOAD.md#expert-homes-on-the-command-line)).
 - On Linux a history proved from disk no longer pushes a one-turn chat's only copy out of host memory ([SERVER](docs/SERVER.md)).
 - In a log or a pipe, a message written while the weights load stands on its own line ([progress](docs/src/cli-progress.md)).
+- On ROCm without copy engines a load can no longer hang when memory is freed while it picks its copy stream ([ROCm](docs/ROCM.md)).
 - Mistral 5 files converted from now on put one image after texts first, as the publisher does ([NEMOCHONK](docs/NEMOCHONK.md#the-vision-tower)).
 - On ROCm, prompts of IQ1_M mixtures at `--dtype int8` no longer end with `hipErrorIllegalAddress` ([GPU](docs/src/backends-gpu.md)).
 - On ROCm, Q8_0 mixtures over four cards at `--tensor-width 4` and f16 no longer end with `hipErrorIllegalAddress` ([GPU](docs/src/backends-gpu.md)).

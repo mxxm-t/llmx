@@ -2,6 +2,7 @@
 // The HIP runtime opened at run time (docs/ROCM.md, Execution and graph strategy): its calls in one table, so a build with the ROCm backend still runs on the CPU or Vulkan where no ROCm is installed.
 // The SDK supplies the headers at build time; nothing links against libamdhip64 or amdhip64.dll.
 
+#include "backends/gpu/fences.hpp"
 #include "core/notes.hpp"
 
 #include <hip/hip_runtime_api.h>
@@ -210,6 +211,8 @@ inline const HsaFn* hsa() {
     return fn;
 }
 
+namespace {   // as the fences are, so that a translation unit's queues are made under its own backend's gate
+
 // Keeps apart the two watches of one event that ROCr registers for every hardware queue, since its event thread polls where they lie next to each other (docs/ROCM.md, Queue watches).
 // ROCr moves its last watch into the place of one that ends, so watches of our own registered before the queues, every second of which then ends, take the queues' between those that stay.
 class QueueWatches {
@@ -259,6 +262,7 @@ private:
         for (int i = 0; i < kQueues && all; ++i)
             all = hip.hipStreamCreateWithPriority(&streams[i], hipStreamNonBlocking, priority) == hipSuccess && hip.hipMemsetAsync(to + from.size() + 4 * i, 0, 4, streams[i]) == hipSuccess;
         if (streams[0]) all &= hip.hipMemcpyAsync(to, from.data(), from.size(), hipMemcpyHostToDevice, streams[0]) == hipSuccess;
+        const Fenced fenced;   // these wait on streams, which another backend's trial for a copy stream may hold
         for (const hipStream_t s : streams)
             if (s) all &= hip.hipStreamSynchronize(s) == hipSuccess, (void)hip.hipStreamDestroy(s);
         (void)hip.hipFree(block);
@@ -307,6 +311,8 @@ private:
         return true;
     }
 };
+
+} // namespace
 #endif
 
 // A failed call as a runtime error naming the call and the runtime's reason.

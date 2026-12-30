@@ -337,26 +337,30 @@ struct HipApi {
         for (size_t i = 0; i < held.size() && e == kSuccess; ++i) e = write_word(held[i], words + 2 + i, 1);
         for (size_t i = 0; i < held.size() && e == kSuccess; ++i)
             if (!seen(2 + i, std::chrono::seconds(10))) e = hipErrorLaunchTimeOut;
-        for (size_t i = 0; i < held.size() && e == kSuccess; ++i) e = wait_word(held[i], words + (i < waits.size() ? 0 : 1), 1);
-        std::this_thread::sleep_for(std::chrono::milliseconds(2));   // so that each stream stands at its wait
         // The streams that did not run stay until the end, so that HIP gives the next one another hardware queue.
         std::vector<Stream> tried;
         size_t ran = kTries;
-        const std::chrono::milliseconds limit(50);
-        for (size_t n = 0; ran == kTries && n < kTries && e == kSuccess; ++n) {
-            Stream c = nullptr;
-            e = hip().hipStreamCreateWithPriority(&c, hipStreamNonBlocking, greatest);
-            if (e != kSuccess) break;
-            tried.push_back(c);
-            e = zero_async(cell, sizeof(int), c);
-            if (e == kSuccess) e = write_word(c, words + ran_at + n, 1);
-            if (e == kSuccess && seen(ran_at + n, limit)) ran = n;
+        {
+            // Another thread's free can stand on a stream whose hardware queue lies behind a waiting one, and holds the lock the next wait there takes (docs/ROCM.md, Streams).
+            const Gated gated;
+            for (size_t i = 0; i < held.size() && e == kSuccess; ++i) e = wait_word(held[i], words + (i < waits.size() ? 0 : 1), 1);
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));   // so that each stream stands at its wait
+            const std::chrono::milliseconds limit(50);
+            for (size_t n = 0; ran == kTries && n < kTries && e == kSuccess; ++n) {
+                Stream c = nullptr;
+                e = hip().hipStreamCreateWithPriority(&c, hipStreamNonBlocking, greatest);
+                if (e != kSuccess) break;
+                tried.push_back(c);
+                e = zero_async(cell, sizeof(int), c);
+                if (e == kSuccess) e = write_word(c, words + ran_at + n, 1);
+                if (e == kSuccess && seen(ran_at + n, limit)) ran = n;
+            }
+            // With `apart` let go, a stream that stood behind it alone runs now.
+            let_go(1);
+            for (size_t n = 0; apart && ran == kTries && n < tried.size() && e == kSuccess; ++n)
+                if (seen(ran_at + n, limit)) ran = n;
+            let_go(0);
         }
-        // With `apart` let go, a stream that stood behind it alone runs now.
-        let_go(1);
-        for (size_t n = 0; apart && ran == kTries && n < tried.size() && e == kSuccess; ++n)
-            if (seen(ran_at + n, limit)) ran = n;
-        let_go(0);
         if (e == kSuccess && ran == kTries) e = kNotReady;
         {
             const Fenced fenced(false);

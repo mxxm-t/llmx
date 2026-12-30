@@ -43,6 +43,13 @@ inline GateFence& gate_fence() {
     static GateFence f;
     return f;
 }
+// Held while streams stand at a wait that this thread itself ends: no call that waits on a stream begins meanwhile, and those under way end first.
+struct Gated {
+    Gated() { gate_fence().gate_enter(); }
+    ~Gated() { gate_fence().gate_leave(); }
+    Gated(const Gated&) = delete;
+    Gated& operator=(const Gated&) = delete;
+};
 // Keeps a group's flush of a held sum apart from frees, process wide (docs/src/backends-gpu.md, Held sums).
 // A free waits for every stream of its device under a runtime lock, which the next member's launch takes.
 inline GateFence& sum_fence() {

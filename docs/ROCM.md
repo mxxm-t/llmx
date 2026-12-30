@@ -398,6 +398,10 @@ Where none of the 8 runs, the ring stays shut with one line a backend on stderr,
 Where the runtime refuses the new stream of a move, the ring closes with a line that names the direction and the error, and later landings count as `unsupported`.
 With copy engines `host_stream_` opens at its first use, since a device has four compute pipes and a stream that waits can hold the others of its pipe: a second stream a backend is one more to meet on where ranks share a card.
 Only the test `backend-rocm-sixteen` has ranks share one, since `--device` refuses a card listed twice and so a group has one rank a card.
+A backend chooses its copy streams against its own waiting streams alone, so two backends of one process on one card could each land behind the other's waiting stream when there are no copy engines; this was read in the code and never seen (issue 2990).
+No llmx command opens two ROCm backends on one card: `--device` takes a card once as a ROCm device, in whatever spelling, and a drafter runs on its target's backends. `--device rocm:0,vulkan:0` can name one card twice, but only one of the two is a ROCm backend.
+`llmx-split-check` keeps a single and a split model open at once, on the same card if asked, and runs them one after the other.
+The tests that open a second backend on a card likewise hold one main stream at a time, and code that is to hold two has to give each backend the other's waiting streams first.
 
 Without copy engines (`HSA_ENABLE_SDMA=0`) an upload above 16 KiB that HIP makes runs on a queue of ROCr's own, of normal priority and shared by every stream of the device in the process, while smaller uploads and copies within the device are kernels on the stream's own queue (read in HIP and ROCr of ROCm 7.2.1).
 Where ranks share a card, such an upload of a later rank can stand behind an earlier rank's sum, which waits for that rank until it gives up after 30 s.

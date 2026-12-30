@@ -30,8 +30,16 @@ uint k23_word(uint o, uint first) {
 
 float k23_term(vec4 weights, float activation, int low, int high, int low_sum, int high_sum) {
 #ifdef LLMX_Q2
-    float correction = weights.z * float(low_sum) + weights.w * float(high_sum);
-    return activation * (weights.x * float(low) + weights.y * float(high) - correction);
+    // Precise, so no driver chooses the roundings (docs/VULKAN.md, Kernel notes).
+#ifdef LLMX_PRESERVE_F32
+    precise float mins = fma(weights.w, float(high_sum), weights.z * float(low_sum));
+    precise float dots = fma(weights.y, float(high), weights.x * float(low));
+#else
+    precise float mins = weights.z * float(low_sum) + weights.w * float(high_sum);
+    precise float dots = weights.x * float(low) + weights.y * float(high);
+#endif
+    precise float term = dots - mins;
+    return activation * term;
 #else
     return activation * (weights.x * float(low) + weights.y * float(high));
 #endif

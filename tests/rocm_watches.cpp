@@ -1,4 +1,5 @@
 // rocm-watches: QueueWatches over a model of ROCr's list of watches and of HIP's streams and queue pools, so it needs no runtime and no device.
+#include "backends/gpu/fences.hpp"
 #include "backends/rocm/rocm_runtime.hpp"
 
 #include <deque>
@@ -19,6 +20,7 @@ public:
     static inline Runtime* now = nullptr;
     std::atomic<bool> held{false};    // the thread runs nothing
     std::atomic<size_t> queues{0};
+    std::atomic<size_t> waits{0};     // the HIP calls that wait on a stream: synchronises, ends of streams and frees
     static inline thread_local int device = 0;   // HIP's current one
     int refuse = 0;                   // the HIP call from here on that fails, counted from 1
     size_t shared = 0;                // writes of a stream over bytes another's unfinished work writes, or outside the block
@@ -36,10 +38,10 @@ public:
         };
         hip_.hipGetDevice = [](int* d) { return *d = device, hipSuccess; };
         hip_.hipMalloc = [](void** p, size_t bytes) { return now->call([=] { now->block_.assign(bytes, 0), *p = now->block_.data(); }); };
-        hip_.hipFree = [](void*) { return hipSuccess; };
+        hip_.hipFree = [](void*) { return ++now->waits, hipSuccess; };
         hip_.hipStreamCreateWithPriority = [](hipStream_t* s, unsigned, int priority) { return now->call([=] { *s = (hipStream_t)now->create(device, priority); }); };
-        hip_.hipStreamDestroy = [](hipStream_t s) { return now->close(s), hipSuccess; };
-        hip_.hipStreamSynchronize = [](hipStream_t s) { return now->call([=] { now->writes_.erase(s); }); };
+        hip_.hipStreamDestroy = [](hipStream_t s) { return ++now->waits, now->close(s), hipSuccess; };
+        hip_.hipStreamSynchronize = [](hipStream_t s) { return ++now->waits, now->call([=] { now->writes_.erase(s); }); };
         hip_.hipMemsetAsync = [](void* to, int, size_t bytes, hipStream_t s) { return now->call([=] { now->kernel(s), now->write(to, bytes, s); }); };
         hip_.hipMemcpyAsync = [](void* to, const void*, size_t bytes, hipMemcpyKind, hipStream_t s) { return now->call([=] { now->copy(bytes), now->write(to, bytes, s); if (now->copying) now->copying(); }); };
         thread_ = std::thread([this] {
@@ -261,6 +263,19 @@ int main() {
         open(r, w, 4, 0);
         require(t1 - t0 < std::chrono::seconds(3) && t2 - t1 < std::chrono::milliseconds(500), "a runtime that runs no watch is waited for once");
         require(r.size() == left && r.queues == 6, "and gets no further watch or queue once it runs again");
+    }
+    // Another backend's trial for a copy stream holds the gate fence while its streams wait, and a call that waits on a stream could then hold the lock the trial needs (issue 3566).
+    {
+        Runtime r;
+        QueueWatches w(&r.fn());
+        gate_fence().gate_enter();
+        std::thread opener([&] { open(r, w, 0, 0); });
+        while (r.queues < 6) std::this_thread::yield();   // the copy's queue is the last one made
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));   // for the waits to come where nothing keeps them out
+        const size_t early = r.waits;
+        gate_fence().gate_leave();
+        opener.join();
+        require(!early && r.waits == 9, "an open waits on no stream while the gate fence is held, and ends its streams once it is let go (" + std::to_string(early) + " of " + std::to_string(r.waits) + " calls came early)");
     }
     {
         Runtime r;

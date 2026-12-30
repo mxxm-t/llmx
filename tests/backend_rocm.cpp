@@ -11106,6 +11106,69 @@ hipError_t trial_launch(hipFunction_t k, unsigned gx, unsigned gy, unsigned gz, 
     } else trial_at = 3;
     return e;
 }
+// A free beside a trial for a copy stream: whether the trial's first stream stands, whether the free is about to come, and the word that lets the streams go.
+std::atomic<bool> free_stands{false}, free_asked{false};
+std::atomic<size_t> frees_early{0}, frees_late{0};   // other threads' frees that reached HIP before the trial let its streams go, and after
+std::mutex free_word_m;
+void* free_word = nullptr;   // null once the trial gives the words back
+bool free_let_go() {
+    const std::lock_guard<std::mutex> lock(free_word_m);
+    return !free_word || static_cast<const std::atomic<uint64_t>*>(free_word)->load() == 1;
+}
+hipError_t free_waits(hipStream_t s, void* word, uint64_t value, unsigned how, uint64_t mask) {
+    const hipError_t e = trial_wait(s, word, value, how, mask);
+    if (!trial_thread || free_stands) return e;
+    {
+        const std::lock_guard<std::mutex> lock(free_word_m);
+        free_word = word;
+    }
+    free_stands = true;
+    while (!free_asked) std::this_thread::yield();
+    // Until the free reaches HIP, or a second where the fence keeps it out.
+    for (const auto t0 = std::chrono::steady_clock::now(); !frees_early && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(1);) std::this_thread::yield();
+    return e;
+}
+// A free that comes early is counted and held back until the streams go, so that it hangs nothing.
+hipError_t free_comes(void* p) {
+    if (!trial_thread && free_stands) {
+        if (free_let_go()) ++frees_late;
+        else {
+            ++frees_early;
+            while (!free_let_go()) std::this_thread::yield();
+        }
+    }
+    return trial_free(p);
+}
+hipError_t free_words_back(void* p) {
+    if (trial_thread) {
+        const std::lock_guard<std::mutex> lock(free_word_m);
+        if (p == free_word) free_word = nullptr;
+    }
+    return trial_host_free(p);
+}
+// While a trial's streams wait, no other thread's free may begin: it can stand on a stream whose hardware queue lies behind a waiting one, holding the lock the trial's next wait takes (issue 3566).
+void stream_trial_free() {
+    HipFn& f = hip();
+    // Its backend is gone, so the buffer is freed where it is dropped and at once, not by a graves thread behind a ticket nothing here records.
+    BufferPtr dropped = rocm_backend(0)->alloc(1 << 20);
+    trial_wait = std::exchange(f.hipStreamWaitValue64, free_waits);
+    trial_free = std::exchange(f.hipFree, free_comes);
+    trial_host_free = std::exchange(f.hipHostFree, free_words_back);
+    BackendPtr opened;
+    std::atomic<bool> open{false};
+    std::thread opener([&] { trial_thread = true, opened = rocm_backend(0), open = true; });
+    while (!free_stands && !open) std::this_thread::yield();
+    const bool stood = free_stands;
+    free_asked = true;
+    dropped.reset();
+    opener.join();
+    // The opened backend's graves thread frees through the table, so it ends its frees before the table is put back.
+    if (opened) (void)opened->memory_available();
+    f.hipStreamWaitValue64 = trial_wait, f.hipFree = trial_free, f.hipHostFree = trial_host_free;
+    require(stood && opened && opened->lands(), std::string("stream trial: ") + (stood ? "the trial made no copy stream" : "no trial held a stream, so nothing was checked; it needs HSA_ENABLE_SDMA=0"));
+    require(frees_early + frees_late > 0, "stream trial: the dropped buffer was not freed, so nothing was checked");
+    require(!frees_early, "stream trial: " + std::to_string(frees_early) + " frees of another thread reached HIP while the trial's streams waited");
+}
 // Without a copy engine (HSA_ENABLE_SDMA=0) a backend that opens tries streams for its copies; what the trial frees and waits for keeps out of a group's sum under way (issue 3158).
 void stream_trial() {
     const std::vector<BackendPtr> d = rocm_devices(2, true);
@@ -13546,6 +13609,7 @@ int main(int argc, char** argv) {
         }
         // `stream_trial` runs only the check of a backend that tries streams for its copies beside a sum, which needs HSA_ENABLE_SDMA=0.
         if (argc > 1 && std::string(argv[1]) == "stream_trial") {
+            stream_trial_free();
             stream_trial();
             std::cout << (failures ? "backend-rocm stream_trial: FAIL\n" : "backend-rocm stream_trial: PASS\n");
             return failures ? 1 : 0;

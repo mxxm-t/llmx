@@ -169,6 +169,8 @@ ROUTE_MODULE, ROUTE_KERNELS = "route.hipfb", ["llmx_route_step_softmax_f32", "ll
 # The fused step's builds of two types, for gfx906 alone (kernels/step_pair.gpu), which the int16 dot module must not hold.
 STEP_PAIR_MODULE, STEP_PAIR_KERNELS = "step_pair.hipfb", ["llmx_moe_step_up_iq2_xxs_q5_k", "llmx_moe_step_down_iq2_s_q6_k", "llmx_moe_step_down_iq3_s_q6_k"]
 OWN_CAP = 448 * 64   # the code a module of its own may hold a kernel in, what its prefetch reads
+# The row builds of a fixed cluster, in a module of their own that gfx906 alone has (kernels/int16.gpu, LLMX_COLUMNS), so that they move no kernel of int16dot.hipfb.
+COLUMNS_MODULE, COLUMNS_KERNELS = "columns.hipfb", fast_path_kernels("no-spill-gfx906-columns")
 # The relative prompt tiles, held on every 64-lane target, where their folded totals fit two waves a SIMD.
 REL_TILES = ["llmx_attention_rel_tile", "llmx_attention_rel_tile_g3"]
 # Both relative tiles, builds of one body, read and write their rows' output at each fold in 16-byte words on every target that builds them.
@@ -1816,7 +1818,7 @@ ROWS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "ro
 # How far a row kernel's instruction count may move from the recorded one before the record is written again.
 BAND = 0.25
 # The bundle each home of kKernelRows names (backend_gpu/kernel_ids.hpp); either and wave64 fall back where the target lacks their module (home_bundle).
-HOMES = {"f32": "f32.hipfb", "int16": "int16.hipfb", "dot": "int16dot.hipfb", "wave64": WAVE64_MODULE, "tile": "tile256.hipfb", "set": "gfx906set.hipfb", "route": ROUTE_MODULE, "step_pair": STEP_PAIR_MODULE}
+HOMES = {"f32": "f32.hipfb", "int16": "int16.hipfb", "dot": "int16dot.hipfb", "wave64": WAVE64_MODULE, "tile": "tile256.hipfb", "set": "gfx906set.hipfb", "route": ROUTE_MODULE, "step_pair": STEP_PAIR_MODULE, "columns": COLUMNS_MODULE}
 MODULES = set(HOMES.values())
 RECORD_KINDS = ("row", "dot", "plain")
 
@@ -2163,8 +2165,11 @@ def words_check(bin_dir, tmp):
         print("FAIL gpu_packed: int16.gpu has no line %s" % WORDS_LAST.strip())
         return 1
     probe, out = os.path.join(tmp, "words.gpu"), os.path.join(tmp, "words.ll")
+    head = text[:text.index(WORDS_LAST)] + WORDS_LAST
+    # The cut can lie inside a conditional of the file, which the probe then closes.
+    opened = len(re.findall(r"^\s*#\s*if", head, re.M)) - len(re.findall(r"^\s*#\s*endif", head, re.M))
     with open(probe, "w", encoding="utf-8") as f:
-        f.write(text[:text.index(WORDS_LAST)] + WORDS_LAST + WORDS_PROBE)
+        f.write(head + "#endif\n" * opened + WORDS_PROBE)
     run = subprocess.run([os.path.join(bin_dir, "clang++"), "-x", "hip", "-std=c++17", "-O1", "-Xclang", "-disable-llvm-passes", "-nogpulib", "--rocm-path=" + root, "--cuda-device-only",
                           "--no-gpu-bundle-output", "--offload-arch=gfx906", "-I" + os.path.join(os.path.dirname(INT16_SRC), "..", "..", ".."), "-S", "-emit-llvm", probe, "-o", out], capture_output=True, text=True)
     why = "the probe does not compile: %s" % next((l for l in run.stderr.splitlines() if "error" in l), run.stderr[:300]) if run.returncode else align_finding(read_text(out))
@@ -2282,6 +2287,8 @@ def main():
             fails += why is not None
         fails += wave64_check(gen, bin_dir, tool, tmp.name, t, sym)
         fails += own_module_check(gen, bin_dir, tool, tmp.name, t, ROUTE_MODULE, ROUTE_KERNELS, "f32.hipfb", sym)
+        if t == "gfx906":
+            fails += columns_check(gen, bin_dir, tool, tmp.name)
         for kernel in HELD_LANES if t in HELD_TARGETS else []:
             why = spill_finding(notes, kernel, True)
             print("%s %s %s %s" % ("FAIL" if why else "PASS", t, kernel, why or "no scratch and no vector spill"))
@@ -2439,6 +2446,29 @@ def own_module_check(gen, bin_dir, tool, tmp, t, module, kernels, other, other_s
         fails += read_kernel(tool, co, sym, where, k, lambda d, s, n: spill_finding(notes, k), "no scratch and no spill")
         if cap:
             fails += read_kernel(tool, co, sym, where, k, lambda d, s, n: None if n <= cap else "%d bytes, past the prefetch's %d" % (n, cap), "code inside the prefetch's cap")
+    return fails
+
+
+def columns_check(gen, bin_dir, tool, tmp):
+    """The faults of gfx906's module of row builds of a fixed cluster: its kernels alone, on pages of their own and in no other int16 module, with no scratch or spill."""
+    names, notes = {}, None
+    for name in [COLUMNS_MODULE] + TILE_BUNDLES:
+        path, co = os.path.join(gen, name), os.path.join(tmp, "columns-" + name + ".co")
+        if not os.path.exists(path) or not unbundle(bin_dir, path, "gfx906", co):
+            print("FAIL gfx906 %s: holds no code object for it" % name)
+            return 1
+        sym = subprocess.run([tool("llvm-readelf"), "-s", co], capture_output=True, text=True, check=True).stdout
+        names[name] = {f[-1][:-3] for f in (l.split() for l in sym.splitlines()) if f and f[-1].endswith(".kd")}
+        if name == COLUMNS_MODULE:
+            fails, notes = read_entries(sym, "gfx906 " + name), kernel_notes(tool, co, "gfx906")
+    held, others = names[COLUMNS_MODULE], set().union(*(names[n] for n in TILE_BUNDLES))
+    if not COLUMNS_KERNELS or held != set(COLUMNS_KERNELS) or held & others:
+        print("FAIL gfx906 %s: holds %s, and the int16 modules %s of them" % (COLUMNS_MODULE, " ".join(sorted(held)), " ".join(sorted(held & others)) or "none"))
+        fails += 1
+    for k in COLUMNS_KERNELS:
+        why = spill_finding(notes, k)
+        print("%s gfx906 %s %s %s" % ("FAIL" if why else "PASS", COLUMNS_MODULE, k, why or "no scratch and no spill"))
+        fails += why is not None
     return fails
 
 

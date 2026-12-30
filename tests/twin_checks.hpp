@@ -62,7 +62,7 @@ using Require = std::function<void(bool, const std::string&)>;
 using Launches = std::function<std::map<std::string, size_t>(Backend&)>;
 
 // A fast path, a row of an op's plan table: calls inside its box and at its edges, which its rule id (rule_id) witnesses, and calls just past each edge, which leave it for another row or the twin.
-// `kernels` are the row's own kernels whose compiled code rocm-isa reads, held to each property in `isa`: prefetch-stop, prefetch, no-spill, no-spill-gfx906-dot, no-vector-spill, block-512 or assembled.
+// `kernels` are the row's own kernels whose compiled code rocm-isa reads, held to each property in `isa`: prefetch-stop, prefetch, no-spill, no-spill-gfx906-dot, no-spill-gfx906-columns, no-vector-spill, block-512 or assembled.
 struct FastPath {
     gpu_plan::Op op;
     uint8_t rule;
@@ -221,6 +221,12 @@ inline const std::vector<FastPath>& fast_paths() {
         {Op::rows_columns, 4, {c(Q8, A, A, 1, 1024, 16384, 2, FR), c(Q8, A, A, 1, 1024, 16384, 4, FR), c(Q8, A, A, 1, 1056, 16384, 8, FR)}, {c(Q8, A, A, 1, 1024, 16384, 9, FR), c(Q8, A, A, 1, 1024, 16384, 4), c(Q4K, A, A, 1, 1024, 16384, 4, FR)}, "llmx_q8_0_rows16_2_r4 llmx_q8_0_rows16_4_r4 llmx_q8_0_rows16_8_r4", "no-spill-gfx906-dot"},
         {Op::rows_columns, 5, {c(Q8, A, A, 1, 1024, 16384, 9, FR), c(Q8, A, A, 1, 1024, 16384, 16, FR)},
          {c(Q8, A, A, 1, 1024, 16384, 8, FR), c(Q8, A, A, 1, 1024, 16384, 17, FR), c(Q8, A, A, 1, 1024, 16384, 9), c(Q8, A, A, 1, 1024, 16384, 9, FR | I8)}, "", ""},
+        {Op::rows_columns, 6, {c(Q4K, A, A, 1, 768, 2048, 3), c(Q4K, A, A, 1, 768, 2048, 8), c(Q4K, A, A, 1, 4096, 2048, 4), c(Q4K, A, A, 1, 2048, 4096, 5),
+                               c(Q4K, A, A, 1, 4864, 4096, 7), c(Q4K, A, A, 1, 5120, 2048, 4), c(Q4K, A, A, 1, 5120, 2048, 6), c(Q4K, A, A, 1, 5120, 2048, 8)},
+         {c(Q4K, A, A, 1, 2048, 2047, 4), c(Q4K, A, A, 1, 2048, 4096, 2), c(Q4K, A, A, 1, 2048, 4096, 9), c(Q4K, A, A, 1, 512, 4096, 4), c(Q4K, A, A, 1, 5376, 4096, 4), c(Q4K, A, A, 1, 2048, 4096, 4, I8)}, "llmx_q4_k_columns16_4 llmx_q4_k_columns16_8", "no-spill-gfx906-columns"},
+        {Op::rows_columns, 7, {c(Q6K, A, A, 1, 768, 512, 3), c(Q6K, A, A, 1, 768, 512, 8), c(Q6K, A, A, 1, 2048, 512, 4), c(Q6K, A, A, 1, 2048, 512, 5),
+                               c(Q6K, A, A, 1, 4864, 512, 7), c(Q6K, A, A, 1, 5120, 512, 4), c(Q6K, A, A, 1, 5120, 512, 6), c(Q6K, A, A, 1, 5120, 512, 8)},
+         {c(Q6K, A, A, 1, 2048, 511, 4), c(Q6K, A, A, 1, 2048, 512, 2), c(Q6K, A, A, 1, 2048, 512, 9), c(Q6K, A, A, 1, 512, 512, 4), c(Q6K, A, A, 1, 5376, 512, 4), c(Q6K, A, A, 1, 2048, 512, 4, I8)}, "llmx_q6_k_columns16_4 llmx_q6_k_columns16_8", "no-spill-gfx906-columns"},
         {Op::exact_columns, 0, {c(F32, A, A, 2, 2560, 512, 1, CU), c(F32, A, A, 4, 2560, 512, 1, CU), c(F32, A, A, 33, 2560, 512, 1, CU)},
          {c(F32, A, A, 1, 2560, 512, 1, CU), c(F32, A, A, 2, 2560, 512), c(F32, A, A, 2, 1ull << 31, 512, 1, CU), c(Q8, A, A, 2, 2560, 512, 1, CU)}, "", ""},
         {Op::exact_columns, 1, {c(BF16, A, A, 2, 2560, 512, 1, CU), c(BF16, A, A, 4, 2560, 512, 1, CU), c(BF16, A, A, 33, 2560, 512, 1, CU)},
@@ -744,6 +750,12 @@ inline bool twin_close(uint32_t type, const std::vector<uint8_t>& w, const std::
 inline bool quad_build(uint32_t type, Dtype dt, size_t nin, size_t W) { return type == quant::GGML_TYPE_MXFP4 && dt == Dtype::int8 && W == 64 && gpu_shape::quad_rows(32, nin / 32); }
 // Whether a one-column 8-bit Q4_K call of nout rows of nin values runs the in-place build: the regime table's q4_k_place rows.
 inline bool place_build(uint32_t type, Dtype dt, size_t nin, size_t nout) { return type == quant::GGML_TYPE_Q4_K && dt == Dtype::int8 && nin * nout <= gpu_plan::kPlaceValues; }
+// Whether a 16-bit Q4_K or Q6_K launch of n columns runs a build of a fixed cluster where its rows_columns row is live: 3 to 8 columns of 768 to 5120 inputs, from 2048 outputs for Q4_K and 512 for Q6_K.
+inline bool fixed_build(uint32_t type, Dtype dt, size_t nin, size_t nout, size_t n, const std::vector<std::string>& live) {
+    const bool q4 = type == quant::GGML_TYPE_Q4_K;
+    if ((!q4 && type != quant::GGML_TYPE_Q6_K) || dt != Dtype::f16 || std::find(live.begin(), live.end(), q4 ? "rows_columns:6" : "rows_columns:7") == live.end()) return false;
+    return n >= 3 && n <= 8 && nin >= 768 && nin <= 5120 && nout >= (q4 ? 2048 : 512);
+}
 // The table's spans are inclusive at both ends, and a span of one field does not read another.
 static_assert(gpu_plan::within({2, 4}, 2) && gpu_plan::within({2, 4}, 4) && !gpu_plan::within({2, 4}, 1) && !gpu_plan::within({2, 4}, 5));
 
@@ -776,6 +788,7 @@ inline std::vector<std::array<size_t, 2>> cluster_shapes(uint32_t type) {
 inline void twin_types(Backend& g, Backend& c, const std::vector<uint32_t>& kinds, const std::vector<Dtype>& dtypes, size_t wave, const Launches& launches,
                        const std::function<std::string(uint32_t, Dtype, size_t, size_t, size_t)>& tall, const Require& require) {
     const size_t cols[] = {1, 2, 3, 5, 8, 9, 16, 17, 33}, extents[] = {2, 33, 64, 65, 320};
+    const std::vector<std::string> live = g.take_kernel_paths().live;
     for (uint32_t type : kinds) {
         std::string tname = quant::storage_type(type)->name;
         for (char& ch : tname) ch = char(std::tolower(ch));
@@ -824,7 +837,7 @@ inline void twin_types(Backend& g, Backend& c, const std::vector<uint32_t>& kind
                     std::map<std::string, size_t> want;
                     for (size_t left = n; left; left -= std::min<size_t>(left, 16)) {
                         const size_t m = std::min<size_t>(left, 16), b = m <= 1 ? 1 : m <= 2 ? 2 : m <= 4 ? 4 : m <= 8 ? 8 : 16;
-                        ++want[b == 1 && quad_build(type, dt, nin, wave) ? "llmx_mxfp4_quad_rows8_1" : b == 1 && place_build(type, dt, nin, nout) ? "llmx_q4_k_place8_1" : "llmx_" + tname + (quarter_form(type, nin, wave, dt == Dtype::int8) ? "_quarter" : "") + "_rows" + form + "_" + std::to_string(b)];
+                        ++want[b == 1 && quad_build(type, dt, nin, wave) ? "llmx_mxfp4_quad_rows8_1" : b == 1 && place_build(type, dt, nin, nout) ? "llmx_q4_k_place8_1" : fixed_build(type, dt, nin, nout, m, live) ? "llmx_" + tname + "_columns16_" + std::to_string(b) : "llmx_" + tname + (quarter_form(type, nin, wave, dt == Dtype::int8) ? "_quarter" : "") + "_rows" + form + "_" + std::to_string(b)];
                     }
                     const std::string what = "a " + cls + " call of " + std::to_string(n) + " generated rows";
                     require(run(n, 1, *yb, 0) == want, what + " runs its row builds alone");

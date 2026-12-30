@@ -533,15 +533,16 @@ Every check still runs on each system; the `suite` and `plain` jobs compile agai
 
 Until then one HF job built every program, 113 of them, though its steps run the 14 of `llmx-suite` alone, and then ran the suite and the f32 gate one after another.
 On the Mac the `ctests` job compiled the `suite` job's programs a second time, and `deepseek4` took 1626 of the suite's 3317 seconds.
-Eight runs of 28 and 29 December (52373336154, 52388865202, 52422407721, 52450700225, 52554169285, 52562622836, 52581431430 and 52604036441) give the minutes before; the minutes after are calculated from the same runs' steps, compile times and component times, and no hosted run of the parts is measured yet.
+Eight runs of 28 and 29 December (52373336154, 52388865202, 52422407721, 52450700225, 52554169285, 52562622836, 52581431430 and 52604036441) give the minutes before.
+The minutes after are those of the first two whole hosted runs with the parts (52644948554 and 52656553178, landing K), in which every job passed.
 
-| Job | Before, run 52604036441 (min) | Before, eight runs (min) | After, run 52604036441 (min) | After, eight runs (min) |
+| Job | Before, run 52604036441 (min) | Before, eight runs (min) | After, run 52644948554 (min) | After, run 52656553178 (min) |
 |---|---|---|---|---|
-| HF reference | 111 | 74 to 118 | `gate` 47, `suite` 49 | 31 to 51 |
-| macOS `suite` | 73 | 63 to 79 | `suite` 46, `deepseek4` 36 | 34 to 49 |
-| macOS `ctests` | 65 | 54 to 65 | 58 | 48 to 58 |
+| HF reference | 111 | 74 to 118 | `gate` 47, `suite` 40 | `gate` 48, `suite` 48 |
+| macOS `suite` | 73 | 63 to 79 | `suite` 47, `deepseek4` 33 | `suite` 34, `deepseek4` 35 |
+| macOS `ctests` | 65 | 54 to 65 | 56 | 58 |
 
-The longest jobs are then the Vulkan one (49 to 74 minutes in those runs) and the Linux ROCm build (59 to 90).
+The longest jobs are now the Linux ROCm build (67 and 83 minutes in those two runs, 59 to 90 in the eight before), then the Vulkan one (58 and 57, 49 to 74 before) and the macOS `ctests`.
 
 A compiler cache kept between runs was looked at and not added: over eleven pushes to `main` from 27 to 29 December, in nine of them only 18 to 31 of the 118 or 119 test sources had neither themselves nor an included header changed, and 63 or 64 of them include `config.hpp`, through which the build gives them its revision.
 A lower optimization level was not taken either, since these jobs check the shipped build's numbers.

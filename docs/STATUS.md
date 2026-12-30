@@ -348,6 +348,13 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
 
+### Busy times of slots taken while they are read (2026-12-30, branch fix/busy-ms-kept-slots on main 97d6dad42e, issue 4317)
+
+- **Goal:** `busy_ms` on ROCm and CUDA never gives a time read from event slots that later submissions have taken.
+- **Done:** it asks whether its tickets are kept before and after the reading, as the CPU backend does, for ranges one ticket shorter; `device_ms` still reads the whole ring. `gpu-core` holds both on its scripted device.
+  The fault was found by reading; no run has shown it.
+- **Left:** the builds and CTest. Vulkan reads each ticket's own stamps and lacks only the second look, which goes with issue 4285.
+
 ### ROCm on Windows loads without the wait for settled memory (issue 2535, branch wip/r97duo26-blind-reading on the refusal retry of issue 2406)
 - **Goal:** a load does not wait five seconds for an ended process's memory where the device's free-memory reading never shows it.
 - **Done:** `Backend::memory_counts_others`, false for ROCm on Windows, which `reports_device_memory` asks, so no fit over such devices alone waits, a server's automatic KV budget included ([place](src/model-place.md)); every other backend waits as before. A refused device allocation names the card, the bytes and the free memory, and says where that leaves out other programs' memory, which the note of a smaller KV budget repeats ([ROCM](ROCM.md#windows)). `placement` and `gpu-core` hold both.

@@ -2983,7 +2983,7 @@ private:
     bool work_ahead_ = false;   // whether the main stream took an operation since its last ticket
     bool started_ = false;   // the open ticket's start event is recorded
     bool waited_ = false;    // the open ticket waits on another device before its first operation
-    std::array<bool, kEvents> chained_{};   // per event slot, its ticket starts at the previous ticket's end event rather than its own start (start)
+    std::array<std::atomic<bool>, kEvents> chained_{};   // per event slot, its ticket starts at the previous ticket's end event rather than its own start (start); read by busy_ms on another thread
     bool reading_ = false;   // device_ms has been read, so record keeps the busy time of tickets whose events it reuses (fold)
     Ticket read_ = 0;   // the last ticket device_ms counted
     double folded_ms_ = 0;   // the busy time fold kept since that reading

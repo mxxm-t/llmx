@@ -76,11 +76,13 @@ inline void GpuBackend<Api>::start() {
 
 template <class Api>
 inline double GpuBackend<Api>::busy_ms(Ticket a, Ticket b) {
-    if (a > b || b > tickets_.last() || a + kEvents <= tickets_.last()) return -1.0;
+    // Ticket a + 1 may start at ticket a's end event, so a is kept only short of the slot the next submission writes before its ticket shows, and is asked again after the reading (docs/src/backends-gpu.md).
+    const auto kept = [&] { const Ticket last = tickets_.last(); return a <= b && b <= last && last - a < kEvents - 1; };
+    if (!kept()) return -1.0;
     double sum = 0;
     for (Ticket t = a + 1; t <= b; ++t)
         if (!add_busy(t, sum)) return -1.0;
-    return sum;
+    return kept() ? sum : -1.0;
 }
 
 template <class Api>
@@ -88,7 +90,13 @@ inline double GpuBackend<Api>::device_ms() {
     sync();
     const Ticket last = tickets_.last();
     double ms = 0;
-    if (reading_) ms = folded_ms_ + std::max(0.0, busy_ms(std::max(read_, last >= kEvents ? last - kEvents + 1 : Ticket{0}), last));
+    if (reading_) {
+        // The recording thread reads here, so no slot is written meanwhile and the whole ring is kept, one ticket more than busy_ms answers for.
+        double sum = 0;
+        Ticket t = std::max(read_, last >= kEvents ? last - kEvents + 1 : Ticket{0});
+        while (t < last && add_busy(t + 1, sum)) ++t;
+        ms = folded_ms_ + (t == last ? std::max(0.0, sum) : 0.0);
+    }
     reading_ = true;
     read_ = last;
     folded_ms_ = 0;

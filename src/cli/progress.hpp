@@ -4,6 +4,7 @@
 #include "hub/pull.hpp"
 #include <chrono>
 #include <deque>
+#include <utility>
 
 namespace cli {
 
@@ -126,6 +127,44 @@ private:
     bool started_ = false, finished_ = false;
     uint64_t weight_bytes_ = 0;
     double weight_seconds_ = 0;
+};
+
+// The share of the weights read where stderr is a log or a pipe, and the live line of the notes: a note ends an unfinished row first (docs/src/cli-progress.md).
+class PercentLine {
+public:
+    explicit PercentLine(std::ostream& out) : out_(out) {
+        held_ = core::hold_live_line([this](const std::string& line) {
+            out_ << (std::exchange(open_, false) ? "\n" : "") << line << '\n' << std::flush;
+        });
+    }
+    PercentLine(const PercentLine&) = delete;
+    PercentLine& operator=(const PercentLine&) = delete;
+    // A load that failed leaves its row unfinished: it ends here, and the error stands on the next.
+    ~PercentLine() {
+        const auto hold = core::notes_held();
+        if (open_) out_ << '\n' << std::flush;
+        core::hold_live_line(std::move(held_));
+    }
+
+    // A second report of completion prints nothing.
+    void weights(uint64_t done, uint64_t total) {
+        const int percent = total ? int(100.0 * double(done) / double(total)) : 100;
+        const auto hold = core::notes_held();
+        if (percent != std::exchange(shown_, percent)) {
+            out_ << "\rLoading tensor data: " << percent << "%" << std::flush;
+            open_ = true;
+        }
+        if (done == total && !std::exchange(finished_, true)) {
+            out_ << "\nPreparing model...\n" << std::flush;
+            open_ = false;
+        }
+    }
+
+private:
+    std::ostream& out_;
+    int shown_ = -1;
+    bool open_ = false, finished_ = false;   // whether the row stands unfinished; whether the last byte was reported
+    core::LiveLine held_;   // the live line notes went around before this one
 };
 
 // Prints pull's progress: a file's counts as one status line, rewritten in place about once a second on a terminal and printed plainly every 10 seconds elsewhere.

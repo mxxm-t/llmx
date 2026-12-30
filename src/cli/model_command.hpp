@@ -107,21 +107,10 @@ inline infer::ModelOptions model_options(const ExecOptions& exec) {
     return o;
 }
 
-// The loading progress on stderr: the share of the weights read, then the "Preparing model" line once it is complete, while the rest of the load runs.
-// A second report of completion prints nothing, and the other phases print nothing.
+// The loading progress where stderr is no terminal, for as long as the report lives.
 inline infer::LoadReport progress_bar() {
-    return [previous = -1, finished = false](const infer::LoadStep& step) mutable {
-        if (std::string_view(step.phase) != "weights") return;
-        const size_t completed = step.completed, total = step.total;
-        const int percent = total ? int(100.0 * double(completed) / double(total)) : 100;
-        if (percent != previous) {
-            previous = percent;
-            std::cerr << "\rLoading tensor data: " << percent << "%" << std::flush;
-        }
-        if (completed == total && !finished) {
-            finished = true;
-            std::cerr << "\nPreparing model...\n";
-        }
+    return [line = std::make_shared<cli::PercentLine>(std::cerr)](const infer::LoadStep& step) {
+        if (std::string_view(step.phase) == "weights") line->weights(step.completed, step.total);
     };
 }
 

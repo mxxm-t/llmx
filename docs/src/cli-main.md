@@ -102,7 +102,7 @@ Commands and their entry points:
 `--verbose` reports each phase's actual worker count on stderr.
 `bench` retains the backend's automatic count for zero or omitted threads, and without `--model` prints that resolved count on stdout.
 
-Generate/chat render the loading progress on stderr when attached to a terminal or when verbose, and `serve` always does. Terminals use `cli::TransferLine` and redirected logs use `progress_bar`.
+Generate/chat render the loading progress on stderr when attached to a terminal or when verbose, and `serve` always does. Terminals use `cli::TransferLine` and redirected logs use `cli::PercentLine` through `progress_bar`.
 `serve` listens before it opens the model (`cmd_serve`), its startup record (`server::Startup`) fed by `open_model`'s watch and a failed load recorded before the error goes on, and the rest of it, from the model to the routes, runs in `serve_loaded` ([SERVER](../SERVER.md), Startup).
 The progress counts the weight payload. In `mapped`, the transfer precedes allocation, and in `auto` and `direct`, placement and allocation come before the transfer. Redirected progress starts with `Reading model metadata...` and prints `Preparing model...` once the transfer completes.
 They show processing before prefill and generating before sampling.

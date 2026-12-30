@@ -3,7 +3,7 @@
 The backends, the model and the loader write their stderr lines through it, so one owner decides where each line goes and whether it is written.
 
 - `core::note(format, ...)` writes one line, printf's format with no newline.
-  Where the CLI shows a live status line on a terminal (`cli::TransferLine`, [progress](cli-progress.md)), the line is handed to it, which erases its row, writes the note on a row of its own and draws the row again below it; elsewhere the note goes to stderr as it is.
+  Where the CLI shows a live status line on a terminal (`cli::TransferLine`, [progress](cli-progress.md)), the line is handed to it, which erases its row, writes the note on a row of its own and draws the row again below it; while a load reports its percents to a log (`cli::PercentLine`), a note ends the unfinished row first; elsewhere the note goes to stderr as it is.
 - `core::NoteWriter`: while one lives, `note` queues its line and the writer's thread writes it, so a stderr that takes nothing holds no thread that notes.
   `serve` holds one for as long as it serves ([SERVER](../SERVER.md), The log); the other commands write each line where it is noted, since their one reader waits for that output anyway.
   A line is appended to a string of at most `kQueue` bytes that the thread swaps for the one it has written, so order is kept, and it is formatted straight into that string's reserved room, so a note allocates nothing and cannot throw for want of memory; once a line finds no room, it and those after it are dropped until the next swap, and one line there gives their number.

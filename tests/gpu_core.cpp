@@ -3200,6 +3200,17 @@ void run_piece_checks(Require require) {
         rest.from = frame + from + sent / run * kPitch, rest.dst_off += sent, rest.bytes -= sent;
         require(core->land(&rest, 1, 0, *words, 8, 2) && pump_until([&] { return word() == 2; }) && there(bytes) && at[to + bytes] == 0xee, "the runs a cut copy left do not land behind it");
         core->wait_landings();
+        // Refused after the first copy of its runs was taken: its memory is free only once that copy ended, and the runs then land alone.
+        clear();
+        fake.parked = &fake.rows_queue, fake.rows_left = 1;
+        const auto part = core->copy_behind(&rows, 1, 0, false);
+        for (int i = 0; i < 50; ++i) pump();
+        const bool held = part && core->copy_at(part).state == S::going && !queue_empty(&fake.rows_queue) && at[to] == 0xee;
+        fake.rows_left = -1, fake.parked = nullptr;
+        require(held, "a queued copy of runs refused part way says its memory is free while a copy of it may still run");
+        require(part && pump_until([&] { return core->copy_at(part).state == S::cut; }) && !core->copy_at(part).sent && !core->copy_at(part).there && queue_empty(&fake.rows_queue) && there(1), "a queued copy of runs refused part way does not end as cut, with what was taken over");
+        require(core->land(&rows, 1, 0, *words, 8, 3) && pump_until([&] { return word() == 3; }) && there(bytes) && at[to + bytes] == 0xee, "runs refused part way do not land behind it");
+        core->wait_landings();
         // Not cut it takes every run.
         clear();
         const auto c = core->copy_behind(&rows, 1, 0, true);

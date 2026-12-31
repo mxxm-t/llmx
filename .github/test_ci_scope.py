@@ -1,4 +1,5 @@
-"""Exercise main-push classification against real Git trees."""
+"""Exercise main-push classification against real Git trees, and hold the two Linux ROCm jobs to every program, GPU target and check."""
+import re
 import subprocess
 import sys
 import tempfile
@@ -70,6 +71,28 @@ class MainPushScope(unittest.TestCase):
             write(".github/workflows/chat-workspace.yml")
             write("docker/deploy/test_stack.py")
             check(companion, commit(), False)
+
+
+class RocmParts(unittest.TestCase):
+    def setUp(self):
+        workflow = (SCRIPT.parent / "workflows/ci.yml").read_text(encoding="utf-8")
+        self.job = re.search(r"^  rocm-build:\n(.*?)^  [\w-]+:\n", workflow, re.M | re.S).group(1)
+
+    def test_jobs_share_the_default_list(self):
+        root = SCRIPT.parent.parent
+        lists = re.findall(r'set\(LLMX_ROCM_DEFAULT_ARCHS "([^"]+)"\)', (root / "CMakeLists.txt").read_text(encoding="utf-8"))
+        self.assertEqual(len(lists), 2, "the default lists of Windows and Linux")
+        parts = re.findall(r"^ +archs: (\S+)$", self.job, re.M)
+        self.assertEqual(len(parts), 2, "the job's two parts")
+        self.assertEqual(sorted(";".join(parts).split(";")), sorted(lists[1].split(";")))
+
+    def test_jobs_share_the_programs(self):
+        self.assertEqual(sorted(re.findall(r"^ +target: (\S+)$", self.job, re.M)), ["llmx-outside-suite", "llmx-suite"])
+
+    def test_every_part_runs_a_check(self):
+        parts = re.findall(r"^ +- part: (\S+)$", self.job, re.M)
+        self.assertEqual(len(parts), 2, "the job's two parts")
+        self.assertEqual(set(re.findall(r"matrix\.part == '([^']*)'", self.job)), set(parts))
 
 
 if __name__ == "__main__":

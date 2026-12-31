@@ -258,11 +258,23 @@ jobs:
       - name: Dead code in the linked binaries
         run: python -X utf8 tests/dead_code.py --linked build-linked
 
-  # The ROCm backend compiled and the one test that needs no device run: no hosted runner has a ROCm device, so its device checks are the hand check on an MI50 (docs/STATUS.md).
+  # The ROCm backend compiled and the tests that need no device run: no hosted runner has a ROCm device, so its device checks are the hand check on an MI50 (docs/STATUS.md).
+  # Two jobs share the programs as the CPU jobs do, and the GPU targets of the default list, each target in one of them, which .github/test_ci_scope.py holds (docs/CI.md, The Linux ROCm build cut in two).
   rocm-build:
     needs: scope
     if: ${{ !cancelled() && needs.scope.outputs.companion != 'true' && (github.server_url == 'https://github.com' || github.event_name != 'push') }}
-    name: ROCm backend (build only, Linux)
+    name: ROCm backend (build only, Linux, ${{ matrix.part }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # These two targets together have every kernel module.
+          - part: ctests
+            archs: gfx906;gfx1201
+            target: llmx-outside-suite
+          - part: suite
+            archs: gfx908;gfx90a;gfx942;gfx950;gfx1030;gfx1100;gfx1101;gfx1102;gfx1150;gfx1151;gfx1200
+            target: llmx-suite
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
@@ -282,12 +294,14 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends hip-dev rocm-device-libs
       - name: Configure with the ROCm backend
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DLLMX_HAS_BACKEND_ROCM=ON
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DLLMX_HAS_BACKEND_ROCM=ON "-DLLMX_ROCM_ARCHS=${{ matrix.archs }}"
       - name: Build
-        run: cmake --build build --config Release --parallel 4
+        run: cmake --build build --config Release --parallel 4 --target ${{ matrix.target }}
       - name: The first HIP call, over a runtime without a device
+        if: matrix.part == 'ctests'
         run: ctest --test-dir build --output-on-failure --no-tests=error -R '^(hip-first-call|rocm-watches)$'
       - name: Dead code and docs over the ROCm build
+        if: matrix.part == 'suite'
         run: python -X utf8 tests/run_tests.py --annotate --exe build/llmx --only docs,dead-code
 
   rocm-build-windows:

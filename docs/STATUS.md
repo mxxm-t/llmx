@@ -557,6 +557,13 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** the landing gates. After it the same for `--dtype f32` (PR 4377), and a form that reads weights by four neighbouring lanes.
 - **Gotchas:** devices with 32-lane subgroups keep the float tile. The other quantized types keep it too.
 
+### The hosted Linux ROCm build in two jobs (2026-12-31, branch ci/rocm-build-two-parts on main 4cb48478f3, issue 3925)
+
+- **Goal:** the hosted Linux ROCm build, 60 to 94 minutes and the last job to end in most runs, takes about half as long without a check less.
+- **Done:** two jobs share the programs and the 13 GPU targets, and `.github/test_ci_scope.py` holds every target to one of them, both program groups and each part's checks (docs/CI.md, The Linux ROCm build cut in two). Hosted run 53003815624 passed with all 18 jobs; the two took 27 and 35 minutes.
+- **Left:** lands by fast-forward; then the Vulkan job, the longest of that run with 78 minutes, cut the same way (issue 4293, point 2).
+- **Gotchas:** no job of this workflow links one binary with all 13 targets before a landing, so a landing's own ROCm build keeps the default list; the nightly build after it has them all too.
+
 ### What a kernel's place costs, and the synthetic model's wide heads (2026-12-28, branch pageshift11/keepers, issue 2439)
 
 - **Goal:** keep what the block of a reply step's kernels (PR 3172, not landed) found: the kernel its lists missed, the figures, and the tests that do not need the block.

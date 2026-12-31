@@ -41,7 +41,7 @@ Branches are merged locally, so no pull request reaches the workflow, and the ga
 A pull request's newer push cancels its older run; every other run has a concurrency group of its own, so each push to `main` keeps its run as the record of that merge and each push to a `gate/<name>` branch keeps its run as the check before it.
 Builds and CTest use `--parallel 4`, the hosted runners' core count.
 A CTest's time limit (`cmake/tests.cmake`) is at least three times its longest hosted run beside three other tests (Time limits of single tests, below).
-The full native run contains seventeen checks:
+The full native run contains eighteen checks:
 
 | Check | Timeout (min) | Coverage |
 |---|---:|---|
@@ -52,7 +52,7 @@ The full native run contains seventeen checks:
 | CPU (Linux TSan) | 75 | GCC 14 with ThreadSanitizer, address randomization off as its memory layout needs on the runner's kernel: the `http` test, whose listener is closed from another thread while its accept loop runs, `notes`, whose lines one thread queues and another writes, `backend-errors`, whose CPU workers come late to jobs their caller has finished, `server-passes-cpu`, the scheduler's passes in flight over CPU stages, `server-spec --flash-only`, whose disk case fails when two threads record on one device, and `arch-deepseek4 --held-room`, a pass formed while a held pass's rows are laid on another thread; the six binaries run without CTest, whose timeouts are set for uninstrumented builds, and a report fails the job |
 | Vulkan backend (build, Linux) | 90 | The backend and every shader compiled with `-DLLMX_HAS_BACKEND_VULKAN=ON`, the headers and `glslc` from the LunarG repository, pinned there since the distribution's compiler is older than the shader extensions the kernels use and has not been retried; CTest with `vulkan-float-controls`, which checks float-control metadata without a device, plus `backend-vulkan`, `mxfp4-vulkan`, `q2-k-vulkan`, `q3-k-vulkan`, `vulkan-lifetime` and `vulkan-quantization`, which skip without a device; `vulkan-float-controls-device` also skips without a device and submits each intercepted module's exact words to real `vkCreateShaderModule`, then destroys the created module while retaining fake pipeline/teardown checks; this checks module creation, not pipeline acceptance or numerical execution; `vulkan-buffer`, whose fake device supplies every Vulkan call, needs no loader and runs; then the Python suite with `--require-tools` on the CPU path (`--device cpu`) of the Vulkan-enabled binary, the build Linux GPU users make |
 | Dead code in the linked binaries (Linux) | 60 | `tests/dead_code.py --linked`: every target built at -O0 with the Vulkan backend, the headers and `glslc` from the LunarG repository as in the Vulkan job, and the functions the executables keep held to `tests/data/known_findings.txt` |
-| ROCm backend (build only, Linux) | 150 | The backend and its kernels compiled with `-DLLMX_HAS_BACKEND_ROCM=ON`, the headers and the compiler from AMD's apt repository pinned at ROCm 7.2.1 (`hip-dev`, `rocm-device-libs`), the release the backend is checked with on an MI50; the CTest `hip-first-call` runs over a runtime library without a device and `rocm-watches` over a model of the runtime's list, and no other test runs, since no hosted runner has a ROCm device, and `rocm-runtime` and `backend-rocm` are the hand check (docs/STATUS.md); then the `docs` and `dead-code` components over that build |
+| ROCm backend (build only, Linux, ctests) and ROCm backend (build only, Linux, suite) | 150 each | The backend and its kernels compiled with `-DLLMX_HAS_BACKEND_ROCM=ON`, in two jobs that share the programs as on Ubuntu (`llmx-outside-suite` and `llmx-suite`) and the GPU targets of the Linux default list, each target in one job (The Linux ROCm build cut in two, below), the headers and the compiler from AMD's apt repository pinned at ROCm 7.2.1 (`hip-dev`, `rocm-device-libs`), the release the backend is checked with on an MI50; in `ctests` the CTest `hip-first-call` runs over a runtime library without a device and `rocm-watches` over a model of the runtime's list, and no other test runs, since no hosted runner has a ROCm device, and `rocm-runtime` and `backend-rocm` are the hand check (docs/STATUS.md); in `suite` the `docs` and `dead-code` components run over that build; 27 and 35 minutes in the first run with both |
 | ROCm backend (build only, Windows) | 120 | The ROCm backend compiled on Windows; no test runs, since no hosted runner has a ROCm device |
 | HF reference (CPU, gate) and HF reference (CPU, suite) | 120 each | Linux build of `llmx-suite` plus the seven pinned gate models, the five Qwen3-0.6B files and the two Qwen3.5-0.8B files: tokenizer, logits, continuous/chunked PPL, and the real-model server checks on the Qwen3-0.6B Q8_0 (limits, uncapped requests pausing, a prompt paused while prefilling, prefix reuse over a conversation, clients leaving, a chat turn, the tokenize routes against `llmx tokenize` and `llmx detokenize` on the tokenizer golden's texts and `messages` against the chat template goldens); the suite's HF chat and thread replies run here as in every CPU job. `gate` runs the `baseline` component (`--only baseline`), then the same again with f32 caches, `llmx-split-check` on the Q8_0 over two CPU backends, and many users through the server on the Q8_0; `suite` runs every other component (`--skip baseline`), so none is left out by both. No CTest: the Ubuntu job runs it on the same sources |
 
@@ -546,3 +546,32 @@ The longest jobs are now the Linux ROCm build (67 and 83 minutes in those two ru
 
 A compiler cache kept between runs was looked at and not added: over eleven pushes to `main` from 27 to 29 December, in nine of them only 18 to 31 of the 118 or 119 test sources had neither themselves nor an included header changed, and 63 or 64 of them include `config.hpp`, through which the build gives them its revision.
 A lower optimization level was not taken either, since these jobs check the shipped build's numbers.
+
+## The Linux ROCm build cut in two (2026-12-31)
+
+One job compiled every program and every kernel module for the 13 GPU targets of the Linux default list (`CMakeLists.txt`), and it ended last in most runs (issue 3925).
+Whole job in ten hosted runs that passed, 29 to 31 December, measured: 60 to 94 minutes.
+In the last of them, 52861733553, it took 94 minutes, 89 of them the build and 4 the `docs` and `dead-code` components, and the next longest job 62.
+
+The two jobs run beside each other:
+
+| Job | Programs | GPU targets | Then |
+|---|---|---|---|
+| `ctests` | `llmx-outside-suite` | gfx906, gfx1201 | `hip-first-call`, `rocm-watches` |
+| `suite` | `llmx-suite` | the other eleven | `docs`, `dead-code` |
+
+- gfx906 and gfx1201 together have every kernel module: the 16-bit dot modules and the kernel set are gfx906's, and the 64-lane module is gfx12's.
+- `.github/test_ci_scope.py` fails when a target of the default list is in neither job or in both, when the two jobs do not build `llmx-outside-suite` and `llmx-suite`, and when a step asks for a part the job does not have or a part has no step of its own.
+- The `suite` job is also the one hosted build of a target list without gfx906.
+- No job of this workflow links one binary that holds all 13 targets, so none does so on a hosted runner before a landing; the modules are linked as bytes (`cmake/embed_modules.cmake`), a landing's own build makes that binary, and the nightly build after the landing does too (`docker/release/build-linux.sh`).
+
+Measured in hosted run 53003815624 (31 December, all 18 jobs green), the first with the two jobs:
+
+| Job | Whole job | Build | Then |
+|---|---|---|---|
+| `ctests` | 26 min 35 s | 25 min 45 s | 3 s |
+| `suite` | 35 min 4 s | 30 min 44 s | 3 min 13 s |
+
+- The halves are 8.5 minutes apart, so the targets stay where they are and so does the limit of 150 minutes.
+- The two builds together took 56 minutes, about as long as the one job's build on the fastest runners. Calculated, not measured: on a runner where the one job's build takes 89 minutes, the `suite` job takes about 53.
+- The run's longest job is now the Vulkan one with 78 minutes, then the TSan job with 64.

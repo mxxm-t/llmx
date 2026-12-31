@@ -1360,6 +1360,63 @@ void state_beside_jobs(const Make& make, const bpe::Tokenizer& tok, uint32_t voc
     same(serve(*fresh, tok, 4, {{Req{edit, 8}}})[0], reply, what + ", the edit");
 }
 
+// Paused jobs hold the checkpoint slots while a reply runs on, a seat is free, and a chat's next turn takes its kept state back, one job alone giving way for its slot (issue 4173).
+// The state is the chat's copy in host memory, or with `edit` a message boundary over the rows of its donor, which holds a slot beside the job's.
+void copy_beside_jobs(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab, size_t jobs, bool edit) {
+    const std::vector<uint32_t> running = prompt_of(17, 40, vocab), chat = prompt_of(23, edit ? 600 : 300, vocab), more = prompt_of(24, 40, vocab);
+    const std::string what = std::string(edit ? "an edit at a message boundary" : "a turn whose copy is in host memory") + " beside " + (jobs == 1 ? "a paused job" : std::to_string(jobs) + " paused jobs");
+    auto model = make(4096, 0);
+    server::Scheduler::Stats before, after;
+    size_t reused = 0;
+    std::vector<uint32_t> turn;
+    Reply reply;
+    const auto count = [](const server::Scheduler::Stats& s, server::Move m) { return s.moves[(size_t)m]; };
+    {
+        server::Scheduler sched(*model, tok, 4, 64, 0, false, (size_t)1 << 30);
+        std::thread runner([&] { sched.run(); });
+        try {
+            // Under one block, so the reply that keeps the jobs paused holds no state of its own.
+            const auto long_reply = sched.submit(running, params_of(Req{running, 2000}), running.size(), 0);
+            const std::vector<uint32_t> said = ids_of(drain(*sched.submit(chat, params_of(Req{chat, 8}), chat.size(), edit ? 300 : 0)));
+            for (size_t n = 0; n < jobs; ++n) {
+                const std::vector<uint32_t> asked = prompt_of(18 + 10 * (uint32_t)n, 300, vocab), tail = prompt_of(21 + 10 * (uint32_t)n, 200, vocab);
+                const auto h = sched.submit(asked, params_of(Req{asked, 8}), asked.size(), 0);
+                std::vector<uint32_t> next = asked;
+                for (uint32_t id : ids_of(drain(*h))) next.push_back(id);
+                next.insert(next.end(), tail.begin(), tail.end());
+                sched.follow(h, next, true);
+                within_a_minute([&] { return count(sched.stats(), server::Move::job_started) == n + 1; }, what + ": job " + std::to_string(n + 1) + " started");
+            }
+            // Short enough that the turn has no further state to keep, which would ask for a slot of its own.
+            turn.assign(chat.begin(), chat.begin() + 300);
+            if (!edit) turn.insert(turn.end(), said.begin(), said.end());
+            turn.insert(turn.end(), more.begin(), more.end());
+            within_a_minute([&] { const auto s = sched.stats(); return s.active == 1 && s.jobs == jobs && s.checkpoints == jobs + (edit ? 1 : 0); }, what + ": every checkpoint slot held and a seat free");
+            before = sched.stats();
+            const auto asks = sched.submit(turn, params_of(Req{turn, 8}), turn.size(), edit ? 300 : 0);
+            reply = drain(*asks);
+            reused = asks->reused();
+            after = sched.stats();
+            require(after.reprefill_rows == 0, what + ": a job read on while the reply ran, so it was not paused");
+            drain(*long_reply);
+            within_a_minute([&] { return sched.stats().jobs == 0; }, what + ": the jobs ended once the reply had");
+            ledger(sched.stats(), *model, what);
+        } catch (...) {
+            sched.stop();
+            runner.join();
+            throw;
+        }
+        sched.stop();
+        runner.join();
+    }
+    require(reused == 256, what + ": it reused " + std::to_string(reused) + " tokens, against the kept state's 256");
+    const size_t gave = count(after, server::Move::job_gave_way) - count(before, server::Move::job_gave_way), promoted = count(after, server::Move::promoted) - count(before, server::Move::promoted);
+    require(gave == 1, what + ": " + std::to_string(gave) + " jobs gave way, against 1");
+    require(promoted == (edit ? 0u : 1u), what + ": " + std::to_string(promoted) + " copies were promoted, against " + (edit ? "0" : "1"));
+    auto fresh = make(4096, 0);
+    same(serve(*fresh, tok, 4, {{Req{turn, 8}}})[0], reply, what);
+}
+
 // A job gives its checkpoint slot as a pass is formed, and the drop of its donor throws, with a host tier that no copy fits in, so the drop is told as a loss.
 // The replies end with the error and every kept history goes, so the job reads from its first row, and a later prompt gets the reply it gets alone.
 void slot_given_in_a_throw(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab) {
@@ -7621,6 +7678,8 @@ int main(int argc, char** argv) {
                 bool first = true;
                 state_beside_jobs(on(mixed, [&] { return std::exchange(first, false) ? std::vector<backend::BackendPtr>{held} : cpus(1); }, 4, 1), bpe::Tokenizer(mixed), (uint32_t)kHybrid.vocab, 1, true, [held] { held->let(); });
             }
+            for (const size_t jobs : {size_t(1), size_t(2)}) copy_beside_jobs(on(mixed, [] { return cpus(1); }, 4, jobs), bpe::Tokenizer(mixed), (uint32_t)kHybrid.vocab, jobs, false);
+            copy_beside_jobs(on(mixed, [] { return cpus(1); }, 4, 2), bpe::Tokenizer(mixed), (uint32_t)kHybrid.vocab, 1, true);
             slot_given_in_a_throw(on(mixed, [] { return cpus(1); }, 4, 1), bpe::Tokenizer(mixed), (uint32_t)kHybrid.vocab);
             state_finds_its_slot(on(mixed, [] { return cpus(1); }, 4, 2), bpe::Tokenizer(mixed), (uint32_t)kHybrid.vocab, true, 0);
             state_finds_its_slot(on(mixed, [] { return cpus(1); }, 4, 1), bpe::Tokenizer(mixed), (uint32_t)kHybrid.vocab, false, 0);

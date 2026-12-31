@@ -571,6 +571,7 @@ inline void Device::open(int index, bool diagnostics, const std::optional<QueueP
     fn.vkGetPhysicalDeviceProperties2(d.physical, &dp);
     d.caps.device = d.props.deviceName;
     d.caps.driver = drv.driverName;
+    d.caps.driver_id = (uint32_t)drv.driverID;
     // The pipeline cache id changes with every build of the driver, also one that keeps its version strings, so a history kept on disk is not read back under a driver that may compile other kernels.
     std::string cache;
     for (const uint8_t byte : d.props.pipelineCacheUUID) {
@@ -798,7 +799,7 @@ inline void Device::open(int index, bool diagnostics, const std::optional<QueueP
     di.pNext = &e2;
     di.enabledExtensionCount = (uint32_t)enabled.size();
     di.ppEnabledExtensionNames = enabled.data();
-    const auto plan = plan_queue(d, (uint32_t)drv.driverID, di, candidates, forced);
+    const auto plan = plan_queue(d, d.caps.driver_id, di, candidates, forced);
     d.queue_family = plan.first.family;
     const uint32_t bits = d.props.limits.timestampComputeAndGraphics ? qf[d.queue_family].timestampValidBits : 0;
     d.stamp_mask = bits >= 64 ? ~uint64_t(0) : (uint64_t(1) << bits) - 1;

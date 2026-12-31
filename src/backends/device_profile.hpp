@@ -41,6 +41,7 @@ struct DeviceCaps {
     // Not a preference and not a brand: two drivers over the same silicon generate different code and want different numbers below, so a profile that has been measured is keyed by both.
     std::string device;
     std::string driver;
+    uint32_t driver_id = 0;          // Vulkan's VkDriverId, which stays the same over a driver's versions; 0 where the backend's API has none
 
     bool integer_dot = false;        // an integer dot-product instruction class
     bool matrix_f16 = false;         // a 16x16x16 f16 by f16 into f32 matrix product a 64-lane subgroup computes together

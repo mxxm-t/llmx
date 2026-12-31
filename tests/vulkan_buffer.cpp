@@ -1552,6 +1552,9 @@ int queue_plan_device_checks() {
     {
         auto base = backend::make_vulkan_backend(0);
         auto dev = backend::VulkanLifetimeTest::device(dynamic_cast<backend::VulkanBackend&>(*base));
+        // The profile reads the driver's id, which every driver has.
+        std::cout << "driver id " << dev->caps.driver_id << ", " << dev->caps.driver << (dev->caps.driver_id ? " PASS\n" : " FAIL\n");
+        failures += !dev->caps.driver_id;
         uint32_t count = 0;
         dev->fn.vkGetPhysicalDeviceQueueFamilyProperties(dev->physical, &count, nullptr);
         std::vector<VkQueueFamilyProperties> props(count);
@@ -3177,21 +3180,27 @@ int device_need_checks() {
     const backend::DeviceProfile without = backend::profile_for(caps);
     const bool gate = with.prefer_integer_dot && with.lookup_integer_dot && !without.prefer_integer_dot && !without.lookup_integer_dot;
     std::cout << "integer-dot kernels only with the integer dot product" << (gate ? " PASS\n" : " FAIL\n");
-    // The driver alone decides which module of attention_tile.comp's 128-wide builds a device runs: AMD's own driver the one with a test a run, any other the kernel's own (docs/DEVICE-TUNING.md, Vulkan's paired prompt tile).
+    // The driver's id alone decides which module of attention_tile.comp's 128-wide builds a device runs: AMD's and NVIDIA's own drivers the one with a test a run, any other the kernel's own (docs/DEVICE-TUNING.md, Vulkan's paired prompt tile).
+    // Mesa's NVK is written as its number, 24, which older Vulkan headers do not name.
+    struct Driver { uint32_t id; const char* name; bool run_tests; };
+    const Driver drivers[] = {{VK_DRIVER_ID_AMD_PROPRIETARY, "AMD proprietary driver 26.12.1", true}, {VK_DRIVER_ID_NVIDIA_PROPRIETARY, "NVIDIA", true}, {VK_DRIVER_ID_NVIDIA_PROPRIETARY, "another name", true},
+                              {VK_DRIVER_ID_AMD_OPEN_SOURCE, "AMD open-source driver", false}, {VK_DRIVER_ID_MESA_RADV, "radv Mesa", false}, {24, "NVK Mesa", false}, {VK_DRIVER_ID_MESA_LLVMPIPE, "llvmpipe Mesa", false}, {0, "NVIDIA", false}};
     bool modules = true;
     for (const char* device : {"AMD Radeon VII", "AMD Radeon Instinct MI60 / MI50 (RADV VEGA20)", "AMD Radeon RX 7900 XTX", "a device without a row"})
-        for (const char* driver : {"AMD proprietary driver 26.12.1", "radv Mesa", "NVIDIA", "llvmpipe Mesa"}) {
-            caps.device = device, caps.driver = driver;
+        for (const Driver& driver : drivers) {
+            caps.device = device, caps.driver = driver.name, caps.driver_id = driver.id;
             const backend::DeviceProfile p = backend::profile_for(caps);
-            const bool own = std::string(driver).rfind("AMD proprietary", 0) != 0;
+            bool right = true;
             for (const backend::KernelId id : {backend::K_ATTENTION_TILE, backend::K_ATTENTION_TILE_K16, backend::K_ATTENTION_TILE_V16, backend::K_ATTENTION_TILE_KV16}) {
                 const backend::TileModule* const m = backend::tile_module(id, p);
                 const backend::KernelSource& src = backend::kKernels[id];
-                modules = modules && (own ? !m : m && m == backend::run_tests_module(id) && (m->bytes != src.bytes || std::memcmp(m->words, src.words, m->bytes) != 0));
+                right = right && (!driver.run_tests ? !m : m && m == backend::run_tests_module(id) && (m->bytes != src.bytes || std::memcmp(m->words, src.words, m->bytes) != 0));
             }
-            for (const backend::KernelId id : {backend::K_ATTENTION_TILE_D256, backend::K_ATTENTION_TILE_D256_KV16, backend::K_ATTENTION_TILE_KV16_PACKED, backend::K_ATTENTION_TILE_MMA}) modules = modules && !backend::tile_module(id, p);
+            for (const backend::KernelId id : {backend::K_ATTENTION_TILE_D256, backend::K_ATTENTION_TILE_D256_KV16, backend::K_ATTENTION_TILE_KV16_PACKED, backend::K_ATTENTION_TILE_MMA}) right = right && !backend::tile_module(id, p);
+            if (!right) std::cout << "the prompt tile takes the wrong module on " << device << " under driver id " << driver.id << ", " << driver.name << "\n";
+            modules = modules && right;
         }
-    caps.device = "AMD Radeon AI PRO R9700", caps.driver = "AMD proprietary driver 26.12.1";
+    caps.device = "AMD Radeon AI PRO R9700", caps.driver = "AMD proprietary driver 26.12.1", caps.driver_id = VK_DRIVER_ID_AMD_PROPRIETARY;
     modules = modules && backend::tile_module(backend::K_ATTENTION_TILE_KV16, backend::profile_for(caps)) == backend::lanes_module(backend::K_ATTENTION_TILE_KV16);
     std::cout << "the prompt tile's module by driver" << (modules ? " PASS\n" : " FAIL\n");
     return failures + !widths + !gate + !modules;

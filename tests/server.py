@@ -2796,18 +2796,20 @@ def hold_places(port, places, held):
 
 
 def check_connection_cap(model):
-    """Connections past what the server can serve, its seats and queue places and the reserve for the other routes, are answered 503 in their path's error shape and closed, and the server serves again once they leave."""
+    """Connections past what the server can serve, its seats and queue places and the reserve for the other routes, are answered 503 in their path's error shape and closed, but for the liveness probe, and the server serves again once they leave."""
     srv = Server(model, "--max-seqs", "1", "--max-queue", "1")
     held = []
     try:
         # The cap is the seat and the queue place plus the routes' reserve of 16 connections (server::connection_limit), each held open without a request.
         hold_places(srv.port, 18, held)
         conn = http.client.HTTPConnection("127.0.0.1", srv.port, timeout=30)
-        conn.request("GET", "/v1/live")
+        conn.request("GET", "/v1/models")
         reply = conn.getresponse()
         body = json.loads(reply.read().decode("utf-8"))
         conn.close()
         assert reply.status == 503 and "connections" in body["error"], (reply.status, body)
+        # The process is up however many wait, so what restarts a dead one is told so.
+        assert srv.get("/v1/live") == {"status": "ok"}
         # The refusal reads the request line for a short while off the accept thread, so a compatible route's client gets its own error shape and a silent client the native one.
         conn = http.client.HTTPConnection("127.0.0.1", srv.port, timeout=30)
         conn.request("POST", "/v1/chat/completions", body=b"{}", headers={"Content-Type": "application/json"})
@@ -2821,7 +2823,7 @@ def check_connection_cap(model):
         deadline = time.time() + 10
         while True:
             try:
-                assert srv.get("/v1/live") == {"status": "ok"}
+                assert srv.get("/v1/models")["data"]
                 break
             except urllib.error.HTTPError as e:
                 assert e.code == 503 and time.time() < deadline, e.code
@@ -2874,7 +2876,7 @@ def check_orderly_close(model):
         for i in range(36):
             s = socket.create_connection(("127.0.0.1", srv.port), timeout=30)
             held.append(s)
-            s.sendall(b"GET /v1/live HTTP/1.1\r\nHost: x\r\n\r\n")
+            s.sendall(b"GET /v1/models HTTP/1.1\r\nHost: x\r\n\r\n")
             raw = b""
             while True:
                 part = s.recv(4096)

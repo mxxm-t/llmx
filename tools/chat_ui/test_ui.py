@@ -86,6 +86,13 @@ class BrowserUpstream(FakeUpstream):
         self.wfile.write(data)
 
 
+def browser_profile():
+    """A folder for one browser's profile, in memory where Linux has room: a page waits while the browser's own files wait for a slow disk."""
+    memory = Path("/dev/shm")
+    roomy = memory.is_dir() and shutil.disk_usage(memory).free >= 512 * 1024 * 1024
+    return tempfile.TemporaryDirectory(prefix="llmx-chat-profile-", dir=memory if roomy else None)
+
+
 class BrowserRunner:
     def run(self, files, command, emit, cancel):
         emit("Running browser fixture command\n")
@@ -497,9 +504,10 @@ class BrowserTests(unittest.TestCase):
             try:
                 artifacts = Path(__file__).resolve().parents[2] / "scratch" / "chat-ui-browser" / name
                 artifacts.mkdir(parents=True, exist_ok=True)
+                profile = self.enterContext(browser_profile())
                 result = subprocess.run([node, *node_options, str(Path(__file__).with_name("browser_check.mjs")),
                     "http://127.0.0.1:%d" % server.server_address[1], chrome,
-                    str(root / f"profile-{name}"), str(artifacts), *arguments, "--fixture-upstream=" + upstream_url],
+                    profile, str(artifacts), *arguments, "--fixture-upstream=" + upstream_url],
                     capture_output=True, text=True, timeout=120,
                     creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -594,9 +602,10 @@ class BrowserTests(unittest.TestCase):
                     text_race_a.write_bytes(b"a" * (3 * 1024 * 1024 // 2))
                     text_race_b = Path(temporary) / "race-b.txt"
                     text_race_b.write_bytes(b"b" * (3 * 1024 * 1024 // 2))
+                    profile = self.enterContext(browser_profile())
                     result = subprocess.run([node, str(Path(__file__).with_name("browser_check.mjs")),
                         "http://127.0.0.1:%d" % server.server_address[1], chrome,
-                        str(Path(temporary) / "profile"), str(artifacts), str(fixture), str(image),
+                        profile, str(artifacts), str(fixture), str(image),
                         "http://127.0.0.1:%d" % dashboard.server_address[1],
                         "http://127.0.0.1:%d" % upstream.server_address[1],
                         str(text_max), str(text_over), str(image_max), str(image_over), str(text_tiny),

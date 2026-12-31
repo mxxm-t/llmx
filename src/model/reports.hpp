@@ -133,7 +133,7 @@ inline void Model::expert_cache_report() noexcept {
                            (unsigned long long)t.opens, (unsigned long long)t.lent, (unsigned long long)t.returned, (unsigned long long)t.short_lends, (unsigned long long)t.failed_opens, (unsigned long long)calls,
                            calls ? double(lend_ns_.load()) * 1e-3 / double(calls) : 0.0, (unsigned long long)lost_returns_.load(), (unsigned long long)t.moved_pulls, by.empty() ? "" : ", by layer", by.c_str(), (unsigned long long)t.rooms, (unsigned long long)t.room_slots, (unsigned long long)t.room_experts, (unsigned long long)t.room_hot);
             }
-            if (width_ > 1) core::note("expert group: %llu pulls without a frame, which every device of a tensor group read from the file itself", (unsigned long long)t.apart);
+            if (width_ > 1) core::note("expert group: %llu pulls without a frame, which every device of a tensor group read from the file itself, and %llu whose read had failed or was cancelled before a later device came to it, which read the file itself", (unsigned long long)t.apart, (unsigned long long)t.came_late);
             if (width_ > 1) core::note("expert guesses: none copied ahead, each device of a tensor group takes a part of an expert");
             if (t.guesses)
                 core::note("expert guesses: %llu made and %llu begun; %llu used whole, %llu in part, %llu wrong, %llu refused; %.1f MiB used, %.1f MiB wrong, %.1f MiB too late; none for %llu on the card, %llu without a frame, %llu being read, %llu not pinned, %llu late, %llu steps passed over, %llu failed",

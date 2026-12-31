@@ -7673,7 +7673,7 @@ void group_joined_read_fails(const Fixture& f) {
                 }
                 if (!gone) o.tier.give_up(first[1]);
                 o.tier.done(first, 2, true);
-                require(!o.tier.holds(0, bad), "the frame of a failed read serves");
+                require(!o.tier.holds(0, bad) && o.tier.counts().came_late == members - 1, "the frame of a failed read serves, or a member that came after it was not counted");
                 o.tier.end_holds(1);
             }
 }

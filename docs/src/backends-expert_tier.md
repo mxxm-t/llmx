@@ -343,6 +343,7 @@ The members of a tensor group each keep their share of the same experts in the s
   A read of the stream such a frame still waits for takes the class of the member's own wave where that is higher (`reads_as`), so a card in front does not wait at the class of a member that took the wave behind another.
   A member that passes a wave by lets its pins go at the next wave it comes to, and members that pull other experts in one wave are refused.
 - A failed read loses the frame for every member (`lose`): it goes free at its last pin, and the others read the file themselves.
+  A member that comes only after a read the first one joined failed or was cancelled gets its Use without the frame and not joined, and `Counts::came_late` counts it.
 - An expert that leaves the group's slots goes back into one frame, each member writing its part of it; the frame is held by every member and fills until the last one's release, and is lost where any part did not come, a member that never took the wave included.
 - While a member's last wave could copy nothing back (`no_backs`), the group's waves offer no frame.
 - `set_aside` keeps frames for the pulls that earn none, so that they too are read once and not once a member; such a frame goes back at its last pin.

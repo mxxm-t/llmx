@@ -760,6 +760,7 @@ public:
     }
 
     // Where a pull's bytes come from: a frame to copy from, one to read the file into first (fill), or one a read ahead or another member of the group is still filling (joined, until await); without a frame, the file read into the ring.
+    // A joined one always has a frame, which await, first and landed look up unasked.
     struct Use {
         uint8_t* frame = nullptr;
         bool fill = false, joined = false;
@@ -1371,6 +1372,7 @@ public:
         uint64_t held_reads = 0, held_hits = 0, held_passed = 0;             // a held pass's pulls: experts read from a file, pulls served from a frame, and of the reads those that got no frame
         uint64_t met_filling = 0;                                            // pulls that met their expert's frame still filling, from a read or a copy back, so the ring served them
         uint64_t apart = 0;                                                  // pulls of a tensor group's waves that got no frame, so that every member read the expert from the file itself
+        uint64_t came_late = 0;                                              // pulls of a group's later members whose frame's read had failed or was cancelled before they came, so that they read the file themselves
         uint64_t held_again = 0;                                             // the file reads of held passes and their stream for an expert let go while one had still to come to it
         uint64_t held_ns = 0, held_disk_ns = 0;                              // the time held passes were at the tier's layers, and of it the time the disk link was busy
         // The prompt's stream: experts read ahead for held passes, and of them those used, joined while still being read, unused when their layer closed, taken by another pull, and dropped as cancelled or failed.
@@ -2354,7 +2356,8 @@ private:
             u.fill = false;
             if (!u.frame) continue;
             const size_t f = index(u.frame);
-            if (slot_[f].failed) unpin(f), u.frame = nullptr;
+            // Its read failed or was cancelled before this member came, which then joins nothing and reads the file itself.
+            if (slot_[f].failed) unpin(f), u.frame = nullptr, u.joined = false, ++counts_.came_late;
             else if ((u.joined = slot_[f].filling) && slot_[f].parts) raise(f, reads_as(wave));
             u.waited = u.joined;
         }

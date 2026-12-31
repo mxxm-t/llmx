@@ -1165,14 +1165,14 @@ public:
         }
         return at == npos || model_.checkpoints_free() + model_.freed(set).slots <= keeps ? npos : at;
     }
-    // Whether a job can give the checkpoint slot that r's admission found neither free nor a donor's for the state of a kept history, which is then asked for (give_slot).
+    // Whether a job can give the checkpoint slot that r's admission or read from disk found neither free nor a donor's for the state of a kept history, which is then asked for (give_slot).
     // Jobs never give way for another job; under the lock.
     bool asks_slot(const Request& r, const std::vector<std::shared_ptr<Request>>& active, uint64_t spare = 0) {
         if (r.job_ || slot_job(active, 0, spare) == npos) return false;
         slot_asked_ = spare;
         return true;
     }
-    // One job gives the slot an admission of this round asked for, `lk` let go meanwhile, and that request is asked again; whether one did.
+    // One job gives the slot an admission or a read of this round asked for, `lk` let go meanwhile, and that request is asked again; whether one did.
     bool give_slot(std::vector<std::shared_ptr<Request>>& active, const Lines& lines, std::unique_lock<std::mutex>& lk) {
         const std::optional<uint64_t> spare = std::exchange(slot_asked_, std::nullopt);
         if (!spare) return false;
@@ -1954,7 +1954,7 @@ private:
     std::vector<std::shared_ptr<Request>> restores_;   // under the lock, jobs restore_later made since follow_up last took them in
     bool restoring_ = false;   // under the lock: a donor a restore job read takes its slot, so the donor it evicts gets no restore job (restore_later)
     std::deque<std::shared_ptr<Request>> jobs_;   // under the lock, jobs waiting for a seat, oldest first
-    std::optional<uint64_t> slot_asked_;   // the loop thread's: an admission asked for a job's checkpoint slot beside this donor's, 0 for none's (asks_slot)
+    std::optional<uint64_t> slot_asked_;   // the loop thread's: an admission or a read from disk asked for a job's checkpoint slot beside this donor's, 0 for none's (asks_slot)
     bool slot_given_ = false;   // the loop thread's: a job gave its checkpoint slot to a request's state, and none starts while a request has one to come (follow_up)
     size_t reprefills_ = 0, reprefill_rows_ = 0, reprefill_cancels_ = 0, reprefill_handed_ = 0;   // under the lock
     std::atomic<size_t> jobs_now_{0}, job_rows_left_{0};   // Stats::jobs and Stats::job_rows_left, as the round last counted them (count_jobs)

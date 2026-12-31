@@ -577,6 +577,7 @@ inline void Cache::unprove(const Lines& lines, Request& r) {
 // Reads for waiting requests whose history the disk holds more whole blocks of than any history on the devices or in host memory, each request looked for once, at most kDiskReads in flight and max_seqs requests waiting.
 // On a model that keeps a state the path ends at a state, the state alone being read where a history on the devices or in host memory holds its rows; a request waits at most as long as recomputing would take, under the lock.
 inline void Cache::prefetch(const std::vector<std::shared_ptr<Request>>& active, const Lines& lines) {
+    slot_asked_.reset();
     if (!disk_ || !disk_now_.files || !disk_->readable()) return;
     const size_t bt = model_.kv_block_tokens();
     size_t waiting = 0;
@@ -671,6 +672,11 @@ inline void Cache::prefetch(const std::vector<std::shared_ptr<Request>>& active,
             if (!id && streams && (growing || !stream_room(active, path.length, r->job_) || takes_room(lines, *r, pools_.blocks_for(path.length), active))) continue;
             r->cache_state_.disk_checked = true;
             if (!id) id = start_read(active, path, state_only, tokens, own, *r, source, state_only && whole.length > shared ? &whole : nullptr);
+            // A request whose stream asked for a paused job's checkpoint slot is looked at again once the job has given it, before the read of any behind it (give_slot).
+            if (slot_asked_) {
+                r->cache_state_.disk_checked = false;
+                return;
+            }
             if (!id) continue;
             // The read started may be the shorter whole path start_read fell back to, or a stream, or a read another request started, so the wait is for that read's rows.
             size_t length = 0;
@@ -691,7 +697,7 @@ inline Cache::Clock::time_point Cache::read_until(size_t rows, Clock::time_point
 }
 
 // Starts the read of a path larger than the host tier straight into a history on the devices, with no whole copy in host memory (A20, docs/design/DISK-TIER.md, Restore): its room taken as a promotion's is, a job's from free blocks alone.
-// Its id, 0 where the room, a checkpoint slot or the history is not to be had, which is counted and said as a refused read; under the lock.
+// Its id, 0 where the room, a checkpoint slot or the history is not to be had, which is counted and said as a refused read, or where a job is asked for the slot; under the lock.
 inline uint64_t Cache::start_stream(const std::vector<std::shared_ptr<Request>>& active, const DiskIndex::Path& path, const std::vector<uint32_t>& tokens, const std::vector<RowClass>& classes, const Request& r) {
     const size_t length = path.length;
     const bool spare = r.job_;
@@ -702,7 +708,8 @@ inline uint64_t Cache::start_stream(const std::vector<std::shared_ptr<Request>>&
     };
     if (!stream_room(active, length, spare)) return refused("the devices have no room for it");
     // The checkpoint slot its state takes comes first, so no donor goes for its blocks where the slot is not to be had.
-    if (model_.keeps_state() && !checkpoint_room_held(0)) return refused("no checkpoint slot for its state");
+    // One that only a paused job can give is asked for, which refuses nothing (asks_slot).
+    if (model_.keeps_state() && !checkpoint_room_held(0)) return asks_slot(r, active) ? uint64_t(0) : refused("no checkpoint slot for its state");
     const Taken t = make_room(room(active), ranked(), npos, false, {}, 0, false, pools_.blocks_for(length), gain_of({}));
     if (!t.enough || (spare && !t.donors.empty())) return refused("the devices have no room for it");
     std::vector<size_t> gone = t.donors;

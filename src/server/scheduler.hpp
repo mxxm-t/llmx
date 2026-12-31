@@ -518,7 +518,9 @@ private:
                     // A client can leave after the sweep, while the requests before its own are admitted; its request ends here, before any donor gives blocks up for it or it forks one.
                     const bool stalled = std::any_of(active.begin(), active.end(), [](const std::shared_ptr<Request>& r) { return r->stalled_; });
                     // A request whose history is being read from disk keeps its place, and those behind it that fit pass it (docs/design/DISK-TIER.md, Restore); one submitted since the round began is looked for first.
-                    cache_.prefetch(active, lines());
+                    // A read straight into the devices that lacks only a checkpoint slot a paused job holds is looked at again once that job has given it, before its request could be admitted.
+                    do cache_.prefetch(active, lines());
+                    while (cache_.give_slot(active, lines(), lk));
                     using Waiting = std::deque<std::shared_ptr<Request>>;
                     // A prompt submitted since the round began, as the last request left or while nothing ran, is left to the next round, whose gather holds it for those sent with it.
                     // Not where a paused request waits, which resumes in the round that frees its room.

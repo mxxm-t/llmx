@@ -15,8 +15,8 @@
 namespace server {
 
 // Host donor i back on the devices as a donor of its own, its blocks and, on a model that keeps a state, its checkpoint slot taken as a first admission takes room, evicting older device donors to host memory; the host entry stays, renewed.
-// With `spare`, for a job, only into room no donor gives up; false, the devices as they were but for donors evicted, where the room or a slot is not there or the copy fails, with `room` false where the room was what lacked; under the lock.
-inline bool Cache::promote(const std::vector<std::shared_ptr<Request>>& active, size_t i, bool spare, bool* room, const std::shared_ptr<Request>& r) {
+// With `spare`, for a job, only into room no donor gives up; false, the devices as they were but for donors evicted, where the room or a slot is not there or the copy fails, `lack` saying what would bring it; under the lock.
+inline bool Cache::promote(const std::vector<std::shared_ptr<Request>>& active, size_t i, bool spare, Lack* lack, const std::shared_ptr<Request>& r) {
     const uint64_t id = host_[i].id;
     // The device donors it evicts to host memory never take its room for theirs (promoting_ pins it, host_victims).
     struct Unpromote {
@@ -35,13 +35,17 @@ inline bool Cache::promote(const std::vector<std::shared_ptr<Request>>& active, 
     };
     const Taken t = make_room(this->room(active), ranked(), npos, false, {}, 0, false, pools_.blocks_for(entry()->history.length), gain_of({}));
     if (!t.enough || (spare && !t.donors.empty())) {
-        if (room) *room = false;
+        if (lack) *lack = Lack::room;
         return false;
     }
     std::vector<size_t> gone = t.donors;
     std::sort(gone.begin(), gone.end(), std::greater<size_t>());
     for (size_t g : gone) drop_donor(g, true);
     if (model_.keeps_state() && !checkpoint_room_held(0)) {
+        if (lack && r && asks_slot(*r, active)) {
+            *lack = Lack::job;
+            return false;
+        }
         moved(Move::promote_failed, "server: a donor of %zu tokens was not promoted from host memory (no checkpoint slot for its state)", entry() ? entry()->history.length : 0);
         return false;
     }

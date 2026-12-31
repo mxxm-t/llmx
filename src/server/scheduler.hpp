@@ -513,7 +513,7 @@ private:
                 stalled_now_ = std::any_of(active.begin(), active.end(), [](const std::shared_ptr<Request>& r) { return r->stalled_; });
                 jobs_yield_ = waiter || stalled_now_ || replying(active);
                 {
-                    std::lock_guard<std::mutex> lk(m_);
+                    std::unique_lock<std::mutex> lk(m_);
                     // Room goes by first admission: nothing resumes or is admitted while a request that could not grow sits out the pass, paused requests resume oldest first, and new requests come in queue order once none is paused.
                     // A client can leave after the sweep, while the requests before its own are admitted; its request ends here, before any donor gives blocks up for it or it forks one.
                     const bool stalled = std::any_of(active.begin(), active.end(), [](const std::shared_ptr<Request>& r) { return r->stalled_; });
@@ -525,19 +525,22 @@ private:
                     const bool gathers = !gathered && active.empty() && !flying() && model_.holds_rows() && paused_.empty() && !queue_.empty();
                     if (!stalled && !gathers) {
                         const auto waiting = cache_.pin_waiting(active, paused_, queue_);
-                        admit_waiting(paused_, queue_, [&] { return active.size() < max_seqs_; },
-                                      [&](Waiting& q, size_t i) {
-                                          if (!q[i]->cancel_.load()) return false;
-                                          leave(q, q.begin() + (std::ptrdiff_t)i);
-                                          return true;
-                                      },
-                                      [&](const std::shared_ptr<Request>& r) { return cache_.reading(lines(), *r); },
-                                      [&](const std::shared_ptr<Request>& r) {
-                                          if (!cache_.enter(r, active)) return false;
-                                          if (r->finish_pending_.empty() && (flying() || active.size() > 1)) prefetch_prompt_lookups(*r, r->seq_.length());
-                                          return true;
-                                      },
-                                      [](const std::shared_ptr<Request>& r) { return r->line_; });
+                        // A request whose kept copy lacked only a checkpoint slot that a paused job holds is asked again once that job has given it.
+                        do {
+                            admit_waiting(paused_, queue_, [&] { return active.size() < max_seqs_; },
+                                          [&](Waiting& q, size_t i) {
+                                              if (!q[i]->cancel_.load()) return false;
+                                              leave(q, q.begin() + (std::ptrdiff_t)i);
+                                              return true;
+                                          },
+                                          [&](const std::shared_ptr<Request>& r) { return cache_.reading(lines(), *r); },
+                                          [&](const std::shared_ptr<Request>& r) {
+                                              if (!cache_.enter(r, active)) return false;
+                                              if (r->finish_pending_.empty() && (flying() || active.size() > 1)) prefetch_prompt_lookups(*r, r->seq_.length());
+                                              return true;
+                                          },
+                                          [](const std::shared_ptr<Request>& r) { return r->line_; });
+                        } while (cache_.give_slot(active, lines(), lk));
                     }
                     active_count_.store(requests(active));
                     paused_count_.store(paused_.size());

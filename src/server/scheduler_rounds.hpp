@@ -661,6 +661,7 @@ inline Scheduler::Formed Scheduler::form(size_t k, std::vector<std::shared_ptr<R
             if (!e.keep) cache_.moved(Move::boundary_not_kept, "server: cache: the message boundary asked at %zu tokens was not kept (no checkpoint slot for it)", r->boundary_at_);
             r->boundary_kept_ = e.keep ? r->boundary_at_ : 0;
         }
+        if (reaches(r->keep_at_) && !e.keep && !r->job_) cache_.moved(Move::checkpoint_not_kept, "server: cache: a prompt's checkpoint at %zu tokens was not kept (no checkpoint slot for it)", r->keep_at_);
         // The slice that ends a proof's path keeps its state there, which the proof compares.
         if (r->prove_state_ && r->prove_at_ == at + n && !e.keep) {
             e.keep = cache_.checkpoint_room(keeps, r->source_);

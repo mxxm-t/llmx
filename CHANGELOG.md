@@ -324,6 +324,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - `serve` keeps a long prompt for its next turn while reads ahead for other chats wait ([server](docs/SERVER.md)).
 - On a split a reply waits less while a prompt's last chunk is read; that prompt's first word comes 1% later ([server](docs/SERVER.md)).
 - `serve` takes a chat back from host memory while reads ahead for other chats wait ([server](docs/SERVER.md)).
+- `/v1/health` counts prompts whose state found no checkpoint slot, `checkpoint_not_kept` ([server](docs/SERVER.md)).
 - A GGUF merged from shards, which says `split.count` 0, loads as the whole model it is ([GGUF](docs/src/format-gguf.md)).
 - A second model on a Vulkan tensor group's card can no longer hold up the group's sums by freeing memory ([Vulkan](docs/src/backends-vulkan.md)).
 - A log that takes nothing for a while, such as a full pipe or a stalled disk, no longer stops `serve`'s replies ([server](docs/SERVER.md#the-log)).

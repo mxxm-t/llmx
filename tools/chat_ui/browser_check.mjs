@@ -2658,7 +2658,8 @@ try {
     assert.equal(await evaluate("document.querySelector('.workspace-error button')?.checkVisibility() || false"),false,'old offer still targets an earlier edit');
     await pointerClick('#workspace-attach');
     await wait("document.querySelector('.workspace-error button')?.checkVisibility()", 'offer for the current edit');
-    const draftFiles = "JSON.parse(sessionStorage.getItem('llmx-draft:new')).attachments";
+    // A draft larger than browser storage has no stored copy until its next save, so a wait starts from none.
+    const draftFiles = "(JSON.parse(sessionStorage.getItem('llmx-draft:new')||'{}').attachments||[])";
     await wait(draftFiles+".length===8", 'full draft before replacement');
     const before = await evaluate(draftFiles);
     assert.equal(before[0].text,'Revised','offering replacement changed the draft');

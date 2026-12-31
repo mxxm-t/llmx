@@ -7633,6 +7633,91 @@ void group_read_fails(const Fixture& f) {
     require(tier.counts().used == 0 && b.copy(w, 0) == 0 && b.holds(0, 3, 0), "the frame of a failed read was not free again");
 }
 
+// A member that comes to a wave after the read its first member joined failed gets no frame and joins nothing, so it reads the expert from the file itself, whether or not the first has let the frame go.
+void group_joined_read_fails(const Fixture& f) {
+    for (const bool ring : {false, true})
+        for (const uint32_t members : {2u, 4u})
+            for (const bool gone : {true, false}) {
+                Overlap o(f, 2, 32, Ring::kHalf);
+                // The last expert's last stack lies past the end of the file the tier reads ahead from, and where it belongs for the members' own reads.
+                const format::FileReader* const file[3] = {&o.file, &o.file, &o.file};
+                const uint64_t at[3] = {f.at(0, 0), f.at(0, 1), f.bytes.size() + 1 - kExperts * kStride[2]};
+                o.tier.source(0, file, at);
+                o.hold(ReadClass::prompt);
+                o.hold(ReadClass::forecast);
+                o.tier.expect(1);
+                const uint32_t whole = kExperts - 2, bad = kExperts - 1;
+                const Wave w{{{0, whole}, {1, bad}}, false};
+                const auto wave = [&](uint32_t m) { return backend::ExpertWave{1, false, true, false, ~uint64_t(0), false, {1, 0, m, members}}; };
+                Tier::Use first[2];
+                o.tier.take(0, w.pairs.data(), 2, first, wave(0));
+                require(first[0].joined && first[1].joined, "a group's first member did not join the reads ahead under way for it");
+                o.let(ReadClass::prompt);
+                o.let(ReadClass::forecast);
+                require(joined_came(o.tier, first[0]) && !joined_came(o.tier, first[1]) && first[1].failed, "the read past the file's end did not fail, or another did");
+                if (gone) o.tier.give_up(first[1]);
+                for (uint32_t m = 1; m < members; ++m) {
+                    if (ring) {
+                        Reader b(f, &o.tier);
+                        b.copy(w, 1, false, 0, 1, false, {1, 0, m, members});
+                        for (int i = 0; i < 3; ++i) require(!std::memcmp(b.ring[i].data(), first[0].frame + o.s.shape.at[i], kStride[i]), "a member that came after a read ended got other bytes than its frame's");
+                        require(b.holds(1, bad, 1), "a member that came after a failed read got other bytes than its own file's");
+                        continue;
+                    }
+                    Tier::Use u[2];
+                    o.tier.take(0, w.pairs.data(), 2, u, wave(m));
+                    require(u[0].frame == first[0].frame && !u[0].joined, "a member that came after a read ended did not get its frame, or waits for it");
+                    require(!u[1].frame && !u[1].fill && !u[1].joined, "a member that came after a failed read still waits for it");
+                    require(!o.tier.await(u, 2, [] { return false; }), "a member that came after a failed read has news to wait for");
+                    o.tier.done(u, 2, true);
+                }
+                if (!gone) o.tier.give_up(first[1]);
+                o.tier.done(first, 2, true);
+                require(!o.tier.holds(0, bad), "the frame of a failed read serves");
+                o.tier.end_holds(1);
+            }
+}
+
+// The same where the read was cancelled: a group's first member joins a read ahead that no name keeps any more while its last piece still runs, which only some of the passes meet.
+void group_joined_read_cancelled(const Fixture& f) {
+    format::ReadQueue q(1, 1, 256, true, 2);
+    const std::vector<float> none(kExperts, 0.0f);
+    std::vector<float> p = none;
+    p[9] = 1;
+    const Wave w({{0, 9}});
+    size_t met = 0;
+    for (uint64_t pass = 1; pass <= 4000 && met < 8; ++pass) {
+        Tier tier(kStride[0] + kStride[1] + kStride[2], kExperts, 0, [] { return std::optional<size_t>(4 * frame()); }, q);
+        for (int l = 0; l < 2; ++l) tier.add_layer(kExperts, 2, kStride, {0}, {});
+        Reader r(f, &tier);
+        const format::FileReader* const file[3] = {&r.file, &r.file, &r.file};
+        const uint64_t at[3] = {f.at(0, 0), f.at(0, 1), f.at(0, 2)};
+        tier.source(1, file, at);
+        const auto follow = tier.begin_pass(pass, false);
+        tier.foresee(1, {pass}, {{7, p}});
+        for (uint64_t i = 0; i < pass % 40; ++i) std::this_thread::yield();
+        tier.foresee(1, {pass}, {{7, none}});
+        Tier::Use u[2];
+        const auto take = [&](uint32_t m) { tier.take(1, w.pairs.data(), 1, &u[m], {0, false, false, false, ~uint64_t(0), false, {1, 0, m, 2}}); };
+        take(0);
+        if (u[0].joined && !joined_came(tier, u[0])) {
+            ++met;
+            tier.give_up(u[0]);
+            take(1);
+            require(!u[1].frame && !u[1].fill && !u[1].joined, "a member that came after a cancelled read still waits for it");
+            require(!tier.await(&u[1], 1, [] { return false; }), "a member that came after a cancelled read has news to wait for");
+            tier.done(&u[0], 1, true);
+        } else {
+            take(1);
+            tier.done(&u[0], 1, true);
+            require(joined_came(tier, u[1]), "a member did not get the frame of a read that ended whole");
+        }
+        tier.done(&u[1], 1, true);
+        tier.settle();
+    }
+    require(met, "no pass joined a read that was being cancelled, so the case was not exercised");
+}
+
 // A frame waits for the group's last member, whatever the budget does, and one that never comes to a wave lets go at the next it comes to.
 // Members that pull other experts in one wave, or repeat one pull for another, are refused.
 void group_waits_for_its_last(const Fixture& f) {
@@ -8027,6 +8112,8 @@ void ring_cases(const std::filesystem::path& dir, const Fixture& f) {
     CASE(group_reads_once(f));
     CASE(group_joins_a_filling_frame());
     CASE(group_read_fails(f));
+    CASE(group_joined_read_fails(f));
+    CASE(group_joined_read_cancelled(f));
     CASE(group_waits_for_its_last(f));
     CASE(group_held_ends_once(f));
     CASE(group_joins_the_stream(f));

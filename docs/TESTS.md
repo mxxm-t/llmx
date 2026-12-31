@@ -2068,7 +2068,12 @@ A kernel whose metadata lacks the accumulator count is read all the same, and th
 A register the compiler parks in an accumulator that a matrix operation of the same kernel also names is not seen.
 Ten planted listings must fail or pass as planted, among them one that parks, one whose accumulators a matrix operation uses, and a listed count met, passed by one, missed by one and gone.
 On those 64-lane targets it also holds the relative prompt tiles `llmx_attention_rel_tile` and `llmx_attention_rel_tile_g3`, both builds of `attention_rel_tile_group`, to no scratch and no spill by the same metadata.
-On gfx906 it holds the 14 kernels of `ARGS_AT_ONCE` (`tests/rocm_isa.py`), which Qwen3.6-35B-A3B Q4_K_M launches and which ask for their argument lines at once (docs/src/backends-gpu.md), to touch every 64-byte line of their arguments that they read before their first vector load before their first wait for them, by text order; planted listings with a line touched late, late through a copied base or late across a line's end, and one without a wait, must fail, and a line touched behind the first vector load must pass.
+On gfx906 `ARGS_AT_ONCE` checks the 14 kernels that Qwen3.6-35B-A3B Q4_K_M launches and that ask for their argument lines at once (docs/src/backends-gpu.md).
+It follows both arms of each direct branch up to the first vector load on each path.
+Each 64-byte argument line read by then must have been requested before the first wait for the arguments on that path.
+The check does not evaluate branch conditions.
+Planted listings cover a late line, a copied base, a load crossing a line, a missing wait, a loop and branches over a request, a wait or the first vector load.
+A request after the first vector load on every path that reaches it is outside this check.
 On every target it reads, no kernel of any code object may load past the argument bytes its metadata gives it (`args_past`): the loads off the registers its descriptor puts the arguments' address in, and off a copy of them, are followed by text order until an instruction writes them, so a load off a pair overwritten earlier in the text is not seen.
 The bytes count to the end of their 16-byte block, since the compiler reads the last three words of a block as four; planted listings with a load one block and one line further, one off a copied pair and a kernel without code or descriptor must fail, and a load off other registers must pass.
 On gfx906 it holds `llmx_matmul_rows_staged_bf16` to a weight loop for each count of 1 to 8 rows in a block, each with 12 products a row and every load off a scalar base and ahead of the first wait.

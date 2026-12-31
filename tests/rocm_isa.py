@@ -253,6 +253,12 @@ LANE = re.compile(r"^v_and_b32\w* v\d+, 63, v\d+$")
 VCC_WRITE = re.compile(r"^v_\w*_co_u32_e32|^v_(?:addc|subb|subbrev)_co_u32_e32|^v_cmpx?_\w+_e32|^v_div_scale")
 
 
+def branch_address(addr, rest):
+    """The signed 16-bit displacement counts words from the instruction after the branch."""
+    n = int(rest.split()[0])
+    return addr + 4 + 4 * (n - 65536 * (n >= 32768))
+
+
 def row_count_walk(rows, add, target):
     """None when every path from the counter to the first barrier waits for the counter before it reads its value or reaches memory, loads nothing, and stores only the last wave's values behind its acquire, else what is wrong.
 
@@ -311,8 +317,7 @@ def row_count_walk(rows, add, target):
         elif not branch:
             sv = None
         if branch:
-            n = int(rest.split()[0])
-            to = at.get(addr + 4 + 4 * (n - 65536 * (n >= 32768)))
+            to = at.get(branch_address(addr, rest))
             if to is None:
                 return "the branch at 0x%x leaves the kernel" % addr
             # A taken execz on the last wave's own mask means no lane is the last; a taken execnz on a mask derived from it means one is.
@@ -511,24 +516,51 @@ def early_finding(dis):
 
 
 def args_finding(dis):
-    """None when every 64-byte line of its arguments the kernel reads before its first vector load is touched before its first wait for them, by text order, else the lines touched behind it."""
-    ins = [m.group(1).strip() for m in (INS.search(l) for l in dis.splitlines()) if m]
-    base, before, behind, waited_for = set(), set(), set(), False
-    for t in ins:
-        m, copy, v = SMEM.match(t), re.match(r"s_mov_b64 s\[(\d+):\d+\], s\[(\d+):\d+\]$", t), VMEM.match(t)
-        if v and v.group(1) == "load":
-            break
+    """Report argument lines first touched after the wait on any path to its first vector load."""
+    rows = [(int(m[2], 16), m[1].strip()) for m in map(INS.search, dis.splitlines()) if m]
+    at = {a: i for i, (a, _) in enumerate(rows)}
+    rows.append((None, "s_endpgm"))  # The planted fragments may end without a terminator.
+    todo = [(0, frozenset(), frozenset(), False)]
+    seen, late = set(), set()
+    reached = False
+    while todo:
+        state = todo.pop()
+        if state in seen:
+            continue
+        seen.add(state)
+        i, base, before, waited = state
+        addr, t = rows[i]
+        op, _, rest = t.partition(" ")
+        v = VMEM.match(t)
+        if op == "s_endpgm" or (v and v.group(1) == "load"):
+            if not waited:
+                return "no wait for an argument before the first vector load"
+            reached = True
+            continue
+        m = SMEM.match(t)
+        copy = re.match(r"s_mov_b64 s\[(\d+):\d+\], s\[(\d+):\d+\]$", t)
         if m and (not base or m.group(2) in base):
-            base.add(m.group(2))
-            at = int(m.group(3), 0)
-            (behind if waited_for else before).update(range(at // 64, (at + 4 * int(m.group(1) or 1) - 1) // 64 + 1))
+            base = base | {m.group(2)}
+            start = int(m.group(3), 0)
+            lines = set(range(start // 64, (start + 4 * int(m.group(1) or 1) - 1) // 64 + 1))
+            if waited:
+                late.update(lines - before)
+            else:
+                before = before | lines
         elif copy and copy.group(2) in base:
-            base.add(copy.group(1))
-        elif t.startswith("s_waitcnt") and ("lgkmcnt(0)" in t or t == "s_waitcnt 0") and before:
-            waited_for = True
-    if not waited_for:
-        return "no wait for an argument before the first vector load"
-    return "argument line %s touched behind the first wait" % ", ".join(map(str, sorted(behind - before))) if behind - before else None
+            base = base | {copy.group(1)}
+        elif op == "s_waitcnt" and ("lgkmcnt(0)" in rest or rest == "0") and before:
+            waited = True
+        if op == "s_branch" or op.startswith("s_cbranch"):
+            to = at.get(branch_address(addr, rest))
+            if to is None:
+                return "the branch at 0x%x leaves the kernel" % addr
+            todo.append((to, base, before, waited))
+        if op != "s_branch":
+            todo.append((i + 1, base, before, waited))
+    if not reached:
+        return "no path to a vector load or kernel end"
+    return "argument line %s touched behind the first wait" % ", ".join(map(str, sorted(late))) if late else None
 
 
 def args_end(dis, kd):
@@ -917,8 +949,7 @@ def inv_finding(dis):
         if op == "s_endpgm":
             continue
         if op == "s_branch" or op.startswith("s_cbranch"):
-            n = int(rest.split()[0])
-            todo.append((at.get(addr + 4 + 4 * (n - 65536 * (n >= 32768))), done))
+            todo.append((at.get(branch_address(addr, rest)), done))
         if op != "s_branch":
             todo.append((i + 1, done))
     return None if len(loads) >= 2 else "%d q loads after the scalar cache invalidate, want two" % len(loads)
@@ -977,8 +1008,7 @@ def back_edges(rows):
     for i, (addr, text) in enumerate(rows):
         op, _, rest = text.partition(" ")
         if op == "s_branch" or op.startswith("s_cbranch"):
-            n = int(rest.split()[0])
-            to = at.get(addr + 4 + 4 * (n - 65536 * (n >= 32768)))
+            to = at.get(branch_address(addr, rest))
             if to is not None and to <= i:
                 spans.append((to, i))
     return spans
@@ -1037,8 +1067,7 @@ def block_rows_finding(dis, outs=12, most=8):
         op, _, rest = text.partition(" ")
         if not op.startswith("s_cbranch"):
             continue
-        n = int(rest.split()[0])
-        to = at.get(addr + 4 + 4 * (n - 65536 * (n >= 32768)))
+        to = at.get(branch_address(addr, rest))
         if to is None or to > i:
             continue
         body = [t for _, t in rows[to:i + 1]]
@@ -1109,8 +1138,7 @@ def wait_finding(dis):
         if op == "s_endpgm":
             continue
         if op == "s_branch" or op.startswith("s_cbranch"):
-            n = int(rest.split()[0])
-            to = at.get(addr + 4 + 4 * (n - 65536 * (n >= 32768)))
+            to = at.get(branch_address(addr, rest))
             if to is None:
                 return "the branch at 0x%x leaves the kernel" % addr
             todo.append((to, vm, lg))
@@ -1322,12 +1350,18 @@ def planted():
     data = args + [("s_load_dword s11, s[8:9], 0x80",)] + args[2:]
     across = args + [("s_load_dwordx4 s[12:15], s[4:5], 0x78",)] + args[2:]
     late_line, vload = [("s_load_dword s11, s[4:5], 0x80",)], [("global_load_dword v1, v0, s[8:9]",)]
-    for name, rows, fails in [("args", args, False), ("args late", late, True), ("args late through a copy", copied, True), ("args again", again, False), ("args data", data, False), ("args across", across, True), ("args none", args[2:], True), ("args behind a vector load", args + vload + late_line + args[2:], False), ("args before a vector load", args + late_line + args[2:] + vload, True)]:
-        if (args_finding(dis(*[(0x1000 + 8 * n, r[0]) for n, r in enumerate(rows)])) is not None) != fails:
-            bad.append(name)
     # Each planted address is eight bytes past the last. A displacement of three words skips one instruction.
     fork, jump = [("s_cbranch_execz 3",)], [("s_branch 3",)]
     for name, rows, fails in [
+        ("args", args, False),
+        ("args late", late, True),
+        ("args late through a copy", copied, True),
+        ("args again", again, False),
+        ("args data", data, False),
+        ("args across", across, True),
+        ("args none", args[2:], True),
+        ("args behind a vector load", args + vload + late_line + args[2:], False),
+        ("args before a vector load", args + late_line + args[2:] + vload, True),
         ("args branch over first load", args + fork + vload + late_line + vload, True),
         ("args branch with early touch", args[:1] + late_line + args[2:] + fork + vload + late_line + vload, False),
         ("args branch over early touch", args[:1] + fork + args[1:] + args[1:2] + vload, True),

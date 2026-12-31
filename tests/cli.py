@@ -23,6 +23,11 @@ NO_VULKAN = ("error: --device vulkan: this build has no Vulkan backend", "error:
 NO_ROCM = ("error: --device rocm: this build has no ROCm backend", "error: rocm: ")
 
 
+def whole_layers():
+    """The flags that keep every layer whole where LLMX_TENSOR_WIDTH asks for a group, which refuses the tiny model's 19 feed-forward rows."""
+    return ["--tensor-width", "1"] if common.tensor_width() > 1 else []
+
+
 def check_device(model):
     """A build without the Vulkan or ROCm backend refuses that backend's device, and a build with it refuses a device it cannot open; none runs on the CPU instead.
     The model commands and the synthetic bench each reach the device through their own call."""
@@ -67,8 +72,8 @@ def check_threads_note(directory, model):
         for command in (["generate", model, "a", "-n", "1"], ["bench", "--size", "32", "--iters", "1", "--p", "1", "--n", "1"]):
             if command[0] == "bench" and flags[:1] == ["-tb"]:
                 continue
-            # The note does not depend on how a device list is split, and this model's 257 vocabulary rows do not divide into a tensor group.
-            layer_split = ["--tensor-width", "1"] if command[0] == "generate" and common.tensor_width() > 1 else []
+            # The note does not depend on how a device list is split.
+            layer_split = whole_layers() if command[0] == "generate" else []
             p = common.run_process(command + flags + layer_split, text=True, timeout=120)
             assert p.returncode == 0 and (THREADS_NOTE in p.stderr) == noted, (command, flags, configured, p.returncode, p.stderr)
             assert p.stderr.count(THREADS_NOTE) <= 1, (command, flags, p.stderr)
@@ -377,7 +382,7 @@ def check_option_inventory(options):
     add("pull", "revision cache-dir parallel")
     add("serve", "host port api-key-file no-auth timing max-seqs max-queue passes host-cache-bytes disk-cache-bytes disk-cache-dir "
         "disk-cache-floor disk-cache-keep disk-cache-max-age disk-cache-adopt context-overflow state-checkpoints")
-    add("bench", "prompt-tokens decode-tokens size iters model repeats seqs depth profile")
+    add("bench", "prompt-tokens decode-tokens size iters model repeats seqs depth phases profile")
     names = {"--tensor-width": ["-tw"], "--n-cpu-moe": ["-ncm"], "--max-tokens": ["-n"], "--ctx-size": ["-c"],
              "--threads-batch": ["-tb"], "--cache-type-k": ["-ctk"], "--cache-type-v": ["-ctv"], "--file": ["-f"],
              "--top-k": ["-tk", "--topk"], "--top-p": ["-tp", "--topp"], "--prompt-tokens": ["-p", "--p"],
@@ -390,8 +395,37 @@ def check_option_inventory(options):
             assert aliases == names.setdefault(flag, aliases), (command, flag, aliases)
 
 
+def check_bench_phases(one, batched):
+    """bench --phases runs the phases it names and no other: the rate lines, the launched runs of each timed repetition and the line naming the phases; without a drafter the names of its phases are refused."""
+    rate = re.compile(r"^bench: (?:x2 )?(pp|tg-forced|tg)(?:-synthetic|-batched)?\d+(?: @ d\d+)?\s+\S+ \+- \S+ tok/s", re.M)
+    for args in (one, batched):
+        for phases in ("pp", "tg", "tg-forced", "tg-forced,pp", "pp,tg,tg-forced"):
+            run = subprocess.run([common.exe_path()] + args + ["--phases", phases, "--verbose"], capture_output=True, text=True, timeout=30)
+            named = [p for p in ("pp", "tg", "tg-forced") if p in phases.split(",")]
+            assert run.returncode == 0 and rate.findall(run.stdout) == named, (args, phases, run)
+            assert "bench: phases %s\n" % phases in run.stdout and run.stdout.count("runs launched/built") == len(named), (args, phases, run)
+            assert "skipped" not in run.stdout and (run.stdout + run.stderr).count("matrix-paths:") == 1, (args, phases, run)
+    for value, what in (("", "not ''"), ("pp,", "not ''"), ("prompt", "not 'prompt'"), ("tg,tg", "tg is listed twice"), ("rollback", "give --drafter"), ("pp,draft-phase", "give --drafter")):
+        run = subprocess.run([common.exe_path()] + one + ["--phases", value], capture_output=True, text=True, timeout=30)
+        assert run.returncode != 0 and what in run.stderr and "bench: " not in run.stdout, (value, run)
+
+
+def check_bench_record(directory):
+    """The one record of bench --phases pp,tg-forced names what the prompt and the fixed decode each ran: on a tiny MoE model the CPU takes a row for a decoded token's routed step that no prompt takes."""
+    model = f32.write_model(os.path.join(directory, "phases-moe.gguf"), moe.tensors(), config=moe.CONFIG, arch="qwen3moe")
+
+    def rows(phases):
+        run = subprocess.run([common.exe_path(), "bench", "--model", model, "--threads", "1", "--p", "4", "--n", "2", "--r", "1", "--phases", phases, "--verbose"], capture_output=True, text=True, timeout=30)
+        assert run.returncode == 0, (phases, run)
+        return {(kind, name) for device in common.matrix_paths(run.stderr)["kernels"] for kind in ("took", "launches") for name in device[kind]}
+
+    prompt, decode, both = rows("pp"), rows("tg-forced"), rows("pp,tg-forced")
+    assert decode - prompt, ("the fixed decode takes no row of its own, so the record is not tested", prompt, decode)
+    assert both >= prompt | decode, ("bench --phases pp,tg-forced records the paths without", sorted((prompt | decode) - both))
+
+
 # What each placeholder stands for in a line that takes the flag, a value every command listing that flag accepts.
-PLACEHOLDERS = {"N": "1", "F": "1", "X": "0.5", "D": "cpu", "T": "f16", "TIME": "24h", "SIZE": "4gb", "M": "auto", "HOW": "refuse", "WHICH": "exact", "A,B": "1", "TEXT": "x", "PATH": "missing.txt", "NAME": "x", "REF": "main", "H": "127.0.0.1", "S": "auto", "K": "default"}
+PLACEHOLDERS = {"N": "1", "LIST": "tg-forced", "F": "1", "X": "0.5", "D": "cpu", "T": "f16", "TIME": "24h", "SIZE": "4gb", "M": "auto", "HOW": "refuse", "WHICH": "exact", "A,B": "1", "TEXT": "x", "PATH": "missing.txt", "NAME": "x", "REF": "main", "H": "127.0.0.1", "S": "auto", "K": "default"}
 
 # The last line a taken line prints: a missing input file's error, which a command may prefix with its name, or pull's on its empty quant.
 UNREACHED = re.compile(r"error: ([\w-]+: )?cannot open (file: )?missing\.|error: pull: quant is required$")
@@ -679,6 +713,8 @@ def check_console(model):
     assert b"Batched generation" in wide and b"Batched decode (fixed IDs)" in wide and b"Tokens per sequence" in wide, wide
     piped = subprocess.run([common.exe_path()] + batched, capture_output=True, timeout=30, check=True)
     assert b"bench: x2 tg2" in piped.stdout and b"bench: x2 tg-forced-batched2" in piped.stdout, piped
+    assert b"bench: phases" not in piped.stdout, piped
+    check_bench_phases(args, batched)
 
     args = ["logits", model, "abc", "--top", "3", "--threads", "1"]
     load, values = terminal(args, 80, status=True)
@@ -710,7 +746,7 @@ def check_console(model):
 def check_kernel_record(model):
     """generate's matrix-paths line carries each device's kernel plan record (docs/CLI.md, Precision): the devices, the CPU's included, name live rows by default and no row under --kernels generic.
     Returns the live rows the default run named."""
-    layer_split = ["--tensor-width", "1"] if common.tensor_width() > 1 else []
+    layer_split = whole_layers()
     live = 0
     for generic in (False, True):
         args = ["generate", model, "a", "-n", "2", "--temp", "0", "--verbose"] + layer_split + (["--kernels", "generic"] if generic else [])
@@ -735,7 +771,7 @@ def check_cache_record(model):
     """The matrix-paths line names the types K and V are kept in, each side by itself, whether a flag or the default chose them (docs/CLI.md, Precision)."""
     kept = os.environ.get("LLMX_CACHE_TYPE") or "f16"
     for flags, k, v in (([], kept, kept), (["--cache-type-k", "f32", "--cache-type-v", "f16"], "f32", "f16"), (["--cache-type-k", "f16", "--cache-type-v", "f32"], "f16", "f32")):
-        args = ["logits", model, "a", "--top", "1"] + flags
+        args = ["logits", model, "a", "--top", "1"] + whole_layers() + flags
         p = common.run_process(args, text=True)
         assert p.returncode == 0, (args, p.returncode, p.stderr)
         record = common.matrix_paths(p.stderr)
@@ -853,8 +889,8 @@ def check_run_cases(model, require):
         assert not (require and sys.platform == "linux"), "cli: llmx-cli-cases is not beside the executable, and --require-tools asks for it"
         print("cli: several commands in one process skipped (llmx-cli-cases is not beside the executable)" if sys.platform == "linux" else "cli: run_cases starts a process a command on this system  [ok]")
         return
-    logits = ["logits", model, "ab", "--top", "3"]
-    commands = [logits, logits + ["--verbose"], ["logits", "missing.gguf", "ab"], ["logits", model, "ab", "--no-such-flag"], logits, ["tokenize", model, ""], ["perplexity", model, "abababab", "-c", "4"]]
+    logits = ["logits", model, "ab", "--top", "3"] + whole_layers()
+    commands = [logits, logits + ["--verbose"], ["logits", "missing.gguf", "ab"], ["logits", model, "ab", "--no-such-flag"], logits, ["tokenize", model, ""], ["perplexity", model, "abababab", "-c", "4"] + whole_layers()]
     alone = [common.run_process(args, text=True) for args in commands]
     assert [p.returncode for p in alone] == [0, 0, 1, 2, 0, alone[5].returncode, 0], [p.returncode for p in alone]
     for args, a, b in zip(commands, alone, common.run_cases(commands)):
@@ -904,6 +940,7 @@ def run(require=False):
         budget = check_generate_budget(directory)
         contexts = check_cut_context(directory)
         check_console(model)
+        check_bench_record(directory)
         live = check_kernel_record(model)
         check_cache_record(model)
         lost = check_lost_output(model)

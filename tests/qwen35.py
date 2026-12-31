@@ -662,6 +662,16 @@ def check_drafter(model, plain, require):
         # The draft timing reaches the prompt and a verify's 4 rows, so a prompt of 12 still runs it.
         timed, skipped = re.search(r"^bench: draft-phase 3  chain \S+ ms, verify \S+ ms, \S+ ms over a step$", out, re.M), re.search(r"^bench: draft-phase skipped: .* past the context of 16$", out, re.M)
         assert (timed and not skipped) if p < 16 else (skipped and not timed), "bench's draft timing at a prompt of %d: %s" % (p, out)
+    # A drafter's phases run alone where --phases names them.
+    for phase, line, other in (("rollback", "bench: rollback keeping 3 of 4 rows", "bench: draft-phase "), ("draft-phase", "bench: draft-phase 3  chain", "bench: rollback")):
+        rc, out = cli(["bench", "--model", model, "--p", "4", "--n", "8", "--r", "1", "--drafter", "embedded", "--phases", phase])
+        assert rc == 0 and line in out and other not in out and " tok/s  (" not in out, "bench --phases %s: %s" % (phase, out)
+    # One generated token fewer than it needs, a phase says why it does not run where --phases names it, and nothing where it does not.
+    for phase, n in (("rollback", 4), ("draft-phase", 3)):
+        for named in (["--phases", phase], []):
+            rc, out = cli(["bench", "--model", model, "--p", "4", "--n", str(n), "--r", "1", "--drafter", "embedded"] + named)
+            said = re.search(r"^bench: %s skipped: .* --decode-tokens gives %d$" % (phase, n), out, re.M)
+            assert rc == 0 and bool(said) == bool(named), "bench %s with -n %d %s: %s" % (" ".join(named), n, "does not say that it skipped the phase" if named else "reports a phase nobody named", out)
     for most in (1, 4):
         rc, out = cli(["bench", "--model", model, "--p", "4", "--n", "8", "--r", "1", "--drafter", "embedded", "--draft-max", str(most)])
         counts = re.findall(r"^bench: draft-phase (\d+)  ", out, re.M)

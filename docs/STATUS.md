@@ -532,6 +532,14 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Checked:** the server component whole on one MI50 under ROCm, green with this change; the CPU, red before it and green with it.
 - **Left:** the landing.
 
+### NVIDIA's own Vulkan driver keeps the prompt tile with a test a run (2026-12-31, branch perf/nvidia-tile-run-tests on main 4cb48478f3, issue 3861)
+
+- **Goal:** a prompt on an NVIDIA card under Vulkan gets back the time the paired tile's new form (PR 3543) costs it there.
+- **Done:** `profile_for` clears `attention_tile_row_tests` for AMD's and NVIDIA's own drivers by Vulkan's driver id, which `DeviceCaps::driver_id` carries, where it read AMD's name before; every other driver keeps its module. `vulkan-buffer` holds the choice for 8 drivers, NVK among them, on 4 devices, and fails on the test's commit for NVIDIA's id alone.
+- **Measured:** the paired call alone on one RTX A4000, Vulkan, driver 595.112.07, f16 keys and values: the form with a test a row is 2.3 to 6.1% slower in all 20 cells, 0 words apart (docs/DEVICE-TUNING.md, Vulkan's paired prompt tile). No model was timed there.
+- **Checked on a card:** `vulkan-lifetime --queue` on an R9700 under AMD's Windows driver ends with 0 and reads "driver id 1, AMD proprietary driver" (built on landing N's 88463179f6, with this change's `src` and `tests`).
+- **Left:** landing. Intel cards, an R9700 under RADV and Mesa's NVK stay untimed (issue 4436).
+
 ### What a kernel's place costs, and the synthetic model's wide heads (2026-12-28, branch pageshift11/keepers, issue 2439)
 
 - **Goal:** keep what the block of a reply step's kernels (PR 3172, not landed) found: the kernel its lists missed, the figures, and the tests that do not need the block.

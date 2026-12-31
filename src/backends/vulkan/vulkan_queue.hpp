@@ -571,6 +571,7 @@ inline void Device::open(int index, bool diagnostics, const std::optional<QueueP
     fn.vkGetPhysicalDeviceProperties2(d.physical, &dp);
     d.caps.device = d.props.deviceName;
     d.caps.driver = drv.driverName;
+    static_assert(kDriverAmdProprietary == VK_DRIVER_ID_AMD_PROPRIETARY && kDriverNvidiaProprietary == VK_DRIVER_ID_NVIDIA_PROPRIETARY, "device_profile.hpp's driver ids are Vulkan's");
     d.caps.driver_id = (uint32_t)drv.driverID;
     // The pipeline cache id changes with every build of the driver, also one that keeps its version strings, so a history kept on disk is not read back under a driver that may compile other kernels.
     std::string cache;

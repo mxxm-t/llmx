@@ -623,7 +623,8 @@ inline void GpuBackend<Api>::send_behind() noexcept {
             }
             l.bytes = land_.ring.send(l.copies, *l.behind);
             if (!l.bytes) {
-                land_.ring.skip(l.copies), land_.ring.give(l.copies);
+                if (land_.ring.refused_part_way(l.copies, *l.behind)) took(land_, std::move(l), true);
+                else land_.ring.give(l.copies);
                 continue;
             }
             took(land_, std::move(l), true);

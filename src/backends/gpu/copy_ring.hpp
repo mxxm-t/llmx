@@ -261,6 +261,13 @@ public:
         if ((b.at += n) == p.bytes) b.at = 0, ++b.part;
         return n;
     }
+    // Ends `c`, whose send gave 0: true where the engine took copies of its runs before the refusal, which stay under way as a piece of no bytes, so b's memory is free only once they ended.
+    bool refused_part_way(Call& c, Backend::Behind& b) {
+        const bool some = c.rows_issued != 0;
+        skip(c);
+        if (some) ++pieces_, ++b.under_way;
+        return some;
+    }
     // A piece of `n` bytes is done with, landed or failed.
     void piece_ended(Backend::Behind& b, size_t n, bool landed) {
         --pieces_, --b.under_way;

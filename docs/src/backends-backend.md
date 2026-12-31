@@ -491,6 +491,7 @@ microbatches without putting platform details in the model layer.
   A piece of several runs is cut between runs, so `sent` is whole runs, and never fewer than 4 of them are left, since the engine's copies of rows of odd length are made 4 at a time (`CopyRing::row_copies`).
 - `landed` and `cut` say that no piece is under way, so the destination and the memory are free; `going` and `waiting` do not. `failed` is the backend's failure, and the backend keeps both until it goes, as another copy may still run.
   A piece the runtime refuses before it is issued cuts its copy.
+  One of several runs refused after a first copy of them was taken cuts it too, but it stays `going` until that copy ended.
 - Until a copy ends the ring holds its destination and each piece's `hold`, so the caller may drop its own.
 - Its bytes come without a word: a launch reads them behind a landing's word and fence, or after the host saw them and with a fence of its own (docs/ROCM.md, Streams).
 - `copies_go_on()` sends what has room, as every call here and `land()` do, and is true while a queued copy has not ended. The expert ring's reader calls it while it waits for a wave and while a wave waits for the disk.

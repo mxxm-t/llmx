@@ -836,6 +836,8 @@ With the input changed by one F32 ulp, 0 of 32 runs lie outside for the group an
 **Left.** The speed on four MI50s against the layer split, which is not measured yet; leaving a held pass between feed-forward steps for a short prompt, which only a stage of one device does; cells of the group's copies back on DeepSeek-V4.1-Flash-1214 (their checks `parts_back_check` and `expert-frames` pass on MI50s, ROCm); a pitched form of `llmx_copy_beside`, without which a card with no copy engine, CUDA and Windows copy no group's expert back.
 **Gotchas.** A held pass sums each part and step on its own, so the collective holds a step's rows; summed over every held row it took about 17 GiB a card on DeepSeek-V4.1-Flash-1214 (calculated: 20480 rows of 80 KB in 11 slots), which no fit priced.
 The ring's counts in the report are the group's first member's.
+A queued piece of a member's runs that the runtime refuses after its first copy was taken stays under way until that copy ended (`CopyRing::refused_part_way`, held by `gpu-core-copies`); before, it read as cut at once, and its memory as free.
+That repair changes the branch after a refused copy alone; every source line a copy that is taken runs through is the one the HF rows above were measured with.
 The gather of a member's runs read a shared word past a run's end that no lane had written; its value never reached an output byte (`GatherBlock::reach`, held by `gpu-core`).
 
 ### Mistral 5 Nano on ROCm and CUDA (2026-12-19, branch feat/mistral5-rocm on main 40879be86)

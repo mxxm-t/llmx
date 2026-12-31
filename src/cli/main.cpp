@@ -337,6 +337,18 @@ std::vector<std::string> drafter_sources(const std::string& value) {
     return sources;
 }
 
+// The phases a `--phases` value lists for a model bench; none is empty, unknown or listed twice.
+BenchPhases bench_phases(const std::string& value) {
+    BenchPhases p{value, false, false, false, false, false};
+    for (const auto& name : core::comma_list(value)) {
+        bool* phase = name == "pp" ? &p.pp : name == "tg" ? &p.tg : name == "tg-forced" ? &p.tg_forced : name == "rollback" ? &p.rollback : name == "draft-phase" ? &p.draft_phase : nullptr;
+        if (!phase) throw UsageError("--phases takes pp, tg, tg-forced, rollback and draft-phase, comma separated, not '" + name + "'");
+        if (*phase) throw UsageError("--phases: " + name + " is listed twice");
+        *phase = true;
+    }
+    return p;
+}
+
 // The sources in the flag's own spelling, which it reads back.
 std::string join_sources(const std::vector<std::string>& sources) {
     std::string joined;
@@ -1157,6 +1169,7 @@ static int run_command(int argc, char** argv) {
         }
         if (cmd == "bench") {
             BenchNumbers n;
+            BenchPhases phases;
             bool profile = false;
             Drafts drafts;
             bool p_given = false;
@@ -1178,6 +1191,7 @@ static int run_command(int argc, char** argv) {
                 else if (f == "--seqs") { n.seqs = int_arg(argc, argv, i, a, 1); if (model_only.empty()) model_only = a; }
                 else if (f == "--depth") { n.depth = count_arg(argc, argv, i, a, 0); if (model_only.empty()) model_only = a; }
                 else if (f == "--profile") { profile = true; if (model_only.empty()) model_only = a; }
+                else if (f == "--phases") { phases = bench_phases(flag_value(argc, argv, i, a)); if (model_only.empty()) model_only = a; }
                 else if (drafts_flag(argc, argv, i, a, f, drafts)) { if (model_only.empty()) model_only = a; }
                 else if (f == "--verbose") { exec.verbose = true; if (model_only.empty()) model_only = a; }
                 else throw UsageError("unknown flag: " + a);
@@ -1194,8 +1208,11 @@ static int run_command(int argc, char** argv) {
                 if (std::find(specs.begin(), specs.end(), "cpu") != specs.end()) throw UsageError("--profile times the kernels of Vulkan, ROCm and CUDA devices, not the CPU");
             }
             check_drafts(given, drafts);
+            if (!phases.given.empty() && (phases.rollback || phases.draft_phase) && (drafts.sources.empty() || n.seqs > 1))
+                throw UsageError("--phases rollback and draft-phase time a drafter on one sequence; give --drafter embedded or a file of MTP blocks, without --seqs");
+            if (profile && !phases.pp && !phases.tg_forced && !phases.draft_phase) throw UsageError("--profile times the pp, tg-forced and draft-phase phases, and --phases names none of them");
             if (!model_path.empty())
-                return cmd_bench_model(model_path, text, exec, text.empty() || p_given ? n.prompt : 0, n.decode, n.repeats, profile, n.seqs, n.depth, drafts);
+                return cmd_bench_model(model_path, text, exec, text.empty() || p_given ? n.prompt : 0, n.decode, n.repeats, profile, phases, n.seqs, n.depth, drafts);
             return cmd_bench(n.size, n.iters, exec.threads, n.prompt, n.decode, exec.device);
         }
         std::cerr << "unknown command: " << cmd << "\n";

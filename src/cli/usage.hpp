@@ -411,6 +411,8 @@ bool print_usage(const std::string& command, std::ostream& out) {
             << "  --seqs N                Concurrent replies for batched decode (default: " << bench.seqs << ")\n"
             << "  --depth N               History of N tokens, filled untimed, that each test runs after (default: " << bench.depth << ").\n"
             << "                          It counts toward --moe-stream-from's prompt length.\n"
+            << "  --phases LIST           Run only these phases of a model bench: pp, tg, tg-forced,\n"
+            << "                          rollback, draft-phase (default: all)\n"
             << "  --profile               Real-model kernel timing on Vulkan, ROCm and CUDA devices, and statistics on Vulkan\n"
             << "  --file PATH             Prompt text: its first --depth tokens are the history, then\n"
             << "                          the next --prompt-tokens tokens, or the rest, are the prompt\n"

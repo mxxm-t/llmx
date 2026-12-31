@@ -142,6 +142,7 @@ constexpr OptionSpelling kOptionSpellings[] = {
     {"--seqs", "-sq"},
     {"--depth", "-dep"},
     {"--profile", "-prof"},
+    {"--phases", "-ph"},
 };
 
 const OptionSpelling* option_spelling(std::string_view arg, FlagScope scope = FlagScope::non_bench) {

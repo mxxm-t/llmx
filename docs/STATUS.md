@@ -7,6 +7,7 @@ The records, each change's block as it landed or was measured and each landing s
 
 | Feature                                  | Status   |
 |------------------------------------------|----------|
+| `--phases` of `bench` runs only the phases it names (issue 4433) | Done; one timing check on a card is open (issue 4446, block below) |
 | The four-head sparse builds merge two heads between two barriers (issue 3379) | Built, and timed on one MI50 and one RTX 4090 (The four-head sparse builds merge two heads between two barriers, below) |
 | A proved history's room takes no only copy (PR 4349, issue 4347) | Done ([record](STATUS-2026-12.md)) |
 | A picture is encoded once (PR 3252, issue 3251) | Done ([record](STATUS-2026-12.md)) |
@@ -367,6 +368,14 @@ passes at `b266650` and `9511a4a` cover those smaller releases.
 See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
+
+### bench --phases (2026-12-31, branch feat/bench-phases on landing N's 88463179f6, issue 4433)
+
+- **Goal:** a timing that reads one phase of `bench --model` does not pay for the others. With four users after 16000 tokens (Qwen3-8B Q8_0, int8, one MI50) a process takes 427 s, and the replies a prompt-and-fixed-decode table never reads are about 45% of it.
+- **Done:** `--phases pp,tg,tg-forced,rollback,draft-phase` in any choice; a phase left out is not warmed up, timed or profiled. Without the flag nothing changes. The load keeps room for every phase, so the cache and the placement are the same either way. A named phase that cannot run says why. Without a `tg` reply the record of paths waits for the last phase, so `pp,tg-forced` names the decode's kernels too. Tests: `cli` (names, refusals, the one record of paths), `qwen35` (the drafter's two phases alone and skipped), `flags`.
+- **Gates:** CTest (112 of 112) and the CPU suite (59 passed, `baseline` skipped without its models) at df7f025f33, from which this head differs in this file alone. `cli` is red on the base, `cli` and `qwen35` on the code before the review. Without the flag the output equals the base's but for its figures in 7 forms, and Qwen3-0.6B Q8_0 on the CPU gives the base's tokens and logits.
+- **Left:** the hosted run, and the timing check issue 4446 holds: whether a phase run alone gives the figure it gives beside the others, on Qwen3-8B Q8_0 at int8 on one MI50 (card run `benchphase1-phases`, pass line `phases bad=0`, then its table). SAME for every phase adds one exception to docs/CLI.md, an older full run of a dense model whole in the memory of one card. DIFFERENT or NOT JUDGED anywhere changes nothing there. A crash, a phase left out without its line, or a record of paths that lacks a kernel the whole bench shows for that phase is a fault of the flag and gets an urgent issue.
+- **Gotchas:** in a full run `pp` is timed after a warm-up reply and `tg-forced` after the replies, so a table compares arms taken with the same `--phases` only, and one whose base program lacks the flag runs all arms in full. With `tg` among the phases `matrix-paths:` names `pp` and `tg`, not `tg-forced`.
 
 ### A free beside the trial for a copy stream (2026-12-30, branch fix/trial-free-fence on landing N's candidate 88463179f6, issue 3566)
 

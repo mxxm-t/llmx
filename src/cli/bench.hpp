@@ -166,9 +166,15 @@ inline double batched_tg(infer::Model& model, const std::vector<uint32_t>& promp
     return rate;
 }
 
+// The phases a model bench runs, named as its lines name them, all of them without --phases.
+struct BenchPhases {
+    std::string given;   // the flag's value, empty without it
+    bool pp = true, tg = true, tg_forced = true, rollback = true, draft_phase = true;
+};
+
 // Times what generate runs after warm-up: the prompt through prefill_turn and, on one sequence, a greedy reply of `G` tokens through infer::generate with `drafts` as generate drafts (docs/CLI.md, bench).
 // `text` is a file whose tokens give the depth's history and then the prompt, the next `P` or with `P` 0 the rest, and the kernel views after the reply run fixed ids (pp-synthetic, tg-forced, rollback, draft-phase).
-inline int cmd_bench_model(const std::string& path, const std::string& text, const ExecOptions& exec, int P, int G, int R, bool profile, int seqs, int D, Drafts& drafts) {
+inline int cmd_bench_model(const std::string& path, const std::string& text, const ExecOptions& exec, int P, int G, int R, bool profile, const BenchPhases& phases, int seqs, int D, Drafts& drafts) {
     const bool from_text = !text.empty();
     cli::Console out(std::cout, cli::terminal_columns(stdout));
     cli::Console status(std::cerr, cli::terminal_columns(stderr));
@@ -178,6 +184,7 @@ inline int cmd_bench_model(const std::string& path, const std::string& text, con
         if (!status || exec.verbose) out.field("Device", exec.device);
         out.field("Input", from_text ? text : "fixed token IDs");
         if (seqs > 1) out.field("Sequences", seqs);
+        if (!phases.given.empty()) out.field("Phases", phases.given);
         std::cout << std::flush;
     }
     std::vector<uint32_t> ids;   // the text's tokens
@@ -252,7 +259,7 @@ inline int cmd_bench_model(const std::string& path, const std::string& text, con
     };
     auto pp = [&] { return pp_from({}); };
     // generate's reply after the depth and the prompt, greedy to `G` tokens; `shown` prints generate's --verbose lines for it, the counters taken from before it.
-    const bool replies = (size_t)D + (size_t)P + (size_t)G <= (size_t)model.context_length();
+    const bool replies = phases.tg && (size_t)D + (size_t)P + (size_t)G <= (size_t)model.context_length();
     std::vector<uint32_t> before_reply = history;
     before_reply.insert(before_reply.end(), prompt.begin(), prompt.end());
     infer::Sampling gp;
@@ -379,13 +386,14 @@ inline int cmd_bench_model(const std::string& path, const std::string& text, con
         }
         line += (line.empty() ? "" : ", ") + std::to_string(launched) + "/" + std::to_string(built);
     };
-    pp();
+    if (!out && !phases.given.empty()) printf("bench: phases %s\n", phases.given.c_str());
+    if (phases.pp) pp();
     if (replies) reply(false);
     runs(untimed);
     std::vector<double> ppv, tgv, forced;
     // Each timed prompt's slices (Model::prefill_slices), which a pipelined split chooses by its own measured period, beside that prompt's rate.
     std::string slices;
-    for (int r = 0; r < R; r++) {
+    for (int r = 0; phases.pp && r < R; r++) {
         ppv.push_back(pp());
         runs(pp_runs);
         char rate[32];
@@ -398,8 +406,8 @@ inline int cmd_bench_model(const std::string& path, const std::string& text, con
         runs(tg_runs);
     }
     const std::string pp_what = from_text ? "pp" : "pp-synthetic";
-    report(pp_what, from_text ? "Prompt" : "Prompt (fixed IDs)", P, ppv, D);
-    if (!out) {
+    if (phases.pp) report(pp_what, from_text ? "Prompt" : "Prompt (fixed IDs)", P, ppv, D);
+    if (!out && phases.pp) {
         printf("bench: %s%d slices %s\n", pp_what.c_str(), P, slices.c_str());
         if (exec.verbose) printf("bench: %s%d runs launched/built %s\n", pp_what.c_str(), P, pp_runs.c_str());
     }
@@ -407,46 +415,52 @@ inline int cmd_bench_model(const std::string& path, const std::string& text, con
     if (replies) {
         report(tg_what, seqs > 1 ? "Batched generation" : "Generation", G, tgv, D + P);
         if (!out && exec.verbose) printf("bench: %s%d runs launched/built %s\n", tg_what.c_str(), G, tg_runs.c_str());
-    } else if (!out)
+    } else if (!out && phases.tg)
         printf("bench: %s skipped: the depth, the prompt and %d generated tokens reach %d tokens, past the context of %d\n", tg_what.c_str(), G, D + P + G, model.context_length());
     if (!out || exec.verbose) show_lookup_storage(model, "bench: ");
-    if (!status || exec.verbose) matrix_record(*loaded);
-    if (!out) printf("bench: pp-synthetic, tg-forced and draft-phase run fixed ids, not a text: kernel views, not a model speed\n");
-    tg_forced({});
+    // The record names the paths of pp and tg; where --phases leaves no reply to run it waits for the last phase, so it names a decode's too.
+    const bool records = !status || exec.verbose, record_last = !phases.given.empty() && !replies;
+    if (records && !record_last) matrix_record(*loaded);
+    if (!out && ((phases.pp && !from_text) || phases.tg_forced || phases.draft_phase)) printf("bench: pp-synthetic, tg-forced and draft-phase run fixed ids, not a text: kernel views, not a model speed\n");
+    if (phases.tg_forced) tg_forced({});
     runs(untimed);
-    for (int r = 0; r < R; r++) {
+    for (int r = 0; phases.tg_forced && r < R; r++) {
         forced.push_back(tg_forced({}));
         runs(forced_runs);
     }
     const std::string forced_what = seqs > 1 ? "x" + std::to_string(seqs) + " tg-forced-batched" : "tg-forced";
-    report(forced_what, seqs > 1 ? "Batched decode (fixed IDs)" : "Decode (fixed IDs)", G, forced, seqs > 1 ? (out ? P : 0) : D);
+    if (phases.tg_forced) report(forced_what, seqs > 1 ? "Batched decode (fixed IDs)" : "Decode (fixed IDs)", G, forced, seqs > 1 ? (out ? P : 0) : D);
     if (out) {
         out.section("Throughput");
         out.table({"Phase", "Tokens", "History", "Runs", "Mean (tok/s)", "Std dev"}, results);
         out.field("Fixed IDs", "Measure kernel throughput with a fixed token sequence");
         if (seqs > 1) out.field("Batched decode", "Tokens per sequence, rate across all sequences");
-        if (!replies) out.field("Generation", "Skipped: " + std::to_string(D + P + G) + " tokens exceed the context of " + std::to_string(model.context_length()));
-        out.section("Prompt repetitions");
-        out.field("Slices, tok/s", slices);
+        if (phases.tg && !replies) out.field("Generation", "Skipped: " + std::to_string(D + P + G) + " tokens exceed the context of " + std::to_string(model.context_length()));
+        if (phases.pp) {
+            out.section("Prompt repetitions");
+            out.field("Slices, tok/s", slices);
+        }
         if (exec.verbose) {
             out.section("Graph runs launched/built");
-            out.field("Prompt", pp_runs);
+            if (phases.pp) out.field("Prompt", pp_runs);
             if (replies) out.field("Generation", tg_runs);
-            out.field("Fixed decode", forced_runs);
+            if (phases.tg_forced) out.field("Fixed decode", forced_runs);
         }
-    } else if (exec.verbose) printf("bench: %s%d runs launched/built %s\n", forced_what.c_str(), G, forced_runs.c_str());
+    } else if (exec.verbose && phases.tg_forced) printf("bench: %s%d runs launched/built %s\n", forced_what.c_str(), G, forced_runs.c_str());
     // The rollback and the draft phases time a drafter's rows in the model's own passes, which lookup and a draft model do not run.
     const bool embedded = drafts.embedded && seqs <= 1;
     if (out && (embedded || (drafts.proposer && seqs <= 1))) out.section("Draft timings");
-    if (drafts.proposer && !embedded && seqs <= 1)
+    if ((phases.rollback || phases.draft_phase) && drafts.proposer && !embedded && seqs <= 1)
         printf("bench: rollback and draft-phase skipped: they time an embedded drafter's or MTP blocks' rows in the model's passes, not lookup or a draft model\n");
     // With the drafter, a round's rollback (docs/SPECULATIVE.md, section 7): after a mark and a verify of `rows` tokens, each retract keeping some rows and the decode step after it are timed up to the step's logits.
     // Each repeat takes every rejection position in turn after the same history, and the cost of keeping fewer rows is its difference from keeping all in the same repeat, reported as the median and middle half after one uncounted round.
     const size_t rollback_reach = (size_t)D + (size_t)P + rows + 1;
-    if (embedded && G > (int)rows && rollback_reach > (size_t)model.context_length())
+    if (phases.rollback && embedded && G > (int)rows && rollback_reach > (size_t)model.context_length())
         printf("bench: rollback skipped: the depth, the prompt, the verify's %zu rows and the step after them reach %zu tokens, past the context of %d\n", rows, rollback_reach,
                model.context_length());
-    else if (embedded && G > (int)rows) {
+    else if (phases.rollback && !phases.given.empty() && embedded && G <= (int)rows)
+        printf("bench: rollback skipped: the verify's %zu rows and the step after them take %zu generated tokens, and --decode-tokens gives %d\n", rows, rows + 1, G);
+    else if (phases.rollback && embedded && G > (int)rows) {
         const size_t L = (size_t)D + (size_t)P;
         const int next = (int)gen[rows];
         std::vector<std::vector<double>> after(rows + 1), recorded(rows + 1);
@@ -518,10 +532,12 @@ inline int cmd_bench_model(const std::string& path, const std::string& text, con
     // With the drafter, a draft's two phases at each draft count up to `--draft-max` (docs/SPECULATIVE.md, section 7), as completed work: the chain of that many drafts, then the verify of the last pick and that many tokens to its logits.
     // Each repeat takes every count in turn after the same history, a count of 0 being the plain step, and the medians are over the repeats after one uncounted round; a profile reads each phase's kernels in one more round.
     const size_t draft_reach = (size_t)D + (size_t)P + drafts.draft_max + 1;
-    if (embedded && draft_reach > (size_t)model.context_length())
+    if (phases.draft_phase && embedded && draft_reach > (size_t)model.context_length())
         printf("bench: draft-phase skipped: the depth, the prompt and a verify of %zu rows reach %zu tokens, past the context of %d\n", drafts.draft_max + 1, draft_reach,
                model.context_length());
-    else if (embedded && (size_t)G > drafts.draft_max) {
+    else if (phases.draft_phase && !phases.given.empty() && embedded && (size_t)G <= drafts.draft_max)
+        printf("bench: draft-phase skipped: a verify of %zu rows takes as many generated tokens, and --decode-tokens gives %d\n", drafts.draft_max + 1, G);
+    else if (phases.draft_phase && embedded && (size_t)G > drafts.draft_max) {
         const size_t L = (size_t)D + (size_t)P, K = std::min(drafts.draft_max, model.mark_rows() - 1);
         std::vector<std::vector<double>> chain(K + 1), verify(K + 1);
         // The chain is asked of the proposer over the history, as generate asks it, and the verify feeds fixed ids, since a row costs the same whatever token it holds.
@@ -560,6 +576,7 @@ inline int cmd_bench_model(const std::string& path, const std::string& text, con
             printf("bench: draft-phase %zu%s  chain %.3f ms, verify %.3f ms, %+.3f ms over a step\n", k, at.c_str(), quantile(chain[k], 0.5), v, v - step);
         }
     }
+    if (records && record_last) matrix_record(*loaded);
     if (profile) {
         if (out) out.section("Prompt and decode device profile");
         // Each stage's recordings over a run: how often one started, and the host's time in each, its wait for the residual's sender and its write into the stage's device apart (Model::StageTime).
@@ -590,17 +607,21 @@ inline int cmd_bench_model(const std::string& path, const std::string& text, con
         };
         // One more prompt and one more decode run, each read on its own, so a pass is attributed to its kernels rather than inferred from kernels timed alone.
         // A run calls its argument where its interval starts: a batched decode's after its sequences' prompts.
-        pp_from([&] { clear_times(); model.trace_stages(true); });
-        print_times("pp", (size_t)P);
-        print_stages("pp");
-        backend::Backend::HostTimes held;
-        tg_forced([&] { clear_times(); model.stage_times(); held = model.host_times(); });
-        const backend::Backend::HostTimes now = model.host_times();
-        print_times(seqs > 1 ? "batched tg" : "tg", (size_t)G * (size_t)std::max(seqs, 1));
-        printf("profile %s: host held per pass %.3f ms on tickets, %.3f for a command slot, %.3f for staging, %.3f writing, %.3f issuing held work\n", seqs > 1 ? "batched tg" : "tg",
-               (now.ticket_ms - held.ticket_ms) / G, (now.slot_ms - held.slot_ms) / G, (now.staging_ms - held.staging_ms) / G, (now.write_ms - held.write_ms) / G,
-               (now.launch_ms - held.launch_ms) / G);
-        print_stages(seqs > 1 ? "batched tg" : "tg");
+        if (phases.pp) {
+            pp_from([&] { clear_times(); model.trace_stages(true); });
+            print_times("pp", (size_t)P);
+            print_stages("pp");
+        }
+        if (phases.tg_forced) {
+            backend::Backend::HostTimes held;
+            tg_forced([&] { clear_times(); model.trace_stages(true); model.stage_times(); held = model.host_times(); });
+            const backend::Backend::HostTimes now = model.host_times();
+            print_times(seqs > 1 ? "batched tg" : "tg", (size_t)G * (size_t)std::max(seqs, 1));
+            printf("profile %s: host held per pass %.3f ms on tickets, %.3f for a command slot, %.3f for staging, %.3f writing, %.3f issuing held work\n", seqs > 1 ? "batched tg" : "tg",
+                   (now.ticket_ms - held.ticket_ms) / G, (now.slot_ms - held.slot_ms) / G, (now.staging_ms - held.staging_ms) / G, (now.write_ms - held.write_ms) / G,
+                   (now.launch_ms - held.launch_ms) / G);
+            print_stages(seqs > 1 ? "batched tg" : "tg");
+        }
         model.trace_stages(false);
         // And what the driver made of each kernel that ran: registers, shared memory and waves per SIMD, where it reports them.
         for (size_t i = 0; i < devices.size(); ++i) {

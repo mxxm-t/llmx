@@ -181,6 +181,7 @@ Each row gives the long spelling with its value, the short one, the default, wha
 | `--repeats N` (also `--r`) | `-r` | 3 | Real-model repetitions | `bench` |
 | `--seqs N` | `-sq` | 1 | Concurrent replies for batched decode | `bench` |
 | `--depth N` | `-dep` | 0 | History of N tokens, filled untimed, that each test runs after. It counts toward --moe-stream-from's prompt length. | `bench` |
+| `--phases LIST` | `-ph` | all | Run only these phases of a model bench: pp, tg, tg-forced, rollback, draft-phase | `bench` |
 | `--profile` | `-prof` | off | Real-model kernel timing on Vulkan, ROCm and CUDA devices, and statistics on Vulkan | `bench` |
 
 ## `llmx --version`
@@ -629,7 +630,7 @@ Its pp metric does not measure a real model's batched prompt pass; use the match
 Flags ([Option reference](#option-reference)): `--verbose`, `--drafter`, `--draft-max`.
 Model execution and placement flags: `--device`, `--dtype`, `--yarn`, `--yarn-original-ctx`, `--layer-shares`, `--tensor-width`, `--threads`, `--ubatch`, `--kv-tokens`, `--cache-type-k`, `--cache-type-v`.
 Expert and weight flags: `--n-cpu-moe`, `--cpu-moe`, `--moe-stream-from`, `--expert-cache`, `--expert-host`, `--expert-profile`, `--route-head`, `--lookup-storage`, `--load-mode`, `--kernels`, `--numerics`.
-Other flags: `--file`, `--prompt-tokens`, `--decode-tokens`, `--size`, `--iters`, `--model`, `--repeats`, `--seqs`, `--depth`, `--profile`.
+Other flags: `--file`, `--prompt-tokens`, `--decode-tokens`, `--size`, `--iters`, `--model`, `--repeats`, `--seqs`, `--depth`, `--phases`, `--profile`.
 
 ## `llmx bench` with a model
 
@@ -641,7 +642,7 @@ llmx bench --model <in.gguf> [flags...]
 |---|---|---|
 | Model run | `-m`/`--model`, `-p`/`--prompt-tokens`, `-n`/`--decode-tokens`, `-r`/`--repeats`, `-sq`/`--seqs`, `-dep`/`--depth` | Prompt tokens, decode tokens, repeats, concurrent sequences and optional draft depth |
 | Device execution | `--threads`, `--ubatch`, `--kv-tokens`, `--device`, `--layer-shares`, `--tensor-width`, `--n-cpu-moe`, `--cpu-moe`, `--moe-stream-from`, `--expert-cache`, `--expert-host`, `--expert-profile`, `--route-head`, `--cache-type-k`, `--cache-type-v`, `--load-mode`, `--lookup-storage`, `--kernels`, `--numerics`, `--dtype` | Shared execution options described above |
-| Measurement and drafts | `--file`, `--profile`, `--drafter`, `--draft-max`, `--verbose` | Time device kernels, measure draft chain and verify work, or print each timed repetition's graph runs |
+| Measurement and drafts | `--file`, `--phases`, `--profile`, `--drafter`, `--draft-max`, `--verbose` | Time device kernels, measure draft chain and verify work, or print each timed repetition's graph runs |
 
 `bench --model` times the path `generate` runs: a warm-up, then `-r` repeats (default 3) of the prompt of `-p` tokens through generate's prefill (`pp N`) and of a greedy reply of `-n` tokens through generate's own loop after that prompt (`tg N @ dD`, `D` the depth and the prompt), with `--ignore-eos` behaviour and no text output, every repeat from a cleared history.
 The report is the mean and standard deviation of tokens per second, the protocol reference runtimes' bench tools use for the same `-p N -n N -r R`.
@@ -649,6 +650,18 @@ The report is the mean and standard deviation of tokens per second, the protocol
 Without `--file` the prompt is fixed ids drawn from a fixed seed over the whole vocabulary, reported as `pp-synthetic N`, so a model that reads a table by token reads as many distinct rows as a prompt makes it read.
 With `--verbose`, the last `tg` repeat prints the `generate --verbose` lines for its reply (`prefill: N slices`, `kv:`, `lookup reads:`, `ahead:`, `ids:` and the drafts kept), and `matrix-paths:` names the paths the `pp` and `tg` repeats ran; where the depth, the prompt and the reply reach past the model's context, `bench: tg skipped` gives the reach instead.
 After them, kernel views over fixed ids, which bench marks as not a model speed: `tg-forced N`, `--decode-tokens` fixed tokens stepped one at a time after the depth, and with `--seqs` the batched decode below.
+
+`--phases LIST` runs only the phases it names, comma separated: `pp`, `tg`, `tg-forced` (with `--seqs` the batched decode), `rollback` and `draft-phase`.
+A phase left out is not warmed up, timed or profiled, and `bench: phases LIST` above the results says which were asked for.
+The model loads the same either way, with room for every phase, and without the flag all of them run.
+`rollback` and `draft-phase` can be named only with a drafter and one sequence, and `--profile` needs `pp`, `tg-forced` or `draft-phase` among the phases.
+A phase that is named and cannot run prints `bench: PHASE skipped:` with the reason.
+
+Where `--phases` leaves no `tg` reply to run, `matrix-paths:` comes after the last phase and names what all of them ran, so `pp,tg-forced` shows the kernels of both.
+With a reply it names `pp` and `tg` alone, as without the flag.
+
+Compare only figures taken with the same `--phases`: a full run times `pp` after a warm-up reply and `tg-forced` after the replies.
+With experts or lookup tables read from host memory or disk, the earlier phases also fill the tiers a later one reads.
 
 `--seqs N` measures batched decode through the server's scheduler without HTTP: `N` concurrent greedy replies of `--decode-tokens` tokens from the `--prompt-tokens` prompt (or `--file` text), drafting with `--drafter` where given and reported as `xN tg N @ dP` in aggregate tokens per second, followed by the fixed-id kernel view `xN tg-forced-batched`.
 The KV pool is what the run's sequences take at once, each in whole KV blocks up to the model context: the `N` sequences' prompts and tokens, or the one sequence's depth, prompt or decode and the drafter's verify rows; it is fitted to what the devices hold and backed whole at load.
@@ -667,13 +680,13 @@ What it times is the retract and the decode step after it as completed work up t
 It gives the median over the repeats of each position less keeping all 4 in the same repeat, whose retract runs nothing, with the middle half of those differences and the median time of the retract call itself on the host.
 These print as `bench: rollback keeping K of 4 rows`, beside the step after keeping all and the mark itself, over `--repeats` runs after one more that is not counted.
 It needs `--decode-tokens` of 5 or more and one sequence.
-Where the depth, the prompt, the verify's 4 rows and the step after them reach past the model's context, it prints `bench: rollback skipped` with that reach instead.
+Where the depth, the prompt, the verify's 4 rows and the step after them reach past the model's context, it prints `bench: rollback skipped` with that reach instead, and with 4 generated tokens or fewer it does not run.
 
 Last it times a draft's two phases at each draft count from 1 to `--draft-max` (3 by default), each as completed work: the chain of that many drafts after the prompt, then, on a mark, the verify of the last pick and that many tokens up to its logits, which are fixed ids and not the chain's drafts, since a row costs the same whatever token it holds.
 A count of 0 is the plain step, and each repeat takes every count in turn after the same history.
 The medians over `--repeats` repeats after one more that is not counted are printed as `bench: draft-phase 0  a step`, with the ids the verifies fed, and `bench: draft-phase K  chain X ms, verify Y ms`, with the verify's time over the step.
 It needs `--decode-tokens` above `--draft-max` and one sequence.
-Where the depth, the prompt and the verify's rows reach past the model's context, it prints `bench: draft-phase skipped` with that reach instead.
+Where the depth, the prompt and the verify's rows reach past the model's context, it prints `bench: draft-phase skipped` with that reach instead, and with no more generated tokens than `--draft-max` it does not run.
 
 The mark holds the longer of the rollback's 4 rows and `--draft-max` + 1, so the rollback's figures are those of a mark of that size.
 A model whose rings hold fewer rows of headroom times draft counts up to that headroom less one.

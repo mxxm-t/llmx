@@ -1398,6 +1398,19 @@ void checkpoint_without_slot(const Make& make, const bpe::Tokenizer& tok, uint32
     same(serve(*fresh, tok, 4, {{Req{other, 8}}})[0], reply, what);
 }
 
+// Starts `jobs` jobs, each of a reply of 8 tokens to a prompt of 300, which a reply running on keeps paused, each with a checkpoint slot of its own.
+void start_jobs(server::Scheduler& sched, uint32_t vocab, size_t jobs, const std::string& what) {
+    for (size_t n = 0; n < jobs; ++n) {
+        const std::vector<uint32_t> asked = prompt_of(18 + 10 * (uint32_t)n, 300, vocab), tail = prompt_of(21 + 10 * (uint32_t)n, 200, vocab);
+        const auto h = sched.submit(asked, params_of(Req{asked, 8}), asked.size(), 0);
+        std::vector<uint32_t> next = asked;
+        for (uint32_t id : ids_of(drain(*h))) next.push_back(id);
+        next.insert(next.end(), tail.begin(), tail.end());
+        sched.follow(h, next, true);
+        within_a_minute([&] { return sched.stats().moves[(size_t)server::Move::job_started] == n + 1; }, what + ": job " + std::to_string(n + 1) + " started");
+    }
+}
+
 // Paused jobs hold the checkpoint slots while a reply runs on, a seat is free, and a chat's next turn takes its kept state back, one job alone giving way for its slot (issue 4173).
 // The state is the chat's copy in host memory, or with `edit` a message boundary over the rows of its donor, which holds a slot beside the job's.
 void copy_beside_jobs(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab, size_t jobs, bool edit) {
@@ -1416,15 +1429,7 @@ void copy_beside_jobs(const Make& make, const bpe::Tokenizer& tok, uint32_t voca
             // Under one block, so the reply that keeps the jobs paused holds no state of its own.
             const auto long_reply = sched.submit(running, params_of(Req{running, 2000}), running.size(), 0);
             const std::vector<uint32_t> said = ids_of(drain(*sched.submit(chat, params_of(Req{chat, 8}), chat.size(), edit ? 300 : 0)));
-            for (size_t n = 0; n < jobs; ++n) {
-                const std::vector<uint32_t> asked = prompt_of(18 + 10 * (uint32_t)n, 300, vocab), tail = prompt_of(21 + 10 * (uint32_t)n, 200, vocab);
-                const auto h = sched.submit(asked, params_of(Req{asked, 8}), asked.size(), 0);
-                std::vector<uint32_t> next = asked;
-                for (uint32_t id : ids_of(drain(*h))) next.push_back(id);
-                next.insert(next.end(), tail.begin(), tail.end());
-                sched.follow(h, next, true);
-                within_a_minute([&] { return count(sched.stats(), server::Move::job_started) == n + 1; }, what + ": job " + std::to_string(n + 1) + " started");
-            }
+            start_jobs(sched, vocab, jobs, what);
             // Short enough that the turn has no further state to keep, which would ask for a slot of its own.
             turn.assign(chat.begin(), chat.begin() + 300);
             if (!edit) turn.insert(turn.end(), said.begin(), said.end());
@@ -5316,6 +5321,67 @@ void restart_without_host_memory(const gguf::GGUFModel& weights, const bpe::Toke
     std::cout << "server-resume: " << what << ": the next turn reused " << reused << " tokens" << std::endl;
 }
 
+// Paused jobs hold the checkpoint slots while a reply runs on, a seat is free, and a chat's next turn has its history on disk, larger than the host tier (issue 4183).
+// One job alone gives its slot, and the history is streamed to the devices rather than read again from its first row.
+void stream_beside_jobs(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab, size_t jobs) {
+    const std::string what = "a turn whose history streams from disk beside " + (jobs == 1 ? std::string("a paused job") : std::to_string(jobs) + " paused jobs");
+    const std::vector<uint32_t> running = prompt_of(17, 40, vocab), chat = prompt_of(23, 300, vocab), more = prompt_of(24, 40, vocab);
+    DiskRoot disk("stream-beside-jobs");
+    server::DiskOptions options = disk.options(uint64_t(1) << 30);
+    options.keep = true;
+    // Short enough that the turn has no further state to keep, which would ask for a slot of its own.
+    std::vector<uint32_t> turn = chat;
+    server::Scheduler::Stats before, after;
+    size_t reused = 0;
+    Reply reply;
+    const auto count = [](const server::Scheduler::Stats& s, server::Move m) { return s.moves[(size_t)m]; };
+    // The first server writes the chat as soon as it is idle, and the second, with a host tier no history fits, adopts its file.
+    for (const bool second : {false, true}) {
+        server::DiskOptions own = options;
+        if (!second) own.idle = std::chrono::milliseconds(0);
+        const size_t host = second ? (size_t)1 << 16 : (size_t)1 << 30;
+        auto model = make(4096, 0);
+        require(!second || model->host_bytes(kBlock) > host, what + ": the fixture's shortest history fits the host tier");
+        server::Scheduler sched(*model, tok, 4, 64, 0, false, host, nullptr, 0, false, own);
+        std::thread runner([&] { sched.run(); });
+        try {
+            if (!second) {
+                for (uint32_t id : ids_of(drain(*sched.submit(chat, params_of(Req{chat, 8}), chat.size(), 0)))) turn.push_back(id);
+                turn.insert(turn.end(), more.begin(), more.end());
+                within_disk_wait([&] { const auto s = sched.stats(); return s.disk_states >= 1 && !s.disk_in_flight; }, what + ": the chat written while idle");
+            } else {
+                within_disk_wait([&] { return sched.stats().disk_entries >= 1; }, what + ": the chat's file adopted");
+                // Under one block, so the reply that keeps the jobs paused holds no state of its own.
+                const auto long_reply = sched.submit(running, params_of(Req{running, 2000}), running.size(), 0);
+                start_jobs(sched, vocab, jobs, what);
+                within_a_minute([&] { const auto s = sched.stats(); return s.active == 1 && s.jobs == jobs && s.checkpoints == jobs; }, what + ": every checkpoint slot held and a seat free");
+                before = sched.stats();
+                const auto asks = sched.submit(turn, params_of(Req{turn, 8}), turn.size(), 0);
+                reply = drain(*asks);
+                reused = asks->reused();
+                after = sched.stats();
+                require(after.reprefill_rows == 0, what + ": a job read on while the reply ran, so it was not paused");
+                drain(*long_reply);
+                within_a_minute([&] { return sched.stats().jobs == 0; }, what + ": the jobs ended once the reply had");
+                ledger(sched.stats(), *model, what);
+            }
+        } catch (...) {
+            sched.stop();
+            runner.join();
+            throw;
+        }
+        sched.stop();
+        runner.join();
+    }
+    const auto moved = [&](server::Move m) { return count(after, m) - count(before, m); };
+    require(reused == 256, what + ": it reused " + std::to_string(reused) + " tokens, against the 256 its file holds, with " + std::to_string(moved(server::Move::read_refused)) + " reads refused");
+    require(moved(server::Move::read_started) == 1 && moved(server::Move::read_refused) == 0, what + ": " + std::to_string(moved(server::Move::read_started)) + " reads started and " +
+                                                                                                  std::to_string(moved(server::Move::read_refused)) + " refused, against 1 and 0");
+    require(moved(server::Move::job_gave_way) == 1, what + ": " + std::to_string(moved(server::Move::job_gave_way)) + " jobs gave way, against 1");
+    auto fresh = make(4096, 0);
+    same(serve(*fresh, tok, 4, {{Req{turn, 8}}})[0], reply, what);
+}
+
 // Entries kept across a restart (docs/design/DISK-TIER.md, Keeping entries across a restart): under --disk-cache-keep three conversations leave three entry files at the stop, which a second scheduler on a fresh model adopts and forks from.
 // Variants: `restart_host` bytes for the second scheduler's host tier, `first_host` for the first's, a stop before the idle moment, no byte landing, slow writes, one call to the disk longer than the limit, and repeated idle periods.
 void disk_flush(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab) {
@@ -7765,6 +7831,7 @@ int main(int argc, char** argv) {
             for (const Streamed fault : {Streamed::whole, Streamed::corrupt, Streamed::cancelled, Streamed::stopped, Streamed::device_fails, Streamed::shared, Streamed::partial, Streamed::group,
                                           Streamed::setup_fails})
                 restart_without_host_memory(weights, tok, vocab, fault);
+            for (const size_t jobs : {size_t(1), size_t(2)}) stream_beside_jobs(on(mixed, [] { return cpus(1); }, 4, jobs), bpe::Tokenizer(mixed), (uint32_t)kHybrid.vocab, jobs);
             stream_end_seen(weights, tok, vocab);
             for (const JobRead arm : {JobRead::paced, JobRead::held, JobRead::held_group, JobRead::shared, JobRead::seat, JobRead::same_round}) job_read_gives_room(weights, tok, vocab, arm);
             for (const GrowthRead arm : {GrowthRead::job, GrowthRead::queued, GrowthRead::beside, GrowthRead::pausing}) read_gives_growth_room(weights, tok, vocab, arm);

@@ -354,12 +354,21 @@ inline size_t part_width(const ModelPlan& plan, const LayerPlan& layer, Part par
     return n ? n : plan.residual;
 }
 
-// Floats in a row of the widest sum a tensor group makes, which sizes its collective: a part's (part_width), or the residual's where the embedding is split.
-inline size_t sum_width(const ModelPlan& plan) {
-    if (embedding_split(plan) || plan.layers.empty()) return plan.residual;
-    size_t n = 0;
+// Floats in a row of the widest sum a tensor group makes after a layer's part (part_width), the residual's in a plan without layers.
+inline size_t widest_part(const ModelPlan& plan) {
+    size_t n = plan.layers.empty() ? plan.residual : 0;
     for (const LayerPlan& layer : plan.layers) n = std::max({n, part_width(plan, layer, Part::mixer), part_width(plan, layer, Part::ffn)});
     return n;
+}
+
+// Floats in a row of the widest sum a tensor group makes, which sizes its collective: a part's (widest_part), or the residual's where the embedding is split.
+inline size_t sum_width(const ModelPlan& plan) { return embedding_split(plan) ? plan.residual : widest_part(plan); }
+
+// The rows of sum_width a tensor group's collective holds for passes of `rows` rows, a held one summing at most `summed` of them after a part, or 0 where a pass sums them all.
+// It holds the 3 floats a member of every argmax row too, and a held pass's wider rows of a split embedding are summed fewer at a time (Model::group_embed).
+inline size_t collective_rows(const ModelPlan& plan, size_t rows, size_t summed, size_t width) {
+    const size_t wide = sum_width(plan), parts = summed ? backend::size_mul(std::min(rows, summed), widest_part(plan)) : backend::size_mul(rows, wide);
+    return (std::max(parts, backend::size_mul(rows, 3 * width)) + wide - 1) / wide;
 }
 
 // Floats in a row a handoff carries: the residual's and each carried slot's.
@@ -595,6 +604,7 @@ struct Step {
     const backend::WavePause* pause = nullptr;         // where a slotted step of a held pass lets another pass record between two of its waves (MoeStep::pause)
     backend::HeldStep held = backend::HeldStep::none;  // where a slotted step stands in a held pass, and its pass's number (MoeStep::held, MoeStep::pass)
     uint64_t pass = 0;
+    backend::ExpertShare share{};  // a slotted step's place in its tensor group (MoeStep::share)
     // Which of the layer's update phases a call of recur runs (LayerPlan::recur_phases), every one when -1, as the mixer runs it.
     int phase = -1;
     // The tensor group the part runs on (docs/TENSOR-SPLIT.md, section 4.3): its width, each member's weights its shard (Role::shard) and its heads that share of the plan's.

@@ -98,8 +98,9 @@ inline std::optional<std::string> default_slots_refusal(const ModelWeights& weig
                 return at + "'s " + t.name + " is not a stack of equal experts the cache names";
             ++stacks;
         }
-        if (stacks == 2) return at + "'s experts have no gate, and slots are not yet measured faster for them than the CPU; --expert-cache gives them slots";
-        if (stacks != 3) return at + " has " + std::to_string(stacks) + " expert stacks, not 3";
+        // A tensor group has no plan without slots, so there the CPU is no choice to be faster.
+        if (stacks == 2 && request.width == 1) return at + "'s experts have no gate, and slots are not yet measured faster for them than the CPU; --expert-cache gives them slots";
+        if (stacks != 2 && stacks != 3) return at + " has " + std::to_string(stacks) + " expert stacks, not 2 or 3";
         for (const OpUse& u : layer.ops)
             if (u.part != Part::mixer)
                 for (size_t d = 0; d < backends.size(); ++d)
@@ -139,6 +140,7 @@ inline ModelPlan device_held_plan(const ModelPlan& plan, const PlacementRequest&
 }
 
 // One cached layer's slots as the device allocates them (backend::ExpertSlots): the slots' state words and `n` experts of each window stack of the largest cached layer, whose expert takes `expert` bytes (expert_slots).
+// A tensor group's member holds its shard of each slotted expert, a 1/width share of the expert's bytes.
 inline std::vector<Matrix> slot_matrices(const ModelWeights& weights, const ModelPlan& plan, const PlacementRequest& request, size_t expert, size_t n) {
     std::vector<std::pair<uint32_t, size_t>> stacks;
     size_t n_expert = 0;
@@ -149,7 +151,7 @@ inline std::vector<Matrix> slot_matrices(const ModelWeights& weights, const Mode
         for (const Role& role : plan.layers[l].roles)
             if (role.stream == Stream::window && role.tensor && role.experts) {
                 const TensorView& t = weights.tensors[*role.tensor];
-                s.push_back({t.type, t.bytes / role.experts});
+                s.push_back({t.type, (t.bytes / role.experts + request.width - 1) / request.width});
                 bytes += t.bytes / role.experts;
                 n_expert = std::max<size_t>(n_expert, role.experts);
             }
@@ -212,7 +214,7 @@ inline backend::PassWidths held_widths(const ModelPlan& plan, size_t rows, size_
     return w;
 }
 
-// What a held pass of `rows` in feed-forward steps of `step` takes on a device past the fitted `ubatch`: its arena's held rows, the step slots' and the head slots' `logits` rows past it, and its scratch growth (docs/src/model-place.md).
+// What a held pass of `rows` in feed-forward steps of `step` takes on a device past the fitted `ubatch`: rows, step slots, head slots, a tensor group's collective rows and scratch growth (docs/src/model-place.md).
 // With `lends` its rows lie in expert slots while a pass has them (Placement::lends), so the arena keeps a part's.
 inline size_t held_bytes(const ModelPlan& plan, const DeviceBudget& device, size_t rows, size_t step, size_t ubatch, size_t logits, bool lends = false) {
     const size_t part = std::min(rows, ubatch), past = rows - part;
@@ -223,7 +225,8 @@ inline size_t held_bytes(const ModelPlan& plan, const DeviceBudget& device, size
     // A device whose host-visible buffers are host memory keeps the handoff and index rows off it (held_host).
     const size_t crossing = device.visible_on_host ? 0 : backend::size_mul(past, backend::size_add(plan.index_width, handoff_width(plan)));
     const backend::PassWidths& p = plan.widths;
-    const size_t arena = backend::size_mul(backend::size_add(held_arena - fitted_arena, crossing), sizeof(float));
+    // A tensor group sums a held pass a part or a step at a time, so its collective holds a step's rows (Model::ensure).
+    const size_t arena = backend::size_add(backend::size_mul(backend::size_add(held_arena - fitted_arena, crossing), sizeof(float)), backend::size_mul(step_past, device.collective_per_row));
     if (!device.priced) return backend::size_add(arena, backend::size_mul(backend::size_mul(step_past, backend::size_mul(p.routed, p.expert_out)), sizeof(float)));
     const size_t held = device.priced(held_widths(plan, step)), fitted = device.priced(held_widths(plan, std::min(step, ubatch)));
     return backend::size_add(arena, held > fitted ? held - fitted : 0);
@@ -283,10 +286,10 @@ inline size_t join_bytes(const ModelPlan& plan, const LayerSplit::Stage& stage, 
     return backend::size_add(backend::size_add(wide > fitted ? wide - fitted : 0, aside(std::max(rows, replies)) - aside(replies)), held_lookups(stage, device, std::max(rows, replies), replies));
 }
 
-// Whether a placement's prompt passes may hold their rows (Model::begin): not a group's stages, nor passes with images or a drafter that reads its context rows over the whole pass (drafts_by_parts).
+// Whether a placement's prompt passes may hold their rows (Model::begin): not passes with images or a drafter that reads its context rows over the whole pass (drafts_by_parts), nor a group's with any drafter.
 // A server's pass that verifies drafts stays within a ubatch (Scheduler::form), so its prompts are held in passes of their own.
 inline bool passes_hold(const ModelPlan& plan, const PlacementRequest& request) {
-    return request.width == 1 && drafts_by_parts(plan) && request.encoder.widths.empty();
+    return drafts_by_parts(plan) && (request.width == 1 || !plan.drafter) && request.encoder.widths.empty();
 }
 
 // The slots a cached layer an automatic KV budget keeps for `most` of them to stay once held rows take their share (kHeldShare) of the room beyond a slot a layer.
@@ -391,7 +394,7 @@ inline std::vector<size_t> cached_slots(const ModelWeights& weights, const Model
                 const size_t taken = rows ? backend::size_add(held_on(d, rows, step_rows, lends[d]), join_rows ? join_on(d, join_rows) : 0) : 0;
                 const size_t room = room_of(d, layers, taken);
                 if (guess_room) (*guess_room)[d] = kept_copies(d, layers, taken);
-                n = std::min(cap, room / layers / expert);
+                n = std::min(cap, room / layers / ((expert + request.width - 1) / request.width));
                 while (n && backend::size_mul(layers, layer_bytes(devices[d], n)) > room) --n;
                 if (n && n < cap)
                     while (more + 1 < layers && backend::size_add(backend::size_mul(layers - more - 1, layer_bytes(devices[d], n)), backend::size_mul(more + 1, layer_bytes(devices[d], n + 1))) <= room) ++more;
@@ -596,13 +599,15 @@ inline bool cut_slots(const ModelWeights& weights, PlannedModel& planned, const 
         ++layers[s], held[s] += place.expert_slots[l];
     }
     for (size_t d = 1; d < short_by.size(); ++d)
-        if ((d - 1) / width < lacks.size()) lacks[(d - 1) / width] = backend::size_add(lacks[(d - 1) / width], short_by[d]);
+        if ((d - 1) / width < lacks.size()) lacks[(d - 1) / width] = std::max(lacks[(d - 1) / width], short_by[d]);
+    // A slot frees each member of a group its share of the expert alone, so the member that lacks most says how many go.
+    const size_t part = expert / width + (expert % width ? 1 : 0);
     std::vector<size_t> slots(place.expert_slots.size(), 0);
     bool cut = false;
     for (size_t s = 0; s < split.stages.size(); ++s) {
         if (!layers[s]) continue;
         // The slots go one by one from the device's sum, which expert_homes spreads anew over its layers, so a device that lacks nothing keeps every slot it had.
-        const size_t go = !named ? (held[s] + 1) / 2 : lacks[s] ? backend::blocks_for(lacks[s], expert) : 0, floor = std::min(held[s], backend::size_mul(least, layers[s]));
+        const size_t go = !named ? (held[s] + 1) / 2 : lacks[s] ? backend::blocks_for(lacks[s], part) : 0, floor = std::min(held[s], backend::size_mul(least, layers[s]));
         const size_t next = std::max(floor, held[s] - std::min(held[s], go));
         cut = cut || next < held[s];
         size_t more = next % layers[s];
@@ -643,7 +648,8 @@ struct ExpertPlaces {
 inline ExpertPlaces place_experts(const ModelWeights& weights, const ModelPlan& whole, const PlacementRequest& request, const LayerSplit& split, const std::vector<DeviceBudget>& devices, size_t most,
                                   bool tiered, std::optional<size_t> host = std::nullopt) {
     ExpertPlaces out;
-    out.lends.assign(split.stages.size(), tiered && passes_hold(whole, request));
+    // A tensor group keeps its held rows in its arenas.
+    out.lends.assign(split.stages.size(), tiered && request.width == 1 && passes_hold(whole, request));
     // The arenas' position slots cover what the KV budget reaches, as the model makes them and the footprint counts them.
     ModelPlan plan = whole;
     cover_positions(plan, covered_positions(whole, most));

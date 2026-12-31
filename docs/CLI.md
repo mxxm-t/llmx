@@ -87,7 +87,7 @@ Each row gives the long spelling with its value, the short one, the default, wha
 | `--n-cpu-moe N` | `-ncm` | 0 | Keep the experts of the first N mixture-of-experts layers on the CPU | model commands |
 | `--cpu-moe` | `-cm` | off | Keep the experts of all mixture-of-experts layers on the CPU | model commands |
 | `--moe-stream-from N` | `-msf` | 0 | Copy those experts to the device for a prompt of at least N tokens. Use 0 to disable this. Generated tokens and one-token prompts stay on CPU. | model commands |
-| `--expert-cache SIZE` | `-ec` | the room the devices have left beside the KV pool, where each layer holds a token's experts; not with --moe-stream-from | Most device bytes for slots of those experts, 4gb = 4 GiB, as many as each device has room for, which the load fills whole layers first: a step pulls a missing expert from the file or host memory and runs on the device; 0 runs them on the CPU. | model commands |
+| `--expert-cache SIZE` | `-ec` | the room the devices have left beside the KV pool, where each layer holds a token's experts; not with --moe-stream-from | Most device bytes for slots of those experts, over all devices together, 4gb = 4 GiB, as many as each device has room for, which the load fills whole layers first: a step pulls a missing expert from the file or host memory and runs on the device; 0 runs them on the CPU. | model commands |
 | `--expert-profile PATH` | `-ep` | the model's own .routes file beside it, if any | Routing profile (llmx route-profile) whose most picked experts of those layers fill their devices' room from the load. | model commands |
 | `--route-head PATH` | `-rh` | none | Route head file whose forecasts of the experts a later layer picks the expert tier reads ahead; refused without expert slots or for another model. | model commands |
 | `--expert-host SIZE` | `-eh` | what the host may still take, less a twentieth of it (at most 4 GiB) and a server's --host-cache-bytes | Most host memory for the experts the slots read from the file, which the host keeps as it reads them, the most pulled first. | model commands |
@@ -1055,11 +1055,12 @@ A prompt then runs through the devices one after another rather than in chunks t
 Each device keeps as many slots as the room it has left after the split gives, at most this cap, and the load fills them, making as many of its layers whole as they can ([MOE-OFFLOAD](MOE-OFFLOAD.md), Expert homes on the command line).
 A step pulls its missing experts into the slots from the stacks' files or host memory and runs its experts on the device, in rounds where it picks more than the slots hold.
 Without `--ubatch` a prompt pass then takes 2048 tokens where they fit, else 1024 or 512.
-It does not run over tensor groups.
+Over tensor groups (`--tensor-width` above 1) every member keeps its part of each slotted expert.
 It is refused with `--moe-stream-from`, since the cache already runs a prompt's experts on the device, with the CPU as a device, for expert stacks with a scale companion, and for a layer of more than 65535 experts.
 
 Without the flag the slots take all that room by themselves, where every device keeps expert slots in memory of its own, each cached layer holds at least a token's experts and the KV budget stays what it is without slots; otherwise the experts run on the CPU ([MOE-OFFLOAD](MOE-OFFLOAD.md), Slots by default).
 `--expert-cache 0` runs them on the CPU.
+A tensor group runs them through slots alone: `--expert-cache 0` is refused there, and so is a load without the flag where the slots by default cannot go, each naming the reason; where those slots leave the KV budget less room, the budget is cut.
 
 ### Expert homes (`--expert-profile PATH`)
 

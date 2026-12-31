@@ -286,6 +286,7 @@ inline void Model::record_stage(ExecContext& ctx, Pass& p, size_t s, size_t laye
             return rows;
         };
         const backend::WavePause pause{due, let};
+        // Off on a tensor group: its members' readers must take the waves in one order, and another pass between two of them would break it (ExpertTier::follow).
         p.pause = between && width_ == 1 ? &pause : nullptr;
         if (width_ > 1) group_record(ctx, p, s, layers);
         else single_record(ctx, p, s, layers);
@@ -298,7 +299,7 @@ inline void Model::record_stage(ExecContext& ctx, Pass& p, size_t s, size_t laye
     }
     if (!p.open) {
         // A pass whose rows stay for the next stage keeps its scratch set here until that stage has taken them.
-        if (p.stays) keep_scratch(&p, p.scratch, st.device);
+        if (p.stays) keep_scratch(&p, p.scratch, st.device, width_);
         else give_scratch(&p);
         p.turn = SIZE_MAX;
     }
@@ -580,9 +581,9 @@ inline void Model::begin(ExecContext& ctx, Pass& p, const BatchEntry* entries, s
         throw std::logic_error("inference: a state kept inside a pass that takes none there");
     // Images' device rows whose last reading submission has retired are freed.
     retiring_.erase(std::remove_if(retiring_.begin(), retiring_.end(), [&](const Retiring& r) { return devices_[r.device]->b->done(r.ticket); }), retiring_.end());
-    // A pass of more rows than the ubatch on one device a stage holds its rows: each layer's mixer runs over them in parts of the ubatch and its feed-forward step once over all, so its slots pull each expert once.
+    // A pass of more rows than the ubatch holds its rows on one device, or on a group whose slots hold fewer experts than a layer has: each layer's mixer runs in parts of the ubatch and its feed-forward step once over all.
     // Not in a context reserved without held rows, nor with images, marks or a drafter that reads more than a part's rows (drafts_by_parts).
-    bool held = (!ctx.slots || held_rows()) && width_ == 1 && rows > (size_t)ubatch_ && !image_rows && drafts_by_parts(plan_);
+    bool held = ((!ctx.slots && width_ == 1) || held_rows()) && rows > (size_t)ubatch_ && !image_rows && drafts_by_parts(plan_);
     for (size_t e = 0; held && e < n_entries; ++e) held = !entries[e].seq->mark_.held();
     if (ctx.slots && holds(rows) && !held) throw std::logic_error("inference: a pass past the ubatch that cannot hold its rows, in a context reserved for held passes");
     if (!ctx.slots) ensure(ctx, rows, want, handoffs(1), 0, held ? (size_t)ubatch_ : 0, held ? step_rows() : 0);
@@ -1247,6 +1248,40 @@ inline void Model::group_lookup(ExecContext& ctx, Pass& p, size_t g, backend::Co
     }
 }
 
+// A held pass's parts of the ubatch and steps of the step rows, one of every row where none is cut, on group g (Pass::part_rows, Pass::step_rows), cut as the pass opens on a stage.
+inline void Model::cut_held(ExecContext& ctx, Pass& p, size_t g) const {
+    p.parts.clear();
+    if (!p.part_rows && !p.stops) return;
+    std::vector<size_t> bases;
+    for (size_t b = 0; b < p.rows; b += p.part_rows ? p.part_rows : p.rows) bases.push_back(b);
+    // And at each row inside an entry whose state is kept, which the part ending there writes.
+    for (size_t e = 0; p.stops && e < p.entries.size(); ++e)
+        for (const Checkpoint* c : {&p.bound[e], &p.kept[e]})
+            if (const size_t row = c->held() ? p.runs[e].end - p.entries[e].n + c->pos() - p.start[e] : p.rows; row < p.rows) bases.push_back(row);
+    std::sort(bases.begin(), bases.end());
+    bases.erase(std::unique(bases.begin(), bases.end()), bases.end());
+    cut_parts(ctx, p, g, bases, p.parts);
+    if (!p.part_rows) return;
+    // The steps of a pass whose rows lie in several pieces are the pieces (lay_rows).
+    const std::vector<ExecContext::Scratch::Piece>& pieces = scratch(ctx, p, g).pieces;
+    bases.clear();
+    for (size_t b = 0; pieces.empty() && b < p.rows; b += p.step_rows ? p.step_rows : p.rows) bases.push_back(b);
+    for (const ExecContext::Scratch::Piece& q : pieces) bases.push_back(q.base);
+    cut_parts(ctx, p, g, bases, p.steps);
+}
+
+// Part h of layer l's mixer on member m of group g, the whole pass where it holds none (mixer_parts); held parts go in order, each reading the cache and state the parts before it wrote, and `set(step)` adds what the caller's steps carry.
+template <class Set>
+inline void Model::held_mixer(ExecContext& ctx, Pass& p, size_t g, size_t m, int l, size_t h, const Set& set) {
+    const bool state = plan_.layers[(size_t)l].cache == Cache::state;
+    Step mixer = !p.parts.empty() ? narrow(p, mixer_part(ctx, p, g + m, l), p.parts[h], m, l) : mixer_part(ctx, p, g + m, l);
+    if (state) bind_saved(mixer, ctx, p, g + m, l);
+    set(mixer);
+    if (m == 0) stream_rows(mixer);
+    arch_->mixer(mixer);
+    if (state && h + 1 == mixer_parts(p)) save(ctx, p, g + m, l);
+}
+
 // A stage of one device on its devices, through its submissions: it touches the pass, the devices the stage records on and their tickets, and no history or pool.
 inline void Model::single_record(ExecContext& ctx, Pass& p, size_t s, size_t layers) {
     const Stage& st = stages_[s];
@@ -1259,26 +1294,7 @@ inline void Model::single_record(ExecContext& ctx, Pass& p, size_t s, size_t lay
         p.spans.clear();
         for (int l = st.first; l < st.end; ++l) start_lookup(ctx, p, st.device, l);
         if (p.again) record_again(ctx, p, s);
-        p.parts.clear();
-        std::vector<size_t> bases;
-        if (p.part_rows || p.stops) {
-            for (size_t b = 0; b < p.rows; b += p.part_rows ? p.part_rows : p.rows) bases.push_back(b);
-            // And at each row inside an entry whose state is kept, which the part ending there writes.
-            for (size_t e = 0; p.stops && e < p.entries.size(); ++e)
-                for (const Checkpoint* c : {&p.bound[e], &p.kept[e]})
-                    if (const size_t row = c->held() ? p.runs[e].end - p.entries[e].n + c->pos() - p.start[e] : p.rows; row < p.rows) bases.push_back(row);
-            std::sort(bases.begin(), bases.end());
-            bases.erase(std::unique(bases.begin(), bases.end()), bases.end());
-            cut_parts(ctx, p, st.device, bases, p.parts);
-        }
-        if (p.part_rows) {
-            // The steps of a pass whose rows lie in several pieces are the pieces (lay_rows).
-            const std::vector<ExecContext::Scratch::Piece>& pieces = scratch(ctx, p, st.device).pieces;
-            bases.clear();
-            for (size_t b = 0; pieces.empty() && p.step_rows && b < p.rows; b += p.step_rows) bases.push_back(b);
-            for (const ExecContext::Scratch::Piece& q : pieces) bases.push_back(q.base);
-            if (p.step_rows) cut_parts(ctx, p, st.device, bases, p.steps);
-        }
+        cut_held(ctx, p, st.device);
         // A call over all the rows, or one a piece where they lie in several.
         const auto placed = [&](const Step& whole, const auto& call) {
             if (scratch(ctx, p, st.device).pieces.size() < 2) return call(whole, size_t(0));
@@ -1324,13 +1340,7 @@ inline void Model::single_record(ExecContext& ctx, Pass& p, size_t s, size_t lay
             if (st.device != cur) { cross(ctx, p, cur, st.device, 0, p.rows, l); cur = st.device; }
             finish_lookup(ctx, p, cur, 1, l);
             // The parts of a held pass and of one that keeps a state inside it run in order, each reading the cache and state the parts before it wrote.
-            for (size_t h = 0; h < std::max<size_t>(p.parts.size(), 1); ++h) {
-                Step mixer = !p.parts.empty() ? narrow(p, mixer_part(ctx, p, cur, l), p.parts[h], 0, l) : mixer_part(ctx, p, cur, l);
-                if (plan_.layers[(size_t)l].cache == Cache::state) bind_saved(mixer, ctx, p, cur, l);
-                stream_rows(mixer);
-                arch_->mixer(mixer);
-            }
-            if (plan_.layers[(size_t)l].cache == Cache::state) save(ctx, p, cur, l);
+            for (size_t h = 0; h < mixer_parts(p); ++h) held_mixer(ctx, p, cur, 0, l, h, [](Step&) {});
         }
         if (p.long_runs && stream_device_[(size_t)l] == (int)cur) {
             ffn_split(ctx, p, cur, l);
@@ -1380,11 +1390,7 @@ inline void Model::single_record(ExecContext& ctx, Pass& p, size_t s, size_t lay
     p.open = false;
     count_picks(p, s);
     if (s + 1 < stages_.size()) {
-        // A residual already where the next stage runs stays there.
-        // More rows than the handoff buffer holds leave through the wide one where it is free, and else stay here for the next stage to take a buffer at a time (take_chunks).
-        p.stays = cur != stages_[s + 1].device && p.rows > ctx.handoff_rows && !take_wide(ctx, p, cur);
-        if (cur != stages_[s + 1].device && !p.stays) send(ctx, p, cur, handoff_buffer(ctx, p, s, cur), 0, p.rows, stages_[s + 1].first);
-        p.at = cur;
+        leave(ctx, p, s, cur);
     } else {
         const size_t o = (size_t)place_.output_device;
         if (o != cur) { cross(ctx, p, cur, o, 0, p.rows, (int)plan_.layers.size()); cur = o; }
@@ -1558,7 +1564,7 @@ inline void Model::prepare_tokens(Pass& p, size_t s) const {
 }
 
 // The embedding on group g's members: each gathers whole rows where the table is replicated.
-// Where it is split by rows, each gathers the ids it holds and zero rows for the others into its partial rows, whose sum is the whole rows, copied into its residual.
+// Where it is split by rows, each gathers the ids it holds and zero rows for the others into its partial rows, whose sum is the whole rows, copied into its residual, as many rows at a time as the collective holds of the residual's width.
 inline void Model::group_embed(ExecContext& ctx, Pass& p, size_t g, backend::Collective& sum, const std::vector<backend::Slice>& x) {
     const backend::RowRuns all{p.runs.data(), p.runs.size()};
     const size_t W = width_;
@@ -1576,23 +1582,34 @@ inline void Model::group_embed(ExecContext& ctx, Pass& p, size_t g, backend::Col
     }
     if (!p.fed.empty()) throw std::logic_error("inference: fed rows of a split embedding");
     const Role& role = embedding_role(plan_);
-    std::vector<uint32_t> ids(p.rows);
-    for (size_t m = 0; m < W; ++m) {
-        const std::vector<shard::Span> own = shard::spans(role, W, m);
-        if (own.size() != 1) throw std::logic_error("inference: a split embedding's member holds one run of rows");
-        const uint64_t first = own[0].begin, rows = own[0].count;
-        for (size_t r = 0; r < p.rows; ++r) ids[r] = p.ids[r] >= first && p.ids[r] - first < rows ? uint32_t(p.ids[r] - first) : uint32_t(rows);
-        Step step = part(ctx, p, g + m, pass_row(m), 0, 0, p.rows, all);
-        step.x = sum.partial(m);
-        arch_->embed(step, ids.data());
-    }
-    const auto from = std::chrono::steady_clock::now();
-    sum.sum_in_place(p.rows, plan_.residual);
-    p.sum_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count();
-    const size_t bytes = backend::size_mul(backend::size_mul(p.rows, plan_.residual), sizeof(float));
-    for (size_t m = 0; m < W; ++m) {
-        const backend::Slice partial = sum.partial(m);
-        devices_[g + m]->b->copy(*x[m].buffer, x[m].offset * sizeof(float), *partial.buffer, partial.offset * sizeof(float), bytes);
+    const size_t chunk = backend::size_mul(ctx.collective_rows, sum_width(plan_)) / plan_.residual;
+    if (!chunk) throw std::logic_error("inference: a residual row wider than its group's sum");
+    std::vector<size_t> bases;
+    for (size_t b = 0; b < p.rows; b += chunk) bases.push_back(b);
+    std::vector<PassPart> parts;
+    cut_parts(ctx, p, g, bases, parts);
+    std::vector<uint32_t> ids(std::min(chunk, p.rows));
+    for (PassPart& q : parts) {
+        for (size_t m = 0; m < W; ++m) {
+            const std::vector<shard::Span> own = shard::spans(role, W, m);
+            if (own.size() != 1) throw std::logic_error("inference: a split embedding's member holds one run of rows");
+            const uint64_t first = own[0].begin, rows = own[0].count;
+            for (size_t r = 0; r < q.rows; ++r) {
+                const uint32_t id = p.ids[q.base + r];
+                ids[r] = id >= first && id - first < rows ? uint32_t(id - first) : uint32_t(rows);
+            }
+            Step step = narrow(p, part(ctx, p, g + m, pass_row(m), 0, 0, p.rows, all), q, m, 0);
+            step.x = sum.partial(m);
+            arch_->embed(step, ids.data());
+        }
+        const auto from = std::chrono::steady_clock::now();
+        sum.sum_in_place(q.rows, plan_.residual);
+        p.sum_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count();
+        const size_t bytes = backend::size_mul(backend::size_mul(q.rows, plan_.residual), sizeof(float));
+        for (size_t m = 0; m < W; ++m) {
+            const backend::Slice partial = sum.partial(m);
+            devices_[g + m]->b->copy(*x[m].buffer, (x[m].offset + q.base * plan_.residual) * sizeof(float), *partial.buffer, partial.offset * sizeof(float), bytes);
+        }
     }
 }
 
@@ -1619,18 +1636,20 @@ inline void Model::group_record(ExecContext& ctx, Pass& p, size_t s, size_t laye
         for (size_t m = 0; m < W; ++m) {
             if (s == 0) {
                 if (p.image_rows) write_media(ctx, p, g + m);
-            } else {
+            } else if (p.at != g) {
                 const auto [waited, wrote] = receive(ctx, p, p.at, handoff_buffer(ctx, p, s - 1, p.at), p.sent, g + m, 0, p.rows, st.first);
                 p.receive_ms += waited;
                 p.write_ms += wrote;
             }
         }
+        if (s && p.at != g) give_wide(p);
         for (int l = st.first; l < st.end; ++l) start_lookup(ctx, p, g, l);
         for (size_t m = 0; m < W && st.first < st.end; ++m) {
             Step step = mixer_part(ctx, p, g + m, st.first);
             step.width = W;
             arch_->pass_values(step);
         }
+        cut_held(ctx, p, g);
         p.open = true;
     }
     // Stage 0 recorded whole may cut the pass in two parts, and every later stage then cuts it at the same row, a few layers a call where it is paced.
@@ -1645,9 +1664,19 @@ inline void Model::group_record(ExecContext& ctx, Pass& p, size_t s, size_t laye
     // Stripes never outlive the call: another pass on these devices would replace the sole twin.
     const auto dtype_of = [&](size_t dev) { return options_.device_dtypes.empty() ? options_.dtype : options_.device_dtypes[dev]; };
     bool striped = false, normed = false;
-    const auto layer_sum = [&](int l, int nl, int part, Part joins) {
+    // A held pass sums each mixer part and each feed-forward step `q` as it ends, unfused, so the collective holds a step's rows.
+    const auto layer_sum = [&](int l, int nl, int part, Part joins, PassPart* q) {
         bool fused = false;
         summed([&] {
+            if (q) {
+                if (plan_.layers[(size_t)l].partial(joins)) {
+                    sum.sum_in_place(q->rows, part_width(plan_, plan_.layers[(size_t)l], joins));
+                    return join_sum(ctx, p, g, l, joins, *q, 0);
+                }
+                std::vector<backend::Slice> rows = x;
+                for (backend::Slice& r : rows) r.offset += q->base * plan_.residual;
+                return sum.sum_into(rows, q->rows, plan_.residual);
+            }
             // Only a split part is followed by a sum, so an unsplit part's entry stays whole.
             const bool next_sums = nl < end && part_split(plan_.layers[(size_t)nl], part ? Part::ffn : Part::mixer);
             const LayerPlan::Entry* e = next_sums && !plan_.layers[(size_t)l].partial(joins) && !options_.streams ? &plan_.layers[(size_t)nl].entry[part] : nullptr;
@@ -1657,12 +1686,14 @@ inline void Model::group_record(ExecContext& ctx, Pass& p, size_t s, size_t laye
                 en.runs = all;
                 en.dtype = dtype_of(g);
                 bool one = true;
+                // The feed-forward part's entry reads a cached layer's rows on its members (ffn_row).
+                const auto row = [&](size_t m) { return part ? ffn_row(m, (size_t)nl) : home_row(m, (size_t)nl); };
                 for (size_t m = 0; m < W; ++m) {
-                    en.w.push_back(home_row(m, (size_t)nl)[e->norm].slice());
+                    en.w.push_back(row(m)[e->norm].slice());
                     en.dst.push_back(slot(ctx, p, g + m, plan_.entry_slot));
                     one = one && dtype_of(g + m) == en.dtype;
                 }
-                for (uint16_t r : e->readers) en.readers.push_back(home_row(0, (size_t)nl)[r].operand());
+                for (uint16_t r : e->readers) en.readers.push_back(row(0)[r].operand());
                 if (one && sum.sum_norm(x, p.rows, plan_.residual, en)) {
                     striped = fused = true;
                     return;
@@ -1677,43 +1708,71 @@ inline void Model::group_record(ExecContext& ctx, Pass& p, size_t s, size_t laye
                 return;
             }
             const std::optional<backend::MixShape> next = nl < end ? entry_mix(g, home_row(0, (size_t)nl), plan_.layers[(size_t)nl].kind, part ? Part::ffn : Part::mixer) : std::nullopt;
-            group_sum(ctx, p, g, x, p.rows, all, plan_.layers[(size_t)l], [&](size_t m) { return home_row(m, (size_t)l); }, l, joins, next ? &*next : nullptr);
+            group_sum(ctx, p, g, x, p.rows, all, plan_.layers[(size_t)l], [&](size_t m) { return joins == Part::ffn ? ffn_row(m, (size_t)l) : home_row(m, (size_t)l); }, l, joins, next ? &*next : nullptr);
         });
         return fused;
     };
     for (int l = p.layer; l < end; l++) {
         finish_lookup(ctx, p, g, W, l);
         group_lookup(ctx, p, g, sum, l);
-        for (size_t m = 0; m < W; ++m) {
-            Step step = mixer_part(ctx, p, g + m, l);
-            if (plan_.layers[(size_t)l].cache == Cache::state) bind_saved(step, ctx, p, g + m, l);
-            step.width = W;
-            step.partial = sum.partial(m);
-            step.normed = normed;
-            if (m == 0) stream_rows(step);
-            arch_->mixer(step);
-            if (plan_.layers[(size_t)l].cache == Cache::state) save(ctx, p, g + m, l);
+        const bool mixer_sums = part_split(plan_.layers[(size_t)l], Part::mixer);
+        bool ffn_normed = false;
+        for (size_t h = 0; h < mixer_parts(p); ++h) {
+            for (size_t m = 0; m < W; ++m)
+                held_mixer(ctx, p, g, m, l, h, [&](Step& step) {
+                    step.width = W;
+                    step.partial = sum.partial(m);
+                    step.normed = normed;
+                });
+            // A mixer that splits no role ran whole on every member, so there is nothing to sum.
+            ffn_normed = mixer_sums && layer_sum(l, l, 1, Part::mixer, p.parts.empty() ? nullptr : &p.parts[h]);
         }
-        // A part that splits no role ran whole on every member, so there is nothing to sum.
-        normed = part_split(plan_.layers[(size_t)l], Part::mixer) && layer_sum(l, l, 1, Part::mixer);
-        for (size_t m = 0; m < W; ++m) {
-            Step step = part(ctx, p, g + m, home_row(m, (size_t)l), plan_.layers[(size_t)l].kind, 0, p.rows, all, l);
-            step.width = W;
-            step.partial = sum.partial(m);
-            step.zero = ctx.zeros[g + m].get();
-            step.normed = normed;
-            if (plan_.layers[(size_t)l].ffn_reads_state) state_views(step, p, g + m, l);
-            arch_->ffn(step);
+        normed = ffn_normed;
+        const bool ffn_sums = part_split(plan_.layers[(size_t)l], Part::ffn);
+        // A cached layer's experts run on every member through its slots, each member its shard of every slotted expert (Placement::expert_slots).
+        // A held pass past the step rows runs the layer in steps, every member's step h one group step, so the layer's experts are read from their store once for the whole pass.
+        const size_t steps = p.part_rows ? p.steps.size() : 1;
+        // A layer run in several steps borrows its pool's slots for them, on every member alike, so each of its experts is copied once (Model::lend_layer).
+        const bool slotted = !cache_of(0, (size_t)l).row.empty() && !cache_of(0, (size_t)l).whole, lends = steps > 1 && slotted;
+        if (lends) lend_layer(*devices_[g]->b, (size_t)l, p.tier_pass, true);
+        bool next_normed = false;
+        for (size_t h = 0; h < steps; ++h) {
+            const uint64_t group_step = ++group_steps_;
+            try {
+                for (size_t m = 0; m < W; ++m) {
+                    ExpertCache& c = cache_of(m, (size_t)l);
+                    if (!c.row.empty() && c.whole && !c.filled) throw std::logic_error("inference: a pass before fill_homes put a layer's experts in its slots");
+                    Step whole = part(ctx, p, g + m, ffn_row(m, (size_t)l), plan_.layers[(size_t)l].kind, 0, p.rows, all, l);
+                    if (plan_.layers[(size_t)l].ffn_reads_state) state_views(whole, p, g + m, l);
+                    Step step = p.part_rows ? narrow(p, std::move(whole), p.steps[h], m, l) : std::move(whole);
+                    if (!c.row.empty() && !c.whole) {
+                        step.experts = &c.slots;
+                        step.share = {group_step, 0, (uint32_t)m, (uint32_t)W};
+                        c.slots.counts = c.counts->data() + pass_kind(p);
+                        step.pass = p.tier_pass;
+                        if (p.part_rows) step.held = h + 1 < steps ? backend::HeldStep::open : backend::HeldStep::last;
+                    }
+                    step.width = W;
+                    step.partial = sum.partial(m);
+                    step.zero = ctx.zeros[g + m].get();
+                    step.normed = normed;
+                    arch_->ffn(step);
+                }
+            } catch (...) {
+                if (slotted) restart_pool((size_t)l);
+                throw;
+            }
+            if (lends && h + 1 == steps) lend_layer(*devices_[g]->b, (size_t)l, p.tier_pass, false, true);
+            next_normed = ffn_sums && layer_sum(l, l + 1, 0, Part::ffn, p.part_rows ? &p.steps[h] : nullptr);
         }
-        normed = part_split(plan_.layers[(size_t)l], Part::ffn) && layer_sum(l, l + 1, 0, Part::ffn);
+        normed = next_normed;
     }
     p.layer = end;
     if (end < st.end) return stage_submit(ctx, p, s, g);
     p.open = false;
     count_picks(p, s);
     if (s + 1 < stages_.size()) {
-        send(ctx, p, g, handoff_buffer(ctx, p, s, g), 0, p.rows, stages_[s + 1].first);
-        p.at = g;
+        leave(ctx, p, s, g);
     } else if (p.want) {
         // Each member's vocabulary rows of every row that wants logits, each copied by its member into its slice of the rows in host memory the members import, behind no wait; the pass's logits wait for every member's submission.
         // A member's rows sit from the pass's logits row on, so passes in flight keep apart; an argmax pass keeps them on the members, and every member picks the ids from the candidates of all, as Model::draft_record does.
@@ -1749,7 +1808,8 @@ inline void Model::group_record(ExecContext& ctx, Pass& p, size_t s, size_t laye
 inline size_t Model::cut_row(ExecContext& ctx, const Pass& p) const {
     constexpr size_t kGrid = 64;
     static_assert(kCutRows >= 2 * kGrid, "each part of a cut pass holds a whole chunk of the grid");
-    if (width_ < 2 || p.rows < kCutRows || p.image_rows || p.long_runs || !p.group_pos.empty()) return 0;
+    // A partial expert cache's slots are refilled by each step's picks, so its pass is not cut into parts whose steps interleave.
+    if (width_ < 2 || p.rows < kCutRows || p.image_rows || p.long_runs || !p.group_pos.empty() || partial_cache_) return 0;
     for (const BatchEntry& e : p.entries)
         if (e.seq->mark_.held()) return 0;
     const size_t middle = p.rows / 2;
@@ -1909,18 +1969,7 @@ inline void Model::cut_record(ExecContext& ctx, Pass& p, size_t s, size_t cut, i
         PassPart& q = parts[h];
         const auto from = std::chrono::steady_clock::now();
         sum.finish(h, q.base, q.rows, sent_w[h]);
-        if (plan_.layers[(size_t)l].partial(closes[h])) {
-            for (size_t m = 0; m < W; ++m) {
-                Step whole = part(ctx, p, g + m, home_row(m, (size_t)l), plan_.layers[(size_t)l].kind, 0, p.rows, all, l);
-                if (keeps_slot(plan_.layers[(size_t)l])) state_views(whole, p, g + m, l);
-                Step step = narrow(p, whole, q, m, l);
-                step.width = W;
-                step.partial = sum.partial(m);
-                step.partial.offset += q.base * wide;
-                step.joins = closes[h];
-                arch_->join(step);
-            }
-        }
+        if (plan_.layers[(size_t)l].partial(closes[h])) join_sum(ctx, p, g, l, closes[h], q, q.base);
         p.sum_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count();
     };
     try {
@@ -1938,7 +1987,7 @@ inline void Model::cut_record(ExecContext& ctx, Pass& p, size_t s, size_t cut, i
                     finish(h);
                     PassPart& q = parts[h];
                     for (size_t m = 0; m < W; ++m) {
-                        Step whole = phase ? part(ctx, p, g + m, home_row(m, (size_t)l), layer.kind, 0, p.rows, all, l) : mixer_part(ctx, p, g + m, l);
+                        Step whole = phase ? part(ctx, p, g + m, ffn_row(m, (size_t)l), layer.kind, 0, p.rows, all, l) : mixer_part(ctx, p, g + m, l);
                         if (phase && layer.ffn_reads_state) state_views(whole, p, g + m, l);
                         Step step = narrow(p, whole, q, m, l);
                         step.width = W;
@@ -1984,6 +2033,21 @@ inline std::optional<backend::MixShape> Model::entry_mix(size_t g, const Weight*
     for (size_t m = 1; !own.empty() && m < width_; ++m)
         if (own[g + m] != own[g]) return std::nullopt;
     return arch_->entry_mix(w, kind, part, own.empty() ? options_.dtype : own[g]);
+}
+
+// Each member's part of layer l after the group's sum of part q's rows, whose partial rows start at row `at` of the collective's, joined into its residual (Architecture::join); `joins` is the part whose rows the sum closed.
+inline void Model::join_sum(ExecContext& ctx, Pass& p, size_t g, int l, Part joins, PassPart& q, size_t at) {
+    const LayerPlan& layer = plan_.layers[(size_t)l];
+    for (size_t m = 0; m < width_; ++m) {
+        Step whole = part(ctx, p, g + m, joins == Part::ffn ? ffn_row(m, (size_t)l) : home_row(m, (size_t)l), layer.kind, 0, p.rows, {p.runs.data(), p.runs.size()}, l);
+        if (keeps_slot(layer)) state_views(whole, p, g + m, l);
+        Step step = narrow(p, whole, q, m, l);
+        step.width = width_;
+        step.partial = ctx.collectives[g]->partial(m);
+        step.partial.offset += at * sum_width(plan_);
+        step.joins = joins;
+        arch_->join(step);
+    }
 }
 
 // Group g's sum after a part: added to each member's residual x[m], or summed in place and joined into x[m] by each member (Architecture::join) where LayerPlan::partial says so.
@@ -2221,7 +2285,8 @@ inline void Model::take_back(size_t d) noexcept {
         try { give(); } catch (const std::exception& e) { lost(e.what()); } catch (...) { lost("unknown"); }
     };
     tried([&] {
-        const Recording held(*this, d, 1);
+        // A tensor group's lends are recorded on every member.
+        const Recording held(*this, d, std::min(width_, devices_.size() - d));
         backend::Backend& b = *devices_[d]->b;
         constexpr uint64_t ended = backend::ExpertTier::kEnded;
         for (const uint32_t t : tier_->opened(ended))
@@ -2314,7 +2379,7 @@ inline void Model::ensure(ExecContext& ctx, size_t rows, size_t want, size_t buf
         std::vector<ExecContext::Scratch::LookupScratch> result;
         for (size_t l = 0; l < plan_.layers.size(); ++l) {
             const auto& lookup = plan_.layers[l].lookup;
-            if (!lookup || size_t(place_.mixer_device[l]) != device - device % width_) continue;
+            if (!lookup || size_t(place_.mixer_device[l]) != device - member_of(device)) continue;
             const auto& source = home_[l][lookup->role].row_source;
             const Role* split = split_lookup(l);
             if (!source && !split) continue;
@@ -2323,7 +2388,7 @@ inline void Model::ensure(ExecContext& ctx, size_t rows, size_t want, size_t buf
             if (result.empty()) result.resize(plan_.layers.size());
             auto& target = result[l];
             const bool scaled = source && home_[l][lookup->role].scale_count;
-            if (device % width_ == 0) {
+            if (member_of(device) == 0) {
                 target.ids.resize(count);
                 if (scaled) target.grid_rows.resize(count);
             }
@@ -2440,8 +2505,9 @@ inline void Model::ensure(ExecContext& ctx, size_t rows, size_t want, size_t buf
         ctx.width = plan_.vocab;
     }
     if (width_ == 1) return;
-    // A tensor group's collective for the rows the arenas now hold, and each member of the head's group its slice of the logits rows.
-    join_groups(ctx, rows);
+    // A tensor group's collective for the rows it sums at once, which are a part's or a step's of a held pass.
+    // An argmax pass and a drafter's chain sum 3 floats a member a row in the same partials (Model::draft_record), more than a tiny model's row holds.
+    join_groups(ctx, collective_rows(plan_, rows, std::max(parts, steps), width_));
     ctx.member_logits.resize(devices_.size());
     const size_t o = (size_t)place_.output_device;
     // A member's own rows are device memory: the head writes them at device speed, and the copy into the imported host rows is a device-to-host transfer, not a kernel reading and writing host memory.
@@ -2454,22 +2520,20 @@ inline void Model::ensure(ExecContext& ctx, size_t rows, size_t want, size_t buf
     }
 }
 
-// The collective of each tensor group that has none for `rows` rows, or with `anew` whose sum gave up, its members drained of the context's work first.
+// The collective of each tensor group that has none for `rows` rows of its sums (collective_rows), or with `anew` whose sum gave up, its members drained of the context's work first.
 inline void Model::join_groups(ExecContext& ctx, size_t rows, bool anew) {
     ctx.collectives.resize(devices_.size());
     ctx.zeros.resize(devices_.size());
     const bool clears = std::any_of(plan_.layers.begin(), plan_.layers.end(), has_experts) || (plan_.drafter && has_experts(*plan_.drafter));
     const bool rings = std::any_of(plan_.layers.begin(), plan_.layers.end(), has_ring_convs) || (plan_.drafter && has_ring_convs(*plan_.drafter));
-    for (size_t g = 0; g < devices_.size(); g += width_) {
+    for (size_t g = group_base_; g < devices_.size(); g += width_) {
         if (!devices_[g]->used || (ctx.collectives[g] && ctx.collective_rows >= rows && !(anew && ctx.collectives[g]->gave_up()))) continue;
         std::vector<backend::Backend*> members;
         for (size_t m = g; m < g + width_; ++m) {
             members.push_back(devices_[m]->b.get());
             devices_[m]->b->wait(ctx.tickets[m]);
         }
-        // An argmax pass and a drafter's chain sum 3 floats a member a row in the same partials (Model::draft_record), more than a tiny model's row holds.
-        const size_t sw = sum_width(plan_), cands = 3 * width_;
-        std::unique_ptr<backend::Collective> sum = devices_[g]->b->join(members, cands > sw ? (rows * cands + sw - 1) / sw : rows, sw, rings);
+        std::unique_ptr<backend::Collective> sum = devices_[g]->b->join(members, rows, sum_width(plan_), rings);
         if (!sum) throw std::runtime_error("inference: the backends of a tensor group have no cross-device sum");
         if (ctx.collectives[g]) ctx.gave_up_before += ctx.collectives[g]->gave_up();
         ctx.collectives[g] = std::move(sum);
@@ -2613,8 +2677,17 @@ inline void Model::close_room(ExecContext& ctx, const Pass& p, size_t d) {
     sc.pieces.clear();
 }
 
-// A held pass's rows, left in the last stage's scratch set (Pass::stays), cross to stage s's device through the one handoff buffer a buffer of rows at a time, each chunk's send and take ordered on the devices by the buffer's Handoff.
-// This stage's thread records both halves, the sender's under its recording lock and then the reader's, one lock at a time, and gives the sender's scratch set back once the last chunk's send is recorded (docs/src/model-passes.md).
+// The residual leaves device `from`, a tensor group's first member, as stage s of a pass ends; one already where the next stage runs stays there.
+// More rows than the handoff buffer holds leave through the wide one where it is free, and else stay for the next stage to take a buffer at a time (take_chunks).
+inline void Model::leave(ExecContext& ctx, Pass& p, size_t s, size_t from) {
+    const Stage& next = stages_[s + 1];
+    p.stays = from != next.device && p.rows > ctx.handoff_rows && !take_wide(ctx, p, from);
+    if (from != next.device && !p.stays) send(ctx, p, from, handoff_buffer(ctx, p, s, from), 0, p.rows, next.first);
+    p.at = from;
+}
+
+// A held pass's rows, left in the last stage's scratch set (Pass::stays), cross to every member of stage s's group, or its one device, through the one handoff buffer a buffer of rows at a time, ordered on the devices by its Handoff.
+// This stage's thread records both halves, one recording lock at a time, and gives the sender's scratch set back once the last chunk's send is recorded (docs/src/model-passes.md).
 inline void Model::take_chunks(ExecContext& ctx, Pass& p, size_t s) {
     const size_t from = p.at, to = stages_[s].device, buffer = handoff_buffer(ctx, p, s - 1, from);
     for (size_t base = 0; base < p.rows; base += ctx.handoff_rows) {
@@ -2623,8 +2696,8 @@ inline void Model::take_chunks(ExecContext& ctx, Pass& p, size_t s) {
             const Recording held(*this, from, 1);
             send(ctx, p.scratch, from, buffer, base, rows, stages_[s].first, nullptr, 0);
         }
-        const Recording held(*this, to, 1);
-        p.write_ms += receive(ctx, p.scratch, from, buffer, 0, to, base, rows, stages_[s].first, nullptr, 0).second;
+        const Recording held(*this, to, width_);
+        for (size_t m = 0; m < width_; ++m) p.write_ms += receive(ctx, p.scratch, from, buffer, 0, to + m, base, rows, stages_[s].first, nullptr, 0).second;
     }
     {
         // The sender's copies are its context's last work there, which a grown arena waits for.
@@ -2634,7 +2707,7 @@ inline void Model::take_chunks(ExecContext& ctx, Pass& p, size_t s) {
     }
     p.stays = false;
     p.at = to;
-    give_scratch(&p, from);
+    for (size_t m = 0; m < width_; ++m) give_scratch(&p, from + m);
     if (ctx.freed) ctx.freed();
 }
 

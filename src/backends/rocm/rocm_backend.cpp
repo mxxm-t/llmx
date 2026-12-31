@@ -206,12 +206,22 @@ struct HipApi {
         return {std::all_of(links, links + hops, [](const hsa_amd_memory_pool_link_info_t& l) { return l.atomic_support_64bit; }),
                 std::min_element(links, links + hops, [](const auto& a, const auto& b) { return a.max_bandwidth < b.max_bandwidth; })->max_bandwidth};
     }
-    // Copies `bytes` from `src` to `dst`, both as the device sees them, on the engine, after every copy issued on it before, and takes 1 from `signal` once done.
-    static Error engine_copy(const CopyEngine& e, void* dst, const void* src, size_t bytes, uint64_t signal) {
+    // Copies `bytes` from `src` to `dst`, both as the device sees them, on the engine, after every copy issued on it before and once the `n` signals at `after` are 0, and takes 1 from `signal` once done.
+    static Error engine_copy(const CopyEngine& e, void* dst, const void* src, size_t bytes, uint64_t signal, const uint64_t* after = nullptr, size_t n = 0) {
+        static_assert(sizeof(hsa_signal_t) == sizeof(uint64_t));
         const hsa_agent_t to{e.to_host ? e.host : e.device}, from{e.to_host ? e.device : e.host};
-        const hsa_status_t s = hsa()->hsa_amd_memory_async_copy_on_engine(dst, to, src, from, bytes, 0, nullptr, {signal}, (hsa_amd_sdma_engine_id_t)e.id, true);
-        return s == HSA_STATUS_SUCCESS ? hipSuccess : s == HSA_STATUS_ERROR_OUT_OF_RESOURCES ? hipErrorOutOfMemory : hipErrorLaunchFailure;
+        return copied(hsa()->hsa_amd_memory_async_copy_on_engine(dst, to, src, from, bytes, (uint32_t)n, n ? reinterpret_cast<const hsa_signal_t*>(after) : nullptr, {signal}, (hsa_amd_sdma_engine_id_t)e.id, true));
     }
+    // Copies `rows` runs of `run` bytes, a pitch apart on either side, on an engine the runtime chooses, so in no order with engine_copy's; a pitch is a multiple of 4, an address any.
+    static Error engine_copy_rows(const CopyEngine& e, void* dst, size_t dst_pitch, const void* src, size_t src_pitch, size_t run, size_t rows, uint64_t signal) {
+        // An offset within the row carries the bytes an address lies past a word, and no row may cross its pitch.
+        const size_t dx = (uintptr_t)dst % 4, sx = (uintptr_t)src % 4;
+        if (dst_pitch % 4 || src_pitch % 4 || dx + run > dst_pitch || sx + run > src_pitch) return hipErrorInvalidValue;
+        const hsa_pitched_ptr_t to{(uint8_t*)dst - dx, dst_pitch, dst_pitch * rows}, from{(uint8_t*)const_cast<void*>(src) - sx, src_pitch, src_pitch * rows};
+        const hsa_dim3_t to_at{(uint32_t)dx, 0, 0}, from_at{(uint32_t)sx, 0, 0}, range{(uint32_t)run, (uint32_t)rows, 1};
+        return copied(hsa()->hsa_amd_memory_async_copy_rect(&to, &to_at, &from, &from_at, &range, {e.device}, e.to_host ? hsaDeviceToHost : hsaHostToDevice, 0, nullptr, {signal}));
+    }
+    static Error copied(hsa_status_t s) { return s == HSA_STATUS_SUCCESS ? hipSuccess : s == HSA_STATUS_ERROR_OUT_OF_RESOURCES ? hipErrorOutOfMemory : hipErrorLaunchFailure; }
     static Error signal_create(uint64_t* s) {
         hsa_signal_t g{};
         if (hsa()->hsa_signal_create(0, 0, nullptr, &g) != HSA_STATUS_SUCCESS) return hipErrorOutOfMemory;
@@ -221,6 +231,7 @@ struct HipApi {
     static int64_t* signal_word(uint64_t s) { return const_cast<int64_t*>(&reinterpret_cast<amd_signal_t*>(s)->value); }
     static void signal_destroy(uint64_t s) { (void)hsa()->hsa_signal_destroy({s}); }
     static void signal_set(uint64_t s, int64_t v) { hsa()->hsa_signal_store_relaxed({s}, v); }
+    static void signal_take(uint64_t s, int64_t n) { hsa()->hsa_signal_subtract_screlease({s}, n); }
     static int64_t signal_value(uint64_t s) { return hsa()->hsa_signal_load_scacquire({s}); }
 #endif
     static constexpr bool dot4_everywhere = false;   // gfx906 alone builds the f32 module's 8-bit dot kernels (GPU_DOT4_TAKEN), which the dot module's load marks

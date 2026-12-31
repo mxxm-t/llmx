@@ -596,9 +596,9 @@ struct PlannedModel {
     int ubatch = 0;        // the prompt rows a pass takes, the request's or the backends' preferred chunk where it fits (plan_placement); 0 for kDefaultUbatch
 };
 
-// Whether the placement of `request` over `backends` adds a CPU backend for experts on the CPU, which it does before a device, or a layer split over devices, none of them the CPU.
+// Whether the placement of `request` over `backends` adds a CPU backend for experts on the CPU, which it does before a device, a layer split or tensor groups over devices, none of them the CPU.
 inline bool adds_host_for_experts(const std::vector<backend::BackendPtr>& backends, const PlacementRequest& request) {
-    return request.cpu_moe && request.width == 1 &&
+    return request.cpu_moe &&
            std::none_of(backends.begin(), backends.end(), [](const backend::BackendPtr& b) { return !b || b->is_cpu(); });
 }
 

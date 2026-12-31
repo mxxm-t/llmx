@@ -8208,3 +8208,36 @@ The same bytes read by neighbouring lanes take 112 us there, and 73 to 77% of th
 
 **A copy the driver folds** (read in the compiled code, RADV 25.0.7): `in_ = next` over an array, followed by new loads into `next`, compiled to code that reads the new values, though the SPIR-V is right; every build of two or more columns then multiplied a stage's weights by the next stage's X.
 Keep a value computed from the array, here the rounded X, not a copy of it, and check the compiled code: the one-column build was right and would have passed alone.
+
+## A group member's runs of an expert, host frame to card and back (2026-12-22, dspipe14/frame)
+
+Measured on MI50s (gfx906, ROCm 7.2.1): DeepSeek-V4.1-Flash's down matrix, 4096 rows of 1530 bytes, of which a member of four takes 391 or 374, four experts at once, the median of 96 rounds in ms an expert, 0 wrong bytes.
+
+| Way | 1 card idle | 4 cards beside a kernel that reads VRAM |
+|---|---|---|
+| packed by the host, linear DMA (packing not counted) | 0.120 | 0.325 |
+| gather kernel over shared memory (`llmx_expert_gather`) | 0.180 | 0.368 |
+| pitched DMA, `hsa_amd_memory_async_copy_rect`, 4 interleaved copies | 0.171 | 0.362 |
+| HIP `hipMemcpy2DAsync`, the same 4 copies | 0.654 | 1.009 |
+| back, pitched DMA | 0.151 | 0.200 |
+| back, HIP 2D | 2.220 | 3.991 |
+
+- The gather takes 1 to 5% longer than the pitched DMA and lowers the kernel's VRAM rate from 768 to 726 GB/s with four cards.
+- The pitched copy needs base addresses and pitches on 4 bytes, and no row may cross its pitch.
+- A word copied behind the pieces' signal arrives 8 to 12 us after them at the median and up to 5.6 ms at worst; a host that polls the signal and writes the word adds nothing.
+- HIP's pitched copy to host memory is no way back; the copy engine's is.
+
+The same landing from llmx's own ring, with the gate and the up matrix beside the down matrix (2026-12-22, dspipe31/columns).
+Measured on MI50s under ROCm 7.2.1: four experts at once, the median of 60 rounds in ms an expert, arms in turns, 0 wrong bytes in every cell; "busy" is beside a kernel that reads VRAM.
+
+| Way | width 4, 1 card | width 4, 4 cards | width 4, 4 cards busy | width 2, 1 card | width 2, 2 cards | width 2, 2 cards busy |
+|---|---:|---:|---:|---:|---:|---:|
+| packed already, linear DMA | 0.350 | 0.861 | 1.312 | 0.680 | 0.742 | 1.000 |
+| down matrix by pitched DMA | 0.351 | 0.750 | 1.494 | 0.678 | 0.747 | 1.244 |
+| the same in pieces of 1 MiB | 0.363 | 0.750 | 1.327 | 0.695 | 0.748 | 1.073 |
+| down matrix by the gather kernel | 0.360 | 0.746 | 1.250 | 0.694 | 0.747 | 1.001 |
+| one host thread packs, then linear DMA | 0.385 | 1.388 | 1.942 | 0.715 | 1.120 | 1.666 |
+
+- Pitched DMA beats packing on the host in every cell, so frames stay as the file stores them and one frame serves every member.
+- The first row leaves the packing out, so it is a bound and no way of its own.
+- With several busy cards the pitched copy's median is above the kernel's, 1.494 against 1.250 and 1.244 against 1.001, but the rounds spread from 0.37 to over 5 ms on a host at a load of 39, so this order is not settled; the kernel takes the VRAM rate from 750 to 736 GB/s at width 4 and from 757 to 726 at width 2.

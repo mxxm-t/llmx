@@ -97,6 +97,26 @@ constexpr unsigned kHcCollapseStage = 3840;
 constexpr unsigned kDeltaProductSteps = 4, kDeltaProductViewRows = 8;
 // The experts llmx_moe_places counts in shared memory at most (kernels/f32.gpu), the most a routed tile or walk call groups by expert.
 constexpr unsigned kGroupExperts = 1024;
+// The bytes of a slot a block of llmx_expert_gather joins in shared memory, and the runs it takes them from at most (kernels/f32_expert_ring.h).
+constexpr unsigned kGatherBytes = 16384, kGatherRuns = 256;
+constexpr bool gathers_run(unsigned long long run) { return run && kGatherBytes / run + 2 <= kGatherRuns; }
+// A block of llmx_expert_gather: `bytes` of a slot, the first `skip` bytes into a run, whose byte lies at `at` of the frame, and the runs `pitch` apart.
+// Run r is the block's bytes from begins(r) to ends(r); its covering 16-byte words lie in shared memory from first(r) on, two more for each run before it, and held(r) of them are written.
+struct GatherBlock {
+    unsigned run, skip, bytes;
+    unsigned long long pitch, at;
+    constexpr unsigned begins(unsigned r) const { return r ? r * run - skip : 0; }
+    constexpr unsigned ends(unsigned r) const { return (r + 1) * run - skip; }
+    constexpr unsigned long long source(unsigned r) const { return r ? at + r * pitch - skip : at; }
+    constexpr unsigned first(unsigned r) const { return begins(r) / 16 + 2 * r; }
+    constexpr unsigned held(unsigned r) const { return (((unsigned)source(r) & 15) + (ends(r) < bytes ? ends(r) : bytes) - begins(r) + 15) / 16; }
+    // Where shared memory has byte `in` of run r.
+    constexpr unsigned lies(unsigned r, unsigned in) const { return first(r) * 16 + ((unsigned)source(r) & 15) + in; }
+    // The 4-byte word with the last of the `need` bytes from `a` on: the one after a's own word only where they reach it, since past a run's end that word is not written.
+    static constexpr unsigned reach(unsigned a, unsigned need) { return (a + need - 1) / 4; }
+};
+// The bit of a wave's ticket that says its reader failed (Backend::kLandFailed), which every kernel that reads a ticket refuses.
+constexpr unsigned kExpertFailedBit = 62;
 // The trailing pointers a Windows HIP kernel taking a struct of device pointers has (kernels/port.h, LLMX_SEEN), which the host fills with the allocations its arguments name.
 constexpr unsigned kSeenSlots = 24;
 #if defined(LLMX_SEEN_COUNT)

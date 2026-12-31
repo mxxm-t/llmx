@@ -150,7 +150,7 @@ inline void VulkanBackend::keep_experts(const ExpertSlots& c, const ExpertLend& 
     if (!expert_ring_ || expert_ring_->faulted()) return;
     ExpertRing& ring = *expert_ring_;
     const size_t chunks = ring.stacks(c, "vulkan: ", [](size_t, const ExpertSlots::Stack&, size_t) {}), base = c.pool_from(), at = base + c.lend_at();
-    const ExpertRing::Source src = ExpertRing::closing(c, d);
+    ExpertRing::Source src = ExpertRing::closing(c, d);
     ring.close(c, d, [&](bool) {
         const uint64_t seq = ring.next();
         const uint32_t kc[16] = {u32(at + 1), u32(d.slots.size()), u32(at + d.own_at(c)), u32(d.own(c).size()), u32(at + d.need_at()), u32(ring.half()), uint32_t(seq), u32(base + c.owner_at()), u32(base + c.age_at()), u32(base + c.counts_at()), u32(base + c.picks_at()), u32(ring.half_at(seq)), c.tag, u32(base), u32(ExpertSlots::layer_words(c.n_expert)), u32(c.n_expert)};
@@ -212,7 +212,7 @@ inline void VulkanBackend::cached_step(const MoeStep& m, Slice h, Slice y, size_
     ExpertRing& ring = ExpertRing::of(expert_ring_, *this, c, "vulkan: ");
     const size_t chunks = ring.stacks(c, "vulkan: ", [](size_t, const ExpertSlots::Stack&, size_t) {});
     const ExpertRing::Adds adds = ExpertRing::adds_of(rows, runs);
-    const ExpertRing::Source src = ExpertRing::source(c, rows, adds, m.held, m.pass);
+    ExpertRing::Source src = ExpertRing::source(c, rows, adds, m.held, m.pass, m.share);
     const ExpertRing::Plan planned = ring.plan(entries, c, src);
     // The routing the step without the cache takes: the fused route where that step fuses, else the base's.
     MoePlan plan;

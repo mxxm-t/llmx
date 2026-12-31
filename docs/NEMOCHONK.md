@@ -64,7 +64,8 @@ What follows is read from the publisher's reference implementation; items marked
 - Shared: `w2(a(w1 f))`, where `f = ffn_norm(read_ffn(S'))` reads the streams after the mixer's write; the layer's update is routed plus shared.
 - `a(x) = relu(16 tanh(x / 16))^2`, the clamped squared ReLU; the dense FFN is `w2(a(w1 f))` as well.
 - In llmx the layer is one `Backend::moe_step` with a latent and experts without a gate ([backends-backend](src/backends-backend.md)), so `--cpu-moe --expert-cache` runs its experts on the device from slots, as for the other routed models ([MOE-OFFLOAD](MOE-OFFLOAD.md)).
-  Without `--expert-cache`, `--cpu-moe` keeps them on the CPU.
+  Without `--expert-cache`, `--cpu-moe` keeps them on the CPU; a tensor group, which has no plan without slots, takes what slots fit.
+  On a group each member's slots hold its hidden rows of the up and the down matrix, and the members' routed sums join in the latent.
 
 ### MTP
 

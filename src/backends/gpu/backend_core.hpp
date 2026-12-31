@@ -1389,13 +1389,32 @@ public:
     };
     static_assert(sizeof(ExpertStacks) == 128 && offsetof(ExpertStacks, dst) == 24 && offsetof(ExpertStacks, stride) == 48 && offsetof(ExpertStacks, frames) == 72 && offsetof(ExpertStacks, off) == 88 && offsetof(ExpertStacks, stage) == 112,
                   "kernels/f32_expert_ring.h's ExpertStacks");
+    static constexpr unsigned long long kExpertGathered = ~0ull;  // kernels/f32_expert_ring.h's, a stack whose frames llmx_expert_gather copies
+    struct ExpertRuns {
+        const void* frames;
+        void* dst;
+        unsigned long long frame, at;
+        unsigned stride, run, pitch;
+    };
+    static_assert(sizeof(ExpertRuns) == 48 && offsetof(ExpertRuns, frame) == 16 && offsetof(ExpertRuns, at) == 24 && offsetof(ExpertRuns, stride) == 32 && offsetof(ExpertRuns, pitch) == 40, "kernels/f32_expert_ring.h's ExpertRuns");
+    // Whether llmx_expert_gather joins stack i's part of a frame: several runs, or one off a 16-byte unit.
+    static bool gathered(const ExpertShape& s, size_t i) { return s.stride[i] && (!s.one_run(i) || (s.at[i] + s.part[i].from) % 16); }
     // A layer's slots as a pull addresses them: the ring's entries and the slots by stack, the ring's exchange, and the chunks a pull copies.
     struct RingSlots {
         ExpertStacks st{};
         uint32_t* xchg = nullptr;
         size_t chunks = 0;
+        // The pulls read `c`'s frames in place (in_frames).
+        void read_frames(const ExpertSlots& c) {
+            const ExpertShape shape = c.shape();
+            static_assert(sizeof(st.off) / sizeof(st.off[0]) == ExpertShape::kMost, "a frame offset by stack");
+            st.frames = c.tier->data(), st.frame = c.tier->pitch() / 16;
+            for (size_t i = 0; i < shape.stacks; ++i) st.off[i] = gathered(shape, i) ? kExpertGathered : (shape.at[i] + shape.part[i].from) / 16;
+        }
     };
     RingSlots ring_slots(ExpertRing& ring, const ExpertSlots& c);
+    // The half's words in `told`, the ring's copy of the exchange in device memory, or null without one (ExpertRing::Landed).
+    static const unsigned* near_half(const unsigned* xchg, const uint32_t* half, const Buffer* told);
     // A wave's pull behind its half's ticket, with the card's cache dropped where the wave may have `landed` bytes: `chunks` blocks an expert's stack for each of the half's `pairs`.
     // `told` is the ring's copy of the exchange in device memory, or null (ExpertRing::Landed).
     void launch_pull(unsigned* xchg, uint32_t* half, size_t pairs, unsigned chunks, const ExpertStacks& st, uint64_t seq, const unsigned* pulls, const Buffer* told, bool landed = false);
@@ -1410,9 +1429,11 @@ public:
     std::shared_ptr<void> pin_frame(void* memory, size_t bytes) override;
     // One engine call of each slot's stacks, off the step's thread; refused before the wave's submission `after` is done, since the engine reads past the device's cache, which holds a pull's bytes until then.
     bool queue_expert_slots(const ExpertSlots& c, const uint32_t* slots, uint8_t* const* dst, const ExpertShape* const* shapes, size_t n, Ticket after) override;
-    // Whether this device's pulls read `c`'s tier frames in place: where an expert starts on a 16-byte unit of its frame and the tier's registrar pins them for this device's kind (pin_frame).
+    // Whether this device's pulls read `c`'s tier frames in place: where a pull or llmx_expert_gather takes each stack's part and the tier's registrar pins them for this device's kind (pin_frame).
     // --kernels generic reads every pull from the ring, the twin.
     bool in_frames(const ExpertSlots& c);
+    // Whether waves copy `c`'s slots back into frames: a group member's part of a stack in several runs takes a copy engine, whose loss is counted.
+    bool copies_back(const ExpertSlots& c);
     // The engine for the copies back is opened once and where pulls read frames in place alone, so a backend with no tiered layer takes none; one that cannot open it copies nothing back.
     void ready_frames(const ExpertSlots& c) override;
     // The word is written through device_ptr(), the address the pull waits on, which may differ from the host's.
@@ -1431,6 +1452,7 @@ public:
     }
     bool lands() const override { return bool(land_.ring); }
     bool runs_again() const override { return true; }
+    bool lands_runs(size_t run, size_t pitch, size_t n) const override { return land_.ring && land_.ring.takes_rows(run, pitch, n); }
     bool land(const Piece* pieces, size_t n, Ticket after, Buffer& words, size_t word_off, uint64_t value) override;
     void wait_landings() noexcept override;
     BehindPtr copy_behind(const Piece* pieces, size_t n, Ticket after, bool needed) override;
@@ -2231,7 +2253,7 @@ private:
     };
     static_assert(sizeof(ClipItem) == 48 && offsetof(ClipItem, threshold) == 40 && offsetof(ClipArgs, n) == 48 * kClipItems, "ClipArgs is the kernel's layout");
     // The exchange words the kernels and the reader share (ExpertRing): a half's 64-bit ticket first, so hold_wait reads it in place.
-    static_assert(ExpertRing::kAlign % 2 == 0 && ExpertRing::kPairs % 2 == 0 && ExpertRing::kTicket == 0 && ExpertRing::kPulls == 2 && ExpertRing::kTag == 3 && kLandFailed == uint64_t(1) << 62,
+    static_assert(ExpertRing::kAlign % 2 == 0 && ExpertRing::kPairs % 2 == 0 && ExpertRing::kTicket == 0 && ExpertRing::kPulls == 2 && ExpertRing::kTag == 3 && kLandFailed == uint64_t(1) << gpu_shape::kExpertFailedBit,
                   "kernels/f32_expert_ring.h's llmx_expert_wave and llmx_expert_pull exchange words");
     // The host's copies of the fused moe_step's calls (kernels/f32_moe_step.h, MfRoute, and kernels/int16_moe_step.h, MfGateUpS and MfDown), field for field.
     // The host's copy of llmx_delta_step's argument (kernels/f32_delta_step.h, DeltaStepArgs), field for field.
@@ -2481,8 +2503,8 @@ private:
     Ruled took(gpu_plan::Op op, gpu_plan::Choice ch) const { return took(named(op, ch)); }
     // The kinds of fallback no plan row chose, where a set, fused op or graph run that would take a call cannot; each kind's first says its line once, naming the set or op, the tensor type and the reason, and take_kernel_paths counts every one.
     // look_miss, an expert lookup that gives its step back, says no line: its row expects one in four steps at most, and the cache's look_back counts it too.
-    enum class Fallback : uint8_t { set_row_major, set_wide, hc_resident, repack_memory, copy_memory, look_miss, conv_resident, pair_group, row_offset, guess_shape, guess_resident, expert_group, run_build, fused_step, split_turns, kKinds };
-    static constexpr const char* kFallbackNames[] = {"set_row_major", "set_wide", "hc_resident", "repack_memory", "copy_memory", "look_miss", "conv_resident", "pair_group", "row_offset", "guess_shape", "guess_resident", "expert_group", "run_build", "fused_step", "split_turns"};
+    enum class Fallback : uint8_t { set_row_major, set_wide, hc_resident, repack_memory, copy_memory, look_miss, conv_resident, pair_group, row_offset, guess_shape, guess_resident, expert_group, expert_rows_back, run_build, fused_step, split_turns, kKinds };
+    static constexpr const char* kFallbackNames[] = {"set_row_major", "set_wide", "hc_resident", "repack_memory", "copy_memory", "look_miss", "conv_resident", "pair_group", "row_offset", "guess_shape", "guess_resident", "expert_group", "expert_rows_back", "run_build", "fused_step", "split_turns"};
     static_assert(std::size(kFallbackNames) == (size_t)Fallback::kKinds);
     // `line` gives the kind's line, which is built only the first time; a kind whose line is empty says none.
     template <class Line>
@@ -2812,7 +2834,11 @@ private:
     // hold_wait for a word behind landed bytes that the work after it reads (ExpertRing::reads_landed).
     void hold_landed(uint64_t* word, uint64_t value) {
         if (!fences_landed()) return hold_wait(word, value);
-        if (!landed_) Api::check(Api::event_create(&landed_, false), "event_create");
+        if (!landed_) {
+            // An event belongs to the thread's current device, and a tensor group's flush leaves another member's current.
+            Api::check(Api::set_device(dev_.index), "set_device");
+            Api::check(Api::event_create(&landed_, false), "event_create");
+        }
         hold_wait(word, value), hold_record(landed_), ++landed_fences_;
     }
     void hold_write(uint64_t* word, uint64_t value) { hold({Held::write_word, nullptr, 0, 0, 0, 0, "write_word", 0, 0, word, nullptr, value, Api::kAnyCopy}); }
@@ -3138,10 +3164,10 @@ private:
     }
     // The reader's most calls under way: two waves' early calls and last ones, a guess's piece and the queued copies' pieces.
     static_assert(CopyRing<Api>::kCalls > 2 * (ExpertRing::Landing::kWords + 1) + 1 + CopyRing<Api>::kUnderWay, "a landing could be refused for want of a slot");
-    // One call of `copies` copies on back_, which `issue` queues, `l` holding its word where it has one; false with none queued where there is no room or the device failed.
+    // One call of `copies` copies and `rows` copies of runs on back_, which `issue` queues, `l` holding its word where it has one; false with none queued where there is no room or the device failed.
     // A call that failed part way stays among the calls, so wait_expert_slots covers the copies that did go.
     template <class Issue>
-    bool slot_call(Landing l, size_t copies, const Issue& issue) {
+    bool slot_call(Landing l, size_t copies, size_t rows, const Issue& issue) {
         std::vector<Landing> gone;
         const std::lock_guard<std::mutex> lock(back_.m);
         if (!back_.ring || back_.closed || device_failed() || sweep_copies(back_, gone)) return false;
@@ -3149,7 +3175,7 @@ private:
         Api::check(Api::set_device(dev_.index), "set_device");
         back_.calls.reserve(back_.calls.size() + 1), room_to_strand(back_, 1);
         // back_ needs no bound of its calls: refused copies back only lose the experts they would have kept.
-        if (!back_.ring.take(l.copies, copies)) return false;
+        if (!back_.ring.take(l.copies, copies, rows)) return false;
         const typename Api::Error e = issue(l.copies);
         if (e != Api::kSuccess) back_.ring.skip(l.copies);
         took(back_, std::move(l), true);
@@ -3161,7 +3187,7 @@ private:
     // With c.m held and room made: a call whose copies were issued, `whole` where it ends by itself.
     static void took(Copies& c, Landing&& l, bool whole) {
         if (c.calls.empty()) c.go_on();
-        l.call = ++c.made, l.whole = whole, l.left = l.copies.copies;
+        l.call = ++c.made, l.whole = whole, l.left = l.copies.copies + l.copies.rows;
         c.calls.push_back(std::move(l));
     }
     // With c.m held: moves the calls that ended, and what the queued copies that ended touched, to `gone`, which goes only after the lock as its buffers take the graves'.

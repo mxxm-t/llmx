@@ -254,10 +254,11 @@ They may go where every device keeps expert slots in memory of its own (`Backend
 **What the slots may take.** Each cached layer holds at least a token's picks (`least_slots`), since below that every step copies all it picks; a device without that room leaves the experts on the CPU.
 The KV budget is fitted first, as without slots: a budget given by number, or the one `generate` sizes for its request, stays whole, and a server's automatic pool keeps a request of the model's whole context beside its 8192 tokens a request (Expert homes, The KV pool beside the homes).
 Where the slots would leave less KV than a plan without them, that plan is taken, and where the host does not hold the experts, the slots read them from the file whatever they leave.
-**A build short of them.** A built model can run a device short of what the fit read, as a runtime takes memory it never states; `build_fitted` then cuts these slots (`cut_slots`, `PlannedModel::expert_leftover`) before any KV: a short device's cached layers give up the slots of what it lacks, or half where no reading names it, never below a token's picks, and the homes are spread anew.
+**A build short of them.** A built model can run a device short of what the fit read, as a runtime takes memory it never states; `build_fitted` then cuts these slots (`cut_slots`, `PlannedModel::expert_leftover`) before any KV: a short device's cached layers give up the slots of what it lacks, or half where no reading names it, never below a token's picks, and the homes are spread anew. In a tensor group the member that lacks most says how many go, each slot freeing its share of the expert there.
 So a `generate` load that a full set of slots leaves short loads with fewer, where a named `--expert-cache` keeps its size, and only an allocation that fails at the floor ends the load.
 **Why no share of the experts decides it.** The slots give the experts the device's kernels and their bits, the ones of the whole model on the devices, so a run's tokens do not depend on how much room was left; a share rule would make them depend on it.
 `--expert-cache 0` keeps the experts on the CPU, as the flags did before.
+**Tensor groups.** A group has no path for experts that stay on the CPU, so the plan with slots is its only one: it stands where the slots cut the KV budget too, and a reason that would leave the experts on the CPU, `--expert-cache 0` among them, refuses the load by name.
 
 ## Streaming experts for long prompts (`--moe-stream-from`)
 

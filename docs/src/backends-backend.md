@@ -464,6 +464,7 @@ microbatches without putting platform details in the model layer.
   The calls of one backend end in the order they were made, so a word says the calls before it have ended too.
 - A piece is `bytes` at `from`, which may start inside a registration of this process but must lie wholly in it, to `dst` at `dst_off`: device memory of this backend that is no weight and has no twin or repack.
   Its `hold` is the handle `pin_frame` gave for that registration, which also keeps the memory under it.
+  With a `run` it is several runs of that many bytes, `pitch` apart at `from` and one after another at `dst_off`, which is how a tensor group member takes its columns of a stored matrix; `lands_runs` says beforehand whether the device's engine takes them, and one that does not refuses the piece.
   `from` may instead lie wholly in the call's own `words`, whose handle is then the `hold`; no other pinned buffer of the backend is taken.
 - `after` is the ticket of the last submission that read or wrote a destination, 0 where none did, and the call is refused while it is not `done`.
   A word a kernel stored does not say the destination is free, since the bytes it left in the device's cache can be written back over the copy's (219 of 18000 waves on an MI50 behind such a word, none behind a ticket).
@@ -487,6 +488,7 @@ microbatches without putting platform details in the model layer.
 - Order: the needed ones go first, as asked, then the guesses, and a guess only while no `land()` call is under way. `copy_needed` raises a guess behind the needed ones asked before.
 - `copy_cut` issues no further piece. `copy_at` gives the state with the bytes issued (`sent`) and landed (`there`), both from the first piece on and read together.
   The bytes `sent` before a later `land()` are there once that call's word has come.
+  A piece of several runs is cut between runs, so `sent` is whole runs, and never fewer than 4 of them are left, since the engine's copies of rows of odd length are made 4 at a time (`CopyRing::row_copies`).
 - `landed` and `cut` say that no piece is under way, so the destination and the memory are free; `going` and `waiting` do not. `failed` is the backend's failure, and the backend keeps both until it goes, as another copy may still run.
   A piece the runtime refuses before it is issued cuts its copy.
 - Until a copy ends the ring holds its destination and each piece's `hold`, so the caller may drop its own.

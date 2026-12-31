@@ -522,12 +522,14 @@ inline typename GpuBackend<Api>::Land GpuBackend<Api>::parts_of(const Piece* pie
         const Piece& p = pieces[i];
         const auto* const d = dynamic_cast<const GpuBuffer<Api>*>(p.dst);
         if (!d || !d->of(graves_) || !p.hold || !d->bare() || !p.bytes || p.dst_off > d->size() || p.bytes > d->size() - p.dst_off) return Land::piece;
+        const bool runs = p.runs() > 1;
+        if ((p.run && p.bytes % p.run) || (runs && !land_.ring.takes_rows(p.run, p.pitch, p.runs()))) return Land::piece;
         // A copy reads a registration, or `words`, at the address the device sees it by.
-        const size_t in = words ? size_t((uintptr_t)p.from - (uintptr_t)words->data()) : 0;
-        void* const at = words && in <= words->size() && p.bytes <= words->size() - in ? (uint8_t*)words->device_ptr() + in : host_address<Api>(p.from, p.bytes, true);
+        const size_t in = words ? size_t((uintptr_t)p.from - (uintptr_t)words->data()) : 0, span = p.span();
+        void* const at = words && in <= words->size() && span <= words->size() - in ? (uint8_t*)words->device_ptr() + in : host_address<Api>(p.from, span, true);
         std::shared_ptr<const void> held = d->weak_from_this().lock();
         if (!at || !held) return Land::piece;
-        parts.push_back({(uint8_t*)d->data() + p.dst_off, at, p.bytes});
+        parts.push_back({(uint8_t*)d->data() + p.dst_off, at, p.bytes, runs ? p.run : 0, runs ? p.pitch : 0});
         on.push_back(std::move(held)), on.push_back(p.hold);
     }
     return Land::landed;
@@ -578,12 +580,14 @@ inline bool GpuBackend<Api>::land_on(const Piece* pieces, size_t n, Ticket after
     if (host_load(l.word) >= value) return no(Land::value);
     // Nothing allocates once a copy runs, neither here nor where a failure strands what the calls under way touch.
     land_.calls.reserve(land_.calls.size() + 1), room_to_strand(land_, l.on.size() + 1);
-    if (!land_.ring.take(l.copies, n + 1)) return no(Land::room);
+    size_t whole = 0, rows = 0;
+    for (const Behind::Part& p : parts) p.run ? rows += land_.ring.row_copies(p.run, p.pitch, p.bytes / p.run) : ++whole;
+    if (!land_.ring.take(l.copies, whole + 1, rows)) return no(Land::room);
     typename Api::Error e = Api::kSuccess;
     size_t out = 0;
     // Every copy names the signal, so ROCr ends each with its completion write and the ring runs the next only after it (docs/ROCM.md, Streams).
-    for (; out < n && e == Api::kSuccess; ++out) e = land_.ring.copy(l.copies, parts[out].to, parts[out].from, parts[out].bytes);
-    if (e != Api::kSuccess && out == 1) return land_.ring.skip(l.copies), land_.ring.give(l.copies), no(Land::copy);
+    for (; out < n && e == Api::kSuccess; ++out) e = land_.ring.copy(l.copies, parts[out], 0, parts[out].bytes);
+    if (e != Api::kSuccess && !l.copies.issued && !l.copies.rows_issued) return land_.ring.skip(l.copies), land_.ring.give(l.copies), no(Land::copy);
     // The word lands after the pieces' bytes, in the ring's order.
     if (e == Api::kSuccess) e = land_.ring.word(l.copies, (uint8_t*)w->device_ptr() + word_off, value);
     if (e != Api::kSuccess) land_.ring.skip(l.copies);
@@ -613,7 +617,7 @@ inline void GpuBackend<Api>::send_behind() noexcept {
             if (!l.behind || land_.ring.full()) break;
             land_.calls.reserve(land_.calls.size() + 1), room_to_strand(land_, 1);
             set = set || Api::set_device(dev_.index) == Api::kSuccess;
-            if (!set || !land_.ring.take(l.copies, 1)) {
+            if (!set || !land_.ring.take_next(l.copies, *l.behind)) {
                 l.behind->cut = true;
                 break;
             }

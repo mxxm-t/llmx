@@ -64,7 +64,10 @@ inline std::string describe(const infer::Model::SlotStack& s, const std::vector<
     out << line << "file " << src.file[s.stack]->path() << " offset " << at << ", modulo 512 " << at % 512 << ", 4096 " << at % 4096 << ", 1 MiB " << at % (size_t(1) << 20) << "\n";
     const std::optional<Tier::Came> came = src.tier ? src.tier->came(src.tier_layer, s.slot, uint32_t(s.expert)) : std::nullopt;
     const uint8_t* const frame = src.tier ? src.tier->holds(src.tier_layer, uint32_t(s.expert)) : nullptr;
-    out << line << "last filled from " << (came ? kCame[size_t(*came)] : "a place not recorded") << "; the tier's frame: " << (!frame ? "none" : std::memcmp(frame + src.shape.at[s.stack], want.data(), s.bytes) ? "wrong" : "right")
+    // The frame holds the stored stack whole, of which a tensor group's member has its runs.
+    bool held = frame;
+    if (frame) src.shape.runs(s.stack, 0, s.bytes, [&](size_t from, size_t to, size_t n) { held = held && !std::memcmp(frame + src.shape.at[s.stack] + from, want.data() + to, n); });
+    out << line << "last filled from " << (came ? kCame[size_t(*came)] : "a place not recorded") << "; the tier's frame: " << (!frame ? "none" : held ? "right" : "wrong")
         << "; reads cut short in this process: " << format::FileReader::cut_reads() << "\n";
     out << line << "wrong ranges:";
     size_t ranges = 0;
@@ -89,7 +92,8 @@ inline std::string describe(const infer::Model::SlotStack& s, const std::vector<
         if (std::memcmp(got.data() + i, want.data() + i, std::min(size_t(32), to - i))) out << line << i << " file ", hex(want, i);
     }
     const uint8_t* const needle = got.data() + first;
-    const size_t m = std::min(last + 1 - first, size_t(256));
+    // Bytes of one run, since the file and the tier hold a part's runs apart.
+    const size_t run = src.shape.part[s.stack].run, m = std::min({last + 1 - first, run - first % run, size_t(256)});
     if (std::all_of(needle, needle + m, [&](uint8_t b) { return b == needle[0]; })) {
         out << line << "the first " << m << " wrong bytes are all " << int(needle[0]) << "\n";
         return out.str();
@@ -139,7 +143,8 @@ inline Counts run(const infer::Model& model, const std::vector<std::string>& fil
         const format::FileStamp s = format::file_stamp(f);
         made_of += "file " + std::to_string(s.size) + " " + std::to_string(s.mtime) + " " + f + "\n";
     }
-    using Key = std::array<size_t, 3>;   // the layer, the expert and the stack
+    // The layer, the expert, the stack, and which of its stored bytes the slot holds (ExpertShape::Part and their count), since each member of a tensor group has a part of its own.
+    using Key = std::array<size_t, 7>;
     std::map<Key, uint64_t> known;
     if (std::ifstream in(std::filesystem::u8path(table), std::ios::binary); in) {
         std::string head(made_of.size(), '\0'), line;
@@ -148,7 +153,8 @@ inline Counts run(const infer::Model& model, const std::vector<std::string>& fil
             std::istringstream fields(line);
             Key k;
             uint64_t h;
-            if (!(fields >> k[0] >> k[1] >> k[2] >> h)) throw std::runtime_error("the slot table " + table + " has a broken line");
+            for (size_t& field : k) fields >> field;
+            if (!(fields >> h)) throw std::runtime_error("the slot table " + table + " has a broken line");
             known[k] = h;
         }
     }
@@ -165,7 +171,8 @@ inline Counts run(const infer::Model& model, const std::vector<std::string>& fil
                     got.resize(s.bytes), want.resize(s.bytes), again.resize(s.bytes);
                     s.device->read(*s.buffer, s.offset, got.data(), s.bytes);
                     const uint64_t h = hash(got.data(), s.bytes);
-                    const Key key{s.layer, s.expert, s.stack};
+                    const backend::ExpertShape::Part& part = s.source->shape.part[s.stack];
+                    const Key key{s.layer, s.expert, s.stack, part.from, part.run, part.pitch, s.bytes};
                     std::unique_lock<std::mutex> lock(mu);
                     if (!s.stack) ++(s.landed ? n.landed : n.loaded);
                     const auto it = known.find(key);
@@ -202,7 +209,10 @@ inline Counts run(const infer::Model& model, const std::vector<std::string>& fil
         format::OutputFile file(table, std::ios::binary, files);
         file.write([&](std::ostream& to) {
             to << made_of;
-            for (const auto& [k, h] : known) to << k[0] << " " << k[1] << " " << k[2] << " " << h << "\n";
+            for (const auto& [k, h] : known) {
+                for (const size_t field : k) to << field << " ";
+                to << h << "\n";
+            }
         });
         file.publish();
     }

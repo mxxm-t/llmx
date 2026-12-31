@@ -601,8 +601,18 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
     // Every plan of one load, this one's own fits and those with and without slots, hands on the reading its wait for free memory ended at (settle).
     std::vector<DeviceBudget> first_quiet;
     if (!quiet) quiet = &first_quiet;
+    // A tensor group runs the experts on the CPU through slots on every member, each member its shard of every slotted expert, so it has no plan without them and refuses by name what would need one.
+    const bool group_experts = request.width > 1 && request.cpu_moe;
+    const std::string needs_slots = std::string(request.cpu_moe < 0 ? "--cpu-moe" : "--n-cpu-moe") + ": a tensor group runs the experts it leaves on the CPU through device slots, and ";
+    if (group_experts) {
+        if (std::any_of(backends.begin(), backends.end(), [](const backend::BackendPtr& b) { return !b || !b->caches_experts(); }))
+            throw std::runtime_error(needs_slots + "its devices keep no expert cache");
+        if (request.stream_from) throw std::runtime_error("--moe-stream-from: not with a tensor split; a tensor group runs the experts on the CPU through device slots");
+        if (!request.expert_cache && !request.expert_auto) throw std::runtime_error(needs_slots + "--expert-cache 0 leaves them none");
+    }
     const std::optional<std::string> no_slots = default_slots_refusal(weights, backends, request);
     if (no_slots && !no_slots->empty()) {
+        if (group_experts) throw std::runtime_error(needs_slots + *no_slots);
         request = without_cache(std::move(request));
         return without_slots(plan_placement(weights, std::move(backends), request, options, candidates, experts_mapped, host_room, commit_room, quiet), request, *no_slots);
     }
@@ -625,10 +635,22 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
         for (size_t d = 0; cached && d < backends.size(); ++d)
             if (!backends[d]->partial_expert_caches() && !whole_caches(*cached, weights, slots)) {
                 why = device_name(request.names, d) + " takes whole expert caches only (issue 2129)";
+                if (group_experts) throw std::runtime_error(needs_slots + why);
                 refused = std::make_exception_ptr(std::runtime_error(why));
                 cached.reset();
             }
-        if (cached && !cached->kv_cut && (!request.kv_auto || pool(*cached) >= cached->architecture.context_length)) return std::move(*cached);
+        if (group_experts && !cached) {
+            // A named size asks for a slot a layer at least and not for a token's picks, so the refusal names it where that much fits.
+            PlacementRequest named = slots;
+            named.expert_leftover = false;
+            try {
+                plan_placement(weights, backends, named, options, candidates, experts_mapped, host_room, commit_room, quiet);
+            } catch (const std::runtime_error&) {
+                std::rethrow_exception(refused);
+            }
+            throw std::runtime_error(needs_slots + why + "; --expert-cache with a size takes fewer slots a layer");
+        }
+        if (cached && (group_experts || (!cached->kv_cut && (!request.kv_auto || pool(*cached) >= cached->architecture.context_length)))) return std::move(*cached);
         std::optional<PlannedModel> on_host;
         try {
             on_host = plan_placement(weights, backends, whole, options, candidates, false, host_room, commit_room, quiet);
@@ -642,7 +664,6 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
     if (backends.empty()) throw std::runtime_error("placement: no device");
     if (!request.width || backends.size() % request.width)
         throw std::runtime_error("placement: a tensor width of " + std::to_string(request.width) + " needs whole groups of devices, and " + std::to_string(backends.size()) + " were given");
-    if (request.width > 1 && request.cpu_moe) throw std::runtime_error(std::string(request.cpu_moe < 0 ? "--cpu-moe" : "--n-cpu-moe") + ": not with a tensor split");
     if (request.stream_from && !request.cpu_moe)
         throw std::runtime_error("--moe-stream-from: only experts on the CPU are streamed; give --n-cpu-moe or --cpu-moe");
     if (request.expert_cache && !request.cpu_moe) throw std::runtime_error("--expert-cache: only experts on the CPU are cached; give --n-cpu-moe or --cpu-moe");
@@ -982,7 +1003,8 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
         size_t expert = 0;
         expert_slots(weights, plan, request, &expert);
         for (const size_t d : used) {
-            const auto late = [&](size_t bytes) { placed_late = backend::size_add(placed_late, bytes); };
+            // The bytes of one member, which every member of a tensor group takes.
+            const auto late = [&](size_t bytes) { placed_late = backend::size_add(placed_late, backend::size_mul(bytes, request.width)); };
             const auto bytes = [&](size_t n) { return layer_slots_bytes(weights, plan, request, devices[d], expert, n); };
             for (const auto& [f, c] : split.stages[d].runs)
                 for (size_t l = size_t(f); l < size_t(f + c); ++l)

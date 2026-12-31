@@ -1504,7 +1504,7 @@ std::unique_ptr<Collective> GpuBackend<Api>::join(const std::vector<Backend*>& m
         } catch (const std::exception& e) {
             return pulled("timing", e);
         }
-        g.timed = n;
+        g.timed = timed;
         timed_group(group, ids, g, times);
     }
     if (!c) {

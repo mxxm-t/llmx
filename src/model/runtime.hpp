@@ -803,13 +803,15 @@ public:
             place_.ffn_device.size() != n_layer)
             throw std::runtime_error("inference: placement does not cover every layer");
         // A tensor group is named by its first member, its other members the backends after it (Placement::width).
+        // A CPU before the groups holds the experts they run through slots (adds_host_for_experts), and the groups count from the backend after it.
         width_ = place_.width;
-        if (!width_ || backends.size() % width_)
+        group_base_ = width_ > 1 && backends.size() % width_ == 1 && backends[0]->is_cpu() ? 1 : 0;
+        if (!width_ || (backends.size() - group_base_) % width_)
             throw std::runtime_error("inference: a tensor width of " + std::to_string(width_) + " needs whole groups of devices, and " + std::to_string(backends.size()) + " were given");
         auto device_index = [&](int d) {
             if (d < 0 || (size_t)d >= backends.size())
                 throw std::runtime_error("inference: placement names a device the model does not have");
-            if ((size_t)d % width_) throw std::runtime_error("inference: placement names a device that is not the first of its tensor group");
+            if ((size_t)d >= group_base_ && ((size_t)d - group_base_) % width_) throw std::runtime_error("inference: placement names a device that is not the first of its tensor group");
             return (size_t)d;
         };
         device_index(place_.embed_device);
@@ -818,7 +820,7 @@ public:
             shard::check_plan(plan_, weights.tensors, width_);
             if (place_.stream_from) throw std::logic_error("inference: a tensor group streams no layer");
             // A group's members are one kind of device, whose weight types and ops its first member's checks below stand for, with a collective among them.
-            for (size_t g = 0; g < backends.size(); g += width_) {
+            for (size_t g = group_base_; g < backends.size(); g += width_) {
                 std::vector<backend::Backend*> members;
                 for (size_t m = g; m < g + width_; ++m) {
                     if (backends[m]->is_cpu() != backends[g]->is_cpu()) throw std::runtime_error("inference: a tensor group's devices are of one kind");
@@ -1087,12 +1089,13 @@ public:
         // A tensor group's other members hold the layers and caches its first member does and run what it runs, each on its shards; the residual leaves the group from its first member.
         if (width_ > 1) {
             bool beside = place_.embed_device == (int)stages_.front().device && place_.output_device == (int)stages_.back().device;
-            for (size_t l = 0; l < n_layer; ++l) beside = beside && place_.ffn_device[l] == place_.mixer_device[l];
+            for (size_t l = 0; l < n_layer; ++l)
+                beside = beside && (place_.ffn_device[l] == place_.mixer_device[l] || (stream_device_[l] >= 0 && l < place_.expert_slots.size() && place_.expert_slots[l]));
             if (!beside) throw std::runtime_error("inference: a tensor split runs the embedding on the first stage's group, the head on the last's and each feed-forward block beside its mixer");
-            for (size_t d = 0; d < devices_.size(); ++d) {
+            for (size_t d = group_base_; d < devices_.size(); ++d) {
                 Device& m = *devices_[d];
-                const Device& first = *devices_[d - d % width_];
-                m.member = d % width_;
+                const Device& first = *devices_[d - member_of(d)];
+                m.member = member_of(d);
                 if (!m.member) continue;
                 m.used = first.used;
                 m.mixer_layers = first.mixer_layers;
@@ -1128,7 +1131,7 @@ public:
                         auxiliary[(size_t)d.kv_local[l]] = plan_.layers[l].kv_aux;
                         pools[(size_t)d.kv_local[l]] = {plan_.layers[l].kv_pool, shard::pool_width(plan_.layers[l], width_)};
                     }
-                if (plan_.drafter && keeps_kv(*plan_.drafter) && (size_t)(&dp - devices_.data()) / width_ == (size_t)place_.output_device / width_) {
+                if (plan_.drafter && keeps_kv(*plan_.drafter) && group_of((size_t)(&dp - devices_.data())) == group_of((size_t)place_.output_device)) {
                     for (size_t k = drafter_kv_; k < drafter_kv_ + plan_.draft_kv_layers; ++k) {
                         auxiliary[k] = plan_.drafter->kv_aux;
                         pools[k] = {plan_.drafter->kv_pool, shard::pool_width(*plan_.drafter, width_)};
@@ -1138,7 +1141,7 @@ public:
                 std::vector<backend::KVShape> shapes;
                 const size_t at = (size_t)(&dp - devices_.data());
                 if ((plan_.draft_kv.heads || (width_ > 1 && drafts_whole(plan_))) && plan_.drafter && keeps_kv(*plan_.drafter) &&
-                    (drafts_whole(plan_) ? at == (size_t)place_.output_device : at / width_ == (size_t)place_.output_device / width_)) {
+                    (drafts_whole(plan_) ? at == (size_t)place_.output_device : group_of(at) == group_of((size_t)place_.output_device))) {
                     shapes.assign((size_t)d.kv_layers, backend::KVShape{shard::kv_heads(plan_, width_), plan_.head_dim});
                     std::fill(shapes.begin() + (std::ptrdiff_t)drafter_kv_, shapes.begin() + (std::ptrdiff_t)(drafter_kv_ + plan_.draft_kv_layers), draft_kv_shape(plan_));
                 }
@@ -1431,7 +1434,7 @@ public:
     // Whether passes may be in flight together: several stages, the embedding on the first stage's device, the head on the last's and every feed-forward block beside its mixer.
     bool pipelined() const { return pipelined_; }
     // Whether the one stage of a single device takes a second pass, the replies' between the waves of a prompt's held one (Between), so replies go on while a prompt's experts are read.
-    bool lets_in() const { return one_whole_ && held_rows() > 0; }
+    bool lets_in() const { return one_whole_ && width_ == 1 && held_rows() > 0; }
     // Whether some layer's routed experts stream to its mixer's device, which a pass reads again in every prompt slice it takes (docs/src/model-slicing.md).
     bool streams_experts() const { return std::any_of(stream_device_.begin(), stream_device_.end(), [](int d) { return d >= 0; }); }
     // The passes a server keeps in flight where none is asked for: one more than the devices of a pipelined split or of one that lets a pass in, so a prompt continues beside replies (docs/SERVER.md, The service rule), else one.
@@ -2061,6 +2064,9 @@ public:
     std::string device_name(size_t d) const { return infer::device_name(place_.names, d); }
 
 private:
+    // A device's member index in its tensor group and its group's number, the host CPU before the groups (group_base_) a member 0 of no group.
+    size_t member_of(size_t d) const { return d < group_base_ ? 0 : (d - group_base_) % width_; }
+    size_t group_of(size_t d) const { return d < group_base_ ? SIZE_MAX : (d - group_base_) / width_; }
     std::vector<size_t> group_members(int first) const {
         std::vector<size_t> members;
         for (size_t m = 0; m < width_; ++m) members.push_back((size_t)first + m);
@@ -2074,7 +2080,7 @@ private:
                             : (stages_.size() > 1 ? Topology::Mode::layer : Topology::Mode::single);
         t.devices.reserve(devices_.size());
         for (size_t d = 0; d < devices_.size(); ++d)
-            t.devices.push_back(Topology::Device{d, d % width_, devices_[d]->used});
+            t.devices.push_back(Topology::Device{d, member_of(d), devices_[d]->used});
         t.embedding_members = group_members(place_.embed_device);
         t.head_members = group_members(place_.output_device);
         t.stages.reserve(stages_.size());
@@ -2261,8 +2267,10 @@ private:
     std::vector<std::vector<Weight>> home_;     // per layer, its roles by role id, each on the device of its part
     // A tensor group's other members' rows (Placement::width): per member past the first, the pass's and per layer the layer's, each weight that member's shard, and the packed copies of the shards the model adopted without a hook, which it keeps.
     size_t width_ = 1;
+    size_t group_base_ = 0;   // the backends before the first tensor group: 1 for the CPU that holds the experts the groups run through slots
     std::vector<std::vector<Weight>> member_pass_, member_drafter_;
     std::vector<std::vector<std::vector<Weight>>> member_home_;
+    std::vector<std::vector<std::vector<Weight>>> member_stream_;   // a tensor group's other members' rows of streamed layers, by member - 1 and layer
     std::vector<std::vector<uint8_t>> packed_;
     // A routed layer run beside its mixer for a long prompt (Placement::stream_from): the device it runs on, or -1, and home_'s row with its copy roles adopted on that device and its window roles in that device's windows.
     std::vector<int> stream_device_;
@@ -2294,6 +2302,7 @@ private:
     std::atomic<size_t> passes_host_pending_{0};    // Placement::passes_host from the tier's fill until reserve_passes has made them, which the tier's readers see
     size_t tier_others_ = 0;                        // the bytes of the tiered layers' experts without a home
     bool tier_warm_ = false;                        // the load has the tier's frames (warm_tier)
+    std::atomic<uint64_t> group_steps_{0};          // the feed-forward steps and closes tensor groups recorded, which name each for its members (ExpertShare::step)
     std::atomic<uint64_t> tier_passes_{0};        // the passes numbered so far (Pass::tier_pass)
     std::unique_ptr<backend::ExpertTier> tier_;   // the host's tier of experts read from their files, which the rings' readers fill (make_tier)
     std::atomic<uint64_t> lend_calls_{0}, lend_ns_{0};  // the lend_layer calls that moved slots, and their host time
@@ -2302,22 +2311,31 @@ private:
     std::atomic<uint64_t> lookup_wait_us_{0};             // those waits since the last time_cards (finish_lookup)
     std::chrono::steady_clock::time_point phase_from_{};
     std::atomic<uint64_t> lost_returns_{0};  // the times a device refused slots a failed pass had lent (take_back)
-    // Held pass `pass` opens cached layer `l` before its first step, or leaves it after its last, on `b`, the queue its steps run on (docs/src/backends-expert_tier.md, Open layers).
+    // Held pass `pass` opens cached layer `l` before its first step, or leaves it after its last, on `b`, the queue its steps run on, and on a tensor group's other members (docs/src/backends-expert_tier.md, Open layers).
     // With `keep`, the pass's own close, the last pass there leaves the layer's most needed experts in the slots it keeps and the others in those it returns; a failed pass's return moves none, since its pulls may not have landed.
     void lend_layer(backend::Backend& b, size_t l, uint64_t pass, bool open, bool keep = false);
     // Held pass `pass` takes the last `n` slots of cached layer `l`'s pool for its rows, or gives them back, on the queue `b`; whether they moved.
     // A slot leaves its layer behind every wave recorded before, so rows written after this lie over no expert a step still reads.
     bool lend_room(backend::Backend& b, size_t l, uint64_t pass, bool open, size_t n = 0);
     // Moves slots of cached layer `l`'s pool as the tier chooses them, by `lend` or as pass `pass` gives the layer's or, with `room`, the pool's room back; whether any moved.
-    // One expert_lend behind their last consumers on that queue writes them, and every touched layer's view follows on the host.
+    // One expert_lend a member behind their last consumers on that queue writes them, the same slots on every member, and every touched layer's views follow on the host.
     template <class Lend>
     bool move_slots(backend::Backend& b, size_t l, uint64_t pass, bool open, bool room, const Lend& lend, bool keep = false);
+    // A step or a move that failed on a member of a tensor group left the members' slots of cached layer `l`'s pool different, so each starts it over from the tier's lists, empty.
+    // What they recorded retires first, since its waves still move the tier's record of the slots.
+    void restart_pool(size_t l) noexcept;
+    std::vector<std::vector<ExpertCache>> member_caches_;   // a tensor group's other members' caches, by member - 1 and layer
+    ExpertCache& cache_of(size_t m, size_t l) { return m ? member_caches_[m - 1][l] : caches_[l]; }
+    const ExpertCache& cache_of(size_t m, size_t l) const { return m ? member_caches_[m - 1][l] : caches_[l]; }
+    // Member m's part of a whole expert of `whole` bytes of the stack `role` reads from `t`, the same for every expert, into `part`; returns its entry's bytes.
+    // A member whose copy would hold zeros another member owns, or whose part differs between experts or is no run repeated at one pitch, is refused.
+    size_t cache_part(const Role& role, const TensorView& t, size_t m, size_t n_expert, size_t whole, backend::ExpertShape::Part& part) const;
     // The experts layer `l`'s partial cache holds from the load, by slot; empty where it names none.
     std::vector<uint32_t> homes_of(size_t l) const;
     // Layer `l`'s state words as fill_homes writes them, from its state to its pool's end: each home named in its slot, the clock, ages, counts and flags 0.
     std::vector<uint32_t> home_words(size_t l) const;
-    // Writes of layer `l`'s state `words` (home_words), with nothing in flight, its own and its own slots' owners and ages, which leaves its pool's other layers as they are.
-    void write_state(size_t l, const std::vector<uint32_t>& words);
+    // Writes of layer `l`'s state on group member `m` `words` (home_words), with nothing in flight, its own and its own slots' owners and ages, which leaves its pool's other layers as they are.
+    void write_state(size_t l, size_t m, const std::vector<uint32_t>& words);
     Experts experts_;   // the placement's part of experts(), fixed at the load
     // Rows of extent 1 are generated tokens' (BatchEntry::extent) and every other a prompt's; a pass with any of a prompt's is a prompt's.
     static constexpr size_t kPromptRows = 0, kDecodeRows = 1;
@@ -2363,6 +2381,8 @@ private:
     // The weights member m of the group a part runs on reads: the pass's, and layer l's.
     const Weight* pass_row(size_t m) const { return m ? member_pass_[m - 1].data() : pass_.data(); }
     const Weight* home_row(size_t m, size_t l) const { return m ? member_home_[m - 1][l].data() : home_[l].data(); }
+    // Member `m`'s feed-forward row of layer `l`: its cache's where it keeps one (cache_of), else its home row.
+    const Weight* ffn_row(size_t m, size_t l) const { return cache_of(m, l).row.empty() ? home_row(m, l) : cache_of(m, l).row.data(); }
     // The members a draft runs over: the group's, or the first alone for a drafter that runs whole there.
     size_t draft_members() const { return drafts_whole(plan_) ? 1 : width_; }
     const Weight* drafter_row(size_t m) const { return m ? member_drafter_[m - 1].data() : drafter_.data(); }
@@ -2425,18 +2445,23 @@ private:
             dev->turn.notify_all();
         }
     }
-    // `who` keeps scratch set `set` of device d past its stage, until its next stage has taken the rows (take_chunks).
-    void keep_scratch(const void* who, size_t set, size_t d) const {
-        Device& dev = *devices_[d];
-        std::lock_guard<std::mutex> lk(dev.turns);
-        if (dev.holder[set] != who) throw std::logic_error("inference: a pass keeps a scratch set it does not hold");
-        dev.kept[set] = true;
+    // `who` keeps scratch set `set` of the `n` devices from `d` past its stage, until its next stage has taken the rows (take_chunks).
+    void keep_scratch(const void* who, size_t set, size_t d, size_t n) const {
+        for (size_t m = d; m < d + n; ++m) {
+            Device& dev = *devices_[m];
+            std::lock_guard<std::mutex> lk(dev.turns);
+            if (dev.holder[set] != who) throw std::logic_error("inference: a pass keeps a scratch set it does not hold");
+            dev.kept[set] = true;
+        }
     }
-    // Whether another pass than `who` keeps scratch set `set` of stage s's device past its stage there (keep_scratch).
+    // Whether another pass than `who` keeps scratch set `set` of stage s's device, or of a member of its group, past its stage there (keep_scratch).
     bool set_kept(size_t set, size_t s, const void* who) const {
-        Device& dev = *devices_[stages_.at(s).device];
-        std::lock_guard<std::mutex> lk(dev.turns);
-        return dev.kept[set] && dev.holder[set] != who;
+        for (size_t m = 0; m < width_; ++m) {
+            Device& dev = *devices_[stages_.at(s).device + m];
+            std::lock_guard<std::mutex> lk(dev.turns);
+            if (dev.kept[set] && dev.holder[set] != who) return true;
+        }
+        return false;
     }
     // Pass p's place in device d's order for its next stage there, oldest chunk first.
     void queue_turn(Pass& p, size_t d) const {
@@ -2495,7 +2520,7 @@ private:
     }
 
     // The prompt rows a pass holds (Placement::held_rows) where some cached layer's slots hold fewer experts than it has, else 0.
-    size_t held_rows() const { return partial_cache_ && width_ == 1 ? place_.held_rows : 0; }
+    size_t held_rows() const { return partial_cache_ ? place_.held_rows : 0; }
     // The rows a held pass's feed-forward step takes: the placement's, or the ubatch where it names none.
     size_t step_rows() const { return std::max(place_.step_rows, (size_t)ubatch_); }
 
@@ -2561,6 +2586,11 @@ private:
     const char* plan_again();
     bool repeats(const ExecContext& ctx, const Pass& p);
     void record_again(ExecContext& ctx, const Pass& p, size_t s);
+    void cut_held(ExecContext& ctx, Pass& p, size_t g) const;
+    template <class Set>
+    void held_mixer(ExecContext& ctx, Pass& p, size_t g, size_t m, int l, size_t h, const Set& set);
+    static size_t mixer_parts(const Pass& p) { return std::max<size_t>(p.parts.size(), 1); }
+    void join_sum(ExecContext& ctx, Pass& p, size_t g, int l, Part joins, PassPart& q, size_t at);
     void group_prepare(Pass& p, size_t s);
     void group_record(ExecContext& ctx, Pass& p, size_t s, size_t layers);
     template <class Weights>
@@ -2599,6 +2629,7 @@ private:
     bool argmax_devices() const;
     const Pass& retired_pass(ExecContext& ctx, size_t slot, size_t i);
     void send(ExecContext& ctx, size_t set, size_t from, size_t handoff, size_t base, size_t rows, int before, const std::vector<ModelPlan::Carried>* slots = nullptr, size_t at = SIZE_MAX);
+    void leave(ExecContext& ctx, Pass& p, size_t s, size_t from);
     void take_chunks(ExecContext& ctx, Pass& p, size_t s);
     std::pair<double, double> receive(ExecContext& ctx, size_t set, size_t from, size_t handoff, backend::Ticket sent, size_t to, size_t base, size_t rows, int before,
                                       const std::vector<ModelPlan::Carried>* slots = nullptr, size_t at = SIZE_MAX);

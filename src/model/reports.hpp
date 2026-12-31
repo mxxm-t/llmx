@@ -42,7 +42,7 @@ inline void Model::expert_cache_report() noexcept {
     try {
         struct Sum {
             uint64_t hits = 0, misses = 0, waves = 0, wait = 0, read = 0, bytes = 0, steps = 0, pulled = 0, one_kept = 0, held = 0, look = 0, back = 0, kept = 0;
-            uint64_t in_frame = 0, no_frame = 0, late = 0, unpinned = 0, no_place = 0, landed = 0, no_engine = 0, order = 0, leavers = 0, refused = 0, early = 0;
+            uint64_t in_frame = 0, no_frame = 0, late = 0, unpinned = 0, no_place = 0, landed = 0, no_engine = 0, runs = 0, order = 0, leavers = 0, refused = 0, early = 0;
         } all;
         // Guesses copied ahead over all layers, in the order the line gives them.
         uint64_t ahead[8] = {};
@@ -52,12 +52,12 @@ inline void Model::expert_cache_report() noexcept {
         const auto line = [](const std::string& what, size_t slots, const Sum& s, uint64_t steps) {
             core::note("expert cache%s: %zu slots, %llu picked experts in slots, %llu pulled, hit rate %.1f%%, %llu waves, %.1f ms waiting for waves, %.1f ms reading %.1f MiB, "
                          "%llu one-row steps, %.2f pulled a step, %.2f of them from the host, %.1f ms reading for them, %.3f ms a step, %llu steps the lookup found in slots, %llu it gave back, %llu pulled from the experts the host keeps, "
-                         "%llu read in place from a frame, %llu with no frame, %llu from a frame not pinned yet, %llu from a frame the device refused, %llu from a frame on a device that reads none in place, %llu copied from a frame beside the device's work, %llu stacks before their wave's last read; read in place instead: %llu for want of a copy engine, %llu whose slots products still read, %llu beside copies back, %llu refused",
+                         "%llu read in place from a frame, %llu with no frame, %llu from a frame not pinned yet, %llu from a frame the device refused, %llu from a frame on a device that reads none in place, %llu copied from a frame beside the device's work, %llu stacks before their wave's last read; read in place instead: %llu for want of a copy engine, %llu whose rows no copy engine takes, %llu whose slots products still read, %llu beside copies back, %llu refused",
                          what.c_str(), slots, (unsigned long long)s.hits, (unsigned long long)s.misses, s.hits + s.misses ? 100.0 * double(s.hits) / double(s.hits + s.misses) : 0.0,
                          (unsigned long long)s.waves, double(s.wait) * 1e-6, double(s.read) * 1e-6, double(s.bytes) / double(1 << 20), (unsigned long long)steps,
                          steps ? double(s.pulled) / double(steps) : 0.0, steps ? double(s.one_kept) / double(steps) : 0.0, double(s.held) * 1e-6, steps ? double(s.held) * 1e-6 / double(steps) : 0.0, (unsigned long long)s.look, (unsigned long long)s.back,
                          (unsigned long long)s.kept, (unsigned long long)s.in_frame, (unsigned long long)s.no_frame, (unsigned long long)s.late, (unsigned long long)s.unpinned, (unsigned long long)s.no_place,
-                         (unsigned long long)s.landed, (unsigned long long)s.early, (unsigned long long)s.no_engine, (unsigned long long)s.order, (unsigned long long)s.leavers, (unsigned long long)s.refused);
+                         (unsigned long long)s.landed, (unsigned long long)s.early, (unsigned long long)s.no_engine, (unsigned long long)s.runs, (unsigned long long)s.order, (unsigned long long)s.leavers, (unsigned long long)s.refused);
         };
         for (size_t l = 0; l < caches_.size(); ++l) {
             if (caches_[l].row.empty()) continue;
@@ -78,14 +78,14 @@ inline void Model::expert_cache_report() noexcept {
                 for (size_t i = 0; i < r.kEnds; ++i)
                     if (const uint64_t at = r.at[i].load(); at && at + r.kEnds > r.one_steps.load()) ends[2] += r.last_pulled[i].load(), ends[3] += r.last_kept[i].load();
                 s.in_frame += r.in_frame.load(), s.no_frame += r.no_frame.load(), s.late += r.late.load(), s.unpinned += r.unpinned.load(), s.no_place += r.no_place.load();
-                s.landed += r.landed.load(), s.no_engine += r.land_engine.load(), s.order += r.land_order.load(), s.leavers += r.land_back.load(), s.refused += r.land_refused.load(), s.early += r.land_early.load();
+                s.landed += r.landed.load(), s.no_engine += r.land_engine.load(), s.runs += r.land_runs.load(), s.order += r.land_order.load(), s.leavers += r.land_back.load(), s.refused += r.land_refused.load(), s.early += r.land_early.load();
             }
             if (s.hits + s.misses) line(" layer " + std::to_string(l), c.usable(), s, s.steps);
             slots += c.usable();
             all.hits += s.hits, all.misses += s.misses, all.waves += s.waves, all.wait += s.wait, all.read += s.read, all.bytes += s.bytes;
             all.steps = std::max(all.steps, s.steps), all.pulled += s.pulled, all.one_kept += s.one_kept, all.held += s.held, all.look += s.look, all.back += s.back, all.kept += s.kept;
             all.in_frame += s.in_frame, all.no_frame += s.no_frame, all.late += s.late, all.unpinned += s.unpinned, all.no_place += s.no_place;
-            all.landed += s.landed, all.no_engine += s.no_engine, all.order += s.order, all.leavers += s.leavers, all.refused += s.refused, all.early += s.early;
+            all.landed += s.landed, all.no_engine += s.no_engine, all.runs += s.runs, all.order += s.order, all.leavers += s.leavers, all.refused += s.refused, all.early += s.early;
         }
         // For all layers a one-row step is a token: the most steps any layer took.
         if (all.hits + all.misses) line("", slots, all, all.steps);
@@ -133,6 +133,8 @@ inline void Model::expert_cache_report() noexcept {
                            (unsigned long long)t.opens, (unsigned long long)t.lent, (unsigned long long)t.returned, (unsigned long long)t.short_lends, (unsigned long long)t.failed_opens, (unsigned long long)calls,
                            calls ? double(lend_ns_.load()) * 1e-3 / double(calls) : 0.0, (unsigned long long)lost_returns_.load(), (unsigned long long)t.moved_pulls, by.empty() ? "" : ", by layer", by.c_str(), (unsigned long long)t.rooms, (unsigned long long)t.room_slots, (unsigned long long)t.room_experts, (unsigned long long)t.room_hot);
             }
+            if (width_ > 1) core::note("expert group: %llu pulls without a frame, which every device of a tensor group read from the file itself", (unsigned long long)t.apart);
+            if (width_ > 1) core::note("expert guesses: none copied ahead, each device of a tensor group takes a part of an expert");
             if (t.guesses)
                 core::note("expert guesses: %llu made and %llu begun; %llu used whole, %llu in part, %llu wrong, %llu refused; %.1f MiB used, %.1f MiB wrong, %.1f MiB too late; none for %llu on the card, %llu without a frame, %llu being read, %llu not pinned, %llu late, %llu steps passed over, %llu failed",
                            (unsigned long long)t.guesses, (unsigned long long)ahead[0], (unsigned long long)ahead[1], (unsigned long long)ahead[2], (unsigned long long)ahead[3], (unsigned long long)ahead[4],
@@ -205,8 +207,10 @@ template <class F>
 inline void Model::each_slot_stack(size_t d, F&& each) const {
     backend::Backend& b = *devices_[d]->b;
     for (size_t l = 0; l < caches_.size(); ++l) {
-        const backend::ExpertSlots& c = caches_[l].slots;
-        if (caches_[l].row.empty() || caches_[l].whole || (size_t)stream_device_[l] != d || !c.from_file()) continue;
+        // A tensor group's member holds its part of each expert in slots of its own.
+        if (caches_[l].row.empty() || caches_[l].whole || d < (size_t)stream_device_[l] || d - (size_t)stream_device_[l] >= width_) continue;
+        const backend::ExpertSlots& c = cache_of(d - (size_t)stream_device_[l], l).slots;
+        if (!c.from_file()) continue;
         b.sync();
         std::vector<uint32_t> owner(c.slots);
         b.read(*c.state.buffer, (c.state.offset + c.owner_at()) * sizeof(uint32_t), owner.data(), owner.size() * sizeof(uint32_t));

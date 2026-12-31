@@ -18,7 +18,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - If a GPU has not answered for 2 minutes, the log and dashboard name it and `/v1/health` answers 503 ([server](docs/SERVER.md#a-device-that-does-not-answer)).
 - On ROCm under Linux a tensor group is refused on cards in use, and any start on a running group's cards ([CLI](docs/CLI.md#devices-another-process-uses)).
 - Mistral 5 Nano and Flash read images, with `--mmproj` and their vision encoder file ([Images](docs/IMAGES.md)).
-- Mistral 5's experts can stay in host memory and run on the GPU, with `--cpu-moe --expert-cache SIZE` ([MoE offload](docs/EXPERT-OFFLOAD.md)).
+- Mistral 5's experts can stay in host memory and run on the GPU, tensor groups too: `--cpu-moe --expert-cache SIZE` ([MoE offload](docs/EXPERT-OFFLOAD.md)).
 - `serve` reads Mistral 5's tool calls, and gives its reasoning apart from the reply ([server](docs/SERVER.md#tool-calls)).
 - DeepSeek-V4.1-Flash with most experts on disk replies 1.6 to 1.8 times as fast on a 40 GB host with four MI50s ([figures](docs/STATUS.md)).
 - Qwen3.6-35B-A3B with its experts in host memory (`--cpu-moe --expert-cache 6G`) reads and replies 1.4 times as fast on one MI50 ([figures](docs/STATUS.md)).
@@ -135,6 +135,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - Offloaded experts: host memory is measured as the load fills it, so experts are not read only to be dropped ([MoE offload](docs/MOE-OFFLOAD.md)).
 - Hosts with little memory keep more offloaded experts in RAM: a twentieth of what is free is left over, not 4 GiB ([MoE offload](docs/MOE-OFFLOAD.md)).
 - Offloaded experts: decode reads go first, and a prompt pushes no expert out of RAM ([MoE offload](docs/MOE-OFFLOAD.md#expert-homes)).
+- `--tensor-width` runs mixtures whose experts lie in host memory or on disk, with `--cpu-moe` ([Several GPUs](docs/SEVERAL-GPUS.md)).
 - ROCm on MI50 uses a wider tile for [F32 prompt products](docs/KERNELS.md) with 2560 inputs and 512 outputs from 65 rows onward.
 - `--cpu-moe` and `--n-cpu-moe` give their experts slots in free card memory by default ([MoE offload](docs/EXPERT-OFFLOAD.md#expert-slots-on-the-card)).
 - Mistral 5 Nano replies about 22% and reads prompts about 6% faster for one user on four MI50s, same result ([device tuning](docs/DEVICE-TUNING.md)).

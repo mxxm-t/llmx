@@ -1026,8 +1026,8 @@ inline std::unique_ptr<LoadedModel> load_weights(std::unique_ptr<LoadedModel> lo
 inline void take_route_profile(PlacementRequest& placing, const gguf::GGUFModel& file, const ModelWeights& weights, const std::string& model,
                                const std::vector<backend::BackendPtr>& backends) {
     const bool named = !placing.expert_profile.empty();
-    if (!placing.cpu_moe || placing.stream_from || placing.width > 1) {
-        if (named) throw std::runtime_error("--expert-profile: it places the experts --n-cpu-moe or --cpu-moe keeps on the CPU, without --moe-stream-from or a tensor width");
+    if (!placing.cpu_moe || placing.stream_from) {
+        if (named) throw std::runtime_error("--expert-profile: it places the experts --n-cpu-moe or --cpu-moe keeps on the CPU, without --moe-stream-from");
         return;
     }
     const std::string path = named ? placing.expert_profile : model + ".routes";

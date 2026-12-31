@@ -182,42 +182,103 @@ constexpr unsigned kExpertInFrame = 0x80000000u;
 constexpr unsigned kExpertLanded = 0xffffffffu;
 // The first units, as many as the half's word `staged` says, are in the staging buffer: chunks wholly there are read from it, others in the frame, or without kExpertInFrame were copied into the slot like a landed one's (kInStage).
 constexpr unsigned kExpertInStage = 0x20000000u;
+// A stack's first unit where llmx_expert_gather copies its frames' part in place of the pull.
+constexpr unsigned long long kExpertGathered = ~0ull;
+// Pull p's words of wave `seq`, read by one thread from `told`, the half's copy in device memory, where that holds the wave's, or from the host; `staged` is the half's word at `at`.
+// False for a landed pull and for a ticket below `seq` or marked failed (Backend::kLandFailed), which sets the fault word; a landed pull reads the ticket in the `first` block alone.
+__device__ __forceinline__ bool expert_pulled(const unsigned* xchg, unsigned* fault, const unsigned* told, bool first, unsigned p, unsigned long long seq, unsigned long long at, unsigned& word, unsigned& entry, unsigned& staged) {
+    const bool near_by = told && told[3] == (unsigned)seq;
+    const auto word_at = [&](unsigned long long i) { return near_by ? told[i] : atomic_load_acquire_system(xchg + i); };
+    if (p >= word_at(2) || (near_by && !first && told[5 + 2 * p] == kExpertLanded)) return false;
+    const unsigned long long ticket = atomic_load_acquire_system((const unsigned long long*)xchg);
+    if (ticket < seq || (ticket >> gpu_shape::kExpertFailedBit)) return atomic_store_relaxed_system(fault, 1u), false;
+    word = word_at(4 + 2 * p);
+    entry = word_at(5 + 2 * p);
+    if (entry == kExpertLanded) return false;
+    staged = entry & kExpertInStage ? word_at(at) : 0u;
+    return true;
+}
 
 // A wave's copies from the ring into slots once the reader has filled them: block (x, y) copies chunk x % chunks of stack y for pull x / chunks.
-// A ticket below `seq` (a wait whose bound ended) or marked failed (Backend::kLandFailed) copies nothing and sets the host's fault word; `told` may hold the wave's words in device memory (docs/src/backends-expert_ring.md).
+// `told` may hold the wave's words in device memory (docs/src/backends-expert_ring.md), and a ticket that is not the wave's copies nothing (expert_pulled).
 extern "C" __global__ void llmx_expert_pull(const unsigned* xchg, unsigned* fault, ExpertStacks st, unsigned chunks, unsigned long long chunk, unsigned long long seq, const unsigned* pulls, const unsigned* told LLMX_SEEN) {
     __shared__ unsigned word_s, entry_s, go_s, staged_s;
     const unsigned p = blockIdx.x / chunks;
     // A block past the wave's pulls, which the wave left in device memory, ends without reading the exchange, which is host memory (docs/src/backends-expert_ring.md).
     if (p >= *pulls) return;
     if (threadIdx.x == 0) {
-        go_s = 0;
-        const bool first = blockIdx.x == 0 && blockIdx.y == 0, near_by = told && told[3] == (unsigned)seq;
-        const auto word_at = [&](unsigned long long i) { return near_by ? told[i] : atomic_load_acquire_system(xchg + i); };
-        if (p < word_at(2) && (first || !near_by || told[5 + 2 * p] != kExpertLanded)) {
-            const unsigned long long ticket = atomic_load_acquire_system((const unsigned long long*)xchg);
-            if (ticket < seq || (ticket >> 62)) {
-                if (first) atomic_store_relaxed_system(fault, 1u);
-            } else {
-                word_s = word_at(4 + 2 * p);
-                entry_s = word_at(5 + 2 * p);
-                go_s = entry_s != kExpertLanded;
-                staged_s = go_s && (entry_s & kExpertInStage) ? word_at(st.staged) : 0u;
-            }
-        }
+        unsigned word = 0, entry = 0, staged = 0;
+        const bool ready = expert_pulled(xchg, fault, told, blockIdx.x == 0 && blockIdx.y == 0, p, seq, st.staged, word, entry, staged);
+        word_s = word, entry_s = entry, staged_s = staged;
+        go_s = ready && !(entry & kExpertInFrame && st.off[blockIdx.y] == kExpertGathered);
     }
     __syncthreads();
     if (!go_s) return;
     const unsigned word = word_s, entry = entry_s, y = blockIdx.y;
     const unsigned long long stride = st.stride[y], to = (unsigned long long)(word >> 16) * stride;
     const unsigned long long first = (blockIdx.x % chunks) * chunk, last = first + chunk < stride ? first + chunk : stride, in_stage = st.off[y] - st.off[0];
-    const bool staged = in_stage + last <= staged_s;
+    const bool staged = staged_s && in_stage + last <= staged_s;
     if (!staged && (entry & (kExpertInFrame | kExpertInStage)) == kExpertInStage) return;
     const uint4* const from = staged                     ? st.stage + in_stage
                               : entry & kExpertInFrame ? st.frames + (unsigned long long)(entry & ~(kExpertInFrame | kExpertInStage)) * st.frame + st.off[y]
                               : entry & kExpertInSlot  ? st.dst[y] + (unsigned long long)(entry & ~kExpertInSlot) * stride
                                                        : st.ring[y] + (unsigned long long)entry * stride;
     for (unsigned long long i = first + threadIdx.x; i < last; i += kThreads) st.dst[y][to + i] = from[i];
+}
+
+// A stack whose part of a frame is runs of `run` bytes `pitch` apart, or one run off a 16-byte unit, the first at byte `at`.
+struct ExpertRuns {
+    const uint4* frames;
+    uint4* dst;
+    unsigned long long frame, at;
+    unsigned stride, run, pitch;
+};
+// Copies those parts of a wave's frames into their slots: block x writes bytes x % blocks * kGatherBytes on of pull x / blocks, blocks a slot's stride over kGatherBytes.
+// Each run's covering 16-byte words are read once into shared memory, where the slot's words are joined.
+extern "C" __global__ void llmx_expert_gather(const unsigned* xchg, unsigned* fault, ExpertRuns g, unsigned long long seq, const unsigned* pulls, const unsigned* told LLMX_SEEN) {
+    using gpu_shape::kGatherBytes;
+    __shared__ uint4 held[kGatherBytes / 16 + 2 * gpu_shape::kGatherRuns + 1];
+    __shared__ unsigned word_s, entry_s, go_s;
+    const unsigned blocks = (g.stride + kGatherBytes - 1) / kGatherBytes, p = blockIdx.x / blocks;
+    if (p >= *pulls) return;
+    if (threadIdx.x == 0) {
+        unsigned word = 0, entry = 0, staged = 0;
+        const bool ready = expert_pulled(xchg, fault, told, blockIdx.x == 0, p, seq, 0, word, entry, staged);
+        go_s = ready && (entry & kExpertInFrame);
+        word_s = word, entry_s = entry;
+    }
+    __syncthreads();
+    if (!go_s) return;
+    const unsigned first = blockIdx.x % blocks * kGatherBytes, bytes = g.stride - first < kGatherBytes ? g.stride - first : kGatherBytes;
+    const unsigned r0 = first / g.run, skip = first - r0 * g.run, rows = (skip + bytes + g.run - 1) / g.run;
+    const uint4* const from = g.frames + (unsigned long long)(entry_s & ~kExpertInFrame) * g.frame;
+    const unsigned long long at = g.at + (unsigned long long)r0 * g.pitch + skip;
+    uint4* const to = g.dst + ((unsigned long long)(word_s >> 16) * g.stride + first) / 16;
+    const gpu_shape::GatherBlock at_block{g.run, skip, bytes, g.pitch, at};
+    const unsigned cover = ((g.run < bytes ? g.run : bytes) + 30) / 16;
+    for (unsigned j = threadIdx.x; j < rows * cover; j += kThreads) {
+        const unsigned r = j / cover, c = j - r * cover;
+        if (c < at_block.held(r)) held[at_block.first(r) + c] = from[(at_block.source(r) >> 4) + c];
+    }
+    __syncthreads();
+    const unsigned* const w = (const unsigned*)held;
+    // The `need` bytes of run r from byte `in` on, the word's others undefined.
+    const auto four = [&](unsigned r, unsigned in, unsigned need) {
+        const unsigned a = at_block.lies(r, in);
+        return byte_align(w[at_block.reach(a, need)], w[a / 4], a & 3);
+    };
+    for (unsigned i = threadIdx.x; i < bytes / 16; i += kThreads) {
+        unsigned out[4], r = (i * 16 + skip) / g.run;
+        for (unsigned k = 0; k < 4; ++k) {
+            const unsigned b = i * 16 + k * 4;
+            if (b >= at_block.ends(r)) ++r;
+            const unsigned left = at_block.ends(r) - b;
+            unsigned v = four(r, b - at_block.begins(r), left < 4 ? left : 4);
+            if (left < 4) v = (v & ((1u << 8 * left) - 1)) | four(r + 1, 0, 4 - left) << 8 * left;
+            out[k] = v;
+        }
+        to[i] = make_uint4(out[0], out[1], out[2], out[3]);
+    }
 }
 
 // A step's lookup in place of its waves, one block: each entry's slot, or none, for the products, and the step's output copied aside for a step that is given back.

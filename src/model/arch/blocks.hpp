@@ -251,7 +251,7 @@ inline void forecast_later(const Step& s, backend::Slice h) {
 
 // A routed step as one backend op (Backend::moe_step) over the layer's slots where it is cached, its router's rows and picks handed to the forecasts and the route hook.
 inline void routed_step(const Step& s, const Weight& router, backend::MoeStep& m, backend::Slice h, backend::Slice y, const RouterTurn& turn = {}) {
-    m.slots = s.experts, m.held = s.held, m.residual = turn.residual, m.pass = s.pass, m.again = s.again, m.pause = s.pause;
+    m.slots = s.experts, m.held = s.held, m.residual = turn.residual, m.pass = s.pass, m.again = s.again, m.pause = s.pause, m.share = s.share;
     if (!s.again) forecast_experts(s, router, m.routed(h), m.k, m.rule, turn), forecast_later(s, m.routed(h));
     s.b.moe_step(m, h, y, router.nin, s.rows, s.runs, s.dtype);
     if (s.again) return;

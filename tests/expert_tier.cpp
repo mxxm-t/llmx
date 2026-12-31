@@ -108,6 +108,8 @@ struct Tier : Heard, backend::ExpertTier {
         std::vector<uint32_t>& p = picked.at(layer);
         count_picks(p.at(row * (p.size() / (1 + backend::kExpertTurns) / 2) + e), adds);
     }
+    // Whether every slot of `layer`'s list holds an expert the layer finds there, as the ring reads it.
+    bool full(uint32_t layer) { return recorded(layer, {}).full; }
     // A reply's step of `layer` picked `experts`, one a row and place.
     void count(uint32_t layer, std::initializer_list<uint32_t> experts) {
         for (uint32_t e : experts) add(layer, 0, e, 1);

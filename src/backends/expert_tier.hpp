@@ -47,6 +47,7 @@ struct ExpertWave {
     bool last = false;                // the step is the pass's last at the layer
     uint64_t serial = ~uint64_t(0);   // the pool's serial at the recording (ExpertTier::serial)
     bool behind = false;              // the step's wave before it still reads, so its reads go behind every wave's a card waits for (ExpertTier::first)
+    ExpertShare share{};              // the member of a tensor group whose wave it is
 };
 
 // A layer's guess of a coming layer's experts, a record in host memory that a device writes while the host reads (kernels/f32_expert_guess.h).
@@ -230,16 +231,19 @@ public:
 
     // A cached layer of `n_expert` experts laid in a frame as `shape` gives them: `slots` slots starting with `cards`, `seen` by expert a routing profile's chance that a request picks it (or empty), and `width` picks a row; its number.
     // Layers of one `pool` share its slots, each with those `dealt` names, ascending, or the first; without a pool a layer has its own.
-    uint32_t add_layer(size_t n_expert, size_t slots, const ExpertShape& shape, const std::vector<uint32_t>& cards, const std::vector<double>& seen, size_t pool = ~size_t(0), const std::vector<uint32_t>& dealt = {}, size_t width = 1) {
+    uint32_t add_layer(size_t n_expert, size_t slots, const ExpertShape& shape, const std::vector<uint32_t>& cards, const std::vector<double>& seen, size_t pool = ~size_t(0), const std::vector<uint32_t>& dealt = {}, size_t width = 1, size_t members = 1) {
         const auto home = [&](size_t s) { return dealt.empty() ? s : size_t(dealt[s]); };
         const size_t end = slots ? home(slots - 1) + 1 : 0;
         if (shape.end > frame_ || n_expert > 0xffff || end > 0xffff) throw std::runtime_error("expert tier: a layer wider than its frame");
+        if (!members || members > kMembers) throw std::runtime_error("expert tier: a group of no member or of more than " + std::to_string(kMembers));
         std::lock_guard<std::mutex> lock(m_);
         const uint32_t id = uint32_t(layers_.size());
         Layer L;
+        L.members = members;
         if (pool == ~size_t(0)) pool = pools_.size();
         L.pool = pool, L.shape = shape;
         if (pools_.size() <= pool) pools_.resize(pool + 1);
+        while (emptied_.size() < pools_.size()) emptied_.emplace_back(0);
         std::vector<Slot>& slot = pools_[pool].slots;
         if (slot.size() < end) slot.resize(end);
         for (size_t s = 0; s < slots; ++s) L.list.push_back(uint32_t(home(s)));
@@ -371,19 +375,26 @@ public:
         start_over(L);
     }
     // A ring's fault emptied every slot of `layer`'s pool: no layer of it, run or not, has an expert in one, a slot already back with its lender included.
-    void empty_pool(uint32_t layer) {
+    // The pool's count of these, which tells the other members of a tensor group to empty theirs (ExpertRing::of).
+    uint64_t empty_pool(uint32_t layer) {
         std::lock_guard<std::mutex> lock(m_);
         Pool& P = pools_[layers_.at(layer).pool];
-        for (Slot& S : P.slots) unseat(S), S.expert = kNoExpert;
+        // Another member's wave recorded before the fault may still come, which then names nothing (take): that member's slots go too.
+        ++P.serial;
+        for (Slot& S : P.slots) unseat(S), S.expert = kNoExpert, S.moved = S.wiped = P.serial;
         // A lend of the room taken back after this returns empty slots (undo_lend).
         for (Lend& d : P.room.borrowed) d.expert = kNoExpert;
+        return emptied_[layers_.at(layer).pool].fetch_add(1, std::memory_order_release) + 1;
     }
-    // The one device whose ring takes `layer`'s waves, bound as the ring first serves it (ExpertRing::of): a pull joins no other reader's fill in flight, so a second is refused.
+    // Read without the lock, since every step asks for each layer on its ring; no layer is added once steps run.
+    uint64_t emptied(uint32_t layer) const { return emptied_[layers_.at(layer).pool].load(std::memory_order_acquire); }
+    // A device whose ring takes `layer`'s waves, bound as the ring first serves it (ExpertRing::of): one, or a tensor group's members; another is refused, since a pull joins only a read of the stream or of its group's wave.
     void bind(uint32_t layer, const void* reader) {
         std::lock_guard<std::mutex> lock(m_);
         Layer& L = layers_.at(layer);
-        if (!L.reader) L.reader = reader;
-        else if (L.reader != reader) throw std::runtime_error("expert tier: layer " + std::to_string(layer) + " is read by another device's ring");
+        if (std::find(L.readers.begin(), L.readers.end(), reader) != L.readers.end()) return;
+        if (L.readers.size() == L.members) throw std::runtime_error("expert tier: layer " + std::to_string(layer) + " is read by another device's ring");
+        L.readers.push_back(reader);
     }
     // The layer's pulls since `expert` came into a slot of its card, or none while no slot holds it.
     std::optional<uint64_t> seated(uint32_t layer, uint32_t expert) const {
@@ -659,17 +670,23 @@ public:
                 if (p == pass) out.push_back(l);
         return out;
     }
-    // The layer's pool's count of lends and returns, which a step's waves carry from when it was recorded (ExpertRing::Source::serial).
+    // The layer's pool's count of lends, returns and faults, which a step's waves carry from when it was recorded (ExpertRing::Source::serial).
     uint64_t serial(uint32_t layer) const {
         std::lock_guard<std::mutex> lock(m_);
         return pools_[layers_.at(layer).pool].serial;
     }
-    // Whether every slot of `layer`'s list holds an expert the layer finds there, by the waves the reader has taken.
-    bool full(uint32_t layer) const {
+    // The pool's serial and whether the layer is full as a step is recorded, which plan its rounds and waves: a group's members get what its first had, as the readers move the record between their recordings.
+    struct Recorded {
+        uint64_t step = 0, serial = 0;
+        bool full = false;
+    };
+    Recorded recorded(uint32_t layer, const ExpertShare& share) {
         std::lock_guard<std::mutex> lock(m_);
-        const Layer& L = layers_.at(layer);
-        const std::vector<Slot>& slot = pools_[L.pool].slots;
-        return std::all_of(L.list.begin(), L.list.end(), [&](uint32_t s) { return slot[s].seated && slot[s].layer == layer; });
+        Layer& L = layers_.at(layer);
+        if (share.members > 1 && L.recorded.step == share.step) return L.recorded;
+        const Recorded now{share.step, pools_[L.pool].serial, filled(L, layer)};
+        if (share.members > 1) L.recorded = now;
+        return now;
     }
     // The layer's pool slots, ascending, as its wave scans them.
     std::vector<uint32_t> list(uint32_t layer) const {
@@ -742,7 +759,7 @@ public:
         cancel(cut);
     }
 
-    // Where a pull's bytes come from: a frame to copy from, one to read the file into first (fill), or one a read ahead is still filling (joined, until await); no frame reads the file into the ring alone.
+    // Where a pull's bytes come from: a frame to copy from, one to read the file into first (fill), or one a read ahead or another member of the group is still filling (joined, until await); without a frame, the file read into the ring.
     struct Use {
         uint8_t* frame = nullptr;
         bool fill = false, joined = false;
@@ -756,12 +773,35 @@ public:
     };
     // A pull's entry word with this bit names the slot of the same pool the expert comes from, so it reads neither a frame nor a file (kernels/f32_expert_ring.h, kExpertInSlot).
     static constexpr uint32_t kInSlot = 0x40000000u;
+    static constexpr uint32_t kMembers = 32;
+    // Sets `n` frames aside for a group's pulls that earn none, which go back at their last pin, so such a pull is read once and not once a member; the frames set aside.
+    size_t set_aside(size_t n) {
+        std::lock_guard<std::mutex> lock(m_);
+        for (; n; --n) {
+            const size_t f = fresh();
+            if (f == kNone) break;
+            aside_.push_back(f);
+        }
+        return aside_.size();
+    }
     // The reader's call for a wave of `n` pulls of `layer`: moves the layer's record of its slots, counts each pull and gives each its Use, every frame held until done.
     // docs/src/backends-expert_tier.md, A wave's pulls, gives the pairs, and the wave's fields.
     void take(uint32_t layer, const uint32_t* pairs, size_t n, Use* uses, const ExpertWave& wave = {}) {
+        const ExpertShare& share = wave.share;
+        if (share.member >= share.members || share.members > kMembers || (share.members > 1 && !share.step)) throw std::logic_error("expert tier: a wave of no member of its group");
         std::vector<format::ReadQueue::Id> cut;  // the reads ahead this wave outranks
         std::unique_lock<std::mutex> lock(m_);
         Layer& L = layers_.at(layer);
+        if (share.members > 1) {
+            // A leaver's frame takes every member's part, so none is given while a member is known to copy none back.
+            const uint32_t bit = uint32_t(1) << share.member;
+            L.no_backs = wave.backs ? L.no_backs & ~bit : L.no_backs | bit;
+            if (follow(L, pairs, n, uses, wave)) return;
+        }
+        // A group's record is made before any frame changes, so a throw leaves no pin or word behind it.
+        Group record{share.step, share.wave, share.members, uint32_t(1) << share.member, {}, {}};
+        if (share.members > 1) L.groups.reserve(L.groups.size() + 1), record.words.resize(n), record.uses.resize(n);
+        const uint32_t pins = share.members;
         const uint64_t pass = wave.pass;
         const bool holds = wave.holds;
         // A wave of a pass that ended is a wave of no pass, so it opens no hold that nothing would close.
@@ -769,7 +809,7 @@ public:
         counts_.held_late += holds && !held;
         reach(pass, layer, cut);
         // Where the devices refused every frame asked so far no leaver could have one, so the pulls keep what they read.
-        const bool backs = wave.backs && (counts_.pinned || !counts_.refused);
+        const bool backs = wave.backs && (share.members == 1 || !L.no_backs) && (counts_.pinned || !counts_.refused);
         L.stale = L.stale || L.backs != backs, L.backs = backs;
         turn_over(L, pairs, n);
         hear(L);
@@ -804,18 +844,19 @@ public:
             if (const uint32_t f = L.frame[e]) {
                 Frame& F = slot_[f - 1];
                 // A read ahead still in flight becomes the pull's: it goes first and the wave waits for it, so no expert is read twice.
-                const bool joined = F.parts != 0;
+                // So does another member's read for an earlier wave of the group, which waits for no later one.
+                const bool joined = F.parts || (share.members > 1 && F.filling && !F.back);
                 if (F.filling && !joined) {
-                    ++counts_.met_filling;
+                    ++counts_.met_filling, counts_.apart += pins > 1;
                     counts_.held_reads += held, counts_.held_passed += held;
                     continue;
                 }
-                ++F.pins, uses[p] = {at(f - 1), false, joined}, uses[p].waited = joined, ask(f - 1);
+                F.pins += pins, uses[p] = {at(f - 1), false, joined}, uses[p].waited = joined, ask(f - 1);
                 *came = joined ? Came::joined : F.ahead ? Came::guess : Came::frame;
                 counts_.hits += !joined;
                 counts_.ahead_joined += F.ahead && joined;
                 spend(F, true);
-                if (joined) raise(f - 1, wave.behind ? format::ReadQueue::Class::next : held ? format::ReadQueue::Class::prompt : format::ReadQueue::Class::demand);
+                if (F.parts) raise(f - 1, reads_as(wave));
                 if (held) {
                     counts_.held_hits += !joined;
                     if (F.stream) ++counts_.stream_used, counts_.stream_joined += joined;
@@ -836,9 +877,18 @@ public:
                 counts_.held_passed += held;
                 if (takes) outrank(own, cut);
                 ++counts_.passed;
+                if (pins == 1 || aside_.empty()) {
+                    counts_.apart += pins > 1;
+                    continue;
+                }
+                const size_t a = aside_.back();
+                aside_.pop_back();
+                slot_[a] = {layer, e, pins, true, true};
+                slot_[a].aside = true, L.frame[e] = uint32_t(a + 1);
+                uses[p] = {at(a), true}, ask(a);
                 continue;
             }
-            slot_[g] = {layer, e, 1, true, true, held};
+            slot_[g] = {layer, e, pins, true, true, held};
             slot_[g].reply = reply;
             L.frame[e] = uint32_t(g + 1);
             ++counts_.fills, uses[p] = {at(g), true}, ask(g), *came = Came::fill;
@@ -856,7 +906,7 @@ public:
                 ++counts_.stayed_dropped;
                 continue;
             }
-            if (const size_t f = registered(g.layer, g.expert); f != kNone) {
+            if (const size_t f = registered(g.layer, g.expert, pins); f != kNone) {
                 uses[g.pull].back = at(f), uses[g.pull].back_shape = &M.shape;
                 if (stays) ++counts_.stayed_backs, counts_.stayed_bytes += M.shape.bytes;
             }
@@ -864,20 +914,23 @@ public:
         taken_.clear();
         pulled(pass, layer, pairs, uses, n, cut);
         if (held) stream();
+        if (share.members > 1) {
+            for (size_t p = 0; p < n; ++p) record.words[p] = word(pairs, p), record.uses[p] = uses[p];
+            L.groups.push_back(std::move(record));
+        }
         lock.unlock();
         cancel(cut);
     }
     // The card now waits for a wave begun `behind`: the reads it joined take the class of its own, as `take` gives it for a wave that is not.
     void first(const Use* uses, size_t n, const ExpertWave& wave) {
         std::lock_guard<std::mutex> lock(m_);
-        const auto cls = wave.holds && !stopped(wave.pass) ? format::ReadQueue::Class::prompt : format::ReadQueue::Class::demand;
         for (size_t p = 0; p < n; ++p)
-            if (uses[p].joined && slot_[index(uses[p].frame)].parts) raise(index(uses[p].frame), cls);
+            if (uses[p].joined && slot_[index(uses[p].frame)].parts) raise(index(uses[p].frame), reads_as(wave));
     }
     // Whether a joined use's read has ended, so that `await` would not wait.
     bool landed(const Use& u) {
         std::lock_guard<std::mutex> lock(m_);
-        return !slot_[index(u.frame)].parts;
+        return !slot_[index(u.frame)].filling;
     }
     // Waits until a stack more of a joined use's frame is whole (Use::landed) or its reads have ended, which ends the joining, and calls `go_on` meanwhile; false once no use of the `n` is joined.
     // Where a read failed (Use::failed) the caller ends the copies that read the frame, then gives it up and reads the expert itself.
@@ -893,8 +946,8 @@ public:
                 any = true;
                 const size_t f = index(u.frame);
                 const Frame& F = slot_[f];
-                if (F.parts && F.landed == u.landed) continue;
-                news = true, u.landed = F.landed, u.joined = F.parts != 0;
+                if (F.filling && F.landed == u.landed) continue;
+                news = true, u.landed = F.landed, u.joined = F.filling;
                 u.failed = !u.joined && F.failed;
             }
             return news || !any;
@@ -980,21 +1033,17 @@ public:
     void done(const Use* uses, size_t n, bool ok) {
         std::lock_guard<std::mutex> lock(m_);
         for (size_t p = 0; p < n; ++p) {
-            if (uses[p].back) slot_[index(uses[p].back)].lost = !ok || uses[p].lost;
+            if (uses[p].back) slot_[index(uses[p].back)].lost |= !ok || uses[p].lost;
             if (!uses[p].frame) continue;
             const size_t f = index(uses[p].frame);
-            Frame& F = slot_[f];
-            if (!(ok && uses[p].held)) unpin(f);
-            if (!uses[p].fill) continue;
-            F.filling = false;
-            if (ok) {
-                wrote(f);
-                continue;
+            if (uses[p].fill) {
+                slot_[f].filling = false;
+                if (ok) wrote(f);
+                else lose(f);
             }
-            layers_[F.layer].frame[F.expert] = 0;
-            F.used = false;
-            free_.push_back(f);
+            if (!(ok && uses[p].held)) unpin(f);
         }
+        landed_.notify_all();
     }
     // The queue every file read of an expert goes through, whose link is the disk's.
     format::ReadQueue& reads() const { return reads_; }
@@ -1031,22 +1080,8 @@ public:
         std::lock_guard<std::mutex> lock(m_);
         for (size_t i = 0; i < n; ++i) {
             const size_t f = index(frames[i]);
-            Frame& F = slot_[f];
-            if (!F.back) {
-                unpin(f);
-                continue;
-            }
-            --F.pins;
-            F.back = F.filling = false;
-            if (!F.lost) {
-                wrote(f);
-                ++counts_.kept;
-                continue;
-            }
-            ++counts_.lost;
-            layers_[F.layer].frame[F.expert] = 0;
-            F.used = false;
-            free_.push_back(f);
+            if (slot_[f].back) returned(f);
+            unpin(f);
         }
     }
     // How the devices' registration of a frame stands, read without the lock: it moves from asking to yes or no only while a Use holds the frame, never back.
@@ -1335,6 +1370,7 @@ public:
         uint64_t warmed = 0, hits = 0, fills = 0, passed = 0, evicted = 0, dropped = 0;  // experts the load filled, pulls served, pulls kept as read, pulls read past it, experts it let go for another, frames a shrink gave back
         uint64_t held_reads = 0, held_hits = 0, held_passed = 0;             // a held pass's pulls: experts read from a file, pulls served from a frame, and of the reads those that got no frame
         uint64_t met_filling = 0;                                            // pulls that met their expert's frame still filling, from a read or a copy back, so the ring served them
+        uint64_t apart = 0;                                                  // pulls of a tensor group's waves that got no frame, so that every member read the expert from the file itself
         uint64_t held_again = 0;                                             // the file reads of held passes and their stream for an expert let go while one had still to come to it
         uint64_t held_ns = 0, held_disk_ns = 0;                              // the time held passes were at the tier's layers, and of it the time the disk link was busy
         // The prompt's stream: experts read ahead for held passes, and of them those used, joined while still being read, unused when their layer closed, taken by another pull, and dropped as cancelled or failed.
@@ -1357,7 +1393,7 @@ public:
         uint64_t rooms = 0, room_slots = 0;          // held passes whose rows lay in lent slots (lend_room), once a device, and those slots
         uint64_t room_experts = 0, room_hot = 0;     // the experts those lends took off the card, and those of them needed more than some slot left there, a lend taken back included
         uint64_t failed_opens = 0;  // opens taken back because the device never recorded them (undo_lend), not counted in opens, lent, returned, rooms or room_slots
-        uint64_t moved_pulls = 0;                    // pulls of waves recorded before a lend or return moved their slot, which name nothing there
+        uint64_t moved_pulls = 0;                    // pulls of waves recorded before a lend, a return or a group member's fault moved their slot, which name nothing there
         std::vector<uint64_t> moved_by_layer;        // those by layer
         uint64_t stayed = 0, stayed_backs = 0, stayed_moved = 0;  // experts a close moved to slots their layer keeps, of them those whose slot's last expert was copied back first, and those whose slot a later lend had moved
         uint64_t stayed_bytes = 0, stayed_dropped = 0;            // the bytes of those copies, and the last experts let go without one as the tier's least needed
@@ -1469,6 +1505,13 @@ private:
     static constexpr uint32_t kTurnRows = 1 + kExpertTurns;
     static constexpr float kCarried = 0.25f;  // the part of its last request's picks a history's next one starts with (docs/src/backends-expert_tier.md, One need)
     static constexpr uint64_t kOff = ~uint64_t(0);
+    // A group's wave its first member took, until its last has come: the pulls as the first gave them, their Uses, and a bit for each member that came.
+    struct Group {
+        uint64_t step;
+        uint32_t wave, members, came;
+        std::vector<uint64_t> words;
+        std::vector<Use> uses;
+    };
     // Who holds slots lent out of their layers' lists: the held passes, the first of which borrowed `borrowed`, and whether it found fewer than it asked for, counted in short_lends.
     struct Open {
         std::vector<uint64_t> openers;
@@ -1485,6 +1528,7 @@ private:
         std::vector<uint64_t> since;        // by expert the layer's pulls when it came into a slot, kOff while no slot holds it
         uint64_t pulls = 0;                 // the layer's pulls so far
         bool backs = false;                 // its waves copy a slot back to host memory (Backend::queue_expert_slots)
+        uint32_t no_backs = 0;              // the members of its group whose last wave could copy none back, a bit each
         bool stale = false;                 // a request started or ended, or its waves began or ceased to copy back, since the needs were weighed
         std::vector<double> score;          // by expert its need, the picks of it that the next step is expected to make (weigh)
         std::vector<double> outlasts;       // by expert the part of its need that comes after its card has let it go (weigh), kept where nothing is copied back
@@ -1510,7 +1554,6 @@ private:
         const format::FileReader* file[ExpertShape::kMost]{};  // with file_at, each stack's file and first expert (source)
         uint64_t file_at[ExpertShape::kMost]{};
         bool sourced = false;               // the reads ahead may read its experts
-        const void* reader = nullptr;       // the device whose ring takes its waves (bind)
         double step_ns[2]{};                // the mean free time of a step there, a reply's and a prompt's, 0 not measured (timed)
         std::vector<uint64_t> told;         // by expert the token + 1 a forecast last named it at, 0 never
         std::vector<uint64_t> dropped;      // by expert the token + 1 at which its read ahead was last cancelled, 0 once a step picked it
@@ -1530,19 +1573,23 @@ private:
         uint32_t told_expert = 0;
         bool lent = false;                  // its rows buffer is lent to a forecast the planner has not yet made or dropped
         bool head_lent[2] = {};             // the logits a route head forecasts it from are lent likewise (lend_head)
+        size_t members = 1;                 // of the tensor group whose slots are the layer's, one outside a group
+        std::vector<const void*> readers;   // the devices whose rings take its waves (bind)
+        std::vector<Group> groups;          // the waves some members of a group have yet to come to
+        Recorded recorded;                  // the group's step recorded last
     };
     // A pool slot: the layer and expert whose bytes it holds until a pull overwrites them, and whether that layer still finds the expert there, which a lend or return ends.
     struct Slot {
         uint32_t layer = 0, expert = kNoExpert;
         bool seated = false;
-        uint64_t moved = 0;  // the pool's serial at its last lend or return
-        uint64_t wiped = 0;  // the pool's serial as it last went to a pass's rows (lend_room), before which no wave's expert is still there
+        uint64_t moved = 0;  // the pool's serial at its last lend, return or fault
+        uint64_t wiped = 0;  // the pool's serial as it last went to a pass's rows (lend_room) or a fault emptied it, before which no wave's expert is still there
         bool passed = false;  // such a wave took it since, or the expert it held
         Came came = Came::load;
     };
     struct Pool {
         std::vector<Slot> slots;
-        uint64_t serial = 0;  // its lends and returns that moved a slot
+        uint64_t serial = 0;  // its lends and returns that moved a slot, and its faults
         Open room;            // its last slots while a held pass's rows lie there
     };
     // An expert whose slot pull `pull` of a wave takes.
@@ -1554,10 +1601,12 @@ private:
         uint32_t layer = 0, expert = 0, pins = 0;
         bool used = false, filling = false;
         bool kept = false;                  // a held pass pulled it or pulls it again, so no other layer's expert takes the frame until the last pass at its layer closes it
-        bool back = false, lost = false;  // a copy back fills it until release, and gives it back there where lost
+        bool back = false, lost = false;  // copies back fill it until the last one's release, and give it back there where one was lost
+        uint32_t writers = 0;               // of those copies the ones not released, one a member of a group
+        bool aside = false;                 // one of the frames set aside, which goes back at its last pin
         bool stream = false;                // the prompt's stream read or reads it for a held pass that has not pulled it yet
         bool reply = false;                 // a reply's pull took it from the prompt's stream, which does not take it back
-        bool cut = false, failed = false;   // its read was given to cancel, and a stack of it did not land
+        bool cut = false, failed = false;   // its read was given to cancel, and a stack of it, or a copy back into it, did not come
         bool ahead = false;                 // a forecast's read fills or filled it and no pull has used it yet (spend)
         bool forecast = false;              // a forecast's read fills or filled it, where false one of the prompt's stream
         bool head = false;                  // a route head named its expert as that read began
@@ -2058,9 +2107,9 @@ private:
         pushed_[f] = out;
         return f;
     }
-    // A registered frame for leaver `e` of `layer`, pinned and filling until release: a free one, else the first by Rank of its own layer's second copies and of the frames of a layer no prompt pass comes to (distances).
+    // A registered frame for leaver `e` of `layer`, held by `pins` and filling until each member's release: a free one, else the first by Rank of its own layer's second copies and of the frames of a layer no prompt pass comes to (distances).
     // Those go where needed less, or whatever their need to a leaver of some need that a held pass pulls again, which keeps it; kNone where there is none, counted by its cause (Counts::unregistered and on).
-    size_t registered(uint32_t layer, uint32_t e) {
+    size_t registered(uint32_t layer, uint32_t e, uint32_t pins) {
         Layer& L = layers_[layer];
         const auto ready = [&](size_t f) { return state_[f].load(std::memory_order_relaxed) == Pinned::yes; };
         const bool again = L.score[e] > 0 && std::any_of(holds_.begin(), holds_.end(), [&](const Hold& h) { return h.layer == layer && !h.last; });
@@ -2091,7 +2140,7 @@ private:
             }
             evict(f);
         }
-        slot_[f] = {layer, e, 1, true, true, again}, slot_[f].back = true;
+        slot_[f] = {layer, e, pins, true, true, again}, slot_[f].back = true, slot_[f].writers = pins;
         L.frame[e] = uint32_t(f + 1);
         return f;
     }
@@ -2235,10 +2284,82 @@ private:
         spend(F, false);
         return f;
     }
-    // One use of frame f ends, and with the last one a frame whose read ahead failed is free.
+    // Frame f's expert is not in it after all: no pull finds it from here, and it goes free at its last pin; with m_ held, as the four below.
+    void lose(size_t f) {
+        layers_[slot_[f].layer].frame[slot_[f].expert] = 0;
+        slot_[f].failed = true;
+    }
+    // One pin of frame f goes, and with the last one a frame set aside goes back and one whose read failed goes free.
     void unpin(size_t f) {
         Frame& F = slot_[f];
-        if (!--F.pins && F.failed && !F.parts) F = {}, free_.push_back(f);
+        if (--F.pins || F.parts || !(F.failed || F.aside)) return;
+        if (!F.failed) layers_[F.layer].frame[F.expert] = 0;
+        (F.aside ? aside_ : free_).push_back(f);
+        F = {};
+    }
+    // One member's copy back into frame f is released: with the last one the frame serves, or is lost where any member's part did not come.
+    void returned(size_t f) {
+        Frame& F = slot_[f];
+        if (--F.writers) return;
+        F.back = F.filling = false;
+        ++(F.lost ? counts_.lost : counts_.kept);
+        if (F.lost) lose(f);
+        else wrote(f);
+    }
+    // A member takes no part in a wave its group's first member took for it: its pins go, and no part of its slots comes.
+    void absent(const Group& g) {
+        for (const Use& u : g.uses) {
+            if (u.frame) unpin(index(u.frame));
+            if (!u.back) continue;
+            const size_t f = index(u.back);
+            slot_[f].lost = true;
+            returned(f), unpin(f);
+        }
+    }
+    // What the members' pulls of one wave match by: the slot, the expert and whether it comes from another slot, which needs no Use.
+    static uint64_t word(const uint32_t* pairs, size_t p) { return pairs[2 * p] | uint64_t(pairs[2 * p + 1] & kInSlot) << 32; }
+    // Gives a member the Uses of the wave the first of its group took, or false where it is the first; a read of the stream they joined takes this member's class where that is higher.
+    // Every member's reader takes the waves in the order they were recorded, which is the order the group's open waves stand in, so one the member never came to that stands before this one it passed by.
+    bool follow(Layer& L, const uint32_t* pairs, size_t n, Use* uses, const ExpertWave& wave) {
+        const ExpertShare& share = wave.share;
+        const uint32_t bit = uint32_t(1) << share.member;
+        const auto finish = [&](size_t i) {
+            Group& g = L.groups[i];
+            g.came |= bit;
+            if (g.came == ~uint32_t(0) >> (kMembers - g.members)) L.groups.erase(L.groups.begin() + ptrdiff_t(i));
+        };
+        const auto is = [&](const Group& g) { return g.step == share.step && g.wave == share.wave; };
+        for (size_t i = size_t(std::find_if(L.groups.begin(), L.groups.end(), is) - L.groups.begin()); i-- > 0;) {
+            if (L.groups[i].came & bit) continue;
+            absent(L.groups[i]);
+            finish(i);
+        }
+        const auto it = std::find_if(L.groups.begin(), L.groups.end(), is);
+        if (it == L.groups.end()) return false;
+        const size_t i = size_t(it - L.groups.begin());
+        bool same = it->members == share.members && !(it->came & bit) && it->words.size() == n;
+        // Each of the first member's pulls matches one of this member's at most, so a repeated pull cannot stand for another.
+        std::vector<char> taken(same ? n : 0);
+        for (size_t p = 0; p < n && same; ++p) {
+            size_t k = 0;
+            while (k < n && (taken[k] || it->words[k] != word(pairs, p))) ++k;
+            if ((same = k < n)) taken[k] = 1, uses[p] = it->uses[k];
+        }
+        if (!same) {
+            if (!(it->came & bit)) absent(*it), finish(i);
+            throw std::runtime_error("expert tier: a group's members pull other experts in one wave");
+        }
+        for (size_t p = 0; p < n; ++p) {
+            Use& u = uses[p];
+            u.fill = false;
+            if (!u.frame) continue;
+            const size_t f = index(u.frame);
+            if (slot_[f].failed) unpin(f), u.frame = nullptr;
+            else if ((u.joined = slot_[f].filling) && slot_[f].parts) raise(f, reads_as(wave));
+            u.waited = u.joined;
+        }
+        finish(i);
+        return true;
     }
     Span now() const {
         return {uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count()), reads_.link().busy_ns()};
@@ -2338,6 +2459,11 @@ private:
     const size_t lead_;                            // the bytes of pages_ before frame 0, which starts a 2 MiB block
     const size_t frames_;
     format::ReadQueue& reads_;
+    // Whether every slot of layer `id`'s list holds an expert it finds there; with m_ held.
+    bool filled(const Layer& L, uint32_t id) const {
+        const std::vector<Slot>& slot = pools_[L.pool].slots;
+        return std::all_of(L.list.begin(), L.list.end(), [&](uint32_t s) { return slot[s].seated && slot[s].layer == id; });
+    }
     mutable std::mutex m_;
     std::atomic<size_t> owed_{0};  // the openers that are kEnded
     // The first layer of `pool` that has slots from `first` on and is open or would keep fewer than `floor` or none; with m_ held.
@@ -2367,6 +2493,11 @@ private:
         }
         o.borrowed.assign(out.begin(), out.end());
     }
+    // The class of the reads a wave waits for, those of the stream it joined included; with m_ held.
+    format::ReadQueue::Class reads_as(const ExpertWave& wave) const {
+        using Class = format::ReadQueue::Class;
+        return wave.behind ? Class::next : wave.holds && !stopped(wave.pass) ? Class::prompt : Class::demand;
+    }
     // Gives the reads of frame `f` under way a higher class; with m_ held.
     void raise(size_t f, format::ReadQueue::Class c) {
         for (size_t i = 0; i < layers_[slot_[f].layer].shape.stacks; ++i) reads_.raise(slot_[f].read[i], c);
@@ -2377,12 +2508,14 @@ private:
         s.seated = false;
     }
     std::vector<Pool> pools_;
+    std::deque<std::atomic<uint64_t>> emptied_;  // by pool, the faults that emptied it
     std::vector<Layer> layers_;
     std::shared_ptr<const void> alive_ = std::make_shared<char>();
     std::vector<char> written_;                    // by frame as slot_, whether its bytes have arrived since its pages were committed (wrote)
     std::vector<Frame> slot_;                      // by frame, grown as frames are first committed
     std::vector<Pinning> pin_;                     // by frame, the devices' registration of its bytes while they stay committed
     std::unique_ptr<std::atomic<Pinned>[]> state_;  // by frame, how that registration stands (pinned)
+    std::vector<size_t> aside_;                    // the frames set aside for a group's pulls that earn none (set_aside)
     std::vector<size_t> free_, uncommitted_;       // frames with memory and no expert, frames without memory
     std::vector<Hold> holds_;                      // the layers held passes are at and the next each comes to
     Span held_from_, held_to_;                     // where the span of holds under way or last ended began, and where it ended
@@ -2396,7 +2529,7 @@ private:
     std::vector<Wanted> targets_;                  // stream_next's, kept for its memory
     size_t streaming_ = 0;                         // the bytes of the reads ahead queued or being read, the prompt's stream's and the forecasts'
     size_t foreseen_ = 0;                          // of them the forecasts'
-    std::condition_variable landed_;               // a read ahead, a guess or a forecast ended
+    std::condition_variable landed_;               // a read ahead, a guess, a forecast or a wave's fills ended (await)
     // A pass in flight: its waves in the rings, whether it is a prompt's, whether it records no more, and whether it was stopped, so that its waves hold nothing.
     // `at` is the last layer it came to, -1 before its first and past every layer once the flight is gone: written with m_ held, read by its guesses without.
     struct Flight {

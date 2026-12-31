@@ -782,6 +782,7 @@ An op's own kernel is the one it cannot do without, and a shape the only kernel 
 | Kernel | Kind | What it does, or when it is chosen | Cards |
 |---|---|---|---|
 | `llmx_expert_mark`<br>`llmx_expert_wave`<br>`llmx_expert_pull`<br>`llmx_expert_round`<br>`llmx_expert_seated`<br>`llmx_expert_lend`<br>`llmx_expert_keep` | own | marks the experts a step needs, gives them slots, copies them in, opens each round, reads the slots alone for a second run, lends pool slots from one layer to another and keeps a closing layer's most needed experts | all |
+| `llmx_expert_gather` | shape | a frame's part of a stack in runs or off a 16-byte unit, a tensor group member's | all |
 
 ### Experts a reply is expected to pick
 

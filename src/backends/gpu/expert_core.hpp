@@ -228,12 +228,14 @@ inline typename GpuBackend<Api>::RingSlots GpuBackend<Api>::ring_slots(ExpertRin
 }
 
 template <class Api>
+inline const unsigned* GpuBackend<Api>::near_half(const unsigned* xchg, const uint32_t* half, const Buffer* told) { return told ? (const unsigned*)as_gpu<Api>(*told).data() + ((const unsigned*)half - xchg) : nullptr; }
+
+template <class Api>
 inline void GpuBackend<Api>::launch_pull(unsigned* xchg, uint32_t* half, size_t pairs, unsigned chunks, const ExpertStacks& st, uint64_t seq, const unsigned* pulls, const Buffer* told, bool landed) {
     if (landed) hold_landed((uint64_t*)half, seq);
     else hold_wait((uint64_t*)half, seq);
-    const unsigned* const near_half = told ? (const unsigned*)as_gpu<Api>(*told).data() + ((unsigned*)half - xchg) : nullptr;
     const unsigned stacks = st.stride[2] ? 3 : 2;  // an expert without a gate has two
-    launch(kExpertPull, u32(pairs * chunks), stacks, Args((const unsigned*)half, xchg + ExpertRing::kFault, st, chunks, (unsigned long long)(ExpertRing::kChunk / 16), (unsigned long long)seq, pulls, near_half));
+    launch(kExpertPull, u32(pairs * chunks), stacks, Args((const unsigned*)half, xchg + ExpertRing::kFault, st, chunks, (unsigned long long)(ExpertRing::kChunk / 16), (unsigned long long)seq, pulls, near_half(xchg, half, told)));
 }
 
 template <class Api>
@@ -242,7 +244,15 @@ inline void GpuBackend<Api>::ring_pull(ExpertRing& ring, const ExpertSlots& c, c
     const ExpertRing::Landed landed = ring.reads_landed(seq);
     ExpertStacks st = r.st;
     st.stage = stage ? as_gpu<Api>(*stage).data() : nullptr, st.staged = ExpertRing::staged(ring.half());
-    launch_pull((unsigned*)r.xchg, r.xchg + ring.half_at(seq), ring.half(), u32(r.chunks), st, seq, (const unsigned*)f32(c.state) + c.counts_at() + 2 + (seq & 1), landed.told, stage || landed.read);
+    uint32_t* const half = r.xchg + ring.half_at(seq);
+    const unsigned* const pulls = (const unsigned*)f32(c.state) + c.counts_at() + 2 + (seq & 1);
+    launch_pull((unsigned*)r.xchg, half, ring.half(), u32(r.chunks), st, seq, pulls, landed.told, stage || landed.read);
+    const ExpertShape shape = c.shape();
+    for (size_t i = 0; r.st.frames && i < shape.stacks; ++i)
+        if (gathered(shape, i))
+            launch(kExpertGather, u32(ring.half() * ((shape.stride[i] + gpu_shape::kGatherBytes - 1) / gpu_shape::kGatherBytes)), 1,
+                   Args((const unsigned*)half, (unsigned*)r.xchg + ExpertRing::kFault, ExpertRuns{r.st.frames, r.st.dst[i], r.st.frame, shape.at[i] + shape.part[i].from, u32(shape.stride[i]), u32(shape.part[i].run), u32(shape.part[i].pitch)},
+                        (unsigned long long)seq, pulls, near_half((unsigned*)r.xchg, half, landed.told)));
     if (stage) ring.pulled(submit());
 }
 
@@ -255,7 +265,7 @@ inline void GpuBackend<Api>::keep_experts(const ExpertSlots& c, const ExpertLend
     ExpertRing::Source src = ExpertRing::closing(c, d);
     src.by_tag = Api::batched_events;
     // An expert that loses its slot is copied back as a step's waves do.
-    if (in_frames(c) && back_.ring) src.back = this;
+    if (in_frames(c) && copies_back(c)) src.back = this;
     unsigned* state = (unsigned*)f32(c.state);
     unsigned* words = state + c.lend_at();
     ring.close(c, d, [&](bool) {
@@ -297,18 +307,26 @@ inline bool GpuBackend<Api>::queue_expert_slots(const ExpertSlots& c, const uint
     else {
         if (after > tickets_.last() || !done(after)) throw std::logic_error(std::string(Api::prefix) + "queue_expert_slots before its wave ended");
         // Each stack lands where the ring and the warm fill read it, at[i] of its layer's shape into the frame; an absent stack has a stride of 0 and no copy.
-        size_t copies = 0;
+        // A group member writes its part of the frame there and leaves the rest to the others.
+        const ExpertShape own = c.shape();
+        size_t copies = 0, rows = 0;
+        const auto count = [&](size_t i) { return own.stride[i] / own.part[i].run; };
         for (size_t p = 0; p < n; ++p)
-            for (size_t i = 0; i < shapes[p]->stacks; ++i) copies += shapes[p]->stride[i] != 0;
-        return !copies || slot_call({}, copies, [&](typename CopyRing<Api>::Call& call) {
-            for (size_t p = 0; p < n; ++p) {
-                const ExpertShape& shape = *shapes[p];
-                for (size_t i = 0; i < shape.stacks; ++i) {
-                    if (!shape.stride[i]) continue;
-                    const auto e = back_.ring.copy(call, dst[p] + shape.at[i], (const uint8_t*)as_gpu<Api>(*c.stack[i].dst).data() + slots[p] * c.stack[i].stride, shape.stride[i]);
+            for (size_t i = 0; i < own.stacks; ++i) {
+                if (!own.stride[i]) continue;
+                if (own.one_run(i)) ++copies;
+                else rows += CopyRing<Api>::row_copies(own.part[i].pitch, own.part[i].run, count(i));
+            }
+        return !(copies + rows) || slot_call({}, copies, rows, [&](typename CopyRing<Api>::Call& call) {
+            for (size_t p = 0; p < n; ++p)
+                for (size_t i = 0; i < own.stacks; ++i) {
+                    if (!own.stride[i]) continue;
+                    const ExpertShape::Part& part = own.part[i];
+                    uint8_t* const to = dst[p] + shapes[p]->at[i] + part.from;
+                    const uint8_t* const from = (const uint8_t*)as_gpu<Api>(*c.stack[i].dst).data() + slots[p] * c.stack[i].stride;
+                    const auto e = own.one_run(i) ? back_.ring.copy(call, to, from, own.stride[i]) : back_.ring.copy_rows(call, to, part.pitch, from, part.run, part.run, count(i));
                     if (e != Api::kSuccess) return e;
                 }
-            }
             return Api::kSuccess;
         });
     }
@@ -319,8 +337,19 @@ inline bool GpuBackend<Api>::in_frames(const ExpertSlots& c) {
     if (!kPins<Api> || generic_ || !c.tier) return false;
     const ExpertShape shape = c.shape();
     for (size_t i = 0; i < shape.stacks; ++i)
-        if (shape.at[i] % 16) return false;
+        if (gathered(shape, i) && !gpu_shape::gathers_run(shape.part[i].run)) return false;
     return c.tier->registrar(typeid(*this), [this](void* memory, size_t bytes) { return pin_frame(memory, bytes); });
+}
+
+template <class Api>
+inline bool GpuBackend<Api>::copies_back(const ExpertSlots& c) {
+    if (!back_.ring) return false;
+    const ExpertShape own = c.shape();
+    bool takes = true;
+    for (size_t i = 0; i < own.stacks; ++i) takes = takes && (own.one_run(i) || back_.ring.takes_rows(own.part[i].pitch, own.part[i].run, own.stride[i] / own.part[i].run));
+    if (takes) return true;
+    fell_back(Fallback::expert_rows_back, [] { return std::string("experts leaving a tensor group's slots are not copied back to host memory: no copy engine takes their rows"); });
+    return false;
 }
 
 template <class Api>
@@ -349,7 +378,7 @@ template <class Api>
 inline bool GpuBackend<Api>::ticket_expert_slots(const Buffer& words, size_t at, uint64_t value) {
     if (at % sizeof(uint64_t) || at + sizeof(uint64_t) > words.size()) throw std::logic_error(std::string(Api::prefix) + "ticket_expert_slots outside its buffer");
     if constexpr (!Api::lands) return false;
-    else return slot_call({(uint64_t*)((uint8_t*)as_gpu<Api>(words).data() + at), value, as_gpu<Api>(words).weak_from_this().lock(), {}}, 1, [&](typename CopyRing<Api>::Call& call) { return back_.ring.word(call, (uint8_t*)as_gpu<Api>(words).device_ptr() + at, value); });
+    else return slot_call({(uint64_t*)((uint8_t*)as_gpu<Api>(words).data() + at), value, as_gpu<Api>(words).weak_from_this().lock(), {}}, 1, 0, [&](typename CopyRing<Api>::Call& call) { return back_.ring.word(call, (uint8_t*)as_gpu<Api>(words).device_ptr() + at, value); });
 }
 
 template <class Api>
@@ -390,21 +419,17 @@ inline void GpuBackend<Api>::ring_step(const MoeStep& m, size_t nin, size_t rows
     ExpertRing& ring = ExpertRing::of(ring_, *this, c, Api::prefix);
     has_ring_.store(true, std::memory_order_relaxed);
     RingSlots slots = ring_slots(ring, c);
-    ExpertStacks& st = slots.st;
     const ExpertRing::Adds adds = ExpertRing::adds_of(rows, runs);
-    ExpertRing::Source src = ExpertRing::source(c, rows, adds, m.held, m.pass);
+    ExpertRing::Source src = ExpertRing::source(c, rows, adds, m.held, m.pass, m.share);
     const ExpertRing::Plan planned = ring.plan(entries, c, src);
     // A held pass runs its layer more than once, so no step of it guesses.
     bool guess = !told && c.coming && m.held == HeldStep::none;
     src.by_tag = Api::batched_events;
-    const ExpertShape shape = c.shape();
-    static_assert(sizeof(st.off) / sizeof(st.off[0]) == ExpertShape::kMost, "a frame offset by stack");
     if (in_frames(c)) {
-        st.frames = c.tier->data(), st.frame = c.tier->pitch() / 16;
-        for (size_t i = 0; i < shape.stacks; ++i) st.off[i] = shape.at[i] / 16;
+        slots.read_frames(c);
         src.place = true;
         // Its waves copy the slots they give away back into registered frames, on the engine the load opened (ready_frames); a caller that opened none copies nothing back.
-        if (back_.ring) src.back = this;
+        if (copies_back(c)) src.back = this;
     }
     if (!expert_ids_ || expert_ids_->size() < entries * sizeof(unsigned)) expert_ids_ = alloc(entries * sizeof(unsigned), Memory::device);
     unsigned* state = (unsigned*)f32(c.state);

@@ -183,7 +183,7 @@ inline std::shared_mutex& host_frees() {
 // The HSA runtime HIP itself runs on, whose copies on one copy engine follow one another in its ring with no stream step between them (docs/ROCM.md, Streams).
 #define LLMX_HSA_FUNCTIONS(X) \
     X(hsa_init) X(hsa_iterate_agents) X(hsa_agent_get_info) X(hsa_signal_create) X(hsa_signal_destroy) X(hsa_signal_store_relaxed) \
-    X(hsa_signal_load_scacquire) X(hsa_amd_memory_async_copy_on_engine) X(hsa_amd_memory_copy_engine_status) \
+    X(hsa_signal_load_scacquire) X(hsa_signal_subtract_screlease) X(hsa_amd_memory_async_copy_on_engine) X(hsa_amd_memory_async_copy_rect) X(hsa_amd_memory_copy_engine_status) \
     X(hsa_amd_agent_iterate_memory_pools) X(hsa_amd_agent_memory_pool_get_info) X(hsa_amd_memory_pool_get_info) X(hsa_amd_memory_lock_to_pool) X(hsa_amd_memory_unlock)
 
 struct HsaFn {

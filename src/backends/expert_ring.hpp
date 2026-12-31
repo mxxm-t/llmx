@@ -154,6 +154,7 @@ public:
         bool close;               // the step is the layer's last of its held pass, so the tier reads no more ahead for the layer and the reader closes the pass's hold on the layer after the step's last wave
         bool place;               // the device's pull reads a frame in place, pinned through the tier's registrar (ExpertTier::registrar)
         bool leaves;              // a prompt's last step at the layer, whose slots start the reply: its waves leave the most picked experts in them (plan), which later waves take last (llmx_expert_round)
+        ExpertShare share;        // which of a tensor group's members this is and the step's name for all of them; its wave number counts up as waves are requested
         bool by_tag;              // the reader takes a wave by its half's tag, where the ticket may retire only behind the pull that waits for the reader (Api::batched_events)
         uint64_t serial = ~uint64_t(0);  // the tier's pool serial when the step was recorded, past which a moved slot is not its waves' to name (ExpertTier::take)
         uint64_t nth = 0;         // a one-row step's number among the layer's, from 1 (RingCounts::add_ends)
@@ -188,7 +189,7 @@ public:
     struct Paths {
         uint64_t in_frame = 0, no_frame = 0, late = 0, unpinned = 0, no_place = 0, landed = 0;
     };
-    // One wave's landings (Backend::land): its registered frames copied into their slots beside the device's work, while its other reads run (early), behind the last (finish), or as copies nobody waits for yet (Backend::copy_behind).
+    // One wave's landings (Backend::land), beside the device's work and its own reads (early) or behind the last (finish), or as copies nobody waits for yet (Backend::copy_behind).
     // The engine runs the calls in order, so the ticket, the last call's word, comes behind every byte (docs/src/backends-expert_ring.md).
     class Landing {
     public:
@@ -203,7 +204,7 @@ public:
             return !back_ || back_->backs_ended();
         }
         // Whether any stack of the wave may land.
-        bool takes() const { return free_ && b_.lands(); }
+        bool takes() const { return free_; }
         // Pull p's stack i, whole in the registered frame of `u`, copied now, or queued while the wave is ahead, where the slot is free; any thread's, false leaves it to finish.
         bool early(size_t p, size_t i, const ExpertTier::Use& u) noexcept {
             if (!free_ || !s_.shape.stride[i]) return false;
@@ -254,6 +255,7 @@ public:
                 return false;
             };
             if (!b_.lands()) return no(&ExpertSlots::RingCounts::land_engine);
+            if (!takes_shape(b_, s_.shape)) return no(&ExpertSlots::RingCounts::land_runs);
             if (!free_) return no(&ExpertSlots::RingCounts::land_order);
             if (!open()) return no(&ExpertSlots::RingCounts::land_back);
             uint32_t entry[kMaxHalf];
@@ -308,10 +310,13 @@ public:
         }
 
     private:
-        // Pull p's stack i from its byte `from`.
-        Backend::Piece one(size_t p, size_t i, const uint8_t* frame, size_t from) const {
-            const size_t stride = s_.shape.stride[i];
-            return {frame + s_.shape.at[i] + from, s_.slots->stack[i].dst, (pairs_[2 * p] >> 16) * stride + from, stride - from, s_.tier->registration(frame)};
+        // Pull p's stack i from its byte `from`, on a run's start past the first run.
+        Backend::Piece one(size_t p, size_t i, const uint8_t* frame, size_t from) const { return piece(p, i, frame, from, s_.shape.stride[i] - from); }
+        // Bytes [at, at + len) of pull p's stack i, inside its first run or whole runs from `at` on.
+        Backend::Piece piece(size_t p, size_t i, const uint8_t* frame, size_t at, size_t len) const {
+            const ExpertShape::Part& part = s_.shape.part[i];
+            const bool one = len <= part.run;
+            return {frame + s_.shape.at[i] + part.from + (s_.shape.one_run(i) ? at : at / part.run * part.pitch), s_.slots->stack[i].dst, (pairs_[2 * p] >> 16) * s_.shape.stride[i] + at, len, s_.tier->registration(frame), one ? 0 : part.run, one ? 0 : part.pitch};
         }
         // No queued copy issues another piece; false where none was queued. What it throws comes after the cut.
         bool cut() noexcept {
@@ -349,6 +354,14 @@ public:
         Backend::BehindPtr behind_[kMaxHalf][ExpertShape::kMost];
         size_t issued_[kMaxHalf][ExpertShape::kMost] = {};   // what each had issued as the card came to wait
     };
+    // Whether `b` copies every stack's part of a frame beside its work, a tensor group member's columns of the down matrix as runs.
+    static bool takes_shape(const Backend& b, const ExpertShape& s) {
+        for (size_t i = 0; i < s.stacks; ++i)
+            if (!s.one_run(i) && !b.lands_runs(s.part[i].run, s.part[i].pitch, s.stride[i] / s.part[i].run)) return false;
+        return true;
+    }
+    // Whether a wave whose slots are free once it retired (`free`) may have its pulls' bytes landed in them.
+    static bool lands_for(const Backend& b, const Source& s, bool free) { return free && s.place && b.lands() && takes_shape(b, s.shape); }
     // Layer `c`'s stacks and tier, of no step.
     static Source layer(const ExpertSlots& c) {
         Source s{};
@@ -363,11 +376,11 @@ public:
     // The source of the waves that keep a closing layer's most needed experts (ExpertLend::need), of no pass and counted by the tier alone, since they read nothing.
     static Source closing(const ExpertSlots& c, const ExpertLend& d) {
         Source s = layer(c);
-        s.moves = true, s.serial = d.serial;
+        s.moves = true, s.serial = d.serial, s.share = d.share;
         return s;
     }
     // The source of a cached step of `rows` rows over layer `c`, what they add, with the layer's counts, in which a one-row step is counted; `held` and `pass` place it in a prompt pass.
-    static Source source(const ExpertSlots& c, size_t rows, const Adds& adds, HeldStep held = HeldStep::none, uint64_t pass = 0) {
+    static Source source(const ExpertSlots& c, size_t rows, const Adds& adds, HeldStep held = HeldStep::none, uint64_t pass = 0, const ExpertShare& share = {}) {
         Source s = layer(c);
         s.counts = c.counts;
         // A held step that names no pass would lose its hold with nothing to show it.
@@ -376,19 +389,34 @@ public:
         s.one_row = rows == 1 && !s.held;
         s.few_rows = rows <= ExpertStage::kRows && !s.held;
         s.reply = adds.reply, s.leaves = adds.ends;
-        tell(c, adds, rows);
+        // A group is one step to the tier, which hears of it from its first member.
+        if (!share.member) tell(c, adds, rows);
         if (s.counts && s.one_row) s.nth = s.counts->one_steps.fetch_add(1, std::memory_order_relaxed) + 1;
-        if (s.tier) s.serial = s.tier->serial(s.tier_layer), s.full = s.tier->full(s.tier_layer);
+        s.share = share;
+        if (s.tier) {
+            const ExpertTier::Recorded r = s.tier->recorded(s.tier_layer, share);
+            s.serial = r.serial, s.full = r.full;
+        }
         return s;
     }
 
     // Bytes [at, at + len) of expert e's entry in stack i, from the host's memory or the file.
     static void copy_expert(const Source& s, size_t i, size_t e, size_t at, uint8_t* to, size_t len) {
+        if (!len) return;
         const size_t first = e * s.shape.part[i].whole;
-        s.shape.runs(i, at, len, [&](size_t from, size_t held, size_t n) {
-            if (!s.file[i]) std::memcpy(to + (held - at), s.at[i] + first + from, n);
-            else if (s.file[i]->read(s.file_at[i] + first + from, to + (held - at), n) != n) throw std::runtime_error("expert ring: a short read of an expert");
-        });
+        if (!s.file[i] || s.shape.one_run(i)) {
+            s.shape.runs(i, at, len, [&](size_t from, size_t held, size_t n) {
+                if (!s.file[i]) std::memcpy(to + (held - at), s.at[i] + first + from, n);
+                else if (s.file[i]->read(s.file_at[i] + first + from, to + (held - at), n) != n) throw std::runtime_error("expert ring: a short read of an expert");
+            });
+            return;
+        }
+        // A piece of several runs is one read of the stored bytes from its first run to its last, its runs copied out of them.
+        size_t lo = SIZE_MAX, hi = 0;
+        s.shape.runs(i, at, len, [&](size_t from, size_t, size_t n) { lo = std::min(lo, from), hi = std::max(hi, from + n); });
+        std::vector<uint8_t> span(hi - lo);
+        if (s.file[i]->read(s.file_at[i] + first + lo, span.data(), span.size()) != span.size()) throw std::runtime_error("expert ring: a short read of an expert");
+        s.shape.runs(i, at, len, [&](size_t from, size_t held, size_t n) { std::memcpy(to + (held - at), span.data() + (from - lo), n); });
     }
 
     // The time a device's waves copied from memory and read files, which two waves under way at once share.
@@ -458,7 +486,7 @@ public:
             if (landing && more()) land_there();
         }
         size_t end(Paths& paths) {
-            // A read ahead the wave joined: each stack once it is whole while others are read, the rest with finish, or the pull's own read where it failed.
+            // A read the wave joined, ahead of it or another member's of the group: each stack once it is whole while others are read, the rest with finish, or the pull's own read where it failed.
             m = 0;
             if (joins) {
                 read_ = true;
@@ -503,7 +531,7 @@ public:
         }
 
     private:
-        ExpertWave wave(bool behind) const { return {s.pass, s.back != nullptr, s.held, s.close, s.serial, behind}; }
+        ExpertWave wave(bool behind) const { return {s.pass, s.back != nullptr, s.held, s.close, s.serial, behind, s.share}; }
         format::ReadQueue::Class cls() const { return !front ? format::ReadQueue::Class::next : s.reply ? format::ReadQueue::Class::demand : format::ReadQueue::Class::prompt; }
         bool pinned(const ExpertTier::Use& u) const { return s.place && u.frame && s.tier->pinned(u.frame) == ExpertTier::Pinned::yes; }
         // An expert that comes from another slot needs no byte of the host's.
@@ -540,7 +568,8 @@ public:
                 if (uses[p].back) bslot[nb] = pairs[2 * p] >> 16, bshape[nb] = uses[p].back_shape, bdst[nb++] = uses[p].back;
             if (nb) {
                 try {
-                    backs = s.back->queue_expert_slots(*s.slots, bslot, bdst, bshape, nb, s.after);
+                    // A group's first member may have asked for copies this one's device cannot make, which are lost.
+                    backs = s.back && s.back->queue_expert_slots(*s.slots, bslot, bdst, bshape, nb, s.after);
                 } catch (const std::exception&) {
                     // A wait that throws proves nothing of what was queued: the frames stay pinned and filling (Held::strand) and the wave fails.
                     if (!settle(*s.back, s.tier)) {
@@ -560,24 +589,31 @@ public:
                 }
             }
         }
-        // A pull's stacks from the file: into its frame, and from there to its entry while the frame is not registered, where it fills one, else into its entry.
+        // Bytes [at, at + len) of pull p's entry of stack i from its frame, which holds the stack as the file does.
+        void from_frame(size_t p, size_t i, size_t at, uint8_t* to, size_t len) const {
+            s.shape.runs(i, at, len, [&](size_t from, size_t in, size_t m) { std::memcpy(to + (in - at), uses[p].frame + s.shape.at[i] + from, m); });
+        }
+        // A pull's stacks from the file: each whole into its frame, and from there to its entry while the frame is not registered, where it fills one, else its share into its entry.
+        // A share of several runs with no frame is read as the stored stack whole into `bounce` and its runs copied out.
         void from_file(size_t p) {
             for (size_t i = 0; i < s.shape.stacks; ++i) {
-                const size_t e = pairs[2 * p] & 0xffffu, stride = s.shape.stride[i];
+                const size_t e = pairs[2 * p] & 0xffffu, stride = s.shape.stride[i], whole = s.shape.part[i].whole;
                 if (!stride) continue;
                 uint8_t* const to = ring[i] + (base + p) * stride;
-                uint8_t* const frame = uses[p].frame ? uses[p].frame + s.shape.at[i] : nullptr;
+                uint8_t* const aside = uses[p].frame || s.shape.one_run(i) ? nullptr : bounce.emplace_back(whole).data();
+                uint8_t* const all = uses[p].frame ? uses[p].frame + s.shape.at[i] : aside;
                 const ExpertTier::Use* const u = &uses[p];
                 disk.enter(), ++bringing_;
                 try {
-                    ids.push_back(queue->submit(cls(), *s.file[i], s.file_at[i] + s.shape.first(i, e), frame ? frame : to, stride, [this, p, i, to, frame, stride, u](bool ok) {
-                        if (ok && frame) came[p] |= uint8_t(1u << i);
+                    ids.push_back(queue->submit(cls(), *s.file[i], s.file_at[i] + (all ? e * whole : s.shape.first(i, e)), all ? all : to, all ? whole : stride, [this, p, i, to, aside, stride, u](bool ok) {
+                        if (ok && u->frame) came[p] |= uint8_t(1u << i);
                         const bool more = left.fetch_sub(1) > 1 || joins != 0;
                         if (!ok) failed = true;
-                        else if (frame && landing && more && pinned(*u)) landing->early(p, i, *u);
-                        else if (frame && !u->held && !pinned(*u)) {
+                        else if (aside) s.shape.runs(i, 0, stride, [&](size_t from, size_t in, size_t m) { std::memcpy(to + in, aside + from, m); });
+                        else if (u->frame && landing && more && pinned(*u)) landing->early(p, i, *u);
+                        else if (u->frame && !u->held && !pinned(*u)) {
                             const core::LinkClock::Use on(&copy);
-                            std::memcpy(to, frame, stride);
+                            from_frame(p, i, 0, to, stride);
                         }
                         --bringing_, disk.leave();
                     }));
@@ -597,7 +633,7 @@ public:
                 uint8_t* const to = ring[i] + (base + p) * stride + at;
                 if (uses[p].frame && pinned(uses[p])) return;
                 const core::LinkClock::Use on(uses[p].frame || !s.file[i] ? &copy : &disk);
-                if (uses[p].frame) std::memcpy(to, uses[p].frame + s.shape.at[i] + at, len);
+                if (uses[p].frame) from_frame(p, i, at, to, len);
                 else copy_expert(s, i, e, at, to, len);
             });
             if (queue) copied = ns(std::chrono::steady_clock::now() - t0);
@@ -656,6 +692,7 @@ public:
         size_t nb = 0, pieces[ExpertShape::kMost]{}, per = 0, copies[kMaxHalf], m = 0;
         bool backs = false, stranded = false, read_ = false, open_ = false;
         uint64_t copied = 0;             // when the copies from memory ended, in ns from t0, or 0 for a wave with none
+        std::deque<std::vector<uint8_t>> bounce;  // whole stacks read for a member's part of them where no frame takes them, kept until every read has ended
         std::vector<format::ReadQueue::Id> ids;
         std::atomic<bool> failed{false};
         bool front = true;               // no wave before this one still reads
@@ -693,25 +730,15 @@ public:
         const std::string why = ring->cause();
         ring->reset();
         ring->emptied_ = ring->emptying_ = true;
-        std::vector<const Buffer*> emptied;
-        for (const State& served : ring->states_) {
+        std::vector<const Buffer*> done;
+        for (State& served : ring->states_) {
             const BufferPtr s = served.owner.lock();
             if (!s) continue;
-            // A layer of the pool that has not run yet has its homes mapped by the load, and its slots lose their owners here too, so every map of the pool goes.
-            if (std::find(emptied.begin(), emptied.end(), s.get()) == emptied.end()) {
-                emptied.push_back(s.get());
-                const std::vector<uint32_t> none(served.n_expert, 0);
-                for (size_t t = 0; t < served.pool_layers; ++t) b.write(*s, (served.at - served.pool_from + t * ExpertSlots::layer_words(served.n_expert) + 1) * sizeof(uint32_t), none.data(), none.size() * sizeof(uint32_t));
-            }
-            // The layer's slots hold no expert from here, and its tier's record of them follows; its list stays as its tier has it, an open lend's included, and the pool's owners and ages go with every layer's.
-            std::vector<uint32_t> words = served.fresh;
-            if (!served.alive.expired()) {
-                served.tier->empty_pool(served.layer);
-                const std::vector<uint32_t> list = served.tier->list(served.layer);
-                for (size_t i = 0; i < served.n_expert; ++i) words[served.list_at + i] = i < list.size() ? list[i] : 0;
-            }
-            b.write(*s, served.at * sizeof(uint32_t), words.data(), served.own * sizeof(uint32_t));
-            b.write(*s, (served.at + served.owner_at) * sizeof(uint32_t), served.fresh.data() + served.owner_at, served.pool * sizeof(uint32_t));
+            // The tier's record of the layer's slots follows, and tells a group's other members to empty theirs (of).
+            const bool first = std::find(done.begin(), done.end(), s.get()) == done.end();
+            if (first) done.push_back(s.get());
+            if (!served.alive.expired()) served.emptied = first ? served.tier->empty_pool(served.layer) : served.tier->emptied(served.layer);
+            served.empty(b, *s, first);
         }
         b.sync();
         ring->emptying_ = false;
@@ -751,7 +778,28 @@ public:
         auto own = std::find_if(st.begin(), st.end(), [&](const State& s) { return s.owner.lock().get() == c.state.buffer && s.at == c.state.offset; });
         if (own == st.end()) {
             if (c.tier) c.tier->bind(c.tier_layer, &b);
-            own = st.insert(st.end(), {c.state_owner, c.state.offset, c.picks_at(), c.owner_at(), 2 * c.slots, c.fresh(), c.tier, c.tier ? c.tier->alive() : std::weak_ptr<const void>(), c.tier_layer, c.n_expert, c.list_at(), c.pool_from(), c.pool_layers()});
+            // A layer first served after another of its pool emptied it here starts at that count.
+            const auto pooled = std::find_if(st.begin(), st.end(), [&](const State& s) { return s.owner.lock().get() == c.state.buffer; });
+            const uint64_t emptied = pooled == st.end() ? 0 : pooled->emptied;
+            own = st.insert(st.end(), {c.state_owner, c.state.offset, c.picks_at(), c.owner_at(), 2 * c.slots, c.fresh(), c.tier, c.tier ? c.tier->alive() : std::weak_ptr<const void>(), c.tier_layer, c.n_expert, c.list_at(), c.pool_from(), c.pool_layers(), emptied});
+        }
+        // Another member of the group emptied a pool after a fault: this one's slots of it go too, so the members' slots stay alike and pull alike.
+        const auto moved = [](const State& s) { return !s.alive.expired() && s.emptied != s.tier->emptied(s.layer); };
+        if (std::any_of(st.begin(), st.end(), moved)) {
+            b.sync();
+            ring->drain();
+            ring->emptied_ = ring->emptying_ = true;
+            std::vector<const Buffer*> done;
+            for (State& served : st) {
+                const BufferPtr s = served.owner.lock();
+                if (!s || !moved(served)) continue;
+                const bool first = std::find(done.begin(), done.end(), s.get()) == done.end();
+                if (first) done.push_back(s.get());
+                served.emptied = served.tier->emptied(served.layer);
+                served.empty(b, *s, first);
+            }
+            b.sync();
+            ring->emptying_ = false;
         }
         if (!own->guessed) ring->guess_for(c), own->guessed = true;
         return *ring;
@@ -867,7 +915,6 @@ public:
             throw std::runtime_error(prefix + "an expert cache step of another expert count, over 65535 slots or experts, a view past its experts or pool, or of scaled stacks");
     }
     // Each stack of `c` checked against this ring (alignment, allocation, width) and then handed to stack(i, s, its stride); the kChunk pieces of the widest stack a pull copies.
-    // The file queue reads an entry as one run, so a part of several runs has to come from the host's memory.
     template <class Stack>
     size_t stacks(const ExpertSlots& c, const std::string& prefix, Stack&& stack) const {
         size_t chunks = 0;
@@ -875,7 +922,7 @@ public:
         for (size_t i = 0; i < shape.stacks; ++i) {
             const ExpertSlots::Stack& s = c.stack[i];
             const size_t stride = shape.stride[i];
-            if (stride % ExpertShape::kAlign || !s.host || (s.file && !shape.one_run(i)) || s.dst->size() < c.slots * stride || stride > entry_[i])
+            if (stride % ExpertShape::kAlign || !s.host || s.dst->size() < c.slots * stride || stride > entry_[i])
                 throw std::runtime_error(prefix + "an expert cache stack off its alignment, outside its allocation or wider than the ring");
             stack(i, s, stride);
             chunks = std::max<size_t>(chunks, (stride + kChunk - 1) / kChunk);
@@ -918,9 +965,9 @@ public:
     }
 
     // After the recording thread has submitted wave `seq` under ticket t: the reader waits for t, then fills the wave's pulls and writes its ticket.
-    // With `land` no product recorded after the wave reads the slots it gives (run), so its frames may be copied into them as soon as it retired.
-    void request(Ticket t, uint64_t seq, const Source& s, bool last = true, bool land = false) {
-        const bool lands = lands_for(s, land);
+    // With `land` its frames may be copied as soon as it retired, and a source that closes its layer does so only with the step's `last` wave (docs/src/backends-expert_ring.md).
+    void request(Ticket t, uint64_t seq, Source& s, bool last = true, bool land = false) {
+        const bool lands = lands_for(b_, s, land);
         reads_landed_[seq & 1] = lands;
         {
             std::lock_guard<std::mutex> lock(m_);
@@ -935,6 +982,7 @@ public:
                 if (s.pass && s.tier) s.tier->wave_filled(s.pass, s.tier_layer);
                 throw;
             }
+            ++s.share.wave;
         }
         cv_.notify_one();
     }
@@ -1012,8 +1060,6 @@ private:
         const size_t at = (half_at(seq) + kPulls) * sizeof(uint32_t);
         return {(const uint8_t*)exchange_ + at, told_.get(), at, (staged(half_) + 1 - kPulls) * sizeof(uint32_t), xchg_};
     }
-    // Whether a wave whose slots are free once it retired (`free`) may have its pulls' bytes landed in them.
-    bool lands_for(const Source& s, bool free) const { return free && s.place && b_.lands(); }
     struct Request {
         Ticket t;
         uint64_t seq;
@@ -1156,9 +1202,9 @@ private:
         const uint32_t* const w = exchange_ + half_at(r.seq);
         return r.s.by_tag ? load(w + kTag) == (uint32_t)r.seq || self_ticketed(w, r.seq) : b_.done(r.t);
     }
-    // The layer's guesses come to this ring where its device copies beside its other work; a device without room for the staging buffers takes none.
+    // The layer's guesses come to this ring where its device copies beside its other work; a device without room for the staging buffers takes none, nor does a tensor group's, whose part of an expert is not the frame's first bytes.
     void guess_for(const ExpertSlots& c) {
-        if (!c.tier || !b_.lands()) return;
+        if (!c.tier || !b_.lands() || !c.shape().whole()) return;
         if (stage_ && stage_->buffer(0).size() < c.tier->frame()) {
             // Another tier's wider frames: once nothing reads the stage it is made anew, and every layer served asks again.
             b_.sync();
@@ -1370,7 +1416,23 @@ private:
         size_t n_expert;  // the layer's experts
         size_t list_at;   // the word of its list in its words (ExpertSlots::list_at)
         size_t pool_from, pool_layers;  // the words from its pool's first state to its own, and the pool's layers
+        uint64_t emptied;  // the tier's count of its pool's faults (ExpertTier::empty_pool) when these slots last were emptied
         bool guessed = false;  // its guesses were asked for (guess_for)
+        // No slot of the layer holds an expert from here; its list stays as its tier has it, an open lend's included, and the pool's owners and ages go with every layer's.
+        // A layer of the pool that has not run yet has its homes mapped by the load, and its slots lose their owners here too, so the `first` of a pool empties every map of it.
+        void empty(Backend& b, Buffer& s, bool first) const {
+            if (first) {
+                const std::vector<uint32_t> none(n_expert, 0);
+                for (size_t t = 0; t < pool_layers; ++t) b.write(s, (at - pool_from + t * ExpertSlots::layer_words(n_expert) + 1) * sizeof(uint32_t), none.data(), none.size() * sizeof(uint32_t));
+            }
+            std::vector<uint32_t> words = fresh;
+            if (!alive.expired()) {
+                const std::vector<uint32_t> list = tier->list(layer);
+                for (size_t i = 0; i < n_expert; ++i) words[list_at + i] = i < list.size() ? list[i] : 0;
+            }
+            b.write(s, at * sizeof(uint32_t), words.data(), own * sizeof(uint32_t));
+            b.write(s, (at + owner_at) * sizeof(uint32_t), fresh.data() + owner_at, pool * sizeof(uint32_t));
+        }
     };
     std::vector<State> states_;
     std::unique_ptr<ExpertStage> stage_;

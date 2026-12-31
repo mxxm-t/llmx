@@ -71,14 +71,14 @@ So a lent slot's expert, the lender's, and a returned slot's, the borrower's, ar
   A layer open already adds the pass as a holder and borrows nothing, an open layer lends to none, and a lend that finds fewer than `want` is counted (`short_lends`).
 - `give_back(pass, layer)` removes the holder; with the last, the borrowed slots go back to their lenders, which it returns, and the layer's experts in them leave the card, their bytes named until a pull takes the slot.
   With `stay`, which a pass's own close asks for, those experts stay on the card in the slots they are in, until a pull or a lend takes the slot.
-- `list(layer)` gives the layer's pool slots now, and `full(layer)` whether each of them holds an expert the layer finds there, which a step's plan reads as it is recorded (`ExpertRing::plan`): a lend, a return or a fault ends it, and the waves that fill the empty slots bring it back.
+- `list(layer)` gives the layer's pool slots now, and `recorded(layer, share)` the pool's serial and whether each of them holds an expert the layer finds there, which a step's plan reads as it is recorded (`ExpertRing::plan`): a lend, a return or a fault ends it, and the waves that fill the empty slots bring it back.
 - `opened(pass)` gives the layers a pass holds open, which a pass that ends early gives back.
 - `disown(pass)` hands every lend of a pass that ended early, open layers and room, to `kEnded`, which is no pass; `owed()` says whether one is out, `opened(kEnded)` names the layers, once for each ended pass, and `give_back(kEnded, ...)` returns them, a layer that a living pass has open too keeping its slots.
 - `undo_lend(pass, layer)` undoes a `lend_to` the device never recorded: each slot goes back to its lender with the expert and `since` it had there (`Lend::since`), as the device still has it, unless a wave recorded before the lend has filled the slot since, unlike `give_back`; the serial still moves, other holders keep the layer open borrowing nothing, and the open is counted in `failed_opens`, not in `opens`, `lent`, `returned` or `short_lends`.
 - `restore(pass, layer, back)` undoes a `give_back` the device never recorded: the layer holds the returned slots open again, as the device still lists them, with the experts `give_back` left in them, and takes `back` by move, since the layer's borrowed list went with it.
 `lend_to` chooses and reserves every destination before it moves anything, so a throw while it chooses leaves the tier as it was, and its moves run as one `noexcept` step over that storage; every list of the pool takes room there for all the pool's slots, so no later move into a list allocates, and `undo_lend` and `restore` allocate nothing, whoever else opened since, and can run while a `bad_alloc` is handled.
 A wave recorded before a lend moved its slot can reach the reader after the move, as a lender's wave before the lend or the borrower's last waves before the give-back; the device's lend empties the slot after that wave, so each recorded step carries its pool's serial of lends and returns (`serial`, `ExpertRing::Source::serial`) and `take` seats a wave's expert only in slots that have not moved since (`Slot::moved`); in a slot that moved, one that came back included, the record takes the wave's expert as the bytes the device wrote there, not seated.
-`counts()` gives `opens`, the open layers that borrowed, `lent` and `returned`, the slots they borrowed and gave back, `failed_opens`, the opens taken back, and `moved_pulls`, the pulls that seated no expert as their slot had moved, by layer in `moved_by_layer`; the `expert lend:` exit line prints them with `short_lends` and the model's own counts.
+`counts()` gives `opens`, the open layers that borrowed, `lent` and `returned`, the slots they borrowed and gave back, `failed_opens`, the opens taken back, and `moved_pulls`, the pulls that seated no expert as their slot had moved or a group member's fault had emptied it since, by layer in `moved_by_layer`; the `expert lend:` exit line prints them with `short_lends` and the model's own counts.
 A held pass's own rows also lie in the pool's slots while it runs: `lend_room(pass, layer, n, floor)` takes the last `n` slots of the layer's pool out of every list and returns them with the experts they held, or nothing where another pass has the room, an open layer lists one of them or a layer would keep fewer than `floor`, which `room_bar` names for the error; `room_of` gives the pass that has it.
 The rows overwrite the slots, so from then on they name no expert (`Slot::wiped`): a wave recorded before the lend seats none there, and a later pull into one copies nothing back.
 `give_back` and `undo_lend` with `room` return and undo it as they do an open layer, but that an undo puts no expert back into a slot which a wave recorded before the lend filled or a close's move emptied since (`Slot::passed`); `rooms` and `room_slots` count the passes and their slots, `room_experts` the experts taken off a card, and `room_hot` those of them needed more than some slot left there.
@@ -236,7 +236,7 @@ Until the reader has those waves (`move_queued`, `move_filled`) the tier does no
 - `pairs[2 p]` is a pull's pool slot << 16 | its expert, and `pairs[2 p + 1]` is 1 where a reply's row picked it: it adds to the expert's need and may take a less needed expert's frame, where any other pull takes only free ones (One need, below).
 - `wave` (`ExpertWave`) says how the step was recorded: `pass` is the pass the wave belongs to, or none, whose forecast names its pulls are held to; with `holds` that pass keeps the layer's frames, and `last` marks a wave of its last step there.
 - `wave.backs` says the layer's waves copy slots back, so an expert has one copy (One copy, below): no pull takes another expert's frame, and each expert that left the cards is offered a registered one by its need, except of a layer a prompt pass comes to.
-- `wave.serial` is the pool's count of lends and returns when the step was recorded: a slot moved since takes the wave's bytes but no longer names its expert on the card (Open layers, above).
+- `wave.serial` is the pool's count of lends, returns and faults when the step was recorded: a slot moved or emptied since takes the wave's bytes but no longer names its expert on the card (Open layers, above).
 
 ## One need
 
@@ -282,6 +282,7 @@ The victim is the lowest need, a card resident's included, except where the laye
 Card residency is a record of two parts: a pool's slots by the expert each holds (Open layers, above), and by layer and expert the layer's pull count when it came into a slot, which `add_layer` starts from the load's cards and `take` moves for each pull that names a slot, a prompt's too.
 `reseat(layer, cards)` rewrites it where slots change outside a wave, with none in flight: `Model::restore_homes` gives the homes it put back.
 `empty_pool(layer)` empties the record of every slot of the layer's pool as a ring's fault empties the slots (`ExpertRing::raise`), those of layers that have not run and one already back with its lender included; the layers' lists stay, and a lend of the pool's room that is taken back after it (`undo_lend`) returns its slots empty.
+It moves the pool's serial past every slot, so a wave of another group member that was recorded before the fault and comes after it names no expert: that member's slots are emptied at its next step.
 `seated(layer, expert)` gives the layer's pulls since the expert came into a slot, or none off the cards, under the tier's mutex; `warm_ranked` reads the record for the experts a card holds.
 The record is kept on every backend whose cached layers have a host tier, as it comes from the waves and the model alone.
 
@@ -333,3 +334,18 @@ A leaver only this rule leaves without a frame is counted (`Counts::ruled`); a s
 `Counts::seated` counts the frames whose expert a card slot also holds, by the slot record: the tier line's "M also on a card".
 
 Gotchas: the bytes a pull copies are the file's either way, so where an expert comes from never changes a result.
+
+## Groups
+
+The members of a tensor group each keep their share of the same experts in the same slots, so they pull the same experts in the same waves, and the tier serves such a wave as one.
+- A frame holds each stack as the file stores it, so a layer's reads, one a stack, and the prompt's stream are the same for a group as for one device, and each member takes its runs of it ([expert_shape](backends-expert_shape.md), `ExpertShape::stored`).
+- `take` with an `ExpertShare` moves the layer's record at the wave's first member and pins each frame once a member; the others get the same Uses (`follow`), wait for the frames the first still fills (`await`) and let go their own pins.
+  A read of the stream such a frame still waits for takes the class of the member's own wave where that is higher (`reads_as`), so a card in front does not wait at the class of a member that took the wave behind another.
+  A member that passes a wave by lets its pins go at the next wave it comes to, and members that pull other experts in one wave are refused.
+- A failed read loses the frame for every member (`lose`): it goes free at its last pin, and the others read the file themselves.
+- An expert that leaves the group's slots goes back into one frame, each member writing its part of it; the frame is held by every member and fills until the last one's release, and is lost where any part did not come, a member that never took the wave included.
+- While a member's last wave could copy nothing back (`no_backs`), the group's waves offer no frame.
+- `set_aside` keeps frames for the pulls that earn none, so that they too are read once and not once a member; such a frame goes back at its last pin.
+- `Counts::apart` counts the group's pulls that got no frame, set aside or not, or met one a copy back still fills: every member reads such an expert from the file itself.
+- `empty` counts the faults that emptied a layer, read without the lock, by which each other member's ring finds that its slots go too (`ExpertRing::of`).
+- One registration of a frame serves every member, since a group's cards are of one kind (`registrar`).

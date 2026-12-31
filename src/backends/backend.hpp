@@ -512,7 +512,6 @@ struct ExpertSlots {
         uint64_t file_at = 0;
         ExpertShape::Part part{};        // the bytes of the host's expert the slots hold, where a member of a tensor group holds less than all of them
     } stack[ExpertShape::kMost];
-    size_t frame_at = 0;  // where this device's share of an expert begins in the tier's frame
     // Whether stack i's experts all lie as far into a page in its file, its stored expert being whole pages, so that one offset in the frame puts each one's direct read in place.
     bool one_phase(size_t i) const { return stack[i].file && (stack[i].part.whole ? stack[i].part.whole : stack[i].stride) % core::page_size() == 0; }
     // Every count, stride and offset of an expert's bytes comes from here.
@@ -522,9 +521,9 @@ struct ExpertSlots {
         for (size_t i = 0; i < ExpertShape::kMost; ++i) {
             const Stack& s = stack[i];
             stride[i] = s.stride, part[i] = s.part;
-            phase[i] = one_phase(i) && (!part[i].whole || part[i].run == stride[i]) ? size_t((s.file_at + part[i].from) % core::page_size()) : ExpertShape::kAny;
+            phase[i] = one_phase(i) ? size_t(s.file_at % core::page_size()) : ExpertShape::kAny;
         }
-        return {stride, part, frame_at, phase};
+        return {stride, part, phase};
     }
     // Whether every stack is read from its file.
     bool from_file() const {
@@ -553,7 +552,7 @@ struct ExpertSlots {
         // Of those pulled, by the path the device read them on: in place from a frame of the host's tier, or from the ring with no frame, a frame not registered yet, one refused, or a device that reads none in place.
         std::atomic<uint64_t> in_frame{0}, no_frame{0}, late{0}, unpinned{0}, no_place{0};
         // The pulls whose frame Backend::land copied into the slot, a path of its own, then those of in_frame it did not: the backend has no copy engine for it, products still read the wave's slots, the wave copies slots back, or land() refused.
-        std::atomic<uint64_t> landed{0}, land_engine{0}, land_order{0}, land_back{0}, land_refused{0};
+        std::atomic<uint64_t> landed{0}, land_engine{0}, land_runs{0}, land_order{0}, land_back{0}, land_refused{0};
         std::atomic<uint64_t> land_early{0};  // the stacks landed while their wave's other reads still ran
         std::atomic<uint64_t> land_queued{0}, land_ahead{0};  // the bytes queued by Backend::copy_behind while the wave before still read, and those of them issued before the card waited for their wave
         // The pulls of the first and the last kEnds one-row steps, and of them those the tier served; a last step's entry counts where `at` names it, its number from 1 (ExpertRing::Source::nth).
@@ -572,7 +571,7 @@ struct ExpertSlots {
         void clear() {
             for (auto& a : at) a.store(0, std::memory_order_relaxed);
             for (auto* c : {&first_pulled, &first_kept, &waves, &pulled, &wait_ns, &read_ns, &bytes, &kept, &one_steps, &one_pulled, &one_kept, &one_read_ns, &copy_ns, &disk_ns, &mixed, &held_ns, &look_steps, &look_back, &asked, &judged, &ahead, &ahead_refused, &ahead_whole, &ahead_part, &ahead_wrong, &ahead_used, &ahead_unused, &ahead_late, &in_frame, &no_frame, &late, &unpinned,
-                       &no_place, &landed, &land_engine, &land_order, &land_back, &land_refused, &land_early, &land_queued, &land_ahead, &pull_wait_ns, &empty_wait_ns, &after_ns, &rest_pulled})
+                       &no_place, &landed, &land_engine, &land_runs, &land_order, &land_back, &land_refused, &land_early, &land_queued, &land_ahead, &pull_wait_ns, &empty_wait_ns, &after_ns, &rest_pulled})
                 c->store(0, std::memory_order_relaxed);
         }
     };
@@ -596,6 +595,7 @@ struct ExpertLend {
     // `serial` is the pool's from before the return, which those moves' waves carry (ExpertRing::Source).
     ExpertNeed need{};
     uint64_t serial = 0;
+    ExpertShare share{};  // a close's place in its tensor group, whose members move alike
     // With needs, the experts still in `slots` then stay there, found by the closing layer until a wave of the slot's lister takes it.
     bool stays() const { return !need.empty(); }
     // The closing layer's own list, which a close names.
@@ -697,6 +697,7 @@ struct MoeStep {
     Slice routed(Slice h) const { return latent ? latent->x : h; }
     Slice total(Slice y) const { return latent ? latent->sum : y; }
     size_t width(size_t nin) const { return latent ? latent->width : nin; }
+    ExpertShare share{};                 // with slots on a tensor group: the member this step is, and the step's name, which every member's gives
 };
 
 // The gate gated_rms_norm applies to each head: silu(z) or sigmoid(z) times the normed head, or silu_first, the head times silu(z) and then normed with its own dim of a heads x dim weight (docs/NEMOCHONK.md, GDP).
@@ -2065,11 +2066,16 @@ public:
     // Whether a copy of queue_expert_slots failed after its call took it, which no ticket says; the backend then fails too. land() has its own look (wait_landings).
     virtual bool copies_failed() { return false; }
     // One copy of land(): `bytes` of this process's memory at `from` to device memory at dst_off of `dst`, of which no twin or repack is made.
+    // With a `run` below `bytes` they are runs of that many bytes, `pitch` apart at `from` and one after another in `dst` (lands_runs).
     struct Piece {
         const void* from;
         Buffer* dst;
         size_t dst_off, bytes;
         std::shared_ptr<void> hold;  // a registration `from` lies in and the memory under it (pin_frame), which land() keeps only where a failed copy may still read them
+        size_t run = 0, pitch = 0;
+        size_t runs() const { return run ? bytes / run : 1; }
+        // The bytes from its first to its last in this process's memory.
+        size_t span() const { return runs() > 1 ? (runs() - 1) * pitch + run : bytes; }
     };
     // Set in a word beside the value where what it speaks for failed, a land() call's copy or an expert wave's fill: above every value, and not the top bit, since a stream's wait may compare as signed and would never pass it.
     static constexpr uint64_t kLandFailed = uint64_t(1) << 62;
@@ -2077,6 +2083,8 @@ public:
     virtual bool runs_again() const { return false; }
     // Whether land() copies beside the device's other work, fixed for the backend's life.
     virtual bool lands() const { return false; }
+    // Whether land() and copy_behind() take pieces of `n` runs of `run` bytes, `pitch` apart, or of fewer of them that a queued copy left; fixed as lands() is.
+    virtual bool lands_runs(size_t /*run*/, size_t /*pitch*/, size_t /*n*/) const { return false; }
     // Copies the pieces beside the device's other work, behind the calls made before, then stores `value` in the word at word_off of `words`, which a piece may also read (docs/src/backends-backend.md, Copies beside the work).
     // `after` is the last submission on a destination, which must be done; false issued nothing, and a later failure gives the word with kLandFailed.
     virtual bool land(const Piece* /*pieces*/, size_t /*n*/, Ticket /*after*/, Buffer& /*words*/, size_t /*word_off*/, uint64_t /*value*/) { return false; }
@@ -2086,7 +2094,7 @@ public:
     // A copy to the device nobody waits for yet, which goes in pieces behind every land() (docs/src/backends-backend.md, Copies nobody waits for yet); its caller keeps the handle, and any thread may make the calls below.
     struct Behind;
     using BehindPtr = std::shared_ptr<Behind>;
-    // What became of one: `sent` bytes were issued and `there` have landed, counted from its first piece on.
+    // What became of one: `sent` bytes were issued and `there` have landed, counted from its first piece on, a piece of several runs by whole runs.
     // Only landed and cut say that its memory and its destination are free; a failed one fails the backend, which keeps both until it goes, since another copy may still run.
     struct BehindAt {
         enum class State : uint8_t { waiting, going, landed, cut, failed } state = State::cut;

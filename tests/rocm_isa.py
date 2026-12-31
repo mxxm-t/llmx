@@ -1325,6 +1325,18 @@ def planted():
     for name, rows, fails in [("args", args, False), ("args late", late, True), ("args late through a copy", copied, True), ("args again", again, False), ("args data", data, False), ("args across", across, True), ("args none", args[2:], True), ("args behind a vector load", args + vload + late_line + args[2:], False), ("args before a vector load", args + late_line + args[2:] + vload, True)]:
         if (args_finding(dis(*[(0x1000 + 8 * n, r[0]) for n, r in enumerate(rows)])) is not None) != fails:
             bad.append(name)
+    # Each planted address is eight bytes past the last. A displacement of three words skips one instruction.
+    fork, jump = [("s_cbranch_execz 3",)], [("s_branch 3",)]
+    for name, rows, fails in [
+        ("args branch over first load", args + fork + vload + late_line + vload, True),
+        ("args branch with early touch", args[:1] + late_line + args[2:] + fork + vload + late_line + vload, False),
+        ("args branch over early touch", args[:1] + fork + args[1:] + args[1:2] + vload, True),
+        ("args jump over late touch", args + jump + late_line + vload, False),
+        ("args branch over wait", args[:2] + fork + args[2:] + vload, True),
+        ("args loop before load", args + [("s_cbranch_scc1 65535",)] + vload, False),
+    ]:
+        if (args_finding(dis(*[(0x1000 + 8 * n, r[0]) for n, r in enumerate(rows)])) is not None) != fails:
+            bad.append(name)
     # The registers of the code properties: the segment buffer's four, the dispatch's and the queue's pair, then the arguments'.
     kd = lambda bits: bytes(56) + bytes([bits]) + bytes(7)
     over, moved = [("s_load_dword s11, s[4:5], 0x50",)], [("s_mov_b64 s[20:21], s[4:5]",), ("s_mov_b32 s5, 0",)]

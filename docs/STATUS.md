@@ -367,6 +367,13 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
 
+### Argument reads across branches on gfx906 (2026-12-31, branch test/isa-arg-paths-n-20196, issue 4415)
+
+- **Goal:** catch a late argument line when a wave skips the first vector load in the listing.
+- **Done:** reproduced on the pooled write from cc804c76cf. The branch at instruction 8 skips the load at 38. The first request for line 0 follows at 81, after the wait at 2.
+- **Left:** check each path to its first vector load, including the planted branches and the recorded write.
+- **Gotchas:** a request on one arm of a branch says nothing about the other. The argument length check has a different scope and stays as it is.
+
 ### MXFP4 float tiles keep an F32 sum of small products (issues 3976 and 3867, PR 3885, branch perf/vk-mxfp4-keep-f32-sum)
 
 - **Goal:** a prompt of an MXFP4 mixture on Vulkan does not sum an expert's outputs a second time in double because of one tiny input.

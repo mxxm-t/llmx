@@ -3809,17 +3809,18 @@ void behind_ride(const gguf::GGUFModel& weights, uint32_t vocab) {
     ++checks;
 }
 
-// A short newcomer's last 13 rows fail at the first stage in a pass of their own, as they do behind a ride in flight: the newcomer ends with the error, and the replies the ride carried and the long prompt give the ids they give alone.
-// Rows that ride instead do not fail, so it is asked six times at most until they went alone and took a ride in flight with them, one that ran its first stage and never retired.
-void failed_behind_ride(const gguf::GGUFModel& weights, uint32_t vocab) {
+// A short newcomer's last 13 rows fail at the first stage behind a replies' pass in flight that carried its rows: it ends with the error, and the others give the ids they give alone (docs/TESTS.md).
+// With `draft_max` the replies draft their own next tokens, and the pass undone must be one that verified drafts.
+void failed_behind_ride(const gguf::GGUFModel& weights, uint32_t vocab, size_t draft_max = 0) {
     const bpe::Tokenizer tok(weights);
     const size_t pool = 32 * kBlock;
     Submitters seen;
     struct Refuses : Slow {
-        std::atomic<size_t> refused{0}, rides{0};   // the last rows' passes, and those of the replies with the 32 rows before them
+        size_t most = 34;                                    // the rows of a ride at most
+        std::atomic<size_t> refused{0}, rides{0}, last{0};   // the last rows' passes, those of the replies with the 32 rows before them, and the rows of the latest of these
         using Slow::Slow;
         void embed(backend::Slice dst, backend::WeightView weight, size_t nin, size_t nrows, const uint32_t* ids, size_t n) override {
-            rides += !refused.load() && (n == 33 || n == 34);
+            if (!refused.load() && n >= 33 && n <= most) ++rides, last = n;
             if (n == 13) {
                 ++refused;
                 throw std::runtime_error("injected");
@@ -3832,8 +3833,12 @@ void failed_behind_ride(const gguf::GGUFModel& weights, uint32_t vocab) {
     size_t refused = 0, undone = 0;
     for (size_t round = 0; round < 6 && !undone; ++round) {
         const auto first = std::make_shared<Refuses>(&seen, 70);
-        auto model = on(weights, [&] { return std::vector<backend::BackendPtr>{first, std::make_shared<Slow>(&seen, 70)}; })(pool, 512);
-        server::Scheduler sched(*model, tok, kSeqs, 64, 0);
+        first->most = 32 + 2 * (draft_max + 1);
+        const auto devices = [&] { return std::vector<backend::BackendPtr>{first, std::make_shared<Slow>(&seen, 70)}; };
+        auto model = on(weights, devices, 8, 0, draft_max ? 3 : 0, draft_max ? draft_max + 1 : 0)(pool, 512);
+        Replies drafts;
+        drafts.reqs = &others, drafts.replies = &want, drafts.vocab = vocab, drafts.miss = false;
+        server::Scheduler sched(*model, tok, kSeqs, 64, 0, false, 0, draft_max ? &drafts : nullptr, draft_max);
         // Priced as in short_newcomer.
         sched.stage_ms = [](size_t, const server::PassWork& w) {
             size_t rows = w.decode_rows;
@@ -3874,8 +3879,10 @@ void failed_behind_ride(const gguf::GGUFModel& weights, uint32_t vocab) {
         sched.stop();
         runner.join();
         refused = first->refused.load();
-        undone = refused ? first->rides.load() - rides : 0;
-        std::cout << "server-passes-cpu: a newcomer whose last rows fail in a pass of their own: ended with " << finish << ", " << refused << " refused, " << undone << " rides undone" << std::endl;
+        // The undone ride is the latest one, and more than a row a reply in it are drafts.
+        undone = refused && (!draft_max || first->last.load() > 34) ? first->rides.load() - rides : 0;
+        std::cout << "server-passes-cpu: a newcomer whose last rows fail in a pass of their own" << (draft_max ? ", drafting" : "") << ": ended with " << finish << ", " << refused << " refused, " << undone << " rides undone, the latest of "
+                  << first->last.load() << " rows" << std::endl;
         require(!refused || (finish == "error" && error == "injected"), "failed behind a ride: the newcomer ended with " + finish + " " + error);
         for (size_t i = 0; i < want.size(); ++i) same(want[i], got[i], "failed behind a ride, request " + std::to_string(i));
     }
@@ -5140,6 +5147,7 @@ int main() {
         short_newcomer(served(kSplit), (uint32_t)kSplit.vocab);
         begins("failed_behind_ride");
         failed_behind_ride(served(kSplit), (uint32_t)kSplit.vocab);
+        failed_behind_ride(served_hybrid(kHybrid), (uint32_t)kHybrid.vocab, 3);
         begins("prompt_queue_bounded");
         prompt_queue_bounded(served(kSplit), (uint32_t)kSplit.vocab);
         begins("prompt_rows_named");

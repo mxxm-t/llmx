@@ -155,6 +155,19 @@ def drafter(path, directory, golden, require):
         print("inkling2: %s gives the DSpark drafter's pick and drafts the CPU's, draft logits within %.3g (bound %g)" % (configured, worst, LOGIT_BOUND))
 
 
+def failed_behind_drafts(path, directory, golden, require):
+    """Serving with the DSpark sidecar over two CPU backends through llmx-server-passes-cpu-test --dspark: replies whose verify another request's failure undoes are read again once and give the ids they give alone."""
+    tool = os.path.join(os.path.dirname(common.exe_path()), "llmx-server-passes-cpu-test" + (".exe" if os.name == "nt" else ""))
+    if not os.path.exists(tool):
+        assert not require, "inkling2: llmx-server-passes-cpu-test is not beside the executable, and --require-tools asks for it"
+        print("inkling2: SKIP a verify undone behind the DSpark drafter - llmx-server-passes-cpu-test is not beside the executable")
+        return
+    side = fixture_inkling2.write_dspark(os.path.join(directory, "dspark.gguf"), golden["config"], golden["seed"])
+    p = subprocess.run([tool, "--dspark", path, str(side)], capture_output=True, text=True, timeout=600)
+    assert p.returncode == 0, "inkling2: a verify undone behind the DSpark drafter failed: %s" % (p.stdout + p.stderr)[-800:]
+    print("inkling2: replies whose verify another request's failure undid give the ids they give alone with the DSpark drafter loaded")
+
+
 def drafted_ahead(path, directory, golden):
     """Greedy generate with the DSpark sidecar gives the plain decode's ids, and where the plain decode runs a pass ahead (Model::step_ahead) its rounds without drafts keep running one."""
     side = fixture_inkling2.write_dspark(os.path.join(directory, "dspark.gguf"), golden["config"], golden["seed"])
@@ -239,4 +252,5 @@ def run(require=False):
         drafter(path, directory, golden, require)
         drafted_ahead(path, directory, golden)
         drafted_stop(path, directory, golden)
+        failed_behind_drafts(path, directory, golden, require)
     return True

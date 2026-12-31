@@ -3810,32 +3810,38 @@ void behind_ride(const gguf::GGUFModel& weights, uint32_t vocab) {
 }
 
 // A short newcomer's last 13 rows fail at the first stage behind a replies' pass in flight that carried its rows: it ends with the error, and the others give the ids they give alone (docs/TESTS.md).
-// With `draft_max` the replies draft their own next tokens, and the pass undone must be one that verified drafts.
-void failed_behind_ride(const gguf::GGUFModel& weights, uint32_t vocab, size_t draft_max = 0) {
+// With `draft_max` the replies draft their own next tokens, and the pass undone must be one that verified drafts; `drafter` loads the embedded drafter too, with which both are read again from their start, once each.
+void failed_behind_ride(const gguf::GGUFModel& weights, uint32_t vocab, size_t draft_max = 0, bool drafter = false, size_t ids_a_row = 1 /* the ids the model embeds a row */, const std::vector<int>& shares = {} /* the two stages' layers */) {
     const bpe::Tokenizer tok(weights);
     const size_t pool = 32 * kBlock;
     Submitters seen;
     struct Refuses : Slow {
         size_t most = 34;                                    // the rows of a ride at most
+        size_t ids_a_row = 1;                                // the ids the model embeds a row
         std::atomic<size_t> refused{0}, rides{0}, last{0};   // the last rows' passes, those of the replies with the 32 rows before them, and the rows of the latest of these
         using Slow::Slow;
         void embed(backend::Slice dst, backend::WeightView weight, size_t nin, size_t nrows, const uint32_t* ids, size_t n) override {
-            if (!refused.load() && n >= 33 && n <= most) ++rides, last = n;
-            if (n == 13) {
+            const size_t rows = n / ids_a_row;
+            if (!refused.load() && rows >= 33 && rows <= most) ++rides, last = rows;
+            // The newcomer's alone: the rows a reply reads again may be 13 too.
+            if (rows == 13 && !refused.load()) {
                 ++refused;
                 throw std::runtime_error("injected");
             }
             Slow::embed(dst, weight, nin, nrows, ids, n);
         }
     };
-    const std::vector<Req> others{{prompt_of(47, 4, vocab), 60}, {prompt_of(48, 4, vocab), 60}, {prompt_of(49, 1200, vocab), 2}};
+    std::vector<Req> others{{prompt_of(47, 4, vocab), 60}, {prompt_of(48, 4, vocab), 60}, {prompt_of(49, 1200, vocab), 2}};
+    // A file's own end token must not end a drafting reply before the failure.
+    for (Req& r : others) r.ignore_eos = drafter;
     const std::vector<Reply> want = alone(on(weights, [] { return cpus(1); }), tok, pool, others);
     size_t refused = 0, undone = 0;
     for (size_t round = 0; round < 6 && !undone; ++round) {
         const auto first = std::make_shared<Refuses>(&seen, 70);
         first->most = 32 + 2 * (draft_max + 1);
+        first->ids_a_row = ids_a_row;
         const auto devices = [&] { return std::vector<backend::BackendPtr>{first, std::make_shared<Slow>(&seen, 70)}; };
-        auto model = on(weights, devices, 8, 0, draft_max ? 3 : 0, draft_max ? draft_max + 1 : 0)(pool, 512);
+        auto model = on(weights, devices, 8, 0, draft_max ? 3 : 0, draft_max ? draft_max + 1 : 0, drafter, 1, {}, 0, shares)(pool, 512);
         Replies drafts;
         drafts.reqs = &others, drafts.replies = &want, drafts.vocab = vocab, drafts.miss = false;
         server::Scheduler sched(*model, tok, kSeqs, 64, 0, false, 0, draft_max ? &drafts : nullptr, draft_max);
@@ -3847,16 +3853,18 @@ void failed_behind_ride(const gguf::GGUFModel& weights, uint32_t vocab, size_t d
         };
         std::atomic<size_t> chunks{0};
         size_t rides = 0;
+        std::vector<std::shared_ptr<server::Request>> handles;
+        std::vector<size_t> starts(2);   // how often each reply's rows were read from its start
         sched.on_retire = [&](const server::Scheduler::Retired& t) {
             bool replies = false, late = false;
             for (size_t e = 0; e < t.requests.size(); ++e) {
+                for (size_t i = 0; i < starts.size(); ++i) starts[i] += t.requests[e] == handles[i].get() && t.from[e] == 0;
                 chunks += t.requests[e]->prompt_tokens() == 1200 && t.from[e] < 1200;
                 replies = replies || (t.requests[e]->prompt_tokens() == 4 && t.from[e] >= 4);
                 late = late || (t.requests[e]->prompt_tokens() == 45 && t.rows[e] == 32);
             }
             rides += replies && late;
         };
-        std::vector<std::shared_ptr<server::Request>> handles;
         for (const Req& r : others) handles.push_back(sched.submit(r.prompt, params_of(r)));
         std::thread runner([&] { sched.run(); });
         std::vector<Reply> got;
@@ -3879,12 +3887,14 @@ void failed_behind_ride(const gguf::GGUFModel& weights, uint32_t vocab, size_t d
         sched.stop();
         runner.join();
         refused = first->refused.load();
-        // The undone ride is the latest one, and more than a row a reply in it are drafts.
-        undone = refused && (!draft_max || first->last.load() > 34) ? first->rides.load() - rides : 0;
+        // The undone ride is the latest one, and more than a row a reply in it are drafts; with `drafter` both replies are in it with all of theirs.
+        undone = refused && (!draft_max || first->last.load() > (drafter ? first->most - 1 : 34)) ? first->rides.load() - rides : 0;
         std::cout << "server-passes-cpu: a newcomer whose last rows fail in a pass of their own" << (draft_max ? ", drafting" : "") << ": ended with " << finish << ", " << refused << " refused, " << undone << " rides undone, the latest of "
                   << first->last.load() << " rows" << std::endl;
         require(!refused || (finish == "error" && error == "injected"), "failed behind a ride: the newcomer ended with " + finish + " " + error);
         for (size_t i = 0; i < want.size(); ++i) same(want[i], got[i], "failed behind a ride, request " + std::to_string(i));
+        for (size_t i = 0; drafter && undone && i < starts.size(); ++i)
+            require(starts[i] == 2, "failed behind a ride: reply " + std::to_string(i) + " was read from its start " + std::to_string(starts[i]) + " times, against 2");
     }
     require(undone > 0, "failed behind a ride: the newcomer's last rows never failed behind a replies' pass in flight that carried its rows");
     ++checks;
@@ -5046,8 +5056,24 @@ void begins(const std::string& name) {
     std::cerr << "server-passes-cpu: case " << name << std::endl;
 }
 
-int main() {
+// failed_behind_ride on an Inkling-2 file with its DSpark sidecar, whose verify's mark is one in place: the undone replies are read again from the start, and drafts still held would have the first slice settled as a verify and read twice.
+void failed_behind_ride_dspark(const std::string& target, const std::string& sidecar) {
+    gguf::GGUFModel file = gguf::read_gguf(target), side = gguf::read_gguf(sidecar);
+    require(infer::spec::pair(file, target, side, sidecar) != infer::spec::DrafterKind::model, "the sidecar pairs as the target's own drafter");
+    infer::spec::join_blocks(file, std::move(side));
+    gguf::map_payload(file);
+    // The three passes of the loop, execution layers 3 to 20 of 24, stay on one device.
+    failed_behind_ride(file, 256, 3, true, 6, {21, 3});
+}
+
+int main(int argc, char** argv) {
     try {
+        if (argc == 4 && std::string(argv[1]) == "--dspark") {
+            failed_behind_ride_dspark(argv[2], argv[3]);
+            std::cout << "server-passes-cpu: " << checks << " checks passed" << std::endl;
+            return 0;
+        }
+        if (argc > 1) throw std::runtime_error("usage: llmx-server-passes-cpu-test [--dspark TARGET SIDECAR]");
         // What a caller asks the fit for is what the scheduler reserves: a row a request and, where requests draft, a pass's draft rows, at most 64 and at most --draft-max a request, in each logits ring.
         using S = server::Scheduler;
         require(S::logits_a_pass(16, 0) == 16 && S::draft_rows(16, 0) == 0 && S::draft_rows(1, 3) == 3 && S::draft_rows(16, 3) == 48 && S::logits_a_pass(16, 3) == 64 &&

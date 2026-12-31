@@ -505,10 +505,11 @@ struct Replies final : infer::spec::Proposer {
 };
 
 // A hybrid model holds `state_slots` recurrent states, bounding the requests a scheduler runs at once, and `checkpoints` states kept for prefix reuse; the others hold none.
-// `marks` sequences at once verify up to `mark_rows` rows, `drafter` loads the embedded drafter, a `width` above 1 forms tensor groups (docs/TENSOR-SPLIT.md), and `rounds` above 0 asks for stage rounds.
+// `marks` sequences at once verify up to `mark_rows` rows, `drafter` loads the embedded drafter, a `width` above 1 forms tensor groups, `rounds` above 0 asks for stage rounds, and `shares` splits the layers in place of equal shares.
 inline Make on(const gguf::GGUFModel& weights, std::function<std::vector<backend::BackendPtr>()> backends, size_t state_slots = 8, size_t checkpoints = 0,
-               size_t marks = 0, size_t mark_rows = 0, bool drafter = false, size_t width = 1, std::function<std::optional<size_t>()> host_memory = {}, size_t rounds = 0) {
-    return [&weights, backends, state_slots, checkpoints, marks, mark_rows, drafter, width, host_memory, rounds](size_t pool, int ubatch) {
+               size_t marks = 0, size_t mark_rows = 0, bool drafter = false, size_t width = 1, std::function<std::optional<size_t>()> host_memory = {}, size_t rounds = 0,
+               std::vector<int> shares = {}) {
+    return [&weights, backends, state_slots, checkpoints, marks, mark_rows, drafter, width, host_memory, rounds, shares](size_t pool, int ubatch) {
         infer::ModelOptions options;
         options.kv_tokens = pool;
         options.state_slots = state_slots;
@@ -520,7 +521,8 @@ inline Make on(const gguf::GGUFModel& weights, std::function<std::vector<backend
         infer::PlacementRequest request;
         request.drafter = drafter;
         for (size_t i = 0; i < b.size(); ++i) request.names.push_back("device " + std::to_string(i));
-        if (b.size() > width) request.shares.assign(b.size() / width, 1);
+        if (!shares.empty()) request.shares = shares;
+        else if (b.size() > width) request.shares.assign(b.size() / width, 1);
         request.width = width;
         request.rounds = rounds;
         request.ubatch = ubatch;

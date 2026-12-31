@@ -3335,7 +3335,9 @@ def starting_health(port):
 
 
 def assert_fresh(health):
-    """A server that has served nothing yet: every number under a `since_start` key of /v1/health is 0, no request is live or was sampled live, and no stage has a recent pass or a price (docs/SERVER.md, Warm-up)."""
+    """A server that has served nothing yet: every number under a `since_start` key of /v1/health is 0, no request is live or was sampled live, and no stage has a recent pass or a price (docs/SERVER.md, Warm-up).
+    The time the driver kept a ROCm card's queues stopped is the driver's count, so its form alone is held and a time above 0 is printed (docs/SERVER.md, Queues the driver stops).
+    The system's memory moves it while the server loads, and so do llmx's own requests for large pages, which this check does not hold (issue 3903)."""
     def zero(v):
         if isinstance(v, dict):
             return all(zero(x) for x in v.values())
@@ -3354,7 +3356,12 @@ def assert_fresh(health):
             for i, x in enumerate(v):
                 yield from counted(x, "%s[%d]" % (path, i))
 
-    found = list(counted(health, "health"))
+    held = health["held_queues"]
+    assert list(held) == ["since_start"] and all(list(d) == ["device", "ms"] and d["device"].startswith("rocm:") and type(d["ms"]) is int and d["ms"] >= 0 for d in held["since_start"]), held
+    for d in held["since_start"]:
+        if d["ms"] > 0:
+            print("server: the driver stopped the queues of %s for %d ms before the first request, which is no error here (docs/SERVER.md, Queues the driver stops)" % (d["device"], d["ms"]))
+    found = list(counted({key: v for key, v in health.items() if key != "held_queues"}, "health"))
     assert not found, found
     live = health["requests"]["live"]
     assert live["total"] == 0 and live["items"] == [] and live["sample_elapsed_ms"] == 0 and zero(live["work"]), live

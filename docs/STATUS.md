@@ -359,6 +359,14 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
 
+### A new server's health may name a stop of the card's queues (2026-12-31, branch fix/fresh-health-held-queues, issue 4431)
+
+- **Goal:** the suite's server component on a ROCm card does not go red by chance on `held_queues.since_start`, which counts the driver's stops from the moment the process opens the card.
+- **Done:** `assert_fresh` holds that field to its form, on ROCm devices alone, prints the device and the ms where the time is above 0, and holds every other `since_start` number to 0 as before. Planted healths hold all three, and fail on the old rule.
+- **Gotchas:** the system's memory is not the only cause: llmx's own requests for large pages make the driver stop the queues too (issue 3903). Neither the health nor this check can tell the two apart, so the check does not hold llmx's own stops; the printed line is where they are seen.
+- **Checked:** the server component whole on one MI50 under ROCm, green with this change; the CPU, red before it and green with it.
+- **Left:** the landing.
+
 ### What a kernel's place costs, and the synthetic model's wide heads (2026-12-28, branch pageshift11/keepers, issue 2439)
 
 - **Goal:** keep what the block of a reply step's kernels (PR 3172, not landed) found: the kernel its lists missed, the figures, and the tests that do not need the block.

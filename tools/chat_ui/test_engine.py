@@ -176,6 +176,15 @@ class EngineTests(unittest.TestCase):
         run = self.start({"content": "Which code?"}, self.settings(["search_chat_history"]))
         self.assertEqual(self.wait_run(run["id"], {"completed", "failed"})["status"], "completed")
         first, second = FakeUpstream.requests[-2:]
+        self.assertIn("Newest exchange first, each question before its answer:", second["messages"][-1]["content"])
+        for arguments, answer in [('{"query":"mica","order":"first"}', "First match:"),
+                                  ('{"query":"mica","order":"last"}', "Last match:"),
+                                  ('{"query":"first mica"}', 'in recent order. Try one shorter keyword')]:
+            self.reply(tool_event(name="search_chat_history", arguments=arguments))
+            self.reply(text_event("Read."))
+            again = self.start({"content": "And now?"}, self.settings(["search_chat_history"]))
+            self.assertEqual(self.wait_run(again["id"], {"completed", "failed"})["status"], "completed")
+            self.assertIn(answer, FakeUpstream.requests[-1]["messages"][-1]["content"])
         self.assertEqual([x["function"]["name"] for x in first["tools"]], ["search_chat_history"])
         self.assertNotIn("Mica-17", str(first))
         result = second["messages"][-1]
@@ -206,7 +215,11 @@ class EngineTests(unittest.TestCase):
         search = lambda **args: self.store.search_history(copy["id"], args)
         self.assertEqual(search(query="first haiku"), [])
         self.assertEqual(search(query="haiku"), search(query="haiku", order="recent"))
-        self.assertEqual(len(search(query="haiku")), 5)
+        for query in ("haiku", "Snowfall"):
+            self.assertEqual([(x["role"], x["excerpt"]) for x in search(query=query)], [
+                ("user", "Write a haiku about winter"), ("assistant", "Snowfall number 7"),
+                ("user", "Write a haiku about winter"), ("assistant", "Snowfall number 6")],
+                "whole exchanges, the newest first, each question before its answer")
         for value in ("earliest", "wrong", "", True, None, []):
             with self.assertRaises(ValueError):
                 search(query="haiku", order=value)
@@ -230,6 +243,28 @@ class EngineTests(unittest.TestCase):
             with self.subTest(phrase=phrase):
                 found = self.store.search_history(copy["id"], {"query": phrase})
                 self.assertEqual([x["excerpt"] for x in found], [messages[i]["content"] for i in indices])
+
+    def test_history_search_keeps_the_ends_of_a_long_exchange(self):
+        def step(i):
+            return [dict(role="assistant", content=f"Mica step {i}", tool_calls=[
+                        dict(id=f"tool{i}", name="lookup", arguments="{}", status="completed")]),
+                    dict(role="tool", content="tool data", tool_call_id=f"tool{i}")]
+        older = [dict(role="user", content="Old mica question"), dict(role="assistant", content="Old answer")]
+        for steps in (3, 4, 6):
+            messages = older + [dict(role="user", content="New question")]
+            for i in range(steps):
+                messages += step(i)
+            messages.append(dict(role="assistant", content="New answer"))
+            messages = [dict(m, id=str(j), **({"parent_id": str(j - 1)} if j else {})) for j, m in enumerate(messages)]
+            leaf = messages[-1]["id"]
+            source = self.store.import_chat({"version": 1, "chat": {"active_leaf": leaf}, "messages": messages})
+            copy = self.store.import_chat({"version": 1, "messages": [],
+                                          "compacted_from": {"id": source["id"], "leaf": source["active_leaf"]}})
+            whole = ["New question"] + [f"Mica step {i}" for i in range(3)] + ["New answer"]
+            for order, wanted in [("first", ["Old mica question", "Old answer"]), ("last", whole), ("recent", whole)]:
+                with self.subTest(steps=steps, order=order):
+                    found = self.store.search_history(copy["id"], {"query": "mica", "order": order})
+                    self.assertEqual([x["excerpt"] for x in found], wanted)
 
     def test_history_search_limits_and_refuses_other_chats(self):
         for args in ({"query": ""}, {"query": " "}, {"query": "x" * 161}, {"query": 1},

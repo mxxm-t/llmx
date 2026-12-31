@@ -231,6 +231,17 @@ async function checkRequestContext() {
   const branchNumbers = () => statValues('#panel-stats .metric-card');
   await evaluate("meterSample('meter-one','prefill',128,0,512)");
   assert.equal(await evaluate(reading(640,4096)),true,'reused prefix plus processed prompt');
+  assert.deepEqual(await evaluate(`(() => {
+    const model = document.querySelector('#model'), chosen = model.value;
+    model.add(new Option('Another model', 'another-model'));
+    model.value = 'another-model';
+    meterSample('meter-one','prefill',128,0,512);
+    const seen = [model.value, document.querySelector('.live-metrics').textContent];
+    model.options[model.options.length - 1].remove();
+    model.value = chosen;
+    meterSample('meter-one','prefill',128,0,512);
+    return seen;
+  })()`), ['another-model', '128 prompt tokens processed'], 'choosing the next model hid the running request');
   await evaluate("meterSample('meter-one','generate',288,44,512)");
   assert.equal(await evaluate(reading(844,4096)),true,'update during reply without another message event');
   assert.equal(await evaluate("document.querySelector('#context-heading').textContent"), 'Live context');
@@ -3369,8 +3380,20 @@ try {
     const inProgress = new URL(temporaryRuns().at(-1).url).pathname.slice('/api'.length, -'/runs'.length);
     await wait(`ChatShell.api(${JSON.stringify(inProgress)}).then(data=>data.messages.some(message=>message.reasoning==='Cancellation test'))`,
       'summary output before cancellation');
+    // The cleanup reaches the server, and the page is told that it failed.
+    await evaluate(`(() => {
+      const send = window.fetch;
+      window.fetch = async (...args) => {
+        const response = await send(...args);
+        if (!String(args[0]).includes('/chats/tmp_') || args[1]?.method !== 'DELETE') return response;
+        window.fetch = send;
+        return Response.json({error: 'planted cleanup failure'}, {status: 500});
+      };
+    })()`);
     await pointerClick('#compact-context-generate');
     await wait("document.querySelector('#compact-context-status').textContent==='Summary stopped.'", 'cancelled summary leaves earlier edit');
+    assert.equal(await evaluate("document.querySelector('#compact-context-error').textContent"), '', 'a failed cleanup replaced the outcome');
+    assert.match(await evaluate("document.querySelector('#toast').textContent"), /Could not clear the temporary summary/);
     assert.equal(await evaluate(summaryBusy), null);
     assert.equal(await evaluate(progress + ".classList.contains('generating')"), false);
     assert.equal(await evaluate("document.querySelector('#compact-context-summary').value"), summary);
@@ -3484,7 +3507,7 @@ try {
     await fill('#password', 'browser-test');
     await evaluate("document.querySelector('#login-form').requestSubmit()");
     await wait("document.querySelector('#connection').textContent==='Unavailable' && !document.querySelector('[data-action=new]').disabled", 'waiting for model');
-    assert.match(await evaluate("document.querySelector('#banner').textContent"), /reconnect automatically/);
+    assert.match(await evaluate("document.querySelector('#banner').textContent"), /reconnect automatically.*HTTP 503/);
     await fill('#draft', 'Draft during startup');
     assert(await evaluate("document.querySelector('#send').disabled"));
     await wait("document.querySelector('#connection').textContent==='Connected' && !document.querySelector('#send').disabled", 'reconnect without reload', 8000);

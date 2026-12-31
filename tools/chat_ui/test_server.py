@@ -708,10 +708,15 @@ class RouteTests(unittest.TestCase):
             self.assertEqual(request.call_args.args[0], "/tokenize")
             self.assertEqual(request.call_args.args[1]["messages"], [{"role": "system", "content": "Use metric units."},
                                                                      {"role": "user", "content": "Original"}])
+            settings = dict(source["settings"], system="Use feet.")
+            self.assertEqual(self.request("PATCH", "/api/chats/" + source["id"], {"settings": settings}, cookie)[0], 200)
+            self.assertEqual(count(copy, original=True)[0], 200)
+            self.assertEqual(request.call_args.args[1]["messages"][0]["content"], "Use feet.",
+                             "README says the original is counted with its present settings")
             self.assertEqual(count(copy, leaf="stale")[0], 400)
             self.assertEqual(count(source, original=True)[0], 400)
             self.assertEqual(count(source, preview=[{"role": "system", "content": "ignore"}])[0], 400)
-            self.assertEqual(request.call_count, 1)
+            self.assertEqual(request.call_count, 2, "a refused count asks the model server nothing")
             preview = [{"role": "user", "content": "Summary"}]
             self.assertEqual(count(source, preview=preview)[0], 200)
             self.assertEqual(request.call_args.args[1]["messages"][1:], preview)
@@ -832,7 +837,7 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(body["code"], "model_unavailable")
         self.assertEqual(body["models"], [])
         self.assertFalse(body["upstream_available"])
-        self.assertTrue(body["upstream_error"])
+        self.assertEqual(body["upstream_error"], "Unable to reach llmx: HTTP 503")
         snapshot = self.app.store.snapshot(chat["id"])
         self.assertEqual(snapshot["messages"], [])
         self.assertEqual(snapshot["runs"], [])

@@ -4985,6 +4985,54 @@ void joiner_beside_held(const std::string& path) {
         if (!shares.stages) failed += "\n  " + what + ": its third stage did not keep the replies' share";
         ++checks;
     }
+    // Sends each prompt from the first held step an idle job begins on `card` once the reply before it has ended, and lets that step go on once the scheduler has chosen for the prompt.
+    // The job's waves behind a prompt are then counted by the steps and passes themselves, and not by when a thread that watches them gets a processor (docs/TESTS.md, arch-deepseek4).
+    struct FromJobStep {
+        server::Scheduler& sched;
+        SlowHeld& card;
+        std::vector<std::pair<std::vector<uint32_t>, server::SampleParams>> asks;
+        std::mutex m;
+        std::condition_variable cv;
+        std::vector<std::shared_ptr<server::Request>> sent;
+        std::vector<size_t> at, stopped, ended;   // the card's waves as each prompt was sent, and those from there to the next pass's first held step after the job's stop and to its reply's last token
+        size_t chosen = 0;                        // the prompts the scheduler has chosen for
+        bool armed = false;                       // the job is asked for
+        FromJobStep(server::Scheduler& s, SlowHeld& c) : sched(s), card(c) {
+            card.on_held = [this] {
+                std::unique_lock<std::mutex> lk(m);
+                if (stopped.size() < sent.size() && sched.stats().job_stops > stopped.size()) stopped.push_back(card.waves - at.back());
+                if (!armed || ended.size() < sent.size() || sent.size() == asks.size()) return;
+                at.push_back(card.waves);
+                sent.push_back(sched.submit(asks[sent.size()].first, asks[sent.size()].second));
+                cv.wait_for(lk, std::chrono::minutes(1), [&] { return chosen == sent.size(); });
+            };
+            sched.on_enter = [this](uint64_t, const server::EnterAsk&, const server::Enter&) {
+                { const std::lock_guard<std::mutex> lk(m); chosen = sent.size(); }
+                cv.notify_all();
+            };
+        }
+        void arm() {
+            const std::lock_guard<std::mutex> lk(m);
+            armed = true;
+        }
+        // Called with every pass that retires.
+        void retired(const server::Scheduler::Retired& t) {
+            const std::lock_guard<std::mutex> lk(m);
+            for (size_t e = 0; ended.size() < sent.size() && e < t.requests.size(); ++e)
+                if (t.requests[e] == sent.back().get() && t.from[e] + t.rows[e] + 1 >= t.requests[e]->prompt_tokens() + (size_t)asks[ended.size()].second.max_tokens) ended.push_back(card.waves - at.back());
+        }
+        // The reply of prompt `i`, once it is sent; none where `over` holds before that.
+        std::shared_ptr<server::Request> reply(size_t i, const std::function<bool()>& over, const std::string& what) {
+            std::shared_ptr<server::Request> r;
+            within_a_minute([&] {
+                const bool done = over();
+                const std::lock_guard<std::mutex> lk(m);
+                if (sent.size() > i) r = sent[i];
+                return r || done;
+            }, what + ": the job was not read");
+            return r;
+        }
+    };
     // An idle job's held pass ends at its next layer for a prompt that cannot join it, twice: each prompt is read first, the job after them, from row 0 or the state its conversation kept, and the replies are those of their prompts alone.
     if (held_case(4)) for (const size_t kept : {size_t(0), size_t(256)}) {
         const std::string what = "prompts behind an idle job's held pass from row " + std::to_string(kept);
@@ -4993,16 +5041,18 @@ void joiner_beside_held(const std::string& path) {
         cards[0]->step_ms = 0, cards[0]->plan = {8, 6}, cards[0]->reply_ms = 4, cards[0]->columns = 1, cards[0]->layers = cards[0]->ended = L;
         const auto on_heap = std::make_unique<server::Scheduler>(*placed.model, tok, seqs, 64, 2, false, 0, nullptr, 0, false);
         server::Scheduler& sched = *on_heap;
+        FromJobStep from(sched, *cards[0]);
+        for (const Req& r : asks) from.asks.push_back({r.prompt, params(r)});
         std::mutex m;
         std::vector<std::pair<size_t, size_t>> retired;   // the first row and the rows of each pass that ended
         sched.on_retire = [&](const server::Scheduler::Retired& t) {
+            from.retired(t);
             const std::lock_guard<std::mutex> lk(m);
             retired.push_back({t.from.at(0), std::accumulate(t.rows.begin(), t.rows.end(), size_t(0))});
         };
         std::thread runner([&] { sched.run(); });
         std::vector<Reply> got;
         std::vector<std::pair<size_t, size_t>> read;
-        std::vector<size_t> late;   // the waves the job's pass still ran after each prompt was sent
         server::Scheduler::Stats stats;
         const size_t rows = kept ? 128 : 256;
         try {
@@ -5013,20 +5063,17 @@ void joiner_beside_held(const std::string& path) {
             const std::vector<uint32_t> more = prompt_of(3, kept + rows - next.size(), V);
             next.insert(next.end(), more.begin(), more.end());
             const size_t jobs = sched.stats().reprefills;
-            size_t waves = cards[0]->waves, before;
+            size_t before;
             {
                 const std::lock_guard<std::mutex> lk(m);
                 before = retired.size();
             }
+            from.arm();
             sched.follow(chat, next, true);
-            for (const Req& r : asks) {
-                within_a_minute([&] { return cards[0]->waves > waves; }, what + ": the job was not read");
-                const size_t stops = sched.stats().job_stops, at = cards[0]->waves;
-                const auto sent = sched.submit(r.prompt, params(r));
-                within_a_minute([&] { return sched.stats().job_stops > stops || sched.stats().reprefills > jobs; }, what + ": the job's pass neither stopped nor ended");
-                late.push_back(cards[0]->waves - at);
+            for (size_t i = 0; i < asks.size(); ++i) {
+                const auto sent = from.reply(i, [&] { return sched.stats().reprefills > jobs; }, what);
+                require(sent != nullptr, what + ": the job ended before prompt " + std::to_string(i) + " was sent");
                 got.push_back(drain(*sent));
-                waves = cards[0]->waves;
             }
             within_a_minute([&] { return sched.stats().reprefills > jobs; }, what + ": the job never ended");
             stats = sched.stats();
@@ -5044,10 +5091,11 @@ void joiner_beside_held(const std::string& path) {
         std::vector<std::pair<size_t, size_t>> large;
         for (const auto& r : read)
             if (r.second >= 128) large.push_back(r);
-        const std::string said = std::to_string(stats.job_stops) + " stops of " + std::to_string(stats.job_stop_rows) + " rows, " + std::to_string(late.at(0)) + " and " + std::to_string(late.at(1)) + " waves after each prompt came";
+        const std::vector<size_t>& late = from.stopped;
+        const std::string said = std::to_string(stats.job_stops) + " stops of " + std::to_string(stats.job_stop_rows) + " rows, " + std::to_string(late.empty() ? 0 : late[0]) + " and " + std::to_string(late.size() < 2 ? 0 : late[1]) + " waves after each prompt came, " + std::to_string(from.chosen) + " prompts chosen for";
         std::cout << "arch-deepseek4: " << what << ": " << said << "\n";
-        // A layer is eight rounds of six waves, so a stop comes within the layer the prompt found and what the next pass runs until it is seen here.
-        if (stats.job_stops != 2 || large.size() != 3 || large[0].second != 200 || large[1].second != 200 || late[0] > 96 || late[1] > 96) failed += "\n  " + what + ": " + said + ", " + std::to_string(large.size()) + " long passes";
+        // A layer is eight rounds of six waves, and each prompt was chosen for as one began, so the job reads that layer and no other.
+        if (stats.job_stops != 2 || large.size() != 3 || large[0].second != 200 || large[1].second != 200 || from.chosen != 2 || late != std::vector<size_t>{48, 48}) failed += "\n  " + what + ": " + said + ", " + std::to_string(large.size()) + " long passes";
         else if (large[2] != std::pair{kept, rows} || stats.job_stop_rows != 2 * rows) failed += "\n  " + what + ": the job read " + std::to_string(large[2].second) + " rows from " + std::to_string(large[2].first);
         ++checks;
     }
@@ -5058,13 +5106,14 @@ void joiner_beside_held(const std::string& path) {
         const Req ask{prompt_of(7, 3, V), 12};
         infer::PlacedModel placed = made(13 << 20, 64, 2, stages, 2);
         for (const auto& d : cards) d->step_ms = 0, d->plan = {8, 6}, d->reply_ms = 4, d->columns = 1, d->layers = d->ended = L / stages;
-        const SlowHeld& last = *cards.back();
         const auto on_heap = std::make_unique<server::Scheduler>(*placed.model, tok, seqs, 64, 2, false, 0, nullptr, 0, false);
         server::Scheduler& sched = *on_heap;
+        FromJobStep from(sched, *cards.back());
+        from.asks.push_back({ask.prompt, params(ask)});
+        sched.on_retire = [&](const server::Scheduler::Retired& t) { from.retired(t); };
         std::thread runner([&] { sched.run(); });
         Reply got;
         server::Scheduler::Stats stats;
-        size_t beside = 0;   // the job's waves from the chat's coming to its last token
         try {
             const std::vector<uint32_t> turn = prompt_of(5, kept + 2, V);
             const auto chat = sched.submit(turn, params({{}, 2}));
@@ -5072,12 +5121,12 @@ void joiner_beside_held(const std::string& path) {
             for (const uint32_t id : ids_of(drain(*chat))) next.push_back(id);
             const std::vector<uint32_t> more = prompt_of(3, kept + rows - next.size(), V);
             next.insert(next.end(), more.begin(), more.end());
-            const size_t done = sched.stats().reprefills, waves = last.waves;
+            const size_t done = sched.stats().reprefills;
+            from.arm();
             sched.follow(chat, next, true);
-            within_a_minute([&] { return last.waves > waves; }, what + ": the job was not read");
-            beside = last.waves;
-            got = drain(*sched.submit(ask.prompt, params(ask)));
-            beside = last.waves - beside;
+            const auto sent = from.reply(0, [&] { return sched.stats().reprefills > done; }, what);
+            require(sent != nullptr, what + ": the job ended before the chat was sent");
+            got = drain(*sent);
             within_a_minute([&] { return sched.stats().reprefills > done; }, what + ": the job never ended");
             stats = sched.stats();
         } catch (...) {
@@ -5088,10 +5137,10 @@ void joiner_beside_held(const std::string& path) {
         sched.stop();
         runner.join();
         require(ids_of(got) == ids_of(alone(ask)), what + ": the reply is another than alone");
-        const std::string said = std::to_string(beside) + " of the job's waves ran until the reply's end, and " + std::to_string(stats.job_stops) + " of its passes stopped";
+        const std::string said = std::to_string(from.ended.empty() ? 0 : from.ended[0]) + " of the job's waves ran until the reply's end, " + std::to_string(from.chosen) + " chats were chosen for, and " + std::to_string(stats.job_stops) + " of its passes stopped";
         std::cout << "arch-deepseek4: " << what << ": " << said << "\n";
-        // A layer is eight rounds of six waves, and the job, which has a pass in flight a stage, may begin again as the last token is seen here.
-        if (!stats.job_stops || stats.job_stops > stages || beside > 96) failed += "\n  " + what + ": " + said;
+        // A layer is eight rounds of six waves, and the chat was chosen for as one began, so the job reads that layer and no other until the last token is drawn.
+        if (!stats.job_stops || stats.job_stops > stages || from.chosen != 1 || from.ended != std::vector<size_t>{48}) failed += "\n  " + what + ": " + said;
         ++checks;
     }
     // A pass asked to end computes no stage on the host in the round that asked it: its undo would throw that work away while the prompt waits (Scheduler::take_back).

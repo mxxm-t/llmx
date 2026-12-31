@@ -384,8 +384,9 @@ keeps **Browse saved files** available and loads the list when you open it.
   for half a second, Chat counts the draft again. The original is counted
   once per review. A failed count does not prevent saving.
 - **Compare tokens** in a compacted chat compares its current saved branch
-  with the original branch as it stood at compaction. Each side uses its
-  saved settings and the connected model's current template. Chat sends
+  with the original branch as it stood at compaction. Each side uses the
+  settings its chat has now, so a change to the original's settings since then
+  counts too, and the connected model's current template. Chat sends
   the prompts to the model server's tokenizer without generating a reply.
   This can include attachments, reasoning and tool history on the original
   side. Unsent drafts and the cost of generating the summary are excluded.
@@ -413,7 +414,11 @@ keeps **Browse saved files** available and loads the list when you open it.
   separate from the order. For the first haiku, the model can send
   `{"query":"haiku","order":"first"}`. A match can include the final reply
   even after a tool call or when the answer omits the search words. The tool returns
-  at most five excerpts of 360 characters each. It skips reasoning, tool data,
+  at most five excerpts of 360 characters each, in whole exchanges with the
+  question before its answer, and names their order. Of an exchange with more
+  than five it returns the question, the next three excerpts and the final
+  answer. A search without a match
+  names the phrase and suggests a shorter keyword. It skips reasoning, tool data,
   attachments, other branches and later messages. The model receives matches
   as tool results and they remain in this chat even if you turn the tool off
   or delete the original. Older copies without a saved branch use manual search.

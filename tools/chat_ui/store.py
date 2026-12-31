@@ -433,7 +433,21 @@ class Store:
             raise ValueError("This conversation has no searchable original.")
         pattern = re.compile(re.escape(query), re.IGNORECASE)
         results = []
-        reply = None
+        answers, matched = [], False
+
+        def take(exchange):
+            """Keep one exchange, its question first, and say whether the search is complete."""
+            if len(exchange) > 5:
+                # The final answer may be the one part that never repeats the keyword.
+                exchange = exchange[:4] + exchange[-1:]
+            if order == "first":
+                results[:] = exchange
+                return False
+            if len(results) + len(exchange) > 5:
+                return True
+            results.extend(exchange)
+            return order == "last" or len(results) == 5
+
         try:
             # Follow the saved branch from newest to oldest, even if the original has moved on.
             for message in self._ancestors(leaf):
@@ -444,24 +458,26 @@ class Store:
                 if role == "tool" or (role == "assistant" and message.get("tool_calls") and not message["content"]):
                     continue
                 if role not in ("user", "assistant") or message["status"] != "completed":
-                    reply = None
+                    if matched and take(answers):
+                        break
+                    answers, matched = [], False
                     continue
                 text = message["content"]
                 match = pattern.search(text)
-                if match:
-                    start = max(0, min(match.start() - 100, len(text) - 360))
-                    if order == "first":
-                        results.clear()
-                    results.append(dict(role=role, excerpt=text[start:start + 360]))
+                start = max(0, min(match.start() - 100, len(text) - 360)) if match else 0
+                excerpt = dict(role=role, excerpt=text[start:start + 360])
+                if role == "assistant":
                     # A poem or code sample may never repeat the keyword from the request.
-                    if role == "user" and reply and len(results) < 5:
-                        results.append(dict(role="assistant", excerpt=reply))
-                    if order == "last" or len(results) == 5:
-                        break
-                if role == "user":
-                    reply = None
-                elif not message.get("tool_calls"):
-                    reply = text[:360] if not match or order == "first" else None
+                    if match or not message.get("tool_calls"):
+                        answers.insert(0, excerpt)
+                    matched = matched or bool(match)
+                    continue
+                if (match or matched) and take([excerpt] + answers):
+                    break
+                answers, matched = [], False
+            else:
+                if matched:
+                    take(answers)
         except KeyError:
             raise ValueError("The original conversation is no longer available.") from None
         return results

@@ -163,7 +163,7 @@
   function timestamp(value) { return new Date(typeof value === 'number' && value < 100000000000 ? value * 1000 : value); }
   function toast(message) { $('toast').textContent = message; $('toast').hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => { $('toast').hidden = true; }, 4200); }
   function banner(message) { $('banner').textContent = message || ''; $('banner').hidden = !message; }
-  function configurationWarning() { return [S.config.upstream_available === false ? 'Waiting for the model server. Chat will reconnect automatically.' : '', S.config.tools_error ? 'Tool connection issue: ' + S.config.tools_error : ''].filter(Boolean).join(' '); }
+  function configurationWarning() { return [S.config.upstream_available === false ? 'Waiting for the model server. Chat will reconnect automatically.' + (S.config.upstream_error ? ' (' + S.config.upstream_error + ')' : '') : '', S.config.tools_error ? 'Tool connection issue: ' + S.config.tools_error : ''].filter(Boolean).join(' '); }
   function runError(run) {
     const error = run.error || (run.status === 'interrupted' ? 'The response was interrupted.' : 'The response failed.');
     if (!error.includes('chat template refused the messages')) return error;
@@ -329,11 +329,13 @@
     $('reply-token-limit').hidden = !custom;
     $('setting-max_tokens').disabled = !custom; $('setting-max_tokens').required = custom;
   }
-  function contextServer() {
+  function contextServer(model = $('model').value) {
     const age = runtimeLimits ? Date.now() / 1000 - runtimeLimits.observed : Infinity;
     const server = runtimeLimits?.server;
-    if (S.config.upstream_available && age >= -5 && age < runtimeLimits?.maxAge && server?.model === $('model').value) return server;
+    if (S.config.upstream_available && age >= -5 && age < runtimeLimits?.maxAge && server?.model === model) return server;
   }
+  // Live rates belong to the running request's model, whatever is chosen for the next one.
+  function liveServer() { return contextServer(currentRun()?.settings?.model || undefined); }
   function renderContextLimits() {
     const server = contextServer();
     const valid = value => Number.isSafeInteger(value) && value > 0;
@@ -872,7 +874,7 @@
           }
           await api(route, 'DELETE', undefined, AbortSignal.timeout(15000));
         } catch (error) {
-          if (error.status !== 404) throw new Error('Could not clear the temporary summary. It will expire under the temporary chat policy.');
+          if (error.status !== 404) toast('Could not clear the temporary summary. It will expire under the temporary chat policy.');
         }
       }
     }
@@ -2089,7 +2091,7 @@
         renderContextLimits();
         if (data.collector_id !== liveMetrics.collector || data.samples?.some(sample => sample.reset)) liveMetrics.history = [];
         liveMetrics.collector = data.collector_id;
-        if (!contextServer() || !Number.isFinite(live?.sample_elapsed_ms) || !Array.isArray(live.items)) return clearSample();
+        if (!liveServer() || !Number.isFinite(live?.sample_elapsed_ms) || !Array.isArray(live.items)) return clearSample();
         const item = live.items.find(row => row.id === id);
         if (!item) return clearSample();
         const previous = liveMetrics.history.at(-1);
@@ -2121,7 +2123,7 @@
     };
   }
   function renderLiveMetrics() {
-    const server = contextServer();
+    const server = liveServer();
     const row = server ? liveMetrics.row : null;
     const limit = server?.request_tokens;
     const key = row && activeCall && row.id === activeCall.request?.id && !activeCall.usage && !activeCall.context && limit ? row : null;

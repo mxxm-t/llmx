@@ -199,7 +199,8 @@ class ChatState:
                 result["models"].append({"id": model["id"]})
             result["upstream_available"] = True
         except Exception as exc:
-            result["upstream_error"] = f"Unable to reach llmx: {type(exc).__name__}"
+            reason = f"HTTP {exc.status}" if isinstance(exc, UpstreamHTTPError) else type(exc).__name__
+            result["upstream_error"] = "Unable to reach llmx: " + reason
             return result
         # llmx tokenizes against its one loaded model and does not route this endpoint by model id.
         if thinking_model and isinstance(data, list) and len(data) == 1:

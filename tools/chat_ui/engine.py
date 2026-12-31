@@ -463,8 +463,12 @@ class Engine:
             update("running", started_at=time.time())
             if spec.get("connection") == "builtin:history":
                 matches = self.store.search_history(self.store.run(rid)["chat_id"], args)
-                text = "\n\n".join(item["role"] + ": " + item["excerpt"] for item in matches)
-                result = {"content": [{"type": "text", "text": text or "No match for that phrase. Try a shorter keyword from the original chat."}]}
+                order = args.get("order", "recent")
+                label = {"first": "First match:", "last": "Last match:"}.get(order, "Newest exchange first, each question before its answer:")
+                text = "\n\n".join([label] + [item["role"] + ": " + item["excerpt"] for item in matches])
+                if not matches:
+                    text = f'No match for "{args["query"].strip()}" in {order} order. Try one shorter keyword from the original chat.'
+                result = {"content": [{"type": "text", "text": text}]}
             else:
                 remote_name, remote_args = call["name"], args
                 if photo_binding:

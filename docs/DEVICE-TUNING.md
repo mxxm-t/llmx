@@ -2276,6 +2276,8 @@ Not covered: other cards, other kernels in a warm row, and why the link address 
 tools/ab_runner.py flags a pair when either arm's whole-run CPU exceeds the session median by 25%, never drops it, and advances on mean and median paired ratio at least 0.97 with baseline wins under the binomial 5% threshold.
 Host load of 20-70 swamped 0.15-0.3 ms effects (37.5 vs 51.6 tok/s from a 1 s stall, D:665); wrap timed blocks in arc-cap.sh and log load, clocks and card activity in every arm.
 Timing runs at default clocks; a 2 ms idle drops the next call 22%, so warm up and run sustained blocks.
+A run timed right after a serve waits until the ended process's memory is free, read from the card's used memory (`mem_info_vram_used`).
+Qwen3-0.6B Q8_0 under Vulkan on one MI50 decoded 1.5 to 1.75% slower while the card still held it, about the first quarter of a 1024-token reply, and level after: 342.90 tok/s alone, 342.13 after a serve ended by SIGTERM and 342.24 after a killed one (medians of 10, 2026-12-30, main 97d6dad42e; ROCm was not measured).
 On the maintainers' machine the timing cores 12-15 are SMT siblings of cores 4-7, so load on cores 0-11 reaches a timed run: 27B Q8_0 int8 tg256 at tw4 fell from 71.58-71.79 tok/s quiet to 68.22 under eight nice-19 compiles, as host issue per token rose from 9.3 to 14.1 ms (sums97, D:18041).
 
 ### Microbenchmark harnesses

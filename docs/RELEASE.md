@@ -84,7 +84,13 @@ Every push to `main` on GitHub rebuilds one pre-release, `nightly`, in place: `.
 - **No announcement:** the run moves the tag `nightly` to the commit and edits the release it already has, which stays a pre-release and is never marked latest, so watchers hear of it once, when the first run creates it.
   The floating `vulkan`, `rocm7`, `rocm10` and `chat` tags stay on the newest published release.
 - **A newer push cancels an older build.** Its images then carry no tag, since a build pushes them by digest alone; the publish job tags them, mirrors them and replaces the files only while `main` still points at its commit, and in a concurrency group no push cancels, so the channel never moves backwards and never stops half replaced.
-  While the files are replaced, for under a minute, `SHA256SUMS` may name the previous archives.
+  The new files are uploaded beside the old ones as `next-NAME` and take their names once all of them are there; while they do, `SHA256SUMS` may name the previous archives.
+- **An update GitHub fails is tried again:** `docker/release/nightly.sh` is one try, and the workflow runs it up to 5 times, waiting 30 s longer after each failure; a try goes on from what the release holds.
+  It ends green only when the release holds every file the build made with its size and SHA-256.
+  A red update whose uploads failed leaves the old files, notes and tag as they were, beside some `next-NAME` files; one that failed later may have new files beside old ones.
+  An old file is renamed to `old-NAME` before the new one takes its name, and is deleted last, so where every rename fails each old file still stands under its own name; where only the second fails, both are there, as `old-NAME` and `next-NAME`.
+  An image copy that fails is tried again the same way, and a red one leaves the release's files alone, with some of the nightly tags moved and the others on the previous build.
+  Running the failed job again finishes either while `main` still points at its commit, and otherwise the next push's run does.
 - **No smoke run checks it:** a nightly build has passed the landing gates of its commit, not the smoke checklist a release gets (Smoke checklist before publishing, below).
 - **Its notes list what is not yet released:** the Unreleased section of `CHANGELOG.md` (The changelog, below).
 - **A manual run on another branch** (`workflow_dispatch`) builds every file and image and publishes nothing; a fork or the mirror runs none of it.
@@ -152,7 +158,7 @@ A failed smoke run keeps the draft, the tag and the images while the owner decid
 Each tag is the version, or `nightly`, then the target, `X.Y.Z-chat` and `nightly-chat` among them, so the deployment's `LLMX_TAG` picks every image it runs by one name ([Deploy](../docker/README.md#settings)).
 `images.sh build VERSION CONTEXT [push]` builds every target from the extracted tarball and with `push` sends each to GHCR by its digest alone, signs it and prints `TARGET=sha256:DIGEST` lines, so an image gains a tag only when its run publishes.
 `images.sh tag NAME [hub] [floating] TARGET=sha256:DIGEST...` points NAME's tags at those digests, or with `tags` in place of the digests at NAME's existing GHCR tags; it tags Docker Hub too with `hub` and the floating tags too with `floating`, signs the Docker Hub copies, and refuses to run without one source for each target.
-Each cosign signature is tried up to 5 times, waiting 30 s longer after each failure, since the public Rekor log fails now and then, and a signature that still fails fails the job.
+Each tag, each Docker Hub copy and each cosign signature is tried up to 5 times, waiting 30 s longer after each failure, since the registries and the public Rekor log fail now and then, and one that still fails fails the job.
 
 While the release is a draft only the versioned tags exist, and they can already be pulled from GHCR before the smoke runs: a draft keeps the release unpublished, not those tags.
 Publishing it adds the floating tags `vulkan`, `rocm7`, `rocm10` and `chat` and copies all eight to Docker Hub, by digest, when its secrets are set.

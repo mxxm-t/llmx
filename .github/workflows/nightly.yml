@@ -70,7 +70,6 @@ jobs:
           COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
           REFS: ${{ needs.build.outputs.refs }}
         run: bash docker/release/images.sh tag nightly hub $REFS
-      # The tag moves to this commit and the release keeps its id, so no new release is announced; it stays a pre-release and is never marked latest.
       - name: Update the release
         if: steps.head.outputs.current
         run: |
@@ -90,22 +89,5 @@ jobs:
             echo
             echo "Pinned digests: ${{ needs.build.outputs.refs }}"
           } > notes.md
-          if gh api "repos/$repo/git/ref/tags/nightly" > /dev/null 2>&1; then
-            gh api -X PATCH "repos/$repo/git/refs/tags/nightly" -f sha="$GITHUB_SHA" -F force=true > /dev/null
-          else
-            gh api -X POST "repos/$repo/git/refs" -f ref=refs/tags/nightly -f sha="$GITHUB_SHA" > /dev/null
-          fi
-          if gh release view nightly --repo "$repo" > /dev/null 2>&1; then
-            gh release edit nightly --repo "$repo" --prerelease --latest=false --title "llmx nightly" --notes-file notes.md
-            # The archives go first and the checksums after them, and a file no longer built is removed.
-            gh release upload nightly --repo "$repo" --clobber dist/llmx-*
-            others=()
-            for file in dist/*; do case "$file" in dist/llmx-*) ;; *) others+=("$file") ;; esac; done
-            gh release upload nightly --repo "$repo" --clobber "${others[@]}"
-            for asset in $(gh release view nightly --repo "$repo" --json assets --jq '.assets[].name'); do
-              [ -e "dist/$asset" ] || gh release delete-asset nightly "$asset" --repo "$repo" --yes
-            done
-          else
-            gh release create nightly --repo "$repo" --prerelease --latest=false --verify-tag \
-              --title "llmx nightly" --notes-file notes.md dist/*
-          fi
+          # A failed upload takes no old file away, and the next try goes on where the last one ended; the waits are those of images.sh.
+          n=0; until bash docker/release/nightly.sh; do n=$((n+1)); [ $n -ge 5 ] && exit 1; sleep $((n*30)); done

@@ -1318,6 +1318,15 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 **Left**: the CTest times of the next landing's run, before and after.
 **Gotchas**: a branch that adds a case to the former `main` adds one entry to `entries` in its place.
 
+### The nightly release keeps its files when GitHub fails (2026-12-31, branch fix/nightly-keeps-files on main 4cb48478f3, issue 4476)
+
+- **Goal:** a nightly update that GitHub answers with HTTP 500 is tried again, and a red one leaves no file of the public release missing.
+- **Cause, read in the logs of runs 52841112335 and 52984077205:** `gh release upload --clobber` takes the old file away before the new one is there and was tried once, and so was each image copy.
+- **Done:** `docker/release/nightly.sh` uploads the new files beside the old ones, gives them their names once all are there, deletes an old file only after that and is green only when every file is held with its size and SHA-256; the workflow tries it 5 times, and `images.sh` tries each tag and copy 5 times, both with the pauses of the signing ([RELEASE](RELEASE.md#the-nightly-channel)).
+  `release.yml` takes the image copies from the same script; its draft is created whole and replaces no file, so it stays as it is.
+- **Gates:** `.github/test_nightly_release.py` passes 11 of 11 against a stand-in for GitHub and docker, and on main 9 of the 11 fail.
+- **Left:** the rename of a file on the release has not run against GitHub itself; the first nightly run after the landing shows it.
+
 ### Kernel plan: follow-ups
 
 - **Goal:** every backend chooses each faster kernel by a row of the kernel plan, with the generic path as its twin (`docs/src/backends-kernel_plan.md`).

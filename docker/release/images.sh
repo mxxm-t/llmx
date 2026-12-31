@@ -13,6 +13,12 @@ tag_of() {
     echo "$1-$2"
 }
 
+# GHCR, Docker Hub and the public Rekor log fail transiently, so a command is tried 5 times, waiting 30 s longer after each failure.
+again() {
+    local n=0
+    until "$@"; do n=$((n+1)); [ $n -ge 5 ] && return 1; sleep $((n*30)); done
+}
+
 sign() {
     if [ $# -eq 0 ]; then return; fi
     if [ -z "${COSIGN_PRIVATE_KEY:-}" ]; then echo "::warning::COSIGN_PRIVATE_KEY is not set, the images are not signed" >&2; return; fi
@@ -21,10 +27,9 @@ sign() {
     curl -fsSL -o "$dir/cosign" "https://github.com/sigstore/cosign/releases/download/$COSIGN_VERSION/cosign-linux-amd64"
     echo "$COSIGN_SHA256  $dir/cosign" | sha256sum -c - >&2
     chmod +x "$dir/cosign"
-    # The public Rekor log fails transiently, so each ref is retried 5 times at 30 s steps.
     # A digest signed twice just gains a second signature, and the tlog entry stays for cosign verify.
     for ref in "$@"; do
-        n=0; until "$dir/cosign" sign --yes --key env://COSIGN_PRIVATE_KEY "$ref" >&2; do n=$((n+1)); [ $n -ge 5 ] && return 1; sleep $((n*30)); done
+        again "$dir/cosign" sign --yes --key env://COSIGN_PRIVATE_KEY "$ref" >&2
     done
     rm -rf "$dir"
 }
@@ -82,12 +87,12 @@ tag() {
         case "$ref" in sha256:*) ref="$image@$ref" ;; esac
         names=(-t "$image:$(tag_of "$name" "$target")")
         if [ -n "$floating" ]; then names+=(-t "$image:$target"); fi
-        docker buildx imagetools create "${names[@]}" "$ref"
+        again docker buildx imagetools create "${names[@]}" "$ref"
         if [ -n "$hub" ]; then
             names=(-t "$hub:$(tag_of "$name" "$target")")
             if [ -n "$floating" ]; then names+=(-t "$hub:$target"); fi
-            docker buildx imagetools create "${names[@]}" "$ref"
-            copies+=("$hub@$(digest_of "$hub:$(tag_of "$name" "$target")")")
+            again docker buildx imagetools create "${names[@]}" "$ref"
+            copies+=("$hub@$(again digest_of "$hub:$(tag_of "$name" "$target")")")
         fi
     done
     sign "${copies[@]}"

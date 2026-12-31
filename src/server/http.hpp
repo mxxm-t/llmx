@@ -286,11 +286,11 @@ public:
         if (n > 0) into.append(buf, (size_t)n);
         return n > 0 || (n < 0 && transient(last_error()));
     }
-    // The path of the request line that `head` starts with, empty while the line is cut short or where it is malformed.
-    static std::string request_path(const std::string& head) {
+    // The request line that `head` starts with, an empty request while the line is cut short or where it is malformed.
+    static Request request_line(const std::string& head) {
         const size_t end = head.find("\r\n");
         Request req;
-        return end != std::string::npos && parse_head(head.substr(0, end), req) ? req.path : std::string();
+        return end != std::string::npos && parse_head(head.substr(0, end), req) ? req : Request{};
     }
     // Reads and drops what has arrived, at most `most` bytes, without waiting: the bytes dropped, `ended` set at the client's end of stream or an error.
     size_t drop(size_t most, bool& ended) {

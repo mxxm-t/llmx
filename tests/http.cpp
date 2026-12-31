@@ -517,7 +517,7 @@ int main() {
         }
         {
             // Lingering::refuse answers on its own thread with the request line's path, once the line has come or what of it came within the peek, cut at 2048 bytes, and then drains.
-            const http::Lingering::Answer answer = [](http::Connection& c, const std::string& head) { c.respond(503, "text/plain", "[" + http::Connection::request_path(head) + "]"); };
+            const http::Lingering::Answer answer = [](http::Connection& c, const std::string& head) { c.respond(503, "text/plain", "[" + http::Connection::request_line(head).path + "]"); };
             const auto read_all = [](http::Socket s) {
                 std::string raw;
                 char buf[512];

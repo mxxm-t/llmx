@@ -916,8 +916,8 @@ Once a wait on a device has lasted 120 s, llmx writes a line with the device, th
 From then until the wait ends `GET /v1/health` answers 503 with `"status": "waiting"` and, under `waiting`, the `device` and the seconds waited so far (`waited_s`), without the counters' groups.
 It asks the devices before it takes the scheduler's lock and again while it waits for it, so it answers whatever the stopped round holds, a poll that came before the limit included.
 A poll that waits for the lock ends without a reply once its client has left or has shut its sending side; one whose client stays waits for the round or the limit, so a monitor polls with a timeout of its own, and a round that is only slow does not turn the health red.
-A request for a reply that arrives while the stopped round holds that lock keeps its connection until the round goes on, so enough of them reach the connection limit, and every route then answers 503 "too many connections".
-Short of that `GET /v1/live` goes on answering 200, and the server neither ends nor refuses requests: whether such a wait can come back is not known, so what runs the server decides (issue 3106).
+A request for a reply that arrives while the stopped round holds that lock keeps its connection until the round goes on, so enough of them reach the connection limit, and every route but `/v1/live` then answers 503 "too many connections".
+`GET /v1/live` goes on answering 200 there too, and the server neither ends nor refuses requests: whether such a wait can come back is not known, so what runs the server decides (issue 3106).
 On an AMD card one known cause is a reset of another card in the same machine, which `journalctl -k` shows as `GPU reset begin`.
 The limit and what it rests on are in [long_waits](src/backends-long_waits.md).
 

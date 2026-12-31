@@ -348,13 +348,20 @@ public:
         cfg_.model_name = utf8_sanitize(cfg_.model_name);
     }
 
+    // Whether `req` asks whether the process is up, answered so: it needs no key, no scheduler and no place among the connections.
+    static bool live(http::Connection& c, const http::Request& req) {
+        if (req.method != "GET" || req.path != "/v1/live") return false;
+        c.respond(200, "application/json", "{\"status\":\"ok\"}");
+        return true;
+    }
+
     // A request Front has read and admitted, answered on its route, `admitted` told once the scheduler holds it; the compatible routes report errors in their clients' shape.
     void handle(http::Connection& c, const http::Request& req, const std::function<void()>& admitted) {
         const std::optional<Route> route = route_of(req.path);
         const bool shape = route && compat(*route);
         try {
             if (req.method == "GET" && req.path == "/v1/health") return startup_ && startup_->failed() ? c.respond(503, "application/json", startup_->starting()) : health(c);
-            if (req.method == "GET" && req.path == "/v1/live") return c.respond(200, "application/json", "{\"status\":\"ok\"}");
+            if (live(c, req)) return;
             if (req.method == "GET" && req.path == "/v1/models") return models(c);
             if (req.method == "POST" && req.path == "/v1/tokenize") return tokenize(c, req);
             if (req.method == "POST" && req.path == "/v1/detokenize") return detokenize(c, req);
@@ -1957,7 +1964,7 @@ struct StopOnSignal {
 } // namespace detail
 
 // The server's accept loop from the moment it listens, on a thread of its own: until the routes are published, health answers 503 with the start's record and every other route 503.
-// It holds at most `connections` not yet with the scheduler, answers the rest 503 in their path's shape, refuses a request `auth` does not admit with 401, ends when the listener closes, and destroyed, closes the listener and waits for them.
+// It holds at most `connections` not yet with the scheduler, refuses the rest with 503 but for the liveness probe and a request `auth` does not admit with 401, ends when the listener closes, and destroyed, closes it and waits for them.
 class Front {
 public:
     Front(http::Listener& listener, Startup& startup, size_t connections, const Auth& auth) : listener_(listener), startup_(startup), limit_(connections), lingering_(connections), auth_(auth) {
@@ -2013,11 +2020,12 @@ private:
             }
         }
     }
-    // A connection refused on the accept thread, which cannot wait for the client: Lingering reads its request line for at most peek_ms, answers 503 in that path's error shape, the native one where no line came, then drains and closes it.
+    // A connection refused on the accept thread, which cannot wait for the client: Lingering reads its request line for at most peek_ms, answers 503 in that path's error shape, or a liveness probe as ever, then drains and closes it.
     void refuse(http::Connection& c, const char* why) {
         const http::Limits limits;
         lingering_.refuse(std::move(c), [why](http::Connection& conn, const std::string& head) {
-            conn.respond(503, "application/json", error_json(why, Api::compat_shape(http::Connection::request_path(head))));
+            const http::Request req = http::Connection::request_line(head);
+            if (!Api::live(conn, req)) conn.respond(503, "application/json", error_json(why, Api::compat_shape(req.path)));
         }, limits.peek_ms, limits.linger_ms);
     }
     // One connection: its request answered, its place among the pending connections given back once the scheduler holds the request, or at the end, and its close left to Lingering, so neither the place nor this thread waits for the client.
@@ -2076,7 +2084,7 @@ private:
     void starting(http::Connection& c, const http::Request& req) {
         const bool shape = Api::compat_shape(req.path);
         if (req.method == "GET" && req.path == "/v1/health") return c.respond(503, "application/json", startup_.starting());
-        if (req.method == "GET" && req.path == "/v1/live") return c.respond(200, "application/json", "{\"status\":\"ok\"}");
+        if (Api::live(c, req)) return;
         c.respond(503, "application/json", error_json("the server is starting", shape));
     }
 

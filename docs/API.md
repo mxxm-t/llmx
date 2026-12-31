@@ -145,7 +145,7 @@ curl -H 'Content-Type: application/json' -H "Authorization: Bearer $KEY" -d '{"t
 
 ## `GET /v1/health` and `GET /v1/live`
 
-`/v1/live` answers `{"status": "ok"}` from the HTTP layer without a key and without asking the scheduler, during the start too, for a liveness probe that must not wait.
+`/v1/live` answers `{"status": "ok"}` from the HTTP layer without a key and without asking the scheduler, during the start and past the connection limit too, for a liveness probe that must not wait.
 `/v1/health` needs a key and reads the scheduler's counters under its lock, so a reply may wait up to the time of one stage; poll it with a longer timeout.
 
 The server listens before it loads its model: while it starts, `/v1/health` answers 503 with `"status": "starting"` and a `startup` object of the phases it has reached, their seconds and the weights' bytes read, `/v1/live` answers 200 and every other route 503 `the server is starting`; once it serves, `startup` stays with every phase done.
@@ -475,7 +475,7 @@ The compatible routes answer `{"error": {"message": "...", "type": "invalid_requ
 | 415 | a body not sent as `application/json` under `--no-auth` |
 | 431 | a head past 64 KiB |
 | 500 | the server's own failure: the fixed message `the server failed to answer the request`, the cause on stderr |
-| 503 | the queue holds `--max-queue` requests; more connections than `--max-seqs` plus `--max-queue` plus 16 are waiting for their request (`too many connections`, in the error shape of the path the request line names within 100 ms, else the native one); the server is starting; no thread for the connection |
+| 503 | the queue holds `--max-queue` requests; more connections than `--max-seqs` plus `--max-queue` plus 16 are waiting for their request (`too many connections`, on every route but `/v1/live`, in the error shape of the path the request line names within 100 ms, else the native one); the server is starting; no thread for the connection |
 
 After every reply, a refusal made before the request is read in full (401, 408, 413, 415, 431, 503) included, the server ends its side and drops what the client still sends for up to 2 s or 64 MiB, so a client that sends more than its request, or sends before it reads, gets the whole reply.
 A body needs its `Content-Length`, digits only: a request without one is read as having an empty body, and one with a length that is no number or with two that differ is refused with 400.

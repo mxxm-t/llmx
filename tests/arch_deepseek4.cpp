@@ -2103,10 +2103,14 @@ struct LendCache : SteppedCache {
     std::vector<size_t> lent;                                     // each expert_lend's count of moved slots
     std::vector<bool> keeps;                                      // whether each expert_lend keeps the closing layer's most needed experts
     size_t row0 = 0;                                              // of those, the ones whose needs count row 0 alone, each pick as one (ExpertTier::count_together)
+    uint64_t emptied = 0;                                         // the last slotted step's count of the times its pool started over (ExpertTier::empty_pool)
     size_t pool = 0, experts = 0;
-    size_t fail_at = ~size_t(0), calls = 0;  // the expert_lend call, counted from 0, that throws before recording anything
+    size_t fail_at = ~size_t(0), calls = 0;       // the expert_lend call, counted from 0, that throws before recording anything
+    size_t fail_step = ~size_t(0), stepped = 0;  // and the slotted step
     void moe_step(const backend::MoeStep& m, backend::Slice h, backend::Slice y, size_t nin, size_t rows, backend::RowRuns runs, backend::Dtype dtype) override {
+        if (m.slots && stepped++ == fail_step) throw std::runtime_error("a planted slotted step failure");
         if (m.slots) views[m.slots->tag].push_back({m.slots->usable(), m.held}), pool = m.slots->slots, experts = m.slots->n_expert;
+        if (m.slots && m.slots->tier) emptied = m.slots->tier->emptied(m.slots->tier_layer);
         SteppedCache::moe_step(m, h, y, nin, rows, runs, dtype);
     }
     void expert_lend(const backend::ExpertSlots& c, const backend::ExpertLend& d) override {
@@ -2297,9 +2301,224 @@ void held_lend(const std::string& path) {
     }
 }
 
+// A SteppedCache that throws in the Nth hc_expand from now, which in a tensor group's pass falls in a sublayer's join after the group's sum.
+struct FailingStepped : SteppedCache {
+    int fail_at = 0;
+    void hc_expand(backend::Slice dst, backend::CSlice f, backend::CSlice stream, backend::CSlice post, backend::CSlice comb, size_t rows, size_t hc, size_t dim,
+                   backend::CombOrder order = backend::CombOrder::source_dest, backend::HcWeights weights = backend::HcWeights::per_row) override {
+        if (fail_at && --fail_at == 0) throw std::runtime_error("injected in a group's held pass");
+        SteppedCache::hc_expand(dst, f, stream, post, comb, rows, hc, dim, order, weights);
+    }
+};
+
+// A tensor group of `width` over slots for half of each layer's experts reads a 256- and a 250-row prompt as one held pass, in one step or in priced steps, with the bits of a slot for every expert (issue 1659).
+// A held pass that fails in a join leaves the history as it was (docs/TESTS.md).
+void held_group(const std::string& path, size_t width) {
+    const std::string group = "a group of " + std::to_string(width);
+    gguf::GGUFModel file = gguf::read_gguf(path);
+    gguf::map_payload(file);
+    put(file, P + "context_length", scalar(gguf::V_UINT32, 1024));
+    const infer::ModelWeights w = infer::gguf_weights(file);
+    const size_t V = golden["vocab_size"], L = golden["n_layers"], X = golden["n_routed_experts"], ubatch = 16;
+    std::vector<uint32_t> ids;
+    for (uint32_t i = 0; i < 256; ++i) ids.push_back(uint32_t((i * 2654435761u >> 9) % V));
+    size_t expert_bytes = 0;
+    for (const auto& t : w.tensors)
+        if (t.name.rfind("blk.0.", 0) == 0 && t.name.find("_exps") != std::string::npos) expert_bytes += t.bytes / X;
+    require(expert_bytes > 0 && X >= 2, "the file's routed experts");
+    // The prompt's first `rows` ids and 8 decode steps; with `fail` member 1 throws in its fail-th join of a first prompt, which must leave nothing behind.
+    const auto run = [&](size_t cache, size_t per_row, size_t most_steps, size_t rows, int fail) {
+        std::vector<std::shared_ptr<FailingStepped>> d;
+        std::vector<backend::BackendPtr> backends;
+        for (size_t m = 0; m < width; ++m) {
+            d.push_back(std::make_shared<FailingStepped>());
+            d.back()->room = size_t(1) << 30;
+            d.back()->per_row = per_row;
+            backends.push_back(d.back());
+        }
+        infer::ModelOptions options;
+        options.dtype = backend::Dtype::f32;
+        infer::PlacementRequest request;
+        for (size_t m = 0; m < width; ++m) request.names.push_back("device" + std::to_string(m));
+        request.ubatch = (int)ubatch;
+        request.cpu_moe = -1;
+        request.expert_cache = cache;
+        request.width = width;
+        infer::PlacedModel placed = infer::place_model(w, backends, request, options);
+        placed.model->fill_homes(placed.model->home_stacks());
+        const std::vector<uint32_t> prompt(ids.begin(), ids.begin() + std::ptrdiff_t(rows));
+        if (fail) {
+            d[1]->fail_at = fail;
+            std::string error = "nothing";
+            try {
+                placed.model->prefill(prompt);
+            } catch (const std::runtime_error& e) {
+                error = e.what();
+            }
+            require(error == "injected in a group's held pass", "a group's held pass failing in a join threw " + error);
+            d[1]->fail_at = 0;
+            for (size_t m = 0; m < width; ++m) d[m]->steps.clear(), d[m]->shares.clear();
+        }
+        std::vector<float> out = placed.model->prefill(prompt);
+        if (most_steps) {
+            require(std::all_of(d.begin(), d.end(), [](const auto& m) { return m->fewer; }), group + " over half the experts' slots runs its layers on slots");
+            // The group sums a held pass a part or a step at a time, so its collective holds a step's rows of a sublayer's output.
+            std::vector<backend::BackendPtr> twins;
+            for (size_t m = 0; m < width; ++m) {
+                auto twin = std::make_shared<SteppedCache>();
+                twin->room = size_t(1) << 30;
+                twin->per_row = per_row;
+                twins.push_back(twin);
+            }
+            const infer::Placement at = infer::plan_placement(w, twins, request, options).placement;
+            const size_t step = std::max(ubatch, at.step_rows), dim = golden["dim"];
+            // An argmax pass sums 3 floats a member a row in the same partials, which is wider than this model's rows.
+            const size_t wide = infer::sum_width(infer::plan_placement(w, twins, request, options).architecture), most = (std::max(step * dim, at.held_rows * 3 * width) + wide - 1) / wide * wide;
+            require(d[0]->summed && d[0]->summed <= most, "a group's collective for " + std::to_string(at.held_rows) + " held rows holds " + std::to_string(d[0]->summed) +
+                                                              " floats a member, more than the " + std::to_string(most) + " of a step's " + std::to_string(step) + " rows and of every row's argmax candidates");
+            require(placed.model->prefill_slices() == 1, "a group's " + std::to_string(rows) + "-row prompt over half the experts' slots is " + std::to_string(placed.model->prefill_slices()) + " slices, not one held pass");
+            for (size_t m = 0; m < width; ++m) {
+                size_t layers = 0;
+                for (const auto& [stack, ran] : d[m]->steps) {
+                    ++layers;
+                    bool even = most_steps == 1 ? ran.size() == 1 && ran[0] == rows : ran.size() >= 2 && ran[0] % ubatch == 0 && ran.size() == (rows + ran[0] - 1) / ran[0];
+                    for (size_t h = 0; even && most_steps > 1 && h < ran.size(); ++h) even = ran[h] == (h + 1 < ran.size() ? ran[0] : rows - h * ran[0]);
+                    require(even, "member " + std::to_string(m) + " runs a layer's " + std::to_string(rows) + " rows in " + std::to_string(ran.size()) + " slotted steps, the first of " + std::to_string(ran[0]));
+                    if (most_steps > 1 && rows % ubatch) require(rows % ran[0] != 0, "a " + std::to_string(rows) + "-row prompt's last step is as long as the others");
+                }
+                require(layers == L, "every layer of member " + std::to_string(m) + " runs its slots");
+            }
+        }
+        for (size_t i = 0; i < 8; ++i) {
+            const float* row = placed.model->step(&ids[i * 31], 1);
+            out.insert(out.end(), row, row + V);
+        }
+        // The host tier reads an expert once for the group only where every member's step gives the same name (ExpertTier::take).
+        const auto& a = d[0]->shares;
+        bool named = !most_steps || !a.empty();
+        for (size_t m = 0; named && most_steps && m < width; ++m) {
+            const auto& b = d[m]->shares;
+            named = b.size() == a.size();
+            for (size_t i = 0; named && i < b.size(); ++i) named = b[i].step && b[i].step == a[i].step && (!i || b[i].step > b[i - 1].step) && b[i].member == m && b[i].members == width;
+        }
+        require(named, group + "'s " + std::to_string(a.size()) + " slotted steps do not name one group step for every member, each its own member");
+        return out;
+    };
+    // The prompt logits that differ from the resident group's and the largest difference, then the decode rows that differ.
+    const auto same = [&](const std::vector<float>& got, const std::vector<float>& want, const std::string& what) {
+        size_t differ = 0, steps = 0;
+        float most = 0;
+        for (size_t i = 0; i < V; ++i)
+            if (std::memcmp(&got[i], &want[i], sizeof(float))) ++differ, most = std::max(most, std::fabs(got[i] - want[i]));
+        for (size_t r = 1; r < 9; ++r) steps += std::memcmp(&got[r * V], &want[r * V], V * sizeof(float)) != 0;
+        require(!differ && !steps, what + ": " + std::to_string(differ) + " of " + std::to_string(V) + " prompt logits differ, the most by " + std::to_string(most) + ", and " +
+                                       std::to_string(steps) + " of 8 decode rows");
+    };
+    const size_t half = L * (X / 2) * expert_bytes, stepping = (size_t(1) << 30) / infer::kHeldShare / (4 * ubatch);
+    for (const size_t rows : {size_t(256), size_t(250)}) {
+        const std::vector<float> want = run(size_t(1) << 28, 0, 0, rows, 0);
+        require(want.size() == 9 * V && std::all_of(want.begin(), want.end(), [](float x) { return std::isfinite(x); }), "the resident group's 9 finite rows");
+        const std::string n = std::to_string(rows) + "-row ";
+        same(run(half, 0, 1, rows, 0), want, group + "'s " + n + "held pass in one step against a slot for every expert");
+        same(run(half, stepping, 2, rows, 0), want, group + "'s " + n + "held pass in feed-forward steps against a slot for every expert");
+        if (rows == 256) same(run(half, stepping, 2, rows, int(L)), want, group + "'s " + n + "held pass in steps after one that failed in a join");
+    }
+    std::cout << "arch-deepseek4: a tensor group of " << width << " reads 256- and 250-row prompts over half the experts' slots as one held pass, in one feed-forward step a layer or in several and after one that failed, with the bits of every expert resident\n";
+}
+
+// A tensor group of two opens and closes a layer's room with the same lend on both members, and where the second refuses a lend or a slotted step the first recorded, both start their pool over from the tier's lists.
+// The pass that failed so leaves the next one the bits of a slot for every expert, over the views of a group no lend failed on (docs/TESTS.md, arch-deepseek4).
+void group_lend_refused(const std::string& path, size_t width) {
+    const gguf::GGUFModel file = gguf::read_gguf(path);
+    const infer::ModelWeights w = infer::gguf_weights(file);
+    const size_t V = golden["vocab_size"], L = golden["n_layers"], X = golden["n_routed_experts"], rows = 200, ubatch = 16, room = size_t(1) << 30;
+    std::vector<uint32_t> ids;
+    for (uint32_t i = 0; i < rows; ++i) ids.push_back(uint32_t((i * 2654435761u >> 9) % V));
+    size_t expert_bytes = 0;
+    for (const auto& t : w.tensors)
+        if (t.name.rfind("blk.0.", 0) == 0 && t.name.find("_exps") != std::string::npos) expert_bytes += t.bytes / X;
+    using Members = std::vector<std::shared_ptr<LendCache>>;
+    const auto load = [&](size_t cache, size_t per_row, Members& d) {
+        std::vector<backend::BackendPtr> backends;
+        for (size_t m = 0; m < width; ++m) {
+            d.push_back(std::make_shared<LendCache>());
+            d.back()->room = room, d.back()->per_row = per_row;
+            backends.push_back(d.back());
+        }
+        infer::ModelOptions options;
+        options.dtype = backend::Dtype::f32;
+        options.kv_tokens = 1024;
+        infer::PlacementRequest request;
+        for (size_t m = 0; m < width; ++m) request.names.push_back("device" + std::to_string(m));
+        request.dtype = backend::Dtype::f32;
+        request.ubatch = (int)ubatch;
+        request.cpu_moe = -1;
+        request.expert_cache = cache;
+        request.width = width;
+        return infer::load_model(path, backends, request, options, {}, infer::LoadMode::mapped);
+    };
+    const auto use = [&](infer::LoadedModel* loaded, Members& d) {
+        for (const auto& m : d) m->views.clear(), m->lends.clear(), m->lent.clear(), m->keeps.clear();
+        std::vector<float> out = loaded->model->prefill(ids);
+        for (size_t i = 0; i < 8; ++i) {
+            const float* row = loaded->model->step(&ids[i * 23], 1);
+            out.insert(out.end(), row, row + V);
+        }
+        return out;
+    };
+    const auto last_views = [](const LendCache& m) {
+        std::map<uint32_t, size_t> v;
+        for (const auto& [tag, seen] : m.views) v[tag] = seen.back().usable;
+        return v;
+    };
+    const size_t cache = L * (X - 1) * expert_bytes, per_row = room / infer::kHeldShare / (4 * ubatch);
+    Members resident, d;
+    const std::vector<float> want = use(load(size_t(1) << 28, 0, resident).get(), d);
+    const auto same = [&](const std::vector<float>& got) { return got.size() == want.size() && !std::memcmp(got.data(), want.data(), want.size() * sizeof(float)); };
+    std::unique_ptr<infer::LoadedModel> healthy = load(cache, per_row, d);
+    require(same(use(healthy.get(), d)), "a group's held pass whose layers borrow their pool's slots gives the bits of every expert resident");
+    require(d[0]->lends.size() >= 2 && d[0]->lends.size() % 2 == 0, "a group's first member recorded " + std::to_string(d[0]->lends.size()) + " lends");
+    for (size_t m = 0; m < width; ++m) {
+        require(d[0]->lends == d[m]->lends && d[0]->lent == d[m]->lent && d[0]->keeps == d[m]->keeps, "member " + std::to_string(m) + " of a group recorded " + std::to_string(d[m]->lends.size()) + " lends, or other ones than the first");
+        require(!d[m]->emptied, "a group whose members recorded every lend started its pool over");
+    }
+    // Call 0 of the second member opens the first layer and call 1 closes it, with the layer's slotted steps between them.
+    for (const std::string what : {"open", "close", "step"}) {
+        const bool step = what == "step";
+        const auto slotted = [](const LendCache& m) {
+            size_t n = 0;
+            for (const auto& [tag, seen] : m.views) n += seen.size();
+            return n;
+        };
+        Members f;
+        std::unique_ptr<infer::LoadedModel> failing = load(cache, per_row, f);
+        (step ? f[1]->fail_step : f[1]->fail_at) = what == "close" || step ? 1 : 0;
+        std::string error = "nothing";
+        try {
+            failing->model->prefill(ids);
+        } catch (const std::runtime_error& e) {
+            error = e.what();
+        }
+        require(error == (step ? "a planted slotted step failure" : "a planted expert_lend failure"), "a group's " + what + " its second member refused threw " + error);
+        require(step ? slotted(*f[0]) == slotted(*f[1]) + 1 : f[0]->lends.size() == f[1]->lends.size() + 1, "the first member did not record the " + what + " the second refused");
+        require(same(use(failing.get(), f)), "the pass after a " + what + " one member refused does not give the bits of every expert resident");
+        for (size_t m = 0; m < width; ++m) {
+            require(f[m]->emptied == 1, "a " + what + " one member refused left member " + std::to_string(m) + " the slots it had");
+            require(f[0]->lends == f[m]->lends && last_views(*f[m]) == last_views(*d[m]), "a group decodes over other views after a " + what + " one member refused");
+        }
+    }
+    std::cout << "arch-deepseek4: a tensor group of " << width << " records " << d[0]->lends.size() << " lends alike, and starts its pool over where one member refuses an open, a close or a slotted step the other recorded\n";
+}
+
 // A SteppedCache whose crossings a Handoff orders and whose host-visible buffers are host memory: it keeps the largest such buffer it made, its takes, and whether each buffer went begin, sent, take, taken in turn.
 struct LinkedCache : LendCache {
     size_t visible = 0, took = 0, takes = 0;
+    std::function<void()> on_step;   // called as each feed-forward step comes
+    void moe_step(const backend::MoeStep& m, backend::Slice h, backend::Slice y, size_t nin, size_t rows, backend::RowRuns runs, backend::Dtype dtype) override {
+        if (on_step) on_step();
+        LendCache::moe_step(m, h, y, nin, rows, runs, dtype);
+    }
+    size_t members = 1;   // of its tensor group
     bool ordered = true;
     bool visible_on_host() const override { return true; }
     backend::BufferPtr alloc(size_t bytes, backend::Memory where = backend::Memory::device) override {
@@ -2309,6 +2528,7 @@ struct LinkedCache : LendCache {
     struct Link final : backend::Handoff {
         std::vector<LinkedCache*> to;
         int state = 0;   // 0 free, 1 begun, 2 sent
+        size_t read = 0; // the members that took what was sent
         bool busy = false;
         void step(int from, int next) {
             if (state != from) to[0]->ordered = false;
@@ -2325,7 +2545,11 @@ struct LinkedCache : LendCache {
             ++to[r]->takes;
             to[r]->copy(dst, dst_off, src, src_off, bytes);
         }
-        void taken(size_t) override { step(2, 0); }
+        // Every member of the group that takes the rows reads the buffer before its next send.
+        void taken(size_t) override {
+            if (++read < to[0]->members) return step(2, 2);
+            read = 0, step(2, 0);
+        }
     };
     std::vector<Link*> links;   // those it made, in order
     std::unique_ptr<backend::Handoff> handoff(const std::vector<backend::Backend*>& readers) override {
@@ -2672,6 +2896,70 @@ void held_crossing(const std::string& path, size_t rounds, size_t crossing = 0) 
         require(short_got.size() == short_want.size() && !std::memcmp(short_got.data(), short_want.data(), short_want.size() * sizeof(float)), "a prompt within a ubatch crossed a buffer at a time gives one device's bits");
     }
     std::cout << "arch-deepseek4: a " << rows << "-row held pass crosses two devices in " << rounds << " rounds in " << two[1]->takes << " takes of at most " << two[1]->took << " bytes\n";
+}
+
+// A 256-row held pass over two tensor groups of `width` crosses from one to the other a handoff buffer at a time, a ubatch of rows or `crossing` where given, into every member, with one group's bits.
+// By the reading group's first step no member of the sending one keeps its scratch set, since another pass would wait for it (docs/TESTS.md).
+void held_group_crossing(const std::string& path, size_t width, size_t crossing = 0) {
+    gguf::GGUFModel file = gguf::read_gguf(path);
+    gguf::map_payload(file);
+    put(file, P + "context_length", scalar(gguf::V_UINT32, 1024));
+    const infer::ModelWeights w = infer::gguf_weights(file);
+    const size_t V = golden["vocab_size"], L = golden["n_layers"], X = golden["n_routed_experts"], rows = 256, ubatch = 16;
+    std::vector<uint32_t> ids;
+    for (uint32_t i = 0; i < rows; ++i) ids.push_back(uint32_t((i * 2654435761u >> 9) % V));
+    size_t expert_bytes = 0;
+    for (const auto& t : w.tensors)
+        if (t.name.rfind("blk.0.", 0) == 0 && t.name.find("_exps") != std::string::npos) expert_bytes += t.bytes / X;
+    const auto run = [&](size_t groups, std::vector<std::shared_ptr<LinkedCache>>& cards, infer::Placement& placement, size_t& row) {
+        std::vector<backend::BackendPtr> devices;
+        infer::PlacementRequest request;
+        for (size_t i = 0; i < groups * width; ++i) {
+            cards.push_back(std::make_shared<LinkedCache>());
+            cards.back()->room = size_t(1) << 30, cards.back()->members = width;
+            devices.push_back(cards.back());
+            request.names.push_back("device" + std::to_string(i));
+        }
+        request.shares.assign(groups, 1);
+        infer::ModelOptions options;
+        options.dtype = backend::Dtype::f32;
+        request.ubatch = (int)ubatch, request.width = width, request.cpu_moe = -1;
+        request.expert_cache = L * (X / 2) * expert_bytes;
+        row = infer::handoff_width(infer::plan_placement(w, devices, request, options).architecture) * sizeof(float);
+        if (crossing) request.crossing_bytes = crossing * row;
+        placement = infer::plan_placement(w, devices, request, options).placement;
+        infer::PlacedModel placed = infer::place_model(w, devices, request, options);
+        placed.model->fill_homes(placed.model->home_stacks());
+        std::vector<float> out;
+        size_t asked = 0, kept = 0;
+        for (size_t m = width; m < cards.size(); ++m) cards[m]->on_step = [&] { ++asked, kept += placed.model->first_stage_kept(); };
+        for (size_t turn = 0; turn < 2; ++turn) {
+            placed.model->reset();
+            const std::vector<float> read = placed.model->prefill(ids);
+            require(!kept && (groups == 1 || asked), "a member of the sending group keeps its scratch set in " + std::to_string(kept) + " of the reading group's " + std::to_string(asked) + " steps");
+            out.insert(out.end(), read.begin(), read.end());
+            require(placed.model->prefill_slices() == 1, "a " + std::to_string(rows) + "-row prompt over " + std::to_string(groups) + " groups with slots for half the experts is one held pass");
+            for (size_t i = 0; i < 8; ++i) {
+                const float* const logits = placed.model->step(&ids[i * 31], 1);
+                out.insert(out.end(), logits, logits + V);
+            }
+        }
+        for (const auto& c : cards) c->on_step = nullptr;
+        return out;
+    };
+    std::vector<std::shared_ptr<LinkedCache>> one, two;
+    infer::Placement placement;
+    size_t row = 0;
+    const std::vector<float> want = run(1, one, placement, row), got = run(2, two, placement, row);
+    const size_t buffer = crossing ? crossing : ubatch;
+    require(placement.crossing_rows == buffer && placement.held_rows >= rows, "two groups hold " + std::to_string(placement.held_rows) + " rows and give a crossing " + std::to_string(placement.crossing_rows) + ", not " + std::to_string(buffer));
+    require(two[0]->visible == buffer * row, "the sending group's handoff buffers hold " + std::to_string(two[0]->visible) + " bytes, not the " + std::to_string(buffer * row) + " of their rows");
+    for (size_t m = width; m < 2 * width; ++m)
+        require(two[m]->takes >= 2 * (rows / buffer) && two[m]->took <= buffer * row && two[m]->takes == two[width]->takes,
+                "member " + std::to_string(m - width) + " takes the rows of two prompts in " + std::to_string(two[m]->takes) + " takes of at most " + std::to_string(two[m]->took) + " bytes");
+    require(two[width]->ordered, "each chunk goes begin, sent, take, taken by every member through its buffer");
+    require(got.size() == want.size() && !std::memcmp(got.data(), want.data(), want.size() * sizeof(float)), "a held pass that crosses between two groups gives one group's bits");
+    std::cout << "arch-deepseek4: a " << rows << "-row held pass crosses two tensor groups of " << width << " in " << two[width]->takes / 2 << " takes a member of at most " << two[width]->took << " bytes\n";
 }
 
 // A server's prompts longer than its small handoff buffers leave each stage as it ends, through the sender's one wide buffer, which holds no scratch set; one behind it stays only while that buffer is taken or being read.
@@ -7063,6 +7351,8 @@ int main(int argc, char** argv) {
                 forward_records(argv[3], width);
                 prefill_then_decode(argv[3], width);
             }
+            held_group(argv[3], 4);
+            group_lend_refused(argv[3], 4);
         } else if (argc == 4 && std::string(argv[2]) == "--held-room") {
             held_room(argv[3]);
         } else if (argc == 4 && std::string(argv[2]) == "--held-strict") {
@@ -7073,6 +7363,9 @@ int main(int argc, char** argv) {
             if (held_case(1)) held_lend(argv[3]);
             if (held_case(1)) held_lend_staged(argv[3]);
             if (held_case(1)) for (size_t rounds : {size_t(1), size_t(2)}) held_crossing(argv[3], rounds), held_crossing(argv[3], rounds, 5), held_two_slices(argv[3], rounds), held_two_slices(argv[3], rounds, 5);
+            if (held_case(1)) held_group(argv[3], 2);
+            if (held_case(1)) group_lend_refused(argv[3], 2);
+            if (held_case(1)) held_group_crossing(argv[3], 2), held_group_crossing(argv[3], 2, 5);
             if (held_case(1)) held_late_join(argv[3]);
             if (held_case(1)) replies_beside(argv[3]);
             joiner_beside_held(argv[3]);

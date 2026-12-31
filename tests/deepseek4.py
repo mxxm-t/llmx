@@ -523,6 +523,45 @@ def grouped_file(directory):
     return document, str(fixture_deepseek4.write_deepseek41(os.path.join(directory, "groups.gguf"), *fixture_deepseek4.fixture_from_document(document), "fork"))
 
 
+def check_group_held(path, document):
+    """A tensor group of two over --cpu-moe slots for half of each layer's experts reads a prompt of more rows than --ubatch as one held pass, with the logits of the group with a slot for every expert (issue 1659), on a list of two devices."""
+    # The CLI lists the CPU once, so the CPU pair's held group pass is held_group's in llmx-arch-deepseek4-test.
+    devices = os.environ.get("LLMX_DEVICE", "cpu").split(",")
+    if len(devices) != 2:
+        print("deepseek4: the group's held pass on the CLI not run - it takes two devices, not %s" % ",".join(devices))
+        return
+    # The command names its devices and width, so the configured shares and width stay off it (common.device_args).
+    group = ["--device", ",".join(devices), "--tensor-width", "2"]
+    p = common.run_process(["info", path], text=True)
+    assert p.returncode == 0, "deepseek4: info failed: %s" % p.stderr
+    X, L = document["args"]["n_routed_experts"], document["args"]["n_layers"]
+    expert = sum(int(line.split("bytes=")[1]) for line in p.stdout.splitlines() if " blk.0." in line and "_exps" in line) // X
+    assert expert > 0, "deepseek4: no routed experts in layer 0 of the fork file"
+    # The tiny vocabulary has no space symbol, so the prompt is the letters the other checks use, 200 rows and 8 steps inside its context of 256.
+    text = "ab" * 100
+    args = ["logits", path, text, "--top", "16", "--ubatch", "16", "-v"] + F32 + group
+    whole = common.run_process(args + ["--cpu-moe"], text=True)
+    half = common.run_process(args + ["--cpu-moe", "--expert-cache", str(L * (X // 2) * expert)], text=True)
+    assert whole.returncode == 0 and half.returncode == 0, "deepseek4: group held pass: " + whole.stderr + half.stderr
+    said = [line for line in half.stderr.splitlines() if line.startswith("held rows: a prompt slice holds up to ")]
+    held = int(said[0].split("holds up to ")[1].split()[0]) if said else 0
+    assert held >= len(text.encode("utf-8")), "deepseek4: group held pass: the placement holds %d rows, fewer than the prompt's %d bytes (%s)" % (held, len(text.encode("utf-8")), said)
+    untimed = [[line for line in q.stdout.splitlines() if not line.startswith(("pp:", "tg:"))] for q in (whole, half)]
+    assert len(untimed[0]) >= 16, "deepseek4: group held pass: the slot for every expert printed %d lines, fewer than its top 16" % len(untimed[0])
+    assert untimed[0] == untimed[1], "deepseek4: group held pass: the top 16 logits over half the experts' slots differ from a slot for every expert:\n%s\n%s" % (untimed[0][:6], untimed[1][:6])
+    # generate -v names the prompt's slices (Model::prefill_slices), so one slice proves the held pass ran, and its greedy ids are those of a slot for every expert.
+    steps = ["generate", path, text, "-n", "8", "--temp", "0", "--ignore-eos", "--ubatch", "16", "-v"] + F32 + group + ["--cpu-moe"]
+    # The tiny model's text need not be UTF-8, so the drawn ids are read from the bytes (cli_ids).
+    ids = [common.run_process(steps + extra) for extra in ([], ["--expert-cache", str(L * (X // 2) * expert)])]
+    errs = [q.stderr.decode("utf-8", "replace") for q in ids]
+    assert all(q.returncode == 0 and q.stdout for q in ids), "deepseek4: group held pass: generate failed or printed nothing: " + errs[0] + errs[1]
+    slices = [line for line in errs[1].splitlines() if line.startswith("prefill: ")]
+    assert slices == ["prefill: 1 slices"], "deepseek4: group held pass: the prompt over half the experts' slots ran as %s, not one slice" % slices
+    drawn = [re.search(rb"^ids:(.*)$", common.cli_stdout(q.stdout), re.M) for q in ids]
+    assert drawn[0] and drawn[1] and drawn[0][1] == drawn[1][1], "deepseek4: group held pass: 8 greedy steps over half the experts' slots differ from a slot for every expert: %s" % [d and d[1][:120] for d in drawn]
+    print("deepseek4: a group of two on %s reads a %d-byte prompt over half the experts' slots as one held slice (up to %d rows) with the top 16 logits and 8 greedy steps of a slot for every expert" % (",".join(devices), len(text.encode("utf-8")), held))
+
+
 def run(require=False):
     # The golden's two output groups split at width 2 alone, so a width of 4 holds the four-group model to its own reference and runs nothing else.
     width = os.environ.get("LLMX_TENSOR_WIDTH", "1")
@@ -548,6 +587,7 @@ def run(require=False):
             return common.SKIPPED
         gate(fork, directory, document)
         engram_types(directory, document)
+        check_group_held(fork, document)
         refused(str(paths["upstream"]), UPSTREAM)
         print("deepseek4: the upstream layout is refused by its key")
         refused(fork, "--cache-type-k: this model keeps its cache in native or f32, not f16", ["--cache-type-k", "f16", "--cache-type-v", "f32"])

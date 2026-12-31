@@ -207,7 +207,7 @@ TIER = re.compile(r"expert tier: (\d+) experts \(\d+ also on a card\) in [\d.]+ 
 AHEAD = re.compile(r"expert reads ahead: (\d+) begun, [\d.]+ GiB landed, (\d+) used by a pull, (\d+) of these joined while read, \d+ cancelled and (\d+) of them begun again, ")
 # The cache line's pulls, of them those the tier served, and the pulls by the path the device read them on.
 CACHE_PULLS = re.compile(r"expert cache: .*, (\d+) pulled, hit rate .*, (\d+) pulled from the experts the host keeps, (\d+) read in place from a frame, (\d+) with no frame, (\d+) from a frame not pinned yet, "
-                         r"(\d+) from a frame the device refused, (\d+) from a frame on a device that reads none in place, (\d+) copied from a frame beside the device's work, (\d+) stacks before their wave's last read; read in place instead: (\d+) for want of a copy engine, (\d+) whose slots products still read, (\d+) beside copies back, (\d+) refused$")
+                         r"(\d+) from a frame the device refused, (\d+) from a frame on a device that reads none in place, (\d+) copied from a frame beside the device's work, (\d+) stacks before their wave's last read; read in place instead: (\d+) for want of a copy engine, (\d+) whose rows no copy engine takes, (\d+) whose slots products still read, (\d+) beside copies back, (\d+) refused$")
 
 
 def cache_totals(said):
@@ -299,13 +299,13 @@ def check_expert_tier(args, expected, frame):
         assert bool(left) == (host is not None), "expert tier: with %s the load says %s of experts left in their files" % (label, left or "nothing")
         found = [CACHE_PULLS.match(line) for line in cache_totals(said)]
         assert len(found) == 1 and found[0], "expert cache: a line not of the cache's form (%s)" % [line for line in said if line.startswith("expert cache: ")]
-        pulled, served_cache, in_frame, no_frame, late, unpinned, no_place, landed, early, no_engine, order, leavers, refused = (int(x) for x in found[0].groups())
+        pulled, served_cache, in_frame, no_frame, late, unpinned, no_place, landed, early, no_engine, runs, order, leavers, refused = (int(x) for x in found[0].groups())
         # A ROCm device on Linux reads every frame in place once the tier's thread has registered it, and copies its pulls until then; Vulkan and a Windows ROCm module read each through the ring.
         in_place = os.environ.get("LLMX_DEVICE", "").startswith("rocm") and os.name != "nt"
         assert in_frame + no_frame + late + unpinned + no_place + landed == pulled and unpinned == 0 and (no_place == 0 if in_place else in_frame + late + landed == 0), \
             "expert tier: with %s the pulls by path do not add up to those pulled or took another path (%s)" % (label, (pulled, in_frame, no_frame, late, unpinned, no_place, landed))
-        # A frame the copy engine did not take has its reason counted: no engine to take it, products that still read the slot, or a slot copied back.
-        assert in_frame == no_engine + order + leavers and refused == 0, "expert tier: with %s a pull read its frame in place with no reason counted (%s)" % (label, (in_frame, no_engine, order, leavers, refused))
+        # A frame the copy engine did not take has its reason counted: no engine to take it or its runs, products that still read the slot, or a slot copied back.
+        assert in_frame == no_engine + runs + order + leavers and refused == 0, "expert tier: with %s a pull read its frame in place with no reason counted (%s)" % (label, (in_frame, no_engine, runs, order, leavers, refused))
         assert host != 0 or no_frame == pulled, "expert tier: a tier with no room gave a pull a frame (%s)" % ((pulled, no_frame),)
         assert tier_counts(said)[-2:] == (0, 0), "expert tier: one device's steps were refused as another kind's, or its registrar did not start (%s)" % (tier_counts(said),)
         # A pull reads its expert only where no frame holds it or has it on the way, and the file is read for nothing but those pulls and the reads ahead, a read a stack.
@@ -329,6 +329,66 @@ def check_expert_tier(args, expected, frame):
             assert held == warmed == 16 and fills == 0 and passed == 0 and served > 0, "expert tier: the load did not fill every expert, the homes after the others (%s)" % ((held, warmed, fills, passed, served),)
         assert served_cache == served, "expert tier: the cache counts %d pulls from host memory and the tier %d" % (served_cache, served)
         print("moe: --expert-cache logits through the host tier with %s identical to the experts on the device; %d held, %d served  [ok]" % (label, held, served))
+
+
+# A tensor group of two splits every row count of this fixture whole: the dense layer's feed-forward rows are even.
+GROUP_CONFIG = dict(CACHE_CONFIG, feed_forward_length=20)
+
+
+def check_group_expert_cache(directory):
+    """On two GPU devices as a tensor group, --cpu-moe --expert-cache gives every logit and generated token of the group holding every expert, bit for bit.
+    Three slots a layer of eight experts on each member, each its shard of every slotted expert, run a prompt in rounds and generated tokens miss, hit and evict; --cpu-moe alone gives every expert a slot."""
+    model = write_model(os.path.join(directory, "group-moe.gguf"), tensors(config=GROUP_CONFIG), config=GROUP_CONFIG, arch="qwen3moe",
+                        chat_template="{% for m in messages %}{{ m['content'] }}{% endfor %}")
+    expert = 3 * 64 * 16 * 4
+    group = ["--tensor-width", "2"]
+    cached = group + ["--cpu-moe", "--expert-cache", str(2 * 3 * expert)]
+    for args, given in ((["logits", model, TEXTS[-1], "--top", "257"], None), (["generate", model, TEXTS[0], "-n", "12", "--temp", "0"], None),
+                        (["chat", model, "-n", "3", "--temp", "0", "--ignore-eos"], b"ab\ncdef\n")):
+        plain = common.run_process(args + group, input=given, cache="f32")
+        cache = common.run_process(args + cached, input=given, cache="f32")
+        errors = (plain.stderr + cache.stderr).decode("utf-8", "replace")
+        assert plain.returncode == 0 and cache.returncode == 0, "group expert cache: " + errors
+        untimed = [[line for line in p.stdout.split(b"\n") if not line.startswith((b"pp:", b"tg:"))] for p in (plain, cache)]
+        assert untimed[0] == untimed[1], "group expert cache: %s with 3 slots differs from the group holding every expert" % args[0]
+        counts = [line for line in cache.stderr.decode("utf-8", "replace").splitlines() if line.startswith("expert cache: ")]
+        assert len(counts) == 1, "group expert cache: no count of experts in slots and pulled"
+        pulled = int(counts[0].split(", ")[2].split()[0])
+        assert pulled, "group expert cache: nothing pulled (%s)" % counts[0]
+        print("moe: --tensor-width 2 --expert-cache %s with 3 slots identical to the group holding every expert; %s  [ok]" % (args[0], counts[0]))
+    # A prompt of more rows than the ubatch runs as one held pass on the group, whose partial rows are the residual's (no LayerPlan::partial), with the logits of the group holding every expert.
+    text = " ".join(TEXTS)
+    args = ["logits", model, text, "--top", "257", "--ubatch", "8", "-v"]
+    plain = common.run_process(args + group, cache="f32")
+    cache = common.run_process(args + cached, cache="f32")
+    assert plain.returncode == 0 and cache.returncode == 0, "group held pass: " + (plain.stderr + cache.stderr).decode("utf-8", "replace")
+    said = [line for line in cache.stderr.decode("utf-8", "replace").splitlines() if line.startswith("held rows: a prompt slice holds up to ")]
+    held = int(said[0].split("holds up to ")[1].split()[0]) if said else 0
+    assert held >= len(text.encode("utf-8")), "group held pass: the placement holds %d rows, fewer than the prompt's %d bytes (%s)" % (held, len(text.encode("utf-8")), said)
+    untimed = [[line for line in p.stdout.split(b"\n") if not line.startswith((b"pp:", b"tg:"))] for p in (plain, cache)]
+    assert untimed[0] == untimed[1], "group held pass: a prompt held whole over 3 slots differs from the group holding every expert"
+    print("moe: --tensor-width 2 --expert-cache --ubatch 8 a %d-byte prompt held whole (up to %d rows) identical to the group holding every expert  [ok]" % (len(text.encode("utf-8")), held))
+    # Without --expert-cache the slots take every expert, and each layer runs whole on the group.
+    args = ["logits", model, TEXTS[-1], "--top", "257"]
+    plain = common.run_process(args + group, cache="f32")
+    whole = common.run_process(args + group + ["--cpu-moe"], cache="f32")
+    assert plain.returncode == 0 and whole.returncode == 0, "group expert cache: " + (plain.stderr + whole.stderr).decode("utf-8", "replace")
+    assert plain.stdout == whole.stdout, "group expert cache: logits with a slot for every expert differ from the group holding every expert"
+    counts = [line for line in whole.stderr.decode("utf-8", "replace").splitlines() if line.startswith("expert cache: ")]
+    assert counts == ["expert cache: 2 layers whole in slots ran as layers on their device"], "group expert cache: %s" % counts
+    print("moe: --tensor-width 2 --cpu-moe logits with a slot for every expert identical to the group holding every expert; %s  [ok]" % counts[0])
+    # Outside a direct load the members read the other experts through one tier: a missed expert is read once whole and each member copies its spans of it (issue 1666).
+    expected = [line for line in plain.stdout.split(b"\n") if not line.startswith((b"pp:", b"tg:"))]
+    for host, label in ((5 * 16384, "five frames"), (None, "room for all")):
+        run = common.run_process(args + cached + ([] if host is None else ["--expert-host", str(host)]), cache="f32")
+        assert run.returncode == 0, "group expert tier: " + run.stderr.decode("utf-8", "replace")
+        assert [line for line in run.stdout.split(b"\n") if not line.startswith((b"pp:", b"tg:"))] == expected, "group expert tier: logits with %s differ from the group holding every expert" % label
+        held, warmed, served, fills, passed, evicted = tier_counts(run.stderr.decode("utf-8", "replace").splitlines())[:6]
+        if host:
+            assert held == 5, "group expert tier: five frames did not serve the members (%s)" % ((held, fills, served),)
+        else:
+            assert warmed == 16 and fills == 0 and passed == 0 and served > 0, "group expert tier: the load did not fill every expert for the group (%s)" % ((warmed, fills, passed, served),)
+        print("moe: --tensor-width 2 --expert-cache logits through the host tier with %s identical to the group holding every expert; %d held, %d filled, %d served  [ok]" % (label, held, fills, served))
 
 
 def read_profile(path):
@@ -563,6 +623,8 @@ def run():
             if check_expert_cache(directory, len(device.split(","))):
                 check_expert_homes(directory, len(device.split(",")))
                 check_expert_cache_wrap(directory, device.split(",")[0])
+                if len(device.split(",")) == 2:
+                    check_group_expert_cache(directory)
     print("moe: all 257 logits vs HF over routed and dense layers, batch widths, threads, expert placement and PPL; max error %.8f  [ok]" % worst)
     with open(os.path.join(os.path.dirname(__file__), "data", "baseline_moe_q8.json"), encoding="utf-8") as f:
         golden = json.load(f)

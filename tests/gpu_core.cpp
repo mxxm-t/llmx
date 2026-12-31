@@ -200,7 +200,11 @@ struct FakeState {
     std::function<void()> choosing;     // runs once, as a stream of the greatest priority is asked for next
     std::atomic<bool> refuse_copy_kernel{false};   // the launches of a ring without an engine refused
     std::atomic<long> kernel_copies{0};   // the copies such a ring launched
+    std::atomic<bool> fail_rows{false};   // the next copy of runs fails after it was taken
+    std::atomic<int> rows_left{-1};       // the copies of runs taken before one is refused, -1 for all
+    int rows_queue = 0;                   // the queue of the engine they run on
     std::atomic<bool> refuse_engine{false}, shared_engine{false};   // every engine copy refused, and engines another backend holds too
+    std::vector<std::unique_ptr<int>> waiting_queues;             // of each engine copy that waits for signals, under ranges_m
     std::map<uint64_t, std::unique_ptr<int>> engine_queues;   // each device's copy engine as a stream's queue, by its agent, under ranges_m
     std::vector<std::pair<uint64_t*, uint64_t>> held_words;
 };
@@ -323,6 +327,7 @@ struct FakeDevice {
 };
 
 struct FakeEvent {
+    const int device = current_device;   // the one it was made on
     std::atomic<bool> recorded{false};
     std::atomic<int*> stream{nullptr};
     std::atomic<uint64_t> recordings{0}, reached{0};   // deferred mode: records made and the last one its stream ran
@@ -375,7 +380,7 @@ struct FakeApi {
     };
     static constexpr Error kSuccess = 0, kFailed = 6, kNotReady = 1, kPeerAlreadyEnabled = 2, kNoBinary = 4, kOutOfMemory = 5;
     static bool no_binary(Error e) { return e == kNoBinary; }
-    static constexpr int kRefused = 3;
+    static constexpr int kRefused = 3, kOtherDevice = 7;
     static constexpr CopyKind kToHost = 0, kToDevice = 0, kAnyCopy = 0;
     static constexpr const char* name = "fake";
     static constexpr bool copy_sums = false, registered_coherent = true, lands = true;
@@ -437,7 +442,7 @@ struct FakeApi {
     static void check(Error e, const char* what) {
         if (e != kSuccess) throw std::runtime_error(prefix + what + " failed with " + error_name(e));
     }
-    static const char* error_name(Error e) { return e == kRefused ? "REFUSED" : e == kNotReady ? "NOT_READY" : "ERROR"; }
+    static const char* error_name(Error e) { return e == kRefused ? "REFUSED" : e == kNotReady ? "NOT_READY" : e == kOtherDevice ? "OTHER_DEVICE" : "ERROR"; }
     static Error set_device(int index) {
         current_device = index;
         return kSuccess;
@@ -618,7 +623,8 @@ struct FakeApi {
         fake.engines_held -= e.id != 0;
     }
     // The engine's copies run in order on its queue, each taking 1 from its signal once done.
-    static Error engine_copy(const CopyEngine& e, void* dst, const void* src, size_t bytes, uint64_t signal) {
+    // One that waits for signals is handed to the engine by the runtime's host side, so what is issued behind it, another such copy too, may come first: it has a queue of its own, behind the copies the engine had.
+    static Error engine_copy(const CopyEngine& e, void* dst, const void* src, size_t bytes, uint64_t signal, const uint64_t* after = nullptr, size_t n = 0) {
         const Fed fed;
         int* q = nullptr;
         {
@@ -628,6 +634,16 @@ struct FakeApi {
             q = owned.get();
         }
         if (fake.refuse_engine) return kRefused;
+        if (n && fake.deferred) {
+            auto before = std::make_shared<std::atomic<bool>>(false);
+            enqueue(q, [before] { return before->store(true), true; });
+            {
+                std::lock_guard<std::mutex> lock(fake.ranges_m);
+                q = fake.waiting_queues.emplace_back(std::make_unique<int>(0)).get();
+            }
+            enqueue(q, [before] { return before->load(); });
+        }
+        for (size_t i = 0; i < n; ++i) enqueue(q, [g = reinterpret_cast<const std::atomic<int64_t>*>(after[i])] { return !g->load(); });
         if (fake.fail_copy.exchange(false)) {
             // A failed copy moves nothing.
             auto* const g = reinterpret_cast<std::atomic<int64_t>*>(signal);
@@ -654,6 +670,25 @@ struct FakeApi {
         else g->fetch_sub(1);
         return kSuccess;
     }
+    // The runs go on an engine of the runtime's choice, a queue of their own here.
+    static Error engine_copy_rows(const CopyEngine&, void* dst, size_t dst_pitch, const void* src, size_t src_pitch, size_t run, size_t rows, uint64_t signal) {
+        const Fed fed;
+        if (dst_pitch % 4 || src_pitch % 4 || (uintptr_t)dst % 4 + run > dst_pitch || (uintptr_t)src % 4 + run > src_pitch) return kRefused;
+        if (fake.rows_left == 0) return kRefused;
+        if (fake.rows_left > 0) --fake.rows_left;
+        starved = false;
+        auto* const g = reinterpret_cast<std::atomic<int64_t>*>(signal);
+        const bool fails = fake.fail_rows.exchange(false);
+        const auto copy = [=] {
+            if (fails) return g->store(-1), true;
+            for (size_t r = 0; r < rows; ++r) std::memcpy((uint8_t*)dst + r * dst_pitch, (const uint8_t*)src + r * src_pitch, run);
+            return g->fetch_sub(1), true;
+        };
+        if (fake.deferred) enqueue(&fake.rows_queue, copy);
+        else copy();
+        return kSuccess;
+    }
+    static void signal_take(uint64_t s, int64_t n) { reinterpret_cast<std::atomic<int64_t>*>(s)->fetch_sub(n); }
     static Error signal_create(uint64_t* s) {
         *s = (uint64_t)new std::atomic<int64_t>(0);
         ++fake.signals;
@@ -782,6 +817,11 @@ struct FakeApi {
         if (fake.refuse_event) {
             fake.refuse_event = false;
             return kRefused;
+        }
+        {
+            // As HIP and CUDA refuse an event on a stream of a device it was not made on.
+            std::lock_guard<std::mutex> lock(fake.ranges_m);
+            if (e->device != fake.stream_device[s]) return kOtherDevice;
         }
         e->recorded = true;
         e->stream = s;
@@ -2327,6 +2367,7 @@ void copy_back_checks(Require require) {
         BackendPtr own = make_core();
         format::ReadQueue reads;
         ExpertTier tier(4096, 1, 0, [] { return std::optional<size_t>(size_t(1) << 30); }, reads);
+        tier.add_layer(1, 1, ExpertShape({64, 0, 0}), {}, {});
         const size_t stride = 256;
         std::vector<uint8_t> frame(4 * stride, 0xee);
         FakeApi::check(FakeApi::host_register(frame.data(), frame.size()), "host_register");   // as a tier's frames are
@@ -2581,20 +2622,34 @@ void quiet_copy_checks(Require require) {
     };
     const auto has = [](const std::string& s, const std::string& part) { return s.find(part) != std::string::npos; };
     fake.deferred = true;
+    // The calls a stop is asked for at least, however long the sleeps between them: a backend that took each for a copy that ended would count at most 100 ms for it and fail past 10 s.
+    constexpr size_t kEnough = 130;
     // Every queue stops for 13 s under a landing or a copy back: nothing fails, its word comes, and one line says what is waited for.
-    // Under the landing another thread asks for copies back all the while, as the expert ring's reader does: a call that is made shows no device that runs.
+    // Another thread asks for calls the other way all the while, as the expert ring's reader does, copies back or landings of runs (CopyRing::copy_rows): a call that is made shows no device that runs, whichever signal counts its copies.
     for (const uint32_t under : {kThere, kBack}) {
         const std::string where = under == kThere ? "a stop of 13 s under a landing" : "a stop of 13 s under a copy back";
         Both r(memory.data(), memory.size());
+        BufferPtr many = r.core->alloc(CopyRing<FakeApi>::kCalls * sizeof(uint64_t), Memory::host_coherent);
+        const Backend::Piece runs{memory.data(), r.stage.get(), 0, 16, r.frame, 4, 8};
+        // A slow machine's sleeps last this long too.
+        const std::chrono::milliseconds pause(under == kThere ? 80 : 150);
+        size_t calls = 0;
+        Clock::duration longest{};
         Noted noted;
         fake.halted = true;
         const bool taken = under == kThere ? r.land(memory.data(), 1, 1) : r.copy_back(1);
         bool asked = true;
+        const auto start = Clock::now();
         std::thread driver([&] {
-            const auto end = Clock::now() + seconds(13);
+            const auto end = start + seconds(13);
             try {
-                // Two calls each, so all of them fit CopyRing::kCalls.
-                for (uint64_t v = 1; under == kThere && asked && Clock::now() < end; ++v) asked = r.copy_back(v), std::this_thread::sleep_for(std::chrono::milliseconds(80));
+                // Two calls each or one, so all of them fit CopyRing::kCalls.
+                for (; asked && (Clock::now() < end || calls < kEnough); ++calls) {
+                    const auto t = Clock::now();
+                    asked = under == kThere ? r.copy_back(calls + 1) : r.core->land(&runs, 1, 0, *many, sizeof(uint64_t) * calls, 1);
+                    longest = std::max(longest, Clock::now() - t);
+                    std::this_thread::sleep_for(pause);
+                }
             } catch (const std::exception&) {
                 asked = false;
             }
@@ -2603,8 +2658,11 @@ void quiet_copy_checks(Require require) {
         r.wait();
         const std::string why = r.why();
         driver.join();
+        const auto ms = [](Clock::duration d) { return std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(d).count()) + " ms"; };
         require(taken && why.empty(), where + " failed the device: " + why);
-        require(asked, where + " refused a copy back");
+        require(asked && calls >= kEnough, where + " refused a call the other way: " + std::to_string(calls) + " in " + ms(Clock::now() - start) + ", the longest of them " + ms(longest));
+        const auto* const words = reinterpret_cast<const std::atomic<uint64_t>*>(many->host_ptr());
+        require(under == kThere || pump_until([&] { return std::all_of(words, words + calls, [](const auto& w) { return w.load() == 1; }); }), where + " kept the word of a landing of runs");
         require(r.word(under == kThere ? 8 : 16) == 1, where + " kept its word");
         require(std::count_if(noted.lines.begin(), noted.lines.end(), [&](const std::string& l) { return has(l, stop); }) == 1, where + " is not told once:" + noted.all());
         require(r.land(memory.data(), 1, 1000) && r.copy_back(1000) && pump_until([&] { return r.word(8) == 1000 && r.word(16) == 1000; }) && r.why().empty(), where + " left a direction that copies no more");
@@ -2633,6 +2691,21 @@ void quiet_copy_checks(Require require) {
             pump();
         }
         require(fake.signals == signals && fake.host == host, where + " that lived again kept a signal or a slot past its backend");
+    }
+    // The runs of a queued copy never end while both rings' own engines do: they count on a signal of their own, and stand still like any other copy.
+    {
+        Both r(memory.data(), memory.size());
+        const Backend::Piece runs{memory.data(), r.stage.get(), 0, 16, r.frame, 4, 8};
+        fake.parked = &fake.rows_queue;
+        const auto start = Clock::now();
+        const Backend::BehindPtr b = r.core->copy_behind(&runs, 1, 0, true);
+        while (b && r.core->copy_at(b).state != Backend::BehindAt::State::failed && Clock::now() - start < seconds(60)) r.look(std::chrono::milliseconds(20));
+        const auto took = Clock::now() - start;
+        const std::string why = r.why();
+        require(b && has(why, dead), "runs that never end are not told as a dead engine: " + why);
+        require(took > seconds(10) && took < seconds(60), "runs that never end are told too early or too late");
+        fake.parked = nullptr;
+        require(pump_until([&] { return queue_empty(&fake.rows_queue); }), "the runs did not end after all");
     }
     // Neither engine ends a copy, so nothing shows whether the device runs: told at the limit by the wall clock, shortened here from 120 s, with a text that claims neither.
     {
@@ -3068,6 +3141,197 @@ void expert_fault_checks(Require& require) {
     std::remove(path.c_str());
 }
 
+// Pieces of several runs (Backend::Piece::run), a group member's columns of a stored matrix, land and queue in whole runs, their word behind every byte and none copied outside them.
+template <typename Require>
+void run_piece_checks(Require require) {
+    using S = Backend::BehindAt::State;
+    constexpr size_t kPitch = 1530, kRows = 6000, kPage = 4096, kWhole = 5000, kFrame = (kPitch * kRows + kWhole + kPage) / kPage * kPage;
+    std::vector<uint8_t> memory(kFrame + 2 * kPage);
+    for (size_t i = 0; i < memory.size(); ++i) memory[i] = uint8_t(i * 7 + i / 251);
+    uint8_t* const frame = (uint8_t*)(((uintptr_t)memory.data() + kPage - 1) & ~uintptr_t(kPage - 1));
+    fake.deferred = true;
+    for (const size_t run : {size_t(374), size_t(391), size_t(1020)}) {
+        const BackendPtr core = make_core();
+        const BufferPtr host = core->wrap_host(frame, kFrame), slot = core->alloc(kWhole / 16 * 16 + run * kRows + 32, Memory::device), words = core->alloc(64, Memory::host_coherent);
+        core->sync();
+        const auto* const at = (const uint8_t*)static_cast<const GpuBuffer<FakeApi>&>(*slot).data();
+        const auto word = [&] { return reinterpret_cast<const std::atomic<uint64_t>*>((const uint8_t*)words->host_ptr() + 8)->load(std::memory_order_acquire); };
+        const size_t from = kPitch - run, to = kWhole / 16 * 16 + 16, bytes = run * kRows;   // the last member's
+        const Backend::Piece whole{frame + kPitch * kRows, slot.get(), 0, kWhole / 16 * 16, host}, rows{frame + from, slot.get(), to, bytes, host, run, kPitch};
+        // The first `n` bytes of the runs are there and the next byte is not.
+        const auto there = [&](size_t n) {
+            bool same = true;
+            for (size_t r = 0; r * run < n; ++r) same = same && !std::memcmp(at + to + r * run, frame + from + r * kPitch, run);
+            return same;
+        };
+        const auto clear = [&] { std::memset(const_cast<uint8_t*>(at), 0xee, slot->size()); };
+        require(core->lands_runs(run, kPitch, kRows) && !core->lands_runs(run, kPitch + 1, 2), "a device whose engine copies runs refuses a member's, or takes ones whose pitches make no whole words");
+        const auto refused = [&](Backend::Piece p) { return !core->land(&p, 1, 0, *words, 8, 1) && !core->copy_behind(&p, 1, 0, false); };
+        Backend::Piece bad = rows;
+        bad.bytes -= 1;
+        require(refused(bad), "a piece of runs and part of one was taken");
+        bad.bytes = run + run / 2;
+        require(refused(bad), "a run and part of a second were taken as one stretch");
+        bad = rows, bad.from = frame + kFrame - kPitch * (kRows - 1) - run + 1;
+        require(refused(bad), "runs whose last lies past the registration were taken");
+        fake.rows_left = 0;
+        require(!core->land(&rows, 1, 0, *words, 8, 1) && word() == 0, "runs the engine refuses gave a word");
+        fake.rows_left = -1;
+        clear();
+        const Backend::Piece both[2] = {rows, whole};
+        fake.parked = &fake.rows_queue;
+        require(core->land(both, 2, 0, *words, 8, 1), "a whole piece and one of runs are refused");
+        for (int i = 0; i < 50; ++i) pump();
+        require(word() == 0, "a word came before the runs of its call");
+        fake.parked = nullptr;
+        require(pump_until([&] { return word() == 1; }) && there(bytes) && !std::memcmp(at, whole.from, whole.bytes) && at[whole.bytes] == 0xee && at[to - 1] == 0xee && at[to + bytes] == 0xee, "a word came before every byte of its call, or a byte beside them moved");
+        core->wait_landings();
+        // Two pieces under way, cut: what they took is whole runs, and the rest lands alone.
+        clear();
+        fake.parked = &fake.rows_queue;
+        const auto b = core->copy_behind(&rows, 1, 0, false);
+        require(b != nullptr, "a queued copy of runs is refused");
+        const size_t sent = core->copy_at(b).sent;
+        require(sent && sent < bytes && sent % run == 0 && sent <= 2 * CopyRing<FakeApi>::kPiece, "a queued copy of runs sends part of a run, or more than two pieces at once");
+        core->copy_cut(b);
+        fake.parked = nullptr;
+        require(pump_until([&] { return core->copy_at(b).state == S::cut; }) && core->copy_at(b).there == sent && there(sent) && at[to + sent] == 0xee, "a cut copy of runs left other bytes than it says");
+        Backend::Piece rest = rows;
+        rest.from = frame + from + sent / run * kPitch, rest.dst_off += sent, rest.bytes -= sent;
+        require(core->land(&rest, 1, 0, *words, 8, 2) && pump_until([&] { return word() == 2; }) && there(bytes) && at[to + bytes] == 0xee, "the runs a cut copy left do not land behind it");
+        core->wait_landings();
+        // Not cut it takes every run.
+        clear();
+        const auto c = core->copy_behind(&rows, 1, 0, true);
+        require(c && pump_until([&] { return core->copy_at(c).state == S::landed; }) && core->copy_at(c).there == bytes && there(bytes) && at[to + bytes] == 0xee && at[to - 1] == 0xee, "a queued copy of runs does not land whole");
+    }
+    fake.deferred = false;
+}
+
+// Copies of runs a pitch apart (CopyRing::copy_rows), which end in no order with the ring's others: the word behind them comes after every byte, also past a sweep between and beside a later call's runs.
+// A refused one leaves the engine free, one that failed lets nothing behind it, and no byte outside the runs moves.
+template <typename Require>
+void copy_rows_checks(Require require) {
+    const long signals = fake.signals;
+    const FakeDevice device{};
+    FakeApi::Stream work = nullptr;
+    require(!FakeApi::stream_create(&work), "a stream of the device's own");
+    constexpr size_t kRows = 9;
+    using Ring = CopyRing<FakeApi>;
+    for (const size_t pitch : {size_t(24), size_t(30), size_t(45)}) {
+        for (const size_t run : {size_t(4), size_t(7), size_t(11)}) {
+            const size_t from = pitch - run;   // the last member's runs, which end at their pitch
+            std::vector<uint8_t> src(run * kRows), want(pitch * kRows + 16, 0xee), dst = want;
+            for (size_t i = 0; i < src.size(); ++i) src[i] = uint8_t(i * 7 + 1);
+            for (size_t r = 0; r < kRows; ++r) std::memcpy(want.data() + from + r * pitch, src.data() + r * run, run);
+            fake.deferred = false;
+            Ring ring;
+            require(ring.open(device, true, work) && ring.takes_rows(pitch, run, kRows), "a ring on an engine takes no copies of runs");
+            require(!ring.takes_rows(7, 7, 2) && !ring.takes_rows(7, 7, 3) && ring.takes_rows(7, 7, 4) && ring.takes_rows(6, 6, 2) && ring.takes_rows(8, 4, 1), "a ring takes runs whose pitches no split of so few makes whole words, or refuses ones it can");
+            fake.deferred = true;
+            void* mem = nullptr;
+            (void)FakeApi::host_malloc(&mem, 64, true);
+            auto* const word = (std::atomic<uint64_t>*)mem;
+            word[0] = word[1] = 0;
+            typename Ring::Call a, b, c, w;
+            fake.parked = &fake.rows_queue;
+            bool ok = ring.take(a, 0, Ring::row_copies(pitch, run, kRows)) && !ring.copy_rows(a, dst.data() + from, pitch, src.data(), run, run, kRows);
+            ok = ok && ring.take(b, 1) && !ring.word(b, word, 1);
+            for (int i = 0; i < 50; ++i) pump();
+            require(ok && word[0] == 0 && !ring.done(a) && !ring.done(b), "a word came before the runs it stands behind");
+            fake.parked = nullptr;
+            require(pump_until([&] { return word[0] == 1; }) && dst == want, "the runs behind a word are not all there, or a byte beside them moved");
+            require(pump_until([&] { return ring.done(a) && ring.done(b); }), "a call of runs does not end");
+            ring.give(a), ring.give(b);
+            // Two words behind one call's runs and a copy without one: the copy goes at once, and neither word comes before the runs nor the second before the first.
+            word[0] = word[1] = 0;
+            uint64_t moved = 0, seven = 7;
+            typename Ring::Call d, e;
+            fake.parked = &fake.rows_queue;
+            ok = ring.take(a, 0, Ring::row_copies(pitch, run, kRows)) && !ring.copy_rows(a, dst.data() + from, pitch, src.data(), run, run, kRows);
+            ok = ok && ring.take(b, 1) && !ring.word(b, word, 1);
+            int* const first = fake.waiting_queues.back().get();
+            ok = ok && ring.take(d, 1) && !ring.word(d, word + 1, 2) && ring.take(e, 1) && !ring.copy(e, &moved, &seven, 7);
+            for (int i = 0; i < 50; ++i) pump();
+            require(ok && moved == 7 && ring.done(e), "a copy without a word waits for the runs of an earlier call");
+            require(word[0] == 0 && word[1] == 0, "the second word behind runs came before them");
+            fake.parked = first;
+            require(pump_until([&] { return ring.done(a); }), "a call of runs waits for the words behind it");
+            for (int i = 0; i < 50; ++i) pump();
+            require(word[1] == 0, "a word came before the one issued before it");
+            fake.parked = nullptr;
+            require(pump_until([&] { return word[0] == 1 && word[1] == 2 && ring.done(b) && ring.done(d); }), "a word behind another does not come");
+            ring.give(a), ring.give(b), ring.give(d), ring.give(e);
+            // The second wave's word is queued behind its runs, whose call is swept before the word's copy began; a third wave's runs then take no signal the word still reads.
+            int* const engine = fake.engine_queues[(uint64_t(device.index) + 1) * 4 + 1].get();
+            fake.parked = engine;
+            ok = ring.take(a, 0, Ring::row_copies(pitch, run, kRows)) && !ring.copy_rows(a, dst.data() + from, pitch, src.data(), run, run, kRows) && ring.take(b, 1) && !ring.word(b, word, 2);
+            require(ok && pump_until([&] { return ring.done(a); }), "a call of runs waits for the word behind it");
+            ring.give(a);
+            fake.parked = &fake.rows_queue;
+            ok = ring.take(c, 0, Ring::row_copies(pitch, run, kRows)) && !ring.copy_rows(c, dst.data() + from, pitch, src.data(), run, run, kRows);
+            require(ok && pump_until([&] { return word[0] == 2; }), "a word waits for the runs of a later call");
+            // With no word behind them the runs' signal serves again.
+            fake.parked = nullptr;
+            require(pump_until([&] { return ring.done(b) && ring.done(c); }), "a later call of runs does not end");
+            ring.give(b), ring.give(c);
+            const long made = fake.signals;
+            for (int i = 0; i < 20; ++i) {
+                ok = ok && ring.take(a, 0, Ring::row_copies(pitch, run, kRows)) && !ring.copy_rows(a, dst.data() + from, pitch, src.data(), run, run, kRows) && pump_until([&] { return ring.done(a); });
+                ring.give(a);
+            }
+            require(ok && fake.signals == made, "runs with no word behind them keep their signal");
+            // A refused copy, the first or the last, leaves the next word free to come.
+            for (const int left : {0, int(Ring::row_copies(pitch, run, kRows)) - 1}) {
+                long kept = 0;
+                for (int i = 0; i < 3; ++i) {
+                    fake.rows_left = left;
+                    ok = ring.take(a, 0, Ring::row_copies(pitch, run, kRows)) && ring.copy_rows(a, dst.data() + from, pitch, src.data(), run, run, kRows);
+                    fake.rows_left = -1;
+                    ring.skip(a);
+                    word[1] = 0;
+                    ok = ok && ring.take(w, 1) && !ring.word(w, word + 1, 5) && pump_until([&] { return word[1] == 5 && ring.done(w) && ring.done(a); });
+                    require(ok && !ring.failed(), "a refused copy of runs holds the engine");
+                    ring.give(a), ring.give(w);
+                    if (!i) kept = fake.signals;
+                }
+                require(fake.signals == kept, "a refused copy of runs keeps its signal");
+            }
+            fake.fail_rows = true;
+            ok = ring.take(a, 1, Ring::row_copies(pitch, run, kRows)) && !ring.copy_rows(a, dst.data() + from, pitch, src.data(), run, run, kRows) && pump_until([&] { return ring.failed(); });
+            require(ok && ring.word(a, word, 9) && word[0] == 2 && !ring.take(b, 1), "a word was put behind runs that failed");
+            ring.skip(a);
+            (void)pump_until([&] { return queue_empty(&fake.rows_queue); });
+            ring.close(true);
+            (void)FakeApi::host_free(mem);
+        }
+    }
+    // The engine takes the first copy of runs as the ring opens and then fails it: the ring takes no runs, and its other copies and words come.
+    for (const bool deferred : {false, true}) {
+        const long held = fake.engines_held;
+        fake.deferred = deferred, fake.fail_rows = true;
+        Ring ring;
+        require(ring.open(device, true, work) && !fake.fail_rows, "a ring whose first copy of runs fails does not open");
+        require(!ring.takes_rows(8, 4, 2) && fake.engines_held == held + 1, "a ring whose first copy of runs failed takes runs, or holds no engine or two");
+        void* mem = nullptr;
+        (void)FakeApi::host_malloc(&mem, 64, true);
+        auto* const word = (std::atomic<uint64_t>*)mem;
+        word[0] = 0;
+        const uint8_t src[7] = {1, 2, 3, 4, 5, 6, 7};
+        uint8_t dst[7] = {};
+        typename Ring::Call c;
+        const bool ok = ring.take(c, 2) && !ring.copy(c, dst, src, sizeof(src)) && !ring.word(c, word, 3) && pump_until([&] { return ring.done(c); });
+        require(ok && !ring.failed() && word[0] == 3 && !std::memcmp(dst, src, sizeof(src)), "a ring whose first copy of runs failed takes no other copy");
+        if (ok) ring.give(c);
+        ring.close(true);
+        (void)FakeApi::host_free(mem);
+        require(fake.engines_held == held, "a ring whose first copy of runs failed keeps an engine");
+    }
+    fake.deferred = false;
+    (void)FakeApi::stream_destroy(work);
+    require(fake.signals == signals, "a ring of runs kept a signal");
+}
+
 // A wave that failed releases the stream that waits for its ticket, under a ticket the pull refuses, and faults the ring, which then takes no wave until it starts over.
 template <typename Require>
 void expert_ring_checks(Require& require) {
@@ -3095,7 +3359,7 @@ void expert_ring_checks(Require& require) {
         // A word of a wave as the device writes it, whole, while the reader may look at its half.
         const auto put = [](uint32_t* w, uint32_t value) { reinterpret_cast<std::atomic<uint32_t>*>(w)->store(value, std::memory_order_release); };
         // One wave of `n` pulls whose half reads `tag` once its submission retired; whether the stream that waits for its ticket went on.
-        const auto wave = [&](uint64_t seq, uint64_t tag, uint32_t n, const ExpertRing::Source& s) {
+        const auto wave = [&](uint64_t seq, uint64_t tag, uint32_t n, ExpertRing::Source s) {
             uint32_t* const w = xchg + ring.half_at(seq);
             put(w + ExpertRing::kPulls, n);
             put(w + ExpertRing::kTag, uint32_t(tag));
@@ -3242,6 +3506,54 @@ struct SeenPlain : NoPointers {
     unsigned n;
 };
 
+// llmx_expert_gather's shared memory on the host: every word a block reads is one it wrote, and each output byte is its run's, for a member's column runs and rows and for runs of every length and offset near a word's edge.
+bool gather_reads_what_it_wrote() {
+    using gpu_shape::GatherBlock;
+    using gpu_shape::kGatherBytes;
+    const auto byte = [](uint64_t at) { return uint8_t((at * 2654435761u) >> 13); };
+    const auto check = [&](unsigned run, uint64_t pitch, uint64_t from, unsigned rows) {
+        const unsigned stride = run * rows / 16 * 16;
+        for (unsigned first = 0; first < stride; first += kGatherBytes) {
+            const unsigned bytes = std::min(stride - first, kGatherBytes), r0 = first / run, skip = first - r0 * run;
+            const GatherBlock g{run, skip, bytes, pitch, from + r0 * pitch + skip};
+            const unsigned runs = (skip + bytes + run - 1) / run, words = kGatherBytes / 4 + 8 * gpu_shape::kGatherRuns + 4;
+            std::vector<uint32_t> held(words);
+            std::vector<char> wrote(words, 0);
+            for (unsigned r = 0; r < runs; ++r)
+                for (unsigned b = 0; b < 16 * g.held(r); ++b) {
+                    const unsigned a = g.first(r) * 16 + b;
+                    if (a / 4 >= words) return false;
+                    held[a / 4] |= uint32_t(byte(g.source(r) / 16 * 16 + b)) << 8 * (a % 4), wrote[a / 4] = 1;
+                }
+            const auto four = [&](unsigned r, unsigned in, unsigned need, uint32_t& v) {
+                const unsigned a = g.lies(r, in), hi = g.reach(a, need);
+                if (hi >= words || !wrote[a / 4] || !wrote[hi]) return false;
+                v = uint32_t((uint64_t(held[hi]) << 32 | held[a / 4]) >> 8 * (a % 4));
+                return true;
+            };
+            for (unsigned b = 0, r = 0; b < bytes; b += 4) {
+                while (b >= g.ends(r)) ++r;
+                const unsigned left = g.ends(r) - b;
+                uint32_t v = 0, next = 0;
+                if (!four(r, b - g.begins(r), std::min(left, 4u), v)) return false;
+                if (left < 4) {
+                    if (!four(r + 1, 0, 4 - left, next)) return false;
+                    v = (v & ((1u << 8 * left) - 1)) | next << 8 * left;
+                }
+                for (unsigned k = 0; k < 4; ++k) {
+                    const uint64_t in = uint64_t(first) + b + k;
+                    if (uint8_t(v >> 8 * k) != byte(from + in / run * pitch + in % run)) return false;
+                }
+            }
+        }
+        return true;
+    };
+    bool same = check(306, 1224, 918, 40) && check(612, 1224, 612, 40);
+    for (unsigned run = 80; same && run < 101; ++run)
+        for (unsigned at = 0; same && at < 16; ++at) same = check(run, 4 * run, at, 400);
+    return same;
+}
+
 int main(int argc, char** argv) {
     // An error nothing catches ends the run with a line of its own.
     std::set_terminate([] {
@@ -3289,6 +3601,8 @@ int main(int argc, char** argv) {
         ring_fence_checks(require);
         closed_ring_checks(require);
         lock_order_checks(require);
+        copy_rows_checks(require);
+        run_piece_checks(require);
         return failures ? 1 : 0;
     }
     // The allocation units a device is opened with, alone on it and beside another process that takes or gives back memory between the readings of free memory; first by a figure that counts this process alone.
@@ -3966,7 +4280,7 @@ int main(int argc, char** argv) {
         {
             // Two slots of one pool hold experts of layers whose frames start their stacks at different bytes, and one call copies each at its own layer's.
             const size_t stride[3] = {64, 32, 96};
-            const ExpertShape packed(stride), shifted(stride, {}, 128, {ExpertShape::kAny, ExpertShape::kAny, ExpertShape::kAny});
+            const ExpertShape packed(stride), shifted(stride, {}, {64, ExpertShape::kAny, ExpertShape::kAny});
             backend::ExpertSlots c;
             c.slots = 2, c.n_expert = 2;
             BufferPtr dst[3];
@@ -5737,6 +6051,7 @@ int main(int argc, char** argv) {
     require(order_times(1.25, 2.5, 8) == "1.250 ms of sums of 8 floats in all against 2.500 as listed", "a timed pick names both times: " + order_times(1.25, 2.5, 8));
     require(order_times(1.25, kUntimed, 8) == "1.250 ms of sums of 8 floats in all against an untimed group as listed", "a listing that was not timed has no time beside the pick's: " + order_times(1.25, kUntimed, 8));
     require(order_times(kUntimed, kUntimed, 8) == "sums of 8 floats not timed", "an order that was not timed names no time: " + order_times(kUntimed, kUntimed, 8));
+    require(gather_reads_what_it_wrote(), "every word a block of the expert gather reads is one it wrote, and each byte is its run's");
     // The rows a group's sums are timed at first: a pass's own up to kTimedCeiling floats, past it their first halving under it, and one row where a row alone is wider.
     require(timed_rows(512, 5120) == 512 && timed_rows(kTimedCeiling / 4096, 4096) == kTimedCeiling / 4096, "sums up to the ceiling are timed at the pass's rows");
     require(timed_rows(2048, 5120) == 2048 && timed_rows(2048, 8192) == 2048, "a pass of 2048 rows is timed at its own size up to a width of 8192");
@@ -7054,6 +7369,26 @@ int main(int argc, char** argv) {
         require(core_p->landed_fences() == 0, "a pull whose layer has no tier, which nothing lands for, has a fence");
         fake.not_ready_left = 0;
     }
+    // A member's fence behind landed bytes is made on its own device, whichever device the calling thread used last, as a group's flush leaves the last member's.
+    {
+        FakeGroup g(2);
+        for (int m = 0; m < 2; ++m) {
+            GpuBackend<FakeApi>& own = *g.members[m];
+            BufferPtr words = own.alloc(sizeof(uint64_t), Memory::host_coherent);
+            const uint64_t landed = 1;
+            *(uint64_t*)words->host_ptr() = landed;
+            std::string refused;
+            FakeApi::set_device(1 - m);
+            try {
+                own.wait_landed(*words, 0, landed);
+                own.wait(own.submit());
+            } catch (const std::exception& e) {
+                refused = e.what();
+            }
+            require(refused.empty() && own.landed_fences() == 1, "member " + std::to_string(m) + "'s fence behind landed bytes was made on another device: " + refused);
+        }
+        FakeApi::set_device(0);
+    }
     // A ring's fault, raised at the next read, empties the tier's record of the slots of every live state it served; a state whose buffer went, and one whose tier went before its buffer, are left alone.
     // Each pull that landings may serve has one fence behind its wait where an engine makes them, and none where the copy kernel does.
     for (const bool engine : {true, false}) {
@@ -7085,9 +7420,9 @@ int main(int argc, char** argv) {
             for (const auto& [at, block] : fake.pinned) before.insert(at);
         }
         // States 0 and 1 stay, 2's buffer goes, 3's tier goes while its buffer stays.
-        ExpertSlots es[4]{};
-        BufferPtr state[4];
-        for (int i = 0; i < 4; ++i) {
+        ExpertSlots es[5]{};
+        BufferPtr state[5];
+        const auto serve = [&](int i) {
             ExpertTier& t = i == 3 ? *gone : tier;
             es[i].n_expert = ne, es[i].slots = slots;
             state[i] = b.alloc(es[i].words() * sizeof(uint32_t), Memory::device);
@@ -7113,7 +7448,8 @@ int main(int argc, char** argv) {
             step.scratch = &scratch;
             b.moe_step(step, {h_b.get(), 0}, {y_b.get(), 0}, nin, rows, {}, Dtype::f32);
             b.sync();
-        }
+        };
+        for (int i = 0; i < 4; ++i) serve(i);
         // A close whose lend the device refuses after its waves throws, with the waves read and the ring free, and the same close then runs whole: its wave, the pull and the lend.
         backend::ExpertLend close;
         const auto ran = [&](size_t from) {
@@ -7186,6 +7522,9 @@ int main(int argc, char** argv) {
         require(cause.find("found its experts unread") != std::string::npos && b.faults() == met + 2 && b.clear_faults().empty(), "a ring emptied without a throw gives as the fault's cause: " + cause);
         for (uint32_t l = 0; l < 3; ++l)
             for (uint32_t e = 0; e < ne; ++e) require(l == 2 ? tier.seated(l, e) == 0u : !tier.seated(l, e), "a fault did not empty the record of a live state's slots, or emptied a gone state's");
+        // A layer first served after the fault, in a pool that fault did not touch, keeps the experts its load seated.
+        serve(4);
+        for (uint32_t e = 0; e < ne; ++e) require(tier.seated(es[4].tier_layer, e) == 0u, "a fault emptied the slots of another pool's layer, first served after it");
     }
     // Packets in flight: behind a stream that reaches nothing the host issues at most half the runtime's ring and then waits on its oldest mark, with thousands of kernels queued, and issues the rest once the stream moves.
     {

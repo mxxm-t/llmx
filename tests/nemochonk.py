@@ -201,8 +201,8 @@ def _fixture(variant, golden, margin_floor, directory, require):
 
 def _cached(name, path, directory, sequence, vocab, config, require):
     """The expert cache's count line of a generate run, after --cpu-moe --expert-cache with three of eight experts a layer in slots gave the logits of the experts all on the device, and its greedy text.
-    `logits` prints six decimals: whole, a pass of more experts than slots in rounds, at --ubatch 3, token by token and with no expert kept in host memory; _slot_bits compares the floats. None off a GPU device, on a tensor group or where the device keeps no cache."""
-    if all(d == "cpu" for d in os.environ.get("LLMX_DEVICE", "cpu").split(",")) or common.tensor_width() > 1 or common.device_lacks_expert_cache(path):
+    `logits` prints six decimals: whole, a pass of more experts than slots in rounds, at --ubatch 3, token by token and with no expert kept in host memory; _slot_bits compares the floats. None off a GPU device or where it keeps no cache; a tensor group gives the logits and the text, not the tool's bits."""
+    if all(d == "cpu" for d in os.environ.get("LLMX_DEVICE", "cpu").split(",")) or common.device_lacks_expert_cache(path):
         return None
     # An expert is its up and its down matrix, whose MXFP4 rows of 32 values take 17 bytes.
     expert, routed = 2 * config["expert_hidden"] * config["latent"] // 32 * 17, sum(kind.endswith("E") for kind in fixture_nemochonk.blocks(config)[:-1])
@@ -213,7 +213,7 @@ def _cached(name, path, directory, sequence, vocab, config, require):
         slots = common.sequence_rows(name, path, directory, sequence, vocab, flags + cache + host, F32)
         differ = sum(a != b for a, b in zip(plain, slots))
         assert len(plain) == len(slots) == len(sequence) and not differ, "%s: %d of %d rows with 3 slots a layer (%s) differ from the experts on the device" % (name, differ, len(sequence), " ".join(flags + host) or "a whole pass")
-    bits = _slot_bits(name, path, directory, sequence, vocab, size, require)
+    bits = _slot_bits(name, path, directory, sequence, vocab, size, require) if common.tensor_width() == 1 else None
     args = ["generate", path, "ab", "-n", "24", "--temp", "0", "--ignore-eos"] + F32
     runs = [common.run_process(args + more) for more in ([], cache)]
     assert all(p.returncode == 0 for p in runs), "%s: %s" % (name, b"".join(p.stderr for p in runs).decode("utf-8", "replace")[-400:])

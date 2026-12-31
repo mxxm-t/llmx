@@ -26,6 +26,7 @@ import f32
 import moe
 import mxfp4
 import server_mix_tool
+import spec_decode
 import tensor_split
 import threads
 from tokenizer import build_byte_vocab
@@ -2452,6 +2453,52 @@ def check_experts(directory):
     return modes + ["cache", "homes"]
 
 
+def check_failed_read(directory):
+    """A request whose missed experts cannot be read from the file fails, and once the file reads again every reply has the ids and log-probabilities of a server that never failed (docs/TESTS.md).
+    On two devices also as a tensor group, whose members share each read."""
+    device = os.environ.get("LLMX_DEVICE", "cpu")
+    if os.name == "nt" or not all(d.startswith(("vulkan", "rocm", "cuda")) for d in device.split(",")):
+        return
+    prompts = ("ab", "bcdefga", "gfedcba", "cdcdefef", "fagebdc", "dcbafeg")
+    for name, config, group in [("one path", moe.CACHE_CONFIG, [])] + ([("a tensor group", moe.GROUP_CONFIG, ["--tensor-width", "2"])] if "," in device else []):
+        model = os.path.join(directory, "failed-read-%d.gguf" % len(group))
+        f32.write_model(model, moe.tensors(config=config), config=config, arch="qwen3moe")
+        if common.device_lacks_expert_cache(model):
+            print("server: SKIPPED the failed expert read, which needs an expert cache")
+            return
+        flags = group + ["--cpu-moe", "--expert-cache", str(2 * 3 * 3 * 64 * 16 * 4), "--expert-host", str(2 * moe.tier_frame(model))]
+        body = lambda prompt: {"prompt": prompt, "max_tokens": 8, "temperature": 0, "ignore_eos": True, "logprobs": True}
+
+        def ask(srv, prompt):
+            status, reply = srv.post("/v1/generate", body(prompt))
+            assert status == 200, (name, prompt, status, reply)
+            return reply["ids"], reply["logprobs"]
+
+        srv = Server(model, *flags)
+        try:
+            alone = {p: ask(srv, p) for p in prompts}
+        finally:
+            srv.close()
+        first = min(t.offset for t in spec_decode.GGUF(model, lazy=True).tensors if "_exps." in t.name)
+        with open(model, "rb") as file:
+            file.seek(first)
+            tail = file.read()
+        srv = Server(model, *flags)
+        try:
+            assert ask(srv, prompts[0]) == alone[prompts[0]], name
+            os.truncate(model, first)
+            failed = [srv.post("/v1/generate", body(p))[0] for p in prompts[1:]]
+            with open(model, "r+b") as file:
+                file.seek(first)
+                file.write(tail)
+            assert any(s >= 500 for s in failed) and all(s in (200, 500) for s in failed), (name, failed)
+            for p in prompts:
+                assert ask(srv, p) == alone[p], (name, "a reply after a failed read differs", p)
+        finally:
+            srv.close()
+        print("server: over %s %d of %d requests failed with the experts' file cut short, and every reply after it was whole again is the fault-free server's  [ok]" % (name, sum(s >= 500 for s in failed), len(failed)))
+
+
 # The ids each prompt gets alone, then four at a time, where a pass holds one request's prompt rows beside another's decode rows.
 # Ids rather than text: a synthetic model's greedy bytes need not be UTF-8.
 def check_mixed(model, prompts, n, flags):
@@ -4009,6 +4056,7 @@ def run(require=False):
                 check_stream_reuse(directory)
                 print("server: synthetic MoE model, experts on the host and long prompts streamed, a prompt forking a finished prompt's block giving its values alone  [ok]")
         modes = check_experts(directory)
+        check_failed_read(directory)
         print("server: synthetic MoE model, /v1/health's experts object in modes %s, its picks, pulls and bytes those of the rows served, null for a dense model  [ok]" % ", ".join(modes))
         check_no_turns_line(model)
         print("server: a server without host memory for evicted prefixes says at its start that uncapped requests filling the pool do not take turns, with the flag and both sizes, and one given a tier that holds a history, or on the CPU at its default, says nothing  [ok]")

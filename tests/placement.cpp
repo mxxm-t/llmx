@@ -2385,6 +2385,26 @@ void product_copies_fitted() {
     checked += 5;
 }
 
+// An architecture whose layers mark every matrix for a repack (Role::repack).
+struct MarkedArch final : infer::Architecture {
+    std::shared_ptr<const infer::Architecture> base;
+    explicit MarkedArch(std::shared_ptr<const infer::Architecture> b) : base(std::move(b)) {}
+    infer::ModelPlan plan(const infer::TensorIndex& w) const override {
+        infer::ModelPlan p = base->plan(w);
+        for (infer::LayerPlan& l : p.layers)
+            for (infer::Role& r : l.roles)
+                if (r.kind == infer::RoleKind::matrix) r.repack = true;
+        return p;
+    }
+    void fill_tables(std::vector<std::vector<float>>& t, const std::vector<infer::TensorView>& s) const override { base->fill_tables(t, s); }
+    const infer::rope::Policy& rope_policy() const override { return base->rope_policy(); }
+    void embed(const infer::Step& s, const uint32_t* ids) const override { base->embed(s, ids); }
+    void pass_values(const infer::Step& s) const override { base->pass_values(s); }
+    void mixer(const infer::Step& s) const override { base->mixer(s); }
+    void ffn(const infer::Step& s) const override { base->ffn(s); }
+    void head(const infer::HeadStep& s) const override { base->head(s); }
+};
+
 // No load-time repack or side copy may shrink pass rows or auto KV relative to the generic layout; when whole-model repacks do not fit beside it, only the leftover room per device is granted.
 void repack_never_shrinks_pass_or_cache() {
     struct RepackChunkDevice : SizedDevice {
@@ -2411,24 +2431,6 @@ void repack_never_shrinks_pass_or_cache() {
     const gguf::GGUFModel file = infer::synthetic_model({2, 64, 128, 4, 2, 16, 64, 11u});
     const gguf::GGUFModel moe = tiny_qwen_moe(2, 2 * 128, true);
     infer::ModelWeights weights = infer::gguf_weights(file);
-    struct MarkedArch final : infer::Architecture {
-        std::shared_ptr<const infer::Architecture> base;
-        explicit MarkedArch(std::shared_ptr<const infer::Architecture> b) : base(std::move(b)) {}
-        infer::ModelPlan plan(const infer::TensorIndex& w) const override {
-            infer::ModelPlan p = base->plan(w);
-            for (infer::LayerPlan& l : p.layers)
-                for (infer::Role& r : l.roles)
-                    if (r.kind == infer::RoleKind::matrix) r.repack = true;
-            return p;
-        }
-        void fill_tables(std::vector<std::vector<float>>& t, const std::vector<infer::TensorView>& s) const override { base->fill_tables(t, s); }
-        const infer::rope::Policy& rope_policy() const override { return base->rope_policy(); }
-        void embed(const infer::Step& s, const uint32_t* ids) const override { base->embed(s, ids); }
-        void pass_values(const infer::Step& s) const override { base->pass_values(s); }
-        void mixer(const infer::Step& s) const override { base->mixer(s); }
-        void ffn(const infer::Step& s) const override { base->ffn(s); }
-        void head(const infer::HeadStep& s) const override { base->head(s); }
-    };
     weights.arch = std::make_shared<MarkedArch>(weights.arch);
     const auto place_at = [&](size_t room, size_t copy_bytes, bool copies, bool kv_auto, infer::CommitRoom commit = infer::system_commit_room()) {
         auto dev = std::make_shared<RepackChunkDevice>();
@@ -3787,7 +3789,7 @@ void slots_commit() {
     struct CacheDevice : SizedDevice {
         bool caches_experts() override { return true; }
     };
-    const auto planned = [&](size_t cache, infer::CommitRoom commit, size_t host = 0, size_t cards = 1) {
+    const auto planned = [&](size_t cache, infer::CommitRoom commit, size_t host = 0, size_t cards = 1, size_t width = 1) {
         std::vector<backend::BackendPtr> on;
         infer::PlacementRequest request;
         for (size_t i = 0; i < cards; ++i) {
@@ -3801,6 +3803,7 @@ void slots_commit() {
         request.ubatch = 2;
         request.cpu_moe = -1;
         request.expert_cache = cache;
+        request.width = width;
         request.slots = 2;
         request.decode_rows = 4;
         request.host_budget = host;
@@ -3818,6 +3821,17 @@ void slots_commit() {
     const auto two = planned(SIZE_MAX, {size_t(1) << 40}, 0, 2);
     require(slots(two) > slots(free) && two.commit_devices >= core::device_commit(slots(two) * expert) && two.commit_devices <= core::device_commit(2 * card),
             ("the commit of two devices is not that of the slots placed on them: " + std::to_string(two.commit_devices) + " bytes for " + std::to_string(slots(two)) + " slots of " + std::to_string(expert)).c_str());
+    // Each member of a tensor group holds its part of every slot, so a group's further slots take their experts' whole bytes.
+    // Both counts leave experts without a slot, so both loads hold the same rows, and the slots alone tell them apart.
+    const auto group = planned(SIZE_MAX, {size_t(1) << 40}, 0, 2, 2), few = planned(8 * layers * expert, {size_t(1) << 40}, 0, 2, 2), many = planned(32 * layers * expert, {size_t(1) << 40}, 0, 2, 2);
+    require(slots(few) == 8 * layers && slots(many) == 32 * layers && few.placement.held_rows && few.placement.held_kept == many.placement.held_kept && few.placement.join_rows == many.placement.join_rows &&
+                few.placement.guess_room == many.placement.guess_room,
+            ("the group fixture's two loads differ in more than their slots: " + std::to_string(slots(few)) + " and " + std::to_string(slots(many)) + " slots, " + std::to_string(few.placement.held_kept) + " and " +
+             std::to_string(many.placement.held_kept) + " bytes for held rows, " + std::to_string(few.placement.join_rows) + " and " + std::to_string(many.placement.join_rows) + " rows beside them").c_str());
+    const size_t more = slots(many) - slots(few), held = many.commit_devices > few.commit_devices ? many.commit_devices - few.commit_devices : 0;
+    require(held >= more * expert, ("the commit of a tensor group leaves out a member's part of its slots: " + std::to_string(held) + " bytes more for " + std::to_string(more) + " more slots of " + std::to_string(expert)).c_str());
+    require(slots(group) > slots(many) && group.commit_devices <= core::device_commit(2 * card),
+            ("the commit of a tensor group is more than its devices hold: " + std::to_string(group.commit_devices) + " bytes for " + std::to_string(slots(group)) + " slots").c_str());
     // The room a load of one slot a layer asks for holds that load, and is short for the slots that fill the device.
     size_t asked = 0;
     const auto grows = [&](size_t bytes) { return asked = bytes; };
@@ -6004,6 +6018,10 @@ void group_fits() {
     const infer::LayerSplit::Stage& st = roomy.stages.at(0);
     const size_t without = rows * member.activations_per_row + 64 * member.activation_slots + member.tables + group[0].scratch;
     require(st.other == without + rows * group[0].collective_per_row, "a member's collective rows are not counted beside its activations");
+    infer::DeviceBudget lone = group[0];
+    lone.collective_per_row = 0;
+    require(infer::held_bytes(plan, group[0], 64, 32, 16, 1) == infer::held_bytes(plan, lone, 64, 32, 16, 1) + 16 * group[0].collective_per_row,
+            "a held pass of a group is not priced its collective's rows for a step past the ubatch");
     const size_t need = st.weights + st.cache + st.other + logits * member.head_slice_per_row;
     auto fits = [&](size_t bytes) {
         std::vector<infer::DeviceBudget> b = group;
@@ -6735,6 +6753,47 @@ void slots_by_default_keep_a_tokens_picks() {
     ++checked;
 }
 
+// A slot frees a member of a tensor group its share of the expert alone, so a cut takes the slots the member that lacks most needs, at once and no more where both lack as much (cut_slots).
+void slots_cut_for_a_group_member() {
+    constexpr size_t L = 8, E = 64;
+    gguf::GGUFModel file = tiny_qwen_moe((int)L, 256, true);
+    set_experts(file, E);
+    const infer::ModelWeights weights = infer::gguf_weights(file);
+    struct CachingDevice : SizedDevice {
+        bool caches_experts() override { return true; }
+    };
+    infer::PlacementRequest request;
+    request.names = {"a", "b"};
+    request.width = 2;
+    request.ubatch = 2;
+    request.cpu_moe = -1;
+    std::vector<backend::BackendPtr> members;
+    for (int d = 0; d < 2; ++d) {
+        auto device = std::make_shared<CachingDevice>();
+        device->room = size_t(1) << 28, device->kept = 0, device->copying = true;
+        device->set_threads(1);
+        members.push_back(device);
+    }
+    const infer::PlannedModel planned = infer::plan_placement(weights, members, request, {}, {}, true, size_t(1) << 40);
+    infer::PlacementRequest asked = request;
+    asked.expert_cache = planned.expert_cache, asked.expert_leftover = planned.expert_leftover;
+    size_t expert = 0;
+    infer::expert_slots(weights, planned.architecture, asked, &expert);
+    const auto held = [](const infer::PlannedModel& p) { return std::accumulate(p.placement.expert_slots.begin(), p.placement.expert_slots.end(), size_t(0)); };
+    require(planned.expert_leftover && expert && expert % 2 == 0 && planned.placement.width == 2 && held(planned) == L * E, "a tensor group with room for every expert did not take them all by default");
+    // The slots a cut takes where the two members, 1 and 2 beside the CPU, lack so many shares of an expert.
+    const auto gone = [&](size_t first, size_t second) {
+        infer::PlannedModel cut = planned;
+        const bool some = infer::cut_slots(weights, cut, asked, {0, first * expert / 2, second * expert / 2});
+        return some ? held(planned) - held(cut) : size_t(0);
+    };
+    const size_t one = gone(6, 0), other = gone(0, 6), both = gone(6, 6), uneven = gone(2, 6);
+    require(one == 6 && other == 6 && both == 6 && uneven == 6,
+            ("a cut for a member short of 6 slots' shares took " + std::to_string(one) + " and " + std::to_string(other) + " slots for one member, " + std::to_string(both) + " for both and " +
+             std::to_string(uneven) + " beside one short of 2, not 6 each").c_str());
+    checked += 4;
+}
+
 // A device whose layers keep recurrent state and no KV gives slots up as any other: a built model whose prompt arena leaves it a byte below its reserve is built again with fewer.
 // At a token's picks a layer the build is kept as it is, since a smaller KV budget would free nothing there.
 void slots_cut_without_kv() {
@@ -6869,6 +6928,32 @@ struct CachedDevice : SizedDevice {
         room = size_t(1) << 28;
     }
     bool caches_experts() override { return true; }
+    // A group of these sums on CPUs standing in for its members, since the CPU's collective joins only backends that are the CPU; every buffer here is host memory.
+    std::unique_ptr<backend::Collective> join(const std::vector<backend::Backend*>& members, size_t rows, size_t width, bool conv_reads = false) override {
+        struct OnCpus final : backend::Collective {
+            std::vector<std::shared_ptr<backend::CpuBackend>> cpus;
+            std::unique_ptr<backend::Collective> inner;
+            backend::Slice partial(size_t member) override { return inner->partial(member); }
+            void sum_into(const std::vector<backend::Slice>& residual, size_t rows, size_t width) override { inner->sum_into(residual, rows, width); }
+            void sum_in_place(size_t rows, size_t width, const backend::MixShape* next) override { inner->sum_in_place(rows, width, next); }
+            void send(size_t lane, size_t base, size_t rows, size_t width, const std::vector<backend::Slice>* residual) override { inner->send(lane, base, rows, width, residual); }
+            void finish(size_t lane, size_t base, size_t rows, size_t width) override { inner->finish(lane, base, rows, width); }
+            bool copies_beside(size_t floats) const override { return inner->copies_beside(floats); }
+            bool sum_norm(const std::vector<backend::Slice>& residual, size_t rows, size_t width, const backend::EntryNorm& e) override { return inner->sum_norm(residual, rows, width, e); }
+            void drop() noexcept override { inner->drop(); }
+            void wait(size_t back) noexcept override { inner->wait(back); }
+        };
+        if (members.empty() || members[0] != this) throw std::logic_error("CachedDevice: a collective is joined by its first member");
+        auto c = std::make_unique<OnCpus>();
+        std::vector<backend::Backend*> stand;
+        for (size_t i = 0; i < members.size(); ++i) {
+            c->cpus.push_back(std::make_shared<backend::CpuBackend>());
+            c->cpus.back()->set_threads(1);
+            stand.push_back(c->cpus.back().get());
+        }
+        c->inner = c->cpus[0]->join(stand, rows, width, conv_reads);
+        return c;
+    }
     void moe_step(const backend::MoeStep& m, backend::Slice h, backend::Slice y, size_t nin, size_t rows, backend::RowRuns runs, backend::Dtype dtype) override {
         if (!m.slots) return SizedDevice::moe_step(m, h, y, nin, rows, runs, dtype);
         const backend::ExpertSlots& c = *m.slots;
@@ -6878,7 +6963,18 @@ struct CachedDevice : SizedDevice {
             every = every || c.usable() >= c.n_expert;
         }
         backend::BufferPtr host[3];
-        for (int i = 0; i < 3; ++i) host[i] = adopt(c.stack[i].host, c.n_expert * c.stack[i].stride);
+        // A group member's stack holds whole experts on the host, of which its entries take their part, here packed one entry an expert as its slots hold them.
+        std::vector<uint8_t> packed[3];
+        const backend::ExpertShape shape = c.shape();
+        for (size_t i = 0; i < 3; ++i) {
+            const backend::ExpertSlots::Stack& st = c.stack[i];
+            if (st.part.whole) {
+                packed[i].resize(c.n_expert * st.stride);
+                for (size_t e = 0; e < c.n_expert; ++e)
+                    shape.runs(i, 0, st.stride, [&](size_t from, size_t held, size_t n) { std::memcpy(packed[i].data() + e * st.stride + held, st.host + e * shape.part[i].whole + from, n); });
+            }
+            host[i] = packed[i].empty() ? adopt(st.host, c.n_expert * st.stride) : adopt(packed[i].data(), packed[i].size());
+        }
         auto swap = [&](backend::CSlice& s) {
             for (int i = 0; i < 3; ++i)
                 if (s.buffer == c.stack[i].dst) {
@@ -7623,6 +7719,171 @@ void disturbed_units_price_held_rows() {
     ++checked;
 }
 
+// A tensor group with experts on the CPU runs them through slots on every member, each member its shard of every slotted expert, with the bits of the group holding every expert (docs/TENSOR-SPLIT.md, section 4.6).
+// Two slots a layer of four, with a routing profile and without, and no --expert-cache, which gives the slots what fits; devices that keep no expert cache are refused by the flag's name.
+void group_expert_slots() {
+    const auto moe = tiny_qwen_moe(4, 2 * 128, true);
+    const infer::ModelOptions options;
+    const std::vector<uint32_t> prompt{2, 7, 1, 8, 2, 8, 1, 8, 2, 8, 4, 5, 9};
+    const auto members = [] {
+        std::vector<backend::BackendPtr> v{std::make_shared<CachedDevice>(), std::make_shared<CachedDevice>()};
+        for (auto& d : v) d->set_threads(1);
+        return v;
+    };
+    infer::PlacementRequest resident;
+    resident.names = {"a", "b"};
+    resident.width = 2;
+    resident.ubatch = 5;
+    // --expert-cache counts whole experts of the largest cached layer, the stacks' last dimension (expert_slots); one slot a layer of the two experts misses, and none given holds both.
+    std::map<std::string, size_t> layer_bytes;
+    for (const auto& t : infer::gguf_weights(moe).tensors)
+        if (t.name.rfind("blk.", 0) == 0 && t.name.find("_exps") != std::string::npos) layer_bytes[t.name.substr(0, t.name.find('.', 4))] += t.bytes / t.shape.back();
+    size_t expert_bytes = 0;
+    for (const auto& [name, bytes] : layer_bytes) expert_bytes = std::max(expert_bytes, bytes);
+    struct Case { size_t cache; bool profiled; size_t slots; };
+    const Case cases[] = {{4 * expert_bytes, false, 1}, {4 * expert_bytes, true, 1}, {0, false, 2}};
+    const auto request = [&](const Case& c) {
+        infer::PlacementRequest req = resident;
+        req.cpu_moe = -1;
+        req.expert_cache = c.cache;
+        if (c.profiled) req.expert_picks.assign(4, {5, 4, 3, 2});
+        return req;
+    };
+    // The placement first, so a refusal of the group names itself before any model is made.
+    for (const Case& c : cases) {
+        infer::Placement p;
+        try {
+            p = infer::plan_placement(infer::gguf_weights(moe), members(), request(c), options).placement;
+        } catch (const std::runtime_error& e) {
+            require(false, (std::string("a tensor group refused experts on the CPU through device slots: ") + e.what()).c_str());
+        }
+        std::string kept;
+        for (size_t n : p.expert_slots) kept += " " + std::to_string(n);
+        require(p.width == 2 && p.expert_slots == std::vector<size_t>(4, c.slots),
+                ("a tensor group with experts on the CPU did not keep " + std::to_string(c.slots) + " slots a layer on its members, width " + std::to_string(p.width) + ", slots" + kept).c_str());
+        ++checked;
+    }
+    infer::PlacedModel whole = infer::place_model(infer::gguf_weights(moe), members(), resident, options);
+    const std::vector<float> want = whole.model->prefill(prompt);
+    const int tokens[] = {3, 14, 1};
+    std::vector<std::vector<float>> steps;
+    for (int t : tokens) steps.push_back(step_row(*whole.model, t));
+    for (const Case& c : cases) {
+        infer::PlacedModel placed = infer::place_model(infer::gguf_weights(moe), members(), request(c), options);
+        placed.model->fill_homes(placed.model->home_stacks());
+        exact(want, placed.model->prefill(prompt), "a tensor group's prefill through expert slots differs from the group holding every expert");
+        for (size_t i = 0; i < steps.size(); ++i)
+            exact(steps[i], step_row(*placed.model, tokens[i]), "a tensor group's step through expert slots differs from the group holding every expert");
+        ++checked;
+    }
+    // Each member offers its own copies of the marked matrices for a repack, the router of a layer whose experts lie on the host among them.
+    struct OfferedDevice : CachedDevice {
+        std::vector<std::pair<size_t, size_t>> offered;   // inputs and rows
+        bool repack_matrix(backend::WeightView, size_t nin, size_t nout, backend::MatrixReader) override { return offered.emplace_back(nin, nout), true; }
+    };
+    const auto first = std::make_shared<OfferedDevice>(), second = std::make_shared<OfferedDevice>();
+    for (const auto& d : {first, second}) d->set_threads(1);
+    infer::ModelWeights marked = infer::gguf_weights(moe);
+    marked.arch = std::make_shared<MarkedArch>(marked.arch);
+    std::pair<size_t, size_t> router;
+    for (const infer::TensorView& t : marked.tensors)
+        if (t.name == "blk.0.ffn_gate_inp.weight") router = {size_t(t.shape[0]), size_t(t.shape[1])};
+    const infer::PlacedModel offering = infer::place_model(marked, {first, second}, request(cases[0]), options);
+    const auto routers = [&](const OfferedDevice& d) { return (size_t)std::count(d.offered.begin(), d.offered.end(), router); };
+    require(routers(*first) >= 4 && routers(*second) == routers(*first) && second->offered.size() == first->offered.size(),
+            ("a tensor group's members do not offer the same matrices for a repack: " + std::to_string(first->offered.size()) + " with " + std::to_string(routers(*first)) + " routers, then " +
+             std::to_string(second->offered.size()) + " with " + std::to_string(routers(*second))).c_str());
+    ++checked;
+    for (const int cpu_moe : {1, -1}) {
+        const std::string flag = cpu_moe < 0 ? "--cpu-moe" : "--n-cpu-moe";
+        infer::PlacementRequest req = resident;
+        req.cpu_moe = cpu_moe;
+        std::string why;
+        try { infer::plan_placement(infer::gguf_weights(moe), {std::make_shared<HostMemoryDevice>(), std::make_shared<HostMemoryDevice>()}, req, options); }
+        catch (const std::runtime_error& e) { why = e.what(); }
+        require(why == flag + ": a tensor group runs the experts it leaves on the CPU through device slots, and its devices keep no expert cache",
+                ("a tensor group whose devices keep no expert cache was not refused by the flag's name: " + why).c_str());
+        ++checked;
+    }
+}
+
+// A tensor group's experts on the CPU have one default plan, the one through slots that hold a token's picks, also where those slots cut a named KV budget; what would need a plan without slots is refused by name.
+void group_slots_by_default() {
+    constexpr size_t L = 8, E = 64, picks = 32, tokens = 8192;
+    gguf::GGUFModel file = tiny_qwen_moe((int)L, tokens, true);
+    set_experts(file, E);
+    for (auto& [key, value] : file.kv)
+        if (key == "qwen3moe.expert_used_count") value.u = picks;
+    const infer::ModelWeights weights = infer::gguf_weights(file);
+    struct GroupDevice : SizedDevice {
+        bool partial = true, shared = false;
+        bool caches_experts() override { return true; }
+        bool partial_expert_caches() const override { return partial; }
+        bool memory_is_host() const override { return shared; }
+    };
+    infer::PlacementRequest request;
+    request.names = {"a", "b"};
+    request.width = 2;
+    request.ubatch = 2;
+    request.cpu_moe = -1;
+    infer::ModelOptions options;
+    options.kv_tokens = tokens;
+    const auto plan = [&](size_t room, const infer::PlacementRequest& req, bool partial = true, bool shared = false) {
+        std::vector<backend::BackendPtr> members;
+        for (int d = 0; d < 2; ++d) {
+            auto device = std::make_shared<GroupDevice>();
+            device->room = room, device->kept = 0, device->copying = true, device->partial = partial, device->shared = shared;
+            device->set_threads(1);
+            members.push_back(device);
+        }
+        return infer::plan_placement(weights, members, req, options, {}, true, size_t(1) << 40);
+    };
+    const auto kv = [](const infer::PlannedModel& p) { return infer::kv_tokens(p.architecture, p.options); };
+    infer::PlacementRequest slotted = request, single = request;
+    slotted.expert_cache = single.expert_cache = SIZE_MAX, slotted.expert_leftover = true;
+    // The least room the picks' slots fit in cuts the KV budget, and a slot a layer there leaves more of it.
+    const size_t roomy = size_t(1) << 28, room = least_room(roomy, [&](size_t n) { return plan(n, slotted), true; });
+    const infer::PlannedModel want = plan(room, slotted), more = plan(room, single);
+    require(want.kv_cut && kv(more) > kv(want) && want.placement.expert_slots.size() == L && *std::min_element(want.placement.expert_slots.begin(), want.placement.expert_slots.end()) >= picks,
+            ("the picks' slots do not cut the KV budget below what a slot a layer leaves: " + std::to_string(kv(want)) + " and " + std::to_string(kv(more)) + " tokens").c_str());
+    // Every arm is asked before one is judged, so a failure names all that are wrong.
+    std::string wrong;
+    const infer::PlannedModel got = plan(room, request);
+    if (got.placement.expert_slots != want.placement.expert_slots || kv(got) != kv(want) || !got.expert_leftover || got.plan.find("no device slots") != std::string::npos)
+        wrong += "; a named KV budget the picks' slots cut: " + std::to_string(kv(got)) + " tokens, not " + std::to_string(kv(want)) + ", " + infer::host_experts_line(got.placement) +
+                 (got.plan.find("no device slots") == std::string::npos ? "" : ", said to have no device slots");
+    const std::string needs = "--cpu-moe: a tensor group runs the experts it leaves on the CPU through device slots, and ";
+    const auto refused = [&](const char* arm, size_t at, const infer::PlacementRequest& req, bool partial, bool shared, const std::string& why) {
+        std::string said = "it was planned";
+        try {
+            plan(at, req, partial, shared);
+        } catch (const std::runtime_error& e) {
+            said = e.what();
+        }
+        if (said != needs + why) wrong += std::string("; ") + arm + ": " + said;
+    };
+    infer::PlacementRequest none = request;
+    none.expert_auto = false;
+    refused("devices of whole caches only", room, request, false, false, "a takes whole expert caches only (issue 2129)");
+    refused("--expert-cache 0", roomy, none, true, false, "--expert-cache 0 leaves them none");
+    refused("devices in the host's memory", roomy, request, true, true, "a shares the host's memory");
+    require(wrong.empty(), ("a tensor group's default plan" + wrong).c_str());
+    // Whole caches and a named size still run on devices that take no partial cache by default.
+    require(plan(roomy, request, false).placement.expert_slots == std::vector<size_t>(L, E), "a tensor group of whole caches only took no whole cache by default");
+    require(plan(room, single, false).placement.expert_slots.size() == L, "a named partial cache was refused on a tensor group of whole caches only");
+    // A byte less has no room for a token's picks and still for a slot a layer, which only a named size asks for.
+    std::string said = "it was planned";
+    try {
+        plan(room - 1, request);
+    } catch (const std::runtime_error& e) {
+        said = e.what();
+    }
+    require(plan(room - 1, single).placement.expert_slots.size() == L, "a named size has no room where a token's picks just miss it");
+    require(said.rfind(needs + "the slots do not fit: ", 0) == 0 && said.find("; --expert-cache with a size takes fewer slots a layer") != std::string::npos,
+            ("a tensor group without room for a token's picks was not told of a named size: " + said).c_str());
+    checked += 9;
+}
+
 // Experts on the CPU beside a layer split: the first N routed layers' feed-forward blocks run on a CPU added before the devices, with the logits of the model on one CPU, and the fit leaves their bytes off the devices.
 void experts_beside_split() {
     const auto moe = tiny_qwen_moe(4, 2 * 128, true);
@@ -7746,7 +8007,7 @@ void experts_beside_split() {
         require(host_fit(size_t(held + rings) + (size_t(64) << 20)).empty(), "a host with room for its experts and its other state refused the split");
         ++checked;
     }
-    // A tensor group and a CPU listed among several devices are refused by the flag's name, the device reporting no free memory so the fit does not wait for it to settle.
+    // A CPU listed among several devices is refused by the flag's name, the device reporting no free memory so the fit does not wait for it to settle; a tensor group's refusal is group_expert_slots'.
     auto silent = std::make_shared<SizedDevice>();
     silent->unknown = true;
     for (const int cpu_moe : {1, -1}) {
@@ -7754,13 +8015,7 @@ void experts_beside_split() {
         infer::PlacementRequest request;
         request.cpu_moe = cpu_moe;
         request.names = {"a", "b"};
-        request.width = 2;
         std::string why;
-        try { infer::plan_placement(infer::gguf_weights(moe), {std::make_shared<HostMemoryDevice>(), std::make_shared<HostMemoryDevice>()}, request, options); }
-        catch (const std::runtime_error& e) { why = e.what(); }
-        require(why == flag + ": not with a tensor split", "experts on the CPU accepted beside a tensor group, or refused by another flag's name");
-        request.width = 1;
-        why.clear();
         try { infer::plan_placement(infer::gguf_weights(moe), {std::make_shared<backend::CpuBackend>(), silent}, request, options); }
         catch (const std::runtime_error& e) { why = e.what(); }
         require(why.rfind(flag + ": not with the CPU as a device of a split", 0) == 0, "experts on the CPU accepted with the CPU listed among several devices");
@@ -7968,7 +8223,7 @@ int main() {
         std::vector<std::future<void>> waiting;
         split_parts_priced();
         mxfp4_widths();
-        for (void (*settling)() : {kv_fitted, preferred_chunk_fitted, group_chunk_fitted, widest_chunk_fitted, cached_chunk_fitted, kv_refused, lookup_storage_keeps_budget, shared_memory_named, kv_auto_fitted, kv_auto_commit, slots_commit, kv_commit_kept, kv_auto_pool_by_need, kv_auto_overstated, kv_auto_allocation_limit, encoder_charged, fit_cut_first_pass, settles_once, blind_readings_do_not_wait, fit_cut_server_passes, experts_beside_split, replies_arena_fitted, lookup_storage_planned, lookup_storage_auto_host, lookup_storage_auto_driver_kept, lookup_keeps_pace, product_copies_fitted, repack_never_shrinks_pass_or_cache, repacked_matrices_priced, product_copies_priced, layer_split_fits, rounded_buffers_fit, slots_without_a_size, slots_cut_when_short, slots_cut_on_the_short_device, slots_by_default_keep_a_tokens_picks, slots_cut_without_kv})
+        for (void (*settling)() : {kv_fitted, preferred_chunk_fitted, group_chunk_fitted, widest_chunk_fitted, cached_chunk_fitted, kv_refused, lookup_storage_keeps_budget, shared_memory_named, kv_auto_fitted, kv_auto_commit, slots_commit, kv_commit_kept, kv_auto_pool_by_need, kv_auto_overstated, kv_auto_allocation_limit, encoder_charged, fit_cut_first_pass, settles_once, blind_readings_do_not_wait, fit_cut_server_passes, experts_beside_split, replies_arena_fitted, lookup_storage_planned, lookup_storage_auto_host, lookup_storage_auto_driver_kept, lookup_keeps_pace, product_copies_fitted, repack_never_shrinks_pass_or_cache, repacked_matrices_priced, product_copies_priced, layer_split_fits, rounded_buffers_fit, slots_without_a_size, slots_cut_when_short, slots_cut_on_the_short_device, slots_by_default_keep_a_tokens_picks, slots_cut_for_a_group_member, slots_cut_without_kv})
             waiting.push_back(std::async(std::launch::async, settling));
         tensor_widths();
         expert_host_default();
@@ -8032,6 +8287,8 @@ int main() {
         held_lookups_priced_as_allocated();
         values_apart_priced_as_allocated();
         disturbed_units_price_held_rows();
+        group_expert_slots();
+        group_slots_by_default();
         for (auto& settling : waiting) settling.get();
         for (const auto& path : table_files) require(!std::filesystem::exists(path), "a file of the test's own outlived its reader");
         std::cout << "placement: " << checked << " checks across two, three and four CPU backends\n";

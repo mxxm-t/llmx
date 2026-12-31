@@ -4935,6 +4935,78 @@ void land_beside_copy(Backend& g) {
     require(!late && !refused, "a landing stood behind a copy on the stream beside that waits for the main stream");
 }
 
+// A tensor group member's columns of DeepSeek-V4.1's down matrix land and queue as one piece of runs at widths 2 and 4, whole or cut (docs/TESTS.md, backend-rocm).
+// Prints each way's time an expert beside a piece of as many bytes in one run.
+void runs_land(Backend& g) {
+    if (!g.lands()) return;
+    using Clock = std::chrono::steady_clock;
+    constexpr size_t kPitch = 1530, kRows = 4096, kFrame = (kPitch * kRows + 4095) / 4096 * 4096, kRounds = 24;
+    std::vector<uint8_t> memory(kFrame + 4096);
+    uint8_t* const frame = (uint8_t*)(((uintptr_t)memory.data() + 4095) & ~uintptr_t(4095));
+    const std::shared_ptr<void> pin = g.pin_frame(frame, kFrame);
+    require(pin != nullptr, "runs land: a frame is not registered");
+    if (!pin) return;
+    const BufferPtr words = g.alloc(64, Memory::host_coherent);
+    settle_drops(g);
+    const auto* const word = reinterpret_cast<const std::atomic<uint64_t>*>((const uint8_t*)words->host_ptr() + 8);
+    const auto since = [](Clock::time_point t0) { return std::chrono::duration<double, std::micro>(Clock::now() - t0).count(); };
+    const auto median = [](std::vector<double> v) { return std::sort(v.begin(), v.end()), v.empty() ? 0.0 : v[v.size() / 2]; };
+    uint64_t value = 0;
+    for (const auto& [first, blocks] : {std::pair<size_t, size_t>{45, 45}, {46, 22}, {23, 23}}) {
+        const size_t run = blocks * 17, from = first * 17, bytes = run * kRows;
+        if (!g.lands_runs(run, kPitch, kRows)) {
+            std::cout << "  runs land: skipped, no copy engine takes runs\n";
+            return;
+        }
+        const BufferPtr slot = g.alloc(bytes + 64);
+        const Backend::Piece rows{frame + from, slot.get(), 16, bytes, pin, run, kPitch}, flat{frame, slot.get(), 16, bytes, pin};
+        std::vector<double> landed, queued, linear;
+        std::vector<uint8_t> got(bytes + 64), want(bytes + 64);
+        bool right = true, refused = false;
+        const auto ended = [&](Clock::time_point t0) {
+            while (word->load(std::memory_order_acquire) != value && since(t0) < 5e6) {}
+            return word->load(std::memory_order_acquire) == value;
+        };
+        for (size_t r = 0; r < 3 * kRounds && right && !refused; ++r) {
+            for (size_t i = 0; i < kFrame; i += 8) *(uint64_t*)(frame + i) = (i + r * 77 + 1) * 0x9e3779b97f4a7c15ull;
+            std::fill(want.begin(), want.end(), uint8_t(r));
+            g.write(*slot, 0, want.data(), want.size());
+            const Ticket t = g.submit();
+            g.wait(t);
+            const size_t way = r % 3;
+            if (way == 2) std::memcpy(want.data() + 16, frame, bytes);
+            else
+                for (size_t i = 0; i < kRows; ++i) std::memcpy(want.data() + 16 + i * run, frame + from + i * kPitch, run);
+            const auto t0 = Clock::now();
+            if (way == 1) {
+                const auto b = g.copy_behind(&rows, 1, t, true);
+                refused = !b;
+                size_t sent = 0;
+                if (b && r % 2) g.copy_cut(b), sent = g.copy_at(b).sent;
+                if (b && !(r % 2))
+                    while (g.copies_go_on() && since(t0) < 5e6) {}
+                if (b && !(r % 2)) sent = g.copy_at(b).there, queued.push_back(since(t0)), right = sent == bytes;
+                right = right && sent % run == 0;
+                if (b && sent < bytes) {
+                    const Backend::Piece rest{frame + from + sent / run * kPitch, slot.get(), 16 + sent, bytes - sent, pin, run, kPitch};
+                    refused = !g.land(&rest, 1, t, *words, 8, ++value);
+                    right = right && !refused && ended(t0);
+                }
+            } else {
+                refused = !g.land(way ? &flat : &rows, 1, t, *words, 8, ++value);
+                right = !refused && ended(t0);
+                (way ? linear : landed).push_back(since(t0));
+            }
+            g.wait_landings();
+            g.read(*slot, 0, got.data(), got.size());
+            right = right && got == want;
+        }
+        require(!refused, "runs land: a member's runs were refused");
+        require(right, "runs land: a member's runs were not all there at their word, or another byte moved");
+        std::printf("  runs land: %zu runs of %zu bytes in %.0f us, queued in %.0f us, as many bytes in one run in %.0f us\n", kRows, run, median(landed), median(queued), median(linear));
+    }
+}
+
 // Copies nobody waits for yet (Backend::copy_behind) on the card: their bytes whole, a cut one's up to what it says is there and none past it, and a landing beside one within two pieces.
 void copies_behind(Backend& g) {
     if (!g.lands()) return;
@@ -5306,6 +5378,127 @@ void streams_check() {
     std::cout << "  streams: 50 group sums beside landings, slowest " << worst * 1e3 << " ms\n";
 }
 
+// Copies back of a tensor group's parts of experts into shared frames (Backend::queue_expert_slots), every member at once on a thread and, where there are as many, a card of its own:
+// its bytes are there as its word comes, the members' parts make the stored experts, and no byte between the stacks moves, over runs of odd lengths that meet inside a word.
+void parts_back_check() {
+#if defined(_WIN32)
+    std::cout << "backend-rocm: a member's part copied back skipped, since nothing is copied beside the streams on Windows\n";
+    return;
+#endif
+    const std::vector<BackendPtr> d = rocm_devices(4);
+    static constexpr size_t kExperts = 4, kRows = 1024, kBlock = 17, kRounds = 40;  // static, since MSVC sizes no array in a lambda by a captured constant
+    const std::vector<std::vector<size_t>> cuts = {{23, 22}, {10, 9, 8}, {23, 23, 22, 22}};   // a down row's blocks by member
+    for (const std::vector<size_t>& cut : cuts) {
+        const size_t W = cut.size(), pitch = kBlock * std::accumulate(cut.begin(), cut.end(), size_t(0)), gate = 3 * 4096;
+        const size_t lead = 1024, down_at = lead + W * gate + 512, frame = (down_at + kRows * pitch + 8191) / 4096 * 4096;
+        // Two sets of stored experts, written in turn, so a byte that stayed from the round before shows.
+        std::vector<uint8_t> want[2], memory(kExperts * frame + 4096);
+        uint8_t* const at = (uint8_t*)(((uintptr_t)memory.data() + 4095) & ~uintptr_t(4095));
+        std::memset(at, 0xc3, kExperts * frame);
+        for (int set = 0; set < 2; ++set) {
+            want[set].assign(kExperts * frame, 0xc3);
+            for (size_t e = 0; e < kExperts; ++e)
+                for (size_t i = 0; i < W * gate + kRows * pitch; ++i) want[set][e * frame + (i < W * gate ? lead + i : down_at + i - W * gate)] = uint8_t(i * 31 + (i >> 9) + e * 57 + set * 101);
+        }
+        struct Member {
+            Backend* g = nullptr;
+            BufferPtr gates, downs, words;
+            backend::ExpertSlots c;
+            backend::ExpertShape own, stored;
+            Ticket filled = 0;
+        };
+        std::vector<Member> members(W);
+        format::ReadQueue reads;
+        backend::ExpertTier tier(frame, 1, 0, [] { return std::optional<size_t>(size_t(1) << 30); }, reads);
+        tier.add_layer(1, 1, backend::ExpertShape({4096, 0, 0}), {}, {}, ~size_t(0), {}, 1, W);
+        const std::shared_ptr<void> pin = d[0]->pin_frame(at, kExperts * frame);
+        require(pin != nullptr, "parts back: the frames are not registered");
+        if (!pin) return;
+        size_t from = 0;
+        for (size_t m = 0; m < W; ++m) {
+            Member& w = members[m];
+            w.g = d[d.size() >= W ? m : 0].get();
+            const size_t run = cut[m] * kBlock;
+            std::vector<uint8_t> gates(2 * kExperts * gate), downs(2 * kExperts * kRows * run);
+            for (size_t s = 0; s < 2 * kExperts; ++s) {
+                const uint8_t* const whole = want[s / kExperts].data() + s % kExperts * frame;
+                std::memcpy(gates.data() + s * gate, whole + lead + m * gate, gate);
+                for (size_t r = 0; r < kRows; ++r) std::memcpy(downs.data() + (s * kRows + r) * run, whole + down_at + r * pitch + from, run);
+            }
+            w.gates = w.g->alloc(gates.size()), w.downs = w.g->alloc(downs.size()), w.words = w.g->alloc(64, Memory::host_coherent);
+            w.g->write(*w.gates, 0, gates.data(), gates.size()), w.g->write(*w.downs, 0, downs.data(), downs.size());
+            const size_t strides[3] = {gate, 0, kRows * run}, phase[3] = {lead, backend::ExpertShape::kAny, down_at % 4096};
+            const backend::ExpertShape::Part part[3] = {{W * gate, m * gate, gate, gate}, {}, {kRows * pitch, from, run, pitch}};
+            w.own = backend::ExpertShape(strides, part, phase), w.stored = w.own.stored();
+            require(w.own.at[0] == lead && w.own.at[2] == down_at, "parts back: the frame lies otherwise than the check's");
+            w.c.slots = 2 * kExperts, w.c.tier = &tier;
+            w.c.stack[0].dst = w.gates.get(), w.c.stack[0].stride = gate, w.c.stack[0].part = part[0];
+            w.c.stack[2].dst = w.downs.get(), w.c.stack[2].stride = kRows * run, w.c.stack[2].part = part[2];
+            w.g->ready_frames(w.c);
+            w.g->sync();
+            w.filled = w.g->submit();
+            w.g->wait(w.filled);
+            from += run;
+        }
+        std::atomic<size_t> wrong{0}, refused{0}, early{0}, ready{0};
+        size_t mixed = 0;
+        double slowest = 0;
+        for (size_t round = 1; round <= kRounds; ++round) {
+            const size_t set = round & 1;
+            const auto t0 = std::chrono::steady_clock::now();
+            std::vector<std::thread> threads;
+            ready = 0;
+            for (size_t m = 0; m < W; ++m)
+                threads.emplace_back([&, m] {
+                    Member& w = members[m];
+                    uint32_t slots[kExperts];
+                    uint8_t* to[kExperts];
+                    const backend::ExpertShape* shapes[kExperts];
+                    for (size_t e = 0; e < kExperts; ++e) slots[e] = uint32_t(set * kExperts + e), to[e] = at + e * frame, shapes[e] = &w.stored;
+                    ++ready;
+                    while (ready < W) {}
+                    try {
+                        // Members of one card share a ring, whose words lie apart by member.
+                        if (!w.g->queue_expert_slots(w.c, slots, to, shapes, kExperts, w.filled) || !w.g->ticket_expert_slots(*w.words, 8, round) || !w.g->ticket_expert_slots(*w.words, 16, round)) return void(++refused);
+                    } catch (const std::exception&) {
+                        return void(++refused);
+                    }
+                    const auto* const word = reinterpret_cast<const std::atomic<uint64_t>*>((const uint8_t*)w.words->host_ptr() + 8);
+                    // The second word, as a pull's behind its wave's, comes with the first there, both waiting for the runs.
+                    const auto late = [&] { return std::chrono::steady_clock::now() - t0 > std::chrono::seconds(5); };
+                    while (word[0].load(std::memory_order_acquire) != round) {
+                        if (word[1].load(std::memory_order_acquire) == round && word[0].load(std::memory_order_acquire) != round) return void(++early);
+                        if (late()) return void(++refused);
+                    }
+                    for (size_t e = 0; e < kExperts; ++e)
+                        for (size_t i = 0; i < w.own.stacks; ++i)
+                            w.own.runs(i, 0, w.own.stride[i], [&](size_t off, size_t, size_t n) { wrong += std::memcmp(to[e] + w.own.at[i] + off, want[set].data() + e * frame + w.own.at[i] + off, n) != 0; });
+                });
+            for (std::thread& t : threads) t.join();
+            for (Member& w : members) w.g->wait_expert_slots();
+            mixed += std::memcmp(at, want[set].data(), kExperts * frame) != 0;
+            slowest = std::max(slowest, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+        }
+        const std::string what = "parts back: a group of " + std::to_string(W) + (d.size() >= W ? " on as many cards" : " on one card");
+        require(!refused, what + " was refused " + std::to_string(refused) + " copies back");
+        require(!early, what + ": the second word came before the first in " + std::to_string(early) + " waves");
+        require(!wrong && !mixed, what + ": " + std::to_string(wrong) + " runs were wrong as their word came, and " + std::to_string(mixed) + " rounds left other frames");
+        std::cout << "  " << what << ": " << kRounds << " rounds of " << kExperts << " experts, slowest " << slowest << " ms\n";
+    }
+}
+
+// Stack i of expert e, whose slots' bytes are host[i]'s, as its runs of a frame at `to`: written there, or compared with what the frame has.
+void put_expert(const backend::ExpertShape& shape, uint8_t* to, const std::vector<uint8_t> host[3], size_t e) {
+    for (size_t i = 0; i < shape.stacks; ++i)
+        shape.runs(i, 0, shape.stride[i], [&](size_t from, size_t at, size_t n) { std::memcpy(to + shape.at[i] + from, host[i].data() + e * shape.stride[i] + at, n); });
+}
+bool holds_expert(const backend::ExpertShape& shape, const uint8_t* at_frame, const std::vector<uint8_t> host[3], size_t e) {
+    bool equal = true;
+    for (size_t i = 0; i < shape.stacks; ++i)
+        shape.runs(i, 0, shape.stride[i], [&](size_t from, size_t at, size_t n) { equal = equal && std::memcmp(at_frame + shape.at[i] + from, host[i].data() + e * shape.stride[i] + at, n) == 0; });
+    return equal;
+}
+
 // A step's copy back on a card whose pulls read the host's tier in place: every seated expert a pull takes the slot of and the tier has no frame for leaves its slot's bytes in a registered frame of lower need, and the step's bits hold.
 template <class Step>
 void expert_copy_back(Backend& g, Step&& run, const std::vector<float>& picked_words, const std::vector<uint8_t> host[3], const backend::ExpertShape& shape, format::ReadQueue& reads) {
@@ -5328,14 +5521,14 @@ void expert_copy_back(Backend& g, Step&& run, const std::vector<float>& picked_w
         const bool picked_or_warmed = std::find(warmed.begin(), warmed.end(), e) != warmed.end();
         if (!picked_or_warmed && e < few) continue;
         if (uint8_t* to = tier.warm(0, e)) {
-            for (size_t i = 0; i < shape.stacks; ++i) std::memcpy(to + shape.at[i], host[i].data() + e * shape.stride[i], shape.stride[i]);
+            put_expert(shape, to, host, e);
             ++warm;
         }
     }
     // The load's call alone has the frames registered, before any step.
     backend::ExpertSlots loaded;
-    loaded.tier = &tier, loaded.frame_at = shape.at[0];
-    for (size_t i = 0; i < shape.stacks; ++i) loaded.stack[i].stride = shape.stride[i];
+    loaded.tier = &tier;
+    for (size_t i = 0; i < shape.stacks; ++i) loaded.stack[i].stride = shape.stride[i], loaded.stack[i].part = shape.part[i];
     g.ready_frames(loaded);
     for (int i = 0; i < 10000 && tier.counts().pinned < warm; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
     require(tier.counts().pinned == warm, "backend-rocm: copy back: the card did not register the load's frames");
@@ -5350,9 +5543,7 @@ void expert_copy_back(Backend& g, Step&& run, const std::vector<float>& picked_w
     for (const uint32_t e : seated) {
         const uint8_t* at = tier.holds(0, e);
         if (!at) continue;
-        bool equal = true;
-        for (size_t i = 0; i < shape.stacks; ++i) equal = equal && std::memcmp(at + shape.at[i], host[i].data() + e * shape.stride[i], shape.stride[i]) == 0;
-        require(equal, "backend-rocm: copy back: a kept expert's frame holds other bytes than its slot had");
+        require(holds_expert(shape, at, host, e), "backend-rocm: copy back: a kept expert's frame holds other bytes than its slot had");
         ++found;
     }
     require(found == c.kept, "backend-rocm: copy back: the seated experts the tier holds are the copies back counted kept");
@@ -5370,12 +5561,12 @@ void reply_need(Backend& g) {
     moe::check_reply_need(g, [](uint32_t, size_t nin, size_t rows, uint32_t seed) { return q8_matrix(nin, rows, seed); }, require, "backend-rocm", copies_back);
 }
 
-// A cached step from the host's tier, some experts warm: each pull reads its frame in place, with the bits of every expert on the device and of the generic ring, and with `first` a second card reads the frames `first` registered.
-// Shrinks forced while the waves run let frames go and keep the bits, every pull counted on one path and every step under a time limit; a Windows module's pull is told its allocations, so it reads every frame through the ring.
-void expert_frames(Backend& g, int warm = 20, Backend* first = nullptr) {
+// A cached step from the host's tier, some experts warm, reads its frames in place with the bits of every expert on the device, also while shrinks take frames (docs/TESTS.md, backend-rocm).
+// With `first` a second card reads the frames `first` registered, and with `member` the slots hold a tensor group member's part of each stored expert.
+void expert_frames(Backend& g, int warm = 20, Backend* first = nullptr, bool member = false) {
     if (!g.caches_experts()) return;
-    const size_t nin = 2560, ne = 512, k = 10, ff = 320, few = 24;
-    const uint32_t q8 = quant::GGML_TYPE_Q8_0;
+    const size_t nin = 2560, ne = 512, k = 10, ff = member ? 288 : 384, few = 24;
+    const uint32_t type = member ? quant::GGML_TYPE_MXFP4 : quant::GGML_TYPE_Q8_0;
     const std::vector<float> h = row_classes::values(nin, 181), rgw = row_classes::values(nin, 182, 0.01f), zero(nin, 0.0f);
     std::vector<float> router(ne * nin);
     double hh = 0;
@@ -5383,7 +5574,14 @@ void expert_frames(Backend& g, int warm = 20, Backend* first = nullptr) {
     for (size_t e = 0; e < ne; ++e)
         for (size_t i = 0; i < nin; ++i) router[e * nin + i] = float(h[i] * (e < few ? 1.0 + 0.17 * double((e * 7) % few) : -10.0) / hh);
     auto hb = g.adopt(h.data(), h.size() * 4), rb = g.adopt(router.data(), router.size() * 4), gb = g.adopt(rgw.data(), nin * 4), zb = g.adopt(zero.data(), nin * 4);
-    const size_t stride[3] = {quant::row_bytes(q8, nin, ff), quant::row_bytes(q8, nin, ff), quant::row_bytes(q8, ff, nin)};
+    const size_t stride[3] = {quant::row_bytes(type, nin, ff), quant::row_bytes(type, nin, ff), quant::row_bytes(type, ff, nin)};
+    const size_t run = quant::row_bytes(type, ff, 1), pitch = 3 * run;
+    // A stored expert is whole pages, so that its stack takes its file's page phase.
+    const auto pages = [](size_t n) { return (n + 4095) / 4096 * 4096; };
+    const backend::ExpertShape::Part part[3] = {member ? backend::ExpertShape::Part{pages(2 * stride[0]), stride[0], stride[0], stride[0]} : backend::ExpertShape::Part{},
+                                                member ? backend::ExpertShape::Part{pages(2 * stride[1]), stride[1], stride[1], stride[1]} : backend::ExpertShape::Part{},
+                                                member ? backend::ExpertShape::Part{pages(nin * pitch), run, run, pitch} : backend::ExpertShape::Part{}};
+    require(!member || (run % 2 && pitch % 2), "backend-rocm: a member's down runs do not split words at every byte");
     const std::filesystem::path path = std::filesystem::temp_directory_path() / ("llmx-expert-frames-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".bin");
     // Declared before the file's reader, so the reader has closed it by then.
     struct Removed {
@@ -5395,22 +5593,29 @@ void expert_frames(Backend& g, int warm = 20, Backend* first = nullptr) {
     } const removed{path};
     std::vector<uint8_t> host[3];
     BufferPtr whole[3];
-    uint64_t file_at[3] = {0, 0, 0};
+    // Whole pages an expert behind a lead of 1 KiB, so on 4 KiB pages the frame's stacks start 1 KiB in, and a copy back that packed them from its first byte would land where no pull reads them.
+    uint64_t file_at[3] = {1024, 0, 0};
     {
         std::ofstream out(path, std::ios::binary);
+        out.write(std::string(file_at[0], '\x5a').data(), (std::streamsize)file_at[0]);
         for (int i = 0; i < 3; ++i) {
-            const std::vector<uint8_t> m = i < 2 ? q8_matrix(nin, few * ff, 183 + (uint32_t)i) : q8_matrix(ff, few * nin, 185);
+            const std::vector<uint8_t> m = i < 2 ? typed_matrix(type, nin, few * ff, 183 + (uint32_t)i) : typed_matrix(type, ff, few * nin, 185);
             host[i].assign(ne * stride[i], 0);
             std::memcpy(host[i].data(), m.data(), m.size());
             whole[i] = g.alloc(host[i].size());
             g.write(*whole[i], 0, host[i].data(), host[i].size());
             // The router picks none past `few`, so the file ends each stack there.
-            if (i < 2) file_at[i + 1] = file_at[i] + m.size();
-            out.write((const char*)m.data(), (std::streamsize)m.size());
+            std::vector<uint8_t> stored(few * (member ? part[i].whole : stride[i]), 0x5a);
+            for (size_t b = 0, width = member ? part[i].run : stride[i]; b < m.size(); b += width) {
+                const size_t e = b / stride[i], at = b % stride[i] / width;
+                std::memcpy(stored.data() + (member ? e * part[i].whole + part[i].from + at * part[i].pitch : b), m.data() + b, width);
+            }
+            if (i < 2) file_at[i + 1] = file_at[i] + stored.size();
+            out.write((const char*)stored.data(), (std::streamsize)stored.size());
         }
     }
     const format::FileReader file(path.u8string());
-    const std::vector<uint8_t> sg = q8_matrix(nin, ff, 186), su = q8_matrix(nin, ff, 187), sd = q8_matrix(ff, nin, 188);
+    const std::vector<uint8_t> sg = typed_matrix(type, nin, ff, 186), su = typed_matrix(type, nin, ff, 187), sd = typed_matrix(type, ff, nin, 188);
     auto sgb = g.adopt(sg.data(), sg.size()), sub = g.adopt(su.data(), su.size()), sdb = g.adopt(sd.data(), sd.size());
     struct Out {
         BufferPtr scores, ids, weights, gate, up, act, sgate, sup, sact, rg, y;
@@ -5420,10 +5625,10 @@ void expert_frames(Backend& g, int warm = 20, Backend* first = nullptr) {
         return Out{g.alloc(ne * 4), g.alloc(k * 4), g.alloc(k * 4), g.alloc(k * ff * 4), g.alloc(k * ff * 4), g.alloc(k * ff * 4), g.alloc(ff * 4), g.alloc(ff * 4), g.alloc(ff * 4), g.alloc(4), g.alloc(nin * 4), {}};
     };
     const auto step = [&](Out& o, MoeShared& sh, const BufferPtr w[3]) {
-        sh = MoeShared{Projection{{q8, {sgb.get(), 0}}, {o.sgate.get(), 0}, ff}, Projection{{q8, {sub.get(), 0}}, {o.sup.get(), 0}, ff}, {q8, {sdb.get(), 0}}, {o.sact.get(), 0},
+        sh = MoeShared{Projection{{type, {sgb.get(), 0}}, {o.sgate.get(), 0}, ff}, Projection{{type, {sub.get(), 0}}, {o.sup.get(), 0}, ff}, {type, {sdb.get(), 0}}, {o.sact.get(), 0},
                        Projection{{quant::GGML_TYPE_F32, {gb.get(), 0}}, {o.rg.get(), 0}, 1}};
         return MoeStep{Projection{{quant::GGML_TYPE_F32, {rb.get(), 0}}, {o.scores.get(), 0}, ne}, k, backend::RouteRule::softmax(true), {o.ids.get(), 0}, {o.weights.get(), 0},
-                       Projection{{q8, {w[0].get(), 0}}, {o.gate.get(), 0}, ff}, Projection{{q8, {w[1].get(), 0}}, {o.up.get(), 0}, ff}, {q8, {w[2].get(), 0}}, {o.act.get(), 0}, &sh, zb.get(), &o.scratch};
+                       Projection{{type, {w[0].get(), 0}}, {o.gate.get(), 0}, ff}, Projection{{type, {w[1].get(), 0}}, {o.up.get(), 0}, ff}, {type, {w[2].get(), 0}}, {o.act.get(), 0}, &sh, zb.get(), &o.scratch};
     };
     const RowRun decode[1] = {{1, 1}};
     Out ref = outs();
@@ -5432,8 +5637,9 @@ void expert_frames(Backend& g, int warm = 20, Backend* first = nullptr) {
     const std::vector<float> want = read(g, *ref.y, nin);
     // A tier of every expert, five of the router's picks warm from the load, which reads them through a view of the whole tier as Model::home_stacks gives it; the first takes frame 0, where that view starts.
     backend::ExpertSlots laid;
-    for (int i = 0; i < 3; ++i) laid.stack[i].stride = stride[i], laid.stack[i].file = &file, laid.stack[i].file_at = file_at[i];
+    for (int i = 0; i < 3; ++i) laid.stack[i].stride = stride[i], laid.stack[i].file = &file, laid.stack[i].file_at = file_at[i], laid.stack[i].part = part[i];
     const backend::ExpertShape shape = laid.shape();
+    require(core::page_size() != 4096 || shape.at[0] == 1024, "backend-rocm: the frames start at the file's page phase");
     const size_t frame_bytes = shape.end;
     // The room leaves 64 frames past the reserve, so none at all is a shrink that lets every frame go.
     const size_t frames64 = 64 * backend::ExpertTier::whole_pages(frame_bytes);
@@ -5443,8 +5649,7 @@ void expert_frames(Backend& g, int warm = 20, Backend* first = nullptr) {
         auto t = std::make_unique<backend::ExpertTier>(frame_bytes, ne, frames64, [&] { return std::optional<size_t>(room.load()); }, reads);
         t->add_layer(ne, few, shape, {}, {});
         for (const uint32_t e : in)
-            if (uint8_t* to = t->warm(0, e))
-                for (size_t i = 0; i < shape.stacks; ++i) std::memcpy(to + shape.at[i], host[i].data() + e * stride[i], stride[i]);
+            if (uint8_t* to = t->warm(0, e)) put_expert(shape, to, host, e);
         const BufferPtr view = g.wrap_host(t->data(), t->size());
         const BufferPtr sink = g.alloc(stride[0]);
         // Windows HIP may refuse the registration, as the load allows (expert_homes.hpp, Model::home_stacks).
@@ -5465,7 +5670,7 @@ void expert_frames(Backend& g, int warm = 20, Backend* first = nullptr) {
         BufferPtr dst[3];
         for (int i = 0; i < 3; ++i) {
             dst[i] = g.alloc(few * stride[i]);
-            slots.stack[i].dst = dst[i].get(), slots.stack[i].host = host[i].data(), slots.stack[i].stride = stride[i], slots.stack[i].file = &file, slots.stack[i].file_at = file_at[i] + past;
+            slots.stack[i].dst = dst[i].get(), slots.stack[i].host = host[i].data(), slots.stack[i].stride = stride[i], slots.stack[i].file = &file, slots.stack[i].file_at = file_at[i] + past, slots.stack[i].part = part[i];
         }
         const std::vector<uint32_t> words = slots.fresh();
         BufferPtr state = g.alloc(words.size() * 4);
@@ -5501,14 +5706,15 @@ void expert_frames(Backend& g, int warm = 20, Backend* first = nullptr) {
     const bool placed = true;
 #endif
     // A pull from a registered frame lands beside the device's work where the backend lands copies, and is read in the frame by the device's own pull where it does not.
-    const auto from_frames = [&](const Arm& a) { return g.lands() ? a.landed : a.in_frame; };
-    const auto other_way = [&](const Arm& a) { return g.lands() ? a.in_frame : a.landed; };
+    const bool lands = g.lands() && (!member || g.lands_runs(run, pitch, nin));
+    const auto from_frames = [&](const Arm& a) { return lands ? a.landed : a.in_frame; };
+    const auto other_way = [&](const Arm& a) { return lands ? a.in_frame : a.landed; };
     const auto paths = [&](const Arm& a) {
         return " (" + std::to_string(a.landed) + " landed, " + std::to_string(a.in_frame) + " in a frame, " + std::to_string(a.no_frame) + " with no frame, " + std::to_string(a.late) + " late, " + std::to_string(a.unpinned) + " unpinned, " + std::to_string(a.no_place) + " with no place, " +
-               std::to_string(a.kept) + " kept of " + std::to_string(a.pulled) + " pulled, the backend " + (g.lands() ? "lands" : "does not land") + ")";
+               std::to_string(a.kept) + " kept of " + std::to_string(a.pulled) + " pulled, the backend " + (lands ? "lands" : "does not land") + ")";
     };
     const auto in_place_tier = make_tier(), bounce_tier = make_tier();
-    const std::string at = std::string(first ? "a second card's " : "an ") + "expert cache step read from its file through the host's tier";
+    const std::string at = std::string(first ? "a second card's " : "an ") + "expert cache step read from its file through the host's tier" + (member ? " as a group member's part" : "");
     if (first) {
         require(in_place_tier->registrar(typeid(*first), [first](void* memory, size_t bytes) { return first->pin_frame(memory, bytes); }), at + ": the first card did not become the tier's registrar");
         for (int i = 0; i < 10000 && in_place_tier->counts().pinned < 5; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -5625,18 +5831,16 @@ void expert_frames(Backend& g, int warm = 20, Backend* first = nullptr) {
     const auto at_q = [](std::vector<double> v, double q) { return v.empty() ? 0.0 : (std::sort(v.begin(), v.end()), v[std::min(v.size() - 1, size_t(q * double(v.size())))]); };
     std::cout << "backend-rocm: " << at << ": " << drop_ms.size() << " shrinks' drops given back in p50 " << at_q(drop_ms, 0.5) << " ms, p99 " << at_q(drop_ms, 0.99) << " ms, max " << at_q(drop_ms, 1.0)
               << " ms; a step's p50 " << at_q(warm_ms, 0.5) << " ms on a warm tier and " << at_q(shrunk_ms, 0.5) << " ms beside the shrinks\n";
-    // The copy back's frames start 1 KiB in, so a copy that packed the stacks from the frame's first byte would land where no pull reads them.
-    laid.frame_at = 1024;
     if (!first && placed) expert_copy_back(g, [&](backend::ExpertTier& tier, size_t slots, const std::vector<uint32_t>& seated) {
         // The step of `arm` on `slots` slots that start holding `seated`, their bytes written in, so each pull takes a seated expert's slot.
         backend::ExpertSlots c;
         backend::ExpertSlots::RingCounts counts;
-        c.slots = slots, c.n_expert = ne, c.cover = 0.5, c.counts = &counts, c.tier = &tier, c.frame_at = laid.frame_at;
+        c.slots = slots, c.n_expert = ne, c.cover = 0.5, c.counts = &counts, c.tier = &tier;
         BufferPtr dst[3];
         for (int i = 0; i < 3; ++i) {
             dst[i] = g.alloc(slots * stride[i]);
             for (size_t s = 0; s < seated.size(); ++s) g.write(*dst[i], s * stride[i], host[i].data() + seated[s] * stride[i], stride[i]);
-            c.stack[i].dst = dst[i].get(), c.stack[i].host = host[i].data(), c.stack[i].stride = stride[i], c.stack[i].file = &file, c.stack[i].file_at = file_at[i];
+            c.stack[i].dst = dst[i].get(), c.stack[i].host = host[i].data(), c.stack[i].stride = stride[i], c.stack[i].file = &file, c.stack[i].file_at = file_at[i], c.stack[i].part = part[i];
         }
         std::vector<uint32_t> words = c.fresh();
         for (size_t s = 0; s < seated.size(); ++s) words[1 + seated[s]] = uint32_t(s + 1), words[c.owner_at() + s] = seated[s] + 1;
@@ -13726,6 +13930,8 @@ int main(int argc, char** argv) {
         // `expert-frames [STEPS]` runs only a cached step from the host's tier, with STEPS steps, of two waves each, on a warm tier.
         if (argc > 1 && std::string(argv[1]) == "expert-frames") {
             expert_frames(*g, argc > 2 ? std::atoi(argv[2]) : 20);
+            expert_frames(*g, argc > 2 ? std::atoi(argv[2]) : 20, nullptr, true);
+            parts_back_check();
 #if !defined(_WIN32)
             if (rocm_devices(2).size() == 2) expert_frames(*rocm_backend(1), 2, g.get());
 #endif
@@ -13740,6 +13946,7 @@ int main(int argc, char** argv) {
             land_beside_copy(*g);
             pull_from_stage(*g);
             copies_behind(*g);
+            runs_land(*g);
             landed_reads(*g);
             streams_check();
             std::cout << (failures ? "backend-rocm land: FAIL\n" : "backend-rocm land: PASS\n");
@@ -13762,6 +13969,7 @@ int main(int argc, char** argv) {
             end_net(*g);
             moe::check_pool_fault(*g, [](uint32_t, size_t nin, size_t rows, uint32_t seed) { return q8_matrix(nin, rows, seed); }, require, "backend-rocm");
             expert_frames(*g);
+            expert_frames(*g, 2, nullptr, true);
             expert_wave_twins(*g);
             moe_route_bf16(*g);
             moe_rows_bits(*g);
@@ -13858,6 +14066,7 @@ int main(int argc, char** argv) {
             end_net(*g);
             moe::check_pool_fault(*g, [](uint32_t, size_t nin, size_t rows, uint32_t seed) { return q8_matrix(nin, rows, seed); }, require, "backend-rocm");
             expert_frames(*g);
+            expert_frames(*g, 2, nullptr, true);
             expert_wave_twins(*g);
             moe_rows_bits(*g);
             moe_grouped_q8_bits(*g);
@@ -13941,6 +14150,7 @@ int main(int argc, char** argv) {
         land_copies(*g);
         pull_from_stage(*g);
         copies_behind(*g);
+        runs_land(*g);
         landed_reads(*g);
         streams_check();
         ops(*g, *c);

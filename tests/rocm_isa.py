@@ -187,6 +187,7 @@ REL_TILES = ["llmx_attention_rel_tile", "llmx_attention_rel_tile_g3"]
 # Both relative tiles, builds of one body, read and write their rows' output at each fold in 16-byte words on every target that builds them.
 REL_QUADS, REL_NARROW_LOADS = REL_TILES, ("global_load_dwordx2 ", "global_load_b64 ")
 # The expert pull, which copies an expert from a ring entry or in place from a frame of the host's tier with one loop on every target.
+GATHER = "llmx_expert_gather"  # its twin for a frame's runs, held to no scratch and no spill
 PULL, QUAD_LOADS = "llmx_expert_pull", ("global_load_dwordx4 ", "global_load_b128 ")
 # The expert cache's other steps: a wave, a closing layer's own wave, the lend that hands slots over and the end net's counts and answer, whose counts and keys stay in registers on every target.
 EXPERT_STEPS = ["llmx_expert_wave", "llmx_expert_keep", "llmx_expert_round", "llmx_expert_lend", "llmx_expert_seen", "llmx_expert_hidden", "llmx_expert_answer", "llmx_expert_expect"]
@@ -2560,6 +2561,9 @@ def f32_check(build, wave64):
         fails += why is not None
     why = grid_rows_finding(obj.text(GRID_ROWS))
     print("%s %s %s %s" % ("FAIL" if why else "PASS", t, GRID_ROWS, why or "a scale loaded for each weight row beside its codes"))
+    fails += why is not None
+    why = spill_finding(notes, GATHER)
+    print("%s %s %s %s" % ("FAIL" if why else "PASS", t, GATHER, why or "no scratch and no spill"))
     fails += why is not None
     why = spill_finding(notes, PULL) or pull_finding(obj.text(PULL))
     print("%s %s %s %s" % ("FAIL" if why else "PASS", t, PULL, why or "copies in 16-byte global words with no scratch or spill"))

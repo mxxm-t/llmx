@@ -18,6 +18,7 @@
 #include "loading_backend.hpp"
 #include "cut_reads.hpp"
 #include "slot_check.hpp"
+#include "stepped_cache.hpp"
 #include "tiny_qwen.hpp"
 
 void require(bool value, const char* message) {
@@ -1212,6 +1213,55 @@ void experts_checks(const std::string& path) {
     }
 }
 
+// The slot check over a tensor group of two on the model made_experts_checks wrote at `path`: the members hold different parts of one expert, so each is compared with its own bytes of the file.
+// The second check reads what the first left in the table, and one member's right bytes are wrong in the other's slot, here of the down matrix, whose part is a run of every row.
+void group_slots_checks(const std::string& path) {
+    std::vector<backend::BackendPtr> members;
+    infer::PlacementRequest request;
+    for (size_t m = 0; m < 2; ++m) {
+        auto member = std::make_shared<SteppedCache>();
+        member->room = size_t(1) << 28;
+        members.push_back(member);
+        request.names.push_back("device" + std::to_string(m));
+    }
+    request.width = 2, request.ubatch = 2, request.cpu_moe = -1;
+    const gguf::GGUFModel file = gguf::read_gguf(path);
+    for (const gguf::TensorInfo& t : file.tensors)
+        if (t.name.find("_exps.") != std::string::npos) request.expert_cache += size_t(t.data_size()) / 8 * 3;   // on each member the halves of six of a layer's eight experts
+    infer::ModelOptions options;
+    options.kv_tokens = 64;
+    options.dtype = backend::Dtype::f32;
+    request.dtype = backend::Dtype::f32;
+    const auto loaded = infer::load_model(path, members, request, options, {}, infer::LoadMode::mapped);
+    const std::string table = path + ".group-slots";
+    std::filesystem::remove(std::filesystem::u8path(table));
+    std::ostringstream said;
+    const auto check = [&] { said.str(""); return slot_check::run(*loaded->model, loaded->file.files, table, said); };
+    const slot_check::Counts first = check(), again = check();
+    require(first.loaded && !first.wrong && !again.wrong && again.compared() == first.compared() && said.str().find(" 0 stacks new in the table") != std::string::npos,
+            ("a group's slots do not all hold their parts, or the table does not have them:\n" + said.str()).c_str());
+    // The host is the device before the members.
+    require(loaded->model->slot_devices() == 3, "a group of two beside experts on the host is not three devices");
+    infer::Model::SlotStack at[2]{};
+    std::vector<uint8_t> bytes[2];
+    loaded->model->each_slot_stack(2, [&](const infer::Model::SlotStack& s) { if (s.stack == 2) at[1] = s; });
+    require(at[1].device, "the group's second member has no slot");
+    loaded->model->each_slot_stack(1, [&](const infer::Model::SlotStack& s) { if (s.layer == at[1].layer && s.expert == at[1].expert && s.stack == 2) at[0] = s; });
+    require(at[0].device && at[0].bytes == at[1].bytes, "the group's members do not both hold a part of one expert");
+    for (size_t m = 0; m < 2; ++m) {
+        bytes[m].resize(at[m].bytes);
+        at[m].device->read(*at[m].buffer, at[m].offset, bytes[m].data(), bytes[m].size());
+    }
+    require(bytes[0] != bytes[1], "the members' parts of the expert are equal, so the check has nothing to tell apart");
+    at[1].device->write(*at[1].buffer, at[1].offset, bytes[0].data(), bytes[0].size());
+    const std::string named = "WRONG device 2 layer " + std::to_string(at[1].layer) + " slot " + std::to_string(at[1].slot) + " expert " + std::to_string(at[1].expert) + " stack 2 ";
+    require(check().wrong == 1 && said.str().find(named) != std::string::npos && said.str().find("wrong bytes are also at file expert ") != std::string::npos && said.str().find("the tier's frame: wrong") == std::string::npos,
+            ("the first member's part in the second's slot is not found, named and placed in the file, or the tier's right frame is called wrong:\n" + said.str()).c_str());
+    at[1].device->write(*at[1].buffer, at[1].offset, bytes[1].data(), bytes[1].size());
+    require(!check().wrong, "a slot is wrong after its own bytes are back");
+    std::filesystem::remove(std::filesystem::u8path(table));
+}
+
 // Experts whose bytes are made at the load are host memory, not a file's pages: the fit counts on no lent slots for them, and the load makes each stack whole on the host and reads none at the picked experts' offsets.
 // The same model with its stacks stored lends in both modes, so its shape reaches the fit's choice.
 void made_experts_checks(const std::string& path) {
@@ -1902,6 +1952,7 @@ int main(int argc, char** argv) {
         experts_checks(path);
         found_profile_checks(path);
         made_experts_checks(path);
+        group_slots_checks(path);
         source_checks(path);
         split_checks(path);
         shard_checks(std::filesystem::u8path(path).parent_path());

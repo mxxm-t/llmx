@@ -469,12 +469,67 @@ void slotted(const char* path, backend::Dtype dtype) {
         if (layer.first != card->steps.begin()->first.first) throw std::runtime_error("layers of equal experts have not one pool of slots");
 }
 
+// A tensor group of two cards with slots for three of the fixture's eight experts a layer, by a named size, or for all eight, by default, gives the bits of the group whose cards hold every expert.
+// Each member's slots hold its part of the up and the down matrix, and its routed sum joins in the latent behind the part's rows.
+void slotted_group(const char* path, backend::Dtype dtype, bool named) {
+    constexpr size_t W = 2;
+    gguf::GGUFModel m = gguf::read_gguf(path);
+    gguf::map_payload(m);
+    const infer::ModelWeights weights = infer::gguf_weights(m);
+    size_t experts = 0, routed = 0;
+    for (const auto& t : weights.tensors) {
+        if (t.name.find("_exps") != std::string::npos) experts += t.bytes;
+        routed += t.name.find("ffn_down_exps") != std::string::npos;
+    }
+    infer::ModelOptions options;
+    options.dtype = dtype;
+    using Cards = std::vector<std::shared_ptr<SteppedCache>>;
+    const auto load = [&](Cards& cards, bool slots) {
+        infer::PlacementRequest request;
+        std::vector<backend::BackendPtr> devices;
+        for (size_t d = 0; d < W; ++d) {
+            cards.push_back(std::make_shared<SteppedCache>());
+            cards.back()->room = size_t(1) << 28;
+            devices.push_back(cards.back());
+            request.names.push_back("card" + std::to_string(d));
+        }
+        request.width = W;
+        request.ubatch = 16;
+        request.dtype = dtype;
+        if (slots) request.cpu_moe = -1;
+        if (slots && named) request.expert_cache = experts / 8 * 3;
+        infer::PlacedModel placed = infer::place_model(weights, devices, request, options);
+        if (slots) placed.model->fill_homes(placed.model->home_stacks());
+        return placed;
+    };
+    Cards all, some;
+    infer::PlacedModel whole = load(all, false), placed = load(some, true);
+    std::vector<uint32_t> prompt;
+    for (int i = 0; i < 40; ++i) prompt.push_back(uint32_t((i * 37 + 11) % 200 + 40));
+    const std::string how = std::string("a group of two with ") + (named ? "three of eight experts a layer in slots" : "its experts in slots by default") + " at " + backend::dtype_name(dtype);
+    const auto same = [&](const float* a, const float* b, size_t n, const char* what) {
+        if (std::memcmp(a, b, n * sizeof(float))) throw std::runtime_error(how + " gives " + what + " other logits than with every expert on its cards");
+    };
+    const std::vector<float> want = whole.model->prefill(prompt), got = placed.model->prefill(prompt);
+    if (want.empty() || want.size() != got.size()) throw std::runtime_error(how + ": a prompt gives no row of logits");
+    same(got.data(), want.data(), want.size(), "a prompt");
+    for (const uint32_t id : {61u, 93u, 120u}) same(placed.model->step(id), whole.model->step(id), want.size(), "a token");
+    // By default these cards have room for a slot for every expert, and a layer whole in slots runs as a layer of its device, so the plan's line is the witness there.
+    if (!named && placed.plan.find("expert homes: " + std::to_string(8 * routed) + " experts of " + std::to_string(routed) + " of those layers in device slots") == std::string::npos)
+        throw std::runtime_error(how + ": the plan does not hold all eight experts of " + std::to_string(routed) + " layers in slots: " + placed.plan);
+    for (const auto& card : some)
+        if (routed < 2 || card->fewer != named || card->steps.size() != (named ? routed : 0)) throw std::runtime_error(how + ": " + std::to_string(card->steps.size()) + " of " + std::to_string(routed) + " routed layers ran over slots on a member");
+}
+
 int main(int argc, char** argv) {
     if (argc > 1) {
         try {
             product_groups::check_sent(argv[1]);
             kept_inside(argv[1]);
-            for (const backend::Dtype dtype : {backend::Dtype::f32, backend::Dtype::f16}) slotted(argv[1], dtype);
+            for (const backend::Dtype dtype : {backend::Dtype::f32, backend::Dtype::f16}) {
+                slotted(argv[1], dtype);
+                for (const bool named : {true, false}) slotted_group(argv[1], dtype, named);
+            }
         } catch (const std::exception& e) {
             std::cerr << "FAIL: " << e.what() << "\n";
             return 1;

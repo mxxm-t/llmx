@@ -4932,7 +4932,7 @@ void joiner_beside_held(const std::string& path) {
         if (waited == (shares.stages > 0)) failed += "\n  " + what + ": " + std::to_string(shares.stages) + " of its stages kept the replies' share";
         ++checks;
     }
-    // An idle job sent before a reply's prompt was not read together with it, since no one waits for it: at the job's third card the reply that came at its second keeps its share.
+    // An idle job sent before a reply's prompt was not read together with it, since no one waits for it: at the job's third card the reply that came at its first keeps its share.
     if (held_case(4)) {
         const std::string what = "a reply beside an idle job's held pass";
         const size_t rows = 128;   // of a step, and of the prompts read beside a held pass
@@ -4941,13 +4941,42 @@ void joiner_beside_held(const std::string& path) {
         require(placed.plan.find("reads up to " + std::to_string(rows) + " rows a pass") != std::string::npos, what + ": the placement joins other rows beside a held pass: " + placed.plan);
         for (const auto& d : cards) d->short_rows = 64, d->step_ms = 0, d->plan = {2, 6}, d->reply_ms = 4, d->columns = 1, d->layers = d->ended = L / 4;
         // The one checkpoint slot holds the state of the chat the job goes on from, so the job's second pass begins at rows whose state nobody keeps and the prompt does not end it (Model::undoes_whole).
-        // It stands at the second card until the reply's pass comes there, whose one row picks few enough experts to pay beside it, and its 256 rows are more than the window undoes by length and no more than twice the 128 a pass beside it takes.
-        cards[1]->plan = {16, 6};
+        // Its 256 rows are more than the window undoes by length and no more than twice the 128 a pass beside it takes, and the prompt's one row picks few enough experts to pay beside it.
         const auto on_heap = std::make_unique<server::Scheduler>(*placed.model, tok, seqs, 64, 3, false, 0, nullptr, 0, false);
         server::Scheduler& sched = *on_heap;
+        // The scheduler joins the prompt by price, so each stage's price is given as the pass's rows: with no fixed cost the choice counts in rows, where this prompt joins, however slowly the first one ran.
+        sched.stage_ms = [](size_t, const server::PassWork& w) { return double(w.decode_rows + w.chunk_rows()); };
         const size_t kept = placed.model->kv_block_tokens(), whole = placed.model->prefill_batch() / kept * kept;
-        std::atomic<size_t> first{0}, second{0};   // the job's passes that ended with a whole batch, cut to blocks, and those that ended with the rows after it
-        sched.on_retire = [&](const server::Scheduler::Retired& t) { first += t.from.at(0) == kept && t.rows.at(0) == whole, second += t.from.at(0) == kept + whole && t.rows.at(0) == 256; };
+        std::mutex m;
+        std::condition_variable cv;
+        size_t first = 0, second = 0;   // the job's passes that ended with a whole batch, cut to blocks, and those that ended with the rows after it
+        std::shared_ptr<server::Request> reply;
+        bool chosen = false, joined = false, begun = false;   // the scheduler has chosen for the reply's prompt, that choice is to join it, and the prompt's pass has ended
+        size_t sent_at = 0, begun_at = 0;     // the third card's waves as the prompt was sent and as its pass ended
+        sched.on_retire = [&](const server::Scheduler::Retired& t) {
+            const std::lock_guard<std::mutex> lk(m);
+            first += t.from.at(0) == kept && t.rows.at(0) == whole, second += t.from.at(0) == kept + whole && t.rows.at(0) == 256;
+            if (reply && !begun && t.requests.at(0) == reply.get()) begun = true, begun_at = cards[2]->waves;
+            cv.notify_all();
+        };
+        sched.on_enter = [&](uint64_t, const server::EnterAsk&, const server::Enter& e) {
+            const std::lock_guard<std::mutex> lk(m);
+            if (reply && !chosen) chosen = true, joined = e.joins == 1;
+            cv.notify_all();
+        };
+        // The prompt is sent as the job's second pass begins at the first card, once its first has ended, since both could be undone whole.
+        // That step stands until the reply's pass goes in there and the next one until that pass has ended, so the reply runs before the job's third card whenever each thread gets a processor (docs/TESTS.md, arch-deepseek4).
+        cards[0]->on_held = [&] {
+            const size_t step = cards[0]->held_steps, sends = cards[0]->lets_at;
+            if (!sends || step < sends || step > sends + 1) return;
+            std::unique_lock<std::mutex> lk(m);
+            const std::chrono::minutes most(1);
+            if (step > sends) return void(cv.wait_for(lk, most, [&] { return begun || !joined; }));
+            if (!cv.wait_for(lk, most, [&] { return first > 0; })) return;
+            sent_at = cards[2]->waves;
+            reply = sched.submit(prompt_of(7, 1, V), params({{}, 200}));
+            cv.wait_for(lk, most, [&] { return chosen; });
+        };
         size_t stops = 0;
         std::thread runner([&] { sched.run(); });
         server::ServiceRecord::Shares shares;
@@ -4959,15 +4988,21 @@ void joiner_beside_held(const std::string& path) {
             const std::vector<uint32_t> more = prompt_of(3, kept + whole + 256 - next.size(), V);
             next.insert(next.end(), more.begin(), more.end());
             const size_t jobs = sched.stats().reprefills;
-            cards[1]->lets_at = cards[1]->held_steps + whole / rows * (L / 4) + 1;
+            // The card's step after those of the job's first pass is its second's.
+            cards[0]->lets_at = cards[0]->held_steps + whole / rows * (L / 4) + 1;
             sched.follow(chat, next, true);
-            // Passes follow each other from card to card, so the second card's step after those of the job's first pass is its second's; the first has ended before the reply is sent, since both could be undone whole.
-            within_a_minute([&] { return first > 0 && cards[1]->held_steps >= cards[1]->lets_at; }, what + ": the job's second pass was never read");
-            const size_t late = cards[2]->waves;
-            const auto reply = sched.submit(prompt_of(7, 1, V), params({{}, 200}));
+            within_a_minute([&] { const std::lock_guard<std::mutex> lk(m); return reply != nullptr; }, what + ": the job's second pass was never read");
+            within_a_minute([&] { const std::lock_guard<std::mutex> lk(m); return chosen; }, what + ": the scheduler never chose for the reply's prompt");
+            {
+                const std::lock_guard<std::mutex> lk(m);
+                require(joined, what + ": the scheduler let the prompt wait behind the job's pass");
+            }
             server::Request::Token t;
             require(reply->next(t, server::Request::Clock::now() + std::chrono::seconds(60)) == server::Request::Next::id, what + ": the reply gave no token");
-            require(cards[2]->waves == late, what + ": the job reached its third card before the reply began");
+            {
+                const std::lock_guard<std::mutex> lk(m);
+                require(begun && begun_at == sent_at, what + ": the job reached its third card before the reply began");
+            }
             within_a_minute([&] { return sched.stats().reprefills > jobs; }, what + ": the job never ended");
             shares = sched.stats().service.shares, stops = sched.stats().job_stops;
             collect(*reply);

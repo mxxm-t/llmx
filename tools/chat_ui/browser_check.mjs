@@ -81,6 +81,15 @@ async function wait(expression, description, timeout = 12000) {
   } catch { /* Retain the original failure if the browser no longer responds. */ }
   throw new Error('Timed out waiting for ' + description + '\n' + await evaluate('document.body.innerText') + detail);
 }
+// The bytes of a file the page has Chrome save, once it is there: Chrome on a loaded machine was measured to take up to 12.9 s for one (issue 4500).
+async function downloadedFile(file) {
+  let bytes;
+  await wait(async () => {
+    try { bytes = await readFile(file); return bytes.length > 0; }
+    catch (error) { if (error.code === 'ENOENT') return false; throw error; }
+  }, 'the downloaded file ' + path.basename(file), 60000);
+  return bytes;
+}
 async function documentIdentity() {
   const {frameTree} = await cdp('Page.getFrameTree');
   return {loader: frameTree.frame.loaderId, origin: await evaluate('performance.timeOrigin')};
@@ -126,6 +135,11 @@ async function pointerClick(selector, {button = 'left', modifiers = 0} = {}) {
   assert(point.hit, 'Pointer blocked for '+selector+': '+JSON.stringify(point));
   await cdp('Input.dispatchMouseEvent', {type: 'mousePressed', x: point.x, y: point.y, button, modifiers, clickCount: 1});
   await cdp('Input.dispatchMouseEvent', {type: 'mouseReleased', x: point.x, y: point.y, button, modifiers, clickCount: 1});
+}
+// On a narrow window the sidebar slides in, and a point taken on it before it stands lies outside the window or beside its target.
+async function openSidebar() {
+  await pointerClick('#sidebar-toggle');
+  await wait("document.querySelector('#app').classList.contains('sidebar-open') && document.querySelector('#sidebar').getBoundingClientRect().left>=0", 'open sidebar');
 }
 async function actionHoverPoint(selector) {
   await wait("!document.querySelector('#send').disabled", 'completed send before pointer checks');
@@ -547,8 +561,7 @@ async function checkNewChatShortcut() {
   const creates = () => apiMutations.filter(request => request.method === 'POST' && new URL(request.url).pathname === '/api/chats').length;
   const navigate = async view => {
     if (await evaluate("document.documentElement.dataset.compact==='true'")) {
-      await pointerClick('#sidebar-toggle');
-      await wait("document.querySelector('#sidebar').getBoundingClientRect().left>=0", 'navigation drawer opened');
+      await openSidebar();
     }
     await pointerClick('.global-nav [data-view=' + view + ']');
   };
@@ -1157,8 +1170,7 @@ async function checkLandingDrafts() {
   assert.equal(await evaluate("document.querySelector('#landing-drafts').checkVisibility()"),false,'new session starts with no draft suggestions');
   const sidebar = async () => {
     if (await evaluate("document.documentElement.dataset.compact==='true'")) {
-      await pointerClick('#sidebar-toggle');
-      await wait("document.querySelector('#sidebar').getBoundingClientRect().left>=0",'sidebar open');
+      await openSidebar();
     }
   };
   const select = async id => {
@@ -1634,8 +1646,7 @@ async function checkOptionalFeatures() {
   const hasPdf = "document.querySelector('#file-input').accept.split(',').includes('.pdf')";
   const state = name => `document.querySelector(${JSON.stringify(row)})?.dataset.state===${JSON.stringify(name)}`;
   async function view(name) {
-    await pointerClick('.mobile-nav');
-    await evaluate("Promise.all(document.querySelector('.sidebar').getAnimations().map(animation=>animation.finished.catch(()=>{})))");
+    await openSidebar();
     await pointerClick(`.global-nav [data-view="${name}"]`);
     await wait(`document.querySelector('#app').dataset.view===${JSON.stringify(name)}`, name + ' view');
   }
@@ -2265,11 +2276,7 @@ try {
     const downloads=path.join(profile,'downloads');
     await mkdir(downloads,{recursive:true}); await cdp('Browser.setDownloadBehavior',{behavior:'allow',downloadPath:downloads});
     await pointerClick(large+' > details > summary'); await pointerClick(large+' .tool-body > button');
-    await wait(async()=>{
-      try { return (await readFile(path.join(downloads,'tool-result.json'),'utf8')).length>0; }
-      catch (error) { if(error.code==='ENOENT') return false; throw error; }
-    },'full search JSON download');
-    assert.deepEqual(JSON.parse(await readFile(path.join(downloads,'tool-result.json'),'utf8')),many);
+    assert.deepEqual(JSON.parse((await downloadedFile(path.join(downloads,'tool-result.json'))).toString('utf8')),many);
     assert(browserRequests.some(request=>new URL(request.url).pathname==='/api/import'),'search request recorder missed the fixture import');
     assert.equal(browserRequests.some(request=>new URL(request.url).hostname.endsWith('.example.invalid')),false,'showing search results fetched an external link or thumbnail');
     assert.deepEqual(errors,[],'search result browser exceptions');
@@ -2459,12 +2466,7 @@ try {
       await pointerClick('#artifact-dialog .artifact-toolbar-actions button:last-child');
       const original=before.attachments.find(a=>a.name===name);
       const bytes=Buffer.from(original.data.split(',')[1],'base64');
-      let downloaded;
-      for (let i=0;i<100 && !downloaded;i++) {
-        try { downloaded=await readFile(path.join(downloads,name)); }
-        catch (error) { if (error.code!=='ENOENT') throw error; await delay(50); }
-      }
-      assert.deepEqual(downloaded,bytes,'downloaded image differs from the draft');
+      assert.deepEqual(await downloadedFile(path.join(downloads,name)),bytes,'downloaded image differs from the draft');
       await screenshot('draft-image-'+width+'.png');
       await cdp('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
       await wait(`!document.querySelector('#artifact-dialog').open && document.activeElement.matches(${JSON.stringify(selector)})`, 'close image with keyboard');
@@ -2792,10 +2794,7 @@ try {
     await pointerClick(target);
     const filename = 'llmx-Release-review.zip';
     const downloaded = path.join(downloadPath,filename);
-    await wait(async () => {
-      try { return (await readFile(downloaded)).subarray(0,4).equals(Buffer.from('PK\x03\x04')); }
-      catch (error) { if (error.code==='ENOENT') return false; throw error; }
-    }, 'download under the current server project name');
+    assert.deepEqual((await downloadedFile(downloaded)).subarray(0,4),Buffer.from('PK\x03\x04'),'the project download is not a ZIP');
     assert.equal(responses.length,1);
     assert.equal(responses[0].status,200);
     assert.equal(responses[0].mimeType,'application/zip');
@@ -2962,8 +2961,7 @@ try {
     await click('#archive-toggle');
     await wait(`document.querySelector('${research}')?.open === false`, 'return to folded library');
     await cdp('Emulation.setDeviceMetricsOverride',{width:320,height:700,deviceScaleFactor:1,mobile:true});
-    await pointerClick('#sidebar-toggle');
-    await wait("document.querySelector('#app').classList.contains('sidebar-open')", 'mobile drawer');
+    await openSidebar();
     await pointerClick(research+' summary');
     await wait(`document.querySelector('${research}').open`, 'open folder in mobile drawer');
     await screenshot('history-sections-mobile.png');
@@ -3248,11 +3246,7 @@ try {
     await cdp('Browser.setDownloadBehavior', {behavior:'allow', downloadPath});
     await pointerClick('.topbar [data-action=chat-menu]');
     await pointerClick('#action-menu [data-action=transcript]');
-    let transcript;
-    for (let i = 0; i < 50 && !transcript; i++) {
-      try { transcript = await readFile(path.join(downloadPath, 'Navigation fixture.md'), 'utf8'); }
-      catch (error) { if (error.code !== 'ENOENT') throw error; await delay(100); }
-    }
+    const transcript = (await downloadedFile(path.join(downloadPath, 'Navigation fixture.md'))).toString('utf8');
     assert.match(transcript, /^# Navigation fixture/);
     assert.match(transcript, /## You\n\nPrompt 0\n\n## Assistant\n\nAnswer \[0\]/);
     assert.doesNotMatch(transcript, /Private reasoning marker|Private attachment body|budget\[1\]|summary\.md|Alternate branch marker|Unsent draft/);
@@ -3552,12 +3546,12 @@ try {
       await evaluate("window.dispatchEvent(new Event('resize'));document.querySelector('[data-action=\"close-drawers\"]').click()");
       await delay(240);
       for(const section of ['monitor','workbench','preferences','chat']) {
-        if(width<=720){await pointerClick('.mobile-nav');await delay(230);}
+        if(width<=720)await openSidebar();
         await pointerClick('.global-nav [data-view="'+section+'"]');
         await wait(`document.querySelector('#app').dataset.view===${JSON.stringify(section)}`, 'real pointer navigation '+section+' at '+width);
         assert.equal(await evaluate('document.documentElement.scrollWidth<=innerWidth'),true,'live navigation overflow at '+width);
       }
-      if(width<=720){await pointerClick('.mobile-nav');await delay(230);}
+      if(width<=720)await openSidebar();
       await screenshot('live-sidebar-'+width+'x'+height+'.png');
       await evaluate("document.querySelector('[data-action=\"close-drawers\"]').click();window.ChatShell.show('monitor')");
       await screenshot('live-monitor-'+width+'x'+height+'.png');
@@ -3570,7 +3564,7 @@ try {
     await cdp('Emulation.setDeviceMetricsOverride',{width:1440,height:1000,deviceScaleFactor:1,mobile:false});
     await evaluate("document.documentElement.style.zoom='2';window.dispatchEvent(new Event('resize'));document.querySelector('[data-action=\"close-drawers\"]').click()");
     for(const section of ['chat','monitor','workbench','preferences']){await evaluate(`window.ChatShell.show(${JSON.stringify(section)})`);assert.equal(await evaluate('document.documentElement.scrollWidth<=innerWidth'),true,'live CSS200% zoom overflow '+section);}
-    await pointerClick('.mobile-nav');await delay(230);await pointerClick('.global-nav [data-view="workbench"]');
+    await openSidebar();await pointerClick('.global-nav [data-view="workbench"]');
     await screenshot('live-workspace-200percent.png');
   } else {
   await wait("document.querySelector('#login-dialog')?.open", 'password dialog');
@@ -3645,8 +3639,8 @@ try {
     await cdp('Emulation.setDeviceMetricsOverride', {width,height:844,deviceScaleFactor:1,mobile:true});
     await wait("document.documentElement.dataset.compact==='true' && innerWidth==="+width, 'compact target test viewport');
     await assertTargets(composerTargets,40,'compact composer at '+width);
-    await pointerClick('#sidebar-toggle');
-    await wait("document.querySelector('#sidebar').getBoundingClientRect().left>=0 && document.querySelector('#sidebar').getAttribute('aria-modal')==='true'", 'open sidebar for target measurement');
+    await openSidebar();
+    await wait("document.querySelector('#sidebar').getAttribute('aria-modal')==='true'", 'open sidebar for target measurement');
     await assertTargets(sidebarTargets,40,'compact sidebar at '+width);
     await pointerClick('#sidebar-close');
   }
@@ -4846,7 +4840,7 @@ try {
   await click('[data-action="archive-view"]'); await wait(`document.querySelector('${targetMenu}')!==null`, 'restored row menu');
   await cdp('Emulation.setDeviceMetricsOverride', {width: 390, height: 844, deviceScaleFactor: 1, mobile: true});
   await click('[data-action="close-drawers"]'); await delay(230);
-  await pointerClick('.mobile-nav'); await delay(230); await pointerClick(targetMenu);
+  await openSidebar(); await pointerClick(targetMenu);
   assert.equal(await evaluate("{const r=document.querySelector('#action-menu').getBoundingClientRect(); r.left>=0 && r.right<=innerWidth && r.top>=0 && r.bottom<=innerHeight}"), true, 'mobile menu overflows viewport');
   await screenshot('sidebar-chat-actions-mobile.png');
   await click('#action-menu [data-action="rename"]'); await fill('#conversation-value', '   ');
@@ -4977,8 +4971,8 @@ try {
   await click('#backup-download');
   await wait("document.querySelector('#backup-status').textContent.includes('downloaded')", 'backup download control');
   const backupFile = path.join(downloadPath, 'llmx-chat-' + new Date().toISOString().slice(0,10) + '.sqlite3');
-  let backup; for(let i=0;i<30;i++){try{backup=await readFile(backupFile);if(backup.length)break;}catch{}await delay(100);}
-  assert(backup?.subarray(0,16).toString().startsWith('SQLite format 3'), 'backup is not SQLite');
+  const backup = await downloadedFile(backupFile);
+  assert(backup.subarray(0,16).toString().startsWith('SQLite format 3'), 'backup is not SQLite');
   const invalidBackup = path.join(profile, 'invalid.sqlite3'); await writeFile(invalidBackup, 'Invalid backup');
   await cdp('Fetch.enable', {patterns: [{urlPattern: new URL('/api/restore', url).href}]});
   await upload('#backup-file', invalidBackup);
@@ -5648,7 +5642,7 @@ try {
     assert.equal(await evaluate('document.documentElement.scrollWidth<=innerWidth'),true,'CSS 200% zoom overflow: '+section);
     if(section==='chat')assert.equal(await evaluate("document.querySelector('.composer').getBoundingClientRect().bottom<=innerHeight"),true,'composer clipped at 200% zoom');
   }
-  await pointerClick('.mobile-nav'); await delay(230);
+  await openSidebar();
   await pointerClick('.global-nav [data-view="workbench"]');
   assert.equal(await evaluate("document.querySelector('#app').dataset.view"),'workbench','navigation fails at 200% zoom');
   await screenshot('studio-workspace-200percent.png');

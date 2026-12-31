@@ -7,6 +7,13 @@ The records, each change's block as it landed or was measured and each landing s
 
 | Feature                                  | Status   |
 |------------------------------------------|----------|
+| A proved history's room takes no only copy (PR 4349, issue 4347) | Done ([record](STATUS-2026-12.md)) |
+| A picture is encoded once (PR 3252, issue 3251) | Done ([record](STATUS-2026-12.md)) |
+| ROCm on Windows loads without the wait for settled memory (PR 2560, issue 2535) | Done ([record](STATUS-2026-12.md)) |
+| Q8_0's thin routed kernel stays inside its weight (PR 4145, issue 4135) | Done ([record](STATUS-2026-12.md)) |
+| The routed stream's private words may be read back at any type (PR 4030, issue 4006) | Done ([record](STATUS-2026-12.md)) |
+| Busy times of slots taken while they are read (PR 4318, issue 4317) | Done ([record](STATUS-2026-12.md)) |
+| `rocm-isa` fails an argument request outside a kernel's own body (PR 4365, issue 4362) | Done, a test only ([record](STATUS-2026-12.md)) |
 | A tensor group's graph execs are not counted twice in the fit (PR 4307, issue 4271) | Done ([record](STATUS-2026-12.md)) |
 | A stage with a group's time gone is not timed short (PR 4316, issue 4314) | Done ([record](STATUS-2026-12.md)) |
 | The fused MoE step for IQ2 experts (PR 4260, issue 1271) | Done for one row; 2 to 8 rows are issue 4286 ([record](STATUS-2026-12.md)) |
@@ -112,7 +119,7 @@ The records, each change's block as it landed or was measured and each landing s
 | Names Windows' headers define refused in the sources (issue 4297) | Done, tests only: `dead-code`'s `windows` check fails on `near`, `far`, `ERROR` and the like in the C++, and on `min(`, `max(`, `small` and `hyper` where a source has read their macro, which stopped the Windows build of two landings ([tests](TESTS.md)). Its one finding was `tests/prefill_placement.cpp`, which read the whole `windows.h` before `backend.hpp`'s `small`, in a template that test never makes; it defines `WIN32_LEAN_AND_MEAN` now |
 | CTests `http` and `hub-transport` on a Windows PC whose network path joins HTTP chunks (issue 2353) | Done, tests only, no fault of llmx: on that PC three chunks written back to back reach the client as one, from a plain socket without llmx's code too, and no byte is lost. `http` now has its client read each chunk before the next is written and compares the body alone of a stream written back to back. An urgent byte arrives there as normal data, so its handler reads to the client's end before it closes; that `serve` closes without doing so is issue 3383. The 43 handles come once, when `CreateProcessW` is first given a missing program and Windows loads `combase.dll`, and none come with 10 more; `hub-transport` counts from after that launch. A server that holds its chunks back, a thread handle left open and a pipe left open by a refused launch each fail them there. |
 | A note behind the unfinished `Loading tensor data: N%` (issue 3854) | Done: `cli::PercentLine` owns the plain progress row and is the notes' live line during a load; `cli-output` holds a note between two percents to a row of its own |
-| A pass's slots on the device's own alignment (issue 2525) | Review: `Backend::slice_alignment` gives the bytes an arena's slots start on, 64 or a Vulkan device's coarser storage alignment, and the fit prices the same; no card of the pool is coarser than 64. Left on the issue: the shifted module against the old copy, and the load on a 16-byte card, both untimed |
+| A pass's slots on the device's own alignment (issue 2525) | Done: `Backend::slice_alignment` gives the bytes an arena's slots start on, 64 or a Vulkan device's coarser storage alignment, and the fit prices the same; no card of the pool is coarser than 64. Left on the issue: the shifted module against the old copy, and the load on a 16-byte card, both untimed |
 | BF16 prompts of any length on the MI50 (issue 3105) | Done: a build for each count of 1 to 8 rows in a prompt's last block; Qwen3-8B reads 14 tokens at 120 to 226 tok/s on one MI50 ([tuning](DEVICE-TUNING.md)) |
 | `gpu-core` under ThreadSanitizer (issue 3342) | Done, no report and no failed check: the fake device takes its locks, and the wait for freed memory goes by `Api::Clock` |
 | Every compiled target waits for the build's own facts (issue 3476) | Done: CTest `build-info-order` holds it, and the generated `config.hpp` has no fallback |
@@ -125,7 +132,7 @@ The records, each change's block as it landed or was measured and each landing s
 | A prompt's own state beside paused cache jobs (issue 3247) | Done: `Cache::state_room` has one job give its checkpoint slot back for each slot the pass that keeps the state does not find; `server-resume` holds it. Measured on 29 Dec with Qwen3.8-27B Q8_0 at int8 with MTP on one R9700 through ROCm on Windows, `serve` with 14336 KV tokens and 4 checkpoint slots, 4 requests at once, 9 of the 13 prompts sent before, medians of 3 rounds, main e3d9fb647e against the change on it: replies 29.0 to 40.6 tok/s, prompt tokens read 12309 to 4885 of 19029, the 8142-token prompt's first token 66.57 to 0.64 s, and no reply differs. Another program hung on that card in all six runs, so the ratio of 1.40 counts and the tok/s are not to be set beside other days'. The cost: the longest wait of a short prompt went from 10.2 to 13.2 s. On one MI50 through Vulkan (main e9bec27eb0) nothing was gained, since main kept the state there; nor is anything where every prompt is new. |
 | Inputs past binary16's range at int8 (issue 2768) | Done: the half tiles form such a row's sums again from its F32 inputs, behind a loop that is no longer than without it on any ROCm or CUDA target ([DEVICE-TUNING](DEVICE-TUNING.md)), and `half_range` passes on an MI50. Measured there on ordinary int8 prompts, F16 weights are level with main and F8_E4M3 weights 0.3 to 0.6% slower, at three places of the kernels; the one launch behind a repair is 8 to 10% slower, as any launch after a long wait of the host is on main. Left: `half_range` and a timing on an NVIDIA card, where neither has run. It is held by `half_range` in backend-rocm and backend-cuda, by hand on an MI50 and an NVIDIA card, since no hosted runner has either. Vulkan's F8_E4M3 tile at int8 still rounds its inputs to binary16. |
 | A prompt chunk that fails takes no other request with it (issue 2955) | Done: a pass that fails as it is formed has the round planned again (`form_round`), and `server-passes-cpu`'s `failed_chunk` holds it on one device and on a split, on hosted runners. |
-| A read-ahead job's pass ends for a waiting request at any stage (issue 2482) | In progress, built: such a pass that still pulls experts ends whichever device of a layer split it is at, and at once between two ([SERVER](SERVER.md), The service rule); `arch-deepseek4 --gguf` holds it on one device and at the last of two. On landing J the `server` component passed on an MI50 and ThreadSanitizer reported nothing. Its gain in tok/s on cards is not measured: in the card run of issue 4040 all weights were on the cards and no pass was ended. Left: landing |
+| A read-ahead job's pass ends for a waiting request at any stage (issue 2482) | Done: such a pass that still pulls experts ends whichever device of a layer split it is at, and at once between two ([SERVER](SERVER.md), The service rule); `arch-deepseek4 --gguf` holds it on one device and at the last of two. On landing J the `server` component passed on an MI50 and ThreadSanitizer reported nothing. Its gain in tok/s on cards is not measured: in the card run of issue 4040 all weights were on the cards and no pass was ended |
 | A stderr that takes nothing (issue 3064) | Done: `serve` queues its lines and a thread of its own writes them; `server` and `notes` hold it on hosted runners (record in [STATUS-2026-12](STATUS-2026-12.md)) |
 | Signals to llmx as process 1 of a container (issue 3073) | Done: SIGTERM and SIGINT end any command there with 128 plus the signal, by a handler `main` sets for process 1 alone, and `serve` sets its own once it serves; `server` holds it for a server that loads, and the second SIGTERM for one that serves, where the machine gives a process namespace. The build containers give none and a hosted runner may not, so the component runs by hand on the rig in a container that does (`--security-opt seccomp=unconfined`). |
 
@@ -134,7 +141,7 @@ The records, each change's block as it landed or was measured and each landing s
 | The `deepseek4` component on a busy machine (issue 2860) | Done, tests only: each part of its `--gguf` run, which waits for the disk, may take an hour in place of 600 s, and a program that it or `common.run_process` ends at its limit fails with its last lines. |
 | A read into a host frame is one call (PR 3145) | Done: a piece read around the file cache whose memory is in step with its pages took up to three reads one after another, its two ends apart, and now takes one `preadv` on Linux. MEASURED 2026-12-26 on the rig's system disk (ZFS, 128 KiB granule, 627 KiB a read): alone 1.45 ms before and 0.80 ms after, against 0.85 ms through the window, and seven at once 3.33 and 3.14 ms. `read-queue` counts the calls. |
 | A pass reads the bytes a copy engine landed | Done: cached steps land experts with it; backend-rocm's `landed_reads` holds it, by hand on an MI50, since no hosted runner has the card. |
-| `CpuBackend` objects on the tests' stacks (issue 4272) | Done: the counters of the kernel rows are one heap block a backend, 62,464 bytes less in each object (calculated); `vision-ops` refuses to compile with one above 16 KiB |
+| `CpuBackend` objects on the tests' stacks (issue 4272) | Done: the counters of the kernel rows are one heap block a backend, 65,864 bytes an object before and 3,408 after (measured); `vision-ops` refuses to compile with one above 16 KiB |
 | Kernel placement in the ROCm modules (issue 2439) | In progress: places alone move a reply by up to 8% on Qwen3-0.6B Q8_0 and 1.3% on Qwen4-35B-A3B Q8_0, and a block of kernels built into the modules did not land, since it slowed Qwen4 (block below); open is PR 3329, which places a step's kernels at load; a control gives main's host code a change's modules (`graft`, `tools/rocm_module_layout.py`; [DEVICE-TUNING](DEVICE-TUNING.md), Telling a small model's loss from its kernels' places); the change that adds kernels for streamed experts has no host cost by it; neither the launched descriptors' place nor the module's size, alone or together, makes a page slower. A reply step larger than the 32 KB instruction cache, Qwen3.6-35B-A3B's, gets no placement: the map of the cache fails its frozen test there, and no layout tried gave more than 1.3%, picked afterwards (issue 3756). `compare` tells a distance to constants from another instruction on every target the ROCm build has (issue 2566). `place` makes each kernel its copies lie over enter an illegal instruction, so a run that launches one stops and gives no result: a timing arm had a copy inside `llmx_rms_norm_16`, which its profile did not list |
 | Range splits of the large host files (issue 1359) | Done: `server/cache_room.hpp`, `cache_disk.hpp` and `cache_donors.hpp`, `model/place_request.hpp` and `place_experts.hpp`, `cli/flags.hpp` and `usage.hpp`, `gpu/host_words.hpp`, `fences.hpp`, `device_memory.hpp` and `host_ring.hpp` hold whole definitions moved unchanged, each included where they stood. The Windows build's compiled code is the same by function before and after the splits: 9 objects, none changed. |
 | Bodies of `GpuBackend` by concern (issue 1359) | Done: `gpu/repack_core.hpp`, `product_core.hpp`, `row_ops_core.hpp`, `hyper_core.hpp`, `attention_core.hpp`, `index_core.hpp` and `expert_core.hpp` hold 227 member bodies moved unchanged ([backends-gpu](src/backends-gpu.md)); the class keeps their declarations. The Windows build's compiled code is the same by function before and after the splits: 9 objects, none changed. |
@@ -352,69 +359,6 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
 
-### rocm-isa fails an argument request outside a kernel's own body (2026-12-30, branch test/rocm-isa-args-body on landing M's 61b1718bf, issue 4362)
-
-- **Goal:** the fault of PR 4015, where `k_rows`, an ordinary function, asked for the launch's arguments and only the compiler's inlining made that right, is found on Linux without a second compiler.
-- **Done:** `args_findings` in `tests/rocm_isa.py` reads the kernel sources: a `behind_args`, or a macro that asks through it, stands in the own body of a `__global__` function. It names `int16_k_rows.h` on eee4e7f16 and 54af9cd76 and nothing on 61b1718bf, and 14 planted cases hold it.
-- **Left:** CTest `rocm-isa` over built modules, which the hosted ROCm job runs, and the review.
-
-### Busy times of slots taken while they are read (2026-12-30, branch fix/busy-ms-kept-slots on main 97d6dad42e, issue 4317)
-
-- **Goal:** `busy_ms` on ROCm and CUDA never gives a time read from event slots that later submissions have taken.
-- **Done:** it asks whether its tickets are kept before and after the reading, as the CPU backend does, for ranges one ticket shorter; `device_ms` still reads the whole ring. `gpu-core` holds both on its scripted device.
-  The fault was found by reading; no run has shown it.
-- **Left:** the builds and CTest. Vulkan reads each ticket's own stamps and lacks only the second look, which goes with issue 4285.
-
-### ROCm on Windows loads without the wait for settled memory (issue 2535, branch wip/r97duo26-blind-reading on the refusal retry of issue 2406)
-- **Goal:** a load does not wait five seconds for an ended process's memory where the device's free-memory reading never shows it.
-- **Done:** `Backend::memory_counts_others`, false for ROCm on Windows, which `reports_device_memory` asks, so no fit over such devices alone waits, a server's automatic KV budget included ([place](src/model-place.md)); every other backend waits as before. A refused device allocation names the card, the bytes and the free memory, and says where that leaves out other programs' memory, which the note of a smaller KV budget repeats ([ROCM](ROCM.md#windows)). `placement` and `gpu-core` hold both.
-- **Measured:** the reading alone, on two R9700s with 20 GiB held by another process ([ROCM](ROCM.md#windows)).
-- **Measured on two R9700s (2026-12-25 and 26, ROCm, Windows, Q8_0, f16, layer split, main e0b9b4593 -> this change at 67076c6a5a, starts in turn, medians of 5):** start to first token with a 2k-token prompt, Qwen4-35B-A3B 14657 -> 9644 ms and Qwen3-8B 2430 -> 2448, which never waited; start of `llmx serve` to ready, 14165 -> 9260 ms and 10526 -> 4918, beside a sixth start of main with Qwen3-8B that ended in the load (issue 2956).
-- **The Qwen4-35B-A3B's reply and prompt (2026-12-26, the same programs, cards and layer split, a 2005-token prompt and 64 tokens, 10 pairs of starts in turned order, median and range):** reply 78.0 (75.8 to 78.6) -> 78.4 tok/s (74.8 to 79.6), this change behind in 4 of 10 pairs, so no loss is shown by the rule set before the runs, which counts one from 8 of 10; the first five starts had 78.0 -> 75.9. Prompt 2083.1 (1994.4 to 2099.2) -> 2053.0 tok/s (1771.3 to 2166.3), behind in 7 of 10, which the rule does not judge and which stays unexplained: the cards are busy equally long at the median (751.1 -> 751.3 ms on the first), and the lowest, 1771.3, is one start in which both cards were busy about 895 ms. Greedy ids, layers a card, KV bytes and the kernels taken are equal in every start.
-- **Left:** whether the Windows driver refuses an allocation on a card another process fills; the landing gates.
-- **Gotchas:** the reading was not measured on a Radeon VII under the older HIP 5.7 runtime, nor Vulkan's on Windows, which keeps the wait.
-
-### A proved history's room takes no only copy (2026-12-30, branch fix/proved-room-rank, issue 4347)
-
-- **Goal**: `Cache::prove` makes room in the host tier for a history proved from disk only of entries whose going loses nothing, on every platform.
-- **Done**: the rank it asked with held the file clock's epoch, which libstdc++ puts in 2174, so on Linux every only copy of a one-turn chat ranked below it. `Rank::above_nothing_lost` holds the least time instead. `server-resume` drives the case.
-- **Measured** (one CPU, no card): on main's code `server-resume` fails with "the proof's room took 1 unwritten copies out of host memory, against 0", with the repair all 522389 checks pass.
-- **Left**: landing.
-- **Gotchas**: on Windows the epoch is 1601, so the test passes there without the repair.
-
-### Q8_0's thin routed kernel stays inside its weight (2026-12-30, branch fix/q8-thin-overread, issue 4135)
-
-- **Goal:** Q8_0's routed prompt product at f16 reads nothing that can lie outside the weight's memory. `llmx_q8_0_routed_thin16` loads a block as nine words, which after the last block of an odd count ended two bytes past the row, and a weight that ends where its allocation ends then ended the run with hipErrorIllegalAddress.
-- **Whom it concerns (measured, headers of the model files on the test machine, expert down stacks at widths 1, 2, 4 and 8):** no Q8_0 stack has odd rows in its file, but a tensor group splits them by columns, and at width 4 Inkling-2-Mini's rows of 1152 values are 9 blocks a card and Qwen3.8-Flash-Next's of 640 are 5.
-- **Done:** under HIP the kernel takes the aligned words CUDA's build had: a row that starts two bytes past a word is read from that word, so every word holds a byte of the row. `GPU_WORD_ALIGN`, which told the two apart, is gone.
-- **Speed (measured, one MI50 under ROCm, f16, 8 rounds, 24 cells of 2 to 16 entries):** slower than the base in no cell, 1.7 to 10.4% faster in 9 of the 12 cells of odd counts, the same bits in all 24 ([tuning](DEVICE-TUNING.md)).
-- **Rejected (measured, same card):** three other loads for every count, slower in 7 to 12 of 16 cells, and a second build for odd counts.
-- **Not chosen:** room behind the weights that need it, which costs no kernel but leaves one that reads past its memory, so a later way of placing a weight could bring the fault back unseen; and the row builds for odd counts, which sum in another order.
-- **Other readers of Q8_0 (measured, one MI50, every buffer at the end of its allocation):** none of 35 kernels in 330 products read past it, nor did any of the 5676 products of `weight_ends` in the whole backend test.
-- **Tests:** `weight_ends` in `backend-rocm` puts every weight type's products at the end of an allocation (docs/TESTS.md).
-- **gfx12 (measured, one R9700 under Windows, ROCm, f16):** `weight_ends` passes its 330 products there; the matrix tile, which takes every group of a Q8_0 prompt, ran in 15 of them.
-- **Main on real models (measured, four MI50s, width 4, every buffer at the end of its allocation):** Inkling-2-Mini Q8_0 and Qwen3.8-Flash-Next UD-Q4_K_XL die with hipErrorIllegalAddress, on each card at the first byte behind a down stack's share; without that placing both end.
-  The error names whichever call the runtime reports it at, so the name does not tell the kernel.
-- **The repaired program on the same two models (measured, four MI50s, width 4, f16):** no illegal address in any step, `llmx_q8_0_routed_thin16` runs in both, and 32 greedy tokens after a real prompt have the same ids with every buffer at the end of its allocation, with buffers placed as usual, and on the base with buffers placed as usual.
-- **Compiled code (measured, `int16` on 13 GPU targets and gfx906's dot module, against main 7738fdf715):** `llmx_q8_0_routed_thin16` alone changes, by 10 instructions fewer to 17 more, with no spill or scratch. CUDA's source of the kernel is what it was, and the compare of `int16` is green on its 8 targets.
-- **On a model (measured, two MI50s by layers, ROCm, f16, 6 rounds):** Qwen3.6-35B-A3B Q8_0 is level with the base, 2610.6 tok/s against 2610.6 and 2612.6 (the base twice) on a 512-token prompt and 126.5 against 126.6 and 126.3 on the reply after it, all six cells within 0.07% of the base's median; its rows hold even block counts alone, so it can show a loss and not the gain.
-- **Left:** nothing but the landing's gates.
-
-### The routed stream's private words may be read back at any type (2026-12-29, branch fix/stream-words-alias, issue 4006)
-
-- **Goal:** no compiler may move a read of `StreamWords`' words before the store that fills them. `KRaw::load` reads them at other types with no barrier between, which C++ lets the compiler take for unrelated memory.
-- **Done:** the words are `StreamWord<KT>::type` under HIP: `GPU_ALIAS_WORD` (`kernels/port.h`), a `typedef` with `may_alias`, but plain `unsigned` for Q8_0, Q4_0, Q5_0 and MXFP4, whose decodes read the words as `unsigned` alone. `rocm-isa` reads the compiler's IR of kernels that fill and decode them: each store into IQ4_NL's words has the tag that may alias every type, which is red on plain words, and MXFP4's `KRaw::load` reads nothing but 32-bit words. Under CUDA the member is spelled `unsigned` as before (`GPU_PRIVATE_WORD`), so no kernel's source changes there.
-- **Compiled code (measured):** the `int16` module of this form against main 7738fdf715's, function by function on the 13 GPU targets and gfx906's dot module, 755 to 1049 functions each: 0 functions and 0 kernels' register or scratch notes differ. So no kernel gets slower, and what the change adds is the promise to a later compiler.
-- **Rejected (measured):** the alias type for every type's words. Compiled on Linux it changed `llmx_mxfp4_tile8` and `llmx_mxfp4_routed_tile8` on the 13 targets without dot products, 72 to 137 vector registers in place of 210 to 240 and up to 341 instructions more, for types whose decodes need no such type. It has no valid timing: a run on one R9700 under Windows called `llmx_mxfp4_tile8` 9.2% slower for 128 rows in calls 5 ms apart, but both programs held the same GPU code.
-- **Windows (measured on the R9700 PC, clang 23, gfx1201):** the compiler gives the GPU code no type tags there (`-relaxed-aliasing`, gone with `-fstrict-aliasing`), so the base, the rejected form and this one have the same bytes in all four modules. The compare sees a change: one planted line in `llmx_mxfp4_tile8` differs in that kernel alone. That PC can neither confirm nor refute a cost of this change; the Linux listings do.
-- **CUDA (measured, `tools/code_compare.py cuda`, int16 on sm_70, sm_75 and sm_80, the attribute on CUDA's words too):** six tiles of the whole module had a text the base does not have in one of three runs, so the attribute stays with HIP.
-- **CUDA's words spelled `StreamWord<KT>::type`, not kept (measured, `int16` on 8 targets, three compiles of the change against three of the base 137710c475):** that is `unsigned` there too, but the compare then takes the kernels for changed source, and 17 rows were red: 16 compute the base's values and differ in loads of shared memory made once more or once less, and `llmx_q4_1_routed_stream8` on sm_70 is the base's with its registers renamed.
-- **This form under CUDA (measured):** the source the compare cuts for each kernel of `int16`, 758 or 771 a target, is byte equal to the base's on 8 targets, so every row falls under the rule for unchanged source; the compare's result stands in PR 4030.
-- **Checker:** `dead-code` read the attribute's word behind a typedef's name as that name and called it unused; it now leaves an attribute's words out.
-- **Probe (measured):** `rocm-isa`'s reading of the words fails on the test commit, "1 of 1 stores into its words have the int tag", and passes on the change.
-- **Left:** nothing but the landing's gates.
-- **Gotchas:** in the listings read before the repair no read was found that passes its store, so no wrong result is known. The tag is read from clang for gfx906 alone. Under CUDA the words are read back as before; no kernel is known to be wrong there.
-
 ### What a kernel's place costs, and the synthetic model's wide heads (2026-12-28, branch pageshift11/keepers, issue 2439)
 
 - **Goal:** keep what the block of a reply step's kernels (PR 3172, not landed) found: the kernel its lists missed, the figures, and the tests that do not need the block.
@@ -527,46 +471,6 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Goal:** a request that ends in "an expert cache pull found its experts unread" says why.
 - **Done:** the reader keeps the error of the first wave it fails, and the fault tells a failed read, a wait that ended too early and too many picks apart; `moe::check_pool_fault` holds the first and `gpu-core` all three texts. The server writes the text to stderr and answers a client with its fixed message (`failure_json`), so the file's path stays on the host.
 - **Left:** the Vulkan wait's 2 s bound itself, the next change of issue 2880.
-
-### A picture is encoded once (2026-12-27, issue 3251, PR 3252, branch fix/picture-encode-once)
-
-- **Goal:** the same picture twice in a message, in requests together, or in a later request that shares no history is encoded once.
-- **Done:** a landed encode's rows go to every equal image of the active requests, and are kept by digest as an entry of the host tier within its limit (`Cache::keep_picture`, [SERVER](SERVER.md), Reuse of pictures); `image-cache` counts the encodes and holds each reply to a fresh model's.
-  Rows are shared and kept only once they are proved: an encode that device work lost meanwhile may have spoilt starts again, and one whose own submission failed is refused.
-- **Measured (one MI50, ROCm):** `serve` with Qwen3.5-0.8B Q4_K_M and its BF16 encoder file, new pictures of 1024x768, one request at a time, a54f67c659 against the change on it at 24f2719517, median time to the first token over 12 requests in 2 server runs of each program.
-
-| request | a54f67c659 | change |
-|---|---:|---:|
-| a picture not seen before | 460 ms | 462 ms |
-| another question about it, no shared history | 463 ms | 149 ms |
-| one picture twice in a message | 891 ms | 577 ms |
-| text alone | 11 ms | 11 ms |
-
-  The runs encoded 26 pictures in place of 50, and every reply has the same text in both programs.
-- **Vulkan (one MI50):** the suite's `server` component passes at 92e9e65518, its real-model pass skipped for want of the fixture there, and `serve` with the same files encodes 7 pictures with a host tier and 10 without, every reply the same.
-- **Cost (one MI50, Vulkan, timing lane):** landing J's 2a073e3f17 against the change on it at 92e9e65518, each with a host tier of 4 GiB and without, 48 requests of each kind a program in four rotated blocks, median time to the first token, and the median difference with its 95% range.
-
-| request | with the tier | difference | without | difference |
-|---|---:|---:|---:|---:|
-| text alone | 11.89 to 11.86 ms | +0.04 ms (-0.07 to +0.11) | 11.07 to 10.96 ms | +0.03 ms (-0.15 to +0.14) |
-| a picture not seen before | 356.97 to 356.32 ms | -0.69 ms (-1.44 to +0.32) | 356.42 to 356.54 ms | +0.02 ms (-0.42 to +0.76) |
-| another question about it | 361.13 to 188.00 ms | -172.79 ms (-173.38 to -172.36) | 356.03 to 356.60 ms | +0.76 ms (-0.01 to +1.38) |
-| one picture twice in a message | 683.14 to 509.77 ms | -172.95 ms (-173.84 to -172.63) | 671.66 to 499.05 ms | -172.55 ms (-172.92 to -172.03) |
-
-  Every reply has the same text in all 16 server runs. An earlier form kept the rows before the prompt's pass and a new picture took 3.23 ms longer with the tier; `Cache::keep_landed` keeps them after the pass has been handed out, and that cost is gone.
-- **Text alone and four requests at once (the same model, card, programs and tier, 6 rotated blocks of 8 rounds):** medians, and the difference with its 95% range.
-
-| cell | 2a073e3f17 | 92e9e65518 | difference | 2a073e3f17 against itself |
-|---|---:|---:|---:|---:|
-| prompt of 2048 tokens | 5827.6 tok/s | 5832.9 tok/s | +0.05% (-0.06 to +0.27) | +0.03% (-0.06 to +0.17) |
-| one reply of 256 tokens | 333.1 tok/s | 332.1 tok/s | -0.23% (-0.62 to +0.06) | +0.59% (+0.35 to +1.24) |
-| four texts, tokens read and written | 2362.5 tok/s | 2357.5 tok/s | +0.23% (-0.65 to +0.51) | +0.36% (-0.07 to +0.85) |
-| four about one picture, median first token | 1050.8 ms | 652.2 ms | -37.98% (-38.08 to -37.87) | -0.08% (-0.17 to +0.09) |
-| four about one picture, last first token | 1680.5 ms | 994.9 ms | -40.88% (-40.93 to -40.69) | -0.08% (-0.18 to 0.00) |
-
-- **Left:** the landing.
-  PR 2968 changes `Cache::drop_unchecked` too: the change that lands second merges both and adds a device failure between an encode's first piece and its landing to `image-cache`.
-- **Gotchas:** one image encodes at a time, so no batch changes a picture's bits. The rows are heap memory, not slabs, so `slab_cap` takes them off what the slabs may use.
 
 ### Wrong bytes in an expert slot (2026-12-26, branch fix/slot-check-origin on main f4275474b, issues 2286 and 2498)
 

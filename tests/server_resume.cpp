@@ -1360,6 +1360,44 @@ void state_beside_jobs(const Make& make, const bpe::Tokenizer& tok, uint32_t voc
     same(serve(*fresh, tok, 4, {{Req{edit, 8}}})[0], reply, what + ", the edit");
 }
 
+// A running reply holds the one checkpoint slot, which it never gives, so a prompt beside it goes on without its checkpoint, and /v1/health counts that apart from a message boundary's (issue 3989).
+// The move is looked up by its name there.
+void checkpoint_without_slot(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab) {
+    const std::vector<uint32_t> first = prompt_of(17, 300, vocab), other = prompt_of(19, 300, vocab);
+    const std::string what = "a checkpoint due while a running reply holds the one slot";
+    auto model = make(4096, 0);
+    server::Scheduler::Stats held, after;
+    Reply reply;
+    const auto count = [](const server::Scheduler::Stats& s, const std::string& name) {
+        for (size_t m = 0; m < s.moves.size(); ++m)
+            if (name == server::move_name((server::Move)m)) return (size_t)s.moves[m];
+        return size_t(0);
+    };
+    {
+        server::Scheduler sched(*model, tok, 4, 64, 0, false, (size_t)1 << 30);
+        std::thread runner([&] { sched.run(); });
+        try {
+            const auto long_reply = sched.submit(first, params_of(Req{first, 1500}), first.size(), 0);
+            within_a_minute([&] { return sched.stats().checkpoints == 1; }, what + ": the running reply's checkpoint");
+            held = sched.stats();
+            reply = drain(*sched.submit(other, params_of(Req{other, 8}), other.size(), 0));
+            after = sched.stats();
+            require(long_reply->finish().empty(), what + ": the long reply ended before the prompt beside it");
+            drain(*long_reply);
+        } catch (...) {
+            sched.stop();
+            runner.join();
+            throw;
+        }
+        sched.stop();
+        runner.join();
+    }
+    require(count(held, "checkpoint_not_kept") == 0 && count(after, "checkpoint_not_kept") == 1, what + ": " + std::to_string(count(held, "checkpoint_not_kept")) + " checkpoints counted as not kept before the prompt and " + std::to_string(count(after, "checkpoint_not_kept")) + " after it, against 0 and 1");
+    require(count(after, "boundary_not_kept") == 0, what + ": " + std::to_string(count(after, "boundary_not_kept")) + " message boundaries counted as not kept, where none was asked for");
+    auto fresh = make(4096, 0);
+    same(serve(*fresh, tok, 4, {{Req{other, 8}}})[0], reply, what);
+}
+
 // Paused jobs hold the checkpoint slots while a reply runs on, a seat is free, and a chat's next turn takes its kept state back, one job alone giving way for its slot (issue 4173).
 // The state is the chat's copy in host memory, or with `edit` a message boundary over the rows of its donor, which holds a slot beside the job's.
 void copy_beside_jobs(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab, size_t jobs, bool edit) {
@@ -7678,6 +7716,7 @@ int main(int argc, char** argv) {
                 bool first = true;
                 state_beside_jobs(on(mixed, [&] { return std::exchange(first, false) ? std::vector<backend::BackendPtr>{held} : cpus(1); }, 4, 1), bpe::Tokenizer(mixed), (uint32_t)kHybrid.vocab, 1, true, [held] { held->let(); });
             }
+            checkpoint_without_slot(on(mixed, [] { return cpus(1); }, 4, 1), bpe::Tokenizer(mixed), (uint32_t)kHybrid.vocab);
             for (const size_t jobs : {size_t(1), size_t(2)}) copy_beside_jobs(on(mixed, [] { return cpus(1); }, 4, jobs), bpe::Tokenizer(mixed), (uint32_t)kHybrid.vocab, jobs, false);
             copy_beside_jobs(on(mixed, [] { return cpus(1); }, 4, 2), bpe::Tokenizer(mixed), (uint32_t)kHybrid.vocab, 1, true);
             slot_given_in_a_throw(on(mixed, [] { return cpus(1); }, 4, 1), bpe::Tokenizer(mixed), (uint32_t)kHybrid.vocab);

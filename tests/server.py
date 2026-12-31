@@ -1,5 +1,7 @@
 import concurrent.futures
+import contextlib
 import http.client
+import io
 import json
 import math
 import os
@@ -3362,6 +3364,35 @@ def assert_fresh(health):
     assert all(q["count"] == 0 for q in service["requests"].values()), service["requests"]
 
 
+def check_fresh_rule():
+    """`assert_fresh` on planted healths: the time the driver stopped a ROCm card's queues is no count of the server's and may stand at any value, one line telling of it, and every other number must be 0."""
+    def fresh(held, passes=0):
+        said = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(said):
+                assert_fresh({"held_queues": held, "passes": {"since_start": {"fed": passes}}, "service": {"stages": [], "requests": {"queued": {"count": 0}}},
+                              "requests": {"since_start": {"finished": 0}, "live": {"total": 0, "items": [], "sample_elapsed_ms": 0, "work": {"prefilled_tokens": 0}}}})
+        except AssertionError:
+            return None
+        return said.getvalue()
+
+    def stopped(device, ms):
+        return {"since_start": [{"device": device, "ms": ms}]}
+    told = "server: the driver stopped the queues of rocm:0 for 16 ms before the first request, which is no error here (docs/SERVER.md, Queues the driver stops)\n"
+    for what, got, want in (("no card says", fresh({"since_start": []}), ""),
+                            ("a card not stopped", fresh(stopped("rocm:0", 0)), ""),
+                            ("a card stopped for 16 ms", fresh(stopped("rocm:0", 16)), told),
+                            ("a pass counted", fresh({"since_start": []}, 1), None),
+                            ("a pass counted beside a stopped card", fresh(stopped("rocm:0", 16), 1), None),
+                            ("a stop on a device whose driver tells none", fresh(stopped("vulkan:0", 16)), None),
+                            ("a time below 0", fresh(stopped("rocm:0", -1)), None),
+                            ("a time that is no whole number", fresh(stopped("rocm:0", "16")), None),
+                            ("another field beside the time", fresh({"since_start": [{"device": "rocm:0", "ms": 16, "stops": 1}]}), None),
+                            ("another number beside the list", fresh({"since_start": [], "now": 1}), None)):
+        assert (got is None) == (want is None), "planted health, %s: %s, expected %s" % (what, "not fresh" if got is None else "fresh", "not fresh" if want is None else "fresh")
+        assert got == want, "planted health, %s: it prints %r, expected %r" % (what, got, want)
+
+
 def own_process_space():
     """The command before another that makes it process 1 of a namespace of its own, as in a container, or [] where the machine gives none."""
     if sys.platform != "linux" or not shutil.which("unshare"):
@@ -3898,6 +3929,7 @@ def real_model(real, excerpt, texts):
 def run(require=False):
     if not server_mix_tool.run():
         return False
+    check_fresh_rule()
     if common.f32_cache_skip("server"):
         return common.SKIPPED
     if common.tensor_width() > 1:

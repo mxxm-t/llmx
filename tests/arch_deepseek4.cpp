@@ -1482,6 +1482,12 @@ void paced_cut(infer::Model& model, BesideCpu& first, BesideCpu& second, size_t 
     }
 }
 
+// Removes a file when it goes; declared before what maps the file, it goes after it.
+struct Gone {
+    std::string path;
+    ~Gone() { std::error_code e; std::filesystem::remove(path, e); }
+};
+
 // The fork file at another context length, with the image marker as the vocabulary's last id and every layer's exp_probs_b_vl, 4 on every other expert, so an image row routes unlike a text row; removed with the object.
 struct VisionFile {
     std::string path = (std::filesystem::temp_directory_path() / ("llmx-deepseek4-follow-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".gguf")).string();
@@ -2605,10 +2611,7 @@ void second_run(const std::string& fork) {
     put(file, P + "context_length", scalar(gguf::V_UINT32, 1024));
     const std::string path = (std::filesystem::temp_directory_path() / ("llmx-deepseek4-second-run-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".gguf")).string();
     gguf::write_gguf(file, path);
-    struct Gone {
-        std::string path;
-        ~Gone() { std::error_code e; std::filesystem::remove(path, e); }
-    } const gone{path};
+    const Gone gone{path};
     const infer::ModelWeights w = infer::gguf_weights(file);
     using Cards = std::vector<std::shared_ptr<SecondCache>>;
     const infer::ModelPlan trunk = infer::plan_model(w);
@@ -3922,8 +3925,9 @@ void literal_load(const std::string& path, const std::filesystem::path& data) {
     std::vector<uint64_t> types(vocab, 1);
     types.at(1) = 3;
     put(typed_file, "tokenizer.ggml.token_type", array(gguf::V_UINT32, types));
-    const std::string controlled = (std::filesystem::temp_directory_path() / "llmx-deepseek4-literal-load.gguf").string();
+    const std::string controlled = (std::filesystem::temp_directory_path() / ("llmx-deepseek4-literal-load-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".gguf")).string();
     gguf::write_gguf(typed_file, controlled);
+    const Gone gone{controlled};
     const auto load = [&](const std::string& tmpl) {
         std::vector<backend::BackendPtr> one{backend::make_cpu_backend()};
         infer::PlacementRequest request;

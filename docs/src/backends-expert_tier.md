@@ -347,6 +347,8 @@ The members of a tensor group each keep their share of the same experts in the s
 - An expert that leaves the group's slots goes back into one frame, each member writing its part of it; the frame is held by every member and fills until the last one's release, and is lost where any part did not come, a member that never took the wave included.
 - While a member's last wave could copy nothing back (`no_backs`), the group's waves offer no frame.
 - `set_aside` keeps frames for the pulls that earn none, so that they too are read once and not once a member; such a frame goes back at its last pin.
+  The model asks for them beyond the experts' frames, and of a tier too small for every expert for an eighth at most, since a frame that keeps an expert spares every member's read of it and one set aside only the reads past the first.
+  A small tier so keeps nearly all its frames for experts, and the pulls that find none set aside are read once a member; the eighth is chosen, not measured.
 - `Counts::apart` counts the group's pulls that got no frame, set aside or not, or met one a copy back still fills: every member reads such an expert from the file itself.
 - `empty` counts the faults that emptied a layer, read without the lock, by which each other member's ring finds that its slots go too (`ExpertRing::of`).
 - One registration of a frame serves every member, since a group's cards are of one kind (`registrar`).

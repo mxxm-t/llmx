@@ -2455,7 +2455,7 @@ def check_experts(directory):
 
 def check_failed_read(directory):
     """A request whose missed experts cannot be read from the file fails, and once the file reads again every reply has the ids and log-probabilities of a server that never failed (docs/TESTS.md).
-    On two devices also as a tensor group, whose members share each read."""
+    On two devices also as a tensor group, whose members each read a pull that finds no frame, as most do here with two frames."""
     device = os.environ.get("LLMX_DEVICE", "cpu")
     if os.name == "nt" or not all(d.startswith(("vulkan", "rocm", "cuda")) for d in device.split(",")):
         return

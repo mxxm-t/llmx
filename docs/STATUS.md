@@ -818,6 +818,9 @@ The tier hears a group's step and its picks from the first member alone, and `Mo
 A fault on one member's ring empties the slots of all of them, and a layer first served after a fault starts empty, since its pool's owners were zeroed.
 A wave that another member recorded before the fault names no expert when it comes after it (`group_fault_outdates_waves`).
 Two groups of two hand a held pass over a buffer of rows at a time, as two cards do (`Model::leave`); before, such a pass failed at the first crossing on DeepSeek-V4.1-Flash-1214, and one group of four ran.
+A group's host tier takes the frames it sets aside beyond those of its experts, and an eighth of its frames at most where it is too small for every expert; before, the up to 16 frames a leading device came first, so a tier of five frames kept no expert and one with room for all kept 16 a leading device too few.
+`load-progress` holds this on a group of two with a budget of 5, 15, 16 and 20 frames and with none named, and `moe` holds it on two cards with five frames, ten and room for all; the eighth is chosen, not measured.
+A tier of 128 frames or more a leading device that is too small for every expert sets aside 16 a device as before, so nothing measured with one changes its path.
 **HF check at width 4 (landing N 88463179f6 and this change, DeepSeek-V4.1-Flash-1214 MXFP4 at F32, four MI50s, ROCm, experts from host memory and disk), against the frozen CPU limits; width 4 has no limits of its own calibrated on cards.**
 The layer split is inside on all six texts, the group on five.
 | Text | Statistic | Layer split | Width 4 | Limit |
@@ -831,6 +834,7 @@ The miss comes back every time this text runs unchanged; the limit stands and th
 It is outside the limit, the owner is asked: their acceptance of 31 Dec 2026 was for an earlier head alone and for four passed speed runs, so it does not hold for this one; a change of what the model or the group calculates needs a new HF run.
 The search found no calculation error: with every layer of either split on the other's recorded input, all 560 rows each way agree to 1.3e-6 and every expert choice is the same, where the free runs part in 387 of 560 rows by more than 2e-6.
 The HF rows were measured before the tier's last two repairs, which change how a member's pull is counted and what the tier's record names after a ring fault; none of the 14 logs of those runs has a ring fault.
+They were also measured before the tier kept its experts' frames from those set aside, which changes which experts the host holds and no calculation.
 The free runs part first where one FP8 code of the window cache turns, in layer 3 row 12 and layer 4 row 3, and the side of the code's edge follows the layer's input, whichever split calculates it.
 With the input changed by one F32 ulp, 0 of 32 runs lie outside for the group and 0 of 32 for the layer split; why none of the group's comes back to its unchanged run is not explained.
 **Left.** The speed on four MI50s against the layer split, which is not measured yet; leaving a held pass between feed-forward steps for a short prompt, which only a stage of one device does; cells of the group's copies back on DeepSeek-V4.1-Flash-1214 (their checks `parts_back_check` and `expert-frames` pass on MI50s, ROCm); a pitched form of `llmx_copy_beside`, without which a card with no copy engine, CUDA and Windows copy no group's expert back.

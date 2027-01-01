@@ -66,6 +66,9 @@ inline void Model::make_tier() {
         }
     if (!frames) return;
     if (phased) core::note("expert tier: the experts of %zu of %zu layers lie at several page phases in their files, so their direct reads go through a copy", phased, layers);
+    tier_experts_ = frames;
+    // A group's tier has frames beyond its experts' to set aside (warm_tier).
+    if (width_ > 1) frames += tier_aside();
     frames = std::min(frames, place_.tier_limit / backend::ExpertTier::whole_pages(frame));
     // Half the mappings stay for the rest of the process, whose threads and device runtime fail without one.
     if (const size_t most = core::mappings_allowed() / (2 * backend::ExpertTier::kFrameMappings); frames > most) {
@@ -105,20 +108,27 @@ inline void Model::make_tier() {
     tier_others_ = backend::size_mul(others, backend::ExpertTier::whole_pages(frame));
 }
 
+// The frames a group wants set aside for its pulls that earn none, as many as the two halves of each leader's ring take.
+inline size_t Model::tier_aside() const {
+    std::vector<int> leads;
+    for (size_t l = 0; l < caches_.size(); ++l)
+        if (const ExpertCache& c = caches_[l]; !c.row.empty() && !c.whole && c.slots.from_file() && std::find(leads.begin(), leads.end(), stream_device_[l]) == leads.end()) leads.push_back(stream_device_[l]);
+    return 2 * backend::ExpertRing::kHalf * leads.size();
+}
+
 inline void Model::warm_tier() {
     if (!tier_ || tier_warm_) return;
     tier_warm_ = true;
-    std::vector<int> leads;
     for (size_t l = 0; l < caches_.size(); ++l) {
         if (!caches_[l].slots.tier) continue;
         for (size_t m = 0; m < width_; ++m) devices_[(size_t)stream_device_[l] + m]->b->ready_frames(cache_of(m, l).slots);
-        if (std::find(leads.begin(), leads.end(), stream_device_[l]) == leads.end()) leads.push_back(stream_device_[l]);
     }
     passes_host_pending_ = place_.passes_host;
     tier_->refresh(true);
-    // A group's pulls that earn no frame are read once into frames set aside, as many as the two halves of its leader's ring take (ExpertTier::set_aside).
+    // A group's pulls that earn no frame are read once into frames set aside (ExpertTier::set_aside), those beyond the experts' or, in a tier too small for every expert, an eighth of its own at most.
     if (width_ > 1) {
-        const size_t want = 2 * backend::ExpertRing::kHalf * leads.size(), got = tier_->set_aside(want);
+        const size_t frames = tier_->counts().budget / tier_->frame(), want = tier_aside();
+        const size_t got = tier_->set_aside(std::min(want, frames < tier_experts_ ? frames / 8 : frames - tier_experts_));
         if (got < want) core::note("tensor groups: %zu of %zu host frames set aside for their pulls; the others are read once a member", got, want);
     }
     tier_->warm_ranked(tier_others_ <= tier_->counts().budget);

@@ -1273,6 +1273,7 @@ public:
     backend::ExpertTier::Counts tier_counts() const { return tier_ ? tier_->counts() : backend::ExpertTier::Counts{}; }
     // Gives the load the tier's frames to fill (home_stacks): the room is read here, with the rings and the passes' own buffers made or still counted, so no expert is read that the tier would have to give back.
     void warm_tier();
+    size_t tier_aside() const;
 
     // Where a tiered layer's device can guess the experts of a coming tiered layer, it gets what that takes, copied there from the other's device where they differ, and the host's planner makes no guess for that layer.
     void foresee_experts();
@@ -2300,6 +2301,7 @@ private:
     std::vector<uint32_t> net_turns_;             // RouteHeadEnd::turns
     std::unique_ptr<format::ReadQueue> reads_;    // the one queue of the reads of the model's files beside its passes, made with the tier and outliving it
     std::atomic<size_t> passes_host_pending_{0};    // Placement::passes_host from the tier's fill until reserve_passes has made them, which the tier's readers see
+    size_t tier_experts_ = 0;                       // the experts of the tiered layers, each a frame where the tier holds them all
     size_t tier_others_ = 0;                        // the bytes of the tiered layers' experts without a home
     bool tier_warm_ = false;                        // the load has the tier's frames (warm_tier)
     std::atomic<uint64_t> group_steps_{0};          // the feed-forward steps and closes tensor groups recorded, which name each for its members (ExpertShare::step)

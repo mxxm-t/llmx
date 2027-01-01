@@ -311,13 +311,15 @@ class Unit:
 # The compiled text
 
 UNIT_HASH = re.compile(r"(_gpu_)[0-9a-f]{8}(?=_|\d)")
+# The number a function has in its unit, as the labels of its blocks and its stack carry it.
+PLACE = re.compile(r"(?<![\w$])(\$L__BB(?=\d+_\d)|__local_depot(?=\d+\b))(\d+)")
 HEADER = (".version", ".target", ".address_size")
 PTX_FUNCTION = re.compile(r"(?:\.[a-z]+\s+)*\.(entry|func)\b\s*(?:\([^)]*\)\s*)?([\w$]+)?")
 PTX_GLOBAL = re.compile(r"[^=;\[]*?([\w$]+)\s*[\[=;]")
 
 
 class Ptx:
-    """A compiled text's items by name, each by the hash of its bytes with only the unit's hash masked, and what each names."""
+    """A compiled text's items by name, each by the hash of its bytes with the unit's hash and the function's place masked, and what each names."""
 
     def __init__(self, path):
         if not os.path.isfile(path):
@@ -334,7 +336,9 @@ class Ptx:
         self.hash, self.names = {}, {}
         for name in {n for n, _ in items}:
             text = items.get((name, True), "") + "\n" + items.get((name, False), "")
-            self.hash[name] = digest(text)
+            # Labels of two numbers are not one function's place, so such an item is compared as it stands.
+            one = len({m[2] for m in PLACE.finditer(text)}) == 1
+            self.hash[name] = digest(PLACE.sub(r"\1#", text) if one else text)
             self.names[name] = set(re.findall(r"[\w$]+", text)) & named if name not in HEADER else set()
 
     def items(self, text):
@@ -385,6 +389,7 @@ class Ptx:
         return sum((self.opcodes.get(name, collections.Counter()) for name in {kernel} | self.reached(kernel)), collections.Counter())
 
     def code(self, kernel):
+        """The hash of a kernel's text with all it reaches."""
         return digest("".join(name + self.hash[name] for name in [kernel] + sorted(self.reached(kernel) - {kernel})))
 
 

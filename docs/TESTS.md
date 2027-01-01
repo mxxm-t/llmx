@@ -2751,6 +2751,7 @@ Under `--cache-type` with a type other than f32 these components report SKIP, si
   A self-test first holds it to planted texts and includes, among them a module part that one module includes, one the runtime or a shared header includes, one that includes a module's header, one that names an architecture, a whole tensor or a tail it does not append, and the same text in a header no list names, and to one name for each row of the registry's table, so a check that finds nothing because it reads nothing fails; it runs no binary.
 - **Compiled-code compare** (`tests/code_compare_tool.py`, component `code-compare`): `tools/code_compare.py` (Compiled-code compare, below) on made-up shader folders, sources and compiled texts, with no GPU toolkit.
   Its planted cases must be refused: an empty shader list on either side or on both, a changed or missing file, a text that is missing, empty or cut off, a kernel that is gone, a function or table a kernel reaches that changed, is new or is missing, main not repeating itself, and a planted change that is not seen.
+  A new kernel in front that moves the number in the labels of the functions behind it must leave their rows green, and a branch to another label, another stack size and labels of two numbers must stay RED.
   Each case of equal source is judged in every order of the three states of both sides and must give one answer, green where head's texts are main's own.
   An inner declaration that hides an outer constant must change the kernel's cut in some 8000 written forms, among them names in parentheses, later declarators and names such as `final`.
   It also holds the planted changes to the tree: each one's place stands once in the kernels' source, and every CUDA unit has one.
@@ -3351,7 +3352,7 @@ Every compile has a folder of its own, cicc's temporary file included, so compil
 Both commits have the same command line, environment, input name and folder, so only the source differs.
 Each is compiled once in three states, folders whose paths differ in length, and main once more in the first; every text is kept in `--work` and none is compiled a second time.
 
-The rule for a kernel, its code being its own text with all it reaches and only the unit's hash masked:
+The rule for a kernel, its code being its own text with all it reaches, and only two things in it masked, the unit's hash and the function's place in the unit:
 
 | Kernel | Row |
 |---|---|
@@ -3361,12 +3362,17 @@ The rule for a kernel, its code being its own text with all it reaches and only 
 | not equal, and that source changed | green if every text of head, of the whole unit and of the unit cut to this kernel, is one of main's in the three states; else RED |
 | in one commit alone, or a text missing | RED |
 
+A function's place is the number in its labels `$L__BB<n>_` and `__local_depot<n>`. A new function in front moves it, and it names nothing outside the function.
+It is masked only where all these labels of a function carry one number; a function with two stays as it is.
+
 The source a kernel can reach is read by name from the preprocessed unit, with every overload and specialization of a name counted, so it is rather too much than too little.
 A definition's names are read only where its whole form is one the tool knows; any other, such as one with a name in parentheses, counts as not read and as reached by every kernel, so a change of it always shows.
 A row of the third kind is recorded as "same source, the compiler's own variation, not byte equal", with the kernel named.
 A unit whose two inputs are byte equal is not compiled.
 
 The run is VOID, which is no pass, if main's two texts of the first state differ or if a planted change, one a unit (`PLANTS` in the tool), is not seen in its kernels.
+The first of these checks, main against itself, compares whole files with nothing masked.
+The second, the planted change, reads the kernels' texts masked as the rule does, so a change that moves only a function's place counts as not seen.
 It is RED if one unit or target is, and for a part of them (`--units`, `--targets`), which is for trials.
 
 RED means that the texts do not prove a kernel unchanged, not that the change is wrong, and a GREEN row stands whatever another row gives.

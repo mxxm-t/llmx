@@ -3252,6 +3252,57 @@ void masked_end(const gguf::GGUFModel& file, uint32_t vocab) {
     ++checks;
 }
 
+// A device that counts the buffers made on it.
+struct CountsBuffers : DeviceIds {
+    std::atomic<size_t> made{0};
+    explicit CountsBuffers(uint32_t vocab) : DeviceIds(std::make_shared<std::atomic<uint64_t>>(0), std::make_shared<std::atomic<uint64_t>>(0), -1, vocab) {}
+    backend::BufferPtr alloc(size_t bytes, backend::Memory where) override {
+        ++made;
+        return DeviceIds::alloc(bytes, where);
+    }
+};
+
+// In a reserved context the first argmax pass is begun without a buffer made on any device, since begin_pass runs beside the stages' threads and a device zeroes a new buffer in the commands such a thread may be recording (issue 4527).
+// The pass's ids are those of a second argmax pass over the same prompt.
+void argmax_room(const gguf::GGUFModel& weights, uint32_t vocab) {
+    for (const size_t stages : {size_t(1), size_t(2)}) {
+        const std::string where = "argmax room on " + std::to_string(stages) + " stage" + (stages == 1 ? "" : "s");
+        std::vector<std::shared_ptr<CountsBuffers>> counted;
+        for (size_t i = 0; i < stages; ++i) counted.push_back(std::make_shared<CountsBuffers>(vocab));
+        infer::ModelOptions options;
+        options.kv_tokens = 8 * kBlock;
+        options.argmax_rows = 64;
+        infer::PlacementRequest request;
+        for (size_t i = 0; i < stages; ++i) request.names.push_back("device " + std::to_string(i));
+        if (stages > 1) request.shares.assign(stages, 1);
+        request.ubatch = kUbatch;
+        auto model = infer::place_model(infer::gguf_weights(weights), std::vector<backend::BackendPtr>(counted.begin(), counted.end()), request, options).model;
+        infer::ExecContext ctx;
+        model->reserve_passes(ctx, stages, kUbatch, 4);
+        const auto made = [&] {
+            size_t n = 0;
+            for (const auto& d : counted) n += d->made;
+            return n;
+        };
+        const std::vector<uint32_t> prompt = prompt_of(29, 9, vocab);
+        std::vector<uint32_t> ids;
+        for (size_t pass = 0; pass < 2; ++pass) {
+            infer::Sequence seq = model->make_sequence();
+            infer::BatchEntry e{&seq, prompt.data(), prompt.size(), true};
+            e.argmax = true;
+            const size_t before = made();
+            model->begin_pass(ctx, 0, &e, 1, 0);
+            require(made() == before, where + ": beginning argmax pass " + std::to_string(pass) + " made " + std::to_string(made() - before) + " buffers");
+            require(model->argmax_pass(ctx, 0), where + ": the pass did not keep its rows on the device");
+            for (size_t s = 0; s < stages; ++s) model->run_pass_stage(ctx, 0, s);
+            ids.push_back(model->pass_argmax_id(ctx, 0, 0));
+            model->end_pass(ctx, 0);
+        }
+        require(ids[0] < vocab && ids[0] == ids[1], where + ": the two passes' ids differ");
+        ++checks;
+    }
+}
+
 // A chain of one-token argmax passes on one device, each recorded while the one before is in flight and fed its ids on the device by that pass's argmax (BatchEntry::fed_slot), gives the ids of the same chain fed from the host.
 // Aborting a pass abandons the fed pass after it too, each history back where that pass found it, and leaves alone an older pass its slot had fed before.
 void fed_chain(const gguf::GGUFModel& weights, uint32_t vocab) {
@@ -5103,6 +5154,7 @@ std::vector<Entry> entries() {
         {"device_ids", 3, dense(device_ids)},
         {"refused_rows", 3, dense(refused_rows)},
         {"masked_end", 3, dense(masked_end)},
+        {"argmax_room", 3, dense(argmax_room)},
         {"fed_chain", 3, dense(fed_chain)},
         {"ahead_chain", 3, dense(ahead_chain)},
         {"fed_beside_held", 3, routed(fed_beside_held)},

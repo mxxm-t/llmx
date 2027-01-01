@@ -61,8 +61,9 @@ def device_args(args, cache=None):
         if device:
             args += ["--device", device]
         # LLMX_LAYER_SHARES, set by run_tests.py --layer-shares, fixes each listed device's proportion of the layers, so a split the fit would not choose on this machine is tested anyway.
+        # They count the suite's own groups, so a command that names its own --tensor-width keeps them off.
         shares = os.environ.get("LLMX_LAYER_SHARES")
-        if shares and "--layer-shares" not in args and not synthetic:
+        if shares and "--layer-shares" not in args and "--tensor-width" not in args and not synthetic:
             args += ["--layer-shares", shares]
         # LLMX_TENSOR_WIDTH, set by run_tests.py --tensor-width, splits every layer across that many of the configured devices (docs/TENSOR-SPLIT.md).
         width = os.environ.get("LLMX_TENSOR_WIDTH")

@@ -351,8 +351,8 @@ def check_group_expert_cache(directory):
         assert plain.returncode == 0 and cache.returncode == 0, "group expert cache: " + errors
         untimed = [[line for line in p.stdout.split(b"\n") if not line.startswith((b"pp:", b"tg:"))] for p in (plain, cache)]
         assert untimed[0] == untimed[1], "group expert cache: %s with 3 slots differs from the group holding every expert" % args[0]
-        counts = [line for line in cache.stderr.decode("utf-8", "replace").splitlines() if line.startswith("expert cache: ")]
-        assert len(counts) == 1, "group expert cache: no count of experts in slots and pulled"
+        counts = cache_totals(cache.stderr.decode("utf-8", "replace").splitlines())
+        assert len(counts) == 1, "group expert cache: %d lines of experts in slots and pulled, not one" % len(counts)
         pulled = int(counts[0].split(", ")[2].split()[0])
         assert pulled, "group expert cache: nothing pulled (%s)" % counts[0]
         print("moe: --tensor-width 2 --expert-cache %s with 3 slots identical to the group holding every expert; %s  [ok]" % (args[0], counts[0]))
@@ -592,7 +592,7 @@ def check_expert_cache_wrap(directory, device):
     cache = common.run_process(args + ["--cpu-moe", "--expert-cache", str(17 * 3 * 64 * 16 * 4)], cache="f32", timeout=300)
     assert plain.returncode == 0 and cache.returncode == 0, "expert cache wrap: " + (plain.stderr + cache.stderr).decode("utf-8", "replace")
     assert plain.stdout == cache.stdout, "expert cache wrap: the logits differ from the experts all on the device"
-    counts = [line for line in cache.stderr.decode("utf-8", "replace").splitlines() if line.startswith("expert cache: ")]
+    counts = cache_totals(cache.stderr.decode("utf-8", "replace").splitlines())
     waves = int(counts[0].split(" waves")[0].rsplit(", ", 1)[1]) if counts else 0
     assert waves > 1024, "expert cache wrap: %d waves, not past the tickets in flight (%s)" % (waves, counts)
     print("moe: --expert-cache logits with %d waves in a pass identical to the experts on the device  [ok]" % waves)

@@ -7281,7 +7281,11 @@ const TurnsCase kTurnsCases[] = {{quant::GGML_TYPE_Q8_0, backend::Dtype::int8, 2
                                  {quant::GGML_TYPE_Q8_0, backend::Dtype::f16, 2048, "Q8_0 at f16"},
                                  {quant::GGML_TYPE_F32, backend::Dtype::f16, 2048, "F32 on the wide tile"},
                                  {quant::GGML_TYPE_Q4_K, backend::Dtype::int8, 8192, "Q4_K at int8"}};
-constexpr size_t kTurnsIn = 4096, kTurnsPrompts = 800, kTurnsRows = kTurnsPrompts + 1, kTurnsRefuse = size_t(32) << 20;
+constexpr size_t kTurnsIn = 4096, kTurnsPrompts = 800, kTurnsRows = kTurnsPrompts + 1;
+// The bytes from which a buffer is refused: what the whole call keeps at two parts, the fewest of a split, so a device of any number of compute units meets the refusal.
+// A turn of 64 rows stays below it at the most parts the profile gives.
+size_t turns_refused_bytes(const TurnsCase& c) { return 2 * kTurnsPrompts * c.nout * sizeof(float); }
+static_assert(kTurnsIn / 32 / backend::DeviceProfile{}.tile_split_min_blocks * 64 < 2 * kTurnsPrompts, "a turn of 64 rows is never refused");
 std::vector<float> turns_weights(const TurnsCase& c, uint32_t seed) {
     std::vector<float> v = row_classes::values(quant::row_bytes(c.type, kTurnsIn, c.nout) / 4, seed);
     uint8_t* b = (uint8_t*)v.data();
@@ -7329,7 +7333,7 @@ void split_turns_same(int index) {
             g.sync();
             (void)gpu_take_launches(g);
             turns_refused = 0;
-            if (kept != SIZE_MAX) turns_refuse_from = kTurnsRefuse;
+            if (kept != SIZE_MAX) turns_refuse_from = turns_refused_bytes(c);
             const std::string failed = [&]() -> std::string {
                 try {
                     turns_product(g, c, w, x, {y.get(), 0}, kTurnsPrompts);
@@ -7387,7 +7391,7 @@ void split_turns_group() {
             (void)gpu_take_launches(*d[m]);
         }
         turns_refuse_on = 1;
-        if (refuse) turns_refuse_from = kTurnsRefuse;
+        if (refuse) turns_refuse_from = turns_refused_bytes(c);
         bool threw = false;
         try {
             for (size_t m = 0; m < 2; ++m) turns_product(*d[m], c, w[m], x[m], sum->partial(m), kTurnsPrompts);

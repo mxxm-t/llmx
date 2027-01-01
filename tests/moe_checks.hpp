@@ -482,7 +482,7 @@ struct Moe {
                 require(twin_checks::same(call(0, rows, false, down, row, tile), got[1]), at + ": 160 generated rows in one call have the bits of calls of 1 to 7");
                 std::vector<std::array<float, 2>> host(rows * nout);
                 std::vector<std::array<double, 3>> exact(rows * nout);   // the double sum and the sums of its terms' sizes, by blocks and by quarters
-                twin_checks::reference_threads().run(rows * nout, [&](size_t i) {
+                twin_checks::reference_outputs(rows * nout, [&](size_t i) {
                     const size_t r = i / nout;
                     const uint8_t* wr = w.data() + (v[r] * nout + i % nout) * rowb;
                     const int16_t* qr = q.data() + r * nin;

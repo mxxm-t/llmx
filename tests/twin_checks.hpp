@@ -433,6 +433,11 @@ inline core::JobThreads& reference_threads() {
     static core::JobThreads pool(size_t(std::max(core::automatic_threads(), 1) - 1));
     return pool;
 }
+// call(i) for every output i below n of a host reference, each summed alone in its own order, over reference_threads.
+template <typename Call>
+inline void reference_outputs(size_t n, const Call& call) {
+    reference_threads().run(n, [&](size_t i) { call(i); });
+}
 
 // Double sums of the CPU's decoded weights wd over x, columns of nout, and beside each the sum of |w*x| that bounds an F32 reduction's rounding.
 struct DoubleSums {
@@ -441,7 +446,7 @@ struct DoubleSums {
 inline DoubleSums double_sums(const std::vector<float>& wd, const std::vector<float>& x, size_t nin, size_t nout) {
     const size_t n = x.size() / nin * nout;
     DoubleSums d{std::vector<double>(n), std::vector<double>(n)};
-    reference_threads().run(n, [&](size_t i) {
+    reference_outputs(n, [&](size_t i) {
         const size_t r = i / nout, o = i % nout;
         double sum = 0, mag = 0;
         for (size_t j = 0; j < nin; ++j) {
@@ -729,7 +734,7 @@ inline bool twin_close(uint32_t type, const std::vector<uint8_t>& w, const std::
             twin_rule(x.data() + r * nin + b * 32, d, q, L);
             for (size_t j = 0; j < 32; ++j) xv[b * 32 + j] = double(d) * q[j];
         }
-        reference_threads().run(nout, [&](size_t o) {
+        reference_outputs(nout, [&](size_t o) {
             double sum = 0, mag = 0;
             for (size_t b = 0; b < nin / 32; ++b) {
                 const float dm = k_min(type, w.data() + (o * nin + b * 32) / st.block_size * st.type_size, int(b % (st.block_size / 32)));

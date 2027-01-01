@@ -3565,6 +3565,24 @@ bool gather_reads_what_it_wrote() {
     return same;
 }
 
+// The device tests' host references hand ranges of neighbouring outputs to the threads (twin_checks::reference_outputs), so no other thread takes the second output while the first is held.
+void reference_ranges(const twin_checks::Require& require) {
+    for (const size_t n : {size_t(0), size_t(1), 4 * (twin_checks::reference_threads().threads() + 1) + 1, size_t(32768)}) {
+        std::vector<int> calls(n);
+        std::atomic<bool> second{false};
+        bool beside = false;
+        twin_checks::reference_outputs(n, [&](size_t i) {
+            ++calls[i];
+            if (i == 1) second = true;
+            const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+            while (i == 0 && n == 32768 && !second && std::chrono::steady_clock::now() < until) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            if (i == 0) beside = second;
+        });
+        require(size_t(std::count(calls.begin(), calls.end(), 1)) == n, "the host references take each of " + std::to_string(n) + " outputs once");
+        if (n == 32768) require(!beside, "no thread takes the second of " + std::to_string(n) + " host reference outputs while another holds the first");
+    }
+}
+
 int main(int argc, char** argv) {
     // An error nothing catches ends the run with a line of its own.
     std::set_terminate([] {
@@ -3616,6 +3634,7 @@ int main(int argc, char** argv) {
         run_piece_checks(require);
         return failures ? 1 : 0;
     }
+    reference_ranges(require);
     // The allocation units a device is opened with, alone on it and beside another process that takes or gives back memory between the readings of free memory; first by a figure that counts this process alone.
     struct Opened { size_t page; long long neighbour; };
     for (const auto& [page, neighbour] : {Opened{0, 0}, Opened{kBlock, 0}, Opened{kBlock, 16ll << 20}, Opened{kBlock, 8ll << 20}, Opened{kBlock, 256ll << 10}, Opened{kBlock, -(16ll << 20)}}) {

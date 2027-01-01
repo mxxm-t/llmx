@@ -330,7 +330,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - On Windows it also covers the host memory a long prompt's rows take ([place](docs/src/model-place.md)).
 - DeepSeek-V4.1 on ROCm and CUDA chooses the same blocks as the CPU when an index value overflows ([precision](docs/PRECISION.md)).
 - `serve` keeps a long prompt for its next turn while reads ahead for other chats wait ([server](docs/SERVER.md)).
-- On a split a reply waits less while a prompt's last chunk is read; that prompt's first word comes 1% later ([server](docs/SERVER.md)).
+- On a split a reply waits less while a prompt's last chunk is read; that prompt's first word can come 0.31 s later, 4.0% ([server](docs/SERVER.md)).
 - `serve` takes a chat back from host memory while reads ahead for other chats wait ([server](docs/SERVER.md)).
 - `serve` takes a chat larger than host memory back from disk while reads ahead for other chats wait ([server](docs/SERVER.md)).
 - `/v1/health` counts prompts whose state found no checkpoint slot, `checkpoint_not_kept` ([server](docs/SERVER.md)).

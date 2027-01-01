@@ -7978,6 +7978,32 @@ Vulkan (RADV), f16, a microbenchmark of 24 shapes and column counts, 15 rounds, 
 - An R9700 under Windows runs its f32 tile for these weights by default, so it neither gains nor loses.
 - The kept copy's bits differed in some shapes on two cards, a fault of the benchmark alone: it found its copies by the address of a buffer that an earlier shape had freed. Each of the 7 shapes that differed in a whole run on the second card was right when run alone; the two ways that read the file gave the copy's bits in every shape on both cards.
 
+## An MXFP4 output head on Vulkan's integer tile on one MI50 (2027-01-01, not in the product, issue 3452, PR 4358)
+
+The MXFP4 matrices of one call take the integer tile while their blocks, at 36 bytes each, stay within 256 MiB (`kMxTileBytes`), about 239 million weights; those past it take the F32 tile.
+The change dropped the bound.
+Qwen3-8B MXFP4 at f16, Vulkan (RADV), one MI50; the output head, 151936 x 4096, is the one matrix it moves.
+
+Text read with all its logits, `perplexity` at 512 rows a chunk, tok/s from the seconds of 36 chunks less those of 4, three rounds in turn:
+
+| Base | Without the change | With it | Medians |
+|---|---|---|---|
+| main b1311bbef7 | 445.8, 435.7, 414.6 | 450.1, 448.6, 461.1 | 435.7 -> 450.1 (+3.3%) |
+| the sources of 932a0563f8, whose F32 tile sums fewer outputs again in double | 434.3, 432.7, 430.3 | 446.1, 446.7, 438.3 | 432.7 -> 446.1 (+3.1%) |
+
+An ordinary request, `generate` with 256 greedy tokens on main b1311bbef7, medians of three rounds in turn, the same ids in every run of a prompt:
+
+| Prompt, tokens | Prompt, tok/s | Reply, tok/s |
+|---:|---:|---:|
+| 2,223 | 646.1 -> 640.5 (-0.9%) | 79.5 -> 79.6 (+0.1%) |
+| 15,853 | 491.1 -> 490.9 (0.0%) | 60.4 -> 60.3 (-0.1%) |
+
+- **Why it is not in the product:** it changes the arithmetic of the head and speeds up only the scoring of a text. A prompt reads one row of the head and a reply one row a token, which the row kernel computes either way.
+- **The 16k check against file-exact HF was missed on one line.** On the chat input the mean error was -0.0000441 of the 0.0000410 allowed; without the change it was -0.0000412, over the limit too. The other limits held: no top-1 miss, RMS 0.001070 of 0.002094 on chat and 0.002585 of 0.005442 on the raw input, whose mean was 0.0000599 of 0.0002257.
+  The chat limit, twice the largest of three reference arms, is 0.87 standard errors of a mean over 512 targets, so this line cannot tell a shift from chance (calculated).
+- The short file-exact HF check passes with and without it, with a largest top-10 logit error of 0.00687.
+- **What would reopen it:** a dense MXFP4 model as wide as Qwen3-32B. Its feed-forward gate and up go in one call, 2 x 25600 x 5120 = 262 million weights, so `up` takes the F32 tile on every ordinary prompt (calculated, not run: no such file was at hand). The chat line of the 16k check would still have to be met or the path be an opt-in.
+
 ## Vulkan's paired prompt tile: one test a row and token (2026-12-29, issue 3467, PR 3543)
 
 The repair of issue 2266 tests in a tile's last tokens whether a row sees each of them, once for every run of 32 dimensions.

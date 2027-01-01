@@ -224,13 +224,14 @@ void imma_tile(Backend& g, const backend::DeviceCaps& caps) {
                 for (size_t k = 0; k < nb; ++k) twin_checks::twin_rule(&x[r * s.nin + k * 32], xd[r * nb + k], &xq[r * s.nin + k * 32], 127.0f);
             // A split call's parts are the fold over kper blocks each, which llmx_tile_reduce adds from zero in part order; kper is the host's, over the 64-output grid of one column tile.
             const size_t kper = backend::split_blocks(prof, caps, (s.nout + 63) / 64, nb), parts = (nb + kper - 1) / kper;
-            size_t off = 0;
-            for (size_t r = 0; r < s.rows; ++r)
-                for (size_t o = 0; o < s.nout; ++o) {
-                    float acc = parts == 1 ? tile_fold(type, &w[o * row_bytes], &xq[r * s.nin], &xd[r * nb], 0, nb) : 0.0f;
-                    for (size_t z = 0; parts > 1 && z < parts; ++z) acc += tile_fold(type, &w[o * row_bytes], &xq[r * s.nin], &xd[r * nb], z * kper, std::min(nb, (z + 1) * kper));
-                    if (std::memcmp(&acc, &y[r * s.nout + o], sizeof(float)) != 0) ++off;
-                }
+            std::vector<char> differs(s.nout * s.rows);
+            twin_checks::reference_outputs(s.nout * s.rows, [&](size_t i) {
+                const size_t r = i / s.nout, o = i % s.nout;
+                float acc = parts == 1 ? tile_fold(type, &w[o * row_bytes], &xq[r * s.nin], &xd[r * nb], 0, nb) : 0.0f;
+                for (size_t z = 0; parts > 1 && z < parts; ++z) acc += tile_fold(type, &w[o * row_bytes], &xq[r * s.nin], &xd[r * nb], z * kper, std::min(nb, (z + 1) * kper));
+                differs[i] = std::memcmp(&acc, &y[i], sizeof(float)) != 0;
+            });
+            const size_t off = size_t(std::count(differs.begin(), differs.end(), 1));
             char what[320];
             std::snprintf(what, sizeof(what), "int8 %s tile nin %zu nout %zu rows %zu in %zu parts: %zu of %zu outputs off the host fold, ran%s", st.name, s.nin, s.nout, s.rows, parts, off,
                           s.nout * s.rows, kernels.c_str());

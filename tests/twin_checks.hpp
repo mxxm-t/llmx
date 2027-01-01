@@ -434,9 +434,13 @@ inline core::JobThreads& reference_threads() {
     return pool;
 }
 // call(i) for every output i below n of a host reference, each summed alone in its own order, over reference_threads.
+// A thread takes a range of neighbouring outputs, since one output is less work than taking an index under the pool's lock.
 template <typename Call>
 inline void reference_outputs(size_t n, const Call& call) {
-    reference_threads().run(n, [&](size_t i) { call(i); });
+    const size_t parts = std::min(n, 4 * (reference_threads().threads() + 1));
+    reference_threads().run(parts, [&](size_t p) {
+        for (size_t i = n * p / parts, end = n * (p + 1) / parts; i < end; ++i) call(i);
+    });
 }
 
 // Double sums of the CPU's decoded weights wd over x, columns of nout, and beside each the sum of |w*x| that bounds an F32 reduction's rounding.

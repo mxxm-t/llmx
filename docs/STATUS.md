@@ -462,6 +462,14 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** review and the tests and docs checks on the landing head. These tests need no GPU.
 - **Gotchas:** an early copy can still be in the slot. The device reads the replacement from the ring when the failed read lost its frame.
 
+### The device tests' host references in ranges (2027-01-01, branch probe/cudastep49/4636-on-pr3, issue 4631)
+
+- **Goal:** the host's reference sums no longer slow the device tests on a host with many processors.
+- **Cause:** `reference_threads` was handed one output an index, and a thread takes each index under the pool's lock, about the time the sum of a short row takes. `imma_tile` folded its reference on one thread.
+  Measured on an EPYC host of 48 threads with other jobs on it, a test program of the same sums, 32768 outputs of 256 values, median of 15: 8.8 ms on one thread, 13.6 on 8 and 22.9 on 48 with one output an index, against 2.8 on 8 and 1.8 on 48 in four ranges a thread.
+- **Done:** `twin_checks::reference_outputs` hands out ranges of outputs, at most four a thread, for `double_sums`, `twin_close`, the mixture checks and `imma_tile`'s fold; each output is summed alone in its own order, as before. `gpu-core` holds the ranges.
+- **Left:** the whole `backend-cuda` test's time before and after on one NVIDIA host, in the next session that runs it; no hosted runner has a card.
+
 ### What a kernel's place costs, and the synthetic model's wide heads (2026-12-28, branch pageshift11/keepers, issue 2439)
 
 - **Goal:** keep what the block of a reply step's kernels (PR 3172, not landed) found: the kernel its lists missed, the figures, and the tests that do not need the block.

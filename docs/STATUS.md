@@ -7,6 +7,7 @@ The records, each change's block as it landed or was measured and each landing s
 
 | Feature                                  | Status   |
 |------------------------------------------|----------|
+| A reserved context makes its argmax rows ahead, not in `begin_pass` beside a recording stage (issue 4527) | Built; left: the two-card count of calls on a card another thread owns, the landing gates |
 | `--phases` of `bench` runs only the phases it names (issue 4433) | Done; one timing check on a card is open (issue 4446, block below) |
 | The four-head sparse builds merge two heads between two barriers (issue 3379) | Built, and timed on one MI50 and one RTX 4090 (The four-head sparse builds merge two heads between two barriers, below) |
 | A proved history's room takes no only copy (PR 4349, issue 4347) | Done ([record](STATUS-2026-12.md)) |

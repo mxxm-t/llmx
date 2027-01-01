@@ -276,6 +276,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 ### Fixed
 - On ROCm and CUDA a prompt no longer fails for lack of memory for a product's scratch on a full card ([GPU backend](docs/src/backends-gpu.md)).
+- `serve` on a layer split over GPUs no longer makes a buffer on a card whose commands another thread is recording ([passes](docs/src/model-passes.md)).
 - The memory fit counts all the scratch of the wide attention calls of Inkling2, MiniMax M3 and NemoChonk for one prompt ([shard](docs/src/model-shard.md)).
 - Chat keeps a reply's live rates when another model is chosen, and says why the model server does not answer ([Chat](tools/chat_ui/README.md)).
 - `serve`: `/v1/live` answers 200 also when more connections wait than the server holds ([API](docs/API.md#get-v1health-and-get-v1live)).

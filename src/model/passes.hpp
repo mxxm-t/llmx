@@ -42,6 +42,8 @@ inline void Model::reserve_passes(ExecContext& ctx, size_t slots, size_t rows, s
         // Their replies' set is as wide as the placement keeps for a short prompt beside a held pass (Placement::join_rows).
         if (reply_rows && held_rows()) reply_rows = std::max(reply_rows, std::min(place_.join_rows, rows));
         ensure(reserved, rows, logit_rows, handoffs(slots), reply_rows, held_rows() && rows > (size_t)ubatch_ ? (size_t)ubatch_ : 0, held_rows() && rows > (size_t)ubatch_ ? step_rows() : 0);
+        // Made here and not by the first argmax pass: begin_pass runs beside the stages' threads, and a device zeroes a new buffer in the commands such a thread may be recording.
+        if (options_.argmax_rows) argmax_buffers(reserved, 0);
     } catch (...) {
         // What the attempt took goes back to its devices before a caller tries fewer passes, as a dropped buffer waits for its device's next ticket.
         reserved = ExecContext();

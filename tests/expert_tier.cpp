@@ -146,6 +146,14 @@ struct Fixture {
         return a;
     }
     uint8_t byte(int region, int i, size_t e, size_t k) const { return bytes[at(region, i) + e * kStride[i] + k]; }
+    // The three stacks of expert e in region 0, in a contiguous frame.
+    bool same(const uint8_t* frame, size_t e) const {
+        for (int i = 0; i < 3; ++i) {
+            if (std::memcmp(frame, bytes.data() + at(0, i) + e * kStride[i], kStride[i])) return false;
+            frame += kStride[i];
+        }
+        return true;
+    }
 };
 
 Fixture make_file(const std::filesystem::path& dir, const char* name = "experts.bin", int regions = 2) {
@@ -222,9 +230,7 @@ struct Reader {
     bool in_frame(size_t p, uint32_t e) const {
         const uint8_t* const at = tier->holds(0, e);
         if (!at || words[p] != (Ring::kInFrame | uint32_t(size_t(at - tier->data()) / tier->pitch()))) return false;
-        for (int i = 0, off = 0; i < 3; off += int(kStride[i]), ++i)
-            if (!std::equal(at + off, at + off + kStride[i], f.bytes.begin() + (std::ptrdiff_t)(f.at(0, i) + e * kStride[i]))) return false;
-        return true;
+        return f.same(at, e);
     }
     bool ring_empty() const {
         for (int i = 0; i < 3; ++i)
@@ -5650,7 +5656,9 @@ void joined_read_lands_by_stack(const std::filesystem::path& dir, bool fails) {
     for (uint8_t& b : bytes) x = x * 1664525u + 1013904223u, b = uint8_t(x >> 24);
     const std::filesystem::path path = dir / "joined.bin";
     write_file(path, bytes);
-    const uint64_t at[3] = {0, 3 * kWide, 6 * kWide}, ahead[3] = {0, 3 * kWide, (fails ? 9 : 6) * kWide};
+    const uint64_t at[3] = {0, 3 * kWide, 6 * kWide};
+    // Swap the first two stacks on the failed read so a retry that leaves either one behind gives the wrong bytes.
+    const uint64_t ahead[3] = {fails ? at[1] : at[0], fails ? at[0] : at[1], fails ? bytes.size() : at[2]};
     size_t by_stack = 0;
     for (int run = 0; run < 200 && !by_stack; ++run) {
         Waited dev;
@@ -5717,11 +5725,17 @@ void joined_read_lands_by_stack(const std::filesystem::path& dir, bool fails) {
             if (!dev.idle()) dev.arrive();
         ring->drain();
         require(fault.empty(), fault);
+        require(GuessRing::ticket(w) == seq, "a failed read ahead failed the whole wave");
         require(tier.counts().ahead_joined == 1 && (fails ? counts.landed + counts.in_frame == 1 : counts.landed == 2), "the wave did not join the read ahead, or did not land its experts");
         require(tier.counts().ahead_failed == uint64_t(fails), "a read ahead that failed was not counted");
         require(counts.kept == 1 && tier.counts().hits == 1, "a pull that waited for a read ahead was counted as served from host memory");
-        for (int i = 0; i < 3; ++i)
-            require(!std::memcmp(dst[i]->host_ptr(), bytes.data() + at[i] + kWide, kWide) && (fails || !std::memcmp((const uint8_t*)dst[i]->host_ptr() + kWide, bytes.data() + at[i] + 2 * kWide, kWide)), "a slot does not hold its expert");
+        const uint32_t entry = w[Ring::kPairs + 3];
+        require(entry == (fails ? (seq & 1) * ring->half() + 1 : Ring::kLanded), "the joined pull named the wrong source");
+        for (int i = 0; i < 3; ++i) {
+            require(!std::memcmp(dst[i]->host_ptr(), bytes.data() + at[i] + kWide, kWide), "the first slot does not hold its expert");
+            const auto* const retry = fails ? (const uint8_t*)ring->entries(i).host_ptr() + entry * kWide : (const uint8_t*)dst[i]->host_ptr() + kWide;
+            require(!std::memcmp(retry, bytes.data() + at[i] + 2 * kWide, kWide), "the joined pull did not supply the whole expert");
+        }
         by_stack += counts.land_early - 3;
     }
     require(by_stack, "no stack of a joined read ahead landed before the whole expert was read");
@@ -6089,7 +6103,9 @@ void named_again_while_cancelled(const Fixture& f) {
         tier.foresee(1, {pass}, {{7, p}});
         tier.settle();
         bytes = q.counts().bytes[size_t(format::ReadQueue::Class::forecast)];
-        lost += !tier.holds(1, 9), again += tier.counts().ahead_again, vain += tier.counts().landed_vain;
+        if (const uint8_t* saved = tier.holds(1, 9)) require(f.same(saved, 9), "an expert named again has the wrong bytes");
+        else ++lost;
+        again += tier.counts().ahead_again, vain += tier.counts().landed_vain;
     }
     // A stack that had landed is not read again, so only the pieces of a stack given up part way are read twice.
     const format::ReadQueue::Counts n = q.counts();

@@ -1723,6 +1723,19 @@ class MXFP4Consumer(unittest.TestCase):
             self.assertNotIn("--dtype", common.device_args(["bench"]))
             self.assertNotIn("--dtype", common.device_args(["info", "model"]))
 
+    def test_configured_shares_stay_off_a_command_with_its_own_width(self):
+        # The shares count the suite's own groups, so a command that names another width would be refused with them.
+        for width in ("1", "2"):
+            with self.subTest(width=width), patch.dict(os.environ, LLMX_DEVICE="a,b", LLMX_LAYER_SHARES="1,1", LLMX_TENSOR_WIDTH=width):
+                for named in ("1", "2"):
+                    args = common.device_args(["logits", "model", "text", "--tensor-width", named])
+                    self.assertNotIn("--layer-shares", args)
+                    self.assertEqual(args[args.index("--device") + 1], "a,b")
+                    self.assertEqual(args.count("--tensor-width"), 1)
+                args = common.device_args(["logits", "model", "text"])
+                self.assertEqual(args[args.index("--layer-shares") + 1], "1,1")
+                self.assertEqual(args[args.index("--tensor-width") + 1], width)
+
     def test_top1_allowance_is_aggregate_and_opt_in(self):
         with open(baseline.GOLDEN_LOGITS, encoding="utf-8") as f:
             doc = json.load(f)

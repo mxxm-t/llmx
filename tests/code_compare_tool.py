@@ -40,6 +40,12 @@ def table(value):
     return ".global .align 4 .u32 tab[2] = {1, %d};\n" % value
 
 
+def placed(labels, depot, size=8, to=3):
+    """A body with a stack and two labels, numbered by its function's place in the unit as cicc numbers them."""
+    return ("\t.local .align 4 .b8 \t__local_depot%d[%d];\n\tmov.u64 %%SPL, __local_depot%d;\n$L__BB%d_2:\n\tbra.uni $L__BB%d_%d;\n$L__BB%d_3:\n"
+            % (depot, size, depot, labels[0], labels[0], to, labels[1]))
+
+
 PLAIN = entry()
 SIDE, SIDE_NEW = function("side") + entry(CALL), function("side", MORE) + entry(CALL)
 DEEP = function("deep") + function("side", "\tcall deep, ();\n") + entry(CALL)
@@ -281,6 +287,34 @@ class CodeCompare(unittest.TestCase):
         self.assertEqual(cc.verdict(self.rows(altered=["llmx_absent"])), "RED")
         self.assertEqual(self.rows(extra=function("loose"))["(unreached) loose"], "RED a text in head that is none of main's")
         self.assertEqual(cc.verdict({}), "RED")
+
+    def test_a_function_s_place_in_the_unit_is_no_change(self):
+        """A new kernel in front moves the number in the labels of every function behind it, and nothing else may pass with it."""
+        same = SOURCE.replace("namespace made {", KERNEL % ("llmx_front", "*o = 3;") + "namespace made {")
+        changed = same.replace("v + 1", "1 + v")
+        def rows(before, after, source=changed, planted=None):
+            return self.rows(main=before, again=before, planted=planted or before.replace("\tret;", MORE + "\tret;"), head=entry(name="llmx_front") + after, source=source)
+        here, moved = placed((1, 1), 1), placed((18, 18), 18)
+        kernel = rows(entry(here), entry(moved))
+        self.assertEqual(kernel, {"llmx_front": "RED only in head", "llmx_probe": "green equal", "llmx_other": "green equal"})
+        called = rows(function("side", here) + entry(CALL), function("side", moved) + entry(CALL), same)
+        self.assertEqual(called["llmx_probe"], "green equal", "a function the kernel calls")
+        for what, before, after in (("a branch to another label of the function", here, placed((18, 18), 18, to=2)),
+                                    ("another size of the stack", here, placed((18, 18), 18, size=16)),
+                                    ("labels of two numbers", placed((1, 2), 1), placed((18, 19), 18)),
+                                    ("labels of two numbers in head alone", here, placed((18, 19), 18)),
+                                    ("a stack of another number than the labels", placed((1, 1), 2), placed((18, 18), 19))):
+            self.assertTrue(rows(entry(before), entry(after))["llmx_probe"].startswith("RED changed source, a whole text"), what)
+            self.assertTrue(rows(function("side", before) + entry(CALL), function("side", after) + entry(CALL), same)["llmx_probe"].startswith("RED same source, side has a text"), what)
+
+    def test_what_each_void_check_reads_of_the_labels_numbers(self):
+        here, moved = entry(placed((1, 1), 1)), entry(placed((18, 18), 18))
+        with self.assertRaises(cc.Void):
+            self.rows(main=here, again=moved, head=here)
+        for planted in (here, moved):
+            with self.assertRaises(cc.Void):
+                self.rows(main=here, again=here, planted=planted, head=here)
+        self.assertEqual(self.rows(main=here, again=here, planted=entry(placed((18, 18), 18, to=2)), head=here)["llmx_probe"], "green equal")
 
     def test_a_missing_kernel_is_red(self):
         less = SOURCE.replace(KERNEL % ("llmx_other", "*o = 2;"), "")

@@ -1227,7 +1227,7 @@ void group_slots_checks(const std::string& path) {
     request.width = 2, request.ubatch = 2, request.cpu_moe = -1;
     const gguf::GGUFModel file = gguf::read_gguf(path);
     for (const gguf::TensorInfo& t : file.tensors)
-        if (t.name.find("_exps.") != std::string::npos) request.expert_cache += size_t(t.data_size()) / 8 * 3;   // on each member the halves of six of a layer's eight experts
+        if (t.name.find("_exps.") != std::string::npos) request.expert_cache += size_t(t.data_size()) / 8 * 3;   // three of a layer's eight experts, half of each on a member
     infer::ModelOptions options;
     options.kv_tokens = 64;
     options.dtype = backend::Dtype::f32;
@@ -1260,6 +1260,37 @@ void group_slots_checks(const std::string& path) {
     at[1].device->write(*at[1].buffer, at[1].offset, bytes[1].data(), bytes[1].size());
     require(!check().wrong, "a slot is wrong after its own bytes are back");
     std::filesystem::remove(std::filesystem::u8path(table));
+}
+
+// A tensor group's host tier on made_experts_checks' model at `path`, sixteen experts: the frames set aside for the group's pulls lie beyond the experts', up to sixteen, and a tier too small for every expert gives an eighth at most.
+// The slots start with twelve experts, and in the last case with six, where five frames cannot hold the other ten and the load fills none without a profile.
+void group_tier_checks(const std::string& path) {
+    size_t frame = 0;
+    const auto wait = std::exchange(infer::settle_wait, std::chrono::milliseconds(0));
+    struct Case { size_t frames, slots, warmed, held; };   // the budget in frames, 0 for none named, a layer's slots, the experts the load fills and the frames that take memory
+    for (const Case& want : {Case{0, 6, 16, 32}, Case{5, 6, 5, 5}, Case{15, 6, 14, 15}, Case{16, 6, 16, 16}, Case{20, 6, 16, 20}, Case{5, 3, 0, 0}}) {
+        std::vector<backend::BackendPtr> members;
+        infer::PlacementRequest request;
+        for (size_t m = 0; m < 2; ++m) {
+            auto member = std::make_shared<SteppedCache>();
+            member->room = size_t(1) << 28;
+            members.push_back(member);
+            request.names.push_back("device" + std::to_string(m));
+        }
+        request.width = 2, request.ubatch = 2, request.cpu_moe = -1, request.dtype = backend::Dtype::f32;
+        for (const gguf::TensorInfo& t : gguf::read_gguf(path).tensors)
+            if (t.name.find("_exps.") != std::string::npos) request.expert_cache += size_t(t.data_size()) / 8 * want.slots;   // of a layer's eight experts, half of each on a member
+        if (want.frames) request.expert_host = want.frames * frame;
+        infer::ModelOptions options;
+        options.kv_tokens = 64, options.dtype = backend::Dtype::f32;
+        options.host_memory = [] { return std::optional<size_t>(size_t(8) << 30); };   // not the machine's, whose free memory would move the tier's room
+        const auto loaded = infer::load_model(path, members, request, options, {}, infer::LoadMode::mapped);
+        const backend::ExpertTier::Counts c = loaded->model->tier_counts();
+        frame = backend::ExpertTier::whole_pages(c.frame);
+        require(c.warmed == want.warmed && c.held == want.held, ("a group's tier of " + (want.frames ? std::to_string(want.frames) : "all") + " frames filled " + std::to_string(c.warmed) + " of " + std::to_string(c.held) +
+                                                                 " at the load, not " + std::to_string(want.warmed) + " of " + std::to_string(want.held)).c_str());
+    }
+    infer::settle_wait = wait;
 }
 
 // Experts whose bytes are made at the load are host memory, not a file's pages: the fit counts on no lent slots for them, and the load makes each stack whole on the host and reads none at the picked experts' offsets.
@@ -1953,6 +1984,7 @@ int main(int argc, char** argv) {
         found_profile_checks(path);
         made_experts_checks(path);
         group_slots_checks(path);
+        group_tier_checks(path);
         source_checks(path);
         split_checks(path);
         shard_checks(std::filesystem::u8path(path).parent_path());

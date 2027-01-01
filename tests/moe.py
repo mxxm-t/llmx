@@ -379,12 +379,16 @@ def check_group_expert_cache(directory):
     print("moe: --tensor-width 2 --cpu-moe logits with a slot for every expert identical to the group holding every expert; %s  [ok]" % counts[0])
     # Outside a direct load the members read the other experts through one tier: a missed expert is read once whole and each member copies its spans of it (issue 1666).
     expected = [line for line in plain.stdout.split(b"\n") if not line.startswith((b"pp:", b"tg:"))]
-    for host, label in ((5 * 16384, "five frames"), (None, "room for all")):
+    for host, label in ((5 * 16384, "five frames"), (10 * 16384, "ten frames"), (None, "room for all")):
         run = common.run_process(args + cached + ([] if host is None else ["--expert-host", str(host)]), cache="f32")
         assert run.returncode == 0, "group expert tier: " + run.stderr.decode("utf-8", "replace")
         assert [line for line in run.stdout.split(b"\n") if not line.startswith((b"pp:", b"tg:"))] == expected, "group expert tier: logits with %s differ from the group holding every expert" % label
-        held, warmed, served, fills, passed, evicted = tier_counts(run.stderr.decode("utf-8", "replace").splitlines())[:6]
-        if host:
+        said = run.stderr.decode("utf-8", "replace")
+        held, warmed, served, fills, passed, evicted = tier_counts(said.splitlines())[:6]
+        if label == "ten frames":
+            # An eighth of them is set aside, which a pull past the nine experts the load filled goes through.
+            assert warmed == 9 and passed > 0 and "tensor groups: 1 of 16 host frames set aside" in said, "group expert tier: ten frames did not keep nine experts and set one aside for the pulls past them (%s)" % ((held, warmed, fills, passed, served),)
+        elif host:
             assert held == 5, "group expert tier: five frames did not serve the members (%s)" % ((held, fills, served),)
         else:
             assert warmed == 16 and fills == 0 and passed == 0 and served > 0, "group expert tier: the load did not fill every expert for the group (%s)" % ((warmed, fills, passed, served),)

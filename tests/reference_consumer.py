@@ -283,7 +283,26 @@ class DepthGateConsumer(unittest.TestCase):
             reference = arms["canonical"][name]
             self.assertEqual(reference["first_row"] + len(reference["top_ids"]), len(ids))
             # Each path has three arms of its own, and its limits are twice the largest of them.
-            self.assertEqual({path: len(set(limits["arms"])) for path, limits in held["paths"].items()}, {"f32": 3, "f16": 3})
+            self.assertEqual({path: len(set(limits["arms"])) for path, limits in held["paths"].items()}, {"f32": 3, "f16": 3, "f16-kv": 3})
+            for limits in held["paths"].values():
+                self.assertEqual(self.tool.limits([(reference, arms["arms"][a]) for a in limits["arms"]]), limits["limits"])
+            # Vulkan reads the BF16 file's prompt in float32 products alone and keeps K and V in binary16, and that line gets the limits of its own arms.
+            line = "matrix-paths: " + json.dumps({"dtype": "f16", "cache": {"k": "f16", "v": "f16"}, "devices": [["f32"], ["f32"]]}) + "\n"
+            self.assertEqual(self.tool.choose(record, "mxfp4", line)[0], "f16-kv")
+
+    def test_committed_nano_q8_limits_follow_their_arms(self):
+        base = Path(common.ROOT) / "docs/benchmarks/nemochonk-nano-q8-16k-depth-20261229"
+        records = {path.name: json.loads(path.read_text(encoding="utf-8")) for path in base.glob("record-*.json")}
+        self.assertEqual(set(records), {"record-raw16k.json", "record-q8S0.json"})
+        for record in records.values():
+            (name, entry), = record["inputs"].items()
+            ids = [int(i) for i in (base / entry["file"]).read_text(encoding="utf-8").split()]
+            self.assertEqual((hashlib.sha256(json.dumps(ids).encode()).hexdigest(), len(ids)), (entry["sha256"], entry["tokens"]))
+            held = record["files"]["q8_0"]
+            arms = json.loads((base / held["arms"]).read_text(encoding="utf-8"))
+            reference = arms["canonical"][name]
+            self.assertEqual(reference["first_row"] + len(reference["top_ids"]), len(ids))
+            self.assertEqual({path: len(set(limits["arms"])) for path, limits in held["paths"].items()}, {"f32": 3, "f16": 3, "f16-mma": 3})
             for limits in held["paths"].values():
                 self.assertEqual(self.tool.limits([(reference, arms["arms"][a]) for a in limits["arms"]]), limits["limits"])
 
@@ -339,6 +358,26 @@ class DepthGateConsumer(unittest.TestCase):
                         self.assertAlmostEqual(value, run["scores"][metric], places=12)
                     for metric in self.tool.METRICS:
                         self.assertLessEqual(scores[metric], held["limits"][metric])
+
+    def test_committed_nano_r9700_runs_pass_their_limits(self):
+        for folder, file, inputs, labels in (("nemochonk-nano-16k-depth-20261224", "mxfp4", ("raw16k", "chatS0"), {"vk1", "vk2"}), ("nemochonk-nano-q8-16k-depth-20261229", "q8_0", ("raw16k", "q8S0"), {"vk1", "vk2", "roc1"})):
+            base = Path(common.ROOT) / "docs/benchmarks" / folder
+            for name in inputs:
+                paths = json.loads((base / f"record-{name}.json").read_text(encoding="utf-8"))["files"][file]["paths"]
+                reference = json.loads((base / f"arms-{name}.json").read_text(encoding="utf-8"))["canonical"][name]
+                runs = json.loads((base / f"runs-r9700-{name}.json").read_text(encoding="utf-8"))["runs"]
+                self.assertEqual(set(runs), labels)
+                for label, run in runs.items():
+                    with self.subTest(file=file, input=name, run=label):
+                        held = paths[run["path"]]
+                        self.assertEqual(run["witness"], [held["witness"]] * 2)
+                        self.assertEqual(run["cache"], {"k": held["cache"], "v": held["cache"]})
+                        scores = self.tool.spread(reference, run["top1"], run["nll"])
+                        self.assertEqual(set(scores), set(run["scores"]))
+                        for metric, value in scores.items():
+                            self.assertAlmostEqual(value, run["scores"][metric], places=12)
+                        for metric in self.tool.METRICS:
+                            self.assertLessEqual(scores[metric], held["limits"][metric])
 
     def test_record_rows_per_input(self):
         ids = [0, 1, 2, 0, 1, 2, 0, 1]

@@ -269,7 +269,7 @@ Wiki text inside one user message is not that: on Mistral 5 Nano the reference r
 - **Runs.** Each path is held for itself. Limits from float32 arms hold float32 paths alone, on the raw input as on the chat input. The default f16 path, the one users run, is held only by limits from arms rounded as the cards round, and a run on it is not scored before they exist. A record names the dtype and the type of K and V of each path beside its products, and `tools/depth_gate.py` compares all three with the run's `matrix-paths` line: a run at f16 whose products all took float32, or whose line names no cache types, is not judged by the float32 limits.
 - **Probe.** A run over a limit is replayed by the reference in float64 on the run's own expert and key picks. The router's score error and the count and p99 gap of the indexer's turned rows are held per layer to twice the larger of two or more reference arms, each replayed on its own picks; repeated keys and planted faults must fail. A cell whose probe is clean stays not passed and goes to the project owner with the probe's table.
 
-### Mistral 5 Nano 16k depth limits (frozen 2026-12-24 and 2026-12-25)
+### Mistral 5 Nano 16k depth limits (frozen 2026-12-24, 2026-12-25 and 2026-12-29)
 
 They hold NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf on two inputs of 16,384 ids, over the 512 rows the section above names, and are twice the largest of three reference arms, with no floor.
 The record [nemochonk-nano-16k-depth-20261224](benchmarks/nemochonk-nano-16k-depth-20261224/record-chatS0.json) keeps both inputs' ids, the arms' rows and the limits; `reference-consumer` computes the limits from the arms again.
@@ -278,12 +278,16 @@ The record [nemochonk-nano-16k-depth-20261224](benchmarks/nemochonk-nano-16k-dep
 |---|---|---|---|---|---|
 | raw16k | f32 | 0 | 0.03587 | 0.003000 | 0 / 0.01650 / -0.00150, 0 / 0.01652 / -0.00115, 0 / 0.01793 / -0.00137 |
 | raw16k | default (f16) | 0 | 0.03056 | 0.001093 | 0 / 0.01528 / -0.00055, 0 / 0.01364 / -0.00014, 0 / 0.01417 / -0.00054 |
+| raw16k | default, products in float32 (`f16-kv`) | 2 | 0.03407 | 0.001884 | 0 / 0.01704 / -0.00094, 1 / 0.01520 / -0.00086, 0 / 0.01433 / +0.00023 |
 | chatS0 | f32 | 0 | 0.02333 | 0.001716 | 0 / 0.01166 / -0.00086, 0 / 0.00245 / +0.00003, 0 / 0.00355 / -0.00012 |
 | chatS0 | default (f16) | 4 | 0.05652 | 0.002000 | 1 / 0.02441 / +0.00003, 2 / 0.02826 / +0.00092, 0 / 0.02497 / +0.00100 |
+| chatS0 | default, products in float32 (`f16-kv`) | 4 | 0.05419 | 0.001824 | 1 / 0.02710 / -0.00091, 2 / 0.02632 / +0.00067, 2 / 0.02522 / +0.00065 |
 
 - **chatS0** is prompt 0 with the reference's reply of seed 0. The reference reads its last 512 targets at a mean NLL of 0.982 against 1.398 on the raw input, inside the band of 0.699 to 2.795. Its limits were frozen before llmx read its ids.
 - **raw16k** was read by llmx since 2026-12-21, before its limits were made from the reference arms alone.
 - **The default path's arms** are one draw of the rounding in three orders: `rounded_arms.py` beside the record rounds the input of the experts' products, the file's only quantized weights, as the kernels do, and K and V to binary16; every other product and all sums stay float32. K and V stay at 25.6 at most, far inside binary16.
+- **`f16-kv`** is the default path where a prompt's products all run in float32 and only K and V are kept in binary16, as Vulkan reads this file: the run's `matrix-paths` line gives `f32` alone, at dtype f16 with K and V in f16. Its arms, kg32, kh32 and kr32, round K and V and nothing else. They ran on MI50s with an earlier copy of the Q8_0 record's [rounded_arms.py](benchmarks/nemochonk-nano-q8-16k-depth-20261229/rounded_arms.py) (sha256 10ffc760), which cannot take tensor shapes from a second file (`HEAD`) and is otherwise the same.
+- **`f16-kv` was made after the runs were seen**, and frozen on 2026-12-29. llmx had read both inputs on this path earlier that day. For raw16k the rule allows that. For chatS0 it is an exception to the rule that a chat input's limits come first, granted in review (issue 3868): the input, the rows, the canonical run and the factor are the frozen ones, and what the arms round is what the code rounds, so nothing was left to choose. The scores seen before on chatS0 were 1 miss and RMS(e) 0.02467 as a layer split, and 1 miss and 0.02532 as a tensor split. On raw16k they were no miss and 0.01718 as a layer split, and 1 miss and 0.01966 as a tensor split.
 - **First arms set aside.** The first rounded arms gave NaN, and no limit was made from them: the script divided 32767 by the block's largest value, which is infinite below 9.6e-35 and is reached behind the squared ReLU's dead neurons. The script now shifts tiny and huge blocks as the kernels do and stops at a value that is not finite (md5 a4a943dd). A second change before any arm ran makes both of its divisions round once (md5 74a06e72, the file up to 2026-12-28; its later form gives the same bits for these arms).
 - **Seen early.** The project's coordinator saw the sampling figures of seed 0 by mistake before its fit was recorded, passed none on and took no part in that verdict or in the limits of chatS0.
 - The rounding script of the Qwen4-35B-A3B record below, `cal16_round.py`, has the same gap for such tiny blocks; its arms hold no NaN, and its limits stay.
@@ -312,7 +316,7 @@ The limits were committed before any of these runs was scored, and `runs-raw16k.
 - **Cards.** The six runs at the default path or as a layer split used one set of four cards, the two at width 4 and float32 another. Every card passed a check of exact products before and after its set's runs.
   The first set holds renderD131, and so does one part of the rounded reference run of chatS0. That card had computed wrong results in int8 kernels before the host's restart; its checks here passed, but the check has not been shown to catch that fault.
 - **Older runs.** The runs of 2026-12-21 on raw16k at float32 are inside today's limits: 0 misses, RMS(e) 0.0168 and abs mean(e) 0.00047 as a layer split, 0 misses, 0.0182 and 0.00125 at width 4. They used renderD133, a card since found to compute wrong results, so they are a record only and decide nothing.
-- **Not covered:** the processor, Vulkan and CUDA on this file at this length, tensor width 2, `--numerics relaxed` and `--dtype int8`, reply steps of one token after 16k, since all scored rows are read as a prompt, several requests at once, the MTP drafter, images, and Mistral 5 Flash. The width-4 runs have no profile naming their experts' kernels, and the probe's planted faults are not written, since no run needed the probe (issue 2748).
+- **Not covered:** the processor and CUDA on this file at this length (Vulkan is in the scores on two R9700s below), tensor width 2 on ROCm, `--numerics relaxed` and `--dtype int8`, reply steps of one token after 16k, since all scored rows are read as a prompt, several requests at once, the MTP drafter, images, and Mistral 5 Flash. The width-4 runs have no profile naming their experts' kernels, and the probe's planted faults are not written, since no run needed the probe (issue 2748).
 
 ### Mistral 5 Nano 16k limits at int8 (rule 2026-12-28, limits frozen 2026-12-29)
 
@@ -346,6 +350,64 @@ The limits above hold float32 and the default path; this rule gives `--dtype int
   Its canonical mean NLL is 3.948 against at most 2.795, and `h32` has 7 misses against `g32` with an RMS of 0.168: there the reference itself changes with the order of its float32 sums. The int8 arms have 46, 53 and 38 misses on it. No llmx run is scored on it.
 - With chat1 unfit, the verdict on the misses of PR 2769's tile rests on **chatS0 alone**, not on chatS0 and chat1 as the rule says, since raw16k's count decides nothing for that tile.
 - `arms-int8.json` keeps the arms' rows, `limits-int8.json` the limits with the reference's top 20 of each row, and for chat1 the figures alone; `reference-consumer` computes the limits from the rows again.
+
+### Mistral 5 Nano Q8_0 16k depth limits (frozen 2026-12-29)
+
+They hold the file ggml-org has published since 2026-12-18 under the same name, NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf (revision f3fb9c7ea5b4, 53,382,640,032 bytes): its experts are MXFP4 as before, and its other large matrices are Q8_0 where the file of the two sections above keeps BF16.
+The rules are those of the section "16k depth limits on a chat input" above, over the same 512 rows: twice the largest of three reference arms, with no floor.
+The record [nemochonk-nano-q8-16k-depth-20261229](benchmarks/nemochonk-nano-q8-16k-depth-20261229/record-raw16k.json), with [record-q8S0.json](benchmarks/nemochonk-nano-q8-16k-depth-20261229/record-q8S0.json) for the second input, keeps each input's ids, the arms' rows, the limits and the hash of every file; `reference-consumer` computes the limits from the arms again.
+
+| input | path | misses | RMS(e) | abs mean(e) | arms (misses / RMS / mean) |
+|---|---|---|---|---|---|
+| raw16k | f32 | 0 | 0.02722 | 0.001083 | 0 / 0.01089 / +0.00051, 0 / 0.00895 / +0.00054, 0 / 0.01361 / +0.00053 |
+| raw16k | f16 | 2 | 0.07082 | 0.002959 | 1 / 0.02595 / -0.00148, 1 / 0.03541 / +0.00008, 1 / 0.02143 / -0.00041 |
+| raw16k | f16-mma | 4 | 0.07806 | 0.003961 | 1 / 0.03634 / +0.00131, 2 / 0.03903 / +0.00007, 1 / 0.03703 / +0.00198 |
+| q8S0 | f32 | 2 | 0.03453 | 0.000692 | 0 / 0.00325 / +0.00022, 0 / 0.00842 / +0.00001, 1 / 0.01726 / +0.00035 |
+| q8S0 | f16 | 2 | 0.04213 | 0.000706 | 1 / 0.02106 / +0.00035, 1 / 0.01537 / -0.00005, 1 / 0.01931 / -0.00021 |
+| q8S0 | f16-mma | 4 | 0.05418 | 0.002291 | 2 / 0.02709 / -0.00115, 1 / 0.02057 / -0.00087, 1 / 0.02168 / -0.00073 |
+
+- **`f16`** is the default path on ROCm: the inputs of the experts' and of the Q8_0 products are rounded to block-int16, in the arms ig32, ih32 and ir32.
+- **`f16-mma`** is the default path of a Vulkan card with matrix cores: the inputs of the Q8_0 products are rounded to binary16 and the experts' products run in float32, in the arms vg32, vh32 and vr32.
+- Both paths keep K and V in binary16, and so do their arms; all sums of the arms stay float32.
+- **raw16k** holds the same ids as the raw input above. llmx had read it with this file on 2026-12-29, before its limits were made from the reference arms alone, and no score against these limits was known when they were committed.
+- **What ran.** The canonical run is `tools/nemochonk_file_reference.py` on a processor with the file's exact weights, at a mean NLL of 1.396 over the scored targets. The arms ran on MI50s with `rounded_arms.py` beside the record, and every card passed a check of exact products before and after each part of a run.
+- **What was rounded.** Each arm of the two rounded paths rounds the input of 392 Q8_0 matrices in the 40 blocks, as many as the file's header lists there, and of the output head; the float32 arms round none.
+- The file writes trailing axes of one on some tensors. The scripts take those tensors' axes from the header of the BF16 file, and no value changes.
+- **q8S0** is prompt 0 with the reply this file's own reference wrote (seed 0), at a mean NLL of 0.953 over the scored targets, inside the band of 0.698 to 2.792 around the raw input's 1.396. Its limits were frozen before llmx read its ids. The chatS0 of the sections above is not used on this file, since the BF16 file's reference wrote its reply.
+
+### Mistral 5 Nano 16k depth scores on two R9700s (2026-12-31)
+
+llmx passes every limit of its path on both files over two Radeon AI PRO R9700 on Windows, at the defaults but for `--ubatch 256` as a tensor split.
+Every limit was pushed before its run here was scored, and each run's `matrix-paths` line names its dtype, its products and the types of K and V.
+`runs-r9700-raw16k.json`, `runs-r9700-chatS0.json` and `runs-r9700-q8S0.json` beside the records keep the flags, the 512 rows, the witness and the scores; `reference-consumer` computes the scores from the rows again.
+
+| file | input | path | backend, split | misses / limit | RMS(e) / limit | abs mean(e) / limit | accepted ties |
+|---|---|---|---|---|---|---|---|
+| BF16 | raw16k | f16-kv | Vulkan, layer | 0 / 2 | 0.01718 / 0.03407 | 0.000636 / 0.001884 | 0 |
+| BF16 | raw16k | f16-kv | Vulkan, width 2 | 1 / 2 | 0.01966 / 0.03407 | 0.000904 / 0.001884 | 1 |
+| BF16 | chatS0 | f16-kv | Vulkan, layer | 1 / 4 | 0.02467 / 0.05419 | 0.000114 / 0.001824 | 2 |
+| BF16 | chatS0 | f16-kv | Vulkan, width 2 | 1 / 4 | 0.02532 / 0.05419 | 0.000725 / 0.001824 | 3 |
+| Q8_0 | raw16k | f16-mma | Vulkan, layer | 1 / 4 | 0.02736 / 0.07806 | 0.000834 / 0.003961 | 0 |
+| Q8_0 | raw16k | f16 | ROCm, layer | 0 / 2 | 0.02106 / 0.07082 | 0.000276 / 0.002959 | 1 |
+| Q8_0 | raw16k | f16-mma | Vulkan, width 2 | 2 / 4 | 0.04133 / 0.07806 | 0.000414 / 0.003961 | 3 |
+| Q8_0 | q8S0 | f16-mma | Vulkan, layer | 1 / 4 | 0.02833 / 0.05418 | 0.000309 / 0.002291 | 6 |
+| Q8_0 | q8S0 | f16 | ROCm, layer | 1 / 2 | 0.01912 / 0.04213 | 0.000498 / 0.000706 | 2 |
+| Q8_0 | q8S0 | f16-mma | Vulkan, width 2 | 0 / 4 | 0.02790 / 0.05418 | 0.000431 / 0.002291 | 6 |
+
+- **Program:** a build of 8c01f871b3, the landing stack H and I with the types of K and V in the `matrix-paths` line. A build of main 4cb48478f3 repeated all ten runs on the same cards and printed the same 513 rows byte for byte.
+- **Every miss is one that reference arms of the run's own path make as well, with the same token.** The rows, with the gap between the reference's first two tokens:
+
+| file | input | row | gap | runs that miss | arms with the same token |
+|---|---|---|---|---|---|
+| BF16 | raw16k | 16205 | 0.130 | Vulkan width 2 | kh32 |
+| BF16 | chatS0 | 15991 | 0.174 | Vulkan layer, width 2 | kg32, kh32, kr32, and ig32, ih32 of the `f16` path |
+| Q8_0 | raw16k | 16156 | 0.385 | Vulkan width 2 | vg32, vh32, vr32 |
+| Q8_0 | raw16k | 16323 | 0.117 | Vulkan layer, width 2 | vh32, and ig32, ih32, ir32 of the `f16` path |
+| Q8_0 | q8S0 | 15872 | 0.250 | Vulkan layer, ROCm layer | vg32, vh32, vr32 on Vulkan's path, ig32, ih32, ir32 on ROCm's, and r32 |
+
+- At row 16156 the run and the three arms take token 28000, which is neither of the reference's first two (39062 and 26709). In the three arms the binary16 rounding of the Q8_0 products' inputs moves it there; the layer split on the same path keeps the reference's token.
+- In five of the ten runs RMS(e) is above the largest of the path's own three arms (BF16 raw16k 0.01718 and 0.01966 against 0.01704; Q8_0 raw16k 0.04133 against 0.03903; Q8_0 q8S0 0.02833 and 0.02790 against 0.02709), so they pass by the factor of two of the frozen rule, not by lying among the arms.
+- **Not covered:** more than two cards, `--ubatch` other than named, reply steps of one token after 16k, and several requests at once.
 
 ### Qwen4-35B-A3B 16k depth limits (frozen 2026-12-11 and 2026-12-12)
 

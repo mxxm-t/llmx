@@ -1,0 +1,86 @@
+{
+ "rows_per_input": true,
+ "limits_made": "made after llmx had read this input on 2026-12-29, from reference arms alone",
+ "script": "rounded_arms.py, sha256 42e3fabe151c464df9a452ce87cd22deb5785c1770672c4e6dc35d4711663fbd",
+ "model": {
+  "file": "NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf of ggml-org at revision f3fb9c7ea5b4, whose large matrices beside the experts are Q8_0",
+  "bytes": 53382640032,
+  "sha256": "ddd9c24d20d8d7b0d7c0a0f20a57f547eb09296ad45817645e0c3a2baa1d6347"
+ },
+ "canonical_run": "tools/nemochonk_file_reference.py on a processor, 4 threads, torch 2.11.0+cpu; the arms on MI50s, torch 2.14.1 with ROCm 7.14",
+ "inputs": {
+  "raw16k": {
+   "file": "raw16k.ids",
+   "sha256": "4924870e7e7e8fc31f398532704c821e4405dffc8b2e96e3230b20a55baf371c",
+   "tokens": 16384
+  }
+ },
+ "files": {
+  "q8_0": {
+   "arms": "arms-raw16k.json",
+   "paths": {
+    "f32": {
+     "dtype": "f32",
+     "cache": "f32",
+     "witness": [
+      "f32"
+     ],
+     "arms": [
+      "g32",
+      "h32",
+      "r32"
+     ],
+     "limits": {
+      "misses": 0,
+      "rms_e": 0.027222049751593907,
+      "abs_mean_e": 0.0010831976610977609
+     }
+    },
+    "f16": {
+     "dtype": "f16",
+     "cache": "f16",
+     "witness": [
+      "f32",
+      "block-int16"
+     ],
+     "arms": [
+      "ig32",
+      "ih32",
+      "ir32"
+     ],
+     "limits": {
+      "misses": 2,
+      "rms_e": 0.07082060992230053,
+      "abs_mean_e": 0.0029587238679742237
+     }
+    },
+    "f16-mma": {
+     "dtype": "f16",
+     "cache": "f16",
+     "witness": [
+      "f32",
+      "f16-mma"
+     ],
+     "arms": [
+      "vg32",
+      "vh32",
+      "vr32"
+     ],
+     "limits": {
+      "misses": 4,
+      "rms_e": 0.07806035904365505,
+      "abs_mean_e": 0.003960870285579066
+     }
+    }
+   }
+  }
+ },
+ "canonical_mean_nll": 1.395933713999364,
+ "raw_mean_nll": 1.395933713999364,
+ "sha256": {
+  "raw16k.json": "b60c8cfe4ada7ac1f76c314101bec27dad6853ee0f2b7c4a3f3a55951d527672",
+  "raw16k-g32-h32-r32.npz": "53c3db57723c9d95c31a3fc08b2315a8a933c83b8f0931e2812df4dd185f7bf5",
+  "raw16k-vg32-vh32-vr32.npz": "a1acdbf5139cfeebecd64d9cd48e4a601c4c6ca32db053991ed3bd8ec4407a52",
+  "raw16k-ig32-ih32-ir32.npz": "e36aae8dbe3eea3f588859b7bf604f8eed32e4e3dd977e1490373ba41265f247"
+ }
+}

@@ -46,6 +46,25 @@
       "rms_e": 0.05652358128647524,
       "abs_mean_e": 0.0020000826558012955
      }
+    },
+    "f16-kv": {
+     "dtype": "f16",
+     "cache": "f16",
+     "witness": [
+      "f32"
+     ],
+     "limits_made": "made after llmx had read this input on this path on 2026-12-29, from reference arms alone; for a chat input an exception, granted because the input, the rows, the canonical run and the factor were the frozen ones",
+     "script": "rounded_arms.py of nemochonk-nano-q8-16k-depth-20261229 without its HEAD variable, sha256 10ffc76002e9747b95ac53a4a887f63fafc47515b20fe91a0fc905c47b50e41e",
+     "arms": [
+      "kg32",
+      "kh32",
+      "kr32"
+     ],
+     "limits": {
+      "misses": 4,
+      "rms_e": 0.05419414765064918,
+      "abs_mean_e": 0.0018242363191979041
+     }
     }
    }
   }
@@ -55,6 +74,7 @@
  "sha256": {
   "chatS0.json": "9ce5dac8c04029301d8c750d53ee666ceca7692b763556beec36be114012150d",
   "s0.npz": "3e0895ce029d95928abeb0a255a4f9498a08447e0c3ebf87f937a826c6b64144",
-  "i1.npz": "dacbc70973eadaeadff5bf70202ce533984598fb2613e32fc7773b2158937162"
+  "i1.npz": "dacbc70973eadaeadff5bf70202ce533984598fb2613e32fc7773b2158937162",
+  "kchat.npz": "26e3e2e33987cf401afe4567fcd02e8edb2a3f82c112ec45ac16ed305a18ea81"
  }
 }

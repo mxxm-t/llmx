@@ -1,0 +1,86 @@
+{
+ "rows_per_input": true,
+ "limits_made": "frozen before llmx read this input",
+ "script": "rounded_arms.py, sha256 42e3fabe151c464df9a452ce87cd22deb5785c1770672c4e6dc35d4711663fbd",
+ "model": {
+  "file": "NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf of ggml-org at revision f3fb9c7ea5b4, whose large matrices beside the experts are Q8_0",
+  "bytes": 53382640032,
+  "sha256": "ddd9c24d20d8d7b0d7c0a0f20a57f547eb09296ad45817645e0c3a2baa1d6347"
+ },
+ "canonical_run": "tools/nemochonk_file_reference.py on a processor, 4 threads, torch 2.11.0+cpu; the arms on MI50s, torch 2.14.1 with ROCm 7.14",
+ "inputs": {
+  "q8S0": {
+   "file": "q8S0.ids",
+   "sha256": "3afed275046012d449e88b528844d8f683fad31938fd88f6e03ac9d09c3f9fe8",
+   "tokens": 16384
+  }
+ },
+ "files": {
+  "q8_0": {
+   "arms": "arms-q8S0.json",
+   "paths": {
+    "f32": {
+     "dtype": "f32",
+     "cache": "f32",
+     "witness": [
+      "f32"
+     ],
+     "arms": [
+      "g32",
+      "h32",
+      "r32"
+     ],
+     "limits": {
+      "misses": 2,
+      "rms_e": 0.03452625528251252,
+      "abs_mean_e": 0.0006922204708303265
+     }
+    },
+    "f16": {
+     "dtype": "f16",
+     "cache": "f16",
+     "witness": [
+      "f32",
+      "block-int16"
+     ],
+     "arms": [
+      "ig32",
+      "ih32",
+      "ir32"
+     ],
+     "limits": {
+      "misses": 2,
+      "rms_e": 0.042125978640901604,
+      "abs_mean_e": 0.0007056832404364263
+     }
+    },
+    "f16-mma": {
+     "dtype": "f16",
+     "cache": "f16",
+     "witness": [
+      "f32",
+      "f16-mma"
+     ],
+     "arms": [
+      "vg32",
+      "vh32",
+      "vr32"
+     ],
+     "limits": {
+      "misses": 4,
+      "rms_e": 0.05417673142377573,
+      "abs_mean_e": 0.0022913741318851197
+     }
+    }
+   }
+  }
+ },
+ "canonical_mean_nll": 0.9532350693902267,
+ "raw_mean_nll": 1.395933713999364,
+ "sha256": {
+  "q8S0.json": "26fa9f53c062d68ecd4b98953efbe7d1fbab013cb74ccb56ee65a6107d990b42",
+  "q8S0-g32-h32-r32.npz": "90c7dc47db0933b71a49e41924fa6ec30b97de3ef997b6c61f5d0891b6903e73",
+  "q8S0-vg32-vh32-vr32.npz": "c503f3b743ab7bee284c4bb30d6b7e1e4f56172ed3e56244aad2e8834722a434",
+  "q8S0-ig32-ih32-ir32.npz": "cce283ae7a2832e54e83a75255d961032c2661cf5e116f934ff509244b192888"
+ }
+}

@@ -265,7 +265,10 @@ inline void Cache::keep_boundary(infer::Sequence& seq, const std::vector<uint32_
     }
     if (same) return state_back(*same, now);
     const size_t bytes = model_.host_bytes(n, false);
-    const bool in_states = state_share_ && state_room_for(bytes, state_cost(tokens, classes, n, 0), now);
+    // The entry's tokens, made here where the states' room asks what they cost, so they are copied once and what they share with the others stays known.
+    HeldTokens own;
+    if (state_share_) own.assign(tokens.begin(), tokens.begin() + (std::ptrdiff_t)n);
+    const bool in_states = state_share_ && state_room_for(bytes, state_cost(own, classes, n, 0), now);
     if (!in_states && (state_share_ || spare ? !copies_fit(bytes) : !host_room_for(bytes, Rank{back ? 2 : 1, now}))) {
         moved(Move::boundary_not_kept, "server: a message boundary at %zu tokens was not kept in host memory (%s)", n,
               state_share_ ? "no room in the states' share and none free beside the copies" : "the host tier has no room it may give");
@@ -281,7 +284,8 @@ inline void Cache::keep_boundary(infer::Sequence& seq, const std::vector<uint32_
         b.used = now;   // the time its conversation's other states took above, so they rank by the rows they cost
         b.in_states = in_states;
         b.writer = writer;
-        b.tokens.assign(tokens.begin(), tokens.begin() + (std::ptrdiff_t)n);
+        if (!state_share_) own.assign(tokens.begin(), tokens.begin() + (std::ptrdiff_t)n);
+        b.tokens = std::move(own);
         b.classes = clip(classes, n);
         b.unchecked = model_.written(seq);
         model_.save_host(seq, n, b.state, copy_limit(), false, defer_);
@@ -302,13 +306,14 @@ inline void Cache::keep_boundary(infer::Sequence& seq, const std::vector<uint32_
 }
 
 // The rows the conversation of `tokens` reads again without its state at n: down to the longest other state of it, a boundary's or a whole history's, `self` left out.
+// The newest boundary is asked first, as a conversation's states grow, so its shorter ones are passed over uncompared.
 inline size_t Cache::state_cost(const HeldTokens& tokens, const std::vector<RowClass>& classes, size_t n, uint64_t self) const {
     size_t below = 0;
     const auto state = [&](const Kept& k, size_t at) {
-        if (at > below && at <= n && k.tokens.size() >= at && common(k.tokens, tokens) >= at && alike(k.classes, classes, at) == at) below = at;
+        if (at > below && at <= n && share_first(k.tokens, tokens, at) && alike(k.classes, classes, at) == at) below = at;
     };
-    for (const Boundary& b : bounds_)
-        if (b.id != self) state(b, b.state.length);
+    for (auto b = bounds_.rbegin(); b != bounds_.rend(); ++b)
+        if (b->id != self) state(*b, b->state.length);
     for (const Donor& d : donors_)
         if (!d.superseded) state(d, copy_length(d));
     for (const HostDonor& h : host_)
@@ -378,13 +383,13 @@ inline Cache::Boundary* Cache::find_bound(uint64_t id) {
 // Within a class the least recently used goes first; every tier's victims are asked of it.
 inline Cache::Rank Cache::rank(const Donor& d) const {
     const size_t n = copy_length(d);
-    const bool kept = n && ((disk_ && disk_->on_disk(digests(d), model_.kv_block_tokens(), n, model_.keeps_state())) || held_below(d.tokens, d.classes, n, d.id) >= n);
+    const bool kept = n && ((disk_ && disk_->on_disk(digests(d), model_.kv_block_tokens(), n, model_.keeps_state())) || held_elsewhere(d.tokens, d.classes, n, d.id));
     return {d.superseded || kept || aged(d.used) ? 0 : d.back ? 2 : 1, d.used};
 }
 
 inline Cache::Rank Cache::rank(const HostDonor& h) const {
     const size_t n = h.history.length;
-    return {h.superseded || h.disk || aged(h.used) || (n && held_below(h.tokens, h.classes, n, h.id) >= n) ? 0 : h.back ? 2 : 1, h.used};
+    return {h.superseded || h.disk || aged(h.used) || (n && held_elsewhere(h.tokens, h.classes, n, h.id)) ? 0 : h.back ? 2 : 1, h.used};
 }
 
 // Whether a donor, a host copy or, beside a states' room, the running request that wrote or forked it holds the rows below boundary b's state.
@@ -590,7 +595,7 @@ inline std::pair<std::vector<uint32_t>, std::vector<RowClass>> Cache::asked(cons
 // Whether a holder's history of tokens `t` computed as `classes` record, `held` of them on hand, holds boundary b's rows: its tokens and row classes below b's position.
 inline bool Cache::holds(const Boundary& b, const HeldTokens& t, const std::vector<RowClass>& classes, size_t held) const {
     const size_t n = b.state.length;
-    return held >= n && t.size() >= n && b.tokens.size() >= n && common(b.tokens, t) >= n && alike(b.classes, classes, n) == n;
+    return held >= n && share_first(b.tokens, t, n) && alike(b.classes, classes, n) == n;
 }
 
 // How many tokens two holders' histories share from the start (PairMemo), the live generations being those of the donors, host copies and boundaries.
@@ -602,6 +607,21 @@ inline size_t Cache::common(const HeldTokens& a, const HeldTokens& b) const {
         for (const Boundary& x : bounds_) g.push_back(x.tokens.generation());
         return g;
     });
+}
+
+// Whether two holders share their first `n` tokens: the last few of them tell most that do not apart, before the memo is asked.
+inline bool Cache::share_first(const HeldTokens& a, const HeldTokens& b, size_t n) const {
+    const size_t from = n - std::min<size_t>(n, 64);
+    return a.size() >= n && b.size() >= n && std::equal(a.data() + from, a.data() + n, b.data() + from) && common(a, b) >= n;
+}
+
+// Whether a donor or a host copy but holder `self` holds all `n` rows of its `tokens`, whole blocks computed alike, so that its going loses none.
+// The same as held_below reaching n, by the holders served_of counts, so a change of one rule is made in both.
+inline bool Cache::held_elsewhere(const HeldTokens& tokens, const std::vector<RowClass>& classes, size_t n, uint64_t self) const {
+    if (n % model_.kv_block_tokens()) return false;
+    const auto whole = [&](const auto& k, size_t held) { return k.id != self && held >= n && share_first(k.tokens, tokens, n) && alike(classes, k.classes, n) == n; };
+    return std::any_of(donors_.begin(), donors_.end(), [&](const Donor& d) { return !(d.seq.landing() && d.promoted_for) && whole(d, d.seq.length()); }) ||
+           std::any_of(host_.begin(), host_.end(), [&](const HostDonor& h) { return !h.own && whole(h, h.history.length); });
 }
 
 

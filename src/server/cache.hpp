@@ -1509,6 +1509,8 @@ private:
     Served served_of(const uint32_t* tokens, size_t size, const HeldTokens* held, const std::vector<RowClass>& classes, const Request* self, const std::vector<std::shared_ptr<Request>>* running,
                      const std::vector<uint64_t>& skip, const std::vector<uint64_t>* hashes = nullptr) const;
     size_t common(const HeldTokens& a, const HeldTokens& b) const;
+    bool share_first(const HeldTokens& a, const HeldTokens& b, size_t n) const;
+    bool held_elsewhere(const HeldTokens& tokens, const std::vector<RowClass>& classes, size_t n, uint64_t self) const;
     std::pair<std::vector<uint32_t>, std::vector<RowClass>> asked(const Request& r) const;
     size_t shareable(const Request& r, const std::vector<uint32_t>& t, const std::vector<RowClass>& classes, const infer::Sequence& seq) const;
     size_t shareable(const Request& r, const std::vector<uint32_t>& t, const std::vector<RowClass>& classes, size_t held, std::optional<size_t> kept) const;

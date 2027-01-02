@@ -14,6 +14,7 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
 import spec_decode
+import qwen4exp
 import qwen4exp_reference as reference
 import vision_reference
 from gen_layered_reference import loaded_modules, peak_gib
@@ -89,6 +90,17 @@ class Shards:
 
     def value(self, key, default=None):
         return self.files[0].value(key, default)
+
+    def holder(self, name):
+        """The tensor that holds `name`: itself and None, or the pair of qwen4exp.MERGED_PAIRS stored as one tensor and the half of it, 0 or 1, that `name` is."""
+        prefix, _, field = name.removesuffix(".weight").rpartition(".")
+        for first, second, joined in qwen4exp.MERGED_PAIRS:
+            merged = "%s.%s.weight" % (prefix, joined)
+            if field in (first, second) and merged in self.tensors:
+                if name in self.tensors:
+                    raise ValueError("GGUF file holds both %s and %s" % (merged, name))
+                return merged, int(field == second)
+        return name, None
 
     def read(self, name, first=0, count=None):
         file, tensor = self.tensors[name]
@@ -601,8 +613,11 @@ class FileReference:
             for name, tensor in module.state_dict().items():
                 self.expected[prefix + "." + name] = tuple(tensor.shape)
         # Check every ordinary parameter and each omitted storage's shape without reading its payload.
+        self.halves = {}
         for name, shape in self.expected.items():
             self._parts(name, shape, validate=True)
+        for name, halves in self.halves.items():
+            self._shape(name, (halves[0][0], halves[0][1] + halves[1][1]))
         if self.vision is not None:
             self.vision_state(decode=False)
             self.modules.insert(0, ("visual", self.model.model.visual))
@@ -709,15 +724,23 @@ class FileReference:
         if kind in ("conv", "ple_conv"):
             stored_shape = (shape[2], shape[0])
         elif kind == "vector":
-            stored_shape = (shape[1],)
+            one_row = source in self.source.tensors and len(self.source.tensors[source][1].shape) == 2
+            stored_shape = (shape[1], 1) if one_row else (shape[1],)
         elif kind == "norm" and len(shape) == 1:
             tensor = self.source.tensors[source][1]
             if np.prod(tensor.shape) == shape[0]:
                 stored_shape = tuple(tensor.shape)
-        self._shape(source, stored_shape)
+        source, half = self.source.holder(source)
+        if half is None:
+            self._shape(source, stored_shape)
+        elif validate:
+            self.halves.setdefault(source, {})[half] = stored_shape
         if validate:
             return None
-        values = self.source.read(source).reshape(shape if kind not in ("conv", "ple_conv") else (shape[0], shape[2]))
+        # A merged pair holds the first's rows, then the second's.
+        count = None if half is None else stored_shape[0] * stored_shape[1]
+        first = self.source.tensors[source][1].count - count if half == 1 else 0
+        values = self.source.read(source, first, count).reshape(shape if kind not in ("conv", "ple_conv") else (shape[0], shape[2]))
         c, order = self.config, self.head_order
         if kind == "norm":
             stored = values

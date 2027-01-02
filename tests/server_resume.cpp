@@ -5286,6 +5286,58 @@ void held_copy_gives_growth_room(const gguf::GGUFModel& weights, const bpe::Toke
     same(alone(next), after, what + ", the request after it");
 }
 
+// The only reply waits for a step of two blocks, one free and one held by an evicted donor's copy: a job that fits the free one starts and reads only once the reply has left, the copy held all the while (issue 4615).
+void job_waits_for_stalled_reply(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, uint32_t vocab) {
+    const std::string what = "a job beside the only reply, which waits for room";
+    auto held = std::make_shared<HeldBeside>();
+    held->set_threads(1);
+    const Req long_one{prompt_of(30, 1530, vocab), 0};
+    auto fresh = on(weights, [] { return cpus(1); })(2048, 16);
+    const Reply alone = serve(*fresh, tok, 1, {{long_one}})[0];
+    Reply got;
+    const auto started = [](const server::Scheduler::Stats& s) { return s.moves[(size_t)server::Move::job_started]; };
+    {
+        auto model = on(weights, [held] { return std::vector<backend::BackendPtr>{held}; })(2048, 16);
+        server::Scheduler sched(*model, tok, 2, 64, 0, false, 4 * ((size_t)64 << 20));
+        std::thread runner([&] { sched.run(); });
+        try {
+            // Two seats keep two donors, so the third conversation evicts the first; each holds one block, its reply's one token never read.
+            std::shared_ptr<server::Request> last;
+            for (uint32_t k = 0; k < 3; ++k) {
+                const Req r{prompt_of(60 + k, 128, vocab), 1};
+                last = sched.submit(r.prompt, params_of(r));
+                drain(*last);
+            }
+            within_a_minute([&] { std::lock_guard<std::mutex> lk(held->m); return !held->tickets.empty(); }, what + ": the evicted donor's copy submitted");
+            const auto h = sched.submit(long_one.prompt, params_of(long_one));
+            within_a_minute([&] { return sched.stats().stalls >= 1; }, what + ": the reply's step finding no room");
+            const auto before = sched.stats();
+            sched.follow(last, prompt_of(40, 150, vocab), true);
+            within_a_minute([&] { const auto s = sched.stats(); return s.jobs == 1 || started(s) > started(before); }, what + ": the job in line");
+            // The loop looks for the copy's end every millisecond meanwhile, each time with a seat and a block free, which the job takes once the reply is cancelled.
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            const auto during = sched.stats();
+            require(during.active == 1 && started(during) == started(before) && during.reprefill_rows == before.reprefill_rows,
+                    what + ": " + std::to_string(started(during) - started(before)) + " jobs started and read " + std::to_string(during.reprefill_rows - before.reprefill_rows) + " rows, against none");
+            // Read before the cancel, behind which the channel gives a waiting row's id alone.
+            for (server::Request::Token t; h->next(t, server::Request::Clock::now()) == server::Request::Next::id;) got.push_back(std::move(t));
+            require(!got.empty(), what + ": no token of the reply on its channel");
+            h->cancel();
+            collect(*h);
+            within_a_minute([&] { const auto s = sched.stats(); return s.jobs == 0 && s.reprefill_rows == during.reprefill_rows + 128; }, what + ": the job's block read once the reply had left");
+            held->let();
+        } catch (...) {
+            held->let();
+            sched.stop();
+            runner.join();
+            throw;
+        }
+        sched.stop();
+        runner.join();
+    }
+    same(alone, got, what, true);
+}
+
 // A job that gave way to a conversation's turn starts again only where that turn's room is spare beside it (Cache::job_spare, docs/SERVER.md, Protocol).
 // On 16 blocks a job that fits only while the conversation is idle must start once over five turns, and no pass may hold its rows beside a turn's.
 void job_between_turns(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab) {
@@ -8159,6 +8211,7 @@ int main(int argc, char** argv) {
             for (const JobRead arm : {JobRead::paced, JobRead::held, JobRead::held_group, JobRead::shared, JobRead::seat, JobRead::same_round}) job_read_gives_room(weights, tok, vocab, arm);
             for (const GrowthRead arm : {GrowthRead::job, GrowthRead::queued, GrowthRead::beside, GrowthRead::pausing}) read_gives_growth_room(weights, tok, vocab, arm);
             for (const bool never : {false, true}) held_copy_gives_growth_room(weights, tok, vocab, never);
+            job_waits_for_stalled_reply(weights, tok, vocab);
             disk_kept(one, tok, vocab, 4 * ((size_t)64 << 20), (size_t)1 << 16);
             disk_age(one, tok, vocab);
             disk_age_memory(one, tok, vocab);

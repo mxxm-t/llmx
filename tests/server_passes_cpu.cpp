@@ -449,10 +449,16 @@ void failure_refused(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, 
     require(!refused([] { same(Reply{}, Reply{}, "two empty replies"); }).empty(), "same() took two replies without a token as equal");
 }
 
-// Waits for what `sent`'s requests are to reach.
+// Waits for what `sent`'s requests are to reach; a wait that ends first says how each of them stood then, with the error it named.
 void within_or_stand(std::chrono::seconds limit, const std::function<bool()>& done, const std::string& what, const std::function<std::vector<std::shared_ptr<server::Request>>()>& sent) {
-    (void)sent;
-    within(limit, done, what, "within " + std::to_string(limit.count()) + " seconds");
+    try {
+        within(limit, done, what, "within " + std::to_string(limit.count()) + " seconds");
+    } catch (const std::runtime_error& e) {
+        std::string stood;
+        size_t i = 0;
+        for (const auto& r : sent()) stood += ", request " + std::to_string(i++) + (r->finish().empty() ? " runs on" : " ended with " + r->finish() + " " + r->error());
+        throw std::runtime_error(e.what() + stood);
+    }
 }
 
 // A throw in a round with the passes of two replies in flight over two stages: a runtime error ends both and the next reply is as alone.

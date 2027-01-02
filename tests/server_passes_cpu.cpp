@@ -4369,6 +4369,135 @@ void last_chunk(const gguf::GGUFModel& weights, const Shape& shape, size_t repli
     ++checks;
 }
 
+// The first stage's thread ends a chunk in the round that retires the reply's pass, after the round collected the ends: that round forms the next pass and leaves it to no later one (docs/TESTS.md).
+// The round waits for the thread at its chunk's last norm, and the thread there for the pass to retire, so the meeting is made and not waited for; on two tensor groups of two, as one group alone runs one pass at a time.
+void chunk_ends_in_round(const gguf::GGUFModel& weights, const Shape& shape) {
+    struct First : Lasting {
+        using Lasting::Lasting;
+        std::mutex gate;
+        std::condition_variable turn;
+        size_t norms = 0;                  // under gate, of chunks, whose stages are recorded one after another
+        bool asked = false, held = false;  // under gate, whether the thread is to stop at its chunk's last norm, and whether it stands there
+        bool sends = false, late = false;  // under gate, whether it has the submission of the chunk's last products still to make, and whether a wait ran into its limit
+        // Waits for `done` up to a limit that only a fault of the test or a thread that stands still reaches.
+        void meet(std::unique_lock<std::mutex>& lk, const std::function<bool()>& done) { late |= !turn.wait_for(lk, std::chrono::seconds(20), done); }
+        void rms_norm_rows(backend::Slice dst, backend::CSlice src, backend::CSlice w, size_t rows, size_t n, size_t stride, float eps, backend::RowRuns runs = {}) override {
+            Lasting::rms_norm_rows(dst, src, w, rows, n, stride, eps, runs);
+            if (n != embd || rows < server::kPieceStep) return;
+            std::unique_lock<std::mutex> lk(gate);
+            if (++norms % (2 * layers) || !asked) return;
+            held = true;
+            turn.notify_all();
+            meet(lk, [&] { return !held; });
+            asked = held = false;
+        }
+        backend::Ticket submit() override {
+            const backend::Ticket t = Lasting::submit();
+            std::lock_guard<std::mutex> lk(gate);
+            if (std::exchange(sends, false)) turn.notify_all();
+            return t;
+        }
+        // Waits until the thread stands at the last norm of the chunk it records; nothing where it records none or is past that norm.
+        void stop_at_end() {
+            std::unique_lock<std::mutex> lk(gate);
+            if (!(norms % (2 * layers))) return;
+            asked = true;
+            meet(lk, [&] { return held; });
+        }
+        // Lets the thread go on and waits until it has submitted its chunk's last products; whether it stood there.
+        bool let_end() {
+            std::unique_lock<std::mutex> lk(gate);
+            asked = false;
+            if (!held) return false;
+            held = false, sends = true;
+            turn.notify_all();
+            meet(lk, [&] { return !sends; });
+            return true;
+        }
+        bool in_time() {
+            std::lock_guard<std::mutex> lk(gate);
+            return !late;
+        }
+    };
+    const bpe::Tokenizer tok(weights);
+    const uint32_t vocab = (uint32_t)shape.vocab;
+    const size_t pool = 64 * kBlock, stages = 2, width = 2;
+    const std::pair<double, double> price{10, 100};
+    Submitters seen;
+    std::shared_ptr<First> first;
+    std::vector<std::shared_ptr<Lasting>> cards;
+    const Make split = on(weights, [&] {
+        const size_t layers = (size_t)shape.layers / stages;
+        first = std::make_shared<First>(&seen, true, price, layers, (size_t)shape.embd);
+        cards.assign(1, first);
+        while (cards.size() < stages * width) cards.push_back(std::make_shared<Lasting>(&seen, true, price, layers, (size_t)shape.embd));
+        return std::vector<backend::BackendPtr>(cards.begin(), cards.end());
+    }, 8, 0, 0, 0, false, width);
+    const Req reply{prompt_of(40, server::kPieceStep, vocab), 250}, question{prompt_of(50, 40 * server::kPieceStep, vocab), 4};
+    const std::vector<Reply> own = alone(split, tok, pool, {reply}), own_question = alone(split, tok, pool, {question});
+    const size_t drawn = ids_of(own[0]).size();
+    const std::string where = "a chunk's end on " + std::to_string(stages) + " groups of " + std::to_string(width);
+    auto model = split(pool, 256);
+    server::Scheduler sched(*model, tok, kSeqs, 64, stages + 1);
+    sched.stage_ms = [price](size_t, const server::PassWork& w) {
+        size_t rows = 0;
+        for (const auto& c : w.chunks) rows += c.rows;
+        return (w.decode_rows ? price.first : 0.0) + price.second * (double)rows / (double)server::kPieceStep;
+    };
+    const auto running = sched.submit(reply.prompt, params_of(reply));
+    std::shared_ptr<server::Request> late;
+    std::atomic<bool> sent{false};
+    size_t retired = 0, steps = 0, met = 0, unformed = 0;
+    uint64_t newest = 0;
+    bool ended = false;   // whether a chunk's recording ended in the round before
+    // A round begins with the ends collected, so a chunk stopped from here on ends behind that.
+    sched.on_flights = [&](const std::vector<server::Flight>& flights) {
+        uint64_t top = newest;
+        for (const server::Flight& f : flights)
+            if (f.live) top = std::max<uint64_t>(top, f.formed);
+        met += ended, unformed += ended && top == newest;
+        ended = false, newest = top;
+        for (const size_t k : server::round_steps(flights, stages).retire)
+            if (sent.load() && flights[k].replies) first->stop_at_end();
+    };
+    sched.on_retire = [&](const server::Scheduler::Retired& t) {
+        const bool stood = first->let_end();
+        for (size_t e = 0; e < t.requests.size(); ++e) {
+            if (t.requests[e] != running.get() || t.rows[e] != 1) continue;
+            ++steps;
+            // Behind the reply's last pass there may be none left to form.
+            ended = stood && t.from[e] + 2 < reply.prompt.size() + drawn;
+        }
+        // Behind that submission the thread has only the end to note; where it takes longer the next pass cuts in, and the round shows nothing.
+        if (ended) std::this_thread::sleep_for(std::chrono::milliseconds(60));
+        await_prices(sched, ++retired);
+        if (steps < 4 || sent.load()) return;
+        for (const auto& c : cards) c->on = true;
+        late = sched.submit(question.prompt, params_of(question));
+        sent.store(true);
+    };
+    Running runner(sched);
+    Reply got, got_late;
+    try {
+        got = drain(*running);
+        while (!sent.load()) std::this_thread::yield();
+        got_late = drain(*late);
+    } catch (...) {
+        sched.stop();
+        runner.join();
+        throw;
+    }
+    sched.stop();
+    runner.join();
+    std::cout << "  " << where << ": a chunk's last work went out in " << met << " rounds that retired the reply's pass, " << unformed << " of them formed no pass" << std::endl;
+    same(own[0], got, where + ", the reply");
+    same(own_question[0], got_late, where + ", the question");
+    require(first->in_time(), where + ": a wait between the round and the first stage's thread ran into its 20 s");
+    require(met > 0, where + ": no chunk's recording ended in a round that retired the reply's pass");
+    require(!unformed, where + ": " + std::to_string(unformed) + " of " + std::to_string(met) + " rounds in which the first stage's thread ended a chunk left the next pass to the round after");
+    ++checks;
+}
+
 // A layer split of a card and the processor, whose stage takes a chunk whole (docs/SERVER.md, The service rule): one reply beside a question no slice of which fits its gap, at the prices of `card` and `host`, {a replies' pass, 16 rows}.
 // The reply's steps keep the gap on average, the longer of the objective's and twice its lap, by passes alone after each chunk, and the question is read to its end beside it.
 void processor_stage(const gguf::GGUFModel& weights, uint32_t vocab, std::pair<double, double> card, std::pair<double, double> host) {
@@ -5205,6 +5334,7 @@ std::vector<Entry> entries() {
         {"processor_stage, deep", 4, deep(processor_stage, Ms{20, 40}, Ms{20, 300})},
         {"last_chunk, beside one reply", 2, [=] { last_chunk(served(kDeep), kDeep, 1); }},
         {"last_chunk, beside four replies", 2, [=] { last_chunk(served(kDeep), kDeep, 4); }},
+        {"chunk_ends_in_round", 2, [=] { chunk_ends_in_round(served(kDeep), kDeep); }},
         {"prompt_beside_replies", 2, dense(prompt_beside_replies)},
         {"failed_chunk, one stage", 4, dense(failed_chunk, size_t(1), size_t(0))},
         {"failed_chunk, two stages", 4, dense(failed_chunk, size_t(2), size_t(0))},

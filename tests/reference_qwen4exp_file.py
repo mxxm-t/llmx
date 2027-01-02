@@ -598,11 +598,11 @@ class PinnedHFQwen4(unittest.TestCase):
         self.assertLessEqual(error, 2e-7)
         return recorded, error
 
-    def compare(self, variant, directory, zero_indexer=False):
+    def compare(self, variant, directory, zero_indexer=False, merged=False):
         """Every case of the variant checked by check_case; returns the cuts and the largest error."""
         torch, document, state, full = self.family(variant, zero_indexer)
         path = Path(directory) / (variant + ".gguf")
-        qwen4exp.write_qwen4exp(path, document["config"], state)
+        qwen4exp.write_qwen4exp(path, document["config"], state, merged=merged)
         adapted = file_reference.FileReference([path], document["config"], max_tokens=32, max_decoded_bytes=1 << 20)
         self.assertEqual(adapted.variant, variant)
         self.assertTrue(document["cases"])
@@ -636,6 +636,42 @@ class PinnedHFQwen4(unittest.TestCase):
                 cuts, maximum = self.compare(variant, directory, zero_indexer=True)
             self.assertTrue(all(cut["equal_score_cuts"] > 0 and cut["other_cuts"] == 0 for cut in cuts))
             print("%s exact-tie witness: indexer cuts %s, max logit error %.9g" % (variant, cuts, maximum))
+
+    def test_merged_pairs_are_read_as_their_halves(self):
+        """A file holding each pair of qwen4exp.MERGED_PAIRS as one tensor gives its split file's cuts and holds to full HF; a pair beside a half of its own or a row short is refused by name."""
+        for variant in ("qwen4", "qwen4moe"):
+            reads = set()
+            decode_span = spec_decode.GGUF.decode_span
+
+            def observed(file, tensor, start, count, numpy=True, tensor_sources=None):
+                reads.add(tensor.name)
+                return decode_span(file, tensor, start, count, numpy, tensor_sources)
+
+            with tempfile.TemporaryDirectory(prefix=variant + "_merged_") as directory:
+                split, _ = self.compare(variant, directory)
+                with patch.object(spec_decode.GGUF, "decode_span", observed):
+                    cuts, maximum = self.compare(variant, directory, merged=True)
+            self.assertEqual(cuts, split)
+            for first, second, joined in qwen4exp.MERGED_PAIRS:
+                self.assertTrue(any(name.endswith("." + joined + ".weight") for name in reads), joined)
+                self.assertFalse(any(name.endswith(("." + first + ".weight", "." + second + ".weight")) for name in reads), joined)
+            print("%s merged pairs: indexer cuts %s, max logit error %.9g" % (variant, cuts, maximum))
+        _, document, state, _ = self.family("qwen4moe")
+        metadata, tensors = qwen4exp.map_qwen4exp(document["config"], state)
+        merged = qwen4exp.merge_tensors(tensors)
+        with tempfile.TemporaryDirectory(prefix="qwen4moe_merged_refusal_") as directory:
+            path = Path(directory) / "qwen4moe.gguf"
+            for first, second, joined in qwen4exp.MERGED_PAIRS:
+                name, shape, kind, data = next(tensor for tensor in merged if tensor[0].endswith("." + joined + ".weight"))
+                for half in (first, second):
+                    beside = next(tensor for tensor in tensors if tensor[0] == name.replace(joined, half))
+                    spec_decode.write_gguf(path, metadata, merged + [beside])
+                    with self.assertRaisesRegex(ValueError, "holds both %s and %s" % (re.escape(name), re.escape(beside[0]))):
+                        file_reference.FileReference([path], document["config"])
+                short = (name, [shape[0], shape[1] - 1], kind, data[:len(data) // shape[1] * (shape[1] - 1)])
+                spec_decode.write_gguf(path, metadata, [short if tensor[0] == name else tensor for tensor in merged])
+                with self.assertRaisesRegex(ValueError, "unexpected GGUF tensor shape: " + re.escape(name)):
+                    file_reference.FileReference([path], document["config"])
 
     def test_cut_within_the_margin_floor_is_refused_and_recovers(self):
         torch, document, state, full = self.family("qwen4")

@@ -555,7 +555,7 @@ private:
         };
         std::vector<std::string> stages;
         for (const StageRecord& st : v.stages) {
-            std::vector<std::string> recent, decode, chunks;
+            std::vector<std::string> recent, decode, chunks, rides;
             for (const StageRecord::Pass& p : st.recent)
                 recent.push_back("{\"pass\":" + n(p.pass) + ",\"measured_ms\":" + ms(p.measured_ms) + ",\"predicted_ms\":" + ms(p.predicted_ms) + work(p.work) + "}");
             Run run;
@@ -576,24 +576,26 @@ private:
                 run.samples.push_back(n(cell.samples));
             }
             flush(decode);
-            std::pair<size_t, size_t> at{SIZE_MAX, SIZE_MAX};
-            for (const auto& [key, cell] : st.prices.chunks) {
-                const size_t cls = std::get<0>(key), b = std::get<1>(key);
-                if (std::make_pair(cls, b) != at) {
-                    flush(chunks);
-                    at = {cls, b};
-                    run.head = "\"class\":" + n(cls) + ",\"extent\":" + n(cls < v.extents.size() ? v.extents[cls] : 0) + ",\"band\":" + n(b);
+            for (const auto& [cells, to] : {std::make_pair(&st.prices.chunks, &chunks), std::make_pair(&st.prices.rides, &rides)}) {
+                std::pair<size_t, size_t> at{SIZE_MAX, SIZE_MAX};
+                for (const auto& [key, cell] : *cells) {
+                    const size_t cls = std::get<0>(key), b = std::get<1>(key);
+                    if (std::make_pair(cls, b) != at) {
+                        flush(*to);
+                        at = {cls, b};
+                        run.head = "\"class\":" + n(cls) + ",\"extent\":" + n(cls < v.extents.size() ? v.extents[cls] : 0) + ",\"band\":" + n(b);
+                    }
+                    run.rows.push_back(n(std::get<2>(key)));
+                    run.mean.push_back(ms(cell.ms));
+                    run.last.push_back(ms(cell.last_ms));
+                    run.samples.push_back(n(cell.samples));
                 }
-                run.rows.push_back(n(std::get<2>(key)));
-                run.mean.push_back(ms(cell.ms));
-                run.last.push_back(ms(cell.last_ms));
-                run.samples.push_back(n(cell.samples));
+                flush(*to);
             }
-            flush(chunks);
             stages.push_back("{\"since_start\":{\"passes\":" + n(st.passes) + ",\"predicted\":" + n(st.predicted) + ",\"over_prediction\":" + n(st.over) +
                              ",\"measured_ms\":" + n((uint64_t)st.measured_ms) + ",\"predicted_ms\":" + n((uint64_t)st.predicted_ms) + ",\"error_ms\":" + n((uint64_t)st.error_ms) +
                              ",\"longest_ms\":" + ms(st.longest_ms) + ",\"recording_ms\":" + n((uint64_t)st.recording_ms) + ",\"lookup_wait_ms\":" + n((uint64_t)st.lookup_ms) +
-                             ",\"sum_wait_ms\":" + n((uint64_t)st.sum_ms) + ",\"after_recording_ms\":" + n((uint64_t)st.after_ms) + "},\"recent\":" + list(recent) + ",\"prices\":{\"decode\":" + list(decode) + ",\"chunks\":" + list(chunks) + "}}");
+                             ",\"sum_wait_ms\":" + n((uint64_t)st.sum_ms) + ",\"after_recording_ms\":" + n((uint64_t)st.after_ms) + "},\"recent\":" + list(recent) + ",\"prices\":{\"decode\":" + list(decode) + ",\"chunks\":" + list(chunks) + ",\"rides\":" + list(rides) + "}}");
         }
         std::vector<std::string> bands;
         for (uint64_t x : v.rows.by_band) bands.push_back(n(x));

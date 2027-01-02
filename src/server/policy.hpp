@@ -505,7 +505,9 @@ struct PriceTable {
     };
     std::map<std::pair<size_t, size_t>, Cell> decode;              // by (band, rows)
     std::map<size_t, uint64_t> decode_passes;                      // by depth band, the decode passes it measured of either kind, so a plain width ages while every pass verifies
-    std::map<std::tuple<size_t, size_t, size_t>, Cell> chunks;     // by (class, band, rows in steps)
+    using Slices = std::map<std::tuple<size_t, size_t, size_t>, Cell>;   // by (class, band, rows in steps)
+    Slices chunks;                                                 // slices read as passes of their own
+    Slices rides;                                                  // slices beside decode rows, what the pass took past those rows' price
     std::map<size_t, Cell> prompts;                                // by rows in steps, the passes of prompt rows alone that no other pass was let into, their slices together
     static size_t step_of(size_t rows) { return (rows + kPieceStep - 1) / kPieceStep * kPieceStep; }
 
@@ -522,11 +524,11 @@ struct PriceTable {
             ++n;
             if (!aged) c->at = n;
         } else if (w.chunks.size() == 1) {
-            // A slice beside decode rows already priced takes what remains, so a prompt riding the replies' pass learns its price.
+            // A slice beside decode rows already priced takes what remains, in a cell of its own: the pass's fixed cost is the decode rows', so a ride is far cheaper than the same rows alone.
             const double d = w.decode_rows ? decode_ms(w.decode_key(), w.decode_rows) : 0;
             if (w.decode_rows && !(d > 0 && ms > d)) return false;
             ms -= d;
-            c = &chunks[{w.chunks[0].cls, w.chunks[0].band, step_of(w.chunks[0].rows)}];
+            c = &(w.decode_rows ? rides : chunks)[{w.chunks[0].cls, w.chunks[0].band, step_of(w.chunks[0].rows)}];
         }
         if (!c) return false;
         // A decode cell's first measure pays its width's one-time costs, such as kernel builds made on first use (vulkan_dispatch.hpp), so its price starts at the lesser of the next two, as an aged cell's starts again.
@@ -615,41 +617,72 @@ struct PriceTable {
         }
         return out;
     }
-    // A slice's price for the quick rule (quick_prompt): its cell or the nearest measured above, else a line through the two largest measured below.
-    // 0 where neither is measured, with `step` then the rows to read next to learn it, twice the largest measured below, at least kPieceStep, and `least` that one's price, which more rows do not go below.
+    // A ride's price for the quick rule (quick_prompt), by the rides of its class and band, or by its slices read alone while none rode, which cost more.
+    // Rows past the largest ride are priced from it (ride_by), rows below the smallest at that ride's whole price.
     double slice_ms(const PassWork::Chunk& c, size_t& step, double& least) const {
+        const double ms = slice_ms(rides, c, step, least);
+        if (ms > 0) return ms;
+        return least > 0 ? ride_by(c).ms : slice_ms(chunks, c, step, least);
+    }
+    // A slice's price by `cells`: its cell or the nearest measured above, else a line through the two largest measured below.
+    // 0 where neither is measured, with `step` then the rows to read next to learn it, twice the largest measured below, at least kPieceStep, and `least` that one's price, which more rows do not go below.
+    static double slice_ms(const Slices& cells, const PassWork::Chunk& c, size_t& step, double& least) {
         const size_t rows = step_of(c.rows);
         const auto same = [&](const auto& key) { return std::get<0>(key) == c.cls && std::get<1>(key) == c.band; };
         step = kPieceStep;
         least = 0;
-        const auto it = chunks.lower_bound({c.cls, c.band, rows});
-        if (it != chunks.end() && same(it->first)) return it->second.ms;
-        if (it == chunks.begin() || !same(std::prev(it)->first)) return 0;
+        const auto it = cells.lower_bound({c.cls, c.band, rows});
+        if (it != cells.end() && same(it->first)) return it->second.ms;
+        if (it == cells.begin() || !same(std::prev(it)->first)) return 0;
         const auto hi = std::prev(it);
         step = 2 * std::get<2>(hi->first);
         least = hi->second.ms;
-        if (hi == chunks.begin() || !same(std::prev(hi)->first)) return 0;
+        if (hi == cells.begin() || !same(std::prev(hi)->first)) return 0;
         const auto lo = std::prev(hi);
         const double r1 = (double)std::get<2>(lo->first), r2 = (double)std::get<2>(hi->first);
         const double slope = std::max(0.0, (hi->second.ms - lo->second.ms) / (r2 - r1));
         return hi->second.ms + slope * ((double)rows - r2);
     }
     // A slice's price for the service rule's layout (pipeline_layout): its own cell, else the class's cost line at its band (chunk_line), else 0 while not yet priced; never a larger slice's price.
-    SlicePrice layout_ms(const PassWork::Chunk& c) const {
-        const auto it = chunks.find({c.cls, c.band, step_of(c.rows)});
-        if (it != chunks.end()) return SlicePrice{it->second.ms, it->second.samples >= kSliceTries};
-        const auto line = chunk_line(c.cls, c.band);
-        return SlicePrice{line ? std::max(0.0, line->at(c.rows)) : 0.0};
+    // `riding` says it goes beside decode rows, priced by the rides (ride_by where its size has none), and by the slices alone only while none rode in its class and band: their fixed cost would keep a larger ride from ever being tried.
+    SlicePrice layout_ms(const PassWork::Chunk& c, bool riding = false) const {
+        const Slices& cells = riding ? rides : chunks;
+        const auto it = cells.find({c.cls, c.band, step_of(c.rows)});
+        if (it != cells.end()) return SlicePrice{it->second.ms, it->second.samples >= kSliceTries};
+        const auto line = slice_line(cells, c.cls, c.band);
+        const double ms = line ? std::max(0.0, line->at(c.rows)) : 0.0;
+        if (ms > 0 || !riding) return SlicePrice{ms};
+        return nearest_ride(c) == rides.end() ? layout_ms(c) : ride_by(c);
     }
-    double chunk_ms(const PassWork::Chunk& c) const {
+    // The ride of a slice's class and band nearest to its rows, the largest at or below them, else the smallest above; the end where none rode.
+    Slices::const_iterator nearest_ride(const PassWork::Chunk& c) const {
+        const auto same = [&](auto it) { return std::get<0>(it->first) == c.cls && std::get<1>(it->first) == c.band; };
+        const auto above = rides.upper_bound({c.cls, c.band, step_of(c.rows)});
+        if (above != rides.begin() && same(std::prev(above))) return std::prev(above);
+        return above != rides.end() && same(above) ? above : rides.end();
+    }
+    // A ride's price by the nearest one that rode and the difference of their rows on the cost line of the slices alone (chunk_line), in which the line's fixed cost cancels; 0 without a line.
+    // It stands, as a price by a line does, so a size past the budget is not read beside a reply only to learn its price.
+    SlicePrice ride_by(const PassWork::Chunk& c) const {
+        const auto rode = nearest_ride(c);
+        const auto line = chunk_line(c.cls, c.band);
+        if (rode == rides.end() || !line) return SlicePrice{};
+        return SlicePrice{std::max(0.0, rode->second.ms + line->at(c.rows) - line->at(std::get<2>(rode->first)))};
+    }
+    // A slice's price by its cell, the nearest above or the largest below scaled to its rows: `riding` by the rides first, else by the slices alone first, the other where those have none.
+    double chunk_ms(const PassWork::Chunk& c, bool riding = false) const {
+        const double ms = chunk_ms(riding ? rides : chunks, c);
+        return ms > 0 ? ms : chunk_ms(riding ? chunks : rides, c);
+    }
+    static double chunk_ms(const Slices& cells, const PassWork::Chunk& c) {
         const size_t rows = step_of(c.rows);
         const auto same = [&](const auto& key) { return std::get<0>(key) == c.cls && std::get<1>(key) == c.band; };
-        const auto it = chunks.lower_bound({c.cls, c.band, rows});
-        if (it != chunks.end() && same(it->first)) return it->second.ms;
-        if (it != chunks.begin() && same(std::prev(it)->first)) return std::prev(it)->second.ms * (double)rows / (double)std::get<2>(std::prev(it)->first);
+        const auto it = cells.lower_bound({c.cls, c.band, rows});
+        if (it != cells.end() && same(it->first)) return it->second.ms;
+        if (it != cells.begin() && same(std::prev(it)->first)) return std::prev(it)->second.ms * (double)rows / (double)std::get<2>(std::prev(it)->first);
         return 0;
     }
-    // A pass's predicted stage time: its decode rows' price and each slice's, each measured as a pass of its own, so a pass of several parts is priced high by their fixed costs; 0 where a part has no price yet.
+    // A pass's predicted stage time: its decode rows' price and each slice's, as a ride beside decode rows, so a pass of several slices is priced high by their fixed costs; 0 where a part has no price yet.
     double predict(const PassWork& w) const {
         double ms = 0;
         if (w.decode_rows) {
@@ -658,7 +691,7 @@ struct PriceTable {
             ms += d;
         }
         for (const PassWork::Chunk& c : w.chunks) {
-            const double x = chunk_ms(c);
+            const double x = chunk_ms(c, w.decode_rows > 0);
             if (x <= 0) return 0;
             ms += x;
         }
@@ -681,11 +714,13 @@ struct PriceTable {
         for (const auto& p : points) line->fixed_ms = std::min(line->fixed_ms, p.ms - line->row_ms * p.rows);
         return line->fixed_ms > 0 ? line : std::nullopt;
     }
-    // The cost line of class `cls`'s slices in band `band`, the least-squares line through its measured cells weighted by their measures (infer::fit_line), else the nearest band below's; none before two sizes are measured.
-    std::optional<infer::StageLine> chunk_line(size_t cls, size_t band) const {
+    // The cost line of class `cls`'s slices read alone in band `band` (slice_line), which prices a split's slices.
+    std::optional<infer::StageLine> chunk_line(size_t cls, size_t band) const { return slice_line(chunks, cls, band); }
+    // The cost line of `cells` of class `cls` in band `band`, the least-squares line through its measured cells weighted by their measures (infer::fit_line), else the nearest band below's; none before two sizes are measured.
+    static std::optional<infer::StageLine> slice_line(const Slices& cells, size_t cls, size_t band) {
         for (size_t b = band + 1; b-- > 0;) {
             std::vector<infer::LinePoint> points;
-            for (auto it = chunks.lower_bound({cls, b, 0}); it != chunks.end() && std::get<0>(it->first) == cls && std::get<1>(it->first) == b; ++it)
+            for (auto it = cells.lower_bound({cls, b, 0}); it != cells.end() && std::get<0>(it->first) == cls && std::get<1>(it->first) == b; ++it)
                 points.push_back({(double)std::get<2>(it->first), it->second.ms, (double)it->second.samples});
             if (const auto line = infer::fit_line(points)) return line;
         }

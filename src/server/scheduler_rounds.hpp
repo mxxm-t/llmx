@@ -58,7 +58,7 @@ inline Scheduler::Plan Scheduler::plan(const std::vector<std::shared_ptr<Request
         const size_t at = r->seq_.length();
         remaining.push_back({history_tokens(*r) - std::min(history_tokens(*r), at), class_id(class_at(r->classes_, at).extent), depth_band(at)});
     }
-    const std::vector<double> work = remaining_work(remaining, [&](size_t cls, size_t band) { return record_.row_ms(0, cls, band, ubatch_); });
+    const std::vector<double> work = remaining_work(remaining, [&](size_t cls, size_t band) { return record_.row_ms(0, cls, band, ubatch_, false); });
     std::vector<QuickPrice> cost = quick_prices(remaining, [&](const RemainingRows& q) { return quick_price(q); });
     for (size_t i = 0; i < prompts.size(); ++i) {
         const auto& r = prompts[i];
@@ -128,7 +128,8 @@ inline Layout Scheduler::layout(const Request& r, size_t decoders, size_t band, 
         layers[s] = model_.stage_on_host(s) ? 0 : model_.stage_layers(s);
         host[s] = model_.reply_host_ms(s);
     }
-    const auto price = [&](size_t rows) { return slice_price(cls, rows_band, rows); };
+    // On one pass in flight the chunk rides the replies' pass, on more it goes as a pass of its own.
+    const auto price = [&](size_t rows) { return slice_price(cls, rows_band, rows, passes_ < 2); };
     return service_layout(decoders, passes_, S, layers, gap_ms, [&](size_t w) { return decode_prices(band, w); }, price, ubatch_, waiting, share_.held(), host);
 }
 
@@ -205,7 +206,7 @@ inline QuickPrice Scheduler::quick_price(const RemainingRows& q) const {
     step = std::min(q.rows, step);
     double most = 0;
     for (size_t s = 0; s < model_.stage_count(); ++s) {
-        const double row = record_.row_ms(s, q.cls, q.band, step);
+        const double row = record_.row_ms(s, q.cls, q.band, step, true);
         if (row <= 0) return {0.0, step, ms};
         most = pass_price(most, row * (double)step);
     }
@@ -222,10 +223,10 @@ inline double Scheduler::replies_turn(size_t band, size_t rows, size_t passes) {
     return replies_lap(decode_prices(band, rows), std::max<size_t>(1, passes)) / (double)std::max<size_t>(1, passes);
 }
 
-inline SlicePrice Scheduler::slice_price(size_t cls, size_t band, size_t rows) const {
+inline SlicePrice Scheduler::slice_price(size_t cls, size_t band, size_t rows, bool riding) const {
     SlicePrice sum;
     for (size_t s = 0; s < model_.stage_count(); ++s) {
-        const SlicePrice at = record_.layout_ms(s, cls, band, rows);
+        const SlicePrice at = record_.layout_ms(s, cls, band, rows, riding);
         if (!(at.ms > 0)) return SlicePrice{};
         sum = SlicePrice{pass_price(sum.ms, at.ms), sum.stands && at.stands};
     }
@@ -384,7 +385,7 @@ inline void Scheduler::form_round(std::vector<std::shared_ptr<Request>>& active,
             const PassWork& w = slots_[k].work;
             const double replies_ms = slots_[k].decoders ? replies_turn(w.decode_key(), w.decode_rows, p.packed) : 0.0;
             double chunk_ms = 0;
-            for (const PassWork::Chunk& c : w.chunks) chunk_ms += slice_price(c.cls, c.band, c.rows).ms;
+            for (const PassWork::Chunk& c : w.chunks) chunk_ms += slice_price(c.cls, c.band, c.rows, w.decode_rows > 0).ms;
             if (w.chunks.empty()) debt_.paid(replies_ms);
             else debt_.chunk(chunk_ms, replies_ms, p.owes);
         }

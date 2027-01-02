@@ -1000,7 +1000,7 @@ struct Sim {
             const auto price = [&](size_t rows) {
                 double ms = 0;
                 for (size_t s = 0; s < S; ++s) {
-                    const double at = v.tables[s].layout_ms({cls, server::depth_band(at_len), rows}).ms;
+                    const double at = v.tables[s].layout_ms({cls, server::depth_band(at_len), rows}, P < 2).ms;
                     if (!(at > 0)) return 0.0;
                     ms = std::max(ms, at);
                 }
@@ -1060,7 +1060,7 @@ struct Sim {
                     if (step == SIZE_MAX) return server::QuickPrice{cost, rest.rows, cost, cost};
                     step = std::min(step, rest.rows);
                     for (size_t s = 0; s < S; ++s) {
-                        const double ms = v.tables[s].chunk_ms({rest.cls, rest.band, step});
+                        const double ms = v.tables[s].chunk_ms({rest.cls, rest.band, step}, true);
                         if (ms <= 0) return server::QuickPrice{0.0, step, cost};
                         most = std::max(most, ms);
                     }
@@ -2103,6 +2103,69 @@ void service_by_hand() {
         require(mixed.slice_ms({0, 0, 32}, next, floor) == 24 && mixed.slice_ms({0, 0, 85}, next, floor) == 0 && next == 64 && floor == 24, "a short prompt's ride was priced by a pass alone");
         // Beside decode rows not above their price a ride says nothing, so the rides measured before keep theirs.
         require(!mixed.observe(ride, 59) && mixed.slice_ms({0, 0, 32}, next, floor) == 24, "a ride as cheap as the replies alone took a price");
+    }
+    {
+        // On one pass in flight the chunk rides the replies' 260 ms pass at 2 ms a row, and read alone it pays that fixed cost itself, so by the slices alone not even 16 rows fit the 260 ms left of the gap where 128 do as rides.
+        server::PriceTable one;
+        server::PassWork replies_alone, slice_alone[2];
+        replies_alone.decode(2, 0);
+        slice_alone[0].chunk(0, 256, 0), slice_alone[1].chunk(0, 512, 0);
+        for (int i = 0; i < 3; ++i) one.observe(replies_alone, 260);
+        for (const server::PassWork& w : slice_alone) one.observe(w, 260 + 2.0 * (double)w.chunk_rows());
+        size_t rows = 0;
+        for (int round = 0; round < 200; ++round) {
+            rows = server::pipeline_layout(2, 1, 1, layers(1), 520, flat(1, 260), [&](size_t n) { return one.layout_ms({0, 0, n}, true); }, 512).rows;
+            server::PassWork ride;
+            ride.decode(2, 0);
+            ride.chunk(0, rows, 0);
+            one.observe(ride, 260 + 2.0 * (double)rows);
+        }
+        require(rows == 128, "after 200 rounds on one pass in flight a prompt still rode " + std::to_string(rows) + " rows a pass where 128 fit");
+    }
+    {
+        // Slices alone at 80 ms and 1 a row, each size read once, and one ride of 464 rows, which leaves the 80 ms to the replies' 28 ms pass: a ride of 512 rows is priced from both and never read past the 500 ms gap to learn its price.
+        server::PriceTable one_ride;
+        server::PassWork replies_alone, half, whole, ride;
+        replies_alone.decode(1, 0);
+        half.chunk(0, 256, 0);
+        whole.chunk(0, 512, 0);
+        ride.decode(1, 0);
+        ride.chunk(0, 464, 0);
+        for (int i = 0; i < 3; ++i) one_ride.observe(replies_alone, 28);
+        one_ride.observe(half, 80 + 256);
+        one_ride.observe(whole, 80 + 512);
+        one_ride.observe(ride, 28 + 464);
+        const auto ridden = [&](size_t n) { return one_ride.layout_ms({0, 0, n}, true); };
+        const auto same_ms = [](double a, double b) { return std::abs(a - b) < 1e-6; };
+        const size_t rows = server::pipeline_layout(1, 1, 1, layers(1), 500, flat(1, 28), ridden, 512).rows;
+        require(rows == 464, "after one ride of 464 rows a gap of 500 ms took " + std::to_string(rows) + " rows, whose pass takes " + std::to_string(28 + rows) + " ms");
+        size_t next = 0;
+        double floor = 0;
+        require(same_ms(ridden(512).ms, 512), "a ride larger than the one measured was priced at " + std::to_string(ridden(512).ms) + " ms");
+        require(same_ms(ridden(128).ms, 128), "a ride smaller than the one measured was not priced by it");
+        require(same_ms(one_ride.slice_ms({0, 0, 512}, next, floor), 512), "the quick rule did not price a ride larger than the one measured");
+        require(same_ms(one_ride.layout_ms({0, 1, 512}, true).ms, 80 + 512) && !(one_ride.layout_ms({1, 0, 512}, true).ms > 0), "a ride priced the slices of another band or class");
+    }
+    {
+        // Read alone, 512 rows measured faster than 464 by noise: no larger ride is priced below the 400 ms ride of 464, before a line rises through the slices alone and after.
+        server::PriceTable noisy;
+        server::PassWork replies_alone, small, half, whole, ride;
+        replies_alone.decode(1, 0);
+        small.chunk(0, 128, 0);
+        half.chunk(0, 464, 0);
+        whole.chunk(0, 512, 0);
+        ride.decode(1, 0);
+        ride.chunk(0, 464, 0);
+        for (int i = 0; i < 3; ++i) noisy.observe(replies_alone, 28);
+        noisy.observe(half, 500);
+        noisy.observe(whole, 460);
+        noisy.observe(ride, 28 + 400);
+        size_t next = 0;
+        double floor = 0;
+        const double fell = noisy.slice_ms({0, 0, 512}, next, floor);
+        require(fell == 0 && floor == 400, "a ride larger than one of 400 ms was priced at " + std::to_string(fell) + " ms by noise");
+        noisy.observe(small, 200);
+        require(noisy.slice_ms({0, 0, 512}, next, floor) > 400 && noisy.layout_ms({0, 0, 512}, true).ms > 400, "a ride larger than one of 400 ms was priced below it by a rising line");
     }
     // A reply's tokens a step count 1 until a window of steps is seen, then the window's mean, never below 1.
     server::StepTokens steps;
@@ -3430,7 +3493,7 @@ void replay_newcomer_class() {
     // The 1200-token prompt's last rows wait for their rides past its first price too, where let go they would be read a step a turn: its slices read alone price no ride, so it learns in two steps as the newcomer does.
     const auto tail = std::find_if(o.done.begin(), o.done.end(), [](const Sim::Req& r) { return r.prompt == 1200; });
     std::printf("server-passes: the 1200-token prompt beside it read in %zu rides and %zu chunks' turns, its first token after %.0f ms\n", tail->rides, tail->chunks, tail->first_at - tail->arrived);
-    require(tail->rides == 3, "a long prompt's last rows took " + std::to_string(tail->rides) + " rides beside another prompt, against three, two learning steps and the rest");
+    require(tail->rides == 3 && tail->chunks < 50, "a long prompt's last rows took " + std::to_string(tail->rides) + " rides and " + std::to_string(tail->chunks) + " chunks' turns beside another prompt, against three rides, two learning steps and the rest, and under 50 turns");
 }
 // The owner's case at 20k tokens under three rules: every request ends, and least remaining reads the short prompts sooner than the oldest first.
 void replay_smoke() {

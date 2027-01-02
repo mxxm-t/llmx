@@ -978,8 +978,8 @@ private:
     double replies_price(size_t band, size_t rows) const;
     // The time one of `passes` replies' passes of `rows` rows takes of their lap (replies_lap).
     double replies_turn(size_t band, size_t rows, size_t passes);
-    // A slice's price for the layout (pass_price), 0 while some stage has none (PriceTable::layout_ms).
-    SlicePrice slice_price(size_t cls, size_t band, size_t rows) const;
+    // A slice's price for the layout (pass_price), read alone or `riding` beside decode rows, 0 while some stage has none (PriceTable::layout_ms).
+    SlicePrice slice_price(size_t cls, size_t band, size_t rows, bool riding) const;
     // A prompt's next slice on a split through the model's one SlicePeriods record (docs/src/model-slicing.md):
     // alone and uncapped with only its own slices in flight, it follows Model::slice_cut (the exact cut Model::prefill runs); otherwise next_slice applies the scheduler's caps over Model::slice_lines.
     size_t slice_rows(Request& r, size_t left, bool alone, bool capped, bool others_ready, double gap_ms, bool& planned);

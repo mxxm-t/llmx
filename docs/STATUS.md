@@ -1149,6 +1149,32 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** broader full-corpus, maximum-context and per-layer references, plus prospective numerical bounds for any new lossy kernels. Short 8B rankings/excerpts are not deep-context validation.
 - **Gotchas:** self-consistency is supplementary. Exact comparison against another llmx path cannot replace HF. Model construction validation does not establish finite weights, arbitrary token-ID safety, request budgets or failed-session recovery.
 
+### A ride's price in cells of its own (2026-12-29, issue 3129)
+
+- **Goal:** a prompt slice that rode the replies' pass does not price the same rows read as a pass of their own.
+- **Done:** `PriceTable::observe` keeps a slice beside decode rows in `rides`, by what the pass took past those rows' price, and a slice alone in `chunks`. The quick rule, the chunk on one pass in flight, the chunk debt and the prediction beside decode rows read the rides, and the slices alone while none rode; a split's layout and its cost line read the slices alone. `/v1/health` shows both.
+- **Why:** replayed, a ride of 32 rows took 24 ms where 16 rows alone took 158, so the layout called 32 rows within a gap of 125 ms and sent short prompts to chunks' turns.
+- **One pass in flight:** the layout tries a larger ride only while it has no price, and the slices alone may not price it once one rode: their fixed cost would hold a prompt at 16 rows a pass from about 250 ms a replies' pass on (`PriceTable::layout_ms`). A size that did not ride is priced by the nearest ride and the difference of the two sizes on the cost line of the slices alone, where the fixed cost cancels, and that price stands (`PriceTable::ride_by`). Left unpriced it was tried past the gap: `server-spec` read chunks of 464, 512 and 512 rows beside a reply, 540 ms a pass, where the bound is 500 and its base keeps to it.
+- **Gates:** `server-passes` holds both and fails without either.
+- **Measured on one MI50 (ROCm), a long prompt beside two replies:** Qwen3.8-27B Q8_0, `llmx serve`, one pass in flight, a 6000-token prompt, 3 server starts each in turned order, this change, with PR 3156 in the program as well, at 740947ea53 against their base 97d6dad42e. The replies keep their speed and the prompt gains nothing here.
+
+  | One MI50 | base | change |
+  |---|---|---|
+  | first word of the prompt, s | 60.68, 61.66, 61.45 | 61.41, 63.05, 60.73 |
+  | each reply, tok/s | 10.90, 10.89, 10.92 | 10.93, 10.85, 10.88 |
+  | longest gap of a reply, ms | 1647, 1653, 1656 | 1654, 1425, 1650 |
+  | sizes with a ride's price | 0, 0, 0 | 13, 14, 11 |
+
+- **On a layer split a prompt rides only in a round past the gap** (`p.met` false in `Scheduler::plan`), so what this changes there shows only where such rounds come.
+  Calculated with `service_layout` itself, the prices measured on two MI50s (Qwen3.8-27B Q8_0, 16 rows of a short prompt 118 ms a stage) two even stages of 32 layers come to none with up to 64 replies, nor do 2, 4 and 8 stages of 24 layers with up to 32; over other reply prices two stages of 24 layers need 16 rows of about 490 to 1440 ms, once that price has its 3 measures.
+  From 3 even stages on a round is also past the gap at any slice price where the replies alone fill it, so there a prompt can ride on an even split as well.
+  Calculated the same way, 32 replies whose pass takes each of 8 stages 4 ms and 0.4 ms a reply fill it, and over 60 reply prices with 1 to 64 replies each, 16 rows at 28 ms a stage, 106 of 3840 cases are past the gap at 3 stages, 181 at 4 and 287 at 8, the least with 4 replies, and none at 2; whether a real model has such prices is not measured.
+  A card beside the processor comes to one where 16 rows take the processor's stage more than about 65 to 115 ms, and more beside replies slower than 80 ms there, since a chunk holds that stage whole; no card run has shown a ride there.
+  Measured, 26 short prompts beside a 12000-token one and two replies on two MI50s, 12 server starts: no round past the gap and no ride, so that run shows neither a gain nor a loss.
+- **The replay's milliseconds are no estimate for a real split:** `server-passes` counts a chunk's stage as one recording of 2 groups, where the served rule counts the stage's layers, so the replay misses the gap about ten times sooner than a split of 24 or more layers a stage.
+- **Left:** CTest and the suite with the `server` component at the head that lands.
+- **Gotchas:** where the slices alone already pass the gap's cap the quick rule lets no prompt ride, so such a split measures no ride; that is as before. On one pass in flight the smallest slice rides anyway.
+
 ### A generating request beside a prompt: the service rule and remaining qualification
 
 - **Goal:** a request already generating is served while prompts are read, on every placement, without a number for the user to choose.

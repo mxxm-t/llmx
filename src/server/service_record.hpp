@@ -184,20 +184,20 @@ public:
         }
         return out;
     }
-    // Stage s's price of a prompt row in a slice of `rows` rows of class `cls` at band `band`, 0 before one is measured.
-    double row_ms(size_t s, size_t cls, size_t band, size_t rows) const {
+    // Stage s's price of a prompt row in a slice of `rows` rows of class `cls` at band `band`, read alone or `riding` beside decode rows, 0 before one is measured.
+    double row_ms(size_t s, size_t cls, size_t band, size_t rows, bool riding) const {
         std::lock_guard<std::mutex> lk(m_);
-        return rows ? stages_[s].prices.chunk_ms({cls, band, rows}) / (double)rows : 0.0;
+        return rows ? stages_[s].prices.chunk_ms({cls, band, rows}, riding) / (double)rows : 0.0;
     }
     // Stage s's price of a slice of `rows` rows for the quick rule, 0 with `step` the rows to read next and `least` a price it does not go below where it is not yet known (PriceTable::slice_ms).
     double slice_ms(size_t s, size_t cls, size_t band, size_t rows, size_t& step, double& least) const {
         std::lock_guard<std::mutex> lk(m_);
         return stages_[s].prices.slice_ms({cls, band, rows}, step, least);
     }
-    // Stage s's price of a slice of `rows` rows for the service rule's layout, 0 while not yet priced (PriceTable::layout_ms).
-    SlicePrice layout_ms(size_t s, size_t cls, size_t band, size_t rows) const {
+    // Stage s's price of a slice of `rows` rows for the service rule's layout, read alone or `riding` beside decode rows, 0 while not yet priced (PriceTable::layout_ms).
+    SlicePrice layout_ms(size_t s, size_t cls, size_t band, size_t rows, bool riding) const {
         std::lock_guard<std::mutex> lk(m_);
-        return stages_[s].prices.layout_ms({cls, band, rows});
+        return stages_[s].prices.layout_ms({cls, band, rows}, riding);
     }
     // Stage s's cost line of class `cls` at band `band` (PriceTable::chunk_line), which prices prompt slices on a split that is not pipelined.
     std::optional<infer::StageLine> chunk_line(size_t s, size_t cls, size_t band) const {

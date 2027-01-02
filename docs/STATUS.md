@@ -438,6 +438,13 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** its landing after that block.
 - **Gotchas:** holders with the same last tokens are still compared token by token once a pair, so two that differ only further up cost that compare and a lookup each time, and change nothing. The blocks' chained hash would tell those apart too, but making it for a new boundary's 102400 tokens takes about 32 us, and with it `state_room_for` was slower than before (measured, issue 4443).
 
+### Expert slots returned with a resident (2026-12-31, branch fix/expert-loan-owner, issue 4455)
+
+- **Goal:** protect the layer that still needs a resident when a held pass borrows its slot.
+- **Done:** rank each resident by its own layer. All three cases failed separately on 4cb48478f3 with the tests from b2efeebb47. They cover a later layer, the opening layer and a layer already passed. With the change, the full expert tier test passed 492998 checks and 62 random sequences of 400 steps each (receipt b1fe48aeb95e).
+- **Left:** count which choices change on DeepSeek V4.1 Flash 1214 held prompts. Compare pulls, file reads and greedy tokens on the prompts and replies. The fixture establishes the choice of resident only.
+- **Gotchas:** the lender owns the slot list and the minimum number of slots it keeps. The resident can belong to a different layer.
+
 ### What a kernel's place costs, and the synthetic model's wide heads (2026-12-28, branch pageshift11/keepers, issue 2439)
 
 - **Goal:** keep what the block of a reply step's kernels (PR 3172, not landed) found: the kernel its lists missed, the figures, and the tests that do not need the block.

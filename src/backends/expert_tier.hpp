@@ -443,7 +443,7 @@ public:
         std::sort(can.begin(), can.end(), [](const auto& a, const auto& b) { return a.first < b.first || (a.first == b.first && a.second.slot < b.second.slot); });
         // A resident of a layer a prompt pass comes to would be read again for it.
         distances(pass, layer);
-        std::stable_partition(can.begin(), can.end(), [&](const auto& c) { return c.second.expert == kNoExpert || away_[c.second.layer] == kNone; });
+        std::stable_partition(can.begin(), can.end(), [&](const auto& c) { return c.second.expert == kNoExpert || away_[c.second.owner] == kNone; });
         std::stable_partition(can.begin(), can.end(), [&](const auto& c) { return !layers_[c.second.layer].moving && !layers_[c.second.owner].moving; });
         const bool short_lend = can.size() < want;
         std::vector<Lend> out;

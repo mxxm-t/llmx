@@ -7,6 +7,8 @@ The records, each change's block as it landed or was measured and each landing s
 
 | Feature                                  | Status   |
 |------------------------------------------|----------|
+| Mistral 5's experts from host memory (PR 2070) | Done ([record](STATUS-2026-12.md)) |
+| A tensor group's expert slots and the tier's group wave (PR 2608) | Done ([record](STATUS-2026-12.md)) |
 | A start that outlasts a driver's stop (PR 4251) | Done ([record](STATUS-2026-12.md)) |
 | A running backend that outlasts a driver's stop (PR 4324) | Done ([record](STATUS-2026-12.md)) |
 | A copy ring that moves without holding the lock (PR 4387) | Done ([record](STATUS-2026-12.md)) |
@@ -770,18 +772,6 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** the four rows, for which no fault of llmx is found and no bound is changed; the project owner's decision whether a rounding-only op's reference error is its worst over a fixed list of F32 orders; the commands in docs/TESTS.md once the reference tool's calibration, scorer and op replay land.
 - **Gotchas:** a flip found by pushing an input by 1e-5 relative is within reach of almost every attention row over its bound, so a row is excused only when the op meets its bound with llmx's own codes forced; a compiler change alone moves llmx's largest logit error from 4.89 to 3.28.
 
-### Mistral 5's experts from host memory (2026-12-28, branch feat/nemochonk-experts-cached, PR 2070)
-
-- **Goal:** Mistral 5 Nano on one 32 GB card and Flash on four, their experts in host memory and run on the card through the shared expert cache, with the ids of all experts on the cards.
-- **Done:** `MoeStep::latent` and experts without a gate in the shared step, ring and slots; component `nemochonk` holds three of eight experts a layer to the raw logits of all on the device, a held prompt included; `expert-tier` holds the stacks a step may take.
-  The component's part runs on a GPU device alone and no hosted runner has one, so its runs on an MI50 are the hand check; `llmx-arch-nemochonk-test FILE` runs such slots on a stand-in card on the CPU, which the hosted jobs reach.
-- **Left:** the device runs, the Nano file with its experts in host memory against all on the cards and against the CPU, and from those cells whether `--cpu-moe` alone gives two-stack layers slots.
-- **Gotchas:** no fused step takes these layers, so a decode step runs the base's ops; a tensor group has no plan without slots, so it takes them by default where one device leaves the experts on the CPU.
-- **On a group (PR 2608):** each member holds its hidden rows of a two-stack expert and the routed sums join in the latent; `arch-nemochonk` holds a group of two over slots to the group that holds every expert.
-  Measured on MI50s, ROCm: component `nemochonk` passes at width 2, the only width its two-headed fixtures split at.
-  The Nano file with fewer slots than experts gives, bit for bit, the logits and greedy logits of the same width with every expert on the cards, at widths 2 and 4.
-  Its record names 19429 experts read in place and 17699 copied back at width 2, 17464 and 15711 at width 4, and every slot compared with the file is right (5096 and 10192).
-
 ### Mistral 5 reads images (2026-12-25, branch nemotools/stack on the landing stack, issue 2519)
 
 - **Goal:** the `nemochonk` text model takes the Pixtral tower's rows, held to the reference over whole prompts with images.
@@ -809,40 +799,6 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   - **Qwen4 QSA MTP (`draft_first = 1`) on Vulkan:** Qwen4's QSA MTP drafter now routes through `sparse_attention_vec_d256_kv16_first` on Vulkan (matching CPU `view.first` masking), while the trunk stays on unchanged `sparse_attention_vec_d256_kv16`. Measured on 2 MI50s under Vulkan (`Qwen4-35B-A3B-Q8_0` + `Qwen4-35B-A3B-MTP-Q8_0.gguf`, `--tensor-width 2 --dtype int8 --draft-max 2`, warm, default clocks): greedy `-n 256 --temp 0 --ignore-eos` on a clean 2-MI50 pair matches 256 of 256 token IDs identically across `M` (`drafts kept: 82/109 60/109` in both rounds) and `H` (`81/107 60/107`, `80/108 59/108`; `drafts kept` varies from run to run with the time-priced `DraftPolicy` in both arms, and in the 3-round runs `C` and `H` swap those counts, while greedy IDs are equal). In 3 rotated rounds (`M C H | H C M | C H M` against `main` and a `vulkan_attention.hpp` layout-perturbed control `C`, host loadavg 30 to 50 recorded in every arm), end-to-end `generate` runs showed no difference outside the host-load noise band (`M 64.96-84.93`, `C 64.27-89.90`, `H 73.18-91.67 tok/s`), while profiled MTP `draft chain 1` total device time is `M 0.9515` / `C 0.9456 (-0.62%)` / `H 0.9491 ms (-0.25%)` on `vulkan:0` (`sparse_attention` `0.09936 -> 0.10112 ms`, `+1.76 us`) and `M 0.8133` / `C 0.8093 (-0.49%)` / `H 0.8120 ms (-0.16%)` on `vulkan:1` (`0.09392 -> 0.09680 ms`, `+2.88 us`); `draft chain 2` total is `M 1.7642` / `C 1.7544 (-0.55%)` / `H 1.7562 ms (-0.45%)` on `vulkan:0` and `M 1.6061` / `C 1.6038 (-0.14%)` / `H 1.5968 ms (-0.58%)` on `vulkan:1` (all inside `C`'s band).
 - **Left:** the change is gated and lands by fast-forward with land-20261220-m5v, whose record in [STATUS-2026-12](STATUS-2026-12.md) gives the Radeon VII `--isa` comparison and the timing round with its 16k-context Qwen4 MTP cell. Left: the CUDA runtime check on an NVIDIA card, and the real Mistral 5 Nano and Flash files on Vulkan held to their references and timed; the Nano MXFP4 file over four MI50s under Vulkan gives ROCm main's 64 greedy tokens after a 1983-token prompt, at 4.3 tok/s decode against ROCm's 31.7 (the record).
 - **Gotchas:** Vulkan MI50 RADV tests (`llmx-backend-vulkan-test`, `--isa`, `tests/run_tests.py --only nemochonk --device vulkan:0 --require-tools`, and 2-MI50 Qwen4 QSA MTP) must be run by hand because no hosted runner has a Vulkan GPU; `attention_vec.comp` `LLMX_SPARSE_FIRST` uses `fallback = first_pos < visible ? first_pos : visible - 1u` so empty selection slots always load a held block even when `first_pos >= visible`.
-
-### A tensor group's expert slots and the tier's group wave (2026-12-22)
-
-**Goal.** DeepSeek-V4.1-Flash on four MI50s reads a long prompt with every card working on every layer (`--tensor-width 4 --cpu-moe`), over the one tier, ring, registrar and slot pool.
-**Done.** The tier's group wave (`ExpertShare`, `follow`, frames set aside, one registration a frame), pools of the same layers and slots on every member, and held prompt passes at any width (`held_rows`, issue 1659).
-The tier hears a group's step and its picks from the first member alone, and `Model::each_slot_stack` compares every member's slots with the file.
-A fault on one member's ring empties the slots of all of them, and a layer first served after a fault starts empty, since its pool's owners were zeroed.
-A wave that another member recorded before the fault names no expert when it comes after it (`group_fault_outdates_waves`).
-Two groups of two hand a held pass over a buffer of rows at a time, as two cards do (`Model::leave`); before, such a pass failed at the first crossing on DeepSeek-V4.1-Flash-1214, and one group of four ran.
-A group's host tier takes the frames it sets aside beyond those of its experts, and an eighth of its frames at most where it is too small for every expert; before, the up to 16 frames a leading device came first, so a tier of five frames kept no expert and one with room for all kept 16 a leading device too few.
-`load-progress` holds this on a group of two with a budget of 5, 15, 16 and 20 frames and with none named, and `moe` holds it on two cards with five frames, ten and room for all; the eighth is chosen, not measured.
-A tier of 128 frames or more a leading device that is too small for every expert sets aside 16 a device as before, so nothing measured with one changes its path.
-**HF check at width 4 (landing N 88463179f6 and this change, DeepSeek-V4.1-Flash-1214 MXFP4 at F32, four MI50s, ROCm, experts from host memory and disk), against the frozen CPU limits; width 4 has no limits of its own calibrated on cards.**
-The layer split is inside on all six texts, the group on five.
-| Text | Statistic | Layer split | Width 4 | Limit |
-|---|---|---|---|---|
-| chat, 14 tokens | abs mean of the NLL differences | 0.003048 | **0.02218, outside** | 0.00874 |
-| chat, 14 tokens | rms of the NLL differences | 0.01146 | 0.06152 | 0.07215 |
-| fresh-raw, 512 rows | top-1 misses | 12 | 13 | 22 |
-| fresh-tool, 512 rows | top-1 misses | 31 | 31 | 70 |
-
-The miss comes back every time this text runs unchanged; the limit stands and the row stays red.
-It is outside the limit, the owner is asked: their acceptance of 31 Dec 2026 was for an earlier head alone and for four passed speed runs, so it does not hold for this one; a change of what the model or the group calculates needs a new HF run.
-The search found no calculation error: with every layer of either split on the other's recorded input, all 560 rows each way agree to 1.3e-6 and every expert choice is the same, where the free runs part in 387 of 560 rows by more than 2e-6.
-The HF rows were measured before the tier's last two repairs, which change how a member's pull is counted and what the tier's record names after a ring fault; none of the 14 logs of those runs has a ring fault.
-They were also measured before the tier kept its experts' frames from those set aside, which changes which experts the host holds and no calculation.
-The free runs part first where one FP8 code of the window cache turns, in layer 3 row 12 and layer 4 row 3, and the side of the code's edge follows the layer's input, whichever split calculates it.
-With the input changed by one F32 ulp, 0 of 32 runs lie outside for the group and 0 of 32 for the layer split; why none of the group's comes back to its unchanged run is not explained.
-**Left.** The speed on four MI50s against the layer split, which is not measured yet; leaving a held pass between feed-forward steps for a short prompt, which only a stage of one device does; cells of the group's copies back on DeepSeek-V4.1-Flash-1214 (their checks `parts_back_check` and `expert-frames` pass on MI50s, ROCm); a pitched form of `llmx_copy_beside`, without which a card with no copy engine, CUDA and Windows copy no group's expert back.
-**Gotchas.** A held pass sums each part and step on its own, so the collective holds a step's rows; summed over every held row it took about 17 GiB a card on DeepSeek-V4.1-Flash-1214 (calculated: 20480 rows of 80 KB in 11 slots), which no fit priced.
-The ring's counts in the report are the group's first member's.
-A queued piece of a member's runs that the runtime refuses after its first copy was taken stays under way until that copy ended (`CopyRing::refused_part_way`, held by `gpu-core-copies`); before, it read as cut at once, and its memory as free.
-That repair changes the branch after a refused copy alone; every source line a copy that is taken runs through is the one the HF rows above were measured with.
-The gather of a member's runs read a shared word past a run's end that no lane had written; its value never reached an output byte (`GatherBlock::reach`, held by `gpu-core`).
 
 ### Mistral 5 Nano on ROCm and CUDA (2026-12-19, branch feat/mistral5-rocm on main 40879be86)
 

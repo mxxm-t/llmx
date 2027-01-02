@@ -469,12 +469,15 @@ def judge(units, texts, witnesses, altered, compile_unit):
     for kernel in witnesses:
         if kernel not in planted.kernels or planted.code(kernel) in {text.code(kernel) for text in main}:
             raise Void("the planted change is not seen in " + kernel)
-    rows = {kernel: "RED named as altered, in neither arm" for kernel in altered}
+    rows = {}
     for kernel in sorted(main[0].kernels | head[0].kernels):
         if kernel not in altered and (kernel in main[0].kernels) != (kernel in head[0].kernels):
             rows[kernel] = "RED only in " + ("main" if kernel in main[0].kernels else "head")
             continue
-        equal = kernel in main[0].kernels and kernel in head[0].kernels and [t.code(kernel) for t in main] == [t.code(kernel) for t in head]
+        if (kernel in main[0].kernels) != (kernel in head[0].kernels):
+            rows[kernel] = "named as altered, only in " + ("main" if kernel in main[0].kernels else "head")
+            continue
+        equal = [t.code(kernel) for t in main] == [t.code(kernel) for t in head]
         if kernel in altered:
             rows[kernel] = "named as altered, " + ("equal" if equal else "differs")
         else:
@@ -485,6 +488,22 @@ def judge(units, texts, witnesses, altered, compile_unit):
         if {text.get(name) for text in loose[len(main):]} - {text.get(name) for text in loose[:len(main)]}:
             rows["(unreached) " + name] = "RED a text in head that is none of main's"
     return rows
+
+
+def unseen(altered, compared):
+    """The names of `altered` that no compared unit of either commit has; a target may leave a kernel out, a whole run may not."""
+    return sorted(set(altered).difference(*(unit.kernels for units in compared for unit in units.values())))
+
+
+def unbuilt(altered, built):
+    """A line for each name of `altered` that a unit has on some targets alone, with those where neither commit builds it. `built` holds the kernels of each unit and target."""
+    lines = []
+    for kernel in altered:
+        for unit in sorted({name.split("-")[0] for name in built}):
+            has = {name.split("-")[1]: kernel in kernels for name, kernels in built.items() if name.split("-")[0] == unit}
+            if any(has.values()) and not all(has.values()):
+                lines.append("altered, not built: %s: %s" % (kernel, " ".join("sm_" + target for target in has if not has[target])))
+    return lines
 
 
 def verdict(rows):
@@ -592,6 +611,8 @@ def compare_cuda(o):
     os.makedirs(o.work, exist_ok=True)
     compiler = Compiler(o.image, o.work)
     altered = read(o.altered).split() if o.altered else []
+    compared = []
+    built = {}
     bad = 0
     with tempfile.TemporaryDirectory(dir=compiler.work) as inputs, concurrent.futures.ThreadPoolExecutor(o.jobs) as pool:
         builds = {}
@@ -623,10 +644,13 @@ def compare_cuda(o):
         for name in chosen:
             if work[name] is None:
                 print("%s GREEN, the two inputs are byte equal and nothing is compiled" % name, flush=True)
+                built[name] = set(Unit(read("%s/main/out/%s.ii" % (inputs, name))).kernels) if altered else set()
                 continue
             source, args, texts = work.pop(name)
             try:
                 units = {arm: Unit(source[arm]) for arm in builds}
+                compared.append(units)
+                built[name] = {kernel for unit in units.values() for kernel in unit.kernels}
                 witnesses = [k for k in PLANTS[name.split("-")[0]][2] if k in units["main"].kernels]
                 rows = judge(units, {arm: text.result() for arm, text in texts.items()}, witnesses, altered, lambda cut, state: compiler.compile(cut, args, state))
             except (Red, Void) as e:
@@ -638,6 +662,10 @@ def compare_cuda(o):
                     print("  %s %s: %s" % (name, kernel, row))
             print("%s %s, %d of %d rows equal" % (name, verdict(rows), list(rows.values()).count("green equal"), len(rows)), flush=True)
             bad += verdict(rows) != "GREEN"
+    for line in unbuilt(altered, built):
+        print(line, flush=True)
+    if unseen(altered, compared):
+        raise Red("named as altered, in no compared unit of either commit: " + " ".join(unseen(altered, compared)))
     if bad:
         raise Red("%d of %d units" % (bad, len(chosen)))
     if set(every) - set(chosen):

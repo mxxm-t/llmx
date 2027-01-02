@@ -2753,6 +2753,8 @@ Under `--cache-type` with a type other than f32 these components report SKIP, si
   Its planted cases must be refused: an empty shader list on either side or on both, a changed or missing file, a text that is missing, empty or cut off, a kernel that is gone, a function or table a kernel reaches that changed, is new or is missing, main not repeating itself, and a planted change that is not seen.
   A new kernel in front that moves the number in the labels of the functions behind it must leave their rows green, and a branch to another label, another stack size and labels of two numbers must stay RED.
   Each case of equal source is judged in every order of the three states of both sides and must give one answer, green where head's texts are main's own.
+  A kernel named as altered must have no row where neither side builds it, and a name that stands in no compared unit must be told.
+  The targets that leave such a kernel out must be listed, within the unit that has it elsewhere, and its row must name the commit that alone builds it.
   An inner declaration that hides an outer constant must change the kernel's cut in some 8000 written forms, among them names in parentheses, later declarators and names such as `final`.
   It also holds the planted changes to the tree: each one's place stands once in the kernels' source, and every CUDA unit has one.
   On Linux with a C compiler, two processes of a small program under `tools/steady_process.c` must read the same process number.
@@ -3361,6 +3363,9 @@ The rule for a kernel, its code being its own text with all it reaches, and only
 | not equal, and the source it can reach is byte equal | green if everything it reaches in any text, functions and tables, has in every text of head a text that is one of main's; else RED |
 | not equal, and that source changed | green if every text of head, of the whole unit and of the unit cut to this kernel, is one of main's in the three states; else RED |
 | in one commit alone, or a text missing | RED |
+
+A kernel named in `--altered` has a row in each unit and target that builds it in either commit; a name no compared unit has makes the run RED.
+Its row says `only in main` or `only in head` where one commit alone builds it, and a line `altered, not built: NAME: sm_70 sm_75` at the end of the run names the targets on which neither commit builds it while the same unit has it on another.
 
 A function's place is the number in its labels `$L__BB<n>_` and `__local_depot<n>`. A new function in front moves it, and it names nothing outside the function.
 It is masked only where all these labels of a function carry one number; a function with two stays as it is.

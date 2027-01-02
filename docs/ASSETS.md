@@ -416,8 +416,27 @@ file `Qwen3-30B-A3B-UD-Q8_K_XL.gguf`, 35,989,944,896 bytes, SHA-256
 `25693e28926e2277d9edd0f55d33ddb6fea8f10e344105b02e4bf328f37f1c3a`.
 Native `llmx pull` at clean `36fb1548` fetched it directly on the rig with four
 streams. The transfer and an independent full-file size/SHA-256 check both
-passed. It is under `<pool>/models/llmx-xdev-half-weights-20261002/cache`;
-its numerical and speed checks remain separate work.
+passed. That copy, under `<pool>/models/llmx-xdev-half-weights-20261002/cache`,
+was gone by 2027-01-01; its numerical and speed checks remain separate work.
+
+**Its 16k reference (2027-01-02).**
+HF's float32 rows of this file's own decoded weights exist for a raw and a chat input of 16,895 ids each, at the last 512 positions (16383 to 16894), each row with its 20 largest logits.
+They were made on a CPU host with transformers 4.55.2 and torch 2.5.1+cpu by the layered forward of `tools/gen_layered_reference.py` (the file whose SHA-256 is `36d4edc947335478155f11094a7be2ccecc022a23531e4a4ee54932a0c4077e0`), one layer in memory at a time, F32 K and V, attention in chunks of 512 queries; the tokenizer and config are those of `Qwen/Qwen3-30B-A3B` at `ad44e777bcd18fa416d9da3bd8f70d33ebb85d39`.
+The producer read the file's SHA-256 as the one above.
+The text is 160,000 bytes with the words `wiki.test.raw` begins with, its white space differing, SHA-256 `06766bc8d4a5e6894063e1ad51224698df6bfe1349515d2db40d60437a5a1966`; the chat input puts its start in a user turn and the text that follows it in the reply, after an empty think block.
+On the tiny qwen3moe Q8_0 fixture the same producer equals HF's whole model with difference 0.
+The rows are kept outside the tree and named by their SHA-256:
+
+| File | SHA-256 | Mean NLL of 511 ids | Rows whose two largest logits lie within 0.1 |
+|---|---|---:|---:|
+| `30b-a3b.json`, both inputs' rows | `b42788c91440f0bbe55566d18d7792d58fffe1e0f1ee6e71e6e92ea5a944750f` | | |
+| `raw.ids` | `ac6a4d7fe477cc92e5687b75100c279f1d04c1a85f3edee65a6f65b5b2623830` | 1.455735 | 16 of 512 |
+| `chat.ids` | `26c9be414e77613052ab1e87e20d4e549cc4bfb39f3a612459accaf8aeab4f08` | 1.592679 | 16 of 512 |
+
+No llmx run has been compared with them yet.
+They hold a run at `--dtype f32` with K and V in F32 alone, each input for itself, by `hf_depth_top1` of `tests/common.py` with its margin of 0.1 and no miss.
+A change that reaches qwen3moe at `f16`, the default, or at `int8` is not held by them: those need rows whose inputs are rounded as the witnessed path rounds them, with F32 sums, and no such rows exist for this file.
+A run counts only with its `matrix-paths` record, held to the kernels expected for its wide passes and its short last one, which are written down before it starts.
 
 ### Type fixtures, spec decoders and file-exact references (2026-09-26)
 

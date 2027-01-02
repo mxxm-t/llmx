@@ -59,7 +59,6 @@ inline Scheduler::Plan Scheduler::plan(const std::vector<std::shared_ptr<Request
         remaining.push_back({history_tokens(*r) - std::min(history_tokens(*r), at), class_id(class_at(r->classes_, at).extent), depth_band(at)});
     }
     const std::vector<double> work = remaining_work(remaining, [&](size_t cls, size_t band) { return record_.row_ms(0, cls, band, ubatch_, false); });
-    std::vector<QuickPrice> cost = quick_prices(remaining, [&](const RemainingRows& q) { return quick_price(q); });
     for (size_t i = 0; i < prompts.size(); ++i) {
         const auto& r = prompts[i];
         const Clock::time_point since = std::max(r->rows_at_, r->admitted_);
@@ -93,6 +92,8 @@ inline Scheduler::Plan Scheduler::plan(const std::vector<std::shared_ptr<Request
         p.replies_ms = replies_price(band, p.share);
         p.turn_ms = replies_turn(band, p.share, p.packed);
     }
+    // Only a prompt that may ride is priced for it: the layout is not met and its rows fit a pass.
+    std::vector<QuickPrice> cost = quick_prices(remaining, [&](const RemainingRows& q) { return !p.met && q.rows <= ubatch_ ? quick_price(q, p.replies_ms) : QuickPrice{}; });
     const size_t reply_share = p.overlap ? p.share : decode_share(decoders, p.limit, S);
     p.rotation = reply_share ? std::max<size_t>(1, (decoders + reply_share - 1) / reply_share) : 1;
     // Least remaining priced work first, any prompt without rows for kPromptWaitMs first of all, the oldest of equals (docs/SERVER.md, Prompt shares).
@@ -192,7 +193,11 @@ inline size_t Scheduler::class_id(size_t extent) {
     return id;
 }
 
-inline QuickPrice Scheduler::quick_price(const RemainingRows& q) const {
+inline QuickPrice Scheduler::quick_price(const RemainingRows& q, double replies_ms) {
+    return server::quick_price(replies_ms, [&] { return ride_price(q); }, [&] { return record_.take_aged_rides(q.cls, q.band); }, [&](std::vector<PriceTable::Slices> aged) { record_.put_rides(std::move(aged)); });
+}
+
+inline QuickPrice Scheduler::ride_price(const RemainingRows& q) const {
     double ms = 0;
     size_t step = SIZE_MAX;
     for (size_t s = 0; s < model_.stage_count(); ++s) {

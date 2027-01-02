@@ -194,6 +194,18 @@ public:
         std::lock_guard<std::mutex> lk(m_);
         return stages_[s].prices.slice_ms({cls, band, rows}, step, least);
     }
+    // Takes out each stage's aged rides of a class and band (PriceTable::take_aged_rides).
+    std::vector<PriceTable::Slices> take_aged_rides(size_t cls, size_t band) {
+        std::lock_guard<std::mutex> lk(m_);
+        std::vector<PriceTable::Slices> aged;
+        for (StageRecord& s : stages_) aged.push_back(s.prices.take_aged_rides(cls, band));
+        return aged;
+    }
+    // Puts them back; a size that rode since keeps its new price.
+    void put_rides(std::vector<PriceTable::Slices> aged) {
+        std::lock_guard<std::mutex> lk(m_);
+        for (size_t s = 0; s < aged.size(); ++s) stages_[s].prices.rides.merge(aged[s]);
+    }
     // Stage s's price of a slice of `rows` rows for the service rule's layout, read alone or `riding` beside decode rows, 0 while not yet priced (PriceTable::layout_ms).
     SlicePrice layout_ms(size_t s, size_t cls, size_t band, size_t rows, bool riding) const {
         std::lock_guard<std::mutex> lk(m_);

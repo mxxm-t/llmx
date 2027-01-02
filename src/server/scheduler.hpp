@@ -972,8 +972,10 @@ private:
     size_t class_id(size_t extent);
     // A pass's price with a stage of `ms` more: its slowest stage's, and on one pass in flight, where no stage works beside another, the stages' added.
     double pass_price(double pass_ms, double ms) const { return passes_ == 1 ? pass_ms + ms : std::max(pass_ms, ms); }
-    // The rows left of a ready prompt at a pass's price (pass_price) for the quick rule.
-    QuickPrice quick_price(const RemainingRows& q) const;
+    // The rows left of a ready prompt at a pass's price (pass_price) for the quick rule beside a replies' pass of `replies_ms`: a price aged rides alone make too dear is read without them (server::quick_price).
+    QuickPrice quick_price(const RemainingRows& q, double replies_ms);
+    // The same by the prices as they stand.
+    QuickPrice ride_price(const RemainingRows& q) const;
     // The price of a replies' pass of `rows` at depth band `band` (pass_price), 0 before it is measured.
     double replies_price(size_t band, size_t rows) const;
     // The time one of `passes` replies' passes of `rows` rows takes of their lap (replies_lap).

@@ -1074,7 +1074,15 @@ struct Sim {
                 for (Req* r : prompts) {
                     if (left(*r) > ubatch) continue;
                     // Its price not yet known, it rides with the learning step while the least it costs fits; known, whole when it and the replies' pass fit within the step gap's cap.
-                    const server::QuickPrice price = priced_rows(*r);
+                    const auto take = [&] {
+                        std::vector<server::PriceTable::Slices> aged;
+                        for (server::PriceTable& t : v.tables) aged.push_back(t.take_aged_rides(Prices::row_class(r->prompt), server::depth_band(r->len + flying_rows(*r))));
+                        return aged;
+                    };
+                    const auto put = [&](std::vector<server::PriceTable::Slices> aged) {
+                        for (size_t s = 0; s < aged.size(); ++s) v.tables[s].rides.merge(aged[s]);
+                    };
+                    const server::QuickPrice price = server::quick_price(replies_ms, [&] { return priced_rows(*r); }, take, put);
                     if (!price.rides(replies_ms)) {
                         ++r->refused;
                         continue;
@@ -3504,6 +3512,80 @@ void replay_newcomer_class() {
     std::printf("server-passes: the 1200-token prompt beside it read in %zu rides and %zu chunks' turns, its first token after %.0f ms\n", tail->rides, tail->chunks, tail->first_at - tail->arrived);
     require(tail->rides == 3 && tail->chunks < 50, "a long prompt's last rows took " + std::to_string(tail->rides) + " rides and " + std::to_string(tail->chunks) + " chunks' turns beside another prompt, against three rides, two learning steps and the rest, and under 50 turns");
 }
+// A price that refuses a ride is read once more without the rides older than kPriceHorizon of the replies' passes, and those go only where the prompt then rides (server::quick_price), by hand on one stage beside a replies' pass of 40 ms.
+void aged_rides_by_hand() {
+    using Cells = std::map<size_t, server::PriceTable::Cell>;
+    const auto measure = [](server::PriceTable& t, size_t rows, bool riding, double ms) {
+        server::PassWork w;
+        if (riding) w.decode(1, 0);
+        w.chunk(0, rows, 0);
+        t.observe(w, ms + (riding ? 40 : 0));
+    };
+    const auto replied = [](server::PriceTable& t, size_t passes) {
+        server::PassWork w;
+        w.decode(1, 0);
+        for (size_t i = 0; i < passes; ++i) t.observe(w, 40);
+    };
+    const auto rides = [](const server::PriceTable& t) {
+        Cells cells;
+        for (const auto& [size, cell] : t.rides) cells[std::get<2>(size)] = cell;
+        return cells;
+    };
+    const auto same = [](const server::PriceTable::Cell& a, const server::PriceTable::Cell& b) { return a.ms == b.ms && a.last_ms == b.last_ms && a.samples == b.samples && a.at == b.at; };
+    // Whether `rows` ride, `between` running once the price without the aged rides is read.
+    const auto asks = [](server::PriceTable& t, size_t rows, const std::function<void()>& between = {}) {
+        size_t reads = 0;
+        const auto price = [&] {
+            size_t step = 0;
+            double least = 0;
+            const double ms = t.slice_ms({0, 0, rows}, step, least);
+            if (++reads == 2 && between) between();
+            return ms > 0 ? server::QuickPrice{ms, rows, ms, ms} : server::QuickPrice{0, step, least, least};
+        };
+        return server::quick_price(40, price, [&] { return std::vector<server::PriceTable::Slices>{t.take_aged_rides(0, 0)}; }, [&](std::vector<server::PriceTable::Slices> aged) { t.rides.merge(aged[0]); }).rides(40);
+    };
+    // Two cheap rides, old, and slices alone past the cap at any size.
+    const auto cheap = [&] {
+        server::PriceTable t;
+        replied(t, 3);
+        measure(t, 16, true, 20);
+        measure(t, 96, true, 80);
+        measure(t, 16, false, 600);
+        measure(t, 32, false, 610);
+        replied(t, server::kPriceHorizon);
+        return t;
+    };
+    {
+        server::PriceTable t = cheap();
+        const Cells before = rides(t);
+        require(before.size() == 2 && !asks(t, 1008), "1008 rows too dear beside the replies and alone rode");
+        const Cells after = rides(t);
+        require(after.size() == 2 && same(after.at(16), before.at(16)) && same(after.at(96), before.at(96)), "a prompt too dear either way did not leave the old rides as they stood: " + std::to_string(after.size()) + " of 2 are left");
+        require(asks(t, 85) && rides(t).size() == 2, "a short prompt behind one too dear either way did not ride by the old rides");
+    }
+    {
+        server::PriceTable t = cheap();
+        const Cells before = rides(t);
+        require(!asks(t, 1008, [&] { measure(t, 96, true, 200); }), "1008 rows too dear either way rode");
+        const Cells after = rides(t);
+        require(after.size() == 2 && same(after.at(16), before.at(16)) && after.at(96).ms == 200 && after.at(96).samples == 1, "a ride measured while the old ones were out lost its new price");
+    }
+    // Dear old rides over cheap slices alone, with and without a fresh ride of a larger size.
+    for (const bool fresh : {false, true}) {
+        server::PriceTable t;
+        replied(t, 3);
+        measure(t, 16, true, 700);
+        measure(t, 96, true, 900);
+        measure(t, 16, false, 150);
+        measure(t, 96, false, 200);
+        require(!asks(t, 85) && rides(t).size() == 2, "a dear ride not yet old did not refuse the next");
+        replied(t, server::kPriceHorizon);
+        if (fresh) measure(t, 128, true, 300);
+        require(asks(t, 85), "old dear rides kept a prompt from riding that rides without them");
+        const Cells after = rides(t);
+        require(after.size() == (fresh ? 1u : 0u) && after.count(128) == after.size(), "of old dear rides and a fresh one " + std::to_string(after.size()) + " are left");
+    }
+}
 std::string rides_lost;
 // Once the prices a slow spell left on rides are kPriceHorizon of the replies' own passes old, none refuses a short question its ride while the same replies still write (issue 4935).
 // `first` puts the spell on the first ride of all, which a class's price starts with, else on questions whose price stands.
@@ -3765,6 +3847,7 @@ int main(int argc, char** argv) {
         replies_beside_chunk();
         replies_beside_chunk_on_served_stages();
         service_by_hand();
+        aged_rides_by_hand();
         replay_smoke();
         replay_unmet(2, 2, 16, 120);
         for (size_t columns : {1, 16}) replay_unmet(4, 4, columns, 36);

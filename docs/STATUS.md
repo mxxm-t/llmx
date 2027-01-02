@@ -1175,6 +1175,19 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** CTest and the suite with the `server` component at the head that lands.
 - **Gotchas:** where the slices alone already pass the gap's cap the quick rule lets no prompt ride, so such a split measures no ride; that is as before. On one pass in flight the smallest slice rides anyway.
 
+### A ride slow passes priced out is tried again (2027-01-02, issue 4935)
+
+- **Goal:** on a layer split, slow passes do not keep short prompts from riding the replies' passes for the server's life.
+- **Cause:** with several passes in flight only the quick rule lets a prompt ride, and a refused ride is not measured, so its price stayed; one first ride past the step gap's cap less the replies' pass was enough.
+- **Done:** where a price refuses a prompt that fits a pass, `quick_price` reads it once more without the rides of its class and band older than `kPriceHorizon` of the replies' passes (`PriceTable::take_aged_rides`), and those go only where the prompt then rides.
+- **Measured in replay (no card):** an 85-token question every 2 s beside 1, 2 and 4 replies on two stages, rides 1200 ms slower for 6 s: without the change every later question is refused its ride, in all 6 such cells; with it none is once 100 of the replies' own passes have gone, 20 to 23 s behind it, and each rides whole again.
+  In the scheduler itself (`slow_rides`, a CPU test) no question rode whole again in 1515 of the replies' passes without the change, and with it one did within 100.
+  A question behind a 900-row prompt rides whole there (`long_prompt_keeps_rides`), where dropping the aged rides at every refusal read it alone in 6 slices.
+- **Left:** CTest, the CPU suite, the 0.6B ids, the `server` component on an MI50, the hosted run.
+- **Not covered (READ, issue 4963):** where the slices read alone already pass the cap, a price that slow passes left still stays.
+- **Not this (MEASURED in replay, issue 4960):** on 4 stages questions that overlap keep each other from riding whole, one reading small chunks while the other rides, and at one question every 2 s that does not end, with or without a slow pass.
+  With 4 replies there the first token takes 34.8 s, the same on main d39e30a412 and on the price table this stands on.
+
 ### A generating request beside a prompt: the service rule and remaining qualification
 
 - **Goal:** a request already generating is served while prompts are read, on every placement, without a number for the user to choose.

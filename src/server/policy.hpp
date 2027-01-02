@@ -500,11 +500,12 @@ inline constexpr uint64_t kSliceTries = 3;
 struct PriceTable {
     struct Cell {
         double ms = 0, last_ms = 0;
-        uint64_t samples = 0, at = 0;
+        uint64_t samples = 0, at = 0;   // at: the decode passes at its last measure, its band's for a decode cell and all of them for a ride
         bool held = false;   // a decode cell's last measure waits for the next to price it
     };
     std::map<std::pair<size_t, size_t>, Cell> decode;              // by (band, rows)
     std::map<size_t, uint64_t> decode_passes;                      // by depth band, the decode passes it measured of either kind, so a plain width ages while every pass verifies
+    uint64_t replies = 0;                                          // the decode passes of every band, by which a ride ages (take_aged_rides)
     using Slices = std::map<std::tuple<size_t, size_t, size_t>, Cell>;   // by (class, band, rows in steps)
     Slices chunks;                                                 // slices read as passes of their own
     Slices rides;                                                  // slices beside decode rows, what the pass took past those rows' price
@@ -522,6 +523,7 @@ struct PriceTable {
             c = &decode[{w.decode_key(), w.decode_rows}];
             aged = c->ms > 0 && !fresh(n, c->at);
             ++n;
+            ++replies;
             if (!aged) c->at = n;
         } else if (w.chunks.size() == 1) {
             // A slice beside decode rows already priced takes what remains, in a cell of its own: the pass's fixed cost is the decode rows', so a ride is far cheaper than the same rows alone.
@@ -529,6 +531,7 @@ struct PriceTable {
             if (w.decode_rows && !(d > 0 && ms > d)) return false;
             ms -= d;
             c = &(w.decode_rows ? rides : chunks)[{w.chunks[0].cls, w.chunks[0].band, step_of(w.chunks[0].rows)}];
+            if (w.decode_rows) c->at = replies;
         }
         if (!c) return false;
         // A decode cell's first measure pays its width's one-time costs, such as kernel builds made on first use (vulkan_dispatch.hpp), so its price starts at the lesser of the next two, as an aged cell's starts again.
@@ -616,6 +619,16 @@ struct PriceTable {
             out[r] = std::min(out[r], cheapest);
         }
         return out;
+    }
+    // Takes out the rides of a class and band not measured within kPriceHorizon decode passes, for quick_price.
+    // A ride the quick rule refuses is not measured, so only the replies' passes since can end a price that slow passes left.
+    Slices take_aged_rides(size_t cls, size_t band) {
+        Slices aged;
+        for (auto it = rides.lower_bound({cls, band, 0}), end = rides.lower_bound({cls, band + 1, 0}); it != end;) {
+            const auto at = it++;
+            if (!fresh(replies, at->second.at)) aged.insert(rides.extract(at));
+        }
+        return aged;
     }
     // A ride's price for the quick rule (quick_prompt), by the rides of its class and band, or by its slices read alone while none rode, which cost more.
     // Rows past the largest ride are priced from it (ride_by), rows below the smallest at that ride's whole price.
@@ -1142,6 +1155,19 @@ std::vector<QuickPrice> quick_prices(const std::vector<RemainingRows>& p, const 
         out.push_back(at->second);
     }
     return out;
+}
+// A prompt's QuickPrice beside a replies' pass of `replies_ms`: where `price` refuses the ride it is read once more without the aged rides `take` gives out (PriceTable::take_aged_rides), and `put` returns those unless the ride then goes.
+// So a price slow passes left ends, and a prompt too dear either way leaves the rides shorter ones go by.
+template <class Price, class Take, class Put>
+QuickPrice quick_price(double replies_ms, const Price& price, const Take& take, const Put& put) {
+    const QuickPrice stands = price();
+    if (stands.rides(replies_ms)) return stands;
+    auto aged = take();
+    if (std::all_of(aged.begin(), aged.end(), [](const auto& a) { return a.empty(); })) return stands;
+    const QuickPrice without = price();
+    if (without.rides(replies_ms)) return without;
+    put(std::move(aged));
+    return stands;
 }
 
 // The logits rows of a context reserved for passes, a region of `per_pass` rows a pass slot, so a pass's rows are its slot's however the passes in flight retire.

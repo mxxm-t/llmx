@@ -716,13 +716,6 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   After them raw texts, a 16k prompt, four chats and the server with four requests. A recording of 70 new texts, long ones and seven kinds of chats among them, is prepared for the limits frozen on 23 December.
 - **Gotchas:** a tensor group refuses the file at the load. The net reads the rows its history's prompts ran while the request kept its row of picks, so a prefix another request ran is not in its counts, nor are the replies between. A chat's next message takes its counts over where no other request has had their row since; else it has an empty set, and the net reads the rows it runs again and the new ones, as the figures above for new rows alone do. A reply read again after a pause ends its history as a prompt but is not asked again: a request keeps its first answer (`RowRun::answered`), while its picks count again as they do without the net.
 
-### A request waits for a donor's write no longer than it is worth (issues 2431 and 2432)
-
-- **Goal:** a request that needs the room of a history not yet on disk waits neither longer than computing that history again takes nor for a disk that stands still.
-- **Done:** `Cache::waits_for_room` works its end out anew each round through `room_wait_ms` and `standstill_ms` (step 8 of [CACHE-PLAN](CACHE-PLAN.md)): within the cost of the rows the next turn would compute again, a write is waited for until nothing has reached the disk for the longest of 5 s, a tenth of that cost and four chunks at the measured rate, a last flush 1.5 times its bytes, all from the store's last move. `cache-scenario` has the cheap history, the write and the flush that stand still, and flushes of 6 s that lose nothing; `disk-store` holds that a file's flush that ended counts as a move before its directory's.
-- **Left:** a timing of the waiting request's first token and of the history's next turn. PR 2511's tests give their waits `DiskOptions::wait` and then take `DiskRoot::wait_long`.
-- **Gotchas:** a tiny model's history costs milliseconds, so a test that needs the wait gives `DiskOptions::wait` and `recompute_row_ms` together (`DiskRoot::wait_long`).
-
 ### Reply rows place their twin in 32 bits (2026-12-25, branch perf/reply-lane-reads on main e0b9b4593, issue 2543)
 
 - **Goal:** the int8 replies of several users decode faster on gfx906: the row builds of `k_rows` spend fewer instructions a block, with the same bits.

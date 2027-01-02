@@ -455,14 +455,6 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** count which choices change on DeepSeek V4.1 Flash 1214 held prompts. Compare pulls, file reads and greedy tokens on the prompts and replies. The fixture establishes the choice of resident only.
 - **Gotchas:** the lender owns the slot list and the minimum number of slots it keeps. The resident can belong to a different layer.
 
-### Expert bytes after a failed or cancelled read ahead (2027-01-01, branch test/expert-retry-2243, issue 2243)
-
-- **Goal:** check the bytes a pull gets after a failed read ahead and the bytes a frame holds after cancellation and retry.
-- **Done:** traced the joined read from ExpertTier::await through ExpertRing::Copy::end to the published entry. The test now swaps two stacks on the failing read and checks the ticket, exact replacement entry and all three matrices on retry. The cancellation test also compares the whole frame with the file after each pass.
-- **Checked:** on 4cb48478f3 with the new tests, expert-tier passed 338425 checks including all 400 cancellation passes. Expert-tier-ring passed 1507 checks, including both joined reads. Separate controls rejected swapped stacks on retry and one wrong byte at the end of a recovered frame.
-- **Left:** review and the tests and docs checks on the landing head. These tests need no GPU.
-- **Gotchas:** an early copy can still be in the slot. The device reads the replacement from the ring when the failed read lost its frame.
-
 ### The device tests' host references in ranges (2027-01-01, branch probe/cudastep49/4636-on-pr3, issue 4631)
 
 - **Goal:** the host's reference sums no longer slow the device tests on a host with many processors.

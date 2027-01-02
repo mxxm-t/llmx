@@ -1866,6 +1866,68 @@ void open_layer_spares_layers_ahead(const Fixture&) {
     t.expect(2);
     require(took(1, B) == At{C, 1}, "a layer another held pass has still to run counted as behind");
 }
+
+// Return a borrowed slot with an expert of the borrower still in it.
+void return_with_resident(Tier& t, uint32_t borrower, uint32_t slot, uint32_t expert) {
+    const auto first = t.lend_to(1, borrower, 1, 1);
+    require(first.size() == 1 && first[0].slot == slot, "wrong initial loan");
+    uint32_t pair[2] = {(slot << 16) | expert, 1};
+    Tier::Use use{};
+    t.take(borrower, pair, 1, &use, {0, true, false, false, t.serial(borrower)});
+    t.done(&use, 1, false);
+    t.give_back(1, borrower, false, true);
+    require(t.seated(borrower, expert).has_value(), "resident lost on return");
+}
+
+// A slot returned to A still holds C's expert. Both B and C should spare it.
+void open_layer_spares_resident_ahead(bool opening) {
+    Tier t(kStride[0] + kStride[1] + kStride[2], 3 * kExperts, 0, [] { return std::optional<size_t>(0); }, reads());
+    std::vector<double> a(kExperts, 0.0), c(kExperts, 0.0);
+    // C's one pull below still leaves C2 colder than A1.
+    a[0] = 1, a[1] = 8, a[2] = 12, c[0] = 12, c[1] = 10;
+    const uint32_t A = t.add_layer(kExperts, 3, kStride, {0, 1, 2}, a, 0, {0, 1, 2});
+    const uint32_t B = t.add_layer(kExperts, 1, kStride, {0}, {}, 0, {3});
+    const uint32_t C = t.add_layer(kExperts, 2, kStride, {0, 1}, c, 0, {4, 5});
+    return_with_resident(t, C, 0, 2);
+    const auto age = t.seated(C, 2);
+    require(age && t.list(A) == std::vector<uint32_t>{0, 1, 2}, "the slot did not return to A with C's expert");
+
+    const auto cold = t.lend_to(9, B, 1, 1);
+    require(cold.size() == 1 && cold[0].slot == 0 && cold[0].owner == C && cold[0].layer == A, "B did not borrow the coldest resident without a held prompt");
+    t.undo_lend(9, B);
+    require(t.seated(C, 2) == age, "undo did not restore C's resident with its original age");
+    t.expect(2);
+    const auto next = t.lend_to(2, B, 1, 1);
+    if (!opening) {
+        require(next.size() == 1 && next[0].slot == 1 && next[0].owner == A && t.seated(C, 2),
+                "B evicted C's upcoming expert from A's slot while A could lend its own resident");
+        return;
+    }
+    t.undo_lend(2, B);
+    require(t.seated(C, 2) == age, "undo before C opened lost its resident");
+    const auto own = t.lend_to(2, C, 1, 1);
+    require(own.size() == 1 && own[0].slot == 1 && own[0].owner == A && t.seated(C, 2),
+            "C evicted its own resident from A's slot on opening");
+}
+
+// A's expert in C's list should go before C's colder expert once A is past.
+void open_layer_lends_passed_resident() {
+    Tier t(kStride[0] + kStride[1] + kStride[2], 3 * kExperts, 0, [] { return std::optional<size_t>(0); }, reads());
+    std::vector<double> a(kExperts, 0.0), c(kExperts, 0.0);
+    a[0] = 5, a[1] = 8, c[0] = 100, c[1] = 2, c[2] = 1;
+    const uint32_t A = t.add_layer(kExperts, 1, kStride, {0}, a, 0, {0});
+    const uint32_t B = t.add_layer(kExperts, 1, kStride, {0}, {}, 0, {1});
+    const uint32_t C = t.add_layer(kExperts, 3, kStride, {0, 1, 2}, c, 0, {2, 3, 4});
+    return_with_resident(t, A, 4, 1);
+    const auto cold = t.lend_to(9, B, 1, 1);
+    require(cold.size() == 1 && cold[0].slot == 3 && cold[0].owner == C, "C's colder resident did not go first");
+    t.undo_lend(9, B);
+    t.expect(2);
+    const auto next = t.lend_to(2, B, 1, 1);
+    require(next.size() == 1 && next[0].slot == 4 && next[0].layer == C && next[0].owner == A && t.seated(C, 1),
+            "B evicted C's upcoming expert instead of A's passed resident in C's slot");
+}
+
 // An open layer borrows its pool's empty slots first, then other layers' residents by least need above each lender's floor, never an open layer's or another pool's nor a lender's last slot, and gives them back empty at its last holder.
 void open_layer_lends_by_need(const Fixture&) {
     Tier t(kStride[0] + kStride[1] + kStride[2], 4 * kExperts, 0, [] { return std::optional<size_t>(4 * frame()); }, reads());
@@ -8024,6 +8086,9 @@ void tier_cases(const Fixture& f) {
     CASE(plan_follows_the_tier(f));
     CASE(open_layer_lends_by_need(f));
     CASE(open_layer_spares_layers_ahead(f));
+    CASE(open_layer_spares_resident_ahead(false));
+    CASE(open_layer_spares_resident_ahead(true));
+    CASE(open_layer_lends_passed_resident());
     CASE(close_keeps_needed_experts(f));
     CASE(close_copies_needed_experts(f));
     CASE(close_beside_others(f));

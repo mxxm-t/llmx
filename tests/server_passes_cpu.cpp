@@ -4498,6 +4498,175 @@ void chunk_ends_in_round(const gguf::GGUFModel& weights, const Shape& shape) {
     ++checks;
 }
 
+// Short questions one after another beside two replies on two stages, three passes in flight, no slice of which fits the replies' gap, so each rides their pass whole once its price is known (docs/SERVER.md, The service rule).
+// From the third on their rides take 1200 ms more until one is refused; the spell over, a question must ride whole again while the same replies still write (issue 4935).
+void slow_rides(const gguf::GGUFModel& weights, uint32_t vocab) {
+    const bpe::Tokenizer tok(weights);
+    const size_t pool = 32 * kBlock, rows = 85, horizon = server::kPriceHorizon;
+    Submitters seen;
+    const Make split = on(weights, [&seen] { return std::vector<backend::BackendPtr>{std::make_shared<Slow>(&seen, 1), std::make_shared<Slow>(&seen, 1)}; });
+    const std::vector<Req> replies{{prompt_of(61, 4, vocab), 900}, {prompt_of(62, 4, vocab), 900}};
+    auto model = split(pool, 256);
+    server::Scheduler sched(*model, tok, kSeqs, 64, 3);
+    std::atomic<bool> slow{false};
+    sched.stage_ms = [&slow](size_t, const server::PassWork& w) {
+        const size_t n = w.chunk_rows();
+        return (w.decode_rows ? 40.0 : 0.0) + (n ? 150 + 0.5 * (double)n : 0.0) + (n && w.decode_rows && slow.load() ? 1200.0 : 0.0);
+    };
+    std::vector<std::shared_ptr<server::Request>> asked;
+    // `quiet` counts the passes since a question was read, and `since` the replies' own passes since the spell ended.
+    size_t retired = 0, quiet = 0, whole = 0, refused = 0, since = 0, parts = 0;
+    bool reading = false, ridden = false, over = false, again = false;
+    sched.on_retire = [&](const server::Scheduler::Retired& t) {
+        await_prices(sched, ++retired);
+        size_t replied = 0, read = 0, from = 0;
+        for (size_t e = 0; e < t.requests.size(); ++e) {
+            if (t.requests[e]->prompt_tokens() == 4) replied += t.from[e] >= 4;
+            else if (reading && t.requests[e] == asked.back().get() && t.from[e] < rows) read = t.rows[e], from = t.from[e];
+        }
+        since += over && !again && replied && !read;
+        if (read) {
+            ++parts;
+            ridden = replied && read == rows;
+            if (from + read == rows) {
+                reading = false;
+                quiet = 0;
+                if (ridden) ++whole;
+                else if (slow.load()) ++refused;
+                if (over && ridden) again = true;
+                if (refused && !over) over = true, slow = false;
+                else if (whole == 2 && !over) slow = true;
+            }
+        }
+        if (reading || again || ++quiet < 12 || since > 4 * horizon || !replied) return;
+        reading = true;
+        const uint32_t i = (uint32_t)asked.size();
+        Req q{prompt_of(i % vocab, rows, vocab), 1};
+        q.prompt[1] = (q.prompt[1] + 1 + i / vocab) % vocab;   // so no question reads another's rows, nor a reply's
+        asked.push_back(sched.submit(q.prompt, params_of(q)));
+    };
+    std::vector<std::shared_ptr<server::Request>> handles;
+    for (const Req& r : replies) handles.push_back(sched.submit(r.prompt, params_of(r)));
+    Running runner(sched);
+    try {
+        for (auto& h : handles) drain(*h);
+        for (auto& h : asked) drain(*h);
+    } catch (...) {
+        sched.stop();
+        runner.join();
+        throw;
+    }
+    sched.stop();
+    runner.join();
+    std::cout << "  slow rides: " << asked.size() << " questions in " << parts << " passes, " << whole << " rode whole, " << (again ? "again after " : "not again in ") << since << " replies' passes" << std::endl;
+    require(over, "slow rides: no question was refused its ride by slow passes, " + std::to_string(whole) + " rode whole");
+    require(again, "slow rides: no question rode whole again in " + std::to_string(since) + " replies' passes behind a slow spell");
+    require(since <= 2 * horizon, "slow rides: a question rode whole again only after " + std::to_string(since) + " replies' passes");
+    ++checks;
+}
+
+// A prompt longer than a pass can not ride whole, so the price that refuses it leaves the old rides of its class and band to the shorter prompts that ride by them, where a slice read alone passes the cap (docs/SERVER.md, The price table).
+// On two stages a short question behind it must still ride whole, and there and on one pass in flight, whose layout prices by the rides, each size that rode before it must still have its price.
+void long_prompt_keeps_rides(const gguf::GGUFModel& weights, uint32_t vocab, size_t stages, size_t passes) {
+    const bpe::Tokenizer tok(weights);
+    const size_t horizon = server::kPriceHorizon;
+    Submitters seen;
+    const Make split = on(weights, [&seen, stages] {
+        std::vector<backend::BackendPtr> b;
+        for (size_t s = 0; s < stages; ++s) b.push_back(std::make_shared<Slow>(&seen, 1));
+        return b;
+    });
+    const std::vector<Req> replies{{prompt_of(61, 4, vocab), 1500}, {prompt_of(62, 4, vocab), 1500}};
+    auto model = split(64 * kBlock, 256);
+    server::Scheduler sched(*model, tok, kSeqs, 64, passes);
+    std::atomic<bool> dear{passes == 1};
+    sched.stage_ms = [&dear](size_t, const server::PassWork& w) {
+        const size_t n = w.chunk_rows();
+        return (w.decode_rows ? 40.0 : 0.0) + (n ? (w.decode_rows ? 20.0 : dear.load() ? 600.0 : 150.0) + 0.6 * (double)n : 0.0);
+    };
+    // The prompts in turn, each with its rows, the replies' passes that go before it, and its slices by rows, those read alone negative.
+    struct Ask {
+        size_t rows, after;
+        std::vector<int> slices;
+    };
+    std::vector<Ask> asks;
+    if (passes > 1) {
+        asks.assign(8, {85, 12, {}});
+        asks.push_back({900, horizon + 20, {}});
+        asks.push_back({85, 12, {}});
+    } else {
+        asks = {{900, 12, {}}, {900, horizon + 20, {}}};
+    }
+    const size_t longest = asks.size() - (passes > 1 ? 2 : 1);   // the long prompt's place
+    // The sizes that have a ride's price at the first stage.
+    const auto priced = [&sched] {
+        const server::Scheduler::Stats now = sched.stats();
+        std::set<std::tuple<size_t, size_t, size_t>> sizes;
+        for (const auto& [size, cell] : now.service.stages[0].prices.rides) sizes.insert(size);
+        return sizes;
+    };
+    std::set<std::tuple<size_t, size_t, size_t>> rode, left;
+    std::vector<std::shared_ptr<server::Request>> asked;
+    size_t retired = 0, quiet = 0;
+    bool reading = false;
+    sched.on_retire = [&](const server::Scheduler::Retired& t) {
+        await_prices(sched, ++retired);
+        size_t replied = 0, read = 0, from = 0;
+        for (size_t e = 0; e < t.requests.size(); ++e) {
+            if (t.requests[e]->prompt_tokens() == 4) replied += t.from[e] >= 4;
+            else if (reading && t.requests[e] == asked.back().get() && t.from[e] < asks[asked.size() - 1].rows) read = t.rows[e], from = t.from[e];
+        }
+        if (read) {
+            Ask& a = asks[asked.size() - 1];
+            a.slices.push_back(replied ? (int)read : -(int)read);
+            if (from + read == a.rows) {
+                reading = false;
+                quiet = 0;
+                dear = dear || asked.size() == 8;
+                if (asked.size() == longest + 1) left = priced();
+            }
+            return;
+        }
+        quiet += replied && !reading;
+        if (reading || !replied || asked.size() == asks.size() || quiet < asks[asked.size()].after) return;
+        reading = true;
+        const uint32_t i = (uint32_t)asked.size();
+        if (i == longest) rode = priced();
+        Req q{prompt_of(i, asks[i].rows, vocab), 1};
+        q.prompt[1] = (q.prompt[1] + 1) % vocab;   // so no question reads another's rows, nor a reply's
+        asked.push_back(sched.submit(q.prompt, params_of(q)));
+    };
+    std::vector<std::shared_ptr<server::Request>> handles;
+    for (const Req& r : replies) handles.push_back(sched.submit(r.prompt, params_of(r)));
+    Running runner(sched);
+    try {
+        for (auto& h : handles) drain(*h);
+        for (auto& h : asked) drain(*h);
+    } catch (...) {
+        sched.stop();
+        runner.join();
+        throw;
+    }
+    sched.stop();
+    runner.join();
+    const auto text = [](const Ask& a) {
+        std::string s;
+        for (const int n : a.slices) s += " " + std::to_string(n);
+        return s;
+    };
+    const Ask& before = asks[longest - 1];
+    const std::string where = "long prompt on " + std::to_string(passes) + " passes in flight: ";
+    std::cout << "  " << where << "before it" << text(before) << ", its slices" << text(asks[longest]) << (passes > 1 ? ", behind it" + text(asks.back()) : std::string()) << std::endl;
+    require(asked.size() == asks.size() && !reading, where + "only " + std::to_string(asked.size()) + " prompts came beside the replies");
+    if (passes > 1) {
+        require(before.slices == std::vector<int>{85}, where + "no question rode whole before it:" + text(before));
+        require(asks.back().slices == std::vector<int>{85}, where + "the question behind it did not ride whole:" + text(asks.back()));
+    }
+    const size_t kept = (size_t)std::count_if(rode.begin(), rode.end(), [&](const auto& size) { return left.count(size) > 0; });
+    require(rode.size() >= 2 && kept == rode.size(), where + "of " + std::to_string(rode.size()) + " sizes that rode before it " + std::to_string(kept) + " kept their price");
+    ++checks;
+}
+
 // A layer split of a card and the processor, whose stage takes a chunk whole (docs/SERVER.md, The service rule): one reply beside a question no slice of which fits its gap, at the prices of `card` and `host`, {a replies' pass, 16 rows}.
 // The reply's steps keep the gap on average, the longer of the objective's and twice its lap, by passes alone after each chunk, and the question is read to its end beside it.
 void processor_stage(const gguf::GGUFModel& weights, uint32_t vocab, std::pair<double, double> card, std::pair<double, double> host) {
@@ -5323,6 +5492,9 @@ std::vector<Entry> entries() {
         {"short_newcomer, of 48 rows", 2, dense(short_newcomer, Newcomer{1200, 4, 48})},
         // A slot no prompt is due for goes to the replies and must still take the quick prompt.
         {"short_newcomer, alone", 2, dense(short_newcomer, Newcomer{0, 0, 85})},
+        {"slow_rides", 2, dense(slow_rides)},
+        {"long_prompt_keeps_rides", 2, dense(long_prompt_keeps_rides, size_t(2), size_t(3))},
+        {"long_prompt_keeps_rides, one pass", 2, dense(long_prompt_keeps_rides, size_t(1), size_t(1))},
         {"failed_behind_ride", 2, dense(failed_behind_ride, size_t(0), false, size_t(1), std::vector<int>{})},
         {"failed_behind_ride, hybrid, drafts", 2, hybrid(failed_behind_ride, size_t(3), false, size_t(1), std::vector<int>{})},
         {"prompt_queue_bounded", 3, dense(prompt_queue_bounded)},

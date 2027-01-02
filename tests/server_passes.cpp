@@ -143,6 +143,8 @@ struct Service {
     size_t columns = 16;
     double record_ms = 0.2;
     Prices prices;
+    double slow_from = 0, slow_to = 0, slow_ms = 0;   // a pass with both replies and prompt rows that a stage starts in this time takes that much longer there
+    std::vector<double> replied;                       // the starts of the replies' own passes at the last stage
     std::vector<server::PriceTable> tables;
     std::map<uint64_t, double> credit;
     std::vector<double> gaps;   // every gap between two tokens of a request
@@ -177,7 +179,7 @@ struct Sim {
         // Under a replay: the history its first admission forks, its place in the load, its times and its longest wait for rows while ready.
         size_t base = 0, tag = 0;
         double arrived = 0, first_at = -1, last_token = -1, rows_at = 0, attained = 0, worst_wait = 0, ended_at = 0;
-        size_t chunks = 0, rides = 0;   // its slices in chunks' turns and those that rode a replies' pass
+        size_t chunks = 0, rides = 0, refused = 0;   // its slices in chunks' turns and those that rode a replies' pass, and the formations whose prices refused it a ride
         size_t history() const { return prompt + gen; }
         bool decoding() const { return gen && len + 1 == history(); }
     };
@@ -361,10 +363,12 @@ struct Sim {
     // What a stage's device or thread does with the pass once it is recorded, from `at` where the caller places it on the device (urgent_stage); its start.
     double recorded_stage(Pass& p, size_t s, double at = -1) {
         if (service) {
-            const double ms = stage_ms(p);
             const double start = at >= 0 ? at : std::max({clock, device_free[s], s ? p.ready : 0.0});
+            const bool slow = p.decoders && p.ids.size() > p.decoders && start >= service->slow_from && start < service->slow_to;
+            const double ms = stage_ms(p) + (slow ? service->slow_ms : 0.0);
             p.ready = start + ms;
             if (at < 0) device_free[s] = p.ready;
+            if (s + 1 == S && p.decoders == p.ids.size()) service->replied.push_back(start);
             service->tables[s].observe(work_of(p), ms);
             if (!s) meet(p, start, ms);
             clock = host[s] ? p.ready : clock + service->record_ms;
@@ -1067,11 +1071,14 @@ struct Sim {
                     return server::QuickPrice{0.0, step, cost, most};
                 };
                 std::vector<const Req*> held;
-                for (const Req* r : prompts) {
+                for (Req* r : prompts) {
                     if (left(*r) > ubatch) continue;
                     // Its price not yet known, it rides with the learning step while the least it costs fits; known, whole when it and the replies' pass fit within the step gap's cap.
                     const server::QuickPrice price = priced_rows(*r);
-                    if (!price.rides(replies_ms)) continue;
+                    if (!price.rides(replies_ms)) {
+                        ++r->refused;
+                        continue;
+                    }
                     // One with rows in flight waits for them to land and rides again, unless a chunk's turn finishes it (Scheduler::plan).
                     if (!r->in.empty()) {
                         const bool riding = std::any_of(r->in.begin(), r->in.end(), [&](size_t k) { return slots[k].decoders > 0; });
@@ -3005,6 +3012,7 @@ struct Outcome {
     std::vector<Sim::Req> done;
     std::vector<double> gaps;
     std::vector<std::pair<double, double>> gaps_at;
+    std::vector<double> replied;
     double span_ms = 0;
     size_t chunk_passes = 0, chunk_rows = 0, skipped = 0, met = 0, unmet = 0;
     std::vector<size_t> met_passes;
@@ -3080,6 +3088,7 @@ Outcome replay(const Load& load, const Bench& b, const Service& rule) {
     out.done = std::move(sim.done);
     out.gaps = std::move(v.gaps);
     out.gaps_at = std::move(v.gaps_at);
+    out.replied = std::move(v.replied);
     out.span_ms = sim.clock;
     out.chunk_passes = v.chunk_passes;
     out.met = v.met;
@@ -3495,6 +3504,50 @@ void replay_newcomer_class() {
     std::printf("server-passes: the 1200-token prompt beside it read in %zu rides and %zu chunks' turns, its first token after %.0f ms\n", tail->rides, tail->chunks, tail->first_at - tail->arrived);
     require(tail->rides == 3 && tail->chunks < 50, "a long prompt's last rows took " + std::to_string(tail->rides) + " rides and " + std::to_string(tail->chunks) + " chunks' turns beside another prompt, against three rides, two learning steps and the rest, and under 50 turns");
 }
+std::string rides_lost;
+// Once the prices a slow spell left on rides are kPriceHorizon of the replies' own passes old, none refuses a short question its ride while the same replies still write (issue 4935).
+// `first` puts the spell on the first ride of all, which a class's price starts with, else on questions whose price stands.
+void replay_slow_ride(size_t stages, size_t passes, size_t replies, bool first) {
+    Bench b;
+    b.stages = stages;
+    b.passes = passes;
+    b.max_seqs = 8;
+    b.pool_tokens = 65536;
+    Service rule;
+    rule.prices.reply_ms = 40;
+    rule.prices.chunk_ms = 150;
+    std::vector<LoadRequest> reqs(replies, {0, 8, 0, 4000});
+    for (int i = 0; i < 70; ++i) reqs.push_back({4000.0 + 2000.0 * i, 85, 0, 2});
+    const Load load{"slow ride", reqs};
+    const Outcome clean = replay(load, b, rule);
+    rule.slow_from = first ? 0 : 20000;
+    rule.slow_to = first ? 6000 : 26000;
+    rule.slow_ms = 1200;
+    const Outcome o = replay(load, b, rule);
+    require(o.done.size() == load.requests.size() && clean.done.size() == o.done.size(), "with slow rides a replay left requests that never ended");
+    const std::string where = std::to_string(replies) + " replies on " + std::to_string(stages) + " stages, " + std::to_string(passes) + " passes in flight, " + (first ? "the first ride slow" : "rides slow from 20 to 26 s");
+    const auto after = std::lower_bound(o.replied.begin(), o.replied.end(), rule.slow_to);
+    // The horizon counts from the last slow ride at each stage, so the passes in flight then do not count.
+    const auto horizon = (std::ptrdiff_t)(server::kPriceHorizon + passes);
+    require(o.replied.end() - after > horizon, where + ": too few passes of the replies behind the spell");
+    const double aged = after[horizon];
+    // The questions that came once the spell's prices had aged: their first token, those read by one ride, and those a price refused.
+    const auto late = [&](const Outcome& out) {
+        struct { double ms = 0; size_t n = 0, whole = 0, refused = 0; } f;
+        for (const Sim::Req& q : out.done)
+            if (q.prompt == 85 && q.arrived >= aged) f.ms += q.first_at - q.arrived, ++f.n, f.whole += q.rides == 1 && !q.chunks, f.refused += q.refused > 0;
+        f.ms /= (double)std::max<size_t>(1, f.n);
+        return f;
+    };
+    const auto was = late(clean), now = late(o);
+    std::printf("server-passes: %s: of %zu questions from %.1f s behind it on %zu were refused a ride, %zu rode whole, %.0f ms to the first token; without it %zu, %zu, %.0f ms\n", where.c_str(), now.n, (aged - rule.slow_to) / 1000, now.refused,
+                now.whole, now.ms, was.refused, was.whole, was.ms);
+    std::fflush(stdout);
+    require(now.n >= 10, where + ": only " + std::to_string(now.n) + " questions came once the spell's prices had aged");
+    if (!was.refused && now.refused) rides_lost += "\n  " + where + ": " + std::to_string(now.refused) + " of " + std::to_string(now.n);
+    // On two stages no two questions overlap then, so each rides whole; on four they can keep each other from it with no slow pass (issue 4960).
+    require(now.refused || stages != 2 || now.whole == now.n, where + ": only " + std::to_string(now.whole) + " of " + std::to_string(now.n) + " questions rode whole");
+}
 // The owner's case at 20k tokens under three rules: every request ends, and least remaining reads the short prompts sooner than the oldest first.
 void replay_smoke() {
     Bench b;
@@ -3720,6 +3773,10 @@ int main(int argc, char** argv) {
         replay_two_replies();
         replay_quick();
         replay_newcomer_class();
+        for (const bool first : {true, false})
+            for (const size_t stages : {1, 2, 4})
+                for (const size_t replies : {1, 2, 4}) replay_slow_ride(stages, stages > 1 ? stages + 1 : 1, replies, first);
+        require(rides_lost.empty(), "questions are refused their rides long after slow passes:" + rides_lost);
         replay_long_prompt();
         reuse_miss_by_hand();
         depth_by_hand();

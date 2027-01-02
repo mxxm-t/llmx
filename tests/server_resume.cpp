@@ -1394,6 +1394,21 @@ void cheapest_state_goes(const Make& make, const bpe::Tokenizer& tok, uint32_t v
     t.done();
 }
 
+// Conversations that share an opening and no state are told apart before they are compared from the start, so a new one beside many compares no more holders token by token than one beside few (Stats::reuse_scans).
+void others_told_apart(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab) {
+    Tier t("conversations that share an opening", make, tok, vocab, 1, 40);
+    const std::vector<uint32_t> opening = t.with({}, 2 * kBlock);
+    std::vector<size_t> scans;
+    for (int k = 0; k < 9; ++k) {
+        t.ask(t.with(opening, 700), 3 * kBlock + 40);
+        scans.push_back(t.sched.stats().reuse_scans);
+    }
+    require(!t.sched.stats().moves[(size_t)server::Move::boundary_dropped], "set-up: " + t.what + ": a state went, so the tier held fewer than it was given");
+    const size_t few = scans[4] - scans[1], many = scans[8] - scans[5];
+    require(many <= few, t.what + ": three beside six or more compared " + std::to_string(many) + " holders token by token, against " + std::to_string(few) + " beside two to four");
+    t.done();
+}
+
 // The start a running request wrote outlives an older conversation's as another request's start takes room in a full tier, though no donor holds its rows yet.
 void running_start_stays(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab) {
     Tier t("a running request's message start beside another's", make, tok, vocab, 2, 4);
@@ -8074,6 +8089,7 @@ int main(int argc, char** argv) {
                 starts_past_the_states_room(one_seat, words, (uint32_t)kHybrid.vocab);
                 start_comes_back(one_seat, words, (uint32_t)kHybrid.vocab);
                 for (const bool edit : {false, true}) cheapest_state_goes(one_seat, words, (uint32_t)kHybrid.vocab, edit);
+                others_told_apart(one_seat, words, (uint32_t)kHybrid.vocab);
                 running_start_stays(on(mixed, [] { return cpus(1); }, 2, 4), words, (uint32_t)kHybrid.vocab);
                 pushed_start_stays(on(mixed, [] { return cpus(1); }, 2, 4), words, (uint32_t)kHybrid.vocab);
                 forked_start_stays(on(mixed, [] { return cpus(1); }, 2, 4), words, (uint32_t)kHybrid.vocab);

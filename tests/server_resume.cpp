@@ -1211,6 +1211,243 @@ void edit_tail_of_message(const Make& make, const bpe::Tokenizer& tok, uint32_t 
     same(serve(*fresh, tok, 3, {{Req{second, 32}}})[0], reply, what + ", the second question");
 }
 
+// Requests through one scheduler over a host tier of `slabs`, a history's copy and a state of this model taking one each.
+struct Tier {
+    const std::string what;
+    const Make& make;
+    const bpe::Tokenizer& tok;
+    const uint32_t vocab;
+    const size_t seats;
+    std::unique_ptr<infer::Model> model = make(8192, 2048);
+    server::Scheduler sched;
+    std::thread runner{[this] { sched.run(); }};
+    int seed = 40;
+    std::vector<uint32_t> asked;
+    Reply reply;
+
+    Tier(std::string w, const Make& mk, const bpe::Tokenizer& t, uint32_t v, size_t n, size_t slabs) : what(std::move(w)), make(mk), tok(t), vocab(v), seats(n), sched(*model, t, n, 64, 0, false, slabs * ((size_t)64 << 20)) {}
+    ~Tier() {
+        sched.stop();
+        runner.join();
+    }
+    // `ids` and `n` new ones after them.
+    std::vector<uint32_t> with(std::vector<uint32_t> ids, size_t n) {
+        const std::vector<uint32_t> more = prompt_of(seed++, n, vocab);
+        ids.insert(ids.end(), more.begin(), more.end());
+        return ids;
+    }
+    std::shared_ptr<server::Request> submit(const std::vector<uint32_t>& ids, size_t message = 0, int most = 8) { return sched.submit(ids, params_of(Req{ids, most}), ids.size(), message); }
+    // `ids` asked for and answered, its last message starting at `message`; the rows it reused.
+    size_t ask(const std::vector<uint32_t>& ids, size_t message = 0) {
+        const auto h = submit(ids, message);
+        asked = ids;
+        reply = drain(*h);
+        return h->reused();
+    }
+    // A turn of the conversation `ids`, its reply read again by a job with a guess of the next turn after it; `ids` is then what the job read, and the rows the turn reused are given.
+    size_t turn(std::vector<uint32_t>& ids, size_t text, size_t message = 0) {
+        ids = with(ids, text);
+        const auto h = submit(ids, message);
+        asked = ids;
+        reply = drain(*h);
+        const std::vector<uint32_t> said = ids_of(reply);
+        ids.insert(ids.end(), said.begin(), said.end());
+        ids = with(ids, kBlock);
+        const size_t before = sched.stats().reprefills;
+        sched.follow(h, ids, true);
+        within_a_minute([&] { return sched.stats().reprefills > before; }, what + ": the reply read again");
+        return h->reused();
+    }
+    void at_least(size_t got, size_t want, const std::string& who) const { require(got >= want, what + ": " + who + " reused " + std::to_string(got) + " tokens, against at least " + std::to_string(want)); }
+    // The last reply is the one a server with nothing kept gives, and the ledger holds.
+    void done() {
+        ledger(sched.stats(), *model, what);
+        auto fresh = make(8192, 0);
+        same(serve(*fresh, tok, seats, {{Req{asked, 8}}})[0], reply, what + ", the last reply");
+    }
+};
+
+// A follow-up turn that parts from the ids its conversation's job read forks the state the turn before kept at its prompt's end, whose donor the job's took the one place of.
+void parted_from_job(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab) {
+    Tier t("a turn parting from its job's ids", make, tok, vocab, 1, 16);
+    std::vector<uint32_t> read;
+    t.turn(read, 1700);
+    const std::vector<uint32_t> first(read.begin(), read.begin() + 1700);
+    t.at_least(t.ask(t.with(first, 300)), (first.size() - 1) / kBlock * kBlock, "the turn");
+    t.done();
+}
+
+// How the job of parted_from_paused_job stands to the turn's donor: it gives way and starts again from the donor's copy, it keeps its seat, or it does so having forked the turn itself while its reply was written.
+enum class Paused { gives, stays, early };
+
+// The same where the turn's donor left the devices, copied whole, before its job had read a row: a reply keeps the job paused while other prompts come and end.
+// With two seats the job gives way for each prompt's seat, the way for a checkpoint slot being the same park_job and not run here; with three it keeps its seat and its own hold of the state.
+void parted_from_paused_job(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab, Paused how) {
+    const bool gives = how == Paused::gives, early = how == Paused::early;
+    std::mutex handles;
+    std::vector<uint32_t> first;
+    std::shared_ptr<server::Request> h;
+    size_t passes = 0;
+    bool beside = false;   // the job was admitted while the turn still ran
+    Tier t(gives ? "a turn parting from the ids of a job that gave way" : early ? "a turn parting from the ids of a job admitted before the turn ended" : "a turn parting from the ids of a job that outlived the turn's donor", make, tok, vocab, gives ? 2 : 3, 6);
+    const auto moves = [&](server::Move m) { return t.sched.stats().moves[(size_t)m]; };
+    // Set before anything is submitted, so no pass has asked for it: the turn's 20th pass gives the job the ids so far, whose whole blocks are the prompt's.
+    if (early)
+        t.sched.on_retire = [&](const server::Scheduler::Retired& p) {
+            std::lock_guard<std::mutex> lock(handles);
+            if (!h || std::find(p.requests.begin(), p.requests.end(), h.get()) == p.requests.end()) return;
+            if (++passes == 20) t.sched.follow(h, first, false);
+            beside = beside || t.sched.stats().moves[(size_t)server::Move::job_started] == 1;
+        };
+    // Under one block, so the reply that keeps the job paused holds no state.
+    const auto running = t.submit(t.with({}, 40), 0, 1900);
+    first = t.with({}, 900);
+    {
+        std::lock_guard<std::mutex> lock(handles);
+        h = t.submit(first, 0, early ? 200 : 8);
+    }
+    std::vector<uint32_t> read = first;
+    for (uint32_t id : ids_of(drain(*h))) read.push_back(id);
+    {
+        std::lock_guard<std::mutex> lock(handles);
+        require(beside == early, t.what + ": the job was not admitted while the turn ran, so the case was not exercised");
+    }
+    read = t.with(read, 2 * kBlock);
+    t.sched.follow(h, read, true);
+    within_a_minute([&] { return moves(server::Move::job_started) == 1; }, t.what + ": the job started");
+    for (int k = 0; k < 3; ++k) t.ask(t.with({}, 700));
+    const size_t gave = moves(server::Move::job_gave_way), copied = moves(server::Move::to_host);
+    require(t.sched.stats().reprefill_rows == 0, t.what + ": the job read on while the reply ran, so the case was not exercised");
+    require(gives ? gave > 0 : gave == 0, t.what + ": the job gave way " + std::to_string(gave) + " times");
+    require(copied > 0, t.what + ": the turn's donor was not copied to host memory, so the case was not exercised");
+    drain(*running);
+    within_a_minute([&] { return t.sched.stats().reprefills == 1; }, t.what + ": the reply read again");
+    const size_t promoted = moves(server::Move::promoted);
+    require(promoted == (gives ? 1u : 0u), t.what + ": the job started again from " + std::to_string(promoted) + " copies");
+    // The copies' room fills, so the superseded copy goes.
+    for (int k = 0; k < 4; ++k) t.ask(t.with({}, 700));
+    t.at_least(t.ask(t.with(first, 300)), (first.size() - 1) / kBlock * kBlock, "the turn");
+    t.done();
+}
+
+// A conversation's only copy outlives the states another writes over a full tier, its message's start among them.
+void states_leave_the_only_copy(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab) {
+    Tier t("a conversation's copy beside another's states", make, tok, vocab, 1, 4);
+    std::vector<uint32_t> a, b;
+    for (std::vector<uint32_t>* c : {&a, &b}) {
+        t.turn(*c, 700, 300);
+        t.turn(*c, 100);
+    }
+    const size_t held = (a.size() - 1) / kBlock * kBlock;
+    t.at_least(t.turn(a, 100), held, "its next turn");
+    t.done();
+}
+
+// More conversations than the states' room holds states of keep a message's start each while the tier has room.
+void starts_past_the_states_room(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab) {
+    Tier t("four messages' starts, a room for two states", make, tok, vocab, 1, 16);
+    std::vector<std::vector<uint32_t>> before;
+    for (int k = 0; k < 4; ++k) {
+        before.push_back(t.with({}, 300));
+        t.ask(t.with(before.back(), 400), 300);
+    }
+    for (size_t k = 0; k < before.size(); ++k) t.at_least(t.ask(t.with(before[k], 400), 300), 300 / kBlock * kBlock, "message " + std::to_string(k) + " written anew");
+    t.done();
+}
+
+// A message's start that newer ones pushed out of the states' room stands there again once its conversation returns, so the next copy in a full tier does not take it.
+void start_comes_back(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab) {
+    Tier t("a returned conversation's start", make, tok, vocab, 1, 6);
+    const std::vector<uint32_t> before = t.with({}, 300);
+    const size_t start = 300 / kBlock * kBlock;
+    t.ask(t.with(before, 400), 300);
+    for (int k = 0; k < 2; ++k) t.ask(t.with({}, 700), 300);
+    t.at_least(t.ask(t.with(before, 400), 300), start, "its message written anew");
+    t.ask(t.with({}, 700), 300);
+    t.at_least(t.ask(t.with(before, 400), 300), start, "its message written anew after another's copy");
+    t.done();
+}
+
+// Of a returned conversation's states past the states' room the one that costs the fewest rows goes for another's copy, so an edit at the dearer one forks it (`edit`).
+// A conversation that never came back keeps its only copy, older than every state.
+void cheapest_state_goes(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab, bool edit) {
+    Tier t(edit ? "an edit at a state past the states' room" : "a one-off copy beside states past the states' room", make, tok, vocab, 1, 7);
+    const std::vector<uint32_t> once = t.with({}, 700);
+    t.ask(once);
+    // Messages starting at blocks 6 and 12 fill the states' room; those at 16 and 18 stay past it.
+    // Once the copies of the turns between are gone they lie four blocks and two above the state before each.
+    std::vector<uint32_t> chat, dear;
+    for (const size_t block : {6, 12, 16, 18}) {
+        const std::vector<uint32_t> before = t.with(chat, block * kBlock + 40 - chat.size());
+        if (block == 16) dear = before;
+        chat = t.with(before, 160);
+        t.ask(chat, before.size());
+    }
+    const auto moves = [&](server::Move m) { return t.sched.stats().moves[(size_t)m]; };
+    const uint64_t kept = moves(server::Move::boundary_kept);
+    require(kept == 4 && !moves(server::Move::boundary_dropped), "set-up: " + t.what + ": " + std::to_string(kept) + " message starts kept, against 4, or one gone before the tier was full");
+    // The copies of the chat's earlier turns, whose rows its last one holds, go for the others' first, then one state.
+    for (int k = 0; k < 10 && !moves(server::Move::boundary_dropped); ++k) t.ask(t.with({}, 700));
+    require(moves(server::Move::boundary_dropped) == 1, "set-up: " + t.what + ": " + std::to_string(moves(server::Move::boundary_dropped)) + " states went for the copies, against 1");
+    if (edit) t.at_least(t.ask(t.with(dear, 160), dear.size()), 16 * kBlock, "the edit");
+    else t.at_least(t.ask(t.with(once, 100)), (once.size() - 1) / kBlock * kBlock, "its next turn");
+    t.done();
+}
+
+// The start a running request wrote outlives an older conversation's as another request's start takes room in a full tier, though no donor holds its rows yet.
+void running_start_stays(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab) {
+    Tier t("a running request's message start beside another's", make, tok, vocab, 2, 4);
+    for (int k = 0; k < 4; ++k) t.ask(t.with({}, 700), k == 3 ? 300 : 0);
+    const std::vector<uint32_t> before = t.with({}, 300);
+    const auto kept = [&] { return t.sched.stats().moves[(size_t)server::Move::boundary_kept]; };
+    const uint64_t was = kept();
+    const auto running = t.submit(t.with(before, 400), 300, 1500);
+    within_a_minute([&] { return kept() > was; }, t.what + ": the running request's start kept");
+    t.ask(t.with({}, 700), 300);
+    require(t.sched.stats().active == 1, "set-up: " + t.what + ": the first request ended before the other's start was written");
+    drain(*running);
+    t.at_least(t.ask(t.with(before, 400), 300), 300 / kBlock * kBlock, "its message written anew");
+    t.done();
+}
+
+// The start a running request wrote that newer ones pushed out of the states' room outlives older conversations' there as another's copy takes room, though no donor holds its rows yet.
+// The older ones left after that make room for the copies of what follows.
+void pushed_start_stays(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab) {
+    Tier t("a running request's start past the states' room", make, tok, vocab, 2, 12);
+    const auto moves = [&](server::Move m) { return t.sched.stats().moves[(size_t)m]; };
+    for (int k = 0; k < 4; ++k) t.ask(t.with({}, 700), 300);
+    const std::vector<uint32_t> before = t.with({}, 300);
+    const uint64_t was = moves(server::Move::boundary_kept);
+    const auto running = t.submit(t.with(before, 400), 300, 3000);
+    within_a_minute([&] { return moves(server::Move::boundary_kept) > was; }, t.what + ": the running request's start kept");
+    for (int k = 0; k < 2; ++k) t.ask(t.with({}, 700), 300);
+    require(moves(server::Move::boundary_dropped) == 0, "set-up: " + t.what + ": a state went before the tier was full");
+    for (int k = 0; k < 10 && !moves(server::Move::boundary_dropped); ++k) t.ask(t.with({}, 700));
+    require(moves(server::Move::boundary_dropped) > 0, "set-up: " + t.what + ": no state went for a copy");
+    require(t.sched.stats().active == 1, "set-up: " + t.what + ": the first request ended before the copies filled the tier");
+    drain(*running);
+    t.at_least(t.ask(t.with(before, 400), 300), 300 / kBlock * kBlock, "its message written anew");
+    t.done();
+}
+
+// The start a running request forked outlives an older conversation's as another request's start takes room in a full tier, though the donor it was forked from and that donor's copy are gone.
+void forked_start_stays(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab) {
+    Tier t("a running request's forked start beside another's", make, tok, vocab, 2, 4);
+    const size_t start = 300 / kBlock * kBlock;
+    // The older conversation comes back, so its donor outlives the forked one.
+    const std::vector<uint32_t> older = t.with({}, 300), before = t.with({}, 300);
+    for (int k = 0; k < 2; ++k) t.ask(t.with(older, 400), 300);
+    t.ask(t.with(before, 400), 300);
+    const auto running = t.submit(t.with(before, 400), 300, 1500);
+    within_a_minute([&] { return running->reused() > 0; }, t.what + ": the running request's fork");
+    t.at_least(running->reused(), start, "set-up: the running request");
+    for (int k = 0; k < 4; ++k) t.ask(t.with({}, 700), k == 3 ? 300 : 0);
+    require(t.sched.stats().active == 1, "set-up: " + t.what + ": the first request ended before the other's start was written");
+    drain(*running);
+    t.at_least(t.ask(t.with(before, 400), 300), start, "its message written anew");
+    t.done();
+}
+
 // A message that starts past what the next turn keeps of its prompt: the boundary at its start lies past the prompt's checkpoint, both within one slice, and an edit of the message continues from the state at its start.
 void message_past_stable(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab) {
     const std::vector<uint32_t> before = prompt_of(14, 600, vocab), message = prompt_of(15, 100, vocab), other = prompt_of(16, 50, vocab);
@@ -6476,9 +6713,11 @@ struct FailsShared : backend::CpuBackend {
     }
 };
 // A history proved from another build's files makes its room in host memory of what loses nothing alone, so a one-turn chat's only copy stays where the tier has no room for both (issue 4347).
-// The tier is under two slabs, each copy of this model taking one, and one unwritten copy is too little for a write ahead.
-void proof_leaves_the_only_copy(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab) {
-    const std::string what = "a history proved from disk beside a chat's only copy";
+// That copy fills the copies' room of under two slabs; with `state` a chat's state past a states' room of two, whose loss costs rows, and another chat's only copy hold two of under three, and neither is enough for a write ahead.
+void proof_leaves_the_only_copy(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab, bool state = false) {
+    const std::string what = state ? "a history proved from disk beside a chat's state past the states' room" : "a history proved from disk beside a chat's only copy";
+    const size_t past = 16 * kBlock;
+    std::atomic<size_t> states_lost{0};
     const size_t slab = (size_t)64 << 20;
     DiskRoot disk("proof-room");
     server::DiskOptions options = disk.options(uint64_t(1) << 30);
@@ -6488,8 +6727,9 @@ void proof_leaves_the_only_copy(const Make& make, const bpe::Tokenizer& tok, uin
     options.build->numerics = std::string(64, 'a');
     Req next{prompt_of(31, 600, vocab), 20};
     const auto run = [&](size_t host, const std::function<void(server::Scheduler&)>& body) {
-        auto model = make(2048, 16);
+        auto model = make(state ? 8192 : 2048, 16);
         server::Scheduler sched(*model, tok, 1, 64, 0, false, host, nullptr, 0, false, options);
+        sched.on_move = [&](const server::Scheduler::Moved& m) { states_lost += m.kind == server::Move::boundary_lost && m.tokens == past; };
         // The proved request's reply is held back, so the counters are read before its own donor takes a place.
         sched.on_retire = [](const server::Scheduler::Retired&) { std::this_thread::sleep_for(std::chrono::milliseconds(5)); };
         std::thread runner([&] { sched.run(); });
@@ -6504,33 +6744,63 @@ void proof_leaves_the_only_copy(const Make& make, const bpe::Tokenizer& tok, uin
         runner.join();
     };
     run(4 * slab, [&](server::Scheduler& sched) {
-        const Reply reply = drain(*sched.submit(next.prompt, params_of(next)));
-        within_disk_wait([&] { return !disk.files(".kv").empty() && !sched.stats().disk_in_flight; }, what + ": the first build's files written");
-        for (uint32_t id : ids_of(reply)) next.prompt.push_back(id);
+        // A model that keeps a state proves a path only from a state below its end, so the first build keeps two turns of it.
+        for (uint32_t t = 0; t < (state ? 2u : 1u); ++t) {
+            const size_t before = disk.files(".kv").size();
+            const Reply reply = drain(*sched.submit(next.prompt, params_of(next)));
+            within_disk_wait([&] { return disk.files(".kv").size() > before && !sched.stats().disk_in_flight; }, what + ": the first build's files written");
+            for (uint32_t id : ids_of(reply)) next.prompt.push_back(id);
+            const std::vector<uint32_t> added = prompt_of(32 + t, 200, vocab);
+            next.prompt.insert(next.prompt.end(), added.begin(), added.end());
+        }
     });
-    const std::vector<uint32_t> added = prompt_of(32, 200, vocab);
-    next.prompt.insert(next.prompt.end(), added.begin(), added.end());
     next.cap = 200;
     const size_t files = disk.files(".kv").size();
     options.build->numerics = std::string(64, 'b');
     options.adopt_proved = true;
     options.idle = std::chrono::minutes(10);
-    run(slab * 15 / 8, [&](server::Scheduler& sched) {
+    options.read_wait = std::chrono::minutes(10);
+    run(slab * (state ? 39 : 15) / 8, [&](server::Scheduler& sched) {
         within_disk_wait([&] { return sched.stats().disk_unproved == files; }, what + ": the other build's files adopted unproved");
-        for (uint32_t k = 0; k < 2; ++k) {
+        if (state) {
+            // The messages starting at blocks 6 and 12 fill the states' room; the one at 16 costs less than either.
+            // Another chat's only copy then takes the place of the copies of the first one's earlier turns.
+            std::vector<uint32_t> chat;
+            uint32_t seed = 40;
+            for (const size_t block : {6, 12, 16}) {
+                for (const size_t n : {block * kBlock + 40, block * kBlock + 200}) {
+                    const std::vector<uint32_t> text = prompt_of(seed++, n - chat.size(), vocab);
+                    chat.insert(chat.end(), text.begin(), text.end());
+                }
+                drain(*sched.submit(chat, params_of(Req{chat, 8}), chat.size(), block * kBlock + 40));
+            }
+            const Req other{prompt_of(seed, 700, vocab), 8};
+            drain(*sched.submit(other.prompt, params_of(other)));
+            within_disk_wait([&] {
+                const server::Scheduler::Stats s = sched.stats();
+                return s.host_bytes == 4 * slab && !s.disk_in_flight;
+            }, what + ": set-up: three states and the other chat's copy held");
+        }
+        for (uint32_t k = 0; !state && k < 2; ++k) {
             const Req chat{prompt_of(40 + k, 300, vocab), 4};
             drain(*sched.submit(chat.prompt, params_of(chat)));
         }
         const server::Scheduler::Stats before = sched.stats();
-        require(before.host_bytes == slab && !before.lost_before_written && !before.disk_in_flight, what + ": set-up: the tier held " + std::to_string(before.host_bytes >> 20) + " MiB with " +
-                                                                                                       std::to_string(before.lost_before_written) + " lost before the proof, against 64 and 0");
+        const auto moves = [&](server::Move m) { return (size_t)before.moves[(size_t)m]; };
+        const size_t held = state ? 4 : 1, kept = moves(server::Move::boundary_kept);
+        // The chat's earlier copies went unwritten, their rows held by its last history, so of the chat only states count.
+        const size_t gone = state ? moves(server::Move::boundary_lost) + moves(server::Move::boundary_dropped) : before.lost_before_written;
+        require(before.host_bytes == held * slab && !gone && kept == (state ? 3u : 0u) && !before.disk_in_flight,
+                what + ": set-up: the tier held " + std::to_string(before.host_bytes >> 20) + " MiB with " + std::to_string(kept) + " message starts kept and " + std::to_string(gone) + " entries lost before the proof, against " +
+                    std::to_string(held * 64) + ", " + (state ? "3" : "0") + " and 0");
         const auto h = sched.submit(next.prompt, params_of(next));
         within_disk_wait([&] { return sched.stats().disk_proved > 0; }, what + ": set-up: the files proved");
         const size_t said = sched.stats().published_tokens;
         within_a_minute([&] { return sched.stats().published_tokens > said + 4; }, what + ": set-up: the reply under way after the proof");
         const server::Scheduler::Stats after = sched.stats();
         require(after.active == 1, what + ": set-up: the proved request ended before the counters were read");
-        require(after.lost_before_written == 0, what + ": the proof's room took " + std::to_string(after.lost_before_written) + " unwritten copies out of host memory, against 0");
+        require(!states_lost, what + ": the proof's room took the state at " + std::to_string(past) + " tokens, which costs its chat rows");
+        require(after.lost_before_written == before.lost_before_written, what + ": the proof's room took " + std::to_string(after.lost_before_written - before.lost_before_written) + " unwritten copies out of host memory, against 0");
         h->cancel();
         collect(*h);
     });
@@ -7772,6 +8042,19 @@ int main(int argc, char** argv) {
             edit_after_regenerate(on(mixed, [] { return cpus(1); }, 3, 3), bpe::Tokenizer(mixed), (uint32_t)kHybrid.vocab);
             edit_tail_of_message(on(mixed, [] { return cpus(1); }, 3, 3), bpe::Tokenizer(mixed), (uint32_t)kHybrid.vocab);
             message_past_stable(on(mixed, [] { return cpus(1); }, 3, 3), bpe::Tokenizer(mixed), (uint32_t)kHybrid.vocab);
+            {
+                const Make one_seat = on(mixed, [] { return cpus(1); }, 1, 3);
+                const bpe::Tokenizer words(mixed);
+                parted_from_job(one_seat, words, (uint32_t)kHybrid.vocab);
+                for (const Paused how : {Paused::gives, Paused::stays, Paused::early}) parted_from_paused_job(on(mixed, [&] { return cpus(1); }, how == Paused::gives ? 2 : 3, how == Paused::gives ? 4 : 5), words, (uint32_t)kHybrid.vocab, how);
+                states_leave_the_only_copy(one_seat, words, (uint32_t)kHybrid.vocab);
+                starts_past_the_states_room(one_seat, words, (uint32_t)kHybrid.vocab);
+                start_comes_back(one_seat, words, (uint32_t)kHybrid.vocab);
+                for (const bool edit : {false, true}) cheapest_state_goes(one_seat, words, (uint32_t)kHybrid.vocab, edit);
+                running_start_stays(on(mixed, [] { return cpus(1); }, 2, 4), words, (uint32_t)kHybrid.vocab);
+                pushed_start_stays(on(mixed, [] { return cpus(1); }, 2, 4), words, (uint32_t)kHybrid.vocab);
+                forked_start_stays(on(mixed, [] { return cpus(1); }, 2, 4), words, (uint32_t)kHybrid.vocab);
+            }
             tail_boundary_goes_first(on(mixed, [] { return cpus(1); }, 3, 3), bpe::Tokenizer(mixed), (uint32_t)kHybrid.vocab);
             state_beside_jobs(on(mixed, [] { return cpus(1); }, 4, 1), bpe::Tokenizer(mixed), (uint32_t)kHybrid.vocab, 1, true);
             state_beside_jobs(on(mixed, [] { return cpus(1); }, 4, 2), bpe::Tokenizer(mixed), (uint32_t)kHybrid.vocab, 2, false);
@@ -7869,6 +8152,7 @@ int main(int argc, char** argv) {
             stalled_alone(one, tok, vocab, 3840, true, "two requests stalled by their replies' jobs");
             job_holds_its_ids(on(mixed, [] { return cpus(1); }, 3, 3), bpe::Tokenizer(mixed), (uint32_t)kHybrid.vocab, "a job given ids a donor holds whole, a model keeping a state");
             proof_leaves_the_only_copy(one, tok, vocab);
+            proof_leaves_the_only_copy(on(mixed, [] { return cpus(1); }, 1, 3), bpe::Tokenizer(mixed), (uint32_t)kHybrid.vocab, true);
             for (const Plant plant : {Plant::none, Plant::first, Plant::last, Plant::cancel})
                 disk_adopt_proved(one, tok, vocab, 1, plant, std::string("another build's entries adopted and proved") + (plant == Plant::first ? ", a byte planted in the first block" : plant == Plant::last ? ", a byte planted in the last block" : plant == Plant::cancel ? ", the client leaving between the comparisons" : ""));
             for (const Plant plant : {Plant::none, Plant::last, Plant::state})

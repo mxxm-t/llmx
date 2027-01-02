@@ -8097,6 +8097,52 @@ One MI50, RADV, one `sparse_attention` call (a kernel timing, not tok/s), 24 hea
 - **Addresses hoisted out of the loop over the parts cost registers.** The first form wrote a lane's sums to a place that did not change from part to part, so the compiler computed four local-memory addresses in front of that loop and held them through the token loop, and 24 builds lost subgroups a SIMD (vega20 6 to 5 and 4 to 3) with no more multiply-adds and no spill. Letting the slot counter run on from part to part and forming the stream from it behind the token loop makes the addresses depend on the loop, so they are formed where they are used, and no build with parts has fewer subgroups a SIMD than main's.
 - **A larger shared array moves the offsets of those behind it.** Two arrays grown from 8 to 10 entries a head changed 13 local-memory offsets of the 96 wide build without parts; the parts' own arrays, declared last, leave it main's.
 
+## A sum of its own for each key tile of Vulkan's prompt tile: two forms on one MI50 (2026-12-31 to 2027-01-01, issue 4131, PR 4197, not taken)
+
+`attention_tile.comp` adds all keys of a part to one F32 sum, and PR 4197 gives each key tile of 16 a sum from zero that joins the part's.
+The sums of a tile need registers beside the part's, and every form so far pays for that.
+One MI50, RADV, the kernel alone in the paired 128-wide build over f16 keys and values, 8 programs, landing O's module (932a0563f8) against the form (MEASURED; landing O against itself is within 1.0%):
+
+| History + rows | landing O, us | i: last tokens one row at a time | landing O, us | m: i, and the values one run of 32 dimensions at a time |
+|---|---:|---:|---:|---:|
+| 0 + 40 | 25.26 | +5.20% | 24.95 | +5.92% |
+| 0 + 288 | 117.17 | +7.74% | 117.11 | +8.53% |
+| 0 + 512 | 295.86 | +6.84% | 298.30 | +6.81% |
+| 5 + 512 | 310.12 | +6.13% | 310.01 | +6.36% |
+| 3584 + 512 | 2641.83 | +5.50% | 2640.13 | +4.58% |
+| 7680 + 512 | 5238.89 | +5.52% | 5230.93 | +5.29% |
+
+Both lose all 20 cells of the kit, the 10 with the int8 twin written included, so neither goes into a model run and there is no tok/s figure of them.
+Three forms before them, which hold all the tile's sums at once, lose 18 to 50% from 288 rows up (MEASURED; at 40 rows one of them loses 1.84%): they take 228 to 256 VGPRs and leave one wave a SIMD in place of two.
+
+What the record shows of the cause, from the driver's code for the timed modules on vega20:
+
+| | landing O | i | m |
+|---|---:|---:|---:|
+| VGPRs, waves a SIMD, spills (MEASURED) | 128, 2, 0 | 128, 2, 0 | 128, 2, 0 |
+| VGPRs before scheduling (MEASURED) | 105 | 121 | 127 |
+| instructions a key tile for the scores and the value sum (READ) | 1764 | 1807 | 1658 |
+| bytes a lane reads from shared memory for the value sum (READ) | 1152 | 1152 | 1152 |
+| clocks the value sum waits for shared memory, one wave alone at 128 clocks a read (CALCULATED) | 1856 | 3720 | 5497 |
+
+- **Not the cause:** waves, spills, the multiply-adds (the join takes the place of the rescale) and the bytes read, which the table counts for the value sum alone. Form m runs fewer instructions than landing O and is slower.
+- **Likely the cause, not proven:** too few registers are left to keep reads of shared memory in flight. Landing O's loop issues a token's four value reads together and waits once for them; form i has room for two, so it waits twice a token and moves three values aside. The calculation gives the direction but not the order of i and m, and a second wave hides most of the wait.
+- **The forms are out, the idea is not.** The next form stages keys and values as halves, which needs 8 registers in place of 16 for a token's values and about half the reads; ROCm's tile, the row Halves staged in the prompt tiles (Patterns that worked, above), gained 31% from it at 128 wide, against staging in F32 and with the next tile held in registers too.
+  Vulkan tried it once and it did not land: on the R9700 the tile fell from 2018 to 1479 us at 1536 rows of history with equal bits, but on the Radeon VII, a vega20 as the MI50 is, it changed the bits and failed the check that a row's bits do not depend on the pairing (R9700 tuning results, above). So that check runs before any timing of the next form.
+  Halves with today's one sum, timed beside it, show what the sums themselves cost.
+
+On an R9700 under AMD's Windows driver the sums are not taken either.
+The best form there reads a 16,080-token prompt at 1812.5 to 1773.7 tok/s (Qwen3-8B Q8_0), 6519.0 to 6399.5 (Qwen3-0.6B Q8_0) and 1536.9 to 1497.6 (Qwen3-8B Q4_K_M), landing J against the form at f16 (MEASURED, medians of 5).
+Longer history parts do not win it back (MEASURED, medians of 3, f16, prompt tok/s):
+
+| Model, prompt | landing J | parts of 8192 keys | parts of 16384 |
+|---|---:|---:|---:|
+| Qwen3-8B Q8_0, 16,080 | 1792.3 | 1789.4 | 1787.1 |
+| Qwen3-0.6B Q8_0, 16,080 | 6444.2 | 6334.4 | 6421.6 |
+| Qwen3-8B Q8_0, 64 after 16,000 | 763.0 | 717.5 | 454.5 |
+
+Fewer parts give a short prompt behind a long history fewer workgroups, which is what the last row pays for (READ); replies are level in all three.
+
 ## All argument lines at once, from the source, on one MI50 (2026-12-29, issue 3914, PR 4015)
 
 `behind_args` ([backends-gpu](src/backends-gpu.md), Argument lines) asks for every 64-byte line of a kernel's arguments at its start.

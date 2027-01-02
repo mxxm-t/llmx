@@ -786,7 +786,8 @@ def gen_control_text_deepseek41(output_dir, checkpoint):
         golden.append({"name": name, "messages": messages, "text": str(prompt), "ids": ids, "whole_string_ids": whole})
         prompts.append(str(prompt))
     spec_merges = [m if isinstance(m, str) else " ".join(m) for m in spec["model"]["merges"]]
-    merges, tokens = vocabulary_part(tok, spec["model"]["vocab"], spec_merges, prompts)
+    norm = tok.normalizer.normalize_str if tok.normalizer else (lambda t: t)
+    merges, tokens = vocabulary_part(norm, spec["model"]["vocab"], spec_merges, prompts)
     tokens.update((a["id"], a["content"]) for a in added)
     assert all(i in tokens for case in golden for i in case["ids"] + case["whole_string_ids"])
     doc = {

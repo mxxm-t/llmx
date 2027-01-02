@@ -114,8 +114,10 @@ That leaves the shared machine's packages untouched.
   A specialized fast path is the one second implementation this allows, and only under the next principle.
 - **Generic first, fast paths for named use cases.** The generic ops are the default and the reference, and they are made as fast as they can be: every speedup that can live in the shared owner goes there.
   A named popular use case, a model on a layout and a card family, may add a specialized fast path beside them.
-  A fast path is a different way a backend runs the same recorded work: a faster kernel for one op where the device and the shape match, or a fused kernel for a launch the backend issues itself and the launch that reads it.
+  A fast path is a different way a backend runs the same recorded work: a faster kernel for one op where the device and the shape match, a fused kernel for a launch the backend issues itself and the launch that reads it, or one kernel (including a persistent megakernel) for a run of ops the backend finds in its own record (a block, a layer or a whole decode step).
   An op is one Backend call, a composite one included.
+  A persistent kernel keeps its grid resident on the device across the span of ops, holds only its own intermediate state in on-chip memory or device scratch for that span, ends when every workgroup finishes the span's last op, and waits only on device-side barriers and peer signals inside the span (never on the host).
+  Each of its waits has a bound: a peer that does not answer ends the kernel and fails the pass, as a group sum's does. It never lasts longer than one pass, so the next pass, another request's included, waits for it as for any launch. A row whose groups wait for each other serves only where the device holds all of them at once, beside another program too.
   A fusion a caller can ask for is a parameter of an existing op in the generic owner, with the base's composition as its default, and is not a fast path.
   A kernel that also writes its output rounded as the next product reads it is the op's own kernel and not a fast path: the rounding has one owner, and the tests hold its copy to the one a product makes itself.
   It lives in the backend, as a row of the kernel plan (`docs/src/backends-gpu.md`, Kernel selection); the model layer, the CLI and the server do not change for it.
@@ -133,7 +135,7 @@ That leaves the shared machine's packages untouched.
     Its twin test requires equal bits on inputs whose sums are exact in any order, and elsewhere a bound derived from the inputs.
   - It is correct against the HF reference under the unchanged precision rules (`docs/PRECISION.md`); a lower precision stays an opt-in.
   - It lands with a measured gain in model tok/s over the generic path on its use case; a kernel timing alone does not admit it, and the steps before that gain stay on the branch.
-  - Work a fast path cannot serve runs on the generic path, with the same bits where the fast path gives the twin's bits, and the record of the paths that ran (the `kernels` record of the `matrix-paths` line, `docs/CLI.md`) counts it under its kind, never silently, where a fast path that would take it cannot; work a fast path leaves to the generic path by choice is not counted.
+  - Work a fast path cannot serve runs on the generic path, with the same bits where the fast path gives the twin's bits, and the record of the paths that ran (the `kernels` record of the `matrix-paths` line, `docs/CLI.md`) counts it under its kind, never silently, where a fast path that would take it cannot; work a fast path leaves to the generic path by choice is not counted. For a span row, one op that does not fit leaves the whole span to the rows its ops take one by one, as without the span row, and `matrix-paths` counts every op of the span with the reason of the one that did not fit.
 - **Not overengineer, not underdo, no bloat.** This is a ground-up runtime with a
   deliberately small surface, so the default is to build *only* what the current
   feature needs and no more. But "lean" is not an excuse to ship a half-built

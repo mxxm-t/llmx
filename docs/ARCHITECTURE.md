@@ -87,15 +87,15 @@ model asks the loader for each weight's storage, and the commands and tools
 turn flags into a request. Code that nothing reaches any more is removed in
 the change that leaves it unreached.
 
-A specialized fast path for a named use case is the one second implementation the rule allows (`AGENTS.md`, Principles): a faster, fused or handwritten kernel, kept in its family and held against its generic twin.
+A specialized fast path for a named use case is the one second implementation the rule allows (`AGENTS.md`, Principles): a faster, fused, handwritten, or persistent span kernel, kept in its family and held against its generic twin.
 The generic ops stay the default and the reference, and a speedup that can live in the shared owner goes there first.
 A fast path is a different way a backend runs the same recorded work, chosen from that work and the device, and it takes its arithmetic from the same owners as the generic path.
 It lives in the backend alone: nothing above the backends knows of it, and no flag selects a single one.
-A backend chooses such kernels in one place, the kernel plan: a table of rows for each op, each row one measured box of types and shapes (`docs/src/backends-kernel_plan.md`; `docs/KERNELS.md` lists the ROCm and CUDA rows).
+A backend chooses such kernels in one place, the kernel plan: a table of rows for each op, each row one measured box of types and shapes (`docs/src/backends-kernel_plan.md`; `docs/KERNELS.md` lists the ROCm and CUDA rows). A row for a recorded span of ops is allowed and none exists yet (`AGENTS.md`, Principles).
 The ROCm and CUDA backends choose every such kernel by rows; the Vulkan backend and the CPU choose by rows those their pages list and make their other choices in their own code, which neither flag below reaches.
 A row either gives its twin's bits and runs by default, `--kernels generic` turning all of those off, or sums in another order and runs only with `--numerics relaxed` under a budget of its own (`docs/PRECISION.md`, 9b).
 A weight layout a row reads is made at load: a role marks the matrix, the plan's repack table says whether the device rewrites it, and the fit prices it.
-The generic path stays as its twin, the tests compare the two, and work the fast path cannot serve runs on the generic path and says so.
+The generic path stays as its twin, the tests compare the two, and work the fast path cannot serve runs on the generic path and says so; for a span row, one op that does not fit leaves the whole span to the rows its ops take one by one, as without the span row, and `matrix-paths` counts every op of the span with the reason of the one that did not fit.
 
 The quant layer names storage layouts and sizes their rows in one owner,
 `quant/types.hpp` (`storage_type`, `row_bytes`). The format layer uses that

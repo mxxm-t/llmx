@@ -195,6 +195,15 @@ public:
         plan_rows();
         return true;
     }
+    bool plain_prompt_tile() {
+        DeviceProfile& p = dev_->profile;
+        if (!p.attention_tile_lanes) return false;
+        const DeviceProfile plain;
+        p.attention_tile_lanes = plain.attention_tile_lanes, p.attention_tile_per_thread = plain.attention_tile_per_thread;
+        p.attention_tile_packed_lds = plain.attention_tile_packed_lds, p.exact_forms = plain.exact_forms;
+        plan_rows();
+        return true;
+    }
 
     // The driver's statistics for every kernel compiled so far, one line each: on AMD the vector and scalar register counts, scratch, shared memory and occupancy.
     // Empty when the device does not report them.
@@ -1276,6 +1285,11 @@ bool vulkan_row_reads_float(const Backend& backend, uint32_t type, Dtype dtype) 
 bool vulkan_prefer_integer_dot(Backend& backend) {
     auto* v = dynamic_cast<VulkanBackend*>(&backend);
     return v && v->prefer_integer_dot();
+}
+
+bool vulkan_plain_prompt_tile(Backend& backend) {
+    auto* v = dynamic_cast<VulkanBackend*>(&backend);
+    return v && v->plain_prompt_tile();
 }
 
 std::map<std::string, size_t> vulkan_take_launches(Backend& backend) {

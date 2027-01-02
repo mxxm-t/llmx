@@ -128,6 +128,7 @@ The first five come before the class; the others define members the class declar
   (`backends/device_profile.hpp`), which `vulkan_device_profile` returns so
   the test predicts the kernel the backend picks.
   `vulkan_prefer_integer_dot` has a test's backend take the integer-dot kernels where the device has the integer dot and its profile does not prefer it, so the test reaches the Q8_0 decode kernel's builds on such a device too.
+  `vulkan_plain_prompt_tile` has a test's backend run `attention_tile.comp` where its profile runs the lanes tile, so the test reads the scratch of that shader's builds under the same driver.
   `vulkan_row_reads_float` gives the row plan's rule for whether a type's row reads F32 activations or their rounded twin, so `backend-vulkan` feeds its reference what that row reads (a TQ or lookup row reads floats on a profile without `lookup_integer_dot`).
   `vulkan_may_flush_float32` says a device lacks guaranteed 32-bit denormal preservation, where the range checks accept a zero in place of an exact result below the smallest normal float (docs/TESTS.md).
 - `kernel_statistics` (`Backend::kernel_statistics`) returns the driver's

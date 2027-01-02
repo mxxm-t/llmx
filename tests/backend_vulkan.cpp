@@ -42,6 +42,7 @@
 #include "op_refusals.hpp"
 #include "plan_twins.hpp"
 #include "vision_checks.hpp"
+#include "vulkan_scratch.hpp"
 #include "vulkan_shader_sources.hpp"
 
 namespace {
@@ -3260,6 +3261,34 @@ size_t check_decode_registers(backend::Backend& vk) {
     require(used > 0, "the one-column Q4_K row build has no statistics");
     require(used <= 64, ("the one-column Q4_K row build takes " + std::to_string(used) + " registers, over the 64 that leave four waves").c_str());
     return used;
+}
+
+// Holds the scratch of every build `vk` compiled in the run, and of attention_tile.comp's where its profile runs another tile, to the rows of vulkan_scratch.hpp.
+// A device or driver without rows prints its figures, since the compiler's choice moves with it, and still has to report attention_tile.comp's builds beside its others.
+void check_scratch(backend::Backend& vk) {
+    std::string statistics = vk.kernel_statistics();
+    const backend::BackendPtr other = open_device(g_device);
+    const bool plain = backend::vulkan_plain_prompt_tile(*other);
+    if (plain) {
+        const size_t hist = 200, rows = 300;
+        for (const int dim : {128, 256}) {
+            const int heads = dim == 128 ? 32 : 24, kv = dim == 128 ? 8 : 4;
+            const std::vector<float> q = row_classes::values(rows * heads * dim, 571, 4.0f), k = row_classes::values((hist + rows) * kv * dim, 572), v = row_classes::values((hist + rows) * kv * dim, 573);
+            for (const bool generic : {false, true}) {
+                other->generic_kernels(generic);
+                for (const backend::KVType kt : {backend::KVType::f32, backend::KVType::f16})
+                    for (const backend::KVType vt : {backend::KVType::f32, backend::KVType::f16}) (void)attention_tiles::run(*other, q, k, v, hist, rows, heads, kv, dim, false, kt, vt, true);
+            }
+        }
+        std::istringstream lines(other->kernel_statistics());
+        for (std::string line; std::getline(lines, line);)
+            if (line.rfind("attention_tile", 0) == 0) statistics += vulkan_scratch::PLAIN + line + "\n";
+    }
+    const vulkan_scratch::Result r = vulkan_scratch::hold(vulkan_scratch::drivers(), vk.identity(), statistics, plain);
+    std::cout << "backend-vulkan: scratch of " << r.builds << " builds, " << r.plain << " of them plain, at most " << r.registers << " registers, " << (r.recorded ? "held to the rows of " : "no rows for ") << vk.identity() << "\n";
+    for (const std::string& s : r.scratch) std::cout << "  scratch bytes: " << s << "\n";
+    for (const std::string& f : r.faults) std::cout << "  FAULT: " << f << "\n";
+    require(r.faults.empty(), "the kernels' scratch is not what tests/vulkan_scratch.hpp holds it to");
 }
 
 // A column of finite inputs whose blocks' scaled sums leave f32 is NaN in every row build that reads those sums, and the columns beside it keep the bits they have alone (docs/VULKAN.md, Batch invariance).
@@ -7413,9 +7442,11 @@ int main(int argc, char** argv) {
         std::cout << e.what() << std::endl;
         return 1;
     };
-    // --write-sets DIR holds the kernels' write sets to the shader sources in DIR and needs no device.
+    // --write-sets DIR holds the kernels' write sets to the shader sources in DIR, and the scratch check's rule to written lines, and needs no device.
     if (write_sets_only) {
         try {
+            const std::string fault = vulkan_scratch::rule_fault();
+            require(fault.empty(), fault.c_str());
             std::cout << "backend-vulkan: " << check_write_sets(arg) << " kernel bindings written or read as their shaders declare them\n";
             return 0;
         } catch (const std::exception& e) {
@@ -7772,6 +7803,7 @@ int main(int argc, char** argv) {
         std::cout << "backend-vulkan: " << check_tq_range(*b) << " TQ edge-scale matrix paths and signed-zero embeddings\n";
         std::cout << "backend-vulkan: " << vk35::check_row_classes(*b) << " pairs of extents of one class with the same bits\n";
         std::cout << b->kernel_statistics();
+        check_scratch(*b);
         if (!isa_dir.empty()) {
             const auto representations = backend::vulkan_kernel_representations(*b);
             size_t written = 0;

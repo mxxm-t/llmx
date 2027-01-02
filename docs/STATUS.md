@@ -30,6 +30,7 @@ The records, each change's block as it landed or was measured and each landing s
 | The hosted Linux ROCm build in two jobs (PR 4457) | Done ([record](STATUS-2026-12.md)) |
 | A reserved context makes its argmax rows ahead, not in `begin_pass` beside a recording stage (issue 4527) | Built; left: the two-card count of calls on a card another thread owns, the landing gates |
 | `--phases` of `bench` runs only the phases it names (issue 4433) | Done; one timing check on a card is open (issue 4446, [record](STATUS-2026-12.md)) |
+| File-exact goldens with windows of 24 tokens, checked at micro-batches of 1 to 4 (issue 4847) | Done: on one MI50 (RADV) at f32, 12 runs on main's row kernels and 12 on PR 4377's chained ones, each line naming them, error at most 0.000042 against 0.02 |
 | The four-head sparse builds merge two heads between two barriers (issue 3379) | Done: timed on one MI50 and one RTX 4090 ([record](STATUS-2026-12.md)) |
 | A proved history's room takes no only copy (PR 4349, issue 4347) | Done ([record](STATUS-2026-12.md)) |
 | A picture is encoded once (PR 3252, issue 3251) | Done ([record](STATUS-2026-12.md)) |

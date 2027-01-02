@@ -192,6 +192,32 @@ def check_model_ppl(doc, path, model, spec, name="baseline-ppl", model_context=M
     return True
 
 
+# On an MI50 under RADV a prompt below 32 tokens (Q8_0) or 40 (Q4_K, Q5_K, Q6_K) runs the row kernels for inputs narrower than 4096, at as many input rows a call as the micro-batch holds.
+# For wider inputs or on another device the tile may take it, which each line's record shows.
+SHORT_WINDOW = 32
+
+
+def check_short_windows(doc, path, model, spec, model_context):
+    """The cases of the file-exact perplexity golden `doc` whose windows are shorter than SHORT_WINDOW, at micro-batches of 1 to 4 tokens and the bounds in `spec`, each naming the kernel plan rows its run took and the matmul kernels it launched.
+    Raises AssertionError out of bounds; returns the runs checked, 0 for goldens made without such windows."""
+    ran = 0
+    for case, ubatch in ((case, ubatch) for case in doc["chunk_cases"] if case["context_size"] < SHORT_WINDOW for ubatch in range(1, 5)):
+        p = common.run_process(common.ppl_command(model, path, case, "batched", ubatch), text=True)
+        where = "%s context %d ubatch %d" % (spec["file"], case["context_size"], ubatch)
+        assert p.returncode == 0, "%s: perplexity failed (exit %d): %s" % (where, p.returncode, p.stdout + p.stderr)
+        try:
+            result = common.check_ppl(p.stdout, case, doc["n_tokens"], model_context, spec)
+        except ValueError as error:
+            raise AssertionError("%s: %s: %s" % (where, error, p.stdout)) from error
+        record = common.matrix_paths(p.stderr)
+        took = [" ".join("%s x%d" % item for item in sorted(device["took"].items())) or "none" for device in record.get("kernels", [])]
+        ran_kernels = sorted({name.split()[-1] for device in record.get("kernels", []) for part in ("launches", "unplanned") for name in device.get(part, {}) if "matmul" in name})
+        print("file-exact-ppl[%s c=%d ubatch=%d]: NLL delta %.6f <= %.3f, paths %s, plan rows %s, matmul kernels %s  [ok]"
+              % (spec["file"], case["context_size"], ubatch, result["absolute_nll_delta"], result["bound"], json.dumps(record["devices"]), "; ".join(took) or "not recorded", " ".join(ran_kernels) or "not recorded"))
+        ran += 1
+    return ran
+
+
 # A file against its file-exact goldens (tools/gen_baseline.py file-exact), HF run on that file's own weights as tests/spec_decode.py decodes them, is held to the Q8_0 fixture's bounds whatever its type.
 # The format's loss is on both sides, so what is left to bound is llmx's arithmetic.
 FILE_EXACT_BOUNDS = dict(BOUNDS["Qwen3-0.6B-Q8_0.gguf"])
@@ -248,7 +274,10 @@ def check_exact(docs, model, label, model_context):
     checked = check_model_logits(logits, model, spec, "file-exact-logits")
     if checked:
         with tempfile.TemporaryDirectory(prefix="llmx_ppl_") as temporary:
-            checked = check_model_ppl(ppl, ppl_excerpt(ppl, temporary), model, spec, "file-exact-ppl", model_context)
+            excerpt = ppl_excerpt(ppl, temporary)
+            checked = check_model_ppl(ppl, excerpt, model, spec, "file-exact-ppl", model_context)
+            if checked and not check_short_windows(ppl, excerpt, model, spec, model_context):
+                print("file-exact-ppl[%s]: the goldens hold no window below %d tokens, so the row kernels of several input rows are not checked" % (label, SHORT_WINDOW))
     if checked is None:
         print("file-exact[%s]: FAIL - %s has no kernel for this model's matrices, which fails a file-exact run"
               % (spec["file"], os.environ["LLMX_DEVICE"]))

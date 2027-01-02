@@ -154,6 +154,8 @@ TOPN = 10
 # The perplexity golden's text is the first PPL_CHARS characters of wiki.test.raw, scored whole and then in the (context, most windows) cases of PPL_WINDOWS, 0 meaning no limit.
 PPL_CHARS = 1024
 PPL_WINDOWS = ((64, 0), (64, 2), (123, 0))
+# A file-exact golden adds windows of 24, short enough for a device's row kernels at several input rows a call (tests/baseline.py, check_short_windows); against the original weights no bound holds windows this short.
+FILE_EXACT_WINDOWS = PPL_WINDOWS + ((24, 0),)
 
 
 def ppl_text(chars=PPL_CHARS):
@@ -1117,7 +1119,7 @@ def gen_perplexity(args, loaded=None):
         nll = torch.logsumexp(logits, dim=-1) - logits.gather(1, targets[:, None]).squeeze(1)
         mean_nll = nll.mean().item()
     chunk_cases = []
-    for context, limit in PPL_WINDOWS:
+    for context, limit in FILE_EXACT_WINDOWS if args.weights_gguf else PPL_WINDOWS:
         total_nll, used, scored, chunks = 0.0, 0, 0, 0
         for start, end in ppl_window_bounds(ids.shape[1], context, limit):
             window = ids[:, start:end]

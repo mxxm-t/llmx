@@ -787,7 +787,7 @@ class ReferenceGenerator(unittest.TestCase):
             spec_decode.write_gguf(model, {"general.architecture": (8, "qwen3")}, [])
             weights = {"file": "model.gguf", "sha256": hashlib.sha256(Path(model).read_bytes()).hexdigest()}
             for name in ("baseline_logits.json", "baseline_perplexity.json"):
-                Path(directory, name).write_text(json.dumps({"weights": weights}), encoding="utf-8")
+                Path(directory, name).write_text(json.dumps({"weights": weights, "chunk_cases": []}), encoding="utf-8")
             # A check returns None when the device has no kernel for the model, which fails a file-exact run.
             cases = (((None, True), False), ((True, None), False), ((False, True), False), ((True, True), True))
             with patch.dict(os.environ, {"LLMX_DEVICE": "vulkan:0"}), patch.object(baseline, "ppl_excerpt", return_value="excerpt.txt"):
@@ -1819,6 +1819,35 @@ class LayeredReference(unittest.TestCase):
                     spans = generator.ppl_window_bounds(doc["n_tokens"], case["context_size"], case["max_chunks"])
                     self.assertEqual((len(spans), sum(end - start for start, end in spans), sum(end - start - 1 for start, end in spans)),
                                      (case["chunks"], case["used_tokens"], case["n_scored"]))
+
+    def test_short_windows_run_at_every_small_micro_batch_and_name_the_plan_rows(self):
+        import baseline
+        self.assertEqual(generator.FILE_EXACT_WINDOWS[:len(generator.PPL_WINDOWS)], generator.PPL_WINDOWS)
+        short = [context for context, limit in generator.FILE_EXACT_WINDOWS if context < baseline.SHORT_WINDOW]
+        self.assertEqual(short, [24])
+        doc = json.loads((Path(generator.OUT_DIR) / "baseline_perplexity.json").read_text(encoding="utf-8"))
+        spans = generator.ppl_window_bounds(doc["n_tokens"], 24, 0)
+        case = {"context_size": 24, "max_chunks": 0, "chunks": len(spans), "used_tokens": sum(end - start for start, end in spans),
+                "n_scored": sum(end - start - 1 for start, end in spans), "mean_nll": 5.0, "perplexity": math.exp(5.0)}
+        spec = {"file": "f", "window_nll": 0.02, "continuous_nll": 0.02}
+        runs = []
+
+        def run(nll, took, **launched):
+            def process(args, **options):
+                runs.append(args[args.index("--ubatch") + 1])
+                out = "tokens: %d\nused tokens: %d\nscored tokens: %d\nchunks: %d\ncontext size: 24\nmean NLL: %.9f\nperplexity: %.9f\n" % (
+                    doc["n_tokens"], case["used_tokens"], case["n_scored"], case["chunks"], nll, math.exp(nll))
+                return SimpleNamespace(returncode=0, stdout=out, stderr="matrix-paths: " + json.dumps({"dtype": "f32", "devices": [["f32"]], "kernels": [dict(launched, took=took)]}) + "\n")
+            return process
+
+        said = io.StringIO()
+        with patch.object(baseline.common, "run_process", run(5.01, {"row_exact:0": 7}, launches={"row_exact:0 matmul_row_chains_q8_2col": 7}, unplanned={"no_row matmul_row_float_x": 2, "no_row rope": 3})), contextlib.redirect_stdout(said):
+            self.assertEqual(baseline.check_short_windows(dict(doc, chunk_cases=doc["chunk_cases"] + [case]), "t", "m", spec, 4096), 4)
+        self.assertEqual(runs, ["1", "2", "3", "4"])
+        self.assertEqual(said.getvalue().count("plan rows row_exact:0 x7, matmul kernels matmul_row_chains_q8_2col matmul_row_float_x  [ok]"), 4)
+        with patch.object(baseline.common, "run_process", run(5.03, {})), self.assertRaisesRegex(AssertionError, "ubatch 1"):
+            baseline.check_short_windows(dict(doc, chunk_cases=[case]), "t", "m", spec, 4096)
+        self.assertEqual(baseline.check_short_windows(doc, "t", "m", spec, 4096), 0)
 
     def test_committed_equality_records_show_the_layered_forward_equal(self):
         import baseline_layered

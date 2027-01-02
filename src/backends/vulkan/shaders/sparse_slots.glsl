@@ -17,3 +17,6 @@ uint slot_token(uint base, uint t, uint visible) {
     return id > (visible >> p.id_shift) ? visible : (id << p.id_shift) + (t & ((1u << p.id_shift) - 1u));
 }
 #endif
+// Slots a stream sums from zero before the streams' sums join the row's total, since a longer F32 sum loses the weights far below its largest (docs/PRECISION.md, Attention value sums).
+// Zero is the build for a selection of one part, whose code has no parts; the host chooses it (sparse_one_part).
+layout(constant_id = 18) const uint PART_SLOTS = 0u;

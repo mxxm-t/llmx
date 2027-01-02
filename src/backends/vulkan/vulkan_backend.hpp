@@ -43,6 +43,8 @@ bool vulkan_prefer_integer_dot(Backend& backend);
 // Has a test's backend run attention_tile.comp for its prompt tiles, as other AMD cards under the same driver do; false where its profile does so already.
 // It is called before the backend's first attention.
 bool vulkan_plain_prompt_tile(Backend& backend);
+// Has a test's backend run the sparse attention's build with parts on selections of one part too, whose bits are those of the build without.
+void vulkan_all_sparse_parts(Backend& backend, bool on);
 
 // The launches of each kernel by name since the last call, and under "off the alignment" those with a buffer off the device's storage offset alignment, which the plan twin reads beside the record of the paths (Backend::take_kernel_paths).
 std::map<std::string, size_t> vulkan_take_launches(Backend& backend);

@@ -70,6 +70,8 @@ layout(set = 0, binding = 7) readonly buffer I { uint ids[]; };
 #endif
 // Streams are the groups of lanes that each take one token at a time, 16 of them, or 8 at width 256; their accumulations fill 2048 floats.
 shared float qs[HG][256];
+// A sparse row keeps the maximum and the normaliser of its parts so far in two rows of ms and ls from TOTAL on, read from one and written to the other in turn.
+#define TOTAL 62u
 shared float ms[HG][64];
 shared float ls[HG][64];
 shared float accs[2048];
@@ -192,8 +194,19 @@ void main() {
     }
 #define ABSORB(kx, vx) ABSORB_AT(kx, vx, IN_ORDER)
     // In a grouped build a stream takes its tokens two at a time, both loads issued before either is used, so twice the bytes are in flight; the order a group sees its tokens is unchanged.
-    uint t = start + stream;
 #ifdef LLMX_SPARSE
+    // A selection is cut into parts of PART_SLOTS slots a stream, each summed from zero and merged into the row's total, one element of a head a lane; the maxima run on, so a part's weights are the whole row's.
+    // The last part takes a tail of up to a 64th more, so a budget of blocks and its causal end stay one part.
+    const uint last = end, part_slots = PART_SLOTS * streams;
+    EXACT float total[HG];
+    // Each part but the last holds as many slots of every stream, so t runs on from one part into the next.
+    uint part_row = 0u, t = start + stream;
+    do {
+    end = PART_SLOTS == 0u || last - start <= part_slots + part_slots / 64u ? last : start + part_slots;
+    [[unroll]] for (uint j = 0u; j < HG; ++j) {
+        l[j] = 0.0;
+        [[unroll]] for (uint e = 0u; e < 8u; ++e) acc[j][e] = 0.0;
+    }
     // A selection's tokens sit anywhere in the history, so each stream takes four at a time, their ids and rows all loaded before the first is absorbed; the order is unchanged.
     for (; t + 3u * streams < end; t += 4u * streams) {
         uint sel[4], at[4];
@@ -215,6 +228,8 @@ void main() {
         [[unroll]] for (uint u = 0u; u < 4u; ++u)
             if (sel[u] < visible) { ABSORB(kq[u], vq[u]) }
     }
+#else
+    uint t = start + stream;
 #endif
 #if GROUP > 1
     for (; t + streams < end; t += 2u * streams) {
@@ -270,6 +285,10 @@ void main() {
         v_load8(b0, v0);
         ABSORB(k0, v0)
     }
+#ifdef LLMX_SPARSE
+    // t is still at a slot of this stream; read back from it, the addresses of the merge are not kept in registers through the token loops.
+    if (PART_SLOTS != 0u) stream = t % streams;
+#endif
     bool lead = lid == stream * lanes;
     if (lead)
         [[unroll]] for (uint j = 0u; j < HG; ++j) { ms[j][stream] = m[j]; ls[j][stream] = l[j]; }
@@ -289,6 +308,18 @@ void main() {
                 ADD_PRODUCT(L, ls[j][i], c);
                 ADD_PRODUCT(A, accs[i * p.dim + lid], c);
             }
+#ifdef LLMX_SPARSE
+            // The parts so far join at this part's maximum, which is never below theirs; a row without a token so far stays zero.
+            if (PART_SLOTS != 0u && start > 0u) {
+                float keep = isinf(M) ? 0.0 : exp(ms[j][TOTAL + part_row] - M);
+                ADD_PRODUCT(L, ls[j][TOTAL + part_row], keep);
+                ADD_PRODUCT(A, total[j], keep);
+            }
+            if (PART_SLOTS != 0u && end < last) {
+                if (lid == 0u) { ms[j][TOTAL + (part_row ^ 1u)] = M; ls[j][TOTAL + (part_row ^ 1u)] = L; }
+                total[j] = A;
+            } else
+#endif
             if (p.nsplit == 1u) {
                 #ifdef LLMX_SPARSE
                 float r = L > 0.0 ? A / L : 0.0;
@@ -305,4 +336,9 @@ void main() {
         }
         barrier();
     }
+#ifdef LLMX_SPARSE
+    start = end;
+    part_row ^= 1u;
+    } while (PART_SLOTS != 0u && start < last);
+#endif
 }

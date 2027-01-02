@@ -146,7 +146,7 @@ inline Kernel& VulkanBackend::kernel(KernelId id, int variant, std::array<uint32
         // Constant 14 keeps a fused kernel's row products; a diagnostic backend also builds each fused kernel without them (role_free_).
         // Constant 15 fixes NVFP4, F8_E4M3 and low-bit tile formats and 16 is a Q8_0 decode build's halves; the prompt attention tile's paired build is 18, or in its lanes module rows a lane are 9, lanes 10 and exact forms 18.
         const uint32_t tile_rows = attention_paired_build(id, variant) ? (d.profile.attention_tile_per_thread >= 4 ? 4u : 2u) : 1u;
-        const uint32_t last = lanes ? (d.profile.exact_forms ? 1u : 0u) : attention_paired_build(id, variant) ? 1u : 0u;
+        const uint32_t last = lanes ? (d.profile.exact_forms ? 1u : 0u) : attention_paired_build(id, variant) ? 1u : sparse_parts_build(id, variant) ? kSparsePartSlots : 0u;
         uint32_t spec_data[13] = {vec ? vb.cols : spec_value, twin8 ? 1u : 0u, grouped_build(id, variant) ? 1u : 0u, vec ? vb.rows : lanes ? tile_rows : build_rows(id, variant), lanes ? (tile_rows == 4 ? 128u : 256u) : vb.steps,
                                   (forms & kQ8Tree) ? 1u : 0u, (forms & kQ8Half) ? 1u : 0u, vb.span, 1u, (is_nvfp4_tile(id) || id == K_MATMUL_ROW_NVFP4) ? uint32_t(quant::GGML_TYPE_NVFP4) : (is_fp8_tile(id) || id == K_MATMUL_ROW_FP8 || id == K_MATMUL_ROW_FP8_F16) ? uint32_t(quant::GGML_TYPE_F8_E4M3) : low_bits_tile_type(id),
                                   vec ? vb.halves : 1u, row_tree_cluster(id, variant, d.profile, d.caps.subgroup_size), last};

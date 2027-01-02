@@ -423,10 +423,11 @@ inline void VulkanBackend::sparse_attention(CSlice query, size_t layer, const KV
         struct { uint32_t rows, heads, kv_heads, dim, bt; float scale; uint32_t splits, chunk, quant, max_parts, hg, stride, id_shift, id_groups; }
             pc{u32(sub.rows), uint32_t(n_head), uint32_t(n_head_kv), uint32_t(head_dim), u32(kVkBlockTokens),
                1.0f / std::sqrt(float(head_dim)), 1, 1, 0, 1, hg, u32(id_stride), shift, u32(groups)};
+        const bool parts = all_sparse_parts_ || (id_stride << shift) > sparse_one_part(size_t(head_dim));
         const Ruled ruled(*this, grouped ? grouped : rule_);
         dispatch(kernel, {bind(query), bind(out), bind(CSlice{storage.k_buffer(layer).get(), 0}),
                           bind(CSlice{storage.v_buffer(layer).get(), 0}), args(sub.words.data(), sub.words.size() * sizeof(uint32_t)),
-                          bind(out), bind(out), bind(ids)}, &pc, sizeof(pc), u32(gx), u32(gy));
+                          bind(out), bind(out), bind(ids)}, &pc, sizeof(pc), u32(gx), u32(gy), parts ? kSparseParts : 0);
     };
     // Views with first == 0 stay on the plain sparse builds; views with first != 0 take the LLMX_SPARSE_FIRST builds.
     bool any_plain = false, any_first = false;

@@ -137,6 +137,7 @@ public:
         const bool tile = is_tile_kernel(static_cast<KernelId>(id));
         if (attention_paired_build((KernelId)id, variant)) return std::string(kKernelNames[id]) + (variant == kAttentionPairedTwin ? "_paired_x8" : "_paired");
         if (is_cols_tile((KernelId)id)) return std::string(kKernelNames[id]) + "_" + std::to_string(build_cols((KernelId)id, variant)) + "col";
+        if (sparse_parts_build((KernelId)id, variant)) return std::string(kKernelNames[id]) + "_parts";
         if (variant == 2) return std::string(kKernelNames[id]) + (tile ? "_narrow" : "_grouped");
         if (is_vec_kernel((KernelId)id) && variant == kVecOneRow) return std::string(kKernelNames[id]) + "_1col_1row";
         if (is_vec_kernel((KernelId)id) && variant == kVecTwoSteps) return std::string(kKernelNames[id]) + "_1col_2step";
@@ -189,6 +190,7 @@ public:
     const DeviceCaps& caps() const { return dev_->caps; }
     bool preserves_float32() const { return dev_->preserve_float32; }
     bool row_reads_float(uint32_t type, Dtype dtype) const;
+    void all_sparse_parts(bool on) { all_sparse_parts_ = on; }
     bool prefer_integer_dot() {
         if (!dev_->caps.integer_dot) return false;
         dev_->profile.prefer_integer_dot = true;
@@ -539,12 +541,18 @@ public:
     };
 #undef LLMX_GROUP_VEC
     // A sparse decode call of 256-wide heads groups 2 to 4 query heads of a KV head a workgroup where those workgroups give every compute unit one (cols), each head's arithmetic and token order unchanged (shaders/attention_vec.comp).
-#define LLMX_SPARSE_VEC(i) kv_build(K_SPARSE_ATTENTION_VEC_D256_G2, K_SPARSE_ATTENTION_VEC_D256_K16_G2, i, 0), kv_build(K_SPARSE_ATTENTION_VEC_D256_G3, K_SPARSE_ATTENTION_VEC_D256_K16_G3, i, 0), kv_build(K_SPARSE_ATTENTION_VEC_D256_G4, K_SPARSE_ATTENTION_VEC_D256_K16_G4, i, 0), kv_build(K_SPARSE_ATTENTION_VEC_D256_G2_FIRST, K_SPARSE_ATTENTION_VEC_D256_K16_G2_FIRST, i, 0), kv_build(K_SPARSE_ATTENTION_VEC_D256_G3_FIRST, K_SPARSE_ATTENTION_VEC_D256_K16_G3_FIRST, i, 0), kv_build(K_SPARSE_ATTENTION_VEC_D256_G4_FIRST, K_SPARSE_ATTENTION_VEC_D256_K16_G4_FIRST, i, 0)
+#define LLMX_SPARSE_VEC(i, build) kv_build(K_SPARSE_ATTENTION_VEC_D256_G2, K_SPARSE_ATTENTION_VEC_D256_K16_G2, i, build), kv_build(K_SPARSE_ATTENTION_VEC_D256_G3, K_SPARSE_ATTENTION_VEC_D256_K16_G3, i, build), kv_build(K_SPARSE_ATTENTION_VEC_D256_G4, K_SPARSE_ATTENTION_VEC_D256_K16_G4, i, build), kv_build(K_SPARSE_ATTENTION_VEC_D256_G2_FIRST, K_SPARSE_ATTENTION_VEC_D256_K16_G2_FIRST, i, build), kv_build(K_SPARSE_ATTENTION_VEC_D256_G3_FIRST, K_SPARSE_ATTENTION_VEC_D256_K16_G3_FIRST, i, build), kv_build(K_SPARSE_ATTENTION_VEC_D256_G4_FIRST, K_SPARSE_ATTENTION_VEC_D256_K16_G4_FIRST, i, build)
+    // A selection of one part and one of more take builds of their own (sparse_one_part).
+    static constexpr gpu_plan::Span kOnePart{1, sparse_one_part(256)}, kMoreParts{sparse_one_part(256) + 1, ~0ull};
     static constexpr gpu_plan::Row kSparseVecRows[] = {
-        {gpu_plan::Pick::heads_grouped, {kF32T, kF32T, kAnyT}, {LLMX_SPARSE_VEC(0)}, 0, 0, 0, {}, kHead256, {}, kGroupHeads, {}, {}},
-        {gpu_plan::Pick::heads_grouped, {kF16T, kF32T, kAnyT}, {LLMX_SPARSE_VEC(1)}, 0, 0, 0, {}, kHead256, {}, kGroupHeads, {}, {}},
-        {gpu_plan::Pick::heads_grouped, {kF32T, kF16T, kAnyT}, {LLMX_SPARSE_VEC(2)}, 0, 0, 0, {}, kHead256, {}, kGroupHeads, {}, {}},
-        {gpu_plan::Pick::heads_grouped, {kF16T, kF16T, kAnyT}, {LLMX_SPARSE_VEC(3)}, 0, 0, 0, {}, kHead256, {}, kGroupHeads, {}, {}},
+        {gpu_plan::Pick::heads_grouped, {kF32T, kF32T, kAnyT}, {LLMX_SPARSE_VEC(0, 0)}, 0, 0, 0, {}, kHead256, kOnePart, kGroupHeads, {}, {}},
+        {gpu_plan::Pick::heads_grouped, {kF16T, kF32T, kAnyT}, {LLMX_SPARSE_VEC(1, 0)}, 0, 0, 0, {}, kHead256, kOnePart, kGroupHeads, {}, {}},
+        {gpu_plan::Pick::heads_grouped, {kF32T, kF16T, kAnyT}, {LLMX_SPARSE_VEC(2, 0)}, 0, 0, 0, {}, kHead256, kOnePart, kGroupHeads, {}, {}},
+        {gpu_plan::Pick::heads_grouped, {kF16T, kF16T, kAnyT}, {LLMX_SPARSE_VEC(3, 0)}, 0, 0, 0, {}, kHead256, kOnePart, kGroupHeads, {}, {}},
+        {gpu_plan::Pick::heads_grouped, {kF32T, kF32T, kAnyT}, {LLMX_SPARSE_VEC(0, kSparseParts)}, 0, 0, 0, {}, kHead256, kMoreParts, kGroupHeads, {}, {}},
+        {gpu_plan::Pick::heads_grouped, {kF16T, kF32T, kAnyT}, {LLMX_SPARSE_VEC(1, kSparseParts)}, 0, 0, 0, {}, kHead256, kMoreParts, kGroupHeads, {}, {}},
+        {gpu_plan::Pick::heads_grouped, {kF32T, kF16T, kAnyT}, {LLMX_SPARSE_VEC(2, kSparseParts)}, 0, 0, 0, {}, kHead256, kMoreParts, kGroupHeads, {}, {}},
+        {gpu_plan::Pick::heads_grouped, {kF16T, kF16T, kAnyT}, {LLMX_SPARSE_VEC(3, kSparseParts)}, 0, 0, 0, {}, kHead256, kMoreParts, kGroupHeads, {}, {}},
     };
 #undef LLMX_SPARSE_VEC
     // Rows of another order, live only under --numerics relaxed where the profile prefers the cooperative-matrix tile, which rounds a prompt's inputs to binary16 where main reads them in F32.
@@ -1083,6 +1091,7 @@ private:
     std::mutex times_;
 
     std::shared_ptr<Device> dev_;
+    bool all_sparse_parts_ = false;   // a test's backend, whose selections of one part run the build with parts too
     const bool timed_;       // made for diagnostics, so its waits and uploads are timed (host_times)
     HostTimes host_;
     VkCommandPool pool_ = VK_NULL_HANDLE;
@@ -1290,6 +1299,10 @@ bool vulkan_prefer_integer_dot(Backend& backend) {
 bool vulkan_plain_prompt_tile(Backend& backend) {
     auto* v = dynamic_cast<VulkanBackend*>(&backend);
     return v && v->plain_prompt_tile();
+}
+
+void vulkan_all_sparse_parts(Backend& backend, bool on) {
+    if (auto* v = dynamic_cast<VulkanBackend*>(&backend)) v->all_sparse_parts(on);
 }
 
 std::map<std::string, size_t> vulkan_take_launches(Backend& backend) {

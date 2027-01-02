@@ -8060,6 +8060,43 @@ The A4000's call alone, 16 heads, 128 wide, f16 keys and values, 8 programs with
 | 3584 + 512 | 3132.88 | +5.35% | 3128.52 | +5.37% |
 | 7680 + 512 | 6392.22 | +5.18% | 6393.35 | +5.17% |
 
+## Vulkan's sparse attention in parts of 256 slots a stream (2026-12-31, issue 4464, PR 4465)
+
+The sparse builds of `attention.comp` and `attention_vec.comp` start their sums again from zero every 256 slots a stream and merge the streams once a part ([PRECISION](PRECISION.md), Attention value sums).
+A selection of one part (up to 2080 slots at 256 wide, 4160 at 128, 260 at any other width) runs a build without parts, main's instruction for instruction in all 144 builds on vega20, navi31 and gfx1201.
+The slots come from the file's `attention.indexer.top_k` and not from the context length, and every supported model has one part.
+
+Limit of 0.5% not met in 2 cells, cost accepted by the reviewer (PR 4465, comment 44371): 256 wide with 8195 slots, 1045.40 to 1057.45 us with 1 row and 1846.73 to 1865.15 us with 16.
+With 8192 slots at 256 wide main's result is over the error bound (3.8e-05 against 2.53e-05), so the time lost there is against a wrong result.
+
+One MI50, RADV, one `sparse_attention` call (a kernel timing, not tok/s), 24 heads over 2 KV heads, f16 cache of 16384 positions, median of 15 processes an arm (MEASURED):
+
+| Head width | Slots | Parts | Rows | main, us | main again | with parts |
+|---:|---:|---|---:|---:|---:|---:|
+| 96 | 259 | one | 1 | 146.93 | +0.20% | +0.07% |
+| 96 | 259 | one | 16 | 199.28 | +0.00% | -0.05% |
+| 96 | 2051 | several | 1 | 962.93 | +0.00% | -0.46% |
+| 96 | 2051 | several | 16 | 1711.14 | +0.05% | -0.14% |
+| 96 | 8195 | several | 1 | 3745.97 | +0.02% | -0.70% |
+| 96 | 8195 | several | 16 | 7188.18 | +0.11% | +0.01% |
+| 128 | 259 | one | 1 | 33.68 | -0.12% | -0.06% |
+| 128 | 259 | one | 16 | 127.07 | +0.00% | +0.04% |
+| 128 | 2051 | one | 1 | 171.54 | +0.13% | +0.19% |
+| 128 | 2051 | one | 16 | 1087.87 | +0.03% | -0.01% |
+| 128 | 8195 | several | 1 | 545.84 | -0.31% | +0.32% |
+| 128 | 8195 | several | 16 | 2005.18 | +0.01% | +0.24% |
+| 256 | 259 | one | 1 | 53.12 | -0.40% | +0.21% |
+| 256 | 259 | one | 16 | 77.63 | +0.01% | +0.27% |
+| 256 | 2051 | one | 1 | 291.88 | -0.04% | +0.04% |
+| 256 | 2051 | one | 16 | 466.66 | -0.16% | -0.11% |
+| 256 | 8195 | several | 1 | 1045.40 | +0.06% | **+1.15%** (1057.45 us) |
+| 256 | 8195 | several | 16 | 1846.73 | -0.01% | **+0.997%** (1865.15 us) |
+
+- **Where the two cells lose:** 8195 slots at 256 wide are 4 parts, so 3 more merges a head, each with two barriers; the token loops do main's arithmetic (READ in the vega20 listings, 441 instructions both with one head a workgroup). About 9 of the 12 us with 1 row are not explained.
+- **Not built:** loading all streams' sums before they are combined is CALCULATED to leave +0.6 to +1.1% in these cells, and a running total a stream merged once at the end needs about 32 KB of local memory in the 4-head build. Issue 4489 holds both, and the timing a model with more than one part needs before it is supported.
+- **Addresses hoisted out of the loop over the parts cost registers.** The first form wrote a lane's sums to a place that did not change from part to part, so the compiler computed four local-memory addresses in front of that loop and held them through the token loop, and 24 builds lost subgroups a SIMD (vega20 6 to 5 and 4 to 3) with no more multiply-adds and no spill. Letting the slot counter run on from part to part and forming the stream from it behind the token loop makes the addresses depend on the loop, so they are formed where they are used, and no build with parts has fewer subgroups a SIMD than main's.
+- **A larger shared array moves the offsets of those behind it.** Two arrays grown from 8 to 10 entries a head changed 13 local-memory offsets of the 96 wide build without parts; the parts' own arrays, declared last, leave it main's.
+
 ## All argument lines at once, from the source, on one MI50 (2026-12-29, issue 3914, PR 4015)
 
 `behind_args` ([backends-gpu](src/backends-gpu.md), Argument lines) asks for every 64-byte line of a kernel's arguments at its start.

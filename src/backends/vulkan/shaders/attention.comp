@@ -46,6 +46,11 @@ shared float qs[HG][256];
 shared float ms[HG][8];
 shared float ls[HG][8];
 shared float accs[8][256];
+#ifdef LLMX_SPARSE
+// The maximum and the normaliser of a sparse row's parts so far, two of each a head, read from one and written to the other in turn; they stand last, so the arrays above keep their addresses in the build without parts.
+shared float part_ms[HG][2];
+shared float part_ls[HG][2];
+#endif
 void main() {
     #ifdef LLMX_SPARSE
     uint split = 0u;
@@ -124,6 +129,19 @@ void main() {
             q4[j][e] = d[e] < p.dim ? qs[j][d[e]] : 0.0;
         }
     }
+#ifdef LLMX_SPARSE
+    // A selection is cut into parts of PART_SLOTS slots a stream, each summed from zero and merged into the row's total, one element of a head a lane; the maxima run on, so a part's weights are the whole row's.
+    // The last part takes a tail of up to a 64th more, so a budget of blocks and its causal end stay one part.
+    const uint last = end, part_slots = PART_SLOTS * nsg;
+    EXACT float total[HG];
+    uint part_row = 0u;
+    do {
+    end = PART_SLOTS == 0u || last - start <= part_slots + part_slots / 64u ? last : start + part_slots;
+    [[unroll]] for (uint j = 0u; j < HG; ++j) {
+        l[j] = 0.0;
+        [[unroll]] for (uint e = 0u; e < 4u; ++e) acc[j][e] = 0.0;
+    }
+#endif
     for (uint t = start + sg; t < end; t += nsg) {
         #ifdef LLMX_SPARSE
 #ifdef LLMX_SPARSE_FIRST
@@ -177,6 +195,18 @@ void main() {
                 ADD_PRODUCT(L, ls[j][i], c);
                 ADD_PRODUCT(A, accs[i][lid], c);
             }
+#ifdef LLMX_SPARSE
+            // The parts so far join at this part's maximum, which is never below theirs; a row without a token so far stays zero.
+            if (PART_SLOTS != 0u && start > 0u) {
+                float keep = isinf(M) ? 0.0 : exp(part_ms[j][part_row] - M);
+                ADD_PRODUCT(L, part_ls[j][part_row], keep);
+                ADD_PRODUCT(A, total[j], keep);
+            }
+            if (PART_SLOTS != 0u && end < last) {
+                if (lid == 0u) { part_ms[j][part_row ^ 1u] = M; part_ls[j][part_row ^ 1u] = L; }
+                total[j] = A;
+            } else
+#endif
             if (p.nsplit == 1u) {
                 #ifdef LLMX_SPARSE
                 float v = L > 0.0 ? A / L : 0.0;
@@ -194,4 +224,9 @@ void main() {
         }
         barrier();
     }
+#ifdef LLMX_SPARSE
+    start = end;
+    part_row ^= 1u;
+    } while (PART_SLOTS != 0u && start < last);
+#endif
 }

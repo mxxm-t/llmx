@@ -676,6 +676,8 @@ At int8, which the frozen rule reports and does not gate, the shared row misses 
 A view of at most one block keeps its bits, since its only partial is added to zero.
 `vision-ops` holds the CPU, and the device backends' vision checks each device, to 4e-6 (1 + |ref|) of a double softmax over 1296 and 4096 keys with one dominant key.
 The block holding the dominant key still drops its other keys, about 3e-6 at most here. The Vulkan text attention kernels (`attention.comp`, `attention_tile_rows.glsl`), the ROCm and CUDA chunks and the shared gated row's value parts still sum one chain over their keys.
+Vulkan's `sparse_attention` sums 256 selected slots (`PART_SLOTS`) in one chain a stream, the last part a tail of up to 4 more: a longer selection is cut into parts of 256 slots a stream, 1024 to 4096 slots at 64-lane subgroups by head width, whose merged sums join the row's totals at the part's maximum, and a selection of one part runs a build without parts and keeps the bits it had.
+With one chain a stream, 8192 selected positions 22 below one key of small value lost 7.6e-5 of the output at 96-wide heads on an MI50 under RADV, over the 2.53e-5 that `sparse-attention` allows (issue 4464).
 The ROCm and CUDA relative prompt tiles of `attention_rel_sink`, both builds of one body, fold their sums at the same 128 absolute positions with the sink in the total.
 
 On ROCm and CUDA each of attention's kernels by shape (docs/src/backends-gpu.md, Attention's kernel by shape) sums in its own order, and that order is the default's bits for its shape, although a more general kernel could serve the same call in another.

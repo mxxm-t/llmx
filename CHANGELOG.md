@@ -283,6 +283,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - The memory fit counts all the scratch of the wide attention calls of Inkling2, MiniMax M3 and NemoChonk for one prompt ([shard](docs/src/model-shard.md)).
 - Chat keeps a reply's live rates when another model is chosen, and says why the model server does not answer ([Chat](tools/chat_ui/README.md)).
 - `serve`: `/v1/live` answers 200 also when more connections wait than the server holds ([API](docs/API.md#get-v1health-and-get-v1live)).
+- On Vulkan, attention over a long selection keeps the small weights beside a large one ([precision](docs/PRECISION.md#attention-value-sums)).
 - A tensor group's automatic KV budget no longer loses up to 32 MiB a card at some starts to memory counted twice ([GPU backend](docs/src/backends-gpu.md)).
 - `serve`: a long prompt pass that let replies in could be timed, and so planned for, as shorter than it was ([server](docs/SERVER.md#the-price-table)).
 - A `.routes` file beside a model no longer takes expert slots the default would not ([MoE offload](docs/MOE-OFFLOAD.md#expert-homes-on-the-command-line)).

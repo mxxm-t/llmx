@@ -725,6 +725,12 @@ inline bool moe_step_q8(KernelId id) {
 inline bool moe_step_kernel(KernelId id) { return id >= K_MOE_STEP_ROUTE_S1 && id <= K_MOE_STEP_DOWN_K_I8; }
 // The 128-wide prompt attention tile's paired builds, two 32-row tiles a workgroup at the profile's rows a lane (specialization constant 9, shaders/attention_tile.comp), the second also writing the 8-bit twin.
 const int kAttentionPaired = 3, kAttentionPairedTwin = 4;
+// The sparse attention's build for a selection of more than one part, its slots a stream specialization constant 18 (shaders/sparse_slots.glsl); variant 0 has no parts.
+const int kSparseParts = 3;
+const uint32_t kSparsePartSlots = 256;
+// The longest selection of one part at a head width: a part and its tail of a 64th on each stream, 8 streams at 256 wide, 16 at 128, and one for the generic kernel, whose streams are its subgroups.
+constexpr unsigned long long sparse_one_part(size_t head_dim) { return (head_dim == 256 ? 8 : head_dim == 128 ? 16 : 1) * (kSparsePartSlots + kSparsePartSlots / 64); }
+inline bool sparse_parts_build(KernelId id, int variant) { return id >= K_SPARSE_ATTENTION && id <= K_SPARSE_ATTENTION_VEC_D256_KV16_G4_FIRST && variant == kSparseParts; }
 inline bool attention_tile_128(KernelId id) { return id == K_ATTENTION_TILE || id == K_ATTENTION_TILE_K16 || id == K_ATTENTION_TILE_V16 || id == K_ATTENTION_TILE_KV16 || id == K_ATTENTION_TILE_KV16_PACKED; }
 inline bool attention_paired_build(KernelId id, int variant) { return attention_tile_128(id) && (variant == kAttentionPaired || variant == kAttentionPairedTwin); }
 // A module a device's profile takes in place of a prompt tile kernel's own (tile_module).

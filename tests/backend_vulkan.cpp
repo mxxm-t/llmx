@@ -7048,10 +7048,12 @@ const std::vector<twin_checks::FastPath>& vulkan_fast_paths() {
         return twin_checks::FastPath{Op::attention_group, uint8_t(i), in, {g(k, v, dim, 4, 0), g(k, v, dim, 1, FI), g(k, v, dim, 5, FI), g(k == F32 ? F16 : F32, v, dim, 4, FI)}, "", ""};
     };
     // A sparse decode call's types are its cache's sides, its width the head's, its outputs the tokens a row's head selects and its columns the query heads a workgroup whose workgroups fill the device, one where they do not.
-    const auto sv = [](int k, int v, unsigned long long dim, unsigned long long heads) { return gpu_plan::Call{{k, v, gpu_plan::kAnyType}, 30, dim, 256, heads}; };
+    const auto sv = [](int k, int v, unsigned long long dim, unsigned long long heads, unsigned long long slots) { return gpu_plan::Call{{k, v, gpu_plan::kAnyType}, 30, dim, slots, heads}; };
+    // 2080 tokens, 260 on each of 8 streams, are the longest selection of one part; rows 4 to 7 take the longer ones.
     const auto sparse = [&](int i) {
-        const int k = kSides[i][0], v = kSides[i][1];
-        return twin_checks::FastPath{Op::sparse_vec, uint8_t(i), {sv(k, v, 256, 2), sv(k, v, 256, 3), sv(k, v, 256, 4)}, {sv(k, v, 256, 1), sv(k, v, 256, 5), sv(k, v, 128, 4), sv(k == F32 ? F16 : F32, v, 256, 4)}, "", ""};
+        const int k = kSides[i % 4][0], v = kSides[i % 4][1];
+        const unsigned long long in = i < 4 ? 256 : 2081, past = i < 4 ? 2081 : 2080;
+        return twin_checks::FastPath{Op::sparse_vec, uint8_t(i), {sv(k, v, 256, 2, in), sv(k, v, 256, 3, in), sv(k, v, 256, 4, in)}, {sv(k, v, 256, 1, in), sv(k, v, 256, 5, in), sv(k, v, 256, 4, past), sv(k, v, 128, 4, in), sv(k == F32 ? F16 : F32, v, 256, 4, in)}, "", ""};
     };
     // A few-column product's rows are the 32-input steps of a K part, a quarter of the width's at --dtype bf16 where its tiles fill the device; its columns reach each of the row's builds, whole and partly filled, and two tiles of the widest.
     const auto few = [](int type, unsigned long long cols, uint32_t flags = gpu_plan::kBF16, unsigned long long nin = 2048, unsigned long long steps = 16) {
@@ -7084,8 +7086,8 @@ const std::vector<twin_checks::FastPath>& vulkan_fast_paths() {
         // A decode row's query heads share a workgroup, 2, 3 or 4 of a KV head, once its history reaches attention_group_from: rows by head width (128, 256, any other) and cache sides.
         grouped(0, 128), grouped(1, 128), grouped(2, 128), grouped(3, 128), grouped(4, 256), grouped(5, 256), grouped(6, 256), grouped(7, 256),
         grouped(8, 64), grouped(9, 64), grouped(10, 64), grouped(11, 64),
-        // A sparse decode row of 256-wide heads groups 2, 3 or 4 query heads of a KV head a workgroup where the groups give every compute unit one, a row a cache's sides.
-        sparse(0), sparse(1), sparse(2), sparse(3),
+        // A sparse decode row of 256-wide heads groups 2, 3 or 4 query heads of a KV head a workgroup where the groups give every compute unit one, a row a cache's sides, for selections of one part and then for those of more.
+        sparse(0), sparse(1), sparse(2), sparse(3), sparse(4), sparse(5), sparse(6), sparse(7),
         // Rows of another order, live only under --numerics relaxed: Q6_K prompts on the cooperative-matrix tile and routed Q4_K and Q6_K prompts on its routed builds.
         {Op::prompt_tile, 0, {m(Q6K)}, {m(Q4K), m(Q8)}, "", ""},
         {Op::routed_tile, 0, {m(Q4K)}, {m(Q6K), m(Q8)}, "", ""},
@@ -7290,7 +7292,7 @@ void check_plan(backend::Backend& vk) {
         require(loose.count("attention_tile:0") == size_t(matrix), "attention_tile:0 is live under --numerics relaxed exactly where the profile sets attention_matrix and the device has the matrix product");
     }
     for (int i = 0; i < 12; ++i) require(live.count("attention_group:" + std::to_string(i)) != 0, "the record names each grouped decode attention row live");
-    for (int i = 0; i < 4; ++i) require(live.count("sparse_vec:" + std::to_string(i)) != 0, "the record names each grouped sparse decode attention row live");
+    for (int i = 0; i < 8; ++i) require(live.count("sparse_vec:" + std::to_string(i)) != 0, "the record names each grouped sparse decode attention row live");
     const bool paired = caps.subgroup_size == 64 && (prof.q8_decode_forms & 3) == 3;
     // The fused step routes by its last workgroup, which needs subgroups of 32 or 64 lanes, under a profile preferring the integer dot.
     const bool fused = (caps.subgroup_size == 32 || caps.subgroup_size == 64) && prof.prefer_integer_dot;

@@ -395,6 +395,17 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
 
+### Vulkan's sparse attention sums a selection in parts (2026-12-31, branch fix/vulkan-sparse-sum-parts on main 4cb48478f3, issue 4464)
+
+- **Goal:** no F32 sum of Vulkan's `sparse_attention` takes more than 256 selected slots and a tail of 4, as the other backends' attention sums (issue 2135); the bound of 2.53e-05 stays.
+- **Done:** `attention.comp` and `attention_vec.comp` cut a selection into parts of 256 slots a stream in their sparse builds ([PRECISION](PRECISION.md), Attention value sums); specialization constant 18 leaves the parts out of the build a selection of one part runs, which every supported model's is; and `sparse-attention` holds both on a Vulkan device.
+- **Compiled code (RADV):** on vega20, navi31 and gfx1201 all 144 builds without parts are main's instruction for instruction, and no build with parts has fewer subgroups a SIMD or more spills than main's.
+- **On one MI50 (RADV):** `sparse-attention` passes with a largest error of 1.03e-05 against the bound of 2.53e-05, and all 10 timed cells of one part give main's bits. Greedy ids of Qwen4-35B-A3B Q8_0 (f16 cache, layer split over two MI50s) are main's over 64 tokens after a 3810-token prompt.
+- **Time of one call:** limit of 0.5% not met in 2 cells of 18, cost accepted by the reviewer (PR 4465, comment 44371): 256 wide with 8195 slots takes 1057.45 us against main's 1045.40 with 1 row (+1.15%) and 1865.15 us against 1846.73 with 16 rows (+0.997%), a selection of 4 parts ([DEVICE-TUNING](DEVICE-TUNING.md), Vulkan's sparse attention in parts).
+- **Before a model with more than one part is supported** (over 2080 slots at 256 wide, 4160 at 128, 260 at any other width), its cell is timed against main, and a loss there goes to the project owner (issue 4489). The slots come from the file's `attention.indexer.top_k`, not from the context length.
+- **Left:** `sparse-attention` on an R9700 under Windows, and the Vulkan suite and CTest at the head that lands; the pull request holds their results.
+- **Gotchas:** the ROCm, CUDA and CPU sums of the same op are issue 2135's (PR 4440), so the test's new cases run on Vulkan alone here.
+
 ### What a kernel's place costs, and the synthetic model's wide heads (2026-12-28, branch pageshift11/keepers, issue 2439)
 
 - **Goal:** keep what the block of a reply step's kernels (PR 3172, not landed) found: the kernel its lists missed, the figures, and the tests that do not need the block.

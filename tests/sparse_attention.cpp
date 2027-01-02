@@ -643,6 +643,7 @@ void small_weights(Backend& device, const std::string& name, size_t tokens, size
     device.sync();
     std::string ran;
     for (const std::string& one : timed_kernels(device, name)) ran += " " + one;
+    if (!ran.empty()) require(ran.size() > 6 && ran.compare(ran.size() - 6, 6, "_parts") == 0, "small weights: a selection of several parts ran" + ran);
     const std::vector<float> got = read<float>(device, *out, 0, width);
     // Half an ulp at each of the 256 additions a kernel may chain and two at each join of 8192 positions, then the rounding of the scores and weights.
     const double bound = (256.0 + 2.0 * 8192 / 256 + 16.0 + 4.0 * under) * std::ldexp(1.0, -24);
@@ -660,6 +661,55 @@ void small_weights(Backend& device, const std::string& name, size_t tokens, size
 }
 
 // Each call's time at Flash-Next's main attention, 24 heads 256 wide over 2 KV heads in f16 caches, 2051 ids of a 16384-token history, rows of one and of 16: printed, not checked.
+#if LLMX_HAS_BACKEND_VULKAN
+// One Vulkan row over the first `slots` positions of a cache, its bits and the sparse kernel that ran.
+std::pair<std::vector<float>, std::string> one_row(Backend& device, const KVView& view, const BufferPtr& q, const BufferPtr& ids, size_t slots, size_t heads, size_t dim) {
+    BufferPtr out = device.alloc(heads * dim * sizeof(float), backend::Memory::device);
+    backend::vulkan_take_launches(device);
+    device.sparse_attention({q.get(), 0}, 0, &view, 1, {ids.get(), 0}, slots, {out.get(), 0}, int(heads), 1, int(dim));
+    device.sync();
+    std::string ran;
+    for (const auto& one : backend::vulkan_take_launches(device))
+        if (one.first.rfind("sparse_attention", 0) == 0) ran += one.first;
+    return {read<float>(device, *out, 0, heads * dim), ran};
+}
+
+// The build of a selection's parts (VulkanBackend::sparse_attention): 260 slots a stream are one part and run the build without parts, whose bits the build with parts gives too, and one slot more runs that one.
+void part_builds(Backend& device, const std::string& name, size_t dim, size_t heads, size_t first, backend::KVType type) {
+    const size_t streams = dim == 256 ? 8 : dim == 128 ? 16 : 1, edge = 260 * streams, tokens = edge + 1, bt = device.kv_layout().block_tokens;
+    auto storage = device.kv_alloc(1, 1, dim, backend::blocks_for(tokens, bt) * bt, type, type);
+    std::vector<int32_t> map(backend::blocks_for(tokens, bt));
+    std::iota(map.begin(), map.end(), 0);
+    uint32_t seed = 4464;
+    const auto next = [&seed] { seed = seed * 1664525u + 1013904223u; return float(int((seed >> 8) % 2001u) - 1000); };
+    std::vector<float> k(tokens * dim), v(tokens * dim), q(heads * dim);
+    for (float& x : k) x = next() / 1600.0f;
+    for (float& x : v) x = next() / 900.0f;
+    for (float& x : q) x = next() / 700.0f;
+    std::vector<uint32_t> positions(tokens);
+    std::iota(positions.begin(), positions.end(), 0u);
+    BufferPtr kb = upload(device, k), vb = upload(device, v), qb = upload(device, q), ids = upload(device, positions);
+    const KVView all{storage.get(), map.data(), map.size(), 0, tokens};
+    KVView view{storage.get(), map.data(), map.size(), tokens - 1, 1};
+    view.first = first;
+    device.kv_write(0, &all, 1, {kb.get(), 0}, {vb.get(), 0});
+    const std::string label = "part builds, " + std::to_string(heads) + " heads " + std::to_string(dim) + " wide in " + backend::kv_type_name(type) + " from position " + std::to_string(first) + " on " + name;
+    const auto parts = [](const std::string& kernel) { return kernel.size() > 6 && kernel.compare(kernel.size() - 6, 6, "_parts") == 0; };
+    for (const size_t slots : {size_t(259), edge}) {
+        const auto plain = one_row(device, view, qb, ids, slots, heads, dim);
+        backend::vulkan_all_sparse_parts(device, true);
+        const auto cut = one_row(device, view, qb, ids, slots, heads, dim);
+        backend::vulkan_all_sparse_parts(device, false);
+        require(!plain.second.empty() && !parts(plain.second) && cut.second == plain.second + "_parts", label + ": " + std::to_string(slots) + " slots ran " + plain.second + " and " + cut.second);
+        require(std::memcmp(plain.first.data(), cut.first.data(), heads * dim * sizeof(float)) == 0, label + ": the bits of " + plain.second + " and " + cut.second + " differ at " + std::to_string(slots) + " slots");
+        std::cout << label << ": " << slots << " slots, " << plain.second << " and " << cut.second << " give the same bits\n";
+    }
+    const auto more = one_row(device, view, qb, ids, edge + 1, heads, dim);
+    require(parts(more.second), label + ": " + std::to_string(edge + 1) + " slots ran " + more.second);
+    std::cout << label << ": " << edge + 1 << " slots, by " << more.second << '\n';
+}
+#endif
+
 void rates(Backend& device, const std::string& name) {
     const size_t heads = 24, kv_heads = 2, dim = 256, stride = 2051, history = 16384, bt = device.kv_layout().block_tokens;
     const size_t tokens = history + 16, blocks = backend::blocks_for(tokens, bt);
@@ -735,6 +785,13 @@ int main(int argc, char** argv) {
                     for (size_t heads : {size_t(130), size_t(195), size_t(256)}) small_weights(*device, device_name, tokens, 256, heads, first, type);
                 }
             require(small_weights_over == 0, "small weights: " + std::to_string(small_weights_over) + " values over the bound");
+#if LLMX_HAS_BACKEND_VULKAN
+            for (backend::KVType type : {backend::KVType::f32, backend::KVType::f16})
+                for (size_t first : {size_t(0), size_t(3)}) {
+                    for (size_t dim : {size_t(96), size_t(128), size_t(256)}) part_builds(*device, device_name, dim, 1, first, type);
+                    for (size_t heads : {size_t(130), size_t(195), size_t(256)}) part_builds(*device, device_name, 256, heads, first, type);
+                }
+#endif
         }
         if (device->implements(backend::Op::sparse_attention_blocks)) {
             for (size_t dim : {size_t(8), size_t(128), size_t(256)})

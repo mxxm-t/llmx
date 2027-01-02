@@ -2085,6 +2085,25 @@ void service_by_hand() {
     table.observe(part, 65);
     const double line = table.layout_ms({0, 0, 112}).ms;
     require(line > 65 && line < 270 && table.layout_ms({0, 0, 64}).ms == 65, "a slice between two measured ones was not priced by the cost line");
+    {
+        // A slice that rode the replies' pass prices rides alone: read as a pass of its own, 32 rows at 24 ms beside 16 at 158 would be called within a gap no slice fits.
+        server::PriceTable mixed;
+        server::PassWork replies_alone, slice_alone, ride;
+        replies_alone.decode(2, 0);
+        slice_alone.chunk(0, server::kPieceStep, 0);
+        ride.decode(2, 0);
+        ride.chunk(0, 2 * server::kPieceStep, 0);
+        for (int i = 0; i < 3; ++i) mixed.observe(replies_alone, 59);
+        for (int i = 0; i < 3; ++i) mixed.observe(slice_alone, 158);
+        mixed.observe(ride, 59 + 24);
+        const server::Layout past = server::pipeline_layout(2, 3, 2, layers(2), 125, flat(2, 59), [&](size_t n) { return mixed.layout_ms({0, 0, n}); }, 512);
+        require(!past.met && past.rows == server::kPieceStep, "a ride's price called " + std::to_string(past.rows) + " rows of a pass alone within the gap");
+        size_t next = 0;
+        double floor = 0;
+        require(mixed.slice_ms({0, 0, 32}, next, floor) == 24 && mixed.slice_ms({0, 0, 85}, next, floor) == 0 && next == 64 && floor == 24, "a short prompt's ride was priced by a pass alone");
+        // Beside decode rows not above their price a ride says nothing, so the rides measured before keep theirs.
+        require(!mixed.observe(ride, 59) && mixed.slice_ms({0, 0, 32}, next, floor) == 24, "a ride as cheap as the replies alone took a price");
+    }
     // A reply's tokens a step count 1 until a window of steps is seen, then the window's mean, never below 1.
     server::StepTokens steps;
     for (size_t i = 0; i + 1 < server::StepTokens::kSteps; ++i) steps.add(4);
@@ -3408,10 +3427,10 @@ void replay_newcomer_class() {
     const auto q = std::find_if(o.done.begin(), o.done.end(), [](const Sim::Req& r) { return r.prompt == 85; });
     std::printf("server-passes: a newcomer of its own row class read in %zu rides and %zu chunks' turns, its first token after %.0f ms\n", q->rides, q->chunks, q->first_at - q->arrived);
     require(q->rides == 3 && !q->chunks, "a newcomer of its own row class took " + std::to_string(q->rides) + " rides and " + std::to_string(q->chunks) + " chunks' turns, against three rides, two learning steps and the rest");
-    // The 1200-token prompt's last rows wait for their ride past its first price too, where let go they would be read a step a turn.
+    // The 1200-token prompt's last rows wait for their rides past its first price too, where let go they would be read a step a turn: its slices read alone price no ride, so it learns in two steps as the newcomer does.
     const auto tail = std::find_if(o.done.begin(), o.done.end(), [](const Sim::Req& r) { return r.prompt == 1200; });
     std::printf("server-passes: the 1200-token prompt beside it read in %zu rides and %zu chunks' turns, its first token after %.0f ms\n", tail->rides, tail->chunks, tail->first_at - tail->arrived);
-    require(tail->rides == 2, "a long prompt's last rows took " + std::to_string(tail->rides) + " rides beside another prompt, against two");
+    require(tail->rides == 3, "a long prompt's last rows took " + std::to_string(tail->rides) + " rides beside another prompt, against three, two learning steps and the rest");
 }
 // The owner's case at 20k tokens under three rules: every request ends, and least remaining reads the short prompts sooner than the oldest first.
 void replay_smoke() {

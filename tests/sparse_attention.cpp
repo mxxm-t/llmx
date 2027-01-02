@@ -53,6 +53,8 @@ size_t next_power_of_two(size_t value) {
     return out;
 }
 
+size_t small_weights_over = 0;   // values out of bound over every small_weights case, so one run names them all
+
 std::vector<int32_t> block_map(size_t count, size_t base, size_t capacity) {
     std::vector<int32_t> out(capacity);
     size_t step = 3;
@@ -610,6 +612,53 @@ void grouped_heads(Backend& device, const std::string& name, backend::KVType k_t
               << (alone_grouped ? ", a row alone grouped too on this device's few compute units" : "") << '\n';
 }
 
+// Rows that select every one of `tokens` positions, one of value 0.01 and the rest 22 below it with values about 1: a sum that takes every one in turn rounds most of the small weights away (docs/TESTS.md).
+// `heads` share one KV head, so a GPU may group them; `first` positions at the start hold no row.
+void small_weights(Backend& device, const std::string& name, size_t tokens, size_t dim, size_t heads, size_t first, backend::KVType type) {
+    const size_t blocks = backend::blocks_for(tokens, device.kv_layout().block_tokens), width = heads * dim;
+    const float under = 22.0f;
+    auto storage = device.kv_alloc(1, 1, dim, blocks * device.kv_layout().block_tokens, type, type);
+    std::vector<int32_t> map(blocks);
+    std::iota(map.begin(), map.end(), 0);
+    std::vector<float> k(tokens * dim, 0.0f), v(tokens * dim), q(width, 0.0f);
+    std::vector<uint32_t> ids(tokens);
+    std::iota(ids.begin(), ids.end(), 0u);
+    for (size_t h = 0; h < heads; ++h) q[h * dim] = std::sqrt((float)dim);   // so a score is the first element of K
+    k[7 * dim] = under;
+    std::vector<double> sum(dim, 0.0);
+    double total = 0.0, worst = 0.0;
+    for (size_t t = 0; t < tokens; ++t) {
+        const double w = t < first ? 0.0 : t == 7 ? 1.0 : std::exp(-(double)under);
+        total += w;
+        for (size_t d = 0; d < dim; ++d) sum[d] += w * (v[t * dim + d] = t == 7 ? 0.0078125f : 1.0f + (float)((t * 31 + d * 7) % 101) / 1024.0f);
+    }
+    BufferPtr kb = upload(device, k), vb = upload(device, v), qb = upload(device, q), idb = upload(device, ids), out = device.alloc(width * sizeof(float), backend::Memory::device);
+    const KVView all{storage.get(), map.data(), map.size(), 0, tokens};
+    KVView view{storage.get(), map.data(), map.size(), tokens - 1, 1};
+    view.first = first;
+    device.kv_write(0, &all, 1, {kb.get(), 0}, {vb.get(), 0});
+    device.sync();
+    timed_kernels(device, name);
+    device.sparse_attention({qb.get(), 0}, 0, &view, 1, {idb.get(), 0}, tokens, {out.get(), 0}, int(heads), 1, int(dim));
+    device.sync();
+    std::string ran;
+    for (const std::string& one : timed_kernels(device, name)) ran += " " + one;
+    const std::vector<float> got = read<float>(device, *out, 0, width);
+    // Half an ulp at each of the 256 additions a kernel may chain and two at each join of 8192 positions, then the rounding of the scores and weights.
+    const double bound = (256.0 + 2.0 * 8192 / 256 + 16.0 + 4.0 * under) * std::ldexp(1.0, -24);
+    size_t over = 0;
+    for (size_t i = 0; i < width; ++i) {
+        const double want = sum[i % dim] / total, off = std::fabs(got[i] - want) / want;
+        if (!(off <= bound)) ++over;   // a NaN counts
+        worst = std::max(worst, off);
+    }
+    char what[200];
+    std::snprintf(what, sizeof(what), "small weights, %zu positions, %zu heads %zu wide in %s from position %zu on %s: the largest error is %.3g of the output, within %.3g, %zu values over",
+                  tokens, heads, dim, backend::kv_type_name(type), first, name.c_str(), worst, bound, over);
+    std::cout << what << (ran.empty() ? "" : ", by" + ran) << '\n';
+    small_weights_over += over;
+}
+
 // Each call's time at Flash-Next's main attention, 24 heads 256 wide over 2 KV heads in f16 caches, 2051 ids of a 16384-token history, rows of one and of 16: printed, not checked.
 void rates(Backend& device, const std::string& name) {
     const size_t heads = 24, kv_heads = 2, dim = 256, stride = 2051, history = 16384, bt = device.kv_layout().block_tokens;
@@ -677,6 +726,16 @@ int main(int argc, char** argv) {
         for (backend::KVType k_type : {backend::KVType::f32, backend::KVType::f16})
             for (backend::KVType v_type : {backend::KVType::f32, backend::KVType::f16})
                 grouped_heads(*device, device_name, k_type, v_type);
+        // Issue 4464 is Vulkan's; the other backends' long sums are issue 2135's.
+        if (device_name.rfind("vulkan", 0) == 0) {
+            for (backend::KVType type : {backend::KVType::f32, backend::KVType::f16})
+                for (const auto& [tokens, first] : {std::pair<size_t, size_t>{8192, 0}, {8192, 3}, {8195, 0}, {8195, 3}}) {   // 3 more are a tail the last sum takes
+                    for (size_t dim : {size_t(96), size_t(128), size_t(256)}) small_weights(*device, device_name, tokens, dim, 1, first, type);
+                    // 130, 195 and 256 heads of a KV head make 64 or more groups of 2, 3 and 4, a workgroup for every unit of a card of 64.
+                    for (size_t heads : {size_t(130), size_t(195), size_t(256)}) small_weights(*device, device_name, tokens, 256, heads, first, type);
+                }
+            require(small_weights_over == 0, "small weights: " + std::to_string(small_weights_over) + " values over the bound");
+        }
         if (device->implements(backend::Op::sparse_attention_blocks)) {
             for (size_t dim : {size_t(8), size_t(128), size_t(256)})
                 for (backend::KVType k_type : {backend::KVType::f32, backend::KVType::f16})

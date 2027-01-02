@@ -1269,6 +1269,35 @@ class ReferenceGenerator(unittest.TestCase):
                 self.assertEqual((doc["tokenizer_repo"], doc["tokenizer_revision"], doc["tokenizer_json_sha256"]),
                                  (pin["repo"], pin["revision"], pin["sha256"]))
 
+    def test_control_text_generator_runs_on_a_checkpoint(self):
+        # The generator runs to its end on stand-ins for DeepSeek's two files and the tokenizer, and keeps the merges that the prompt and its normalized form reach.
+        types = json.loads((Path(generator.OUT_DIR) / "baseline_tokenizer_deepseek41.json").read_text(encoding="utf-8"))["token_types"]
+        vocab = {t: 10 ** 6 + i for i, t in enumerate(["a", "b", "c", "x", "y", "z", "ab", "xy", "yz"])}
+        spec = {"model": {"vocab": vocab, "merges": ["a b", "x y", "y z"]}, "added_tokens": [{"id": int(i), "content": "<%s>" % i} for i in types]}
+        encoding = "\n".join(('IMAGE_PLACEHOLDER, bos_token, eos_token, _GROUNDING_TOKENS = "<i>", "<s>", "</s>", ["<g>"]',
+                              'def encode_messages(messages, thinking_mode): return "abc"', "def tokenize_prompt(prompt, tokenizer): return [%d]" % vocab["ab"]))
+        tokenizer = SimpleNamespace(encode=lambda text, add_special_tokens: SimpleNamespace(ids=[vocab["c"]]),
+                                    normalizer=SimpleNamespace(normalize_str=lambda text: text.replace("c", "xy")))
+        byte_level = MagicMock()
+        byte_level.return_value.pre_tokenize_str = lambda text: [(text, (0, len(text)))]
+        byte_level.alphabet.return_value = ["a", "b", "c", "x", "y", "z"]
+        tokenizers = SimpleNamespace(__version__="test-tokenizers", Tokenizer=SimpleNamespace(from_file=lambda path: tokenizer),
+                                     pre_tokenizers=SimpleNamespace(ByteLevel=byte_level))
+        jinja2 = MagicMock()
+        jinja2.sandbox.ImmutableSandboxedEnvironment.return_value.from_string.return_value.render.return_value = "abc"
+        with tempfile.TemporaryDirectory(prefix="llmx_reference_control_") as directory:
+            (Path(directory) / "encoding").mkdir()
+            files = {"DEEPSEEK41_TOKENIZER_SHA256": ("tokenizer.json", json.dumps(spec).encode()), "DEEPSEEK41_ENCODING_SHA256": ("encoding/encoding.py", encoding.encode())}
+            for name, raw in files.values():
+                (Path(directory) / name).write_bytes(raw)
+            with patch.dict(sys.modules, {"tokenizers": tokenizers, "tokenizers.pre_tokenizers": tokenizers.pre_tokenizers, "jinja2": jinja2, "jinja2.sandbox": jinja2.sandbox}), \
+                 patch.multiple(generator, **{pin: hashlib.sha256(raw).hexdigest() for pin, (_, raw) in files.items()}), contextlib.redirect_stdout(io.StringIO()):
+                generator.gen_control_text_deepseek41(directory, directory)
+            doc = json.loads((Path(directory) / "deepseek41_control_text.json").read_text(encoding="utf-8"))
+        self.assertEqual(doc["merges"], ["a b", "x y"])
+        self.assertEqual(doc["tokens"], {str(i): t for t, i in vocab.items() if t != "yz"} | {i: "<%s>" % i for i in types})
+        self.assertEqual({(case["text"], tuple(case["ids"]), tuple(case["whole_string_ids"])) for case in doc["cases"]}, {("abc", (vocab["ab"],), (vocab["c"],))})
+
     def test_committed_control_text_golden_is_the_generators(self):
         # Changing the template, the pinned files or the deepseek41 golden's token types without regenerating the control-text golden fails here; tests/chat_template.cpp renders its cases.
         doc = json.loads((Path(generator.OUT_DIR) / "deepseek41_control_text.json").read_text(encoding="utf-8"))

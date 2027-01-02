@@ -284,9 +284,31 @@ class CodeCompare(unittest.TestCase):
         rows = self.rows(**changed)
         self.assertEqual((cc.verdict(rows), rows["llmx_other"]), ("RED", "green equal"))
         self.assertEqual(cc.verdict(self.rows(**changed, altered=["llmx_probe"])), "GREEN")
-        self.assertEqual(cc.verdict(self.rows(altered=["llmx_absent"])), "RED")
+        self.assertEqual(self.rows(altered=["llmx_absent"]), self.rows(), "a unit or target that does not build an altered kernel has no row of it")
         self.assertEqual(self.rows(extra=function("loose"))["(unreached) loose"], "RED a text in head that is none of main's")
         self.assertEqual(cc.verdict({}), "RED")
+
+    def test_an_altered_kernel_no_unit_has_is_named(self):
+        """A kernel some targets leave out is judged where it is built; a name that stands nowhere in the run is a slip in the list."""
+        old, new = cc.Unit(SOURCE), cc.Unit(SOURCE.replace("namespace made {", KERNEL % ("llmx_front", "*o = 3;") + "namespace made {"))
+        names = ["llmx_probe", "llmx_front", "llmx_absent"]
+        self.assertEqual(cc.unseen(names, [{"main": old, "head": new}, {"main": old, "head": old}]), ["llmx_absent"])
+        self.assertEqual(cc.unseen(names, [{"main": old, "head": old}]), ["llmx_absent", "llmx_front"])
+        self.assertEqual(cc.unseen(names, []), sorted(names), "a run that compiled nothing has seen none")
+
+    def test_an_altered_kernel_s_missing_targets_are_listed(self):
+        """A wrong guard leaves a new kernel out of a target without any row, so the run names each target that lacks it."""
+        built = {"int16-70": {"llmx_probe"}, "int16-90": {"llmx_probe", "llmx_front"}, "int16-100": set(), "f32-70": {"llmx_wide"}, "f32-90": {"llmx_wide"}}
+        self.assertEqual(cc.unbuilt(["llmx_front", "llmx_probe", "llmx_wide", "llmx_absent"], built),
+                         ["altered, not built: llmx_front: sm_70 sm_100", "altered, not built: llmx_probe: sm_100"])
+        self.assertEqual(cc.unbuilt([], built), [])
+
+    def test_an_altered_kernel_s_row_names_the_one_commit_that_has_it(self):
+        front = SOURCE + KERNEL % ("llmx_front", "*o = 3;")
+        for side in ("main", "head"):
+            units = {arm: cc.Unit(front if arm == side else SOURCE) for arm in ("main", "head")}
+            texts = {arm: self.text((entry(MORE) if arm[0] == "plant" else PLAIN) + OTHER + (entry(name="llmx_front") if side == ("head" if arm[0] == "head" else "main") else "")) for arm in cc.ARMS}
+            self.assertEqual(cc.judge(units, texts, ["llmx_probe"], ["llmx_front"], None)["llmx_front"], "named as altered, only in " + side)
 
     def test_a_function_s_place_in_the_unit_is_no_change(self):
         """A new kernel in front moves the number in the labels of every function behind it, and nothing else may pass with it."""

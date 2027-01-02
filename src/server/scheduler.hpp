@@ -1407,6 +1407,8 @@ private:
     }
     // Whether every pass at the first stage is a chunk its thread records in layer groups with no urgent post yet, so a replies' pass formed now, or one that joins a held pass, is taken between two groups.
     bool first_stage_paced(bool joining) const;
+    // Whether the first stage's thread has ended a recording that the round has not collected.
+    bool first_stage_ended() const;
     // Whether a prompt's own pass is a held one (Model::pass_held) with the replies' passes between its waves, so beside replies a slice of any length is the one it is alone and no chunk (docs/SERVER.md, The round).
     bool holds_beside() const { return passes_ > 1 && model_.apart_rows(ctx_) && model_.holds_rows(); }
     // Whether a pass that goes between a held one's waves may come while that is recorded (Model::Between::expected): some reply runs, or a short prompt waits that may join.

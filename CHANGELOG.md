@@ -280,6 +280,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - On ROCm, Qwen3.6-35B-A3B UD-IQ2_XXS replies 1.0 to 1.6% faster on one MI50 at f16 and int8 ([tuning](docs/DEVICE-TUNING.md)).
 
 ### Fixed
+- `serve`: on a layer split of tensor groups, a reply no longer waits a round more when a prompt's chunk ends ([server](docs/src/server.md)).
 - On ROCm and CUDA a prompt no longer fails for lack of memory for a product's scratch on a full card ([GPU backend](docs/src/backends-gpu.md)).
 - `serve` on a layer split over GPUs no longer makes a buffer on a card whose commands another thread is recording ([passes](docs/src/model-passes.md)).
 - The memory fit counts all the scratch of the wide attention calls of Inkling2, MiniMax M3 and NemoChonk for one prompt ([shard](docs/src/model-shard.md)).

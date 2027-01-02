@@ -241,6 +241,13 @@ inline bool Scheduler::first_stage_paced(bool joining) const {
     return true;
 }
 
+inline bool Scheduler::first_stage_ended() const {
+    Recorder* r = recorders_[0].get();
+    if (!r) return false;
+    std::lock_guard<std::mutex> lk(r->m);
+    return !r->ends.empty();
+}
+
 inline void Scheduler::held_left(size_t k, EnterAsk& ask) const {
     const Slot& f = slots_[k];
     size_t left = 0, all = 0;

@@ -326,6 +326,14 @@ inline void Scheduler::form_round(std::vector<std::shared_ptr<Request>>& active,
     // Behind a held one a short prompt's pass forms too, of the rows the replies' scratch takes (join_rows).
     size_t room = 0;
     const auto held = [&](Rows r) { return first_stage_held() && !(first_stage_paced(r != Rows::generated) && (r == Rows::generated || room)); };
+    // A recording that ended since the round's collect holds nothing any more: its end is taken in and the round planned anew, so the next pass does not wait behind this round's host stages.
+    const auto take_end = [&] {
+        if (!first_stage_ended()) return;
+        const At at = std::exchange(at_, At::collecting);
+        collect(active);
+        at_ = at;
+        form_round(active, host, drafts);
+    };
     if (!p.overlap || !p.owes) debt_.clear();
     // A held pass shares its stages with the passes that join it, so it takes none of their places in flight.
     for (size_t k = free_slot(); k < slots_.size() && flights_live() < p.limit + (join_rows() > 0); k = free_slot()) {
@@ -348,12 +356,16 @@ inline void Scheduler::form_round(std::vector<std::shared_ptr<Request>>& active,
         const auto riding = [&](Rows r) { return (r == Rows::generated || (r == Rows::all && p.overlap)) && p.quick && quick_turn_ && !(owed && !p.quick_fits) && ready_decoders(active) ? Rows::quick : r; };
         rows = riding(rows);
         room = join_rows();
-        if (held(rows)) return;
+        if (held(rows)) return take_end();
         Formed formed = form(k, active, host, rows, p, room, drafts);
         // A slot no prompt can use goes to the replies, unless their passes would then keep a chunk in flight from a stage.
         // Beside a prompt read whole they wait for their pass in flight, as each pass more takes from their share of the stage (held_passes).
         const bool wait = (p.priced && holds_beside() && replying >= p.packed) || !turns;
-        if (formed == Formed::nothing && rows == Rows::prompt && !wait && !held(riding(Rows::generated))) formed = form(k, active, host, rows = riding(Rows::generated), p, room, drafts);
+        if (formed == Formed::nothing && rows == Rows::prompt && !wait) {
+            rows = riding(Rows::generated);
+            if (held(rows)) return take_end();
+            formed = form(k, active, host, rows, p, room, drafts);
+        }
         // The undo may have turned a reply into a prompt that this plan's order does not hold, so the round is planned once more, now without drafts.
         if (formed == Formed::undone) return form_round(active, host, false);
         if (formed == Formed::nothing) return;

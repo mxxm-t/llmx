@@ -395,6 +395,15 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
 
+### A round takes in the end of a first stage's recording (2027-01-01, branch fix/first-stage-end, issue 4528)
+
+- **Goal:** a recording the first stage's thread ends between a round's `collect` and its `form_round` does not leave the next pass to the round after.
+- **Done:** `form_round` asks whether that thread has ended a recording not yet collected (`first_stage_ended`), collects it and plans again, without a wait. It holds for every first stage with a thread: a tensor group's in a layer split, one that reads lookup rows, and one whose passes hold theirs.
+  Before, a split of groups lost one round of host work, and a first stage that reads or holds rows before a processor stage that stage's whole time (read in the code, not measured).
+- **Tests:** `server-passes-cpu` makes the meeting on two groups of processors (`chunk_ends_in_round`); the stages that read or hold rows share the code and have no case of their own.
+- **Left:** the landing gates.
+- **Gotchas:** PR 3381 gives a plain layer split's first stage a thread too; the change stands below it there, and the case gains that split.
+
 ### Vulkan's sparse attention sums a selection in parts (2026-12-31, branch fix/vulkan-sparse-sum-parts on main 4cb48478f3, issue 4464)
 
 - **Goal:** no F32 sum of Vulkan's `sparse_attention` takes more than 256 selected slots and a tail of 4, as the other backends' attention sums (issue 2135); the bound of 2.53e-05 stays.

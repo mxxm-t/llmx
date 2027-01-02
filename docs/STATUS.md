@@ -1183,7 +1183,10 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Measured in replay (no card):** an 85-token question every 2 s beside 1, 2 and 4 replies on two stages, rides 1200 ms slower for 6 s: without the change every later question is refused its ride, in all 6 such cells; with it none is once 100 of the replies' own passes have gone, 20 to 23 s behind it, and each rides whole again.
   In the scheduler itself (`slow_rides`, a CPU test) no question rode whole again in 1515 of the replies' passes without the change, and with it one did within 100.
   A question behind a 900-row prompt rides whole there (`long_prompt_keeps_rides`), where dropping the aged rides at every refusal read it alone in 6 slices.
-- **Left:** CTest, the CPU suite, the 0.6B ids, the `server` component on an MI50, the hosted run.
+- **Gates, all green on the code this stands on:** CTest and the CPU suite on a Vulkan build, and the hosted run.
+  On one MI50 (Vulkan) the `server` component passes, and Qwen3-0.6B Q8_0 writes the greedy ids of the code before the change on the CPU and on the card, two prompts of 128 tokens.
+  The commits between those runs and the landing head change Markdown only, and it lands by fast-forward.
+- **Left:** nothing in this change.
 - **Not covered (READ, issue 4963):** where the slices read alone already pass the cap, a price that slow passes left still stays.
 - **Not this (MEASURED in replay, issue 4960):** on 4 stages questions that overlap keep each other from riding whole, one reading small chunks while the other rides, and at one question every 2 s that does not end, with or without a slow pass.
   With 4 replies there the first token takes 34.8 s, the same on main d39e30a412 and on the price table this stands on.

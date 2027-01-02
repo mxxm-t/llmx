@@ -234,35 +234,41 @@ inline void Cache::boundary_out(Request& r, bool keep) {
 inline void Cache::keep_boundary_of(Request& r, infer::Sequence& seq, std::optional<size_t> kept) {
     const size_t before = bounds_.size(), bt = model_.kv_block_tokens();
     const uint64_t was = moves_[(size_t)Move::boundary_kept].load() + moves_[(size_t)Move::boundary_not_kept].load();
-    keep_boundary(seq, r.prompt_, r.classes_, r.reused() > 0, r.cache_state_.boundary_tail);
+    keep_boundary(seq, r.prompt_, r.classes_, r.reused() > 0, r.cache_state_.boundary_tail, &r);
     if (!host_cap_ || !model_.keeps_state() || bounds_.size() > before || moves_[(size_t)Move::boundary_kept].load() + moves_[(size_t)Move::boundary_not_kept].load() != was) return;
     const char* why = !kept ? "its history has no state kept once its pass retired" : !*kept || *kept % bt ? "the state kept is not at a whole block" : *kept > r.prompt_.size() ? "the state kept is past its prompt" : nullptr;
     if (why) moved(Move::boundary_not_kept, "server: cache: the message boundary a request asked for was not kept (%s, at %zu)", why, kept.value_or(0));
 }
 
 // The checkpoint of `seq`, holding `tokens` computed as `classes` record, kept as a boundary, the copy enqueued behind the passes that wrote it, within the room the host tier and the host's free memory leave; one already kept is renewed.
-// Its room is the ranking's (host_room_for); a `spare` one, a prompt's tail, takes only free room and ranks first to go until forked; under the lock.
-inline void Cache::keep_boundary(infer::Sequence& seq, const std::vector<uint32_t>& tokens, const std::vector<RowClass>& classes, bool back, bool spare) {
+// Its room is the states' (state_room_for) and, where that refuses it, what the copies leave free; without a states' room the ranking's (host_room_for), or for a `spare` one, a prompt's tail, free room alone.
+inline void Cache::keep_boundary(infer::Sequence& seq, const std::vector<uint32_t>& tokens, const std::vector<RowClass>& classes, bool back, bool spare, const Request* writer) {
     if (!host_cap_ || !model_.keeps_state()) return;
     const std::optional<size_t> kept = model_.checkpoint(seq);
     const size_t bt = model_.kv_block_tokens();
     if (!kept || !*kept || *kept % bt || *kept > tokens.size()) return;
     const size_t n = *kept;
     const auto now = std::filesystem::file_time_type::clock::now();
+    std::optional<uint64_t> same;
     for (Boundary& b : bounds_) {
         const auto& t = b.tokens;
         if (t.size() > n || !std::equal(t.begin(), t.end(), tokens.begin())) continue;
         // The conversation's boundaries take its use, so the ranking keeps them with it (rank).
         b.used = now;
         b.back = b.back || back;
+        if (writer) b.writer = writer;
         if (t.size() == n && alike(b.classes, classes, n) == n) {
             if (b.disk) disk_->renew(b.disk, true);
-            return;
+            same = b.id;
+            break;
         }
     }
+    if (same) return state_back(*same, now);
     const size_t bytes = model_.host_bytes(n, false);
-    if (spare ? host_held_ + bytes > host_cap_ : !host_room_for(bytes, Rank{back ? 2 : 1, now})) {
-        moved(Move::boundary_not_kept, "server: a message boundary at %zu tokens was not kept in host memory (the host tier has no room it may give)", n);
+    const bool in_states = state_share_ && state_room_for(bytes, state_cost(tokens, classes, n, 0), now);
+    if (!in_states && (state_share_ || spare ? !copies_fit(bytes) : !host_room_for(bytes, Rank{back ? 2 : 1, now}))) {
+        moved(Move::boundary_not_kept, "server: a message boundary at %zu tokens was not kept in host memory (%s)", n,
+              state_share_ ? "no room in the states' share and none free beside the copies" : "the host tier has no room it may give");
         return;
     }
     // The entry is made before the copy, so nothing allocates between a copy enqueued and its entry: a throw before the copy, or from it, which releases what it took, leaves no entry.
@@ -272,6 +278,9 @@ inline void Cache::keep_boundary(infer::Sequence& seq, const std::vector<uint32_
         b.id = ++donor_ids_;
         b.back = back;
         b.tail = spare;
+        b.used = now;   // the time its conversation's other states took above, so they rank by the rows they cost
+        b.in_states = in_states;
+        b.writer = writer;
         b.tokens.assign(tokens.begin(), tokens.begin() + (std::ptrdiff_t)n);
         b.classes = clip(classes, n);
         b.unchecked = model_.written(seq);
@@ -282,6 +291,7 @@ inline void Cache::keep_boundary(infer::Sequence& seq, const std::vector<uint32_
         return;
     }
     host_held_ += b.state.held;
+    if (in_states) states_held_ += b.state.held;
     host_moved_ += b.state.bytes;
     moved(Move::boundary_kept, "server: a message boundary at %zu tokens kept in host memory, %.1f MiB", n, (double)b.state.bytes / (1 << 20));
     if (disk_) {
@@ -291,6 +301,72 @@ inline void Cache::keep_boundary(infer::Sequence& seq, const std::vector<uint32_
     }
 }
 
+// The rows the conversation of `tokens` reads again without its state at n: down to the longest other state of it, a boundary's or a whole history's, `self` left out.
+inline size_t Cache::state_cost(const HeldTokens& tokens, const std::vector<RowClass>& classes, size_t n, uint64_t self) const {
+    size_t below = 0;
+    const auto state = [&](const Kept& k, size_t at) {
+        if (at > below && at <= n && k.tokens.size() >= at && common(k.tokens, tokens) >= at && alike(k.classes, classes, at) == at) below = at;
+    };
+    for (const Boundary& b : bounds_)
+        if (b.id != self) state(b, b.state.length);
+    for (const Donor& d : donors_)
+        if (!d.superseded) state(d, copy_length(d));
+    for (const HostDonor& h : host_)
+        if (!h.superseded && !h.own) state(h, h.history.length);
+    return n - below;
+}
+
+// The states' room of the host tier, fixed at its start: what the state slots past one a sequence write, above max_seqs whole histories (host_state_share).
+inline size_t Cache::state_share(const infer::Model& model, size_t max_seqs, size_t limit, size_t cap) {
+    if (!cap || !model.keeps_state()) return 0;
+    return host_state_share(model.checkpoint_slots(), max_seqs, model.host_bytes(model.kv_block_tokens(), false), model.host_bytes(model.block_floor(limit)), cap);
+}
+
+// Boundary `id`, used again `now`, back in the states' room where the copies' free room had taken it and it outranks one there; under the lock.
+// It is booked there first, so what goes for it finds the place it left.
+inline void Cache::state_back(uint64_t id, std::filesystem::file_time_type now) {
+    Boundary* b = find_bound(id);
+    const size_t held = b->state.held;
+    if (b->in_states || held > state_share_) return;
+    const size_t cost = state_cost(b->tokens, b->classes, b->state.length, id);
+    b->in_states = true;
+    states_held_ += held;
+    if (state_room_for(0, cost, now)) return;
+    find_bound(id)->in_states = false;
+    states_held_ -= held;
+}
+
+// Whether the states' room takes `bytes` for a state used `now` whose going would cost `cost` rows, what goes for it passing to the copies' free room where that takes it; under the lock.
+// First goes a state whose rows nothing holds, then the least recently used conversation's, of those the one costing the fewest rows, the new state compared with them.
+inline bool Cache::state_room_for(size_t bytes, size_t cost, std::filesystem::file_time_type now) {
+    using Place = std::tuple<bool, std::filesystem::file_time_type, size_t>;
+    if (bytes > state_share_) return false;
+    const Place mine{true, now, cost};
+    while (states_held_ + bytes > state_share_) {
+        std::optional<std::pair<bool, Place>> first;
+        size_t at = 0;
+        for (size_t i = 0; i < bounds_.size(); ++i) {
+            const Boundary& b = bounds_[i];
+            if (!b.in_states || b.id == pinned_bound_ || waiting_has(waiting_bounds_, b.id)) continue;
+            const Place its{b.used == now || with_rows(b), b.used, state_cost(b.tokens, b.classes, b.state.length, b.id)};
+            const std::pair<bool, Place> key{written_soon(true, b.id), its};
+            if (its < mine && (!first || key < *first)) {
+                first = key;
+                at = i;
+            }
+        }
+        if (!first) return false;
+        const size_t held = bounds_[at].state.held;
+        if (copies_fit(held)) {
+            bounds_[at].in_states = false;
+            states_held_ -= held;
+        } else {
+            drop_bound(at);
+        }
+    }
+    return true;
+}
+
 // The boundary `id`, or none.
 inline Cache::Boundary* Cache::find_bound(uint64_t id) {
     for (Boundary& b : bounds_)
@@ -298,7 +374,7 @@ inline Cache::Boundary* Cache::find_bound(uint64_t id) {
     return nullptr;
 }
 
-// The one ranking of what stays (docs/CACHE-PLAN.md, section 4): class 0 where going loses nothing (superseded, cut off, past the age limit, without rows, not the last holder), 1 a conversation that did not come back, 2 one that did.
+// The one ranking of what stays (docs/CACHE-PLAN.md, section 4): class 0 where going loses nothing (superseded, cut off, past the age limit, or held elsewhere) or only a state's rows, 1 a conversation that did not come back, 2 one that did.
 // Within a class the least recently used goes first; every tier's victims are asked of it.
 inline Cache::Rank Cache::rank(const Donor& d) const {
     const size_t n = copy_length(d);
@@ -311,10 +387,17 @@ inline Cache::Rank Cache::rank(const HostDonor& h) const {
     return {h.superseded || h.disk || aged(h.used) || (n && held_below(h.tokens, h.classes, n, h.id) >= n) ? 0 : h.back ? 2 : 1, h.used};
 }
 
-inline Cache::Rank Cache::rank(const Boundary& b) const {
-    const bool rows = std::any_of(donors_.begin(), donors_.end(), [&](const Donor& d) { return holds(b, d.tokens, d.classes, d.seq.length()); }) ||
+// Whether a donor, a host copy or, beside a states' room, the running request that wrote or forked it holds the rows below boundary b's state.
+inline bool Cache::with_rows(const Boundary& b) const {
+    return (state_share_ && b.writer) || std::any_of(donors_.begin(), donors_.end(), [&](const Donor& d) { return holds(b, d.tokens, d.classes, d.seq.length()); }) ||
                       std::any_of(host_.begin(), host_.end(), [&](const HostDonor& h) { return !h.own && holds(b, h.tokens, h.classes, h.history.length); });
-    return {b.superseded || b.disk || aged(b.used) || !rows || b.tail ? 0 : b.back ? 2 : 1, b.used};
+}
+
+// A state in the copies' free room beside a states' room goes before any conversation's only copy, by the rows its going costs.
+inline Cache::Rank Cache::rank(const Boundary& b) const {
+    if (b.superseded || b.disk || aged(b.used) || b.tail || !with_rows(b)) return {0, b.used};
+    if (state_share_ && !b.in_states) return {0, b.used, state_cost(b.tokens, b.classes, b.state.length, b.id)};
+    return {b.back ? 2 : 1, b.used};
 }
 
 // Whether donor d's write to disk is in flight, which pins it: the donor count and room take it last (A19).
@@ -331,15 +414,15 @@ inline std::vector<size_t> Cache::ranked() const {
 }
 
 // Host tier victims ranked below `above`, least worth first and writes in flight last, skipping pinned entries (admitting, promoting, read sources or waiting matches).
-// With `outranked`, whether an entry was passed over for ranking at or above `above`.
-inline std::vector<Cache::HostKey> Cache::host_victims(const Rank& above, bool* outranked) const {
+// With `outranked`, whether an entry was passed over for ranking at or above `above`; what is booked in the states' room is among them only with `states`.
+inline std::vector<Cache::HostKey> Cache::host_victims(const Rank& above, bool* outranked, bool states) const {
     std::vector<std::pair<std::pair<bool, Rank>, HostKey>> keys;
     const auto add = [&](HostKind kind, uint64_t id, const Rank& r) {
         if (r < above) keys.push_back({{kind != HostKind::picture && written_soon(kind == HostKind::boundary, id), r}, {kind, id}});
         else if (outranked) *outranked = true;
     };
     for (const Boundary& b : bounds_)
-        if (b.id != pinned_bound_ && !waiting_has(waiting_bounds_, b.id)) add(HostKind::boundary, b.id, rank(b));
+        if ((states || !b.in_states) && b.id != pinned_bound_ && !waiting_has(waiting_bounds_, b.id)) add(HostKind::boundary, b.id, rank(b));
     for (const HostDonor& h : host_)
         if (h.id != promoting_ && !waiting_has(waiting_host_, h.id) && !read_source(h.id)) add(HostKind::copy, h.id, rank(h));
     for (const Picture& p : pictures_) add(HostKind::picture, p.id, rank(p));
@@ -353,14 +436,14 @@ inline std::vector<Cache::HostKey> Cache::host_victims(const Rank& above, bool* 
 inline bool Cache::host_room_for(size_t bytes, const Rank& above) {
     // Nothing goes where all that may go would not make the room.
     size_t most = 0;
-    for (const HostKey& key : host_victims(above)) most += entry_bytes(key);
-    if (host_held_ + bytes > host_cap_ + most) return false;
-    while (host_held_ + bytes > host_cap_) {
-        const auto victims = host_victims(above);
-        if (victims.empty()) break;
+    std::vector<HostKey> victims = host_victims(above);
+    for (const HostKey& key : victims) most += entry_bytes(key);
+    if (copies_held() + bytes > copies_cap() + most) return false;
+    while (!copies_fit(bytes) && !victims.empty()) {
         drop_entry(victims.front());
+        if (!copies_fit(bytes)) victims = host_victims(above);
     }
-    return host_held_ + bytes <= host_cap_;
+    return copies_fit(bytes);
 }
 
 // What the entry `key` names holds of the host tier's bytes.
@@ -402,6 +485,7 @@ inline void Cache::drop_bound(size_t i) {
     else this->gone(bounds_[i].tokens, gone ? Move::boundary_lost : Move::boundary_dropped, bounds_[i].state.length, bounds_[i].state.length, gone ? "server: cache: the state at %zu tokens left host memory with no file\n" : nullptr,
                bounds_[i].state.length);
     host_held_ -= bounds_[i].state.held;
+    if (bounds_[i].in_states) states_held_ -= bounds_[i].state.held;
     release_entry(true, bounds_[i].id, bounds_[i].state);
     bounds_.erase(bounds_.begin() + (std::ptrdiff_t)i);
 }
@@ -545,11 +629,11 @@ inline size_t Cache::tail_length(const Donor& d) const {
 inline Cache::HostRoom Cache::host_room(size_t n, const Rank& mine, size_t tails) const {
     HostRoom plan;
     const size_t bytes = model_.host_bytes(n) + tails;
-    if (bytes > host_cap_) {
+    if (bytes > copies_cap()) {
         plan.why = HostRoom::Why::larger;
         return plan;
     }
-    size_t held = host_held_, parked = parked_held(), heap = host_tails_ + tails;
+    size_t held = copies_held(), parked = parked_held(), heap = host_tails_ + tails;
     std::vector<size_t> freed;
     // An entry released leaves its slabs idle for the copy, or parked beside the tier's limit while its write stops (release_entry).
     const auto release = [&](const infer::HostHistory& h, bool bound, uint64_t id) {
@@ -562,7 +646,7 @@ inline Cache::HostRoom Cache::host_room(size_t n, const Rank& mine, size_t tails
         if (freed.size() < slabs.size()) freed.resize(slabs.size(), 0);
         for (size_t k = 0; k < slabs.size(); ++k) freed[k] += slabs[k];
     };
-    const auto short_of = [&] { return held + bytes > host_cap_; };
+    const auto short_of = [&] { return held + bytes > copies_cap(); };
     bool outranked = false;
     // The images' rows an entry holds are no slab, so what goes with it is the slabs' to take.
     const auto release_rows = [&](size_t bytes) {

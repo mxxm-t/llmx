@@ -541,7 +541,7 @@ inline void Cache::prove(const Lines& lines, Request& r) {
         // The path the proof read is a history read from disk from here, a host entry where the tier has the room.
         // Only what loses nothing makes its room.
         host_room_for(proved.held, Rank::above_nothing_lost());
-        if (proved.owner && host_held_ + proved.held <= host_cap_) {
+        if (proved.owner && copies_fit(proved.held)) {
             host_.emplace_back();
             HostDonor& d = host_.back();
             d.id = ++donor_ids_;
@@ -823,12 +823,12 @@ inline void Cache::stream_round(const Lines& lines) {
 }
 
 // Starts the read of a path into slabs it takes host room for as a write-back does, a history of `tokens` computed as `classes` record, for request r; the read's id, or 0 where the room or the memory is not to be had.
-// A history larger than the whole host tier is streamed to the devices instead (start_stream); under the lock.
+// A history larger than the host tier's room for copies is streamed to the devices instead (start_stream); under the lock.
 inline uint64_t Cache::start_read(const std::vector<std::shared_ptr<Request>>& active, const DiskIndex::Path& path, bool state_only, const std::vector<uint32_t>& tokens, const std::vector<RowClass>& classes, const Request& r, uint64_t source, const DiskIndex::Path* whole) {
     const size_t length = path.length;
     const bool blocks = !state_only;
     const size_t bytes = model_.host_bytes(length, blocks);
-    if (blocks && bytes > host_cap_) return start_stream(active, path, tokens, classes, r);
+    if (blocks && bytes > copies_cap()) return start_stream(active, path, tokens, classes, r);
     DiskRead rd;
     rd.state_only = state_only;
     // A state alone is read for the rows host entry `source` holds, 0 for a device donor's: the room it takes is never that entry's, and where there is no other the blocks of `whole` are read with their state instead.
@@ -839,13 +839,13 @@ inline uint64_t Cache::start_read(const std::vector<std::shared_ptr<Request>>& a
         moved(Move::read_refused, "server: a history of %zu tokens on disk was not read back (%s); its request reads its prompt", length, why);
         return uint64_t(0);
     };
-    if (bytes > host_cap_) return refused("its state is larger than the host tier");
+    if (bytes > copies_cap()) return refused("its state is larger than the host tier's room for copies");
     reading_for_ = rd.source;
     // A read is for a conversation that came back, so it ranks as one, newest of all.
     host_room_for(bytes, Rank{2, std::filesystem::file_time_type::clock::now()});
     reading_for_ = 0;
-    if (host_held_ + bytes > host_cap_ && rd.source && whole) return start_read(active, *whole, false, tokens, classes, r);
-    if (host_held_ + bytes > host_cap_) return refused("the host tier has no room it may give");
+    if (!copies_fit(bytes) && rd.source && whole) return start_read(active, *whole, false, tokens, classes, r);
+    if (!copies_fit(bytes)) return refused("the host tier has no room it may give");
     const Clock::time_point slabs = Clock::now();
     try {
         model_.take_host(length, rd.history, copy_limit(), blocks, 0, true, defer_);
@@ -868,22 +868,28 @@ inline uint64_t Cache::start_read(const std::vector<std::shared_ptr<Request>>& a
     return id;
 }
 
-// Once host entries not on disk and within the age limit hold more than three quarters of the host tier, the one the ranking would drop next is written while it stays a host entry.
+// Once host entries not on disk and within the age limit hold more than three quarters of the copies' room or of the states', the one of that room the ranking would drop next is written while it stays a host entry.
 // Room taken later releases entries on disk first (rank's class 0), so a demotion never waits for a write and writes nothing the host tier keeps (docs/design/DISK-TIER.md, Demotion); under the lock, one file at a time.
 inline void Cache::write_ahead() {
     if (!disk_->can_write()) return;
-    size_t unwritten = 0;
+    size_t copies = 0, states = 0;
+    bool no_place = false;   // for an unwritten state of the states' room in the copies' room
     for (HostDonor& h : host_)
-        if (!h.disk && !h.superseded && !h.own && !aged(h.used)) unwritten += h.history.held;
+        if (!h.disk && !h.superseded && !h.own && !aged(h.used)) copies += h.history.held;
     for (Boundary& b : bounds_)
-        if (!b.disk && !aged(b.used)) unwritten += b.state.held;
-    if (unwritten <= host_cap_ / 4 * 3) return;
-    for (const auto& [kind, id] : host_victims(Rank{3, {}})) {
+        if (!b.disk && !aged(b.used)) {
+            (b.in_states ? states : copies) += b.state.held;
+            no_place = no_place || (b.in_states && !b.superseded && !copies_fit(b.state.held));
+        }
+    // A state leaving its room for free room of the copies is not lost, so the states' room is written, and the entries ranked for it, only where the copies' has none.
+    const bool copies_full = copies > copies_cap() / 4 * 3, states_full = no_place && states > state_share_ / 4 * 3;
+    if (!copies_full && !states_full) return;
+    for (const auto& [kind, id] : host_victims(Rank{3, {}}, nullptr, true)) {
         if (kind == HostKind::picture) continue;
         if (kind == HostKind::boundary) {
             for (Boundary& b : bounds_)
-                if (b.id == id && !b.disk && !b.superseded && write_from(b)) return;
-        } else {
+                if (b.id == id && (b.in_states ? states_full && !copies_fit(b.state.held) : copies_full) && !b.disk && !b.superseded && write_from(b)) return;
+        } else if (copies_full) {
             for (HostDonor& h : host_)
                 if (h.id == id && !h.disk && !h.superseded && !h.own && write_from(h)) return;
         }

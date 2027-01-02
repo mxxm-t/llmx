@@ -1225,7 +1225,7 @@ struct Tier {
     std::vector<uint32_t> asked;
     Reply reply;
 
-    Tier(std::string w, const Make& mk, const bpe::Tokenizer& t, uint32_t v, size_t n, size_t slabs) : what(std::move(w)), make(mk), tok(t), vocab(v), seats(n), sched(*model, t, n, 64, 0, false, slabs * ((size_t)64 << 20)) {}
+    Tier(std::string w, const Make& mk, const bpe::Tokenizer& t, uint32_t v, size_t n, size_t slabs, const server::DiskOptions& disk = {}) : what(std::move(w)), make(mk), tok(t), vocab(v), seats(n), sched(*model, t, n, 64, 0, false, slabs * ((size_t)64 << 20), nullptr, 0, false, disk) {}
     ~Tier() {
         sched.stop();
         runner.join();
@@ -2406,10 +2406,10 @@ void turns_at_edge(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab, 
     std::cout << "server-resume: " << what << ": the newer request waited from pass " << waits << ", decoded again at pass " << back << " and the older one ended at pass " << last << ", " << stats.pauses << " pauses\n";
 }
 
-// A kept conversation beside turns at the pool's edge: a conversation of two turns in a host tier of three slabs, then two uncapped requests changing turns a growth step each.
+// A kept conversation beside turns at the pool's edge: a conversation of two turns in a host tier with room for three copies, then two uncapped requests changing turns a growth step each.
 // A request's copy supersedes the one its pause before left, so the conversation's third turn still forks its second, promoted from host memory.
-void turns_keep_others(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab, const std::string& what, size_t older = 40, bool exact = false) {
-    const size_t pool = 16 * kBlock, host = 3 * ((size_t)64 << 20);
+void turns_keep_others(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab, const std::string& what, size_t older = 40, bool exact = false, size_t slabs = 3) {
+    const size_t pool = 16 * kBlock, host = slabs * ((size_t)64 << 20);
     const auto follow = [&](const Req& first, const Reply& reply, uint32_t seed) {
         Req f{first.prompt, 20};
         for (uint32_t id : ids_of(reply)) f.prompt.push_back(id);
@@ -4029,7 +4029,7 @@ void disk_never_blocks(const Make& make, const bpe::Tokenizer& tok, uint32_t voc
     }
 }
 
-// Six conversations in turn through a host tier of four copies, each turn's writes waited for, so the first conversation's copy is on disk alone (docs/design/DISK-TIER.md, Restore).
+// Six conversations in turn through a host tier of `copies` copies, each turn's writes waited for, so the first conversation's copy is on disk alone (docs/design/DISK-TIER.md, Restore).
 // Then that conversation's follow-up, its prompt, reply and 30 tokens more, is asked for.
 struct Demoted {
     std::vector<Req> turns;
@@ -4037,12 +4037,12 @@ struct Demoted {
     Req follow;
 };
 // `files` is how many files a copy is on disk: its blocks' segment and, on a model that keeps a state, its state.
-Demoted demote(server::Scheduler& sched, uint32_t vocab, const std::string& what, size_t files = 1) {
+Demoted demote(server::Scheduler& sched, uint32_t vocab, const std::string& what, size_t files = 1, size_t copies = 4) {
     Demoted d;
     for (uint32_t k = 0; k < 6; ++k) d.turns.push_back(Req{prompt_of(30 + k, 300, vocab), 20});
     for (size_t k = 0; k < d.turns.size(); ++k) {
         d.replies.push_back(drain(*sched.submit(d.turns[k].prompt, params_of(d.turns[k]))));
-        const size_t written = (k >= 4 ? k - 3 : 0) * files;
+        const size_t written = (k >= copies ? k - copies + 1 : 0) * files;
         within_disk_wait([&] { return sched.stats().disk_entries == written; }, what + ": " + std::to_string(written) + " entries on disk after turn " + std::to_string(k));
     }
     d.follow.prompt = d.turns[0].prompt;
@@ -4067,7 +4067,8 @@ void disk_restore(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab, s
         server::Scheduler sched(*model, tok, 1, 64, 0, false, 4 * devices * ((size_t)64 << 20), nullptr, 0, false, disk.options(uint64_t(1) << 30));
         std::thread runner([&] { sched.run(); });
         try {
-            d = demote(sched, vocab, what, model->keeps_state() ? 2 : 1);
+            // A state slot past the one sequence takes a copy's place in the tier.
+            d = demote(sched, vocab, what, model->keeps_state() ? 2 : 1, model->keeps_state() ? 3 : 4);
             const auto h = sched.submit(d.follow.prompt, params_of(d.follow));
             got = drain(*h);
             reused = h->reused();
@@ -6992,6 +6993,27 @@ void disk_adopt_proved(const Make& make, const bpe::Tokenizer& tok, uint32_t voc
     std::cout << "server-resume: " << what << ": a path to " << end << " forked at " << fork << ", " << seen << "\n";
 }
 
+// A full states' room is written ahead to disk only where the copies' room has no place for the state that leaves it next; with `free` copies' room no write starts.
+void states_written_when_lost(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab, bool free) {
+    DiskRoot disk("states");
+    server::DiskOptions options = disk.options(uint64_t(1) << 30);
+    options.idle = std::chrono::hours(1);   // no idle write, so each write is one ahead of need
+    Tier t(std::string("a full states' room beside a ") + (free ? "free" : "full") + " copies' room", make, tok, vocab, 1, free ? 16 : 4, options);
+    within_a_minute([&] { return t.sched.stats().disk_ready; }, t.what + ": the disk tier made");
+    for (int k = 0; k < 5; ++k) t.ask(t.with({}, 700), k < 3 ? 0 : 300);
+    require(t.sched.stats().boundaries == 2, "set-up: " + t.what + ": " + std::to_string(t.sched.stats().boundaries) + " messages' starts kept, against 2");
+    if (free) {
+        const uint64_t started = t.sched.stats().moves[(size_t)server::Move::write_started];
+        require(!started && disk.files(".kv").empty(), t.what + ": " + std::to_string(started) + " writes to disk started, against none");
+    } else {
+        within_disk_wait([&] {
+            const std::vector<fs::path> files = disk.files(".kv");
+            return std::any_of(files.begin(), files.end(), [](const fs::path& f) { const server::DiskIndex::File d = described(f); return d.state && d.end == 300 / kBlock * kBlock; });
+        }, t.what + ": a message's start on disk");
+    }
+    t.done();
+}
+
 // A job whose ids a donor already holds whole reads nothing and leaves nothing: a turn's next-turn ids are given twice, as after a restart the history read from disk is the one its job would write.
 // The second job must fork the first's donor at its end and read no row, with the donors, the checkpoint slots, the reserved blocks and, once the server has stopped under keep, the files on disk those of one job.
 void job_holds_its_ids(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab, const std::string& what) {
@@ -8034,7 +8056,8 @@ int main(int argc, char** argv) {
             hybrid(mixed, bpe::Tokenizer(mixed), (uint32_t)kHybrid.vocab);
             hybrid_checkpoints(mixed, bpe::Tokenizer(mixed), (uint32_t)kHybrid.vocab);
             turns_at_edge(on(mixed, [] { return cpus(1); }, 3, 1), bpe::Tokenizer(mixed), (uint32_t)kHybrid.vocab, "turns at the pool's edge on a hybrid model");
-            turns_keep_others(on(mixed, [] { return cpus(1); }, 3, 3), bpe::Tokenizer(mixed), (uint32_t)kHybrid.vocab, "a kept conversation beside turns at the pool's edge on a hybrid model");
+            // Three state slots for two sequences: the tier has a slab for states beside the three copies.
+            turns_keep_others(on(mixed, [] { return cpus(1); }, 3, 3), bpe::Tokenizer(mixed), (uint32_t)kHybrid.vocab, "a kept conversation beside turns at the pool's edge on a hybrid model", 40, false, 4);
             for (size_t devices = 1; devices <= 2; ++devices)
                 message_boundaries(on(mixed, [devices] { return cpus(devices); }, 3, 3), bpe::Tokenizer(mixed), (uint32_t)kHybrid.vocab,
                                    "message boundaries on " + std::to_string(devices) + " CPU" + (devices > 1 ? "s" : ""));
@@ -8054,6 +8077,7 @@ int main(int argc, char** argv) {
                 running_start_stays(on(mixed, [] { return cpus(1); }, 2, 4), words, (uint32_t)kHybrid.vocab);
                 pushed_start_stays(on(mixed, [] { return cpus(1); }, 2, 4), words, (uint32_t)kHybrid.vocab);
                 forked_start_stays(on(mixed, [] { return cpus(1); }, 2, 4), words, (uint32_t)kHybrid.vocab);
+                for (const bool free : {true, false}) states_written_when_lost(one_seat, words, (uint32_t)kHybrid.vocab, free);
             }
             tail_boundary_goes_first(on(mixed, [] { return cpus(1); }, 3, 3), bpe::Tokenizer(mixed), (uint32_t)kHybrid.vocab);
             state_beside_jobs(on(mixed, [] { return cpus(1); }, 4, 1), bpe::Tokenizer(mixed), (uint32_t)kHybrid.vocab, 1, true);

@@ -324,7 +324,9 @@ public:
     Cache(infer::Model& model, std::mutex& m, Pools pools, size_t max_seqs, size_t host_cap, size_t limit, Clock::duration wait_bound, std::optional<std::chrono::milliseconds> read_wait,
           std::optional<double> recompute_row_ms, Clock::time_point epoch)
         : model_(model), m_(m), pools_(std::move(pools)), max_seqs_(max_seqs), host_cap_(host_cap), limit_(limit), wait_bound_(wait_bound), read_wait_(read_wait), recompute_row_ms_(recompute_row_ms),
-          epoch_(epoch) {}
+          epoch_(epoch), state_share_(state_share(model, max_seqs, limit, host_cap)) {}
+    // The states' room of a host tier of `cap` bytes (host_state_share), which the start line gives too.
+    static size_t state_share(const infer::Model& model, size_t max_seqs, size_t limit, size_t cap);
     // The scheduler's requests waiting for admission, queued and paused, which the calls that search them are given; under the lock.
     struct Lines {
         std::deque<std::shared_ptr<Request>>& queue;
@@ -810,6 +812,9 @@ public:
             bound->used = std::filesystem::file_time_type::clock::now();
             // A tail boundary a request forks ranks as any boundary from now on.
             bound->tail = false;
+            // Its message asks for no boundary where the fork ends at its start, so the fork is the use that brings the state back to the states' room.
+            bound->writer = r.get();
+            state_back(bound->id, bound->used);
         }
         // One paused before its first pass holds the picks it goes on from, though it is not live yet.
         if (r->cache_state_.turn.live() || r->cache_state_.turn.picked()) model_.give_turn(r->seq_, std::move(r->cache_state_.turn));
@@ -847,13 +852,15 @@ public:
     void host_pressure();
     // Defined below, out of the class.
     bool checkpoint_room(size_t keeps, uint64_t spare = 0);
-    // A holder's place in the one ranking of what stays (rank): its class, 0 where its going loses nothing, 1 for a conversation that did not come back and 2 for one that did, then its last use.
+    // A holder's place in the one ranking of what stays (rank): its class, 0 where its going loses nothing or only a state's rows, 1 for a conversation that did not come back and 2 for one that did, then its last use.
+    // In class 0 what loses nothing goes before the states that cost `rows`, and of one conversation's states the one that costs the fewest goes first.
     struct Rank {
         int cls = 0;
         std::filesystem::file_time_type used{};
-        bool operator<(const Rank& o) const { return cls != o.cls ? cls < o.cls : used < o.used; }
-        // Above class 0 and nothing else: the least time, as a file clock's epoch may lie after today (libstdc++ counts from 2174).
-        static Rank above_nothing_lost() { return {1, (std::filesystem::file_time_type::min)()}; }
+        size_t rows = 0;
+        bool operator<(const Rank& o) const { return std::make_tuple(cls, rows > 0, used, rows) < std::make_tuple(o.cls, o.rows > 0, o.used, o.rows); }
+        // Above what loses nothing and below every state that costs rows: the least time, as a file clock's epoch may lie after today (libstdc++ counts from 2174).
+        static Rank above_nothing_lost() { return {0, (std::filesystem::file_time_type::min)(), 1}; }
     };
     void asked_boundary(Request& r);
     void boundary_out(Request& r, bool keep);
@@ -905,13 +912,14 @@ public:
             lk.lock();
             // A job's donor supersedes its own conversation's older donors, so it never takes an unrelated conversation's place while those stay.
             if (r->job_ && donors_.size() >= max_seqs_)
-                for (Donor& o : donors_) o.superseded = o.superseded || supersedes(*r, o.id, o.tokens);
+                for (Donor& o : donors_) supersede(o, *r);
         }
         if (lk.owns_lock()) {
             Donor d;
             d.id = id = ++donor_ids_;
             d.back = back;
             d.own = least != 0;
+            if (!least) r->parked_at_ = held;
             d.tokens.assign(h.begin(), h.begin() + (std::ptrdiff_t)std::min(h.size(), held));
             d.classes = clip(r->classes_, held);
             d.tails = tails_below(r->cache_state_.tails, r->media_, held);
@@ -925,6 +933,10 @@ public:
             // Where a finished request's donor ends at its prompt's checkpoint the copy is the longer one, its rows past the prompt decode rows no later prompt forks.
             for (Donor& o : donors_) o.superseded = o.superseded || (r->paused_as_ && o.on_host == r->paused_as_);
             donors_.push_back(std::move(d));
+            // A job given its ids while the reply was written forked the request and not this donor.
+            if (!least && !r->job_)
+                if (const std::pair<size_t, size_t> at = job_of(active, r.get()); at.first != npos || at.second != npos) mark_turn(*r, (at.first != npos ? active[at.first] : jobs_[at.second])->prompt_);
+            wrote_no_more(*r);
             moved(Move::parked);
             // A donor holding a block that no copy can take (copy_length 0) is counted and said; a paused request's own inside a block is copied whole for its take-back alone (tail_length).
             if (held >= model_.kv_block_tokens() && !copy_length(donors_.back()) && !tail_length(donors_.back())) {
@@ -1203,7 +1215,11 @@ public:
             restores_.clear();
         }
         for (Follow& f : given) {
-            if (f.whole && !f.ids.empty()) trim(f.of->parked_, f.ids);
+            if (f.whole && !f.ids.empty()) {
+                trim(f.of->parked_, f.ids);
+                std::lock_guard<std::mutex> lk(m_);
+                mark_turn(*f.of, f.ids);
+            }
             const std::pair<size_t, size_t> at = job_of(active, f.of.get());
             std::shared_ptr<Request> j = at.first != npos ? active[at.first] : at.second != npos ? jobs_[at.second] : nullptr;
             if (j && j->seq_.in_flight()) {
@@ -1403,6 +1419,7 @@ public:
         boundary_out(r, false);
         try { model_.reset(r.seq_); } catch (const std::exception&) {}
         std::lock_guard<std::mutex> lk(m_);
+        wrote_no_more(r);
         r.need_.clear();
         note_room(active);
     }
@@ -1470,6 +1487,7 @@ private:
         const Request* promoted_for = nullptr;   // the request its promotion was for, the one that may take or fork it while its copies land
         bool own = false;             // a paused request's own (Cache::park with `least`), or promoted from its own copy inside a block (HostDonor::own)
         size_t keep = std::numeric_limits<size_t>::max();   // what its next turn's ids share with it, past which nothing is copied or written (trim)
+        bool parts = false;           // holds the state of a turn whose reply a job reads (turn_state), whatever the job forked: the state stays as a boundary when the donor goes, for a next turn that parts from the job's ids
         bool settled = false;         // a request that needs its room found it whole on disk, or the disk refused it then, so none waits for it any more (awaited_write)
         std::vector<ImageTail> tails;               // its images' last rows (Request::CacheState::tails)
     };
@@ -1507,12 +1525,26 @@ private:
     struct Boundary : Kept {
         infer::HostHistory state;
         uint64_t disk = 0;         // as HostDonor::disk
+        bool in_states = false;    // booked in the states' room (states_held_) rather than in the copies'
+        const Request* writer = nullptr;   // the running request that holds its rows, until it leaves a donor or ends; compared only
         bool tail = false;         // a prompt's tail rather than a message's start (Request::CacheState::boundary_tail): it loses nothing by going until a request forks it
     };
     // Defined below, out of the class.
     void keep_boundary(Donor& d);
     void keep_boundary_of(Request& r, infer::Sequence& seq, std::optional<size_t> kept);
-    void keep_boundary(infer::Sequence& seq, const std::vector<uint32_t>& tokens, const std::vector<RowClass>& classes, bool back, bool spare);
+    void keep_boundary(infer::Sequence& seq, const std::vector<uint32_t>& tokens, const std::vector<RowClass>& classes, bool back, bool spare, const Request* writer = nullptr);
+    size_t state_cost(const HeldTokens& tokens, const std::vector<RowClass>& classes, size_t n, uint64_t self) const;
+    bool with_rows(const Boundary& b) const;
+    bool state_room_for(size_t bytes, size_t cost, std::filesystem::file_time_type now);
+    void state_back(uint64_t id, std::filesystem::file_time_type now);
+    void wrote_no_more(const Request& r) {
+        for (Boundary& b : bounds_)
+            if (b.writer == &r) b.writer = nullptr;
+    }
+    // The histories' copies and what is read from disk have the tier less the states' room, and never that room.
+    size_t copies_cap() const { return host_cap_ - state_share_; }
+    size_t copies_held() const { return host_held_ - states_held_; }
+    bool copies_fit(size_t bytes) const { return copies_held() + bytes <= copies_cap(); }
     Boundary* find_bound(uint64_t id);
     void drop_bound(size_t i);
     // A picture's rows whole, as its encode landed them, for any later request that holds the picture: an entry of the host tier with its own place in the ranking (docs/VISION.md, section 5).
@@ -1531,7 +1563,7 @@ private:
     Rank rank(const Boundary& b) const;
     Rank rank(const Picture& p) const { return {aged(p.used) ? 0 : p.back ? 2 : 1, p.used}; }
     bool writing(const Donor& d) const;
-    std::vector<HostKey> host_victims(const Rank& above, bool* outranked = nullptr) const;
+    std::vector<HostKey> host_victims(const Rank& above, bool* outranked = nullptr, bool states = false) const;
     size_t entry_bytes(const HostKey& key) const;
     void drop_entry(const HostKey& key);
     bool host_room_for(size_t bytes, const Rank& above);
@@ -1621,7 +1653,7 @@ private:
         return false;
     }
     // Whether a history of `n` tokens is one the host tier cannot keep, its copy larger than the whole tier, so the disk is its only save (write_back, disk_round).
-    bool beyond_host(size_t n) const { return model_.host_bytes(n) > host_cap_; }
+    bool beyond_host(size_t n) const { return model_.host_bytes(n) > copies_cap(); }
     // Whether what was last used then is past the disk tier's age limit, so it is never written and its going loses nothing worth keeping.
     bool aged(std::filesystem::file_time_type used) const { return disk_ && disk_->expired(used); }
     // The most reads from disk in flight (docs/design/DISK-TIER.md, Restore).
@@ -1725,6 +1757,7 @@ private:
         const size_t p = r.prompt_.size();
         if (r.job_) {
             r.source_ = shared && !from ? donors_[d].id : 0;
+            if (r.of_) mark_turn(*r.of_, r.prompt_);
             // A job reads every id it has at its prompt's extent, its last stretch open-ended, an image's rows under the image's digest.
             prompt_classes(r, shared, r.classes_);
             if (!r.classes_.empty() && r.classes_.back().end == p && r.classes_.back().image == std::array<uint8_t, 32>{} && r.classes_.back().extent == p)
@@ -1893,6 +1926,9 @@ private:
     }
     // Defined below, out of the class.
     void supersede(const Request& j, uint64_t kept);
+    void supersede(Donor& o, const Request& j) const;
+    bool turn_state(const Donor& o, const Request& of, const std::vector<uint32_t>& ids) const;
+    void mark_turn(const Request& of, const std::vector<uint32_t>& ids);
     void note_miss(const Request& r, size_t shared);
     static bool supersedes(const Request& j, uint64_t id, const std::vector<uint32_t>& tokens);
     bool host_growing_ = true;            // its slabs are not all taken yet (grow_host), under the lock
@@ -1949,6 +1985,7 @@ private:
     mutable std::atomic<size_t> scans_{0};
     ReuseMiss last_miss_;
     size_t host_held_ = 0, host_hits_ = 0, host_moved_ = 0;   // under the lock
+    size_t states_held_ = 0;                                   // of host_held_, what is booked in the states' room (Boundary::in_states), under the lock
     size_t host_tails_ = 0;                                    // of host_held_, what is no slab: the images' rows the copies keep (ImageTail) and pictures_, under the lock
     std::vector<Follow> follows_;                 // under the lock, the ids given since the last round
     std::vector<std::shared_ptr<Request>> restores_;   // under the lock, jobs restore_later made since follow_up last took them in
@@ -2043,6 +2080,7 @@ private:
     const std::optional<std::chrono::milliseconds> read_wait_;   // DiskOptions::read_wait
     const std::optional<double> recompute_row_ms_;   // DiskOptions::recompute_row_ms
     const Clock::time_point epoch_;       // the server's start, which the scheduler's clocks count from
+    const size_t state_share_;            // of host_cap_, the states' room, which no copy takes from (host_state_share); 0 where the slots are no more than the sequences
     double prompt_ms_row_ = 0;            // the scheduler thread's, a pass's milliseconds a prompt row as the scheduler measured it (Scheduler::measure_prompt); 0 until a pass has
     WriteTurn turn_ = WriteTurn::whole;   // under the lock, how a turn-end write may go (write_turn)
     size_t taken_back_ = 0;               // under the lock, resumes that took their donor back

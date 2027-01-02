@@ -131,6 +131,11 @@ void host_tier(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok) {
             "the host tier with images: " + std::to_string(stats.host_hits) + " promotions and " + std::to_string(stats.prefix_tokens) + " tokens reused, against 2 and " + std::to_string(4 * kBlock));
 }
 
+// A host tier for one sequence of `model` whose copies' room holds four copies' slabs and a MiB for the images' last rows they keep (ImageTail), the states' room beside it (server::host_state_share).
+size_t four_copies(const infer::Model& model) {
+    return 4 * ((size_t)64 << 20) + ((size_t)1 << 20) + server::state_slots_bytes(model.checkpoint_slots(), 1, model.host_bytes(model.kv_block_tokens(), false));
+}
+
 // Six conversations with images demoted to disk, the first's asked for again: its history is read back from disk, given its images by the request, forked at 256 tokens and gives the reply it gives on a fresh model.
 void disk_tier(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok) {
     const Make make = on(weights, [] { return cpus(1); }, 3, 3);
@@ -143,8 +148,7 @@ void disk_tier(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok) {
     size_t reused = 0;
     server::Scheduler::Stats stats;
     {
-        // Four copies' slabs and a MiB for the images' last rows the copies keep (ImageTail).
-        server::Scheduler sched(*model, tok, 1, 64, 0, false, 4 * ((size_t)64 << 20) + ((size_t)1 << 20), nullptr, 0, false, disk.options(uint64_t(1) << 30));
+        server::Scheduler sched(*model, tok, 1, 64, 0, false, four_copies(*model), nullptr, 0, false, disk.options(uint64_t(1) << 30));
         std::thread runner([&] { sched.run(); });
         const auto submit = [&](const Req& r) {
             return sched.submit(r.prompt, params_of(r), std::numeric_limits<size_t>::max(), 0, server::Request::Clock::now(), {}, images_of(r));
@@ -235,7 +239,7 @@ void lost_proof(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, Lost 
     using Ask = std::function<std::shared_ptr<server::Request>(const Req&)>;
     const auto with_server = [&](const std::function<void(server::Scheduler&, const Ask&)>& run) {
         auto model = make(2048, 16);
-        server::Scheduler sched(*model, tok, 1, 64, 0, false, 4 * ((size_t)64 << 20) + ((size_t)1 << 20), nullptr, 0, false, options);
+        server::Scheduler sched(*model, tok, 1, 64, 0, false, four_copies(*model), nullptr, 0, false, options);
         std::thread runner([&] { sched.run(); });
         try {
             run(sched, [&](const Req& r) { return sched.submit(r.prompt, params_of(r), std::numeric_limits<size_t>::max(), 0, server::Request::Clock::now(), {}, images_of(r)); });

@@ -1399,6 +1399,13 @@ void rooms_by_hand() {
 
 // The host tier's default size: max_seqs histories within the prefixes' share of the host budget (infer::host_shares), none where the share is unknown or a history takes nothing.
 void host_cache_by_hand() {
+    require(server::host_state_share(3, 1, 128, 640, 896) == 256, "two states of 128 bytes beside a history of 640 did not take 256 of 896");
+    require(server::host_state_share(3, 1, 128, 640, 700) == 60, "the states' share passed what the tier holds above its histories");
+    require(server::host_state_share(3, 1, 128, 640, 640) == 0, "a tier that holds only its histories gave the states a share");
+    require(server::host_state_share(16, 16, 128, 640, 20000) == 0, "one state slot a sequence gave the states a share");
+    require(server::host_state_share(0, 4, 128, 640, 20000) == 0, "fewer state slots than sequences gave the states a share");
+    require(server::host_cache_default(640, 1, 2000, 256) == 896, "a history of 640 bytes and 256 for its states did not take 896");
+    require(server::host_cache_default(640, 1, 700, 256) == 700, "a history and its states past a cap of 700 bytes did not take 700");
     require(server::host_cache_default(100, 8, 1000) == 800, "8 histories of 100 bytes below a cap of 1000 bytes did not take 800");
     require(server::host_cache_default(100, 8, 800) == 800, "8 histories of 100 bytes at a cap of 800 bytes did not take 800");
     require(server::host_cache_default(100, 8, 500) == 500, "8 histories of 100 bytes past a cap of 500 bytes did not take 500");

@@ -311,6 +311,7 @@ private:
     Clock::time_point read_at_{};  // when its last pass with prompt rows formed, which a prompt waiting by then had no room in (Scheduler::beside_share)
     bool finished_ = false;        // it has left the active set for good
     uint64_t parked_ = 0;          // the donor it left as it finished
+    size_t parked_at_ = 0;         // where that donor's state stands, by which any holder of the state is known (Cache::turn_state)
     // The proof of another build's files on its history's path (Scheduler::prove): its id, where the slice that reaches it ends for the next comparison and whether that one takes the state there.
     // `unproved_` says its cache holds rows restored from those files, which leave with a proof that does not end equal.
     uint64_t proof_ = 0;

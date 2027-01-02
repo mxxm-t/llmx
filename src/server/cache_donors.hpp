@@ -158,6 +158,8 @@ inline void Cache::drop_donor(size_t i, bool evicted, bool hold) {
     Donor& d = donors_[i];
     // Only a device with a second stream needs the hold; elsewhere the copy runs in order before any pass that reuses the rows.
     hold = hold && model_.runs_beside();
+    // The job's donor will hold this one's rows but not its state, and a whole copy goes once superseded, so the state stays on its own where states have a room.
+    if (state_share_ && evicted && d.parts) keep_boundary(d);
     Held held;
     if (evicted && write_back(d, hold, &held.pending, &held.tickets) && hold) {
         held.seq = std::move(d.seq);
@@ -182,16 +184,36 @@ inline void Cache::reap_held(bool all) {
 }
 
 // Job j's donor `kept` supersedes the other donors of its conversation, in the device tier and the host tier alike: the one it forked, the request's it reads the reply of and every one whose tokens its own begin with.
-// Each goes to the front of its tier, oldest first among them, so it is the first to go when room is needed, and a superseded donor the devices evict is not copied to host memory; under the lock.
+// Each goes to the front of its tier, oldest first among them, so it goes first when room is needed, and one the devices evict is not copied to host memory but for its state where Donor::parts; under the lock.
 inline void Cache::supersede(const Request& j, uint64_t kept) {
     for (Donor& d : donors_)
-        if (d.id != kept && supersedes(j, d.id, d.tokens)) d.superseded = true;
+        if (d.id != kept) supersede(d, j);
     for (HostDonor& h : host_)
         if (h.id != kept && supersedes(j, h.id, h.tokens)) {
             h.superseded = true;
         }
     std::stable_partition(donors_.begin(), donors_.end(), [](const Donor& d) { return d.superseded; });
     std::stable_partition(host_.begin(), host_.end(), [](const HostDonor& h) { return h.superseded; });
+}
+
+// Donor o marked where job j's donor supersedes it, and as holding the turn's state (Donor::parts).
+inline void Cache::supersede(Donor& o, const Request& j) const {
+    if (!supersedes(j, o.id, o.tokens)) return;
+    o.superseded = true;
+    o.parts = o.parts || (j.of_ && turn_state(o, *j.of_, j.prompt_));
+}
+
+// Whether donor o holds the state of the turn `of`, whose reply a job of `ids` reads, known by its place and the ids below it, since a donor promoted from a copy or left by the job giving way has an id of its own.
+inline bool Cache::turn_state(const Donor& o, const Request& of, const std::vector<uint32_t>& ids) const {
+    if (!of.parked_at_ || !model_.keeps_state()) return false;
+    const std::optional<size_t> kept = model_.checkpoint(o.seq);
+    const std::vector<uint32_t>& t = o.tokens.ids();
+    return kept && *kept == of.parked_at_ && *kept <= std::min(t.size(), ids.size()) && std::equal(t.begin(), t.begin() + (std::ptrdiff_t)*kept, ids.begin());
+}
+
+// The donors holding the state of the turn `of` marked (Donor::parts): as the turn ends with a job of it there, as its whole reply's ids come and as a job of it is admitted, so whichever comes last finds the donor; under the lock.
+inline void Cache::mark_turn(const Request& of, const std::vector<uint32_t>& ids) {
+    for (Donor& o : donors_) o.parts = o.parts || turn_state(o, of, ids);
 }
 
 // Whether job j's donor supersedes the donor or host donor `id` holding `tokens` (supersede).

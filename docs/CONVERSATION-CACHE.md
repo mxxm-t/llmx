@@ -129,6 +129,9 @@ server: a history of 1408 tokens read from disk, 154.0 MiB
 | `--disk-cache-adopt proved` | `exact` | You upgrade llmx and want to keep the cache. Leave `exact` if every reply must be bit-for-bit the new build's own. |
 | `--state-checkpoints N` | fitted to memory | Models with recurrent layers (Qwen 3.5 family): how many conversation states stay on the GPU. `0` keeps none. |
 
+On models with recurrent layers the RAM cache keeps a part of its room for saved conversation states, and the server's start line says how much, as `(126 MiB of it for states)`.
+The default size has that part on top; a size you set with `--host-cache-bytes` has it inside, so it holds that much less of whole chats.
+
 Sizes take `g`, `m`, `t` and so on: `100g`, `1.5t`.
 All flags are in [CLI](CLI.md).
 

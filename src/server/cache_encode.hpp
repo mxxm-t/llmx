@@ -48,7 +48,7 @@ inline bool Cache::encode_piece(Request& r, const std::vector<std::shared_ptr<Re
             r.media_[r.media_next_].encoded = s.rows;
             // The sequence refuses rows that are not the image's, so what is kept and shared has passed it.
             give_ready_media(r);
-            if (has_digest(image) && s.rows->size() * sizeof(float) <= host_cap_)
+            if (has_digest(image) && s.rows->size() * sizeof(float) <= copies_cap())
                 landed_.push_back(Picture{0, image.digest, image.rows, s.rows, false, std::filesystem::file_time_type::clock::now()});
             // Equal pictures of one request, or of several together, are encoded once, with a host tier or without.
             for (const auto& q : active) {

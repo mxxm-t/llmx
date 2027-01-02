@@ -12,6 +12,8 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 - `--phases` of `bench` runs only the phases it names, so a timing pays for nothing it does not read ([CLI](docs/CLI.md#llmx-bench-with-a-model)).
 - `serve` encodes a repeated picture once while host memory keeps it, so another question about it starts sooner ([server](docs/SERVER.md#reuse-of-pictures)).
+- `serve` no longer reads a whole Qwen 3.5 or Qwen4 chat again when a turn departs from the reply it read ahead ([server](docs/SERVER.md)).
+- A `--host-cache-bytes` size set by hand now holds saved Qwen 3.5 and Qwen4 chat states too ([conversation cache](docs/CONVERSATION-CACHE.md)).
 - A load whose KV budget narrows its prompt passes says so and names the `--kv-tokens` that keeps them wide ([CLI](docs/CLI.md)).
 - When the AMD driver stops the cards for a moment, `/v1/health` counts the time and the log says why ([server](docs/SERVER.md#queues-the-driver-stops)).
 - The `matrix-paths` record names every kernel a GPU launched for the model's work, with the reason where no faster kernel's row chose it ([CLI](docs/CLI.md)).

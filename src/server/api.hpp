@@ -61,7 +61,8 @@ inline size_t default_host_cache(const infer::Model& model, size_t max_seqs, siz
     const std::optional<size_t> free = core::host_memory_available();
     const size_t half = free ? *free / 2 : 0, rows = model.lookup_store_bytes();
     const std::optional<size_t> cap = free ? std::optional<size_t>(half > rows ? half - rows : 0) : std::nullopt;
-    return host_cache_default(model.host_bytes(model.block_floor(limit)), max_seqs, cap);
+    const size_t states = model.keeps_state() ? state_slots_bytes(model.checkpoint_slots(), max_seqs, model.host_bytes(model.kv_block_tokens(), false)) : 0;
+    return host_cache_default(model.host_bytes(model.block_floor(limit)), max_seqs, cap, states);
 }
 
 // The start line for uncapped requests that fill the pool and will not take turns here, or not all of them, though turns were possible or asked for; empty where they will, and on the CPU with no host memory given.
@@ -2112,6 +2113,7 @@ struct Prepared {
     size_t limit = 0;          // the most one request holds (Scheduler::request_limit)
     bool host_given = false;   // whether --host-cache-bytes gave the donors' host memory
     size_t lookup_rows = 0;    // host bytes of the lookup tables' hot rows
+    size_t state_room = 0;     // of the host cache, the states' room (Cache::state_share)
     std::unique_ptr<infer::Vision> vision;   // the encoder the chat routes read a request's images with
 };
 
@@ -2142,6 +2144,7 @@ inline Prepared prepare(const Config& cfg, const std::string& model_path, const 
     // The donors take what the lookup tables' hot rows leave of the one host budget (infer::host_shares).
     p.lookup_rows = model.lookup_store_bytes();
     c.host_cache_bytes = p.host_given ? infer::host_shares(c.host_cache_bytes, std::nullopt, p.lookup_rows).donors : default_host_cache(model, c.max_seqs, p.limit);
+    p.state_room = Cache::state_share(model, c.max_seqs, p.limit, *c.host_cache_bytes);
     if (c.disk.bytes) {
         c.disk.files = loaded.files;
         if (c.disk.dir.empty()) c.disk.dir = disk_dir();

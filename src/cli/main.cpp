@@ -785,6 +785,7 @@ void serve_loaded(const std::string& model_path, const server::Config& cfg, cons
     server::Config& c = prepared.config;
     const size_t limit = prepared.limit, rows = prepared.lookup_rows;
     const bool host_given = prepared.host_given;
+    const std::string states = prepared.state_room ? " (" + std::to_string(prepared.state_room >> 20) + " MiB of it for states)" : std::string();
     const std::unique_ptr<infer::Vision>& vision = prepared.vision;
     // A split's plan, what each device was given, so a lopsided placement shows in the log.
     std::cerr << loaded->plan;
@@ -805,7 +806,7 @@ void serve_loaded(const std::string& model_path, const server::Config& cfg, cons
                      !loaded->kv_kept_context.empty() ? "Model context default" : "Fits available memory");
         status.field("Active limit", std::to_string(c.max_seqs) + (c.max_seqs == 1 ? " sequence" : " sequences"));
         status.field("Queue limit", std::to_string(c.max_queue) + (c.max_queue == 1 ? " request" : " requests"));
-        status.field("Host cache", std::to_string(*c.host_cache_bytes >> 20) + " MiB for evicted prefixes");
+        status.field("Host cache", std::to_string(*c.host_cache_bytes >> 20) + " MiB for evicted prefixes" + states);
         if (rows) status.field("Lookup tables", std::to_string(rows >> 20) + " MiB of hot rows in host memory");
         if (model.keeps_state()) {
             std::string checkpoints = std::to_string(model.checkpoint_slots());
@@ -822,7 +823,7 @@ void serve_loaded(const std::string& model_path, const server::Config& cfg, cons
               << (loaded->checkpoint_kv_tokens ? " taking " + std::to_string(loaded->checkpoint_kv_tokens) + " KV tokens" : std::string())
               << (drafts.sources.empty() ? std::string() : ", drafting " + join_sources(drafts.sources) + (model.keeps_state() ? " for up to " + std::to_string(model.mark_slots()) + " requests at once" : std::string()))
               << (vision ? ", reading images of up to " + std::to_string(vision->encoder->architecture().max_tokens(vision->params)) + " tokens" : std::string())
-              << ", " << (*c.host_cache_bytes >> 20) << " MiB of host memory for evicted prefixes"
+              << ", " << (*c.host_cache_bytes >> 20) << " MiB of host memory for evicted prefixes" << states
               << (rows ? " and " + std::to_string(rows >> 20) + " MiB for the lookup tables' hot rows" : std::string())
               << ", queue of " << c.max_queue << ")";
         std::cerr << "server: KV cache " << cache_types << ", "

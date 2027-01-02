@@ -290,9 +290,20 @@ inline Taken make_room(const std::vector<size_t>& free, const std::vector<size_t
 }
 
 // The host tier's default size (Scheduler, --host-cache-bytes): `seqs` histories of `history` bytes, within `cap`, the donors' share of the host budget (infer::host_shares); none where that is unknown.
-inline size_t host_cache_default(size_t history, size_t seqs, std::optional<size_t> cap) {
+// `states` bytes come on top for the state slots past one a sequence (state_slots_bytes), within the same cap.
+inline size_t host_cache_default(size_t history, size_t seqs, std::optional<size_t> cap, size_t states = 0) {
     if (!cap) return 0;
-    return history && seqs > *cap / history ? *cap : std::min(*cap, history * seqs);
+    if (!history) return 0;
+    return seqs > *cap / history ? *cap : history * seqs + std::min(states, *cap - history * seqs);
+}
+
+// What the state slots past one a sequence hold in host memory, a state taking `state` bytes; none where there are no more slots than sequences.
+inline size_t state_slots_bytes(size_t slots, size_t seqs, size_t state) { return slots > seqs ? (slots - seqs) * state : 0; }
+
+// The states' share of a host tier of `cap` bytes: state_slots_bytes within what the tier holds above `seqs` histories.
+inline size_t host_state_share(size_t slots, size_t seqs, size_t state, size_t history, size_t cap) {
+    const size_t above = history && seqs > cap / history ? 0 : cap - history * seqs;
+    return std::min(above, state_slots_bytes(slots, seqs, state));
 }
 
 // The most tokens a history may have for a request to yield the pool's edge (Scheduler::yields keeps a history whole only where `bytes_of(its length)` is within the host tier's `cap`): whole blocks of `bt` up to `limit`, 0 where not one fits.

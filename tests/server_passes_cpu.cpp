@@ -449,6 +449,12 @@ void failure_refused(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, 
     require(!refused([] { same(Reply{}, Reply{}, "two empty replies"); }).empty(), "same() took two replies without a token as equal");
 }
 
+// Waits for what `sent`'s requests are to reach.
+void within_or_stand(std::chrono::seconds limit, const std::function<bool()>& done, const std::string& what, const std::function<std::vector<std::shared_ptr<server::Request>>()>& sent) {
+    (void)sent;
+    within(limit, done, what, "within " + std::to_string(limit.count()) + " seconds");
+}
+
 // A throw in a round with the passes of two replies in flight over two stages: a runtime error ends both and the next reply is as alone.
 // A logic error ends the loop: every request ends, later ones are refused, and the failure is said, here with no memory left for the scheduler's thread.
 void loop_failures(const gguf::GGUFModel& weights, uint32_t vocab) {
@@ -481,10 +487,17 @@ void loop_failures(const gguf::GGUFModel& weights, uint32_t vocab) {
         struct Refill {
             ~Refill() { no_memory = false; }
         } refill;
-        within_a_minute([&] { return !a->finish().empty() && !b->finish().empty(); }, what + "a request never ended");
+        within_or_stand(std::chrono::seconds(60), [&] { return !a->finish().empty() && !b->finish().empty(); }, what + "a request never ended", [&] { return std::vector{a, b}; });
         // The scheduler's thread gets its memory back only after both requests have ended without it.
         no_memory = false;
         require(thrown && a->finish() == "error" && b->finish() == "error" && !a->error().empty() && !b->error().empty(), what + "the two replies did not both end with the error");
+        std::string hang;
+        try {
+            within_or_stand(std::chrono::seconds(0), [] { return false; }, "a wait", [&] { return std::vector{a, b}; });
+        } catch (const std::runtime_error& e) {
+            hang = e.what();
+        }
+        require(hang.find("request 0 ended with error " + a->error()) != std::string::npos && hang.find("request 1 ended with error " + b->error()) != std::string::npos, what + "a wait that ended first does not say the requests' errors: " + hang);
         if (logic) {
             std::string refusal;
             try {
@@ -2936,7 +2949,8 @@ void draft_round_beside_prompt(const gguf::GGUFModel& weights, uint32_t vocab) {
             fail_allocation = 0;
             over = true;
         });
-        within_a_minute([&] { return over || (sent && !drafting->finish().empty() && !beside->finish().empty()); }, what + "its requests never ended");
+        within_or_stand(std::chrono::seconds(60), [&] { return over || (sent && !drafting->finish().empty() && !beside->finish().empty()); }, what + "its requests never ended",
+                        [&] { return sent ? std::vector{drafting, beside} : std::vector{drafting}; });
         if (over) {
             // A scheduler whose loop left by a throw holds a request nobody ends, so nothing here waits for it.
             std::cerr << "server-passes-cpu: " << what << "the scheduler's loop ended (" << sched.failure() << "), and with it the server\n";
